@@ -457,7 +457,7 @@
             <section class="ocr-detail-head">
                 <div>
                     <strong>${esc(detail.file?.originalName || `任务 ${job.id}`)}</strong>
-                    ${vlJob ? '<span>文档解析（VL）</span>' : ''}
+                    ${vlJob ? '<span class="doc-tool-badge is-info">文档解析（VL）</span>' : ''}
                     <span class="doc-tool-badge ${statusTone(job.status)}">${statusLabel(job.status)}</span>
                     <span>${Number(job.progress || 0)}%</span>
                     ${coverage ? `<span class="ocr-coverage-summary">${esc(coverage)}</span>` : ''}

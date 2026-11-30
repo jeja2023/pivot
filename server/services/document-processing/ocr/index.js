@@ -22,8 +22,13 @@ function engineLabel(engine) {
     return ENGINE_META[engine]?.label || '外部 OCR 服务';
 }
 
-function sanitizeOcrError(error, engine) {
+function sanitizeOcrError(error, engine, options = {}) {
     const message = String(error?.message || 'OCR 识别失败').split('\n')[0].slice(0, 500);
+    if (options.ocrMode === OCR_MODES.VL) {
+        const safe = new Error(`文档解析（VL）服务识别失败：${message}。请检查 VL 服务是否已部署，并确认 OCR_VL_SERVICE_URL 配置正确。`);
+        safe.code = error?.code || 'OCR_FAILED';
+        return safe;
+    }
     const safe = new Error(`${engineLabel(engine)}识别失败：${message}。请检查外部 OCR 服务是否已部署，并确认 OCR_SERVICE_URL 配置正确。`);
     safe.code = error?.code || 'OCR_FAILED';
     return safe;
@@ -35,7 +40,7 @@ async function recognizePage(imagePath, options = {}) {
     try {
         return await adapter.recognizePage(imagePath, { ...options, engine });
     } catch (error) {
-        throw sanitizeOcrError(error, engine);
+        throw sanitizeOcrError(error, engine, options);
     }
 }
 

@@ -259,7 +259,7 @@ function updateRuntimeSettingsForm(runtimeConfig = {}) {
 }
 
 
-window.Pivot.legacy.saveRuntimeSettings = async function(source = null) {
+window.Pivot.legacy.saveRuntimeSettings = async function (source = null) {
     if (!isSuperAdminUser()) {
         const message = '只有 admin 权限层级可以修改全局参数';
         updateRuntimeStatusMirrors(message);
@@ -323,7 +323,7 @@ function updateApiAccessState(enabled) {
 
 window.Pivot.legacy.updateApiAccessState = updateApiAccessState;
 
-window.Pivot.legacy.updateApiAccessSetting = async function() {
+window.Pivot.legacy.updateApiAccessSetting = async function () {
     if (!isSuperAdminUser()) return;
     const toggle = document.getElementById('api-access-toggle');
     if (!toggle) return;
@@ -417,12 +417,12 @@ window.Pivot.moduleApi('settings.events').registerAdminSettingsEvents(() => {
     ['memory-edit-modal', 'memory-source-modal', 'memory-merge-modal'].forEach(id => {
         document.getElementById(id)?.addEventListener('click', (event) => {
             if (event.target?.id === id && id === 'memory-merge-modal') {
-                try { callSettingsMemoryAction('closeMemoryMergeModal'); } catch (_) {}
+                try { callSettingsMemoryAction('closeMemoryMergeModal'); } catch (_) { }
             }
         });
     });
     document.getElementById('memory-merge-close')?.addEventListener('click', () => {
-        try { callSettingsMemoryAction('closeMemoryMergeModal'); } catch (_) {}
+        try { callSettingsMemoryAction('closeMemoryMergeModal'); } catch (_) { }
     });
     window.Pivot.getModule?.('settings.memoryUi')?.bindAdminMemorySettingsEvents?.();
 });
@@ -449,7 +449,7 @@ async function fetchEmbeddingModels() {
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ apiUrl, apiKey })
         });
-        
+
         const contentType = res.headers.get('content-type');
         if (!contentType || !contentType.includes('application/json')) {
             const text = await res.text();
@@ -509,7 +509,7 @@ function updateEmbeddingSettingsForm(embeddingConfig = {}, rerankConfig = {}) {
         const keyStatus = embeddingConfig?.hasApiKey ? '已配置 API Key' : '未配置 API Key';
         const source = embeddingConfig?.isPersonal ? '个人配置'
             : embeddingConfig?.source?.url === 'settings' ? '系统默认'
-            : '环境变量/默认值';
+                : '环境变量/默认值';
         embeddingStatusEl.innerText = isSuperAdminUser()
             ? `HTTP 服务 · ${keyStatus} · 来源：${source} · 法规与知识库共享此系统模型`
             : `HTTP 服务 · ${keyStatus} · 来源：${source} · 法规与知识库使用管理员配置的共享模型`;
@@ -720,11 +720,25 @@ async function saveEmbeddingSettings(requestedSection = 'embedding') {
     }
 };
 function updateRetrievalCardStatus(serviceKey, isReady, statusText = '') {
+    if (serviceKey === 'ocr-vl') {
+        const vlRow = document.querySelector('[data-ocr-vl-card]');
+        if (!vlRow) return;
+        vlRow.classList.toggle('is-ready', isReady);
+        vlRow.classList.toggle('is-warning', !isReady);
+        const badge = vlRow.querySelector('[data-ocr-vl-badge]');
+        if (badge) badge.textContent = isReady ? '可用' : '未就绪';
+        const statusSmall = vlRow.querySelector('[data-ocr-vl-status-text]');
+        if (statusSmall && statusText) {
+            statusSmall.textContent = statusText;
+            statusSmall.title = statusText;
+        }
+        return;
+    }
     const card = document.querySelector(`[data-retrieval-model-test="${serviceKey}"]`)?.closest('.retrieval-model-service-card');
     if (!card) return;
     card.classList.toggle('is-ready', isReady);
     card.classList.toggle('is-warning', !isReady);
-    const statusSmall = card.querySelector('small');
+    const statusSmall = card.querySelector('[data-ocr-status-text]') || card.querySelector('small');
     if (statusSmall && statusText) {
         statusSmall.textContent = statusText;
         statusSmall.title = statusText;
@@ -846,19 +860,21 @@ async function testOcrConnection(options = {}) {
                 statusEl.textContent = `${serviceLabel}连接成功。`;
             }
             showToast(`${serviceLabel}连接成功`, 'success');
-            if (!documentVl) updateRetrievalCardStatus('ocr', true, '服务可用 · 连通测试成功');
+            if (documentVl) updateRetrievalCardStatus('ocr-vl', true, '文档解析（VL）可用 · 连通测试成功');
+            else updateRetrievalCardStatus('ocr', true, '服务可用 · 连通测试成功');
         } catch (error) {
             if (statusEl) {
                 statusEl.className = 'model-modal-desc retrieval-config-status is-error';
                 statusEl.textContent = `连接失败：${error.message}`;
             }
             showToast(error.message || 'OCR 服务连接失败', 'error');
-            if (!documentVl) updateRetrievalCardStatus('ocr', false, `不可用：${error.message}`);
+            if (documentVl) updateRetrievalCardStatus('ocr-vl', false, `文档解析（VL）不可用：${error.message}`);
+            else updateRetrievalCardStatus('ocr', false, `不可用：${error.message}`);
         }
     });
 }
 
-window.Pivot.legacy.bindEmbeddingModalEvents = function() {
+window.Pivot.legacy.bindEmbeddingModalEvents = function () {
     const serviceCards = document.getElementById('admin-container');
     const testBtn = document.getElementById('rag-embedding-test-btn');
     const rerankTestBtn = document.getElementById('rag-rerank-test-btn');
@@ -889,6 +905,8 @@ window.Pivot.legacy.bindEmbeddingModalEvents = function() {
                     testRerankConnection({ fromCard: true, button: testButton });
                 } else if (serviceKey === 'ocr') {
                     testOcrConnection({ fromCard: true, button: testButton });
+                } else if (serviceKey === 'ocr-vl') {
+                    testOcrConnection({ fromCard: true, documentVl: true, button: testButton });
                 }
                 return;
             }
@@ -946,7 +964,7 @@ document.addEventListener('input', event => {
     if (event.target?.id === 'setting-rag-chunk-size' || event.target?.id === 'setting-rag-chunk-overlap') updateRagChunkOverlapLimit();
 });
 
-window.Pivot.legacy.bindRagDebugModalEvents = function() {
+window.Pivot.legacy.bindRagDebugModalEvents = function () {
     const openBtn = document.getElementById('rag-debug-modal-open-btn');
     const closeBtn = document.getElementById('rag-debug-modal-close');
     const modal = document.getElementById('rag-debug-modal');
@@ -956,11 +974,11 @@ window.Pivot.legacy.bindRagDebugModalEvents = function() {
     openBtn.onclick = () => {
         window.Pivot.legacy.openRagDebugModal?.();
     };
-    
+
     if (closeBtn) {
         closeBtn.onclick = () => window.Pivot.legacy.setKnowledgeModalVisibility?.(modal, false);
     }
-    
+
     modal.onclick = (e) => {
         if (e.target === modal) window.Pivot.legacy.setKnowledgeModalVisibility?.(modal, false);
     };

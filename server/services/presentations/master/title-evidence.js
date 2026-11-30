@@ -1,16 +1,17 @@
 'use strict';
 
 const { matchesDisplayedValue } = require('./citation-repair');
-const clauseBoundary = /[。；;！？!?\n]|,(?!\d{3}(?:\D|$))/u;
+const clauseBoundary = /[。；;！？!?\n：:]|,(?!\d{3}(?:\D|$))/u;
 const standardId = /(?<![A-Z\d])(?:ISO(?:\s*\/\s*IEC)?|IEC|GB(?:\s*\/\s*T)?|IEEE|ASTM\s*[A-Z]?)[ \t]*\d{2,6}(?:[.\-:]\d{1,6})*(?![\d.%‰]|万?元|个?百分点)/giu;
 const labelledModel = /(?:型号|机型|机种)[ \t]*:?[ \t]*[A-Z][A-Z\d]*\d[A-Z\d]*(?:[._-][A-Z\d]+)*(?![A-Z\d]|[%‰]|万?元|个?百分点)/giu;
+const structuralChinese = /(?:[一二两三四五六七八九十]\s*项(?=[\p{sc=Han}]{0,4}(?:机制|举措|措施|原则|任务|能力|工作|要求|重点|工程|行动|策略|步骤|目标|保障|体系|制度|功能|突破|难题))|一(?:人一档|企一档|事一议|网统管|本账|库汇聚|次采集))/gu;
 
-// 保留原句核对指标及单位。年份、日期、季度和章节编号本身不构成业务数字。
+// 保留原句核对指标及单位。年份、日期、季度、章节编号和结构修辞本身不构成业务数字。
 function quantitativeClauses(title) {
     const normalized = String(title || '').normalize('NFKC');
     const clauses = normalized.split(clauseBoundary).map(s => s.trim());
     const claims = clauses.filter(clause => {
-        const body = clause.replace(standardId, ' ').replace(labelledModel, ' ')
+        const body = clause.replace(standardId, ' ').replace(labelledModel, ' ').replace(structuralChinese, ' ')
             .replace(/(?:19|20)\d{2}\s*[-–—至/]\s*(?:19|20)\d{2}(?:\s*年)?(?![\d%万亿元])/gu, '')
             .replace(/(?<!\d)(?:19|20)\d{2}(?:\s*年(?:度|\d{1,2}月(?:\d{1,2}日)?)?|[-/]\d{1,2}(?:[-/]\d{1,2})?|(?=Q[1-4]))/giu, '')
             .replace(/第\s*[\d一二三四五六七八九十]+\s*(?:页|章|节|季|部分)|\bQ[1-4]\b/giu, '')
@@ -42,4 +43,4 @@ function titleWithoutUnverifiedClaims(page, unresolvedText) {
     return title && missingTitleClaims({ ...page, title }).length === 0 ? title : '';
 }
 
-module.exports = { missingTitleClaims, titleWithoutUnverifiedClaims };
+module.exports = { missingTitleClaims, quantitativeClauses, titleWithoutUnverifiedClaims };

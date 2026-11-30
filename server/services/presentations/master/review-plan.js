@@ -9,7 +9,7 @@ const { checklistLimits } = require('./checklist-limits');
 const { imageOrigin, imageTranscription, supplementImageOrigin } = require('./image-evidence');
 const { normalizeTemplateUse } = require('./template-application');
 const { writeCorrection, listGuidance } = require('./action-parameters');
-const { missingTitleClaims } = require('./title-evidence');
+const { missingTitleClaims, quantitativeClauses } = require('./title-evidence');
 
 const digest = value => createHash('sha256').update(JSON.stringify(value), 'utf8').digest('hex');
 const draftPlanDigest = plan => createHash('sha256').update(canonicalJson(plan), 'utf8').digest('hex');
@@ -61,10 +61,30 @@ function fixedPageCount(request) {
     return request.operation === 'generate' && ['default', 'quick', 'image_to_pptx'].includes(request.profile);
 }
 
-function citationExcerpt(source, anchor) {
+function citationExcerpt(source, anchor, fallbackQuote = '') {
     const start = source.indexOf(anchor);
-    if (start === -1 || source.indexOf(anchor, start + anchor.length) !== -1) return '';
-    return source.slice(Math.max(0, start - 60), start + anchor.length + 60);
+    if (start !== -1 && source.indexOf(anchor, start + anchor.length) === -1) {
+        return source.slice(Math.max(0, start - 60), start + anchor.length + 60);
+    }
+    const query = compact(anchor || fallbackQuote);
+    if (!query || !source) return '';
+    const numbers = [...new Set(query.match(/\d+(?:[.,]\d+)*/g) || [])];
+    const grams = new Set();
+    const chars = Array.from(query.replace(/[^\p{L}\p{N}]/gu, ''));
+    for (let i = 0; i + 1 < chars.length && grams.size < 40; i++) grams.add(chars[i] + chars[i + 1]);
+    if (!numbers.length && !grams.size) return '';
+    let best = '', bestScore = 0;
+    for (const raw of source.split(/(?<=[。！？；\n])/u)) {
+        const sentence = raw.trim();
+        if (sentence.length < 4) continue;
+        const normalized = compact(sentence);
+        let score = 0;
+        for (const num of numbers) if (normalized.includes(num)) score += 6;
+        for (const gram of grams) if (normalized.includes(gram)) score += 1;
+        if (score > bestScore) { bestScore = score; best = sentence; }
+    }
+    const minScore = numbers.length ? 6 : Math.max(2, Math.min(4, Math.ceil(grams.size * 0.35)));
+    return bestScore >= minScore ? best.slice(0, 240) : '';
 }
 
 async function normalizeStage(input, state, verifySource, { partial = false, trustedPlaceholders = false } = {}) {
@@ -161,7 +181,10 @@ async function normalizeStage(input, state, verifySource, { partial = false, tru
             }
             if (transcription) path = transcription.path;
             const origin = requestedImage || supplementImageOrigin(state, path);
+            const qualitativeOnly = state.request.draftFirst && !previous && !entry.chart && !origin
+                && !/\d/u.test(compact(text)) && quantitativeClauses(text).length === 0;
             if (!availablePaths.has(path)) {
+                if (qualitativeOnly) continue;
                 failures.push({ ...fact, path: '', reason: '请为本项提供当前任务的文本材料、制作要求或已登记的用户补充。' });
                 continue;
             }
@@ -171,7 +194,9 @@ async function normalizeStage(input, state, verifySource, { partial = false, tru
                 if (original) {
                     value.source = { path, quote: original, ...(origin ? { imageOrigin: origin } : {}) };
                     verified.add(value);
-                } else failures.push({ ...fact, path, reason: '引文为空、过长或含无效字符。请提供含本项数据的连续原文。' });
+                } else if (!qualitativeOnly) {
+                    failures.push({ ...fact, path, reason: '引文为空、过长或含无效字符。请提供含本项数据的连续原文。' });
+                }
                 continue;
             }
             value.source = { path, quote, ...(origin ? { imageOrigin: origin } : {}) };
@@ -194,9 +219,13 @@ async function normalizeStage(input, state, verifySource, { partial = false, tru
                         continue;
                     }
                 }
+                if (qualitativeOnly) {
+                    delete value.source;
+                    continue;
+                }
                 const reason = quoteFound ? '关键数据未完整出现在引文中，请核对数字、单位及原文范围。'
                     : '关键数据引文与材料原文不一致，请重新查阅该来源并引用连续原文。';
-                const excerpt = citationExcerpt(source.raw, quoteFound ? quote : text);
+                const excerpt = citationExcerpt(source.raw, quoteFound ? quote : text, quote);
                 failures.push({ ...fact, path, reason, ...(excerpt ? { excerpt } : {}) });
             } else verified.add(value);
         }
@@ -465,11 +494,23 @@ function reviewRecoveryGuidance(state, code, message) {
     if (code === 'PPT_MASTER_NO_PROGRESS') {
         return '\n上一轮已因反复读取或检查暂停。复用已有文件和回执，读取当前上下文缺少的具体范围，或推进当前阶段的确认、写入、导出。缺少必要事实时提交具体问题。';
     }
+    const sourceTargetHint = () => {
+        const plan = state.review?.approvals?.design?.plan;
+        if (!plan?.pages?.length) return '';
+        const failedAction = [...(state.usageDiagnostics || [])].reverse()
+            .flatMap(item => item?.turnSummary?.actions || [])
+            .find(entry => entry?.pageCheck?.kind === 'source_content' && Number.isInteger(entry.pageCheck.page));
+        const pageNumber = failedAction?.pageCheck?.page
+            || (state.authoringPages && state.authoringPages.first !== 'passed' ? 1 : 0);
+        const target = pageNumber > 0 ? plan.pages[pageNumber - 1] : null;
+        if (!target) return '';
+        return `\n第 ${pageNumber} 页已登记清单原文：${JSON.stringify({ title: target.title, values: (target.values || []).filter(v => !v.chart).map(v => v.text) })}。请将上述标题和正文原样放入可见 <text> 后重新写入该页 SVG。`;
+    };
     if (code === 'PPT_MASTER_PHASE_LIMIT') {
-        return '\n当前阶段在有限轮次内未完成。请沿用已有资料、回执和批准内容，先提交本阶段产出或提出确实需要用户补充的问题。';
+        return '\n当前阶段在有限轮次内未完成。请沿用已有资料、回执和批准内容，直接提交本阶段产出（避免重复通读已读指引）或提出确实需要用户补充的问题。' + sourceTargetHint();
     }
     if (code === 'PPT_MASTER_TOOL_REPEATED_FAILURE') {
-        return '\n上次有连续制作工具执行失败。根据最近保存的错误回执修正对应动作。已有成功回执的同批动作无需重做。';
+        return '\n上次有连续制作工具执行失败。根据最近保存的错误回执修正对应动作。已有成功回执的同批动作无需重做。' + sourceTargetHint();
     }
     if (code === 'PPT_MASTER_DELIVERY_REEXPORT_FAILED' || code === 'PPT_MASTER_OPERATION_FAILED' && require('./delivery-recovery').isStaleExport(reason)) {
         return '\n上次交付的导出回执已失效或复检失败。请修正失败项，按已批准清单重新校验和导出，再提交实际导出的 PPTX。';

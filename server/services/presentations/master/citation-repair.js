@@ -5,7 +5,18 @@ const { createHash } = require('node:crypto');
 const { checklistLimits } = require('./checklist-limits');
 const { exactDecimal } = require('../presentation-decimal');
 const CITATION_REVIEW_REQUIRED = 'PPT_MASTER_CITATION_REVIEW_REQUIRED';
-const compact = value => value.normalize('NFKC').replace(/\s+/gu, '');
+function stripMarkdownFormatting(value) {
+    return String(value || '')
+        .replace(/^[ \t]*(?:#{1,6}[ \t]+|>[ \t]*|[-*+][ \t]+)/gmu, '')
+        .replace(/(\*\*|__)(?=\S)(.+?)(?<=\S)\1/gu, '$2')
+        .replace(/`([^`]+)`/gu, '$1')
+        .replace(/\\([.*_\-()[\]#])/gu, '$1');
+}
+const compact = value => stripMarkdownFormatting(value)
+    .normalize('NFKC')
+    .replace(/[“”「」『』]/gu, '"')
+    .replace(/[‘’]/gu, "'")
+    .replace(/\s+/gu, '');
 const citationFields = new Set(['id', 'page', 'item', 'text', 'path', 'quote', 'correctedText', 'correctedNumber']);
 const numericText = value => compact(value).replace(/−|负(?=\d)/gu, '-');
 const escapePattern = text => text.replace(/[.*+?^\${}()|[\]\\]/g, '\\$&');
@@ -190,5 +201,7 @@ function patchCitationDraft(state, changes) {
     return { draft, edits: edits.map(({ issue }) => issue), ignored: changes.length - edits.length };
 }
 
-module.exports = { compact, containsValue, matchesDisplayedValue, matchesChartNumber, locateCitation, verifiedCorrection, originalLine, extendCitation, patchCitationDraft,
-    pauseCitationReview, canUseCitationDraft, draftWithCitationPlaceholders, citationId, CITATION_REVIEW_REQUIRED };
+module.exports = {
+    compact, containsValue, matchesDisplayedValue, matchesChartNumber, locateCitation, verifiedCorrection, originalLine, extendCitation, patchCitationDraft,
+    pauseCitationReview, canUseCitationDraft, draftWithCitationPlaceholders, citationId, CITATION_REVIEW_REQUIRED
+};

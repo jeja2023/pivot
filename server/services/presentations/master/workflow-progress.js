@@ -75,10 +75,16 @@ function workflowGuidance(state) {
     if (!progress) return '';
     const { phase, calls, goal, limit } = progress;
     const images = imageCoverage(state);
+    const prep = state.projectPreparation;
+    const specsValidated = Boolean(prep?.files?.['design_spec.md'] && prep?.files?.['spec_lock.md']
+        && prep.validation?.exitCode === 0
+        && prep.validation.signature === prep.files['design_spec.md'] + ':' + prep.files['spec_lock.md']);
     return [
-        `当前阶段目标：${goal}。还可使用 ${limit - calls} 轮模型请求。读取只用于补齐当前阶段缺少的信息。`,
+        `当前阶段目标：${goal}。还可使用 ${limit - calls} 轮模型请求。读取只用于补齐当前阶段缺少的信息，避免逐轮单篇通读全部参考文档。`,
         phase === 'design' && '资料充分时直接提交有序的最终页面清单；只有缺少无法从材料核对的事实时才请求补充。',
-        phase === 'first_page' && '沿用已登记的页面清单及所选模板。缺少设计规范或执行锁时先写入 design_spec.md、spec_lock.md，再按流程校验并写第一张 SVG。保留清单标题、关键数据和来源。已选定方向和风格后直接查阅对应指引，避开规划索引。无需等待旧版确认文件或实时预览。',
+        phase === 'first_page' && (specsValidated
+            ? '设计规范与执行锁已通过项目校验。请直接沿用已登记的页面清单与所选模板，立即写入第 1 页源稿 svg_output/slide_01.svg（无需重复通读全部参考手册；若确需查阅特定绘制参考，请同轮合并读取或与写入同批提交）。保留清单标题、关键数据和占位文字。'
+            : '沿用已登记的页面清单及所选模板。缺少设计规范或执行锁时先写入 design_spec.md、spec_lock.md，再按流程校验并写第一张 SVG。保留清单标题、关键数据和来源。已选定方向和风格后直接查阅对应指引，避开规划索引。无需等待旧版确认文件或实时预览。'),
         state.managedProject && `宿主已准备项目 ${state.managedProject}。沿用该项目和已导入的文字材料，无需创建第二个项目。`,
         calls >= limit - 4 && (images.nextOffset !== null && phase === 'design'
             ? `先从 offset=${images.nextOffset} 读取尚未发给模型的图片，然后提交清单。`

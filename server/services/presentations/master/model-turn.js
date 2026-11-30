@@ -74,7 +74,8 @@ async function runModelTurn(user, id, state, model, hooks, deps, progressGuidanc
             }) });
         }
         const validation = state.projectPreparation?.validation;
-        const focusPreparation = phase === 'managed_authoring' && (state.focusModelHistory || validation && validation.exitCode !== 0);
+        const needsTrim = validation && validation.exitCode !== 0 && estimateMessagesTokens(visible) > limits.archiveAt;
+        const focusPreparation = phase === 'managed_authoring' && (state.focusModelHistory || needsTrim);
         const messages = fitReferenceMessages(visible, limits.fullOutputInputBudget, ranges, focusPreparation);
         return { original, messages, compactedWrites: compacted.compactedWrites, inputEstimate: estimateMessagesTokens(messages) };
     };
@@ -92,7 +93,8 @@ async function runModelTurn(user, id, state, model, hooks, deps, progressGuidanc
     let view = await makeView();
     const original = view.original;
     if (state.focusModelHistory) {
-        if (await archive({ force: true, recentTurns: 1 })) view = await makeView();
+        if (await archive({ force: true, recentTurns: 1, preserveActive: true })) view = await makeView();
+        if (view.inputEstimate > limits.archiveAt && await archive({ force: true, recentTurns: 1 })) view = await makeView();
     } else if (await archive({ force: view.inputEstimate > limits.archiveAt, preserveActive: true })) view = await makeView();
     if (view.inputEstimate > limits.fullOutputInputBudget && await archive({ force: true, recentTurns: 1 })) view = await makeView();
 

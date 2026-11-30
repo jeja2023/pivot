@@ -73,7 +73,7 @@ async function nextTurn(user, id, state, hooks, deps, inspection) {
         const imageHint = state.review && images.total ? `图片覆盖 ${images.read}/${images.total}，下一未读 offset=${images.nextOffset ?? '无'}。` : '';
         const guidance = [!savedImageCandidate && workflowGuidance(state), batchGuidance(state), inspection.guidance(), reviewGuidance(state), projectPreparationGuidance(state),
             authoringPageGuidance(state), supplementGuidance(state), imageHint, correction,
-            state.templateSpec && '按 selectedTemplateSpec.text 和已安装模板制作。确需查阅任务副本时，用 read 读取 selected-template/templates/design_spec.md。可填 plan.templateUse:{rule,page,visibleText} 供风格复核，rule 引用模板第 II 至 VII 节正文，visibleText 对应该页标题或关键数据。宿主核对模板安装记录。',
+            state.templateSpec && '按 selectedTemplateSpec.text 和已安装模板制作。完整模板规范已在初始消息 selectedTemplateSpec.text 中提供，无需重复 read 读取模板规范文件。可填 plan.templateUse:{rule,page,visibleText} 供风格复核，rule 引用模板第 II 至 VII 节正文，visibleText 对应该页标题或关键数据。宿主核对模板安装记录。',
             state.pageRepair && `按页修复范围为第 ${state.pageRepair.pages.join('、')} 页。根据用户指示修改这几页的原页面文件，不改变页序、其他页、共享版式、主题或资源。保留原清单，校验并重新导出当前项目。`,
             state.pageRepair?.automatic ? repairPrompt(state.pageRepair)
                 : state.pageRepair && `本次可写文件：${state.pageRepair.sourceFiles.join('、')}。导出时用 -o 指定当前项目 exports 下的 PPTX 文件。`,
@@ -498,6 +498,7 @@ async function drive(user, id, state, hooks, deps = {}) {
                 } else {
                     recordCheck(state, action, { exitCode: 1 });
                     observations.push({ action: action.action, error: String(error.message).slice(0, 2000),
+                        ...(error.publicMessage ? { publicError: String(error.publicMessage).slice(0, 500) } : {}),
                         ...(error.pageCheck ? { pageCheck: error.pageCheck } : {}),
                         ...(/^PPT_(?:MASTER|SERVICE)_[A-Z0-9_]{1,48}$/.test(error.code || '') ? { errorCode: error.code } : {}) });
                 }
@@ -522,7 +523,7 @@ async function drive(user, id, state, hooks, deps = {}) {
                     ? 'SVG 检查未通过：' + detail + '。已保存诊断。'
                     : observation.projectIssues?.length ? projectIssueText(observation.projectIssues) + '。已保存诊断。'
                         : observation.pageCheck || observation.errorCode === 'PPT_MASTER_PROJECT_SPEC_REVIEW_REQUIRED'
-                            ? observation.error : '制作操作未完成，已保存诊断与检查点。';
+                            ? (observation.publicError || observation.error) : '制作操作未完成，已保存诊断与检查点。';
                 await hooks.checkpoint(state, { phase: 'authoring', message: failureMessage });
                 break;
             }

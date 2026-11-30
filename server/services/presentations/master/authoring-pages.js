@@ -148,7 +148,13 @@ function requirePageSource(state, action) {
         value.chart || contents.some(fragment => (equivalent ? matchesDisplayedValue : containsValue)(fragment, value.text)) ? [] : [index + 1]);
     if (missingTitle || missingValues.length) {
         const detail = [missingTitle ? '完整标题' : '', ...missingValues.map(item => '第 ' + item + ' 项正文')].filter(Boolean);
-        throw sourceError(`第 ${page} 页缺少清单中的${detail.join('、')}。请将清单文字放入可见 <text> 对象${groupedValues ? '，拆排时将连续文字放在同一组' : ''}。`, page, 'source_content');
+        const required = {
+            ...(missingTitle ? { title: expected.title } : {}),
+            ...(missingValues.length ? { values: missingValues.map(item => ({ item, text: expected.values[item - 1].text })) } : {})
+        };
+        const failure = sourceError(`第 ${page} 页缺少清单中的${detail.join('、')}。缺失的精确原文：${JSON.stringify(required)}。请将上述文字原样放入可见 <text> 对象${groupedValues ? '，拆排时将连续文字放在同一组' : ''}。`, page, 'source_content');
+        failure.publicMessage = `第 ${page} 页缺少清单中的${detail.join('、')}，正在按清单核对修正。`;
+        throw failure;
     }
 }
 
@@ -194,15 +200,24 @@ function recordPageProof(state, action, observation) {
 }
 
 function authoringPageGuidance(state) {
-    const gate = authoringGate(state);
+    const plan = state.review?.approvals?.design?.plan;
+    const gate = authoringGate(state, plan);
     if (!gate || state.pageRepair) return '';
+    const nextPage = gate.first !== 'passed' ? 1
+        : (plan?.pages || []).findIndex((_, index) => !gate.paths[index + 1]) + 1;
+    const target = nextPage > 0 ? plan?.pages?.[nextPage - 1] : null;
+    const targetContent = target ? `当前待写第 ${nextPage} 页已登记清单原文：${JSON.stringify({
+        title: target.title,
+        values: (target.values || []).filter(value => !value.chart).map(value => value.text)
+    })}。该页可见 <text> 须逐字包含上述标题与每项正文（若含待核对占位文字亦须原样保留）。` : '';
     return [
         '按清单页序写入当前项目的 svg_output/slide_01.svg、slide_02.svg 等。标题和正文优先各用一个可见 SVG <text>，保留清单中的指标和文字。原生表格可用对应单元格或同行数据。用同一对象内的 <tspan> 换行时保持共同起点，坐标独立的片段可能被导出为不同文本框。',
         state.engine?.checklistDisplayEquivalence === 1 && '需要分排标题时，可在同一个 SVG <g> 内放置连续的标题 <text>。同指标与口径下，元、千元、万元和亿元可作精确换算，百分比可增减末尾小数零。',
         state.engine?.checklistGroupedValues === 1 && '拆排指标名和数值时，使用同一个 SVG <g> 内连续的可见 <text>。数字及其符号写在同一对象中。',
         gate.first !== 'passed' && (gate.paths[1]
             ? `现有第 1 页可重新检查，使用 ${JSON.stringify(firstPageAction(state, gate.paths[1]))}。内容有误时才改写源稿。`
-            : '先写第 1 页，宿主立即执行单页检查。通过后再制作后续页。首张页面的内容分组需声明 data-pptx-bounds，文字需留出边界余量。')
+            : '先写第 1 页，宿主立即执行单页检查。通过后再制作后续页。首张页面的内容分组需声明 data-pptx-bounds，文字需留出边界余量。'),
+        targetContent
     ].filter(Boolean).join(' ');
 }
 

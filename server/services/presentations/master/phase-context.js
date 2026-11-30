@@ -39,6 +39,13 @@ function validatedProject(state) {
             } else if (['copy', 'copy_template', 'validate_template'].includes(action.action)) validated = '';
         });
     }
+    const prep = state.projectPreparation;
+    const prepSignature = prep?.files?.['design_spec.md'] && prep?.files?.['spec_lock.md']
+        ? prep.files['design_spec.md'] + ':' + prep.files['spec_lock.md'] : '';
+    if (!validated && approvedProject && state.managedProject === approvedProject && prepSignature
+        && prep.validation?.exitCode === 0 && prep.validation.signature === prepSignature) {
+        validated = approvedProject;
+    }
     return approvedProject && validated !== approvedProject ? '' : validated;
 }
 

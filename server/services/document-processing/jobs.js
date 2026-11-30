@@ -723,7 +723,7 @@ async function processJob(jobId) {
                 await cleanupJobArtifacts(jobId);
                 return await getJobRow(jobId);
             }
-            return await setJobStatus(jobId, outcome.status, { progress: outcome.progress, result: outcome.result, errorMessage: '', executionEpoch: Number(job.execution_epoch) });
+            return await setJobStatus(jobId, outcome.status, { progress: outcome.progress, result: outcome.result, errorMessage: outcome.errorMessage || '', executionEpoch: Number(job.execution_epoch) });
         } catch (error) {
             if (await isCancelled(jobId)) {
                 await cleanupJobArtifacts(jobId);

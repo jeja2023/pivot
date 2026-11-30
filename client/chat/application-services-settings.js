@@ -7,14 +7,29 @@
     const active = () => byId('tab-content-app-services') && !byId('tab-content-app-services').classList.contains('hidden') && !byId('admin-container')?.classList.contains('hidden');
     const account = () => window.Pivot?.legacy?.currentUser?.id;
     function ocrCard() {
-        const ocr = settings.ocrConfig || {}, engine = settings.ocrEngineStatus?.http;
+        const ocr = settings.ocrConfig || {}, engine = settings.ocrEngineStatus?.http, vl = settings.ocrVlStatus;
         const ready = engine ? engine.available === true : null, manager = isSuperAdminUser();
         const address = manager ? ocr.serviceUrl || '未配置服务地址' : ocr.configured || ocr.serviceUrl ? '********' : '未配置服务地址';
         const status = ready === true ? '服务可用' : ready === false ? '服务未就绪，请测试连接或检查运行状态' : '已保存的连接将在识别时使用';
-        const vlStatus = ocr.vlServiceUrl || ocr.vlConfigured ? '文档解析（VL）已配置' : '文档解析（VL）未配置';
+        const vlConfigured = Boolean(ocr.vlServiceUrl || ocr.vlConfigured || vl?.configured);
+        const vlReady = vlConfigured && vl && vl.configured ? vl.available === true : null;
+        const vlAddress = manager ? ocr.vlServiceUrl || '未配置服务地址' : vlConfigured ? '********' : '未配置服务地址';
+        const vlBadge = !vlConfigured ? '未配置' : vlReady === true ? '可用' : vlReady === false ? '未就绪' : '已配置';
+        const vlStatus = !vlConfigured
+            ? '文档解析（VL）未配置'
+            : vlReady === true
+                ? '文档解析（VL）可用'
+                : vlReady === false
+                    ? '文档解析（VL）未就绪，请测试连接或检查运行状态'
+                    : '文档解析（VL）已配置';
         return `<article class="retrieval-model-service-card ${ready === true ? 'is-ready' : ready === false ? 'is-warning' : ''}">
-            <strong>OCR识别服务</strong><span title="${escapeHtml(address)}">${escapeHtml(address)}</span><small>${escapeHtml(status)} · ${vlStatus}</small>
-            <div class="retrieval-model-service-actions">${manager ? '<button class="btn-secondary" type="button" data-retrieval-model-test="ocr">测试</button><button class="btn-secondary" type="button" data-retrieval-model-config-open="ocr">配置</button>' : '<small>由系统admin账号统一维护</small>'}</div></article>`;
+            <strong>OCR识别服务</strong><span title="${escapeHtml(address)}">${escapeHtml(address)}</span><small data-ocr-status-text title="${escapeHtml(status)}">${escapeHtml(status)}</small>
+            <div class="ocr-vl-service-row ${vlReady === true ? 'is-ready' : vlReady === false ? 'is-warning' : ''}" data-ocr-vl-card>
+                <div class="ocr-vl-service-head"><strong>文档解析（VL）</strong><em class="ocr-vl-status-badge" data-ocr-vl-badge>${escapeHtml(vlBadge)}</em></div>
+                <span title="${escapeHtml(vlAddress)}">${escapeHtml(vlAddress)}</span>
+                <small data-ocr-vl-status-text title="${escapeHtml(vlStatus)}">${escapeHtml(vlStatus)}</small>
+            </div>
+            <div class="retrieval-model-service-actions">${manager ? `<button class="btn-secondary" type="button" data-retrieval-model-test="ocr">测试</button>${vlConfigured ? '<button class="btn-secondary" type="button" data-retrieval-model-test="ocr-vl">测试 VL</button>' : ''}<button class="btn-secondary" type="button" data-retrieval-model-config-open="ocr">配置</button>` : '<small>由系统admin账号统一维护</small>'}</div></article>`;
     }
     const services = [
         { id: 'ocr', name: '文字识别 OCR', description: '扫描材料、图片和文档识别共用。', render: ocrCard },
@@ -28,7 +43,7 @@
             let entry = target.querySelector(`[data-application-service="${service.id}"]`);
             const fresh = !entry;
             if (!entry) { entry = document.createElement('section'); entry.className = 'settings-service-entry'; entry.dataset.applicationService = service.id; target.appendChild(entry); }
-            if (fresh || (service.id === 'ocr' ? value.ocrConfig || value.ocrEngineStatus : service.id === 'speech' ? value.speechConfig : value.pptMasterConfig)) {
+            if (fresh || (service.id === 'ocr' ? value.ocrConfig || value.ocrEngineStatus || Object.hasOwn(value, 'ocrVlStatus') : service.id === 'speech' ? value.speechConfig : value.pptMasterConfig)) {
                 PivotSafeHtml.setHtml(entry, `<h4>${escapeHtml(service.name)}</h4><p class="model-modal-desc">${escapeHtml(service.description)}</p>${service.render()}`);
             }
         }
@@ -73,10 +88,11 @@
             button.textContent = label;
         }
         const ocrEngineStatus = saved.serviceUrl === window.Pivot.ocrConfig?.serviceUrl ? window.Pivot.ocrEngineStatus : null;
+        const ocrVlStatus = saved.vlServiceUrl === window.Pivot.ocrConfig?.vlServiceUrl ? settings.ocrVlStatus : null;
         if (status) status.textContent = '';
         close();
         showToast('OCR 识别服务配置已保存', 'success');
-        renderFromSettings({ ocrConfig: saved, ocrEngineStatus });
+        renderFromSettings({ ocrConfig: saved, ocrEngineStatus, ocrVlStatus });
     }
     function leave() { ++sequence; controller?.abort(); controller = null; }
     async function load() {
@@ -91,15 +107,19 @@
         }
         const current = () => requestId === sequence && owner === account() && active();
         try {
-            const engines = apiFetch(`${API_BASE}/apps/ocr/engines`, { signal, cache: 'no-store' }).then(result => result.ok ? result.json() : null).catch(() => null);
+            const capabilities = apiFetch(`${API_BASE}/apps/ocr/capabilities`, { signal, cache: 'no-store' }).then(result => result.ok ? result.json() : null).catch(() => null);
             const response = await apiFetch(`${API_BASE}/settings`, { signal, cache: 'no-store' });
             const data = await response.json(); if (!response.ok) throw new Error(data.error || '应用服务配置读取失败，请重试。');
             if (!current()) return;
             settings = {};
             byId('application-services-loading')?.remove();
             renderFromSettings(data);
-            const status = await engines;
-            if (current() && status?.engines && settings.ocrConfig?.serviceUrl === data.ocrConfig?.serviceUrl) renderFromSettings({ ocrEngineStatus: status.engines });
+            const status = await capabilities;
+            const engine = status?.capabilities?.engine;
+            const vl = status?.capabilities?.modes?.document_vl || null;
+            if (current() && engine && settings.ocrConfig?.serviceUrl === data.ocrConfig?.serviceUrl) {
+                renderFromSettings({ ocrEngineStatus: { http: engine }, ocrVlStatus: vl });
+            }
         } catch (error) { if (!signal.aborted && current()) throw error; }
     }
     window.Pivot.exposeModule('settings.applicationServices', { load, leave, renderFromSettings, saveOcrSettings });

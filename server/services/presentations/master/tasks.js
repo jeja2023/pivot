@@ -424,9 +424,8 @@ async function resume(user, id, input = {}) {
     state.inspectionRepairAttempts = 0;
     delete state.inspectionRepairPending;
     delete state.inspectionDiagnostic;
-    // 首张制稿续跑及模型连接问题优先发送当前证据，旧指引仍可按路径查阅。
-    if (workflow?.phase === 'first_page' && row.error_code && input.revisePlan !== true
-        || ['PPT_MASTER_MODEL_TIMEOUT', 'PPT_MASTER_MODEL_CONNECTION', 'ECONNABORTED', 'ETIMEDOUT'].includes(row.error_code)
+    // 仅在超时、连接断开或上下文超限恢复时优先整理历史，避免普通阶段/工具续跑误清空已读指引与材料。
+    if (['PPT_MASTER_MODEL_TIMEOUT', 'PPT_MASTER_MODEL_CONNECTION', 'PPT_MASTER_UPSTREAM_CONTEXT_LIMIT', 'ECONNABORTED', 'ETIMEDOUT'].includes(row.error_code)
         || row.error_code === 'AI_ENDPOINT_CIRCUIT_OPEN' && /timeout of \d+ms exceeded/i.test(row.error_message || '')) {
         state.focusModelHistory = true;
     }

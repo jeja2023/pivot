@@ -18,13 +18,21 @@ function specDetail(file, message) {
     if (match) return '重复节 ' + match[1];
     match = /^section '([\w-]{1,60})' is missing field '([\w -]{1,60})'$/.exec(message);
     if (match) return match[1] + ' 中的 ' + match[2] + ' 缺失';
-    match = /^section '([\w-]{1,60})' field '([\w -]{1,60})' (must not be empty|has illegal value|does not match)\b.*$/.exec(message);
-    if (match) return match[1] + ' 中的 ' + match[2] + (match[3] === 'must not be empty' ? ' 不能为空' : ' 取值或格式不符合规范');
+    match = /^section '([\w-]{1,60})' field '([\w -]{1,60})' (must not be empty|has illegal value|does not match|must be|cannot be empty|is invalid)\b.*$/.exec(message);
+    if (match) return match[1] + ' 中的 ' + match[2] + (/(?:must not be empty|cannot be empty)/.test(match[3]) ? ' 不能为空' : ' 取值或格式不符合规范');
+    match = /^section '([\w-]{1,60})' (?:contains duplicate|duplicate) field '([\w -]{1,60})'/.exec(message);
+    if (match) return match[1] + ' 中存在重复字段 ' + match[2];
+    match = /^missing required field '([\w -]{1,60})'(?: in section '([\w-]{1,60})')?/.exec(message);
+    if (match) return (match[2] ? match[2] + ' 中的 ' : '') + match[1] + ' 缺失';
     match = /^'Slide[ \t]+(\d{1,4}|NN)\b.*' is missing field '(Audience move|Relationships)'$/.exec(message);
     if (file === 'design_spec.md' && match) return '的 Slide ' + match[1] + ' 缺少 ' + match[2];
     if (message.startsWith('unknown section ')) return '存在未知节标题，请沿用脚手架的标题';
     if (message.startsWith('unsupported preamble line ')) return '节标题前存在不支持的正文行';
     if (/^contains \d+ unresolved placeholder\(s\)/.test(message)) return '仍有未填写的脚手架占位符';
+    if (/slide count|page count|slides? mismatch/i.test(message)) return '页数与设计规范或清单不一致';
+    if (/mismatch|does not match|inconsistent/i.test(message)) return '字段取值与项目规范或模板定义不一致';
+    if (/invalid|illegal|unsupported/i.test(message)) return '存在不符合规范的字段取值';
+    if (/missing|required/i.test(message)) return '缺少必填节或字段';
     return '';
 }
 
@@ -43,13 +51,42 @@ function communicationDetail(line) {
     return slides ? 'design_spec.md 的 Slide ' + slides[2].split(', ').slice(0, 10).join('、') + ' 缺少 ' + slides[1] : '';
 }
 
+function generalSpecDetail(line) {
+    const cleaned = String(line || '').replace(/^\s*-\s*/, '').trim();
+    if (!cleaned) return '';
+    const fileMatch = /\b(spec_lock\.md|design_spec\.md)\b/i.exec(cleaned);
+    const file = fileMatch ? fileMatch[1].toLowerCase() : '';
+    const section = /(?:##\s*|section\s+['"`]?)([a-z0-9_-]{1,60})/i.exec(cleaned)?.[1] || '';
+    const field = /(?:field|key|line)\s+['"`]?([a-z0-9_ -]{1,60})['"`]?/i.exec(cleaned)?.[1]?.trim() || '';
+    const prefix = file || '规范文件';
+    if (/placeholder|TODO|TBD|unresolved/i.test(cleaned)) return `${prefix} 仍有未替换的占位符`;
+    if (/slide count|page count|number of slides/i.test(cleaned)) return `${prefix} 页数定义不一致`;
+    if (/missing|required|not found/i.test(cleaned)) {
+        if (section && field) return `${prefix} 的 ${section} 缺少 ${field}`;
+        if (section) return `${prefix} 缺少 ${section} 节或必填项`;
+        if (field) return `${prefix} 缺少必填字段 ${field}`;
+        return `${prefix} 缺少必填节或字段`;
+    }
+    if (/mismatch|inconsistent|does not match|conflict/i.test(cleaned)) {
+        return section ? `${prefix} 的 ${section} 与设计规范或模板不一致` : `${prefix} 与设计规范或模板不一致`;
+    }
+    if (/invalid|illegal|unknown|unsupported|malformed/i.test(cleaned)) {
+        if (section && field) return `${prefix} 的 ${section}.${field} 取值或格式无效`;
+        if (section) return `${prefix} 的 ${section} 格式或取值无效`;
+        return `${prefix} 存在格式或取值无效的字段`;
+    }
+    return '';
+}
+
 function projectValidationDetails(result) {
     if (!Number.isInteger(result?.exitCode) || result.exitCode === 0) return [];
     const details = new Set();
     for (const line of projectErrorBlock(result.stdout).slice(0, 10000).split(/\r?\n/)) {
         const schema = /^\s*-\s+(design_spec\.md|spec_lock\.md) schema: (.+)$/.exec(line);
         const communication = /^\s*-\s+Communication trace: (.+)$/.exec(line);
-        const detail = schema ? specDetail(schema[1], schema[2]) : communication && communicationDetail(communication[1]);
+        const detail = schema ? specDetail(schema[1], schema[2])
+            : communication ? communicationDetail(communication[1])
+                : /^\s*-\s+/.test(line) ? generalSpecDetail(line) : '';
         // 仅输出已识别的规范位置与错误类型，工具原文可能带任务正文或业务值。
         if (detail) details.add(schema ? schema[1] + ' ' + detail : detail);
         if (details.size >= 8) break;

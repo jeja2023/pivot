@@ -77,6 +77,9 @@
         async function renderVlPreview(target, page) {
             if (!target) return;
             const markdown = page?.result?.markdown;
+            const hasError = Boolean(!markdown && page?.result?.errorMessage);
+            target.classList.toggle('is-error', hasError);
+            target.classList.toggle('is-empty', Boolean(!markdown && !hasError));
             if (!markdown) {
                 target.textContent = page?.result?.errorMessage || (page?.text ? '本页只有纯文本，请在下方核对。' : '本页暂无排版结果。');
                 return;
@@ -99,6 +102,7 @@
                 safeHtml.setHtml(target, safeHtml.sanitizeHtml(rendered, options), options);
                 if (page.alignmentStatus === 'unaligned') {
                     const note = document.createElement('p');
+                    note.className = 'ocr-vl-draft-note';
                     note.textContent = '此排版来自模型初稿。Markdown 导出将使用已保存的修订文本。';
                     target.prepend(note);
                 }

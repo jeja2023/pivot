@@ -552,3 +552,156 @@ test('显式关闭 DeepSeek 官方端点的思考同时覆盖两种协议', () =
     assert.deepEqual(responsesRequest(model, [{ role: 'user', content: '合成验收' }], [], options).data.reasoning, { effort: 'none' });
     assert.equal(applyAgentThinkingControls({}, { ...model, url: 'https://example.invalid/v1' }, options).thinking, undefined);
 });
+
+test('首张 SVG 预检失败回显缺失清单原文，阶段指引和恢复提示常驻目标页清单', () => {
+    const { authoringPageGuidance } = require(directory + 'authoring-pages');
+    const { reviewRecoveryGuidance } = require(directory + 'review-plan');
+    const state = {
+        managedProject: 'report',
+        request: { operation: 'generate', profile: 'default', draftFirst: true },
+        engine: { tools: ['check_svg'], checklistDisplayEquivalence: 1, checklistGroupedValues: 1 },
+        review: { approvals: { design: { plan: {
+            project: 'report',
+            pages: [{ title: '现实起点', values: [{ text: '数据待核对（第 1 项）' }] }]
+        } } } },
+        usageDiagnostics: [{ turnSummary: { actions: [{ action: 'write', pageCheck: { kind: 'source_content', page: 1 } }] } }]
+    };
+    const guidance = authoringPageGuidance(state);
+    assert.match(guidance, /当前待写第 1 页已登记清单原文/);
+    assert.match(guidance, /现实起点/);
+    assert.match(guidance, /数据待核对（第 1 项）/);
+    assert.throws(() => requirePageSource(state, {
+        action: 'write', path: 'report/svg_output/slide_01.svg',
+        text: '<svg xmlns="http://www.w3.org/2000/svg"><text>现实起点</text><text>未对齐正文</text></svg>'
+    }), failure => {
+        assert.match(failure.message, /数据待核对（第 1 项）/);
+        assert.match(failure.publicMessage, /第 1 页缺少清单中的第 1 项正文/);
+        assert.doesNotMatch(failure.publicMessage, /缺失的精确原文/);
+        return true;
+    });
+    for (const code of ['PPT_MASTER_TOOL_REPEATED_FAILURE', 'PPT_MASTER_PHASE_LIMIT']) {
+        const recovery = reviewRecoveryGuidance(state, code, '失败');
+        assert.match(recovery, /第 1 页已登记清单原文/);
+        assert.match(recovery, /数据待核对（第 1 项）/);
+    }
+});
+
+test('演讲稿引文兼容 Markdown 与中文引号、非数字定性项不误降级、数字错引提供原文摘录且结构标题不被误伤', async () => {
+    const { initializeReview } = require(directory + 'review-plan');
+    const material = 'inputs/material-1.md';
+    const raw = [
+        '### 一、建设成效',
+        '通过“一次采集、一库汇聚”，累计服务**320万人次**，治理效率提升**35%**。',
+        '下一步形成“一本账”管理体系，落实三项核心机制。'
+    ].join('\n');
+    const state = {
+        request: { operation: 'generate', profile: 'default', draftFirst: true, pageCount: 2, inputFiles: [{ path: material, kind: 'text' }] }
+    };
+    initializeReview(state);
+    const read = async () => raw;
+    const accepted = await normalizeStage({
+        stage: 'design', question: '核对',
+        plan: {
+            project: 'report', summary: '演讲汇报',
+            pages: [
+                {
+                    title: '建设成效：治理效率提升35%',
+                    values: [
+                        { text: '累计服务320万人次', source: { path: material, quote: '通过"一次采集、一库汇聚"，累计服务320万人次，治理效率提升35%。' } },
+                        { text: '治理效率提升35%', source: { path: material, quote: '累计服务320万人次，治理效率提升35%。' } },
+                        { text: '一次采集与多维比对闭环处置', source: { path: material, quote: '口语化概括未逐字连续出现' } }
+                    ]
+                },
+                {
+                    title: '实战机制：三项核心机制形成“一本账”',
+                    values: []
+                }
+            ]
+        }
+    }, state, read);
+    assert.equal(accepted.plan.pages[0].values[0].text, '累计服务320万人次');
+    assert.equal(accepted.plan.pages[0].values[2].text, '一次采集与多维比对闭环处置');
+    assert.equal(accepted.plan.pages[0].values[2].source, undefined);
+    assert.equal(accepted.plan.pages[1].title, '实战机制：三项核心机制形成“一本账”');
+    await assert.rejects(normalizeStage({
+        stage: 'design', question: '核对',
+        plan: {
+            project: 'report', summary: '错数核查',
+            pages: [
+                { title: '建设成效', values: [{ text: '累计服务320万人次', source: { path: material, quote: '累计服务达到320万人次' } }] },
+                { title: '下一步', values: [] }
+            ]
+        }
+    }, state, read), failure => {
+        assert.equal(failure.citationIssues.length, 1);
+        assert.match(failure.citationIssues[0].excerpt || '', /320万人次/);
+        return true;
+    });
+});
+
+test('大窗口规范校验失败不折叠流程指引，非超时首张续跑不触发失忆归档且保留已校验状态', async t => {
+    const fs = require('node:fs');
+    const path = require('node:path');
+    const { phaseMessages } = require(directory + 'phase-context');
+    const tasks = require(directory + 'tasks');
+    const repo = require('../server/repositories/presentation-master-tasks');
+    const taskStore = require('../server/services/tool-tasks');
+    const generatePath = path.join(__dirname, '../docker/ppt-master/skill/workflows/generate-pptx.md');
+    const guideText = fs.existsSync(generatePath) ? fs.readFileSync(generatePath, 'utf8').replace(/\r\n/g, '\n') : '默认制稿指引正文'.repeat(100);
+    const state = {
+        bootstrapped: true, managedProject: 'report', steps: 10, usedTokens: 50000, workflowPhaseFrom: 2,
+        request: { operation: 'generate', profile: 'default', draftFirst: true, modelId: '1', maxSteps: 80, tokenBudget: 0, inputFiles: [] },
+        review: { approvals: { design: { plan: { project: 'report', pages: [{ title: '首页', values: [] }] } } } },
+        projectPreparation: { files: { 'design_spec.md': 'a'.repeat(64), 'spec_lock.md': 'b'.repeat(64) },
+            validation: { signature: 'a'.repeat(64) + ':' + 'b'.repeat(64), exitCode: 1 } },
+        messages: [
+            { role: 'system', content: '宿主规则' },
+            { role: 'user', content: JSON.stringify({ runtimeDocument: 'workflows/generate-pptx.md', text: guideText, offset: 0, nextOffset: null }) }
+        ]
+    };
+    let sent;
+    await runModelTurn({ id: 1 }, 'case', state, { context_window_tokens: 256000, max_tokens: 12000 }, hooks, {
+        callModel: async (_model, messages) => { sent = messages; return '{}'; }
+    });
+    assert.equal(JSON.parse(sent[1].content).text !== undefined, true, '大窗口下校验失败不应折叠主流程指引');
+    state.projectPreparation.validation.exitCode = 0;
+    const resumedMessages = [...state.messages, { role: 'user', content: '宿主中断后从已保存检查点继续。沿用已确认写入的回执。' }];
+    assert.equal(phaseMessages(resumedMessages, { ...state, messages: resumedMessages }).phase, 'validated_project');
+    assert.match(workflowGuidance(state), /立即写入第 1 页源稿/);
+
+    const checkpoint = { ...state, runtimeImage: '镜像', workflowProgress: { phase: 'first_page', calls: 16 } };
+    const row = { status: 'failed', error_code: 'PPT_MASTER_PHASE_LIMIT', error_message: '达到阶段上限', result_json: { state: checkpoint } };
+    t.mock.method(runtime, 'identity', async () => '镜像');
+    t.mock.method(repo, 'read', async (_user, id) => ({ id, ...row }));
+    t.mock.method(repo, 'admit', async (_user, accept) => accept());
+    t.mock.method(repo, 'resume', async (_user, id, saved) => { row.status = 'working'; row.result_json.state = JSON.parse(JSON.stringify(saved)); return { id }; });
+    t.mock.method(repo, 'claim', async () => null);
+    t.mock.method(taskStore, 'getForUser', async () => ({ status: row.status }));
+    await tasks.resume({ id: 1 }, 'phase-limit-resume');
+    await new Promise(setImmediate);
+    assert.equal(row.result_json.state.focusModelHistory, undefined, '非超时阶段上限续跑不应强制失忆归档');
+});
+
+test('执行锁非固定 schema 报错也能解析具体脱敏诊断，连续 4 轮只读即触发推进引导', () => {
+    const { projectValidationDetails } = require(directory + 'project-validation-diagnostics');
+    const result = {
+        exitCode: 1,
+        stdout: [
+            '[ERROR]',
+            '  - spec_lock.md slide count mismatch with design_spec.md (expected 8, found 7)',
+            '  - spec_lock.md ## typography is missing field font_family',
+            '  - spec_lock.md contains unresolved TODO placeholder in palette'
+        ].join('\n')
+    };
+    const details = projectValidationDetails(result);
+    assert.equal(details.length, 3);
+    assert.match(details.join('；'), /页数定义不一致/);
+    assert.match(details.join('；'), /typography/);
+    assert.match(details.join('；'), /占位符/);
+    const progress = createInspectionProgress([]);
+    for (let i = 1; i <= 4; i++) {
+        progress.evaluate([{ action: 'read_runtime', path: `references/doc-${i}.md` }],
+            [{ action: 'read_runtime', result: { path: `references/doc-${i}.md`, text: '正文', offset: 0, nextOffset: null } }]);
+    }
+    assert.match(progress.guidance(), /停止逐轮单篇通读参考文档/);
+});

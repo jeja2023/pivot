@@ -275,3 +275,63 @@ test('OCR 工作区状态筛选与刷新按钮位于右侧数据表格上方且�
         await browser.close();
     }
 });
+
+test('非 admin 管理员在应用服务页查看 OCR 服务时通过 capabilities 展示绿色可用状态且保持脱敏', { timeout: 60000 }, async () => {
+    const browser = await chromium.launch({ headless: true });
+    try {
+        const page = await browser.newPage();
+        page.setDefaultTimeout(5000);
+        const pageErrors = [];
+        page.on('pageerror', error => pageErrors.push(error.message));
+        await page.setContent('<style>.hidden{display:none!important}</style><main id="admin-container"><section id="tab-content-app-services"><button id="application-services-refresh" type="button">刷新</button><div id="application-services-body"></div></section></main>');
+        await page.evaluate(() => {
+            window.API_BASE = '/api';
+            window.isSuperAdminUser = () => false;
+            window.showToast = () => {};
+            window.fetchedUrls = [];
+            window.apiFetch = async url => {
+                window.fetchedUrls.push(url);
+                if (url === '/api/settings') {
+                    return new Response(JSON.stringify({
+                        ocrConfig: { engine: 'http', serviceUrl: '********', configured: true, vlConfigured: true }
+                    }), { status: 200 });
+                }
+                if (url === '/api/apps/ocr/capabilities') {
+                    return new Response(JSON.stringify({
+                        capabilities: {
+                            engine: { id: 'http', available: true, status: 'ok' },
+                            modes: { document_vl: { configured: true, available: true } }
+                        }
+                    }), { status: 200 });
+                }
+                return new Response(JSON.stringify({ error: 'forbidden' }), { status: 403 });
+            };
+        });
+        for (const asset of ['chat/pivot-core.js', 'common/vendor/purify.min.js', 'chat/safe-html.js', 'chat/application-services-settings.js']) {
+            await page.addScriptTag({ path: path.join(root, 'client', asset) });
+        }
+        await page.evaluate(async () => {
+            window.escapeHtml = window.Pivot.html.escapeHtml;
+            window.Pivot.legacy.currentUser = { id: 2, username: 'ops_admin', role: 'admin' };
+            await window.Pivot.moduleApi('settings.applicationServices').load();
+        });
+        const card = page.locator('[data-application-service="ocr"] .retrieval-model-service-card');
+        const vlCard = card.locator('[data-ocr-vl-card]');
+        await expect(card).toHaveClass(/is-ready/);
+        await expect(card.locator('[data-ocr-status-text]')).toHaveText('服务可用');
+        await expect(vlCard).toHaveClass(/is-ready/);
+        await expect(vlCard.locator('[data-ocr-vl-badge]')).toHaveText('可用');
+        await expect(vlCard.locator('[data-ocr-vl-status-text]')).toHaveText('文档解析（VL）可用');
+        await expect(card).toContainText('********');
+        await expect(card).toContainText('由系统admin账号统一维护');
+        await expect(card.locator('[data-retrieval-model-config-open="ocr"]')).toHaveCount(0);
+        await expect(card.locator('[data-retrieval-model-test="ocr-vl"]')).toHaveCount(0);
+        const urls = await page.evaluate(() => window.fetchedUrls);
+        assert.ok(urls.includes('/api/apps/ocr/capabilities'));
+        assert.ok(!urls.includes('/api/apps/ocr/engines'));
+        assert.deepEqual(pageErrors, []);
+        await page.close();
+    } finally {
+        await browser.close();
+    }
+});

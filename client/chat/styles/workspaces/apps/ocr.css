@@ -146,11 +146,11 @@
     text-overflow: ellipsis;
 }
 
-.doc-tool-sidebar .doc-tool-actions > button:only-child {
+.doc-tool-sidebar .doc-tool-actions>button:only-child {
     grid-column: 1 / -1;
 }
 
-.doc-tool-sidebar #ocr-upload-form .doc-tool-actions:has(> button:nth-child(3):last-child) > #ocr-submit-btn {
+.doc-tool-sidebar #ocr-upload-form .doc-tool-actions:has(> button:nth-child(3):last-child)>#ocr-submit-btn {
     grid-column: 1 / -1;
 }
 
@@ -177,7 +177,7 @@
     display: inline-block;
 }
 
-.ocr-action-menu > summary {
+.ocr-action-menu>summary {
     display: inline-flex;
     align-items: center;
     gap: 6px;
@@ -186,7 +186,7 @@
     user-select: none;
 }
 
-.ocr-action-menu > summary::-webkit-details-marker {
+.ocr-action-menu>summary::-webkit-details-marker {
     display: none;
 }
 
@@ -209,7 +209,7 @@
 }
 
 .ocr-action-menu-summary.btn-secondary:hover,
-.ocr-action-menu[open] > .ocr-action-menu-summary.btn-secondary {
+.ocr-action-menu[open]>.ocr-action-menu-summary.btn-secondary {
     border-color: color-mix(in srgb, var(--primary) 50%, var(--border));
     background: color-mix(in srgb, var(--primary) 6%, var(--surface));
     color: var(--primary);
@@ -246,6 +246,7 @@
         opacity: 0;
         transform: translateY(-4px);
     }
+
     to {
         opacity: 1;
         transform: translateY(0);
@@ -617,8 +618,8 @@
     background: rgba(248, 250, 252, 0.78);
 }
 
-.ocr-detail-head > div:first-child,
-.pdf-detail-head > div:first-child {
+.ocr-detail-head>div:first-child,
+.pdf-detail-head>div:first-child {
     min-width: 0;
     display: flex;
     align-items: center;
@@ -819,24 +820,107 @@
 .ocr-vl-preview {
     flex: 0 0 auto;
     min-width: 0;
-    max-height: 60vh;
+    min-height: 84px;
+    max-height: 46vh;
     overflow: auto;
-    padding: 10px;
+    padding: 12px 14px;
     border: 1px solid var(--border);
     border-radius: var(--radius-sm);
     background: var(--surface);
     color: var(--text-main);
-    line-height: 1.6;
+    font-size: 0.82rem;
+    line-height: 1.65;
     overflow-wrap: anywhere;
 }
 
+.ocr-vl-preview.is-error {
+    border-color: color-mix(in srgb, var(--danger, #dc2626) 45%, var(--border));
+    background: color-mix(in srgb, var(--danger, #dc2626) 6%, var(--surface));
+    color: var(--danger, #dc2626);
+    font-size: 0.78rem;
+}
+
+.ocr-vl-preview.is-empty {
+    color: var(--text-muted);
+    font-size: 0.78rem;
+}
+
+.ocr-vl-draft-note {
+    margin: 0 0 10px;
+    padding: 6px 9px;
+    border-left: 3px solid var(--warning);
+    border-radius: 4px;
+    background: color-mix(in srgb, var(--warning) 10%, var(--surface));
+    color: var(--text-main);
+    font-size: 0.74rem;
+    line-height: 1.45;
+}
+
+.ocr-vl-preview> :first-child {
+    margin-top: 0;
+}
+
+.ocr-vl-preview> :last-child {
+    margin-bottom: 0;
+}
+
+.ocr-vl-preview :is(h1, h2, h3, h4, h5, h6) {
+    margin: 12px 0 6px;
+    color: var(--text-main);
+    font-weight: 700;
+    line-height: 1.35;
+}
+
+.ocr-vl-preview h1 {
+    font-size: 1.05rem;
+}
+
+.ocr-vl-preview h2 {
+    font-size: 0.96rem;
+}
+
+.ocr-vl-preview h3 {
+    font-size: 0.88rem;
+}
+
+.ocr-vl-preview :is(h4, h5, h6) {
+    font-size: 0.82rem;
+}
+
+.ocr-vl-preview p {
+    margin: 0 0 8px;
+}
+
+.ocr-vl-preview :is(ul, ol) {
+    margin: 0 0 8px;
+    padding-left: 18px;
+}
+
+.ocr-vl-preview blockquote {
+    margin: 8px 0;
+    padding: 4px 10px;
+    border-left: 3px solid var(--border);
+    color: var(--text-muted);
+}
+
 .ocr-vl-preview table {
+    width: 100%;
+    margin: 8px 0;
     border-collapse: collapse;
+    font-size: 0.78rem;
+    line-height: 1.5;
+}
+
+.ocr-vl-preview th {
+    background: var(--bg-side, #f8fafc);
+    font-weight: 700;
+    text-align: left;
 }
 
 .ocr-vl-preview :is(td, th) {
-    padding: 4px 8px;
+    padding: 5px 8px;
     border: 1px solid var(--border);
+    vertical-align: top;
 }
 
 .ocr-review-textarea {
@@ -1310,6 +1394,7 @@
     width: min(1500px, calc(100vw - 28px));
     height: min(860px, calc(100vh - 28px));
 }
+
 .doc-tool-modal-body.ocr-detail {
     flex: 1;
     min-height: 0;
@@ -1325,6 +1410,7 @@
     overflow: hidden;
     text-overflow: ellipsis;
 }
+
 @media (max-width: 1180px) {
     .doc-tool-layout {
         grid-template-columns: 1fr;

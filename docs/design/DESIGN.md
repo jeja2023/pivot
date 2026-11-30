@@ -3,10 +3,12 @@
 ## Source of truth
 
 - Status: Active
-- Last refreshed: 2026-11-22
-- Release baseline: v0.7.198（源码，制品以各自构建版本为准）
+- Last refreshed: 2026-11-30
+- Release baseline: v0.7.200（源码，制品以各自构建版本为准）
 - Primary product surfaces: 会话、应用、任务、自动化、知识库、工具库、设置、项目空间、桌面客户端
 - Evidence reviewed:
+  - PPT Master 首张 SVG 预检失败回显缺失清单原文并常驻注入待写页清单，大窗口校验失败与非超时续跑不再误折叠或清空已读指引，引文核验兼容 Markdown 与弯引号并区分纯定性条目，补齐执行锁脱敏诊断与 4 轮连续只读推进提醒。 [v0.7.200 发布说明](../releases/v0.7.200-PPTMaster模板制作死锁与引文续跑修复.md)
+  - 应用服务页通过受控脱敏的 `/api/apps/ocr/capabilities` 为系统 `admin` 与其他管理员一致展示 OCR 及独立 VL 分区状态；VL 识别失败归因至 `OCR_VL_SERVICE_URL` 并保留任务级错误，OCR 工作台排版预览区补齐结构化排版与错误态样式。 [v0.7.199 发布说明](../releases/v0.7.199-OCR与VL服务状态展示及诊断修复.md)
   - PPT Master 从当前导出回执直接核验交付，分批登记密集清单，记录绑定原图摘要的用户转录。规范校验接收执行器返回的真实摘要。同地址轮换密钥后核验原工作区。标准制作可经确认对缺图待补页改用正文。 [v0.7.198 发布说明](../releases/v0.7.198-PPTMaster交付与离线续跑修复.md)
   - PPT Master 的末步导出直接进入宿主交付，项目校验按错误集合判断进展，动作支持多项局部纠正，装饰图片不占视觉读取轮次。扩展清单、模板复核与可选源包交付均有独立执行器能力门禁。 [v0.7.197 发布说明](../releases/v0.7.197-PPTMaster校验与离线制作优化.md)
   - 文字识别支持按任务选择文档解析（VL）、逐页预览及版本化 Markdown 导出。应用服务分别保存和测试两个 OCR 地址；监控资源指标随卡片宽度排列。 [v0.7.196 发布说明](../releases/v0.7.196-VL文档解析与监控布局优化.md)
