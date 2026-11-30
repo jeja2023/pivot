@@ -720,25 +720,15 @@ async function saveEmbeddingSettings(requestedSection = 'embedding') {
     }
 };
 function updateRetrievalCardStatus(serviceKey, isReady, statusText = '') {
-    if (serviceKey === 'ocr-vl') {
-        const vlRow = document.querySelector('[data-ocr-vl-card]');
-        if (!vlRow) return;
-        vlRow.classList.toggle('is-ready', isReady);
-        vlRow.classList.toggle('is-warning', !isReady);
-        const badge = vlRow.querySelector('[data-ocr-vl-badge]');
-        if (badge) badge.textContent = isReady ? '可用' : '未就绪';
-        const statusSmall = vlRow.querySelector('[data-ocr-vl-status-text]');
-        if (statusSmall && statusText) {
-            statusSmall.textContent = statusText;
-            statusSmall.title = statusText;
-        }
+    if (serviceKey === 'ocr' || serviceKey === 'ocr-vl') {
+        window.Pivot.moduleApi('settings.applicationServices', {}).updateOcrCardStatus?.(serviceKey === 'ocr-vl', isReady, statusText);
         return;
     }
     const card = document.querySelector(`[data-retrieval-model-test="${serviceKey}"]`)?.closest('.retrieval-model-service-card');
     if (!card) return;
     card.classList.toggle('is-ready', isReady);
     card.classList.toggle('is-warning', !isReady);
-    const statusSmall = card.querySelector('[data-ocr-status-text]') || card.querySelector('small');
+    const statusSmall = card.querySelector('small');
     if (statusSmall && statusText) {
         statusSmall.textContent = statusText;
         statusSmall.title = statusText;

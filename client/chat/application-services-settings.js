@@ -122,5 +122,30 @@
             }
         } catch (error) { if (!signal.aborted && current()) throw error; }
     }
-    window.Pivot.exposeModule('settings.applicationServices', { load, leave, renderFromSettings, saveOcrSettings });
+    function updateOcrCardStatus(documentVl, isReady, statusText = '') {
+        if (documentVl) {
+            const vlRow = document.querySelector('[data-ocr-vl-card]');
+            if (!vlRow) return;
+            vlRow.classList.toggle('is-ready', isReady);
+            vlRow.classList.toggle('is-warning', !isReady);
+            const badge = vlRow.querySelector('[data-ocr-vl-badge]');
+            if (badge) badge.textContent = isReady ? '可用' : '未就绪';
+            const statusSmall = vlRow.querySelector('[data-ocr-vl-status-text]');
+            if (statusSmall && statusText) {
+                statusSmall.textContent = statusText;
+                statusSmall.title = statusText;
+            }
+            return;
+        }
+        const card = document.querySelector('[data-retrieval-model-test="ocr"]')?.closest('.retrieval-model-service-card');
+        if (!card) return;
+        card.classList.toggle('is-ready', isReady);
+        card.classList.toggle('is-warning', !isReady);
+        const statusSmall = card.querySelector('[data-ocr-status-text]') || card.querySelector('small');
+        if (statusSmall && statusText) {
+            statusSmall.textContent = statusText;
+            statusSmall.title = statusText;
+        }
+    }
+    window.Pivot.exposeModule('settings.applicationServices', { load, leave, renderFromSettings, saveOcrSettings, updateOcrCardStatus });
 })();
