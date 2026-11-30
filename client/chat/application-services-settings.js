@@ -13,21 +13,18 @@
         const status = ready === true ? '服务可用' : ready === false ? '服务未就绪，请测试连接或检查运行状态' : '已保存的连接将在识别时使用';
         const vlConfigured = Boolean(ocr.vlServiceUrl || ocr.vlConfigured || vl?.configured);
         const vlReady = vlConfigured && vl && vl.configured ? vl.available === true : null;
-        const vlAddress = manager ? ocr.vlServiceUrl || '未配置服务地址' : vlConfigured ? '********' : '未配置服务地址';
-        const vlBadge = !vlConfigured ? '未配置' : vlReady === true ? '可用' : vlReady === false ? '未就绪' : '已配置';
-        const vlStatus = !vlConfigured
+        const vlLabel = !vlConfigured
             ? '文档解析（VL）未配置'
             : vlReady === true
                 ? '文档解析（VL）可用'
                 : vlReady === false
-                    ? '文档解析（VL）未就绪，请测试连接或检查运行状态'
+                    ? '文档解析（VL）未就绪'
                     : '文档解析（VL）已配置';
+        const vlDetail = manager && ocr.vlServiceUrl ? `${vlLabel} · ${ocr.vlServiceUrl}` : vlLabel;
         return `<article class="retrieval-model-service-card ${ready === true ? 'is-ready' : ready === false ? 'is-warning' : ''}">
             <strong>OCR识别服务</strong><span title="${escapeHtml(address)}">${escapeHtml(address)}</span><small data-ocr-status-text title="${escapeHtml(status)}">${escapeHtml(status)}</small>
-            <div class="ocr-vl-service-row ${vlReady === true ? 'is-ready' : vlReady === false ? 'is-warning' : ''}" data-ocr-vl-card>
-                <div class="ocr-vl-service-head"><strong>文档解析（VL）</strong><em class="ocr-vl-status-badge" data-ocr-vl-badge>${escapeHtml(vlBadge)}</em></div>
-                <span title="${escapeHtml(vlAddress)}">${escapeHtml(vlAddress)}</span>
-                <small data-ocr-vl-status-text title="${escapeHtml(vlStatus)}">${escapeHtml(vlStatus)}</small>
+            <div class="ocr-vl-inline-row ${vlReady === true ? 'is-ready' : vlReady === false ? 'is-warning' : ''}" data-ocr-vl-card>
+                <span class="ocr-vl-dot" aria-hidden="true"></span><small data-ocr-vl-status-text title="${escapeHtml(vlDetail)}">${escapeHtml(vlDetail)}</small>
             </div>
             <div class="retrieval-model-service-actions">${manager ? `<button class="btn-secondary" type="button" data-retrieval-model-test="ocr">测试</button>${vlConfigured ? '<button class="btn-secondary" type="button" data-retrieval-model-test="ocr-vl">测试 VL</button>' : ''}<button class="btn-secondary" type="button" data-retrieval-model-config-open="ocr">配置</button>` : '<small>由系统admin账号统一维护</small>'}</div></article>`;
     }
@@ -128,12 +125,12 @@
             if (!vlRow) return;
             vlRow.classList.toggle('is-ready', isReady);
             vlRow.classList.toggle('is-warning', !isReady);
-            const badge = vlRow.querySelector('[data-ocr-vl-badge]');
-            if (badge) badge.textContent = isReady ? '可用' : '未就绪';
             const statusSmall = vlRow.querySelector('[data-ocr-vl-status-text]');
             if (statusSmall && statusText) {
-                statusSmall.textContent = statusText;
-                statusSmall.title = statusText;
+                const detail = isSuperAdminUser() && settings.ocrConfig?.vlServiceUrl
+                    ? `${statusText} · ${settings.ocrConfig.vlServiceUrl}` : statusText;
+                statusSmall.textContent = detail;
+                statusSmall.title = detail;
             }
             return;
         }

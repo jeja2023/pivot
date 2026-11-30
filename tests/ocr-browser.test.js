@@ -320,7 +320,6 @@ test('非 admin 管理员在应用服务页查看 OCR 服务时通过 capabiliti
         await expect(card).toHaveClass(/is-ready/);
         await expect(card.locator('[data-ocr-status-text]')).toHaveText('服务可用');
         await expect(vlCard).toHaveClass(/is-ready/);
-        await expect(vlCard.locator('[data-ocr-vl-badge]')).toHaveText('可用');
         await expect(vlCard.locator('[data-ocr-vl-status-text]')).toHaveText('文档解析（VL）可用');
         await expect(card).toContainText('********');
         await expect(card).toContainText('由系统admin账号统一维护');

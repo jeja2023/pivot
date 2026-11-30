@@ -262,57 +262,52 @@
 .retrieval-model-service-card.is-ready { border-color: var(--success); }
 .retrieval-model-service-card.is-warning { border-color: var(--warning); }
 .retrieval-model-service-card.is-loading { color: var(--text-muted); text-align: left; }
-.settings-service-entry { min-width: 0; flex: 1 1 280px; }
+.settings-service-entry {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    flex: 1 1 280px;
+}
 .settings-service-entry h4 { margin: 0 0 6px; }
 .settings-service-entry > .model-modal-desc { margin: 0 0 12px; }
-.settings-service-entry .retrieval-model-service-card { width: 100%; box-sizing: border-box; }
-.ocr-vl-service-row {
-    display: grid;
-    gap: 3px;
-    margin-top: 6px;
-    padding: 8px 10px;
-    border: 1px solid var(--border);
-    border-radius: 6px;
-    background: var(--bg-side, #f8fafc);
-    min-width: 0;
+.settings-service-entry .retrieval-model-service-card {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    width: 100%;
+    flex: 1 1 auto;
+    box-sizing: border-box;
 }
-.ocr-vl-service-row.is-ready {
-    border-color: var(--success);
-    background: color-mix(in srgb, var(--success) 6%, var(--bg-primary, #fff));
+.settings-service-entry .retrieval-model-service-actions {
+    margin-top: auto;
+    padding-top: 8px;
 }
-.ocr-vl-service-row.is-warning {
-    border-color: var(--warning);
-    background: color-mix(in srgb, var(--warning) 7%, var(--bg-primary, #fff));
-}
-.ocr-vl-service-head {
+.ocr-vl-inline-row {
     display: flex;
     align-items: center;
-    justify-content: space-between;
-    gap: 8px;
+    gap: 6px;
     min-width: 0;
 }
-.ocr-vl-service-head strong {
-    font-size: 0.75rem;
-}
-.ocr-vl-status-badge {
-    flex: 0 0 auto;
-    padding: 1px 6px;
-    border-radius: 999px;
-    border: 1px solid var(--border);
-    background: var(--bg-primary, #fff);
+.ocr-vl-inline-row small {
+    min-width: 0;
+    flex: 1 1 auto;
     color: var(--text-muted);
-    font-style: normal;
-    font-size: 0.68rem;
-    font-weight: 600;
-    line-height: 1.4;
 }
-.ocr-vl-service-row.is-ready .ocr-vl-status-badge {
-    border-color: color-mix(in srgb, var(--success) 45%, var(--border));
-    color: var(--success);
+.ocr-vl-dot {
+    width: 6px;
+    height: 6px;
+    flex: 0 0 6px;
+    border-radius: 50%;
+    background: var(--text-muted);
+    opacity: 0.55;
 }
-.ocr-vl-service-row.is-warning .ocr-vl-status-badge {
-    border-color: color-mix(in srgb, var(--warning) 45%, var(--border));
-    color: var(--warning);
+.ocr-vl-inline-row.is-ready .ocr-vl-dot {
+    background: var(--success);
+    opacity: 1;
+}
+.ocr-vl-inline-row.is-warning .ocr-vl-dot {
+    background: var(--warning);
+    opacity: 1;
 }
 
 .retrieval-model-service-config {
