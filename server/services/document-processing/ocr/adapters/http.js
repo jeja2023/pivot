@@ -67,18 +67,34 @@ function getHealthTimeoutMs() {
     return Math.min(Math.max(Number.isFinite(value) ? value : 3000, 1000), 30000);
 }
 
+function firstLine(value) {
+    return String(value ?? '')
+        .split(/\r?\n/)
+        .map(line => line.trim())
+        .find(Boolean)
+        ?.slice(0, 500) || '';
+}
+
 function normalizeHttpError(error, serviceUrl = '') {
+    const status = Number(error?.response?.status);
+    const statusPrefix = Number.isInteger(status) && status >= 400 ? `HTTP ${status}` : '';
     const data = error?.response?.data;
-    if (typeof data === 'string' && data.trim()) return data.trim();
+    if (typeof data === 'string' && firstLine(data)) return firstLine(data);
     if (data?.detail) {
-        if (typeof data.detail === 'string') return data.detail;
-        if (data.detail?.error) return String(data.detail.error);
-        return JSON.stringify(data.detail).slice(0, 500);
+        const detail = typeof data.detail === 'string'
+            ? firstLine(data.detail)
+            : firstLine(data.detail?.error || data.detail?.message || JSON.stringify(data.detail));
+        if (detail) return detail;
     }
-    if (data?.error) return String(data.error);
+    const bodyMessage = firstLine(data?.error || data?.message);
+    if (bodyMessage) return bodyMessage;
     if (error?.code === 'ECONNREFUSED') return serviceUrl ? `外部 OCR 服务连接失败：${serviceUrl}` : '外部 OCR 服务连接失败';
     if (error?.code === 'ETIMEDOUT' || error?.code === 'ECONNABORTED') return '外部 OCR 服务请求超时';
-    return String(error?.message || '外部 OCR 服务调用失败').split('\n')[0].slice(0, 500);
+    if (statusPrefix) return `${statusPrefix}（外部 OCR 服务返回异常响应）`;
+    const aggregate = Array.isArray(error?.errors) ? firstLine(error.errors.map(item => item?.message || item?.code).filter(Boolean).join('; ')) : '';
+    const raw = firstLine(error?.message) || aggregate;
+    if (raw) return raw;
+    return error?.code ? `外部 OCR 服务调用失败（${error.code}）` : '外部 OCR 服务调用失败';
 }
 
 function normalizeBlocks(data) {

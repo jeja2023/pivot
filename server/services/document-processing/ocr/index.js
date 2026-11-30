@@ -23,14 +23,21 @@ function engineLabel(engine) {
 }
 
 function sanitizeOcrError(error, engine, options = {}) {
-    const message = String(error?.message || 'OCR 识别失败').split('\n')[0].slice(0, 500);
+    const message = String(error?.message || '')
+        .split(/\r?\n/)
+        .map(line => line.trim())
+        .find(Boolean)
+        ?.slice(0, 500)
+        || (error?.code ? `调用异常（${error.code}）` : 'OCR 识别失败');
     if (options.ocrMode === OCR_MODES.VL) {
         const safe = new Error(`文档解析（VL）服务识别失败：${message}。请检查 VL 服务是否已部署，并确认 OCR_VL_SERVICE_URL 配置正确。`);
         safe.code = error?.code || 'OCR_FAILED';
+        if (error?.response?.status) safe.httpStatus = error.response.status;
         return safe;
     }
     const safe = new Error(`${engineLabel(engine)}识别失败：${message}。请检查外部 OCR 服务是否已部署，并确认 OCR_SERVICE_URL 配置正确。`);
     safe.code = error?.code || 'OCR_FAILED';
+    if (error?.response?.status) safe.httpStatus = error.response.status;
     return safe;
 }
 

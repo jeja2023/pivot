@@ -1,6 +1,7 @@
 'use strict';
 
 const { OCR_MODES } = require('./constants');
+const { logger } = require('../../logger');
 
 function createOcrJobProcessor(deps) {
     const {
@@ -82,7 +83,16 @@ function createOcrJobProcessor(deps) {
                 allBlocks.push(...result.blocks);
             } catch (error) {
                 failedPages.push(Number(page.page_number));
-                await updatePageText({ pageId: page.id, text: '', rawText: '', ocrStatus: JOB_STATUSES.FAILED, processingState: JOB_STATUSES.FAILED, confidence: null, result: { errorCode: error.code || 'OCR_PAGE_FAILED', errorMessage: sanitizeErrorMessage(error) }, contentRevision: 1, alignmentStatus: 'unaligned' });
+                const errorMessage = sanitizeErrorMessage(error);
+                logger.warn({
+                    jobId: job.id,
+                    pageNumber: page.page_number,
+                    ocrMode: config.ocrMode || OCR_MODES.TEXT,
+                    errorCode: error.code || 'OCR_PAGE_FAILED',
+                    ...(error.httpStatus ? { httpStatus: error.httpStatus } : {}),
+                    errorMessage
+                }, 'OCR 页面识别失败');
+                await updatePageText({ pageId: page.id, text: '', rawText: '', ocrStatus: JOB_STATUSES.FAILED, processingState: JOB_STATUSES.FAILED, confidence: null, result: { errorCode: error.code || 'OCR_PAGE_FAILED', errorMessage }, contentRevision: 1, alignmentStatus: 'unaligned' });
             }
             await touchProgress(job.id, 35 + Math.floor(((index + 1) / Math.max(pages.length, 1)) * 50), { processedPages: recognizedPages.length, failedPages: failedPages.length }, Number(job.execution_epoch));
         }
