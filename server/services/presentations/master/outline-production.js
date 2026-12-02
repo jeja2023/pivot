@@ -36,7 +36,7 @@ async function driveOutline(user, id, state, hooks, deps = {}) {
         if (result.exitCode !== 0) throw runtime.error(message, code, 422);
         return result;
     };
-    const write = async (path, text) => {
+    const writeProjectFile = async (path, text) => {
         const digest = sha256(text);
         const result = await execute({ action: 'write', path, text });
         if (result.path !== path || result.sha256 !== digest) {
@@ -78,7 +78,7 @@ async function driveOutline(user, id, state, hooks, deps = {}) {
             production.design = designFromSpec(state.templateSpec.text);
             const project = state.managedProject;
             for (const [name, content] of Object.entries(projectFiles(outline, production.design))) {
-                await write(project + '/' + name, content);
+                await writeProjectFile(project + '/' + name, content);
             }
             const validation = await execute({ action: 'run', tool: 'project', args: ['validate', project] });
             if (validation.exitCode !== 0) {
@@ -128,7 +128,7 @@ async function driveOutline(user, id, state, hooks, deps = {}) {
                     throw runtime.error('页面的标题或正文与已确认大纲不一致。', 'PPT_MASTER_PAGE_SOURCE_REVIEW_REQUIRED', 422);
                 }
                 const action = { action: 'write', path: contract.path, text: svg };
-                const result = await write(contract.path, svg);
+                const result = await writeProjectFile(contract.path, svg);
                 page.status = 'written';
                 markMilestone(state, 'firstPageWrite');
                 await report('authoring', `第 ${contract.page} 页已写入，正在核验版式。`);

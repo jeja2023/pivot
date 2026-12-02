@@ -132,7 +132,7 @@ function evidenceDigest(prepared) {
     return sha256(canonicalJson([prepared.title, prepared.pages, prepared.issues, prepared.materials.map(item => item.digest)]));
 }
 
-async function read(user, id, revision, digest) {
+async function readOutlinePlan(user, id, revision, digest) {
     const { tenantId } = await assertTenantContext(user);
     const record = typeof id === 'string' && /^tooltask_[\w-]{32}$/u.test(id) && await repo.read(user, tenantId, id);
     const plan = record?.result_json;
@@ -159,4 +159,4 @@ function standardOutline(plan) {
         purpose: page.purpose, keyPoints: page.points, sourceRefs: page.sourceRefs, layoutHint: page.layoutHint })) };
 }
 
-module.exports = { confirm, read, recent, preview, standardOutline, templateSnapshot, templates };
+module.exports = { confirm, read: readOutlinePlan, recent, preview, standardOutline, templateSnapshot, templates };

@@ -3776,23 +3776,38 @@ body.dark-mode .presentation-create-dialog-title-row .workspace-modal-close:hove
     position: absolute;
     top: calc(100% + 6px);
     left: 0;
-    min-width: 236px;
-    max-width: 290px;
+    min-width: 248px;
+    max-width: 316px;
     padding: 6px;
     border: 1px solid var(--border, rgba(148, 163, 184, 0.22));
-    border-radius: 10px;
+    border-radius: 12px;
     background: var(--bg-main, #ffffff);
     box-shadow: 0 14px 32px var(--shadow-color, rgba(15, 23, 42, 0.12)), 0 2px 6px var(--shadow-color-sm, rgba(15, 23, 42, 0.04));
     z-index: 70;
     display: flex;
     flex-direction: column;
-    gap: 3px;
+    gap: 2px;
     animation: presentationDropdownSlide 0.16s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.presentation-more-create-menu {
+    min-width: 288px;
+    max-width: min(320px, calc(100vw - 24px));
 }
 
 .presentation-dropdown-menu-right {
     left: auto;
     right: 0;
+}
+
+.presentation-dropdown-group-label {
+    padding: 5px 10px 3px;
+    font-size: 0.68rem;
+    font-weight: 650;
+    letter-spacing: 0.02em;
+    line-height: 1.2;
+    color: var(--text-muted, #64748b);
+    user-select: none;
 }
 
 @keyframes presentationDropdownSlide {
@@ -3819,16 +3834,16 @@ body.dark-mode .presentation-create-dialog-title-row .workspace-modal-close:hove
     width: 100% !important;
     height: auto !important;
     min-height: 44px !important;
-    padding: 8px 10px !important;
+    padding: 7px 10px !important;
     border: 0 !important;
     outline: none !important;
-    border-radius: 7px !important;
+    border-radius: 8px !important;
     background: transparent !important;
     box-shadow: none !important;
     color: var(--text-main, #0f172a) !important;
     cursor: pointer !important;
     box-sizing: border-box !important;
-    gap: 12px !important;
+    gap: 10px !important;
     font-family: inherit !important;
     font-size: 0.78rem !important;
     font-weight: normal !important;
@@ -3841,26 +3856,38 @@ body.dark-mode .presentation-create-dialog-title-row .workspace-modal-close:hove
     background: var(--bg-hover, #f1f5f9) !important;
 }
 
-/* 图标固定尺寸容器与居中对齐，彻底消除不同图标宽度的不对齐现象 */
+.presentation-dropdown-item:focus-visible {
+    outline: 2px solid var(--primary, #10a37f) !important;
+    outline-offset: -2px !important;
+    background: var(--bg-hover, #f1f5f9) !important;
+}
+
+/* 图标固定尺寸柔和底框与居中对齐，消除不同图标宽度与视觉重心偏差 */
 .presentation-dropdown-item>svg,
 .presentation-dropdown-icon {
     display: inline-flex !important;
     align-items: center !important;
     justify-content: center !important;
-    width: 20px !important;
-    height: 20px !important;
-    min-width: 20px !important;
-    max-width: 20px !important;
-    flex: 0 0 20px !important;
+    width: 28px !important;
+    height: 28px !important;
+    min-width: 28px !important;
+    max-width: 28px !important;
+    padding: 6px !important;
+    box-sizing: border-box !important;
+    border-radius: 7px !important;
+    background: var(--bg-subtle, #f1f5f9) !important;
+    flex: 0 0 28px !important;
     flex-shrink: 0 !important;
     color: var(--text-muted, #64748b) !important;
-    transition: color 0.14s ease, transform 0.14s ease !important;
+    transition: background 0.14s ease, color 0.14s ease, transform 0.14s ease !important;
     margin: 0 !important;
 }
 
-.presentation-dropdown-item:hover>svg {
+.presentation-dropdown-item:hover>svg,
+.presentation-dropdown-item:focus-visible>svg {
+    background: var(--primary-badge-bg, rgba(16, 163, 127, 0.12)) !important;
     color: var(--primary, #10a37f) !important;
-    transform: scale(1.08);
+    transform: scale(1.03);
 }
 
 /* 文本列绝对左对齐 */
@@ -3877,8 +3904,8 @@ body.dark-mode .presentation-create-dialog-title-row .workspace-modal-close:hove
 }
 
 .presentation-dropdown-text strong {
-    font-size: 0.78rem !important;
-    font-weight: 750 !important;
+    font-size: 0.8rem !important;
+    font-weight: 700 !important;
     color: var(--text-main, #0f172a) !important;
     line-height: 1.3 !important;
     text-align: left !important;
@@ -3886,13 +3913,14 @@ body.dark-mode .presentation-create-dialog-title-row .workspace-modal-close:hove
 }
 
 .presentation-dropdown-text small {
-    font-size: 0.67rem !important;
+    font-size: 0.7rem !important;
     color: var(--text-muted, #64748b) !important;
-    line-height: 1.3 !important;
+    line-height: 1.35 !important;
     text-align: left !important;
     white-space: nowrap !important;
     overflow: hidden !important;
     text-overflow: ellipsis !important;
+    max-width: 100% !important;
     display: block !important;
 }
 
@@ -3927,9 +3955,13 @@ body.dark-mode .presentation-create-dialog-title-row .workspace-modal-close:hove
     color: var(--danger, #dc2626) !important;
 }
 
+.presentation-dropdown-item-danger:hover>svg {
+    background: var(--danger-subtle, #fee2e2) !important;
+}
+
 .presentation-dropdown-divider {
     height: 1px;
-    margin: 4px 6px;
+    margin: 4px 8px;
     background: var(--divider, rgba(148, 163, 184, 0.16));
 }
 
@@ -3954,13 +3986,39 @@ body.dark-mode .presentation-dropdown-item,
 }
 
 body.dark-mode .presentation-dropdown-item:hover,
-.dark-mode .presentation-dropdown-item:hover {
-    background: var(--bg-dark-hover, #334155);
+.dark-mode .presentation-dropdown-item:hover,
+body.dark-mode .presentation-dropdown-item:focus-visible,
+.dark-mode .presentation-dropdown-item:focus-visible {
+    background: var(--bg-dark-hover, #334155) !important;
+}
+
+body.dark-mode .presentation-dropdown-item>svg,
+.dark-mode .presentation-dropdown-item>svg {
+    background: var(--bg-dark-subtle, rgba(148, 163, 184, 0.12)) !important;
+    color: var(--text-dark-muted, #94a3b8) !important;
+}
+
+body.dark-mode .presentation-dropdown-item:hover>svg,
+.dark-mode .presentation-dropdown-item:hover>svg,
+body.dark-mode .presentation-dropdown-item:focus-visible>svg,
+.dark-mode .presentation-dropdown-item:focus-visible>svg {
+    background: var(--primary-badge-dark-bg, rgba(16, 163, 127, 0.2)) !important;
+    color: var(--primary-dark-active-color, #34d399) !important;
+}
+
+body.dark-mode .presentation-dropdown-group-label,
+.dark-mode .presentation-dropdown-group-label {
+    color: var(--text-dark-muted, #94a3b8);
 }
 
 body.dark-mode .presentation-dropdown-item strong,
 .dark-mode .presentation-dropdown-item strong {
-    color: var(--text-dark-head, #f8fafc);
+    color: var(--text-dark-head, #f8fafc) !important;
+}
+
+body.dark-mode .presentation-dropdown-text small,
+.dark-mode .presentation-dropdown-text small {
+    color: var(--text-dark-muted, #94a3b8) !important;
 }
 
 body.dark-mode .presentation-dropdown-divider,

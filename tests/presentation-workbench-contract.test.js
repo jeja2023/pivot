@@ -40,7 +40,8 @@ test('PPT 应用在应用中心、按需脚本和受控模块 API 之间完整�
     assert.match(workspace, /id="presentation-outline-review"/);
     assert.match(workspace, /id="presentation-outline-confirm-btn"[^>]+>确认大纲并生成页面/);
     assert.match(workspace, /id="presentation-create-ai-btn"[^>]+>智能制作 PPT/);
-    assert.match(workspace, /id="presentation-create-master-mode-btn"[^>]+>PPT Master 自主制作/);
+    assert.match(workspace, /id="presentation-create-master-mode-btn"[\s\S]*?<strong>PPT Master 自主制作<\/strong>/);
+    assert.match(workspace, /id="presentation-create-standard-mode-btn"[\s\S]*?<strong>生成可编辑初稿<\/strong>/);
     assert.match(workspace, /id="presentation-blank-create-modal"/);
     assert.doesNotMatch(workspace, /高保真/);
     assert.doesNotMatch(master, /高保真/);
