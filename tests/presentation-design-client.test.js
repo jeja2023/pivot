@@ -8,7 +8,7 @@ const vm = require('node:vm');
 function moduleUnderTest() {
     let api;
     vm.runInNewContext(fs.readFileSync('client/chat/apps-workbench-presentation-design.js', 'utf8'), {
-        document: { getElementById: () => ({ setAttribute() {}, removeAttribute() {} }) },
+        document: { getElementById: () => ({ setAttribute() { }, removeAttribute() { } }) },
         window: { Pivot: { moduleApi: () => null, exposeModule: (_name, value) => { api = value; } } }
     });
     return api;
@@ -31,9 +31,9 @@ test('迟到的视觉检查响应不会覆盖已切换的文稿，模型不可�
     const state = { editRevision: 0, active: { id: 'first', version: 1, validation: { issues: [] } }, selectedSlideId: 's1' };
     let resolve, rendered = false;
     const helpers = {
-        requirePresentationAiModel: () => 'model', beginAiRequest: () => ({}), endAiRequest() {}, saveActive: async () => {},
+        requirePresentationAiModel: () => 'model', beginAiRequest: () => ({}), endAiRequest() { }, saveActive: async () => { },
         activeContent: () => ({ slides: [{ id: 's1' }] }), aiJsonOptions: value => value,
-        requestJson: () => new Promise(done => { resolve = done; }), switchPanel() {}, renderIssues: () => { rendered = true; }, toast() {}, isAiAbort: () => false
+        requestJson: () => new Promise(done => { resolve = done; }), switchPanel() { }, renderIssues: () => { rendered = true; }, toast() { }, isAiAbort: () => false
     };
     const pending = api.runVisualReview(state, helpers);
     state.active = { id: 'second', version: 1, validation: { issues: [] } };
@@ -48,7 +48,7 @@ test('迟到的视觉检查响应不会覆盖已切换的文稿，模型不可�
 
 test('同一大纲重试沿用草稿，修改大纲使用新草稿标识', async () => {
     let api;
-    const button = { classList: { add() {} } };
+    const button = { classList: { add() { } } };
     vm.runInNewContext(fs.readFileSync('client/chat/apps-workbench-presentations-generation.js', 'utf8'), {
         document: { getElementById: () => button },
         window: { Pivot: { exposeModule: (_name, value) => { api = value; } } },
@@ -65,7 +65,7 @@ test('同一大纲重试沿用草稿，修改大纲使用新草稿标识', async
             controller.abort();
             throw controller.signal.reason;
         },
-        beginAiRequest: () => new AbortController(), endAiRequest() {}, aiJsonOptions: (body, controller) => ({ body, controller }),
+        beginAiRequest: () => new AbortController(), endAiRequest() { }, aiJsonOptions: (body, controller) => ({ body, controller }),
         isAiAbort: (_error, controller) => controller.signal.aborted, openPresentation: id => opened.push(id),
         toast: message => notices.push(message),
     });
@@ -88,19 +88,25 @@ test('改写确认期间有新编辑时保留当前页，只有未变更的页�
     const state = { activeEpoch: 1, active: { id: 'doc', content: { title: '报告', slides: [{ id: 's1', text: '原文' }] } } };
     vm.runInNewContext(fs.readFileSync('client/chat/apps-workbench-presentations-generation.js', 'utf8'), {
         document: { getElementById: () => ({ value: '整理要点' }) },
-        window: { Pivot: { exposeModule: (_name, value) => { api = value; }, legacy: { showConfirm: async () => {
-            if (editBeforeConfirm) state.active.content.slides[0].text = '用户刚修改';
-            return true;
-        } } } }
+        window: {
+            Pivot: {
+                exposeModule: (_name, value) => { api = value; }, legacy: {
+                    showConfirm: async () => {
+                        if (editBeforeConfirm) state.active.content.slides[0].text = '用户刚修改';
+                        return true;
+                    }
+                }
+            }
+        }
     });
     const { rewriteCurrentSlide } = api.create(state, {
-        beginAiRequest: () => new AbortController(), endAiRequest() {}, aiJsonOptions: body => body,
+        beginAiRequest: () => new AbortController(), endAiRequest() { }, aiJsonOptions: body => body,
         activeSlide: () => state.active.content.slides[0], canEdit: () => true, flush: async () => true, requireModel: () => '1',
         requestJson: async (_url, body) => {
             assert.equal(body.slide.id, 's1');
             return { proposal: { presentation: { slides: [{ id: 'proposal', text: '模型建议' }] } } };
         },
-        isAiAbort: () => false, formatChangeImpact: () => '', recordHistory: () => { applied++; }, renderEditor() {}, toast() {}
+        isAiAbort: () => false, formatChangeImpact: () => '', recordHistory: () => { applied++; }, renderEditor() { }, toast() { }
     });
     await rewriteCurrentSlide();
     assert.equal(state.active.content.slides[0].text, '用户刚修改');
@@ -137,7 +143,7 @@ test('交付检查摘要展示结构化卡片，点击查看整稿检查结果�
             replaceChildren(...children) { node.childNodes = []; node.append(...children); },
             remove() { if (node.parentNode) node.parentNode.childNodes = node.parentNode.childNodes.filter(c => c !== node); },
             addEventListener(type, fn) { if (!listeners.has(type)) listeners.set(type, []); listeners.get(type).push(fn); },
-            click() { (listeners.get('click') || []).forEach(fn => fn({ target: node })); },
+            click(extra = {}) { (listeners.get('click') || []).forEach(fn => fn({ target: node, stopPropagation() { }, ...extra })); },
             querySelectorAll(selector) {
                 const cls = selector.startsWith('.') ? selector.slice(1) : '';
                 const matched = [];
@@ -224,6 +230,10 @@ test('交付检查摘要展示结构化卡片，点击查看整稿检查结果�
     viewBtn.click();
     const modal = doc.getElementById('presentation-deck-report-modal');
     assert.ok(modal, '点击后应打开整稿检查结果弹窗');
+    let overlayStopped = false;
+    modal.click({ stopPropagation() { overlayStopped = true; } });
+    assert.equal(overlayStopped, true, '点击报告弹窗外部遮罩层应阻止事件冒泡');
+    assert.ok(doc.getElementById('presentation-deck-report-modal'), '点击报告弹窗外部遮罩层不应关闭弹窗');
     const locateBtns = findAll(modal, n => n.tagName === 'BUTTON' && n.textContent === '定位该页');
     assert.equal(locateBtns.length, 2);
     locateBtns[0].click();

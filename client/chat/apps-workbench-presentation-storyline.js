@@ -289,6 +289,7 @@
         if (!task?.preview || taskDocument !== state.active?.id) return;
         let modal = byId('presentation-story-preview'); if (modal) modal.remove();
         modal = node('div', 'modal-overlay'); modal.id = 'presentation-story-preview';
+        modal.addEventListener('click', event => { if (event.target === modal) event.stopPropagation(); });
         const dialog = node('section', 'workspace-modal presentation-master-dialog'); dialog.setAttribute('role', 'dialog'); dialog.setAttribute('aria-modal', 'true'); dialog.setAttribute('aria-label', '故事线调整预览');
         const header = node('header', 'workspace-modal-header'); header.appendChild(node('h3', '', '故事线调整预览'));
         const close = node('button', 'btn-secondary', '关闭'); close.type = 'button'; close.addEventListener('click', () => modal.classList.add('hidden')); header.appendChild(close);

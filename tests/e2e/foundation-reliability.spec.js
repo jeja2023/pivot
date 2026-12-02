@@ -20,6 +20,7 @@ test('PPT 保存失败时返回列表保留编辑，重试成功后才能离开�
     const created = page.waitForResponse(response => response.url().endsWith('/api/apps/presentations') && response.request().method() === 'POST');
     await page.locator('#presentation-more-create-dropdown summary').click();
     await page.locator('#presentation-create-blank-btn').click();
+    await page.locator('#presentation-blank-create-template-btn').click();
     const id = (await (await created).json()).presentation.id;
     await expect(page.locator('#presentation-title-input')).toBeVisible();
     await page.route(`**/api/apps/presentations/${id}/content`, route => route.request().method() === 'PUT'

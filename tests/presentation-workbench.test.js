@@ -11,6 +11,7 @@ const {
     MAX_SLIDES,
     collectPresentationAssetRefs,
     computePresentationDigest,
+    blankCanvasPresentation,
     defaultPresentation,
     normalizePresentation,
     validatePresentation
@@ -40,6 +41,16 @@ test('内置 PPT 模板覆盖标准主题与十个标准布局', () => {
     assert.equal(STANDARD_LAYOUTS.length, 10);
     assert.ok(getBuiltInTemplate('business-blue').snapshotDigest);
     assert.equal(getBuiltInTemplate('does-not-exist'), null);
+});
+
+test('纯空白画布保留所选模板身份但不预置封面、模板图层或品牌元素', () => {
+    const template = getBuiltInTemplate('executive-clean');
+    const presentation = blankCanvasPresentation({ title: '手工设计', template });
+    assert.equal(presentation.metadata.creationMode, 'blank_canvas');
+    assert.equal(presentation.template.id, template.id);
+    assert.equal(presentation.slides.length, 1);
+    assert.equal(presentation.slides[0].layoutId, 'custom');
+    assert.deepEqual(presentation.slides[0].elements, []);
 });
 
 test('商务蓝模板沿用参考汇报的配色、页眉页脚和章节封面结构', () => {

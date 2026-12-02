@@ -16,6 +16,7 @@ test('演示文稿可创建、编辑、刷新恢复并导出 PPTX', async ({ pag
     const created = page.waitForResponse(response => response.url().endsWith('/api/apps/presentations') && response.request().method() === 'POST');
     await page.locator('#presentation-more-create-dropdown summary').click();
     await page.locator('#presentation-create-blank-btn').click();
+    await page.locator('#presentation-blank-create-template-btn').click();
     const result = await created;
     expect(result.ok()).toBeTruthy();
     const presentation = (await result.json()).presentation;
@@ -57,6 +58,7 @@ test('实时事件丢失时，轮询可识别访问撤销；临时服务错误�
     const created = page.waitForResponse(response => response.url().endsWith('/api/apps/presentations') && response.request().method() === 'POST');
     await page.locator('#presentation-more-create-dropdown summary').click();
     await page.locator('#presentation-create-blank-btn').click();
+    await page.locator('#presentation-blank-create-template-btn').click();
     const id = (await (await created).json()).presentation.id;
     await expect(page.locator('#presentation-editor')).toBeVisible();
     await page.route(`**/api/apps/presentations/${id}/comments`, async route => {

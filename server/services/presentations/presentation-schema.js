@@ -475,6 +475,7 @@ function normalizePresentation(input, options = {}) {
             aiGenerated: normalizeBoolean(input.metadata?.aiGenerated),
             designSkillVersion: normalizeBoundedText(input.metadata?.designSkillVersion, '', 32, '设计技能版本', { allowEmpty: true }),
             coverAssetRef: input.metadata?.coverAssetRef ? (() => { const ref = String(input.metadata.coverAssetRef).trim(); if (!CAS_REF_PATTERN.test(ref)) throw presentationError('封面图片必须引用受控素材对象。', 400, 'PRESENTATION_ASSET_REF_INVALID'); return ref; })() : '',
+            ...(input.metadata?.creationMode === 'blank_canvas' ? { creationMode: 'blank_canvas' } : {}),
             language: normalizeBoundedText(input.metadata?.language, 'zh-CN', 24, '语言'),
             ...(input.metadata?.productionProfile === undefined ? {} : { productionProfile: normalizeProductionProfile(input.metadata.productionProfile) }),
             updatedAt: normalizeBoundedText(input.metadata?.updatedAt, '', 64, '更新时间', { allowEmpty: true }),
@@ -534,6 +535,22 @@ function defaultPresentation({ presentationId = '', title = '未命名演示文�
     });
 }
 
+function blankCanvasPresentation({ presentationId = '', title = '未命名演示文稿', template, aspectRatio = '16:9' } = {}) {
+    const initial = defaultPresentation({ presentationId, title, template, aspectRatio });
+    const slide = initial.slides[0];
+    return normalizePresentation({
+        ...initial,
+        metadata: { ...(initial.metadata || {}), creationMode: 'blank_canvas' },
+        slides: [{
+            ...slide,
+            type: 'content',
+            layoutId: 'custom',
+            background: { fill: initial.theme.colors.background },
+            elements: []
+        }]
+    });
+}
+
 function validatePresentation(input, options = {}) {
     try {
         return { valid: true, errors: [], presentation: normalizePresentation(input, options) };
@@ -568,6 +585,7 @@ module.exports = {
     MAX_SLIDES,
     collectPresentationAssetRefs,
     computePresentationDigest,
+    blankCanvasPresentation,
     defaultPresentation,
     normalizePresentation,
     presentationError,

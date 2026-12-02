@@ -199,8 +199,11 @@ test('普通用户从文稿库回看标准制作的五页草稿，编辑后只�
     await user.locator('#presentation-create-topic').fill('标准制作断点验收');
     await user.locator('#presentation-create-pages').fill('7');
     await user.locator('#presentation-create-model').selectOption(ids[0]);
-    const failed = user.waitForResponse(response => response.url().endsWith('/ai/slides') && response.request().method() === 'POST');
+    const outlined = user.waitForResponse(response => response.url().endsWith('/ai/outline') && response.request().method() === 'POST');
     await user.locator('#presentation-create-submit-btn').click();
+    expect((await outlined).ok()).toBeTruthy();
+    const failed = user.waitForResponse(response => response.url().endsWith('/ai/slides') && response.request().method() === 'POST');
+    await user.locator('#presentation-outline-confirm-btn').click();
     const failure = await failed;
     expect(failure.status(), await failure.text()).toBe(422);
     const id = failure.request().postDataJSON().draftId;
@@ -236,6 +239,7 @@ test('普通用户回看完整制作快照，下载通过页并从原任务继�
     test.skip(!process.env.PIVOT_E2E_PPT_MASTER_SERVICE_URL, '需要本地独立 PPT Master 服务');
     const { user, ids } = await member(page, browser, ['ppt-master-recovery-e2e', 'ppt-master-recovery-finish-e2e'], true);
     await user.getByRole('button', { name: 'AI 自由设计', exact: true }).click();
+    await user.locator('#presentation-create-master-mode-btn').click();
     await user.locator('#presentation-master-title').fill('完整制作断点验收', { timeout: 25000 });
     await user.locator('#presentation-master-instruction').fill('按已确认材料制作三页经营汇报');
     await user.locator('#presentation-master-material').fill(fixture.pages.map(item => item.fact).join('\n'));

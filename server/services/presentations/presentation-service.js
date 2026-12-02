@@ -13,6 +13,7 @@ const { buildCasRef, incrementRefCount, parseCasRef, putBuffer, readBuffer, stat
 const { isAdmin } = require('../../permissions');
 const { getBuiltInTemplate, listBuiltInTemplates } = require('./presentation-templates');
 const {
+    blankCanvasPresentation,
     collectPresentationAssetRefs,
     computePresentationDigest,
     defaultPresentation,
@@ -353,14 +354,21 @@ async function createPresentation(user, body = {}, { generation = null } = {}) {
     const tenant = await assertTenantContext(user);
     const clientId = body.id ? normalizeClientId(body.id) : newClientId();
     const title = normalizeTitle(body.title);
+    const creationMode = body.creationMode === undefined ? '' : String(body.creationMode || '').trim();
+    if (!['', 'blank_canvas'].includes(creationMode)) throw publicError('创建方式无效。', 400, 'PRESENTATION_CREATION_MODE_INVALID');
     const requestedTemplateId = body.templateId || body.template?.id || 'business-blue';
     const requestedTemplateVersion = body.templateVersion || body.template_version || body.template?.version;
     const template = requestedTemplateVersion ? await resolveTemplateVersionForUser(user, requestedTemplateId, requestedTemplateVersion) : await resolveTemplateForUser(user, requestedTemplateId);
     if (!template) throw publicError('所选模板不存在或无权使用。', 404, 'PRESENTATION_TEMPLATE_NOT_FOUND');
-    let content = body.content ? normalizePresentation({ ...withoutPlanApproval(body.content), presentationId: clientId, title, template: { id: template.id, version: template.version, snapshotDigest: template.snapshotDigest }, theme: body.content.theme || template.definition.theme }) : defaultPresentation({ presentationId: clientId, title, template, aspectRatio: body.aspectRatio || template.aspectRatio });
-    content = applyTemplateLayoutLayers(content, template, { reflow: true });
-    content = applyTemplateBrandControls(content, template);
-    content = await require('./presentation-text-metrics').fitDesignPresentation(content);
+    const blankCanvas = creationMode === 'blank_canvas' && !body.content;
+    let content = body.content ? normalizePresentation({ ...withoutPlanApproval(body.content), presentationId: clientId, title, template: { id: template.id, version: template.version, snapshotDigest: template.snapshotDigest }, theme: body.content.theme || template.definition.theme })
+        : blankCanvas ? blankCanvasPresentation({ presentationId: clientId, title, template, aspectRatio: body.aspectRatio || template.aspectRatio })
+            : defaultPresentation({ presentationId: clientId, title, template, aspectRatio: body.aspectRatio || template.aspectRatio });
+    if (!blankCanvas) {
+        content = applyTemplateLayoutLayers(content, template, { reflow: true });
+        content = applyTemplateBrandControls(content, template);
+        content = await require('./presentation-text-metrics').fitDesignPresentation(content);
+    }
     content = attachApprovedOutline(content, body.planApproval || body.plan_approval, user);
     await require('./presentation-analysis-sources').assertAnalysisSources(content, user);
     await assertPresentationAssetOwnership(user, content);
@@ -428,10 +436,21 @@ async function savePresentationContent(user, clientId, body = {}, options = {}) 
     const sourceSafeContent = require('./presentation-analysis-sources').preserveAnalysisSources(previousContent, reviewSafeContent);
     let content = normalizePresentation({ ...sourceSafeContent, metadata: submittedMetadata, presentationId: current.client_id, title, template: { id: templateId, version: templateVersion, snapshotDigest: templateDigest } });
     await require('./presentation-analysis-sources').assertAnalysisSources(content, user, { ownerId: current.owner_user_id });
-    content = applyTemplateLayoutLayers(content, activeTemplate, { reflow: Boolean(options.generation) || body.templateApplyMode === 'reflow' || body.template_apply_mode === 'reflow',
-        recolor: body.templateApplyMode === 'theme' || body.template_apply_mode === 'theme' || templateId !== current.template_id || Number(templateVersion) !== Number(current.template_version) });
-    content = applyTemplateBrandControls(content, activeTemplate);
-    if (options.generation || body.templateApplyMode === 'reflow') content = await require('./presentation-text-metrics').fitDesignPresentation(content);
+    const templateApplyMode = body.templateApplyMode || body.template_apply_mode || '';
+    const templateChanged = templateId !== current.template_id || Number(templateVersion) !== Number(current.template_version);
+    const preserveBlankCanvas = previousContent.metadata?.creationMode === 'blank_canvas'
+        && !options.generation && !templateChanged && !['theme', 'reflow'].includes(templateApplyMode);
+    if (!preserveBlankCanvas && content.metadata?.creationMode === 'blank_canvas') {
+        const metadata = { ...content.metadata };
+        delete metadata.creationMode;
+        content = normalizePresentation({ ...content, metadata });
+    }
+    if (!preserveBlankCanvas) {
+        content = applyTemplateLayoutLayers(content, activeTemplate, { reflow: Boolean(options.generation) || templateApplyMode === 'reflow',
+            recolor: templateApplyMode === 'theme' || templateChanged });
+        content = applyTemplateBrandControls(content, activeTemplate);
+        if (options.generation || templateApplyMode === 'reflow') content = await require('./presentation-text-metrics').fitDesignPresentation(content);
+    }
     if (options.generation) {
         const existing = new Map(previousContent.slides.map(slide => [slide.id, slide]));
         content = normalizePresentation({ ...content, slides: content.slides.map((slide, index) => {

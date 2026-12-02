@@ -122,6 +122,7 @@
     function ensureView() {
         if (byId('presentation-native-modal')) return;
         const overlay = node('div', 'modal-overlay hidden'); overlay.id = 'presentation-native-modal';
+        overlay.addEventListener('click', event => { if (event.target === overlay) event.stopPropagation(); });
         const modal = node('section', 'workspace-modal presentation-native-dialog');
         modal.id = 'presentation-native-dialog';
         modal.setAttribute('role', 'dialog'); modal.setAttribute('aria-modal', 'true'); modal.setAttribute('aria-label', '原稿编辑与离线视频');

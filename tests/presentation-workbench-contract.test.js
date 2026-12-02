@@ -15,6 +15,8 @@ test('PPT 应用在应用中心、按需脚本和受控模块 API 之间完整�
     const workspace = source('client/chat/partials/workspaces/apps.html');
     const editor = source('client/chat/apps-workbench-presentations.js');
     const generation = source('client/chat/apps-workbench-presentations-generation.js');
+    const creation = source('client/chat/apps-workbench-presentation-creation.js');
+    const master = source('client/chat/apps-workbench-presentation-master.js');
     const generationDrafts = source('server/services/presentations/presentation-generation-drafts.js');
     const presenter = source('client/chat/apps-workbench-presentations-presenter.js');
     assert.match(registry, /id:\s*'presentations'/);
@@ -34,7 +36,14 @@ test('PPT 应用在应用中心、按需脚本和受控模块 API 之间完整�
     assert.match(workspace, /id="presentation-ai-validate-btn"/);
     assert.match(workspace, /id="presentation-ai-stop-btn"/);
     assert.match(workspace, /id="presentation-create-stop-btn"/);
-    assert.match(workspace, /id="presentation-create-submit-btn"[^>]+>生成初稿/);
+    assert.match(workspace, /id="presentation-create-submit-btn"[^>]+>生成大纲/);
+    assert.match(workspace, /id="presentation-outline-review"/);
+    assert.match(workspace, /id="presentation-outline-confirm-btn"[^>]+>确认大纲并生成页面/);
+    assert.match(workspace, /id="presentation-create-mode-modal"/);
+    assert.match(workspace, /id="presentation-blank-create-modal"/);
+    assert.match(workspace, /完整制作（原生 PPTX）/);
+    assert.doesNotMatch(workspace, /高保真/);
+    assert.doesNotMatch(master, /高保真/);
     assert.match(workspace, /id="presentation-speaker-notes"/);
     assert.match(workspace, /id="presentation-delivery-guide-btn"/);
     assert.match(workspace, /id="presentation-chart-insert-narrative"/);
@@ -64,7 +73,9 @@ test('PPT 应用在应用中心、按需脚本和受控模块 API 之间完整�
     assert.match(workspace, /id="presentation-fill-missing-btn"/);
     assert.match(generation, /pending\.draftId/);
     assert.match(generationDrafts, /planApproval: \{ outline: generation\.input\.outline \}/);
-    assert.match(editor, /await generation\.generateSlides\(data\.outline, \{ button, controller, isCurrent:/);
+    assert.match(editor, /apps-workbench-presentation-creation/);
+    assert.match(creation, /确认后才会生成页面/);
+    assert.match(creation, /await helpers\.generateSlides\(review\.outline/);
     assert.match(editor, /exposeModule\?\.\('apps\.presentations'/);
     assert.doesNotMatch(editor, /window\.Pivot\.legacy\.showPresentationsApp\s*=/);
 });

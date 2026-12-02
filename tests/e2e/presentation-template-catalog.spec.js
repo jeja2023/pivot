@@ -138,6 +138,7 @@ test('AI自由设计与上游模板从统一入口进入完整制作，所选模
     await page.goto('/chat', { waitUntil: 'domcontentloaded' }); await page.waitForFunction(() => Boolean(window.Pivot?.moduleApi('workspaces.navigation')));
     await page.evaluate(() => window.Pivot.moduleApi('workspaces.navigation').openAppsWorkbench({ app: 'presentations' }));
     await page.getByRole('button', { name: 'AI 自由设计', exact: true }).click();
+    await page.locator('#presentation-create-master-mode-btn').click();
     await expect(page.locator('#presentation-master-operation')).toHaveValue('generate'); await expect(page.locator('#presentation-master-template-note')).toContainText('未指定固定模板');
     await page.getByRole('dialog', { name: '完整演示制作' }).getByRole('button', { name: '关闭', exact: true }).click();
     await page.getByRole('button', { name: '模板库', exact: true }).click();

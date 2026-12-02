@@ -35,6 +35,7 @@ test('256K 默认完整制作直接生成初稿，分页读取图片并核验真
     await page.waitForFunction(() => Boolean(window.Pivot?.moduleApi('workspaces.navigation')));
     await page.evaluate(() => window.Pivot.moduleApi('workspaces.navigation').openAppsWorkbench({ app: 'presentations' }));
     await page.locator('#presentation-create-ai-btn').click();
+    await page.locator('#presentation-create-master-mode-btn').click();
     await page.locator('#presentation-master-title').fill('完整引擎浏览器验收', { timeout: 15000 });
     await page.locator('#presentation-master-model').selectOption(String(model.id));
     await page.locator('#presentation-master-profile').selectOption('default');
@@ -126,6 +127,7 @@ test('256K 默认完整制作直接生成初稿，分页读取图片并核验真
     await page.getByRole('dialog', { name: '完整制作过程' }).getByRole('button', { name: '关闭', exact: true }).click();
     await expect(draft).toBeFocused();
     await page.locator('#presentation-create-ai-btn').click();
+    await page.locator('#presentation-create-master-mode-btn').click();
     await page.getByRole('button', { name: '查看最近制作' }).click();
     const processDialog = page.getByRole('dialog', { name: '完整制作过程' });
     await expect(processDialog).toBeVisible();

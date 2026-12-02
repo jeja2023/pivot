@@ -32,15 +32,8 @@
         if (!select.value && select.options.length) select.value = select.options[0].value;
     }
     async function free() {
-        const { engine } = await helpers.requestJson('/api/apps/presentations/master/info').catch(() => ({ engine: { enabled: false } }));
-        if (engine.enabled && engine.generationReady !== false) return window.Pivot.moduleApi('apps.presentations.master').open({ operation: 'generate', profile: 'default', template: null });
+        if (typeof helpers.openCreationMode === 'function') return helpers.openCreationMode();
         helpers.openCreateModal('executive-clean');
-        const note = byId('presentation-create-design-note');
-        if (note) {
-            note.textContent = '当前使用标准AI工作台，可正常创建、编辑和导出PPT。' +
-                (engine.enabled ? engine.message : '独立完整制作服务未连接或暂不可用。');
-            note.classList.remove('hidden');
-        }
     }
     async function preserve() {
         const { engine } = await helpers.requestJson('/api/apps/presentations/master/info');
@@ -194,13 +187,21 @@
         const buttons = node('div', 'presentation-catalog-actions');
         if (template.supportedEngines.includes('structured')) {
             buttons.appendChild(action(state.active ? '应用到当前文稿' : '按此模板创建', () => use(template), true));
-            if (!state.active) buttons.appendChild(action('空白创建', () => use(template, 'structured', true)));
+            if (!state.active) buttons.appendChild(action('创建模板封面', () => use(template, 'structured', true)));
         }
         if (template.supportedEngines.includes('master')) {
             const button = action(template.ownerType === 'engine' ? '使用此制作模板' : '保留单位模板设计', () => use(template, 'master'), template.ownerType === 'engine');
             button.disabled = !catalog.engine.enabled || catalog.engine.generationReady === false;
             if (button.disabled) button.title = catalog.engine.generationReady === false ? '请更新独立PPT制作镜像。' : catalog.engine.message;
             buttons.appendChild(button);
+            if (button.disabled) {
+                const fallback = action('改用标准 AI 创建', () => {
+                    closeCatalog(); helpers.openCreateModal();
+                    helpers.toast('完整制作暂不可用，已切换到标准 AI 创建；该方式不会复刻此制作模板。', 'warning');
+                });
+                fallback.title = '标准 AI 创建可继续生成、编辑和导出，但不会复刻当前完整制作模板。';
+                buttons.appendChild(fallback);
+            }
         }
         return buttons;
     }

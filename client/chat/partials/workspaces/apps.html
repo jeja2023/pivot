@@ -1129,6 +1129,56 @@
                             </div>
                         </div>
 
+                        <div id="presentation-create-mode-modal" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="presentation-create-mode-title">
+                            <div class="modal presentation-create-dialog presentation-creation-choice-dialog">
+                                <div class="presentation-create-dialog-head">
+                                    <div class="presentation-create-dialog-title-group">
+                                        <h3 id="presentation-create-mode-title">选择 AI 制作方式</h3>
+                                        <p>标准 AI 创建先供您确认大纲；完整制作适合需要原生 PPTX 与项目源包的场景。</p>
+                                    </div>
+                                </div>
+                                <div class="presentation-creation-choice-body">
+                                    <button id="presentation-create-standard-mode-btn" class="btn-secondary presentation-creation-choice" type="button">
+                                        <strong>标准 AI 创建</strong>
+                                        <span>先生成并确认大纲，再生成可在在线工作台继续编辑的页面。</span>
+                                    </button>
+                                    <button id="presentation-create-master-mode-btn" class="btn-secondary presentation-creation-choice" type="button" disabled>
+                                        <strong>完整制作（原生 PPTX）</strong>
+                                        <span>生成原生 PPTX 与项目源包，支持材料、视觉制作方案和检查点恢复。</span>
+                                    </button>
+                                    <p id="presentation-create-mode-note" class="presentation-empty-note" aria-live="polite">正在检查完整制作服务…</p>
+                                </div>
+                                <div class="presentation-create-actions">
+                                    <button id="presentation-create-mode-cancel-btn" class="btn-secondary" type="button">取消</button>
+                                </div>
+                            </div>
+                        </div>
+
+                        <div id="presentation-blank-create-modal" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="presentation-blank-create-title">
+                            <div class="modal presentation-create-dialog presentation-creation-choice-dialog">
+                                <div class="presentation-create-dialog-head">
+                                    <div class="presentation-create-dialog-title-group">
+                                        <h3 id="presentation-blank-create-title">新建手工演示文稿</h3>
+                                        <p>请选择是否以模板封面开始，避免将“空白创建”误解为没有任何预置内容。</p>
+                                    </div>
+                                </div>
+                                <div class="presentation-creation-choice-body">
+                                    <label class="presentation-create-label" for="presentation-blank-create-template">
+                                        <span class="presentation-label-text">起始模板</span>
+                                        <select id="presentation-blank-create-template" class="form-input"></select>
+                                    </label>
+                                    <p id="presentation-blank-create-note" class="presentation-empty-note" aria-live="polite"></p>
+                                    <div class="presentation-creation-choice-actions">
+                                        <button id="presentation-blank-create-template-btn" class="btn-primary" type="button">创建模板封面</button>
+                                        <button id="presentation-blank-create-canvas-btn" class="btn-secondary" type="button">创建纯空白画布</button>
+                                    </div>
+                                </div>
+                                <div class="presentation-create-actions">
+                                    <button id="presentation-blank-create-cancel-btn" class="btn-secondary" type="button">取消</button>
+                                </div>
+                            </div>
+                        </div>
+
                         <div id="presentation-artifact-modal" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="presentation-artifact-title">
                             <div class="modal presentation-create-dialog presentation-artifact-dialog">
                                 <div class="presentation-create-dialog-head">
@@ -1190,11 +1240,12 @@
                                     <div class="presentation-create-dialog-title-row">
                                         <div class="presentation-create-dialog-title-group">
                                             <h3 id="presentation-create-title">AI 创建演示文稿</h3>
-                                            <p>先生成可调整的大纲，确认后再生成页面。</p>
+                                            <p id="presentation-create-subtitle">先生成可调整的大纲，确认后再生成页面。</p>
                                         </div>
                                     </div>
                                 </div>
                                 <form id="presentation-create-form" class="presentation-create-form">
+                                    <div id="presentation-create-fields">
                                     <div class="presentation-create-hero-section">
                                         <label for="presentation-create-topic" class="presentation-create-label">
                                             <span class="presentation-label-text">演示主题 <strong class="presentation-required-star">*</strong></span>
@@ -1313,15 +1364,25 @@
                                         </div>
                                     </div>
 
+                                    </div>
+                                    <section id="presentation-outline-review" class="presentation-outline-review hidden" aria-labelledby="presentation-outline-review-title">
+                                        <div class="presentation-outline-review-head">
+                                            <h4 id="presentation-outline-review-title">确认演示大纲</h4>
+                                            <p>请核对页面主题、目的和关键要点；确认后才会生成页面。</p>
+                                        </div>
+                                        <div id="presentation-outline-review-body" class="presentation-outline-review-body"></div>
+                                    </section>
                                     <div class="presentation-create-actions presentation-ai-create-actions">
                                         <div class="presentation-create-actions-tip">
                                             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"></circle><line x1="12" y1="16" x2="12" y2="12"></line><line x1="12" y1="8" x2="12.01" y2="8"></line></svg>
-                                            <span>初稿保存后可逐页查看、修改并下载。</span>
+                                            <span id="presentation-create-actions-tip-text">先确认大纲，再生成可逐页查看、修改并下载的初稿。</span>
                                         </div>
                                         <div class="presentation-create-buttons">
                                             <button id="presentation-create-cancel-btn" class="btn-secondary" type="button">取消</button>
+                                            <button id="presentation-create-back-to-form-btn" class="btn-secondary hidden" type="button">返回调整</button>
                                             <button id="presentation-create-stop-btn" class="btn-secondary" type="button">停止生成</button>
-                                            <button id="presentation-create-submit-btn" class="btn-primary" type="submit">生成初稿</button>
+                                            <button id="presentation-create-submit-btn" class="btn-primary" type="submit">生成大纲</button>
+                                            <button id="presentation-outline-confirm-btn" class="btn-primary hidden" type="button">确认大纲并生成页面</button>
                                         </div>
                                     </div>
                                 </form>

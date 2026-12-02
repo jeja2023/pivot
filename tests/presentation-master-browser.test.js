@@ -1278,3 +1278,99 @@ test('模板制作弹窗在桌面、笔记本和窄屏保持底部按钮可见�
         }
     } finally { await context.close(); }
 });
+
+test('完整制作记录、完整制作过程、每轮模型用量与材料提纲等弹窗点击外部遮罩层无操作且不关闭', async () => {
+    const context = await fixture();
+    try {
+        const page = await pageFor(context, { width: 1366, height: 768 }, 'light', false);
+        await page.evaluate(() => {
+            window.__outsideDocClicks = 0;
+            document.addEventListener('click', () => { window.__outsideDocClicks++; });
+        });
+        await page.route('**/master/tasks/recent', route => route.fulfill({
+            json: {
+                tasks: [
+                    { id: 'task-usage', status: 'completed', title: '年度总结', createdAt: '2026-12-01T08:00:00.000Z' }
+                ]
+            }
+        }));
+        await page.route('**/master/tasks/task-usage', route => route.fulfill({
+            json: {
+                task: {
+                    id: 'task-usage',
+                    status: 'completed',
+                    draftFirst: true,
+                    steps: 3,
+                    usedTokens: 12000,
+                    request: { title: '年度总结', maxSteps: 80, tokenBudget: 0 },
+                    checkpointProgress: {
+                        requirementsLoaded: true,
+                        materials: [{ title: '汇报材料.docx', saved: true, reads: 1, complete: true }],
+                        plans: [{ stage: 'design', status: 'automatic', summary: '总结汇报', pages: [{ title: '概览', values: ['营收 100 万元'] }] }]
+                    },
+                    usageDiagnostics: [
+                        { call: 1, step: 1, outcome: 'progressed', inputTokens: 4000, outputTokens: 800, cumulativeTokens: 4800, inputEstimate: 4000, originalEstimate: 4200, compactedWrites: 0 }
+                    ],
+                    result: { message: '初稿已生成。' }
+                }
+            }
+        }));
+
+        // 1. 完整制作记录弹窗：点击遮罩层不关闭且不冒泡
+        await page.getByRole('button', { name: '完整制作记录', exact: true }).click();
+        const historyDialog = page.getByRole('dialog', { name: '完整制作记录', exact: true });
+        await expect(historyDialog).toBeVisible();
+        await page.evaluate(() => { window.__outsideDocClicks = 0; });
+        await page.locator('#presentation-master-process-modal').click({ position: { x: 8, y: 8 } });
+        await expect(historyDialog).toBeVisible();
+        assert.equal(await page.evaluate(() => window.__outsideDocClicks), 0);
+
+        // 2. 进入完整制作过程详情：点击遮罩层不返回记录列表、不关闭且不冒泡
+        await page.locator('#presentation-master-status').getByRole('button', { name: /年度总结/ }).click();
+        const processDialog = page.getByRole('dialog', { name: '完整制作过程', exact: true });
+        await expect(processDialog).toBeVisible();
+        await page.evaluate(() => { window.__outsideDocClicks = 0; });
+        await page.locator('#presentation-master-process-modal').click({ position: { x: 8, y: 8 } });
+        await expect(processDialog).toBeVisible();
+        assert.equal(await page.evaluate(() => window.__outsideDocClicks), 0);
+
+        // 3. 每轮模型用量明细弹窗：点击遮罩层不关闭且不冒泡
+        await page.locator('#presentation-master-usage-btn').click();
+        const usageDialog = page.getByRole('dialog', { name: '每轮模型用量明细', exact: true });
+        await expect(usageDialog).toBeVisible();
+        await page.evaluate(() => { window.__outsideDocClicks = 0; });
+        await page.locator('#presentation-master-usage-modal').click({ position: { x: 8, y: 8 } });
+        await expect(usageDialog).toBeVisible();
+        assert.equal(await page.evaluate(() => window.__outsideDocClicks), 0);
+        await usageDialog.getByRole('button', { name: '关闭', exact: true }).click();
+        await expect(usageDialog).toBeHidden();
+
+        // 4. 材料与提纲弹窗：点击遮罩层不关闭且不冒泡
+        await page.locator('#presentation-master-checkpoint-btn').click();
+        const checkpointDialog = page.getByRole('dialog', { name: '材料与提纲', exact: true });
+        await expect(checkpointDialog).toBeVisible();
+        await page.evaluate(() => { window.__outsideDocClicks = 0; });
+        await page.locator('#presentation-master-checkpoint-modal').click({ position: { x: 8, y: 8 } });
+        await expect(checkpointDialog).toBeVisible();
+        assert.equal(await page.evaluate(() => window.__outsideDocClicks), 0);
+        await checkpointDialog.getByRole('button', { name: '关闭', exact: true }).click();
+        await expect(checkpointDialog).toBeHidden();
+
+        // 5. 关闭按钮仍能正常逐层返回并关闭
+        await processDialog.getByRole('button', { name: '关闭', exact: true }).click();
+        await expect(historyDialog).toBeVisible();
+        await historyDialog.getByRole('button', { name: '关闭', exact: true }).click();
+        await expect(historyDialog).toBeHidden();
+
+        // 6. 完整演示制作配置弹窗：点击遮罩层不关闭且不冒泡
+        await page.locator('#entry').click();
+        const masterDialog = page.getByRole('dialog', { name: '完整演示制作', exact: true });
+        await expect(masterDialog).toBeVisible();
+        await page.evaluate(() => { window.__outsideDocClicks = 0; });
+        await page.locator('#presentation-master-modal').click({ position: { x: 8, y: 8 } });
+        await expect(masterDialog).toBeVisible();
+        assert.equal(await page.evaluate(() => window.__outsideDocClicks), 0);
+        await masterDialog.getByRole('button', { name: '关闭', exact: true }).click();
+        await expect(masterDialog).toHaveCount(0);
+    } finally { await context.close(); }
+});

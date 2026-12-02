@@ -179,7 +179,7 @@
             headerIcon,
             node('h3', '', '完整演示制作')
         );
-        const headerSubtitle = node('p', 'presentation-master-header-subtitle', '多模态高保真 PPT 引擎 · 原生矢量可编辑交付');
+        const headerSubtitle = node('p', 'presentation-master-header-subtitle', '多模态 PPT 制作引擎 · 原生矢量可编辑交付');
         headerInfo.append(headerTitleRow, headerSubtitle);
 
         const close = node('button', 'btn-secondary workspace-modal-close', '关闭'); close.type = 'button'; close.addEventListener('click', () => closeModal());
@@ -209,6 +209,8 @@
         footer.append(formError, footerBar);
 
         body.appendChild(form); dialog.append(header, body, footer); modal.appendChild(dialog); document.body.appendChild(modal);
+        // 点击弹窗外遮罩层不执行操作也不关闭。
+        modal.addEventListener('click', event => { if (event.target === modal) event.stopPropagation(); });
         modal.addEventListener('keydown', event => {
             const processModal = byId('presentation-master-process-modal');
             if (processModal && !processModal.classList.contains('hidden')) return;
@@ -261,7 +263,8 @@
         footer.appendChild(footerHint);
 
         dialog.append(header, body, footer); processModal.appendChild(dialog); document.body.appendChild(processModal);
-        processModal.addEventListener('click', event => { if (event.target === processModal) exitProcessView(); });
+        // 完整制作过程与完整制作记录弹窗点击弹窗外遮罩层不执行操作也不关闭。
+        processModal.addEventListener('click', event => { if (event.target === processModal) event.stopPropagation(); });
         processModal.addEventListener('keydown', event => {
             const usageModal = byId('presentation-master-usage-modal');
             if (usageModal && !usageModal.classList.contains('hidden')) return;

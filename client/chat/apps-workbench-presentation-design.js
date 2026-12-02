@@ -114,7 +114,8 @@
         };
         const onKeydown = event => { if (event.key === 'Escape') close(); };
         document.addEventListener('keydown', onKeydown);
-        overlay.addEventListener('click', event => { if (event.target === overlay) close(); });
+        // 整稿检查结果弹窗点击弹窗外遮罩层不执行操作也不关闭。
+        overlay.addEventListener('click', event => { if (event.target === overlay) event.stopPropagation(); });
 
         const head = el('div', 'presentation-create-dialog-head presentation-deck-report-head');
         const titleRow = el('div', 'presentation-create-dialog-title-row');

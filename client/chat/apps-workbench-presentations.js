@@ -1,7 +1,8 @@
 (function () {
     if (window.Pivot?.moduleApi?.('apps.presentations')?.ready) return;
     const API = '/api/apps/presentations';
-    let generation;
+    let generation, creation;
+    const DEFAULT_TEMPLATE_ID = 'executive-clean';
     const state = {
         templates: [], documents: [], assets: [], pendingAssetType: '', fontFaceUrls: new Map(), coverUrls: new Map(), imageUrls: new Map(), dataSets: [], versions: [],
         libraryFilters: { search: '', tag: '', favorite: false, templateId: '', status: '', createdBy: '', updatedFrom: '', updatedTo: '' }, libraryFilterTimer: null,
@@ -142,6 +143,9 @@
         return window.Pivot?.moduleApi?.('apps.presentations.templates')?.presentationLayoutLabel?.(layoutId, state, templateById) || '自定义布局';
     }
     function emptySlide(index, requestedLayoutId = 'title-content') {
+        if (state.active?.content?.metadata?.creationMode === 'blank_canvas') {
+            return { id: `slide_${Date.now()}`, index, type: 'content', layoutId: 'custom', background: { fill: state.active.content.theme.colors.background }, elements: [] };
+        }
         return window.Pivot?.moduleApi?.('apps.presentations.templates')?.buildEmptySlide?.(index, requestedLayoutId, state, { templateById, textElement, deepClone }) || { id: `slide_${Date.now()}`, index, elements: [] };
     }
     function ensureView() {
@@ -496,10 +500,28 @@
         if (typeof exportModule?.exportPresentation !== 'function') throw new Error('导出模块尚未就绪，请稍后重试。');
         return exportModule.exportPresentation(format, state, { saveActive: persistence.flush, setSaveState, activeSlide, toast });
     }
-    async function createBlank(templateId = '') {
-        const template = templateId || state.templates[0]?.id || 'business-blue'; const templateVersion = templateById(template)?.version;
+    function defaultTemplateId() { return templateById(DEFAULT_TEMPLATE_ID)?.id || DEFAULT_TEMPLATE_ID; }
+    function closeBlankCreateModal() { byId('presentation-blank-create-modal')?.classList.add('hidden'); }
+    function updateBlankCreateNote() {
+        const template = templateById(byId('presentation-blank-create-template')?.value || defaultTemplateId());
+        const name = template?.name || '默认模板';
+        const note = byId('presentation-blank-create-note');
+        if (note) note.textContent = `“创建模板封面”会以「${name}」的封面、版式和品牌规则开始；“创建纯空白画布”只保留一页无元素画布。`;
+    }
+    function openBlankCreateModal() {
+        populateTemplateSelect(byId('presentation-blank-create-template'), defaultTemplateId());
+        updateBlankCreateNote();
+        byId('presentation-blank-create-modal')?.classList.remove('hidden');
+        window.setTimeout(() => byId('presentation-blank-create-template')?.focus(), 0);
+    }
+    async function createBlank(templateId = '', blankCanvas = false) {
+        const template = templateId || defaultTemplateId(); const templateVersion = templateById(template)?.version;
         setStatus('正在创建演示文稿…');
-        try { const data = await requestJson(API, jsonOptions({ title: '未命名演示文稿', templateId: template, templateVersion })); await loadDocuments(); await openPresentation(data.presentation.id); }
+        try {
+            const data = await requestJson(API, jsonOptions({ title: '未命名演示文稿', templateId: template, templateVersion,
+                ...(blankCanvas ? { creationMode: 'blank_canvas' } : {}) }));
+            closeBlankCreateModal(); await loadDocuments(); await openPresentation(data.presentation.id);
+        }
         finally { setStatus(''); }
     }
     async function openArtifactCreateModal() { return presenter()?.openArtifactCreateModal?.(populateTemplateSelect, toast); }
@@ -517,53 +539,37 @@
         const appModels = window.Pivot?.legacy?.PivotAppModels;
         await Promise.all([appModels?.refresh?.('presentations', 'presentation-create-model'), appModels?.refresh?.('presentations', 'presentation-ai-model')]);
     }
-    function openCreateModal(templateId = 'executive-clean') {
-        const note = byId('presentation-create-design-note'); if (note) { note.textContent = '使用在线编辑工作台生成内容。可保持默认用途布局，或按需选择已授权单位模板。'; note.classList.remove('hidden'); }
-        populateTemplateSelect(byId('presentation-create-template'), templateId);
-        byId('presentation-create-modal')?.classList.remove('hidden');
-        void refreshPresentationAiModelSelectors();
-        window.setTimeout(() => byId('presentation-create-topic')?.focus(), 0);
+    function openCreateModal(templateId = DEFAULT_TEMPLATE_ID, note = '') { creation?.open({ templateId, note }); }
+    function closeCreateModal() { creation?.close(); }
+    function closeCreateModeModal() { byId('presentation-create-mode-modal')?.classList.add('hidden'); }
+    async function openCreationMode() {
+        const modal = byId('presentation-create-mode-modal');
+        const standard = byId('presentation-create-standard-mode-btn');
+        const master = byId('presentation-create-master-mode-btn');
+        const note = byId('presentation-create-mode-note');
+        if (!modal || !standard || !master || !note) { openCreateModal(); return; }
+        modal.classList.remove('hidden'); standard.disabled = false; master.disabled = true;
+        state.masterGenerationReady = false;
+        note.textContent = '正在检查完整制作服务…';
+        const sequence = (state.createModeSequence || 0) + 1;
+        state.createModeSequence = sequence;
+        try {
+            const { engine } = await requestJson(API + '/master/info');
+            if (state.createModeSequence !== sequence || modal.classList.contains('hidden')) return;
+            const ready = engine.enabled && engine.generationReady !== false;
+            state.masterGenerationReady = ready;
+            master.disabled = !ready;
+            if (ready) note.textContent = '完整制作服务可用。请按交付要求选择制作方式。';
+            else note.textContent = '完整制作服务暂不可用；仍可使用标准 AI 创建、编辑和导出 PPT。';
+        } catch (_) {
+            state.masterGenerationReady = false;
+            if (state.createModeSequence === sequence && !modal.classList.contains('hidden')) note.textContent = '未能连接完整制作服务；仍可使用标准 AI 创建、编辑和导出 PPT。';
+        }
     }
-    function closeCreateModal() { abortAiRequest(); byId('presentation-create-modal')?.classList.add('hidden'); }
     function populateTemplateSelect(select, selected = '') {
         if (!select) return; window.Pivot.moduleApi('apps.presentations.catalog').populate(select, selected);
     }
-    function createRequestFromForm() {
-        const topic = byId('presentation-create-topic')?.value.trim() || '';
-        return {
-            productionProfile: window.Pivot.moduleApi('apps.presentations.goals').read('presentation-create'),
-            topic, title: topic, pageCount: byId('presentation-create-pages')?.value || 8, audience: byId('presentation-create-audience')?.value || '', purpose: byId('presentation-create-purpose')?.value || '',
-            duration: byId('presentation-create-duration')?.value ? byId('presentation-create-duration').value + ' 分钟' : '', language: byId('presentation-create-language')?.value || 'zh-CN', style: byId('presentation-create-style')?.value || '', templateId: byId('presentation-create-template')?.value || 'business-blue', templateVersion: templateById(byId('presentation-create-template')?.value || 'business-blue')?.version, model: getPresentationAiModelId(),
-            needsCharts: Boolean(byId('presentation-create-needs-charts')?.checked), retainSourceRefs: Boolean(byId('presentation-create-retain-sources')?.checked),
-            mustInclude: byId('presentation-create-must-include')?.value.trim() || '', prohibitedContent: byId('presentation-create-prohibited-content')?.value.trim() || '',
-            materials: byId('presentation-create-material')?.value.trim() ? [{ id: 'source_1', title: '用户提供的材料', type: '用户输入', locator: '创建表单中的材料文本', text: byId('presentation-create-material').value.trim() }] : []
-        };
-    }
-    async function generateDraft(request = createRequestFromForm(), button = byId('presentation-create-submit-btn'), source = null) {
-        if (!request.topic) { toast('请输入演示主题。', 'error'); return; }
-        if (!request.model) { requirePresentationAiModel(); return; }
-        const label = button.textContent, controller = beginAiRequest();
-        button.disabled = true;
-        button.textContent = '正在准备初稿…';
-        try {
-            const file = !source && byId('presentation-create-material-file')?.files?.[0];
-            if (file) {
-                button.textContent = '正在提取材料…';
-                const form = new FormData(); form.append('file', file);
-                const extracted = await requestJson(API + '/materials/extract', { method: 'POST', body: form, signal: controller.signal });
-                if (extracted.material?.truncated) throw new Error('材料提取超过单次范围，请拆分文件后重新生成。');
-                request.materials = [...request.materials, extracted.material].slice(0, 20);
-            }
-            button.textContent = '正在准备初稿…';
-            const data = await requestJson(API + '/ai/outline', aiJsonOptions(request, controller));
-            if (controller.signal.aborted || source && state.active !== source) return;
-            state.pendingCreate = { ...request, draftFirst: true };
-            await generation.generateSlides(data.outline, { button, controller, isCurrent: () => !source || state.active === source });
-        } catch (error) {
-            if (isAiAbort(error, controller)) { toast('AI 大纲生成已取消。', 'warning'); return; }
-            throw error;
-        } finally { endAiRequest(controller); button.disabled = false; button.textContent = label; }
-    }
+    async function generateDraft(request, button = byId('presentation-create-submit-btn'), source = null) { return creation?.requestOutline(request, button, source); }
     async function reviseDraft(button) {
         const id = state.active?.id;
         const model = requirePresentationAiModel(), instruction = byId('presentation-ai-instruction')?.value.trim();
@@ -733,6 +739,7 @@
             document.addEventListener('pointerdown', e => { if (!e.target.closest('.presentation-dropdown')) document.querySelectorAll('.presentation-dropdown[open]').forEach(d => { d.open = false; }); });
         }
         view.addEventListener('click', event => {
+            if (event.target?.classList?.contains('modal-overlay')) { event.stopPropagation(); return; }
             const dropdownItem = event.target.closest('.presentation-dropdown-item');
             if (dropdownItem) dropdownItem.closest('details.presentation-dropdown')?.removeAttribute('open');
             view.querySelectorAll('.presentation-dropdown[open]').forEach(d => { if (!d.contains(event.target)) d.open = false; });
@@ -743,10 +750,16 @@
             const panel = event.target.closest('[data-presentation-panel]'); if (panel) { switchPanel(panel.dataset.presentationPanel); return; }
             const issue = event.target.closest('[data-presentation-issue-slide]'); if (issue) { state.selectedSlideId = issue.dataset.presentationIssueSlide || state.selectedSlideId; const elementId = String(issue.dataset.presentationIssueElement || '').split(',')[0]; state.selectedElementId = elementId; renderEditor(); return; }
             if (collab()?.handleCollabClick?.(event)) return;
-            if (event.target.closest('#presentation-create-ai-btn')) { window.Pivot.moduleApi('apps.presentations.catalog').free().catch(error => toast(error.message, 'error')); return; }
-            if (event.target.closest('#presentation-create-blank-btn')) { createBlank().catch(error => toast(error.message, 'error')); return; }
+            if (event.target.closest('#presentation-create-ai-btn')) { openCreationMode(); return; }
+            if (event.target.closest('#presentation-create-standard-mode-btn')) { const offline = state.masterGenerationReady === false; closeCreateModeModal(); openCreateModal(DEFAULT_TEMPLATE_ID, offline ? '当前使用标准 AI 工作台，可正常创建、编辑和导出 PPT；完整制作服务暂不可用。' : '标准 AI 工作台：先确认大纲，再生成、编辑和导出 PPT。'); return; }
+            if (event.target.closest('#presentation-create-master-mode-btn')) { closeCreateModeModal(); window.Pivot.moduleApi('apps.presentations.master').open({ operation: 'generate', profile: 'default', template: null }).catch(error => toast(error.message, 'error')); return; }
+            if (event.target.closest('#presentation-create-mode-cancel-btn')) { closeCreateModeModal(); return; }
+            if (event.target.closest('#presentation-create-blank-btn')) { openBlankCreateModal(); return; }
+            if (event.target.closest('#presentation-blank-create-template-btn')) { createBlank(byId('presentation-blank-create-template')?.value).catch(error => toast(error.message, 'error')); return; }
+            if (event.target.closest('#presentation-blank-create-canvas-btn')) { createBlank(byId('presentation-blank-create-template')?.value, true).catch(error => toast(error.message, 'error')); return; }
+            if (event.target.closest('#presentation-blank-create-cancel-btn')) { closeBlankCreateModal(); return; }
             if (event.target.closest('#presentation-create-from-artifact-btn')) { openArtifactCreateModal().catch(error => toast(error.message, 'error')); return; }
-            if (event.target.closest('#presentation-artifact-cancel-btn') || event.target.id === 'presentation-artifact-modal') { byId('presentation-artifact-modal')?.classList.add('hidden'); return; }
+            if (event.target.closest('#presentation-artifact-cancel-btn')) { byId('presentation-artifact-modal')?.classList.add('hidden'); return; }
             if (event.target.closest('#presentation-refresh-btn')) { loadDocuments().catch(error => toast(error.message, 'error')); return; }
             if (event.target.closest('#presentation-back-to-library-btn')) { void closeEditor().catch(() => { }); return; }
             if (event.target.closest('#presentation-undo-btn')) { restoreHistory(state.historyIndex - 1); return; }
@@ -803,7 +816,9 @@
             if (event.target.closest('#presentation-visual-review-btn')) { runVisualReview().catch(error => toast(error.message, 'error')); return; }
             if (event.target.closest('#presentation-deck-review-btn') || event.target.closest('#presentation-deck-layout-btn') || event.target.closest('#presentation-production-review-btn')) { void window.Pivot?.moduleApi?.('apps.presentations.design')?.startDeckTask(state, { requestJson, activeContent, renderIssues, switchPanel, toast, recordHistory, renderEditor, saveActive, requirePresentationAiModel }, event.target.closest('#presentation-production-review-btn') ? 'production' : event.target.closest('#presentation-deck-layout-btn') ? 'layout' : 'visual'); return; }
             if (event.target.closest('#presentation-ai-stop-btn')) { if (abortAiRequest()) toast('正在停止 AI 任务…', 'warning'); return; }
-            if (event.target.closest('#presentation-create-cancel-btn') || event.target.id === 'presentation-create-modal') { closeCreateModal(); return; }
+            if (event.target.closest('#presentation-create-cancel-btn')) { closeCreateModal(); return; }
+            if (event.target.closest('#presentation-create-back-to-form-btn')) { creation?.backToForm(); return; }
+            if (event.target.closest('#presentation-outline-confirm-btn')) { creation?.confirmOutline().catch(error => toast(error.message, 'error')); return; }
             if (event.target.closest('#presentation-create-stop-btn')) { if (abortAiRequest()) toast('正在停止 AI 任务…', 'warning'); return; }
             if (event.target.closest('#presentation-data-chart-cancel-btn')) { byId('presentation-data-chart-modal')?.classList.add('hidden'); return; }
             if (event.target.closest('#presentation-create-version-btn') || event.target.closest('#presentation-create-version-panel-btn')) { createMilestoneVersion().catch(error => toast(error.message, 'error')); return; }
@@ -820,7 +835,7 @@
             if (event.target?.id === 'presentation-data-chart-form') { event.preventDefault(); importDataChart().catch(error => toast(error.message, 'error')); }
         });
         view.addEventListener('input', event => { if (['presentation-library-search', 'presentation-library-tag', 'presentation-library-created-by'].includes(event.target?.id)) { scheduleLibraryFilter(); return; } if (event.target?.id === 'presentation-title-input' && state.active?.content) { state.active.content.title = event.target.value.slice(0, 160); state.active.title = state.active.content.title; recordHistory(); } if (event.target?.id === 'presentation-speaker-notes') { const slide = activeSlide(); if (slide) { slide.speakerNotes = event.target.value.slice(0, 8000); scheduleSave(); } } if (event.target?.closest('#presentation-properties-form') && event.target?.id !== 'presentation-element-data') updateElementFromForm(); });
-        view.addEventListener('change', event => { if (['presentation-library-template', 'presentation-library-status', 'presentation-library-updated-from', 'presentation-library-updated-to'].includes(event.target?.id)) { scheduleLibraryFilter(); return; } if (event.target?.id === 'presentation-library-favorite-only') { state.libraryPage = 1; state.libraryFilters.favorite = Boolean(event.target.checked); loadDocuments().catch(error => toast(error.message, 'error')); return; } if (event.target?.id === 'presentation-speaker-notes') { recordHistory(); return; } if (event.target?.id === 'presentation-image-input') uploadImage(event.target.files?.[0]).catch(error => toast(error.message, 'error')); if (event.target?.id === 'presentation-replace-image-input') replaceSelectedImage(event.target.files?.[0]).catch(error => toast(error.message, 'error')); if (event.target?.id === 'presentation-template-package-input') importTemplatePackage(event.target.files?.[0]).catch(error => toast(error.message, 'error')); if (event.target?.id === 'presentation-rich-asset-input') uploadRichAsset(event.target.files?.[0]).catch(error => toast(error.message, 'error')); if (event.target?.id === 'presentation-layout-select') { const slide = activeSlide(); if (slide) { applyLayoutToSlide(event.target.value); recordHistory(); renderEditor(); } } if (event.target?.id === 'presentation-zoom-select') { state.zoomMode = event.target.value === 'fit' ? 'fit' : 'manual'; state.zoom = Number(event.target.value) || 1; renderStage(); } if (event.target?.id === 'presentation-chart-dataset') loadChartDatasetFields().catch(error => toast(error.message, 'error')); if (event.target?.id === 'presentation-element-data') { try { const parsed = JSON.parse(event.target.value); const element = selectedElement(); if (element?.type === 'table') { element.columns = parsed.columns; element.rows = parsed.rows; } if (element?.type === 'chart') { element.title = parsed.title || ''; element.chartType = parsed.chartType || 'bar'; element.data = parsed.data; element.options = parsed.options || element.options; } recordHistory(); renderEditor(); } catch (_) { toast('表格或图表数据必须是有效 JSON；当前修改尚未应用。', 'error'); } } });
+        view.addEventListener('change', event => { if (['presentation-library-template', 'presentation-library-status', 'presentation-library-updated-from', 'presentation-library-updated-to'].includes(event.target?.id)) { scheduleLibraryFilter(); return; } if (event.target?.id === 'presentation-blank-create-template') { updateBlankCreateNote(); return; } if (event.target?.id === 'presentation-library-favorite-only') { state.libraryPage = 1; state.libraryFilters.favorite = Boolean(event.target.checked); loadDocuments().catch(error => toast(error.message, 'error')); return; } if (event.target?.id === 'presentation-speaker-notes') { recordHistory(); return; } if (event.target?.id === 'presentation-image-input') uploadImage(event.target.files?.[0]).catch(error => toast(error.message, 'error')); if (event.target?.id === 'presentation-replace-image-input') replaceSelectedImage(event.target.files?.[0]).catch(error => toast(error.message, 'error')); if (event.target?.id === 'presentation-template-package-input') importTemplatePackage(event.target.files?.[0]).catch(error => toast(error.message, 'error')); if (event.target?.id === 'presentation-rich-asset-input') uploadRichAsset(event.target.files?.[0]).catch(error => toast(error.message, 'error')); if (event.target?.id === 'presentation-layout-select') { const slide = activeSlide(); if (slide) { applyLayoutToSlide(event.target.value); recordHistory(); renderEditor(); } } if (event.target?.id === 'presentation-zoom-select') { state.zoomMode = event.target.value === 'fit' ? 'fit' : 'manual'; state.zoom = Number(event.target.value) || 1; renderStage(); } if (event.target?.id === 'presentation-chart-dataset') loadChartDatasetFields().catch(error => toast(error.message, 'error')); if (event.target?.id === 'presentation-element-data') { try { const parsed = JSON.parse(event.target.value); const element = selectedElement(); if (element?.type === 'table') { element.columns = parsed.columns; element.rows = parsed.rows; } if (element?.type === 'chart') { element.title = parsed.title || ''; element.chartType = parsed.chartType || 'bar'; element.data = parsed.data; element.options = parsed.options || element.options; } recordHistory(); renderEditor(); } catch (_) { toast('表格或图表数据必须是有效 JSON；当前修改尚未应用。', 'error'); } } });
         view.addEventListener('pointerdown', event => { const node = event.target.closest('[data-presentation-element-id]'); const element = selectedElement(); if (node && element && node.dataset.presentationElementId === element.id) startDrag(event, element); });
         window.addEventListener('pointermove', moveDrag); window.addEventListener('pointerup', endDrag);
         view.addEventListener('keydown', event => {
@@ -844,17 +859,23 @@
         const load = async list => { for (const name of list) await window.Pivot.loadScriptOnce(`/chat/${name}.js`); };
         await load(['apps-workbench-presentation-goals', 'presentation-colors', 'apps-workbench-presentation-canvas', 'presentation-template-preview', 'presentation-graphics', 'presentation-geometry']);
         await window.Pivot.presentationGeometry.loadDefaultCatalog();
-        await load(['apps-workbench-presentation-storyline', 'apps-workbench-presentation-studio', 'apps-workbench-presentation-master', 'apps-workbench-presentations-generation', 'apps-workbench-presentations-library']);
+        await load(['apps-workbench-presentation-storyline', 'apps-workbench-presentation-studio', 'apps-workbench-presentation-master', 'apps-workbench-presentations-generation', 'apps-workbench-presentation-creation', 'apps-workbench-presentations-library']);
         generation ||= window.Pivot.moduleApi('apps.presentations.generation').create(state, {
             requestJson, beginAiRequest, endAiRequest, aiJsonOptions, isAiAbort, loadDocuments, openPresentation,
             flush: persistence.flush, requireModel: requirePresentationAiModel, toast, activeSlide, canEdit: canEditActivePresentation,
             formatChangeImpact: impact => presenter()?.formatChangeImpact?.(impact), recordHistory, renderEditor
         });
+        creation ||= window.Pivot.moduleApi('apps.presentations.creation').create(state, {
+            requestJson, beginAiRequest, endAiRequest, aiJsonOptions, isAiAbort, toast,
+            populateTemplateSelect, templateById, defaultTemplateId, getModelId: getPresentationAiModelId,
+            requireModel: requirePresentationAiModel, refreshModels: refreshPresentationAiModelSelectors,
+            generateSlides: (...args) => generation.generateSlides(...args)
+        });
         window.Pivot.moduleApi('apps.presentations.master').bind(state, { requestJson, openCreateModal, loadDocuments, toast });
         await load(['presentation-native-geometry', 'apps-workbench-presentation-native-properties', 'apps-workbench-presentation-native']);
         window.Pivot.moduleApi('apps.presentations.native').bind(state, { requestJson });
         await load(['apps-workbench-presentation-catalog']);
-        window.Pivot.moduleApi('apps.presentations.catalog').bind(state, { requestJson, openCreateModal, createBlank, applyTemplate, importTemplate: importTemplatePackage, reloadTemplates: loadTemplates, flush: () => persistence.flush(), toast });
+        window.Pivot.moduleApi('apps.presentations.catalog').bind(state, { requestJson, openCreateModal, openCreationMode, createBlank, applyTemplate, importTemplate: importTemplatePackage, reloadTemplates: loadTemplates, flush: () => persistence.flush(), toast });
         if (showSequence !== state.showSequence) return;
         ensureView(); hideOtherAppViews();
         try { await loadTemplates(); } catch (error) { throw new Error('加载 PPT 模板失败：' + (error.message || '未知错误')); }

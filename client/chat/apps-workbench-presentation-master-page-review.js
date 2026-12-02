@@ -149,6 +149,7 @@
         const body = node('div', 'workspace-modal-body');
         body.appendChild(image.cloneNode());
         dialog.append(header, body);
+        dialog.addEventListener('click', event => { if (event.target === dialog) event.stopPropagation(); });
         dialog.addEventListener('keydown', event => event.stopPropagation());
         dialog.addEventListener('close', () => { dialog.remove(); trigger.focus(); });
         trigger.after(dialog);
@@ -581,7 +582,8 @@
         const body = el('div', 'workspace-modal-body ' + bodyClass);
         if (bodyId) body.id = bodyId;
         dialog.append(header, body); modal.appendChild(dialog); document.body.appendChild(modal);
-        modal.addEventListener('click', event => { if (event.target === modal) onClose(); });
+        // 子弹窗（每轮模型用量明细、材料与提纲）点击弹窗外遮罩层不执行操作也不关闭。
+        modal.addEventListener('click', event => { if (event.target === modal) event.stopPropagation(); });
         modal.addEventListener('keydown', event => {
             if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); onClose(); return; }
             trapDialogFocus(dialog, event);

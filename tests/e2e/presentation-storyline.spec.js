@@ -16,12 +16,16 @@ test('整稿目标从创建带入结构，逐页叙事调整先预览再确认�
     await page.goto('/chat', { waitUntil: 'domcontentloaded' }); await page.waitForFunction(() => Boolean(window.Pivot?.moduleApi('workspaces.navigation')));
     await page.evaluate(() => window.Pivot.moduleApi('workspaces.navigation').openAppsWorkbench({ app: 'presentations' }));
     await page.getByRole('button', { name: 'AI 自由设计', exact: true }).click();
+    await page.locator('#presentation-create-standard-mode-btn').click();
     await page.locator('#presentation-create-topic').fill('形成可执行的安排'); await page.locator('#presentation-create-pages').fill('3');
     await page.locator('#presentation-create-audience').fill('业务决策人员'); await page.locator('#presentation-create-purpose').fill('确定后续行动');
     await page.locator('#presentation-create-duration').fill('12');
     await page.locator('#presentation-create-model').selectOption(String(model.id));
+    const outlinedResponse = page.waitForResponse(response => response.url().endsWith('/api/apps/presentations/ai/outline') && response.request().method() === 'POST');
+    await page.locator('#presentation-create-submit-btn').click(); expect((await outlinedResponse).ok()).toBeTruthy();
+    await expect(page.locator('#presentation-outline-confirm-btn')).toBeVisible();
     const createdResponse = page.waitForResponse(response => response.url().endsWith('/api/apps/presentations/ai/slides') && response.request().method() === 'POST');
-    await page.locator('#presentation-create-submit-btn').click(); const created = await createdResponse; expect(created.ok(), await created.text()).toBeTruthy();
+    await page.locator('#presentation-outline-confirm-btn').click(); const created = await createdResponse; expect(created.ok(), await created.text()).toBeTruthy();
     const { draftId } = await created.json(), root = '/api/apps/presentations/' + draftId;
     const document = (await (await page.request.get(root)).json()).presentation;
     expect(document.content.metadata.productionProfile).toMatchObject({ audience: '业务决策人员', purpose: '确定后续行动', consumptionMode: 'presentation', targetDurationSeconds: 720 });
@@ -80,7 +84,7 @@ test('完整制作窗口不回填历史已完成任务目标，关闭清理未�
     await page.route('**/api/apps/presentations/master/info', route => route.fulfill({ json: { engine: { enabled: true } } }));
     await page.route('**/api/apps/presentations/master/tasks/latest?*', route => route.fulfill({ json: { task } }));
     await page.route('**/api/apps/presentations/master/tasks/' + task.id, route => route.fulfill({ json: { task } }));
-    const open = async () => { await page.waitForFunction(() => Boolean(window.Pivot?.moduleApi('workspaces.navigation'))); await page.evaluate(() => window.Pivot.moduleApi('workspaces.navigation').openAppsWorkbench({ app: 'presentations' })); await page.getByRole('button', { name: 'AI 自由设计', exact: true }).click(); };
+    const open = async () => { await page.waitForFunction(() => Boolean(window.Pivot?.moduleApi('workspaces.navigation'))); await page.evaluate(() => window.Pivot.moduleApi('workspaces.navigation').openAppsWorkbench({ app: 'presentations' })); await page.getByRole('button', { name: 'AI 自由设计', exact: true }).click(); await page.locator('#presentation-create-master-mode-btn').click(); };
     await page.goto('/chat', { waitUntil: 'domcontentloaded' }); await open();
     await expect(page.locator('#presentation-master-audience')).toHaveValue('');
     await expect(page.locator('#presentation-master-purpose')).toHaveValue('');
@@ -91,6 +95,7 @@ test('完整制作窗口不回填历史已完成任务目标，关闭清理未�
     await page.locator('#presentation-master-purpose').fill('当前未提交的新目标');
     await page.getByRole('dialog', { name: '完整演示制作' }).getByRole('button', { name: '关闭', exact: true }).click();
     await page.getByRole('button', { name: 'AI 自由设计', exact: true }).click();
+    await page.locator('#presentation-create-master-mode-btn').click();
     await expect(page.locator('#presentation-master-purpose')).toHaveValue('');
 
     // 点击「从模板库挑选模板」触发 preserveForm，重新回到制作弹窗时保留当前输入
@@ -98,5 +103,6 @@ test('完整制作窗口不回填历史已完成任务目标，关闭清理未�
     await page.evaluate(() => window.Pivot.exposeModule('apps.presentations.catalog', { open: async () => {} }));
     await page.getByRole('button', { name: '从模板库挑选模板', exact: true }).click();
     await page.getByRole('button', { name: 'AI 自由设计', exact: true }).click();
+    await page.locator('#presentation-create-master-mode-btn').click();
     await expect(page.locator('#presentation-master-purpose')).toHaveValue('切换模板保留目标');
 });

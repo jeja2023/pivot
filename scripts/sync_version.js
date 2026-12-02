@@ -60,7 +60,7 @@ function syncReadme(version) {
     );
     readme = replaceOrFail(
         readme,
-        /(\*\*当前版本\*\*：v)(\d+\.\d+\.\d+)/,
+        /(\*\*当前版本\*\*\s*(?:：)?\s*v)(\d+\.\d+\.\d+)/,
         `$1${version}`,
         'README current version footer'
     );
