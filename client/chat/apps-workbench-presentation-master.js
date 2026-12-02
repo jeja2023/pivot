@@ -102,70 +102,21 @@
     function modelPost(body) { return { ...post(body), timeoutMs: 150000 }; }
 
     function renderTemplateCard() {
-        const card = byId('presentation-master-template-note');
-        if (!card) return;
-        card.replaceChildren();
-
-        const content = node('div', 'presentation-master-hero-content');
-        const iconWrap = node('div', 'presentation-master-hero-icon');
-        const textWrap = node('div', 'presentation-master-hero-text');
-        const headerRow = node('div', 'presentation-master-hero-header-row');
-        const actions = node('div', 'presentation-master-hero-actions');
-
-        if (selectedTemplate) {
-            card.classList.add('is-template-active');
-            iconWrap.appendChild(svgIcon([['rect', { x: '2', y: '3', width: '20', height: '14', rx: '2', ry: '2' }], ['line', { x1: '8', y1: '21', x2: '16', y2: '21' }], ['line', { x1: '12', y1: '17', x2: '12', y2: '21' }]], 22));
-
-            const title = node('strong', 'presentation-master-hero-title', `制作模板：${selectedTemplate.name || '所选模板'}`);
-            const badge = node('span', 'presentation-source-badge is-engine', 'PPT Master 官方模板');
-            headerRow.append(title, badge);
-            if (selectedTemplate.version) headerRow.append(node('span', 'presentation-version-badge', 'v' + selectedTemplate.version));
-
-            const descText = selectedTemplate.description || '结论先行，以证据支持决策；内置结构化版式与论证骨架。';
-            const desc = node('p', 'presentation-master-hero-desc', descText);
-            textWrap.append(headerRow, desc);
-
-            const changeBtn = node('button', 'btn-secondary presentation-master-hero-btn', '更换模板');
-            changeBtn.type = 'button';
-            changeBtn.addEventListener('click', () => {
+        const formApi = window.Pivot.moduleApi('apps.presentations.masterForm');
+        formApi?.renderTemplateCard(byId('presentation-master-template-note'), selectedTemplate, {
+            onPickTemplate: () => {
                 closeModal({ preserveForm: true });
                 window.Pivot.moduleApi('apps.presentations.catalog')?.open('engine');
-            });
-
-            const clearBtn = node('button', 'btn-secondary presentation-master-hero-btn', '改用自由设计');
-            clearBtn.type = 'button';
-            clearBtn.addEventListener('click', () => {
+            },
+            onClearTemplate: () => {
                 selectedTemplate = null;
                 const op = byId('presentation-master-operation'), prof = byId('presentation-master-profile');
                 if (op) op.disabled = false;
                 if (prof) { prof.disabled = false; prof.value = 'default'; }
-                window.Pivot.moduleApi('apps.presentations.masterForm')?.updateTemplateLock(false);
+                formApi?.updateTemplateLock(false);
                 renderTemplateCard();
-            });
-
-            actions.append(changeBtn, clearBtn);
-        } else {
-            card.classList.remove('is-template-active');
-            iconWrap.appendChild(svgIcon([['polygon', { points: '12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2' }]], 22));
-
-            const title = node('strong', 'presentation-master-hero-title', '未指定固定模板，将按主题和材料自由设计。');
-            const badge = node('span', 'presentation-source-badge is-system', 'AI 自适应排版');
-            headerRow.append(title, badge);
-
-            const desc = node('p', 'presentation-master-hero-desc', '大模型根据您的文稿主题、核心论据与材料自适应推导全套视觉风格、内容逻辑与版式层次。');
-            textWrap.append(headerRow, desc);
-
-            const pickBtn = node('button', 'btn-secondary presentation-master-hero-btn', '从模板库挑选模板');
-            pickBtn.type = 'button';
-            pickBtn.addEventListener('click', () => {
-                closeModal({ preserveForm: true });
-                window.Pivot.moduleApi('apps.presentations.catalog')?.open('engine');
-            });
-            actions.append(pickBtn);
-        }
-
-        content.append(iconWrap, textWrap);
-        card.append(content, actions);
+            }
+        });
     }
 
     function ensureModal() {
