@@ -3,9 +3,11 @@
 const { confirmedWrite } = require('./observations');
 const { error } = require('./runtime');
 const { projectErrorBlock, projectValidationDetails, projectErrorKeys } = require('./project-validation-diagnostics');
+const { repairSpecText, recoverSavedSpecs } = require('./project-spec-repair');
 const { posix } = require('node:path');
 
 const specNames = ['design_spec.md', 'spec_lock.md'];
+const MAX_PROJECT_REPAIR_ROUNDS = 4;
 const reasons = {
     design: '设计规范的结构、字段或页序需修正',
     lock: '执行锁的结构、字段或取值需修正',
@@ -144,13 +146,20 @@ function withProjectValidation(state, turn) {
             dirty = false;
         }
     };
-    for (const action of turn.actions) {
+    for (let action of turn.actions) {
         // 等同批的规范及引用资源落盘，在首次消费前或批次结束处校验。
         if (action.action === 'write' && action.path.startsWith(project + '/svg_output/')
             || action.action === 'run' && ['check_svg', 'finalize', 'export'].includes(action.tool) && action.args[0] === project) {
             validatePreparedFiles();
         }
         const name = specName(action, project);
+        if (name && action.action === 'write') {
+            const text = repairSpecText(name, action.text, state.review.approvals.design.plan.pages.length);
+            if (text !== action.text) {
+                action = { ...action, text };
+                changed = true;
+            }
+        }
         actions.push(action);
         if (name) ready.add(name);
         if (isProjectValidation(action, project) && action.args.length === 2) dirty = false;
@@ -166,12 +175,40 @@ function pendingProjectValidation(state) {
     return current && current !== prep.validation?.signature ? { actions: [projectValidationAction(state.managedProject)] } : null;
 }
 
+function recoverProjectSpecs(state, execute) {
+    const prep = preparationFor(state);
+    if (!prep || prep.validation?.signature !== signature(prep.files)) return null;
+    return recoverSavedSpecs(state, prep, state.managedProject, execute);
+}
+
+function blockedProject(prep) {
+    if (prep?.validation?.exitCode !== 1 || !prep.validation.signature || prep.validation.signature !== signature(prep.files)) return null;
+    const details = prep.validation.details || [];
+    return details.length ? details.join('；') : projectIssueText(prep.validation.kinds) || reasons.other;
+}
+
+function countProjectRepairRound(state) {
+    const prep = preparationFor(state);
+    if (!prep) return;
+    const blocked = blockedProject(prep);
+    if (blocked === null) {
+        if (prep.validation?.exitCode === 0) delete prep.recoveryRounds;
+        return;
+    }
+    if ((prep.recoveryRounds || 0) >= MAX_PROJECT_REPAIR_ROUNDS) {
+        throw error('项目规范在限定轮次内未通过校验。' + blocked + '。已保存清单与制作检查点。',
+            'PPT_MASTER_PROJECT_SPEC_REVIEW_REQUIRED', 409);
+    }
+    prep.recoveryRounds = (prep.recoveryRounds || 0) + 1;
+}
+
 function requireValidatedProject(state, action) {
     const prep = preparationFor(state);
     const project = state.managedProject;
     if (!prep || action?.action !== 'write' || !action.path?.startsWith(project + '/svg_output/')) return;
     if (!signature(prep.files) || prep.validation?.signature !== signature(prep.files) || prep.validation.exitCode !== 0) {
-        throw error('首张及后续页面需使用已通过项目校验的设计规范与执行锁。请先写入或修正规范文件。',
+        const blocked = blockedProject(prep);
+        throw error('页面写入被项目规范拦截。' + (blocked ? blocked + '。' : '请先写入或修正规范文件并通过项目校验。'),
             'PPT_MASTER_PROJECT_SPEC_REVIEW_REQUIRED', 422);
     }
 }
@@ -214,5 +251,5 @@ function missingValidationRead(state, action, failure) {
         && failure.code === 'PPT_MASTER_OPERATION_FAILED' && /^任务文件不存在[。.]?$/.test(failure.message);
 }
 
-module.exports = { withProjectValidation, pendingProjectValidation, requireValidatedProject, previousProjectFailure,
+module.exports = { withProjectValidation, pendingProjectValidation, requireValidatedProject, previousProjectFailure, recoverProjectSpecs, blockedProject, countProjectRepairRound,
     recordProjectPreparation, isProjectValidation, projectPreparationGuidance, projectIssueKinds, projectIssueText, missingValidationRead };

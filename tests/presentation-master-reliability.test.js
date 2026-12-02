@@ -194,6 +194,11 @@ test('标题的业务断言须匹配同页已核实原文，普通年份与页�
         page.title = title;
         await assert.rejects(normalizeStage(stage, state, async () => ''), error => error.citationIssues?.[0]?.page === 1);
     }
+    page.title = '完成三项检查';
+    page.values = [{ text: 'RTX 2080 Ti 加速环境' }];
+    assert.equal((await normalizeStage(stage, state, async () => '')).plan.pages[0].values[0].text, page.values[0].text);
+    page.values = [{ text: '已完成三项检查' }];
+    await assert.rejects(normalizeStage(stage, state, async () => ''), error => error.citationIssues?.[0]?.text === page.values[0].text);
 });
 
 test('预检返回有界等待的专用诊断并释放请求，超时不登记为协议不兼容', async t => {

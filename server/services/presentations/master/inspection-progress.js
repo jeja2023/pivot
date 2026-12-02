@@ -9,7 +9,7 @@ const PROJECT_INSPECTIONS = new Set(['info', 'validate', 'page-context', 'page-c
 const LOOKUP_TOOLS = new Set(['chart_recall', 'visualization_recall', 'chart_calculator']);
 const MAX_RESTORATIONS_PER_PAGE = 2;
 const isInspection = action => READ_ACTIONS.has(action?.action) || action?.action === 'validate_template'
-    || action?.action === 'run' && (action.tool === 'check_svg' || LOOKUP_TOOLS.has(action.tool)
+    || action?.action === 'run' && (['check_svg', 'text_measure'].includes(action.tool) || LOOKUP_TOOLS.has(action.tool)
         || action.tool === 'project' && PROJECT_INSPECTIONS.has(action.args?.[0]));
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const projectCheckKey = action => action.tool === 'project' && action.args?.[0] === 'validate' && typeof action.args[1] === 'string'

@@ -36,6 +36,8 @@ function planView(stage, status, plan) {
     const summary = typeof plan?.summary === 'string' ? plan.summary.slice(0, 4000) : '';
     const pages = Array.isArray(plan?.pages) ? plan.pages.slice(0, 100).map(page => ({
         title: typeof page?.title === 'string' ? page.title.slice(0, 180) : '',
+        ...(Array.isArray(page?.keyPoints) ? { keyPoints: page.keyPoints.slice(0, 6)
+            .flatMap(point => typeof point === 'string' && point ? [point.slice(0, 120)] : []) } : {}),
         values: Array.isArray(page?.values) ? page.values.slice(0, 8)
             .flatMap(value => typeof value?.text === 'string' && value.text ? [value.text.slice(0, 120)] : []) : []
     })) : [];
@@ -71,7 +73,9 @@ function checkpointProgressView(state, pending) {
     const plans = [];
     for (const stage of stages) {
         const record = state.review?.approvals?.[stage];
-        if (record?.plan) plans.push(planView(stage, record.basis === 'automatic' ? 'automatic' : 'approved', record.plan));
+        if (stage === 'design' && state.outline?.pages?.length) {
+            plans.push({ stage, status: 'approved', summary: state.outline.title, pages: state.outline.pages.map(({ title, points }) => ({ title, keyPoints: points })) });
+        } else if (record?.plan) plans.push(planView(stage, record.basis === 'automatic' ? 'automatic' : 'approved', record.plan));
         if (pending?.stage === stage && !state.response) plans.push(planView(stage, 'pending', pending.plan));
         else if (stage === 'design' && state.citationDraft?.stage === stage) plans.push(planView(stage, 'citation_review', state.citationDraft.plan));
         else if (!record?.plan && latest.has(stage)) plans.push(planView(stage, 'previous', latest.get(stage)));

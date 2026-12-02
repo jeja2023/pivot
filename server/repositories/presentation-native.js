@@ -34,6 +34,14 @@ async function readJob(user, id) {
 async function latestJob(user) {
     return queryOne('SELECT id FROM tool_tasks WHERE user_id=? AND tool_name=? ORDER BY created_at DESC LIMIT 1', [user.id, TOOL]);
 }
+async function findImportedRendition(user, tenantId, renditionId, executor = { queryOne }) {
+    return executor.queryOne(`SELECT t.id,t.status,d.id AS document_id
+        FROM tool_tasks t LEFT JOIN presentation_native_versions v ON v.job_id=t.id AND v.version=1
+        LEFT JOIN presentation_native_documents d ON d.id=v.document_id AND d.tenant_id=? AND d.owner_user_id=t.user_id AND d.deleted_at IS NULL
+        WHERE t.user_id=? AND t.tool_name=? AND t.input_request->>'sourceRenditionId'=?
+          AND ((t.status='completed' AND d.id IS NOT NULL) OR (t.status='working' AND t.tenant_id=? AND t.expires_at>NOW()))
+        ORDER BY (t.status='completed') DESC,t.created_at DESC,t.id DESC LIMIT 1`, [tenantId, user.id, TOOL, renditionId, tenantId]);
+}
 async function admit(user, create, excluded = '') {
     return transaction(async client => {
         await require('./presentation-engine-deployment').lock(client);
@@ -106,4 +114,4 @@ async function withExecution(user, id, lease, commitResult) {
     });
 }
 
-module.exports = { TOOL, list, read, header, versions, readJob, latestJob, admit, claim, checkpoint, release, resume, commit, remove, cleanupCandidates, withExecution, withWorkspaceCleanup };
+module.exports = { TOOL, list, read, header, versions, readJob, latestJob, findImportedRendition, admit, claim, checkpoint, release, resume, commit, remove, cleanupCandidates, withExecution, withWorkspaceCleanup };

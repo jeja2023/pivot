@@ -287,7 +287,7 @@ test('普通用户回看完整制作快照，下载通过页并从原任务继�
     expect(native.status, native.error?.message).toBe('completed');
     const independent = await (await user.request.get(API + '/native/documents/' + native.result.documentId)).json();
     expect(independent.document.manifest.slides).toHaveLength(2);
-    await user.getByRole('dialog', { name: '原稿编辑与离线视频' }).getByRole('button', { name: '关闭', exact: true }).click();
+    await user.locator('#presentation-editor.is-native-presentation').getByRole('button', { name: '返回文稿库', exact: true }).click();
     await user.getByRole('button', { name: '完整制作记录' }).click();
     await user.getByRole('button', { name: /完整制作断点验收.*已保存制作快照/ }).click();
     await panel.locator('#presentation-master-resume-model').selectOption(ids[1]);

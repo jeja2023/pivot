@@ -87,7 +87,7 @@ function citationExcerpt(source, anchor, fallbackQuote = '') {
     return bestScore >= minScore ? best.slice(0, 240) : '';
 }
 
-async function normalizeStage(input, state, verifySource, { partial = false, trustedPlaceholders = false } = {}) {
+async function normalizeStage(input, state, verifySource, { partial = false, trustedPlaceholders = false, pageOffset = 0 } = {}) {
     const stage = input.stage;
     if (stage !== confirmationStage(state.request)) {
         throw invalid('请按制作流程提交当前待确认阶段：' + (labels[nextStage(state)] || '已批准方案的修订') + '。');
@@ -108,7 +108,7 @@ async function normalizeStage(input, state, verifySource, { partial = false, tru
         throw Object.assign(invalid(`制作要求为 ${expected} 页。请提交包含全部 ${expected} 页的页面清单。`),
             { correctionKind: 'plan_page_count' });
     }
-    const normalized = [], sources = new Map(), failures = [], seen = new Set(), verified = new Set();
+    const normalized = [], sources = new Map(), failures = [], seen = new Set(), verified = new Set(), missingBody = [];
     const requiredFacts = new Map((partial ? [] : state.citationFacts || []).map(fact => [fact.key, fact]));
     const approved = new Set(state.review.approvals.design?.plan?.pages?.flatMap(page => page.values.map(citationKey)));
     if (!partial && state.request.draftFirst && state.citationDraft?.plan) {
@@ -156,10 +156,11 @@ async function normalizeStage(input, state, verifySource, { partial = false, tru
             const key = citationKey(value);
             seen.add(key);
             const previous = requiredFacts.get(key);
+            const needsNumericEvidence = Boolean(entry.chart) || quantitativeClauses(text).length > 0;
             const fact = { key, ...value, title, page: pageIndex + 1, item: valueIndex + 1 };
             values.push(value);
             if (entry.source === undefined) {
-                if (previous || state.request.draftFirst && /\d/u.test(compact(text))
+                if (previous || state.request.draftFirst && needsNumericEvidence
                     && !(trustedPlaceholders && text === `数据待核对（第 ${valueIndex + 1} 项）`)) {
                     failures.push({ ...fact, path: previous?.path || '', excerpt: previous?.excerpt, reason: '仍需为该数据项提供可核对的引用。' });
                 }
@@ -181,8 +182,7 @@ async function normalizeStage(input, state, verifySource, { partial = false, tru
             }
             if (transcription) path = transcription.path;
             const origin = requestedImage || supplementImageOrigin(state, path);
-            const qualitativeOnly = state.request.draftFirst && !previous && !entry.chart && !origin
-                && !/\d/u.test(compact(text)) && quantitativeClauses(text).length === 0;
+            const qualitativeOnly = state.request.draftFirst && !previous && !origin && !needsNumericEvidence;
             if (!availablePaths.has(path)) {
                 if (qualitativeOnly) continue;
                 failures.push({ ...fact, path: '', reason: '请为本项提供当前任务的文本材料、制作要求或已登记的用户补充。' });
@@ -231,6 +231,15 @@ async function normalizeStage(input, state, verifySource, { partial = false, tru
         }
         const normalizedPage = { title, values };
         if (state.request.draftFirst) {
+            if (page.keyPoints !== undefined) {
+                if (!Array.isArray(page.keyPoints) || page.keyPoints.length > 6) throw invalid('每页最多填写六条正文要点。');
+                const keyPoints = [...new Set(page.keyPoints.map(point => valueText(point, 120, '正文要点')))].filter(point => point !== title);
+                if (keyPoints.some(point => quantitativeClauses(point).length)) throw invalid('含业务数字的要点请填入关键数据数组并附原文依据。正文要点保留定性内容。');
+                if (keyPoints.length) normalizedPage.keyPoints = keyPoints;
+            }
+            if (state.request.requireOutlineContent && !normalizedPage.keyPoints?.length && !values.some(value => value.text !== title)) {
+                missingBody.push(pageOffset + pageIndex + 1);
+            }
             if (page.titleSource !== undefined) {
                 let citation;
                 try {
@@ -275,6 +284,7 @@ async function normalizeStage(input, state, verifySource, { partial = false, tru
         }
         normalized.push(normalizedPage);
     }
+    if (missingBody.length) throw invalid(`第 ${missingBody.join('、')} 页缺少正文要点。请为这些页面填写实际结论或内容，并保留已提交的所有页面与证据。`);
     for (const [key, fact] of requiredFacts) {
         if (fact.allowOmit || seen.has(key)) continue;
         const matchingPages = normalized.filter(page => page.title === fact.title);
@@ -469,7 +479,7 @@ function reviewGuidance(state) {
     const stage = nextStage(state);
     if (state.request.draftFirst && !stage) return '当前初稿清单已由宿主校验，请按该清单写入页面并核验导出。对缺少证据的数据保留清单中的待核对文字。';
     const draftGuidance = state.request.draftFirst && stage === 'design'
-        ? '此任务先制作初稿。使用 requestInput.kind=confirmation 仅向宿主提交内部清单，宿主会自动校验并推进。'
+        ? '此任务先制作初稿。使用 requestInput.kind=confirmation 仅向宿主提交内部清单，宿主会自动校验并推进。每页另在 keyPoints 填写结论及定性正文要点，涉及业务数字的要点放入 values。'
         : '等 Pivot 返回用户批准，无需另起确认服务。';
     const pageCount = stage === 'design' && fixedPageCount(state.request) && state.request.pageCount;
     return stage

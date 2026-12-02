@@ -106,16 +106,39 @@ async function run(user, id, deps = {}) {
     }
 }
 async function start(user, input) {
-    const available = await runtime.availability();
-    if (!available.enabled) throw runtime.error(available.message, 'PRESENTATION_NATIVE_UNAVAILABLE', 503);
     const request = contract.normalize(input);
     if (request.kind === 'import') request.documentId = 'native_' + crypto.randomUUID().replace(/-/g, '');
     const tenant = await storage.access(user, request);
+    const reusable = request.sourceRenditionId && input.reuseSource === true;
+    const findImported = async executor => {
+        if (!reusable) return null;
+        const row = await repository.findImportedRendition(user, tenant.tenantId, request.sourceRenditionId, executor);
+        return row && { id: row.id, status: row.status, result: row.document_id ? { documentId: row.document_id } : undefined, reused: true };
+    };
+    const previous = await findImported();
+    if (previous) return previous;
+    const available = await runtime.availability();
+    if (!available.enabled) throw runtime.error(available.message, 'PRESENTATION_NATIVE_UNAVAILABLE', 503);
     if (['patch', 'restore'].includes(request.kind)) {
         const current = await repository.header(user, tenant.tenantId, request.documentId);
         if (Number(current?.current_version) !== request.baseVersion) throw runtime.error('文稿已有新版本，请刷新后核对修改。', 'PRESENTATION_NATIVE_CONFLICT', 409);
     }
-    const task = await repository.admit(user, client => { deployment.assertAccepting(); return taskStore.createToolTaskStore({ queryOne: client.queryOne, execute: client.execute }).create({ user, toolName: repository.TOOL, inputRequest: request, ttlMs: 3600000 }); });
+    let task;
+    try {
+        task = await repository.admit(user, async client => {
+            const existing = await findImported(client);
+            if (existing) return existing;
+            deployment.assertAccepting();
+            return taskStore.createToolTaskStore({ queryOne: client.queryOne, execute: client.execute })
+                .create({ user, tenantId: tenant.tenantId, toolName: repository.TOOL, inputRequest: request, ttlMs: 3600000 });
+        });
+    } catch (failure) {
+        if (failure.code !== 'PRESENTATION_NATIVE_BUSY') throw failure;
+        const existing = await findImported();
+        if (!existing) throw failure;
+        return existing;
+    }
+    if (task.reused) return task;
     setImmediate(() => run(user, task.id).catch(() => {}));
     return { id: task.id, status: task.status };
 }

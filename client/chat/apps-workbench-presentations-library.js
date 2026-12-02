@@ -39,6 +39,7 @@
         pageDocs.forEach((doc, idx) => {
             const action = doc.masterDraft ? 'open-master' : 'open';
             const tr = document.createElement('tr'); tr.dataset.presentationDocId = doc.id;
+            if (doc.masterDraft) tr.dataset.presentationMasterDocument = 'true';
             if (doc.favorite) tr.classList.add('is-favorite');
             const tdIdx = document.createElement('td'); tdIdx.className = 'text-center'; tdIdx.textContent = String(startIndex + idx + 1);
             const tdTitle = document.createElement('td'), wrap = document.createElement('div'); wrap.className = 'presentation-table-title-cell';
@@ -70,11 +71,9 @@
             const tdTime = document.createElement('td'); const ft = formatTime(doc.updatedAt); tdTime.textContent = ft; tdTime.title = ft;
             const tdAct = document.createElement('td'); tdAct.className = 'text-center'; const acts = document.createElement('div'); acts.className = 'presentation-row-actions';
             const commands = [['打开', action, 'btn-primary']];
-            if (!doc.masterDraft) {
-                commands.push([doc.favorite ? '取消收藏' : '收藏', 'favorite', 'btn-secondary']);
-                if (doc.isOwner !== false || doc.collaboratorRole === 'editor') commands.push(['标签', 'tags', 'btn-secondary']);
-                if (doc.isOwner !== false) commands.push(['复制', 'duplicate', 'btn-secondary'], ['删除', 'delete', 'btn-secondary btn-danger-hover']);
-            }
+            commands.push([doc.favorite ? '取消收藏' : '收藏', 'favorite', 'btn-secondary']);
+            if (doc.isOwner !== false || doc.collaboratorRole === 'editor') commands.push(['标签', 'tags', 'btn-secondary']);
+            if (doc.isOwner !== false) commands.push(['复制', 'duplicate', 'btn-secondary'], ['删除', 'delete', 'btn-secondary btn-danger-hover']);
             commands.forEach(([lbl, act, cls]) => {
                 const btn = document.createElement('button'); btn.type = 'button'; btn.className = cls; btn.textContent = lbl; btn.dataset.presentationAction = act; btn.dataset.presentationId = doc.id; btn.dataset.presentationFavorite = doc.favorite ? 'true' : 'false'; btn.dataset.presentationTags = JSON.stringify(tags); acts.appendChild(btn);
             });
@@ -105,5 +104,45 @@
         const date = new Date(String(value).replace(' ', 'T'));
         return Number.isNaN(date.getTime()) ? String(value) : date.toLocaleString('zh-CN', { hour12: false });
     }
-    window.Pivot.exposeModule('apps.presentations.library', { render, formatTime });
+
+    async function runAction(button, { API, requestJson, loadDocuments, openPresentation, toast }) {
+        const { presentationId: id, presentationAction: action } = button.dataset;
+        const master = button.closest('[data-presentation-master-document]');
+        const openMaster = (docId, trigger) => window.Pivot.moduleApi('apps.presentations.master').openDraft(docId, trigger);
+        if (action === 'open-master') return openMaster(id, button);
+        if (action === 'open') return openPresentation(id);
+        const url = API + (master ? '/master/tasks/' : '/') + encodeURIComponent(id);
+        const json = (method, data) => ({ method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) });
+        if (button.disabled) return;
+        button.disabled = true;
+        try {
+            if (action === 'favorite') {
+                const favorite = button.dataset.presentationFavorite !== 'true';
+                await requestJson(url + (master ? '/library' : '/favorite'), json(master ? 'PATCH' : 'PUT', { favorite }));
+            } else if (action === 'tags') {
+                const values = JSON.parse(button.dataset.presentationTags || '[]');
+                const tags = await window.Pivot.legacy.showInputPrompt?.({ title: '编辑文稿标签', message: '用逗号分隔，最多 12 个', value: values.join(', '), width: 520 });
+                if (tags === undefined || tags === null) return;
+                await requestJson(url + (master ? '/library' : ''), json('PATCH', { tags: tags.split(/[，,]/u).map(item => item.trim()).filter(Boolean) }));
+            } else if (action === 'duplicate') {
+                const { presentation } = await requestJson(url + '/duplicate', json('POST', {}));
+                await loadDocuments();
+                if (master) {
+                    const entry = Array.from(byId('presentation-library-table-body')?.querySelectorAll('.presentation-table-title-btn') || [])
+                        .find(item => item.dataset.presentationId === presentation.id);
+                    await openMaster(presentation.id, entry || button);
+                } else await openPresentation(presentation.id);
+                toast('已创建演示文稿副本。');
+                return;
+            } else if (action === 'delete') {
+                const notice = master ? '删除后文稿将归档，已导出的文件仍可在制作记录中查看。' : '删除后文稿将归档，不会影响已导出的历史文件。';
+                if (!await window.Pivot.legacy.showConfirm?.('删除演示文稿', notice)) return;
+                await requestJson(url + (master ? '/library' : ''), master ? json('PATCH', { archived: true }) : { method: 'DELETE' });
+                toast('演示文稿已归档。');
+            }
+            await loadDocuments();
+        } finally { button.disabled = false; }
+    }
+
+    window.Pivot.exposeModule('apps.presentations.library', { render, formatTime, runAction });
 })();

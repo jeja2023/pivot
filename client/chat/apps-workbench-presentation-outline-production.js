@@ -18,8 +18,12 @@
             const { plans } = await requestJson(API);
             recent = plans;
             const select = byId('presentation-create-recent-plan');
+            const field = byId('presentation-create-recent-plan-field');
+            if (!select || !field) return;
             select.replaceChildren(new Option('选择已确认大纲…', ''), ...plans.map(plan => new Option(plan.title, plan.id)));
-            byId('presentation-create-recent-plan-field').classList.toggle('hidden', !recent.length);
+            field.dataset.hasPlans = recent.length ? 'true' : 'false';
+            const reviewing = !byId('presentation-outline-review')?.classList.contains('hidden');
+            field.classList.toggle('hidden', !recent.length || reviewing);
         }
         function renderEvidence(result) {
             const host = byId('presentation-outline-evidence');

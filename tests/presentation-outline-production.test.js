@@ -11,6 +11,7 @@ const { initializeReview } = require('../server/services/presentations/master/re
 const { legacyPageProgress } = require('../server/services/presentations/master/authoring-pages');
 const { projectValidationDetails } = require('../server/services/presentations/master/project-validation-diagnostics');
 const { sha256 } = require('../server/services/presentations/presentation-evidence');
+const { checkpointProgressView } = require('../server/services/presentations/master/checkpoint-progress');
 
 const source = '年度确认收入120万元。\n当年预算上限70万元。';
 const input = {
@@ -48,6 +49,23 @@ test('核查八页样本时分别定位五项标题数字与两项正文引用�
     assert.equal(result.pages[3].points[0], '第 1 项数据待核对');
     assert.equal(result.evidence[0].quote, '年度确认收入120万元。');
     assert.equal(result.evidence[0].sourceDigest, sha256(source));
+});
+
+test('部署检查标题、条件和 GPU 型号保留原文，实测结果、数量和性能仍须核证', () => {
+    const slides = [
+        { title: '本次测试的三项关键检查', keyPoints: ['三项均通过后', '三项检查均通过后即可继续部署', '部署依赖3个前置条件'] },
+        { title: '完成三项检查', keyPoints: ['可搭建带 RTX 2080 Ti 加速的现代化 AI 运行环境', '支持 GeForce RTX 4070 SUPER'] },
+        { title: '已完成三项检查', keyPoints: ['RTX 2080 Ti 连续运行24小时', '使用两张 RTX 2080 Ti', '关键检查通过率100%', '三个前置条件均通过'] },
+        { title: '成本120万元', keyPoints: ['收入120万元'] }
+    ];
+    const body = { outline: { title: '离线部署测试', slides }, materials: [{ id: 'summary', title: '材料', text: '成本1200000元。' }] };
+    const result = preview(body);
+    assert.deepEqual(result.pages.slice(0, 2).map(({ title, points }) => ({ title, keyPoints: points })), slides.slice(0, 2));
+    assert.deepEqual(result.issues.map(({ page, field }) => [page, field]), [[3, 'title'], [3, 'point-1'], [3, 'point-2'], [3, 'point-3'], [3, 'point-4'], [4, 'point-1']]);
+    assert.equal(result.pages[3].title, '成本120万元');
+    assert.equal(result.evidence[0].quote, '成本1200000元。');
+    const checkpoint = checkpointProgressView({ ...stateFor(body), bootstrapped: true });
+    assert.deepEqual(checkpoint.plans[0].pages[1], slides[1]);
 });
 
 test('规范与执行锁覆盖一至三十页并声明关系与受控字体字号', async () => {

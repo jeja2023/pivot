@@ -6,6 +6,7 @@
     const byId = id => document.getElementById(id);
     const actorId = () => String(window.Pivot.legacy?.currentUser?.id || '');
     const presentationId = () => String(state.active?.id || '');
+    const isLibraryTrigger = element => element?.dataset.presentationAction === 'open-master' || Boolean(element?.closest('[data-presentation-master-document]'));
     function isCurrent(sequence) {
         const modal = byId('presentation-master-modal');
         return sequence === epoch && modal && !modal.classList.contains('hidden')
@@ -39,6 +40,8 @@
     }
     function closeProcessModal({ restoreFocus = true, resetEpoch = true } = {}) {
         if (resetEpoch) ++epoch;
+        window.Pivot.moduleApi('apps.presentations.documentPreview')?.dismissWorkspace();
+        byId('presentation-document-preview')?.remove();
         historySession = null;
         preparation?.abort(); preparation = null;
         window.Pivot.moduleApi('apps.presentations.masterPageReview')?.closeUsageModal?.({ restoreFocus: false });
@@ -63,7 +66,7 @@
         if (processModal && !processModal.classList.contains('hidden')) processModal.classList.add('hidden');
         const focus = processReturnFocus; processReturnFocus = null;
         if (restoreFocus && focus?.isConnected) focus.focus();
-        else if (restoreFocus && focus?.dataset.presentationAction === 'open-master') {
+        else if (restoreFocus && isLibraryTrigger(focus)) {
             const buttons = byId('presentation-library-table-body')?.querySelectorAll('[data-presentation-action="open-master"]') || [];
             const replacement = [...buttons].find(button => button.dataset.presentationId === focus.dataset.presentationId
                 && button.classList.contains('presentation-table-title-btn') === focus.classList.contains('presentation-table-title-btn'));
@@ -289,15 +292,17 @@
     function updateProcessHeader() {
         const processModal = byId('presentation-master-process-modal'), dialog = processModal.querySelector('[role="dialog"]');
         const list = historySession && !historySession.detail;
-        const fromLibrary = processReturnFocus?.dataset.presentationAction === 'open-master';
+        const fromLibrary = isLibraryTrigger(processReturnFocus);
+        const fromEditor = processReturnFocus?.id === 'presentation-native-history' || processReturnFocus?.id === 'presentation-native-delivered';
         const title = list ? '完整制作记录' : '完整制作过程';
         dialog.setAttribute('aria-label', title);
         dialog.querySelector('h3').textContent = title;
         dialog.querySelector('.presentation-master-header-subtitle').hidden = Boolean(list);
         byId('presentation-master-process-hint').textContent = list ? '选择一条记录查看任务详情。'
             : historySession ? '点击「关闭」或按 Esc 返回完整制作记录。后台任务会继续运行。'
-                : fromLibrary ? '点击「关闭」或按 Esc 返回文稿库。'
-                    : '点击「关闭」或按 Esc 返回配置页面。后台任务会继续运行，如需取消请点击「停止制作」。';
+                : fromEditor ? '点击「关闭」或按 Esc 返回编辑页面。'
+                    : fromLibrary ? '点击「关闭」或按 Esc 返回文稿库。'
+                        : '点击「关闭」或按 Esc 返回配置页面。后台任务会继续运行，如需取消请点击「停止制作」。';
     }
     function errorText(error) { const message = String(error?.message || ''); return /[\u3400-\u9fff]/u.test(message) ? message : '处理未完成，请检查文件、网络或服务连接后重试。'; }
     function clearFormError() {
@@ -356,7 +361,8 @@
     function loadReviewScripts() {
         return Promise.all([
             window.Pivot?.loadScriptOnce?.('/chat/apps-workbench-presentation-master-usage.js'),
-            window.Pivot?.loadScriptOnce?.('/chat/apps-workbench-presentation-master-page-review.js')
+            window.Pivot?.loadScriptOnce?.('/chat/apps-workbench-presentation-master-page-review.js'),
+            window.Pivot?.loadScriptOnce?.('/chat/apps-workbench-presentation-document-preview.js')
         ]);
     }
 
@@ -473,15 +479,20 @@
         }
     }
 
-    async function openDraft(id, trigger) {
+    async function openDraft(id, trigger, view = 'editor') {
         if (preparation) return;
         const sequence = ++epoch, actor = actorId(), target = presentationId();
         try {
             await loadReviewScripts();
             if (sequence !== epoch || actor !== actorId() || target !== presentationId()) return;
             closeProcessModal({ restoreFocus: false, resetEpoch: false });
+            const fromLibrary = isLibraryTrigger(trigger);
+            if (fromLibrary && view === 'editor' && await window.Pivot.moduleApi('apps.presentations.documentPreview').openEditor(id, {
+                requestJson: helpers.requestJson, trigger, isCurrent: () => sequence === epoch && actor === actorId() && target === presentationId(),
+                history: btn => openDraft(id, btn || trigger, 'history'), preview: btn => openDraft(id, btn || trigger, 'preview')
+            })) return;
             openProcessModal({ trigger, initialMessage: '正在打开初稿…' });
-            await poll(id, sequence);
+            await poll(id, sequence, !fromLibrary, 0, view === 'preview');
         } catch (error) {
             if (sequence === epoch && actor === actorId() && target === presentationId()) helpers.toast(errorText(error), 'error');
         }
@@ -582,7 +593,7 @@
             }
         }
     }
-    async function poll(id, sequence, wasWorking = false, failures = 0) {
+    async function poll(id, sequence, wasWorking = false, failures = 0, previewOnOpen = false) {
         if (!isProcessCurrent(sequence)) return;
         let data;
         try { data = await helpers.requestJson(API + '/tasks/' + encodeURIComponent(id)); }
@@ -593,13 +604,14 @@
             if (!warning) { warning = node('div', 'presentation-master-task-feedback'); warning.dataset.masterPollError = 'true'; warning.setAttribute('role', 'alert'); panel.appendChild(warning); }
             warning.replaceChildren(node('p', '', '状态暂时无法更新，后台任务可能仍在运行。'));
             const retry = node('button', 'btn-secondary', '重新查询状态'); retry.type = 'button';
-            retry.addEventListener('click', () => { retry.disabled = true; const retrySequence = ++epoch; void poll(id, retrySequence, wasWorking).catch(error => showError(error, retrySequence)); }); warning.appendChild(retry);
-            if (failures < 3) window.setTimeout(() => poll(id, sequence, wasWorking, failures + 1).catch(error => showError(error, sequence)), 3000);
+            retry.addEventListener('click', () => { retry.disabled = true; const retrySequence = ++epoch; void poll(id, retrySequence, wasWorking, 0, previewOnOpen).catch(error => showError(error, retrySequence)); }); warning.appendChild(retry);
+            if (failures < 3) window.setTimeout(() => poll(id, sequence, wasWorking, failures + 1, previewOnOpen).catch(error => showError(error, sequence)), 3000);
             return;
         }
         if (!isProcessCurrent(sequence)) return;
-        const newlyCompleted = data.task.status === 'completed' && data.task.draftFirst && wasWorking;
+        const newlyCompleted = wasWorking && data.task.status === 'completed' && (data.task.draftFirst || data.task.outlinePlanId);
         renderTask(data.task);
+        if (previewOnOpen) byId('presentation-master-status').querySelector('[data-master-document-preview]')?.click();
         if (newlyCompleted) void helpers.loadDocuments?.().catch(error => helpers.toast(errorText(error), 'error'));
         if (data.task.status === 'working') window.setTimeout(() => poll(id, sequence, true).catch(error => showError(error, sequence)), 1500);
     }
@@ -838,7 +850,7 @@
         };
         window.Pivot.moduleApi('apps.presentations.masterPageReview').mountActions(actionRow, panel, value, {
             node, getEpoch: () => epoch, isCurrent: isProcessCurrent, showError: errorText, feedback,
-            requestJson: helpers.requestJson, openNative,
+            requestJson: helpers.requestJson, openNative, completedPreview: value.status === 'completed' && value.result?.files?.some(file => file.format === 'pptx'),
             async restart(id, regenerate, note) {
                 const sequence = ++epoch;
                 if (!regenerate) return poll(id, sequence).catch(error => showError(error, sequence));
@@ -851,24 +863,13 @@
                 }
             }
         });
-        for (const file of value.result?.files || []) {
-            const isPrimaryPptx = file.format === 'pptx' && value.status === 'completed';
-            const download = node('button', isPrimaryPptx ? 'btn-primary' : 'btn-secondary', file.format === 'pptx'
-                ? (value.draftFirst ? '下载初稿（.pptx）' : '下载演示文件（.pptx）') : '下载完整项目源包'); download.type = 'button';
-            download.addEventListener('click', async () => {
-                const sequence = epoch;
-                try { const data = await helpers.requestJson('/api/agents/renditions/' + file.renditionId + '/download-token', post({}));
-                    if (!isProcessCurrent(sequence)) return;
-                    const url = '/api/agents/renditions/' + file.renditionId + '/download?token=' + encodeURIComponent(data.token);
-                    const link = node('a'); link.href = url; link.download = file.filename; document.body.appendChild(link); link.click(); link.remove();
-                } catch (error) { showError(error, sequence); }
-            }); actionRow.appendChild(download);
-            if (file.format === 'pptx') {
-                const edit = node('button', 'btn-secondary', '编辑已生成页面'); edit.type = 'button';
-                edit.addEventListener('click', () => openNative({ sourceRenditionId: String(file.renditionId), title: value.request?.title || '完整制作结果', modelId: value.request?.modelId }));
-                actionRow.appendChild(edit);
-            }
-        }
+        const fromEditorDelivered = processReturnFocus?.id === 'presentation-native-delivered';
+        window.Pivot.moduleApi('apps.presentations.documentPreview').mountFileActions(actionRow, value, {
+            node, requestJson: helpers.requestJson, showError: errorText, showDownloadError: showError, openNative,
+            capture: () => { const sequence = epoch; return { sequence, isCurrent: () => isProcessCurrent(sequence) }; },
+            closePreview: isLibraryTrigger(processReturnFocus) || fromEditorDelivered ? closeProcessModal : null,
+            modalPreview: fromEditorDelivered
+        });
         if (actionRow.children.length) panel.appendChild(actionRow);
         panel.appendChild(feedback);
         if (panel.closest('.workspace-modal-body')) panel.closest('.workspace-modal-body').scrollTop = scroll;

@@ -111,7 +111,7 @@
         panel.appendChild(issues);
     }
 
-    function mountOutlinePages(panel, pages, { openPages, openList, node, retry }) {
+    function mountOutlinePages(panel, pages, { openPages, openList, node, retry, fromOutline }) {
         if (!pages?.length) return;
         const list = node('details', 'presentation-master-outline-pages');
         list.open = openList;
@@ -119,11 +119,12 @@
         const listSummary = node('summary', 'presentation-master-outline-pages-summary');
         listSummary.append(
             node('span', 'presentation-master-outline-pages-title', '查看逐页检查'),
-            node('span', 'presentation-master-outline-pages-count' + (passedCount === pages.length ? ' is-all-passed' : ''), `已通过 ${passedCount} / ${pages.length} 页`)
+            node('span', 'presentation-master-outline-pages-count' + (passedCount === pages.length ? ' is-all-passed' : ''), `${fromOutline ? '制稿检查通过' : '已通过'} ${passedCount} / ${pages.length} 页`)
         );
         list.appendChild(listSummary);
         const body = node('div', 'presentation-master-outline-pages-list');
-        const labels = { pending: '待制作', checking: '检查中', written: '已写入，等待检查', passed: '已通过', needs_attention: '需处理', unknown: '无检查记录' };
+        const labels = { pending: '待制作', checking: '检查中', written: '已写入，等待检查',
+            passed: fromOutline ? '制稿检查通过' : '已通过', needs_attention: '需处理', unknown: '无检查记录' };
         for (const page of pages) {
             const status = page.status || 'unknown';
             const row = node('details', 'presentation-master-outline-page');
@@ -134,8 +135,11 @@
             rowSummary.append(
                 node('span', 'presentation-master-outline-page-num', `第 ${page.page} 页`),
                 node('span', 'presentation-master-outline-page-title', page.title || '未命名页面'),
-                node('span', 'presentation-master-outline-page-badge is-' + status, labels[status] || '无检查记录')
+                node('span', 'presentation-master-outline-page-badge is-' + status, page.projectBlocked ? '项目规范阻断' : labels[status] || '无检查记录')
             );
+            if (fromOutline && page.evidenceIssues?.some(issue => issue.field !== 'visual')) {
+                rowSummary.appendChild(node('span', 'presentation-master-outline-page-badge is-checking', '依据待核对'));
+            }
             row.appendChild(rowSummary);
             const rowBody = node('div', 'presentation-master-outline-page-body');
             for (const issue of page.evidenceIssues || []) {
@@ -243,7 +247,7 @@
 
     function mountOutlineControls(panel, value, { openPages, openList, node, retry, openOutline }) {
         mountOutlinePages(panel, value.outlinePages, {
-            openPages, openList: openList || value.status === 'failed', node,
+            openPages, openList: openList || value.status === 'failed', node, fromOutline: Boolean(value.outlinePlanId),
             retry: value.recoverable && (value.outlinePlanId || value.error?.code === 'PPT_MASTER_PAGE_SOURCE_RETRIES_EXHAUSTED') ? retry : null
         });
         if (value.outlinePlanId && !['working', 'input_required'].includes(value.status)) {

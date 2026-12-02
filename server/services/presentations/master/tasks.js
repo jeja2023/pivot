@@ -86,15 +86,16 @@ function publicResult(row, task) {
         recoverable: Boolean(state && (!state.pendingKind || state.response) && (task.status === 'failed' || task.status === 'expired' || task.status === 'working' && Number(data._leaseUntil || 0) < Date.now() / 1000)),
         ...(paused ? { citationReview: { items: (state?.citationRepair || []).map(({ location, text, title, reason }) => ({ location, text, title, reason })) } } : {}),
         ...(reviewDraftFor(row, task) ? { hasReviewDraft: true } : {}),
-        ...(data.savedReviewPages ? { hasSavedReviewPages: true } : {}),
+        ...(data.savedReviewPages && !data.savedReviewPages.renditionDigest ? { hasSavedReviewPages: true } : {}),
         ...(data.progressSnapshots ? { progressSnapshot: progressSnapshots.snapshotView(data.progressSnapshots) } : {}),
-        ...((!data.savedReviewPages || data.savedReviewPages.sourceRevision !== row.review_revision) && exportForPreview(row, task) ? { canPreviewExport: true } : {}),
+        ...(task.status === 'completed' && data.publicResult?.files?.some(file => file.format === 'pptx')
+            || (!data.savedReviewPages || data.savedReviewPages.sourceRevision !== row.review_revision) && exportForPreview(row, task) ? { canPreviewExport: true } : {}),
         ...(reviewDraftFor(row, task) && state.pageReview ? { pageReview: state.pageReview, draftRevision: state.reviewDraft.sha256,
             canRepairPages: !state.request.outlinePlan && state.engine?.pageRepair === 1 && Boolean(state.pageSources?.length) } : {}),
         ...(state?.request?.draftFirst ? { draftFirst: true, draftCitationIssues: state.draftCitationIssues || [] } : {}),
         ...(state?.outline ? { outlinePlanId: state.request.outlinePlan.id, outlinePages: outlineProgress(state) }
             : { outlinePages: legacyPageProgress(state) }),
-        canRegenerate: ['completed', 'failed', 'expired'].includes(task.status) && Boolean(state?.request?.title) && !state.request.runId && !state.request.outlinePlan,
+        canRegenerate: ['completed', 'failed', 'expired'].includes(task.status) && Boolean(state?.request?.title) && !state.request.runId && !state.request.outlinePlan && !data.library?.copyOf,
         ...(state?.request?.regeneratedFrom ? { regeneratedFrom: state.request.regeneratedFrom } : {}),
         ...((task.status === 'input_required' || ['expired', 'failed'].includes(task.status)) && !state?.response && inputRequest ? { inputRequest } : {}),
         result: ['completed', 'failed', 'cancelled', 'expired'].includes(task.status) ? data.publicResult || { message: data.message || '' } : undefined };
@@ -291,6 +292,7 @@ async function start(user, input, context = {}) {
     const available = await runtime.availability();
     const normalized = contract.normalize(input);
     const request = { ...normalized, draftFirst: context.outlinePlan ? context.outlinePlan.hasIssues : normalized.operation !== 'create_template',
+        ...(!context.outlinePlan && normalized.operation === 'generate' && normalized.profile === 'default' ? { requireOutlineContent: true } : {}),
         ...(context.outlinePlan ? { outlinePlan: context.outlinePlan } : {}), runId: String(context.run?.id || context.runId || ''),
         ...(context.regeneratedFrom ? { regeneratedFrom: context.regeneratedFrom, inheritedSupplements: context.inheritedSupplements,
             previousPlan: context.previousPlan } : {}) };
@@ -370,10 +372,10 @@ async function recent(user, { list = repository.recent, checkAccess = ensureAcce
 }
 async function listDrafts(user, options, { list = repository.draftCandidates, checkAccess = ensureAccess,
     rendition = require('../../agent-artifact-renditions').getRenditionForUser } = {}) {
-    if (options.tag || options.favorite || options.status && options.status !== 'draft') return [];
+    if (options.status && options.status !== 'draft') return [];
     const { tenantId } = await require('../../agent-tenant-context').assertTenantContext(user);
     const match = value => value ? '%' + value.replace(/[\\%_]/g, '\\$&') + '%' : '';
-    const rows = await list(user, tenantId, { ...options, search: match(options.search), createdBy: match(options.createdBy) });
+    const rows = await list(user, tenantId, { ...options, search: match(options.search), createdBy: match(options.createdBy), tag: match(options.tag) });
     const drafts = [];
     for (const row of rows) {
         try {
@@ -386,6 +388,7 @@ async function listDrafts(user, options, { list = repository.draftCandidates, ch
         const template = row.request.template;
         const engineTemplate = template?.type === 'runtime' && require('../presentation-template-catalog').runtimeTemplate(template.id);
         drafts.push({ id: row.id, masterDraft: true, title: row.artifact_title, status: 'draft', updatedAt: row.updated_at,
+            favorite: row.library?.favorite === true, tags: row.library?.tags || [],
             ownerName: row.nickname || row.username, template: { id: template?.id, name: engineTemplate?.name || 'PPT Master' } });
     }
     return drafts;
@@ -478,6 +481,7 @@ async function resume(user, id, input = {}) {
     const stalled = ['PPT_MASTER_NO_PROGRESS', 'PPT_MASTER_AUTHORING_READ_LIMIT'].includes(row.error_code);
     if (stalled || row.error_code === 'PPT_MASTER_PHASE_LIMIT' || workflow && workflow.calls >= workflow.limit) delete state.workflowProgress;
     delete state.firstPageInspectionRounds;
+    if (state.projectPreparation) delete state.projectPreparation.recoveryRounds;
     if (stalled || state.inspectionRepairPending) delete state.focusModelHistory;
     state.inspectionRepairAttempts = 0;
     delete state.inspectionRepairPending;
@@ -516,7 +520,7 @@ async function regenerate(user, id, dependencies = {}, input = {}) {
         throw runtime.error('此任务当前不能重新生成整份。', 'PPT_MASTER_REGENERATE_UNAVAILABLE', 409);
     }
     const request = previous.row.result_json.state?.request || previous.row.input_request;
-    if (request.outlinePlan) throw runtime.error('请从已确认大纲创建新的制作任务。', 'PPT_MASTER_REGENERATE_UNAVAILABLE', 409);
+    if (request.outlinePlan || previous.row.result_json.library?.copyOf) throw runtime.error('请从原制作记录或已确认大纲创建新的制作任务。', 'PPT_MASTER_REGENERATE_UNAVAILABLE', 409);
     const readOriginal = dependencies.readOriginal || runtime.inputBuffer;
     const materials = await Promise.all((request.materials || []).map(async material => {
         if (typeof material.text === 'string') return material;
@@ -544,4 +548,5 @@ async function regenerate(user, id, dependencies = {}, input = {}) {
         { regeneratedFrom: id, inheritedSupplements: inherited.userSupplements, previousPlan });
 }
 
-module.exports = { start, startOutline, get, readReviewDraft, readSnapshot, ...reviewPreviews, respond, cancel, latest, recent, listDrafts, activeTask, run, resume, regenerate };
+module.exports = { start, startOutline, get, readReviewDraft, readSnapshot, ...reviewPreviews, respond, cancel, latest, recent, listDrafts, activeTask, run, resume, regenerate,
+    ...require('./library-documents').createLibraryDocuments(accessibleTask) };

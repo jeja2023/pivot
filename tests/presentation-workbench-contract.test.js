@@ -196,7 +196,9 @@ test('PPT 迁移建立版本、模板、素材和导出审计业务表', () => {
     assert.match(templateImportJobMigration, /source_object_id/);
     assert.match(presentationRoutes, /setPresentationFavorite/);
     assert.match(editor, /presentation-library-search/);
-    assert.match(editor, /toggleFavoriteDocument/);
+    const libraryClient = source('client/chat/apps-workbench-presentations-library.js');
+    assert.match(editor, /\.runAction\(docAction/u);
+    assert.match(libraryClient, /action === 'favorite'/u);
     assert.match(editor, /startPresentationSync/);
     const presentationService = source('server/services/presentations/presentation-service.js');
     const presentationPresenter = source('client/chat/apps-workbench-presentations-presenter.js');

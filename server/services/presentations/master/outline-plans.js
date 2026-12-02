@@ -10,7 +10,7 @@ const { confirmedRoster, validateGenerationMaterials } = require('../presentatio
 const { normalizeMaterials, sha256 } = require('../presentation-evidence');
 const { fromRequest } = require('../presentation-production-profile');
 const { quantitativeClauses } = require('./title-evidence');
-const { containsValue } = require('./citation-repair');
+const { matchesDisplayedValue } = require('./citation-repair');
 const { error } = require('./runtime');
 
 const DEFAULT_TEMPLATE = 'master-style-consulting-decision';
@@ -27,7 +27,7 @@ function clean(value, maximum, name, required = false) {
 
 function findEvidence(materials, claim) {
     for (const material of materials) {
-        const line = material.lines.find(item => containsValue(item.text, claim));
+        const line = material.lines.find(item => matchesDisplayedValue(item.text, claim));
         if (!line) continue;
         const quote = line.text.length <= 350 ? line.text : line.text.includes(claim) ? claim : '';
         if (quote) return { sourceId: material.id, title: material.title, locator: material.locator,

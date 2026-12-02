@@ -1,9 +1,120 @@
 (function () {
     'use strict';
+    const SEMANTIC_NAME_MAP = {
+        'header-rule': '页眉装饰线',
+        'footer-rule': '页脚装饰线',
+        'top-rule': '顶部装饰线',
+        'bottom-rule': '底部装饰线',
+        'accent-rule': '强调装饰线',
+        heading: '页面标题区',
+        title: '主标题',
+        subtitle: '副标题',
+        subheading: '副标题',
+        eyebrow: '眉题标签',
+        kicker: '眉题标签',
+        footer: '页脚',
+        header: '页眉',
+        'page-number': '页码',
+        'slide-number': '页码',
+        background: '页面背景',
+        bg: '页面背景',
+        badge: '标签徽章',
+        tag: '标签',
+        divider: '分隔线',
+        separator: '分隔线',
+        rule: '装饰线',
+        legend: '图例',
+        caption: '图注',
+        notes: '备注',
+        body: '正文区',
+        content: '内容区',
+        summary: '总结区'
+    };
+
+    const NUMBERED_PATTERNS = [
+        [/^point[-_\s]*(\d+)$/iu, '要点 $1'],
+        [/^card[-_\s]*(\d+)$/iu, '卡片 $1'],
+        [/^item[-_\s]*(\d+)$/iu, '条目 $1'],
+        [/^step[-_\s]*(\d+)$/iu, '步骤 $1'],
+        [/^col(?:umn)?[-_\s]*(\d+)$/iu, '分栏 $1'],
+        [/^section[-_\s]*(\d+)$/iu, '分区 $1'],
+        [/^block[-_\s]*(\d+)$/iu, '模块 $1'],
+        [/^metric[-_\s]*(\d+)$/iu, '指标 $1'],
+        [/^kpi[-_\s]*(\d+)$/iu, '指标卡 $1'],
+        [/^text\s*box\s*(\d+)$/iu, '文本框 $1'],
+        [/^rounded\s+rectangle\s*(\d+)$/iu, '圆角矩形 $1'],
+        [/^rectangle\s*(\d+)$/iu, '矩形 $1'],
+        [/^(?:oval|ellipse)\s*(\d+)$/iu, '圆形/椭圆 $1'],
+        [/^(?:straight\s+connector|line)\s*(\d+)$/iu, '直线 $1'],
+        [/^connector\s*(\d+)$/iu, '连接线 $1'],
+        [/^(?:picture|image|img)[-_\s]*(\d+)$/iu, '图片 $1'],
+        [/^group[-_\s]*(\d+)$/iu, '组合 $1'],
+        [/^chart[-_\s]*(\d+)$/iu, '图表 $1'],
+        [/^table[-_\s]*(\d+)$/iu, '表格 $1'],
+        [/^freeform(?::\s*shape)?\s*(\d+)$/iu, '自由图形 $1'],
+        [/^graphic\s*(\d+)$/iu, '矢量图形 $1'],
+        [/^shape[-_\s]*(\d+)$/iu, '图形 $1'],
+        [/^content\s+placeholder\s*(\d+)$/iu, '内容占位框 $1'],
+        [/^title\s*(\d+)$/iu, '标题框 $1'],
+        [/^subtitle\s*(\d+)$/iu, '副标题框 $1'],
+        [/^footer\s+placeholder\s*(\d+)$/iu, '页脚占位框 $1'],
+        [/^slide\s+number\s+placeholder\s*(\d+)$/iu, '页码占位框 $1'],
+        [/^date\s+placeholder\s*(\d+)$/iu, '日期占位框 $1']
+    ];
+
+    function objectKindLabel(object) {
+        if (!object) return '对象';
+        if (object.kind === 'sp') return object.runs?.some(run => String(run.text || '').trim()) ? '文字' : '形状';
+        return {
+            pic: '图片',
+            grpSp: '组合',
+            graphicFrame: object.chart ? '图表' : object.table ? '表格' : '原生图形',
+            cxnSp: '连接线'
+        }[object.kind] || '对象';
+    }
+
+    function localizeObjectName(object) {
+        const raw = String(object?.name || '').trim();
+        if (!raw) return objectKindLabel(object);
+        // 已包含中文的对象名保持原样。
+        if (/[\u4e00-\u9fff]/u.test(raw)) return raw;
+        const lower = raw.toLowerCase();
+        if (Object.hasOwn(SEMANTIC_NAME_MAP, lower)) return SEMANTIC_NAME_MAP[lower];
+        for (const [pattern, replacement] of NUMBERED_PATTERNS) {
+            if (pattern.test(raw)) return raw.replace(pattern, replacement);
+        }
+        return `${objectKindLabel(object)}（${raw}）`;
+    }
+
+    function objectTextSnippet(object) {
+        if (!Array.isArray(object?.runs) || !object.runs.length) return '';
+        const text = object.runs.map(run => String(run.text || '')).join('').replace(/\s+/gu, ' ').trim();
+        if (!text) return '';
+        return text.length > 14 ? text.slice(0, 14) + '…' : text;
+    }
+
+    function formatObjectOption(object) {
+        const prefix = object.parentId ? '　' : '';
+        const name = localizeObjectName(object);
+        const snippet = objectTextSnippet(object);
+        const kind = objectKindLabel(object);
+        if (snippet && !name.includes(snippet)) return `${prefix}${name} · ${snippet}`;
+        return `${prefix}${name} · ${kind}`;
+    }
+
+    function localizeAdjustmentName(name, index) {
+        const raw = String(name || '').trim();
+        if (!raw || /^adj$/iu.test(raw)) return '形状调整参数';
+        const numbered = /^adj(\d+)$/iu.exec(raw);
+        if (numbered) return `形状调整参数 ${numbered[1]}`;
+        if (/^val(\d*)$/iu.test(raw)) return `参数值 ${raw.slice(3) || index + 1}`;
+        return `参数 ${index + 1}（${raw}）`;
+    }
+
     function render(container, object, { node, field }) {
         container.replaceChildren();
         if (!object) { container.appendChild(node('p', 'presentation-empty-note', '点击预览中的对象或从对象列表选择。')); return null; }
-        container.appendChild(node('h4', '', object.name));
+        container.appendChild(node('h4', '', localizeObjectName(object)));
         if (object.notice) container.appendChild(node('p', 'presentation-empty-note', object.notice));
         if (object.parentId) container.appendChild(node('p', 'presentation-empty-note', '此对象位于组合内，位置与尺寸使用组合内部坐标。'));
         const readers = [];
@@ -58,16 +169,18 @@
         if (object.formulas.length) {
             const box = section('原生公式');
             for (const formula of object.formulas.slice(0, 50)) {
-                const control = field(`公式${formula.index + 1}（LaTeX）`, 'textarea', formula.latex); control.input.disabled = !formula.editable; box.appendChild(control.wrapper);
+                const control = field(`公式${formula.index + 1}（数学公式）`, 'textarea', formula.latex); control.input.disabled = !formula.editable; box.appendChild(control.wrapper);
                 readers.push(patch => { if (formula.editable && control.input.value !== formula.latex) (patch.formulas ||= []).push({ index: formula.index, latex: control.input.value }); });
             }
         }
         if (object.table) {
             const box = section('原生表格单元格'), scroll = node('div', 'table-container'), table = node('table', 'data-table compact-table'); scroll.appendChild(table); box.appendChild(scroll);
-            object.table.rows.forEach((cells, row) => { const tr = node('tr'); table.appendChild(tr); cells.forEach((cell, column) => {
-                const td = node('td'), control = field(`第${row + 1}行第${column + 1}列`, 'textarea', cell.text); control.input.disabled = cell.merged; td.appendChild(control.wrapper); tr.appendChild(td);
-                readers.push(patch => { if (!cell.merged && control.input.value !== cell.text) (patch.cells ||= []).push({ row, column, text: control.input.value }); });
-            }); });
+            object.table.rows.forEach((cells, row) => {
+                const tr = node('tr'); table.appendChild(tr); cells.forEach((cell, column) => {
+                    const td = node('td'), control = field(`第${row + 1}行第${column + 1}列`, 'textarea', cell.text); control.input.disabled = cell.merged; td.appendChild(control.wrapper); tr.appendChild(td);
+                    readers.push(patch => { if (!cell.merged && control.input.value !== cell.text) (patch.cells ||= []).push({ row, column, text: control.input.value }); });
+                });
+            });
         }
         if (object.chart?.editable) {
             const box = section('原生图表与嵌入工作簿');
@@ -88,8 +201,8 @@
         if (object.geometry) {
             const box = section(object.geometry.type === 'custom' ? '自由路径控制点' : '原生形状调整参数');
             const adjustments = (object.geometry.adjustments || []).filter(item => /^val -?\d+$/.test(item.formula));
-            adjustments.forEach(item => {
-                const control = field(item.name, 'number', Number(item.formula.slice(4))); box.appendChild(control.wrapper);
+            adjustments.forEach((item, index) => {
+                const control = field(localizeAdjustmentName(item.name, index), 'number', Number(item.formula.slice(4))); box.appendChild(control.wrapper);
                 readers.push(patch => { if ('val ' + Number(control.input.value) !== item.formula) ((patch.geometry ||= {}).adjustments ||= []).push({ name: item.name, formula: 'val ' + Number(control.input.value) }); });
             });
             if (object.geometry.paths) {
@@ -107,5 +220,5 @@
         }
         return () => { const patch = { objectId: object.id }; readers.forEach(read => read(patch)); return Object.keys(patch).length > 1 ? patch : null; };
     }
-    window.Pivot.exposeModule('apps.presentations.nativeProperties', { render });
+    window.Pivot.exposeModule('apps.presentations.nativeProperties', { render, localizeObjectName, formatObjectOption });
 })();

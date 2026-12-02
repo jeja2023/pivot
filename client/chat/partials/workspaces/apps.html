@@ -567,12 +567,12 @@
                                                 </div>
                                             </button>
                                             <div class="presentation-dropdown-divider" role="separator"></div>
-                                            <div class="presentation-dropdown-group-label" role="presentation">原稿与视频</div>
-                                            <button class="btn-secondary presentation-dropdown-item" type="button" data-presentation-native-open title="逐页解析 PPTX 并生成带音轨离线视频">
+                                            <div class="presentation-dropdown-group-label" role="presentation">已有文件</div>
+                                            <button class="btn-secondary presentation-dropdown-item" type="button" data-presentation-native-open title="导入或继续编辑 PPTX">
                                                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" width="16" height="16" aria-hidden="true"><polygon points="23 7 16 12 23 17 23 7"/><rect x="1" y="5" width="15" height="14" rx="2" ry="2"/></svg>
                                                 <div class="presentation-dropdown-text">
-                                                    <strong>原稿编辑与离线视频</strong>
-                                                    <small>逐页编辑原生 PPTX 图层并合成离线视频</small>
+                                                    <strong>导入或打开 PPTX</strong>
+                                                    <small>在工作台编辑页面对象</small>
                                                 </div>
                                             </button>
                                         </div>
@@ -1235,14 +1235,14 @@
                                             <h3 id="presentation-create-title">AI 创建演示文稿</h3>
                                             <p id="presentation-create-subtitle">先生成可调整的大纲，确认后再生成页面。</p>
                                         </div>
+                                        <label id="presentation-create-recent-plan-field" class="presentation-create-recent-plan-bar hidden">
+                                            <span class="presentation-create-recent-plan-label">继续已确认大纲</span>
+                                            <select id="presentation-create-recent-plan" class="form-input presentation-create-recent-plan-select"></select>
+                                        </label>
                                     </div>
                                 </div>
                                 <form id="presentation-create-form" class="presentation-create-form">
                                     <div id="presentation-create-fields">
-                                    <label id="presentation-create-recent-plan-field" class="presentation-create-label hidden">
-                                        <span class="presentation-label-text">继续已确认大纲</span>
-                                        <select id="presentation-create-recent-plan" class="form-input"></select>
-                                    </label>
                                     <div class="presentation-create-hero-section">
                                         <label for="presentation-create-topic" class="presentation-create-label">
                                             <span class="presentation-label-text">演示主题 <strong class="presentation-required-star">*</strong></span>

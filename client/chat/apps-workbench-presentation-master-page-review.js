@@ -202,7 +202,7 @@
 
     function mountActions(row, panel, task, options) {
         const { node, getEpoch, isCurrent, restart } = options;
-        mountPassedPages(row, panel, task, options);
+        if (!options.completedPreview) mountPassedPages(row, panel, task, options);
         mountSnapshots(panel, task, options);
         if (task.canRegenerate) {
             const draft = task.status === 'completed' && task.draftFirst;
@@ -630,6 +630,12 @@
                         el('h5', 'presentation-master-checkpoint-page-title', page.title || '标题待补充')
                     );
                     card.appendChild(pageHead);
+                    if (page.keyPoints?.length) {
+                        card.appendChild(el('p', 'presentation-master-checkpoint-value', '正文要点'));
+                        const keyPoints = el('ul', 'presentation-master-checkpoint-values');
+                        for (const text of page.keyPoints) keyPoints.appendChild(el('li', 'presentation-master-checkpoint-value', text));
+                        card.appendChild(keyPoints);
+                    } else if (plan.stage === 'design') card.appendChild(el('p', 'presentation-master-checkpoint-value', '未保存正文要点'));
                     if (page.values?.length) {
                         const values = el('ul', 'presentation-master-checkpoint-values');
                         for (const text of page.values) values.appendChild(el('li', 'presentation-master-checkpoint-value', text));

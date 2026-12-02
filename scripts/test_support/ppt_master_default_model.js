@@ -141,14 +141,16 @@ function turn(request, messages, assistant) {
     ] };
     if (!approved('design')) return plan('design', '是否批准三页的标题、页序及关键数字？', {
         summary: '使用白底深色文字，标题和正文左对齐。每页单独核对一项事实。',
-        project, ...(templateUse ? { templateUse } : {}), pages: roster.map(page => ({ title: page.title, values: [{ text: page.fact, source: { path: materialPath, quote: page.fact } }] }))
+        project, ...(templateUse ? { templateUse } : {}), pages: roster.map(page => ({ title: page.title, keyPoints: ['按原材料核对口径'],
+            values: [{ text: page.fact, source: { path: materialPath, quote: page.fact } }] }))
     });
     const authored = observations.some(item => item.action === 'write' && !item.error
         && item.result?.path === project + '/spec_lock.md' && /^[a-f0-9]{64}$/.test(item.result.sha256 || ''));
     if (!authored) return { actions: [
         { action: 'read', path: 'references/executor-base.md', length: 1200 },
-        { action: 'write', path: project + '/design_spec.md', text: spec(roster, templateUse) },
-        { action: 'write', path: project + '/spec_lock.md', text: lock() },
+        // 托管路径复现生产模型漏写关系字段及附带像素单位。
+        { action: 'write', path: project + '/design_spec.md', text: managed ? spec(roster, templateUse).replaceAll('- **Relationships**: none\n', '') : spec(roster, templateUse) },
+        { action: 'write', path: project + '/spec_lock.md', text: managed ? lock().replace('- body: 32', '- body: 32 px') : lock() },
         ...(!managed ? [{ action: 'run', tool: 'project', args: ['validate', project] }] : [])
     ] };
     if (!didRun('export')) return { actions: [

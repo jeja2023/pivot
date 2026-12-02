@@ -15,6 +15,7 @@ const { ensureModelQuota } = require('../../model-daily-quota');
 const { getBeijingTimestamp } = require('../../../time');
 const { recordTurnDiagnostic } = require('./observations');
 const { assertWorkflowCapacity, recordWorkflowCall } = require('./workflow-progress');
+const { countProjectRepairRound } = require('./project-preparation');
 const { hostGuidance, currentHostPrompt } = require('./host-protocol');
 const { citationId } = require('./citation-repair');
 
@@ -100,6 +101,7 @@ async function runModelTurn(user, id, state, model, hooks, deps, progressGuidanc
 
     const send = async () => {
         assertWorkflowCapacity(state);
+        countProjectRepairRound(state);
         state.modelRequest = { contextWindow: limits.contextWindow, configuredInputLimit: limits.configuredInputLimit,
             inputEstimate: view.inputEstimate, timeoutSeconds: Math.ceil(AGENT_MODEL_REQUEST_TIMEOUT_MS / 1000) };
         const remainingTokens = state.request.tokenBudget === 0 ? Infinity : state.request.tokenBudget - state.usedTokens;

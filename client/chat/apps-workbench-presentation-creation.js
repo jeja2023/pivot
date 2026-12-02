@@ -44,6 +44,12 @@
             toggleHidden(byId('presentation-create-master-template-field'), !guided || !reviewing);
             toggleHidden(byId('presentation-outline-fallback-btn'), !reviewing || !review?.approved);
             toggleHidden(byId('presentation-outline-fill-btn'), !reviewing || !review?.missingPages);
+            const recentField = byId('presentation-create-recent-plan-field');
+            toggleHidden(recentField, reviewing || !guided || recentField?.dataset.hasPlans !== 'true');
+            if (!reviewing) {
+                const recentSelect = byId('presentation-create-recent-plan');
+                if (recentSelect) recentSelect.value = '';
+            }
             text('presentation-create-title', reviewing ? '确认演示大纲' : guided ? '智能制作 PPT' : 'AI 创建演示文稿');
             text('presentation-create-subtitle', reviewing ? '核对页序、标题、要点和材料依据。' : '提供需求与材料，先生成可编辑大纲。');
             text('presentation-create-actions-tip-text', guided ? '按确认的大纲与模板制作演示文稿。' : '先确认大纲，再生成可逐页查看、修改并下载的初稿。');
@@ -89,6 +95,59 @@
             };
         }
 
+        let pagerUi = null;
+
+        function issuePageSet() {
+            const pages = new Set();
+            for (const issue of review?.evidence?.issues || []) {
+                if (Number(issue?.page) > 0) pages.add(Number(issue.page));
+            }
+            return pages;
+        }
+
+        function syncSlidePager({ scrollTab = true } = {}) {
+            if (!review || !pagerUi) return;
+            const { cards, tabs, prevBtn, nextBtn, counterEl, modeBtn } = pagerUi;
+            const total = cards.length;
+            if (!total) return;
+            const activeIndex = Math.max(0, Math.min(Number(review.activePageIndex) || 0, total - 1));
+            review.activePageIndex = activeIndex;
+            const showAll = review.viewMode === 'all';
+            const issuePages = issuePageSet();
+
+            cards.forEach((card, idx) => {
+                const isCurrent = showAll || idx === activeIndex;
+                card.classList.toggle('is-collapsed-page', !isCurrent);
+                card.classList.toggle('is-active-page', idx === activeIndex);
+            });
+            tabs.forEach((tab, idx) => {
+                const isActive = idx === activeIndex;
+                tab.classList.toggle('is-active', isActive);
+                tab.setAttribute('aria-current', isActive ? 'page' : 'false');
+                const dot = tab._issueDot;
+                if (dot) dot.classList.toggle('hidden', !issuePages.has(idx + 1));
+            });
+
+            if (counterEl) counterEl.textContent = `第 ${activeIndex + 1} / ${total} 页`;
+            if (prevBtn) prevBtn.disabled = showAll || activeIndex <= 0;
+            if (nextBtn) nextBtn.disabled = showAll || activeIndex >= total - 1;
+            if (modeBtn) {
+                modeBtn.textContent = showAll ? '单页切换' : '展开全部';
+                modeBtn.setAttribute('aria-pressed', showAll ? 'true' : 'false');
+            }
+            if (scrollTab && tabs[activeIndex]) {
+                tabs[activeIndex].scrollIntoView?.({ inline: 'nearest', block: 'nearest' });
+            }
+        }
+
+        function selectReviewPage(nextIndex, { focusTitle = false } = {}) {
+            if (!review || !pagerUi?.cards.length) return;
+            const total = pagerUi.cards.length;
+            review.activePageIndex = Math.max(0, Math.min(nextIndex, total - 1));
+            syncSlidePager({ scrollTab: true });
+            if (focusTitle) pagerUi.titleInputs[review.activePageIndex]?.focus?.();
+        }
+
         function renderReview() {
             const outline = review?.outline;
             const host = byId('presentation-outline-review-body');
@@ -106,9 +165,72 @@
             const rows = outlineRows(outline);
             const totalSlides = rows.length;
             const layouts = helpers.templateById(review.request.templateId)?.definition?.layouts || [];
+            review.activePageIndex = Math.max(0, Math.min(Number(review.activePageIndex) || 0, Math.max(0, totalSlides - 1)));
+            if (review.viewMode !== 'all') review.viewMode = 'single';
+
+            const pager = createNode('div', 'presentation-outline-pager');
+            const pagerNav = createNode('div', 'presentation-outline-pager-nav');
+            const prevBtn = createNode('button', 'btn-secondary presentation-outline-pager-btn', '‹ 上一页');
+            prevBtn.type = 'button';
+            prevBtn.setAttribute('aria-label', '上一页');
+            prevBtn.addEventListener('click', () => selectReviewPage((review?.activePageIndex || 0) - 1));
+
+            const pills = createNode('div', 'presentation-outline-pager-pills');
+            pills.setAttribute('role', 'navigation');
+            pills.setAttribute('aria-label', '大纲页码切换');
+
+            const nextBtn = createNode('button', 'btn-secondary presentation-outline-pager-btn', '下一页 ›');
+            nextBtn.type = 'button';
+            nextBtn.setAttribute('aria-label', '下一页');
+            nextBtn.addEventListener('click', () => selectReviewPage((review?.activePageIndex || 0) + 1));
+
+            const counterEl = createNode('span', 'presentation-outline-pager-counter', `第 ${review.activePageIndex + 1} / ${totalSlides} 页`);
+
+            pagerNav.append(prevBtn, pills, nextBtn, counterEl);
+
+            const pagerTools = createNode('div', 'presentation-outline-pager-tools');
+            const modeBtn = createNode('button', 'btn-secondary presentation-outline-pager-btn', review.viewMode === 'all' ? '单页切换' : '展开全部');
+            modeBtn.type = 'button';
+            modeBtn.dataset.outlineViewToggle = 'true';
+            modeBtn.addEventListener('click', () => {
+                if (!review) return;
+                review.viewMode = review.viewMode === 'all' ? 'single' : 'all';
+                syncSlidePager({ scrollTab: false });
+            });
+            const add = createNode('button', 'btn-secondary presentation-outline-review-add', '新增页面');
+            add.type = 'button';
+            add.addEventListener('click', addOutlineSlide);
+            pagerTools.append(modeBtn, add);
+
+            pager.append(pagerNav, pagerTools);
+            host.appendChild(pager);
+
+            const cards = [];
+            const tabs = [];
+            const titleInputs = [];
+            const cardsWrap = createNode('div', 'presentation-outline-review-cards');
             let index = 0;
             for (const row of rows) {
+                const pageIdx = index;
                 index++;
+
+                const tab = createNode('button', 'presentation-outline-pager-pill');
+                tab.type = 'button';
+                tab.dataset.outlinePageTab = String(pageIdx);
+                tab.setAttribute('aria-label', `切换到第 ${index} 页`);
+                const tabTitleText = String(row.slide?.title || '').trim() || `第 ${index} 页`;
+                const tabDot = createNode('span', 'presentation-outline-pager-pill-dot hidden');
+                tabDot.title = '本页有待核对证据';
+                tab._issueDot = tabDot;
+                tab.title = `第 ${index} 页：${tabTitleText}`;
+                tab.append(createNode('span', '', String(index)), tabDot);
+                tab.addEventListener('click', () => {
+                    selectReviewPage(pageIdx);
+                    if (review?.viewMode === 'all') cards[pageIdx]?.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
+                });
+                pills.appendChild(tab);
+                tabs.push(tab);
+
                 const card = createNode('section', 'presentation-outline-review-slide');
                 const heading = createNode('div', 'presentation-outline-review-slide-head');
                 const meta = createNode('div', 'presentation-outline-review-slide-meta');
@@ -145,8 +267,13 @@
                 title.dataset.outlineField = 'title';
                 title.setAttribute('aria-label', `第 ${index} 页标题`);
                 title.placeholder = '输入本页主标题';
+                title.addEventListener('input', () => {
+                    const liveTitle = title.value.trim() || `第 ${index} 页`;
+                    tab.title = `第 ${index} 页：${liveTitle}`;
+                });
                 titleBox.appendChild(title);
                 topRow.appendChild(titleBox);
+                titleInputs.push(title);
 
                 if (layouts.length) {
                     const layoutLabel = createNode('label', 'presentation-outline-review-layout-field');
@@ -199,12 +326,12 @@
                 if (!layouts.length && row.slide?.layoutHint) {
                     card.appendChild(createNode('small', 'presentation-outline-review-layout', `建议版式：${row.slide.layoutHint}`));
                 }
-                host.appendChild(card);
+                cardsWrap.appendChild(card);
+                cards.push(card);
             }
-            const add = createNode('button', 'btn-secondary presentation-outline-review-add', '新增页面');
-            add.type = 'button';
-            add.addEventListener('click', addOutlineSlide);
-            host.appendChild(add);
+            host.appendChild(cardsWrap);
+            pagerUi = { cards, tabs, titleInputs, prevBtn, nextBtn, counterEl, modeBtn };
+            syncSlidePager({ scrollTab: false });
         }
 
         function outlineSlideCount() { return outlineRows(review?.outline).length; }
@@ -218,17 +345,23 @@
             const listFor = item => item.section?.slides || review.outline.slides;
             listFor(row)[row.slideIndex] = other.slide;
             listFor(other)[other.slideIndex] = row.slide;
+            review.activePageIndex = position + offset;
             renderReview();
         }
 
         function removeOutlineSlide(sectionIndex, slideIndex) {
             if (!review || outlineSlideCount() <= 1) { helpers.toast('演示大纲至少保留一页。', 'warning'); return; }
             if (!applyReviewEdits()) return;
+            const rows = outlineRows(review.outline);
+            const removedPos = rows.findIndex(item => item.sectionIndex === sectionIndex && item.slideIndex === slideIndex);
             if (sectionIndex >= 0) {
                 const section = review.outline.outline?.[sectionIndex];
                 section?.slides?.splice(slideIndex, 1);
                 if (!section?.slides?.length) review.outline.outline.splice(sectionIndex, 1);
             } else review.outline.slides?.splice(slideIndex, 1);
+            const remaining = outlineSlideCount();
+            const currentPos = Number(review.activePageIndex) || 0;
+            review.activePageIndex = Math.max(0, Math.min(removedPos >= 0 && removedPos < currentPos ? currentPos - 1 : currentPos, remaining - 1));
             renderReview();
         }
 
@@ -250,7 +383,9 @@
                 review.outline.slides ||= [];
                 review.outline.slides.push(slide);
             }
+            review.activePageIndex = outlineSlideCount() - 1;
             renderReview();
+            pagerUi?.titleInputs?.[review.activePageIndex]?.focus?.();
         }
 
         function applyReviewEdits() {
@@ -258,6 +393,7 @@
             const title = byId('presentation-outline-title')?.value.trim();
             if (!title) { helpers.toast('请填写演示文稿标题。', 'error'); return false; }
             review.outline.title = title;
+            const rows = outlineRows(review.outline);
             for (const input of document.querySelectorAll('[data-outline-field]')) {
                 const sectionIndex = Number(input.dataset.outlineSectionIndex);
                 const slideIndex = Number(input.dataset.outlineSlideIndex);
@@ -265,12 +401,22 @@
                 if (!slide) continue;
                 if (input.dataset.outlineField === 'keyPoints') {
                     const points = input.value.split('\n').map(item => item.trim()).filter(Boolean);
-                    if (points.length > 8) { helpers.toast('每页最多保留 8 条关键要点，请合并或拆分页面后继续。', 'warning'); input.focus(); return false; }
+                    if (points.length > 8) {
+                        const pageIdx = rows.findIndex(item => item.slide === slide);
+                        if (pageIdx >= 0) selectReviewPage(pageIdx);
+                        helpers.toast('每页最多保留 8 条关键要点，请合并或拆分页面后继续。', 'warning');
+                        input.focus();
+                        return false;
+                    }
                     slide.keyPoints = points;
                 } else slide[input.dataset.outlineField] = input.value.trim();
             }
-            const invalid = outlineRows(review.outline).find(item => !String(item.slide?.title || '').trim());
-            if (invalid) { helpers.toast('每一页都需要填写页面标题。', 'error'); return false; }
+            const invalidIdx = rows.findIndex(item => !String(item.slide?.title || '').trim());
+            if (invalidIdx >= 0) {
+                selectReviewPage(invalidIdx, { focusTitle: true });
+                helpers.toast('每一页都需要填写页面标题。', 'error');
+                return false;
+            }
             review.request.title = title;
             return true;
         }
@@ -353,6 +499,7 @@
             current.evidenceKey = key;
             current.evidence = result;
             production.renderEvidence(result);
+            syncSlidePager({ scrollTab: false });
         }
 
         async function confirmProduction(current, signal) {
@@ -447,12 +594,19 @@
                     templateVersion: helpers.templateById(plan.standardTemplateId)?.version, model: plan.modelId, materials: plan.materials,
                     productionProfile: plan.productionProfile, mustInclude: plan.mustInclude, prohibitedContent: plan.prohibitedContent,
                     needsCharts: plan.needsCharts };
-                const current = review = { request, outline, intelligent: true, approved: plan, evidence: plan };
-                current.approvedKey = current.evidenceKey = evidenceKey(current);
+                const current = review = { request, outline, intelligent: true };
                 renderReview();
                 setCreateView(true);
                 await production.mount(plan.template.id);
-                if (!controller.signal.aborted) production.renderEvidence(plan);
+                if (controller.signal.aborted || review !== current) return;
+                await previewEvidence(current, controller.signal);
+                if (controller.signal.aborted || review !== current) return;
+                const output = result => JSON.stringify([result.title, result.pages.map(({ id, title, points }) => [id, title, points]), result.issues]);
+                if (output(current.evidence) === output(plan)) {
+                    current.approved = plan;
+                    current.approvedKey = current.evidenceKey;
+                    toggleHidden(byId('presentation-outline-fallback-btn'), false);
+                } else helpers.toast('已按当前规则重新核对，请确认大纲后开始制作。', 'info');
             } finally { helpers.endAiRequest(controller); }
         }
 
@@ -465,6 +619,7 @@
         function open({ templateId = helpers.defaultTemplateId(), note = '', guided = false } = {}) {
             intelligent = guided;
             review = null;
+            pagerUi = null;
             state.pendingCreate = null;
             helpers.populateTemplateSelect(byId('presentation-create-template'), templateId);
             const hint = byId('presentation-create-design-note');
@@ -474,7 +629,9 @@
             }
             setCreateView(false);
             production?.renderEvidence(null);
-            toggleHidden(byId('presentation-create-recent-plan-field'), true);
+            const recentField = byId('presentation-create-recent-plan-field');
+            if (recentField) recentField.dataset.hasPlans = 'false';
+            toggleHidden(recentField, true);
             if (guided) void production.mountRecent().catch(error => helpers.toast(error.message, 'error'));
             toggleHidden(byId('presentation-create-stop-btn'), true);
             byId('presentation-create-modal')?.classList.remove('hidden');

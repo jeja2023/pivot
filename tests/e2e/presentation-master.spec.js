@@ -98,8 +98,14 @@ test('256K 默认完整制作直接生成初稿，分页读取图片并核验真
     expect(Object.keys(projectZip.files).some(name => name.includes('/svg_output/slide_01.svg'))).toBeTruthy();
     expect(Object.keys(projectZip.files).some(name => name.endsWith('/analysis/image_analysis.csv'))).toBeTruthy();
     expect(Object.keys(projectZip.files)).not.toContain('forbidden-early-batch.md');
+    const projectPaths = Object.keys(projectZip.files);
+    const design = await projectZip.file(projectPaths.find(name => name.endsWith('/design_spec.md'))).async('string');
+    const lock = await projectZip.file(projectPaths.find(name => name.endsWith('/spec_lock.md'))).async('string');
+    expect(design.match(/\*\*Relationships\*\*: none/gu)).toHaveLength(3);
+    expect(lock).toMatch(/^- body: 32\r?$/mu);
     const task = (await (await page.request.get('/api/apps/presentations/master/tasks/' + taskId)).json()).task;
     expect(task.status).toBe('completed'); expect(task.result.files.map(item => item.format)).toEqual(['pptx', 'zip']);
+    expect(task.checkpointProgress.plans.find(item => item.stage === 'design').pages[1].keyPoints).toEqual(['按原材料核对口径']);
     expect(task.modelRequest.contextWindow).toBe(256000);
     expect(task.result.checks).toMatchObject({ checkedPages: 3, checkedValues: 3, checklistDigest: expect.any(String) });
     expect(task.milestones.firstApproval).toBeUndefined();
@@ -123,8 +129,10 @@ test('256K 默认完整制作直接生成初稿，分页读取图片并核验真
     await page.locator('#presentation-library-status').selectOption('draft');
     const draft = page.getByRole('button', { name: '完整引擎浏览器验收-初稿', exact: true });
     await draft.click();
-    await expect(panel.getByRole('button', { name: '编辑已生成页面' })).toBeVisible();
-    await page.getByRole('dialog', { name: '完整制作过程' }).getByRole('button', { name: '关闭', exact: true }).click();
+    const editor = page.locator('#presentation-editor.is-native-presentation');
+    await expect(editor.locator('#presentation-native-page-list button')).toHaveCount(3, { timeout: 130000 });
+    await expect(editor.locator('#presentation-native-preview')).toBeVisible();
+    await editor.getByRole('button', { name: '返回文稿库' }).click();
     await expect(draft).toBeFocused();
     await page.locator('#presentation-more-create-dropdown summary').click();
     await page.locator('#presentation-create-master-mode-btn').click();

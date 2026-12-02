@@ -18,8 +18,14 @@ function specDetail(file, message) {
     if (match) return '重复节 ' + match[1];
     match = /^section '([\w-]{1,60})' is missing field '([\w -]{1,60})'$/.exec(message);
     if (match) return match[1] + ' 中的 ' + match[2] + ' 缺失';
+    match = /^section '([\w-]{1,60})' has unknown field '([\w-]{1,60})'$/u.exec(message);
+    if (match) return match[1] + ' 中存在不支持的字段 ' + match[2];
     match = /^section '([\w-]{1,60})' field '([\w -]{1,60})' (must not be empty|has illegal value|does not match|must be|cannot be empty|is invalid)\b.*$/.exec(message);
-    if (match) return match[1] + ' 中的 ' + match[2] + (/(?:must not be empty|cannot be empty)/.test(match[3]) ? ' 不能为空' : ' 取值或格式不符合规范');
+    if (match) {
+        const expected = /^section 'typography' field '[\w-]{1,60}' must be a positive finite unitless px number\b/u.test(message)
+            ? ' 应为不带单位的正数，按像素填写' : ' 取值或格式不符合规范';
+        return match[1] + ' 中的 ' + match[2] + (/(?:must not be empty|cannot be empty)/.test(match[3]) ? ' 不能为空' : expected);
+    }
     match = /^section '([\w-]{1,60})' (?:contains duplicate|duplicate) field '([\w -]{1,60})'/.exec(message);
     if (match) return match[1] + ' 中存在重复字段 ' + match[2];
     match = /^missing required field '([\w -]{1,60})'(?: in section '([\w-]{1,60})')?/.exec(message);

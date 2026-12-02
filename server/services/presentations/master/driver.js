@@ -15,7 +15,7 @@ const { beginPageRepair, automaticTurn, recordRepairResult, stopAutomaticRepair,
 const { checkIssues, repairIssuesText } = require('./repair-check-diagnostics');
 const { requirePageSource, withFirstPageCheck, resumeFirstPageCheck, recordPageProof, authoringPageGuidance, requireAuthoringPages, recordSourceFailure } = require('./authoring-pages');
 const { pendingProjectValidation, requireValidatedProject, previousProjectFailure, recordProjectPreparation,
-    isProjectValidation, projectPreparationGuidance, projectIssueKinds, projectIssueText, missingValidationRead } = require('./project-preparation');
+    isProjectValidation, projectPreparationGuidance, projectIssueKinds, projectIssueText, missingValidationRead, recoverProjectSpecs } = require('./project-preparation');
 const { loadTemplateSpec, installTemplate } = require('./template-application');
 const { applyReviewDecision, recordDraftPlan, reopenReview, resetCitationRepair, exportReview, verifyReceipt, pageReviewFor, pageRepairSources, reviewGuidance } = require('./review-plan');
 const { pauseCitationReview, canUseCitationDraft, draftWithCitationPlaceholders, CITATION_REVIEW_REQUIRED } = require('./citation-repair');
@@ -314,7 +314,8 @@ async function drive(user, id, state, hooks, deps = {}) {
         } else if (exhausted) {
             break;
         } else {
-            automatic = pendingProjectValidation(state) || resumeFirstPageCheck(state) || automaticTurn(state);
+            automatic = pendingProjectValidation(state) || await recoverProjectSpecs(state, action => execute(user, id, action, hooks))
+                || resumeFirstPageCheck(state) || automaticTurn(state);
         }
         const { turn, readResultBudget = Infinity, pendingCitations, recoveredPlan } = automatic ? { turn: automatic }
             : await nextTurn(user, id, state, hooks, deps, inspection);
@@ -350,6 +351,7 @@ async function drive(user, id, state, hooks, deps = {}) {
             delete state.modelPlanPaged;
             if (state.planBatch || turn.batchIssues) {
                 const concise = plan.pages.map(page => ({ title: page.title,
+                    ...(page.keyPoints?.length ? { keyPoints: page.keyPoints } : {}),
                     values: page.values.map(({ text, chart }) => ({ text, ...(chart ? { chart } : {}) })) }));
                 state.modelPlanPaged = JSON.stringify(concise).length > 16000;
                 const roster = state.modelPlanPaged ? concise.map(page => ({ title: page.title, valueCount: page.values.length })) : concise;
@@ -368,7 +370,7 @@ async function drive(user, id, state, hooks, deps = {}) {
             await hooks.checkpoint(state, { phase: 'authoring', message: '已准备初稿清单，开始生成页面。' });
             continue;
         }
-        const { imageReview: _imageReview, ...visibleTurn } = turn;
+        const { imageReview: _imageReview, projectRepairSignature, ...visibleTurn } = turn;
         state.messages.push({ role: 'assistant', content: JSON.stringify(visibleTurn) });
         if (turn.requestInput) {
             const question = String(turn.requestInput.question || '').trim(), context = String(turn.requestInput.context || '').trim();
@@ -540,6 +542,7 @@ async function drive(user, id, state, hooks, deps = {}) {
             await hooks.captureProgress?.(state, action, result);
         }
         state.messages[state.messages.length - 1].content = JSON.stringify(observations);
+        if (projectRepairSignature) state.projectPreparation.savedRepairSignature = projectRepairSignature;
         if (pausedPage) {
             recordTurnDiagnostic(state, summarizeExecutedTurn(turn, observations, { outcome: 'failed', errorCode: 'PPT_MASTER_PAGE_SOURCE_RETRIES_EXHAUSTED' }));
             throw runtime.error(`第 ${pausedPage} 页反复未通过源稿检查。已保留其它页面，请查看逐页检查。`, 'PPT_MASTER_PAGE_SOURCE_RETRIES_EXHAUSTED', 409);

@@ -6,6 +6,7 @@ const { compact, containsValue, matchesDisplayedValue } = require('./citation-re
 const { confirmedWrite } = require('./observations');
 const { error } = require('./runtime');
 const { matchesPageCheck } = require('./tool-checks');
+const { blockedProject } = require('./project-preparation');
 
 const SVG = 'http://www.w3.org/2000/svg';
 const pageDirectories = new Set(['svg_output', 'authoring-svg-flat', 'authoring-svg-layered']);
@@ -218,6 +219,7 @@ function authoringPageGuidance(state) {
     const target = nextPage > 0 ? plan?.pages?.[nextPage - 1] : null;
     const targetContent = target ? `当前待写第 ${nextPage} 页已登记清单原文：${JSON.stringify({
         title: target.title,
+        ...(target.keyPoints?.length ? { keyPoints: target.keyPoints } : {}),
         values: (target.values || []).filter(value => !value.chart).map(value => value.text)
     })}。该页可见 <text> 须逐字包含上述标题与每项正文（若含待核对占位文字亦须原样保留）。` : '';
     return [
@@ -280,12 +282,15 @@ function legacyPageProgress(state) {
     return plan.pages.map((page, index) => {
         const number = index + 1, detail = state.sourceFailures?.[number];
         const evidenceIssues = (state.draftCitationIssues || []).filter(issue => issue.page === number);
-        const status = (detail ? !detail.resolved : latest.get(number) === 'needs_attention') ? 'needs_attention'
+        const blocked = number === 1 && state.authoringPages?.first !== 'passed' && blockedProject(state.projectPreparation);
+        const status = (blocked || (detail ? !detail.resolved : latest.get(number) === 'needs_attention')) ? 'needs_attention'
             : number === 1 && state.authoringPages?.first === 'passed' ? 'passed'
             : state.authoringPages?.paths?.[number] ? 'written' : 'unknown';
         const failures = detail?.failures || historical.get(number) || [];
         return { page: number, title: page.title, points: (page.values || []).map(item => item.text), status,
-            attempts: failures.length, failures, canRetry: Boolean(detail && !detail.resolved && detail.attempts < SOURCE_RETRY_MAX),
+            ...(blocked ? { projectBlocked: true } : {}),
+            attempts: failures.length, failures: blocked ? [{ message: '项目规范校验未通过，尚未检查本页 SVG。' + blocked }, ...failures] : failures,
+            canRetry: Boolean(!blocked && detail && !detail.resolved && detail.attempts < SOURCE_RETRY_MAX),
             evidenceIssues };
     });
 }

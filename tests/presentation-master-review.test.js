@@ -672,6 +672,55 @@ test('旧失败任务无草稿时也能核验已登记导出，并只返回通�
     await assert.rejects(readPagePreview(user, 'old-task', '../../secret.png', { lookup }), /标识无效/);
 });
 
+test('已交付大纲初稿从受控 PPTX 生成并复用站内预览，不依赖原制作工作区', async () => {
+    const user = { id: 1 }, id = 'finished';
+    const source = Buffer.from('测试固定产物'), contentDigest = createHash('sha256').update(source).digest('hex');
+    const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a7eQAAAAASUVORK5CYII=', 'base64');
+    const state = { request: { outlinePlan: { id: 'confirmed' } }, review: { approvals: { design: { plan: { pages: [{ title: '验收首页' }] } } } } };
+    const row = { review_revision: 'completed', result_json: { state, publicResult: { files: [{ format: 'pptx', renditionId: 12, contentDigest }] } } };
+    const task = { status: 'completed' };
+    let renderCount = 0, cleaned = 0, allowed = true;
+    const deps = {
+        lookup: async () => ({ row, task }),
+        lookupRendition: async () => allowed && ({ tool_call_id: 'ppt-master:' + id, status: 'ready', content_digest: contentDigest,
+            format: 'pptx', storage_ref: 'stored', tenant_id: 2 }),
+        readBuffer: async options => ({ buffer: options.ref === 'stored' ? source : png }),
+        inputFile: async (_user, workspace, name) => {
+            assert.match(workspace, /^tooltask_/u);
+            assert.equal(name, 'source.pptx');
+            return 'inputs/source.pptx';
+        },
+        execute: async (_user, _workspace, input) => {
+            renderCount++;
+            assert.deepEqual(input, { action: 'native_video_prepare', source: 'inputs/source.pptx' });
+            return { sourceDigest: contentDigest, slideCount: 1 };
+        },
+        readOutput: async (_user, _workspace, name) => {
+            assert.equal(name, 'preview-1.png');
+            return png;
+        },
+        cleanup: async () => { cleaned++; },
+        putBuffer: async () => ({ objectId: 'saved-image' }),
+        tenantContext: async () => ({ tenantId: 2 }),
+        persist: async (_user, _id, revision, snapshot) => {
+            assert.equal(revision, 'completed');
+            row.result_json.savedReviewPages = snapshot;
+            return snapshot;
+        }
+    };
+    const [first, second] = await Promise.all([inspectPages(user, id, deps), inspectPages(user, id, deps)]);
+    assert.deepEqual(first, second);
+    assert.equal(first.pages[0].title, '验收首页');
+    assert.equal(first.pages[0].objectId, undefined);
+    assert.deepEqual(await readPagePreview(user, id, first.pages[0].file, deps), png);
+    assert.deepEqual(await inspectPages(user, id, deps), first);
+    assert.equal(renderCount, 1);
+    assert.equal(cleaned, 1);
+    allowed = false;
+    await assert.rejects(readPagePreview(user, id, first.pages[0].file, deps), { code: 'PPT_MASTER_PREVIEW_UNAVAILABLE' });
+    await assert.rejects(inspectPages(user, id, deps), { code: 'PPT_MASTER_PREVIEW_UNAVAILABLE' });
+});
+
 test('通过页只能按当前核验结果保存，恢复后从已保存图片读取', async () => {
     const user = { id: 1 }, state = makeState('quick'), id = 'old-task';
     const plan = { project: 'report', pages: [{ title: '通过页', values: [] }, { title: '未通过页', values: [] }] };

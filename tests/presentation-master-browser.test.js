@@ -107,36 +107,72 @@ test('文稿状态筛选和标签一致，需处理状态说明如何恢复草�
     } finally { await context.close(); }
 });
 
-test('草稿列表直接打开已完成的 PPT Master 初稿并可回到原入口', async () => {
+test('草稿列表直接打开站内逐页预览，保留编辑、下载和制作记录', async () => {
     const context = await fixture();
     try {
         const page = await pageFor(context, undefined, 'light', false);
+        await page.evaluate(() => window.Pivot.exposeModule('apps.presentations.native', {
+            open: async source => { window.fixtureNativeSource = source; }
+        }));
         await page.route('**/master/tasks/fixture-task', route => route.fulfill({ json: { task: {
-            id: 'fixture-task', status: 'completed', draftFirst: true, request: { title: '项目测试' },
+            id: 'fixture-task', status: 'completed', draftFirst: true, request: { title: '项目测试', modelId: '1' },
             result: { files: [{ format: 'pptx', renditionId: 1, filename: '项目测试-初稿.pptx' }] }
         } } }));
+        let previewCalls = 0;
+        await page.route('**/master/tasks/fixture-task/review-pages', route => {
+            assert.equal(route.request().method(), 'POST');
+            if (++previewCalls === 1) return route.fulfill({ status: 503, json: { error: '预览服务暂不可用。' } });
+            return route.fulfill({ json: { pages: [1, 2].map(page => ({ page, title: `页面 ${page}`, file: `review-${'a'.repeat(64)}-${page}.png` })) } });
+        });
+        await page.route('**/review-pages/*.png', route => route.fulfill({ contentType: 'image/png', body: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a7eQAAAAASUVORK5CYII=', 'base64') }));
         await page.addScriptTag({ url: '/chat/apps-workbench-presentations-library.js' });
         await page.evaluate(() => {
             const table = document.createElement('table'), body = document.createElement('tbody');
-            body.id = 'presentation-library-table-body'; table.appendChild(body); document.body.appendChild(table);
+            const workbench = document.createElement('section'), library = document.createElement('div');
+            library.id = 'presentation-library';
+            body.id = 'presentation-library-table-body'; table.appendChild(body); library.appendChild(table); workbench.appendChild(library); document.body.appendChild(workbench);
             window.Pivot.moduleApi('apps.presentations.library').render({ documents: [
                 { id: 'fixture-task', title: '项目测试-初稿', status: 'draft', masterDraft: true, template: { name: 'PPT Master' } }
             ], coverUrls: new Map() }, { templateById: () => null });
             body.addEventListener('click', event => {
                 const button = event.target.closest('[data-presentation-action="open-master"]');
-                if (button) void window.Pivot.moduleApi('apps.presentations.master').openDraft(button.dataset.presentationId, button);
+                if (button) void window.Pivot.moduleApi('apps.presentations.master').openDraft(button.dataset.presentationId, button, 'preview');
             });
         });
         const entry = page.getByRole('button', { name: '项目测试-初稿', exact: true });
+        await expect(page.getByRole('button', { name: '收藏', exact: true })).toBeVisible();
+        await expect(page.getByRole('button', { name: '标签', exact: true })).toBeVisible();
+        await expect(page.getByRole('button', { name: '复制', exact: true })).toBeVisible();
+        await expect(page.getByRole('button', { name: '删除', exact: true })).toBeVisible();
         await entry.click();
+        const viewer = page.getByRole('region', { name: '项目测试', exact: true });
+        await expect(viewer).toHaveClass(/is-workbench/u);
+        await expect(page.locator('#presentation-library')).toBeHidden();
+        await expect(viewer).toContainText('预览服务暂不可用。');
+        await viewer.getByRole('button', { name: '重试预览' }).click();
+        await expect(viewer.getByRole('img', { name: '第 1 页 · 页面 1' })).toBeVisible();
+        await viewer.getByRole('button', { name: '下一页' }).click();
+        await expect(viewer.getByRole('img', { name: '第 2 页 · 页面 2' })).toBeVisible();
+        await page.keyboard.press('ArrowLeft');
+        await expect(viewer).toContainText('第 1 / 2 页');
+        await page.setViewportSize({ width: 390, height: 844 });
+        assert.equal(await viewer.evaluate(el => el.scrollWidth <= el.clientWidth + 1), true);
+        await expect(viewer.getByRole('button', { name: '编辑页面' })).toBeVisible();
+        await expect(viewer.getByRole('button', { name: '下载 PPTX' })).toBeVisible();
+        await viewer.getByRole('button', { name: '制作记录' }).click();
         const dialog = page.getByRole('dialog', { name: '完整制作过程' });
         await expect(dialog).toContainText('初稿已生成');
         await expect(dialog.getByRole('button', { name: '下载初稿（.pptx）' })).toBeVisible();
         await expect(dialog.getByRole('button', { name: '编辑已生成页面' })).toBeVisible();
-        await entry.evaluate(button => button.replaceWith(button.cloneNode(true)));
+        await dialog.getByRole('button', { name: '预览初稿' }).click();
+        await expect(viewer.getByRole('button', { name: '返回文稿库' })).toBeVisible();
+        await page.locator('#presentation-library-table-body .presentation-table-title-btn').evaluate(button => button.replaceWith(button.cloneNode(true)));
         await page.keyboard.press('Escape');
         await expect(dialog).toBeHidden();
         await expect(entry).toBeFocused();
+        await page.getByRole('button', { name: '打开', exact: true }).click();
+        await viewer.getByRole('button', { name: '编辑页面' }).click();
+        assert.deepEqual(await page.evaluate(() => window.fixtureNativeSource), { sourceRenditionId: '1', title: '项目测试', modelId: '1', reuseSource: true });
     } finally { await context.close(); }
 });
 
@@ -1372,5 +1408,133 @@ test('完整制作记录、完整制作过程、每轮模型用量与材料提�
         assert.equal(await page.evaluate(() => window.__outsideDocClicks), 0);
         await masterDialog.getByRole('button', { name: '关闭', exact: true }).click();
         await expect(masterDialog).toHaveCount(0);
+    } finally { await context.close(); }
+});
+
+test('原生编辑页宽屏默认画布充分展示，打开制作记录和打开其他 PPTX 弹窗关闭后均停留在编辑页', async () => {
+    const context = await fixture();
+    try {
+        const page = await pageFor(context, { width: 1920, height: 1080 }, 'light', false);
+        const task = {
+            id: 'fixture-task', status: 'completed', draftFirst: true, request: { title: '宽屏编辑回归' },
+            result: { files: [{ format: 'pptx', renditionId: 1, filename: '宽屏编辑回归.pptx' }] }
+        };
+        const previewSvg = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720"><rect width="1280" height="720" fill="#1e293b"/></svg>');
+        const doc = {
+            id: 'doc-wide', title: '宽屏编辑回归', version: 1, currentVersion: 1,
+            manifest: {
+                width: 1280, height: 720, previewNotice: '预览提示',
+                slides: [{
+                    index: 0, previewUrl: previewSvg,
+                    objects: [
+                        { id: 'o1', kind: 'sp', name: 'header-rule', runs: [], formulas: [] },
+                        { id: 'o2', kind: 'grpSp', name: 'heading', runs: [], formulas: [] },
+                        { id: 'o3', kind: 'sp', name: 'TextBox 3', parentId: 'o2', runs: [{ paragraph: 0, run: 0, text: '离线机房运行环境' }], formulas: [] },
+                        { id: 'o4', kind: 'grpSp', name: 'point-1', runs: [], formulas: [] },
+                        { id: 'o5', kind: 'sp', name: 'Rectangle 5', parentId: 'o4', runs: [], formulas: [] }
+                    ]
+                }]
+            }
+        };
+        await page.route('**/master/tasks/fixture-task', route => route.fulfill({ json: { task } }));
+        await page.route('**/master/tasks/fixture-task/review-pages', route => route.fulfill({ json: { pages: [
+            { page: 1, title: '封面页', file: `review-${'b'.repeat(64)}-1.png` },
+            { page: 2, title: '核心结论', file: `review-${'b'.repeat(64)}-2.png` }
+        ] } }));
+        await page.route('**/review-pages/*.png', route => route.fulfill({ contentType: 'image/png', body: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a7eQAAAAASUVORK5CYII=', 'base64') }));
+        await page.route('**/native/info', route => route.fulfill({ json: { engine: { enabled: true } } }));
+        await page.route('**/native/documents', route => route.fulfill({ json: { documents: [{ id: 'doc-wide', title: '宽屏编辑回归', current_version: 1 }] } }));
+        await page.route('**/native/jobs', route => route.fulfill({ json: { task: { id: 'job-1', status: 'completed', result: { documentId: 'doc-wide' } } } }));
+        await page.route('**/native/jobs/job-1', route => route.fulfill({ json: { task: { id: 'job-1', status: 'completed', result: { documentId: 'doc-wide' } } } }));
+        await page.route('**/native/documents/doc-wide', route => route.fulfill({ json: { document: doc } }));
+        await page.route('**/native/documents/doc-wide/versions', route => route.fulfill({ json: { versions: [{ version: 1 }] } }));
+        for (const file of ['presentation-native-geometry.js', 'apps-workbench-presentation-native-properties.js', 'apps-workbench-presentation-native.js', 'apps-workbench-presentation-document-preview.js', 'apps-workbench-presentations-library.js']) {
+            await page.addScriptTag({ url: '/chat/' + file });
+        }
+        await page.evaluate(() => {
+            document.body.style.margin = '0';
+            document.body.innerHTML = '<div class="presentations-view" style="height:100vh"><div class="presentation-workbench"><div id="presentation-library"><table><tbody id="presentation-library-table-body"></tbody></table></div><div id="presentation-editor" class="presentation-editor hidden"></div></div></div>';
+            window.Pivot.moduleApi('apps.presentations.native').bind(window.fixtureState, window.fixtureHelpers);
+            const state = { libraryFilters: {}, documents: [{ id: 'fixture-task', title: '宽屏编辑回归', status: 'draft', masterDraft: true }] };
+            window.Pivot.moduleApi('apps.presentations.library').render(state, { templateById: () => null });
+            document.getElementById('presentation-library-table-body').addEventListener('click', event => {
+                const button = event.target.closest('button[data-presentation-action]');
+                if (button) void window.Pivot.moduleApi('apps.presentations.library').runAction(button, { API: '/api/apps/presentations', requestJson: window.fixtureHelpers.requestJson });
+            });
+        });
+
+        await page.getByRole('button', { name: '打开', exact: true }).click();
+        const editor = page.locator('#presentation-editor.is-native-presentation');
+        await expect(editor.locator('#presentation-native-preview')).toBeVisible();
+        const stageBox = await editor.locator('#presentation-native-stage').boundingBox();
+        assert(stageBox && stageBox.width >= 1200, `1920 宽屏下默认画布宽度应充分展示，实际 ${stageBox?.width}`);
+        const noOverflowWide = await editor.locator('.presentation-native-stage-scroll').evaluate(el => el.scrollHeight <= el.clientHeight + 1 && el.scrollWidth <= el.clientWidth + 1);
+        assert.equal(noOverflowWide, true, '默认适应画布模式下单页显示区域不应出现垂直或水平滚动条');
+        await page.setViewportSize({ width: 1280, height: 680 });
+        await page.waitForTimeout(80);
+        const noOverflowCompact = await editor.locator('.presentation-native-stage-scroll').evaluate(el => el.scrollHeight <= el.clientHeight + 1 && el.scrollWidth <= el.clientWidth + 1);
+        assert.equal(noOverflowCompact, true, '1280x680 桌面窗口下默认适应画布模式不应出现垂直滚动条');
+        await page.setViewportSize({ width: 1920, height: 1080 });
+
+        // 1. 打开制作记录弹窗后关闭，应停留在编辑页，不应退回文稿库
+        await editor.getByRole('button', { name: '制作记录', exact: true }).click();
+        const processDialog = page.getByRole('dialog', { name: '完整制作过程', exact: true });
+        await expect(processDialog).toBeVisible();
+        await processDialog.getByRole('button', { name: '关闭', exact: true }).click();
+        await expect(processDialog).toBeHidden();
+        await expect(editor).toBeVisible();
+        await expect(page.locator('#presentation-library')).toBeHidden();
+
+        // 2. 点击打开其他 PPTX 弹出独立可关闭弹窗，关闭后仍停留在编辑页
+        await editor.getByRole('button', { name: '打开其他 PPTX', exact: true }).click();
+        const pickerDialog = page.getByRole('dialog', { name: '打开其他 PPTX', exact: true });
+        await expect(pickerDialog).toBeVisible();
+        await expect(editor.locator('#presentation-native-editor')).toBeVisible();
+        await page.locator('#presentation-native-picker-modal').click({ position: { x: 8, y: 8 } });
+        await expect(pickerDialog).toBeVisible();
+        await pickerDialog.getByRole('button', { name: '关闭', exact: true }).click();
+        await expect(pickerDialog).toBeHidden();
+        await expect(editor.locator('#presentation-native-editor')).toBeVisible();
+        await expect(page.locator('#presentation-library')).toBeHidden();
+        await expect(editor.locator('#presentation-native-status')).toBeHidden();
+        assert.equal((await editor.locator('#presentation-native-status').textContent()).trim(), '');
+
+        // 3. 属性面板对象下拉与选中标题全面中文化
+        const optionLabels = await editor.locator('#presentation-native-object option').allTextContents();
+        assert.deepEqual(optionLabels, [
+            '选择页面对象',
+            '页眉装饰线 · 形状',
+            '页面标题区 · 组合',
+            '　文本框 3 · 离线机房运行环境',
+            '要点 1 · 组合',
+            '　矩形 5 · 形状'
+        ]);
+        await editor.locator('#presentation-native-object').selectOption('o3');
+        await expect(editor.locator('#presentation-native-properties h4')).toHaveText('文本框 3');
+
+        // 4. 离线视频默认折叠逐页旁白上传，仍可直接设置音频并实时更新计数
+        await editor.getByRole('button', { name: '离线导出MP4', exact: true }).click();
+        await expect(editor.locator('#presentation-native-video')).toBeVisible();
+        assert.equal(await editor.locator('#presentation-native-narration-fold').evaluate(el => el.open), false);
+        await expect(editor.locator('#presentation-native-narration-badge')).toHaveText('未添加');
+        await editor.locator('[data-narration-slide="0"]').setInputFiles({ name: 'demo.wav', mimeType: 'audio/wav', buffer: Buffer.from('RIFF0000WAVE') });
+        await expect(editor.locator('#presentation-native-narration-badge')).toHaveText('已添加 1 / 1 页');
+
+        // 5. 查看交付稿弹窗：右上角显示「关闭」而非「返回文稿库」、下载为主按钮、底部胶囊翻页并关闭后停留编辑页
+        await editor.getByRole('button', { name: '查看交付稿', exact: true }).click();
+        const previewDialog = page.locator('dialog#presentation-document-preview');
+        await expect(previewDialog).toBeVisible();
+        await expect(previewDialog.getByRole('button', { name: '关闭', exact: true })).toBeVisible();
+        await expect(previewDialog.getByRole('button', { name: '返回文稿库' })).toHaveCount(0);
+        await expect(previewDialog.getByRole('button', { name: '下载 PPTX', exact: true })).toHaveClass(/\bbtn-primary\b/u);
+        await expect(previewDialog.locator('.presentation-document-preview-slide-title')).toHaveText('第 1 页 · 封面页');
+        await expect(previewDialog.locator('.presentation-document-preview-position')).toHaveText('第 1 / 2 页');
+        await previewDialog.getByRole('button', { name: '下一页', exact: true }).click();
+        await expect(previewDialog.locator('.presentation-document-preview-slide-title')).toHaveText('第 2 页 · 核心结论');
+        await expect(previewDialog.locator('.presentation-document-preview-position')).toHaveText('第 2 / 2 页');
+        await previewDialog.getByRole('button', { name: '关闭', exact: true }).click();
+        await expect(previewDialog).toHaveCount(0);
+        await expect(editor).toBeVisible();
+        await expect(page.locator('#presentation-library')).toBeHidden();
     } finally { await context.close(); }
 });

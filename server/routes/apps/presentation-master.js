@@ -93,6 +93,16 @@ function registerPresentationMasterRoutes(router, { authMiddleware, asyncHandler
         if (!task) return res.status(404).json({ error: '制作任务不存在或无权访问。' });
         res.json({ task });
     }));
+    router.patch('/apps/presentations/master/tasks/:taskId/library', authMiddleware, asyncHandler(async (req, res) => {
+        const details = await tasks.setLibraryDetails(req.user, req.params.taskId, req.body || {});
+        writeLog(req, '更新PPT文稿库资料', `任务: ${req.params.taskId}`);
+        res.json({ details });
+    }));
+    router.post('/apps/presentations/master/tasks/:taskId/duplicate', authMiddleware, asyncHandler(async (req, res) => {
+        const presentation = await tasks.duplicateLibraryDocument(req.user, req.params.taskId);
+        writeLog(req, '复制PPT初稿', `任务: ${req.params.taskId}`);
+        res.status(201).json({ presentation });
+    }));
     router.post('/apps/presentations/master/tasks/:taskId/respond', authMiddleware, asyncHandler(async (req, res) => res.json({ task: await tasks.respond(req.user, req.params.taskId, req.body) })));
     router.post('/apps/presentations/master/tasks/:taskId/resume', authMiddleware, asyncHandler(async (req, res) => res.json({ task: await tasks.resume(req.user, req.params.taskId, req.body || {}) })));
     router.post('/apps/presentations/master/tasks/:taskId/regenerate', authMiddleware, asyncHandler(async (req, res) => {

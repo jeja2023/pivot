@@ -222,8 +222,9 @@ async function listPresentations(user, options = {}) {
     if (search) { const escaped = search.replace(/[\\%_]/g, char => '\\' + char); const like = '%' + escaped + '%'; conditions.push('(d.title ILIKE ? OR pv.content_json ILIKE ?)'); params.push(like, like); }
     if (templateId) { conditions.push('d.template_id = ?'); params.push(templateId); }
     if (status) { conditions.push('d.status = ?'); params.push(status); }
-    if (tag) { const escaped = tag.replace(/[\\%_]/g, char => '\\' + char); conditions.push("d.tags_json LIKE ? ESCAPE '\\'"); params.push('%' + escaped + '%'); }
-    if (createdBy) { const escaped = createdBy.replace(/[\\%_]/g, char => '\\' + char); conditions.push("(owner.username ILIKE ? ESCAPE '\\' OR COALESCE(owner.nickname, '') ILIKE ? ESCAPE '\\')"); params.push('%' + escaped + '%', '%' + escaped + '%'); }
+    // PostgreSQL 默认使用反斜杠转义 LIKE 通配符。
+    if (tag) { const escaped = tag.replace(/[\\%_]/g, char => '\\' + char); conditions.push('d.tags_json LIKE ?'); params.push('%' + escaped + '%'); }
+    if (createdBy) { const escaped = createdBy.replace(/[\\%_]/g, char => '\\' + char); conditions.push("(owner.username ILIKE ? OR COALESCE(owner.nickname, '') ILIKE ?)"); params.push('%' + escaped + '%', '%' + escaped + '%'); }
     if (updatedFrom) { conditions.push('d.updated_at >= ?::date'); params.push(updatedFrom); }
     if (updatedTo) { conditions.push("d.updated_at < (?::date + INTERVAL '1 day')"); params.push(updatedTo); }
     if (favoriteOnly) conditions.push('pf.presentation_id IS NOT NULL');

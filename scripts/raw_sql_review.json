@@ -74,9 +74,9 @@
     },
     {
       "file": "server/repositories/presentation-master-tasks.js",
-      "count": 21,
-      "rationale": "活动任务、审批和交付绑定账号与固定工具名称。快照在带租约的任务行锁内更新。按大纲制作在现有接纳锁内按账号、固定工具和派生请求摘要复用同一任务。文稿库仅返回已登记且当前授权的 PPTX。参数均绑定。",
-      "verification": "tests/presentation-master-postgres.test.js 覆盖任务租约与交付权限。tests/e2e/presentation-service-fallback.spec.js 检查服务故障时保留大纲及继续创建。"
+      "count": 22,
+      "rationale": "活动任务、审批和交付绑定账号与固定工具名称。快照在带租约的任务行锁内更新。文稿库仅返回已登记且当前授权的 PPTX，收藏、标签和归档按账号、租户、工具及任务状态限制，更新仅合并对应的资料字段。参数均绑定。",
+      "verification": "tests/presentation-master-postgres.test.js 覆盖任务租约与交付权限。tests/e2e/presentation-outline-production.spec.js 检查文稿库打开及资料更新。"
     },
     {
       "file": "server/repositories/presentation-outline-plans.js",
@@ -803,9 +803,9 @@
     },
     {
       "file": "server/repositories/presentation-native.js",
-      "count": 24,
-      "rationale": "原稿仓储维护租户、所有者、版本和执行租约约束。过期续跑与工作区清理复用保留期，后台清理在删除前锁定任务行重新确认状态和租约，并在成功后登记清理时间。工作区路径仍由服务端校验，版本及内容引用共同提交。",
-      "verification": "tests/presentation-native-postgres.test.js 复核原稿过期后续跑、候选失效、清理幂等、旧租约和取消后阻止提交。"
+      "count": 25,
+      "rationale": "原稿仓储维护租户、所有者、版本和执行租约约束。按授权交付文件复用导入任务和文稿时绑定账号、租户、来源和有效状态。过期续跑与清理复用保留期，清理前重新核对任务行状态。工作区路径仍由服务端校验，版本及内容引用共同提交。",
+      "verification": "tests/presentation-native-postgres.test.js 覆盖原稿任务恢复和租约。tests/e2e/presentation-outline-production.spec.js 验证文稿库重复打开复用已导入版本。"
     },
     {
       "file": "server/repositories/agent-goal-context.js",

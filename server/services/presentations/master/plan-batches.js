@@ -24,7 +24,7 @@ async function preparePlanBatch(batch, state, verifySource) {
     }
     const input = { kind: 'confirmation', stage: 'design', question: '登记页面清单', plan: { project, summary, pages } };
     let normalized, issues = [];
-    try { normalized = (await normalizeStage(input, state, verifySource, { partial: true })).plan; }
+    try { normalized = (await normalizeStage(input, state, verifySource, { partial: true, pageOffset: offset })).plan; }
     catch (failure) {
         if (!failure.citationIssues) throw failure;
         if (failure.citationIssues.some(issue => issue.imagePath && !state.reviewedImageDigests?.includes(issue.imageDigest))) throw failure;

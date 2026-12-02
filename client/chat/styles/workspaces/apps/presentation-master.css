@@ -1779,6 +1779,336 @@
     max-height: 76dvh;
 }
 
+.presentation-document-preview[open] {
+    display: flex;
+    flex-direction: column;
+    width: min(1440px, calc(100vw - 24px));
+    height: min(900px, calc(100dvh - 24px));
+    max-height: calc(100dvh - 24px);
+    margin: auto;
+    padding: 0;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-lg);
+    background: var(--surface);
+    color: var(--text-main);
+    overflow: hidden;
+}
+
+.presentation-document-preview::backdrop {
+    background: var(--modal-backdrop, rgba(15, 23, 42, 0.5));
+}
+
+#presentation-master-process-modal.is-preview-background {
+    display: none;
+}
+
+.presentation-document-preview.is-workbench {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    min-height: 0;
+    background: var(--surface);
+}
+
+#presentation-editor.is-delivered-preview > :not(.presentation-document-preview) {
+    display: none;
+}
+
+.presentation-document-preview.is-workbench .presentation-editor-head {
+    flex: none;
+    flex-wrap: wrap;
+}
+
+.presentation-document-preview .presentation-editor-title-wrap h3 {
+    margin: 0;
+    min-width: 0;
+    color: var(--text-main);
+    font-size: 0.88rem;
+    overflow-wrap: anywhere;
+}
+
+.presentation-document-preview .workspace-modal-header {
+    flex: none;
+    height: auto;
+    max-height: none;
+    padding: 12px 18px;
+    gap: 10px 16px;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    background: var(--surface);
+}
+
+.presentation-document-preview-title-group {
+    display: inline-flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px 10px;
+    min-width: 0;
+    flex: 1 1 200px;
+}
+
+.presentation-document-preview .workspace-modal-header h3 {
+    margin: 0;
+    min-width: 0;
+    font-size: 0.96rem;
+    font-weight: 700;
+    color: var(--text-main);
+    overflow-wrap: anywhere;
+}
+
+.presentation-document-preview-badge {
+    display: inline-flex;
+    align-items: center;
+    height: 22px;
+    padding: 0 8px;
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--primary) 12%, transparent);
+    border: 1px solid color-mix(in srgb, var(--primary) 28%, transparent);
+    color: var(--primary);
+    font-size: 0.7rem;
+    font-weight: 600;
+    white-space: nowrap;
+}
+
+.presentation-document-preview-controls {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+
+.presentation-document-preview-controls button {
+    height: 32px;
+    padding: 0 12px;
+    border-radius: 7px;
+    font-size: 0.78rem;
+    font-weight: 600;
+    white-space: nowrap;
+}
+
+.presentation-document-preview-controls button:focus:not(:focus-visible) {
+    outline: none;
+}
+
+.presentation-document-preview-controls button:focus-visible {
+    outline: 2px solid var(--primary);
+    outline-offset: 2px;
+}
+
+.presentation-document-preview-divider {
+    width: 1px;
+    height: 18px;
+    margin: 0 2px;
+    background: var(--border);
+    flex-shrink: 0;
+}
+
+.presentation-document-preview-close {
+    background: var(--surface);
+    border-color: color-mix(in srgb, var(--danger) 40%, var(--border));
+    color: var(--danger);
+}
+
+.presentation-document-preview-close:hover {
+    border-color: var(--danger);
+    background: color-mix(in srgb, var(--danger) 10%, var(--surface));
+    color: var(--danger);
+}
+
+.presentation-document-preview .presentation-document-preview-body {
+    display: grid;
+    grid-template-columns: minmax(110px, 164px) minmax(0, 1fr);
+    min-height: 0;
+    flex: 1;
+    padding: 0;
+    background: var(--surface);
+    border-block: 1px solid var(--border);
+}
+
+.presentation-document-preview-rail {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    min-height: 0;
+    overflow: auto;
+    padding: 10px;
+    background: var(--surface);
+    border-inline-end: 1px solid var(--border);
+}
+
+.presentation-document-preview-thumbnail {
+    display: grid;
+    gap: 4px;
+    flex: none;
+    padding: 4px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    background: var(--surface);
+    color: var(--text-main);
+    cursor: pointer;
+}
+
+.presentation-document-preview-thumbnail[aria-current="page"] {
+    border-color: var(--primary);
+    box-shadow: inset 0 0 0 1px var(--primary);
+}
+
+.presentation-document-preview-thumbnail img {
+    width: 100%;
+    aspect-ratio: 16 / 9;
+    object-fit: contain;
+    background: var(--bg-side);
+}
+
+.presentation-document-preview-stage {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 12px;
+    min-width: 0;
+    min-height: 0;
+    padding: clamp(8px, 2vw, 24px);
+    background: var(--bg-side);
+    text-align: center;
+}
+
+.presentation-document-preview-page {
+    width: 100%;
+    height: 100%;
+    min-height: 0;
+    object-fit: contain;
+}
+
+.presentation-document-preview-message:empty {
+    display: none;
+}
+
+.presentation-document-preview [hidden] {
+    display: none;
+}
+
+.presentation-document-preview-nav {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+    align-items: center;
+    gap: 10px 16px;
+    flex: none;
+    min-height: 52px;
+    padding: 8px 18px;
+    background: var(--surface);
+}
+
+.presentation-document-preview-slide-title {
+    min-width: 0;
+    font-size: 0.76rem;
+    font-weight: 500;
+    color: var(--text-muted);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.presentation-document-preview-pager {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 3px;
+    border-radius: 999px;
+    border: 1px solid var(--border);
+    background: var(--bg-side);
+}
+
+.presentation-document-preview-nav-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    height: 30px;
+    padding: 0 12px;
+    border: 0;
+    border-radius: 999px;
+    background: var(--surface);
+    color: var(--text-main);
+    font-size: 0.76rem;
+    font-weight: 600;
+    box-shadow: 0 1px 2px color-mix(in srgb, var(--text-main) 6%, transparent);
+    white-space: nowrap;
+}
+
+.presentation-document-preview-nav-btn.is-prev::before {
+    content: "‹" / "";
+    font-size: 0.95rem;
+    line-height: 1;
+}
+
+.presentation-document-preview-nav-btn.is-next::after {
+    content: "›" / "";
+    font-size: 0.95rem;
+    line-height: 1;
+}
+
+.presentation-document-preview-nav-btn:hover:not(:disabled) {
+    color: var(--primary);
+    background: color-mix(in srgb, var(--primary) 8%, var(--surface));
+}
+
+.presentation-document-preview-nav-btn:disabled {
+    opacity: 0.42;
+    cursor: not-allowed;
+    box-shadow: none;
+}
+
+.presentation-document-preview-position {
+    min-width: 78px;
+    padding: 0 8px;
+    text-align: center;
+    font-size: 0.78rem;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+    color: var(--text-main);
+    white-space: nowrap;
+}
+
+.presentation-document-preview-shortcut {
+    justify-self: end;
+    font-size: 0.72rem;
+    color: var(--text-muted);
+    white-space: nowrap;
+}
+
+@media (max-width: 760px) {
+    .presentation-document-preview-nav {
+        grid-template-columns: minmax(0, 1fr);
+        justify-items: center;
+        padding: 8px 12px;
+    }
+
+    .presentation-document-preview-slide-title,
+    .presentation-document-preview-shortcut,
+    .presentation-document-preview-divider {
+        display: none;
+    }
+}
+
+@media (max-width: 580px) {
+    .presentation-document-preview .presentation-document-preview-body {
+        grid-template-columns: minmax(0, 1fr);
+        grid-template-rows: auto minmax(0, 1fr);
+    }
+
+    .presentation-document-preview-rail {
+        flex-direction: row;
+        border-inline-end: 0;
+        border-block-end: 1px solid var(--border);
+    }
+
+    .presentation-document-preview-thumbnail {
+        width: 82px;
+    }
+}
+
 /* 完整制作过程弹窗：诊断摘要卡片、待核对引文、逐页检查与产物操作区样式优化 */
 .presentation-master-diagnostics {
     display: flex;

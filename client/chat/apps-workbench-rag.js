@@ -221,7 +221,9 @@ function bindAppsWorkbenchEvents() {
     if (!panel || panel.dataset.appsBound === '1') return;
     panel.dataset.appsBound = '1';
     bindOfficialWritingProductEvents(panel);
-    document.getElementById('apps-back-btn')?.addEventListener('click', showAppsHome);
+    document.getElementById('apps-back-btn')?.addEventListener('click', async () => {
+        if (await canLeavePresentations()) showAppsHome();
+    });
     document.getElementById('apps-modal-close')?.addEventListener('click', () => window.Pivot.legacy.closeAppsWorkbench?.());
     document.getElementById('official-writing-toggle-left-btn')?.addEventListener('click', () => {
         toggleOfficialWritingLeftRail();
@@ -612,7 +614,13 @@ async function openAppsWorkbench(options = {}) {
     }
 };
 
-window.Pivot.legacy.closeAppsWorkbench = function() {
+async function canLeavePresentations() {
+    if (document.getElementById('presentations-view')?.classList.contains('hidden')) return true;
+    return await window.Pivot.moduleApi('apps.presentations.native')?.close?.({ restoreFocus: false }) !== false;
+}
+
+window.Pivot.legacy.closeAppsWorkbench = async function() {
+    if (!await canLeavePresentations()) return;
     setStoredAppsActiveApp('');
     showAppsHome();
     window.Pivot.legacy.setAppsWorkbenchVisibility?.(false);

@@ -10,13 +10,16 @@ function loadCreationModule() {
     const all = [];
     const makeNode = tag => {
         const classes = new Set();
+        const listeners = new Map();
         const node = {
             tagName: String(tag).toUpperCase(),
             dataset: {}, children: [], value: '', textContent: '', disabled: false,
             classList: { add: (...names) => names.forEach(name => classes.add(name)), remove: (...names) => names.forEach(name => classes.delete(name)), toggle(name, force) { if (force) classes.add(name); else classes.delete(name); }, contains: name => classes.has(name) },
             append(...items) { this.children.push(...items); },
             appendChild(item) { this.children.push(item); return item; },
-            replaceChildren(...items) { this.children = [...items]; }, addEventListener() {},
+            replaceChildren(...items) { this.children = [...items]; },
+            addEventListener(type, handler) { (listeners.get(type) || listeners.set(type, []).get(type)).push(handler); },
+            click() { (listeners.get('click') || []).forEach(fn => fn()); },
             setAttribute() {}, focus() {}
         };
         Object.defineProperty(node, 'id', {
@@ -89,4 +92,67 @@ test('标准 AI 创建先展示可编辑大纲，确认后才请求页面生成'
     assert.ok(generated);
     assert.equal(generated.outline.outline[0].slides[0].title, '调整后的经营结论');
     assert.equal(generated.pending.draftFirst, false);
+});
+
+test('大纲确认默认单页切换，支持顶部页码胶囊、左右翻页、展开全部与校验自动定位', async () => {
+    const { api, all } = loadCreationModule();
+    const state = {};
+    const toasts = [];
+    const outline = {
+        title: '离线部署测试',
+        outline: [{
+            section: '主线',
+            slides: [
+                { title: '第一页封面', purpose: '开场', keyPoints: ['要点一'], layoutHint: 'cover' },
+                { title: '第二页议程', purpose: '总览', keyPoints: ['要点二'], layoutHint: 'agenda' },
+                { title: '第三页结论', purpose: '收口', keyPoints: ['要点三'], layoutHint: 'summary' }
+            ]
+        }]
+    };
+    const creation = api.create(state, {
+        requestJson: async () => ({ outline }),
+        beginAiRequest: () => new AbortController(), endAiRequest() {}, aiJsonOptions: (body, controller) => ({ body, controller }),
+        isAiAbort: () => false, toast: msg => toasts.push(msg), populateTemplateSelect() {}, templateById: () => ({ version: 1 }),
+        defaultTemplateId: () => 'executive-clean', getModelId: () => 'model-1', requireModel: () => 'model-1', refreshModels: async () => {},
+        generateSlides: async () => {}
+    });
+
+    await creation.requestOutline();
+    const cards = all.filter(node => node.className === 'presentation-outline-review-slide');
+    const tabs = all.filter(node => node.dataset.outlinePageTab !== undefined);
+    const nextBtn = all.find(node => node.textContent === '下一页 ›');
+    const prevBtn = all.find(node => node.textContent === '‹ 上一页');
+    const toggleBtn = all.find(node => node.dataset.outlineViewToggle === 'true');
+
+    assert.equal(cards.length, 3);
+    assert.equal(tabs.length, 3);
+    assert.equal(cards[0].classList.contains('is-collapsed-page'), false);
+    assert.equal(cards[1].classList.contains('is-collapsed-page'), true);
+    assert.equal(prevBtn.disabled, true);
+    assert.equal(nextBtn.disabled, false);
+
+    // 点击下一页按钮切换到第 2 页
+    nextBtn.click();
+    assert.equal(cards[0].classList.contains('is-collapsed-page'), true);
+    assert.equal(cards[1].classList.contains('is-collapsed-page'), false);
+    assert.equal(tabs[1].classList.contains('is-active'), true);
+
+    // 点击第 3 页胶囊直接跳转
+    tabs[2].click();
+    assert.equal(cards[2].classList.contains('is-collapsed-page'), false);
+    assert.equal(nextBtn.disabled, true);
+
+    // 切换展开全部后三页均可见
+    toggleBtn.click();
+    assert.equal(cards.every(card => !card.classList.contains('is-collapsed-page')), true);
+    assert.equal(toggleBtn.textContent, '单页切换');
+
+    // 切回单页模式，清空第 2 页标题后确认应自动定位到第 2 页
+    toggleBtn.click();
+    tabs[0].click();
+    const titleInputs = all.filter(node => node.dataset.outlineField === 'title');
+    titleInputs[1].value = '   ';
+    await creation.confirmOutline();
+    assert.equal(cards[1].classList.contains('is-collapsed-page'), false);
+    assert.ok(toasts.some(msg => msg.includes('填写页面标题')));
 });

@@ -3310,16 +3310,185 @@ body.dark-mode .presentation-create-dialog-title-row .workspace-modal-close:hove
 .presentation-outline-review {
     display: grid;
     min-height: 0;
-    gap: 14px;
-    padding: 18px 22px 22px;
+    gap: 12px;
+    padding: 16px 22px 22px;
     overflow-y: auto;
     background: var(--bg-side);
+}
+
+/* 弹窗头部已展示确认演示大纲标题，内容区标题仅保留供无障碍阅读器关联 */
+.presentation-outline-review-head {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border: 0;
 }
 
 /* 确认演示大纲单页编辑卡片与证据核对区域样式优化 */
 .presentation-outline-review .presentation-outline-review-body {
     display: grid;
     gap: 12px;
+}
+
+.presentation-ai-create-dialog .presentation-create-dialog-title-row {
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 10px 16px;
+}
+
+.presentation-create-recent-plan-bar {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 5px 8px 5px 11px;
+    border: 1px solid var(--border);
+    border-radius: 9px;
+    background: var(--bg-side);
+    flex-shrink: 0;
+    max-width: 100%;
+}
+
+.presentation-create-recent-plan-label {
+    font-size: 0.74rem;
+    font-weight: 600;
+    color: var(--text-muted);
+    white-space: nowrap;
+}
+
+.presentation-create-recent-plan-select.form-input {
+    width: 210px;
+    max-width: 52vw;
+    height: 30px;
+    margin: 0;
+    padding: 0 26px 0 9px;
+    border-radius: 6px;
+    font-size: 0.77rem;
+    background: var(--surface);
+    color: var(--text-main);
+    border-color: var(--border);
+}
+
+.presentation-outline-pager {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px 12px;
+    padding: 9px 12px;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    background: var(--surface);
+}
+
+.presentation-outline-pager-nav,
+.presentation-outline-pager-tools {
+    display: inline-flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+
+.presentation-outline-pager-nav {
+    min-width: 0;
+    flex: 1 1 auto;
+}
+
+.presentation-outline-pager-btn {
+    height: 30px;
+    padding: 0 11px;
+    border-radius: 7px;
+    font-size: 0.76rem;
+    font-weight: 600;
+    line-height: 1;
+    white-space: nowrap;
+}
+
+.presentation-outline-pager-btn:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+}
+
+.presentation-outline-pager-counter {
+    display: inline-flex;
+    align-items: center;
+    height: 28px;
+    padding: 0 9px;
+    border-radius: 999px;
+    background: var(--bg-side);
+    border: 1px solid var(--border);
+    color: var(--text-muted);
+    font-size: 0.73rem;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+
+.presentation-outline-pager-pills {
+    display: inline-flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 5px;
+    min-width: 0;
+}
+
+.presentation-outline-pager-pill {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 30px;
+    height: 30px;
+    padding: 0 8px;
+    border: 1px solid var(--border);
+    border-radius: 7px;
+    background: var(--bg-side);
+    color: var(--text-main);
+    font-size: 0.76rem;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    cursor: pointer;
+    transition: border-color 0.15s ease, background-color 0.15s ease, color 0.15s ease;
+}
+
+.presentation-outline-pager-pill:hover {
+    border-color: color-mix(in srgb, var(--primary) 50%, var(--border));
+    color: var(--primary);
+    background: var(--surface);
+}
+
+.presentation-outline-pager-pill.is-active {
+    border-color: var(--primary);
+    background: var(--primary);
+    color: var(--surface);
+    font-weight: 700;
+}
+
+.presentation-outline-pager-pill-dot {
+    position: absolute;
+    top: 3px;
+    right: 3px;
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--warning);
+}
+
+.presentation-outline-pager-pill.is-active .presentation-outline-pager-pill-dot {
+    box-shadow: 0 0 0 1.5px var(--primary);
+}
+
+.presentation-outline-review-cards {
+    display: grid;
+    gap: 12px;
+}
+
+.presentation-outline-review-slide.is-collapsed-page {
+    display: none;
 }
 
 .presentation-outline-review-title-field {
@@ -3478,11 +3647,12 @@ body.dark-mode .presentation-create-dialog-title-row .workspace-modal-close:hove
 
 .presentation-outline-review-add {
     justify-self: start;
-    height: 34px;
-    padding: 0 14px;
-    border-radius: 8px;
-    font-size: 0.78rem;
+    height: 30px;
+    padding: 0 11px;
+    border-radius: 7px;
+    font-size: 0.76rem;
     font-weight: 600;
+    line-height: 1;
 }
 
 .presentation-create-form .presentation-outline-template-field {
@@ -5184,26 +5354,36 @@ body.dark-mode .presentation-story-item-title,
     grid-column: 1 / -1;
 }
 
-.presentation-native-dialog {
-    width: min(860px, 94vw);
-    max-width: 860px;
-    height: auto;
-    max-height: min(86vh, 760px);
-    margin: auto;
-    display: flex;
-    flex-direction: column;
-    border-radius: 14px;
-    background: var(--surface);
-    overflow: hidden;
-    box-shadow: 0 20px 50px rgba(15, 23, 42, 0.2);
-    transition: width 0.25s ease, max-width 0.25s ease;
+#presentation-editor.is-native-presentation> :not(.presentation-native-workspace) {
+    display: none;
 }
 
-.presentation-native-dialog.has-document {
-    width: min(1460px, 96vw);
-    max-width: 96vw;
-    height: min(92vh, 920px);
-    max-height: 94vh;
+.presentation-native-workspace,
+.presentation-native-dialog {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+}
+
+.presentation-native-dialog .presentation-editor-head {
+    flex: none;
+    flex-wrap: wrap;
+    background: var(--surface);
+    border-bottom: 1px solid var(--border);
+    color: var(--text-main);
+}
+
+.presentation-native-workspace [hidden] {
+    display: none !important;
+}
+
+.presentation-native-title {
+    margin: 0;
+    font-size: 0.88rem;
+    color: var(--text-main);
+    overflow-wrap: anywhere;
 }
 
 .presentation-native-body-wrap {
@@ -5530,10 +5710,50 @@ body.dark-mode .presentation-story-item-title,
     overflow: auto;
 }
 
-/* 原稿编辑器已载入文稿时收敛顶部提示条并优化工具栏与属性栏布局 */
+/* 原稿编辑器载入文稿后采用与标准工作台一致的全高通栏三栏布局 */
+.presentation-native-dialog:not(.has-document) .presentation-native-doc-action {
+    display: none !important;
+}
+
+.presentation-native-picker-dialog {
+    width: min(920px, calc(100vw - 32px));
+    height: auto;
+    max-height: min(86vh, 760px);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-lg, 14px);
+    box-shadow: 0 24px 48px color-mix(in srgb, var(--text-main) 22%, transparent);
+}
+
+.presentation-native-picker-body {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    padding: 16px 20px 20px;
+    overflow-y: auto;
+    background: var(--bg-side);
+}
+
+.presentation-native-head-meta {
+    padding: 2px 8px;
+    border-radius: 999px;
+    background: var(--bg-side);
+    border: 1px solid var(--border);
+    color: var(--text-muted);
+    font-size: 0.7rem;
+    font-weight: 600;
+}
+
 .presentation-native-dialog.has-document .presentation-native-body-wrap {
-    padding: 14px 20px 18px;
-    gap: 10px;
+    flex: 1 1 auto;
+    min-height: 0;
+    padding: 0;
+    gap: 0;
+    overflow: hidden;
+    background: var(--bg-side);
 }
 
 .presentation-native-dialog.has-document .presentation-native-banner {
@@ -5545,10 +5765,18 @@ body.dark-mode .presentation-story-item-title,
     align-items: center;
     flex-wrap: wrap;
     gap: 8px 10px;
-    padding: 9px 12px;
+    padding: 9px 14px;
     border-radius: 8px;
     border: 1px solid var(--border);
-    background: var(--bg-side);
+    background: var(--surface);
+}
+
+.presentation-native-dialog.has-document #presentation-native-status {
+    flex: none;
+    border: 0;
+    border-bottom: 1px solid var(--border);
+    border-radius: 0;
+    padding: 7px 14px;
 }
 
 #presentation-native-status:empty {
@@ -5568,11 +5796,7 @@ body.dark-mode .presentation-story-item-title,
     color: var(--text-main);
 }
 
-#presentation-native-status[data-job-status="completed"] .presentation-native-status-badge {
-    background: color-mix(in srgb, var(--primary) 14%, transparent);
-    color: var(--primary);
-}
-
+#presentation-native-status[data-job-status="completed"] .presentation-native-status-badge,
 #presentation-native-status[data-job-status="working"] .presentation-native-status-badge {
     background: color-mix(in srgb, var(--primary) 14%, transparent);
     color: var(--primary);
@@ -5599,7 +5823,7 @@ body.dark-mode .presentation-story-item-title,
 }
 
 #presentation-native-status button {
-    height: 30px;
+    height: 28px;
     padding: 0 10px;
     border-radius: 6px;
     font-size: 0.74rem;
@@ -5607,139 +5831,130 @@ body.dark-mode .presentation-story-item-title,
     margin-left: auto;
 }
 
-.presentation-native-toolbar {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    justify-content: space-between;
-    gap: 10px 14px;
-    padding: 10px 12px;
-    margin-bottom: 10px;
-    border: 1px solid var(--border);
-    border-radius: 10px;
+.presentation-native-editor {
+    grid-template-columns: 192px minmax(0, 1fr) 292px;
+    flex: 1 1 auto;
+    min-width: 0;
+    min-height: 0;
+    gap: 0;
+}
+
+.presentation-native-page-rail {
+    min-width: 0;
+    min-height: 0;
+    background: var(--surface);
+    border-right: 1px solid var(--border);
+}
+
+.presentation-native-rail-count {
+    font-size: 0.7rem;
+    font-weight: 600;
+    color: var(--text-muted);
+    white-space: nowrap;
+}
+
+.presentation-native-page-rail .presentation-slide-thumb {
+    background: var(--surface);
+    border-color: var(--border);
+}
+
+.presentation-native-page-rail .presentation-slide-thumb.is-active {
+    border-color: var(--primary);
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--primary) 18%, transparent);
+}
+
+.presentation-native-page-rail .presentation-slide-thumb img {
+    display: block;
+    width: 100%;
+    aspect-ratio: 16 / 9;
+    object-fit: contain;
+    border-radius: 4px;
     background: var(--bg-side);
 }
 
-.presentation-native-toolbar-selectors {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 8px 12px;
+.presentation-native-stage-wrap {
     min-width: 0;
+    min-height: 0;
+    background: color-mix(in srgb, var(--bg-side) 80%, var(--border));
 }
 
-.presentation-native-toolbar-actions {
-    display: flex;
+.presentation-native-toolbar {
+    min-height: 42px;
+    padding: 6px 14px;
+    gap: 10px 14px;
     flex-wrap: wrap;
-    align-items: center;
-    gap: 8px;
-    min-width: 0;
+    background: var(--surface);
+    border-bottom: 1px solid var(--border);
 }
 
 .presentation-native-toolbar .presentation-native-field {
     display: inline-flex;
     align-items: center;
-    gap: 7px;
+    gap: 6px;
     min-width: 0;
 }
 
 .presentation-native-toolbar .presentation-native-field>span {
-    font-size: 0.76rem;
-    font-weight: 600;
+    font-size: 0.72rem;
+    font-weight: 700;
     color: var(--text-muted);
     white-space: nowrap;
 }
 
 .presentation-native-toolbar .presentation-native-field .form-input {
     width: auto;
-    min-width: 96px;
-    height: 34px;
+    min-width: 82px;
+    height: 28px;
     margin: 0;
-    padding: 0 28px 0 10px;
-    border-radius: 7px;
-    font-size: 0.8rem;
-}
-
-.presentation-native-toolbar button {
-    height: 34px;
-    padding: 0 12px;
-    border-radius: 7px;
-    font-size: 0.77rem;
-    font-weight: 600;
-    white-space: nowrap;
-}
-
-#presentation-native-notice {
-    display: block;
-    margin: 0 0 12px;
-    padding: 8px 12px;
-    border: 1px solid var(--border);
-    border-left: 3px solid var(--primary);
-    border-radius: 8px;
-    background: color-mix(in srgb, var(--primary) 5%, var(--bg-side));
-    color: var(--text-muted);
-    font-size: 0.75rem;
-    line-height: 1.5;
-    text-align: left;
-}
-
-.presentation-native-field {
-    display: grid;
-    gap: 6px;
-    min-width: 0;
-}
-
-.presentation-native-field>span {
-    font-size: 0.76rem;
-    font-weight: 600;
+    padding: 0 24px 0 8px;
+    border-radius: 6px;
+    font-size: 0.74rem;
+    background: var(--bg-main);
     color: var(--text-main);
+    border-color: var(--border);
 }
 
-.presentation-native-field.is-checkbox {
-    display: inline-flex;
-    flex-direction: row-reverse;
-    align-items: center;
-    justify-content: flex-end;
-    gap: 8px;
-    cursor: pointer;
-}
-
-.presentation-native-field.is-checkbox .form-input {
-    width: 15px;
-    height: 15px;
-    margin: 0;
-    accent-color: var(--primary);
-    flex-shrink: 0;
-}
-
-.presentation-native-field .form-input {
-    width: 100%;
+.presentation-native-stage-scroll {
+    flex: 1 1 auto;
     min-width: 0;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    padding: 14px 20px;
+    overflow: hidden;
     box-sizing: border-box;
-    margin: 0;
 }
 
-.presentation-native-layout {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) minmax(276px, 340px);
-    gap: 16px;
-    align-items: start;
+.presentation-native-stage-scroll.is-zoomed {
+    justify-content: flex-start;
+    overflow: auto;
 }
 
 .presentation-native-stage {
     position: relative;
-    width: 100%;
+    width: min(100%, 1440px);
+    max-width: 100%;
+    aspect-ratio: var(--slide-aspect, 16 / 9);
+    flex: 0 0 auto;
     min-width: 0;
-    border: 1px solid var(--border);
-    border-radius: 10px;
+    border: 1px solid color-mix(in srgb, var(--border) 85%, transparent);
+    border-radius: 4px;
     overflow: hidden;
     background: var(--surface);
-    box-shadow: 0 4px 16px color-mix(in srgb, var(--text-main) 7%, transparent);
+    box-shadow: 0 16px 36px color-mix(in srgb, var(--text-main) 18%, transparent);
+}
+
+.presentation-native-stage[data-zoom]:not([data-zoom="fit"]) {
+    max-width: none;
 }
 
 .presentation-native-stage>img {
     display: block;
     width: 100%;
+    height: 100%;
+    object-fit: contain;
 }
 
 .presentation-native-selection {
@@ -5767,53 +5982,147 @@ body.dark-mode .presentation-story-item-title,
     cursor: move;
 }
 
+#presentation-native-notice {
+    display: block;
+    flex: none;
+    width: 100%;
+    margin: 0;
+    padding: 5px 14px;
+    border: 0;
+    border-top: 1px solid var(--border);
+    border-radius: 0;
+    background: var(--surface);
+    color: var(--text-muted);
+    font-size: 0.72rem;
+    line-height: 1.45;
+    text-align: left;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    box-sizing: border-box;
+}
+
+.presentation-native-inspector {
+    min-width: 0;
+    min-height: 0;
+    background: var(--surface);
+    border-left: 1px solid var(--border);
+}
+
+.presentation-native-inspector .presentation-inspector-tabs {
+    background: var(--bg-side) !important;
+    border-bottom: 1px solid var(--border) !important;
+}
+
+.presentation-native-inspector .presentation-inspector-tabs button:not(.is-active) {
+    background: var(--surface);
+    color: var(--text-muted);
+    border-color: var(--border);
+}
+
+.presentation-native-inspector .presentation-inspector-tabs button:not(.is-active):hover {
+    background: var(--bg-hover, var(--bg-side));
+    color: var(--text-main);
+}
+
+.presentation-native-inspector .presentation-inspector-panel {
+    background: var(--surface);
+}
+
+.presentation-native-field {
+    display: grid;
+    gap: 5px;
+    min-width: 0;
+}
+
+.presentation-native-field>span {
+    font-size: 0.73rem;
+    font-weight: 700;
+    color: var(--text-muted);
+}
+
+.presentation-native-field.is-checkbox {
+    display: inline-flex;
+    flex-direction: row-reverse;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 8px;
+    cursor: pointer;
+}
+
+.presentation-native-field.is-checkbox>span {
+    color: var(--text-main);
+    font-weight: 600;
+}
+
+.presentation-native-field.is-checkbox .form-input {
+    width: 15px;
+    height: 15px;
+    margin: 0;
+    accent-color: var(--primary);
+    flex-shrink: 0;
+}
+
+.presentation-native-field .form-input {
+    width: 100%;
+    min-width: 0;
+    box-sizing: border-box;
+    margin: 0;
+}
+
 .presentation-native-properties {
     display: flex;
     flex-direction: column;
     gap: 12px;
     min-width: 0;
-    max-height: 66vh;
-    padding: 14px;
+    min-height: 0;
+    flex: 1 1 auto;
+    padding: 12px;
     overflow: auto;
-    border: 1px solid var(--border);
-    border-radius: 10px;
-    background: var(--surface);
     box-sizing: border-box;
 }
 
 .presentation-native-properties select.form-input,
-.presentation-native-properties input.form-input:not([type="checkbox"]) {
-    height: 36px;
+.presentation-native-properties input.form-input:not([type="checkbox"]),
+.presentation-native-video select.form-input,
+.presentation-native-video input.form-input:not([type="checkbox"]):not([type="file"]) {
+    height: 34px;
     padding: 0 10px;
     border-radius: 7px;
-    font-size: 0.8rem;
+    font-size: 0.78rem;
+    background: var(--bg-main);
+    color: var(--text-main);
+    border-color: var(--border);
 }
 
 .presentation-native-properties textarea.form-input {
     min-height: 76px;
     padding: 8px 10px;
     border-radius: 7px;
-    font-size: 0.8rem;
+    font-size: 0.78rem;
     line-height: 1.5;
+    background: var(--bg-main);
+    color: var(--text-main);
+    border-color: var(--border);
 }
 
 #presentation-native-properties .presentation-empty-note {
     margin: 0;
-    padding: 14px 12px;
+    padding: 18px 14px;
     border: 1px dashed var(--border);
-    border-radius: 8px;
+    border-radius: 10px;
     background: var(--bg-side);
     color: var(--text-muted);
     font-size: 0.76rem;
-    line-height: 1.5;
+    line-height: 1.55;
 }
 
 #presentation-native-save {
     width: 100%;
-    height: 36px;
+    height: 35px;
     border-radius: 8px;
-    font-size: 0.8rem;
-    font-weight: 600;
+    font-size: 0.78rem;
+    font-weight: 700;
 }
 
 .presentation-native-section {
@@ -5825,8 +6134,8 @@ body.dark-mode .presentation-story-item-title,
 .presentation-native-section>summary {
     cursor: pointer;
     margin-bottom: 10px;
-    font-size: 0.78rem;
-    font-weight: 600;
+    font-size: 0.76rem;
+    font-weight: 700;
     color: var(--text-main);
 }
 
@@ -5841,25 +6150,192 @@ body.dark-mode .presentation-story-item-title,
 }
 
 .presentation-native-video {
-    margin-top: 16px;
-    padding: 14px 16px;
-    border: 1px solid var(--border);
-    border-radius: 10px;
-    background: var(--bg-side);
-    display: grid;
+    display: flex;
+    flex-direction: column;
     gap: 10px;
+    min-height: 0;
+    flex: 1 1 auto;
+    padding: 12px;
+    overflow: auto;
+    box-sizing: border-box;
 }
 
 .presentation-native-video h4 {
     margin: 0;
-    font-size: 0.9rem;
+    font-size: 0.86rem;
+    font-weight: 700;
     color: var(--text-main);
+}
+
+.presentation-native-video .presentation-empty-note {
+    margin: 0;
+    padding: 10px 12px;
+    border: 1px dashed var(--border);
+    border-radius: 8px;
+    background: var(--bg-side);
+    color: var(--text-muted);
+    font-size: 0.73rem;
+    line-height: 1.5;
+    text-align: left;
+}
+
+.presentation-native-video>button {
+    width: 100%;
+    height: 35px;
+    border-radius: 8px;
+    font-size: 0.78rem;
+    font-weight: 700;
 }
 
 #presentation-native-narration {
     display: grid;
-    gap: 10px;
-    margin: 4px 0;
+    gap: 6px;
+}
+
+.presentation-native-narration-fold {
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    background: var(--bg-side);
+    overflow: hidden;
+}
+
+.presentation-native-narration-summary {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 8px 10px;
+    font-size: 0.76rem;
+    font-weight: 600;
+    color: var(--text-main);
+    cursor: pointer;
+    list-style: none;
+    user-select: none;
+}
+
+.presentation-native-narration-summary::-webkit-details-marker {
+    display: none;
+}
+
+.presentation-native-narration-summary>span:first-child {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+}
+
+.presentation-native-narration-summary>span:first-child::before {
+    content: "";
+    width: 0;
+    height: 0;
+    border-left: 4px solid var(--text-muted);
+    border-top: 3.5px solid transparent;
+    border-bottom: 3.5px solid transparent;
+    transition: transform 0.15s ease;
+    flex-shrink: 0;
+}
+
+.presentation-native-narration-fold[open]>.presentation-native-narration-summary>span:first-child::before {
+    transform: rotate(90deg);
+}
+
+.presentation-native-narration-badge {
+    padding: 1px 7px;
+    border-radius: 999px;
+    border: 1px solid var(--border);
+    background: var(--surface);
+    color: var(--text-muted);
+    font-size: 0.68rem;
+    font-weight: 600;
+    white-space: nowrap;
+}
+
+.presentation-native-narration-badge.has-files {
+    border-color: color-mix(in srgb, var(--primary) 35%, var(--border));
+    background: color-mix(in srgb, var(--primary) 12%, var(--surface));
+    color: var(--primary);
+}
+
+.presentation-native-narration-body {
+    display: grid;
+    gap: 8px;
+    padding: 8px 10px 10px;
+    border-top: 1px solid var(--border);
+    background: var(--surface);
+}
+
+.presentation-native-narration-hint {
+    margin: 0;
+    font-size: 0.71rem;
+    line-height: 1.45;
+    color: var(--text-muted);
+}
+
+.presentation-native-narration-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    padding: 5px 8px;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    background: var(--bg-side);
+}
+
+.presentation-native-narration-page {
+    font-size: 0.72rem;
+    font-weight: 600;
+    color: var(--text-main);
+    white-space: nowrap;
+    flex-shrink: 0;
+}
+
+.presentation-native-narration-file-name {
+    flex: 1 1 auto;
+    min-width: 0;
+    font-size: 0.71rem;
+    color: var(--text-muted);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.presentation-native-narration-file-btn {
+    height: 24px;
+    padding: 0 8px;
+    border-radius: 5px;
+    font-size: 0.7rem;
+    font-weight: 600;
+    white-space: nowrap;
+    flex-shrink: 0;
+}
+
+.presentation-native-narration-clear {
+    height: 24px;
+    padding: 0 6px;
+    border: 0;
+    border-radius: 5px;
+    background: transparent;
+    color: var(--danger);
+    font-size: 0.7rem;
+    font-weight: 600;
+    cursor: pointer;
+    flex-shrink: 0;
+}
+
+.presentation-native-narration-clear:hover {
+    background: color-mix(in srgb, var(--danger) 10%, transparent);
+}
+
+@media (max-width: 1120px) {
+    .presentation-native-editor {
+        grid-template-columns: 164px minmax(0, 1fr) 264px;
+    }
+
+    .presentation-native-editor .presentation-native-inspector {
+        position: static;
+        width: auto;
+        box-shadow: none;
+    }
 }
 
 @media (max-width: 760px) {
@@ -5867,43 +6343,61 @@ body.dark-mode .presentation-story-item-title,
         grid-template-columns: minmax(0, 1fr);
     }
 
-    .presentation-native-layout {
-        grid-template-columns: minmax(0, 1fr);
+    .presentation-native-dialog.has-document .presentation-native-body-wrap {
+        overflow: auto;
     }
 
-    .presentation-native-properties {
-        max-height: none;
+    .presentation-native-editor {
+        grid-template-columns: minmax(0, 1fr);
+        flex: 0 0 auto;
+    }
+
+    .presentation-native-page-rail {
+        border-right: 0;
+        border-bottom: 1px solid var(--border);
+    }
+
+    .presentation-native-page-rail .presentation-slide-list {
+        display: flex;
+        flex-direction: row;
+        overflow-x: auto;
+        padding: 8px;
+    }
+
+    .presentation-native-page-rail .presentation-slide-thumb {
+        flex: 0 0 92px;
+    }
+
+    .presentation-native-stage-scroll {
+        padding: 12px;
+        overflow: visible;
+    }
+
+    #presentation-native-notice {
+        white-space: normal;
+    }
+
+    .presentation-native-inspector {
+        border-left: 0;
+        border-top: 1px solid var(--border);
+    }
+
+    .presentation-native-properties,
+    .presentation-native-video {
+        overflow: visible;
     }
 
     .presentation-native-toolbar {
-        align-items: stretch;
-        padding: 10px;
-    }
-
-    .presentation-native-toolbar-selectors,
-    .presentation-native-toolbar-actions {
-        width: 100%;
+        padding: 8px 10px;
     }
 
     .presentation-native-toolbar .presentation-native-field {
-        flex: 1 1 120px;
+        flex: 1 1 110px;
     }
 
     .presentation-native-toolbar .presentation-native-field .form-input {
         flex: 1 1 auto;
         min-width: 0;
-    }
-
-    .presentation-native-toolbar>* {
-        max-width: 100%;
-    }
-
-    .presentation-native-dialog {
-        width: 96vw;
-    }
-
-    .presentation-native-dialog.has-document .presentation-native-body-wrap {
-        padding: 12px;
     }
 
     .presentation-native-fields {

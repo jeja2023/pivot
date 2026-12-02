@@ -19,23 +19,30 @@ async function recent(user) {
     return query(`WITH latest AS (
         SELECT id FROM tool_tasks WHERE user_id=? AND tool_name=? ORDER BY created_at DESC, id DESC LIMIT 20
     )
-        SELECT id, status, created_at, (result_json->'savedReviewPages' IS NOT NULL) AS has_saved_review_pages,
+        SELECT id, status, created_at, (result_json->'savedReviewPages' IS NOT NULL AND result_json->'savedReviewPages'->>'renditionDigest' IS NULL) AS has_saved_review_pages,
         (result_json->'progressSnapshots' IS NOT NULL) AS has_progress_snapshot,
         COALESCE(result_json->'state'->'request',input_request)-'materials'-'instruction' AS request
         FROM tool_tasks WHERE user_id=? AND tool_name=?
-          AND (id IN (SELECT id FROM latest) OR result_json->'savedReviewPages' IS NOT NULL OR result_json->'progressSnapshots' IS NOT NULL)
-        ORDER BY (result_json->'savedReviewPages' IS NOT NULL OR result_json->'progressSnapshots' IS NOT NULL) DESC, created_at DESC, id DESC`, [user.id, TOOL, user.id, TOOL]);
+          AND (id IN (SELECT id FROM latest) OR (result_json->'savedReviewPages' IS NOT NULL AND result_json->'savedReviewPages'->>'renditionDigest' IS NULL)
+            OR result_json->'progressSnapshots' IS NOT NULL)
+        ORDER BY ((result_json->'savedReviewPages' IS NOT NULL AND result_json->'savedReviewPages'->>'renditionDigest' IS NULL)
+            OR result_json->'progressSnapshots' IS NOT NULL) DESC, created_at DESC, id DESC`, [user.id, TOOL, user.id, TOOL]);
 }
 async function draftCandidates(user, tenantId, filters) {
-    const { search, templateId, createdBy, updatedFrom, updatedTo, limit } = filters;
+    const { search, templateId, createdBy, updatedFrom, updatedTo, limit, tag = '', favorite = false } = filters;
     return query(`SELECT t.id,t.updated_at,u.username,u.nickname,a.title AS artifact_title,r.id AS rendition_id,
+        t.result_json->'library' AS library,
         (t.result_json->'state'->'request')-'materials'-'instruction' AS request
         FROM tool_tasks t JOIN users u ON u.id=t.user_id
         JOIN agent_artifact_renditions r ON r.tool_call_id='ppt-master:'||t.id AND r.tenant_id=?
             AND r.created_by=t.user_id AND r.format='pptx' AND r.status='ready'
         JOIN agent_artifacts a ON a.id=r.artifact_id AND a.user_id=t.user_id AND COALESCE(a.status,'active')<>'deleted'
         WHERE t.user_id=? AND (t.tenant_id IS NULL OR t.tenant_id=r.tenant_id) AND t.tool_name=? AND t.status='completed'
-            AND (t.result_json->'state'->'request'->>'draftFirst'='true' OR t.input_request->'outlinePlan' IS NOT NULL)
+            AND (t.result_json->'state'->'request'->>'draftFirst'='true' OR t.result_json->'state'->'request'->'outlinePlan' IS NOT NULL
+                OR t.input_request->'outlinePlan' IS NOT NULL)
+            AND COALESCE(t.result_json->'library'->>'archived','false')='false'
+            AND (NOT ?::boolean OR t.result_json->'library'->>'favorite'='true')
+            AND (?::text='' OR EXISTS (SELECT 1 FROM jsonb_array_elements_text(COALESCE(t.result_json->'library'->'tags','[]'::jsonb)) AS tags(value) WHERE value LIKE ?))
             AND (t.result_json->'publicResult'->'files') @> jsonb_build_array(jsonb_build_object('format','pptx','renditionId',r.id))
             AND (?::text='' OR a.title ILIKE ?
                 OR (t.result_json->'state'->'review'->'approvals'->'design'->'plan'->'pages')::text ILIKE ?)
@@ -43,14 +50,20 @@ async function draftCandidates(user, tenantId, filters) {
             AND (?::text='' OR u.username ILIKE ? OR COALESCE(u.nickname,'') ILIKE ?)
             AND (NULLIF(?::text,'') IS NULL OR t.updated_at>=NULLIF(?::text,'')::date)
             AND (NULLIF(?::text,'') IS NULL OR t.updated_at<NULLIF(?::text,'')::date+INTERVAL '1 day')
-        ORDER BY t.updated_at DESC,t.id DESC LIMIT ?`,
-    [tenantId, user.id, TOOL, search, search, search, templateId, templateId, createdBy, createdBy, createdBy,
+        ORDER BY COALESCE(t.result_json->'library'->>'favorite','false') DESC,t.updated_at DESC,t.id DESC LIMIT ?`,
+    [tenantId, user.id, TOOL, favorite, tag, tag, search, search, search, templateId, templateId, createdBy, createdBy, createdBy,
         updatedFrom, updatedFrom, updatedTo, updatedTo, limit]);
+}
+async function updateDraftLibrary(user, tenantId, id, changes) {
+    return queryOne(`UPDATE tool_tasks SET result_json=jsonb_set(result_json,'{library}',COALESCE(result_json->'library','{}'::jsonb)||?::jsonb)
+        WHERE id=? AND user_id=? AND (tenant_id IS NULL OR tenant_id=?) AND tool_name=? AND status='completed'
+            AND COALESCE(result_json->'library'->>'archived','false')='false' RETURNING id`,
+    [JSON.stringify(changes), id, user.id, tenantId, TOOL]);
 }
 async function saveReviewPages(user, id, revision, snapshot, commit) {
     return transaction(async client => {
         const row = await client.queryOne(`SELECT updated_at::text AS review_revision, result_json->'savedReviewPages' AS saved
-            FROM tool_tasks WHERE id=? AND user_id=? AND tool_name=? AND status IN ('failed','expired') FOR UPDATE`, [id, user.id, TOOL]);
+            FROM tool_tasks WHERE id=? AND user_id=? AND tool_name=? AND status IN ('failed','expired','completed') FOR UPDATE`, [id, user.id, TOOL]);
         if (!row || row.review_revision !== revision) return null;
         if (row.saved?.exportRevision === snapshot.exportRevision && row.saved.sourceRevision === revision) return row.saved;
         await commit(client, row.saved);
@@ -139,4 +152,4 @@ async function admit(user, create, excludedTaskId = '', outlineKey = '') {
     });
 }
 
-module.exports = { TOOL, read, latest, recent, draftCandidates, saveReviewPages, findActive, withExecution, saveProgressSnapshot, updateProgressRetention, claim, save, renew, release, parentActive, acceptResponse, resume, admit };
+module.exports = { TOOL, read, latest, recent, draftCandidates, updateDraftLibrary, saveReviewPages, findActive, withExecution, saveProgressSnapshot, updateProgressRetention, claim, save, renew, release, parentActive, acceptResponse, resume, admit };
