@@ -1,6 +1,6 @@
 'use strict';
 
-const { preview, indexEvidenceMaterials, findEvidence, evidenceMarker, materialClauseBoundary,
+const { preview: previewOutline, indexEvidenceMaterials, findEvidence, evidenceMarker, materialClauseBoundary,
     requiresOutlineReconfirmation, standardOutline } = require('./outline-plans');
 const { quantitativeClauses } = require('./title-evidence');
 const { parseAiJsonObject } = require('../presentation-ai');
@@ -37,7 +37,7 @@ function actionText(item, target) {
 
 function prepareAvailableOutlineRewrite(body) {
     body = { ...body, availableMaterials: true };
-    const before = preview(body);
+    const before = previewOutline(body);
     const groups = new Map();
     for (const issue of before.issues) {
         if (issue.field === 'visual') continue;
@@ -87,7 +87,7 @@ function prepareAvailableOutlineRewrite(body) {
             else slides[page - 1].keyPoints[Number(field.slice(6)) - 1] = after;
             changes.push({ page, field, before: original, after });
         }
-        const evidence = preview({ ...body, outline });
+        const evidence = previewOutline({ ...body, outline });
         if (evidence.issues.some(item => item.field !== 'visual')) throw invalid();
         return { outline, evidence, changes };
     }
