@@ -443,7 +443,7 @@
         updateProcessHeader();
         close.focus();
         const render = (tasks, restoreRow) => {
-            window.Pivot.moduleApi('apps.presentations.masterPageReview').mountHistory(panel, tasks, node, id => {
+            window.Pivot.moduleApi('apps.presentations.masterUsage').mountHistory(panel, tasks, node, id => {
                 if (!isProcessCurrent(sequence)) return;
                 history.detail = true;
                 history.selectedId = id;
@@ -451,7 +451,7 @@
                 const detailSequence = ++epoch;
                 openProcessModal({ initialMessage: '正在读取任务详情…' });
                 void poll(id, detailSequence).catch(error => showError(error, detailSequence));
-            });
+            }, svgIcon);
             body.scrollTop = history.scrollTop;
             if (restoreRow) {
                 const selected = [...panel.querySelectorAll('[data-history-task-id]')].find(button => button.dataset.historyTaskId === history.selectedId);
@@ -609,37 +609,32 @@
         const diagnostics = window.Pivot.moduleApi('apps.presentations.masterPageReview');
         const usage = window.Pivot.moduleApi('apps.presentations.masterUsage');
         const citationDetailsOpen = usage?.citationDetailsOpen(panel, value.id);
+        const openList = panel.dataset.taskId === String(value.id) && panel.querySelector('.presentation-master-outline-pages')?.open === true;
+        const openPages = new Set(openList ? Array.from(panel.querySelectorAll('[data-outline-review-page][open]'), item => item.dataset.outlineReviewPage) : []);
         panel.dataset.taskId = String(value.id); panel.replaceChildren();
         const feedback = node('p', 'presentation-master-task-feedback'); feedback.setAttribute('role', 'alert');
-        const head = node('div', 'presentation-master-task-head');
-        const headMeta = node('div', 'presentation-master-task-head-meta');
-        const waitingLabel = value.inputRequest?.kind === 'continue' ? '可继续制作' : '需要人工确认';
-        const statusBadge = node('strong', 'presentation-master-task-badge ' + (value.status || ''), ({ working: '正在制作中', input_required: waitingLabel, completed: value.draftFirst ? '初稿已生成' : '制作完成', failed: '制作未完成', cancelled: '已取消', expired: '任务已过期' })[value.status] || '制作任务');
-        headMeta.appendChild(statusBadge);
-        if (value.request?.title) headMeta.appendChild(node('span', 'presentation-master-task-title', value.request.title));
-        head.appendChild(headMeta);
-        panel.appendChild(head);
-        if (!value.inputRequest) {
-            if (value.status === 'failed' || value.error?.message) {
-                const errorBanner = node('div', 'presentation-master-error-banner');
-                const errorHead = node('div', 'presentation-master-error-head');
-                const errIcon = svgIcon([['circle', { cx: '12', cy: '12', r: '10' }], ['line', { x1: '12', y1: '8', x2: '12', y2: '12' }], ['line', { x1: '12', y1: '16', x2: '12.01', y2: '16' }]], 15);
-                errIcon.setAttribute('aria-hidden', 'true');
-                errorHead.append(errIcon, node('p', 'presentation-master-task-message', value.error?.message ? errorText(value.error) : value.progress?.message || '制作未完成。'));
-                errorBanner.appendChild(errorHead);
-                if (value.status === 'failed' && /^[A-Z][A-Z0-9_]{1,79}$/.test(value.error?.code || '')) {
-                    errorBanner.appendChild(node('span', 'presentation-master-error-code', '错误代码 ' + value.error.code));
-                }
-                panel.appendChild(errorBanner);
-            } else {
-                panel.appendChild(node('p', 'presentation-master-task-message', value.result?.message || value.progress?.message || '正在准备。'));
-            }
-        }
+        const head = usage.mountTaskHeader(panel, value, { node, svgIcon, errorText });
         const currentBudget = value.request?.tokenBudget;
         const budgetText = currentBudget === 0 ? '不限' : Number.isSafeInteger(currentBudget) ? `${currentBudget.toLocaleString('zh-CN')} 令牌` : '未记录';
-        panel.appendChild(node('p', 'presentation-master-task-summary', `步骤 ${value.steps || 0}。已用约 ${Number(value.usedTokens || 0).toLocaleString('zh-CN')} 令牌。本任务累计预算 ${budgetText}。`));
+        if (!value.outlinePlanId) panel.appendChild(node('p', 'presentation-master-task-summary', `步骤 ${value.steps || 0}。已用约 ${Number(value.usedTokens || 0).toLocaleString('zh-CN')} 令牌。本任务累计预算 ${budgetText}。`));
         diagnostics?.mountTaskDiagnostics(panel, value, node);
         usage?.mountCitationDetails(panel, value.draftCitationIssues, citationDetailsOpen, node);
+        usage?.mountOutlineControls(panel, value, { openPages, openList, node,
+            openOutline(id) {
+                closeModal();
+                void helpers.openOutline?.(id).catch(error => helpers.toast(errorText(error), 'error'));
+            },
+            async retry(button, page) {
+                const sequence = ++epoch;
+                button.disabled = true;
+                try {
+                    await helpers.requestJson(API + '/tasks/' + encodeURIComponent(value.id) + '/resume', post(page ? { outlinePage: page } : {}));
+                    await poll(value.id, sequence, true);
+                } catch (error) {
+                    if (isProcessCurrent(sequence)) { button.disabled = false; feedback.textContent = errorText(error); }
+                }
+            }
+        });
         const modal = historySession ? null : byId('presentation-master-modal');
         if (modal && (value.recoverable || value.status === 'input_required') && modal.dataset.modelTask !== String(value.id) && value.request?.modelId) {
             const model = byId('presentation-master-model'); if ([...model.options].some(option => option.value === String(value.request.modelId))) model.value = String(value.request.modelId);
@@ -737,7 +732,7 @@
             reviewBox.appendChild(actions);
             panel.appendChild(reviewBox);
         }
-        if (value.recoverable) {
+        if (value.recoverable && !value.outlinePlanId && value.error?.code !== 'PPT_MASTER_PAGE_SOURCE_RETRIES_EXHAUSTED') {
             const resumePanel = node('div', 'presentation-master-resume-panel');
             const resumeHead = node('div', 'presentation-master-resume-head');
             const resumeHeadIcon = node('span', 'presentation-master-resume-icon');

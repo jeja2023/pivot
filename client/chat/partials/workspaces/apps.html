@@ -516,10 +516,10 @@
                             <div class="presentation-library-head">
                                 <div>
                                     <h4>我的演示文稿</h4>
-                                    <p>默认由AI设计；需要固定品牌时使用单位模板，也可沿用原稿设计。</p>
+                                    <p>从需求和材料生成大纲，确认后制作演示文稿。</p>
                                 </div>
                                 <div class="presentation-library-actions">
-                                    <button id="presentation-create-ai-btn" class="btn-primary" type="button" title="智能生成演示文稿大纲与页面">AI 自由设计</button>
+                                    <button id="presentation-create-ai-btn" class="btn-primary" type="button">智能制作 PPT</button>
                                     <button id="presentation-catalog-btn" class="btn-secondary" type="button" data-presentation-catalog-open="all" title="查看内置标准模板与单位规范">模板库</button>
                                     <button class="btn-secondary" type="button" data-presentation-master-history>完整制作记录</button>
                                     <details class="presentation-dropdown" id="presentation-more-create-dropdown">
@@ -528,6 +528,8 @@
                                             <svg class="presentation-dropdown-caret" viewBox="0 0 24 24" width="11" height="11" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="6 9 12 15 18 9"/></svg>
                                         </summary>
                                         <div class="presentation-dropdown-menu presentation-dropdown-menu-right">
+                                            <button id="presentation-create-master-mode-btn" class="btn-secondary presentation-dropdown-item" type="button">PPT Master 自主制作</button>
+                                            <button id="presentation-create-standard-mode-btn" class="btn-secondary presentation-dropdown-item" type="button">生成可编辑初稿</button>
                                             <button id="presentation-create-from-artifact-btn" class="btn-secondary presentation-dropdown-item" type="button" title="将当前账号下的 Agent 产物转换为演示文稿初稿">
                                                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="15" height="15"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/><polyline points="10 9 9 9 8 9"/></svg>
                                                 <div class="presentation-dropdown-text">
@@ -1129,31 +1131,6 @@
                             </div>
                         </div>
 
-                        <div id="presentation-create-mode-modal" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="presentation-create-mode-title">
-                            <div class="modal presentation-create-dialog presentation-creation-choice-dialog">
-                                <div class="presentation-create-dialog-head">
-                                    <div class="presentation-create-dialog-title-group">
-                                        <h3 id="presentation-create-mode-title">选择 AI 制作方式</h3>
-                                        <p>标准 AI 创建先供您确认大纲；完整制作适合需要原生 PPTX 与项目源包的场景。</p>
-                                    </div>
-                                </div>
-                                <div class="presentation-creation-choice-body">
-                                    <button id="presentation-create-standard-mode-btn" class="btn-secondary presentation-creation-choice" type="button">
-                                        <strong>标准 AI 创建</strong>
-                                        <span>先生成并确认大纲，再生成可在在线工作台继续编辑的页面。</span>
-                                    </button>
-                                    <button id="presentation-create-master-mode-btn" class="btn-secondary presentation-creation-choice" type="button" disabled>
-                                        <strong>完整制作（原生 PPTX）</strong>
-                                        <span>生成原生 PPTX 与项目源包，支持材料、视觉制作方案和检查点恢复。</span>
-                                    </button>
-                                    <p id="presentation-create-mode-note" class="presentation-empty-note" aria-live="polite">正在检查完整制作服务…</p>
-                                </div>
-                                <div class="presentation-create-actions">
-                                    <button id="presentation-create-mode-cancel-btn" class="btn-secondary" type="button">取消</button>
-                                </div>
-                            </div>
-                        </div>
-
                         <div id="presentation-blank-create-modal" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="presentation-blank-create-title">
                             <div class="modal presentation-create-dialog presentation-creation-choice-dialog">
                                 <div class="presentation-create-dialog-head">
@@ -1246,6 +1223,10 @@
                                 </div>
                                 <form id="presentation-create-form" class="presentation-create-form">
                                     <div id="presentation-create-fields">
+                                    <label id="presentation-create-recent-plan-field" class="presentation-create-label hidden">
+                                        <span class="presentation-label-text">继续已确认大纲</span>
+                                        <select id="presentation-create-recent-plan" class="form-input"></select>
+                                    </label>
                                     <div class="presentation-create-hero-section">
                                         <label for="presentation-create-topic" class="presentation-create-label">
                                             <span class="presentation-label-text">演示主题 <strong class="presentation-required-star">*</strong></span>
@@ -1305,7 +1286,7 @@
                                                         <option value="">加载模型中…</option>
                                                     </select>
                                                 </label>
-                                                <label class="presentation-create-label">
+                                                <label id="presentation-create-structured-template-field" class="presentation-create-label">
                                                     <span class="presentation-label-text">用途或单位模板（可保持默认）</span>
                                                     <select id="presentation-create-template" class="form-input"></select>
                                                     <span id="presentation-create-design-note" class="presentation-empty-note hidden"></span>
@@ -1358,7 +1339,7 @@
                                                     <span class="presentation-label-hint">Word / PDF / 表格 / Markdown</span>
                                                 </div>
                                                 <div class="presentation-file-upload-box">
-                                                    <input id="presentation-create-material-file" class="form-input presentation-file-input" type="file" accept=".txt,.md,.csv,.json,.doc,.docx,.pdf,.png,.jpg,.jpeg">
+                                                    <input id="presentation-create-material-file" class="form-input presentation-file-input" type="file" accept=".txt,.md,.csv,.json,.doc,.docx,.pdf,.png,.jpg,.jpeg" multiple>
                                                 </div>
                                             </label>
                                         </div>
@@ -1371,6 +1352,12 @@
                                             <p>请核对页面主题、目的和关键要点；确认后才会生成页面。</p>
                                         </div>
                                         <div id="presentation-outline-review-body" class="presentation-outline-review-body"></div>
+                                        <label id="presentation-create-master-template-field" class="presentation-create-label hidden">
+                                            <span class="presentation-label-text">制作模板</span>
+                                            <select id="presentation-create-master-template" class="form-input"></select>
+                                        </label>
+                                        <div id="presentation-outline-evidence" class="presentation-outline-review-body hidden" aria-live="polite"></div>
+                                        <button id="presentation-outline-fill-btn" class="btn-secondary hidden" type="button">补齐大纲</button>
                                     </section>
                                     <div class="presentation-create-actions presentation-ai-create-actions">
                                         <div class="presentation-create-actions-tip">
@@ -1383,6 +1370,7 @@
                                             <button id="presentation-create-stop-btn" class="btn-secondary" type="button">停止生成</button>
                                             <button id="presentation-create-submit-btn" class="btn-primary" type="submit">生成大纲</button>
                                             <button id="presentation-outline-confirm-btn" class="btn-primary hidden" type="button">确认大纲并生成页面</button>
+                                            <button id="presentation-outline-fallback-btn" class="btn-secondary hidden" type="button">生成可编辑初稿</button>
                                         </div>
                                     </div>
                                 </form>

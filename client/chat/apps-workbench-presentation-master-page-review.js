@@ -97,48 +97,6 @@
         };
     }
 
-    function mountHistory(panel, tasks, node, selectTask) {
-        panel.replaceChildren();
-        if (!tasks.length) {
-            const empty = node('div', 'presentation-master-history-empty');
-            empty.append(
-                svgIcon([['path', { d: 'M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z' }], ['polyline', { points: '14 2 14 8 20 8' }]], 18),
-                node('p', 'presentation-master-task-message', '当前账号暂无可查看的完整制作记录。')
-            );
-            panel.appendChild(empty);
-            return;
-        }
-        const head = node('div', 'presentation-master-history-head');
-        head.append(node('p', 'presentation-master-history-desc', '已保存页面的任务优先显示。'),
-            node('span', 'presentation-master-history-count', `共 ${tasks.length} 条`));
-        panel.appendChild(head);
-        const list = node('ul', 'presentation-master-history-list');
-        const labels = { working: '正在制作', input_required: '等待确认', completed: '已完成', failed: '未完成', cancelled: '已取消', expired: '已过期' };
-        for (const task of tasks) {
-            const item = node('li', 'presentation-master-history-item');
-            const date = task.createdAt ? new Date(task.createdAt).toLocaleString('zh-CN') : '';
-            const statusClass = task.status || 'failed';
-            const button = node('button', 'presentation-master-history-row');
-            button.type = 'button';
-            button.dataset.historyTaskId = task.id;
-            button.addEventListener('click', () => selectTask(task.id));
-            const main = node('span', 'presentation-master-history-row-main');
-            main.append(
-                node('span', 'presentation-master-history-row-title', task.title || '未命名演示'),
-                node('span', `presentation-master-task-badge ${statusClass}`, labels[task.status] || '制作任务')
-            );
-            if (task.hasSavedReviewPages) main.appendChild(node('span', 'presentation-master-task-badge completed', '已保存通过页'));
-            if (task.hasProgressSnapshot) main.appendChild(node('span', 'presentation-master-task-badge completed', '已保存制作快照'));
-            const meta = node('span', 'presentation-master-history-row-meta');
-            if (date) meta.appendChild(node('span', 'presentation-master-history-date', date));
-            meta.appendChild(svgIcon([['polyline', { points: '9 18 15 12 9 6' }]], 14));
-            button.append(main, meta);
-            item.appendChild(button);
-            list.appendChild(item);
-        }
-        panel.appendChild(list);
-    }
-
     function openPageImage(image, trigger, node) {
         const dialog = node('dialog', 'workspace-modal presentation-master-page-image-dialog');
         dialog.setAttribute('aria-label', '单页预览 · ' + image.alt);
@@ -160,7 +118,8 @@
         if (!task.canPreviewExport && !task.hasSavedReviewPages) return;
         const base = '/api/apps/presentations/master/tasks/' + encodeURIComponent(task.id) + '/review-pages';
         const savedButton = node('button', 'btn-secondary', '查看已保存页面');
-        const liveButton = node('button', 'btn-secondary', task.draftFirst && task.status === 'completed' ? '预览初稿' : '查看已通过页面');
+        const liveButton = node('button', 'btn-secondary', task.status === 'completed'
+            ? (task.draftFirst ? '预览初稿' : '预览演示文稿') : '查看已通过页面');
         savedButton.type = liveButton.type = 'button';
         if (task.hasSavedReviewPages) row.appendChild(savedButton);
         if (task.canPreviewExport) row.appendChild(liveButton);
@@ -843,6 +802,6 @@
     }
 
     window.Pivot.exposeModule('apps.presentations.masterPageReview', {
-        mount, mountTaskDiagnostics, mountActions, mountHistory, mountUsageButton, closeUsageModal, removeUsageModal, trapDialogFocus, mountResumeNote, citationSourceName
+        mount, mountTaskDiagnostics, mountActions, mountUsageButton, closeUsageModal, removeUsageModal, trapDialogFocus, mountResumeNote, citationSourceName
     });
 })();

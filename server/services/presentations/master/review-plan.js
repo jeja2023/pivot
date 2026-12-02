@@ -376,7 +376,7 @@ function recordDraftPlan(state, plan) {
 function approvalIssue(state) {
     const plan = state.review?.approvals?.design?.plan;
     if (!plan) return '';
-    if (state.request.draftFirst && plan.pages?.some(page => missingTitleClaims(page).length)) return '原标题中的业务数字仍需核对来源。';
+    if (state.request.draftFirst && !state.request.outlinePlan && plan.pages?.some(page => missingTitleClaims(page).length)) return '原标题中的业务数字仍需核对来源。';
     if (state.request.template?.type === 'runtime' && state.templateSpec) {
         try { normalizeTemplateUse(state, plan, plan.pages); }
         catch (failure) { return failure.message; }

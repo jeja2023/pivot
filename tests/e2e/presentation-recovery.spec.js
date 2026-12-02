@@ -238,7 +238,7 @@ test('普通用户回看完整制作快照，下载通过页并从原任务继�
     test.setTimeout(240000);
     test.skip(!process.env.PIVOT_E2E_PPT_MASTER_SERVICE_URL, '需要本地独立 PPT Master 服务');
     const { user, ids } = await member(page, browser, ['ppt-master-recovery-e2e', 'ppt-master-recovery-finish-e2e'], true);
-    await user.getByRole('button', { name: 'AI 自由设计', exact: true }).click();
+    await user.locator('#presentation-more-create-dropdown summary').click();
     await user.locator('#presentation-create-master-mode-btn').click();
     await user.locator('#presentation-master-title').fill('完整制作断点验收', { timeout: 25000 });
     await user.locator('#presentation-master-instruction').fill('按已确认材料制作三页经营汇报');

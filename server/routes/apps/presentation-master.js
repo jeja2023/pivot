@@ -1,6 +1,7 @@
 'use strict';
 
 const tasks = require('../../services/presentations/master/tasks');
+const outlinePlans = require('../../services/presentations/master/outline-plans');
 const runtime = require('../../services/presentations/master/runtime');
 const { checkModel } = require('../../services/presentations/master/model-preflight');
 const { MAX_INPUT_FILE_BYTES } = require('../../services/presentations/master/input-snapshots');
@@ -33,6 +34,27 @@ function registerPresentationMasterRoutes(router, { authMiddleware, asyncHandler
     router.post('/apps/presentations/master/tasks', authMiddleware, asyncHandler(async (req, res) => {
         const task = await tasks.start(req.user, req.body || {});
         writeLog(req, '创建完整PPT制作任务', `任务: ${task.id}`); res.status(202).json({ task });
+    }));
+    router.post('/apps/presentations/master/outlines/preview', authMiddleware, asyncHandler(async (req, res) => {
+        res.set('Cache-Control', 'no-store').json(outlinePlans.preview(req.body || {}));
+    }));
+    router.post('/apps/presentations/master/outlines', authMiddleware, asyncHandler(async (req, res) => {
+        const plan = await outlinePlans.confirm(req.user, req.body || {});
+        writeLog(req, '确认PPT制作大纲', '大纲: ' + plan.id);
+        res.status(201).json({ plan });
+    }));
+    router.get('/apps/presentations/master/outlines', authMiddleware, asyncHandler(async (req, res) => {
+        res.set('Cache-Control', 'no-store').json({ plans: await outlinePlans.recent(req.user) });
+    }));
+    router.get('/apps/presentations/master/outlines/templates', authMiddleware, (_req, res) => res.json(outlinePlans.templates()));
+    router.get('/apps/presentations/master/outlines/:planId', authMiddleware, asyncHandler(async (req, res) => {
+        const plan = await outlinePlans.read(req.user, req.params.planId);
+        res.set('Cache-Control', 'no-store').json({ plan, outline: outlinePlans.standardOutline(plan) });
+    }));
+    router.post('/apps/presentations/master/outlines/:planId/produce', authMiddleware, asyncHandler(async (req, res) => {
+        const task = await tasks.startOutline(req.user, req.params.planId, req.body || {});
+        writeLog(req, '按已确认大纲制作PPT', '任务: ' + task.id);
+        res.status(202).json({ task });
     }));
     router.get('/apps/presentations/master/tasks/latest', authMiddleware, asyncHandler(async (req, res) => res.json({ task: await tasks.latest(req.user, String(req.query.presentationId || '')) })));
     router.get('/apps/presentations/master/tasks/recent', authMiddleware, asyncHandler(async (req, res) => {

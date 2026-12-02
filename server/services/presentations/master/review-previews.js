@@ -12,7 +12,7 @@ const PNG_SIGNATURE = Buffer.from('89504e470d0a1a0a', 'hex');
 
 function exportForPreview(row, task) {
     const state = row.result_json.state;
-    if (!['failed', 'expired'].includes(task.status) && !(task.status === 'completed' && state?.request?.draftFirst)) return '';
+    if (!['failed', 'expired'].includes(task.status) && !(task.status === 'completed' && (state?.request?.draftFirst || state?.request?.outlinePlan))) return '';
     const project = state?.review?.approvals?.design?.plan?.project;
     if (!project) return '';
     for (let index = (state.messages || []).length - 1; index >= 0; index--) {

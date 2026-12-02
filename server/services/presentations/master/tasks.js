@@ -8,6 +8,9 @@ const runtime = require('./runtime');
 const contract = require('./contract');
 const { checkInputSize } = require('./input-snapshots');
 const { drive } = require('./driver');
+const { driveOutline, outlineProgress, retryOutlinePage } = require('./outline-production');
+const { legacyPageProgress, retryLegacySource } = require('./authoring-pages');
+const outlinePlans = require('./outline-plans');
 const { actionSummary, usageDiagnosticsView } = require('./observations');
 const { prepareDelivery, commitDelivery } = require('./delivery');
 const { pendingInput, parseDecision, isLegacyDirection } = require('./confirmation');
@@ -41,6 +44,12 @@ function draftContinuation(pending) {
 }
 
 async function ensureAccess(user, request, { forCreation = false } = {}) {
+    if (request.outlinePlan?.tenantId) {
+        const { tenantId } = await require('../../agent-tenant-context').assertTenantContext(user);
+        if (Number(tenantId) !== Number(request.outlinePlan.tenantId)) {
+            throw runtime.error('当前组织无权查看此制作任务。', 'PPT_MASTER_OUTLINE_NOT_FOUND', 404);
+        }
+    }
     let visionRequired = false;
     if (request.template?.type === 'organization') {
         const template = await service.resolveTemplateVersionForUser(user, request.template.id, request.template.version, { forCreation: true });
@@ -81,9 +90,11 @@ function publicResult(row, task) {
         ...(data.progressSnapshots ? { progressSnapshot: progressSnapshots.snapshotView(data.progressSnapshots) } : {}),
         ...((!data.savedReviewPages || data.savedReviewPages.sourceRevision !== row.review_revision) && exportForPreview(row, task) ? { canPreviewExport: true } : {}),
         ...(reviewDraftFor(row, task) && state.pageReview ? { pageReview: state.pageReview, draftRevision: state.reviewDraft.sha256,
-            canRepairPages: state.engine?.pageRepair === 1 && Boolean(state.pageSources?.length) } : {}),
+            canRepairPages: !state.request.outlinePlan && state.engine?.pageRepair === 1 && Boolean(state.pageSources?.length) } : {}),
         ...(state?.request?.draftFirst ? { draftFirst: true, draftCitationIssues: state.draftCitationIssues || [] } : {}),
-        canRegenerate: ['completed', 'failed', 'expired'].includes(task.status) && Boolean(state?.request?.title) && !state.request.runId,
+        ...(state?.outline ? { outlinePlanId: state.request.outlinePlan.id, outlinePages: outlineProgress(state) }
+            : { outlinePages: legacyPageProgress(state) }),
+        canRegenerate: ['completed', 'failed', 'expired'].includes(task.status) && Boolean(state?.request?.title) && !state.request.runId && !state.request.outlinePlan,
         ...(state?.request?.regeneratedFrom ? { regeneratedFrom: state.request.regeneratedFrom } : {}),
         ...((task.status === 'input_required' || ['expired', 'failed'].includes(task.status)) && !state?.response && inputRequest ? { inputRequest } : {}),
         result: ['completed', 'failed', 'cancelled', 'expired'].includes(task.status) ? data.publicResult || { message: data.message || '' } : undefined };
@@ -213,12 +224,18 @@ async function run(id, user, deps = {}) {
         deployment.assertCheckpoint(state, currentRuntime);
         state.runtimeImage ||= currentRuntime;
         await ensureCurrent();
+        if (state.request.outlinePlan && !state.outline) {
+            const { id: planId, revision, digest } = state.request.outlinePlan;
+            const { materials, ...approved } = await outlinePlans.read(user, planId, revision, digest);
+            state.outline = approved;
+            state.request.materials = materials;
+        }
         if (!state.prepared) { state.request = await prepareInputs(user, id, state.request, deps); state.prepared = true; await checkpoint(state, progress); }
         if (initializeReview(state)) {
             if (state.bootstrapped) state.messages?.push({ role: 'user', content: '请按当前宿主要求核对方案与现有文件。旧确认缺少可核验清单，请重新提交最终方案供用户批准。' });
             await checkpoint(state, { phase: 'preparing', message: '已启用最终方案确认与交付核验。' });
         }
-        const issue = approvalIssue(state);
+        const issue = state.request.outlinePlan ? '' : approvalIssue(state);
         if (issue) {
             state.previousPlan = state.review.approvals.design.plan;
             delete state.revisionReadOffsets;
@@ -234,7 +251,7 @@ async function run(id, user, deps = {}) {
             }
         };
         const result = state.deliveryReceipt ? { receipt: state.deliveryReceipt }
-            : await (deps.drive || drive)(user, id, state, { signal, ensureCurrent, checkpoint, captureProgress }, deps.driverDeps || {});
+            : await (deps.drive || (state.request.outlinePlan ? driveOutline : drive))(user, id, state, { signal, ensureCurrent, checkpoint, captureProgress }, deps.driverDeps || {});
         await ensureCurrent();
         if (result.pending) {
             await checkpoint(state, { phase: 'input_required', message: result.pending.question });
@@ -248,7 +265,9 @@ async function run(id, user, deps = {}) {
         const prepared = deps.deliver ? null : await (deps.prepareDelivery || prepareDelivery)(user, id, state.request, result.receipt, { signal, engine: state.engine });
         await ensureCurrent();
         const message = result.receipt.templateOnly ? '模板工作区通过上游校验，完整模板源包已登记。尚未自动发布到组织模板库。'
-            : prepared?.sourcePackageWarning || (state.request.draftFirst ? '初稿已生成。可预览、下载或提出修改要求。'
+            : prepared?.sourcePackageWarning || (state.request.outlinePlan && state.request.draftFirst
+                ? '待核对初稿已生成。请在逐页检查中查看待补证据。'
+                : state.request.draftFirst ? '初稿已生成。可预览、下载或提出修改要求。'
                 : '制作完成。可下载原生 PPTX 和项目源包，复杂对象可在 PowerPoint 或上游项目中继续编辑。');
         const finish = async executor => {
             const completionStore = executor ? taskStore.createToolTaskStore({ queryOne: executor.queryOne, execute: executor.execute }) : store;
@@ -271,7 +290,8 @@ async function run(id, user, deps = {}) {
 async function start(user, input, context = {}) {
     const available = await runtime.availability();
     const normalized = contract.normalize(input);
-    const request = { ...normalized, draftFirst: normalized.operation !== 'create_template', runId: String(context.run?.id || context.runId || ''),
+    const request = { ...normalized, draftFirst: context.outlinePlan ? context.outlinePlan.hasIssues : normalized.operation !== 'create_template',
+        ...(context.outlinePlan ? { outlinePlan: context.outlinePlan } : {}), runId: String(context.run?.id || context.runId || ''),
         ...(context.regeneratedFrom ? { regeneratedFrom: context.regeneratedFrom, inheritedSupplements: context.inheritedSupplements,
             previousPlan: context.previousPlan } : {}) };
     if (request.previousPlan || request.inheritedSupplements?.length) {
@@ -280,11 +300,30 @@ async function start(user, input, context = {}) {
         ])).digest('hex');
     }
     runtime.requireReady(available, request.operation);
+    if (context.outlinePlan && available.outlineReady === false) {
+        throw runtime.error('制作服务暂不支持按大纲制作，可先生成可编辑初稿。', 'PPT_MASTER_OUTLINE_ENGINE_UNAVAILABLE', 503);
+    }
     const visionRequired = await ensureAccess(user, request, { forCreation: true });
-    await checkModel(user, request, { visionRequired });
-    const task = await repository.admit(user, client => { deployment.assertAccepting(); return taskStore.createToolTaskStore({ queryOne: client.queryOne, execute: client.execute }).create({ user, toolName: repository.TOOL, inputRequest: request, ttlMs: 60 * 60 * 1000 }); });
+    if (!context.outlinePlan) await checkModel(user, request, { visionRequired });
+    const task = await repository.admit(user, client => { deployment.assertAccepting(); return taskStore.createToolTaskStore({ queryOne: client.queryOne, execute: client.execute }).create({ user, toolName: repository.TOOL, inputRequest: request, ttlMs: 60 * 60 * 1000 }); }, '', context.outlinePlan?.requestKey);
+    if (task.reused) return get(user, task.id);
     setImmediate(() => run(task.id, user, { driverDeps: { budget: context.budget } }).catch(error => require('../../../logger').logger.warn({ taskId: task.id, code: error.code }, '完整PPT制作任务无法登记状态')));
     return { ...task, progress: { phase: 'preparing', message: '制作任务已创建。' } };
+}
+async function startOutline(user, planId, input) {
+    if (!Number.isSafeInteger(input.revision) || !/^[a-f0-9]{64}$/u.test(input.digest || '')) {
+        throw runtime.error('请提供有效的已确认大纲版本和摘要。');
+    }
+    const plan = await outlinePlans.read(user, planId, input.revision, input.digest);
+    const template = outlinePlans.templateSnapshot(input.templateId || plan.template.id);
+    if (input.templateId && input.templateVersion !== template.version || !input.templateId && plan.template.version !== template.version) {
+        throw runtime.error('所选模板版本已变化，请重新选择。', 'PPT_MASTER_OUTLINE_TEMPLATE_INVALID', 409);
+    }
+    const { tenantId } = await require('../../agent-tenant-context').assertTenantContext(user);
+    const requestKey = crypto.createHash('sha256').update(JSON.stringify([tenantId, plan.id, plan.digest, template.id, template.version])).digest('hex');
+    return start(user, { title: plan.title, instruction: '按用户确认的大纲制作。', modelId: plan.modelId, pageCount: plan.pages.length,
+        template: { type: 'runtime', id: template.id }, productionProfile: plan.productionProfile },
+    { outlinePlan: { id: plan.id, revision: plan.revision, digest: plan.digest, templateVersion: template.version, tenantId, requestKey, hasIssues: plan.issues.length > 0 } });
 }
 async function respond(user, id, input, deps = {}) {
     const repo = deps.repository || repository, store = deps.store || taskStore;
@@ -365,10 +404,29 @@ async function resume(user, id, input = {}) {
     if (!state || active.has(id)) throw runtime.error('任务尚在执行或没有可恢复的检查点。', 'PPT_MASTER_BUSY', 409);
     deployment.assertCheckpoint(state, await runtime.identity({ user, id, identity: state.runtimeImage }));
     await ensureAccess(user, state.request);
+    if (state.request.outlinePlan) {
+        const outline = state.request.outlinePlan;
+        await outlinePlans.read(user, outline.id, outline.revision, outline.digest);
+        if (input.outlinePage !== undefined) retryOutlinePage(state, input.outlinePage);
+        else if (state.outlineProduction?.projectError) {
+            throw runtime.error('请更换模板或调整大纲后重新制作。', 'PPT_MASTER_OUTLINE_PROJECT_INVALID', 409);
+        } else if (state.outlineProduction?.pages.some(page => page.status === 'needs_attention')) {
+            throw runtime.error('请在逐页检查中选择要重试的页面。', 'PPT_MASTER_OUTLINE_PAGE_RETRY_UNAVAILABLE', 409);
+        }
+        if (!await repository.admit(user, () => { deployment.assertAccepting(); return repository.resume(user, id, state, null); }, id)) {
+            throw runtime.error('任务状态已变化，请刷新后重试。', 'PPT_MASTER_BUSY', 409);
+        }
+        setImmediate(() => run(id, user).catch(() => {}));
+        return get(user, id);
+    }
     if (input.resumeNote !== undefined && (typeof input.resumeNote !== 'string' || input.resumeNote.length > 4000)) {
         throw runtime.error('补充说明请填写四千字以内的有效文字。');
     }
     const resumeNote = input.resumeNote?.trim() || '';
+    if (input.outlinePage !== undefined) retryLegacySource(state, input.outlinePage);
+    else if (row.error_code === 'PPT_MASTER_PAGE_SOURCE_RETRIES_EXHAUSTED') {
+        throw runtime.error('请在逐页检查中选择要重试的页面。', 'PPT_MASTER_OUTLINE_PAGE_RETRY_UNAVAILABLE', 409);
+    }
     if (input.revisePlan !== undefined && typeof input.revisePlan !== 'boolean'
         || input.revisePlan && !resumeNote || input.pages !== undefined && resumeNote) {
         throw runtime.error('请填写调整说明，并选择普通续作或按页修复。');
@@ -458,6 +516,7 @@ async function regenerate(user, id, dependencies = {}, input = {}) {
         throw runtime.error('此任务当前不能重新生成整份。', 'PPT_MASTER_REGENERATE_UNAVAILABLE', 409);
     }
     const request = previous.row.result_json.state?.request || previous.row.input_request;
+    if (request.outlinePlan) throw runtime.error('请从已确认大纲创建新的制作任务。', 'PPT_MASTER_REGENERATE_UNAVAILABLE', 409);
     const readOriginal = dependencies.readOriginal || runtime.inputBuffer;
     const materials = await Promise.all((request.materials || []).map(async material => {
         if (typeof material.text === 'string') return material;
@@ -485,4 +544,4 @@ async function regenerate(user, id, dependencies = {}, input = {}) {
         { regeneratedFrom: id, inheritedSupplements: inherited.userSupplements, previousPlan });
 }
 
-module.exports = { start, get, readReviewDraft, readSnapshot, ...reviewPreviews, respond, cancel, latest, recent, listDrafts, activeTask, run, resume, regenerate };
+module.exports = { start, startOutline, get, readReviewDraft, readSnapshot, ...reviewPreviews, respond, cancel, latest, recent, listDrafts, activeTask, run, resume, regenerate };

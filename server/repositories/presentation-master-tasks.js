@@ -35,7 +35,7 @@ async function draftCandidates(user, tenantId, filters) {
             AND r.created_by=t.user_id AND r.format='pptx' AND r.status='ready'
         JOIN agent_artifacts a ON a.id=r.artifact_id AND a.user_id=t.user_id AND COALESCE(a.status,'active')<>'deleted'
         WHERE t.user_id=? AND (t.tenant_id IS NULL OR t.tenant_id=r.tenant_id) AND t.tool_name=? AND t.status='completed'
-            AND t.result_json->'state'->'request'->>'draftFirst'='true'
+            AND (t.result_json->'state'->'request'->>'draftFirst'='true' OR t.input_request->'outlinePlan' IS NOT NULL)
             AND (t.result_json->'publicResult'->'files') @> jsonb_build_array(jsonb_build_object('format','pptx','renditionId',r.id))
             AND (?::text='' OR a.title ILIKE ?
                 OR (t.result_json->'state'->'review'->'approvals'->'design'->'plan'->'pages')::text ILIKE ?)
@@ -124,10 +124,15 @@ async function resume(user, id, state, expectedDraft = null) {
           AND (COALESCE(result_json->'state'->>'pendingKind','')='' OR COALESCE(result_json->'state'->>'response','')<>'') AND (status IN ('failed','expired') OR (status='working' AND COALESCE((result_json->>'_leaseUntil')::numeric,0)<extract(epoch from NOW()))) RETURNING id`,
     [JSON.stringify(state), id, user.id, TOOL, expectedDraft, expectedDraft]);
 }
-async function admit(user, create, excludedTaskId = '') {
+async function admit(user, create, excludedTaskId = '', outlineKey = '') {
     return transaction(async client => {
         await require('./presentation-engine-deployment').lock(client);
         await client.queryOne("SELECT pg_advisory_xact_lock(hashtext('ppt-master:admission'))");
+        if (outlineKey) {
+            const previous = await client.queryOne(`SELECT id FROM tool_tasks WHERE user_id=? AND tool_name=? AND
+                input_request->'outlinePlan'->>'requestKey'=? ORDER BY created_at DESC LIMIT 1`, [user.id, TOOL, outlineKey]);
+            if (previous) return { ...previous, reused: true };
+        }
         const usage = await client.queryOne("SELECT COUNT(*)::int AS total,COUNT(*) FILTER (WHERE user_id=?)::int AS owned FROM tool_tasks WHERE tool_name=? AND id<>? AND status IN ('working','input_required') AND expires_at>NOW()", [user.id, TOOL, excludedTaskId]);
         if (Number(usage?.owned) >= 1 || Number(usage?.total) >= 2) throw Object.assign(new Error('完整制作任务正在执行或等待确认，请先完成/停止已有任务后重试。'), { code: 'PPT_MASTER_CAPACITY_BUSY', status: 429, expose: true });
         return create(client);

@@ -74,9 +74,15 @@
     },
     {
       "file": "server/repositories/presentation-master-tasks.js",
-      "count": 20,
-      "rationale": "活动任务、审批和交付绑定账号与固定工具名称。快照和受控产物引用在带租约的任务行锁内更新。草稿目录按租户、任务所有者和已交付 PPTX 检索，复用来源和产物授权。业务参数均绑定。",
-      "verification": "tests/presentation-master-postgres.test.js 验证租约、交付事务及草稿目录过滤。tests/e2e/presentation-recovery.spec.js 验证快照回看、跨账号拒绝和原任务续作。"
+      "count": 21,
+      "rationale": "活动任务、审批和交付绑定账号与固定工具名称。快照在带租约的任务行锁内更新。按大纲制作在现有接纳锁内按账号、固定工具和派生请求摘要复用同一任务。文稿库仅返回已登记且当前授权的 PPTX。参数均绑定。",
+      "verification": "tests/presentation-master-postgres.test.js 覆盖任务租约与交付权限。tests/e2e/presentation-service-fallback.spec.js 检查服务故障时保留大纲及继续创建。"
+    },
+    {
+      "file": "server/repositories/presentation-outline-plans.js",
+      "count": 4,
+      "rationale": "读取和列出已确认大纲均绑定租户、账号、固定工具和完成状态。确认事务以租户账号和内容摘要加锁，读取既有版本或事务内创建完成记录。无动态表名，查询参数均绑定。",
+      "verification": "tests/e2e/presentation-service-fallback.spec.js 覆盖确认大纲、幂等结果、更新页面后恢复同一版本和跨账号访问。"
     },
     {
       "file": "server/repositories/presentation-quality-tasks.js",

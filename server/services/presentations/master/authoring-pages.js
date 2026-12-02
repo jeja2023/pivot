@@ -11,6 +11,8 @@ const SVG = 'http://www.w3.org/2000/svg';
 const pageDirectories = new Set(['svg_output', 'authoring-svg-flat', 'authoring-svg-layered']);
 const nonRendering = new Set(['defs', 'clipPath', 'mask', 'pattern', 'symbol', 'marker', 'title', 'desc', 'metadata']);
 const zeroOpacity = value => value !== null && /^(?:0+(?:\.0+)?|\.0+)%?$/.test(value.trim());
+const SOURCE_RETRY_WINDOW = 3;
+const SOURCE_RETRY_MAX = 6;
 
 function tableCellText(value) {
     if (typeof value === 'string') return value;
@@ -114,6 +116,19 @@ function sourceError(message, page, kind) {
     return Object.assign(error(message, 'PPT_MASTER_PAGE_SOURCE_REVIEW_REQUIRED', 422), { pageCheck: { page, kind } });
 }
 
+function inspectPageSource(text, expected, engine = {}) {
+    const equivalent = engine.checklistDisplayEquivalence === 1;
+    const { documentElement } = parsePageXml(text);
+    if (documentElement?.localName !== 'svg' || documentElement.namespaceURI !== SVG) throw new Error('缺少有效的 SVG 根节点');
+    const { fragments, tables, groupTitles } = visibleText(documentElement, equivalent);
+    const missingTitle = ![...fragments, ...groupTitles].some(fragment => compact(fragment).includes(compact(expected.title))
+        || equivalent && matchesDisplayedValue(fragment, expected.title));
+    const contents = [...fragments, ...tables, ...(engine.checklistGroupedValues === 1 ? groupTitles : [])];
+    const missingValues = expected.values.flatMap((value, index) =>
+        value.chart || contents.some(fragment => (equivalent ? matchesDisplayedValue : containsValue)(fragment, value.text)) ? [] : [index + 1]);
+    return { missingTitle, missingValues, actual: [...fragments, ...tables].slice(0, 40).map(value => value.slice(0, 300)) };
+}
+
 function requirePageSource(state, action) {
     const plan = state.review?.approvals?.design?.plan;
     const gate = authoringGate(state, plan);
@@ -131,21 +146,14 @@ function requirePageSource(state, action) {
     if (!state.pageRepair && page !== 1 && gate.first !== 'passed') {
         throw sourceError('请先写入并通过第 1 页检查，再继续制作后续页面。', 1, 'first_page_pending');
     }
-    const equivalent = state.engine?.checklistDisplayEquivalence === 1;
-    let fragments, tables, groupTitles;
+    let inspection;
     try {
-        const { documentElement } = parsePageXml(action.text);
-        if (documentElement?.localName !== 'svg' || documentElement.namespaceURI !== SVG) throw new Error('缺少有效的 SVG 根节点');
-        ({ fragments, tables, groupTitles } = visibleText(documentElement, equivalent));
+        inspection = inspectPageSource(action.text, expected, state.engine);
     } catch (_) {
         throw sourceError(`第 ${page} 页 SVG 格式无效，请修正后重新写入。`, page, 'source_xml');
     }
-    const missingTitle = ![...fragments, ...groupTitles].some(fragment => compact(fragment).includes(compact(expected.title))
-        || equivalent && matchesDisplayedValue(fragment, expected.title));
+    const { missingTitle, missingValues, actual } = inspection;
     const groupedValues = state.engine?.checklistGroupedValues === 1;
-    const contents = [...fragments, ...tables, ...(groupedValues ? groupTitles : [])];
-    const missingValues = expected.values.flatMap((value, index) =>
-        value.chart || contents.some(fragment => (equivalent ? matchesDisplayedValue : containsValue)(fragment, value.text)) ? [] : [index + 1]);
     if (missingTitle || missingValues.length) {
         const detail = [missingTitle ? '完整标题' : '', ...missingValues.map(item => '第 ' + item + ' 项正文')].filter(Boolean);
         const required = {
@@ -154,6 +162,7 @@ function requirePageSource(state, action) {
         };
         const failure = sourceError(`第 ${page} 页缺少清单中的${detail.join('、')}。缺失的精确原文：${JSON.stringify(required)}。请将上述文字原样放入可见 <text> 对象${groupedValues ? '，拆排时将连续文字放在同一组' : ''}。`, page, 'source_content');
         failure.publicMessage = `第 ${page} 页缺少清单中的${detail.join('、')}，正在按清单核对修正。`;
+        failure.pageDifference = { expected: required, actual };
         throw failure;
     }
 }
@@ -190,6 +199,7 @@ function recordPageProof(state, action, observation) {
     if (path && confirmedWrite(action, observation)) {
         const page = pageNumber(path);
         gate.paths[page] = path;
+        if (state.sourceFailures?.[page]) state.sourceFailures[page].resolved = true;
         if (page === 1) gate.first = 'pending';
         return;
     }
@@ -233,4 +243,60 @@ function requireAuthoringPages(state, project) {
     }
 }
 
-module.exports = { requirePageSource, withFirstPageCheck, resumeFirstPageCheck, recordPageProof, authoringPageGuidance, requireAuthoringPages };
+function recordSourceFailure(state, failure) {
+    const number = failure.pageCheck?.page;
+    if (!Number.isInteger(number) || !['source_content', 'source_xml'].includes(failure.pageCheck.kind) || !state.review?.approvals?.design?.plan?.pages?.[number - 1]) return false;
+    const records = state.sourceFailures ||= {};
+    const page = records[number] ||= { attempts: 0, limit: SOURCE_RETRY_WINDOW, failures: [] };
+    if (page.attempts < page.limit) {
+        page.attempts++;
+        page.resolved = false;
+        const { expected = {}, actual = null } = failure.pageDifference || {};
+        page.failures.push({ message: failure.publicMessage || '页面 SVG 格式无效。',
+            missingTitle: Boolean(expected.title), missingValues: (expected.values || []).map(value => value.item), actual });
+    }
+    return page.attempts >= page.limit;
+}
+
+function legacyPageProgress(state) {
+    const plan = state?.review?.approvals?.design?.plan;
+    if (!plan?.pages?.length) return undefined;
+    const historical = new Map();
+    const latest = new Map();
+    for (const round of state.usageDiagnostics || []) {
+        for (const action of round.turnSummary?.actions || []) {
+            const check = action.pageCheck;
+            if (action.confirmed && action.action === 'write' && /^svg_output\//u.test(action.path || '')) {
+                latest.set(pageNumber(action.path), 'written');
+            }
+            if (!check?.page || !['source_content', 'source_xml'].includes(check.kind)) continue;
+            const failures = historical.get(check.page) || [];
+            failures.push({ message: check.kind === 'source_xml' ? '当轮页面 SVG 格式无效。' : '当轮页面源稿的标题或正文与清单不一致。',
+                historical: true });
+            historical.set(check.page, failures);
+            latest.set(check.page, 'needs_attention');
+        }
+    }
+    return plan.pages.map((page, index) => {
+        const number = index + 1, detail = state.sourceFailures?.[number];
+        const evidenceIssues = (state.draftCitationIssues || []).filter(issue => issue.page === number);
+        const status = (detail ? !detail.resolved : latest.get(number) === 'needs_attention') ? 'needs_attention'
+            : number === 1 && state.authoringPages?.first === 'passed' ? 'passed'
+            : state.authoringPages?.paths?.[number] ? 'written' : 'unknown';
+        const failures = detail?.failures || historical.get(number) || [];
+        return { page: number, title: page.title, points: (page.values || []).map(item => item.text), status,
+            attempts: failures.length, failures, canRetry: Boolean(detail && !detail.resolved && detail.attempts < SOURCE_RETRY_MAX),
+            evidenceIssues };
+    });
+}
+
+function retryLegacySource(state, number) {
+    const page = state.sourceFailures?.[number];
+    if (!page || page.resolved || page.attempts >= SOURCE_RETRY_MAX || page.attempts < page.limit) {
+        throw error('本页当前无法重试，请核对制作状态。', 'PPT_MASTER_OUTLINE_PAGE_RETRY_UNAVAILABLE', 409);
+    }
+    page.limit = Math.min(page.attempts + SOURCE_RETRY_WINDOW, SOURCE_RETRY_MAX);
+}
+
+module.exports = { inspectPageSource, requirePageSource, withFirstPageCheck, resumeFirstPageCheck, recordPageProof, authoringPageGuidance, requireAuthoringPages,
+    recordSourceFailure, legacyPageProgress, retryLegacySource };

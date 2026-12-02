@@ -484,10 +484,16 @@ function createPresentationsRouter({ authMiddleware, logAction, uploadLimiter, u
         validateGenerationMaterials(req.body?.materials);
         const body = await withResolvedAiTemplate(req.user, { ...(req.body || {}), materials: normalizeMaterials(req.body) });
         if (!String(body.topic || '').trim()) return res.status(400).json({ error: '请输入演示主题。', code: 'PRESENTATION_TOPIC_REQUIRED' });
-        return runAiRequest(req, res, body, null, { source: 'presentation_outline', auditAction: 'PPT AI生成大纲', maxTokens: 2600,
+        const existingTitles = body.existingTitles;
+        if (existingTitles !== undefined && (!Array.isArray(existingTitles) || existingTitles.length > 29
+            || existingTitles.some(title => typeof title !== 'string' || title.length > 180))) {
+            return res.status(400).json({ error: '已生成的页面标题列表无效，请修订大纲后重试。', code: 'PRESENTATION_OUTLINE_INVALID' });
+        }
+        const outlineTokens = body.guidedOutline === true ? 6500 : 2600;
+        return runAiRequest(req, res, body, null, { source: 'presentation_outline', auditAction: 'PPT AI生成大纲', maxTokens: outlineTokens,
             generate: async (model, call) => {
                 const build = materials => buildOutlineMessages({ ...body, materials });
-                const prepared = await prepareGenerationMaterials(body.materials, model, build, 2600, call, body.topic);
+                const prepared = await prepareGenerationMaterials(body.materials, model, build, outlineTokens, call, body.topic);
                 let result = await call(build(prepared.materials)), outline;
                 const parse = () => filterOutlineSourceRefs(parsePresentationProposal(requireCompleteModelReply(result).content, { title: body.topic, templateId: body.templateId,
                     template: body.template, aspectRatio: body.aspectRatio, language: body.language }), body.materials);

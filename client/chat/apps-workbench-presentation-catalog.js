@@ -190,6 +190,12 @@
             if (!state.active) buttons.appendChild(action('创建模板封面', () => use(template, 'structured', true)));
         }
         if (template.supportedEngines.includes('master')) {
+            if (template.ownerType === 'engine' && template.kind === 'style' && catalog.engine.outlineReady !== false && helpers.openCreationMode) {
+                buttons.appendChild(action('按大纲制作', () => {
+                    closeCatalog();
+                    return helpers.openCreationMode(template.id);
+                }, true));
+            }
             const button = action(template.ownerType === 'engine' ? '使用此制作模板' : '保留单位模板设计', () => use(template, 'master'), template.ownerType === 'engine');
             button.disabled = !catalog.engine.enabled || catalog.engine.generationReady === false;
             if (button.disabled) button.title = catalog.engine.generationReady === false ? '请更新独立PPT制作镜像。' : catalog.engine.message;

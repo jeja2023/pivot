@@ -540,32 +540,7 @@
         await Promise.all([appModels?.refresh?.('presentations', 'presentation-create-model'), appModels?.refresh?.('presentations', 'presentation-ai-model')]);
     }
     function openCreateModal(templateId = DEFAULT_TEMPLATE_ID, note = '') { creation?.open({ templateId, note }); }
-    function closeCreateModal() { creation?.close(); }
-    function closeCreateModeModal() { byId('presentation-create-mode-modal')?.classList.add('hidden'); }
-    async function openCreationMode() {
-        const modal = byId('presentation-create-mode-modal');
-        const standard = byId('presentation-create-standard-mode-btn');
-        const master = byId('presentation-create-master-mode-btn');
-        const note = byId('presentation-create-mode-note');
-        if (!modal || !standard || !master || !note) { openCreateModal(); return; }
-        modal.classList.remove('hidden'); standard.disabled = false; master.disabled = true;
-        state.masterGenerationReady = false;
-        note.textContent = '正在检查完整制作服务…';
-        const sequence = (state.createModeSequence || 0) + 1;
-        state.createModeSequence = sequence;
-        try {
-            const { engine } = await requestJson(API + '/master/info');
-            if (state.createModeSequence !== sequence || modal.classList.contains('hidden')) return;
-            const ready = engine.enabled && engine.generationReady !== false;
-            state.masterGenerationReady = ready;
-            master.disabled = !ready;
-            if (ready) note.textContent = '完整制作服务可用。请按交付要求选择制作方式。';
-            else note.textContent = '完整制作服务暂不可用；仍可使用标准 AI 创建、编辑和导出 PPT。';
-        } catch (_) {
-            state.masterGenerationReady = false;
-            if (state.createModeSequence === sequence && !modal.classList.contains('hidden')) note.textContent = '未能连接完整制作服务；仍可使用标准 AI 创建、编辑和导出 PPT。';
-        }
-    }
+    function openCreationMode(masterTemplateId = '') { creation?.open({ guided: true, masterTemplateId }); }
     function populateTemplateSelect(select, selected = '') {
         if (!select) return; window.Pivot.moduleApi('apps.presentations.catalog').populate(select, selected);
     }
@@ -751,9 +726,8 @@
             const issue = event.target.closest('[data-presentation-issue-slide]'); if (issue) { state.selectedSlideId = issue.dataset.presentationIssueSlide || state.selectedSlideId; const elementId = String(issue.dataset.presentationIssueElement || '').split(',')[0]; state.selectedElementId = elementId; renderEditor(); return; }
             if (collab()?.handleCollabClick?.(event)) return;
             if (event.target.closest('#presentation-create-ai-btn')) { openCreationMode(); return; }
-            if (event.target.closest('#presentation-create-standard-mode-btn')) { const offline = state.masterGenerationReady === false; closeCreateModeModal(); openCreateModal(DEFAULT_TEMPLATE_ID, offline ? '当前使用标准 AI 工作台，可正常创建、编辑和导出 PPT；完整制作服务暂不可用。' : '标准 AI 工作台：先确认大纲，再生成、编辑和导出 PPT。'); return; }
-            if (event.target.closest('#presentation-create-master-mode-btn')) { closeCreateModeModal(); window.Pivot.moduleApi('apps.presentations.master').open({ operation: 'generate', profile: 'default', template: null }).catch(error => toast(error.message, 'error')); return; }
-            if (event.target.closest('#presentation-create-mode-cancel-btn')) { closeCreateModeModal(); return; }
+            if (event.target.closest('#presentation-create-standard-mode-btn')) { openCreateModal(); return; }
+            if (event.target.closest('#presentation-create-master-mode-btn')) { window.Pivot.moduleApi('apps.presentations.master').open({ operation: 'generate', profile: 'default', template: null }).catch(error => toast(error.message, 'error')); return; }
             if (event.target.closest('#presentation-create-blank-btn')) { openBlankCreateModal(); return; }
             if (event.target.closest('#presentation-blank-create-template-btn')) { createBlank(byId('presentation-blank-create-template')?.value).catch(error => toast(error.message, 'error')); return; }
             if (event.target.closest('#presentation-blank-create-canvas-btn')) { createBlank(byId('presentation-blank-create-template')?.value, true).catch(error => toast(error.message, 'error')); return; }
@@ -816,9 +790,7 @@
             if (event.target.closest('#presentation-visual-review-btn')) { runVisualReview().catch(error => toast(error.message, 'error')); return; }
             if (event.target.closest('#presentation-deck-review-btn') || event.target.closest('#presentation-deck-layout-btn') || event.target.closest('#presentation-production-review-btn')) { void window.Pivot?.moduleApi?.('apps.presentations.design')?.startDeckTask(state, { requestJson, activeContent, renderIssues, switchPanel, toast, recordHistory, renderEditor, saveActive, requirePresentationAiModel }, event.target.closest('#presentation-production-review-btn') ? 'production' : event.target.closest('#presentation-deck-layout-btn') ? 'layout' : 'visual'); return; }
             if (event.target.closest('#presentation-ai-stop-btn')) { if (abortAiRequest()) toast('正在停止 AI 任务…', 'warning'); return; }
-            if (event.target.closest('#presentation-create-cancel-btn')) { closeCreateModal(); return; }
-            if (event.target.closest('#presentation-create-back-to-form-btn')) { creation?.backToForm(); return; }
-            if (event.target.closest('#presentation-outline-confirm-btn')) { creation?.confirmOutline().catch(error => toast(error.message, 'error')); return; }
+            if (creation?.handleClick(event)) return;
             if (event.target.closest('#presentation-create-stop-btn')) { if (abortAiRequest()) toast('正在停止 AI 任务…', 'warning'); return; }
             if (event.target.closest('#presentation-data-chart-cancel-btn')) { byId('presentation-data-chart-modal')?.classList.add('hidden'); return; }
             if (event.target.closest('#presentation-create-version-btn') || event.target.closest('#presentation-create-version-panel-btn')) { createMilestoneVersion().catch(error => toast(error.message, 'error')); return; }
@@ -859,19 +831,22 @@
         const load = async list => { for (const name of list) await window.Pivot.loadScriptOnce(`/chat/${name}.js`); };
         await load(['apps-workbench-presentation-goals', 'presentation-colors', 'apps-workbench-presentation-canvas', 'presentation-template-preview', 'presentation-graphics', 'presentation-geometry']);
         await window.Pivot.presentationGeometry.loadDefaultCatalog();
-        await load(['apps-workbench-presentation-storyline', 'apps-workbench-presentation-studio', 'apps-workbench-presentation-master', 'apps-workbench-presentations-generation', 'apps-workbench-presentation-creation', 'apps-workbench-presentations-library']);
+        await load(['apps-workbench-presentation-storyline', 'apps-workbench-presentation-studio', 'apps-workbench-presentation-master', 'apps-workbench-presentations-generation',
+            'apps-workbench-presentation-outline-production', 'apps-workbench-presentation-creation', 'apps-workbench-presentations-library']);
         generation ||= window.Pivot.moduleApi('apps.presentations.generation').create(state, {
             requestJson, beginAiRequest, endAiRequest, aiJsonOptions, isAiAbort, loadDocuments, openPresentation,
             flush: persistence.flush, requireModel: requirePresentationAiModel, toast, activeSlide, canEdit: canEditActivePresentation,
             formatChangeImpact: impact => presenter()?.formatChangeImpact?.(impact), recordHistory, renderEditor
         });
         creation ||= window.Pivot.moduleApi('apps.presentations.creation').create(state, {
-            requestJson, beginAiRequest, endAiRequest, aiJsonOptions, isAiAbort, toast,
+            requestJson, beginAiRequest, endAiRequest, abortAiRequest, aiJsonOptions, isAiAbort, toast,
             populateTemplateSelect, templateById, defaultTemplateId, getModelId: getPresentationAiModelId,
             requireModel: requirePresentationAiModel, refreshModels: refreshPresentationAiModelSelectors,
+            openMasterTask: id => window.Pivot.moduleApi('apps.presentations.master').openDraft(id, byId('presentation-create-ai-btn')),
             generateSlides: (...args) => generation.generateSlides(...args)
         });
-        window.Pivot.moduleApi('apps.presentations.master').bind(state, { requestJson, openCreateModal, loadDocuments, toast });
+        window.Pivot.moduleApi('apps.presentations.master').bind(state, { requestJson, openCreateModal, loadDocuments, toast,
+            openOutline: id => { openCreationMode(); return creation.reopenConfirmed(id); } });
         await load(['presentation-native-geometry', 'apps-workbench-presentation-native-properties', 'apps-workbench-presentation-native']);
         window.Pivot.moduleApi('apps.presentations.native').bind(state, { requestJson });
         await load(['apps-workbench-presentation-catalog']);

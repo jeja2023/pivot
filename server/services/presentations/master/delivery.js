@@ -25,6 +25,8 @@ async function prepareDelivery(user, taskId, request, receipt, context = {}) {
     if (actualDigest !== receipt.sha256 || receipt.packageCheck?.status !== 'passed') throw runtime.error('最终文件摘要或内容核验无效。', 'PPT_MASTER_DELIVERY_INVALID', 422);
     const metadata = { engine: 'ppt-master', revision: context.engine?.revision || runtime.lock.revision, runtimeId: context.engine?.runtimeId || '', taskId, title: request.title, operation: request.operation,
         sourceDigest: request.sourceDigest, inputDigests: request.inputDigests, outputDigest: actualDigest, checks: receipt.packageCheck, productionProfile: request.productionProfile,
+        ...(request.outlinePlan ? { outline: { id: request.outlinePlan.id, revision: request.outlinePlan.revision, digest: request.outlinePlan.digest,
+            templateId: request.template.id, templateVersion: request.outlinePlan.templateVersion, pendingEvidence: request.outlinePlan.hasIssues } } : {}),
         editing: '原生PPTX与上游项目源包保留；复杂对象尚未转换为Pivot画布元素。' };
     const meta = await putBuffer({ buffer: Buffer.from(JSON.stringify(metadata)), mimeType: 'application/json', tenantId: tenant.tenantId, ownerUserId: user.id, kind: 'ppt_master_project' });
     const storeDeliveryFile = async (buffer, format, mimeType) => ({ format, mimeType, stored: await putBuffer({ buffer, mimeType,

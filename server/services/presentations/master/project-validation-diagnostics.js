@@ -24,6 +24,8 @@ function specDetail(file, message) {
     if (match) return match[1] + ' 中存在重复字段 ' + match[2];
     match = /^missing required field '([\w -]{1,60})'(?: in section '([\w-]{1,60})')?/.exec(message);
     if (match) return (match[2] ? match[2] + ' 中的 ' : '') + match[1] + ' 缺失';
+    match = /^condition '[\w-]{1,60}' requires field '([\w-]{1,60})' in section '([\w-]{1,60})'$/.exec(message);
+    if (match) return match[2] + ' 中的 ' + match[1] + ' 缺失';
     match = /^'Slide[ \t]+(\d{1,4}|NN)\b.*' is missing field '(Audience move|Relationships)'$/.exec(message);
     if (file === 'design_spec.md' && match) return '的 Slide ' + match[1] + ' 缺少 ' + match[2];
     if (message.startsWith('unknown section ')) return '存在未知节标题，请沿用脚手架的标题';

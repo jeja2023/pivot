@@ -1,6 +1,6 @@
 {
   "name": "pivot",
-  "version": "0.7.202",
+  "version": "0.7.203",
   "description": "智枢 Pivot - AI 智能中枢管理系统",
   "author": {
     "name": "jeja2023",
@@ -186,7 +186,7 @@
     "unzipper": "^0.12.5",
     "uuid": "^14.0.2",
     "word-extractor": "^1.0.4",
-    "ws": "8.22.0",
+    "ws": "8.23.1",
     "yjs": "13.6.33"
   },
   "devDependencies": {

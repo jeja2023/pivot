@@ -39,9 +39,9 @@ test('PPT 应用在应用中心、按需脚本和受控模块 API 之间完整�
     assert.match(workspace, /id="presentation-create-submit-btn"[^>]+>生成大纲/);
     assert.match(workspace, /id="presentation-outline-review"/);
     assert.match(workspace, /id="presentation-outline-confirm-btn"[^>]+>确认大纲并生成页面/);
-    assert.match(workspace, /id="presentation-create-mode-modal"/);
+    assert.match(workspace, /id="presentation-create-ai-btn"[^>]+>智能制作 PPT/);
+    assert.match(workspace, /id="presentation-create-master-mode-btn"[^>]+>PPT Master 自主制作/);
     assert.match(workspace, /id="presentation-blank-create-modal"/);
-    assert.match(workspace, /完整制作（原生 PPTX）/);
     assert.doesNotMatch(workspace, /高保真/);
     assert.doesNotMatch(master, /高保真/);
     assert.match(workspace, /id="presentation-speaker-notes"/);
@@ -74,7 +74,7 @@ test('PPT 应用在应用中心、按需脚本和受控模块 API 之间完整�
     assert.match(generation, /pending\.draftId/);
     assert.match(generationDrafts, /planApproval: \{ outline: generation\.input\.outline \}/);
     assert.match(editor, /apps-workbench-presentation-creation/);
-    assert.match(creation, /确认后才会生成页面/);
+    assert.match(creation, /确认大纲并开始制作/);
     assert.match(creation, /await helpers\.generateSlides\(review\.outline/);
     assert.match(editor, /exposeModule\?\.\('apps\.presentations'/);
     assert.doesNotMatch(editor, /window\.Pivot\.legacy\.showPresentationsApp\s*=/);

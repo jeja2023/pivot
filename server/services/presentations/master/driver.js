@@ -13,7 +13,7 @@ const { writeCorrection } = require('./action-parameters');
 const { recordCheck, requireChecks } = require('./tool-checks');
 const { beginPageRepair, automaticTurn, recordRepairResult, stopAutomaticRepair, repairPrompt } = require('./automatic-page-repair');
 const { checkIssues, repairIssuesText } = require('./repair-check-diagnostics');
-const { requirePageSource, withFirstPageCheck, resumeFirstPageCheck, recordPageProof, authoringPageGuidance, requireAuthoringPages } = require('./authoring-pages');
+const { requirePageSource, withFirstPageCheck, resumeFirstPageCheck, recordPageProof, authoringPageGuidance, requireAuthoringPages, recordSourceFailure } = require('./authoring-pages');
 const { pendingProjectValidation, requireValidatedProject, previousProjectFailure, recordProjectPreparation,
     isProjectValidation, projectPreparationGuidance, projectIssueKinds, projectIssueText, missingValidationRead } = require('./project-preparation');
 const { loadTemplateSpec, installTemplate } = require('./template-application');
@@ -449,7 +449,7 @@ async function drive(user, id, state, hooks, deps = {}) {
             return { receipt };
         }
         const observations = [];
-        let failureMessage;
+        let failureMessage, pausedPage;
         const reads = turn.actions.filter(action => PAGED_READS.has(action.action)).length;
         const batchPageLimit = Math.floor(readResultBudget / Math.max(1, reads));
         state.messages.push({ role: 'user', content: JSON.stringify([{ action: 'pending', error: '本轮动作尚未确认完成；恢复后先核对任务文件。' }]) });
@@ -492,6 +492,7 @@ async function drive(user, id, state, hooks, deps = {}) {
             }
             catch (error) {
                 hooks.signal?.throwIfAborted();
+                if (recordSourceFailure(state, error)) pausedPage = error.pageCheck.page;
                 if (missingValidationRead(state, action, error)) {
                     observations.push({ action: 'read', result: { path: action.path, unavailable: true,
                         message: '这份可选报告尚未生成。继续本批其他动作。' } });
@@ -539,6 +540,10 @@ async function drive(user, id, state, hooks, deps = {}) {
             await hooks.captureProgress?.(state, action, result);
         }
         state.messages[state.messages.length - 1].content = JSON.stringify(observations);
+        if (pausedPage) {
+            recordTurnDiagnostic(state, summarizeExecutedTurn(turn, observations, { outcome: 'failed', errorCode: 'PPT_MASTER_PAGE_SOURCE_RETRIES_EXHAUSTED' }));
+            throw runtime.error(`第 ${pausedPage} 页反复未通过源稿检查。已保留其它页面，请查看逐页检查。`, 'PPT_MASTER_PAGE_SOURCE_RETRIES_EXHAUSTED', 409);
+        }
         const justExported = observations.some((item, index) => turn.actions[index]?.tool === 'export'
             && !item.error && item.result?.exitCode === 0 && state.lastExport?.path);
         if (!justExported && JSON.stringify(state.messages).length > 650000) {

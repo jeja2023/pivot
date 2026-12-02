@@ -61,7 +61,7 @@ function preferredTemplateLayoutId(template, role, fallback = 'title-content') {
 }
 
 function buildOutlineMessages(body = {}) {
-    const pages = Math.max(3, Math.min(Number.parseInt(body.pageCount, 10) || 8, 30));
+    const pages = Math.max(body.guidedOutline === true ? 1 : 3, Math.min(Number.parseInt(body.pageCount, 10) || 8, 30));
     const template = templateForAi(body);
     const coverLayoutId = preferredTemplateLayoutId(template, 'cover');
     const summaryLayoutId = preferredTemplateLayoutId(template, 'summary', coverLayoutId);
@@ -77,6 +77,8 @@ function buildOutlineMessages(body = {}) {
                 require('./presentation-production-profile').prompt(require('./presentation-production-profile').fromRequest(body)),
                 body.duration ? `演示时长：${clamp(body.duration, 60)}` : '',
                 `目标页数：${pages}`,
+                body.existingTitles?.length ? '此前已生成的页面按顺序为 ' + JSON.stringify(body.existingTitles)
+                    + '。只规划缺失的后续页面，避免与已有页重复。' : '',
                 `输出语言：${clamp(body.language || 'zh-CN', 40)}`,
                 `风格：${clamp(body.style || '专业、简洁、可演示', 200)}`,
                 body.instruction ? `修改要求：${clamp(body.instruction, 2000)}` : '',
@@ -85,11 +87,12 @@ function buildOutlineMessages(body = {}) {
                 `来源引用：${body.retainSourceRefs === false ? '仅保留内部来源关系，不在页面文字中展示来源' : '对重要事实、数字和结论保留来源引用'}；sourceRefs 只能使用本次材料的来源标识：${sourceIds.length ? sourceIds.join('、') : '无（必须为空数组）'}`,
                 body.mustInclude ? `必须包含：${clamp(body.mustInclude, 1000)}` : '',
                 body.prohibitedContent ? `禁止出现：${clamp(body.prohibitedContent, 1000)}；如材料涉及该内容，只能提示用户处理，不得在页面正文输出。` : '',
+                body.guidedOutline === true ? '每页标题最多180字。每条要点最多120字，最多8条。重要数据写清指标、数值、单位与统计口径，并尽量使用材料中的连续原文。' : '',
                 materials ? `材料：\n${materials}` : '材料：未提供，请输出必要的待核实假设。',
                 '',
                 '返回格式：',
                 `{"title":"...","outline":[{"section":"...","slides":[{"title":"...","purpose":"...","layoutHint":"${preferredTemplateLayoutId(template, 'title-content', coverLayoutId)}","keyPoints":["..."],"sourceRefs":${sourceRefExample}}]}],"assumptions":["..."],"warnings":["..."]}`,
-                `outline 总页数必须等于目标页数；第一页 layoutHint=${coverLayoutId}，最后一页 layoutHint=${summaryLayoutId}。`
+                `outline 总页数必须等于目标页数。 ${body.existingTitles?.length ? '延续已有内容，不要重复封面。' : '第一页 layoutHint=' + coverLayoutId + '。'}最后一页 layoutHint=${summaryLayoutId}。`
             ].join('\n')
         }
     ];

@@ -27,16 +27,27 @@
 
     function create(state, helpers) {
         let review = null;
+        let intelligent = false, preferredTemplate = '';
+        const production = window.Pivot.moduleApi('apps.presentations.outlineProduction')?.create(helpers.requestJson);
+        byId('presentation-create-recent-plan')?.addEventListener('change', event => {
+            if (event.target.value) reopenConfirmed(event.target.value).catch(error => helpers.toast(error.message, 'error'));
+        });
 
         function setCreateView(reviewing) {
+            const guided = reviewing ? review?.intelligent : intelligent;
             toggleHidden(byId('presentation-create-fields'), reviewing);
             toggleHidden(byId('presentation-outline-review'), !reviewing);
             toggleHidden(byId('presentation-create-submit-btn'), reviewing);
             toggleHidden(byId('presentation-outline-confirm-btn'), !reviewing);
             toggleHidden(byId('presentation-create-back-to-form-btn'), !reviewing);
-            text('presentation-create-title', reviewing ? '确认演示大纲' : 'AI 创建演示文稿');
-            text('presentation-create-subtitle', reviewing ? '请核对并调整大纲；确认后才会生成页面。' : '先生成可调整的大纲，确认后再生成页面。');
-            text('presentation-create-actions-tip-text', reviewing ? '确认后会分批保存页面；生成中断时可在文稿库补齐缺页。' : '先确认大纲，再生成可逐页查看、修改并下载的初稿。');
+            toggleHidden(byId('presentation-create-structured-template-field'), guided);
+            toggleHidden(byId('presentation-create-master-template-field'), !guided || !reviewing);
+            toggleHidden(byId('presentation-outline-fallback-btn'), !reviewing || !review?.approved);
+            toggleHidden(byId('presentation-outline-fill-btn'), !reviewing || !review?.missingPages);
+            text('presentation-create-title', reviewing ? '确认演示大纲' : guided ? '智能制作 PPT' : 'AI 创建演示文稿');
+            text('presentation-create-subtitle', reviewing ? '核对页序、标题、要点和材料依据。' : '提供需求与材料，先生成可编辑大纲。');
+            text('presentation-create-actions-tip-text', guided ? '按确认的大纲与模板制作演示文稿。' : '先确认大纲，再生成可逐页查看、修改并下载的初稿。');
+            text('presentation-outline-confirm-btn', guided ? '确认大纲并开始制作' : '确认大纲并生成页面');
         }
 
         function setBusy(button, label) {
@@ -102,6 +113,15 @@
                 remove.type = 'button';
                 remove.addEventListener('click', () => removeOutlineSlide(row.sectionIndex, row.slideIndex));
                 heading.appendChild(remove);
+                if (review.intelligent) {
+                    for (const [offset, label] of [[-1, '上移'], [1, '下移']]) {
+                        const move = createNode('button', 'btn-secondary presentation-outline-review-remove', label);
+                        move.type = 'button';
+                        move.setAttribute('aria-label', label + '第 ' + index + ' 页');
+                        move.addEventListener('click', () => moveSlide(row, offset));
+                        heading.appendChild(move);
+                    }
+                }
                 card.appendChild(heading);
                 const title = createNode('input', 'form-input');
                 title.value = String(row.slide?.title || '');
@@ -162,8 +182,21 @@
 
         function outlineSlideCount() { return outlineRows(review?.outline).length; }
 
+        function moveSlide(row, offset) {
+            if (!applyReviewEdits()) return;
+            const rows = outlineRows(review.outline);
+            const position = rows.findIndex(item => item.slide === row.slide);
+            const other = rows[position + offset];
+            if (!other) return;
+            const listFor = item => item.section?.slides || review.outline.slides;
+            listFor(row)[row.slideIndex] = other.slide;
+            listFor(other)[other.slideIndex] = row.slide;
+            renderReview();
+        }
+
         function removeOutlineSlide(sectionIndex, slideIndex) {
             if (!review || outlineSlideCount() <= 1) { helpers.toast('演示大纲至少保留一页。', 'warning'); return; }
+            if (!applyReviewEdits()) return;
             if (sectionIndex >= 0) {
                 const section = review.outline.outline?.[sectionIndex];
                 section?.slides?.splice(slideIndex, 1);
@@ -175,10 +208,13 @@
         function addOutlineSlide() {
             if (!review) return;
             if (outlineSlideCount() >= 30) { helpers.toast('演示大纲最多保留 30 页。', 'warning'); return; }
+            if (!applyReviewEdits()) return;
             const template = helpers.templateById(review.request.templateId);
             const layouts = template?.definition?.layouts || [];
             const layoutHint = layouts.find(item => /content|内容|正文/i.test(`${item.id} ${item.name || ''}`))?.id || layouts[0]?.id || 'title-content';
-            const slide = { title: '新增页面', purpose: '', keyPoints: [], layoutHint, sourceRefs: [] };
+            review.newPages = (review.newPages || 0) + 1;
+            const slide = { title: '新增页面', purpose: '', keyPoints: [], layoutHint, sourceRefs: [],
+                ...(review.intelligent ? { id: 'page_' + Date.now() + '_' + review.newPages } : {}) };
             if (Array.isArray(review.outline.outline)) {
                 const section = review.outline.outline.at(-1) || { section: '补充内容', slides: [] };
                 if (!review.outline.outline.length) review.outline.outline.push(section);
@@ -219,8 +255,9 @@
             const controller = helpers.beginAiRequest();
             const restoreButton = setBusy(button, '正在生成大纲…');
             try {
-                const file = !source && byId('presentation-create-material-file')?.files?.[0];
-                if (file) {
+                const files = !source && byId('presentation-create-material-file')?.files || [];
+                if (files.length > 10) throw new Error('单次最多上传 10 份材料。');
+                for (const file of files) {
                     button.textContent = '正在提取材料…';
                     const form = new FormData(); form.append('file', file);
                     const extracted = await helpers.requestJson(API + '/materials/extract', { method: 'POST', body: form, signal: controller.signal });
@@ -228,13 +265,23 @@
                     prepared.materials = [...prepared.materials, extracted.material].slice(0, 20);
                 }
                 button.textContent = '正在生成大纲…';
-                const data = await helpers.requestJson(API + '/ai/outline', helpers.aiJsonOptions(prepared, controller, '-outline'));
+                const guided = intelligent && !source;
+                const data = await helpers.requestJson(API + '/ai/outline', helpers.aiJsonOptions({
+                    ...prepared, ...(guided ? { guidedOutline: true } : {})
+                }, controller, '-outline'));
                 if (controller.signal.aborted || source && state.active !== source) return;
-                review = { request: prepared, outline: data.outline, source };
+                review = { request: prepared, outline: data.outline, source, intelligent: guided,
+                    missingPages: guided ? Math.max(0, Number(prepared.pageCount) - outlineRows(data.outline).length) : 0 };
+                if (guided) outlineRows(review.outline).forEach(({ slide }, index) => { slide.id = 'page_' + (index + 1); });
                 renderReview();
                 setCreateView(true);
                 byId('presentation-create-modal')?.classList.remove('hidden');
                 byId('presentation-outline-title')?.focus();
+                if (guided) {
+                    const current = review;
+                    await production.mount(preferredTemplate);
+                    await previewEvidence(current, controller.signal);
+                } else production?.renderEvidence(null);
             } catch (error) {
                 if (helpers.isAiAbort(error, controller)) { helpers.toast('AI 大纲生成已取消。', 'warning'); return; }
                 throw error;
@@ -244,13 +291,92 @@
             }
         }
 
+        async function fillMissingOutline() {
+            if (!review?.missingPages || !applyReviewEdits()) return;
+            const current = review, controller = helpers.beginAiRequest();
+            const restore = setBusy(byId('presentation-outline-fill-btn'), '正在补齐大纲…');
+            try {
+                const rows = outlineRows(current.outline);
+                const { outline } = await helpers.requestJson(API + '/ai/outline', helpers.aiJsonOptions({
+                    ...current.request, guidedOutline: true, pageCount: current.missingPages,
+                    existingTitles: rows.map(item => item.slide.title)
+                }, controller, '-outline-fill'));
+                if (controller.signal.aborted || review !== current) return;
+                const more = outlineRows(outline).slice(0, Math.min(current.missingPages, 30 - rows.length)).map(({ slide }, index) =>
+                    ({ ...slide, id: 'page_fill_' + Date.now() + '_' + index }));
+                if (current.outline.outline) current.outline.outline.push({ section: '补充页面', slides: more });
+                else current.outline.slides.push(...more);
+                current.missingPages -= more.length;
+                renderReview();
+                setCreateView(true);
+                await previewEvidence(current, controller.signal);
+            } finally {
+                helpers.endAiRequest(controller);
+                restore();
+            }
+        }
+
+        function evidenceKey(current) { return JSON.stringify([current.outline, current.request.materials.length]); }
+
+        async function previewEvidence(current, signal) {
+            const key = evidenceKey(current);
+            const result = await production.preview({ outline: current.outline, materials: current.request.materials,
+                needsCharts: current.request.needsCharts }, signal);
+            if (signal.aborted || review !== current) return;
+            current.evidenceKey = key;
+            current.evidence = result;
+            production.renderEvidence(result);
+        }
+
+        async function confirmProduction(current, signal) {
+            if (current.missingPages > 0 && outlineRows(current.outline).length < Number(current.request.pageCount)) {
+                const proceed = await window.Pivot.legacy.showConfirm?.('确认使用当前页数',
+                    '当前页数少于最初要求。是否按当前大纲继续制作？');
+                if (!proceed || signal.aborted || current !== review) return;
+            }
+            const supplement = byId('presentation-outline-supplement')?.value.trim();
+            if (supplement) {
+                if (current.request.materials.length >= 20) throw new Error('可保存的材料已达上限，请合并材料后重试。');
+                current.request.materials.push({ id: 'supplement_' + current.request.materials.length, title: '用户补充材料', text: supplement });
+                byId('presentation-outline-supplement').value = '';
+            }
+            const key = evidenceKey(current);
+            if (current.evidenceKey !== key) {
+                await previewEvidence(current, signal);
+                if (signal.aborted || current !== review || current.evidence?.issues.length) return;
+            }
+            const acceptPlaceholders = byId('presentation-outline-accept-placeholders')?.checked === true;
+            if (current.evidence?.issues.length && !acceptPlaceholders && current.approvedKey !== key) {
+                helpers.toast('请补充材料、调整大纲，或确认按列出的方式制作初稿。', 'warning');
+                return;
+            }
+            const selected = await production.selected();
+            if (signal.aborted || current !== review || evidenceKey(current) !== key) return;
+            if (current.approvedKey !== key) {
+                current.approved = await production.confirm({ ...current.request, outline: current.outline,
+                    masterTemplateId: selected?.id, acceptPlaceholders, evidenceDigest: current.evidence?.evidenceDigest }, signal);
+                current.approvedKey = key;
+            }
+            if (signal.aborted || current !== review) return;
+            toggleHidden(byId('presentation-outline-fallback-btn'), false);
+            const task = await production.start(current.approved, selected, signal);
+            if (signal.aborted || current !== review) return;
+            close();
+            await helpers.openMasterTask(task.id);
+        }
+
         async function confirmOutline() {
             if (!review || !applyReviewEdits()) return;
             if (review.source && state.active !== review.source) return;
             const button = byId('presentation-outline-confirm-btn');
             const controller = helpers.beginAiRequest();
-            const restoreButton = setBusy(button, '正在生成页面…');
+            const current = review;
+            const restoreButton = setBusy(button, current.intelligent ? '正在确认大纲…' : '正在生成页面…');
             try {
+                if (current.intelligent) {
+                    await confirmProduction(current, controller.signal);
+                    return;
+                }
                 state.pendingCreate = { ...review.request, draftFirst: false };
                 await helpers.generateSlides(review.outline, {
                     button,
@@ -258,8 +384,49 @@
                     isCurrent: () => !review?.source || state.active === review.source
                 });
             } finally {
+                helpers.endAiRequest(controller);
                 restoreButton();
             }
+        }
+
+        async function fallback() {
+            if (!review?.approved || !applyReviewEdits() || review.approvedKey !== evidenceKey(review) || byId('presentation-outline-supplement')?.value.trim()) {
+                helpers.toast('大纲有新修改，请先完成确认。', 'warning');
+                return;
+            }
+            const current = review, controller = helpers.beginAiRequest();
+            const restoreButton = setBusy(byId('presentation-outline-fallback-btn'), '正在准备初稿…');
+            try {
+                const { plan, outline } = await production.read(current.approved.id, controller.signal);
+                if (controller.signal.aborted || review !== current) return;
+                state.pendingCreate = { ...current.request, title: plan.title, materials: plan.materials, draftFirst: false };
+                await helpers.generateSlides(outline, { button: byId('presentation-outline-fallback-btn'), controller, isCurrent: () => review === current });
+            } finally {
+                helpers.endAiRequest(controller);
+                restoreButton();
+            }
+        }
+
+        async function reopenConfirmed(planId) {
+            const controller = helpers.beginAiRequest();
+            try {
+                const { plan } = await production.read(planId, controller.signal);
+                if (controller.signal.aborted || !intelligent) return;
+                const outline = { title: plan.originalTitle, slides: plan.pages.map(page => ({
+                    id: page.id, title: page.originalTitle, purpose: page.purpose, keyPoints: page.originalPoints,
+                    layoutHint: page.layoutHint, sourceRefs: page.sourceRefs
+                })) };
+                const request = { title: plan.title, topic: plan.topic, templateId: plan.standardTemplateId || helpers.defaultTemplateId(),
+                    templateVersion: helpers.templateById(plan.standardTemplateId)?.version, model: plan.modelId, materials: plan.materials,
+                    productionProfile: plan.productionProfile, mustInclude: plan.mustInclude, prohibitedContent: plan.prohibitedContent,
+                    needsCharts: plan.needsCharts };
+                const current = review = { request, outline, intelligent: true, approved: plan, evidence: plan };
+                current.approvedKey = current.evidenceKey = evidenceKey(current);
+                renderReview();
+                setCreateView(true);
+                await production.mount(plan.template.id);
+                if (!controller.signal.aborted) production.renderEvidence(plan);
+            } finally { helpers.endAiRequest(controller); }
         }
 
         function backToForm() {
@@ -268,16 +435,21 @@
             byId('presentation-create-topic')?.focus();
         }
 
-        function open({ templateId = helpers.defaultTemplateId(), note = '' } = {}) {
+        function open({ templateId = helpers.defaultTemplateId(), note = '', guided = false, masterTemplateId = '' } = {}) {
+            intelligent = guided;
+            preferredTemplate = masterTemplateId;
             review = null;
             state.pendingCreate = null;
             helpers.populateTemplateSelect(byId('presentation-create-template'), templateId);
             const hint = byId('presentation-create-design-note');
             if (hint) {
-                hint.textContent = note || '标准 AI 工作台：先确认大纲，再生成、编辑和导出 PPT。';
+                hint.textContent = note || (guided ? '确认前可修改大纲并补充材料。' : '标准 AI 工作台：先确认大纲，再生成、编辑和导出 PPT。');
                 hint.classList.remove('hidden');
             }
             setCreateView(false);
+            production?.renderEvidence(null);
+            toggleHidden(byId('presentation-create-recent-plan-field'), true);
+            if (guided) void production.mountRecent().catch(error => helpers.toast(error.message, 'error'));
             toggleHidden(byId('presentation-create-stop-btn'), true);
             byId('presentation-create-modal')?.classList.remove('hidden');
             void helpers.refreshModels();
@@ -286,6 +458,7 @@
 
         function close() {
             helpers.abortAiRequest();
+            intelligent = false;
             review = null;
             state.pendingCreate = null;
             setCreateView(false);
@@ -293,7 +466,21 @@
             byId('presentation-create-modal')?.classList.add('hidden');
         }
 
-        return { open, close, requestOutline, confirmOutline, backToForm };
+        function handleClick(event) {
+            const button = event.target.closest('button');
+            const actions = {
+                'presentation-create-cancel-btn': close,
+                'presentation-create-back-to-form-btn': backToForm,
+                'presentation-outline-confirm-btn': confirmOutline,
+                'presentation-outline-fallback-btn': fallback,
+                'presentation-outline-fill-btn': fillMissingOutline
+            };
+            if (!button || !Object.hasOwn(actions, button.id)) return false;
+            Promise.resolve(actions[button.id]()).catch(error => helpers.toast(error.message, 'error'));
+            return true;
+        }
+
+        return { open, requestOutline, reopenConfirmed, handleClick, confirmOutline };
     }
 
     window.Pivot?.exposeModule?.('apps.presentations.creation', { create });

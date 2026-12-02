@@ -107,6 +107,136 @@
         panel.appendChild(issues);
     }
 
+    function mountOutlinePages(panel, pages, { openPages, openList, node, retry }) {
+        if (!pages?.length) return;
+        const list = node('details', 'presentation-master-outline-pages');
+        list.open = openList;
+        list.appendChild(node('summary', '', '查看逐页检查 · 已通过 ' + pages.filter(page => page.status === 'passed').length + ' / ' + pages.length + ' 页'));
+        const labels = { pending: '待制作', checking: '检查中', written: '已写入，等待检查', passed: '已通过', needs_attention: '需处理', unknown: '无检查记录' };
+        for (const page of pages) {
+            const row = node('details', 'presentation-master-task-summary');
+            row.dataset.outlineReviewPage = String(page.page);
+            row.open = openPages.has(String(page.page));
+            row.appendChild(node('summary', '', `第 ${page.page} 页 · ${page.title} · ${labels[page.status] || '无检查记录'}`));
+            for (const issue of page.evidenceIssues || []) {
+                const field = issue.field === 'visual' ? '版式' : issue.field === 'title' || issue.titleClaim ? '标题' : issue.field?.startsWith('point-')
+                    ? '第 ' + issue.field.slice(6) + ' 项正文' : '第 ' + (issue.item || '待核对') + ' 项';
+                row.appendChild(node('p', '', [field, issue.text, issue.reason].filter(Boolean).join(' · ')));
+            }
+            if (page.attempts) row.appendChild(node('p', '', `已记录 ${page.attempts} 次检查。`));
+            if (page.failures?.some(failure => failure.historical)) row.appendChild(node('p', '', '此检查点只保留了当轮结果。条目差异和候选稿文字未保存。'));
+            for (const failure of page.failures || []) {
+                row.appendChild(node('p', '', failure.message));
+                if (failure.missingTitle) row.appendChild(node('p', '', '预期标题　' + page.title));
+                for (const index of failure.missingValues || []) row.appendChild(node('p', '', '预期第 ' + index + ' 项　' + (page.points[index - 1] || '')));
+                if (failure.actual) {
+                    const actual = node('ul', '');
+                    failure.actual.forEach(text => actual.appendChild(node('li', '', text)));
+                    row.append(node('p', '', '实际提取的可见文字'), actual);
+                } else if (/SOURCE_XML/u.test(failure.code || '')) row.appendChild(node('p', '', '无法读取实际文字。'));
+            }
+            if (retry && page.canRetry) {
+                const button = node('button', 'btn-secondary', '重试第 ' + page.page + ' 页');
+                button.type = 'button';
+                button.addEventListener('click', () => retry(button, page.page));
+                row.appendChild(button);
+            }
+            list.appendChild(row);
+        }
+        panel.appendChild(list);
+    }
+
+    function mountHistory(panel, tasks, node, selectTask, svgIcon) {
+        panel.replaceChildren();
+        if (!tasks.length) {
+            const empty = node('div', 'presentation-master-history-empty');
+            empty.append(
+                svgIcon([['path', { d: 'M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z' }], ['polyline', { points: '14 2 14 8 20 8' }]], 18),
+                node('p', 'presentation-master-task-message', '当前账号暂无可查看的完整制作记录。')
+            );
+            panel.appendChild(empty);
+            return;
+        }
+        const head = node('div', 'presentation-master-history-head');
+        head.append(node('p', 'presentation-master-history-desc', '已保存页面的任务优先显示。'),
+            node('span', 'presentation-master-history-count', `共 ${tasks.length} 条`));
+        panel.appendChild(head);
+        const list = node('ul', 'presentation-master-history-list');
+        const labels = { working: '正在制作', input_required: '等待确认', completed: '已完成', failed: '未完成', cancelled: '已取消', expired: '已过期' };
+        for (const task of tasks) {
+            const item = node('li', 'presentation-master-history-item');
+            const date = task.createdAt ? new Date(task.createdAt).toLocaleString('zh-CN') : '';
+            const statusClass = task.status || 'failed';
+            const button = node('button', 'presentation-master-history-row');
+            button.type = 'button';
+            button.dataset.historyTaskId = task.id;
+            button.addEventListener('click', () => selectTask(task.id));
+            const main = node('span', 'presentation-master-history-row-main');
+            main.append(
+                node('span', 'presentation-master-history-row-title', task.title || '未命名演示'),
+                node('span', `presentation-master-task-badge ${statusClass}`, labels[task.status] || '制作任务')
+            );
+            if (task.hasSavedReviewPages) main.appendChild(node('span', 'presentation-master-task-badge completed', '已保存通过页'));
+            if (task.hasProgressSnapshot) main.appendChild(node('span', 'presentation-master-task-badge completed', '已保存制作快照'));
+            const meta = node('span', 'presentation-master-history-row-meta');
+            if (date) meta.appendChild(node('span', 'presentation-master-history-date', date));
+            meta.appendChild(svgIcon([['polyline', { points: '9 18 15 12 9 6' }]], 14));
+            button.append(main, meta);
+            item.appendChild(button);
+            list.appendChild(item);
+        }
+        panel.appendChild(list);
+    }
+
+    function mountTaskHeader(panel, value, { node, svgIcon, errorText }) {
+        const head = node('div', 'presentation-master-task-head');
+        const headMeta = node('div', 'presentation-master-task-head-meta');
+        const waitingLabel = value.inputRequest?.kind === 'continue' ? '可继续制作' : '需要人工确认';
+        const statusBadge = node('strong', 'presentation-master-task-badge ' + (value.status || ''), ({ working: '正在制作中', input_required: waitingLabel, completed: value.draftFirst ? '初稿已生成' : '制作完成', failed: '制作未完成', cancelled: '已取消', expired: '任务已过期' })[value.status] || '制作任务');
+        headMeta.appendChild(statusBadge);
+        if (value.request?.title) headMeta.appendChild(node('span', 'presentation-master-task-title', value.request.title));
+        head.appendChild(headMeta);
+        panel.appendChild(head);
+        if (!value.inputRequest) {
+            if (value.status === 'failed' || value.error?.message) {
+                const errorBanner = node('div', 'presentation-master-error-banner');
+                const errorHead = node('div', 'presentation-master-error-head');
+                const errIcon = svgIcon([['circle', { cx: '12', cy: '12', r: '10' }], ['line', { x1: '12', y1: '8', x2: '12', y2: '12' }], ['line', { x1: '12', y1: '16', x2: '12.01', y2: '16' }]], 15);
+                errIcon.setAttribute('aria-hidden', 'true');
+                errorHead.append(errIcon, node('p', 'presentation-master-task-message', value.error?.message ? errorText(value.error) : value.progress?.message || '制作未完成。'));
+                errorBanner.appendChild(errorHead);
+                if (value.status === 'failed' && /^[A-Z][A-Z0-9_]{1,79}$/.test(value.error?.code || '')) {
+                    errorBanner.appendChild(node('span', 'presentation-master-error-code', '错误代码 ' + value.error.code));
+                }
+                panel.appendChild(errorBanner);
+            } else {
+                panel.appendChild(node('p', 'presentation-master-task-message', value.result?.message || value.progress?.message || '正在准备。'));
+            }
+        }
+        return head;
+    }
+
+    function mountOutlineControls(panel, value, { openPages, openList, node, retry, openOutline }) {
+        mountOutlinePages(panel, value.outlinePages, { openPages, openList: openList || value.status === 'failed', node,
+            retry: value.recoverable && (value.outlinePlanId || value.error?.code === 'PPT_MASTER_PAGE_SOURCE_RETRIES_EXHAUSTED') ? retry : null });
+        if (value.outlinePlanId && !['working', 'input_required'].includes(value.status)) {
+            const actions = node('div', 'presentation-master-task-actions');
+            const edit = node('button', 'btn-secondary', '查看或调整大纲');
+            edit.type = 'button';
+            edit.addEventListener('click', () => {
+                openOutline(value.outlinePlanId);
+            });
+            actions.appendChild(edit);
+            if (value.recoverable && !value.outlinePages?.some(page => page.status === 'needs_attention') && value.error?.code !== 'PPT_MASTER_OUTLINE_PROJECT_INVALID') {
+                const resume = node('button', 'btn-secondary', '继续制作');
+                resume.type = 'button';
+                resume.addEventListener('click', () => retry(resume));
+                actions.appendChild(resume);
+            }
+            panel.appendChild(actions);
+        }
+    }
+
     window.Pivot.exposeModule('apps.presentations.masterUsage', { timingLabel, formatMetrics, formatModelError, preparationDiagnostic,
-        observationStatus, contextLabel, citationDetailsOpen, mountCitationDetails });
+        observationStatus, contextLabel, citationDetailsOpen, mountCitationDetails, mountOutlineControls, mountHistory, mountTaskHeader });
 })();
