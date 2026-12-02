@@ -117,7 +117,7 @@ function sourceError(message, page, kind) {
     return Object.assign(error(message, 'PPT_MASTER_PAGE_SOURCE_REVIEW_REQUIRED', 422), { pageCheck: { page, kind } });
 }
 
-function inspectPageSource(text, expected, engine = {}) {
+function inspectPageSource(text, expected, engine = {}, { verifyClosedText = false } = {}) {
     const equivalent = engine.checklistDisplayEquivalence === 1;
     const { documentElement } = parsePageXml(text);
     if (documentElement?.localName !== 'svg' || documentElement.namespaceURI !== SVG) throw new Error('缺少有效的 SVG 根节点');
@@ -127,7 +127,10 @@ function inspectPageSource(text, expected, engine = {}) {
     const contents = [...fragments, ...tables, ...(engine.checklistGroupedValues === 1 ? groupTitles : [])];
     const missingValues = expected.values.flatMap((value, index) =>
         value.chart || contents.some(fragment => (equivalent ? matchesDisplayedValue : containsValue)(fragment, value.text)) ? [] : [index + 1]);
-    return { missingTitle, missingValues, actual: [...fragments, ...tables].slice(0, 40).map(value => value.slice(0, 300)) };
+    const visible = [...fragments, ...tables];
+    const allowed = verifyClosedText && new Set([expected.title, ...expected.values.map(value => value.text)].map(compact));
+    return { missingTitle, missingValues, actual: visible.slice(0, 40).map(value => value.slice(0, 300)),
+        ...(allowed ? { unexpectedText: visible.map(compact).some(value => value && !allowed.has(value)) } : {}) };
 }
 
 function requirePageSource(state, action) {

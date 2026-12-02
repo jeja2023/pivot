@@ -2349,9 +2349,16 @@
 }
 
 .presentation-master-outline-page-badge.is-checking,
-.presentation-master-outline-page-badge.is-written {
+.presentation-master-outline-page-badge.is-written,
+.presentation-master-outline-page-badge.is-fallback {
     background: color-mix(in srgb, var(--warning) 15%, transparent);
     color: var(--warning);
+}
+
+.presentation-master-outline-page-badge.is-ai {
+    background: color-mix(in srgb, var(--primary) 13%, transparent);
+    border: 1px solid color-mix(in srgb, var(--primary) 26%, transparent);
+    color: var(--primary);
 }
 
 .presentation-master-outline-page-body {

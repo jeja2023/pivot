@@ -3,6 +3,14 @@
 function intent(purpose, stage = 'content') { return { purpose, takeaway: purpose, bridgeToNext: '根据前页材料安排后续行动', stage, relation: 'sequence', durationSeconds: 40 }; }
 function turn(messages) {
     const system = String(messages.find(message => message.role === 'system')?.content || ''), prompt = String(messages.find(message => message.role === 'user')?.content || '');
+    if (system.includes('PPT 大纲现有材料改写助手')) {
+        const targets = JSON.parse(prompt);
+        const subjects = ['设备在线率', '验收'];
+        return { items: targets.map(({ id, source }) => {
+            const subject = subjects.find(value => source.includes(value)) || '';
+            return { id, kind: subject === '验收' ? 'plan' : 'verify', subject };
+        }) };
+    }
     if (system.includes('PPT故事线调整规划器')) {
         const data = JSON.parse(prompt), slide = data.editablePages[0], heading = slide.text.find(item => item.elementId === 'title') || slide.text[0];
         return { summary: '先核对材料，再明确后续行动。', slideOrder: data.scope === 'deck' && data.instruction.includes('重排') ? [...data.slideOrder].reverse() : data.slideOrder,

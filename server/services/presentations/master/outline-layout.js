@@ -4,6 +4,21 @@ const { createTextMetrics, wrapByWidth } = require('../presentation-text-metrics
 const { error } = require('./runtime');
 
 const FONT = 'Noto Sans CJK SC';
+const OUTLINE_LAYOUT_REVISION = 'ai-template-v3';
+const DECLARED_TYPOGRAPHY = {
+    caption: 14,
+    footer: 16,
+    label: 18,
+    card_body: 20,
+    card_title: 22,
+    subtitle: 24,
+    body: 28,
+    section_title: 36,
+    title: 44,
+    split_title: 48,
+    statement_title: 56,
+    hero_stat: 64
+};
 const skins = {
     'swiss-minimal': ['#FFFFFF', '#17324D', '#17614A'],
     'data-journalism': ['#FFFFFF', '#15374A', '#176971'],
@@ -28,7 +43,7 @@ function designFromSpec(spec) {
     const templateColors = colors.background && colors.body_text ? [colors.background, colors.body_text, colors.accent || colors.primary]
         : [colors.field, colors.ink, colors.focus];
     const [bg, text, accent] = templateColors.every(Boolean) ? templateColors : [defaultBg, defaultText, defaultAccent];
-    return { visualStyle, mode, bg, text, accent, modeBehavior: readStylePreference('Mode Behavior'),
+    return { visualStyle, mode, bg, text, accent, palette: colors, revision: OUTLINE_LAYOUT_REVISION, modeBehavior: readStylePreference('Mode Behavior'),
         visualStyleBehavior: readStylePreference('Visual Style Behavior') };
 }
 
@@ -38,6 +53,23 @@ const escapeXml = value => String(value).replace(/[&<>"']/gu, character => ({
 const specValue = value => String(value || '').replace(/[|<>`\[\]]/gu, ' ').replace(/\s+/gu, ' ').trim();
 const number = page => String(page).padStart(2, '0');
 const slidePath = (project, page) => project + '/svg_output/P' + number(page) + '.svg';
+
+function composition(page, design, variant) {
+    const hint = page.layoutHint || '';
+    const mode = design.revision ? design.mode : '';
+    const keynote = mode === 'narrative' && design.visualStyle === 'editorial';
+    const opening = page.page === 1 || /cover|section|封面|章节/iu.test(hint);
+    const sparse = page.points.length <= 2;
+    if (variant < 2 && opening && sparse && ['narrative', 'showcase'].includes(mode)) {
+        return { kind: 'statement', titleX: 124, titleY: 171, titleWidth: 970, titleSize: 56, x: 124, width: 970, keynote };
+    }
+    if (variant === 0 && page.points.length && page.points.length <= 4 && (keynote || mode === 'showcase')) {
+        return { kind: 'split', titleX: 96, titleY: 155, titleWidth: 425, titleSize: 48, x: 575, width: 609, keynote };
+    }
+    const columns = variant === 0 && page.points.length >= 3 && (Boolean(mode) && page.points.length >= 4 || /compar|column|two|card|对比/iu.test(hint));
+    return { kind: columns ? 'grid' : mode === 'instructional' ? 'steps' : 'linear', titleX: 92, titleY: 54,
+        titleWidth: 1094, titleSize: variant ? 42 : 44, x: 92, width: 1094, keynote };
+}
 
 function projectFiles(plan, design) {
     const title = specValue(plan.title);
@@ -62,9 +94,9 @@ function projectFiles(plan, design) {
         '| Speaker Notes | disabled |', '| Custom Animations | disabled |', '| Narration Audio | disabled |',
         '## II. Canvas Specification', '| Property | Value |', '| --- | --- |',
         '| Format | PPT 16:9 |', '| Dimensions | 1280x720 |', '| viewBox | 0 0 1280 720 |',
-        '## III. Visual Theme', specValue(plan.template.name) + '，' + design.visualStyle,
-        '## IV. Typography System', FONT + '，标题 44 px，正文 28 px，页码 16 px。',
-        '## V. Layout Principles', '按确认的页序使用标题区和正文区，保留可编辑文字。',
+        '## III. Visual Theme', [specValue(plan.template.name), design.visualStyle, specValue(design.themeName)].filter(Boolean).join('，'),
+        '## IV. Typography System', FONT + '，标题 36 / 44 / 48 / 56 / 64 px，正文与卡片 18 / 20 / 22 / 24 / 28 px，页脚与标注 14 / 16 px。',
+        '## V. Layout Principles', '按所选风格的沟通方式组织封面、重点陈述、分栏或步骤页，按确认页序保留可编辑文字。',
         '## VI. Icon Usage Specification', '无。', '## VIII. Image Resource List', '无。',
         '## IX. Content Outline', '### Part 1 - 确认大纲', outline, '## X. Speaker Notes Requirements', '无。'
     ].join('\n') + '\n';
@@ -77,9 +109,9 @@ function projectFiles(plan, design) {
         ...(design.mode === 'custom' ? ['- mode_behavior: ' + (specValue(design.modeBehavior) || '保持已确认的演示页序和标题。')] : []),
         '## visual_style', '- visual_style: ' + design.visualStyle,
         ...(design.visualStyle === 'custom' ? ['- visual_style_behavior: ' + (specValue(design.visualStyleBehavior) || '使用固定标题区和正文区。')] : []),
-        '## colors', '- bg: ' + design.bg, '- primary: ' + design.text, '- accent: ' + design.accent, '- text: ' + design.text,
+        '## colors', '- bg: ' + design.bg, '- primary: ' + (design.primary || design.text), '- accent: ' + design.accent, '- text: ' + design.text,
         '## typography', '- font_family: ' + FONT, '- title_family: ' + FONT, '- body_family: ' + FONT,
-        '- body: 28', '- title: 44', '- footer: 16',
+        ...Object.entries(DECLARED_TYPOGRAPHY).map(([role, size]) => `- ${role}: ${size}`),
         '## icons', '- library: none', '- inventory: none',
         '## page_rhythm', ...plan.pages.map(page => '- P' + number(page.page) + ': anchor'),
         '## pptx_structure', '- mode: flat', '## forbidden',
@@ -101,37 +133,42 @@ async function createPageRenderer(design) {
         return `<text x="${x}" y="${y + size}" fill="${design.text}" font-size="${size}" data-pptx-frame="${x} ${y} ${width} ${height}" data-pptx-text-baseline="metrics-v1"${bold ? ' font-weight="bold"' : ''}>${content}</text>`;
     }
     return function render(page, variant) {
-        const titleSize = variant ? 42 : 44;
+        const layout = composition(page, design, variant);
+        const { titleX, titleY, titleWidth, titleSize, x, width, keynote } = layout;
         const bodySize = [28, 27, 26][variant];
-        const title = lines(page.title, 1090, titleSize);
+        const title = lines(page.title, titleWidth - 4, titleSize);
         const titleHeight = Math.ceil(title.length * titleSize * 1.25) + 12;
-        const top = 54 + titleHeight + 34;
-        const width = 1094;
-        const useColumns = variant === 0 && page.points.length >= 4 && /compar|column|two|card|对比/iu.test(page.layoutHint);
+        const top = layout.kind === 'split' ? titleY : titleY + titleHeight + 34;
+        const useColumns = layout.kind === 'grid';
         const columnWidth = useColumns ? 520 : width;
         const split = useColumns ? Math.ceil(page.points.length / 2) : page.points.length;
         const offsets = [top, top];
         const points = page.points.map((point, index) => {
             const column = useColumns && index >= split ? 1 : 0;
-            const body = lines(point, columnWidth - 36, bodySize);
-            const boxHeight = Math.ceil(body.length * bodySize * 1.25) + 8;
-            const y = offsets[column], x = 92 + column * 570;
+            const marker = useColumns ? 24 : keynote ? 0 : 24;
+            const body = lines(point, columnWidth - marker - 12, bodySize);
+            const boxHeight = Math.ceil(body.length * bodySize * 1.25) + (useColumns ? 14 : 8);
+            const y = offsets[column], left = x + column * 570;
             offsets[column] += boxHeight + (variant ? 7 : 12);
-            return `<g id="point-${index + 1}" data-pptx-bounds="${x} ${y} ${columnWidth} ${boxHeight}"><rect x="${x}" y="${y + 16}" width="7" height="7" fill="${design.accent}"/>${textObject(body, x + 24, y, columnWidth - 24, boxHeight, bodySize)}</g>`;
+            const mark = marker ? `<rect x="${left}" y="${y + (useColumns ? 4 : 16)}" width="${useColumns || layout.kind === 'steps' ? 4 : 7}" height="${useColumns ? boxHeight - 8 : layout.kind === 'steps' ? 16 : 7}" fill="${design.accent}"/>` : '';
+            return `<g id="point-${index + 1}" data-pptx-bounds="${left} ${y} ${columnWidth} ${boxHeight}">${mark}${textObject(body, left + marker, y, columnWidth - marker, boxHeight, bodySize)}</g>`;
         });
-        if (top > 600 || offsets.some(y => y > 652)) {
+        if (top > 600 || titleY + titleHeight > 640 || offsets.some(y => y > 652)) {
             throw error('本页内容超出可读版式容量，请调整大纲或拆页。', 'PPT_MASTER_OUTLINE_LAYOUT_OVERFLOW', 422);
         }
-        const header = `<g id="heading" data-pptx-bounds="92 54 1094 ${titleHeight}">${textObject(title, 92, 54, 1094, titleHeight, titleSize, true)}</g>`;
-        return `<svg xmlns="http://www.w3.org/2000/svg" id="${escapeXml(page.id)}" width="1280" height="720" viewBox="0 0 1280 720" lang="zh-CN" font-family="${FONT}" data-pptx-page-role="content">
+        const header = `<g id="heading" data-pptx-bounds="${titleX} ${titleY} ${titleWidth} ${titleHeight}">${textObject(title, titleX, titleY, titleWidth, titleHeight, titleSize, true)}</g>`;
+        const splitRule = layout.kind === 'split' ? `<rect id="split-rule" x="548" y="${titleY}" width="2" height="${Math.max(44, offsets[0] - top - 12)}" fill="${design.accent}" data-pptx-role="decoration"/>` : '';
+        const footer = keynote ? '' : `<rect id="footer-rule" x="92" y="668" width="1094" height="1" fill="${design.accent}" data-pptx-role="decoration"/>
+<g id="page-number" data-pptx-bounds="1148 680 38 28">${textObject([number(page.page)], 1148, 680, 38, 28, 16)}</g>`;
+        return `<svg xmlns="http://www.w3.org/2000/svg" id="${escapeXml(page.id)}" width="1280" height="720" viewBox="0 0 1280 720" lang="zh-CN" font-family="${FONT}" data-pptx-page-role="content" data-outline-composition="${layout.kind}">
 <rect id="background" x="0" y="0" width="1280" height="720" fill="${design.bg}" data-pptx-role="background"/>
-<rect id="header-rule" x="92" y="35" width="${page.page === 1 ? 120 : 60}" height="5" fill="${design.accent}" data-pptx-role="decoration"/>
+<rect id="header-rule" x="${titleX}" y="${titleY - 20}" width="${layout.kind === 'statement' ? 120 : 60}" height="5" fill="${design.accent}" data-pptx-role="decoration"/>
 ${header}
+${splitRule}
 ${points.join('\n')}
-<rect id="footer-rule" x="92" y="668" width="1094" height="1" fill="${design.accent}" data-pptx-role="decoration"/>
-<g id="page-number" data-pptx-bounds="1148 680 38 28">${textObject([number(page.page)], 1148, 680, 38, 28, 16)}</g>
+${footer}
 </svg>`;
     };
 }
 
-module.exports = { designFromSpec, projectFiles, createPageRenderer, slidePath };
+module.exports = { OUTLINE_LAYOUT_REVISION, DECLARED_TYPOGRAPHY, designFromSpec, projectFiles, createPageRenderer, slidePath };

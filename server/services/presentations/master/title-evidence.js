@@ -28,6 +28,7 @@ function quantitativeClauses(title) {
         if (gpuCount.test(clause) || checklistOutcome.test(clause)) return true;
         const body = clause.replace(standardId, ' ').replace(gpuModel, ' ').replace(labelledModel, ' ')
             .replace(checklistLabel, '').replace(checklistPrerequisites, '').replace(checklistInstruction, '').replace(checklistCondition, '')
+            .replace(/(?:下|上)一项(?=[\p{sc=Han}\s]|$)/gu, '')
             .replace(structuralChinese, (match, offset, source) => measuredResult.test(source.slice(0, offset)) ? match : ' ')
             .replace(/(?:19|20)\d{2}\s*[-–—至/]\s*(?:19|20)\d{2}(?:\s*年)?(?![\d%万亿元])/gu, '')
             .replace(/(?<!\d)(?:19|20)\d{2}(?:\s*年(?:度|\d{1,2}月(?:\d{1,2}日)?)?|[-/]\d{1,2}(?:[-/]\d{1,2})?|(?=Q[1-4]))/giu, '')
@@ -60,4 +61,4 @@ function titleWithoutUnverifiedClaims(page, unresolvedText) {
     return title && missingTitleClaims({ ...page, title }).length === 0 ? title : '';
 }
 
-module.exports = { missingTitleClaims, quantitativeClauses, titleWithoutUnverifiedClaims };
+module.exports = { clauseBoundary, missingTitleClaims, quantitativeClauses, titleWithoutUnverifiedClaims };

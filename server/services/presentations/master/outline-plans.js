@@ -9,13 +9,26 @@ const { runtimeTemplate } = require('../presentation-template-catalog');
 const { confirmedRoster, validateGenerationMaterials } = require('../presentation-generation-coverage');
 const { normalizeMaterials, sha256 } = require('../presentation-evidence');
 const { fromRequest } = require('../presentation-production-profile');
-const { quantitativeClauses } = require('./title-evidence');
+const { clauseBoundary, quantitativeClauses } = require('./title-evidence');
 const { matchesDisplayedValue } = require('./citation-repair');
 const { error } = require('./runtime');
 
 const DEFAULT_TEMPLATE = 'master-style-consulting-decision';
 const MAX_POINTS = 8;
 const MAX_POINT_CHARS = 120;
+const evidenceMarker = /待核对/u;
+const materialClauseBoundary = new RegExp(clauseBoundary.source + '|，(?![0-9０-９]{3}(?:\\D|$))', 'u');
+const resultStatement = /(?:已经?|业已|均已|全部已)(?:顺利|成功)?(?:完成|通过|达标|上线|部署|验收|安装|导入|修复|交付|实现|验证|消除)|(?:全部|均|顺利|成功)(?:完成|通过|达标|上线|部署|交付|验收)|(?:运行稳定|验证通过|验收通过|检查通过|性能达标|故障已排除)/u;
+const actionOrCondition = /^(?:请|需(?:要)?|须|应(?:当)?|先|将|拟|待|若|如(?:果)?|当|计划|建议|必须|下一步|(?:确认|核验|核对|检查|验证|测试|安排|评估|记录|查看|复查)(?!通过|达标|完成))/u;
+
+function isOutcomeClaim(clause) {
+    return resultStatement.test(clause) && !actionOrCondition.test(clause)
+        && !/(?:是否|(?:完成|通过|达标|修复|验收|上线)后)/u.test(clause);
+}
+
+function requiresOutlineReconfirmation(plan) {
+    return [plan.title, ...plan.pages.flatMap(page => [page.title, ...page.points])].some(text => evidenceMarker.test(text));
+}
 
 function clean(value, maximum, name, required = false) {
     const cleaned = typeof value === 'string' ? value.trim().replace(/\s+/gu, ' ').normalize('NFC') : '';
@@ -25,9 +38,12 @@ function clean(value, maximum, name, required = false) {
     return cleaned;
 }
 
-function findEvidence(materials, claim) {
+function findEvidence(materials, claim, { wholeClause = false } = {}) {
+    const matches = wholeClause
+        ? text => text.normalize('NFKC').split(materialClauseBoundary).some(part => part.trim() === claim)
+        : text => matchesDisplayedValue(text, claim);
     for (const material of materials) {
-        const line = material.lines.find(item => matchesDisplayedValue(item.text, claim));
+        const line = material.lines.find(item => matches(item.text));
         if (!line) continue;
         const quote = line.text.length <= 350 ? line.text : line.text.includes(claim) ? claim : '';
         if (quote) return { sourceId: material.id, title: material.title, locator: material.locator,
@@ -36,41 +52,55 @@ function findEvidence(materials, claim) {
     return null;
 }
 
+function indexEvidenceMaterials(materials) {
+    // 逐行匹配连续原文，保留文件、行号与快照摘要。很长的单行可用原文精确定位。
+    return materials.map(material => ({ ...material, lines: material.text.split(/\r?\n/u)
+        .map((text, index) => ({ text: text.trim(), line: index + 1 })).filter(item => item.text) }));
+}
+
 function compileOutlineEvidence(input) {
     validateGenerationMaterials(input.materials);
     const materials = normalizeMaterials(input.materials);
-    // 逐行匹配连续原文，保留文件、行号与快照摘要。很长的单行可用原文精确定位。
-    const indexed = materials.map(material => ({ ...material, lines: material.text.split(/\r?\n/u)
-        .map((text, index) => ({ text: text.trim(), line: index + 1 })).filter(item => item.text) }));
+    const indexed = indexEvidenceMaterials(materials);
     const title = clean(input.outline?.title, 120, '文稿名称', true);
     const roster = confirmedRoster(input.outline);
     const issues = [], evidence = [], ids = new Set();
-    const getEvidence = (text, page, field, replacement) => {
-        for (const claim of quantitativeClauses(text)) {
-            const proof = findEvidence(indexed, claim);
+    const getEvidence = (text, page, field, replacement, pageId) => {
+        const claims = new Set(quantitativeClauses(text));
+        const outcomes = new Set();
+        if (evidenceMarker.test(text) || input.availableMaterials === true) {
+            const normalized = text.normalize('NFKC');
+            for (const part of normalized.split(materialClauseBoundary).map(piece => piece.trim())) {
+                if (evidenceMarker.test(part)) claims.add(part);
+                if (input.availableMaterials === true && isOutcomeClaim(part)) outcomes.add(part);
+            }
+        }
+        for (const outcome of outcomes) claims.add(outcome);
+        for (const claim of claims) {
+            const pendingMarker = evidenceMarker.test(claim);
+            const proof = pendingMarker ? null : findEvidence(indexed, claim, { wholeClause: outcomes.has(claim) });
             if (proof) evidence.push({ page, field, claim, ...proof });
-            else issues.push({ page, field, text: claim, original: text, replacement,
-                reason: field === 'title' ? '标题中的业务数字需要对应的指标、单位和原文。' : '关键数据未完整出现在材料中，请核对数字、单位及原文范围。' });
+            else issues.push({ page, ...(pageId ? { pageId } : {}), field, text: claim, original: text, replacement,
+                reason: pendingMarker ? '这段文字是制作核对提示，请改为实际内容。'
+                    : outcomes.has(claim) ? '现有材料中没有找到能支持这项结果的表述。'
+                        : field === 'title' ? '标题中的业务数字需要对应的指标、单位和原文。' : '关键数据未完整出现在材料中，请核对数字、单位及原文范围。' });
         }
         return !issues.some(issue => issue.page === page && issue.field === field);
     };
-    const documentTitle = getEvidence(title, 0, 'title', '演示文稿（数据待核对）') ? title : '演示文稿（数据待核对）';
+    const documentTitle = getEvidence(title, 0, 'title', '演示文稿') ? title : '演示文稿';
     const pages = roster.map((slide, index) => {
         const page = index + 1;
         const id = /^[A-Za-z][\w-]{0,63}$/u.test(slide.id || '') ? slide.id : slide.outlinePageId;
         if (ids.has(id)) throw error('页面标识重复，请重新生成或调整大纲。', 'PPT_MASTER_OUTLINE_INVALID', 422);
         ids.add(id);
         const originalTitle = clean(slide.title, 180, '第 ' + page + ' 页标题', true);
-        const pendingTitle = '第 ' + page + ' 页（数据待核对）';
-        const displayTitle = getEvidence(originalTitle, page, 'title', pendingTitle) ? originalTitle : pendingTitle;
+        const fallbackTitle = '第 ' + page + ' 页内容';
+        const displayTitle = getEvidence(originalTitle, page, 'title', fallbackTitle, id) ? originalTitle : fallbackTitle;
         if (slide.keyPoints !== undefined && (!Array.isArray(slide.keyPoints) || slide.keyPoints.length > MAX_POINTS)) {
             throw error('第 ' + page + ' 页最多填写八条要点。', 'PPT_MASTER_OUTLINE_INVALID', 422);
         }
         const originalPoints = (slide.keyPoints || []).map(point => clean(point, MAX_POINT_CHARS, '第 ' + page + ' 页要点', true));
-        const points = originalPoints.map((point, index) => {
-            const placeholder = '第 ' + (index + 1) + ' 项数据待核对';
-            return getEvidence(point, page, 'point-' + (index + 1), placeholder) ? point : placeholder;
-        });
+        const points = originalPoints.filter((point, index) => getEvidence(point, page, 'point-' + (index + 1), '不写入 PPTX', id));
         const sourceRefs = materials.filter(item => Array.isArray(slide.sourceRefs) && slide.sourceRefs.includes(item.id)).map(item => item.id);
         return {
             id, page, originalTitle, title: displayTitle, originalPoints, points, sourceRefs,
@@ -79,7 +109,7 @@ function compileOutlineEvidence(input) {
         };
     });
     const visualIssues = pages.filter(page => /(?:^|[-_])(?:chart|table|image)(?:$|[-_])|图表|表格|配图/iu.test(page.layoutHint))
-        .map(page => ({ page: page.page, field: 'visual', text: page.title, replacement: '以可编辑的文字要点制作初稿',
+        .map(page => ({ page: page.page, pageId: page.id, field: 'visual', text: page.title, replacement: '以可编辑的文字要点制作初稿',
             reason: '此版式含图表、表格或图片需求。当前按大纲制作只提供文字与基础图形。' }));
     if (input.needsCharts === true && !visualIssues.length) {
         visualIssues.push({ page: 0, field: 'visual', text: '图表需求', replacement: '以可编辑的文字要点制作初稿',
@@ -104,15 +134,18 @@ function templates() {
 async function confirm(user, body) {
     const { tenantId } = await assertTenantContext(user);
     const prepared = compileOutlineEvidence(body);
+    if (body.availableMaterials === true && prepared.issues.some(item => item.field !== 'visual')) {
+        throw error('改写后仍有内容缺少依据，请重新核对并改写后再确认。', 'PPT_MASTER_OUTLINE_EVIDENCE_REQUIRED', 422);
+    }
     if (prepared.issues.length && (body.acceptPlaceholders !== true || body.evidenceDigest !== evidenceDigest(prepared))) {
-        const failure = error('请核对大纲中的数字依据，或确认使用待核对文字。', 'PPT_MASTER_OUTLINE_EVIDENCE_REQUIRED', 422);
+        const failure = error('请核对大纲依据，或确认按所示处理方式制作初稿。', 'PPT_MASTER_OUTLINE_EVIDENCE_REQUIRED', 422);
         throw failure;
     }
     const modelId = clean(body.model, 160, '大纲模型', true);
     const model = await getRunnableModelForUserAsync(modelId, user);
     if (!model || model.secret_error) throw error('大纲模型已不可用，请重新选择。', 'PPT_MASTER_MODEL_UNAVAILABLE', 403);
     const template = templateSnapshot(body.masterTemplateId);
-    const payload = { ...prepared, template, revision: 1, modelId, productionProfile: fromRequest(body),
+    const payload = { ...prepared, ...(body.availableMaterials === true ? { availableMaterials: true } : {}), template, revision: 1, modelId, productionProfile: fromRequest(body),
         topic: clean(body.topic || prepared.originalTitle, 300, '演示主题', true),
         standardTemplateId: clean(body.templateId, 96, '初稿模板'),
         mustInclude: clean(body.mustInclude, 1000, '必须保留的内容'),
@@ -159,4 +192,5 @@ function standardOutline(plan) {
         purpose: page.purpose, keyPoints: page.points, sourceRefs: page.sourceRefs, layoutHint: page.layoutHint })) };
 }
 
-module.exports = { confirm, read: readOutlinePlan, recent, preview, standardOutline, templateSnapshot, templates };
+module.exports = { confirm, read: readOutlinePlan, recent, preview, standardOutline, templateSnapshot, templates,
+    requiresOutlineReconfirmation, indexEvidenceMaterials, findEvidence, evidenceMarker, materialClauseBoundary };

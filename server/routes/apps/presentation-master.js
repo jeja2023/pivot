@@ -6,7 +6,7 @@ const runtime = require('../../services/presentations/master/runtime');
 const { checkModel } = require('../../services/presentations/master/model-preflight');
 const { MAX_INPUT_FILE_BYTES } = require('../../services/presentations/master/input-snapshots');
 
-function registerPresentationMasterRoutes(router, { authMiddleware, asyncHandler, writeLog }) {
+function registerPresentationMasterRoutes(router, { authMiddleware, asyncHandler, writeLog, runAiRequest }) {
     router.get('/apps/presentations/template-catalog', authMiddleware, asyncHandler(async (req, res) => res.json(await require('../../services/presentations/presentation-template-catalog').list(req.user))));
     router.get('/apps/presentations/template-catalog/:id/preview', authMiddleware, asyncHandler(async (req, res) => {
         const preview = await require('../../services/presentations/presentation-catalog-preview').preview(req.user, req.params.id, req.query);
@@ -38,6 +38,17 @@ function registerPresentationMasterRoutes(router, { authMiddleware, asyncHandler
     router.post('/apps/presentations/master/outlines/preview', authMiddleware, asyncHandler(async (req, res) => {
         res.set('Cache-Control', 'no-store').json(outlinePlans.preview(req.body || {}));
     }));
+    router.post('/apps/presentations/ai/outline/available-materials', authMiddleware, asyncHandler(async (req, res) => {
+        const body = req.body || {};
+        const { prepareAvailableOutlineRewrite } = require('../../services/presentations/master/available-outline-rewrite');
+        const rewrite = prepareAvailableOutlineRewrite(body);
+        res.set('Cache-Control', 'no-store');
+        if (!rewrite.needed) return res.json(rewrite.apply([]));
+        return runAiRequest(req, res, body, null, {
+            source: 'presentation_outline_available_materials', auditAction: 'PPT 按现有材料改写大纲', maxTokens: 3600,
+            generate: (_model, call, signal) => rewrite.generate(call, signal)
+        });
+    }));
     router.post('/apps/presentations/master/outlines', authMiddleware, asyncHandler(async (req, res) => {
         const plan = await outlinePlans.confirm(req.user, req.body || {});
         writeLog(req, '确认PPT制作大纲', '大纲: ' + plan.id);
@@ -55,6 +66,15 @@ function registerPresentationMasterRoutes(router, { authMiddleware, asyncHandler
         const task = await tasks.startOutline(req.user, req.params.planId, req.body || {});
         writeLog(req, '按已确认大纲制作PPT', '任务: ' + task.id);
         res.status(202).json({ task });
+    }));
+    router.post('/apps/presentations/master/outlines/:planId/editable-draft', authMiddleware, asyncHandler(async (req, res) => {
+        const { revision, digest } = req.body || {};
+        if (revision !== 1 || !/^[a-f0-9]{64}$/u.test(digest || '')) throw runtime.error('请先确认当前大纲。', 'PPT_MASTER_OUTLINE_EVIDENCE_REQUIRED', 422);
+        const plan = await outlinePlans.read(req.user, req.params.planId, revision, digest);
+        const { createAvailableMaterialsDraft } = require('../../services/presentations/master/available-outline-rewrite');
+        const draft = await createAvailableMaterialsDraft(req.user, plan);
+        writeLog(req, '按已确认大纲生成可编辑初稿', '文稿: ' + draft.draftId);
+        res.status(201).set('Cache-Control', 'no-store').json(draft);
     }));
     router.get('/apps/presentations/master/tasks/latest', authMiddleware, asyncHandler(async (req, res) => res.json({ task: await tasks.latest(req.user, String(req.query.presentationId || '')) })));
     router.get('/apps/presentations/master/tasks/recent', authMiddleware, asyncHandler(async (req, res) => {

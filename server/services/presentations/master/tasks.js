@@ -16,6 +16,7 @@ const { prepareDelivery, commitDelivery } = require('./delivery');
 const { pendingInput, parseDecision, isLegacyDirection } = require('./confirmation');
 const { markMilestone } = require('./milestones');
 const { checkModel } = require('./model-preflight');
+const { getRunnableModelForUserAsync } = require('../../models');
 const { initializeReview, reopenReview, resetCitationRepair, approvalIssue, exportReview, verifyReceipt, reviewRecoveryGuidance } = require('./review-plan');
 const { CITATION_REVIEW_REQUIRED } = require('./citation-repair');
 const { registerSupplement } = require('./user-supplements');
@@ -265,10 +266,21 @@ async function run(id, user, deps = {}) {
         else throw runtime.error('交付缺少已批准的核验记录，请重新确认。', 'PPT_MASTER_CHECKLIST_UNVERIFIED', 422);
         const prepared = deps.deliver ? null : await (deps.prepareDelivery || prepareDelivery)(user, id, state.request, result.receipt, { signal, engine: state.engine });
         await ensureCurrent();
+        const outlinePages = state.outlineProduction?.pages || [];
+        const aiRenderedCount = outlinePages.filter(item => item.renderMode === 'ai').length;
+        const fallbackPageNumbers = outlinePages.filter(item => item.renderMode === 'fallback').map(item => item.contract?.page).filter(Boolean);
+        const outlineCompleteMessage = fallbackPageNumbers.length && aiRenderedCount
+            ? `制作完成。${aiRenderedCount} 页已完成模板 AI 视觉精排，第 ${fallbackPageNumbers.join('、')} 页使用保底版式，详见逐页检查。`
+            : fallbackPageNumbers.length
+                ? `制作完成。本次有 ${fallbackPageNumbers.length} 页使用保底版式生成，详见逐页检查。`
+                : aiRenderedCount
+                    ? `制作完成。全部 ${aiRenderedCount} 页已按所选模板完成 AI 视觉精排，可下载原生 PPTX 和项目源包。`
+                    : '制作完成。可下载原生 PPTX 和项目源包，复杂对象可在 PowerPoint 或上游项目中继续编辑。';
         const message = result.receipt.templateOnly ? '模板工作区通过上游校验，完整模板源包已登记。尚未自动发布到组织模板库。'
             : prepared?.sourcePackageWarning || (state.request.outlinePlan && state.request.draftFirst
                 ? '待核对初稿已生成。请在逐页检查中查看待补证据。'
                 : state.request.draftFirst ? '初稿已生成。可预览、下载或提出修改要求。'
+                : state.request.outlinePlan ? outlineCompleteMessage
                 : '制作完成。可下载原生 PPTX 和项目源包，复杂对象可在 PowerPoint 或上游项目中继续编辑。');
         const finish = async executor => {
             const completionStore = executor ? taskStore.createToolTaskStore({ queryOne: executor.queryOne, execute: executor.execute }) : store;
@@ -317,13 +329,27 @@ async function startOutline(user, planId, input) {
         throw runtime.error('请提供有效的已确认大纲版本和摘要。');
     }
     const plan = await outlinePlans.read(user, planId, input.revision, input.digest);
+    if (outlinePlans.requiresOutlineReconfirmation(plan)) {
+        throw runtime.error('这份旧大纲含有制作核对提示。请打开大纲重新核对并确认后再制作。', 'PPT_MASTER_OUTLINE_EVIDENCE_REQUIRED', 409);
+    }
     const template = outlinePlans.templateSnapshot(input.templateId || plan.template.id);
     if (input.templateId && input.templateVersion !== template.version || !input.templateId && plan.template.version !== template.version) {
         throw runtime.error('所选模板版本已变化，请重新选择。', 'PPT_MASTER_OUTLINE_TEMPLATE_INVALID', 409);
     }
+    const selectedModelId = typeof input.modelId === 'string' || typeof input.modelId === 'number'
+        ? String(input.modelId).trim() : '';
+    let effectiveModelId = plan.modelId;
+    if (selectedModelId && selectedModelId !== String(plan.modelId || '')) {
+        const chosen = await getRunnableModelForUserAsync(selectedModelId, user);
+        if (!chosen || chosen.secret_error) {
+            throw runtime.error('所选制作模型不可用，请重新选择。', 'PPT_MASTER_MODEL_UNAVAILABLE', 403);
+        }
+        effectiveModelId = String(chosen.id);
+    }
     const { tenantId } = await require('../../agent-tenant-context').assertTenantContext(user);
-    const requestKey = crypto.createHash('sha256').update(JSON.stringify([tenantId, plan.id, plan.digest, template.id, template.version])).digest('hex');
-    return start(user, { title: plan.title, instruction: '按用户确认的大纲制作。', modelId: plan.modelId, pageCount: plan.pages.length,
+    const { OUTLINE_LAYOUT_REVISION } = require('./outline-layout');
+    const requestKey = crypto.createHash('sha256').update(JSON.stringify([tenantId, plan.id, plan.digest, template.id, template.version, effectiveModelId, OUTLINE_LAYOUT_REVISION])).digest('hex');
+    return start(user, { title: plan.title, instruction: '按用户确认的大纲制作。', modelId: effectiveModelId, pageCount: plan.pages.length,
         template: { type: 'runtime', id: template.id }, productionProfile: plan.productionProfile },
     { outlinePlan: { id: plan.id, revision: plan.revision, digest: plan.digest, templateVersion: template.version, tenantId, requestKey, hasIssues: plan.issues.length > 0 } });
 }

@@ -77,7 +77,7 @@ test('PPT 应用在应用中心、按需脚本和受控模块 API 之间完整�
     assert.match(generationDrafts, /planApproval: \{ outline: generation\.input\.outline \}/);
     assert.match(editor, /apps-workbench-presentation-creation/);
     assert.match(creation, /确认大纲并开始制作/);
-    assert.match(creation, /await helpers\.generateSlides\(review\.outline/);
+    assert.match(creation, /await helpers\.generation\.generateSlides\(review\.outline/);
     assert.doesNotMatch(catalog, /按大纲制作/);
     assert.match(catalog, /使用此制作模板/);
     assert.match(editor, /exposeModule\?\.\('apps\.presentations'/);

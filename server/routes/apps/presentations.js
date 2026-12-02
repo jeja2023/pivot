@@ -238,7 +238,7 @@ function createPresentationsRouter({ authMiddleware, logAction, uploadLimiter, u
     const presentationFile = field => [presentationUpload.single(field), uploadSecurityMiddleware];
     const writeLog = typeof logAction === 'function' ? logAction : () => {};
     require('./presentation-design').registerPresentationDesignRoutes(router, { authMiddleware, asyncHandler, writeLog });
-    require('./presentation-master').registerPresentationMasterRoutes(router, { authMiddleware, asyncHandler, writeLog });
+    require('./presentation-master').registerPresentationMasterRoutes(router, { authMiddleware, asyncHandler, writeLog, runAiRequest });
     require('./presentation-storyline').registerPresentationStorylineRoutes(router, { authMiddleware, asyncHandler, writeLog });
     require('./presentation-native').registerPresentationNativeRoutes(router, { authMiddleware, asyncHandler, writeLog });
 

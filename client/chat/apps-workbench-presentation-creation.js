@@ -452,7 +452,7 @@
                 byId('presentation-outline-title')?.focus();
                 if (guided) {
                     const current = review;
-                    await production.mount();
+                    await Promise.all([production.mount(), production.mountModels?.(current.request.model)]);
                     await previewEvidence(current, controller.signal);
                 } else production?.renderEvidence(null);
             } catch (error) {
@@ -489,17 +489,91 @@
             }
         }
 
-        function evidenceKey(current) { return JSON.stringify([current.outline, current.request.materials.length]); }
+        function evidenceKey(current) { return JSON.stringify([current.outline, current.request.materials.length, current.availableMaterials === true]); }
+
+        function editEvidenceIssue(issue) {
+            const rows = outlineRows(review.outline);
+            const index = issue.pageId ? rows.findIndex(({ slide }) => slide.id === issue.pageId) : issue.page - 1;
+            if (issue.page && index < 0) { helpers.toast('该页已移除，请重新核对。', 'info'); return; }
+            if (issue.page) selectReviewPage(index);
+            const field = issue.field.startsWith('point-') ? 'keyPoints' : issue.field === 'visual' ? 'layoutHint' : 'title';
+            const input = issue.page ? pagerUi?.cards[index]?.querySelector(`[data-outline-field="${field}"]`) : byId('presentation-outline-title');
+            input?.scrollIntoView?.({ block: 'center' });
+            input?.focus();
+            if (!input?.setSelectionRange) return;
+            const match = input.value.indexOf(issue.original || issue.text);
+            if (match >= 0) input.setSelectionRange(match, match + (issue.original || issue.text).length);
+        }
+
+        function collectEvidenceSupplement(current) {
+            const field = byId('presentation-outline-supplement');
+            const text = field?.value.trim();
+            if (!text) return;
+            if (current.request.materials.length >= 20) throw new Error('可保存的材料已达上限，请合并材料后重试。');
+            current.request.materials.push({ id: 'supplement_' + current.request.materials.length, title: '用户补充材料', text });
+            field.value = '';
+        }
+
+        async function recheckEvidence(button) {
+            if (!review || !applyReviewEdits()) return;
+            const current = review, controller = helpers.beginAiRequest();
+            const restore = setBusy(button, '正在核对…');
+            try {
+                collectEvidenceSupplement(current);
+                await previewEvidence(current, controller.signal);
+                if (!controller.signal.aborted && review === current) byId('presentation-outline-evidence')?.querySelector('.btn-secondary')?.focus();
+            } catch (error) {
+                if (!helpers.isAiAbort(error, controller)) helpers.toast(error.message, 'error');
+            } finally { helpers.endAiRequest(controller); restore(); }
+        }
+
+        const evidenceInput = current => ({ outline: current.outline, materials: current.request.materials,
+            needsCharts: current.request.needsCharts, availableMaterials: current.availableMaterials });
+
+        function showEvidence(current, result, key) {
+            current.evidence = result;
+            current.evidenceKey = key;
+            production.renderEvidence(result, { editIssue: editEvidenceIssue, recheck: recheckEvidence, rewrite: rewriteAvailableOutline,
+                changes: current.rewriteChanges, availableMaterials: current.availableMaterials });
+            syncSlidePager({ scrollTab: false });
+        }
 
         async function previewEvidence(current, signal) {
             const key = evidenceKey(current);
-            const result = await production.preview({ outline: current.outline, materials: current.request.materials,
-                needsCharts: current.request.needsCharts }, signal);
+            const result = await production.preview(evidenceInput(current), signal);
             if (signal.aborted || review !== current) return;
-            current.evidenceKey = key;
-            current.evidence = result;
-            production.renderEvidence(result);
-            syncSlidePager({ scrollTab: false });
+            if (key !== current.evidenceKey) current.rewriteChanges = null;
+            showEvidence(current, result, key);
+        }
+
+        async function rewriteAvailableOutline(button) {
+            if (!review?.intelligent || !applyReviewEdits()) return;
+            const current = review, controller = helpers.beginAiRequest();
+            const restore = setBusy(button, '正在改写大纲…');
+            const restoreConfirm = setBusy(byId('presentation-outline-confirm-btn'), '正在准备改写建议…');
+            try {
+                collectEvidenceSupplement(current);
+                const key = evidenceKey(current);
+                const selectedModel = production.selectedModel?.() || current.request.model;
+                if (selectedModel) current.request.model = selectedModel;
+                const body = { ...evidenceInput(current), model: selectedModel };
+                const { outline, evidence, changes } = await production.rewrite(body, helpers.aiJsonOptions(body, controller, '-available-materials'));
+                if (controller.signal.aborted || review !== current || !applyReviewEdits()) return;
+                if (key !== evidenceKey(current)) { helpers.toast('大纲已修改，请基于当前内容重新获取改写建议。', 'warning'); return; }
+                current.approved = null;
+                current.approvedKey = null;
+                current.rewriteChanges = changes;
+                current.availableMaterials = true;
+                toggleHidden(byId('presentation-outline-fallback-btn'), true);
+                if (changes.length) {
+                    current.outline = outline;
+                    renderReview();
+                }
+                showEvidence(current, evidence, evidenceKey(current));
+                if (changes.length) byId('presentation-outline-evidence')?.scrollIntoView?.({ block: 'nearest' });
+            } catch (error) {
+                if (!helpers.isAiAbort(error, controller)) helpers.toast(error.message, 'error');
+            } finally { helpers.endAiRequest(controller); restore(); if (review === current) restoreConfirm(); }
         }
 
         async function confirmProduction(current, signal) {
@@ -508,32 +582,34 @@
                     '当前页数少于最初要求。是否按当前大纲继续制作？');
                 if (!proceed || signal.aborted || current !== review) return;
             }
-            const supplement = byId('presentation-outline-supplement')?.value.trim();
-            if (supplement) {
-                if (current.request.materials.length >= 20) throw new Error('可保存的材料已达上限，请合并材料后重试。');
-                current.request.materials.push({ id: 'supplement_' + current.request.materials.length, title: '用户补充材料', text: supplement });
-                byId('presentation-outline-supplement').value = '';
-            }
+            collectEvidenceSupplement(current);
             const key = evidenceKey(current);
             if (current.evidenceKey !== key) {
                 await previewEvidence(current, signal);
                 if (signal.aborted || current !== review || current.evidence?.issues.length) return;
             }
             const acceptPlaceholders = byId('presentation-outline-accept-placeholders')?.checked === true;
+            if (current.availableMaterials && current.evidence?.issues.some(issue => issue.field !== 'visual')) {
+                helpers.toast('改写后仍有内容缺少依据，请重新核对或再次按现有材料改写。', 'warning');
+                return;
+            }
             if (current.evidence?.issues.length && !acceptPlaceholders && current.approvedKey !== key) {
                 helpers.toast('请补充材料、调整大纲，或确认按列出的方式制作初稿。', 'warning');
                 return;
             }
             const selected = await production.selected();
+            const selectedModel = production.selectedModel?.() || current.request.model;
+            if (selectedModel) current.request.model = selectedModel;
             if (signal.aborted || current !== review || evidenceKey(current) !== key) return;
             if (current.approvedKey !== key) {
-                current.approved = await production.confirm({ ...current.request, outline: current.outline,
-                    masterTemplateId: selected?.id, acceptPlaceholders, evidenceDigest: current.evidence?.evidenceDigest }, signal);
+                current.approved = await production.confirm({ ...current.request, model: selectedModel, outline: current.outline,
+                    masterTemplateId: selected?.id, acceptPlaceholders, availableMaterials: current.availableMaterials,
+                    evidenceDigest: current.evidence?.evidenceDigest }, signal);
                 current.approvedKey = key;
             }
             if (signal.aborted || current !== review) return;
             toggleHidden(byId('presentation-outline-fallback-btn'), false);
-            const task = await production.start(current.approved, selected, signal);
+            const task = await production.start(current.approved, selected, signal, selectedModel);
             if (signal.aborted || current !== review) return;
             close();
             await helpers.openMasterTask(task.id);
@@ -552,7 +628,7 @@
                     return;
                 }
                 state.pendingCreate = { ...review.request, draftFirst: false };
-                await helpers.generateSlides(review.outline, {
+                await helpers.generation.generateSlides(review.outline, {
                     button,
                     controller,
                     isCurrent: () => !review?.source || state.active === review.source
@@ -571,10 +647,17 @@
             const current = review, controller = helpers.beginAiRequest();
             const restoreButton = setBusy(byId('presentation-outline-fallback-btn'), '正在准备初稿…');
             try {
+                if (current.availableMaterials) {
+                    const result = await production.editableDraft(current.approved, controller.signal);
+                    if (controller.signal.aborted || review !== current) return;
+                    await helpers.generation.openDraft(result.draftId);
+                    helpers.toast(result.warnings[0] || '演示初稿已生成并保存。', result.warnings.length ? 'warning' : 'success');
+                    return;
+                }
                 const { plan, outline } = await production.read(current.approved.id, controller.signal);
                 if (controller.signal.aborted || review !== current) return;
                 state.pendingCreate = { ...current.request, title: plan.title, materials: plan.materials, draftFirst: false };
-                await helpers.generateSlides(outline, { button: byId('presentation-outline-fallback-btn'), controller, isCurrent: () => review === current });
+                await helpers.generation.generateSlides(outline, { button: byId('presentation-outline-fallback-btn'), controller, isCurrent: () => review === current });
             } finally {
                 helpers.endAiRequest(controller);
                 restoreButton();
@@ -594,10 +677,12 @@
                     templateVersion: helpers.templateById(plan.standardTemplateId)?.version, model: plan.modelId, materials: plan.materials,
                     productionProfile: plan.productionProfile, mustInclude: plan.mustInclude, prohibitedContent: plan.prohibitedContent,
                     needsCharts: plan.needsCharts };
-                const current = review = { request, outline, intelligent: true };
+                const current = review = { request, outline, intelligent: true, availableMaterials: plan.availableMaterials === true };
                 renderReview();
                 setCreateView(true);
-                await production.mount(plan.template.id);
+                await Promise.all([production.mount(plan.template.id), production.mountModels?.(plan.modelId)]);
+                const chosenModel = production.selectedModel?.();
+                if (chosenModel) current.request.model = chosenModel;
                 if (controller.signal.aborted || review !== current) return;
                 await previewEvidence(current, controller.signal);
                 if (controller.signal.aborted || review !== current) return;

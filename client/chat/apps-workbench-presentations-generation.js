@@ -132,7 +132,7 @@
             return Boolean(remaining.length);
         }
 
-        return { generateSlides, fillMissingPages, rewriteCurrentSlide, renderProgress };
+        return { generateSlides, openDraft, fillMissingPages, rewriteCurrentSlide, renderProgress };
     }
 
     window.Pivot?.exposeModule?.('apps.presentations.generation', { create });

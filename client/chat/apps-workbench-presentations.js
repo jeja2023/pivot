@@ -837,7 +837,7 @@
             populateTemplateSelect, templateById, defaultTemplateId, getModelId: getPresentationAiModelId,
             requireModel: requirePresentationAiModel, refreshModels: refreshPresentationAiModelSelectors,
             openMasterTask: id => window.Pivot.moduleApi('apps.presentations.master').openDraft(id, byId('presentation-create-ai-btn')),
-            generateSlides: (...args) => generation.generateSlides(...args)
+            generation
         });
         window.Pivot.moduleApi('apps.presentations.master').bind(state, { requestJson, openCreateModal, loadDocuments, toast,
             openOutline: id => { openCreationMode(); return creation.reopenConfirmed(id); } });

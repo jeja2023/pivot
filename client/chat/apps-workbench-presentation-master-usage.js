@@ -116,10 +116,14 @@
         const list = node('details', 'presentation-master-outline-pages');
         list.open = openList;
         const passedCount = pages.filter(page => page.status === 'passed').length;
+        const aiCount = pages.filter(page => page.renderMode === 'ai').length;
+        const fallbackCount = pages.filter(page => page.renderMode === 'fallback').length;
+        const modeNote = aiCount || fallbackCount
+            ? `（AI 精排 ${aiCount} 页${fallbackCount ? ` · 保底 ${fallbackCount} 页` : ''}）` : '';
         const listSummary = node('summary', 'presentation-master-outline-pages-summary');
         listSummary.append(
             node('span', 'presentation-master-outline-pages-title', '查看逐页检查'),
-            node('span', 'presentation-master-outline-pages-count' + (passedCount === pages.length ? ' is-all-passed' : ''), `${fromOutline ? '制稿检查通过' : '已通过'} ${passedCount} / ${pages.length} 页`)
+            node('span', 'presentation-master-outline-pages-count' + (passedCount === pages.length ? ' is-all-passed' : ''), `${fromOutline ? '制稿检查通过' : '已通过'} ${passedCount} / ${pages.length} 页${modeNote}`)
         );
         list.appendChild(listSummary);
         const body = node('div', 'presentation-master-outline-pages-list');
@@ -137,11 +141,19 @@
                 node('span', 'presentation-master-outline-page-title', page.title || '未命名页面'),
                 node('span', 'presentation-master-outline-page-badge is-' + status, page.projectBlocked ? '项目规范阻断' : labels[status] || '无检查记录')
             );
+            if (fromOutline && page.renderMode === 'ai') {
+                rowSummary.appendChild(node('span', 'presentation-master-outline-page-badge is-ai', 'AI 模板精排'));
+            } else if (fromOutline && page.renderMode === 'fallback') {
+                rowSummary.appendChild(node('span', 'presentation-master-outline-page-badge is-fallback', '保底版式'));
+            }
             if (fromOutline && page.evidenceIssues?.some(issue => issue.field !== 'visual')) {
                 rowSummary.appendChild(node('span', 'presentation-master-outline-page-badge is-checking', '依据待核对'));
             }
             row.appendChild(rowSummary);
             const rowBody = node('div', 'presentation-master-outline-page-body');
+            if (fromOutline && page.renderMode === 'fallback' && page.fallbackReason) {
+                rowBody.appendChild(node('p', 'presentation-master-outline-page-failure', `降级原因：${page.fallbackReason}`));
+            }
             for (const issue of page.evidenceIssues || []) {
                 const field = issue.field === 'visual' ? '版式' : issue.field === 'title' || issue.titleClaim ? '标题' : issue.field?.startsWith('point-')
                     ? '第 ' + issue.field.slice(6) + ' 项正文' : '第 ' + (issue.item || '待核对') + ' 项';

@@ -1368,10 +1368,19 @@
                                             <p>请核对页面主题、目的和关键要点；确认后才会生成页面。</p>
                                         </div>
                                         <div id="presentation-outline-review-body" class="presentation-outline-review-body"></div>
-                                        <label id="presentation-create-master-template-field" class="presentation-create-label presentation-outline-template-field hidden">
-                                            <span class="presentation-label-text">制作模板</span>
-                                            <select id="presentation-create-master-template" class="form-input"></select>
-                                        </label>
+                                        <div id="presentation-create-master-template-field" class="presentation-outline-template-field hidden" role="group" aria-label="制作模板与制作模型">
+                                            <div class="presentation-outline-config-grid">
+                                                <label class="presentation-outline-config-item" for="presentation-create-master-template">
+                                                    <span class="presentation-label-text">制作模板</span>
+                                                    <select id="presentation-create-master-template" class="form-input"></select>
+                                                </label>
+                                                <label class="presentation-outline-config-item" for="presentation-outline-master-model">
+                                                    <span class="presentation-label-text">制作模型</span>
+                                                    <select id="presentation-outline-master-model" class="form-input"></select>
+                                                </label>
+                                            </div>
+                                            <small class="presentation-outline-config-hint">按所选 PPT Master 风格规范由制作模型先规划主题视觉系统再逐页精排；若当前模型不可用可在此直接切换。</small>
+                                        </div>
                                         <div id="presentation-outline-evidence" class="presentation-outline-evidence hidden" aria-live="polite"></div>
                                         <button id="presentation-outline-fill-btn" class="btn-secondary hidden" type="button">补齐大纲</button>
                                     </section>

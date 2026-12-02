@@ -69,6 +69,15 @@ function buildOutlineMessages(body = {}) {
     const sourceIds = materialItems.map((item, index) => String(item?.id || `source_${index + 1}`).trim()).filter(Boolean);
     const sourceRefExample = JSON.stringify(sourceIds.length ? [sourceIds[0]] : []);
     const materials = materialItems.map((item, index) => `- 来源 ${sourceIds[index] || `source_${index + 1}`} / ${clamp(item?.title || '材料', 120)}：${materialText(item)}`).filter(Boolean).join('\n');
+    const materialChars = materialItems.reduce((sum, item) => sum + materialText(item).length, 0);
+    const evidenceConstraint = materialChars === 0
+        ? '材料：未提供。严禁在页面标题和要点中编造具体业务数字、百分比、金额、人数、时长或“已完成 / 已通过 / 提升 X%”类实测结论；请围绕主题输出定性框架、核心思路、实施路径与关注维度，需后续补充的数据项仅写入 assumptions 数组，不要在页面正文中输出“待核对”占位。'
+        : [
+            body.guidedOutline === true || materialChars < 400
+                ? '仅在材料明确给出原始数字与统计口径时才写入具体数值或完成结论；材料未提供的指标、金额、比例或验收结果严禁自行估算或补全，请改用定性目标、方法路径或关注要点表述，不要输出“待核对”占位文案。'
+                : '',
+            `材料：\n${materials}`
+        ].filter(Boolean).join('\n');
     return [
         { role: 'system', content: presentationAiSystemPrompt() },
         {
@@ -88,7 +97,7 @@ function buildOutlineMessages(body = {}) {
                 body.mustInclude ? `必须包含：${clamp(body.mustInclude, 1000)}` : '',
                 body.prohibitedContent ? `禁止出现：${clamp(body.prohibitedContent, 1000)}；如材料涉及该内容，只能提示用户处理，不得在页面正文输出。` : '',
                 body.guidedOutline === true ? '每页标题最多180字。每条要点最多120字，最多8条。重要数据写清指标、数值、单位与统计口径，并尽量使用材料中的连续原文。' : '',
-                materials ? `材料：\n${materials}` : '材料：未提供，请输出必要的待核实假设。',
+                evidenceConstraint,
                 '',
                 '返回格式：',
                 `{"title":"...","outline":[{"section":"...","slides":[{"title":"...","purpose":"...","layoutHint":"${preferredTemplateLayoutId(template, 'title-content', coverLayoutId)}","keyPoints":["..."],"sourceRefs":${sourceRefExample}}]}],"assumptions":["..."],"warnings":["..."]}`,
@@ -147,18 +156,20 @@ function buildContinueMessages(body = {}) {
     const materials = Array.isArray(body.materials) ? body.materials.slice(0, 20).map(item => '来源 ' + (item.id || '') + ' / ' + clamp(item.title || '', 120) + '：' + clamp(materialText(item), 5000)).filter(Boolean).join('\n') : '';
     return [
         { role: 'system', content: presentationAiSystemPrompt() },
-        { role: 'user', content: [
-            '为现有演示文稿只新增 ' + additionalSlides + ' 页，不要重写或重复已有页面。',
-            '文稿主题：' + clamp(presentation.title || body.title || body.topic || '演示文稿', 300),
-            require('./presentation-production-profile').prompt(require('./presentation-production-profile').fromRequest(body)),
-            '补写要求：' + clamp(body.instruction || '延续当前结构补充后续内容。', 1000),
-            '模板：' + template.name + '，主色：' + template.theme.colors.primary,
-            '允许布局：' + templateLayoutSummary(template).map(item => item.id).join('、'),
-            '已有页面摘要：' + JSON.stringify(existing).slice(0, 12000),
-            materials ? '材料：\n' + materials : '材料：未提供。不得编造精确事实。',
-            '仅返回新增页面，返回格式：{\"title\":\"...\",\"slides\":[{\"id\":\"slide_new_1\",\"type\":\"content\",\"layoutId\":\"' + contentLayoutId + '\",\"elements\":[...],\"speakerNotes\":\"\",\"sourceRefs\":[]}],\"assumptions\":[],\"warnings\":[]}',
-            'slides 数量必须恰好为 ' + additionalSlides + '；仅可使用 text、shape、table、chart 元素，不能引用外部 URL。每页使用intent记录purpose、takeaway、bridgeToNext、stage、relation、durationSeconds，延续已有逐页职责。'
-        ].join('\n') }
+        {
+            role: 'user', content: [
+                '为现有演示文稿只新增 ' + additionalSlides + ' 页，不要重写或重复已有页面。',
+                '文稿主题：' + clamp(presentation.title || body.title || body.topic || '演示文稿', 300),
+                require('./presentation-production-profile').prompt(require('./presentation-production-profile').fromRequest(body)),
+                '补写要求：' + clamp(body.instruction || '延续当前结构补充后续内容。', 1000),
+                '模板：' + template.name + '，主色：' + template.theme.colors.primary,
+                '允许布局：' + templateLayoutSummary(template).map(item => item.id).join('、'),
+                '已有页面摘要：' + JSON.stringify(existing).slice(0, 12000),
+                materials ? '材料：\n' + materials : '材料：未提供。不得编造精确事实。',
+                '仅返回新增页面，返回格式：{\"title\":\"...\",\"slides\":[{\"id\":\"slide_new_1\",\"type\":\"content\",\"layoutId\":\"' + contentLayoutId + '\",\"elements\":[...],\"speakerNotes\":\"\",\"sourceRefs\":[]}],\"assumptions\":[],\"warnings\":[]}',
+                'slides 数量必须恰好为 ' + additionalSlides + '；仅可使用 text、shape、table、chart 元素，不能引用外部 URL。每页使用intent记录purpose、takeaway、bridgeToNext、stage、relation、durationSeconds，延续已有逐页职责。'
+            ].join('\n')
+        }
     ];
 }
 
@@ -166,8 +177,10 @@ function buildRewriteMessages(body = {}) {
     const slide = body.slide && typeof body.slide === 'object' ? body.slide : {};
     const title = body.title || slide.title || '当前页面';
     const outline = { title, slides: [{ title, purpose: body.instruction || '根据用户要求重写当前页面', layoutHint: slide.layoutId || 'title-content', keyPoints: (slide.elements || []).filter(item => item.type === 'text').map(item => item.content && item.content.text || '').filter(Boolean), sourceRefs: slide.sourceRefs || [] }] };
-    return buildSlidesMessages({ ...body, title, topic: body.topic || title, outline,
-        instruction: '只改写当前一页，保留事实和来源引用。' + (body.instruction || '') });
+    return buildSlidesMessages({
+        ...body, title, topic: body.topic || title, outline,
+        instruction: '只改写当前一页，保留事实和来源引用。' + (body.instruction || '')
+    });
 }
 
 function buildValidationMessages(body = {}) {
