@@ -741,7 +741,7 @@
         if (modal && !modal.classList.contains('hidden')) renderCheckpointBody();
     }
 
-    function mountTaskDiagnostics(panel, value, node) {
+    function mountTaskDiagnostics(panel, value, node, usageHost = panel) {
         if (value.workflowProgress?.goal && ['working', 'failed', 'expired'].includes(value.status)) {
             const { goal, calls, limit } = value.workflowProgress;
             panel.appendChild(node('p', 'presentation-master-task-summary', `当前目标 ${goal}，本阶段已发起 ${calls} / ${limit} 次模型请求。`));
@@ -798,7 +798,7 @@
             });
             panel.appendChild(node('p', 'presentation-master-task-summary', milestones.join('，') + '。'));
         }
-        mountCheckpointProgress(panel, value.checkpointProgress, node);
+        mountCheckpointProgress(usageHost, value.checkpointProgress, node);
     }
 
     window.Pivot.exposeModule('apps.presentations.masterPageReview', {

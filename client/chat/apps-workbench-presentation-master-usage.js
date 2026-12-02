@@ -27,7 +27,7 @@
         const time = timestamp.match(/\d{2}:\d{2}:\d{2}/)?.[0];
         const duration = formatDuration(durationMs) || '未记录';
         const timings = [Number.isFinite(queueMs) && `排队 ${formatDuration(queueMs)}`,
-            Number.isFinite(providerMs) && `模型端点请求 ${formatDuration(providerMs)}`].filter(Boolean);
+        Number.isFinite(providerMs) && `模型端点请求 ${formatDuration(providerMs)}`].filter(Boolean);
         const detail = timings.length ? ' · ' + timings.join(' · ') : '';
         return {
             text: `开始 ${time || '未记录'} · 用时 ${duration}${detail}`,
@@ -46,9 +46,11 @@
     }
 
     function formatModelError(code, kind) {
-        const detail = { connection_reset: '模型连接提前关闭，未收到完整回复', gateway_error: '模型服务或上游网关返回服务器错误',
+        const detail = {
+            connection_reset: '模型连接提前关闭，未收到完整回复', gateway_error: '模型服务或上游网关返回服务器错误',
             local_timeout: '模型请求达到 Pivot 的等待时限', upstream_timeout: '上游模型网关返回 HTTP 504',
-            transport_timeout: '模型请求在连接或传输过程中超时' };
+            transport_timeout: '模型请求在连接或传输过程中超时'
+        };
         const reason = Object.hasOwn(MODEL_ERROR_REASONS, code) ? MODEL_ERROR_REASONS[code] : '模型调用未完成';
         return (detail[kind] || reason) + '。';
     }
@@ -69,8 +71,10 @@
         if (pages?.length) return (action ? 'SVG 检查未通过' : '宿主自动复检未通过') + '。' + pages.map(({ page, reasons }) => `第 ${page} 页${reasons.join('、')}`).join('，') + '。';
         const check = action?.pageCheck;
         if (check) {
-            const reasons = { source_path: '源文件名或目录与清单页序不符', first_page_pending: '须先完成对应页面及首张检查',
-                source_xml: 'SVG 格式无效', source_content: '源稿的标题或正文与清单不一致', first_page_layout: '首张 SVG 版式检查未通过' };
+            const reasons = {
+                source_path: '源文件名或目录与清单页序不符', first_page_pending: '须先完成对应页面及首张检查',
+                source_xml: 'SVG 格式无效', source_content: '源稿的标题或正文与清单不一致', first_page_layout: '首张 SVG 版式检查未通过'
+            };
             return (check.page ? `第 ${check.page} 页` : '') + (reasons[check.kind] || '源稿检查未通过') + '。';
         }
         return '';
@@ -111,38 +115,59 @@
         if (!pages?.length) return;
         const list = node('details', 'presentation-master-outline-pages');
         list.open = openList;
-        list.appendChild(node('summary', '', '查看逐页检查 · 已通过 ' + pages.filter(page => page.status === 'passed').length + ' / ' + pages.length + ' 页'));
+        const passedCount = pages.filter(page => page.status === 'passed').length;
+        const listSummary = node('summary', 'presentation-master-outline-pages-summary');
+        listSummary.append(
+            node('span', 'presentation-master-outline-pages-title', '查看逐页检查'),
+            node('span', 'presentation-master-outline-pages-count' + (passedCount === pages.length ? ' is-all-passed' : ''), `已通过 ${passedCount} / ${pages.length} 页`)
+        );
+        list.appendChild(listSummary);
+        const body = node('div', 'presentation-master-outline-pages-list');
         const labels = { pending: '待制作', checking: '检查中', written: '已写入，等待检查', passed: '已通过', needs_attention: '需处理', unknown: '无检查记录' };
         for (const page of pages) {
-            const row = node('details', 'presentation-master-task-summary');
+            const status = page.status || 'unknown';
+            const row = node('details', 'presentation-master-outline-page');
             row.dataset.outlineReviewPage = String(page.page);
+            row.dataset.pageStatus = status;
             row.open = openPages.has(String(page.page));
-            row.appendChild(node('summary', '', `第 ${page.page} 页 · ${page.title} · ${labels[page.status] || '无检查记录'}`));
+            const rowSummary = node('summary', 'presentation-master-outline-page-summary');
+            rowSummary.append(
+                node('span', 'presentation-master-outline-page-num', `第 ${page.page} 页`),
+                node('span', 'presentation-master-outline-page-title', page.title || '未命名页面'),
+                node('span', 'presentation-master-outline-page-badge is-' + status, labels[status] || '无检查记录')
+            );
+            row.appendChild(rowSummary);
+            const rowBody = node('div', 'presentation-master-outline-page-body');
             for (const issue of page.evidenceIssues || []) {
                 const field = issue.field === 'visual' ? '版式' : issue.field === 'title' || issue.titleClaim ? '标题' : issue.field?.startsWith('point-')
                     ? '第 ' + issue.field.slice(6) + ' 项正文' : '第 ' + (issue.item || '待核对') + ' 项';
-                row.appendChild(node('p', '', [field, issue.text, issue.reason].filter(Boolean).join(' · ')));
+                rowBody.appendChild(node('p', 'presentation-master-outline-page-issue', [field, issue.text, issue.reason].filter(Boolean).join(' · ')));
             }
-            if (page.attempts) row.appendChild(node('p', '', `已记录 ${page.attempts} 次检查。`));
-            if (page.failures?.some(failure => failure.historical)) row.appendChild(node('p', '', '此检查点只保留了当轮结果。条目差异和候选稿文字未保存。'));
+            if (page.attempts) rowBody.appendChild(node('p', 'presentation-master-outline-page-meta', `已记录 ${page.attempts} 次检查。`));
+            if (page.failures?.some(failure => failure.historical)) rowBody.appendChild(node('p', 'presentation-master-outline-page-meta', '此检查点只保留了当轮结果。条目差异和候选稿文字未保存。'));
             for (const failure of page.failures || []) {
-                row.appendChild(node('p', '', failure.message));
-                if (failure.missingTitle) row.appendChild(node('p', '', '预期标题　' + page.title));
-                for (const index of failure.missingValues || []) row.appendChild(node('p', '', '预期第 ' + index + ' 项　' + (page.points[index - 1] || '')));
+                rowBody.appendChild(node('p', 'presentation-master-outline-page-failure', failure.message));
+                if (failure.missingTitle) rowBody.appendChild(node('p', 'presentation-master-outline-page-expect', '预期标题：' + page.title));
+                for (const index of failure.missingValues || []) rowBody.appendChild(node('p', 'presentation-master-outline-page-expect', '预期第 ' + index + ' 项：' + (page.points[index - 1] || '')));
                 if (failure.actual) {
-                    const actual = node('ul', '');
+                    const actual = node('ul', 'presentation-master-outline-page-actual');
                     failure.actual.forEach(text => actual.appendChild(node('li', '', text)));
-                    row.append(node('p', '', '实际提取的可见文字'), actual);
-                } else if (/SOURCE_XML/u.test(failure.code || '')) row.appendChild(node('p', '', '无法读取实际文字。'));
+                    rowBody.append(node('p', 'presentation-master-outline-page-meta', '实际提取的可见文字'), actual);
+                } else if (/SOURCE_XML/u.test(failure.code || '')) rowBody.appendChild(node('p', 'presentation-master-outline-page-meta', '无法读取实际文字。'));
             }
             if (retry && page.canRetry) {
-                const button = node('button', 'btn-secondary', '重试第 ' + page.page + ' 页');
+                const button = node('button', 'btn-secondary presentation-master-outline-retry-btn', '重试第 ' + page.page + ' 页');
                 button.type = 'button';
                 button.addEventListener('click', () => retry(button, page.page));
-                row.appendChild(button);
+                rowBody.appendChild(button);
             }
-            list.appendChild(row);
+            if (!rowBody.children.length) {
+                rowBody.appendChild(node('p', 'presentation-master-outline-page-meta', status === 'passed' ? '本页已通过逐页检查。' : '暂无更多检查明细。'));
+            }
+            row.appendChild(rowBody);
+            body.appendChild(row);
         }
+        list.appendChild(body);
         panel.appendChild(list);
     }
 
@@ -217,10 +242,12 @@
     }
 
     function mountOutlineControls(panel, value, { openPages, openList, node, retry, openOutline }) {
-        mountOutlinePages(panel, value.outlinePages, { openPages, openList: openList || value.status === 'failed', node,
-            retry: value.recoverable && (value.outlinePlanId || value.error?.code === 'PPT_MASTER_PAGE_SOURCE_RETRIES_EXHAUSTED') ? retry : null });
+        mountOutlinePages(panel, value.outlinePages, {
+            openPages, openList: openList || value.status === 'failed', node,
+            retry: value.recoverable && (value.outlinePlanId || value.error?.code === 'PPT_MASTER_PAGE_SOURCE_RETRIES_EXHAUSTED') ? retry : null
+        });
         if (value.outlinePlanId && !['working', 'input_required'].includes(value.status)) {
-            const actions = node('div', 'presentation-master-task-actions');
+            const actions = node('div', 'presentation-master-task-actions presentation-master-outline-actions');
             const edit = node('button', 'btn-secondary', '查看或调整大纲');
             edit.type = 'button';
             edit.addEventListener('click', () => {
@@ -237,6 +264,8 @@
         }
     }
 
-    window.Pivot.exposeModule('apps.presentations.masterUsage', { timingLabel, formatMetrics, formatModelError, preparationDiagnostic,
-        observationStatus, contextLabel, citationDetailsOpen, mountCitationDetails, mountOutlineControls, mountHistory, mountTaskHeader });
+    window.Pivot.exposeModule('apps.presentations.masterUsage', {
+        timingLabel, formatMetrics, formatModelError, preparationDiagnostic,
+        observationStatus, contextLabel, citationDetailsOpen, mountCitationDetails, mountOutlineControls, mountHistory, mountTaskHeader
+    });
 })();

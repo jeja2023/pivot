@@ -1778,3 +1778,335 @@
     width: 100%;
     max-height: 76dvh;
 }
+
+/* 完整制作过程弹窗：诊断摘要卡片、待核对引文、逐页检查与产物操作区样式优化 */
+.presentation-master-diagnostics {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    padding: 10px 12px;
+    border-radius: var(--radius-sm, 6px);
+    border: 1px solid var(--border);
+    background: color-mix(in srgb, var(--bg-side) 65%, var(--surface));
+}
+
+.presentation-master-diagnostics .presentation-master-task-summary {
+    position: relative;
+    padding-left: 11px;
+    font-size: 0.76rem;
+    line-height: 1.5;
+    color: var(--text-muted);
+}
+
+.presentation-master-diagnostics .presentation-master-task-summary::before {
+    content: "";
+    position: absolute;
+    left: 0;
+    top: 0.58em;
+    width: 4px;
+    height: 4px;
+    border-radius: 50%;
+    background: color-mix(in srgb, var(--text-muted) 60%, transparent);
+}
+
+.presentation-master-citation-details {
+    border: 1px solid color-mix(in srgb, var(--warning) 34%, var(--border));
+    border-left: 3px solid var(--warning);
+    border-radius: var(--radius-sm, 6px);
+    background: color-mix(in srgb, var(--warning) 6%, var(--surface));
+    overflow: hidden;
+}
+
+.presentation-master-citation-details > summary {
+    padding: 9px 12px;
+    font-size: 0.79rem;
+    font-weight: 600;
+    color: var(--text-main);
+    cursor: pointer;
+    user-select: none;
+    line-height: 1.4;
+}
+
+.presentation-master-citation-details > summary:hover {
+    background: color-mix(in srgb, var(--warning) 10%, transparent);
+}
+
+.presentation-master-citation-details > p {
+    margin: 0;
+    padding: 7px 12px;
+    border-top: 1px solid color-mix(in srgb, var(--warning) 20%, var(--border));
+    font-size: 0.76rem;
+    line-height: 1.5;
+    color: var(--text-main);
+    background: color-mix(in srgb, var(--surface) 88%, var(--bg-side));
+}
+
+.presentation-master-outline-pages {
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+    background: color-mix(in srgb, var(--bg-side) 45%, var(--surface));
+    overflow: hidden;
+}
+
+.presentation-master-outline-pages-summary {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 10px 14px;
+    background: var(--surface);
+    color: var(--text-main);
+    font-size: 0.82rem;
+    font-weight: 600;
+    cursor: pointer;
+    list-style: none;
+    user-select: none;
+}
+
+.presentation-master-outline-pages-summary::-webkit-details-marker {
+    display: none;
+}
+
+.presentation-master-outline-pages-summary:hover {
+    background: color-mix(in srgb, var(--bg-side) 60%, var(--surface));
+}
+
+.presentation-master-outline-pages-title {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.presentation-master-outline-pages-title::before {
+    content: "";
+    width: 0;
+    height: 0;
+    border-left: 5px solid var(--text-muted);
+    border-top: 4px solid transparent;
+    border-bottom: 4px solid transparent;
+    transition: transform 0.16s ease;
+    flex-shrink: 0;
+}
+
+.presentation-master-outline-pages[open] > .presentation-master-outline-pages-summary .presentation-master-outline-pages-title::before {
+    transform: rotate(90deg);
+}
+
+.presentation-master-outline-pages-count {
+    display: inline-flex;
+    align-items: center;
+    height: 22px;
+    padding: 0 9px;
+    border-radius: 999px;
+    font-size: 0.72rem;
+    font-weight: 600;
+    background: var(--bg-side);
+    border: 1px solid var(--border);
+    color: var(--text-muted);
+    white-space: nowrap;
+}
+
+.presentation-master-outline-pages-count.is-all-passed {
+    background: color-mix(in srgb, var(--primary) 12%, transparent);
+    border-color: color-mix(in srgb, var(--primary) 30%, transparent);
+    color: var(--primary);
+}
+
+.presentation-master-outline-pages-list {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 10px 12px 12px;
+    border-top: 1px solid var(--border);
+}
+
+.presentation-master-outline-page {
+    border: 1px solid var(--border);
+    border-left: 3px solid color-mix(in srgb, var(--text-muted) 45%, var(--border));
+    border-radius: var(--radius-sm, 6px);
+    background: var(--surface);
+    overflow: hidden;
+}
+
+.presentation-master-outline-page[data-page-status="passed"] {
+    border-left-color: var(--primary);
+}
+
+.presentation-master-outline-page[data-page-status="needs_attention"] {
+    border-left-color: var(--danger);
+}
+
+.presentation-master-outline-page[data-page-status="checking"],
+.presentation-master-outline-page[data-page-status="written"] {
+    border-left-color: var(--warning);
+}
+
+.presentation-master-outline-page-summary {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 11px;
+    font-size: 0.78rem;
+    color: var(--text-main);
+    cursor: pointer;
+    list-style: none;
+    user-select: none;
+}
+
+.presentation-master-outline-page-summary::-webkit-details-marker {
+    display: none;
+}
+
+.presentation-master-outline-page-summary::before {
+    content: "";
+    width: 0;
+    height: 0;
+    border-left: 4px solid var(--text-muted);
+    border-top: 3.5px solid transparent;
+    border-bottom: 3.5px solid transparent;
+    transition: transform 0.16s ease;
+    flex-shrink: 0;
+}
+
+.presentation-master-outline-page[open] > .presentation-master-outline-page-summary::before {
+    transform: rotate(90deg);
+}
+
+.presentation-master-outline-page-summary:hover {
+    background: color-mix(in srgb, var(--bg-side) 55%, var(--surface));
+}
+
+.presentation-master-outline-page-num {
+    font-size: 0.72rem;
+    font-weight: 700;
+    color: var(--text-muted);
+    white-space: nowrap;
+    flex-shrink: 0;
+}
+
+.presentation-master-outline-page-title {
+    flex: 1 1 auto;
+    min-width: 0;
+    font-weight: 500;
+    color: var(--text-main);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.presentation-master-outline-page-badge {
+    display: inline-flex;
+    align-items: center;
+    height: 20px;
+    padding: 0 7px;
+    border-radius: 999px;
+    font-size: 0.69rem;
+    font-weight: 600;
+    white-space: nowrap;
+    flex-shrink: 0;
+    background: var(--bg-side);
+    color: var(--text-muted);
+}
+
+.presentation-master-outline-page-badge.is-passed {
+    background: color-mix(in srgb, var(--primary) 13%, transparent);
+    color: var(--primary);
+}
+
+.presentation-master-outline-page-badge.is-needs_attention {
+    background: color-mix(in srgb, var(--danger) 13%, transparent);
+    color: var(--danger);
+}
+
+.presentation-master-outline-page-badge.is-checking,
+.presentation-master-outline-page-badge.is-written {
+    background: color-mix(in srgb, var(--warning) 15%, transparent);
+    color: var(--warning);
+}
+
+.presentation-master-outline-page-body {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    padding: 9px 12px 10px 24px;
+    border-top: 1px solid color-mix(in srgb, var(--border) 75%, transparent);
+    background: color-mix(in srgb, var(--bg-side) 45%, var(--surface));
+}
+
+.presentation-master-outline-page-body p {
+    margin: 0;
+    font-size: 0.75rem;
+    line-height: 1.5;
+    overflow-wrap: anywhere;
+}
+
+.presentation-master-outline-page-issue {
+    color: var(--warning);
+}
+
+.presentation-master-outline-page-failure {
+    color: var(--danger);
+    font-weight: 500;
+}
+
+.presentation-master-outline-page-expect {
+    color: var(--text-main);
+}
+
+.presentation-master-outline-page-meta {
+    color: var(--text-muted);
+}
+
+.presentation-master-outline-page-actual {
+    margin: 2px 0 0;
+    padding-left: 18px;
+    font-size: 0.74rem;
+    line-height: 1.45;
+    color: var(--text-muted);
+}
+
+.presentation-master-outline-retry-btn {
+    align-self: flex-start;
+    margin-top: 4px;
+    height: 28px;
+    padding: 0 10px;
+    border-radius: 6px;
+    font-size: 0.73rem;
+}
+
+.presentation-master-template-note {
+    padding: 7px 10px;
+    border-radius: var(--radius-sm, 6px);
+    border: 1px dashed var(--border);
+    background: color-mix(in srgb, var(--bg-side) 55%, var(--surface));
+    font-size: 0.75rem;
+}
+
+.presentation-master-outline-actions {
+    padding-top: 2px;
+}
+
+.presentation-master-delivery-actions {
+    padding-top: 10px;
+    margin-top: 2px;
+    border-top: 1px solid var(--border);
+}
+
+.presentation-master-delivery-actions button,
+.presentation-master-outline-actions button {
+    height: 34px;
+    padding: 0 13px;
+    border-radius: 7px;
+    font-size: 0.78rem;
+    font-weight: 600;
+}
+
+@media (max-width: 600px) {
+    .presentation-master-outline-page-summary {
+        flex-wrap: wrap;
+    }
+
+    .presentation-master-outline-page-title {
+        white-space: normal;
+    }
+}

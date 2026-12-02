@@ -540,7 +540,7 @@
         await Promise.all([appModels?.refresh?.('presentations', 'presentation-create-model'), appModels?.refresh?.('presentations', 'presentation-ai-model')]);
     }
     function openCreateModal(templateId = DEFAULT_TEMPLATE_ID, note = '') { creation?.open({ templateId, note }); }
-    function openCreationMode(masterTemplateId = '') { creation?.open({ guided: true, masterTemplateId }); }
+    function openCreationMode() { creation?.open({ guided: true }); }
     function populateTemplateSelect(select, selected = '') {
         if (!select) return; window.Pivot.moduleApi('apps.presentations.catalog').populate(select, selected);
     }

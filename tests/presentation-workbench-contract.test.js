@@ -16,6 +16,7 @@ test('PPT 应用在应用中心、按需脚本和受控模块 API 之间完整�
     const editor = source('client/chat/apps-workbench-presentations.js');
     const generation = source('client/chat/apps-workbench-presentations-generation.js');
     const creation = source('client/chat/apps-workbench-presentation-creation.js');
+    const catalog = source('client/chat/apps-workbench-presentation-catalog.js');
     const master = source('client/chat/apps-workbench-presentation-master.js');
     const generationDrafts = source('server/services/presentations/presentation-generation-drafts.js');
     const presenter = source('client/chat/apps-workbench-presentations-presenter.js');
@@ -77,6 +78,8 @@ test('PPT 应用在应用中心、按需脚本和受控模块 API 之间完整�
     assert.match(editor, /apps-workbench-presentation-creation/);
     assert.match(creation, /确认大纲并开始制作/);
     assert.match(creation, /await helpers\.generateSlides\(review\.outline/);
+    assert.doesNotMatch(catalog, /按大纲制作/);
+    assert.match(catalog, /使用此制作模板/);
     assert.match(editor, /exposeModule\?\.\('apps\.presentations'/);
     assert.doesNotMatch(editor, /window\.Pivot\.legacy\.showPresentationsApp\s*=/);
 });

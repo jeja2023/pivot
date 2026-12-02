@@ -20,7 +20,7 @@
         return item;
     }
     function field(label, type, value = '', options = {}) {
-        const wrapper = node('label', 'presentation-native-field'), input = node(type === 'select' ? 'select' : type === 'textarea' ? 'textarea' : 'input', 'form-input');
+        const wrapper = node('label', type === 'checkbox' ? 'presentation-native-field is-checkbox' : 'presentation-native-field'), input = node(type === 'select' ? 'select' : type === 'textarea' ? 'textarea' : 'input', 'form-input');
         wrapper.append(node('span', '', label), input); input.setAttribute('aria-label', label);
         if (type === 'select') for (const [key, title] of Object.entries(options)) input.appendChild(new Option(title, key));
         else if (type === 'textarea') { input.rows = 2; input.maxLength = 12000; }
@@ -29,7 +29,12 @@
         return { wrapper, input };
     }
     const post = body => ({ method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
-    function showError(error) { byId('presentation-native-status')?.replaceChildren(node('p', '', error.message || '原稿操作失败，请刷新后重试。')); }
+    function showError(error) {
+        const panel = byId('presentation-native-status');
+        if (!panel) return;
+        panel.dataset.jobStatus = 'failed';
+        panel.replaceChildren(node('strong', 'presentation-native-status-badge', '操作异常'), node('p', 'presentation-native-status-text', error.message || '原稿操作失败，请刷新后重试。'));
+    }
     function svgIcon(paths, size = 18) {
         const el = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
         el.setAttribute('width', String(size)); el.setAttribute('height', String(size));
@@ -146,7 +151,9 @@
                 documentValue = null; job = null; selected = ''; readPatch = null; slideIndex = 0;
                 byId('presentation-native-upload').value = '';
                 byId('presentation-native-preview').removeAttribute('src');
-                byId('presentation-native-status').replaceChildren();
+                const statusEl = byId('presentation-native-status');
+                delete statusEl.dataset.jobStatus;
+                statusEl.replaceChildren();
                 byId('presentation-native-narration').replaceChildren();
                 const docSel = byId('presentation-native-documents');
                 if (docSel) docSel.value = '';
@@ -271,14 +278,18 @@
             const sequence = epoch, id = documentValue?.id, version = Number(versions.input.value);
             if (id && await discardAllowed() && current(sequence)) await loadDocument(id, version);
         });
-        const download = button('下载此版本PPTX', () => downloadPackage());
+        const download = button('下载此版本PPTX', () => downloadPackage(), true);
         const restore = button('恢复所选历史版本', async () => {
             if (documentValue.version === documentValue.currentVersion) throw new Error('当前已是最新版本。');
             await begin({ kind: 'restore', documentId: documentValue.id, baseVersion: documentValue.currentVersion, sourceVersion: documentValue.version, title: documentValue.title });
         });
         const video = button('离线导出MP4', () => byId('presentation-native-video').classList.toggle('hidden'));
         const revisePage = button('AI 修改本页文字', revisePageText); revisePage.id = 'presentation-native-revise-page';
-        top.append(slides.wrapper, versions.wrapper, download, revisePage, restore, video);
+        const topSelectors = node('div', 'presentation-native-toolbar-selectors');
+        topSelectors.append(slides.wrapper, versions.wrapper);
+        const topActions = node('div', 'presentation-native-toolbar-actions');
+        topActions.append(download, revisePage, restore, video);
+        top.append(topSelectors, topActions);
         const layout = node('div', 'presentation-native-layout'), stage = node('div', 'presentation-native-stage'), picture = node('img'); picture.id = 'presentation-native-preview'; picture.alt = '原稿页面的离线静态预览'; stage.appendChild(picture);
         const overlaySvg = document.createElementNS('http://www.w3.org/2000/svg', 'svg'); overlaySvg.id = 'presentation-native-selection'; overlaySvg.classList.add('presentation-native-selection'); stage.appendChild(overlaySvg);
         const aside = node('aside', 'presentation-native-properties'), objects = field('页面对象', 'select'); objects.input.id = 'presentation-native-object';
@@ -426,7 +437,11 @@
             if (busy && control.dataset.nativeBusy === undefined) { control.dataset.nativeBusy = control.disabled ? 'disabled' : 'enabled'; control.disabled = true; }
             else if (!busy && control.dataset.nativeBusy !== undefined) { control.disabled = control.dataset.nativeBusy === 'disabled'; delete control.dataset.nativeBusy; }
         }
-        panel.append(node('strong', '', { working: '正在处理', completed: '处理完成', failed: '处理未完成', cancelled: '已停止', expired: '任务已过期' }[job.status] || '原稿任务'), node('p', '', job.error?.message || job.progress?.message || '正在准备。'));
+        panel.dataset.jobStatus = job.status || '';
+        panel.append(
+            node('strong', 'presentation-native-status-badge', { working: '正在处理', completed: '处理完成', failed: '处理未完成', cancelled: '已停止', expired: '任务已过期' }[job.status] || '原稿任务'),
+            node('p', 'presentation-native-status-text', job.error?.message || job.progress?.message || '正在准备。')
+        );
         const jobId = job.id;
         if (job.status === 'working') panel.appendChild(button('停止任务', async () => {
             const sequence = ++epoch;

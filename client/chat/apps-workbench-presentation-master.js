@@ -616,8 +616,11 @@
         const head = usage.mountTaskHeader(panel, value, { node, svgIcon, errorText });
         const currentBudget = value.request?.tokenBudget;
         const budgetText = currentBudget === 0 ? '不限' : Number.isSafeInteger(currentBudget) ? `${currentBudget.toLocaleString('zh-CN')} 令牌` : '未记录';
-        if (!value.outlinePlanId) panel.appendChild(node('p', 'presentation-master-task-summary', `步骤 ${value.steps || 0}。已用约 ${Number(value.usedTokens || 0).toLocaleString('zh-CN')} 令牌。本任务累计预算 ${budgetText}。`));
-        diagnostics?.mountTaskDiagnostics(panel, value, node);
+        const diagBox = node('div', 'presentation-master-diagnostics');
+        panel.appendChild(diagBox);
+        if (!value.outlinePlanId) diagBox.appendChild(node('p', 'presentation-master-task-summary', `步骤 ${value.steps || 0}。已用约 ${Number(value.usedTokens || 0).toLocaleString('zh-CN')} 令牌。本任务累计预算 ${budgetText}。`));
+        diagnostics?.mountTaskDiagnostics(diagBox, value, node, panel);
+        if (!diagBox.children.length) diagBox.remove();
         usage?.mountCitationDetails(panel, value.draftCitationIssues, citationDetailsOpen, node);
         usage?.mountOutlineControls(panel, value, { openPages, openList, node,
             openOutline(id) {
@@ -821,11 +824,11 @@
             resumePanel.appendChild(resumeActions);
             panel.appendChild(resumePanel);
         }
-        const actionRow = node('div', 'presentation-master-task-actions');
+        const actionRow = node('div', 'presentation-master-task-actions presentation-master-delivery-actions');
         const templateApplication = value.result?.checks?.templateApplication;
         if (templateApplication?.styleReview === 'manual') {
             const detail = templateApplication.page ? `，对应第 ${templateApplication.page} 页「${templateApplication.visibleText}」` : '';
-            const note = node('p', 'presentation-master-task-summary', `已核对模板安装记录${detail}。风格规则需人工复核。`);
+            const note = node('p', 'presentation-master-task-summary presentation-master-template-note', `已核对模板安装记录${detail}。风格规则需人工复核。`);
             if (templateApplication.rule) note.title = templateApplication.rule;
             panel.appendChild(note);
         }
@@ -849,7 +852,8 @@
             }
         });
         for (const file of value.result?.files || []) {
-            const download = node('button', 'btn-secondary', file.format === 'pptx'
+            const isPrimaryPptx = file.format === 'pptx' && value.status === 'completed';
+            const download = node('button', isPrimaryPptx ? 'btn-primary' : 'btn-secondary', file.format === 'pptx'
                 ? (value.draftFirst ? '下载初稿（.pptx）' : '下载演示文件（.pptx）') : '下载完整项目源包'); download.type = 'button';
             download.addEventListener('click', async () => {
                 const sequence = epoch;

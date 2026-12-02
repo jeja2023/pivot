@@ -27,7 +27,7 @@
 
     function create(state, helpers) {
         let review = null;
-        let intelligent = false, preferredTemplate = '';
+        let intelligent = false;
         const production = window.Pivot.moduleApi('apps.presentations.outlineProduction')?.create(helpers.requestJson);
         byId('presentation-create-recent-plan')?.addEventListener('change', event => {
             if (event.target.value) reopenConfirmed(event.target.value).catch(error => helpers.toast(error.message, 'error'));
@@ -103,26 +103,40 @@
             titleField.appendChild(titleInput);
             host.appendChild(titleField);
 
+            const rows = outlineRows(outline);
+            const totalSlides = rows.length;
+            const layouts = helpers.templateById(review.request.templateId)?.definition?.layouts || [];
             let index = 0;
-            for (const row of outlineRows(outline)) {
+            for (const row of rows) {
                 index++;
                 const card = createNode('section', 'presentation-outline-review-slide');
                 const heading = createNode('div', 'presentation-outline-review-slide-head');
-                heading.append(createNode('strong', '', `第 ${index} 页`), createNode('span', '', row.section?.section || '未分组'));
+                const meta = createNode('div', 'presentation-outline-review-slide-meta');
+                meta.append(
+                    createNode('strong', 'presentation-outline-review-slide-index', `第 ${index} 页`),
+                    createNode('span', 'presentation-outline-review-slide-section', row.section?.section || '未分组')
+                );
+                const actions = createNode('div', 'presentation-outline-review-slide-actions');
+                if (review.intelligent) {
+                    for (const [offset, label] of [[-1, '上移'], [1, '下移']]) {
+                        const move = createNode('button', 'btn-secondary presentation-outline-review-action', label);
+                        move.type = 'button';
+                        move.disabled = (offset < 0 && index === 1) || (offset > 0 && index === totalSlides);
+                        move.setAttribute('aria-label', label + '第 ' + index + ' 页');
+                        move.addEventListener('click', () => moveSlide(row, offset));
+                        actions.appendChild(move);
+                    }
+                }
                 const remove = createNode('button', 'btn-secondary presentation-outline-review-remove', '删除本页');
                 remove.type = 'button';
                 remove.addEventListener('click', () => removeOutlineSlide(row.sectionIndex, row.slideIndex));
-                heading.appendChild(remove);
-                if (review.intelligent) {
-                    for (const [offset, label] of [[-1, '上移'], [1, '下移']]) {
-                        const move = createNode('button', 'btn-secondary presentation-outline-review-remove', label);
-                        move.type = 'button';
-                        move.setAttribute('aria-label', label + '第 ' + index + ' 页');
-                        move.addEventListener('click', () => moveSlide(row, offset));
-                        heading.appendChild(move);
-                    }
-                }
+                actions.appendChild(remove);
+                heading.append(meta, actions);
                 card.appendChild(heading);
+
+                const topRow = createNode('div', layouts.length ? 'presentation-outline-review-slide-row has-layout' : 'presentation-outline-review-slide-row');
+                const titleBox = createNode('div', 'presentation-outline-review-field');
+                titleBox.appendChild(createNode('span', 'presentation-outline-review-field-label', '页面标题'));
                 const title = createNode('input', 'form-input');
                 title.value = String(row.slide?.title || '');
                 title.maxLength = 300;
@@ -130,33 +144,13 @@
                 title.dataset.outlineSlideIndex = String(row.slideIndex);
                 title.dataset.outlineField = 'title';
                 title.setAttribute('aria-label', `第 ${index} 页标题`);
-                card.appendChild(title);
+                title.placeholder = '输入本页主标题';
+                titleBox.appendChild(title);
+                topRow.appendChild(titleBox);
 
-                const purpose = createNode('textarea', 'form-input');
-                purpose.rows = 2;
-                purpose.maxLength = 1000;
-                purpose.value = String(row.slide?.purpose || '');
-                purpose.dataset.outlineSectionIndex = String(row.sectionIndex);
-                purpose.dataset.outlineSlideIndex = String(row.slideIndex);
-                purpose.dataset.outlineField = 'purpose';
-                purpose.setAttribute('aria-label', `第 ${index} 页目的`);
-                purpose.placeholder = '本页目的（可选）';
-                card.appendChild(purpose);
-
-                const keyPoints = createNode('textarea', 'form-input');
-                keyPoints.rows = 3;
-                keyPoints.maxLength = 8000;
-                keyPoints.value = Array.isArray(row.slide?.keyPoints) ? row.slide.keyPoints.join('\n') : '';
-                keyPoints.dataset.outlineSectionIndex = String(row.sectionIndex);
-                keyPoints.dataset.outlineSlideIndex = String(row.slideIndex);
-                keyPoints.dataset.outlineField = 'keyPoints';
-                keyPoints.setAttribute('aria-label', `第 ${index} 页关键要点`);
-                keyPoints.placeholder = '每行一个关键要点';
-                card.appendChild(keyPoints);
-                const layouts = helpers.templateById(review.request.templateId)?.definition?.layouts || [];
                 if (layouts.length) {
                     const layoutLabel = createNode('label', 'presentation-outline-review-layout-field');
-                    layoutLabel.appendChild(createNode('span', '', '建议版式'));
+                    layoutLabel.appendChild(createNode('span', 'presentation-outline-review-field-label', '建议版式'));
                     const layout = createNode('select', 'form-input');
                     layout.dataset.outlineSectionIndex = String(row.sectionIndex);
                     layout.dataset.outlineSlideIndex = String(row.slideIndex);
@@ -170,8 +164,41 @@
                     });
                     layout.value = layouts.some(item => item.id === row.slide?.layoutHint) ? row.slide.layoutHint : layouts[0].id;
                     layoutLabel.appendChild(layout);
-                    card.appendChild(layoutLabel);
-                } else if (row.slide?.layoutHint) card.appendChild(createNode('small', 'presentation-outline-review-layout', `建议版式：${row.slide.layoutHint}`));
+                    topRow.appendChild(layoutLabel);
+                }
+                card.appendChild(topRow);
+
+                const purposeBox = createNode('div', 'presentation-outline-review-field');
+                purposeBox.appendChild(createNode('span', 'presentation-outline-review-field-label', '本页目的'));
+                const purpose = createNode('textarea', 'form-input presentation-outline-review-purpose');
+                purpose.rows = 2;
+                purpose.maxLength = 1000;
+                purpose.value = String(row.slide?.purpose || '');
+                purpose.dataset.outlineSectionIndex = String(row.sectionIndex);
+                purpose.dataset.outlineSlideIndex = String(row.slideIndex);
+                purpose.dataset.outlineField = 'purpose';
+                purpose.setAttribute('aria-label', `第 ${index} 页目的`);
+                purpose.placeholder = '本页目的（可选）';
+                purposeBox.appendChild(purpose);
+                card.appendChild(purposeBox);
+
+                const pointsBox = createNode('div', 'presentation-outline-review-field');
+                pointsBox.appendChild(createNode('span', 'presentation-outline-review-field-label', '关键要点'));
+                const keyPoints = createNode('textarea', 'form-input presentation-outline-review-points');
+                keyPoints.rows = 4;
+                keyPoints.maxLength = 8000;
+                keyPoints.value = Array.isArray(row.slide?.keyPoints) ? row.slide.keyPoints.join('\n') : '';
+                keyPoints.dataset.outlineSectionIndex = String(row.sectionIndex);
+                keyPoints.dataset.outlineSlideIndex = String(row.slideIndex);
+                keyPoints.dataset.outlineField = 'keyPoints';
+                keyPoints.setAttribute('aria-label', `第 ${index} 页关键要点`);
+                keyPoints.placeholder = '每行一个关键要点';
+                pointsBox.appendChild(keyPoints);
+                card.appendChild(pointsBox);
+
+                if (!layouts.length && row.slide?.layoutHint) {
+                    card.appendChild(createNode('small', 'presentation-outline-review-layout', `建议版式：${row.slide.layoutHint}`));
+                }
                 host.appendChild(card);
             }
             const add = createNode('button', 'btn-secondary presentation-outline-review-add', '新增页面');
@@ -279,7 +306,7 @@
                 byId('presentation-outline-title')?.focus();
                 if (guided) {
                     const current = review;
-                    await production.mount(preferredTemplate);
+                    await production.mount();
                     await previewEvidence(current, controller.signal);
                 } else production?.renderEvidence(null);
             } catch (error) {
@@ -435,9 +462,8 @@
             byId('presentation-create-topic')?.focus();
         }
 
-        function open({ templateId = helpers.defaultTemplateId(), note = '', guided = false, masterTemplateId = '' } = {}) {
+        function open({ templateId = helpers.defaultTemplateId(), note = '', guided = false } = {}) {
             intelligent = guided;
-            preferredTemplate = masterTemplateId;
             review = null;
             state.pendingCreate = null;
             helpers.populateTemplateSelect(byId('presentation-create-template'), templateId);

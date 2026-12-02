@@ -3310,10 +3310,480 @@ body.dark-mode .presentation-create-dialog-title-row .workspace-modal-close:hove
 .presentation-outline-review {
     display: grid;
     min-height: 0;
-    gap: 10px;
-    padding: 18px 22px;
+    gap: 14px;
+    padding: 18px 22px 22px;
     overflow-y: auto;
     background: var(--bg-side);
+}
+
+/* 确认演示大纲单页编辑卡片与证据核对区域样式优化 */
+.presentation-outline-review .presentation-outline-review-body {
+    display: grid;
+    gap: 12px;
+}
+
+.presentation-outline-review-title-field {
+    display: grid;
+    gap: 6px;
+    padding: 12px 14px;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    background: var(--surface);
+}
+
+.presentation-outline-review-title-field .modal-form-label {
+    font-size: 0.78rem;
+    font-weight: 600;
+    color: var(--text-main);
+}
+
+.presentation-outline-review .form-input {
+    margin: 0;
+    min-width: 0;
+    box-sizing: border-box;
+    font-size: 0.82rem;
+    line-height: 1.5;
+    border-radius: 8px;
+    background: var(--bg-main);
+    color: var(--text-main);
+    border-color: var(--border);
+}
+
+.presentation-outline-review input.form-input,
+.presentation-outline-review select.form-input {
+    height: 36px;
+    padding: 0 11px;
+}
+
+.presentation-outline-review textarea.form-input {
+    height: auto;
+    padding: 8px 11px;
+    resize: vertical;
+}
+
+.presentation-outline-review-slide {
+    display: grid;
+    gap: 10px;
+    padding: 14px 16px;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    background: var(--surface);
+    box-shadow: 0 1px 2px color-mix(in srgb, var(--text-main) 4%, transparent);
+}
+
+.presentation-outline-review-slide-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px 12px;
+    padding-bottom: 10px;
+    border-bottom: 1px solid color-mix(in srgb, var(--border) 75%, transparent);
+}
+
+.presentation-outline-review-slide-meta {
+    display: inline-flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    min-width: 0;
+}
+
+.presentation-outline-review-slide-index {
+    display: inline-flex;
+    align-items: center;
+    height: 24px;
+    padding: 0 9px;
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--primary) 12%, transparent);
+    color: var(--primary);
+    font-size: 0.76rem;
+    font-weight: 700;
+    white-space: nowrap;
+}
+
+.presentation-outline-review-slide-section {
+    display: inline-flex;
+    align-items: center;
+    height: 22px;
+    padding: 0 8px;
+    border-radius: 6px;
+    background: var(--bg-side);
+    border: 1px solid var(--border);
+    color: var(--text-muted);
+    font-size: 0.72rem;
+    font-weight: 500;
+}
+
+.presentation-outline-review-slide-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+}
+
+.presentation-outline-review-action,
+.presentation-outline-review-remove {
+    height: 28px;
+    padding: 0 10px;
+    border-radius: 6px;
+    font-size: 0.73rem;
+    font-weight: 600;
+    line-height: 1;
+}
+
+.presentation-outline-review-action:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+}
+
+.presentation-outline-review-remove:hover:not(:disabled) {
+    border-color: color-mix(in srgb, var(--danger) 45%, var(--border));
+    background: color-mix(in srgb, var(--danger) 8%, var(--surface));
+    color: var(--danger);
+}
+
+.presentation-outline-review-slide-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 10px 12px;
+    align-items: end;
+}
+
+.presentation-outline-review-slide-row.has-layout {
+    grid-template-columns: minmax(0, 1fr) 210px;
+}
+
+.presentation-outline-review-field,
+.presentation-outline-review-layout-field {
+    display: grid;
+    gap: 5px;
+    min-width: 0;
+}
+
+.presentation-outline-review-field-label {
+    font-size: 0.74rem;
+    font-weight: 600;
+    color: var(--text-muted);
+    line-height: 1.3;
+}
+
+.presentation-outline-review-purpose {
+    min-height: 54px;
+}
+
+.presentation-outline-review-points {
+    min-height: 94px;
+}
+
+.presentation-outline-review-add {
+    justify-self: start;
+    height: 34px;
+    padding: 0 14px;
+    border-radius: 8px;
+    font-size: 0.78rem;
+    font-weight: 600;
+}
+
+.presentation-create-form .presentation-outline-template-field {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 10px 14px;
+    padding: 12px 14px;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    background: var(--surface);
+}
+
+.presentation-create-form .presentation-outline-template-field .presentation-label-text {
+    font-size: 0.8rem;
+    font-weight: 600;
+    color: var(--text-main);
+    white-space: nowrap;
+}
+
+.presentation-create-form .presentation-outline-template-field select.form-input {
+    width: 280px;
+    max-width: 100%;
+}
+
+#presentation-outline-fill-btn {
+    justify-self: start;
+    height: 34px;
+    padding: 0 14px;
+    border-radius: 8px;
+    font-size: 0.78rem;
+    font-weight: 600;
+}
+
+.presentation-outline-evidence {
+    display: grid;
+    gap: 12px;
+}
+
+.presentation-outline-evidence-card {
+    display: grid;
+    gap: 10px;
+    padding: 14px 16px;
+    border-radius: 10px;
+    border: 1px solid var(--border);
+    background: var(--surface);
+}
+
+.presentation-outline-evidence-card.is-warning {
+    border-color: color-mix(in srgb, var(--warning) 36%, var(--border));
+    border-left: 3px solid var(--warning);
+    background: color-mix(in srgb, var(--warning) 5%, var(--surface));
+}
+
+.presentation-outline-evidence-card.is-ok {
+    border-color: color-mix(in srgb, var(--primary) 30%, var(--border));
+    border-left: 3px solid var(--primary);
+    background: color-mix(in srgb, var(--primary) 5%, var(--surface));
+}
+
+.presentation-outline-evidence-card.is-ok p {
+    margin: 0;
+    font-size: 0.8rem;
+    color: var(--text-main);
+    line-height: 1.5;
+}
+
+.presentation-outline-evidence-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+}
+
+.presentation-outline-evidence-title {
+    font-size: 0.86rem;
+    font-weight: 700;
+    color: var(--text-main);
+    line-height: 1.4;
+}
+
+.presentation-outline-evidence-badge {
+    display: inline-flex;
+    align-items: center;
+    height: 22px;
+    padding: 0 8px;
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--warning) 16%, transparent);
+    color: var(--warning);
+    font-size: 0.7rem;
+    font-weight: 700;
+    white-space: nowrap;
+}
+
+.presentation-outline-evidence-list {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    display: grid;
+    gap: 8px;
+    counter-reset: outline-evidence-item;
+}
+
+.presentation-outline-evidence-item {
+    display: grid;
+    gap: 5px;
+    padding: 10px 12px;
+    border-radius: 8px;
+    border: 1px solid color-mix(in srgb, var(--border) 85%, transparent);
+    background: var(--surface);
+    counter-increment: outline-evidence-item;
+}
+
+.presentation-outline-evidence-item-top {
+    display: flex;
+    align-items: baseline;
+    flex-wrap: wrap;
+    gap: 6px 8px;
+}
+
+.presentation-outline-evidence-loc {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 1px 7px;
+    border-radius: 5px;
+    background: color-mix(in srgb, var(--warning) 12%, var(--bg-side));
+    color: var(--text-main);
+    font-size: 0.72rem;
+    font-weight: 600;
+    white-space: nowrap;
+}
+
+.presentation-outline-evidence-loc::before {
+    content: counter(outline-evidence-item) ".";
+    color: var(--warning);
+    font-weight: 700;
+}
+
+.presentation-outline-evidence-claim {
+    font-size: 0.8rem;
+    font-weight: 600;
+    color: var(--text-main);
+    line-height: 1.45;
+    overflow-wrap: anywhere;
+}
+
+.presentation-outline-evidence-reason {
+    margin: 0;
+    font-size: 0.76rem;
+    color: var(--text-muted);
+    line-height: 1.45;
+    overflow-wrap: anywhere;
+}
+
+.presentation-outline-evidence-replacement {
+    margin: 2px 0 0;
+    padding: 5px 9px;
+    border-radius: 6px;
+    background: var(--bg-side);
+    display: flex;
+    align-items: baseline;
+    flex-wrap: wrap;
+    gap: 4px 8px;
+    font-size: 0.75rem;
+    line-height: 1.45;
+}
+
+.presentation-outline-evidence-replacement-label {
+    color: var(--text-muted);
+    font-weight: 600;
+    white-space: nowrap;
+}
+
+.presentation-outline-evidence-replacement-value {
+    color: var(--text-main);
+    font-weight: 500;
+    overflow-wrap: anywhere;
+}
+
+.presentation-create-form .presentation-outline-evidence-confirm {
+    display: inline-flex;
+    flex-direction: row;
+    align-items: center;
+    gap: 8px;
+    width: fit-content;
+    padding: 8px 12px;
+    border-radius: 8px;
+    border: 1px solid color-mix(in srgb, var(--warning) 34%, var(--border));
+    background: var(--surface);
+    color: var(--text-main);
+    font-size: 0.8rem;
+    font-weight: 600;
+    cursor: pointer;
+    user-select: none;
+}
+
+.presentation-create-form .presentation-outline-evidence-confirm input[type="checkbox"] {
+    width: 15px;
+    height: 15px;
+    margin: 0;
+    accent-color: var(--primary);
+    cursor: pointer;
+    flex-shrink: 0;
+}
+
+.presentation-outline-evidence-matched {
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    background: var(--surface);
+    overflow: hidden;
+}
+
+.presentation-outline-evidence-matched-summary {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 10px 14px;
+    font-size: 0.8rem;
+    font-weight: 600;
+    color: var(--text-main);
+    cursor: pointer;
+    list-style: none;
+    user-select: none;
+}
+
+.presentation-outline-evidence-matched-summary::-webkit-details-marker {
+    display: none;
+}
+
+.presentation-outline-evidence-matched-summary>span:first-child {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+}
+
+.presentation-outline-evidence-matched-summary>span:first-child::before {
+    content: "";
+    width: 0;
+    height: 0;
+    border-left: 5px solid var(--text-muted);
+    border-top: 4px solid transparent;
+    border-bottom: 4px solid transparent;
+    transition: transform 0.16s ease;
+    flex-shrink: 0;
+}
+
+.presentation-outline-evidence-matched[open]>.presentation-outline-evidence-matched-summary>span:first-child::before {
+    transform: rotate(90deg);
+}
+
+.presentation-outline-evidence-matched-summary:hover {
+    background: color-mix(in srgb, var(--bg-side) 65%, var(--surface));
+}
+
+.presentation-outline-evidence-matched-count {
+    padding: 1px 8px;
+    border-radius: 999px;
+    background: var(--bg-side);
+    border: 1px solid var(--border);
+    color: var(--text-muted);
+    font-size: 0.72rem;
+    font-weight: 600;
+}
+
+.presentation-outline-evidence-matched-list {
+    margin: 0;
+    padding: 10px 14px 12px 30px;
+    border-top: 1px solid var(--border);
+    background: color-mix(in srgb, var(--bg-side) 45%, var(--surface));
+    display: grid;
+    gap: 6px;
+    font-size: 0.76rem;
+    color: var(--text-muted);
+    line-height: 1.5;
+}
+
+.presentation-outline-supplement-field {
+    display: grid;
+    gap: 6px;
+    padding: 12px 14px;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    background: var(--surface);
+}
+
+.presentation-outline-supplement-textarea {
+    min-height: 78px;
+}
+
+@media (max-width: 760px) {
+    .presentation-outline-review {
+        padding: 14px;
+    }
+
+    .presentation-outline-review-slide-row.has-layout,
+    .presentation-outline-template-field {
+        grid-template-columns: minmax(0, 1fr);
+    }
 }
 
 .presentation-outline-markdown {
@@ -5060,12 +5530,157 @@ body.dark-mode .presentation-story-item-title,
     overflow: auto;
 }
 
+/* 原稿编辑器已载入文稿时收敛顶部提示条并优化工具栏与属性栏布局 */
+.presentation-native-dialog.has-document .presentation-native-body-wrap {
+    padding: 14px 20px 18px;
+    gap: 10px;
+}
+
+.presentation-native-dialog.has-document .presentation-native-banner {
+    display: none;
+}
+
+#presentation-native-status {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px 10px;
+    padding: 9px 12px;
+    border-radius: 8px;
+    border: 1px solid var(--border);
+    background: var(--bg-side);
+}
+
+#presentation-native-status:empty {
+    display: none;
+}
+
+.presentation-native-status-badge {
+    display: inline-flex;
+    align-items: center;
+    height: 22px;
+    padding: 0 8px;
+    border-radius: 999px;
+    font-size: 0.72rem;
+    font-weight: 700;
+    white-space: nowrap;
+    background: color-mix(in srgb, var(--text-muted) 14%, transparent);
+    color: var(--text-main);
+}
+
+#presentation-native-status[data-job-status="completed"] .presentation-native-status-badge {
+    background: color-mix(in srgb, var(--primary) 14%, transparent);
+    color: var(--primary);
+}
+
+#presentation-native-status[data-job-status="working"] .presentation-native-status-badge {
+    background: color-mix(in srgb, var(--primary) 14%, transparent);
+    color: var(--primary);
+}
+
+#presentation-native-status[data-job-status="failed"] .presentation-native-status-badge {
+    background: color-mix(in srgb, var(--danger) 14%, transparent);
+    color: var(--danger);
+}
+
+#presentation-native-status[data-job-status="failed"] {
+    border-color: color-mix(in srgb, var(--danger) 30%, var(--border));
+    background: color-mix(in srgb, var(--danger) 5%, var(--surface));
+}
+
+.presentation-native-status-text {
+    margin: 0;
+    flex: 1 1 200px;
+    min-width: 0;
+    font-size: 0.78rem;
+    color: var(--text-muted);
+    line-height: 1.45;
+    overflow-wrap: anywhere;
+}
+
+#presentation-native-status button {
+    height: 30px;
+    padding: 0 10px;
+    border-radius: 6px;
+    font-size: 0.74rem;
+    font-weight: 600;
+    margin-left: auto;
+}
+
 .presentation-native-toolbar {
     display: flex;
     flex-wrap: wrap;
-    align-items: end;
-    gap: 10px;
-    margin-bottom: 12px;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px 14px;
+    padding: 10px 12px;
+    margin-bottom: 10px;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    background: var(--bg-side);
+}
+
+.presentation-native-toolbar-selectors {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 12px;
+    min-width: 0;
+}
+
+.presentation-native-toolbar-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+}
+
+.presentation-native-toolbar .presentation-native-field {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    min-width: 0;
+}
+
+.presentation-native-toolbar .presentation-native-field>span {
+    font-size: 0.76rem;
+    font-weight: 600;
+    color: var(--text-muted);
+    white-space: nowrap;
+}
+
+.presentation-native-toolbar .presentation-native-field .form-input {
+    width: auto;
+    min-width: 96px;
+    height: 34px;
+    margin: 0;
+    padding: 0 28px 0 10px;
+    border-radius: 7px;
+    font-size: 0.8rem;
+}
+
+.presentation-native-toolbar button {
+    height: 34px;
+    padding: 0 12px;
+    border-radius: 7px;
+    font-size: 0.77rem;
+    font-weight: 600;
+    white-space: nowrap;
+}
+
+#presentation-native-notice {
+    display: block;
+    margin: 0 0 12px;
+    padding: 8px 12px;
+    border: 1px solid var(--border);
+    border-left: 3px solid var(--primary);
+    border-radius: 8px;
+    background: color-mix(in srgb, var(--primary) 5%, var(--bg-side));
+    color: var(--text-muted);
+    font-size: 0.75rem;
+    line-height: 1.5;
+    text-align: left;
 }
 
 .presentation-native-field {
@@ -5074,14 +5689,39 @@ body.dark-mode .presentation-story-item-title,
     min-width: 0;
 }
 
+.presentation-native-field>span {
+    font-size: 0.76rem;
+    font-weight: 600;
+    color: var(--text-main);
+}
+
+.presentation-native-field.is-checkbox {
+    display: inline-flex;
+    flex-direction: row-reverse;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 8px;
+    cursor: pointer;
+}
+
+.presentation-native-field.is-checkbox .form-input {
+    width: 15px;
+    height: 15px;
+    margin: 0;
+    accent-color: var(--primary);
+    flex-shrink: 0;
+}
+
 .presentation-native-field .form-input {
     width: 100%;
     min-width: 0;
+    box-sizing: border-box;
+    margin: 0;
 }
 
 .presentation-native-layout {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) minmax(260px, 340px);
+    grid-template-columns: minmax(0, 1fr) minmax(276px, 340px);
     gap: 16px;
     align-items: start;
 }
@@ -5091,6 +5731,10 @@ body.dark-mode .presentation-story-item-title,
     width: 100%;
     min-width: 0;
     border: 1px solid var(--border);
+    border-radius: 10px;
+    overflow: hidden;
+    background: var(--surface);
+    box-shadow: 0 4px 16px color-mix(in srgb, var(--text-main) 7%, transparent);
 }
 
 .presentation-native-stage>img {
@@ -5124,9 +5768,52 @@ body.dark-mode .presentation-story-item-title,
 }
 
 .presentation-native-properties {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
     min-width: 0;
-    max-height: 65vh;
+    max-height: 66vh;
+    padding: 14px;
     overflow: auto;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    background: var(--surface);
+    box-sizing: border-box;
+}
+
+.presentation-native-properties select.form-input,
+.presentation-native-properties input.form-input:not([type="checkbox"]) {
+    height: 36px;
+    padding: 0 10px;
+    border-radius: 7px;
+    font-size: 0.8rem;
+}
+
+.presentation-native-properties textarea.form-input {
+    min-height: 76px;
+    padding: 8px 10px;
+    border-radius: 7px;
+    font-size: 0.8rem;
+    line-height: 1.5;
+}
+
+#presentation-native-properties .presentation-empty-note {
+    margin: 0;
+    padding: 14px 12px;
+    border: 1px dashed var(--border);
+    border-radius: 8px;
+    background: var(--bg-side);
+    color: var(--text-muted);
+    font-size: 0.76rem;
+    line-height: 1.5;
+}
+
+#presentation-native-save {
+    width: 100%;
+    height: 36px;
+    border-radius: 8px;
+    font-size: 0.8rem;
+    font-weight: 600;
 }
 
 .presentation-native-section {
@@ -5138,6 +5825,9 @@ body.dark-mode .presentation-story-item-title,
 .presentation-native-section>summary {
     cursor: pointer;
     margin-bottom: 10px;
+    font-size: 0.78rem;
+    font-weight: 600;
+    color: var(--text-main);
 }
 
 .presentation-native-section .presentation-native-field {
@@ -5152,14 +5842,24 @@ body.dark-mode .presentation-story-item-title,
 
 .presentation-native-video {
     margin-top: 16px;
-    padding-top: 12px;
-    border-top: 1px solid var(--border);
+    padding: 14px 16px;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    background: var(--bg-side);
+    display: grid;
+    gap: 10px;
+}
+
+.presentation-native-video h4 {
+    margin: 0;
+    font-size: 0.9rem;
+    color: var(--text-main);
 }
 
 #presentation-native-narration {
     display: grid;
     gap: 10px;
-    margin: 10px 0;
+    margin: 4px 0;
 }
 
 @media (max-width: 760px) {
@@ -5175,11 +5875,38 @@ body.dark-mode .presentation-story-item-title,
         max-height: none;
     }
 
+    .presentation-native-toolbar {
+        align-items: stretch;
+        padding: 10px;
+    }
+
+    .presentation-native-toolbar-selectors,
+    .presentation-native-toolbar-actions {
+        width: 100%;
+    }
+
+    .presentation-native-toolbar .presentation-native-field {
+        flex: 1 1 120px;
+    }
+
+    .presentation-native-toolbar .presentation-native-field .form-input {
+        flex: 1 1 auto;
+        min-width: 0;
+    }
+
     .presentation-native-toolbar>* {
         max-width: 100%;
     }
 
     .presentation-native-dialog {
         width: 96vw;
+    }
+
+    .presentation-native-dialog.has-document .presentation-native-body-wrap {
+        padding: 12px;
+    }
+
+    .presentation-native-fields {
+        grid-template-columns: minmax(0, 1fr);
     }
 }

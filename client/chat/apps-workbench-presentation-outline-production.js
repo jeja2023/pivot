@@ -28,33 +28,65 @@
             host.classList.toggle('hidden', !result);
             if (!result) return;
             if (result.issues.length) {
-                host.append(node('strong', `${new Set(result.issues.map(item => item.page)).size} 处页面位置有 ${result.issues.length} 项证据待核对`));
-                const list = document.createElement('ol');
+                const card = Object.assign(document.createElement('div'), { className: 'presentation-outline-evidence-card is-warning' });
+                const head = Object.assign(document.createElement('div'), { className: 'presentation-outline-evidence-head' });
+                const title = Object.assign(node('strong', `${new Set(result.issues.map(item => item.page)).size} 处页面位置有 ${result.issues.length} 项证据待核对`), { className: 'presentation-outline-evidence-title' });
+                const badge = Object.assign(node('span', '待核对'), { className: 'presentation-outline-evidence-badge' });
+                head.append(title, badge);
+                const list = Object.assign(document.createElement('ol'), { className: 'presentation-outline-evidence-list' });
                 for (const issue of result.issues) {
                     const location = issue.page ? '第 ' + issue.page + ' 页' : '文稿名称';
                     const field = issue.field === 'title' ? '标题' : issue.field === 'visual' ? '版式' : '第 ' + issue.field.split('-')[1] + ' 项正文';
-                    const row = node('li', `${location} ${field}　${issue.text}。 ${issue.reason}`);
-                    row.appendChild(node('p', (issue.field === 'visual' ? '初稿处理方式　' : '初稿拟显示　') + issue.replacement));
+                    const row = Object.assign(document.createElement('li'), { className: 'presentation-outline-evidence-item' });
+                    const itemTop = Object.assign(document.createElement('div'), { className: 'presentation-outline-evidence-item-top' });
+                    itemTop.append(
+                        Object.assign(node('span', `${location} · ${field}`), { className: 'presentation-outline-evidence-loc' }),
+                        Object.assign(node('span', issue.text), { className: 'presentation-outline-evidence-claim' })
+                    );
+                    const reason = Object.assign(node('p', issue.reason), { className: 'presentation-outline-evidence-reason' });
+                    const replacement = Object.assign(document.createElement('p'), { className: 'presentation-outline-evidence-replacement' });
+                    replacement.append(
+                        Object.assign(node('span', issue.field === 'visual' ? '初稿处理方式' : '初稿拟显示'), { className: 'presentation-outline-evidence-replacement-label' }),
+                        Object.assign(node('span', issue.replacement), { className: 'presentation-outline-evidence-replacement-value' })
+                    );
+                    row.append(itemTop, reason, replacement);
                     list.appendChild(row);
                 }
                 const placeholder = document.createElement('input');
                 placeholder.id = 'presentation-outline-accept-placeholders';
                 placeholder.type = 'checkbox';
-                const label = document.createElement('label');
-                label.append(placeholder, document.createTextNode(' 按上述处理方式制作初稿'));
-                host.append(list, label);
-        } else host.append(node('p', result.evidence.length ? '当前大纲中的业务数字已有匹配材料。' : '当前大纲没有需要核对的业务数字。'));
+                const label = Object.assign(document.createElement('label'), { className: 'presentation-outline-evidence-confirm' });
+                label.append(placeholder, node('span', '按上述处理方式制作初稿'));
+                card.append(head, list, label);
+                host.appendChild(card);
+            } else {
+                const ok = Object.assign(document.createElement('div'), { className: 'presentation-outline-evidence-card is-ok' });
+                ok.appendChild(node('p', result.evidence.length ? '当前大纲中的业务数字已有匹配材料。' : '当前大纲没有需要核对的业务数字。'));
+                host.appendChild(ok);
+            }
             if (result.evidence.length) {
-                const details = document.createElement('details');
-                details.appendChild(node('summary', '查看已匹配的材料原文'));
-                const list = document.createElement('ul');
+                const details = Object.assign(document.createElement('details'), { className: 'presentation-outline-evidence-matched' });
+                const summary = Object.assign(document.createElement('summary'), { className: 'presentation-outline-evidence-matched-summary' });
+                summary.append(
+                    node('span', '查看已匹配的材料原文'),
+                    Object.assign(node('span', `共 ${result.evidence.length} 条`), { className: 'presentation-outline-evidence-matched-count' })
+                );
+                details.appendChild(summary);
+                const list = Object.assign(document.createElement('ul'), { className: 'presentation-outline-evidence-matched-list' });
                 result.evidence.forEach(item => list.appendChild(node('li', `${item.page ? '第 ' + item.page + ' 页' : '文稿名称'} · ${item.title} · 第 ${item.line} 行 · ${item.quote}`)));
                 details.appendChild(list);
                 host.appendChild(details);
             }
-            const label = Object.assign(node('label', '补充核对材料'), { className: 'presentation-create-label' });
-            const source = Object.assign(document.createElement('textarea'), { id: 'presentation-outline-supplement', className: 'form-input', rows: 2, maxLength: 12000 });
-            label.appendChild(source);
+            const label = Object.assign(document.createElement('label'), { className: 'presentation-create-label presentation-outline-supplement-field' });
+            const labelText = Object.assign(node('span', '补充核对材料'), { className: 'presentation-label-text' });
+            const source = Object.assign(document.createElement('textarea'), {
+                id: 'presentation-outline-supplement',
+                className: 'form-input presentation-outline-supplement-textarea',
+                rows: 3,
+                maxLength: 12000,
+                placeholder: '可补充粘贴包含对应数字、单位和统计口径的原始材料，便于生成前重新核对。'
+            });
+            label.append(labelText, source);
             host.append(label);
         }
         async function selected() {
