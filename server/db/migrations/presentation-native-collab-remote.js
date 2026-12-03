@@ -63,11 +63,27 @@ const indexes = [
     'CREATE INDEX IF NOT EXISTS idx_presentation_native_remote_owner ON presentation_native_remote_sessions(tenant_id, owner_user_id, status, expires_at DESC)'
 ];
 
+const tableNames = [
+    'presentation_native_collaborators',
+    'presentation_native_comments',
+    'presentation_native_presence',
+    'presentation_native_remote_sessions'
+];
+
+async function attachCommonRecoveryTriggers(client) {
+    for (const table of tableNames) {
+        await client.query(`DROP TRIGGER IF EXISTS pivot_common_recovery_write ON "${table}";
+            CREATE TRIGGER pivot_common_recovery_write BEFORE INSERT OR UPDATE OR DELETE OR TRUNCATE ON "${table}"
+            FOR EACH STATEMENT EXECUTE FUNCTION pivot_common_recovery_write_barrier()`);
+    }
+}
+
 module.exports = [{
     id: '202612030001_presentation_native_collab_remote',
-    description: '新增原生 PPTX 原稿协作者、评论批注、在线状态与远程投屏会话表。',
+    description: '新增原生 PPTX 原稿协作者、评论批注、在线状态与远程投屏会话表并补齐共同恢复保护。',
     async upPg(client) {
         for (const statement of [...tables, ...indexes]) await client.query(statement);
+        await attachCommonRecoveryTriggers(client);
     },
     async checkPg(client) {
         const result = await client.query(`SELECT to_regclass(format('%I.presentation_native_collaborators', current_schema())) IS NOT NULL
@@ -83,6 +99,12 @@ module.exports = [{
             DROP TABLE IF EXISTS presentation_native_comments;
             DROP TABLE IF EXISTS presentation_native_collaborators;
         `);
+    }
+}, {
+    id: '202612030002_common_recovery_presentation_native_collab',
+    description: '为已执行 202612030001 的实例补齐原生 PPTX 协作与远程投屏表共同恢复写入保护触发器。',
+    async upPg(client) {
+        await attachCommonRecoveryTriggers(client);
     }
 }];
 module.exports.tables = tables;

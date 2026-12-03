@@ -180,7 +180,7 @@
         byId('presentation-native-preview').removeAttribute('src');
         byId('presentation-native-status').replaceChildren();
         delete byId('presentation-native-status').dataset.jobStatus;
-        byId('presentation-native-narration').replaceChildren();
+        byId('presentation-native-narration')?.replaceChildren();
         if (restoreFocus) {
             const trigger = returnFocus;
             const focusEntry = () => {
@@ -585,7 +585,7 @@
         returnFocus = options.trigger || document.activeElement;
         sourceActions = options;
         revisionModelId = source?.modelId || '';
-        byId('presentation-native-revise-page').classList.toggle('hidden', !revisionModelId);
+        byId('presentation-native-revise-page')?.classList.toggle('hidden', !revisionModelId);
         const sequence = ++epoch, modal = byId('presentation-native-modal');
         if (modal.dataset.owner !== actor()) {
             documentValue = null; job = null; selected = ''; readPatch = null; slideIndex = 0;
@@ -600,8 +600,10 @@
         byId('presentation-native-title').textContent = source?.title || '打开 PPTX';
         byId('presentation-native-back').textContent = !editor ? '关闭' : presentationState.active ? '返回演示文稿' : '返回文稿库';
         byId('presentation-native-back').focus();
-        byId('presentation-native-history').hidden = !options.history;
-        byId('presentation-native-delivered').hidden = !options.preview;
+        const historyBtn = byId('presentation-native-history');
+        if (historyBtn) historyBtn.hidden = !options.history;
+        const deliveredBtn = byId('presentation-native-delivered');
+        if (deliveredBtn) deliveredBtn.hidden = !options.preview;
         closePickerModal();
         restoreEntryToBody();
         byId('presentation-native-dialog')?.classList.remove('has-document');
