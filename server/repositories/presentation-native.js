@@ -10,22 +10,59 @@ const json = value => typeof value === 'string' ? JSON.parse(value || '{}') : va
 const invalid = (message, code = 'PRESENTATION_NATIVE_CONFLICT', status = 409) => Object.assign(new Error(message), { code, status, statusCode: status, expose: true });
 
 async function list(user, tenantId) {
-    return query('SELECT id,title,current_version,created_at,updated_at FROM presentation_native_documents WHERE tenant_id=? AND owner_user_id=? AND deleted_at IS NULL ORDER BY updated_at DESC LIMIT 100', [tenantId, user.id]);
+    return query(`SELECT d.id,d.title,d.current_version,d.created_at,d.updated_at,(d.owner_user_id=?) AS is_owner,COALESCE(pc.role,'') AS collaborator_role
+        FROM presentation_native_documents d
+        LEFT JOIN presentation_native_collaborators pc ON pc.document_id=d.id AND pc.user_id=?
+        WHERE d.tenant_id=? AND d.deleted_at IS NULL AND (d.owner_user_id=? OR pc.user_id IS NOT NULL)
+        ORDER BY d.updated_at DESC LIMIT 100`, [user.id, user.id, tenantId, user.id]);
+}
+async function listSharedForLibrary(user, tenantId, options = {}) {
+    const conditions = ['d.tenant_id=?', 'd.deleted_at IS NULL', 'd.owner_user_id<>?'];
+    const params = [user.id, tenantId, user.id];
+    if (options.search) {
+        const escaped = String(options.search).replace(/[\\%_]/g, char => '\\' + char);
+        conditions.push('d.title ILIKE ?');
+        params.push('%' + escaped + '%');
+    }
+    if (options.createdBy) {
+        const escaped = String(options.createdBy).replace(/[\\%_]/g, char => '\\' + char);
+        conditions.push("(owner.username ILIKE ? OR COALESCE(owner.nickname,'') ILIKE ?)");
+        params.push('%' + escaped + '%', '%' + escaped + '%');
+    }
+    if (options.updatedFrom) { conditions.push('d.updated_at >= ?::date'); params.push(options.updatedFrom); }
+    if (options.updatedTo) { conditions.push("d.updated_at < (?::date + INTERVAL '1 day')"); params.push(options.updatedTo); }
+    const limit = Math.max(1, Math.min(Number(options.limit) || 50, 100));
+    return query(`SELECT d.id,d.title,d.current_version,d.updated_at,pc.role AS collaborator_role,owner.username,owner.nickname
+        FROM presentation_native_documents d
+        JOIN presentation_native_collaborators pc ON pc.document_id=d.id AND pc.user_id=?
+        LEFT JOIN users owner ON owner.id=d.owner_user_id
+        WHERE ${conditions.join(' AND ')}
+        ORDER BY d.updated_at DESC LIMIT ?`, [...params, limit]);
 }
 async function read(user, tenantId, id, version = null) {
-    const row = await queryOne(`SELECT d.*,v.version,v.package_ref,v.package_digest,v.manifest_json,v.job_id FROM presentation_native_documents d
+    const row = await queryOne(`SELECT d.*,v.version,v.package_ref,v.package_digest,v.manifest_json,v.job_id,
+            (d.owner_user_id=?) AS is_owner,
+            COALESCE((SELECT pc.role FROM presentation_native_collaborators pc WHERE pc.document_id=d.id AND pc.user_id=? LIMIT 1),'') AS collaborator_role
+        FROM presentation_native_documents d
         JOIN presentation_native_versions v ON v.document_id=d.id AND v.version=COALESCE(?::int,d.current_version)
-        WHERE d.id=? AND d.tenant_id=? AND d.owner_user_id=? AND d.deleted_at IS NULL`, [version, id, tenantId, user.id]);
+        WHERE d.id=? AND d.tenant_id=? AND d.deleted_at IS NULL
+          AND (d.owner_user_id=? OR EXISTS (SELECT 1 FROM presentation_native_collaborators pc WHERE pc.document_id=d.id AND pc.user_id=?))`, [user.id, user.id, version, id, tenantId, user.id, user.id]);
     return row ? { ...row, manifest_json: json(row.manifest_json) } : null;
 }
 async function header(user, tenantId, id, version = null) {
-    return queryOne(`SELECT d.id,d.current_version,d.tenant_id,d.title,v.version,v.package_ref,v.package_digest FROM presentation_native_documents d
+    return queryOne(`SELECT d.id,d.owner_user_id,d.current_version,d.tenant_id,d.title,v.version,v.package_ref,v.package_digest,
+            (d.owner_user_id=?) AS is_owner,
+            COALESCE((SELECT pc.role FROM presentation_native_collaborators pc WHERE pc.document_id=d.id AND pc.user_id=? LIMIT 1),'') AS collaborator_role
+        FROM presentation_native_documents d
         JOIN presentation_native_versions v ON v.document_id=d.id AND v.version=COALESCE(?::int,d.current_version)
-        WHERE d.id=? AND d.tenant_id=? AND d.owner_user_id=? AND d.deleted_at IS NULL`, [version, id, tenantId, user.id]);
+        WHERE d.id=? AND d.tenant_id=? AND d.deleted_at IS NULL
+          AND (d.owner_user_id=? OR EXISTS (SELECT 1 FROM presentation_native_collaborators pc WHERE pc.document_id=d.id AND pc.user_id=?))`, [user.id, user.id, version, id, tenantId, user.id, user.id]);
 }
 async function versions(user, tenantId, id) {
     return query(`SELECT v.version,v.package_digest,v.created_at FROM presentation_native_versions v JOIN presentation_native_documents d ON d.id=v.document_id
-        WHERE d.id=? AND d.tenant_id=? AND d.owner_user_id=? AND d.deleted_at IS NULL ORDER BY v.version DESC LIMIT 100`, [id, tenantId, user.id]);
+        WHERE d.id=? AND d.tenant_id=? AND d.deleted_at IS NULL
+          AND (d.owner_user_id=? OR EXISTS (SELECT 1 FROM presentation_native_collaborators pc WHERE pc.document_id=d.id AND pc.user_id=?))
+        ORDER BY v.version DESC LIMIT 100`, [id, tenantId, user.id, user.id]);
 }
 async function readJob(user, id) {
     const row = await queryOne('SELECT * FROM tool_tasks WHERE id=? AND user_id=? AND tool_name=?', [id, user.id, TOOL]);
@@ -78,7 +115,10 @@ async function commit(user, tenantId, id, lease, request, output, executor = nul
         if (request.kind === 'import') {
             await client.execute('INSERT INTO presentation_native_documents(id,tenant_id,owner_user_id,title) VALUES(?,?,?,?)', [request.documentId, tenantId, user.id, request.title]);
         } else {
-            const current = await client.queryOne('SELECT current_version FROM presentation_native_documents WHERE id=? AND tenant_id=? AND owner_user_id=? AND deleted_at IS NULL FOR UPDATE', [request.documentId, tenantId, user.id]);
+            const current = await client.queryOne(`SELECT d.current_version FROM presentation_native_documents d
+                WHERE d.id=? AND d.tenant_id=? AND d.deleted_at IS NULL
+                  AND (d.owner_user_id=? OR EXISTS (SELECT 1 FROM presentation_native_collaborators pc WHERE pc.document_id=d.id AND pc.user_id=? AND pc.role='editor'))
+                FOR UPDATE OF d`, [request.documentId, tenantId, user.id, user.id]);
             if (!current || Number(current.current_version) !== request.baseVersion) throw invalid('文稿已有新版本，请刷新后核对修改，不会覆盖其他窗口的保存结果。');
             version = request.baseVersion + 1;
             await client.execute('UPDATE presentation_native_documents SET current_version=?,updated_at=NOW() WHERE id=?', [version, request.documentId]);
@@ -114,4 +154,4 @@ async function withExecution(user, id, lease, commitResult) {
     });
 }
 
-module.exports = { TOOL, list, read, header, versions, readJob, latestJob, findImportedRendition, admit, claim, checkpoint, release, resume, commit, remove, cleanupCandidates, withExecution, withWorkspaceCleanup };
+module.exports = { TOOL, list, listSharedForLibrary, read, header, versions, readJob, latestJob, findImportedRendition, admit, claim, checkpoint, release, resume, commit, remove, cleanupCandidates, withExecution, withWorkspaceCleanup };

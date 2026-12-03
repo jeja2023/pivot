@@ -1,11 +1,22 @@
 (function () {
     if (window.Pivot?.moduleApi?.('apps.presentations.collab')?.ready) return;
 
-    const API = '/api/apps/presentations';
+    const DEFAULT_API = '/api/apps/presentations';
+    const DEFAULT_TARGETS = {
+        apiBase: DEFAULT_API,
+        presenceBarId: 'presentation-presence-bar',
+        commentsListId: 'presentation-comments-list',
+        commentsBadgeId: 'presentation-comments-badge',
+        commentInputId: 'presentation-comment-input',
+        commentFormId: 'presentation-comment-form',
+        filterSlideId: 'presentation-comments-filter-slide',
+        filterAllId: 'presentation-comments-filter-all'
+    };
     const state = {
         presenceTimer: null,
         activePresentationId: '',
         activeSlideIdProvider: null,
+        targets: { ...DEFAULT_TARGETS },
         presences: [],
         comments: [],
         commentsFilter: 'slide',
@@ -15,6 +26,10 @@
         selectedBatchUnits: new Set(),
         candidates: { units: [], users: [] }
     };
+    const apiBase = () => state.targets.apiBase || DEFAULT_API;
+    function configureTarget(options = {}) {
+        state.targets = { ...DEFAULT_TARGETS, ...(options || {}) };
+    }
 
     const byId = id => document.getElementById(id);
 
@@ -22,8 +37,12 @@
         if (typeof showToast === 'function') showToast(message, type);
     }
 
+    function fetchApi(url, options) {
+        return typeof apiFetch === 'function' ? apiFetch(url, options) : window.fetch(url, options);
+    }
+
     async function requestJson(url, options = {}) {
-        const res = await apiFetch(url, options);
+        const res = await fetchApi(url, options);
         const data = await res.clone().json().catch(() => ({}));
         if (!res.ok) throw new Error(data?.error?.message || data?.error || data?.message || `请求失败（${res.status}）`);
         return data;
@@ -42,8 +61,9 @@
     // ==========================================
     // 1. Presence (在线状态与心跳)
     // ==========================================
-    function startPresenceHeartbeat(presentationId, slideIdProvider) {
+    function startPresenceHeartbeat(presentationId, slideIdProvider, options = null) {
         stopPresenceHeartbeat();
+        configureTarget(options || DEFAULT_TARGETS);
         state.activePresentationId = String(presentationId || '').trim();
         state.activeSlideIdProvider = typeof slideIdProvider === 'function' ? slideIdProvider : () => '';
         if (!state.activePresentationId) return;
@@ -56,10 +76,11 @@
 
     async function sendPresenceHeartbeat() {
         if (!state.activePresentationId) return;
-        if (!window.Pivot.moduleApi('apps.presentations.realtime').isVisible?.()) return;
+        const realtime = window.Pivot?.moduleApi?.('apps.presentations.realtime');
+        if (realtime?.isVisible && !realtime.isVisible()) return;
         try {
             const currentSlideId = state.activeSlideIdProvider ? state.activeSlideIdProvider() : '';
-            const data = await requestJson(`${API}/${encodeURIComponent(state.activePresentationId)}/presence`, jsonOptions({
+            const data = await requestJson(`${apiBase()}/${encodeURIComponent(state.activePresentationId)}/presence`, jsonOptions({
                 activeSlideId: currentSlideId || '',
                 slideId: currentSlideId || ''
             }));
@@ -75,15 +96,16 @@
             state.presenceTimer = null;
         }
         if (state.activePresentationId) {
-            apiFetch(`${API}/${encodeURIComponent(state.activePresentationId)}/presence`, { method: 'DELETE' }).catch(() => {});
+            fetchApi(`${apiBase()}/${encodeURIComponent(state.activePresentationId)}/presence`, { method: 'DELETE' }).catch(() => {});
             state.activePresentationId = '';
         }
         state.presences = [];
         renderPresenceBar();
+        configureTarget(DEFAULT_TARGETS);
     }
 
     function renderPresenceBar() {
-        const bar = byId('presentation-presence-bar');
+        const bar = byId(state.targets.presenceBarId);
         if (!bar) return;
         bar.replaceChildren();
         if (!state.presences.length) return;
@@ -117,18 +139,18 @@
         if (!pId) return;
         const request = state.commentsRequest = (state.commentsRequest || 0) + 1;
         try {
-            const data = await requestJson(`${API}/${encodeURIComponent(pId)}/comments`);
+            const data = await requestJson(`${apiBase()}/${encodeURIComponent(pId)}/comments`);
             if (String(state.activePresentationId) !== String(pId) || state.commentsRequest !== request) return;
             state.comments = Array.isArray(data.comments) ? data.comments : [];
             updateCommentsBadge();
             renderComments();
         } catch (err) {
-            console.warn('Failed to load comments', err);
+            console.warn('加载演示文稿评论失败', err);
         }
     }
 
     function updateCommentsBadge() {
-        const badge = byId('presentation-comments-badge');
+        const badge = byId(state.targets.commentsBadgeId);
         if (!badge) return;
         const unresolved = state.comments.filter(c => c.status !== 'resolved' && !c.resolved).length;
         badge.textContent = unresolved > 0 ? String(unresolved) : '';
@@ -137,13 +159,13 @@
 
     function setCommentsFilter(mode) {
         state.commentsFilter = mode === 'all' ? 'all' : 'slide';
-        byId('presentation-comments-filter-slide')?.classList.toggle('is-active', state.commentsFilter === 'slide');
-        byId('presentation-comments-filter-all')?.classList.toggle('is-active', state.commentsFilter === 'all');
+        byId(state.targets.filterSlideId)?.classList.toggle('is-active', state.commentsFilter === 'slide');
+        byId(state.targets.filterAllId)?.classList.toggle('is-active', state.commentsFilter === 'all');
         renderComments();
     }
 
     function renderComments() {
-        const list = byId('presentation-comments-list');
+        const list = byId(state.targets.commentsListId);
         if (!list) return;
         list.replaceChildren();
         const currentSlideId = state.activeSlideIdProvider ? state.activeSlideIdProvider() : '';
@@ -286,13 +308,13 @@
     async function submitComment(content, parentId = null) {
         if (!state.activePresentationId || !content || !content.trim()) return;
         const currentSlideId = state.activeSlideIdProvider ? state.activeSlideIdProvider() : null;
-        await requestJson(`${API}/${encodeURIComponent(state.activePresentationId)}/comments`, jsonOptions({
+        await requestJson(`${apiBase()}/${encodeURIComponent(state.activePresentationId)}/comments`, jsonOptions({
             slideId: currentSlideId || null,
             content: content.trim(),
             parentId: parentId ? Number(parentId) : null
         }));
         state.activeReplyId = null;
-        const input = byId('presentation-comment-input');
+        const input = byId(state.targets.commentInputId);
         if (input && !parentId) input.value = '';
         await loadComments();
         toast(parentId ? '回复已发表。' : '评论已发表。');
@@ -300,7 +322,7 @@
 
     async function resolveComment(commentId) {
         if (!state.activePresentationId || !commentId) return;
-        await requestJson(`${API}/${encodeURIComponent(state.activePresentationId)}/comments/${encodeURIComponent(commentId)}/resolve`, jsonOptions({}));
+        await requestJson(`${apiBase()}/${encodeURIComponent(state.activePresentationId)}/comments/${encodeURIComponent(commentId)}/resolve`, jsonOptions({}));
         await loadComments();
         toast('评论状态已更新。');
     }
@@ -309,7 +331,7 @@
         if (!state.activePresentationId || !commentId) return;
         const accepted = await window.Pivot?.legacy?.showConfirm?.('删除评论', '确定要删除这条评论吗？');
         if (!accepted) return;
-        await requestJson(`${API}/${encodeURIComponent(state.activePresentationId)}/comments/${encodeURIComponent(commentId)}`, {
+        await requestJson(`${apiBase()}/${encodeURIComponent(state.activePresentationId)}/comments/${encodeURIComponent(commentId)}`, {
             method: 'DELETE'
         });
         await loadComments();
@@ -405,7 +427,7 @@
     async function loadCollaboratorCandidates() {
         if (!state.activePresentationId) return;
         try {
-            const data = await requestJson(`${API}/${encodeURIComponent(state.activePresentationId)}/collaborator-candidates`);
+            const data = await requestJson(`${apiBase()}/${encodeURIComponent(state.activePresentationId)}/collaborator-candidates`);
             state.candidates = {
                 units: Array.isArray(data.units) ? data.units : [],
                 users: Array.isArray(data.users) ? data.users : []
@@ -547,14 +569,14 @@
         const role = byId('presentation-collab-batch-role')?.value || 'editor';
         const roleNames = { editor: '编辑者', commenter: '评论者', viewer: '查看者' };
         try {
-            const data = await requestJson(`${API}/${encodeURIComponent(state.activePresentationId)}/collaborators`, jsonOptions({
+            const data = await requestJson(`${apiBase()}/${encodeURIComponent(state.activePresentationId)}/collaborators`, jsonOptions({
                 units,
                 role
             }));
             if (state.selectedBatchUnits instanceof Set) state.selectedBatchUnits.clear();
             renderCandidateControls();
             await loadCollaborators();
-            toast(`已成功为单位「${units.join('、')}」的 ${data.collaborator?.count || data.count || ''} 位成员添加「${roleNames[role] || role}」权限。`);
+            toast(`已成功为单位「${units.join('、')}」的 ${data.collaborator?.addedCount || data.collaborator?.count || data.count || ''} 位成员添加「${roleNames[role] || role}」权限。`);
         } catch (err) {
             toast(err?.message || '批量授权失败，请重试。', 'error');
         }
@@ -562,7 +584,7 @@
 
     async function loadCollaborators() {
         if (!state.activePresentationId) return;
-        const data = await requestJson(`${API}/${encodeURIComponent(state.activePresentationId)}/collaborators`);
+        const data = await requestJson(`${apiBase()}/${encodeURIComponent(state.activePresentationId)}/collaborators`);
         state.owner = data.owner || null;
         state.collaborators = Array.isArray(data.collaborators) ? data.collaborators : [];
         renderCollaborators();
@@ -673,7 +695,7 @@
 
     async function addCollaborator(username, role) {
         if (!state.activePresentationId || !username || !username.trim()) return;
-        await requestJson(`${API}/${encodeURIComponent(state.activePresentationId)}/collaborators`, jsonOptions({
+        await requestJson(`${apiBase()}/${encodeURIComponent(state.activePresentationId)}/collaborators`, jsonOptions({
             username: username.trim(),
             role: role || 'editor'
         }));
@@ -685,7 +707,7 @@
 
     async function removeCollaborator(userId) {
         if (!state.activePresentationId || !userId) return;
-        await requestJson(`${API}/${encodeURIComponent(state.activePresentationId)}/collaborators/${encodeURIComponent(userId)}`, {
+        await requestJson(`${apiBase()}/${encodeURIComponent(state.activePresentationId)}/collaborators/${encodeURIComponent(userId)}`, {
             method: 'DELETE'
         });
         await loadCollaborators();
@@ -716,8 +738,8 @@
         }
         const removeCollab = event.target.closest('[data-collab-remove-user]');
         if (removeCollab) { removeCollaborator(removeCollab.dataset.collabRemoveUser).catch(error => toast(error.message, 'error')); return true; }
-        if (event.target.closest('#presentation-comments-filter-slide')) { setCommentsFilter('slide'); return true; }
-        if (event.target.closest('#presentation-comments-filter-all')) { setCommentsFilter('all'); return true; }
+        if (event.target.closest('#' + state.targets.filterSlideId)) { setCommentsFilter('slide'); return true; }
+        if (event.target.closest('#' + state.targets.filterAllId)) { setCommentsFilter('all'); return true; }
         const commentAction = event.target.closest('[data-comment-action]');
         if (commentAction) {
             const { commentAction: action, commentId } = commentAction.dataset;
@@ -737,9 +759,9 @@
     }
 
     function handleCollabSubmit(event) {
-        if (event.target?.id === 'presentation-comment-form') {
+        if (event.target?.id === state.targets.commentFormId) {
             event.preventDefault();
-            submitComment(byId('presentation-comment-input')?.value).catch(error => toast(error.message, 'error'));
+            submitComment(byId(state.targets.commentInputId)?.value).catch(error => toast(error.message, 'error'));
             return true;
         }
         if (event.target?.id === 'presentation-collab-form') {

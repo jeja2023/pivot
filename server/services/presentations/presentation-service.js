@@ -242,10 +242,15 @@ async function listPresentations(user, options = {}) {
     `, [user.id, user.id, user.id, ...params, limit]);
     const presentations = rows.map(row => toPublicPresentation(row));
     if (options.includeMasterDrafts !== true) return presentations;
-    const drafts = await require('./master/tasks').listDrafts(user, {
-        search, templateId, status, tag, createdBy, updatedFrom, updatedTo, favorite: favoriteOnly, limit
-    });
-    return [...presentations, ...drafts].sort((a, b) => Number(b.favorite || false) - Number(a.favorite || false)
+    const [drafts, sharedNative] = await Promise.all([
+        require('./master/tasks').listDrafts(user, {
+            search, templateId, status, tag, createdBy, updatedFrom, updatedTo, favorite: favoriteOnly, limit
+        }),
+        require('./native/documents').listSharedForLibrary(user, {
+            search, templateId, status, tag, createdBy, updatedFrom, updatedTo, favorite: favoriteOnly, limit
+        })
+    ]);
+    return [...presentations, ...drafts, ...sharedNative].sort((a, b) => Number(b.favorite || false) - Number(a.favorite || false)
         || Date.parse(b.updatedAt) - Date.parse(a.updatedAt)).slice(0, limit);
 }
 

@@ -1,10 +1,44 @@
 (function () {
     'use strict';
     const API = '/api/apps/presentations/native';
-    let revisionModelId = '', returnFocus = null, sourceActions = null;
+    let revisionModelId = '', returnFocus = null, sourceActions = null, presenterCtrl = null;
     let bound = false, helpers, presentationState, documentValue = null, slideIndex = 0, selected = '', readPatch = null, job = null, epoch = 0, cachedDocuments = [];
     const byId = id => document.getElementById(id);
     const actor = () => String(window.Pivot.legacy?.currentUser?.id || '');
+    const collabApi = () => window.Pivot?.moduleApi?.('apps.presentations.collab') || null;
+    const NATIVE_COLLAB_TARGETS = {
+        apiBase: API + '/documents',
+        presenceBarId: 'presentation-native-presence-bar',
+        commentsListId: 'presentation-native-comments-list',
+        commentsBadgeId: 'presentation-native-comments-badge',
+        commentInputId: 'presentation-native-comment-input',
+        commentFormId: 'presentation-native-comment-form',
+        filterSlideId: 'presentation-native-comments-filter-slide',
+        filterAllId: 'presentation-native-comments-filter-all'
+    };
+    const canEditDoc = () => Boolean(documentValue && (documentValue.isOwner !== false || documentValue.collaboratorRole === 'editor'));
+    const canCommentDoc = () => Boolean(documentValue && (documentValue.isOwner !== false || ['editor', 'commenter'].includes(documentValue.collaboratorRole)));
+    const notify = (message, type = 'success') => {
+        if (typeof helpers?.toast === 'function') helpers.toast(message, type);
+        else if (typeof showToast === 'function') showToast(message, type);
+    };
+    function closeDropdowns(except = null) {
+        byId('presentation-native-modal')?.querySelectorAll('details.presentation-dropdown[open]').forEach(menu => {
+            if (menu !== except) menu.open = false;
+        });
+    }
+    async function runSafe(action) {
+        const sequence = epoch;
+        try { await action(); } catch (error) { if (current(sequence)) showError(error); }
+    }
+    async function ensurePresenterModule() {
+        if (!window.Pivot?.moduleApi?.('apps.presentations.nativePresenter')?.buildHeaderActions && typeof window.Pivot?.loadScriptOnce === 'function') {
+            await window.Pivot.loadScriptOnce('/chat/apps-workbench-presentation-native-presenter.js');
+        }
+        const mod = window.Pivot?.moduleApi?.('apps.presentations.nativePresenter');
+        if (!presenterCtrl && mod?.create && helpers) presenterCtrl = mod.create({ requestJson: helpers.requestJson, toast: notify });
+        return mod || null;
+    }
     function current(sequence) {
         const modal = byId('presentation-native-modal');
         return sequence === epoch && modal?.dataset.owner === actor() && !modal.classList.contains('hidden');
@@ -105,21 +139,24 @@
 
         const rowBottom = node('div', 'presentation-native-doc-card-bottom');
         const timeText = node('span', 'presentation-native-doc-time', `更新时间：${formatDocTime(doc.updated_at || doc.created_at) || '近期'}`);
-        const deleteBtn = node('button', 'presentation-native-danger-link-btn', '归档移除');
-        deleteBtn.type = 'button';
-        deleteBtn.title = '从已有原稿列表中归档移除此文稿';
-        deleteBtn.addEventListener('click', async () => {
-            const title = doc.title || '此原稿';
-            if (!await window.Pivot.legacy.showConfirm?.('确认归档原稿', `确定从已有原稿列表中归档移除《${title}》吗？`)) return;
-            const sequence = epoch;
-            try {
-                await helpers.requestJson(API + '/documents/' + encodeURIComponent(doc.id), { method: 'DELETE' });
-                if (current(sequence)) await library(sequence);
-            } catch (e) {
-                showError(e);
-            }
-        });
-        rowBottom.append(timeText, deleteBtn);
+        rowBottom.append(timeText);
+        if (doc.is_owner !== false) {
+            const deleteBtn = node('button', 'presentation-native-danger-link-btn', '归档移除');
+            deleteBtn.type = 'button';
+            deleteBtn.title = '从已有原稿列表中归档移除此文稿';
+            deleteBtn.addEventListener('click', async () => {
+                const title = doc.title || '此原稿';
+                if (!await window.Pivot.legacy.showConfirm?.('确认归档原稿', `确定从已有原稿列表中归档移除《${title}》吗？`)) return;
+                const sequence = epoch;
+                try {
+                    await helpers.requestJson(API + '/documents/' + encodeURIComponent(doc.id), { method: 'DELETE' });
+                    if (current(sequence)) await library(sequence);
+                } catch (e) {
+                    showError(e);
+                }
+            });
+            rowBottom.append(deleteBtn);
+        }
         card.append(rowTop, rowBottom);
         preview.appendChild(card);
     }
@@ -129,6 +166,9 @@
         if (!view || view.classList.contains('hidden')) return true;
         if (view.dataset.owner === actor() && (!await discardAllowed() || !current(sequence))) return false;
         closePickerModal();
+        closeDropdowns();
+        presenterCtrl?.reset();
+        collabApi()?.stopPresenceHeartbeat?.();
         view.classList.add('hidden');
         const editor = byId('presentation-editor');
         editor?.classList.remove('is-native-presentation');
@@ -166,37 +206,51 @@
         const title = node('h3', 'presentation-native-title', '打开 PPTX'); title.id = 'presentation-native-title';
         const closeBtn = button('返回文稿库', () => close()); closeBtn.id = 'presentation-native-back';
         const headMeta = node('span', 'presentation-save-state presentation-native-head-meta hidden'); headMeta.id = 'presentation-native-head-meta';
-        titleGroup.append(closeBtn, title, headMeta);
+        const presenceBar = node('div', 'presentation-presence-bar'); presenceBar.id = 'presentation-native-presence-bar'; presenceBar.setAttribute('aria-label', '在线协作者');
+        titleGroup.append(closeBtn, title, headMeta, presenceBar);
         const headerActions = node('div', 'presentation-editor-actions presentation-native-head-actions');
-        const history = button('制作记录', () => sourceActions?.history?.(history)); history.id = 'presentation-native-history'; history.hidden = true;
-        const preview = button('查看交付稿', () => sourceActions?.preview?.(preview)); preview.id = 'presentation-native-delivered'; preview.hidden = true;
-        const choose = button('打开其他 PPTX', async () => {
-            await openPickerModal(choose);
-        }); choose.id = 'presentation-native-choose'; choose.classList.add('presentation-native-doc-action');
-
-        const revisePage = button('AI 修改本页文字', revisePageText);
-        revisePage.id = 'presentation-native-revise-page';
-        revisePage.classList.add('presentation-native-doc-action');
-
-        const restore = button('恢复所选历史版本', async () => {
-            if (documentValue.version === documentValue.currentVersion) throw new Error('当前已是最新版本。');
-            await begin({ kind: 'restore', documentId: documentValue.id, baseVersion: documentValue.currentVersion, sourceVersion: documentValue.version, title: documentValue.title });
-        });
-        restore.id = 'presentation-native-restore-btn';
-        restore.classList.add('presentation-native-doc-action');
-
-        const video = button('离线导出MP4', () => {
-            const videoPanel = byId('presentation-native-video');
-            setInspectorTab(videoPanel?.classList.contains('hidden') ? 'video' : 'properties');
-        });
-        video.id = 'presentation-native-video-btn';
-        video.classList.add('presentation-native-doc-action');
-
-        const download = button('下载此版本 PPTX', () => downloadPackage(), true);
-        download.id = 'presentation-native-download-btn';
-        download.classList.add('presentation-native-doc-action');
-
-        headerActions.append(history, preview, choose, revisePage, restore, video, download);
+        const presenterMod = window.Pivot?.moduleApi?.('apps.presentations.nativePresenter');
+        if (presenterMod?.buildHeaderActions) {
+            headerActions.append(...presenterMod.buildHeaderActions({
+                svgIcon, closeDropdowns, runSafe,
+                actions: {
+                    openCollaborators: () => {
+                        if (!documentValue?.id) return;
+                        const collab = collabApi();
+                        if (!collab?.openCollaboratorsModal) throw new Error('协作模块尚未加载，请刷新页面后重试。');
+                        collab.openCollaboratorsModal();
+                    },
+                    syncLatest: syncLatestVersion,
+                    openComments: () => setInspectorTab('comments'),
+                    openPresenter: () => {
+                        if (!documentValue?.manifest?.slides?.length) return;
+                        presenterCtrl?.openPresenter(documentValue, slideIndex, nextIndex => {
+                            if (!documentValue || nextIndex === slideIndex || dirty()) return;
+                            slideIndex = nextIndex;
+                            const slideSelect = byId('presentation-native-slide');
+                            if (slideSelect) slideSelect.value = String(nextIndex);
+                            selected = '';
+                            renderSlide();
+                        });
+                    },
+                    startRemote: () => presenterCtrl?.startRemote(documentValue, slideIndex),
+                    stopRemote: () => presenterCtrl?.stopRemote(),
+                    history: trigger => sourceActions?.history?.(trigger),
+                    preview: trigger => sourceActions?.preview?.(trigger),
+                    revisePage: revisePageText,
+                    restore: async () => {
+                        if (documentValue.version === documentValue.currentVersion) throw new Error('当前已是最新版本。');
+                        await begin({ kind: 'restore', documentId: documentValue.id, baseVersion: documentValue.currentVersion, sourceVersion: documentValue.version, title: documentValue.title });
+                    },
+                    choose: trigger => openPickerModal(trigger),
+                    download: () => downloadPackage(),
+                    video: () => {
+                        const videoPanel = byId('presentation-native-video');
+                        setInspectorTab(videoPanel?.classList.contains('hidden') ? 'video' : 'properties');
+                    }
+                }
+            }));
+        }
         head.append(titleGroup, headerActions);
 
         const body = node('div', 'workspace-modal-body presentation-native-body-wrap');
@@ -352,10 +406,14 @@
         const inspector = node('aside', 'presentation-inspector presentation-native-inspector');
         const inspectorTabs = node('div', 'presentation-inspector-tabs'); inspectorTabs.setAttribute('role', 'tablist');
         const propTab = node('button', 'is-active', '属性'); propTab.type = 'button'; propTab.dataset.nativeInspectorTab = 'properties'; propTab.setAttribute('role', 'tab'); propTab.setAttribute('aria-selected', 'true');
+        const commentsTab = node('button', '', '评论'); commentsTab.type = 'button'; commentsTab.dataset.nativeInspectorTab = 'comments'; commentsTab.setAttribute('role', 'tab'); commentsTab.setAttribute('aria-selected', 'false');
+        const commentsBadge = node('span', 'presentation-comments-badge hidden'); commentsBadge.id = 'presentation-native-comments-badge';
+        commentsTab.appendChild(commentsBadge);
         const videoTab = node('button', '', '离线视频'); videoTab.type = 'button'; videoTab.dataset.nativeInspectorTab = 'video'; videoTab.setAttribute('role', 'tab'); videoTab.setAttribute('aria-selected', 'false');
         propTab.addEventListener('click', () => setInspectorTab('properties'));
+        commentsTab.addEventListener('click', () => setInspectorTab('comments'));
         videoTab.addEventListener('click', () => setInspectorTab('video'));
-        inspectorTabs.append(propTab, videoTab);
+        inspectorTabs.append(propTab, commentsTab, videoTab);
 
         const aside = node('div', 'presentation-inspector-panel presentation-native-properties'); aside.id = 'presentation-native-properties-panel';
         const objects = field('页面对象', 'select'); objects.input.id = 'presentation-native-object';
@@ -364,7 +422,8 @@
         const save = button('保存对象修改', saveObject, true); save.id = 'presentation-native-save';
         aside.append(objects.wrapper, properties, save);
 
-        inspector.append(inspectorTabs, aside, createVideo());
+        inspector.append(inspectorTabs, aside, presenterMod?.buildCommentsPanel ? presenterMod.buildCommentsPanel() : node('div', 'hidden'),
+            presenterMod?.buildVideoPanel ? presenterMod.buildVideoPanel({ field, button, startVideo }) : node('div', 'hidden'));
         editor.append(rail, stageWrap, inspector);
         body.appendChild(editor);
 
@@ -372,6 +431,12 @@
         overlay.appendChild(modal);
         (byId('presentation-editor') || document.body).appendChild(overlay);
         ensurePickerModal();
+        overlay.addEventListener('click', event => {
+            if (!event.target.closest('details.presentation-dropdown')) closeDropdowns();
+            collabApi()?.handleCollabClick?.(event);
+        });
+        overlay.addEventListener('submit', event => { collabApi()?.handleCollabSubmit?.(event); });
+        overlay.addEventListener('keydown', event => { if (event.key === 'Escape') closeDropdowns(); });
     }
     let pickerReturnFocus = null;
     function ensurePickerModal() {
@@ -440,14 +505,16 @@
         await loadEntry(sequence, { resume: false });
     }
     function setInspectorTab(name = 'properties') {
-        const isVideo = name === 'video';
-        byId('presentation-native-properties-panel')?.classList.toggle('hidden', isVideo);
-        byId('presentation-native-video')?.classList.toggle('hidden', !isVideo);
+        const activeTab = ['properties', 'comments', 'video'].includes(name) ? name : 'properties';
+        byId('presentation-native-properties-panel')?.classList.toggle('hidden', activeTab !== 'properties');
+        byId('presentation-native-comments-panel')?.classList.toggle('hidden', activeTab !== 'comments');
+        byId('presentation-native-video')?.classList.toggle('hidden', activeTab !== 'video');
         byId('presentation-native-modal')?.querySelectorAll('[data-native-inspector-tab]').forEach(tab => {
-            const active = tab.dataset.nativeInspectorTab === (isVideo ? 'video' : 'properties');
+            const active = tab.dataset.nativeInspectorTab === activeTab;
             tab.classList.toggle('is-active', active);
             tab.setAttribute('aria-selected', active ? 'true' : 'false');
         });
+        if (activeTab === 'comments' && documentValue?.id) collabApi()?.loadComments?.(documentValue.id);
     }
     function applyStageZoom() {
         const stage = byId('presentation-native-stage');
@@ -479,29 +546,6 @@
         const prevW = parseFloat(stage.style.width) || stage.offsetWidth;
         if (Math.abs(nextW - prevW) > 2 || !stage.style.width) stage.style.width = `${nextW}px`;
     }
-    function createVideo() {
-        const panel = node('section', 'presentation-inspector-panel presentation-native-video hidden'); panel.id = 'presentation-native-video'; panel.appendChild(node('h4', '', '页面视频'));
-        panel.appendChild(node('p', 'presentation-empty-note', '使用离线静态页面、所选转场和旁白生成 MP4。原生对象动画、嵌入视频播放与交互链接不包含在此模式中；原稿 PPTX 保留这些内容。'));
-        const grid = node('div', 'presentation-native-fields');
-        for (const [id, label, type, value, options] of [
-            ['duration', '每页基础停留秒数', 'number', 5], ['resolution', '清晰度', 'select', '720p', { '720p': '高清 720p', '1080p': '全高清 1080p' }],
-            ['fps', '帧率', 'select', 24, { 24: '24 帧', 30: '30 帧' }], ['transition', '页面转场', 'select', 'fade', { fade: '淡入淡出', none: '直接切页' }]
-        ]) { const control = field(label, type, value, options); control.input.id = 'presentation-native-video-' + id; grid.appendChild(control.wrapper); }
-        const narrationFold = node('details', 'presentation-native-narration-fold');
-        narrationFold.id = 'presentation-native-narration-fold';
-        const narrationSummary = node('summary', 'presentation-native-narration-summary');
-        const narrationBadge = node('span', 'presentation-native-narration-badge', '未添加');
-        narrationBadge.id = 'presentation-native-narration-badge';
-        narrationSummary.append(node('span', '', '逐页旁白音频（可选）'), narrationBadge);
-        const narrationBody = node('div', 'presentation-native-narration-body');
-        narrationBody.appendChild(node('p', 'presentation-native-narration-hint', '支持 WAV、MP3 或 OGG 音频。页面停留时长会自动延长至旁白结束；单页最长 60 秒、整稿最长 10 分钟。'));
-        const narration = node('div', 'presentation-native-narration-list'); narration.id = 'presentation-native-narration';
-        narrationBody.appendChild(narration);
-        narrationFold.append(narrationSummary, narrationBody);
-        const accepted = field('我确认使用页面视频模式，并已核对字体和静态预览', 'checkbox', false); accepted.input.id = 'presentation-native-video-accept';
-        panel.append(grid, narrationFold, accepted.wrapper, button('开始离线视频导出', startVideo, true));
-        return panel;
-    }
     async function library(sequence) {
         const data = await helpers.requestJson(API + '/documents');
         if (!current(sequence)) return;
@@ -523,7 +567,8 @@
                 selector.appendChild(new Option(`选择已有原稿（共 ${cachedDocuments.length} 份）...`, ''));
                 cachedDocuments.forEach(item => {
                     const timeStr = formatDocTime(item.updated_at || item.created_at);
-                    const label = `《${item.title}》 · v${item.current_version}${timeStr ? `（${timeStr}）` : ''}`;
+                    const sharedTag = item.is_owner === false ? ' · 共享' : '';
+                    const label = `《${item.title}》 · v${item.current_version}${sharedTag}${timeStr ? `（${timeStr}）` : ''}`;
                     selector.appendChild(new Option(label, item.id));
                 });
             }
@@ -535,6 +580,7 @@
     }
     async function open(source = null, options = {}) {
         if (!await close({ restoreFocus: false })) return;
+        await ensurePresenterModule();
         ensureView();
         returnFocus = options.trigger || document.activeElement;
         sourceActions = options;
@@ -564,7 +610,11 @@
         byId('presentation-native-editor')?.classList.add('hidden');
         setInspectorTab('properties');
         try {
-            if (source?.sourceRenditionId || source?.sourceAssetId) {
+            if (source?.nativeDocumentId) {
+                byId('presentation-native-banner').replaceChildren();
+                byId('presentation-native-status').textContent = '正在打开共享演示文稿…';
+                await loadDocument(source.nativeDocumentId);
+            } else if (source?.sourceRenditionId || source?.sourceAssetId) {
                 byId('presentation-native-banner').replaceChildren();
                 byId('presentation-native-status').textContent = '正在打开演示文稿…';
                 await begin({ kind: 'import', ...source });
@@ -695,9 +745,20 @@
         byId('presentation-native-title').textContent = documentValue.title;
         const headMeta = byId('presentation-native-head-meta');
         if (headMeta) {
-            headMeta.textContent = `原生 PPTX · v${documentValue.version}`;
+            const roleSuffix = documentValue.isOwner === false
+                ? ' · ' + ({ editor: '共享可编辑', commenter: '共享可评论', viewer: '共享只读' }[documentValue.collaboratorRole] || '共享')
+                : '';
+            headMeta.textContent = `原生 PPTX · v${documentValue.version}${roleSuffix}`;
             headMeta.classList.remove('hidden');
         }
+        const editable = canEditDoc();
+        byId('presentation-native-revise-page')?.classList.toggle('hidden', !revisionModelId || !editable);
+        byId('presentation-native-restore-btn')?.classList.toggle('hidden', !editable);
+        byId('presentation-native-remote-start-btn')?.classList.toggle('hidden', !editable);
+        const commentForm = byId('presentation-native-comment-form');
+        if (commentForm) commentForm.classList.toggle('hidden', !canCommentDoc());
+        collabApi()?.startPresenceHeartbeat?.(documentValue.id, () => `slide_${slideIndex}`, NATIVE_COLLAB_TARGETS);
+        collabApi()?.loadComments?.(documentValue.id);
         byId('presentation-native-dialog')?.classList.add('has-document');
         byId('presentation-native-entry-grid')?.classList.add('hidden');
         byId('presentation-native-documents').value = documentValue.id;
@@ -734,49 +795,7 @@
         byId('presentation-native-editor').classList.remove('hidden');
         applyStageZoom();
         window.requestAnimationFrame(() => { if (current(sequence)) applyStageZoom(); });
-        const narrationFold = byId('presentation-native-narration-fold');
-        if (narrationFold) narrationFold.open = false;
-        const narration = byId('presentation-native-narration'); narration.replaceChildren();
-        const totalNarrationSlides = documentValue.manifest.slides.length;
-        const updateNarrationBadge = () => {
-            const badge = byId('presentation-native-narration-badge');
-            if (!badge) return;
-            const uploaded = Array.from(narration.querySelectorAll('input[type="file"]')).filter(input => input.files?.[0]).length;
-            badge.textContent = uploaded ? `已添加 ${uploaded} / ${totalNarrationSlides} 页` : '未添加';
-            badge.classList.toggle('has-files', uploaded > 0);
-        };
-        documentValue.manifest.slides.forEach(slide => {
-            const row = node('div', 'presentation-native-narration-row');
-            const input = node('input', 'hidden');
-            input.type = 'file';
-            input.accept = '.wav,.mp3,.ogg';
-            input.dataset.narrationSlide = String(slide.index);
-            input.setAttribute('aria-label', `第 ${slide.index + 1} 页旁白音频`);
-            const pageLabel = node('span', 'presentation-native-narration-page', `第 ${slide.index + 1} 页`);
-            const fileName = node('span', 'presentation-native-narration-file-name', '未选择');
-            const pickBtn = node('button', 'btn-secondary presentation-native-narration-file-btn', '选择音频');
-            pickBtn.type = 'button';
-            pickBtn.addEventListener('click', () => input.click());
-            const clearBtn = node('button', 'presentation-native-narration-clear hidden', '清除');
-            clearBtn.type = 'button';
-            clearBtn.addEventListener('click', () => {
-                input.value = '';
-                fileName.textContent = '未选择';
-                fileName.title = '';
-                clearBtn.classList.add('hidden');
-                updateNarrationBadge();
-            });
-            input.addEventListener('change', () => {
-                const file = input.files?.[0];
-                fileName.textContent = file ? file.name : '未选择';
-                fileName.title = file ? file.name : '';
-                clearBtn.classList.toggle('hidden', !file);
-                updateNarrationBadge();
-            });
-            row.append(pageLabel, fileName, pickBtn, clearBtn, input);
-            narration.appendChild(row);
-        });
-        updateNarrationBadge();
+        window.Pivot?.moduleApi?.('apps.presentations.nativePresenter')?.renderNarrationRows?.(documentValue.manifest.slides);
         renderSlide();
     }
     function renderSlide() {
@@ -799,8 +818,26 @@
         });
         selector.value = selected;
         readPatch = propApi.render(byId('presentation-native-properties'), slide.objects.find(item => item.id === selected), { node, field });
-        byId('presentation-native-save').disabled = documentValue.version !== documentValue.currentVersion;
+        byId('presentation-native-save').disabled = !canEditDoc() || documentValue.version !== documentValue.currentVersion;
+        collabApi()?.renderComments?.();
+        collabApi()?.sendPresenceHeartbeat?.();
+        void presenterCtrl?.syncRemoteSlide(slideIndex);
         renderSelection();
+    }
+    async function syncLatestVersion() {
+        if (!documentValue?.id) return;
+        const sequence = epoch;
+        const { versions } = await helpers.requestJson(API + '/documents/' + encodeURIComponent(documentValue.id) + '/versions');
+        if (!current(sequence)) return;
+        const latest = Number(versions?.[0]?.version || documentValue.currentVersion || 1);
+        if (latest > Number(documentValue.currentVersion || 1) || latest !== Number(documentValue.version || 1)) {
+            if (!await discardAllowed() || !current(sequence)) return;
+            await loadDocument(documentValue.id, latest);
+            notify(`已同步至最新版本 v${latest}。`);
+        } else {
+            collabApi()?.loadComments?.(documentValue.id);
+            notify(`当前已是最新版本 v${latest}。`);
+        }
     }
     async function chooseObject(id) {
         const sequence = epoch, page = slideIndex;
@@ -821,7 +858,7 @@
             rect.addEventListener('pointerdown', event => {
                 if (job?.status === 'working') return;
                 if (object.id !== selected) { void chooseObject(object.id); return; }
-                if (documentValue.version !== documentValue.currentVersion) return;
+                if (!canEditDoc() || documentValue.version !== documentValue.currentVersion) return;
                 event.preventDefault(); rect.setPointerCapture(event.pointerId);
                 const start = screenPoint(svg, event.clientX, event.clientY);
                 const x = byId('presentation-native-properties').querySelector('[data-native-frame="x"]'), y = byId('presentation-native-properties').querySelector('[data-native-frame="y"]');
@@ -881,7 +918,11 @@
         });
     }
     function bind(state, suppliedHelpers) {
-        presentationState = state; helpers = suppliedHelpers; if (bound) return; bound = true;
+        presentationState = state; helpers = suppliedHelpers;
+        if (!presenterCtrl && window.Pivot?.moduleApi?.('apps.presentations.nativePresenter')?.create) {
+            presenterCtrl = window.Pivot.moduleApi('apps.presentations.nativePresenter').create({ requestJson: helpers.requestJson, toast: notify });
+        }
+        if (bound) return; bound = true;
         document.addEventListener('click', event => {
             const entry = event.target.closest?.('[data-presentation-native-open]');
             if (entry) void open(null, { trigger: entry.closest('details')?.querySelector('summary') || entry }).catch(showError);

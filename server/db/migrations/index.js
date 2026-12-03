@@ -200,7 +200,8 @@ const migrationModules = [
     require('./web-local-helper'),
     require('./common-recovery-web-local-helper'),
     require('./model-consumption-ledger'),
-    require('./presentation-generation-progress')
+    require('./presentation-generation-progress'),
+    require('./presentation-native-collab-remote')
 ];
 
 module.exports = migrationModules

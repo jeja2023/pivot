@@ -1429,9 +1429,14 @@ test('原生编辑页宽屏默认画布充分展示，打开制作记录和打�
                     objects: [
                         { id: 'o1', kind: 'sp', name: 'header-rule', runs: [], formulas: [] },
                         { id: 'o2', kind: 'grpSp', name: 'heading', runs: [], formulas: [] },
-                        { id: 'o3', kind: 'sp', name: 'TextBox 3', parentId: 'o2', runs: [{ paragraph: 0, run: 0, text: '离线机房运行环境' }], formulas: [] },
+                        { id: 'o3', kind: 'sp', name: 'TextBox 3', parentId: 'o2', frame: { x: 116, y: 155, width: 1070, height: 43, rotation: 0 }, fill: { type: 'none' }, runs: [{ paragraph: 0, run: 0, text: '离线机房运行环境', fontSize: 28, fontFamily: 'Microsoft YaHei', bold: true, italic: false }], formulas: [] },
                         { id: 'o4', kind: 'grpSp', name: 'point-1', runs: [], formulas: [] },
                         { id: 'o5', kind: 'sp', name: 'Rectangle 5', parentId: 'o4', runs: [], formulas: [] }
+                    ]
+                }, {
+                    index: 1, previewUrl: previewSvg,
+                    objects: [
+                        { id: 'o6', kind: 'sp', name: 'TextBox 6', runs: [{ paragraph: 0, run: 0, text: '第二页核心要点' }], formulas: [] }
                     ]
                 }]
             }
@@ -1448,7 +1453,9 @@ test('原生编辑页宽屏默认画布充分展示，打开制作记录和打�
         await page.route('**/native/jobs/job-1', route => route.fulfill({ json: { task: { id: 'job-1', status: 'completed', result: { documentId: 'doc-wide' } } } }));
         await page.route('**/native/documents/doc-wide', route => route.fulfill({ json: { document: doc } }));
         await page.route('**/native/documents/doc-wide/versions', route => route.fulfill({ json: { versions: [{ version: 1 }] } }));
-        for (const file of ['presentation-native-geometry.js', 'apps-workbench-presentation-native-properties.js', 'apps-workbench-presentation-native.js', 'apps-workbench-presentation-document-preview.js', 'apps-workbench-presentations-library.js']) {
+        await page.route('**/native/documents/doc-wide/presence', route => route.fulfill({ json: { activeCollaborators: [{ userId: 1, username: 'admin', displayName: '管理员', slideId: 'slide_0' }], presences: [{ userId: 1, username: 'admin', displayName: '管理员', slideId: 'slide_0' }] } }));
+        await page.route('**/native/documents/doc-wide/comments', route => route.fulfill({ json: { comments: [{ id: 11, slideId: 'slide_0', userName: '审核员', content: '封面页标题清晰', status: 'open', replies: [] }], total: 1 } }));
+        for (const file of ['presentation-native-geometry.js', 'apps-workbench-presentation-native-properties.js', 'apps-workbench-presentation-native-presenter.js', 'apps-workbench-presentations-collab.js', 'apps-workbench-presentation-native.js', 'apps-workbench-presentation-document-preview.js', 'apps-workbench-presentations-library.js']) {
             await page.addScriptTag({ url: '/chat/' + file });
         }
         await page.evaluate(() => {
@@ -1476,7 +1483,12 @@ test('原生编辑页宽屏默认画布充分展示，打开制作记录和打�
         assert.equal(noOverflowCompact, true, '1280x680 桌面窗口下默认适应画布模式不应出现垂直滚动条');
         await page.setViewportSize({ width: 1920, height: 1080 });
 
-        // 1. 打开制作记录弹窗后关闭，应停留在编辑页，不应退回文稿库
+        // 0. 右上角按钮合并为 4 个统一分组下拉菜单（协作 / 演示 / 更多 / 导出）
+        const topDropdowns = editor.locator('.presentation-native-head-actions > details.presentation-dropdown');
+        await expect(topDropdowns).toHaveCount(4);
+
+        // 1. 通过「更多」打开制作记录弹窗后关闭，应停留在编辑页，不应退回文稿库
+        await editor.locator('#presentation-native-more-dropdown > summary').click();
         await editor.getByRole('button', { name: '制作记录', exact: true }).click();
         const processDialog = page.getByRole('dialog', { name: '完整制作过程', exact: true });
         await expect(processDialog).toBeVisible();
@@ -1485,7 +1497,8 @@ test('原生编辑页宽屏默认画布充分展示，打开制作记录和打�
         await expect(editor).toBeVisible();
         await expect(page.locator('#presentation-library')).toBeHidden();
 
-        // 2. 点击打开其他 PPTX 弹出独立可关闭弹窗，关闭后仍停留在编辑页
+        // 2. 通过「更多」点击打开其他 PPTX 弹出独立可关闭弹窗，关闭后仍停留在编辑页
+        await editor.locator('#presentation-native-more-dropdown > summary').click();
         await editor.getByRole('button', { name: '打开其他 PPTX', exact: true }).click();
         const pickerDialog = page.getByRole('dialog', { name: '打开其他 PPTX', exact: true });
         await expect(pickerDialog).toBeVisible();
@@ -1499,7 +1512,7 @@ test('原生编辑页宽屏默认画布充分展示，打开制作记录和打�
         await expect(editor.locator('#presentation-native-status')).toBeHidden();
         assert.equal((await editor.locator('#presentation-native-status').textContent()).trim(), '');
 
-        // 3. 属性面板对象下拉与选中标题全面中文化
+        // 3. 属性面板对象下拉与选中标题全面中文化；无填充时隐藏颜色与渐变色标以保持紧凑布局
         const optionLabels = await editor.locator('#presentation-native-object option').allTextContents();
         assert.deepEqual(optionLabels, [
             '选择页面对象',
@@ -1511,16 +1524,57 @@ test('原生编辑页宽屏默认画布充分展示，打开制作记录和打�
         ]);
         await editor.locator('#presentation-native-object').selectOption('o3');
         await expect(editor.locator('#presentation-native-properties h4')).toHaveText('文本框 3');
+        await expect(editor.locator('.presentation-native-gradient-group')).toBeHidden();
+        await expect(editor.getByLabel('颜色', { exact: true })).toBeHidden();
+        await editor.getByLabel('填充方式', { exact: true }).selectOption('solid');
+        await expect(editor.getByLabel('颜色', { exact: true })).toBeVisible();
+        await expect(editor.locator('.presentation-native-gradient-group')).toBeHidden();
+        await editor.getByLabel('填充方式', { exact: true }).selectOption('gradient');
+        await expect(editor.locator('.presentation-native-gradient-group')).toBeVisible();
+        await editor.getByLabel('填充方式', { exact: true }).selectOption('none');
 
-        // 4. 离线视频默认折叠逐页旁白上传，仍可直接设置音频并实时更新计数
+        // 4. 协作评论标签页可加载并展示按页评论，头部单行两端对齐且输入框字号紧凑
+        await editor.locator('[data-native-inspector-tab="comments"]').click();
+        await expect(editor.locator('#presentation-native-comments-panel')).toBeVisible();
+        await expect(editor.locator('#presentation-native-comments-list')).toContainText('封面页标题清晰');
+        const commentLayout = await editor.locator('#presentation-native-comments-panel').evaluate(panel => {
+            const head = panel.querySelector('.presentation-comments-head');
+            const titleBox = head.querySelector('strong').getBoundingClientRect();
+            const toggleBox = head.querySelector('.presentation-comments-scope-toggle').getBoundingClientRect();
+            const inputStyle = window.getComputedStyle(panel.querySelector('#presentation-native-comment-input'));
+            return {
+                sameRow: toggleBox.left > titleBox.left && Math.abs(toggleBox.top - titleBox.top) < 18,
+                inputFontSize: parseFloat(inputStyle.fontSize)
+            };
+        });
+        assert.equal(commentLayout.sameRow, true, '评论页标题与当前页/全部切换应在顶部单行两端对齐');
+        assert.ok(commentLayout.inputFontSize <= 14, `评论输入框字号应与检视面板一致，实际 ${commentLayout.inputFontSize}px`);
+
+        // 5. 演示者模式支持翻页、提取本页要点并关闭后停留在编辑页
+        await editor.locator('#presentation-native-present-dropdown > summary').click();
+        await editor.getByRole('button', { name: '演示者模式', exact: true }).click();
+        const presenterModal = page.locator('#presentation-native-presenter-modal');
+        await expect(presenterModal).toBeVisible();
+        await expect(presenterModal.locator('#presentation-native-presenter-counter')).toHaveText('第 1 / 2 页');
+        await expect(presenterModal.locator('#presentation-native-presenter-notes')).toContainText('离线机房运行环境');
+        await presenterModal.getByRole('button', { name: '下一页', exact: true }).click();
+        await expect(presenterModal.locator('#presentation-native-presenter-counter')).toHaveText('第 2 / 2 页');
+        await expect(presenterModal.locator('#presentation-native-presenter-notes')).toContainText('第二页核心要点');
+        await presenterModal.getByRole('button', { name: '结束演示', exact: true }).click();
+        await expect(presenterModal).toBeHidden();
+        await expect(editor).toBeVisible();
+
+        // 6. 通过「导出」进入离线视频，默认折叠逐页旁白上传，仍可直接设置音频并实时更新计数
+        await editor.locator('#presentation-native-export-dropdown > summary').click();
         await editor.getByRole('button', { name: '离线导出MP4', exact: true }).click();
         await expect(editor.locator('#presentation-native-video')).toBeVisible();
         assert.equal(await editor.locator('#presentation-native-narration-fold').evaluate(el => el.open), false);
         await expect(editor.locator('#presentation-native-narration-badge')).toHaveText('未添加');
         await editor.locator('[data-narration-slide="0"]').setInputFiles({ name: 'demo.wav', mimeType: 'audio/wav', buffer: Buffer.from('RIFF0000WAVE') });
-        await expect(editor.locator('#presentation-native-narration-badge')).toHaveText('已添加 1 / 1 页');
+        await expect(editor.locator('#presentation-native-narration-badge')).toHaveText('已添加 1 / 2 页');
 
-        // 5. 查看交付稿弹窗：右上角显示「关闭」而非「返回文稿库」、下载为主按钮、底部胶囊翻页并关闭后停留编辑页
+        // 7. 通过「更多」查看交付稿弹窗：右上角显示「关闭」而非「返回文稿库」、下载为主按钮、底部胶囊翻页并关闭后停留编辑页
+        await editor.locator('#presentation-native-more-dropdown > summary').click();
         await editor.getByRole('button', { name: '查看交付稿', exact: true }).click();
         const previewDialog = page.locator('dialog#presentation-document-preview');
         await expect(previewDialog).toBeVisible();

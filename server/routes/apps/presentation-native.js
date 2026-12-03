@@ -1,6 +1,7 @@
 'use strict';
 
 const documents = require('../../services/presentations/native/documents');
+const collabRemote = require('../../services/presentations/native/collab-remote');
 const jobs = require('../../services/presentations/native/jobs');
 const runtime = require('../../services/presentations/master/runtime');
 
@@ -8,6 +9,16 @@ function registerPresentationNativeRoutes(router, { authMiddleware, asyncHandler
     const root = '/apps/presentations/native';
     const networkStatus = 'disabled';
     router.get(root + '/info', authMiddleware, asyncHandler(async (_req, res) => res.json({ engine: await runtime.availability(), videoMode: 'page_video', network: networkStatus })));
+    router.get(root + '/remote/:token/state', asyncHandler(async (req, res) => {
+        const remote = await collabRemote.getRemoteState(req.params.token);
+        if (!remote) return res.status(404).json({ error: '远程演示链接不存在、已关闭或已过期。', code: 'PRESENTATION_REMOTE_SESSION_NOT_FOUND' });
+        res.set('Cache-Control', 'no-store').json({ remote });
+    }));
+    router.get(root + '/remote/:token/slides/:slideIndex', asyncHandler(async (req, res) => {
+        const buffer = await collabRemote.getRemoteSlideImage(req.params.token, req.params.slideIndex);
+        if (!buffer) return res.status(404).json({ error: '远程演示页面不存在或链接已过期。' });
+        res.set({ 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff' }).type('png').send(buffer);
+    }));
     router.get(root + '/documents', authMiddleware, asyncHandler(async (req, res) => res.json({ documents: await documents.list(req.user) })));
     router.get(root + '/documents/:id', authMiddleware, asyncHandler(async (req, res) => res.json({ document: documents.publicDocument(await documents.get(req.user, req.params.id)) })));
     router.get(root + '/documents/:id/versions', authMiddleware, asyncHandler(async (req, res) => res.json({ versions: await documents.versions(req.user, req.params.id) })));
@@ -22,6 +33,48 @@ function registerPresentationNativeRoutes(router, { authMiddleware, asyncHandler
         res.set('Cache-Control', 'private, no-store').attachment(loaded.title.replace(/[\r\n\\/]/g, '_') + '.pptx').send(loaded.buffer);
     }));
     router.delete(root + '/documents/:id', authMiddleware, asyncHandler(async (req, res) => { await documents.remove(req.user, req.params.id); writeLog(req, '归档原稿编辑文稿', `文稿: ${req.params.id}`); res.json({ success: true }); }));
+    router.get(root + '/documents/:id/comments', authMiddleware, asyncHandler(async (req, res) => res.json(await collabRemote.listComments(req.user, req.params.id, { slideId: req.query?.slideId, status: req.query?.status }))));
+    router.post(root + '/documents/:id/comments', authMiddleware, asyncHandler(async (req, res) => {
+        const comment = await collabRemote.createComment(req.user, req.params.id, req.body || {});
+        writeLog(req, '发表原稿评论', `文稿: ${req.params.id}，页: ${comment.slideId || '全稿'}`);
+        res.status(201).json({ success: true, comment });
+    }));
+    router.post(root + '/documents/:id/comments/:commentId/resolve', authMiddleware, asyncHandler(async (req, res) => {
+        const comment = await collabRemote.resolveComment(req.user, req.params.id, req.params.commentId);
+        writeLog(req, '更新原稿评论状态', `文稿: ${req.params.id}，评论: ${req.params.commentId}，状态: ${comment.status}`);
+        res.json({ success: true, comment });
+    }));
+    router.delete(root + '/documents/:id/comments/:commentId', authMiddleware, asyncHandler(async (req, res) => {
+        const result = await collabRemote.deleteComment(req.user, req.params.id, req.params.commentId);
+        writeLog(req, '删除原稿评论', `文稿: ${req.params.id}，评论: ${req.params.commentId}`);
+        res.json(result);
+    }));
+    router.get(root + '/documents/:id/presence', authMiddleware, asyncHandler(async (req, res) => res.json(await collabRemote.listPresence(req.user, req.params.id))));
+    router.post(root + '/documents/:id/presence', authMiddleware, asyncHandler(async (req, res) => res.json(await collabRemote.recordPresence(req.user, req.params.id, req.body || {}))));
+    router.delete(root + '/documents/:id/presence', authMiddleware, asyncHandler(async (req, res) => res.json(await collabRemote.leavePresence(req.user, req.params.id))));
+    router.get(root + '/documents/:id/collaborators', authMiddleware, asyncHandler(async (req, res) => res.json(await collabRemote.listCollaborators(req.user, req.params.id))));
+    router.get(root + '/documents/:id/collaborator-candidates', authMiddleware, asyncHandler(async (req, res) => res.json(await collabRemote.listCollaboratorCandidates(req.user, req.params.id))));
+    router.post(root + '/documents/:id/collaborators', authMiddleware, asyncHandler(async (req, res) => {
+        const collaborator = await collabRemote.addCollaborator(req.user, req.params.id, req.body || {});
+        writeLog(req, '添加原稿协作者', `文稿: ${req.params.id}，协作者: ${collaborator.username}，权限: ${collaborator.role}`);
+        res.status(201).json({ success: true, collaborator });
+    }));
+    router.delete(root + '/documents/:id/collaborators/:userId', authMiddleware, asyncHandler(async (req, res) => {
+        const result = await collabRemote.removeCollaborator(req.user, req.params.id, req.params.userId);
+        writeLog(req, '移除原稿协作者', `文稿: ${req.params.id}，用户: ${req.params.userId}`);
+        res.json(result);
+    }));
+    router.post(root + '/documents/:id/remote-sessions', authMiddleware, asyncHandler(async (req, res) => {
+        const session = await collabRemote.createRemoteSession(req.user, req.params.id, req.body || {});
+        writeLog(req, '创建原稿远程演示会话', `文稿: ${req.params.id}，会话: ${session.id}`);
+        res.status(201).json({ success: true, session, displayUrl: '/presentation-display.html?token=' + encodeURIComponent(session.token) + '&mode=native' });
+    }));
+    router.put(root + '/remote-sessions/:sessionId/slide', authMiddleware, asyncHandler(async (req, res) => res.json({ success: true, session: await collabRemote.setRemoteSlide(req.user, req.params.sessionId, req.body?.slideIndex) })));
+    router.delete(root + '/remote-sessions/:sessionId', authMiddleware, asyncHandler(async (req, res) => {
+        const session = await collabRemote.closeRemoteSession(req.user, req.params.sessionId);
+        writeLog(req, '关闭原稿远程演示会话', `会话: ${req.params.sessionId}`);
+        res.json({ success: true, session });
+    }));
     router.post(root + '/jobs', authMiddleware, asyncHandler(async (req, res) => { const task = await jobs.start(req.user, req.body || {}); writeLog(req, '创建原稿离线任务', `任务: ${task.id}`); res.status(202).json({ task }); }));
     router.get(root + '/jobs/latest', authMiddleware, asyncHandler(async (req, res) => res.json({ task: await jobs.latest(req.user) })));
     router.get(root + '/jobs/:id', authMiddleware, asyncHandler(async (req, res) => {

@@ -8,6 +8,7 @@ const { createStandaloneArtifact } = require('../../agent-artifacts');
 const { recordDeliveryEvent } = require('../../agent-artifact-delivery');
 const renditionRepository = require('../../../repositories/presentation-master-renditions');
 const repository = require('../../../repositories/presentation-native');
+const documents = require('./documents');
 const service = require('../presentation-service');
 const runtime = require('../master/runtime');
 
@@ -15,7 +16,11 @@ const PPTX = 'application/vnd.openxmlformats-officedocument.presentationml.prese
 const digest = buffer => crypto.createHash('sha256').update(buffer).digest('hex');
 async function access(user, request) {
     const tenant = await assertTenantContext(user);
-    if (request.kind !== 'import' && !await repository.header(user, tenant.tenantId, request.documentId, request.baseVersion)) throw runtime.error('原稿文稿已不存在或无权访问。', 'PRESENTATION_NATIVE_NOT_FOUND', 404);
+    if (request.kind !== 'import') {
+        const doc = await repository.header(user, tenant.tenantId, request.documentId, request.baseVersion);
+        if (!doc) throw runtime.error('原稿文稿已不存在或无权访问。', 'PRESENTATION_NATIVE_NOT_FOUND', 404);
+        if (['patch', 'restore'].includes(request.kind)) documents.assertEditor(user, doc);
+    }
     if (request.sourceAssetId && !await service.getPresentationAsset(user, request.sourceAssetId, { metadataOnly: true })) throw runtime.error('原稿素材已不存在或无权访问。', 'PRESENTATION_NATIVE_SOURCE_FORBIDDEN', 403);
     if (request.sourceRenditionId && !await getRenditionForUser(request.sourceRenditionId, user)) throw runtime.error('原稿交付文件已不存在或无权访问。', 'PRESENTATION_NATIVE_SOURCE_FORBIDDEN', 403);
     if (request.presentationId && !await service.getPresentation(user, request.presentationId)) throw runtime.error('原稿文稿已不存在或无权访问。', 'PRESENTATION_NATIVE_SOURCE_FORBIDDEN', 403);
@@ -27,7 +32,7 @@ async function source(user, request) {
     if (request.kind !== 'import') {
         const version = await repository.header(user, tenant.tenantId, request.documentId, request.kind === 'restore' ? request.sourceVersion : request.baseVersion);
         if (!version) throw runtime.error('要恢复的原稿版本已不存在。', 'PRESENTATION_NATIVE_NOT_FOUND', 404);
-        const loaded = await cas.readBuffer({ ref: version.package_ref, tenantId: tenant.tenantId, userId: user.id, tenantScoped: true });
+        const loaded = await cas.readBuffer({ ref: version.package_ref, tenantId: tenant.tenantId, tenantScoped: true });
         if (digest(loaded.buffer) !== version.package_digest) throw runtime.error('原稿包摘要与版本记录不一致。');
         return loaded.buffer;
     }

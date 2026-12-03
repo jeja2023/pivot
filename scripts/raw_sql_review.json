@@ -803,9 +803,15 @@
     },
     {
       "file": "server/repositories/presentation-native.js",
+      "count": 26,
+      "rationale": "原稿仓储维护租户、所有者、协作者可见性、版本和执行租约约束。读、列、版本历史与主文稿库共享查询均统一按租户及所有者/协作者关系参数化过滤，提交新版本仅允许所有者或 editor 角色，归档删除保持仅限所有者；工作区路径仍由服务端校验，版本及内容引用共同提交。",
+      "verification": "tests/presentation-native-page-revision.test.js 覆盖协作者角色权限门禁；tests/presentation-native-postgres.test.js 覆盖原稿任务恢复和租约；tests/e2e/presentation-outline-production.spec.js 验证文稿库重复打开复用已导入版本。"
+    },
+    {
+      "file": "server/services/presentations/native/collab-remote.js",
       "count": 25,
-      "rationale": "原稿仓储维护租户、所有者、版本和执行租约约束。按授权交付文件复用导入任务和文稿时绑定账号、租户、来源和有效状态。过期续跑与清理复用保留期，清理前重新核对任务行状态。工作区路径仍由服务端校验，版本及内容引用共同提交。",
-      "verification": "tests/presentation-native-postgres.test.js 覆盖原稿任务恢复和租约。tests/e2e/presentation-outline-production.spec.js 验证文稿库重复打开复用已导入版本。"
+      "rationale": "原生 PPTX 协作者管理、评论批注、在线状态与远程投屏会话全部使用参数化 SQL；接口入口先经 documents.get 校验租户与访问权限，按角色校验 owner/admin（协作者授权与移除）、editor（评论解决与发起远程投屏）、commenter（发表评论），远程公开展示接口按 SHA-256 token_hash、active 状态与过期时间校验并受控读取 CAS 预览图。",
+      "verification": "tests/presentation-native-page-revision.test.js 覆盖协作者角色校验与 publicDocument 权限字段；tests/presentation-master-browser.test.js 验证原生评论面板加载、头部对齐与演示者模式交互。"
     },
     {
       "file": "server/repositories/agent-goal-context.js",

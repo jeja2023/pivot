@@ -171,6 +171,7 @@ for (const [name, style, title] of [['咨询决策', 'consulting-decision', '收
             const nativeId = (await getJob(firstJob)).result.documentId;
             await expect(user.locator('#presentation-native-version')).toHaveValue('1');
             await user.locator('#presentation-native-slide').selectOption('1');
+            await user.locator('#presentation-native-more-dropdown > summary').click();
             await user.getByRole('button', { name: 'AI 修改本页文字' }).click();
             await user.locator('#input-prompt-textarea').fill('只修改本页标题为复核后的页面标题。');
             await user.locator('#modal-input-prompt-ok').click();

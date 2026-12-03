@@ -37,9 +37,10 @@
             return;
         }
         pageDocs.forEach((doc, idx) => {
-            const action = doc.masterDraft ? 'open-master' : 'open';
+            const action = doc.nativeShared ? 'open-native' : doc.masterDraft ? 'open-master' : 'open';
             const tr = document.createElement('tr'); tr.dataset.presentationDocId = doc.id;
             if (doc.masterDraft) tr.dataset.presentationMasterDocument = 'true';
+            if (doc.nativeShared) tr.dataset.presentationNativeDocument = doc.nativeDocumentId || doc.id;
             if (doc.favorite) tr.classList.add('is-favorite');
             const tdIdx = document.createElement('td'); tdIdx.className = 'text-center'; tdIdx.textContent = String(startIndex + idx + 1);
             const tdTitle = document.createElement('td'), wrap = document.createElement('div'); wrap.className = 'presentation-table-title-cell';
@@ -71,9 +72,11 @@
             const tdTime = document.createElement('td'); const ft = formatTime(doc.updatedAt); tdTime.textContent = ft; tdTime.title = ft;
             const tdAct = document.createElement('td'); tdAct.className = 'text-center'; const acts = document.createElement('div'); acts.className = 'presentation-row-actions';
             const commands = [['打开', action, 'btn-primary']];
-            commands.push([doc.favorite ? '取消收藏' : '收藏', 'favorite', 'btn-secondary']);
-            if (doc.isOwner !== false || doc.collaboratorRole === 'editor') commands.push(['标签', 'tags', 'btn-secondary']);
-            if (doc.isOwner !== false) commands.push(['复制', 'duplicate', 'btn-secondary'], ['删除', 'delete', 'btn-secondary btn-danger-hover']);
+            if (!doc.nativeShared) {
+                commands.push([doc.favorite ? '取消收藏' : '收藏', 'favorite', 'btn-secondary']);
+                if (doc.isOwner !== false || doc.collaboratorRole === 'editor') commands.push(['标签', 'tags', 'btn-secondary']);
+                if (doc.isOwner !== false) commands.push(['复制', 'duplicate', 'btn-secondary'], ['删除', 'delete', 'btn-secondary btn-danger-hover']);
+            }
             commands.forEach(([lbl, act, cls]) => {
                 const btn = document.createElement('button'); btn.type = 'button'; btn.className = cls; btn.textContent = lbl; btn.dataset.presentationAction = act; btn.dataset.presentationId = doc.id; btn.dataset.presentationFavorite = doc.favorite ? 'true' : 'false'; btn.dataset.presentationTags = JSON.stringify(tags); acts.appendChild(btn);
             });
@@ -108,7 +111,12 @@
     async function runAction(button, { API, requestJson, loadDocuments, openPresentation, toast }) {
         const { presentationId: id, presentationAction: action } = button.dataset;
         const master = button.closest('[data-presentation-master-document]');
+        const nativeRow = button.closest('[data-presentation-native-document]');
         const openMaster = (docId, trigger) => window.Pivot.moduleApi('apps.presentations.master').openDraft(docId, trigger);
+        if (action === 'open-native') {
+            const title = nativeRow?.querySelector('.presentation-table-title-btn')?.textContent || '';
+            return window.Pivot.moduleApi('apps.presentations.native').open({ nativeDocumentId: nativeRow?.dataset.presentationNativeDocument || id, title }, { trigger: button });
+        }
         if (action === 'open-master') return openMaster(id, button);
         if (action === 'open') return openPresentation(id);
         const url = API + (master ? '/master/tasks/' : '/') + encodeURIComponent(id);

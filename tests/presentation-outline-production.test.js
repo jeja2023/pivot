@@ -161,6 +161,149 @@ test('无材料或短材料生成大纲时源头禁止编造数据，现有材�
     ]), { code: 'PPT_MASTER_OUTLINE_REWRITE_INVALID' });
 });
 
+test('现有材料改写兼容型号与斜杠术语，拦截完成结论回归，并支持定向重试、安全收敛与长度保护', async () => {
+    // 1. 允许带型号、年份、斜杠与空格差异的合法原文术语，同时在 apply 层继续拦截完成结论与包装后触碰数值规则的短语
+    const techBody = {
+        outline: {
+            title: 'AI 基础设施规划',
+            slides: [{
+                title: 'RTX 2080 Ti 连续运行24小时',
+                keyPoints: [
+                    'CI/CD 流水线部署耗时缩短50%',
+                    'GPU 推理速度提升3倍',
+                    '设备运行稳定',
+                    '系统已部署',
+                    '已完成三项检查'
+                ]
+            }]
+        },
+        materials: []
+    };
+    const techRewrite = prepareAvailableOutlineRewrite(techBody);
+    const techApplied = techRewrite.apply([
+        { id: 1, kind: 'track', subject: 'RTX 2080 Ti 连续运行' },
+        { id: 2, kind: 'focus', subject: 'CI/CD 流水线' },
+        { id: 3, kind: 'track', subject: 'GPU推理速度' },
+        { id: 4, kind: 'track', subject: '设备运行' },
+        { id: 5, kind: 'focus', subject: '系统' },
+        { id: 6, kind: 'check', subject: '' }
+    ]);
+    assert.equal(techApplied.outline.slides[0].title, '持续跟踪RTX 2080 Ti 连续运行表现');
+    assert.deepEqual(techApplied.outline.slides[0].keyPoints, [
+        '聚焦CI/CD 流水线建设重点',
+        '持续跟踪GPU推理速度表现',
+        '持续跟踪设备运行表现',
+        '聚焦系统建设重点',
+        '核验相关情况并记录结果'
+    ]);
+    assert.deepEqual(techApplied.evidence.issues, []);
+    for (const [badIndex, badItem] of [
+        [3, { id: 4, kind: 'track', subject: '设备运行稳定' }],
+        [4, { id: 5, kind: 'focus', subject: '系统已部署' }],
+        [5, { id: 6, kind: 'check', subject: '三项检查' }]
+    ]) {
+        const items = [
+            { id: 1, kind: 'track', subject: 'RTX 2080 Ti 连续运行' },
+            { id: 2, kind: 'focus', subject: 'CI/CD 流水线' },
+            { id: 3, kind: 'track', subject: 'GPU推理速度' },
+            { id: 4, kind: 'track', subject: '设备运行' },
+            { id: 5, kind: 'focus', subject: '系统' },
+            { id: 6, kind: 'check', subject: '' }
+        ];
+        items[badIndex] = badItem;
+        assert.throws(() => techRewrite.apply(items), { code: 'PPT_MASTER_OUTLINE_REWRITE_INVALID' });
+    }
+
+    // 2. generate 自动规范化字符串 id、大小写 kind、引号包裹与 null subject，无需额外重试
+    let normalizedCalls = 0;
+    const normalizedBody = {
+        outline: { title: '运行汇总', slides: [{ title: '在线率达到97%', keyPoints: ['预算投入200万元'] }] },
+        materials: []
+    };
+    const normalizedResult = await prepareAvailableOutlineRewrite(normalizedBody).generate(async () => {
+        normalizedCalls += 1;
+        return { content: JSON.stringify({ items: [{ id: '1', kind: 'Focus', subject: '「在线率」' }, { id: '2', kind: 'define', subject: null }] }) };
+    });
+    assert.equal(normalizedCalls, 1);
+    assert.equal(normalizedResult.outline.slides[0].title, '聚焦在线率建设重点');
+    assert.deepEqual(normalizedResult.outline.slides[0].keyPoints, ['明确阶段推进路径与关键举措']);
+    assert.deepEqual(normalizedResult.evidence.issues, []);
+
+    // 3. 部分条目首轮不合规时仅定向重试失败项；重试仍失败时安全截取原分句前缀或回退定性兜底，绝不编造事实
+    const retryBody = {
+        outline: {
+            title: '验收汇报',
+            slides: [{
+                title: '核心服务已完成全部验收',
+                keyPoints: ['设备运行稳定', '已完成三项检查', '设备在线率达到97%']
+            }]
+        },
+        materials: []
+    };
+    const retryPayloads = [];
+    const retryResult = await prepareAvailableOutlineRewrite(retryBody).generate(async messages => {
+        const batch = JSON.parse(messages[1].content);
+        retryPayloads.push({ batch, hasFeedback: messages.length > 2 });
+        if (retryPayloads.length === 1) {
+            return {
+                content: JSON.stringify({
+                    items: [
+                        { id: 1, kind: 'review', subject: '核心服务验收' },
+                        { id: 2, kind: 'track', subject: '设备运行稳定' },
+                        { id: 3, kind: 'check', subject: '三项检查' },
+                        { id: 4, kind: 'verify', subject: '未提供的供应商' }
+                    ]
+                })
+            };
+        }
+        // 模拟模型二次仍部分不合规，验证安全收敛与兜底
+        return {
+            content: JSON.stringify({
+                items: [
+                    { id: 1, kind: 'review', subject: '核心服务验收' },
+                    { id: 2, kind: 'track', subject: '设备运行稳定' },
+                    { id: 3, kind: 'check', subject: '三项检查' },
+                    { id: 4, kind: 'verify', subject: '未提供的供应商' }
+                ]
+            })
+        };
+    });
+    assert.equal(retryPayloads.length, 2);
+    assert.equal(retryPayloads[1].hasFeedback, true);
+    assert.equal(retryPayloads[1].batch.length, 4);
+    assert.equal(retryResult.outline.slides[0].title, '梳理核心服务关键要点');
+    assert.deepEqual(retryResult.outline.slides[0].keyPoints, [
+        '持续跟踪设备表现',
+        '核验相关情况并记录结果',
+        '验证相关指标及统计口径'
+    ]);
+    assert.deepEqual(retryResult.evidence.issues, []);
+
+    // 4. 模型两轮均未返回结构化 items 数组时继续报错，不静默覆盖原大纲
+    await assert.rejects(
+        prepareAvailableOutlineRewrite(normalizedBody).generate(async () => ({ content: JSON.stringify({ wrong: true }) })),
+        { code: 'PPT_MASTER_OUTLINE_REWRITE_INVALID' }
+    );
+
+    // 5. 兼容小标点与接近 120 字上限的要点改写不溢出且通过复检
+    const boundaryBody = {
+        outline: {
+            title: '边界验证',
+            slides: [{
+                title: '预算﹕项目投入100万元',
+                keyPoints: ['一'.repeat(110) + '，达99%']
+            }]
+        },
+        materials: []
+    };
+    const boundaryResult = await prepareAvailableOutlineRewrite(boundaryBody).generate(async messages => {
+        const batch = JSON.parse(messages[1].content);
+        return { content: JSON.stringify({ items: batch.map(item => ({ id: item.id, kind: 'focus', subject: '' })) }) };
+    });
+    assert.ok(boundaryResult.outline.slides[0].keyPoints[0].length <= 120);
+    assert.deepEqual(boundaryResult.evidence.issues, []);
+});
+
 test('部署检查标题、条件和 GPU 型号保留原文，实测结果、数量和性能仍须核证', () => {
     const slides = [
         { title: '本次测试的三项关键检查', keyPoints: ['三项均通过后', '三项检查均通过后即可继续部署', '部署依赖3个前置条件', '不进入下一项依赖验证'] },

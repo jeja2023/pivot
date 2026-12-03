@@ -193,4 +193,5 @@ function standardOutline(plan) {
 }
 
 module.exports = { confirm, read: readOutlinePlan, recent, preview, standardOutline, templateSnapshot, templates,
-    requiresOutlineReconfirmation, indexEvidenceMaterials, findEvidence, evidenceMarker, materialClauseBoundary };
+    requiresOutlineReconfirmation, indexEvidenceMaterials, findEvidence, evidenceMarker, materialClauseBoundary,
+    resultStatement, isOutcomeClaim };

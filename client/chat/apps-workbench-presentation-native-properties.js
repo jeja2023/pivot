@@ -121,10 +121,15 @@
         const section = title => { const details = node('details', 'presentation-native-section'); details.open = true; details.appendChild(node('summary', '', title)); container.appendChild(details); return details; };
         if (object.frame) {
             const box = section('位置与尺寸'), inputs = {};
-            const grid = node('div', 'presentation-native-fields'); box.appendChild(grid);
-            for (const [key, label] of Object.entries({ x: '横向位置', y: '纵向位置', width: '宽度', height: '高度', rotation: '旋转角度' })) {
-                const control = field(label, 'number', object.frame[key]); control.input.dataset.nativeFrame = key; control.input.step = '0.1'; inputs[key] = control.input; grid.appendChild(control.wrapper);
+            const xyGrid = node('div', 'presentation-native-fields');
+            for (const [key, label] of Object.entries({ x: '横向位置', y: '纵向位置' })) {
+                const control = field(label, 'number', object.frame[key]); control.input.dataset.nativeFrame = key; control.input.step = '0.1'; inputs[key] = control.input; xyGrid.appendChild(control.wrapper);
             }
+            const sizeGrid = node('div', 'presentation-native-fields presentation-native-fields-3');
+            for (const [key, label] of Object.entries({ width: '宽度', height: '高度', rotation: '旋转角度' })) {
+                const control = field(label, 'number', object.frame[key]); control.input.dataset.nativeFrame = key; control.input.step = '0.1'; inputs[key] = control.input; sizeGrid.appendChild(control.wrapper);
+            }
+            box.append(xyGrid, sizeGrid);
             readers.push(patch => {
                 const changed = {};
                 for (const key of Object.keys(inputs)) { const value = Number(inputs[key].value); if (value !== object.frame[key]) changed[key] = value; }
@@ -134,13 +139,27 @@
         if (object.fill && ['sp', 'cxnSp'].includes(object.kind)) {
             const box = section('填充与渐变');
             const initialType = object.fill.type === 'gradient' && !object.fill.editable || object.fill.type === 'solid' && !object.fill.color ? 'inherited' : object.fill.type;
-            const type = field('填充方式', 'select', initialType, { inherited: '保持原稿', none: '无填充', solid: '纯色', gradient: '线性渐变' }); box.appendChild(type.wrapper);
-            const solid = field('颜色', 'color', object.fill.color || '#FFFFFF'); box.appendChild(solid.wrapper);
-            const angle = field('渐变角度', 'number', object.fill.angle || 0); box.appendChild(angle.wrapper);
+            const headRow = node('div', 'presentation-native-fields');
+            const type = field('填充方式', 'select', initialType, { inherited: '保持原稿', none: '无填充', solid: '纯色', gradient: '线性渐变' });
+            const solid = field('颜色', 'color', object.fill.color || '#FFFFFF');
+            headRow.append(type.wrapper, solid.wrapper);
+            box.appendChild(headRow);
+            const gradientWrap = node('div', 'presentation-native-gradient-group');
+            const angle = field('渐变角度', 'number', object.fill.angle || 0); gradientWrap.appendChild(angle.wrapper);
             const stops = (object.fill.stops?.length ? object.fill.stops : [{ position: 0, color: '#FFFFFF' }, { position: 1, color: '#1769AA' }]).map((stop, index) => {
                 const row = node('div', 'presentation-native-fields'), position = field(`色标${index + 1}位置（0至1）`, 'number', stop.position), paint = field('色标颜色', 'color', stop.color || '#FFFFFF');
-                position.input.step = '0.01'; row.append(position.wrapper, paint.wrapper); box.appendChild(row); return { original: stop, position: position.input, color: paint.input };
+                position.input.step = '0.01'; row.append(position.wrapper, paint.wrapper); gradientWrap.appendChild(row); return { original: stop, position: position.input, color: paint.input };
             });
+            box.appendChild(gradientWrap);
+            // 按当前填充方式动态显隐颜色与渐变色标，避免“无填充”时占用大面积纵向空间。
+            const syncFillVisibility = () => {
+                const mode = type.input.value;
+                solid.wrapper.classList.toggle('hidden', mode !== 'solid');
+                headRow.classList.toggle('is-single-col', mode !== 'solid');
+                gradientWrap.classList.toggle('hidden', mode !== 'gradient');
+            };
+            type.input.addEventListener('change', syncFillVisibility);
+            syncFillVisibility();
             readers.push(patch => {
                 const value = type.input.value;
                 const changed = value !== object.fill.type || value === 'solid' && solid.input.value.toUpperCase() !== String(object.fill.color).toUpperCase()
@@ -153,8 +172,12 @@
             const box = section('富文本分段');
             if (object.runs.length > 200) box.appendChild(node('p', 'presentation-empty-note', '当前显示前200个文字分段，其余内容保持原稿。'));
             for (const [index, run] of object.runs.slice(0, 200).entries()) {
+                const runItem = node('div', 'presentation-native-run-item');
                 const text = field(`文字分段${index + 1}`, 'textarea', run.text), size = field('字号（点）', 'number', run.fontSize ?? ''), font = field('字体', 'text', run.fontFamily || ''), bold = field('加粗', 'checkbox', run.bold), italic = field('斜体', 'checkbox', run.italic);
-                box.append(text.wrapper); const grid = node('div', 'presentation-native-fields'); grid.append(size.wrapper, font.wrapper, bold.wrapper, italic.wrapper); box.appendChild(grid);
+                const grid = node('div', 'presentation-native-fields'); grid.append(size.wrapper, font.wrapper);
+                const checks = node('div', 'presentation-native-checks-row'); checks.append(bold.wrapper, italic.wrapper);
+                runItem.append(text.wrapper, grid, checks);
+                box.appendChild(runItem);
                 readers.push(patch => {
                     const edit = { paragraph: run.paragraph, run: run.run };
                     if (text.input.value !== run.text) edit.text = text.input.value;

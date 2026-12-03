@@ -15,6 +15,9 @@ async function pageRevision(user, id, input, lookup = documents.get) {
         throw error('请选择当前版本的页面并填写一至两千字的修改要求。');
     }
     const row = await lookup(user, id, baseVersion);
+    if (row.is_owner === false && row.collaborator_role !== 'editor') {
+        throw error('当前协作角色仅允许查看或评论，不能修改原稿。', 'PRESENTATION_EDIT_FORBIDDEN', 403);
+    }
     if (Number(row.current_version) !== baseVersion) throw error('原稿已有新版本，请刷新后修改。', 'PRESENTATION_NATIVE_CONFLICT', 409);
     const page = row.manifest_json.slides[slideIndex];
     if (!page) throw error('待修改页面不存在。');
