@@ -49,8 +49,14 @@
     function chartSvg(element, width, height) {
         const scene = chartScene(element, width, height);
         const { rows, series, plot, zero, size, palette } = scene;
-        const pieces = [`<rect width="${scene.width}" height="${scene.height}" fill="#FFFFFF"/>`];
-        if (element.title) pieces.push(text(plot.x, size + 3, element.title, size, '#1F2937', 'start'));
+        const bg = element.options?.background ? color(element.options.background, '#FFFFFF') : '#FFFFFF';
+        const textFill = element.options?.textColor ? color(element.options.textColor, '#475467') : '#475467';
+        const titleFill = element.options?.textColor ? color(element.options.textColor, '#1F2937') : '#1F2937';
+        const axisTextFill = element.options?.textColor ? color(element.options.textColor, '#667085') : '#667085';
+        const gridStroke = element.options?.gridColor ? color(element.options.gridColor, '#E4E7EC') : '#E4E7EC';
+        const axisStroke = element.options?.gridColor ? color(element.options.gridColor, '#98A2B3') : '#98A2B3';
+        const pieces = [`<rect width="${scene.width}" height="${scene.height}" fill="${bg}"/>`];
+        if (element.title) pieces.push(text(plot.x, size + 3, element.title, size, titleFill, 'start'));
         if (['pie', 'doughnut'].includes(element.chartType)) {
             const values = series[0]?.values || [], total = values.reduce((sum, value) => sum + Math.max(0, value), 0);
             const cx = plot.x + plot.width / 2, cy = plot.y + plot.height / 2, radius = Math.min(plot.width, plot.height) * 0.39;
@@ -61,16 +67,16 @@
                 if (fraction >= 1 - 1e-10) pieces.push(`<circle cx="${cx}" cy="${cy}" r="${radius}" fill="${fill}"/>`);
                 else if (fraction > 0) pieces.push(`<path d="M ${cx} ${cy} L ${cx + radius * Math.cos(start)} ${cy + radius * Math.sin(start)} A ${radius} ${radius} 0 ${angle > Math.PI ? 1 : 0} 1 ${cx + radius * Math.cos(end)} ${cy + radius * Math.sin(end)} Z" fill="${fill}"/>`);
                 const middle = start + angle / 2;
-                if (fraction > 0) pieces.push(text(cx + radius * 1.15 * Math.cos(middle), cy + radius * 1.15 * Math.sin(middle), `${rows[index][0]}${element.options?.showLabels ? ` ${formatNumber(value)}` : ''}`, size));
+                if (fraction > 0) pieces.push(text(cx + radius * 1.15 * Math.cos(middle), cy + radius * 1.15 * Math.sin(middle), `${rows[index][0]}${element.options?.showLabels ? ` ${formatNumber(value)}` : ''}`, size, textFill));
                 start = end;
             });
-            if (element.chartType === 'doughnut') pieces.push(`<circle cx="${cx}" cy="${cy}" r="${radius * 0.55}" fill="#FFFFFF"/>`);
+            if (element.chartType === 'doughnut') pieces.push(`<circle cx="${cx}" cy="${cy}" r="${radius * 0.55}" fill="${bg}"/>`);
         } else {
             for (let i = 0; i <= 4; i++) {
                 const value = scene.min + (scene.max - scene.min) * i / 4, y = plot.y + plot.height - i * plot.height / 4;
-                pieces.push(`<line x1="${plot.x}" y1="${y}" x2="${plot.x + plot.width}" y2="${y}" stroke="#E4E7EC"/>`, text(plot.x - 8, y + size * 0.35, formatNumber(value), size, '#667085', 'end'));
+                pieces.push(`<line x1="${plot.x}" y1="${y}" x2="${plot.x + plot.width}" y2="${y}" stroke="${gridStroke}"/>`, text(plot.x - 8, y + size * 0.35, formatNumber(value), size, axisTextFill, 'end'));
             }
-            pieces.push(`<line x1="${plot.x}" y1="${zero}" x2="${plot.x + plot.width}" y2="${zero}" stroke="#98A2B3"/>`);
+            pieces.push(`<line x1="${plot.x}" y1="${zero}" x2="${plot.x + plot.width}" y2="${zero}" stroke="${axisStroke}"/>`);
             series.forEach(item => {
                 const marks = scene.marks.filter(mark => mark.series === item.index);
                 if (element.chartType === 'bar') marks.forEach(mark => pieces.push(`<rect data-series="${mark.series}" data-row="${mark.row}" x="${rounded(mark.x)}" y="${rounded(Math.min(mark.zero, mark.y))}" width="${rounded(mark.width * 0.9)}" height="${rounded(mark.height)}" fill="${color(mark.color)}"/>`));
@@ -80,15 +86,15 @@
                     pieces.push(`<polyline data-series="${item.index}" points="${points}" fill="none" stroke="${color(item.color)}" stroke-width="2.5"/>`);
                     marks.forEach(mark => pieces.push(`<circle data-series="${mark.series}" data-row="${mark.row}" cx="${rounded(mark.x)}" cy="${rounded(mark.y)}" r="3.5" fill="${color(mark.color)}"/>`));
                 }
-                if (element.options?.showLabels) marks.forEach(mark => pieces.push(text(mark.x + (element.chartType === 'bar' ? mark.width * 0.45 : 0), mark.y + (mark.value < 0 ? size + 3 : -6), formatNumber(mark.value), size)));
+                if (element.options?.showLabels) marks.forEach(mark => pieces.push(text(mark.x + (element.chartType === 'bar' ? mark.width * 0.45 : 0), mark.y + (mark.value < 0 ? size + 3 : -6), formatNumber(mark.value), size, textFill)));
             });
             rows.forEach((row, index) => {
                 const x = element.chartType === 'bar' ? plot.x + (index + 0.5) * plot.width / Math.max(1, rows.length) : plot.x + (rows.length <= 1 ? plot.width / 2 : index * plot.width / (rows.length - 1));
-                pieces.push(text(x, plot.y + plot.height + size + 7, row[0], size));
+                pieces.push(text(x, plot.y + plot.height + size + 7, row[0], size, textFill));
             });
             if (scene.legend) series.forEach((item, index) => {
                 const x = plot.x + index * plot.width / Math.max(1, series.length), y = scene.height - size;
-                pieces.push(`<rect x="${x}" y="${y - size * 0.7}" width="${size * 0.7}" height="${size * 0.7}" fill="${color(item.color)}"/>`, text(x + size, y, item.name, size, '#475467', 'start'));
+                pieces.push(`<rect x="${x}" y="${y - size * 0.7}" width="${size * 0.7}" height="${size * 0.7}" fill="${color(item.color)}"/>`, text(x + size, y, item.name, size, textFill, 'start'));
             });
         }
         return `<svg xmlns="http://www.w3.org/2000/svg" width="${scene.width}" height="${scene.height}" viewBox="0 0 ${scene.width} ${scene.height}" role="img">${pieces.join('')}</svg>`;

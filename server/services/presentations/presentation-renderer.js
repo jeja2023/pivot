@@ -9,6 +9,7 @@ const { PDFDocument, rgb, degrees } = require('pdf-lib');
 const fontkit = require('@pdf-lib/fontkit');
 const sharp = require('sharp');
 const graphics = require('../../../client/chat/presentation-graphics');
+const { contrast } = require('../../../client/chat/presentation-colors');
 const geometry = require('./presentation-geometry');
 const { normalizePresentation } = require('./presentation-schema');
 
@@ -58,6 +59,20 @@ function wrapText(text, maxChars) {
 
 function elementFontSizePx(element) {
     return Number(element.style?.fontSize || 18);
+}
+
+function themedChartElement(element, slideBg, theme) {
+    const isDark = contrast(slideBg || theme?.colors?.background || '#FFFFFF', '#FFFFFF') >= 4.5;
+    if (!isDark) return element;
+    return {
+        ...element,
+        options: {
+            background: '#131F36',
+            textColor: theme?.colors?.text || '#F1F5F9',
+            gridColor: '#2A3B54',
+            ...(element.options || {})
+        }
+    };
 }
 
 const createChartSvg = graphics.chartSvg;
@@ -211,7 +226,7 @@ const SVG_VECTOR_ICONS = {
             continue;
         }
         if (element.type === 'chart') {
-            const chart = createChartSvg(element, element.width, element.height);
+            const chart = createChartSvg(themedChartElement(element, slide.background?.fill, presentation.theme), element.width, element.height);
             pieces.push(`<g transform="translate(${element.x} ${element.y})">${chart.replace(/^<svg[^>]*>|<\/svg>$/g, '')}</g>`);
             continue;
         }
@@ -384,7 +399,7 @@ async function renderPdf(presentation, options = {}) {
                 continue;
             }
             if (element.type === 'chart') {
-                const chartPng = await sharp(Buffer.from(createChartSvg(element, Math.round(element.width), Math.round(element.height)))).png().toBuffer();
+                const chartPng = await sharp(Buffer.from(createChartSvg(themedChartElement(element, slide.background?.fill, presentation.theme), Math.round(element.width), Math.round(element.height)))).png().toBuffer();
                 const image = await pdf.embedPng(chartPng);
                 page.drawImage(image, { x: element.x * 0.75, y, width: element.width * 0.75, height: element.height * 0.75 });
                 continue;
@@ -498,9 +513,14 @@ async function renderPptx(presentation, options = {}) {
                 const series = element.data.columns.slice(1).map((name, seriesIndex) => ({ name, labels: categories, values: element.data.rows.map(row => Number(row[seriesIndex + 1]) || 0) }));
                 const chartType = pptx.ChartType[element.chartType] || pptx.ChartType.bar;
                 const labelSize = (element.options.labelFontSize || 14) * 0.75;
+                const isDark = contrast(slideData.background?.fill || presentation.theme.colors.background || '#FFFFFF', '#FFFFFF') >= 4.5;
+                const axisColor = pptColor(element.options.textColor || (isDark ? '#F1F5F9' : presentation.theme.colors.text));
+                const gridColor = pptColor(element.options.gridColor || (isDark ? '#334155' : '#D3DCD4'));
                 slide.addChart(chartType, series, { ...pos, catAxisLabelFontFace: presentation.theme.fonts.body, valAxisLabelFontFace: presentation.theme.fonts.body,
-                        catAxisLabelFontSize: labelSize, valAxisLabelFontSize: labelSize, dataLabelFontSize: labelSize, dataLabelColor: pptColor(presentation.theme.colors.text),
-                        valGridLine: { color: 'D3DCD4', width: 0.5 }, showLegend: element.options.showLegend, showValue: element.options.showLabels, showTitle: Boolean(element.title), title: element.title || undefined, chartColors: (element.options.colors.length ? element.options.colors : graphics.PALETTE).map(pptColor), showCatName: false,
+                        catAxisLabelFontSize: labelSize, valAxisLabelFontSize: labelSize, dataLabelFontSize: labelSize,
+                        catAxisLabelColor: axisColor, valAxisLabelColor: axisColor, titleColor: axisColor, legendColor: axisColor,
+                        dataLabelColor: axisColor,
+                        valGridLine: { color: gridColor, width: 0.5 }, showLegend: element.options.showLegend, showValue: element.options.showLabels, showTitle: Boolean(element.title), title: element.title || undefined, chartColors: (element.options.colors.length ? element.options.colors : graphics.PALETTE).map(pptColor), showCatName: false,
                         objectName: exportedAnimationName(element), barDir: 'col' });
             }
         }

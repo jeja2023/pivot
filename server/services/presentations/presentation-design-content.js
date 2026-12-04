@@ -1,6 +1,8 @@
 'use strict';
 
 const { normalizePresentation, presentationError } = require('./presentation-schema');
+const { adaptEditorialTemplateForTone } = require('./presentation-editorial-templates');
+const { contrast, readable: readableTextColor } = require('../../../client/chat/presentation-colors');
 
 function text(value, limit = 1200) {
     const result = String(value ?? '').trim();
@@ -13,13 +15,14 @@ function pointText(value) {
 }
 
 function buildDesignPresentation(input, template, sources = []) {
-    const definition = template.definition || template;
+    const tonedTemplate = adaptEditorialTemplateForTone(template, input.productionProfile?.colorTone);
+    const definition = tonedTemplate.definition || tonedTemplate;
     const theme = definition.theme, sourceIds = new Set(sources.map(source => source.id));
     const slides = input.slides.map((slide, index) => {
         if (slide.sourceRefs !== undefined && !Array.isArray(slide.sourceRefs)) throw presentationError('逐页来源必须是标识数组。');
         const refs = slide.sourceRefs === undefined ? sources.length === 1 ? [sources[0].id] : [] : [...new Set(slide.sourceRefs)];
         if (refs.some(ref => !sourceIds.has(ref))) throw presentationError('页面引用了不存在的材料来源。', 400, 'PRESENTATION_SOURCE_REF_INVALID');
-        if (!text(slide.title, 90)) throw presentationError('页面标题不能为空。');
+        if (!text(slide.title, 180)) throw presentationError('页面标题不能为空。');
         let kind = String(slide.layout || (index ? 'content' : 'cover')).replace(/^design-/, '');
         if (kind === 'content') kind = 'title-content';
         const layout = definition.layouts.find(layout => layout.id === `design-${kind}`);
@@ -34,7 +37,7 @@ function buildDesignPresentation(input, template, sources = []) {
         };
         const points = slide.points || [];
         if (!Array.isArray(points) || points.length > 8) throw presentationError('每页要点最多八条，请拆页。');
-        add(kind === 'quote' ? 'quote' : 'title', text(slide.title, 90));
+        add(kind === 'quote' ? 'quote' : 'title', text(slide.title, 180));
         const bodySlots = layout.placeholders.filter(slot => slot.kind === 'text' && !['title', 'quote'].includes(slot.role));
         if (slide.diagram) {
             if (!['process', 'timeline', 'roadmap'].includes(kind)) throw presentationError('图示页面请选择流程、时间线或路线图布局。');
@@ -45,8 +48,36 @@ function buildDesignPresentation(input, template, sources = []) {
             const role = kind === 'image-focus' ? 'image' : kind;
             const slot = layout.placeholders.find(slot => slot.kind === role);
             let element;
-            if (kind === 'chart' && slide.chart) element = { type: 'chart', chartType: slide.chart.type, data: { columns: slide.chart.columns, rows: slide.chart.rows }, options: { showLegend: slide.chart.columns.length > 2, showLabels: true, labelFontSize: 24, colors: theme.chartPalette } };
-            if (kind === 'table' && slide.table) element = { type: 'table', columns: slide.table.columns, rows: slide.table.rows, style: { fontSize: 24, headerFill: theme.colors.primary } };
+            const isDarkTheme = contrast(theme.colors.background || '#FFFFFF', '#FFFFFF') >= 4.5;
+            if (kind === 'chart' && slide.chart) {
+                element = {
+                    type: 'chart',
+                    chartType: slide.chart.type,
+                    data: { columns: slide.chart.columns, rows: slide.chart.rows },
+                    options: {
+                        showLegend: slide.chart.columns.length > 2,
+                        showLabels: true,
+                        labelFontSize: 24,
+                        colors: theme.chartPalette,
+                        ...(isDarkTheme ? { background: '#131F36', textColor: theme.colors.text, gridColor: '#2A3B54' } : {})
+                    }
+                };
+            }
+            if (kind === 'table' && slide.table) {
+                element = {
+                    type: 'table',
+                    columns: slide.table.columns,
+                    rows: slide.table.rows,
+                    style: {
+                        fontSize: 24,
+                        headerFill: theme.colors.primary,
+                        headerColor: readableTextColor(theme.colors.primary, '#FFFFFF'),
+                        cellFill: isDarkTheme ? '#131F36' : '#FFFFFF',
+                        cellColor: theme.colors.text,
+                        borderColor: isDarkTheme ? '#2A3B54' : '#CBD5E1'
+                    }
+                };
+            }
             if (kind === 'image-focus' && slide.image?.assetRef) element = { type: 'image', assetRef: slide.image.assetRef, alt: text(slide.image.caption, 500), fit: 'contain' };
             if (!element) throw presentationError('图表、表格或图片页面缺少真实数据或受控素材，请补充后重试。');
             elements.push({ ...element, id: role, x: slot.x, y: slot.y, width: slot.width, height: slot.height, sourceRefs: refs });

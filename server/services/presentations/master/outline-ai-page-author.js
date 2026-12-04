@@ -111,6 +111,26 @@ function trimSpecForWindow(specText, limits) {
     return raw.slice(0, charCap) + '\n[模板规范已按当前模型窗口截断]';
 }
 
+function compactPageSpec(specText, limits) {
+    const raw = String(specText || '').trim();
+    if (!raw) return '';
+    // 单页精排阶段移除初始化、目录与命令行脚本等非版式章节，显著降低长文稿重复 Token 消耗并提升注意力集中度。
+    const skipHeading = /^(?:#{1,4}\s+)?(?:project\s+init|quick\s*start|directory|file\s+structure|cli|command|script|export|validation|workflow|checklist|初始化|目录结构|命令行|脚本|导出|项目结构)/iu;
+    const sections = raw.split(/(?=^#{1,4}\s+)/mu);
+    const kept = [];
+    for (const section of sections) {
+        const firstLine = section.split(/\r?\n/u, 1)[0] || '';
+        if (skipHeading.test(firstLine.trim())) continue;
+        kept.push(section.trim());
+    }
+    const filtered = (kept.length ? kept.join('\n\n') : raw).trim();
+    const charCap = Number.isFinite(limits?.fullOutputInputBudget) && limits.fullOutputInputBudget > 0
+        ? Math.min(4800, Math.max(2400, Math.floor(limits.fullOutputInputBudget * 0.45)))
+        : 4800;
+    if (filtered.length <= charCap) return filtered;
+    return filtered.slice(0, charCap) + '\n[单页精排模板规范已精简]';
+}
+
 function outputCapacity(state, limits, inputEstimate, maxTokens) {
     const window = limits.unbounded ? Infinity : limits.contextWindow - inputEstimate - 256;
     const budget = Number(state.request?.tokenBudget || 0);
@@ -297,7 +317,11 @@ async function planOutlineVisualSystem({ user, state, outline, baseDesign, templ
     return sanitizeVisualSystem(output, baseDesign, outline);
 }
 
-function buildPageSystemPrompt(compactBudget) {
+function buildPageSystemPrompt(compactBudget, { minBodyPx = 24 } = {}) {
+    const minBody = DECLARED_SIZES.find(size => size >= minBodyPx) || Math.max(20, Math.ceil(minBodyPx));
+    const cardTitleSize = DECLARED_SIZES.find(size => size > minBody) || Math.max(minBody, 28);
+    const minTitle = DECLARED_SIZES.find(size => size >= Math.max(28, minBody)) || Math.max(28, minBody);
+    const lineDy = Math.ceil(minBody * 1.35);
     return [
         '你是 Pivot 中使用 PPT Master 官方风格模板进行单页视觉精排的资深演示设计师，目标是达到旗舰级发布会/专业咨询汇报水准。',
         '必须遵守 visualRequirements 的正文字号和风格要求，并严格沿用 visualSystem 中已锁定的全稿配色体系（bg / surface / surfaceAlt / text / muted / primary / accent / border）和视觉母版母题（motifs），结合 pageBlueprint 的构图原型（archetype）与视觉元素（visualElement）以及 selectedTemplate.designSpec 的方法论，绘制单页 1280x720 原生矢量 SVG。',
@@ -305,20 +329,21 @@ function buildPageSystemPrompt(compactBudget) {
         '- 严禁退回“单调纯色底 + 顶部一条线 + 无框纯文本列表”的低配样貌；每页必须具备明确的视觉锚点、容器层次与色彩主次对比。',
         '- 落实本页构图和信息关系。对比把信息放在同一行并列，流程用顺序或连接，收尾用专用结论区。面对相邻的不同用途页，改变标题或内容区域的位置及结构，不能只改变卡片数量。禁止角落的孤立空圆、空容器和无内容的装饰标记。',
         '- 封面页：用大号主标题及少量已确认的摘要，形成独立封面构图。可采用非对称色块或与主题相关的完整矢量主视觉。',
-        '- 内容/步骤/对比页（content / toc / section）：按要点数灵活采用双栏卡片、三列步骤流、2x2 Bento 矩阵或“主结论横幅 + 下方分栏卡片”（<rect rx="12" fill="surface" stroke="border" stroke-width="1"/> + 4px 顶部/左侧强调色条 + 胶囊或圆形序号徽章 01/02/03 + 流程箭头 →）。',
-        '- 卡片内双层排版技巧（兼顾高级层次与原文零篡改）：在同一个 <text> 内，可将每条要点的前半句或冒号前短语放在首行粗体高亮 <tspan x="卡片文字X" dy="0" font-size="22" font-weight="bold" fill="primary">核心短语：</tspan>，后半句紧接在次行 <tspan x="卡片文字X" dy="32" font-size="20" fill="text">详细说明正文</tspan>，严禁增删任何原文字句或标点。',
+        '- 内容/步骤/对比页（content / toc / section）：按要点数灵活采用双栏卡片、三列步骤流、2x2 Bento 矩阵或“主结论横幅 + 下方分栏卡片”（<rect rx="12" fill="surface" stroke="border" stroke-width="1"/> + 4px 顶部/左侧强调色条 + 胶囊或圆形序号徽章 01/02/03 + 流程箭头 →）；可在卡片左上角或节点旁点缀 1 个简洁的 20x20 受控单色矢量语义图标（仅用 <path>/<circle>/<rect> 与锁定色板 primary/accent HEX，禁止外部图与 <use>）；每张卡片/每一栏/每一步必须是 <svg> 的直接子级 <g>，严禁用一个外层大 <g> 把多张卡片整体套在一起。',
+        `- 卡片内双层排版技巧（兼顾高级层次与原文零篡改）：在同一个 <text> 内，可将每条要点的前半句或冒号前短语放在首行粗体高亮 <tspan x="卡片文字X" dy="0" font-size="${cardTitleSize}" font-weight="bold" fill="primary的HEX">核心短语：</tspan>，后半句紧接在次行 <tspan x="卡片文字X" dy="${lineDy}" font-size="${minBody}" fill="text的HEX">详细说明正文</tspan>，严禁增删任何原文字句或标点。`,
         '- 收尾总结页（ending）：使用顶部/居中核心结论主横幅卡片（surfaceAlt 底 + accent 侧边条）配合下方行动要点卡片网格，形成完整视觉闭环。',
         '【必须严格遵守的 PPT Master 引擎红线（违反将被 SVG 校验器拦截）】',
         '1. 根节点必须是 <svg xmlns="http://www.w3.org/2000/svg" id="页面ID" width="1280" height="720" viewBox="0 0 1280 720" lang="zh-CN" font-family="Noto Sans CJK SC" data-pptx-page-role="cover|toc|section|content|ending">（注意收尾页角色固定写 ending，切勿写 closing）。',
         '2. 已确认标题与要点完整保留。长句可在同一文字对象中分行，或有明确分隔符时在同一卡片内拆排。只允许额外加入结构性序号和当前页码。',
-        `3. 字号：标题至少28，正文至少20，结构编号至少14。font-size 只使用以下无单位纯数字：${DECLARED_SIZES.join('、')}。`,
-        '4. 唯一 id 与顶层模块边界（极其重要）：① 凡带 data-pptx-role="background|decoration|footer|header|page-number" 的任何元素（如背景 <rect id="bg" ... data-pptx-role="background"/>、装饰线、装饰组）都必须同时写上全页唯一的 id="..."；② <svg> 下每一个直接子级 <g>（包括 data-pptx-role="decoration" 的装饰插画组）都必须声明根坐标系 data-pptx-bounds="x y w h"；非 decoration 顶层 <g> 之间的 data-pptx-bounds 严禁重叠（至少留 16px 间距）。',
-        '5. SVG 文本基线与折行（防止越界报错）：SVG <text y="..."> 是文字基线而非顶部！必须保证首行 y >= 所属模块 boundsY + fontSize + 10，末行 y + 0.45*fontSize + 10 <= boundsY + boundsH；中文按每字 1.12*fontSize 估算像素宽度并提前用直接子级 <tspan x="同X" dy="行高"> 换行（严禁在嵌套二层 <tspan> 上写 x/y/dy）；全部可见元素保持在 x∈[48,1232]、y∈[40,680]。',
-        '6. 禁用属性：全部样式直接写 SVG 标准属性（fill、stroke、stroke-width、fill-opacity、stroke-opacity、font-size、font-weight），严禁使用 <style>、class、style="line-height:..."、<mask>、<foreignObject>、textPath、<script>、on* 事件属性及 HTML 命名实体（如 &nbsp;）；严禁对水平或垂直直线使用 url(#...) 渐变。',
+        `3. 字号与可读性：主标题至少 ${minTitle}，所有正文及卡片内全部 <text>/<tspan> 至少 ${minBody}（严禁写 20 或 22 等低于 ${minBody} 的正文字号，也严禁对文字或文字父级 <g> 使用 transform="scale(...)" 缩小字号），结构编号与页码至少 14。font-size 只使用以下无单位纯数字：${DECLARED_SIZES.join('、')}。`,
+        '4. 锁定色板与文字对比度（极其重要）：页面中所有 fill、stroke、stop-color 只能严格使用 visualSystem.palette 里给出的 8 个精确 HEX 值（禁止自行编造 #FFFFFF/#000000/rgba(...)/命名色等色板外颜色）；所有文字必须放置在纯色卡片或背景区之上，确保渲染后与底色对比度 >= 4.5:1，禁止任何装饰图形、网格线、水印或强调色条穿过或遮挡文字区域。',
+        '5. 唯一 id 与顶层模块边界（极其重要）：① 凡带 data-pptx-role="background|decoration|footer|header|page-number" 的任何元素（如背景 <rect id="bg" ... data-pptx-role="background"/>、装饰线、装饰组）都必须同时写上全页唯一的 id="..."；② <svg> 下每一个直接子级 <g>（包括 data-pptx-role="decoration" 的装饰插画组）都必须声明根坐标系 data-pptx-bounds="x y w h"；非 decoration 顶层 <g> 之间的 data-pptx-bounds 严禁重叠（至少留 16px 间距）。',
+        '6. SVG 文本基线与折行（防止越界报错）：SVG <text y="..."> 是文字基线而非顶部！必须保证首行 y >= 所属模块 boundsY + fontSize + 10，末行 y + 0.45*fontSize + 10 <= boundsY + boundsH；中文按每字 1.12*fontSize 估算像素宽度并提前用直接子级 <tspan x="同X" dy="行高"> 换行（严禁在嵌套二层 <tspan> 上写 x/y/dy）；全部可见元素保持在 x∈[48,1232]、y∈[40,680]。',
+        '7. 禁用标签与属性：全部样式直接写 SVG 标准属性（fill、stroke、stroke-width、fill-opacity、stroke-opacity、font-size、font-weight），只使用 svg/g/text/tspan/defs/linearGradient/radialGradient/stop/clipPath/marker/rect/circle/ellipse/path/line/polyline/polygon；严禁使用 <filter>/<fe*>/<pattern>/<symbol>/<use>/<style>/class/style="line-height:..."/<mask>/<foreignObject>/textPath/<script>/on* 事件属性及 HTML 命名实体（如 &nbsp;）；严禁对水平或垂直直线使用 url(#...) 渐变。',
         compactBudget
-            ? '7. 紧凑输出预算：请输出单行紧凑 SVG（省略多余缩进换行与注释），装饰插画用 3-6 个精炼几何图元表达，避免大量重复网格线，确保整段 SVG 控制在 4500 字符以内并完整闭合 </svg>。'
-            : '7. 输出要求：保持 SVG 结构整洁紧凑，避免数十条重复的冗余背景细线，确保完整闭合 </svg>。',
-        '8. 只返回单个合法 JSON 对象：{"svg":"<svg ...>...</svg>","composition":"简短中文版式说明"}，不要附带任何额外说明。'
+            ? '8. 紧凑输出预算：请输出单行紧凑 SVG（省略多余缩进换行与注释），装饰插画用 3-6 个精炼几何图元表达，避免大量重复网格线，确保整段 SVG 控制在 4500 字符以内并完整闭合 </svg>。'
+            : '8. 输出要求：保持 SVG 结构整洁紧凑，避免数十条重复的冗余背景细线，确保完整闭合 </svg>。',
+        '9. 只返回单个合法 JSON 对象：{"svg":"<svg ...>...</svg>","composition":"简短中文版式说明"}，不要附带任何额外说明。'
     ].filter(Boolean).join('\n');
 }
 
@@ -348,7 +373,10 @@ function extractSvg(output, page, options = {}) {
         page,
         defaultPageRole,
         declaredSizes: DECLARED_SIZES,
-        contract: options.contract || null
+        contract: options.contract || null,
+        palette: options.palette || null,
+        minBodyPx: options.minBodyPx || 0,
+        totalPages: options.totalPages || 0
     });
 }
 
@@ -371,13 +399,15 @@ async function authorOutlinePage({ user, state, outline, page, contract, design,
     const compactBudget = limits.outputLimit < COMPACT_OUTPUT_LIMIT_THRESHOLD || retryFeedback?.truncated || retryFeedback?.timedOut;
     const resolvedRole = pageRole === 'content' ? canonicalPageRole(blueprint?.role, pageRole) : pageRole;
     const expectedComposition = preferredComposition(page, outline.pages.length) || blueprint?.archetype || 'content';
+    const minBody = minimumBodyPx(outline.productionProfile);
+    const activePalette = outline.productionProfile ? (design?.palette || visualSystem?.palette || null) : null;
     const userPayload = {
         selectedTemplate: {
             id: templateSpec?.id || outline.template?.id || '',
             name: outline.template?.name || '',
             visualStyle: design.visualStyle,
             mode: design.mode,
-            designSpec: trimSpecForWindow(templateSpec?.text, limits)
+            designSpec: compactPageSpec(templateSpec?.text, limits)
         },
         visualSystem: visualSystem ? {
             themeName: visualSystem.themeName,
@@ -418,7 +448,7 @@ async function authorOutlinePage({ user, state, outline, page, contract, design,
         ...(retryFeedback ? { retryFeedback } : {})
     };
     const buildMessages = compact => [
-        { role: 'system', content: buildPageSystemPrompt(compact) },
+        { role: 'system', content: buildPageSystemPrompt(compact, { minBodyPx: minBody }) },
         { role: 'user', content: JSON.stringify(compact ? {
             ...userPayload,
             selectedTemplate: { ...userPayload.selectedTemplate, designSpec: userPayload.selectedTemplate.designSpec.slice(0, 5000) },
@@ -444,7 +474,13 @@ async function authorOutlinePage({ user, state, outline, page, contract, design,
         throw runtime.error('模型输出被截断，无法生成完整单页 SVG。', 'PPT_MASTER_OUTLINE_AI_SVG_TRUNCATED', 422);
     }
     try {
-        return extractSvg(output, page, { defaultPageRole: resolvedRole, totalPages: outline.pages.length, contract });
+        return extractSvg(output, page, {
+            defaultPageRole: resolvedRole,
+            totalPages: outline.pages.length,
+            contract,
+            palette: activePalette,
+            minBodyPx: minBody
+        });
     } catch (err) {
         if (usageRef.truncated && (err?.code === 'PPT_MASTER_OUTLINE_AI_SVG_INVALID' || err?.code === 'PPT_MASTER_OUTLINE_SOURCE_XML')) {
             throw runtime.error('模型输出被截断，无法生成完整单页 SVG。', 'PPT_MASTER_OUTLINE_AI_SVG_TRUNCATED', 422);

@@ -1,6 +1,7 @@
 'use strict';
 
 const { buildDesignPresentation } = require('./presentation-design-content');
+const { adaptEditorialTemplateForTone } = require('./presentation-editorial-templates');
 const { normalizePresentation, presentationError } = require('./presentation-schema');
 const { applyTemplateLayoutLayers } = require('./presentation-template-reflow');
 const { createTextMetrics, fitDesignPresentation } = require('./presentation-text-metrics');
@@ -23,7 +24,9 @@ async function compileDesignPlan(input, template, sources = [], options = {}) {
     if (!Array.isArray(input.slides) || !input.slides.length || input.slides.length > 60) throw presentationError('请提供一至六十页完整内容。');
     if (typeof input.title !== 'string' || !input.title.trim() || input.slides.some(slide => !slide || typeof slide !== 'object' || Array.isArray(slide))) throw presentationError('请提供有效标题与逐页内容对象。');
     sources = require('./presentation-evidence').bindPresentationEvidence(sources, input.slides);
-    const metrics = await createTextMetrics({ theme: (template.definition || template).theme }, options);
+    const activeProfile = input.productionProfile || options.productionProfile;
+    const effectiveTemplate = adaptEditorialTemplateForTone(template, activeProfile?.colorTone);
+    const metrics = await createTextMetrics({ theme: (effectiveTemplate.definition || effectiveTemplate).theme }, options);
     const slides = [], warnings = [], plannedPages = input.slides.length, splitPages = new Set();
     let last;
     for (let index = 0; index < input.slides.length; index++) {
@@ -33,10 +36,10 @@ async function compileDesignPlan(input, template, sources = [], options = {}) {
         while (pending.length) {
             options.signal?.throwIfAborted();
             const current = pending.shift();
-            let content = buildDesignPresentation({ title: input.title, slides: [current.slide], productionProfile: input.productionProfile || options.productionProfile }, template, sources);
+            let content = buildDesignPresentation({ title: input.title, slides: [current.slide], productionProfile: activeProfile }, effectiveTemplate, sources);
             if (options.aspectRatio === '4:3') content = { ...content, aspectRatio: '4:3', width: 960 };
-            content = applyTemplateLayoutLayers(content, template, { reflow: true, normalizePresentation });
-            content = await fitDesignPresentation(content, options);
+            content = applyTemplateLayoutLayers(content, effectiveTemplate, { reflow: true, normalizePresentation });
+            content = await fitDesignPresentation(content, { ...options, productionProfile: activeProfile });
             const overflow = content.slides[0].elements.some(element => element.type === 'text' && !element.locked && element.visible
                 && metrics.lines(element).length * element.style.fontSize * element.style.lineHeight + element.style.padding * 2 > element.height + 2);
             if (overflow) {

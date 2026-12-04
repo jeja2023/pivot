@@ -475,8 +475,20 @@ async function drive(user, id, state, hooks, deps = {}) {
                 } else {
                     const supplement = action.action === 'read' && getSupplement(state, action.path);
                     const pageLimit = action.action === 'read_history' ? HISTORY_PAGE_CHARS : READ_PAGE_CHARS;
-                    const toolAction = PAGED_READS.has(action.action)
+                    let toolAction = PAGED_READS.has(action.action)
                         ? { ...action, length: Math.min(action.length ?? pageLimit, pageLimit, batchPageLimit) } : action;
+                    if (toolAction.action === 'write' && typeof toolAction.text === 'string'
+                        && /\/(?:svg_output|authoring-svg-flat)\/[^/]+\.svg$/iu.test(toolAction.path || '')) {
+                        try {
+                            const { parse: parseSvgXml, serialize: serializeSvgXml } = require('../presentation-pptx-xml');
+                            const { stripUnsupportedInspectableNodes } = require('./outline-ai-svg-readability-normalizer');
+                            const doc = parseSvgXml(toolAction.text);
+                            if (doc?.documentElement?.localName === 'svg') {
+                                stripUnsupportedInspectableNodes(doc.documentElement, null);
+                                toolAction = { ...toolAction, text: serializeSvgXml(doc) };
+                            }
+                        } catch (_) { /* 保留原始文本交由下游 XML/SVG 校验报告精确错误 */ }
+                    }
                     result = supplement ? readSupplement(supplement, toolAction)
                         : action.action === 'read_history' ? await readHistory(state, toolAction)
                             : previousProjectFailure(state, toolAction) || await execute(user, id, toolAction, hooks);

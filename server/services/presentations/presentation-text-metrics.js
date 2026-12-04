@@ -55,9 +55,15 @@ async function fitDesignPresentation(content, options = {}) {
     if (!content.slides?.some(slide => String(slide.layoutId).startsWith('design-'))) return content;
     const metrics = await createTextMetrics(content, options);
     const next = JSON.parse(JSON.stringify(content));
+    const profile = content.metadata?.productionProfile || options.productionProfile || null;
+    const bodyMin = profile?.minimumBodyFontPt
+        ? Math.max(12, Math.min(48, Math.ceil(Number(profile.minimumBodyFontPt) / 0.75)))
+        : 24;
+    const titleMin = Math.max(36, bodyMin + 4);
     for (const slide of next.slides.filter(slide => String(slide.layoutId).startsWith('design-'))) {
         for (const element of slide.elements.filter(element => element.type === 'text' && !element.locked)) {
-            const minimum = element.id === 'title' ? 36 : 24;
+            const minimum = element.id === 'title' ? titleMin : bodyMin;
+            if (Number(element.style?.fontSize || 0) < minimum) element.style.fontSize = minimum;
             const crowded = () => {
                 const lines = metrics.lines(element);
                 const orphan = String(element.content?.text || '').split('\n').some(paragraph => {

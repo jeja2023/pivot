@@ -47,7 +47,10 @@ function confirmedOutlineChart(chart, materials) {
         const line = quote && assertionStatus(quote) === 'actual' && (table
             ? table.rows.find(item => item.text === quote && item.label === compact(label) && item.value === value)
             : source.lines.find(item => (!item.contextStatus || item.contextStatus === 'actual')
-                && item.text.includes(quote) && evidenceSentences(item.text).some(clause => sentenceText(clause) === normalized)));
+                && item.text.includes(quote) && evidenceSentences(item.text).some(sentence =>
+                    assertionStatus(sentence) === 'actual'
+                    && (sentenceText(sentence) === normalized
+                        || sentence.split(/[，,]/u).some(part => sentenceText(part) === normalized)))));
         if (!label || !decimal.test(value) || !line || categories.has(compact(label))) return null;
         const position = normalized.indexOf(compact(label));
         const suffix = normalized.slice(position + compact(label).length);
@@ -55,8 +58,12 @@ function confirmedOutlineChart(chart, materials) {
         if (!table) {
             const entry = suffix.replace(/^[：:,，|]+/u, '');
             const prefix = normalized.slice(0, position);
-            if (position < 0 || !/^(?:实际|实测|经核验|经确认|统计显示[:：]?)?$/u.test(prefix) || !entry.startsWith(compact(measure))) return null;
-            const amount = entry.slice(compact(measure).length).replace(/^(?:为|[：:,，|=])+/u, '');
+            const neutralJoiner = /^(?:[：:,，|]|实现|完成|累计|共有|达到|达|共|约|记录|统计|部署|交付|产出|新增|为)*$/u;
+            const measurePos = entry.indexOf(compact(measure));
+            if (position < 0 || !/^(?:实际|实测|经核验|经确认|统计显示[:：]?)?$/u.test(prefix)
+                || measurePos < 0 || !neutralJoiner.test(entry.slice(0, measurePos))) return null;
+            const amount = entry.slice(measurePos + compact(measure).length)
+                .replace(/^(?:达到|增长至|提升至|降至|保持在|突破|累计|达|为|约|共|[：:,，|=])+/u, '');
             if (!amount.startsWith(compact(value + unit)) || !containsValue(amount, value + unit)) return null;
         }
         categories.add(compact(label));
@@ -66,6 +73,15 @@ function confirmedOutlineChart(chart, materials) {
         ...(table ? { headerQuote, headerLine: table.headerLine } : {}) };
 }
 
+function wrapAxisLabel(content, maxWidthPx, fontSize = 18) {
+    const text = String(content || '').trim();
+    const chars = Array.from(text);
+    const maxChars = Math.max(2, Math.floor(maxWidthPx / (fontSize * 1.05)));
+    if (chars.length <= maxChars) return [text];
+    const cut = Math.min(maxChars, Math.ceil(chars.length / 2));
+    return [chars.slice(0, cut).join(''), chars.slice(cut).join('')];
+}
+
 function outlineChartSvg(page, design, region) {
     const chart = page.chart;
     const { x, y, width, height } = region;
@@ -73,36 +89,63 @@ function outlineChartSvg(page, design, region) {
     const id = 'source-chart-' + page.page;
     const maxValue = Math.max(...chart.rows.map(row => Number(row.value))) || 1;
     const color = design.primary || design.accent;
+    const surfaceFill = design.palette?.surface || design.bg;
+    const borderStroke = design.palette?.border || design.accent;
     const chartLabel = chart.measure + '（' + chart.unit + '）';
-    const labelText = (content, tx, ty) => '<text x="' + tx + '" y="' + ty + '" fill="' + design.text + '" font-size="20">' + escapeXml(content) + '</text>';
-    const gap = Math.floor((width - 140) / chart.rows.length), chartTop = y + 78, base = y + height - 44;
-    const h = base - chartTop;
-    const points = chart.rows.map((row, index) => [x + 62 + index * gap, base - Math.round(Number(row.value) / maxValue * h)]);
+    const labelText = (content, tx, ty, size = 18, anchor = 'start') =>
+        '<text x="' + tx + '" y="' + ty + '" fill="' + design.text + '" font-size="' + size + '"'
+        + (anchor === 'start' ? '' : ' text-anchor="' + anchor + '"') + '>' + escapeXml(content) + '</text>';
+    const wrappedAxisText = (content, cx, ty, maxWidthPx, size = 18) => {
+        const parts = wrapAxisLabel(content, maxWidthPx, size);
+        if (parts.length === 1) return labelText(parts[0], cx, ty, size, 'middle');
+        return '<text x="' + cx + '" y="' + ty + '" fill="' + design.text + '" font-size="' + size + '" text-anchor="middle">'
+            + parts.map((line, idx) => '<tspan x="' + cx + '" dy="' + (idx ? Math.ceil(size * 1.2) : 0) + '">' + escapeXml(line) + '</tspan>').join('')
+            + '</text>';
+    };
+    const chartTop = y + 74;
+    const base = y + height - 56;
+    const h = Math.max(96, base - chartTop);
+    const count = chart.rows.length;
+    const innerLeft = x + 48;
+    const innerWidth = Math.max(220, width - 96);
+    const slotW = Math.floor(innerWidth / count);
+    const barW = Math.min(64, Math.max(24, Math.floor(slotW * 0.46)));
+    const points = chart.rows.map((row, index) => {
+        const cx = innerLeft + Math.floor(slotW * index + slotW / 2);
+        const py = base - Math.round(Number(row.value) / maxValue * (h - 24));
+        return [cx, py];
+    });
     const line = chart.type === 'line' ? '<polyline points="' + points.map(pair => pair.join(',')).join(' ') + '" fill="none" stroke="' + color + '" stroke-width="3"/>' : '';
+    const maxLabelLen = Math.max(...chart.rows.map(row => Array.from(row.label).length), 2);
+    const barLabelW = Math.min(Math.floor(width * 0.34), Math.max(120, maxLabelLen * 20 + 24));
+    const barTrackW = Math.max(120, width - barLabelW - 140);
     const graph = chart.rows.map((row, index) => {
-        const [px, py] = points[index];
+        const [cx, py] = points[index];
         if (chart.type === 'bar') {
-            const by = chartTop + Math.floor(index * h / chart.rows.length);
-            const bw = Math.max(2, Math.round(Number(row.value) / maxValue * (width - 520)));
-            return labelText(row.label, x + 24, by + 22)
-                + '<rect x="' + (x + 342) + '" y="' + by + '" width="' + bw + '" height="16" fill="' + color + '"/>'
-                + labelText(row.value, x + 352 + bw, by + 17);
+            const by = chartTop + Math.floor(index * h / count);
+            const bw = Math.max(4, Math.round(Number(row.value) / maxValue * barTrackW));
+            return labelText(row.label, x + 24, by + 20, 18)
+                + '<rect x="' + (x + 24 + barLabelW) + '" y="' + (by + 4) + '" width="' + bw + '" height="18" rx="4" fill="' + color + '"/>'
+                + labelText(row.value, x + 36 + barLabelW + bw, by + 20, 18);
         }
         const mark = chart.type === 'line'
-            ? '<circle cx="' + px + '" cy="' + py + '" r="4" fill="' + color + '"/>'
-            : '<rect x="' + px + '" y="' + py + '" width="' + Math.min(70, Math.floor(gap / 2)) + '" height="' + Math.max(2, base - py) + '" fill="' + color + '"/>';
-        return mark + labelText(row.value, px, py - 12) + labelText(row.label, px, base + 30);
+            ? '<circle cx="' + cx + '" cy="' + py + '" r="5" fill="' + color + '"/>'
+            : '<rect x="' + Math.round(cx - barW / 2) + '" y="' + py + '" width="' + barW + '" height="' + Math.max(4, base - py) + '" rx="4" fill="' + color + '"/>';
+        return mark + labelText(row.value, cx, Math.max(chartTop - 6, py - 10), 18, 'middle')
+            + wrappedAxisText(row.label, cx, base + 24, Math.max(48, slotW - 10), 18);
     }).join('');
+    const cardFrame = '<rect id="' + id + '-frame" x="' + x + '" y="' + y + '" width="' + width + '" height="' + height + '" rx="12" fill="' + surfaceFill + '" stroke="' + borderStroke + '" stroke-width="1"/>';
+    const axisLine = chart.type === 'bar' ? '' : '<line x1="' + innerLeft + '" y1="' + base + '" x2="' + (innerLeft + innerWidth) + '" y2="' + base + '" stroke="' + borderStroke + '" stroke-width="1"/>';
     const payload = { x, y, width, height, name: id, type: chart.type, title: chartLabel, show_legend: false,
         categories: chart.rows.map(row => row.label), series: [{ name: chart.measure, values: chart.rows.map(row => Number(row.value)) }],
-        data_labels: { show_value: true, position: chart.type === 'line' ? 'above' : 'outside_end', font_size: 20, color: design.text },
+        data_labels: { show_value: true, position: chart.type === 'line' ? 'above' : 'outside_end', font_size: 18, color: design.text },
         ...(chart.type === 'line' ? { line_style: 'lineMarker' } : {}),
-        style: { colors: [color], font_color: design.text, axis_color: design.text, grid_color: design.palette?.border || design.text, font_size: 20,
-            chart_area_fill: design.bg, plot_area_fill: design.bg },
+        style: { colors: [color], font_color: design.text, axis_color: design.text, grid_color: borderStroke, font_size: 18,
+            chart_area_fill: surfaceFill, plot_area_fill: surfaceFill },
         axis_titles: { value: chart.unit } };
     return '<g id="' + id + '" data-pptx-bounds="' + [x, y, width, height].join(' ')
         + '" data-pptx-replace-with="chart" data-pptx-native-authority="json"><metadata type="application/json">'
-        + escapeXml(JSON.stringify(payload)) + '</metadata>' + labelText(chartLabel, x + 24, y + 32) + line + graph + '</g>';
+        + escapeXml(JSON.stringify(payload)) + '</metadata>' + cardFrame + axisLine + labelText(chartLabel, x + 24, y + 34, 20) + line + graph + '</g>';
 }
 
 function chartVisibleText(chart) {

@@ -1,11 +1,12 @@
 'use strict';
 
 const { createTextMetrics, wrapByWidth } = require('../presentation-text-metrics');
+const { contrast } = require('../../../../client/chat/presentation-colors');
 const { error } = require('./runtime');
 const { minimumBodyPx, compositionFor } = require('./outline-visual-contract');
 
 const FONT = 'Noto Sans CJK SC';
-const OUTLINE_LAYOUT_REVISION = 'ai-template-v7';
+const OUTLINE_LAYOUT_REVISION = 'ai-template-v9';
 const { outlineChartSvg } = require('./outline-chart');
 const DECLARED_TYPOGRAPHY = {
     caption: 14,
@@ -15,6 +16,7 @@ const DECLARED_TYPOGRAPHY = {
     card_title: 22,
     subtitle: 24,
     body: 28,
+    body_large: 32,
     section_title: 36,
     title: 44,
     split_title: 48,
@@ -150,10 +152,39 @@ async function createPageRenderer(design) {
     const isDarkBg = /^#[0-9A-F]{6}$/iu.test(design.bg || '')
         && parseInt(design.bg.slice(1, 3), 16) * 0.299 + parseInt(design.bg.slice(3, 5), 16) * 0.587 + parseInt(design.bg.slice(5, 7), 16) * 0.114 < 96;
     const cardFill = design.palette?.surface || (isDarkBg ? '#16243D' : '#F8FAFC');
+    const cardAltFill = design.palette?.surfaceAlt || cardFill;
     const cardStroke = design.palette?.border || (isDarkBg ? '#263B5E' : '#E2E8F0');
+    const primaryColor = design.primary || design.accent || design.text;
+    const badgeFill = primaryColor;
+    const badgeText = contrast(badgeFill, cardFill) >= 4.5 ? cardFill : (contrast(badgeFill, design.bg) >= 4.5 ? design.bg : design.text);
+
+    function styledPointObject(pointText, x, y, width, height, size, emphasizeLead) {
+        const leadMatch = emphasizeLead && /^([^：:]{2,14}[：:])(.+)$/u.exec(pointText);
+        if (leadMatch) {
+            const leadLines = lines(leadMatch[1], width, size);
+            const restLines = lines(leadMatch[2].trim(), width, size);
+            const allLines = [
+                ...leadLines.map(line => ({ line, lead: true })),
+                ...restLines.map(line => ({ line, lead: false }))
+            ];
+            const step = Math.ceil(size * 1.25);
+            const content = allLines.map((item, idx) =>
+                `<tspan x="${x}" dy="${idx ? step : 0}" fill="${item.lead ? primaryColor : design.text}"${item.lead ? ' font-weight="bold"' : ''}>${escapeXml(item.line)}</tspan>`
+            ).join('');
+            return `<text x="${x}" y="${y + size}" fill="${design.text}" font-size="${size}" data-pptx-frame="${x} ${y} ${width} ${height}" data-pptx-text-baseline="metrics-v1">${content}</text>`;
+        }
+        return textObject(lines(pointText, width, size), x, y, width, height, size);
+    }
+
+    function measurePointLines(pointText, width, size, emphasizeLead) {
+        const leadMatch = emphasizeLead && /^([^：:]{2,14}[：:])(.+)$/u.exec(pointText);
+        if (leadMatch) return lines(leadMatch[1], width, size).length + lines(leadMatch[2].trim(), width, size).length;
+        return lines(pointText, width, size).length;
+    }
+
     return function render(page, variant) {
         const layout = page.chart
-            ? { kind: 'evidence', titleX: 92, titleY: 56, titleWidth: 1094, titleSize: 44, x: 92, width: 1094, keynote: true }
+            ? { kind: 'evidence', titleX: 84, titleY: 54, titleWidth: 1112, titleSize: 44, x: 84, width: 1112, keynote: false }
             : composition(page, design, variant);
         const { titleX, titleY, titleWidth, x, width, keynote } = layout;
         const fontAtLeast = value => Object.values(DECLARED_TYPOGRAPHY).find(size => size >= value);
@@ -162,41 +193,106 @@ async function createPageRenderer(design) {
         const bodySize = fontAtLeast(Math.max(minimum, (page.chart ? [24, 22, 20] : [28, 24, 22])[variant]));
         const title = lines(page.title, titleWidth - 4, titleSize);
         const titleHeight = Math.ceil(title.length * titleSize * 1.25) + 12;
-        const top = layout.kind === 'split' ? titleY : titleY + titleHeight + 34;
+        const top = layout.kind === 'split' ? titleY : titleY + titleHeight + 30;
+        const role = compositionFor(page, design.totalPages);
+
+        // 图表页优先采用左图右文双栏卡片（要点较多时避免压扁图表区），无要点时图表全宽居中。
+        if (page.chart) {
+            const hasPoints = page.points.length > 0;
+            const sideBySide = hasPoints && (page.points.length >= 2 || page.points.some(p => p.length > 36));
+            const chartRegion = sideBySide
+                ? { x: 84, y: top, width: 676, height: Math.max(288, 652 - top) }
+                : null;
+            const points = [];
+            let stackedBottom = top;
+            if (sideBySide) {
+                const colX = 784, colW = 412;
+                let curY = top;
+                page.points.forEach((point, index) => {
+                    const lineCount = measurePointLines(point, colW - 36, bodySize, true);
+                    const boxH = Math.ceil(lineCount * bodySize * 1.25) + 28;
+                    const cardRect = `<rect id="point-card-${index + 1}" x="${colX}" y="${curY}" width="${colW}" height="${boxH}" rx="10" fill="${cardFill}" stroke="${cardStroke}" stroke-width="1" data-pptx-role="decoration"/>`;
+                    const mark = `<rect id="point-mark-${index + 1}" x="${colX}" y="${curY + 8}" width="5" height="${Math.max(16, boxH - 16)}" rx="2" fill="${design.accent}" data-pptx-role="decoration"/>`;
+                    points.push(`<g id="point-${index + 1}" data-pptx-bounds="${colX} ${curY} ${colW} ${boxH}">${cardRect}${mark}${styledPointObject(point, colX + 20, curY + 12, colW - 32, boxH - 20, bodySize, true)}</g>`);
+                    curY += boxH + 14;
+                });
+                stackedBottom = curY;
+            } else {
+                let curY = top;
+                page.points.forEach((point, index) => {
+                    const lineCount = measurePointLines(point, width - 44, bodySize, true);
+                    const boxH = Math.ceil(lineCount * bodySize * 1.25) + 18;
+                    const cardRect = `<rect id="point-card-${index + 1}" x="${x}" y="${curY}" width="${width}" height="${boxH}" rx="8" fill="${cardFill}" stroke="${cardStroke}" stroke-width="1" data-pptx-role="decoration"/>`;
+                    const mark = `<rect id="point-mark-${index + 1}" x="${x}" y="${curY + 6}" width="5" height="${Math.max(12, boxH - 12)}" rx="2" fill="${design.accent}" data-pptx-role="decoration"/>`;
+                    points.push(`<g id="point-${index + 1}" data-pptx-bounds="${x} ${curY} ${width} ${boxH}">${cardRect}${mark}${styledPointObject(point, x + 22, curY + 8, width - 36, boxH - 12, bodySize, true)}</g>`);
+                    curY += boxH + 12;
+                });
+                stackedBottom = curY;
+            }
+            if (top > 600 || titleY + titleHeight > 640 || stackedBottom > 656) {
+                throw error('本页内容超出可读版式容量，请调整大纲或拆页。', 'PPT_MASTER_OUTLINE_LAYOUT_OVERFLOW', 422);
+            }
+            const finalChartRegion = chartRegion || { x, y: Math.max(204, stackedBottom + 8), width, height: 656 - Math.max(204, stackedBottom + 8) };
+            const chart = outlineChartSvg(page, design, finalChartRegion);
+            const header = `<g id="heading" data-pptx-bounds="${titleX} ${titleY} ${titleWidth} ${titleHeight}">${textObject(title, titleX, titleY, titleWidth, titleHeight, titleSize, true)}</g>`;
+            const footer = `<rect id="footer-rule" x="84" y="668" width="1112" height="1" fill="${cardStroke}" data-pptx-role="decoration"/>
+<g id="page-number" data-pptx-bounds="1158 680 38 28">${textObject([number(page.page)], 1158, 680, 38, 28, 16)}</g>`;
+            return `<svg xmlns="http://www.w3.org/2000/svg" id="${escapeXml(page.id)}" width="1280" height="720" viewBox="0 0 1280 720" lang="zh-CN" font-family="${FONT}" data-pptx-page-role="content" data-outline-composition="evidence">
+<rect id="background" x="0" y="0" width="1280" height="720" fill="${design.bg}" data-pptx-role="background"/>
+<rect id="header-rule" x="${titleX}" y="${titleY - 18}" width="64" height="5" rx="2" fill="${design.accent}" data-pptx-role="decoration"/>
+${header}
+${chart}
+${points.join('\n')}
+${footer}
+</svg>`;
+        }
+
         const horizontal = layout.kind === 'sequence';
         const useColumns = layout.kind === 'grid' || horizontal;
         const count = horizontal ? page.points.length : 2;
-        const gap = horizontal ? 24 : 50;
+        const gap = horizontal ? 24 : 44;
         const columnWidth = useColumns ? Math.floor((width - gap * (count - 1)) / count) : width;
         const split = horizontal ? 1 : useColumns ? Math.ceil(page.points.length / 2) : page.points.length;
         const offsets = Array(count).fill(top);
+        const showBadge = !keynote && (horizontal || useColumns || layout.kind === 'steps') && page.points.length >= 2;
         const points = page.points.map((point, index) => {
             const column = useColumns ? Math.floor(index / split) : 0;
-            const marker = useColumns ? 24 : keynote ? 0 : 24;
-            const body = lines(point, columnWidth - marker - 12, bodySize);
-            const boxHeight = Math.ceil(body.length * bodySize * 1.25) + (useColumns ? 14 : 8);
+            const padX = keynote ? 0 : (showBadge ? 20 : 24);
+            const badgeBand = showBadge ? 34 : 0;
+            const lineCount = measurePointLines(point, columnWidth - padX - 18, bodySize, !keynote);
+            const padV = keynote ? 8 : (useColumns ? 22 : 16);
+            const boxHeight = Math.ceil(lineCount * bodySize * 1.25) + padV + badgeBand;
             const y = offsets[column], left = x + column * (columnWidth + gap);
-            offsets[column] += boxHeight + (variant ? 7 : 12);
-            const cardRect = keynote ? '' : `<rect id="point-card-${index + 1}" x="${left}" y="${y}" width="${columnWidth}" height="${boxHeight}" rx="8" fill="${cardFill}" stroke="${cardStroke}" stroke-width="1" data-pptx-role="decoration"/>`;
-            const mark = marker ? `<rect id="point-mark-${index + 1}" x="${left}" y="${y + (useColumns ? 4 : 6)}" width="5" height="${Math.max(12, boxHeight - (useColumns ? 8 : 12))}" rx="2" fill="${design.accent}" data-pptx-role="decoration"/>` : '';
-            return `<g id="point-${index + 1}" data-pptx-bounds="${left} ${y} ${columnWidth} ${boxHeight}">${cardRect}${mark}${textObject(body, left + marker, y, columnWidth - marker, boxHeight, bodySize)}</g>`;
+            offsets[column] += boxHeight + (variant ? 10 : 14);
+            const cardRect = keynote ? '' : `<rect id="point-card-${index + 1}" x="${left}" y="${y}" width="${columnWidth}" height="${boxHeight}" rx="10" fill="${role === 'ending' && index === 0 ? cardAltFill : cardFill}" stroke="${cardStroke}" stroke-width="1" data-pptx-role="decoration"/>`;
+            const mark = keynote ? ''
+                : horizontal
+                    ? `<rect id="point-mark-${index + 1}" x="${left}" y="${y}" width="${columnWidth}" height="5" rx="2" fill="${index % 2 === 0 ? primaryColor : design.accent}" data-pptx-role="decoration"/>`
+                    : `<rect id="point-mark-${index + 1}" x="${left}" y="${y + 8}" width="5" height="${Math.max(14, boxHeight - 16)}" rx="2" fill="${index % 2 === 0 ? primaryColor : design.accent}" data-pptx-role="decoration"/>`;
+            const badge = showBadge
+                ? `<rect id="point-badge-bg-${index + 1}" x="${left + padX}" y="${y + 12}" width="38" height="24" rx="12" fill="${badgeFill}" data-pptx-role="decoration"/><text id="point-badge-${index + 1}" x="${left + padX + 19}" y="${y + 30}" text-anchor="middle" fill="${badgeText}" font-size="16" font-weight="bold">${number(index + 1)}</text>`
+                : '';
+            const textTop = y + (showBadge ? 44 : Math.floor(padV / 2));
+            return `<g id="point-${index + 1}" data-pptx-bounds="${left} ${y} ${columnWidth} ${boxHeight}">${cardRect}${mark}${badge}${styledPointObject(point, left + padX, textTop, columnWidth - padX - 16, boxHeight - (textTop - y) - 4, bodySize, !keynote)}</g>`;
         });
         if (top > 600 || titleY + titleHeight > 640 || offsets.some(y => y > 652)) {
             throw error('本页内容超出可读版式容量，请调整大纲或拆页。', 'PPT_MASTER_OUTLINE_LAYOUT_OVERFLOW', 422);
         }
-        const chartTop = Math.max(216, offsets[0] + 10);
-        const chart = page.chart ? outlineChartSvg(page, design, { x: 92, y: chartTop, width: 1094, height: 660 - chartTop }) : '';
         const header = `<g id="heading" data-pptx-bounds="${titleX} ${titleY} ${titleWidth} ${titleHeight}">${textObject(title, titleX, titleY, titleWidth, titleHeight, titleSize, true)}</g>`;
+        const heroAccent = !keynote && (role === 'cover' || role === 'ending')
+            ? `<rect id="hero-band" x="0" y="0" width="18" height="720" fill="${primaryColor}" data-pptx-role="decoration"/><rect id="hero-panel" x="84" y="${Math.max(54, titleY - 36)}" width="1112" height="${Math.min(580, Math.max(titleHeight + 60, (offsets[0] || top) - titleY + 64))}" rx="16" fill="${cardAltFill}" fill-opacity="0.45" stroke="${cardStroke}" stroke-width="1" data-pptx-role="decoration"/>`
+            : '';
         const splitRule = layout.kind === 'split' ? `<rect id="split-rule" x="548" y="${titleY}" width="2" height="${Math.max(44, offsets[0] - top - 12)}" fill="${design.accent}" data-pptx-role="decoration"/>` : '';
-        const footer = keynote ? '' : `<rect id="footer-rule" x="92" y="668" width="1094" height="1" fill="${design.accent}" data-pptx-role="decoration"/>
+        const footer = keynote ? '' : `<rect id="footer-rule" x="92" y="668" width="1094" height="1" fill="${cardStroke}" data-pptx-role="decoration"/>
 <g id="page-number" data-pptx-bounds="1148 680 38 28">${textObject([number(page.page)], 1148, 680, 38, 28, 16)}</g>`;
-        return `<svg xmlns="http://www.w3.org/2000/svg" id="${escapeXml(page.id)}" width="1280" height="720" viewBox="0 0 1280 720" lang="zh-CN" font-family="${FONT}" data-pptx-page-role="content" data-outline-composition="${layout.kind}">
+        const pageRoleAttr = role === 'cover' || role === 'ending' || role === 'toc' || role === 'section' ? role : 'content';
+        return `<svg xmlns="http://www.w3.org/2000/svg" id="${escapeXml(page.id)}" width="1280" height="720" viewBox="0 0 1280 720" lang="zh-CN" font-family="${FONT}" data-pptx-page-role="${pageRoleAttr}" data-outline-composition="${layout.kind}">
 <rect id="background" x="0" y="0" width="1280" height="720" fill="${design.bg}" data-pptx-role="background"/>
-<rect id="header-rule" x="${titleX}" y="${titleY - 20}" width="${layout.kind === 'statement' ? 120 : 60}" height="5" fill="${design.accent}" data-pptx-role="decoration"/>
+${heroAccent}
+<rect id="header-rule" x="${titleX}" y="${titleY - 20}" width="${layout.kind === 'statement' ? 120 : 60}" height="5" rx="2" fill="${design.accent}" data-pptx-role="decoration"/>
 ${header}
 ${splitRule}
 ${points.join('\n')}
-${chart}
 ${footer}
 </svg>`;
     };

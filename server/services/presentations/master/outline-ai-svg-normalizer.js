@@ -4,6 +4,15 @@ const runtime = require('./runtime');
 const { parse: parseXml, serialize: serializeXml } = require('../presentation-pptx-xml');
 const { compact } = require('./citation-repair');
 const { DECLARED_TYPOGRAPHY } = require('./outline-layout');
+const { hex } = require('./outline-visual-contract');
+const {
+    stripUnsupportedInspectableNodes,
+    quantizePaletteColors,
+    enforceMinimumTypography,
+    unwrapMultiCardWrappers,
+    rewrapMultiTspanTextToWidth,
+    extendCardRectForText
+} = require('./outline-ai-svg-readability-normalizer');
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const CANVAS_W = 1280;
@@ -298,7 +307,7 @@ function healSplitPointSeparators(root, contract) {
     });
 }
 
-function fixDegenerateGradients(root) {
+function fixDegenerateGradients(root, fallbackColor = '#38BDF8') {
     const doc = root.ownerDocument;
     let defs = elementChildren(root).find(el => localTag(el).toLowerCase() === 'defs') || null;
     const gradStops = new Map();
@@ -316,7 +325,7 @@ function fixDegenerateGradients(root) {
                 const color = (stop.getAttribute('stop-color') || '').trim();
                 if (/^#[0-9a-fA-F]{3,8}$/u.test(color)) { gradStops.set(id, color); break; }
             }
-            if (!gradStops.has(id)) gradStops.set(id, '#38BDF8');
+            if (!gradStops.has(id)) gradStops.set(id, fallbackColor);
         }
     });
     if (strayDefs.length) {
@@ -588,17 +597,35 @@ function normalizeCanvasTextAndModules(root) {
         const tf = combineTransform(parentTf, node.getAttribute('transform'));
         const curSize = parseNumber(node.getAttribute('font-size'), inheritedSize);
         const curAnchor = node.getAttribute('text-anchor') || inheritedAnchor;
-        const ownBounds = tag === 'g' && node.parentNode === root ? parseBoundsAttr(node.getAttribute('data-pptx-bounds')) : owningBounds;
+        let ownBounds = owningBounds;
+        if (tag === 'g' && node.parentNode === root) {
+            ownBounds = parseBoundsAttr(node.getAttribute('data-pptx-bounds'));
+            if (!ownBounds) {
+                for (const rect of elementChildren(node)) {
+                    if (localTag(rect).toLowerCase() !== 'rect') continue;
+                    const rx = parseNumber(rect.getAttribute('x'), NaN), ry = parseNumber(rect.getAttribute('y'), NaN);
+                    const rw = parseNumber(rect.getAttribute('width'), NaN), rh = parseNumber(rect.getAttribute('height'), NaN);
+                    if (Number.isFinite(rx) && Number.isFinite(ry) && rw >= 120 && rh >= 60) {
+                        ownBounds = { left: tf.tx + rx, top: tf.ty + ry, right: tf.tx + rx + rw, bottom: tf.ty + ry + rh };
+                        break;
+                    }
+                }
+            }
+        }
 
         if (tag === 'text') {
             const measured = measureTextElement(node, tf, curSize || 20, curAnchor || 'start');
             if (!measured) return;
-            if (measured.singleLine && measured.anchor === 'start' && Math.abs(tf.sx - 1) < 1e-3) {
+            if (measured.anchor === 'start' && Math.abs(tf.sx - 1) < 1e-3) {
                 const containerRight = ownBounds ? Math.min(CANVAS_W - 12, ownBounds.right - 12) : CANVAS_W - 24;
                 const localTextX = tf.tx + parseNumber(node.getAttribute('x'), 0);
                 const maxLineWidth = containerRight - localTextX;
-                if (maxLineWidth >= measured.fontSize * 5 && measured.maxX > containerRight + 2) {
-                    wrapSingleLineTextToWidth(node, maxLineWidth, measured.fontSize);
+                if (measured.singleLine) {
+                    if (maxLineWidth >= measured.fontSize * 5 && measured.maxX > containerRight + 2) {
+                        wrapSingleLineTextToWidth(node, maxLineWidth, measured.fontSize);
+                    }
+                } else if (measured.maxX > containerRight + 2) {
+                    rewrapMultiTspanTextToWidth(node, containerRight, tf.tx, measured.fontSize);
                 }
             }
             const afterWrap = measureTextElement(node, tf, curSize || 20, curAnchor || 'start');
@@ -649,6 +676,7 @@ function normalizeCanvasTextAndModules(root) {
         const desired = { left: tb.minX - 4, top: tb.minY - 4, right: tb.maxX + 6, bottom: tb.maxY + 4 };
         const peers = rec.exempt ? [] : records.filter(other => other !== rec && !other.exempt).map(other => other.bounds);
         rec.bounds = writeBoundsAttr(rec.group, clampExpansionAgainstPeers(rec.bounds, desired, peers));
+        if (!rec.exempt) extendCardRectForText(rec.group, tb, rec.bounds);
     }
 
     // 4. 两个非装饰顶层模块的声明边界轻微重叠而文字框互不相交时，在共享边上收紧留白。
@@ -766,7 +794,15 @@ function removeEmptyCornerRings(root) {
 }
 
 function normalizeAuthoringSvg(rawInput, options = {}) {
-    const { page = null, defaultPageRole = 'content', declaredSizes = DECLARED_SIZES, contract = null } = options;
+    const {
+        page = null,
+        defaultPageRole = 'content',
+        declaredSizes = DECLARED_SIZES,
+        contract = null,
+        palette = null,
+        minBodyPx = 0,
+        totalPages = 0
+    } = options;
     const sanitized = sanitizeSvgSourceText(rawInput);
     const withDefaultNs = /^<svg\b[^>]*\bxmlns\s*=/iu.test(sanitized)
         ? sanitized
@@ -859,9 +895,13 @@ function normalizeAuthoringSvg(rawInput, options = {}) {
         if (tag === 'text') normalizeNestedTspans(el);
     });
 
-    fixDegenerateGradients(root);
+    stripUnsupportedInspectableNodes(root, palette);
+    fixDegenerateGradients(root, hex(palette?.primary) || hex(palette?.accent) || '#38BDF8');
     removeEmptyCornerRings(root);
+    unwrapMultiCardWrappers(root);
+    quantizePaletteColors(root, palette);
     healSplitPointSeparators(root, contract);
+    enforceMinimumTypography(root, { contract, minBodyPx, totalPages, declaredSizes });
     normalizeCanvasTextAndModules(root);
     frameSequenceLabels(root);
     ensureUniqueIds(root);

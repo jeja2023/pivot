@@ -5,7 +5,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
 
-function loadCreationModule() {
+function loadCreationModule({ outlineProduction } = {}) {
     const nodes = new Map();
     const all = [];
     const makeNode = tag => {
@@ -19,7 +19,9 @@ function loadCreationModule() {
             appendChild(item) { this.children.push(item); return item; },
             replaceChildren(...items) { this.children = [...items]; },
             addEventListener(type, handler) { (listeners.get(type) || listeners.set(type, []).get(type)).push(handler); },
+            dispatch(type, event = {}) { return Promise.all((listeners.get(type) || []).map(fn => fn(event))); },
             click() { (listeners.get('click') || []).forEach(fn => fn()); },
+            querySelector() { return null; },
             setAttribute() {}, focus() {}
         };
         Object.defineProperty(node, 'id', {
@@ -42,6 +44,9 @@ function loadCreationModule() {
         ['presentation-create-prohibited-content', '未经核实数据'], ['presentation-create-material', '收入增长 10%'], ['presentation-create-needs-charts'], ['presentation-create-retain-sources'],
         ['presentation-create-submit-btn', '生成大纲'], ['presentation-create-stop-btn'], ['presentation-create-fields'],
         ['presentation-outline-review'], ['presentation-outline-confirm-btn'], ['presentation-create-back-to-form-btn'],
+        ['presentation-outline-fallback-btn'], ['presentation-create-recent-plan'], ['presentation-create-recent-plan-field'],
+        ['presentation-outline-color-tone', 'template'], ['presentation-outline-minimum-body-font', ''],
+        ['presentation-create-color-tone', 'template'], ['presentation-create-minimum-body-font', ''],
         ['presentation-create-title'], ['presentation-create-subtitle'], ['presentation-create-actions-tip-text'],
         ['presentation-outline-review-body'], ['presentation-create-modal'], ['presentation-create-design-note']
     ].forEach(([id, value]) => put(id, value));
@@ -51,7 +56,9 @@ function loadCreationModule() {
     const window = {
         setTimeout: callback => callback(),
         Pivot: {
-            moduleApi: name => name === 'apps.presentations.goals' ? { read: () => ({ audience: '管理层' }) } : null,
+            moduleApi: name => name === 'apps.presentations.goals'
+                ? { read: () => ({ audience: '管理层' }) }
+                : name === 'apps.presentations.outlineProduction' ? (outlineProduction || null) : null,
             exposeModule: (_name, value) => { api = value; }
         }
     };
@@ -244,21 +251,125 @@ test('大纲确认支持切换制作模型并传递 modelId，逐页检查显式
     usageApi.mountOutlineControls(panel, {
         status: 'completed',
         outlinePlanId: 'plan-1',
+        visualTheme: {
+            themeName: '深海暗夜科技系',
+            palette: { bg: '#0B1220', surface: '#131F36', surfaceAlt: '#1B2A47', text: '#F1F5F9', muted: '#94A3B8', primary: '#38BDF8', accent: '#F5A623', border: '#243B5E' }
+        },
         outlinePages: [
-            { page: 1, title: '封面', status: 'passed', renderMode: 'ai' },
-            { page: 2, title: '架构', status: 'passed', renderMode: 'ai' },
-            { page: 3, title: '结论', status: 'passed', renderMode: 'fallback', fallbackReason: '模型服务暂不可用（HTTP 502）' }
+            { page: 1, title: '封面', status: 'passed', renderMode: 'ai', canRetry: false },
+            { page: 2, title: '架构', status: 'passed', renderMode: 'ai', canRetry: false },
+            { page: 3, title: '结论', status: 'passed', renderMode: 'fallback', fallbackReason: '模型服务暂不可用（HTTP 502）', canRetry: true }
         ]
     }, {
         openPages: new Set(),
         openList: true,
-        node: (tag, cls, text) => Object.assign(makeNode(tag), { className: cls || '', textContent: text || '' }),
-        retry: null,
+        node: (tag, cls, text) => Object.assign(makeNode(tag), { className: cls || '', textContent: text || '', style: {} }),
+        retry: () => {},
         openOutline() {}
     });
     const text = flattenText(panel);
     assert.match(text, /AI 精排 2 页 · 保底 1 页/u);
+    assert.match(text, /视觉系统：深海暗夜科技系/u);
+    assert.equal(findByClass(panel, 'presentation-master-visual-swatch').filter(el => el.className === 'presentation-master-visual-swatch').length, 8);
+    assert.match(text, /重新 AI 精排第 3 页/u);
     assert.equal(findByClass(panel, 'is-ai').length, 2);
     assert.equal(findByClass(panel, 'is-fallback').length, 1);
     assert.match(text, /降级原因：模型服务暂不可用（HTTP 502）/u);
+});
+
+test('重开已确认大纲后直接点击生成可编辑初稿不会误判为有新修改，修改标题后才要求重新确认', async () => {
+    const editableCalls = [];
+    const openedDrafts = [];
+    const toasts = [];
+    const plan = {
+        id: 'plan-reopen-1',
+        revision: 1,
+        digest: 'a'.repeat(64),
+        title: '无独立引擎时继续制作',
+        originalTitle: '无独立引擎时继续制作',
+        topic: '无独立引擎时继续制作',
+        standardTemplateId: 'executive-clean',
+        template: { id: 'master-style-narrative-keynote', version: 'v1' },
+        modelId: 'model-1',
+        materials: [],
+        availableMaterials: false,
+        issues: [],
+        pages: [
+            { id: 'page_1', title: '封面页', originalTitle: '封面页', purpose: '', points: ['核心摘要'], originalPoints: ['核心摘要'], layoutHint: '', sourceRefs: [] },
+            { id: 'page_2', title: '执行计划', originalTitle: '执行计划', purpose: '落地步骤', points: ['步骤一', '步骤二'], originalPoints: ['步骤一', '步骤二'], layoutHint: 'title-content', sourceRefs: [] }
+        ]
+    };
+    const outlineProduction = {
+        create: () => ({
+            mount: async () => {},
+            mountModels: async () => {},
+            mountRecent: async () => {},
+            selectedModel: () => 'model-1',
+            readChart: () => null,
+            renderEvidence() {},
+            read: async () => ({ plan }),
+            preview: async () => ({
+                title: plan.title,
+                pages: plan.pages.map(({ id, title, points }) => ({ id, title, points })),
+                issues: [],
+                evidenceDigest: plan.digest
+            }),
+            editableDraft: async approved => {
+                editableCalls.push(approved.id);
+                return { draftId: 'draft-reopened-1', warnings: [] };
+            }
+        })
+    };
+    const { api, nodes, all } = loadCreationModule({ outlineProduction });
+    const creation = api.create({}, {
+        requestJson: async () => ({}),
+        beginAiRequest: () => new AbortController(),
+        endAiRequest() {},
+        aiJsonOptions: (body, controller) => ({ body, controller }),
+        isAiAbort: () => false,
+        toast: (msg, type) => toasts.push({ msg, type }),
+        populateTemplateSelect() {},
+        templateById: () => ({ version: 1, definition: { layouts: [{ id: 'design-cover' }, { id: 'design-title-content' }] } }),
+        defaultTemplateId: () => 'executive-clean',
+        getModelId: () => 'model-1',
+        requireModel: () => 'model-1',
+        refreshModels: async () => {},
+        generation: {
+            generateSlides: async () => {},
+            openDraft: async id => { openedDrafts.push(id); }
+        }
+    });
+
+    creation.open({ guided: true });
+    await nodes.get('presentation-create-recent-plan').dispatch('change', { target: { value: plan.id } });
+    // 等待异步 reopenConfirmed 完成并展示“生成可编辑初稿”按钮
+    await new Promise(resolve => setImmediate(resolve));
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(nodes.get('presentation-outline-fallback-btn').classList.contains('hidden'), false);
+
+    // 未作任何修改直接点击“生成可编辑初稿”：应直接调用 editableDraft 并打开初稿
+    creation.handleClick({ target: { closest: () => ({ id: 'presentation-outline-fallback-btn' }) } });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(editableCalls, [plan.id]);
+    assert.deepEqual(openedDrafts, ['draft-reopened-1']);
+    assert.equal(toasts.some(item => item.msg.includes('大纲有新修改')), false);
+
+    // 修改任意页标题后再次点击：应拦截并提示重新确认
+    const titleInputs = all.filter(node => node.dataset.outlineField === 'title');
+    titleInputs[0].value = '修改后的封面页';
+    creation.handleClick({ target: { closest: () => ({ id: 'presentation-outline-fallback-btn' }) } });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(editableCalls, [plan.id]);
+    assert.ok(toasts.some(item => item.msg.includes('大纲有新修改')));
+
+    // 确认页直接切换配色明暗与最小字号应同步回表单并触发重新确认保护
+    titleInputs[0].value = '封面页';
+    nodes.get('presentation-outline-color-tone').value = 'dark';
+    nodes.get('presentation-outline-minimum-body-font').value = '20';
+    toasts.length = 0;
+    creation.handleClick({ target: { closest: () => ({ id: 'presentation-outline-fallback-btn' }) } });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(nodes.get('presentation-create-color-tone').value, 'dark');
+    assert.equal(nodes.get('presentation-create-minimum-body-font').value, '20');
+    assert.ok(toasts.some(item => item.msg.includes('大纲有新修改')));
 });

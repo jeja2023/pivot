@@ -1392,6 +1392,18 @@
                                                     <span class="presentation-label-text">制作模型</span>
                                                     <select id="presentation-outline-master-model" class="form-input"></select>
                                                 </label>
+                                                <label class="presentation-outline-config-item" for="presentation-outline-color-tone">
+                                                    <span class="presentation-label-text">配色明暗</span>
+                                                    <select id="presentation-outline-color-tone" class="form-input">
+                                                        <option value="template">随模板</option>
+                                                        <option value="light">浅色</option>
+                                                        <option value="dark">深色</option>
+                                                    </select>
+                                                </label>
+                                                <label class="presentation-outline-config-item" for="presentation-outline-minimum-body-font">
+                                                    <span class="presentation-label-text">最小字号（pt）</span>
+                                                    <input id="presentation-outline-minimum-body-font" type="number" class="form-input" min="9" max="36" step="0.5" placeholder="默认 18">
+                                                </label>
                                             </div>
                                             <small class="presentation-outline-config-hint">按所选 PPT Master 风格规范由制作模型先规划主题视觉系统再逐页精排；若当前模型不可用可在此直接切换。</small>
                                         </div>

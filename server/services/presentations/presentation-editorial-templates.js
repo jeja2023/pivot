@@ -83,4 +83,38 @@ function listEditorialTemplates() {
     });
 }
 
-module.exports = { listEditorialTemplates, shape, label };
+const DARK_EDITORIAL_PALETTES = {
+    'executive-clean': { primary: '#38BDF8', ink: '#F1F5F9', muted: '#94A3B8', paper: '#0B1220', tint: '#131F36', rule: '#243B5E', accent: '#F5B84B', hero: '#070D18' },
+    'institutional-report': { primary: '#F5B84B', ink: '#F8FAFC', muted: '#B8C4D4', paper: '#111827', tint: '#1B2537', rule: '#334155', accent: '#F59E0B', hero: '#0A0F1A' },
+    'learning-studio': { primary: '#34D399', ink: '#ECFDF5', muted: '#9CA3AF', paper: '#0D1B18', tint: '#142A25', rule: '#24473E', accent: '#A7F3D0', hero: '#081210' }
+};
+
+function adaptEditorialTemplateForTone(template, colorTone) {
+    if (colorTone !== 'dark' || !template) return template;
+    const definition = template.definition || template;
+    if (!Array.isArray(definition?.layouts) || !definition.layouts.some(item => item.editorial)) return template;
+    const seed = DARK_EDITORIAL_PALETTES[template.id] || DARK_EDITORIAL_PALETTES['executive-clean'];
+    const palette = { id: template.id || 'executive-clean', name: definition.name || template.name || '深色演示', ...seed };
+    const darkTheme = {
+        ...(definition.theme || {}),
+        fonts: definition.theme?.fonts || { heading: 'Noto Sans SC', body: 'Noto Sans SC' },
+        colors: { primary: palette.primary, secondary: palette.primary, accent: palette.accent, text: palette.ink, background: palette.paper },
+        chartPalette: [palette.primary, palette.accent, '#34D399', '#A78BFA']
+    };
+    const darkMasters = [
+        { id: 'editorial_light', name: '深色内容母版', background: { fill: palette.paper }, decorations: [] },
+        { id: 'editorial_dark', name: '深色重点母版', background: { fill: palette.hero }, decorations: [] }
+    ];
+    const darkLayouts = TYPES.map(kind => {
+        const built = layoutDefinition(kind, palette);
+        // 深色主题下将对比页右卡底色也切为深色层次底，避免白块刺眼。
+        built.decorations = (built.decorations || []).map(dec => dec.id === 'right_ground'
+            ? { ...dec, style: { ...dec.style, fill: '#182742', stroke: '#182742' } }
+            : dec);
+        return built;
+    });
+    const nextDefinition = { ...definition, theme: darkTheme, masters: darkMasters, layouts: darkLayouts };
+    return template.definition ? { ...template, definition: nextDefinition } : nextDefinition;
+}
+
+module.exports = { listEditorialTemplates, adaptEditorialTemplateForTone, shape, label };

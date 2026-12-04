@@ -281,7 +281,10 @@ function normalizeElement(input, canvas, index) {
             showLegend: normalizeBoolean(input.options?.showLegend, columns.length > 2),
             showLabels: normalizeBoolean(input.options?.showLabels, false),
             labelFontSize: normalizeNumber(input.options?.labelFontSize, 14, 10, 32, '图表标注字号'),
-            colors: normalizeStringArray(input.options?.colors, 12, 7, '图表颜色').map(color => normalizeColor(color))
+            colors: normalizeStringArray(input.options?.colors, 12, 7, '图表颜色').map(color => normalizeColor(color)),
+            ...(input.options?.background ? { background: normalizeColor(input.options.background, '#FFFFFF') } : {}),
+            ...(input.options?.textColor ? { textColor: normalizeColor(input.options.textColor, '#475467') } : {}),
+            ...(input.options?.gridColor ? { gridColor: normalizeColor(input.options.gridColor, '#E4E7EC') } : {})
         },
         binding: input.binding && isPlainObject(input.binding) ? {
             datasetId: normalizeBoundedText(input.binding.datasetId, '', 120, '数据集标识', { allowEmpty: true }),

@@ -11,6 +11,7 @@ const { canonicalJson } = require('../canonical-json');
 const { computePresentationDigest, normalizePresentation } = require('./presentation-schema');
 const { runPresentationValidation } = require('./presentation-validation');
 const { PRESENTATION_RENDERER_VERSION, renderPresentation } = require('./presentation-renderer');
+const { readable: readableTextColor } = require('../../../client/chat/presentation-colors');
 
 const EXPORT_FORMATS = new Set(['pptx', 'pdf', 'png', 'svg']);
 const SENSITIVE_ISSUE_CODES = new Set(['SENSITIVE_CONTENT', 'SENSITIVE_NOTES']);
@@ -85,7 +86,9 @@ function preparePresentationForExport(content, options = {}) {
             const refs = [...new Set([...slide.sourceRefs, ...slide.elements.flatMap(element => element.sourceRefs || [])])].filter(ref => sourceTitle.has(ref));
             if (!refs.length || slide.elements.some(element => element.id === 'pivotExport_sources')) return;
             const width = targetSize.width; const height = targetSize.height;
-            slide.elements.push({ id: 'pivotExport_sources', type: 'text', x: 48, y: height - 30, width: width - 96, height: 18, rotation: 0, zIndex: 999, locked: true, visible: true, sourceRefs: refs, content: { text: '来源：' + refs.map(ref => sourceTitle.get(ref)).join('；') }, style: { fontFamily: 'Microsoft YaHei', fontSize: 9, fontWeight: 400, color: '#64748B', align: 'left', verticalAlign: 'middle', lineHeight: 1.1, italic: false, underline: false, bullet: false, padding: 0 } });
+            const slideBg = slide.background?.fill || next.theme?.colors?.background || '#FFFFFF';
+            const footerColor = readableTextColor(slideBg, '#475569');
+            slide.elements.push({ id: 'pivotExport_sources', type: 'text', x: 48, y: height - 30, width: width - 96, height: 20, rotation: 0, zIndex: 999, locked: true, visible: true, sourceRefs: refs, content: { text: '来源：' + refs.map(ref => sourceTitle.get(ref)).join('；') }, style: { fontFamily: 'Microsoft YaHei', fontSize: 11, fontWeight: 400, color: footerColor, align: 'left', verticalAlign: 'middle', lineHeight: 1.1, italic: false, underline: false, bullet: false, padding: 0 } });
         });
     }
     return normalizePresentation(next);

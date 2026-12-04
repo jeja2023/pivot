@@ -2171,6 +2171,39 @@
     background: color-mix(in srgb, var(--surface) 88%, var(--bg-side));
 }
 
+.presentation-master-visual-theme {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px 12px;
+    padding: 8px 12px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+    background: var(--surface);
+    font-size: 0.78rem;
+}
+
+.presentation-master-visual-theme-name {
+    font-weight: 600;
+    color: var(--text-main);
+}
+
+.presentation-master-visual-swatches {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+}
+
+.presentation-master-visual-swatch {
+    width: 16px;
+    height: 16px;
+    border-radius: 999px;
+    border: 1px solid color-mix(in srgb, var(--text-main) 22%, transparent);
+    display: inline-block;
+    flex-shrink: 0;
+}
+
 .presentation-master-outline-pages {
     border: 1px solid var(--border);
     border-radius: var(--radius-md);

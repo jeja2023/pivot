@@ -3725,7 +3725,8 @@ body.dark-mode .presentation-create-dialog-title-row .workspace-modal-close:hove
     flex-shrink: 0;
 }
 
-.presentation-create-form .presentation-outline-template-field select.form-input {
+.presentation-create-form .presentation-outline-template-field select.form-input,
+.presentation-create-form .presentation-outline-template-field input.form-input {
     flex: 1 1 auto;
     min-width: 0;
     width: 100%;

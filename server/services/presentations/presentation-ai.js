@@ -96,7 +96,7 @@ function buildOutlineMessages(body = {}) {
                 `来源引用：${body.retainSourceRefs === false ? '仅保留内部来源关系，不在页面文字中展示来源' : '对重要事实、数字和结论保留来源引用'}；sourceRefs 只能使用本次材料的来源标识：${sourceIds.length ? sourceIds.join('、') : '无（必须为空数组）'}`,
                 body.mustInclude ? `必须包含：${clamp(body.mustInclude, 1000)}` : '',
                 body.prohibitedContent ? `禁止出现：${clamp(body.prohibitedContent, 1000)}；如材料涉及该内容，只能提示用户处理，不得在页面正文输出。` : '',
-                body.guidedOutline === true ? '每页标题最多180字。每条要点最多120字，最多8条。重要数据写清指标、数值、单位与统计口径，并尽量使用材料中的连续原文。' : '',
+                body.guidedOutline === true ? '每页标题建议凝练在 10 至 28 字的结论型短句（最长不超过 90 字）。每条要点优先采用「4至8字核心短语：15至45字展开说明」的双层结构（最长 120 字，每页 3 至 5 条，最多 8 条），便于后续精排呈现加粗小标题与正文的视觉层次。重要数据写清指标、数值、单位与统计口径，并尽量使用材料中的连续原文。' : '',
                 body.guidedOutline === true ? '每张正文页只承担一个任务，写明希望听众理解或决定的事项。先给结论或决策，再呈现依据、取舍与行动。事实与预期分开，禁止把计划、假设、相关性或未核实的完成情况写成已发生的结果。用流程表达步骤、对比布局表达差异、图表表达有依据的数值关系。' : '',
                 body.guidedOutline === true ? '可用 speakerNotes 给每页附上 2 至 4 句讲稿，说明如何串联本页关键要点与下一页。复用本页已提出的事实及其原文，不增加独立结论或数值，最长 600 字。' : '',
                 body.guidedOutline === true && sourceIds.length

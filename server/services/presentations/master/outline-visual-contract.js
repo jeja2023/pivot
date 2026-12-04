@@ -37,11 +37,18 @@ function paletteFor(base, proposal = {}, profile) {
     };
     const surface = compatibleSurface(proposal.surface, fallback.surface);
     const surfaceAlt = compatibleSurface(proposal.surfaceAlt, fallback.surfaceAlt);
+    const surfaces = [bg, surface, surfaceAlt];
+    const readableEmphasis = (proposed, baseColor, fallbackColor) => {
+        for (const candidate of [toneMatches && hex(proposed), hex(baseColor), fallbackColor]) {
+            if (candidate && surfaces.every(surfaceColor => contrast(surfaceColor, candidate) >= 4.5)) return candidate;
+        }
+        return ink;
+    };
     const muted = hex(proposal.muted) || fallback.muted;
     return { bg, surface, surfaceAlt, text: ink,
-        muted: [bg, surface, surfaceAlt].every(color => contrast(color, muted) >= 4.5) ? muted : ink,
-        primary: (toneMatches && hex(proposal.primary)) || hex(base.primary) || fallback.primary,
-        accent: (toneMatches && hex(proposal.accent)) || hex(base.accent) || fallback.accent,
+        muted: surfaces.every(color => contrast(color, muted) >= 4.5) ? muted : ink,
+        primary: readableEmphasis(proposal.primary, base.primary, fallback.primary),
+        accent: readableEmphasis(proposal.accent, base.accent, fallback.accent),
         border: (toneMatches && hex(proposal.border)) || fallback.border };
 }
 

@@ -17,6 +17,7 @@ const { designFromSpec, projectFiles, createPageRenderer, slidePath } = require(
 const { RUN_LEVEL_MODEL_ERRORS, MODEL_FAILURE_CODES, planOutlineVisualSystem, authorOutlinePage, extractSvgDiagnostics } = require('./outline-ai-page-author');
 const { requiresOutlineReconfirmation } = require('./outline-plans');
 const { assertReadableOutlineSvg } = require('./outline-readable-svg');
+const { assertPageCompositionIntent } = require('./outline-ai-svg-readability-normalizer');
 const { paletteFor } = require('./outline-visual-contract');
 const { chartVisibleText } = require('./outline-chart');
 const { outlineNotes } = require('./outline-notes');
@@ -156,7 +157,29 @@ async function driveOutline(user, id, state, hooks, deps = {}) {
     const activeWindow = production.aiWindow ? AI_WINDOW_ATTEMPTS : ATTEMPTS_PER_RUN;
     let aiSuccessCount = production.pages.filter(item => item.status === 'passed' && item.renderMode === 'ai').length;
     let aiDisabledForRun = false, aiDisableReason = '';
-    for (const page of production.pages) {
+    const AI_PREFETCH_AHEAD = 2;
+    const prefetchMap = new Map();
+    const schedulePrefetch = fromIndex => {
+        if (!useAi || aiDisabledForRun || aiSuccessCount < 1) return;
+        let scheduled = 0;
+        for (let idx = fromIndex + 1; idx < production.pages.length && scheduled < AI_PREFETCH_AHEAD; idx++) {
+            const candidate = production.pages[idx];
+            if (!candidate || candidate.status === 'passed') continue;
+            const candidateData = outline.pages[candidate.contract.page - 1];
+            if (!candidateData || candidateData.chart || candidate.qualityFeedback) continue;
+            const candStart = Math.max(0, candidate.retryUntil - activeWindow);
+            if (candidate.attempts >= candidate.retryUntil || candidate.attempts - candStart >= activeWindow - 1) continue;
+            scheduled++;
+            if (prefetchMap.has(candidate.contract.page)) continue;
+            const promise = Promise.resolve().then(() => authorPage({
+                user, state, outline, page: candidateData, contract: candidate.contract, design: production.design,
+                visualSystem: production.visualSystem, templateSpec: state.templateSpec, retryFeedback: null, hooks, deps, modelCache
+            })).then(svg => ({ ok: true, svg }), err => ({ ok: false, err }));
+            prefetchMap.set(candidate.contract.page, promise);
+        }
+    };
+    for (let pageIdx = 0; pageIdx < production.pages.length; pageIdx++) {
+        const page = production.pages[pageIdx];
         if (page.status === 'passed') continue;
         const { contract } = page;
         const pageData = outline.pages[contract.page - 1];
@@ -177,15 +200,27 @@ async function driveOutline(user, id, state, hooks, deps = {}) {
                 : (useAi ? `第 ${contract.page} / ${production.pages.length} 页切换保底版式并检查。`
                     : `正在制作和检查第 ${contract.page} / ${production.pages.length} 页。`);
             await report('authoring', progressText);
+            if (tryingAi && attemptInWindow === 0) schedulePrefetch(pageIdx);
             let diff = null, actual = null;
             delete page.candidateDigest;
             try {
-                const svg = tryingAi
-                    ? await authorPage({
-                        user, state, outline, page: pageData, contract, design: production.design,
-                        visualSystem: production.visualSystem, templateSpec: state.templateSpec, retryFeedback, hooks, deps, modelCache
-                    })
-                    : renderer(pageData, variant);
+                let svg;
+                if (tryingAi) {
+                    const prefetched = attemptInWindow === 0 && !retryFeedback ? prefetchMap.get(contract.page) : null;
+                    if (prefetched) {
+                        prefetchMap.delete(contract.page);
+                        const settled = await prefetched;
+                        if (!settled.ok) throw settled.err;
+                        svg = settled.svg;
+                    } else {
+                        svg = await authorPage({
+                            user, state, outline, page: pageData, contract, design: production.design,
+                            visualSystem: production.visualSystem, templateSpec: state.templateSpec, retryFeedback, hooks, deps, modelCache
+                        });
+                    }
+                } else {
+                    svg = renderer(pageData, variant);
+                }
                 const digest = sha256(svg);
                 const knownFailure = page.failures.find(item => item.digest === digest && item.run === page.retryUntil);
                 if (knownFailure) {
@@ -214,7 +249,10 @@ async function driveOutline(user, id, state, hooks, deps = {}) {
                     throw runtime.error('页面的标题或正文与已确认大纲不一致。', 'PPT_MASTER_PAGE_SOURCE_REVIEW_REQUIRED', 422);
                 }
                 await assertReadableOutlineSvg(svg, { chart: Boolean(pageData.chart), page: contract, profile: outline.productionProfile,
-                    palette: outline.productionProfile ? production.design.palette : null });
+                    palette: outline.productionProfile ? production.design.palette : null, totalPages: outline.pages.length });
+                if (tryingAi && outline.visualReviewVersion === 1) {
+                    assertPageCompositionIntent(svg, pageData, outline.pages.length);
+                }
                 const action = { action: 'write', path: contract.path, text: svg };
                 const result = await writeProjectFile(contract.path, svg);
                 page.status = 'written';
@@ -364,12 +402,24 @@ async function driveOutline(user, id, state, hooks, deps = {}) {
     return { receipt };
 }
 
+function canRetryFallbackPage(state, page, cap) {
+    return Boolean(page && page.status === 'passed' && page.renderMode === 'fallback'
+        && state.outlineProduction?.aiWindow && page.attempts < cap);
+}
+
 function retryOutlinePage(state, pageNumber) {
     const step = state.outlineProduction?.aiWindow ? AI_WINDOW_ATTEMPTS : ATTEMPTS_PER_RUN;
     const cap = state.outlineProduction?.aiWindow ? MAX_AI_ATTEMPTS : MAX_ATTEMPTS;
     const page = state.outlineProduction?.pages.find(item => item.contract.page === pageNumber);
-    if (!page || page.status !== 'needs_attention' || page.attempts >= cap || page.attempts < page.retryUntil) {
+    const retryablePending = page && page.status === 'needs_attention' && page.attempts < cap && page.attempts >= page.retryUntil;
+    const retryableFallback = canRetryFallbackPage(state, page, cap);
+    if (!retryablePending && !retryableFallback) {
         throw runtime.error('本页当前无法重试，请检查任务状态或调整大纲后重新制作。', 'PPT_MASTER_OUTLINE_PAGE_RETRY_UNAVAILABLE', 409);
+    }
+    if (retryableFallback) {
+        delete page.renderMode;
+        delete page.fallbackReason;
+        delete state.deliveryReceipt;
     }
     page.retryUntil = Math.min(cap, page.attempts + step);
     page.status = 'pending';
@@ -383,6 +433,8 @@ function outlineProgress(state) {
     const finalPages = new Set((state.outlineProduction?.visualReview?.pages || []).map(item => item.page));
     return state.outline.pages.map(page => {
         const current = pages[page.page - 1];
+        const canRetry = (current?.status === 'needs_attention' && current.attempts >= current.retryUntil && current.attempts < cap)
+            || canRetryFallbackPage(state, current, cap);
         return {
             page: page.page, id: page.id, title: page.title, points: page.points,
             status: current?.status || 'pending', attempts: current?.attempts || 0,
@@ -390,8 +442,7 @@ function outlineProgress(state) {
             ...(current?.fallbackReason ? { fallbackReason: current.fallbackReason } : {}),
             ...(finalPages.has(page.page) ? { finalVisual: 'passed' } : {}),
             checkedAt: current?.checkedAt, checkMs: current?.checkMs,
-            failures: current?.failures || [], canRetry: current?.status === 'needs_attention'
-                && current.attempts >= current.retryUntil && current.attempts < cap,
+            failures: current?.failures || [], canRetry,
             evidenceIssues: state.outline.issues.filter(issue => issue.page === page.page)
         };
     });

@@ -101,7 +101,7 @@ const pixels = (xml, alpha) => {
 };
 const luminance = (data, i) => linear[data[i]] * 0.2126 + linear[data[i + 1]] * 0.7152 + linear[data[i + 2]] * 0.0722;
 
-async function assertReadableOutlineSvg(svg, { chart = false, page, profile, palette } = {}) {
+async function assertReadableOutlineSvg(svg, { chart = false, page, profile, palette, totalPages = 0 } = {}) {
     const document = parseReadableSvg(svg), root = document.documentElement;
     assertInspectableSvg(root, chart);
     assertPalette(root, palette);
@@ -111,7 +111,7 @@ async function assertReadableOutlineSvg(svg, { chart = false, page, profile, pal
     if (page) {
         for (const node of ink) {
             const value = node.textContent;
-            const label = isStructuralSlideToken(value, { page: page.page }) || page.extraText?.includes(value);
+            const label = isStructuralSlideToken(value, { page: page.page, totalPages }) || page.extraText?.includes(value);
             const minimum = label ? 14 : Math.max(minimumBodyPx(profile),
                 value.replace(/\s+/gu, '') === page.title.replace(/\s+/gu, '') ? 28 : 20);
             if ([node, ...Array.from(node.getElementsByTagName('tspan')).filter(visibleText)]

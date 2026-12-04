@@ -179,7 +179,10 @@
                 } else if (/SOURCE_XML/u.test(failure.code || '')) rowBody.appendChild(node('p', 'presentation-master-outline-page-meta', '无法读取实际文字。'));
             }
             if (retry && page.canRetry) {
-                const button = node('button', 'btn-secondary presentation-master-outline-retry-btn', '重试第 ' + page.page + ' 页');
+                const retryLabel = page.status === 'passed' && page.renderMode === 'fallback'
+                    ? '重新 AI 精排第 ' + page.page + ' 页'
+                    : '重试第 ' + page.page + ' 页';
+                const button = node('button', 'btn-secondary presentation-master-outline-retry-btn', retryLabel);
                 button.type = 'button';
                 button.addEventListener('click', () => retry(button, page.page));
                 rowBody.appendChild(button);
@@ -264,10 +267,33 @@
         return head;
     }
 
+    function mountVisualThemeSwatch(panel, visualTheme, node) {
+        if (!visualTheme?.palette || typeof visualTheme.palette !== 'object') return;
+        const bar = node('div', 'presentation-master-visual-theme');
+        bar.appendChild(node('span', 'presentation-master-visual-theme-name',
+            '视觉系统：' + (visualTheme.themeName || '已锁定全稿色板')));
+        const swatches = node('span', 'presentation-master-visual-swatches');
+        const labels = { bg: '底色', surface: '卡片', surfaceAlt: '强调底', text: '正文', muted: '辅助字', primary: '主色', accent: '强调色', border: '边框' };
+        for (const [role, label] of Object.entries(labels)) {
+            const hex = visualTheme.palette[role];
+            if (!/^#[0-9a-f]{6}$/iu.test(String(hex || ''))) continue;
+            const dot = node('span', 'presentation-master-visual-swatch');
+            if (dot.style) dot.style.backgroundColor = hex;
+            dot.title = `${label} ${hex}`;
+            dot.setAttribute('aria-label', `${label} ${hex}`);
+            swatches.appendChild(dot);
+        }
+        bar.appendChild(swatches);
+        panel.appendChild(bar);
+    }
+
     function mountOutlineControls(panel, value, { openPages, openList, node, retry, openOutline }) {
+        mountVisualThemeSwatch(panel, value.visualTheme, node);
+        const allowFallbackRetry = Boolean(value.status === 'completed' && value.outlinePlanId
+            && value.outlinePages?.some(page => page.canRetry && page.renderMode === 'fallback'));
         mountOutlinePages(panel, value.outlinePages, {
             openPages, openList: openList || value.status === 'failed', node, fromOutline: Boolean(value.outlinePlanId),
-            retry: value.recoverable && (value.outlinePlanId || value.error?.code === 'PPT_MASTER_PAGE_SOURCE_RETRIES_EXHAUSTED') ? retry : null
+            retry: (value.recoverable || allowFallbackRetry) && (value.outlinePlanId || value.error?.code === 'PPT_MASTER_PAGE_SOURCE_RETRIES_EXHAUSTED') ? retry : null
         });
         if (value.outlinePlanId && !['working', 'input_required'].includes(value.status)) {
             const actions = node('div', 'presentation-master-task-actions presentation-master-outline-actions');

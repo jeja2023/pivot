@@ -788,10 +788,12 @@ test('SVG 契约规范化、结构徽标放行、初稿降级消息透传、输�
     // 5. Item 3：outlinePlan && draftFirst 完成消息必须保留 AI 精排与保底页统计，不能掩盖降级提示
     const message = outlineCompletionMessage({
         request: { draftFirst: true },
-        outlineProduction: { pages: [
-            { contract: { page: 1 }, status: 'passed', renderMode: 'ai' },
-            { contract: { page: 2 }, status: 'passed', renderMode: 'fallback' }
-        ] }
+        outlineProduction: {
+            pages: [
+                { contract: { page: 1 }, status: 'passed', renderMode: 'ai' },
+                { contract: { page: 2 }, status: 'passed', renderMode: 'fallback' }
+            ]
+        }
     });
     assert.match(message, /待核对初稿已生成/u);
     assert.match(message, /1 页完成 AI 模板精排。1 页使用保底版式（第 2 页）/u);
@@ -1038,31 +1040,41 @@ test('图表只绑定完整来源句与同一指标的数据，拒绝目标值�
     assert.equal(confirmedOutlineChart(chart, sources(['目标第一周设备数80台', rows[1].quote])), null);
     assert.equal(confirmedOutlineChart(chart, sources(['资料中并没有第一周设备数80台', rows[1].quote])), null);
     assert.equal(confirmedOutlineChart({ ...chart, rows: [{ ...rows[0], value: '90' }, rows[1]] }, sources(rows.map(item => item.quote))), null);
-    const tableChart = { ...chart, headerQuote: '周次｜设备数（台）',
-        rows: rows.map(row => ({ ...row, quote: row.label + '｜' + row.value })) };
+    const tableChart = {
+        ...chart, headerQuote: '周次｜设备数（台）',
+        rows: rows.map(row => ({ ...row, quote: row.label + '｜' + row.value }))
+    };
     const tableSource = sources([tableChart.headerQuote, ...tableChart.rows.map(row => row.quote)]);
     assert.equal(confirmedOutlineChart(tableChart, tableSource).headerLine, 1);
     assert.equal(confirmedOutlineChart(tableChart, sources([tableChart.headerQuote, '另一份表', ...tableChart.rows.map(row => row.quote)])), null);
 });
 
 test('大纲和图表保留原文中的目标、待确认和定性判断的语境', () => {
-    const materials = [{ id: 'mat', title: '试点材料', text: [
-        '报告中“通过率99%”是目标设定，实际通过率尚未统计。',
-        '没有确认第一周设备数80台', '没有确认第二周设备数96台',
-        '暂无资料证明流程可以消除人工复核。', '',
-        '目标数据：', '周次｜设备数（台）', '第一周｜80', '第二周｜96', '',
-        '实测数据：', '第三周设备数110台', '第四周设备数130台', '目标为投诉率3%，实际投诉率2%'
-    ].join('\n') }];
-    const chart = (type, entries, headerQuote) => ({ type, measure: '设备数', unit: '台', sourceId: 'mat',
-        rows: entries.map(([label, value, quote]) => ({ label, value, quote })), headerQuote });
+    const materials = [{
+        id: 'mat', title: '试点材料', text: [
+            '报告中“通过率99%”是目标设定，实际通过率尚未统计。',
+            '没有确认第一周设备数80台', '没有确认第二周设备数96台',
+            '暂无资料证明流程可以消除人工复核。', '',
+            '目标数据：', '周次｜设备数（台）', '第一周｜80', '第二周｜96', '',
+            '实测数据：', '第三周设备数110台', '第四周设备数130台', '目标为投诉率3%，实际投诉率2%'
+        ].join('\n')
+    }];
+    const chart = (type, entries, headerQuote) => ({
+        type, measure: '设备数', unit: '台', sourceId: 'mat',
+        rows: entries.map(([label, value, quote]) => ({ label, value, quote })), headerQuote
+    });
     const unconfirmed = chart('column', [['第一周', '80', '没有确认第一周设备数80台'], ['第二周', '96', '没有确认第二周设备数96台']]);
     const targetTable = chart('column', [['第一周', '80', '第一周｜80'], ['第二周', '96', '第二周｜96']], '周次｜设备数（台）');
     const observed = chart('line', [['第三周', '110', '第三周设备数110台'], ['第四周', '130', '第四周设备数130台']]);
-    const result = preview({ materials, outline: { title: '试点记录', slides: [
-        { title: '通过率99%', keyPoints: ['流程可以消除人工复核', '客户对方案高度认可'], chart: unconfirmed },
-        { title: '各周设备情况', keyPoints: ['第一周设备数80台'], chart: targetTable },
-        { title: '按周记录设备数', keyPoints: ['第三周设备数110台', '投诉率2%'], chart: observed }
-    ] } });
+    const result = preview({
+        materials, outline: {
+            title: '试点记录', slides: [
+                { title: '通过率99%', keyPoints: ['流程可以消除人工复核', '客户对方案高度认可'], chart: unconfirmed },
+                { title: '各周设备情况', keyPoints: ['第一周设备数80台'], chart: targetTable },
+                { title: '按周记录设备数', keyPoints: ['第三周设备数110台', '投诉率2%'], chart: observed }
+            ]
+        }
+    });
     assert.deepEqual(result.pages.map(page => Boolean(page.chart)), [false, false, true]);
     assert.deepEqual(result.pages.map(page => page.points), [[], [], ['第三周设备数110台', '投诉率2%']]);
     assert.equal(result.pages[0].title, '第 1 页内容');
@@ -1097,9 +1109,454 @@ test('最终画面检查拒绝空白和不符明暗的页面，跨用途相同�
     await assert.rejects(reviewRenderedPage(dark, 'light', 3), /第 3 页.*配色/u);
     assert.equal((await reviewRenderedPage(dark, 'dark', 3)).page, 3);
     const slides = [{ page: 1, family: 'cover', signature: 'same', regions: 3 },
-        { page: 2, family: 'cover', signature: 'same', regions: 3 },
-        { page: 3, family: 'comparison', signature: 'same', regions: 3 }];
+    { page: 2, family: 'cover', signature: 'same', regions: 3 },
+    { page: 3, family: 'comparison', signature: 'same', regions: 3 }];
     assert.deepEqual(repeatedComposition(slides), { page: 3, previousPage: 2 });
+});
+
+test('浅色主题自动修正低对比主色与强调色，SVG 规范化兼容滤镜、色板外颜色、过小正文字号与外层卡片包裹并通过真实核验', async () => {
+    const fsSync = require('node:fs');
+    const fsp = require('node:fs/promises');
+    const os = require('node:os');
+    const pathMod = require('node:path');
+    const { spawnSync } = require('node:child_process');
+    const { contrast } = require('../client/chat/presentation-colors');
+    const { fromRequest } = require('../server/services/presentations/presentation-production-profile');
+    const { paletteFor, minimumBodyPx } = require('../server/services/presentations/master/outline-visual-contract');
+    const { assertReadableOutlineSvg } = require('../server/services/presentations/master/outline-readable-svg');
+    const { authorOutlinePage } = require('../server/services/presentations/master/outline-ai-page-author');
+    const { projectFiles } = require('../server/services/presentations/master/outline-layout');
+
+    // 1. 校验 paletteFor 对浅色/深色主题 primary 与 accent 的可读对比度约束。
+    const lightProfile = fromRequest({ style: '浅色咨询汇报', productionProfile: { minimumBodyFontPt: 18, colorTone: 'light' } });
+    const lightPalette = paletteFor(
+        { bg: '#F8FAFC', text: '#172B3A' },
+        { bg: '#F8FAFC', surface: '#FFFFFF', surfaceAlt: '#EAF0F7', text: '#172B3A', primary: '#38BDF8', accent: '#F5A623' },
+        lightProfile
+    );
+    for (const surface of [lightPalette.bg, lightPalette.surface, lightPalette.surfaceAlt]) {
+        assert.ok(contrast(surface, lightPalette.primary) >= 4.5, `浅色主色对比不足: ${lightPalette.primary} on ${surface}`);
+        assert.ok(contrast(surface, lightPalette.accent) >= 4.5, `浅色强调色对比不足: ${lightPalette.accent} on ${surface}`);
+    }
+    assert.notEqual(lightPalette.primary, '#38BDF8');
+    assert.notEqual(lightPalette.accent, '#F5A623');
+
+    const darkProfile = fromRequest({ style: '深色发布会', productionProfile: { minimumBodyFontPt: 18, colorTone: 'dark' } });
+    const darkPalette = paletteFor(
+        { bg: '#0B1220', text: '#F1F5F9' },
+        { bg: '#0B1220', surface: '#131F36', surfaceAlt: '#1B2A47', text: '#F1F5F9', primary: '#38BDF8', accent: '#F5A623' },
+        darkProfile
+    );
+    assert.equal(darkPalette.primary, '#38BDF8');
+    assert.equal(darkPalette.accent, '#F5A623');
+
+    // 2. 校验包含滤镜、pattern、越界颜色、低对比文本、过小正文字号与外层多卡 <g> 的模型输出会被自动修复并通过全部门禁。
+    const contract = {
+        page: 2,
+        id: 'p2',
+        title: '双栏方案对比分析',
+        values: [
+            { text: '原有流程：人工逐页整理耗时较长且易遗漏' },
+            { text: '新方案：自动校验版式与文字并保留可编辑性' }
+        ]
+    };
+    const messyAiSvg = [
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720">',
+        '<defs>',
+        '  <filter id="card-shadow"><feDropShadow dx="0" dy="4" stdDeviation="6"/></filter>',
+        '  <pattern id="bg-grid" width="24" height="24" patternUnits="userSpaceOnUse"><path d="M24 0L0 0 0 24" stroke="#CBD5E1" fill="none"/></pattern>',
+        '</defs>',
+        '<rect id="bg" x="0" y="0" width="1280" height="720" fill="url(#bg-grid)" data-pptx-role="background"/>',
+        '<g id="hdr"><text x="72" y="108" font-size="44" font-weight="bold" fill="#111111">双栏方案对比分析</text></g>',
+        '<g id="cards-wrap">',
+        '  <g id="left-card" filter="url(#card-shadow)">',
+        '    <rect x="72" y="168" width="548" height="390" rx="12" fill="white" stroke="rgba(23,90,145,0.28)" stroke-width="1"/>',
+        '    <rect x="72" y="168" width="548" height="5" fill="#175A91"/>',
+        '    <rect x="96" y="196" width="44" height="30" rx="6" fill="#175A91"/>',
+        '    <text x="118" y="217" text-anchor="middle" font-size="16" font-weight="bold" fill="white">01</text>',
+        '    <text x="96" y="276" style="font-size:20" fill="#CED9E5">',
+        '      <tspan x="96" dy="0" font-size="22" font-weight="bold" fill="#2563EB">原有流程：</tspan>',
+        '      <tspan x="96" dy="26" font-size="20" fill="#222222">人工逐页整理耗时较长且易遗漏</tspan>',
+        '    </text>',
+        '  </g>',
+        '  <g id="right-card">',
+        '    <rect x="660" y="168" width="548" height="390" rx="12" fill="#FFFFFF" stroke="rgba(154,74,26,0.3)" stroke-width="1"/>',
+        '    <rect x="660" y="168" width="548" height="5" fill="#9A4A1A"/>',
+        '    <rect x="684" y="196" width="44" height="30" rx="6" fill="#9A4A1A"/>',
+        '    <text x="706" y="217" text-anchor="middle" font-size="16" font-weight="bold" fill="#FFFFFF">02</text>',
+        '    <text x="684" y="276" font-size="20" fill="#333333">',
+        '      <tspan x="684" dy="0" font-size="22" font-weight="bold" fill="#9A4A1A">新方案：</tspan>',
+        '      <tspan x="684" dy="26" font-size="20" fill="#333333">自动校验版式与文字并保留可编辑性</tspan>',
+        '    </text>',
+        '  </g>',
+        '</g>',
+        '<g id="pg" data-pptx-role="page-number"><text x="1180" y="672" text-anchor="end" font-size="16" fill="#475569">02/06</text></g>',
+        '</svg>'
+    ].join('');
+
+    const normalized = extractSvg({ svg: messyAiSvg }, { id: 'p2', page: 2, layoutHint: '双栏对比' }, {
+        defaultPageRole: 'content',
+        totalPages: 6,
+        contract,
+        palette: lightPalette,
+        minBodyPx: minimumBodyPx(lightProfile)
+    });
+    assert.doesNotMatch(normalized, /<filter|<feDropShadow|<pattern|filter="url|url\(#bg-grid\)/iu);
+    assert.doesNotMatch(normalized, /id="cards-wrap"/u);
+    assert.match(normalized, /<g[^>]*id="left-card"[^>]*data-pptx-bounds="/u);
+    assert.match(normalized, /<g[^>]*id="right-card"[^>]*data-pptx-bounds="/u);
+    assert.match(normalized, /<text[^>]*fill="#FFFFFF"[^>]*>01<\/text>/u);
+    assert.doesNotMatch(normalized, /font-size="20"|font-size="22"/u);
+
+    const diff = inspectPageSource(normalized, contract, {}, { verifyClosedText: true, totalPages: 6 });
+    assert.equal(diff.missingTitle, false);
+    assert.deepEqual(diff.missingValues, []);
+    assert.equal(diff.unexpectedText, false);
+    await assertReadableOutlineSvg(normalized, {
+        page: contract,
+        profile: lightProfile,
+        palette: lightPalette,
+        totalPages: 6
+    });
+
+    // 若本机存在 Python 与 svg_quality_checker.py，同步执行真实矢量质检。
+    const checkerScript = pathMod.resolve(__dirname, '../artifacts/ppt-master-runtime/skill/scripts/svg_quality_checker.py');
+    const pythonBin = ['python', 'python3'].find(bin => spawnSync(bin, ['--version'], { encoding: 'utf8' }).status === 0);
+    if (pythonBin && fsSync.existsSync(checkerScript)) {
+        const tmpRoot = await fsp.mkdtemp(pathMod.join(os.tmpdir(), 'pivot-readability-check-'));
+        try {
+            const projDir = pathMod.join(tmpRoot, 'proj');
+            await fsp.mkdir(pathMod.join(projDir, 'svg_output'), { recursive: true });
+            const miniPlan = {
+                title: '双栏对比验证',
+                template: { id: template.id, name: template.name },
+                productionProfile: lightProfile,
+                pages: [{ page: 1, id: 'p2', title: contract.title, points: contract.values.map(v => v.text), layoutHint: '双栏对比' }]
+            };
+            const files = projectFiles(miniPlan, { visualStyle: 'swiss-minimal', mode: 'briefing', ...lightPalette, palette: lightPalette });
+            for (const [name, content] of Object.entries(files)) await fsp.writeFile(pathMod.join(projDir, name), content, 'utf8');
+            const pageFile = pathMod.join(projDir, 'svg_output', 'P01.svg');
+            await fsp.writeFile(pageFile, normalized, 'utf8');
+            const res = spawnSync(pythonBin, [checkerScript, projDir, '--canonical-authoring', '--stage', 'page', '--page', pageFile, '--json'], { encoding: 'utf8' });
+            assert.equal(res.status, 0, `规范化后真实 svg_quality_checker 未通过:\n${res.stdout}\n${res.stderr}`);
+        } finally {
+            await fsp.rm(tmpRoot, { recursive: true, force: true }).catch(() => { });
+        }
+    }
+
+    // 3. 校验 authorOutlinePage 系统提示词按 productionProfile 动态对齐最低正文字号与锁定色板规则。
+    const capturedPrompts = [];
+    for (const pt of [18, 24]) {
+        const profile = fromRequest({ style: '浅色咨询汇报', productionProfile: { minimumBodyFontPt: pt, colorTone: 'light' } });
+        const outlineObj = {
+            title: '提示词字号对齐验证',
+            template: { id: template.id, name: template.name },
+            productionProfile: profile,
+            pages: [{ page: 2, id: 'p2', title: contract.title, points: contract.values.map(v => v.text), layoutHint: '双栏对比' }]
+        };
+        await authorOutlinePage({
+            user: { id: 1 },
+            state: { request: {}, budget: { tokens: 0, limit: 200000 } },
+            outline: outlineObj,
+            page: outlineObj.pages[0],
+            contract,
+            design: { visualStyle: 'swiss-minimal', mode: 'briefing', ...lightPalette, palette: lightPalette },
+            visualSystem: { themeName: '测试主题', palette: lightPalette, motifs: ['圆角卡片'], pageBlueprints: [] },
+            templateSpec: { id: template.id, text: '# spec' },
+            hooks: { ensureCurrent: async () => { }, signal: new AbortController().signal },
+            deps: {
+                resolveModel: async () => ({ id: 'mock', maxOutputTokens: 8192, contextWindow: 64000 }),
+                callModel: async (_model, messages) => {
+                    capturedPrompts.push(messages[0].content);
+                    return JSON.stringify({ svg: normalized, composition: '双栏对比' });
+                }
+            }
+        });
+    }
+    assert.match(capturedPrompts[0], /至少 24/u);
+    assert.match(capturedPrompts[1], /至少 32/u);
+    assert.doesNotMatch(capturedPrompts[0], /正文至少20|font-size="20"/u);
+    assert.match(capturedPrompts[0], /8 个精确 HEX/u);
+    assert.match(capturedPrompts[0], /<filter>/u);
+    assert.match(capturedPrompts[0], /直接子级 <g>/u);
+});
+
+test('全面质量优化：多行tspan抬字号自动重折行、单页构图预检、自然语言图表引文与双栏图表、深色标准编译与导出页脚对比度', async () => {
+    const fsSync = require('node:fs');
+    const fsp = require('node:fs/promises');
+    const os = require('node:os');
+    const pathMod = require('node:path');
+    const { spawnSync } = require('node:child_process');
+    const { contrast } = require('../client/chat/presentation-colors');
+    const { fromRequest } = require('../server/services/presentations/presentation-production-profile');
+    const { paletteFor, minimumBodyPx } = require('../server/services/presentations/master/outline-visual-contract');
+    const { assertReadableOutlineSvg } = require('../server/services/presentations/master/outline-readable-svg');
+    const { assertPageCompositionIntent } = require('../server/services/presentations/master/outline-ai-svg-readability-normalizer');
+    const { confirmedOutlineChart } = require('../server/services/presentations/master/outline-chart');
+    const { DECLARED_TYPOGRAPHY, createPageRenderer, projectFiles } = require('../server/services/presentations/master/outline-layout');
+    const { compileDesignPlan } = require('../server/services/presentations/presentation-design-compiler');
+    const { listEditorialTemplates } = require('../server/services/presentations/presentation-editorial-templates');
+    const { preparePresentationForExport } = require('../server/services/presentations/presentation-export-service');
+
+    // 1. 补齐 32px 字号档位
+    assert.equal(DECLARED_TYPOGRAPHY.body_large, 32);
+
+    // 2. 多行 tspan 抬升字号后自动在卡片边界内重折行并顺延卡片高度
+    const profile = fromRequest({ style: '浅色咨询汇报', productionProfile: { minimumBodyFontPt: 18, colorTone: 'light' } });
+    const palette = paletteFor({ bg: '#F8FAFC', text: '#172B3A' }, {}, profile);
+    const wrapContract = {
+        page: 2,
+        id: 'p2',
+        title: '双栏方案对比分析',
+        values: [
+            { text: '现有方案：人工逐页核对材料数据与版式规范导致交付周期拉长并且容易产生遗漏风险' },
+            { text: '优化方案：全自动核验原文出处与版式边界并实时保留原生对象可编辑性' }
+        ]
+    };
+    const tightTspanSvg = [
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720">',
+        `<rect id="bg" x="0" y="0" width="1280" height="720" fill="${palette.bg}" data-pptx-role="background"/>`,
+        `<g id="hdr"><text x="72" y="108" font-size="44" font-weight="bold" fill="${palette.text}">双栏方案对比分析</text></g>`,
+        '<g id="left-card">',
+        `  <rect x="72" y="168" width="540" height="220" rx="12" fill="${palette.surface}" stroke="${palette.border}" stroke-width="1"/>`,
+        `  <text x="96" y="220" font-size="20" fill="${palette.text}">`,
+        `    <tspan x="96" dy="0" font-size="20" font-weight="bold" fill="${palette.primary}">现有方案：</tspan>`,
+        `    <tspan x="96" dy="26" font-size="20" fill="${palette.text}">人工逐页核对材料数据与版式规范导致交付周期拉长并且容易产生遗漏风险</tspan>`,
+        '  </text>',
+        '</g>',
+        '<g id="right-card">',
+        `  <rect x="668" y="168" width="540" height="220" rx="12" fill="${palette.surface}" stroke="${palette.border}" stroke-width="1"/>`,
+        `  <text x="692" y="220" font-size="20" fill="${palette.text}">`,
+        `    <tspan x="692" dy="0" font-size="20" font-weight="bold" fill="${palette.accent}">优化方案：</tspan>`,
+        `    <tspan x="692" dy="26" font-size="20" fill="${palette.text}">全自动核验原文出处与版式边界并实时保留原生对象可编辑性</tspan>`,
+        '  </text>',
+        '</g>',
+        '</svg>'
+    ].join('');
+    const wrappedSvg = extractSvg({ svg: tightTspanSvg }, { id: 'p2', page: 2, layoutHint: '双栏对比' }, {
+        defaultPageRole: 'content', totalPages: 4, contract: wrapContract, palette, minBodyPx: minimumBodyPx(profile)
+    });
+    const tspanCount = (wrappedSvg.match(/<tspan\b/gu) || []).length;
+    assert.ok(tspanCount >= 6, `多行 tspan 抬字号后应自动拆行，当前仅 ${tspanCount} 个 tspan`);
+    const wrapDiff = inspectPageSource(wrappedSvg, wrapContract, {}, { verifyClosedText: true, totalPages: 4 });
+    assert.equal(wrapDiff.missingTitle, false);
+    assert.deepEqual(wrapDiff.missingValues, []);
+    assert.equal(wrapDiff.unexpectedText, false);
+    await assertReadableOutlineSvg(wrappedSvg, { page: wrapContract, profile, palette, totalPages: 4 });
+
+    // 3. 单页构图意图预检：并列对比页通过，纵向堆叠对比页提前拦截
+    assertPageCompositionIntent(wrappedSvg, { page: 2, title: wrapContract.title, points: wrapContract.values.map(v => v.text), layoutHint: '双栏对比' }, 4);
+    const stackedComparison = [
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720">',
+        `<g id="a" data-pptx-bounds="80 180 1100 120"><text x="96" y="230" font-size="24">${wrapContract.values[0].text}</text></g>`,
+        `<g id="b" data-pptx-bounds="80 340 1100 120"><text x="96" y="390" font-size="24">${wrapContract.values[1].text}</text></g>`,
+        '</svg>'
+    ].join('');
+    assert.throws(
+        () => assertPageCompositionIntent(stackedComparison, { page: 2, title: wrapContract.title, points: wrapContract.values.map(v => v.text), layoutHint: '双栏对比' }, 4),
+        { code: 'PPT_MASTER_OUTLINE_PAGE_COMPOSITION' }
+    );
+
+    // 4. 自然语言图表引文核验 + 3 条长要点双栏图表页渲染与真实矢量检查
+    const naturalSources = [{
+        id: 'mat1',
+        title: '季度报告',
+        lines: [
+            { line: 1, text: 'Q1实现营收达到1.2亿元，Q2实现营收增长至1.8亿元，Q3累计营收突破2.4亿元。' },
+            { line: 2, text: '目标Q4实现营收3.0亿元。' }
+        ]
+    }];
+    const confirmedChart = confirmedOutlineChart({
+        type: 'column', measure: '营收', unit: '亿元', sourceId: 'mat1',
+        rows: [
+            { label: 'Q1', value: '1.2', quote: 'Q1实现营收达到1.2亿元' },
+            { label: 'Q2', value: '1.8', quote: 'Q2实现营收增长至1.8亿元' },
+            { label: 'Q3', value: '2.4', quote: 'Q3累计营收突破2.4亿元' }
+        ]
+    }, naturalSources);
+    assert.ok(confirmedChart, '自然语言连接词的实测图表数据应通过核验');
+    assert.equal(confirmedChart.rows.length, 3);
+    // 目标语境仍必须拦截
+    assert.equal(confirmedOutlineChart({
+        type: 'column', measure: '营收', unit: '亿元', sourceId: 'mat1',
+        rows: [
+            { label: 'Q1', value: '1.2', quote: 'Q1实现营收达到1.2亿元' },
+            { label: 'Q4', value: '3.0', quote: '目标Q4实现营收3.0亿元' }
+        ]
+    }, naturalSources), null);
+
+    const chartDesign = { visualStyle: 'swiss-minimal', mode: 'briefing', ...palette, palette, productionProfile: profile, totalPages: 4 };
+    const renderFallback = await createPageRenderer(chartDesign);
+    const chartPageData = {
+        page: 3, id: 'p3', title: '季度营收趋势与关键洞察',
+        points: [
+            '第一季度：区域试点启动并实现稳定收入基数',
+            '第二季度：核心客户批量上线带动营收显著增长',
+            '第三季度：规模化复制持续放量并保持稳健态势'
+        ],
+        chart: confirmedChart
+    };
+    const chartSvg = renderFallback(chartPageData, 0);
+    await assertReadableOutlineSvg(chartSvg, {
+        chart: true,
+        page: {
+            page: 3,
+            title: chartPageData.title,
+            extraText: ['营收（亿元）', 'Q1', '1.2', 'Q2', '1.8', 'Q3', '2.4']
+        },
+        profile,
+        palette,
+        totalPages: 4
+    });
+
+    // 若本机存在 Python 与 svg_quality_checker.py，校验多行重折行页 + 双栏图表页均通过真实质检
+    const checkerScript = pathMod.resolve(__dirname, '../artifacts/ppt-master-runtime/skill/scripts/svg_quality_checker.py');
+    const pythonBin = ['python', 'python3'].find(bin => spawnSync(bin, ['--version'], { encoding: 'utf8' }).status === 0);
+    if (pythonBin && fsSync.existsSync(checkerScript)) {
+        const tmpRoot = await fsp.mkdtemp(pathMod.join(os.tmpdir(), 'pivot-full-opt-check-'));
+        try {
+            const projDir = pathMod.join(tmpRoot, 'proj');
+            await fsp.mkdir(pathMod.join(projDir, 'svg_output'), { recursive: true });
+            const miniPlan = {
+                title: '综合质量验证',
+                template: { id: template.id, name: template.name },
+                productionProfile: profile,
+                pages: [
+                    { page: 1, id: 'p2', title: wrapContract.title, points: wrapContract.values.map(v => v.text), layoutHint: '双栏对比' },
+                    { page: 2, id: 'p3', title: chartPageData.title, points: chartPageData.points, chart: confirmedChart }
+                ]
+            };
+            const files = projectFiles(miniPlan, chartDesign);
+            for (const [name, content] of Object.entries(files)) await fsp.writeFile(pathMod.join(projDir, name), content, 'utf8');
+            const p1 = pathMod.join(projDir, 'svg_output', 'P01.svg');
+            const p2 = pathMod.join(projDir, 'svg_output', 'P02.svg');
+            await fsp.writeFile(p1, wrappedSvg, 'utf8');
+            await fsp.writeFile(p2, chartSvg, 'utf8');
+            for (const file of [p1, p2]) {
+                const res = spawnSync(pythonBin, [checkerScript, projDir, '--canonical-authoring', '--stage', 'page', '--page', file, '--json'], { encoding: 'utf8' });
+                assert.equal(res.status, 0, `${pathMod.basename(file)} 真实 svg_quality_checker 未通过:\n${res.stdout}\n${res.stderr}`);
+            }
+        } finally {
+            await fsp.rm(tmpRoot, { recursive: true, force: true }).catch(() => { });
+        }
+    }
+
+    // 5. 标准 AI 编译支持深色配色、自定义最小正文字号、>90字已确认大纲标题兼容及高对比导出页脚
+    const editorialTemplate = listEditorialTemplates().find(item => item.id === 'executive-clean');
+    const longConfirmedTitle = '针对跨区域算力基础设施建设与离线运维协同体系在二〇二六年度的阶段性推进计划及各业务条线资源协同配置总体说明方案汇报';
+    assert.ok(longConfirmedTitle.length > 50 && longConfirmedTitle.length <= 180);
+    const darkStandardProfile = fromRequest({ productionProfile: { colorTone: 'dark', minimumBodyFontPt: 22 } });
+    const compiled = await compileDesignPlan({
+        title: '深色标准演示测试',
+        productionProfile: darkStandardProfile,
+        slides: [
+            { title: longConfirmedTitle, layout: 'cover', points: ['核心主题摘要'] },
+            { title: '执行安排', layout: 'content', points: ['第一阶段：完成基础环境部署与安全核验', '第二阶段：推进业务迁移与持续观测'], sourceRefs: ['src_1'] }
+        ]
+    }, editorialTemplate, [{ id: 'src_1', title: '内部方案文档', text: '第一阶段完成基础环境部署，第二阶段推进业务迁移。' }]);
+    assert.equal(compiled.presentation.theme.colors.background, '#0B1220');
+    const contentSlide = compiled.presentation.slides[1];
+    const bodyEl = contentSlide.elements.find(el => el.type === 'text' && !el.locked && el.id !== 'title');
+    assert.ok(bodyEl.style.fontSize >= Math.ceil(22 / 0.75), `自定义 22pt 正文下限应生效，当前 ${bodyEl.style.fontSize}px`);
+
+    const exportedContent = preparePresentationForExport(compiled.presentation, { showSourceRefs: true });
+    const footerEl = exportedContent.slides[1].elements.find(el => el.id === 'pivotExport_sources');
+    assert.ok(footerEl, '应生成导出页脚来源条');
+    assert.ok(footerEl.style.fontSize >= 11);
+    assert.ok(contrast(exportedContent.slides[1].background?.fill || exportedContent.theme.colors.background, footerEl.style.color) >= 4.5);
+
+    // 6. 深色标准模板下的图表与表格渲染（SVG + 原生 PPTX）高对比适配、单页 designSpec 精简与保底页单页重排
+    const { chartSvg: renderGraphicsChartSvg } = require('../client/chat/presentation-graphics');
+    const { renderPresentation } = require('../server/services/presentations/presentation-renderer');
+    const { retryOutlinePage, outlineProgress } = require('../server/services/presentations/master/outline-production');
+    const { authorOutlinePage } = require('../server/services/presentations/master/outline-ai-page-author');
+    const Zip = require('jszip');
+
+    const darkDataDeck = await compileDesignPlan({
+        title: '深色图表与表格适配测试',
+        productionProfile: darkStandardProfile,
+        slides: [
+            { title: '深色数据总览', layout: 'cover', points: ['季度实测汇报'] },
+            { title: '季度营收趋势', layout: 'chart', points: ['持续稳健增长'], chart: { type: 'bar', columns: ['季度', '营收'], rows: [['Q1', 120], ['Q2', 180], ['Q3', 240]] } },
+            { title: '分项指标明细', layout: 'table', points: ['核心指标核对'], table: { columns: ['指标', '数值'], rows: [['节点数', '64台'], ['可用率', '99.5%']] } }
+        ]
+    }, editorialTemplate, []);
+    const darkChartEl = darkDataDeck.presentation.slides[1].elements.find(el => el.type === 'chart');
+    const darkTableEl = darkDataDeck.presentation.slides[2].elements.find(el => el.type === 'table');
+    assert.equal(darkChartEl.options.background, '#131F36');
+    assert.equal(darkChartEl.options.textColor, '#F1F5F9');
+    const renderedChartSvg = renderGraphicsChartSvg(darkChartEl, 600, 360);
+    assert.match(renderedChartSvg, /fill="#131F36"/u);
+    assert.doesNotMatch(renderedChartSvg, /<rect[^>]*fill="#FFFFFF"/u);
+    assert.equal(darkTableEl.style.cellFill, '#131F36');
+    assert.ok(contrast(darkTableEl.style.headerFill, darkTableEl.style.headerColor) >= 4.5);
+    assert.ok(contrast(darkTableEl.style.cellFill, darkTableEl.style.cellColor) >= 4.5);
+
+    const pptxRendered = await renderPresentation(darkDataDeck.presentation, 'pptx');
+    const pptxZip = await Zip.loadAsync(pptxRendered.buffer);
+    const chartXmlFile = Object.keys(pptxZip.files).find(name => /^ppt\/charts\/chart\d+\.xml$/u.test(name));
+    assert.ok(chartXmlFile, '深色 PPTX 应包含原生图表 XML');
+    const chartXml = await pptxZip.file(chartXmlFile).async('string');
+    assert.match(chartXml, /F1F5F9/iu);
+
+    // 验证单页精排过滤掉无关 CLI/目录章节并收敛 designSpec 体积
+    const verboseSpec = [
+        '# Style Spec',
+        '## Visual Style & Layout\n使用现代双栏卡片与强对比层级。',
+        '## Project Initialization\n' + 'init script line '.repeat(400),
+        '## CLI Commands\n' + 'python scripts/export.py '.repeat(400),
+        '## Typography\n主标题 44px，正文 24px。'
+    ].join('\n\n');
+    let capturedUserPayload = null;
+    await authorOutlinePage({
+        user: { id: 1 },
+        state: { request: {}, budget: { tokens: 0, limit: 200000 } },
+        outline: { title: '精简规范测试', template: { id: template.id, name: template.name }, productionProfile: profile,
+            pages: [{ page: 2, id: 'p2', title: wrapContract.title, points: wrapContract.values.map(v => v.text), layoutHint: '双栏对比' }] },
+        page: { page: 2, id: 'p2', title: wrapContract.title, points: wrapContract.values.map(v => v.text), layoutHint: '双栏对比' },
+        contract: wrapContract,
+        design: chartDesign,
+        visualSystem: { themeName: '测试主题', palette, motifs: [], pageBlueprints: [] },
+        templateSpec: { id: template.id, text: verboseSpec },
+        hooks: { ensureCurrent: async () => { }, signal: new AbortController().signal },
+        deps: {
+            resolveModel: async () => ({ id: 'mock', maxOutputTokens: 8192, contextWindow: 64000 }),
+            callModel: async (_model, messages) => {
+                capturedUserPayload = JSON.parse(messages[1].content);
+                return JSON.stringify({ svg: wrappedSvg, composition: '双栏对比' });
+            }
+        }
+    });
+    assert.ok(capturedUserPayload.selectedTemplate.designSpec.length < 5000);
+    assert.doesNotMatch(capturedUserPayload.selectedTemplate.designSpec, /Project Initialization|CLI Commands/u);
+    assert.match(capturedUserPayload.selectedTemplate.designSpec, /Visual Style & Layout/u);
+
+    // 验证已完成任务中的保底版式页允许单页重新 AI 精排，而正常 AI 精排页不可误重试
+    const completedState = {
+        deliveryReceipt: { sha256: 'a'.repeat(64) },
+        outline: {
+            issues: [],
+            pages: [
+                { page: 1, id: 'p1', title: '封面', points: ['摘要'] },
+                { page: 2, id: 'p2', title: '降级页', points: ['要点一'] }
+            ]
+        },
+        outlineProduction: {
+            aiWindow: true,
+            pages: [
+                { contract: { page: 1 }, status: 'passed', renderMode: 'ai', attempts: 1, retryUntil: 4, failures: [] },
+                { contract: { page: 2 }, status: 'passed', renderMode: 'fallback', fallbackReason: '模型超时', attempts: 4, retryUntil: 4, failures: [] }
+            ]
+        }
+    };
+    const progressBefore = outlineProgress(completedState);
+    assert.equal(progressBefore[0].canRetry, false);
+    assert.equal(progressBefore[1].canRetry, true);
+    retryOutlinePage(completedState, 2);
+    assert.equal(completedState.outlineProduction.pages[1].status, 'pending');
+    assert.equal(completedState.outlineProduction.pages[1].renderMode, undefined);
+    assert.equal(completedState.deliveryReceipt, undefined);
+    assert.throws(() => retryOutlinePage(completedState, 1), { code: 'PPT_MASTER_OUTLINE_PAGE_RETRY_UNAVAILABLE' });
 });
 
 const engineImage = process.env.PIVOT_TEST_OUTLINE_ENGINE_IMAGE;

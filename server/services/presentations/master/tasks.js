@@ -94,8 +94,16 @@ function publicResult(row, task) {
         ...(reviewDraftFor(row, task) && state.pageReview ? { pageReview: state.pageReview, draftRevision: state.reviewDraft.sha256,
             canRepairPages: !state.request.outlinePlan && state.engine?.pageRepair === 1 && Boolean(state.pageSources?.length) } : {}),
         ...(state?.request?.draftFirst ? { draftFirst: true, draftCitationIssues: state.draftCitationIssues || [] } : {}),
-        ...(state?.outline ? { outlinePlanId: state.request.outlinePlan.id, outlinePages: outlineProgress(state) }
-            : { outlinePages: legacyPageProgress(state) }),
+        ...(state?.outline ? {
+            outlinePlanId: state.request.outlinePlan.id,
+            outlinePages: outlineProgress(state),
+            ...(state.outlineProduction?.visualSystem?.palette ? {
+                visualTheme: {
+                    themeName: state.outlineProduction.visualSystem.themeName || '',
+                    palette: state.outlineProduction.visualSystem.palette
+                }
+            } : {})
+        } : { outlinePages: legacyPageProgress(state) }),
         canRegenerate: ['completed', 'failed', 'expired'].includes(task.status) && Boolean(state?.request?.title) && !state.request.runId && !state.request.outlinePlan && !data.library?.copyOf,
         ...(state?.request?.regeneratedFrom ? { regeneratedFrom: state.request.regeneratedFrom } : {}),
         ...((task.status === 'input_required' || ['expired', 'failed'].includes(task.status)) && !state?.response && inputRequest ? { inputRequest } : {}),
@@ -252,25 +260,49 @@ async function run(id, user, deps = {}) {
                 logger.warn({ taskId: id, code: error.code || error.name }, 'PPT Master 制作快照未保存');
             }
         };
-        const result = state.deliveryReceipt ? { receipt: state.deliveryReceipt }
-            : await (deps.drive || (state.request.outlinePlan ? driveOutline : drive))(user, id, state, { signal, ensureCurrent, checkpoint, captureProgress }, deps.driverDeps || {});
-        await ensureCurrent();
-        if (result.pending) {
-            await checkpoint(state, { phase: 'input_required', message: result.pending.question });
-            await store.requestInput(id, user, result.pending, { expectedLease: lease }); return;
+        let result, prepared;
+        for (let finalPass = 0; finalPass < 2; finalPass++) {
+            result = state.deliveryReceipt ? { receipt: state.deliveryReceipt }
+                : await (deps.drive || (state.request.outlinePlan ? driveOutline : drive))(user, id, state, { signal, ensureCurrent, checkpoint, captureProgress }, deps.driverDeps || {});
+            await ensureCurrent();
+            if (result.pending) {
+                await checkpoint(state, { phase: 'input_required', message: result.pending.question });
+                await store.requestInput(id, user, result.pending, { expectedLease: lease }); return;
+            }
+            if (state.deliveryReview) {
+                const templateApplication = verifyReceipt(result.receipt, exportReview(state, state.deliveryReview.project, state.deliveryReview.templateOnly));
+                if (templateApplication) result.receipt = { ...result.receipt, packageCheck: { ...result.receipt.packageCheck, templateApplication } };
+            }
+            else throw runtime.error('交付缺少已批准的核验记录，请重新确认。', 'PPT_MASTER_CHECKLIST_UNVERIFIED', 422);
+            if (state.outline && (!state.outlineProduction?.checkedReadable || state.outline.visualReviewVersion !== 1)) {
+                throw runtime.error('这份任务的页面尚未通过当前交付检查，请打开已确认大纲重新制作。', 'PPT_MASTER_OUTLINE_FINAL_REVIEW_REQUIRED', 409);
+            }
+            if (state.outline && !deps.deliver) await checkpoint(state, { phase: 'delivery', message: '正在核对最终 PPTX 的逐页渲染与整稿构图。' });
+            try {
+                prepared = deps.deliver ? null : await (deps.prepareDelivery || prepareDelivery)(user, id, state.request, result.receipt,
+                    { signal, engine: state.engine, outline: state.outline, exportPath: state.lastExport?.path,
+                        checklist: state.outline ? exportReview(state, state.deliveryReview.project).checklist : undefined });
+                break;
+            } catch (reviewErr) {
+                const autoRepairs = Number(state.outlineProduction?.finalAutoRepairs || 0);
+                const targetPage = reviewErr.code === 'PPT_MASTER_OUTLINE_FINAL_REVIEW_REQUIRED' && reviewErr.pageNumber > 0
+                    ? state?.outlineProduction?.pages?.[reviewErr.pageNumber - 1] : null;
+                if (finalPass === 0 && state.request.outlinePlan && targetPage && autoRepairs < 1) {
+                    const cap = state.outlineProduction?.aiWindow ? 8 : 6;
+                    if (targetPage.attempts < cap) {
+                        state.outlineProduction.finalAutoRepairs = autoRepairs + 1;
+                        targetPage.status = 'pending';
+                        targetPage.retryUntil = Math.min(cap, Math.max(targetPage.retryUntil, targetPage.attempts + 2));
+                        targetPage.failures.push({ code: reviewErr.code, message: reviewErr.message });
+                        targetPage.qualityFeedback = reviewErr.message;
+                        delete state.deliveryReceipt;
+                        await checkpoint(state, { phase: 'authoring', message: `第 ${reviewErr.pageNumber} 页终稿视觉复核未通过，正在自动重排修复。` });
+                        continue;
+                    }
+                }
+                throw reviewErr;
+            }
         }
-        if (state.deliveryReview) {
-            const templateApplication = verifyReceipt(result.receipt, exportReview(state, state.deliveryReview.project, state.deliveryReview.templateOnly));
-            if (templateApplication) result.receipt = { ...result.receipt, packageCheck: { ...result.receipt.packageCheck, templateApplication } };
-        }
-        else throw runtime.error('交付缺少已批准的核验记录，请重新确认。', 'PPT_MASTER_CHECKLIST_UNVERIFIED', 422);
-        if (state.outline && (!state.outlineProduction?.checkedReadable || state.outline.visualReviewVersion !== 1)) {
-            throw runtime.error('这份任务的页面尚未通过当前交付检查，请打开已确认大纲重新制作。', 'PPT_MASTER_OUTLINE_FINAL_REVIEW_REQUIRED', 409);
-        }
-        if (state.outline && !deps.deliver) await checkpoint(state, { phase: 'delivery', message: '正在核对最终 PPTX 的逐页渲染与整稿构图。' });
-        const prepared = deps.deliver ? null : await (deps.prepareDelivery || prepareDelivery)(user, id, state.request, result.receipt,
-            { signal, engine: state.engine, outline: state.outline, exportPath: state.lastExport?.path,
-                checklist: state.outline ? exportReview(state, state.deliveryReview.project).checklist : undefined });
         if (prepared?.metadata?.checks?.visualReview) state.outlineProduction.visualReview = prepared.metadata.checks.visualReview;
         await ensureCurrent();
         const completion = result.receipt.templateOnly ? '模板工作区通过上游校验，完整模板源包已登记。尚未自动发布到组织模板库。'
@@ -451,7 +483,8 @@ async function resume(user, id, input = {}) {
         } else if (state.outlineProduction?.pages.some(page => page.status === 'needs_attention')) {
             throw runtime.error('请在逐页检查中选择要重试的页面。', 'PPT_MASTER_OUTLINE_PAGE_RETRY_UNAVAILABLE', 409);
         }
-        if (!await repository.admit(user, () => { deployment.assertAccepting(); return repository.resume(user, id, state, null); }, id)) {
+        const allowCompleted = Boolean(input.outlinePage !== undefined && row.status === 'completed');
+        if (!await repository.admit(user, () => { deployment.assertAccepting(); return repository.resume(user, id, state, null, allowCompleted); }, id)) {
             throw runtime.error('任务状态已变化，请刷新后重试。', 'PPT_MASTER_BUSY', 409);
         }
         setImmediate(() => run(id, user).catch(() => {}));

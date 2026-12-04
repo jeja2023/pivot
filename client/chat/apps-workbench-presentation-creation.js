@@ -411,8 +411,40 @@
             pagerUi?.titleInputs?.[review.activePageIndex]?.focus?.();
         }
 
+        function syncOutlineVisualControls(profile) {
+            const toneEl = byId('presentation-outline-color-tone');
+            if (toneEl) toneEl.value = profile?.colorTone || 'template';
+            const fontEl = byId('presentation-outline-minimum-body-font');
+            if (fontEl) fontEl.value = profile?.minimumBodyFontPt ? String(profile.minimumBodyFontPt) : '';
+        }
+
+        function readOutlineVisualControls() {
+            if (!review?.intelligent) return;
+            const toneEl = byId('presentation-outline-color-tone');
+            const fontEl = byId('presentation-outline-minimum-body-font');
+            if (!toneEl && !fontEl) return;
+            const nextProfile = { ...(review.request.productionProfile || {}) };
+            if (toneEl) {
+                nextProfile.colorTone = toneEl.value || 'template';
+                const formTone = byId('presentation-create-color-tone');
+                if (formTone) formTone.value = nextProfile.colorTone;
+            }
+            if (fontEl) {
+                const parsed = Number(fontEl.value);
+                if (fontEl.value !== '' && Number.isFinite(parsed) && parsed >= 9 && parsed <= 36) {
+                    nextProfile.minimumBodyFontPt = parsed;
+                } else {
+                    delete nextProfile.minimumBodyFontPt;
+                }
+                const formFont = byId('presentation-create-minimum-body-font');
+                if (formFont) formFont.value = nextProfile.minimumBodyFontPt ? String(nextProfile.minimumBodyFontPt) : '';
+            }
+            review.request.productionProfile = nextProfile;
+        }
+
         function applyReviewEdits() {
             if (!review) return false;
+            readOutlineVisualControls();
             const title = byId('presentation-outline-title')?.value.trim();
             if (!title) { helpers.toast('请填写演示文稿标题。', 'error'); return false; }
             review.outline.title = title;
@@ -476,6 +508,7 @@
                 review = { request: prepared, outline: data.outline, source, intelligent: guided,
                     missingPages: guided ? Math.max(0, Number(prepared.pageCount) - outlineRows(data.outline).length) : 0 };
                 if (guided) outlineRows(review.outline).forEach(({ slide }, index) => { slide.id = 'page_' + (index + 1); });
+                if (guided) syncOutlineVisualControls(review.request.productionProfile);
                 renderReview();
                 setCreateView(true);
                 byId('presentation-create-modal')?.classList.remove('hidden');
@@ -519,7 +552,16 @@
             }
         }
 
-        function evidenceKey(current) { return JSON.stringify([current.outline, current.request.materials.length, current.availableMaterials === true]); }
+        function evidenceKey(current) {
+            const profile = current.request?.productionProfile || {};
+            return JSON.stringify([
+                current.outline,
+                current.request.materials.length,
+                current.availableMaterials === true,
+                profile.colorTone || 'template',
+                profile.minimumBodyFontPt || ''
+            ]);
+        }
 
         function editEvidenceIssue(issue) {
             const rows = outlineRows(review.outline);
@@ -697,8 +739,8 @@
                 const { plan } = await production.read(planId, controller.signal);
                 if (controller.signal.aborted || !intelligent) return;
                 const outline = { title: plan.originalTitle, slides: plan.pages.map(page => ({
-                    id: page.id, title: page.originalTitle, purpose: page.purpose, keyPoints: page.originalPoints,
-                    layoutHint: page.layoutHint, sourceRefs: page.sourceRefs, speakerNotes: page.originalSpeakerNotes || page.speakerNotes,
+                    id: page.id, title: page.originalTitle, purpose: page.purpose || '', keyPoints: page.originalPoints,
+                    layoutHint: page.layoutHint || '', sourceRefs: page.sourceRefs, speakerNotes: page.originalSpeakerNotes || page.speakerNotes || '',
                     ...(page.proposedChart || page.chart ? { chart: page.proposedChart || page.chart } : {})
                 })) };
                 const request = { title: plan.title, topic: plan.topic, templateId: plan.standardTemplateId || helpers.defaultTemplateId(),
@@ -706,8 +748,10 @@
                     productionProfile: plan.productionProfile, mustInclude: plan.mustInclude, prohibitedContent: plan.prohibitedContent,
                     needsCharts: plan.needsCharts };
                 const current = review = { request, outline, intelligent: true, availableMaterials: plan.availableMaterials === true };
+                syncOutlineVisualControls(current.request.productionProfile);
                 renderReview();
                 setCreateView(true);
+                applyReviewEdits();
                 await Promise.all([production.mount(plan.template.id), production.mountModels?.(plan.modelId)]);
                 const chosenModel = production.selectedModel?.();
                 if (chosenModel) current.request.model = chosenModel;
