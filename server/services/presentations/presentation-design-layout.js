@@ -23,6 +23,45 @@ function resolveDesignLayout(layout, slide) {
     }) };
 }
 
+function estimatedTextWeight(element, slotWidth, fontSize) {
+    if (element.type !== 'text') return 3;
+    const raw = String(element.content?.text || '').trim();
+    if (!raw) return 1;
+    const charsPerLine = Math.max(6, Math.floor((slotWidth || 440) / Math.max(12, fontSize || 24)));
+    let lines = 0;
+    for (const para of raw.split('\n')) {
+        const len = Array.from(para.trim()).reduce((sum, ch) => sum + (ch.charCodeAt(0) <= 255 ? 0.58 : 1), 0);
+        lines += Math.max(1, Math.ceil(len / charsPerLine));
+    }
+    return Math.max(1, lines);
+}
+
+function prefixMatchedSlot(element, slots) {
+    const id = String(element.id || '').toLowerCase();
+    const role = String(element.role || '').toLowerCase();
+    const key = id || role;
+    if (!key) return null;
+    for (const prefix of ['left', 'right', 'body', 'evidence', 'summary', 'nextsteps']) {
+        if (key === prefix || key.startsWith(prefix + '_') || key.startsWith(prefix + '-')) {
+            const matched = slots.find(slot => slot.kind === element.type && slot.role.toLowerCase() === prefix);
+            if (matched) return matched;
+        }
+    }
+    return null;
+}
+
+function spatialMatchedSlot(element, candidates, groups) {
+    if (candidates.length < 2 || !Number.isFinite(Number(element.x))) return null;
+    const distinctX = new Set(candidates.map(slot => Math.round(slot.x / 40)));
+    if (distinctX.size < 2) return null;
+    const center = Number(element.x) + Number(element.width || 0) / 2;
+    const sorted = [...candidates].sort((a, b) => Math.abs((a.x + a.width / 2) - center) - Math.abs((b.x + b.width / 2) - center));
+    const nearest = sorted[0];
+    const minLoad = Math.min(...candidates.map(slot => groups.get(slot.id).length));
+    // 优先保留元素原始左右分栏归属；仅在某栏明显失衡（多出 2 个以上）时才跨栏均衡。
+    return groups.get(nearest.id).length <= minLoad + 1 ? nearest : null;
+}
+
 function reflowDesignElements(elements, layout, presentation = {}) {
     if (layout.editorial) elements = elements.flatMap(element => {
         if (element.locked || element.type !== 'text' || !['body', 'evidence', 'left', 'right'].includes(element.id)) return [element];
@@ -37,17 +76,34 @@ function reflowDesignElements(elements, layout, presentation = {}) {
     for (const element of movable) {
         const type = element.type;
         const title = element.id === 'title';
+        const candidates = slots.filter(slot => slot.kind === type && (title ? slot.role === 'title' : slot.role !== 'title'));
+        const leastLoaded = candidates.length
+            ? candidates.reduce((best, slot) => groups.get(slot.id).length < groups.get(best.id).length ? slot : best, candidates[0])
+            : null;
         const target = slots.find(slot => slot.kind === type && (element.id === slot.role || element.id === slot.id || element.role === slot.role))
-            || slots.find(slot => slot.kind === type && !assigned.has(slot.id) && (title ? slot.role === 'title' : slot.role !== 'title'))
-            || slots.find(slot => slot.kind === type && (title ? slot.role === 'title' : slot.role !== 'title'));
+            || (!title ? prefixMatchedSlot(element, slots) : null)
+            || (!title ? spatialMatchedSlot(element, candidates, groups) : null)
+            || candidates.find(slot => !assigned.has(slot.id))
+            || leastLoaded;
         if (target) { groups.get(target.id).push(element); assigned.add(target.id); }
     }
     for (const slot of slots) {
         const items = groups.get(slot.id);
-        const gap = 18, height = (slot.height - (items.length - 1) * gap) / Math.max(1, items.length);
+        if (!items.length) continue;
+        const gap = items.length > 2 ? 12 : 18;
+        const avail = Math.max(48, slot.height - (items.length - 1) * gap);
+        const slotFont = Number(slot.style?.fontSize || 24);
+        const weights = items.map(item => estimatedTextWeight(item, slot.width, slotFont));
+        const totalWeight = weights.reduce((sum, w) => sum + w, 0) || items.length;
+        let cursorY = slot.y;
         items.forEach((element, index) => {
-            Object.assign(element, { x: slot.x, y: slot.y + index * (height + gap), width: slot.width, height: Math.max(24, height), rotation: 0 });
-            if (element.type === 'text') element.style = { ...element.style, ...slot.style, fontFamily: slot.style?.fontFamily || element.style.fontFamily };
+            const proportional = items.length === 1 ? slot.height : Math.max(36, Math.floor(avail * weights[index] / totalWeight));
+            const height = index === items.length - 1 ? Math.max(36, slot.y + slot.height - cursorY) : proportional;
+            Object.assign(element, { x: slot.x, y: cursorY, width: slot.width, height, rotation: 0 });
+            if (element.type === 'text') {
+                element.style = { ...element.style, ...slot.style, fontFamily: slot.style?.fontFamily || element.style.fontFamily };
+            }
+            cursorY += height + gap;
         });
     }
     return elements;

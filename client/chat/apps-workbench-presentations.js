@@ -209,6 +209,7 @@
     const formatTime = value => window.Pivot.moduleApi('apps.presentations.library').formatTime(value);
     const collab = () => window.Pivot?.moduleApi?.('apps.presentations.collab');
     const presenter = () => window.Pivot?.moduleApi?.('apps.presentations.presenter');
+    const studioApi = () => window.Pivot?.moduleApi?.('apps.presentations.studio');
     const templatePresenter = () => window.Pivot?.moduleApi?.('apps.presentations.templates');
     async function openPresentation(id) {
         const sequence = state.openSequence = (state.openSequence || 0) + 1;
@@ -275,7 +276,7 @@
         byId('presentation-remote-stop-btn')?.classList.toggle('hidden', !state.remoteSession?.id);
         byId('presentation-remote-badge')?.classList.toggle('hidden', !state.remoteSession?.id);
         document.querySelectorAll('#presentation-properties-form input, #presentation-properties-form textarea, #presentation-properties-form select, #presentation-properties-form button').forEach(input => input.toggleAttribute('disabled', !editable || slideApproved));
-        window.Pivot.moduleApi('apps.presentations.studio')?.renderStory(state, { activeSlide, canEdit: canEditActivePresentation });
+        studioApi()?.renderStory(state, { activeSlide, canEdit: canEditActivePresentation });
         collab()?.renderPresenceBar();
         collab()?.renderComments();
     }
@@ -294,7 +295,7 @@
         stage.style.backgroundImage = '';
         stage.dataset.presentationImageRef = '';
         const content = state.active.content;
-        state.zoom = window.Pivot.moduleApi('apps.presentations.studio')?.fitZoom(state) || state.zoom;
+        state.zoom = studioApi()?.fitZoom(state) || state.zoom;
         stage.style.width = `${content.width * state.zoom}px`;
         stage.style.height = `${content.height * state.zoom}px`;
         const prevSlideId = stage.dataset.slideId;
@@ -351,6 +352,7 @@
             }
             stage.appendChild(node);
         });
+        studioApi()?.fitStageText?.(stage);
         const meta = byId('presentation-slide-meta');
         if (meta) meta.textContent = `第 ${slide.index + 1} / ${content.slides.length} 页 · ${presentationLayoutLabel(slide.layoutId)}`;
         populateLayoutSelect(slide);

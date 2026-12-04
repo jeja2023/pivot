@@ -1000,7 +1000,6 @@
 .presentation-canvas-text {
     -webkit-font-smoothing: antialiased;
     text-rendering: optimizeLegibility;
-    text-wrap: pretty;
     word-break: break-word;
 }
 .presentation-canvas-element.is-selected {

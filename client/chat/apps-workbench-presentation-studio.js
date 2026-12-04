@@ -112,6 +112,19 @@
             applyDiagramProperties(element, helpers.toast); helpers.recordHistory(); helpers.renderEditor();
         });
     }
+    function fitStageText(stage) {
+        if (!stage) return;
+        for (const node of stage.querySelectorAll('.presentation-canvas-text')) {
+            const basePx = parseFloat(node.style.fontSize);
+            if (!Number.isFinite(basePx) || !node.clientHeight || node.scrollHeight <= node.clientHeight + 2) continue;
+            const floorPx = Math.max(10, basePx * 0.56);
+            let size = basePx;
+            for (let step = 0; step < 18 && size > floorPx && node.scrollHeight > node.clientHeight + 2; step++) {
+                size = Math.max(floorPx, size - Math.max(0.75, basePx * 0.04));
+                node.style.fontSize = `${Math.round(size * 100) / 100}px`;
+            }
+        }
+    }
     function fitZoom(state) {
         if (state.zoomMode !== 'fit' || !state.active?.content) return state.zoom;
         const scroll = byId('presentation-stage-scroll');
@@ -142,5 +155,5 @@
         }
         list.appendChild(card);
     }
-    window.Pivot?.exposeModule?.('apps.presentations.studio', { renderShapeProperties, applyShapeProperties, renderDiagramProperties, applyDiagramProperties, renderStory, renderEvidence, fitZoom, bind });
+    window.Pivot?.exposeModule?.('apps.presentations.studio', { renderShapeProperties, applyShapeProperties, renderDiagramProperties, applyDiagramProperties, renderStory, renderEvidence, fitZoom, fitStageText, bind });
 })();

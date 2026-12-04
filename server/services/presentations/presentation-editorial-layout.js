@@ -16,12 +16,29 @@ function resolveEditorialLayout(layout, slide) {
     for (const role of groups) {
         const original = slots.find(slot => slot.role === role);
         const items = grouped(slide, [role]);
-        const count = Math.max(1, items.length), gap = 24;
-        original.height = (300 - gap * (count - 1)) / count;
-        for (let index = 1; index < count; index++) slots.push({ ...original, id: `slot_${role}_${index + 1}`, role: `${role}_${index + 1}`, y: original.y + index * (original.height + gap) });
+        const count = Math.max(1, items.length), gap = count > 2 ? 14 : 24;
         if (count === 2) {
             original.y = 286; original.height = 112;
-            const second = slots.find(slot => slot.role === `${role}_2`); second.y = 458; second.height = 112;
+            slots.push({ ...original, id: `slot_${role}_2`, role: `${role}_2`, y: 458, height: 112 });
+        } else if (count >= 3) {
+            // 多段内容按字数估算行权重分配槽位高度，避免长段落被均分压扁截断。
+            const weights = items.map(item => Math.max(1, Math.ceil(Array.from(String(item.content?.text || '').trim()).length / 18)));
+            const totalWeight = weights.reduce((sum, w) => sum + w, 0) || count;
+            const avail = Math.max(120, 300 - gap * (count - 1));
+            let curY = original.y;
+            weights.forEach((weight, index) => {
+                const h = index === count - 1
+                    ? Math.max(44, original.y + 300 - curY)
+                    : Math.max(44, Math.floor(avail * weight / totalWeight));
+                if (index === 0) {
+                    original.height = h;
+                } else {
+                    slots.push({ ...original, id: `slot_${role}_${index + 1}`, role: `${role}_${index + 1}`, y: curY, height: h });
+                }
+                curY += h + gap;
+            });
+        } else {
+            original.height = 300;
         }
     }
     if (kind === 'agenda') {

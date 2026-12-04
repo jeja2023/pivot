@@ -50,3 +50,29 @@ test('旧稿主动重套新版可拆出原有段落，内容和来源保留，�
     assert.equal(before, after);
     assert.ok(updated.slides[3].elements.find(element => element.id === 'title').width >= 1000);
 });
+
+test('双栏重排将多个正文均衡分配到左右两栏并按文本行数权重分配高度，避免左侧堆叠截断', () => {
+    const { reflowDesignElements, resolveDesignLayout } = require('../server/services/presentations/presentation-design-layout');
+    const { listEditorialTemplates } = require('../server/services/presentations/presentation-editorial-templates');
+    const template = listEditorialTemplates().find(item => item.id === 'institutional-report');
+    const twoColumn = template.layouts.find(item => item.id === 'design-two-column');
+    const elements = [
+        { id: 'title', type: 'text', x: 80, y: 68, width: 1110, height: 112, content: { text: '核心业务：全流程在线化与标准化' }, style: { fontSize: 44 } },
+        { id: 'item_1', type: 'text', x: 80, y: 200, width: 450, height: 100, content: { text: '案件中心与涉案人员' }, style: { fontSize: 24 } },
+        { id: 'item_2', type: 'text', x: 80, y: 310, width: 450, height: 140, content: { text: '案件中心：警情录入、处置补充、嫌疑人关联、闭环状态管理全流程线上化\n涉案人员与现场勘查：档案联动、结构化录入、地图选点与批量导入校验' }, style: { fontSize: 22 } },
+        { id: 'item_3', type: 'text', x: 640, y: 200, width: 450, height: 100, content: { text: '措施监管与图侦研判' }, style: { fontSize: 24 } },
+        { id: 'item_4', type: 'text', x: 640, y: 310, width: 450, height: 140, content: { text: '措施监管：全链路展示、自动时效计算、风险标记与多口径统计\n图侦研判：任务制管理、轨迹回放、报告导出，支持全屏研判与轨迹点解析' }, style: { fontSize: 22 } }
+    ];
+    const resolved = resolveDesignLayout(twoColumn, { elements });
+    const placed = reflowDesignElements(elements, resolved, { width: 1280, height: 720 });
+    const leftItems = placed.filter(el => el.id !== 'title' && el.x < 500);
+    const rightItems = placed.filter(el => el.id !== 'title' && el.x >= 500);
+    assert.equal(leftItems.length, 2, '四段正文应均衡分到左右两栏，不能堆叠到左栏');
+    assert.equal(rightItems.length, 2, '右栏应承接两段正文');
+    // 多行正文框高度应显著大于单行小标题框，且同栏上下框不重叠
+    const [leftFirst, leftSecond] = leftItems.sort((a, b) => a.y - b.y);
+    assert.ok(leftFirst.y + leftFirst.height <= leftSecond.y, '左栏相邻文本框不应重叠');
+    const shortBox = placed.find(el => el.id === 'item_1');
+    const longBox = placed.find(el => el.id === 'item_2');
+    assert.ok(longBox.height > shortBox.height, '长文本段应分配比单行短标题更大的高度');
+});

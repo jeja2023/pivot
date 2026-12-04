@@ -99,22 +99,27 @@
     // ==========================================
     // 2. 演讲者视图与全屏提词器
     // ==========================================
-    function presenterTextElement(element, state) {
+    function presenterTextElement(element, state, scale = 0.55) {
         const node = document.createElement(element.type === 'image' ? 'img' : 'div');
         node.className = 'presentation-presenter-element presentation-presenter-' + element.type;
-        node.style.left = (Number(element.x || 0) / 12.8) + '%';
-        node.style.top = (Number(element.y || 0) / 7.2) + '%';
-        node.style.width = (Number(element.width || 0) / 12.8) + '%';
-        node.style.height = (Number(element.height || 0) / 7.2) + '%';
+        const canvasW = Number(state.active?.content?.width || 1280);
+        const canvasH = Number(state.active?.content?.height || 720);
+        node.style.left = (Number(element.x || 0) / canvasW * 100) + '%';
+        node.style.top = (Number(element.y || 0) / canvasH * 100) + '%';
+        node.style.width = (Number(element.width || 0) / canvasW * 100) + '%';
+        node.style.height = (Number(element.height || 0) / canvasH * 100) + '%';
         node.style.zIndex = String(element.zIndex || 0);
         if (element.type === 'text') {
-            if (window.Pivot?.moduleApi?.('apps.presentations.templates')?.renderPresentationTextWithSvgIcons) { window.Pivot.moduleApi('apps.presentations.templates').renderPresentationTextWithSvgIcons(node, element.content?.text, element.style, 0.55); } else { node.textContent = element.content?.text || ''; }
+            if (window.Pivot?.moduleApi?.('apps.presentations.templates')?.renderPresentationTextWithSvgIcons) { window.Pivot.moduleApi('apps.presentations.templates').renderPresentationTextWithSvgIcons(node, element.content?.text, element.style, scale); } else { node.textContent = element.content?.text || ''; }
             node.style.fontFamily = element.style?.fontFamily || 'Microsoft YaHei';
-            node.style.fontSize = Math.max(9, Number(element.style?.fontSize || 18) * 0.55) + 'px';
+            const scaledFont = Math.max(9, Number(element.style?.fontSize || 18) * scale);
+            node.style.fontSize = scaledFont + 'px';
+            node.dataset.baseFontPx = String(scaledFont);
             node.style.fontWeight = String(element.style?.fontWeight || 400);
             node.style.color = element.style?.color || '#1F2937';
             node.style.textAlign = element.style?.align || 'left';
-            node.style.lineHeight = String(element.style?.lineHeight || 1.3);
+            node.style.lineHeight = String(element.style?.lineHeight || 1.35);
+            node.style.padding = `${Number(element.style?.padding || 0) * scale}px`;
             node.style.display = 'flex';
             node.style.flexDirection = 'column';
             node.style.justifyContent = ({ top: 'flex-start', middle: 'center', bottom: 'flex-end' })[element.style?.verticalAlign] || 'flex-start';
@@ -129,7 +134,7 @@
             const graphics = window.Pivot.presentationGraphics;
             graphics.mountSvg(node, element.type === 'chart' ? graphics.chartSvg(element) : graphics.diagramSvg(element), element.title || element.items?.join('，') || '数据图表');
         } else if (element.type === 'table') {
-            renderTableElement(node, element, 0.55);
+            renderTableElement(node, element, scale);
         } else {
             node.textContent = element.title || (element.type === 'chart' ? '图表' : '表格');
             node.style.fontSize = '14px';
@@ -145,6 +150,20 @@
         return node;
     }
 
+    function fitPresenterTextNodes(canvas) {
+        if (!canvas) return;
+        for (const node of canvas.querySelectorAll('.presentation-presenter-text')) {
+            const basePx = Number(node.dataset.baseFontPx || 0);
+            if (!basePx || !node.clientHeight || node.scrollHeight <= node.clientHeight + 2) continue;
+            const floorPx = Math.max(9, basePx * 0.56);
+            let size = basePx;
+            for (let step = 0; step < 18 && size > floorPx && node.scrollHeight > node.clientHeight + 2; step++) {
+                size = Math.max(floorPx, size - Math.max(0.75, basePx * 0.04));
+                node.style.fontSize = `${Math.round(size * 100) / 100}px`;
+            }
+        }
+    }
+
     function renderPresenterMode(state) {
         const content = state.active?.content;
         if (!content?.slides?.length) return;
@@ -157,8 +176,12 @@
             const transitionType = slide.transition?.type && slide.transition.type !== 'none' ? slide.transition.type : 'fade';
             canvas.className = `presentation-presenter-canvas presentation-transition-${transitionType}`;
             canvas.style.background = slide.background?.fill || '#FFFFFF';
-            (slide.elements || []).filter(item => item.visible !== false).sort((a, b) => Number(a.zIndex || 0) - Number(b.zIndex || 0)).forEach(item => canvas.appendChild(presenterTextElement(item, state)));
             preview.appendChild(canvas);
+            const canvasW = Number(content.width || 1280);
+            const measuredW = canvas.clientWidth || Math.max(0, (preview.clientWidth || 0) - 44);
+            const scale = measuredW > 120 ? Math.max(0.25, Math.min(1.5, measuredW / canvasW)) : 0.55;
+            (slide.elements || []).filter(item => item.visible !== false).sort((a, b) => Number(a.zIndex || 0) - Number(b.zIndex || 0)).forEach(item => canvas.appendChild(presenterTextElement(item, state, scale)));
+            fitPresenterTextNodes(canvas);
         }
         const notes = byId('presentation-presenter-notes-text');
         if (notes) notes.textContent = slide.speakerNotes || '本页暂无备注。';
@@ -185,8 +208,8 @@
         clearInterval(state.presenterTimer);
         state.presenterTimer = window.setInterval(() => updatePresenterTimer(state), 1000);
         updatePresenterTimer(state);
-        renderPresenterMode(state);
         byId('presentation-presenter-modal')?.classList.remove('hidden');
+        renderPresenterMode(state);
         syncRemoteSlide?.().catch(() => {});
     }
 
