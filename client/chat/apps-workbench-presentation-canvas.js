@@ -29,5 +29,22 @@
             if (node.isConnected && node.dataset.presentationImageRef === element.assetRef) node.style.backgroundImage = `url("${url}")`;
         } catch (_) {}
     }
-    window.Pivot.exposeModule('apps.presentations.canvas', { renderSlideList, renderImage });
+    async function ensureThemeFonts(state, request, renderStage) {
+        const content = state.active?.content; if (!content?.theme?.fontAssets || typeof FontFace === 'undefined') return;
+        const id = state.active.id; const epoch = state.activeEpoch || 0;
+        const current = () => state.active?.id === id && (state.activeEpoch || 0) === epoch;
+        for (const [kind, ref] of Object.entries(content.theme.fontAssets)) {
+            if (!ref || state.fontFaceUrls.has(ref)) continue;
+            try {
+                const response = await request('/api/apps/presentations/assets/content/by-ref?ref=' + encodeURIComponent(ref) + '&presentationId=' + encodeURIComponent(state.active?.id || ''));
+                if (!response.ok) continue;
+                if (!current()) return;
+                const url = URL.createObjectURL(await response.blob()); const family = kind === 'heading' ? content.theme.fonts.heading : content.theme.fonts.body;
+                const font = new FontFace(family, 'url(' + JSON.stringify(url) + ')'); await font.load();
+                if (!current()) { URL.revokeObjectURL(url); return; }
+                document.fonts.add(font); state.fontFaceUrls.set(ref, url); renderStage();
+            } catch (_) { }
+        }
+    }
+    window.Pivot.exposeModule('apps.presentations.canvas', { renderSlideList, renderImage, ensureThemeFonts });
 })();

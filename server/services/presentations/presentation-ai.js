@@ -213,6 +213,24 @@ function buildLayoutVariantsMessages(body = {}) {
         shapeType: element.shapeType
     }));
 
+    if (body.freeLayout) {
+        return [
+            { role: 'system', content: [
+                '你负责重排一页可编辑的 PPT。根据内容建立视觉主次，保持整页可读和元素间距。',
+                '只输出一个 JSON 对象，格式为 {"variants":[{"name":"方案名称","description":"排版变化","slide":{"elements":[{"id":"原有元素ID","x":0,"y":0,"width":120,"height":80}]}}]}。仅返回一个候选，只填写变化。',
+                '仅可调整标为可移动的元素，完整返回其 x、y、width、height（像素数字）。文本可附 style.align、style.fontSize 和 style.lineHeight。图片等比例缩放。',
+                '保留所有原始内容、图表数据和锁定项。不要新增、删除或覆盖元素，不要借缩小字号隐藏内容。'
+            ].join('\n') },
+            { role: 'user', content: [
+                `页面：${clamp(slide.title || '当前页', 200)}。画布：${width}×${height}。`,
+                `要求：${instruction || '根据内容选择清晰的视觉焦点，合理分配页面空间。'}`,
+                `可移动元素 ID：${JSON.stringify(body.movableIds)}`,
+                `现有元素：${JSON.stringify(elementsSummary)}`,
+                ...(body.feedback ? [`上个候选未通过：${body.feedback}。请重新排版。`] : [])
+            ].join('\n') }
+        ];
+    }
+
     return [
         {
             role: 'system',

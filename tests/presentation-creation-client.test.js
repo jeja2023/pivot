@@ -43,6 +43,7 @@ function loadCreationModule({ outlineProduction } = {}) {
         ['presentation-create-language', 'zh-CN'], ['presentation-create-style', '专业'], ['presentation-create-must-include', '关键数据'],
         ['presentation-create-prohibited-content', '未经核实数据'], ['presentation-create-material', '收入增长 10%'], ['presentation-create-needs-charts'], ['presentation-create-retain-sources'],
         ['presentation-create-submit-btn', '生成大纲'], ['presentation-create-stop-btn'], ['presentation-create-fields'],
+        ['presentation-outline-free-layout'], ['presentation-free-layout-enabled'], ['presentation-free-layout-instruction'], ['presentation-free-layout-instruction-field'],
         ['presentation-outline-review'], ['presentation-outline-confirm-btn'], ['presentation-create-back-to-form-btn'],
         ['presentation-outline-fallback-btn'], ['presentation-create-recent-plan'], ['presentation-create-recent-plan-field'],
         ['presentation-outline-color-tone', 'template'], ['presentation-outline-minimum-body-font', ''],
@@ -99,6 +100,32 @@ test('标准 AI 创建先展示可编辑大纲，确认后才请求页面生成'
     assert.ok(generated);
     assert.equal(generated.outline.outline[0].slides[0].title, '调整后的经营结论');
     assert.equal(generated.pending.draftFirst, false);
+    assert.equal(generated.options.freeLayout, undefined);
+});
+
+test('自由排版默认关闭，主动开启后沿用 Qwen 模型和排版要求，重开表单恢复默认', async () => {
+    const { api, nodes } = loadCreationModule({ outlineProduction: { create: () => ({ mountRecent: async () => {}, renderEvidence() {} }) } });
+    const captured = [];
+    const creation = api.create({}, {
+        requestJson: async () => ({ outline: { title: '经营复盘', slides: [{ title: '经营结论', keyPoints: ['现金流改善'] }] } }),
+        beginAiRequest: () => new AbortController(), endAiRequest() {}, aiJsonOptions: body => ({ body }),
+        isAiAbort: () => false, toast() {}, populateTemplateSelect() {}, templateById: () => ({ version: 2 }),
+        defaultTemplateId: () => 'executive-clean', getModelId: () => 'qwen-test', requireModel: () => 'qwen-test', refreshModels: async () => {},
+        generation: { generateSlides: async (_outline, options) => captured.push(options.freeLayout) }
+    });
+    const checkbox = nodes.get('presentation-free-layout-enabled');
+    creation.open();
+    assert.equal(checkbox.checked, false);
+    await creation.requestOutline();
+    assert.equal(nodes.get('presentation-outline-free-layout').classList.contains('hidden'), false);
+    checkbox.checked = true;
+    nodes.get('presentation-free-layout-instruction').value = '突出核心图表';
+    await creation.confirmOutline();
+    assert.equal(captured[0].model, 'qwen-test');
+    assert.equal(captured[0].instruction, '突出核心图表');
+    creation.open({ guided: true });
+    assert.equal(checkbox.checked, false);
+    assert.equal(nodes.get('presentation-outline-free-layout').classList.contains('hidden'), true);
 });
 
 test('大纲确认默认单页切换，支持顶部页码胶囊、左右翻页、展开全部与校验自动定位', async () => {

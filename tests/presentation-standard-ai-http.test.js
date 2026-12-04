@@ -7,10 +7,9 @@ const express = require('express');
 const service = require('../server/services/presentations/presentation-service');
 const { queryOne } = require('../server/db/client');
 
-async function startApi(t, call) {
+async function startApi(t, call, resolveModel = async () => ({ id: 1, model_name: 'fixture', name: '测试模型', context_window_tokens: 256000 })) {
     const user = await queryOne('SELECT * FROM users ORDER BY id LIMIT 1');
-    t.mock.method(require('../server/routes/apps/helpers'), 'resolveAppsModel', async () =>
-        ({ id: 1, model_name: 'fixture', name: '测试模型', context_window_tokens: 256000 }));
+    t.mock.method(require('../server/routes/apps/helpers'), 'resolveAppsModel', resolveModel);
     t.mock.method(require('../server/services/model-text-call'), 'callModelTextWithBudget', async options => ({
         usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 }, ...await call(options)
     }));
@@ -56,6 +55,33 @@ test('真实改写路由按文稿保存的设计模板生成语义页，并拒�
     await service.reviewPresentationSlide(user, document.id, slide.id, true);
     const denied = await request('/ai/rewrite', body);
     assert.equal(denied.status, 409);
+    assert.equal(denied.data.code, 'PRESENTATION_SLIDE_APPROVED');
+    assert.equal(calls, 1);
+});
+
+test('自由排版真实路由沿用模型授权，只针对保存的页面返回候选，并拒绝旧版本及已批准页', { skip: !process.env.DATABASE_URL }, async t => {
+    let calls = 0;
+    const { user, request } = await startApi(t, ({ messages, modelCfg }) => {
+        calls++;
+        assert.equal(modelCfg.model_name, 'qwen-test');
+        assert.match(messages[0].content, /只填写变化/);
+        return { content: JSON.stringify({ variants: [{ slide: { elements: [{ id: 'headline', x: 125, y: 100, width: 850, height: 125 }] } }] }) };
+    }, async requested => {
+        assert.equal(requested, 'qwen-test');
+        return { id: 1, model_name: 'qwen-test', name: '测试 Qwen', context_window_tokens: 256000 };
+    });
+    const document = await service.createPresentation(user, { title: '自由排版接口验收', content: { slides: [{ id: 'page', layoutId: 'custom',
+        elements: [{ id: 'headline', type: 'text', x: 55, y: 70, width: 800, height: 100, content: { text: '保留业务标题' }, style: { fontSize: 32 } }] }] } });
+    const slide = document.content.slides[0];
+    const payload = { freeLayout: true, presentationId: document.id, presentationVersion: document.version, slide, model: 'qwen-test' };
+    const stale = await request('/layout-variants', { ...payload, slide: { ...slide, speakerNotes: '本地未保存' } });
+    assert.equal(stale.status, 409);
+    const response = await request('/layout-variants', payload);
+    assert.equal(response.status, 200, JSON.stringify(response.data));
+    assert.equal(response.data.variants[0]?.slide.elements.find(item => item.id === 'headline')?.x, 125, response.data.reason);
+    assert.deepEqual((await service.getPresentation(user, document.id)).content.slides[0], slide);
+    await service.reviewPresentationSlide(user, document.id, slide.id, true);
+    const denied = await request('/layout-variants', payload);
     assert.equal(denied.data.code, 'PRESENTATION_SLIDE_APPROVED');
     assert.equal(calls, 1);
 });

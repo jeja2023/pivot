@@ -57,6 +57,13 @@ function fixturePageSvg({ page, visualSystem, pageBlueprint }) {
 
 function turn(messages) {
     const system = String(messages.find(message => message.role === 'system')?.content || ''), prompt = String(messages.find(message => message.role === 'user')?.content || '');
+    if (system.includes('你负责重排一页可编辑的 PPT')) {
+        const movable = new Set(JSON.parse(prompt.match(/^可移动元素 ID：(.*)$/m)[1]));
+        const elements = JSON.parse(prompt.match(/^现有元素：(.*)$/m)[1]);
+        const title = elements.find(element => movable.has(element.id) && element.type === 'text');
+        const { id, x, y, width, height } = title;
+        return { variants: [{ slide: { elements: [{ id, x: x > 6 ? x - 6 : x + 6, y, width, height }] } }] };
+    }
     if (system.includes('驱动 PPT Master 官方模板的视觉总监')) {
         const data = JSON.parse(prompt);
         return {

@@ -4,7 +4,7 @@
     const byId = id => document.getElementById(id);
 
     function create(state, { requestJson, beginAiRequest, endAiRequest, aiJsonOptions, isAiAbort, loadDocuments, openPresentation,
-        flush, requireModel, toast, activeSlide, canEdit, formatChangeImpact, recordHistory, renderEditor }) {
+        flush, requireModel, toast, activeSlide, canEdit, formatChangeImpact, recordHistory, renderEditor, startFreeLayout }) {
         let draftPlan;
         async function openDraft(id) {
             byId('presentation-create-modal')?.classList.add('hidden');
@@ -12,7 +12,7 @@
             await openPresentation(id);
         }
 
-        async function generateSlides(outline, { button = byId('presentation-create-submit-btn'), controller = beginAiRequest(), isCurrent = () => true } = {}) {
+        async function generateSlides(outline, { button = byId('presentation-create-submit-btn'), controller = beginAiRequest(), isCurrent = () => true, freeLayout } = {}) {
             const pending = state.pendingCreate;
             const outlineKey = JSON.stringify(outline);
             if (!pending.draftId || draftPlan?.pending !== pending || draftPlan.outlineKey !== outlineKey) {
@@ -29,6 +29,7 @@
                 await openDraft(data.draftId);
                 const warning = data.warnings?.find(Boolean);
                 toast(warning || '演示初稿已生成并保存。', warning ? 'warning' : 'success');
+                if (freeLayout && !controller.signal.aborted && state.active?.id === data.draftId && isCurrent()) startFreeLayout?.(freeLayout);
             } catch (error) {
                 if (isAiAbort(error, controller)) { toast('AI 页面生成已取消。', 'warning'); return; }
                 if (state.pendingCreate !== pending || !isCurrent()) return;

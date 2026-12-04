@@ -29,6 +29,11 @@
         let review = null;
         let intelligent = false;
         const production = window.Pivot.moduleApi('apps.presentations.outlineProduction')?.create(helpers.requestJson);
+        const freeLayoutEnabled = byId('presentation-free-layout-enabled');
+        const freeLayoutInstruction = byId('presentation-free-layout-instruction');
+        freeLayoutEnabled?.addEventListener('change', () => {
+            toggleHidden(byId('presentation-free-layout-instruction-field'), !freeLayoutEnabled.checked);
+        });
         byId('presentation-create-recent-plan')?.addEventListener('change', event => {
             if (event.target.value) reopenConfirmed(event.target.value).catch(error => helpers.toast(error.message, 'error'));
         });
@@ -39,6 +44,7 @@
             toggleHidden(byId('presentation-outline-review'), !reviewing);
             toggleHidden(byId('presentation-create-submit-btn'), reviewing);
             toggleHidden(byId('presentation-outline-confirm-btn'), !reviewing);
+            toggleHidden(byId('presentation-outline-free-layout'), !reviewing || guided || Boolean(review?.source));
             toggleHidden(byId('presentation-create-back-to-form-btn'), !reviewing);
             toggleHidden(byId('presentation-create-structured-template-field'), guided);
             toggleHidden(byId('presentation-create-master-template-field'), !guided || !reviewing);
@@ -707,6 +713,7 @@
                 await helpers.generation.generateSlides(review.outline, {
                     button,
                     controller,
+                    ...(!current.source && freeLayoutEnabled?.checked ? { freeLayout: { model: current.request.model, instruction: freeLayoutInstruction?.value.trim() || '' } } : {}),
                     isCurrent: () => !review?.source || state.active === review.source
                 });
             } finally {
@@ -778,6 +785,9 @@
             review = null;
             pagerUi = null;
             state.pendingCreate = null;
+            if (freeLayoutEnabled) freeLayoutEnabled.checked = false;
+            if (freeLayoutInstruction) freeLayoutInstruction.value = '';
+            toggleHidden(byId('presentation-free-layout-instruction-field'), true);
             helpers.populateTemplateSelect(byId('presentation-create-template'), templateId);
             const hint = byId('presentation-create-design-note');
             if (hint) {

@@ -1,7 +1,7 @@
 (function () {
     if (window.Pivot?.moduleApi?.('apps.presentations')?.ready) return;
     const API = '/api/apps/presentations';
-    let generation, creation;
+    let generation, creation, freeLayout;
     const DEFAULT_TEMPLATE_ID = 'executive-clean';
     const state = {
         templates: [], documents: [], assets: [], pendingAssetType: '', fontFaceUrls: new Map(), coverUrls: new Map(), imageUrls: new Map(), dataSets: [], versions: [],
@@ -33,23 +33,6 @@
     function setStatus(message = '', type = '') { const element = byId('presentation-library-status-banner') || byId('presentation-library-status-message'); if (element) { element.textContent = message; element.dataset.type = type; element.classList.toggle('is-visible', Boolean(message)); } }
     function setSaveState(message = '已保存', mode = 'saved') { const element = byId('presentation-save-state'); if (element) { element.textContent = message; element.dataset.state = mode; } }
     function canEditActivePresentation() { return state.active?.isOwner !== false || state.active?.collaboratorRole === 'editor' || (typeof isAdminUser === 'function' && isAdminUser()); }
-    async function ensureThemeFonts() {
-        const content = activeContent(); if (!content?.theme?.fontAssets || typeof FontFace === 'undefined') return;
-        const id = state.active.id; const epoch = state.activeEpoch || 0;
-        const current = () => state.active?.id === id && (state.activeEpoch || 0) === epoch;
-        for (const [kind, ref] of Object.entries(content.theme.fontAssets)) {
-            if (!ref || state.fontFaceUrls.has(ref)) continue;
-            try {
-                const response = await apiFetch(API + '/assets/content/by-ref?ref=' + encodeURIComponent(ref) + '&presentationId=' + encodeURIComponent(state.active?.id || ''));
-                if (!response.ok) continue;
-                if (!current()) return;
-                const url = URL.createObjectURL(await response.blob()); const family = kind === 'heading' ? content.theme.fonts.heading : content.theme.fonts.body;
-                const font = new FontFace(family, 'url(' + JSON.stringify(url) + ')'); await font.load();
-                if (!current()) { URL.revokeObjectURL(url); return; }
-                document.fonts.add(font); state.fontFaceUrls.set(ref, url); renderStage();
-            } catch (_) { }
-        }
-    }
     function activeContent() { return state.active?.content || null; } function activeSlide() { const content = activeContent(); return content?.slides?.find(slide => slide.id === state.selectedSlideId) || content?.slides?.[0] || null; }
     function selectedElement() { return activeSlide()?.elements?.find(element => element.id === state.selectedElementId) || null; }
     function resetHistory() { state.history = state.active?.content ? [deepClone(state.active.content)] : []; state.historyIndex = state.history.length - 1; updateUndoRedo(); }
@@ -220,6 +203,7 @@
         if (sequence !== state.openSequence) return;
         if (!await persistence.flush() || sequence !== state.openSequence) return;
         if (state.active?.id === id && Number(state.active.version) > Number(data.presentation?.version)) data.presentation = state.active;
+        freeLayout?.leave();
         persistence.invalidate();
         state.active = data.presentation;
         state.dirty = false; state.editRevision = 0; state.pendingTemplateApplyMode = '';
@@ -239,6 +223,7 @@
     async function closeEditor() {
         const sequence = state.openSequence = (state.openSequence || 0) + 1;
         if (!await persistence.flush() || sequence !== state.openSequence) return false;
+        freeLayout?.leave();
         persistence.invalidate();
         closePresenterMode();
         if (state.remoteSession?.id) stopRemotePresentation().catch(() => { });
@@ -259,10 +244,11 @@
         if (!state.active?.content) return;
         const titleInput = byId('presentation-title-input');
         if (titleInput && document.activeElement !== titleInput) titleInput.value = state.active.content.title || state.active.title;
-        ensureThemeFonts().catch(() => { });
+        window.Pivot.moduleApi('apps.presentations.canvas').ensureThemeFonts(state, apiFetch, renderStage).catch(() => { });
         renderSlideList(); renderStage(); renderProperties(); renderSpeakerNotes(); presenter()?.renderEvidence?.(state); renderTemplatePanel(); renderIssues(); updateUndoRedo();
         const editable = canEditActivePresentation(); const slideApproved = activeSlide()?.review?.status === 'approved';
         const hasMissingPages = generation?.renderProgress();
+        freeLayout?.render();
         const admin = typeof isAdminUser === 'function' && isAdminUser();
         document.querySelector('[data-presentation-panel="metrics"]')?.classList.toggle('hidden', !admin);
         byId('presentation-title-input')?.toggleAttribute('readonly', !editable);
@@ -828,11 +814,15 @@
         await load(['apps-workbench-presentation-goals', 'presentation-colors', 'apps-workbench-presentation-canvas', 'presentation-template-preview', 'presentation-graphics', 'presentation-geometry']);
         await window.Pivot.presentationGeometry.loadDefaultCatalog();
         await load(['apps-workbench-presentation-storyline', 'apps-workbench-presentation-studio', 'apps-workbench-presentation-master', 'apps-workbench-presentations-generation',
-            'apps-workbench-presentation-outline-production', 'apps-workbench-presentation-creation', 'apps-workbench-presentations-library']);
+            'apps-workbench-presentation-outline-production', 'apps-workbench-presentation-creation', 'apps-workbench-presentation-free-layout', 'apps-workbench-presentations-library']);
+        freeLayout ||= window.Pivot.moduleApi('apps.presentations.freeLayout').create(state, {
+            requestJson, jsonOptions, switchPanel, canEdit: canEditActivePresentation, flush: persistence.flush, recordHistory, renderEditor, toast
+        });
         generation ||= window.Pivot.moduleApi('apps.presentations.generation').create(state, {
             requestJson, beginAiRequest, endAiRequest, aiJsonOptions, isAiAbort, loadDocuments, openPresentation,
             flush: persistence.flush, requireModel: requirePresentationAiModel, toast, activeSlide, canEdit: canEditActivePresentation,
-            formatChangeImpact: impact => presenter()?.formatChangeImpact?.(impact), recordHistory, renderEditor
+            formatChangeImpact: impact => presenter()?.formatChangeImpact?.(impact), recordHistory, renderEditor,
+            startFreeLayout: options => void freeLayout.start(options)?.catch(error => toast(error.message, 'error'))
         });
         creation ||= window.Pivot.moduleApi('apps.presentations.creation').create(state, {
             requestJson, beginAiRequest, endAiRequest, abortAiRequest, aiJsonOptions, isAiAbort, toast,
@@ -849,6 +839,7 @@
         window.Pivot.moduleApi('apps.presentations.catalog').bind(state, { requestJson, openCreateModal, openCreationMode, createBlank, applyTemplate, importTemplate: importTemplatePackage, reloadTemplates: loadTemplates, flush: () => persistence.flush(), toast });
         if (showSequence !== state.showSequence) return;
         ensureView(); hideOtherAppViews();
+        freeLayout.bind();
         try { await loadTemplates(); } catch (error) { throw new Error('加载 PPT 模板失败：' + (error.message || '未知错误')); }
         if (showSequence !== state.showSequence) return;
         try { await loadDocuments(); } catch (error) { throw new Error('加载 PPT 文稿库失败：' + (error.message || '未知错误')); }

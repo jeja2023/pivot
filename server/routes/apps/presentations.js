@@ -71,17 +71,15 @@ const {
 const { listSharedPresence, recordSharedPresence, leaveSharedPresence } = require('../../services/presentations/presentation-shared-presence');
 const { getDeploymentProfile } = require('../../services/deployment-profile');
 const { runPresentationValidation } = require('../../services/presentations/presentation-validation');
-const { buildOutlineMessages, buildSlidesMessages, buildContinueMessages, buildRewriteMessages, buildValidationMessages, buildLayoutVariantsMessages, filterOutlineSourceRefs, parsePresentationProposal, compileRewriteProposal, parseValidationProposal, parseLayoutVariantsProposal } = require('../../services/presentations/presentation-ai');
+const { buildOutlineMessages, buildSlidesMessages, buildContinueMessages, buildRewriteMessages, buildValidationMessages, filterOutlineSourceRefs, parsePresentationProposal, compileRewriteProposal, parseValidationProposal } = require('../../services/presentations/presentation-ai');
 const { resolveAppsModel, buildModelSecretErrorPayload } = require('./helpers');
 const { buildChart } = require('../../services/data-analysis');
 const { getPresentationMetricsSnapshot, recordPresentationOutcome } = require('../../services/presentations/presentation-metrics');
 const { isAdmin } = require('../../permissions');
 const { MAX_MATERIAL_TEXT_CHARS, normalizeMaterials: normalizePresentationMaterials } = require('../../services/presentations/presentation-evidence');
-const { mergeLockedElements } = require('../../services/presentations/presentation-change-impact');
 const { buildPresentationDataNarrative } = require('../../services/presentations/presentation-data-narrative');
 const { buildPresentationDeliveryGuide } = require('../../services/presentations/presentation-delivery-guide');
 const { runRenderedPresentationQuality } = require('../../services/presentations/presentation-render-quality');
-const { buildSlideLayoutVariants } = require('../../services/presentations/presentation-layout-variants');
 const { validateGenerationMaterials, prepareGenerationMaterials, materialNotice, confirmedRoster, generateRosterPages, largestPageBatch, requireCompleteModelReply } = require('../../services/presentations/presentation-generation-coverage');
 const generationDrafts = require('../../services/presentations/presentation-generation-drafts');
 
@@ -241,6 +239,7 @@ function createPresentationsRouter({ authMiddleware, logAction, uploadLimiter, u
     require('./presentation-master').registerPresentationMasterRoutes(router, { authMiddleware, asyncHandler, writeLog, runAiRequest });
     require('./presentation-storyline').registerPresentationStorylineRoutes(router, { authMiddleware, asyncHandler, writeLog });
     require('./presentation-native').registerPresentationNativeRoutes(router, { authMiddleware, asyncHandler, writeLog });
+    require('./presentation-layout').registerPresentationLayoutRoutes(router, { authMiddleware, asyncHandler, writeLog, runAiRequest });
 
     router.get('/apps/presentations/metrics', authMiddleware, asyncHandler(async (req, res) => {
         if (!isAdmin(req.user)) return res.status(403).json({ error: '只有管理员可以查看 PPT 运营指标。', code: 'PRESENTATION_METRICS_ADMIN_REQUIRED' });
@@ -459,7 +458,7 @@ function createPresentationsRouter({ authMiddleware, logAction, uploadLimiter, u
                     }
                 }
             }
-            const response = { ...payload, model: result.model, usage, contextBudget: result.contextBudget, requestId: req.id || req.get?.('x-request-id') || '' };
+            const response = { ...payload, model: result?.model, usage, contextBudget: result?.contextBudget, requestId: req.id || req.get?.('x-request-id') || '' };
             await finishAiIdempotency(idem, response);
             recordPresentationOutcome(options.source || 'ai', { outcome: 'success', durationMs: Date.now() - startedAt, source: options.source || 'ai' });
             return res.json(response);
@@ -585,49 +584,6 @@ function createPresentationsRouter({ authMiddleware, logAction, uploadLimiter, u
             }
             return { proposal, validation: runPresentationValidation(proposal.presentation) };
         } });
-    }));
-    router.post('/apps/presentations/layout-variants', authMiddleware, asyncHandler(async (req, res) => {
-        const body = req.body || {};
-        if (!body.slide || typeof body.slide !== 'object') return res.status(400).json({ error: '请提供需要排版的页面。', code: 'PRESENTATION_SLIDE_REQUIRED' });
-        let slide = body.slide;
-        if (body.presentationId) {
-            const current = await getPresentation(req.user, body.presentationId);
-            const stored = current?.content?.slides?.find(item => item.id === body.slide.id);
-            if (!stored) return res.status(404).json({ error: '页面不存在或无权访问。', code: 'PRESENTATION_SLIDE_NOT_FOUND' });
-            if (stored.review?.status === 'approved') return res.status(409).json({ error: '当前页面已批准。请先解除批准，再生成版式方案。', code: 'PRESENTATION_SLIDE_APPROVED' });
-            slide = body.slide || stored;
-        }
-        if (body.model) {
-            try {
-                const messages = buildLayoutVariantsMessages({
-                    slide,
-                    instruction: body.instruction,
-                    aspectRatio: body.aspectRatio
-                });
-                return await runAiRequest(req, res, body, messages, {
-                    source: 'presentation_layout_variants',
-                    auditAction: 'PPT AI生成版式方案',
-                    maxTokens: 3500,
-                    retryMalformedJson: true,
-                    parse: async result => {
-                        const parsed = parseLayoutVariantsProposal(result.content, slide, { aspectRatio: body.aspectRatio });
-                        const variants = parsed.variants.map(variant => ({
-                            ...variant,
-                            slide: mergeLockedElements(slide, variant.slide)
-                        }));
-                        return { variants, aiGenerated: true };
-                    }
-                });
-            } catch (error) {
-                if (error.code === 'PRESENTATION_AI_CANCELLED' || req.aborted) throw error;
-                writeLog(req, 'PPT AI版式生成降级', `AI 版式生成失败，降级为规则排版: ${error.message}`);
-                return res.json({
-                    variants: buildSlideLayoutVariants(slide, { aspectRatio: body.aspectRatio }),
-                    fallback: true
-                });
-            }
-        }
-        return res.json({ variants: buildSlideLayoutVariants(slide, { aspectRatio: body.aspectRatio }) });
     }));
 
     router.post('/apps/presentations/ai/rewrite', authMiddleware, asyncHandler(async (req, res) => {
