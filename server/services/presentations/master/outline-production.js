@@ -16,6 +16,10 @@ const { deliverWithRecovery } = require('./delivery-recovery');
 const { designFromSpec, projectFiles, createPageRenderer, slidePath } = require('./outline-layout');
 const { RUN_LEVEL_MODEL_ERRORS, MODEL_FAILURE_CODES, planOutlineVisualSystem, authorOutlinePage, extractSvgDiagnostics } = require('./outline-ai-page-author');
 const { requiresOutlineReconfirmation } = require('./outline-plans');
+const { assertReadableOutlineSvg } = require('./outline-readable-svg');
+const { paletteFor } = require('./outline-visual-contract');
+const { chartVisibleText } = require('./outline-chart');
+const { outlineNotes } = require('./outline-notes');
 
 const ATTEMPTS_PER_RUN = 3;
 const AI_WINDOW_ATTEMPTS = 4;
@@ -24,8 +28,12 @@ const MAX_AI_ATTEMPTS = AI_WINDOW_ATTEMPTS * 2;
 const temporaryServiceErrors = new Set(['PPT_SERVICE_TIMEOUT', 'PPT_SERVICE_UNAVAILABLE', 'PPT_SERVICE_BUSY']);
 
 function pageContract(page, project, outline, templateSpec) {
+    const chartValues = page.chart?.rows.map(row => ({
+        text: row.label, chart: { series: page.chart.measure, category: row.label, number: row.value }
+    })) || [];
     const contract = {
-        id: page.id, page: page.page, title: page.title, values: page.points.map(text => ({ text })),
+        id: page.id, page: page.page, title: page.title, values: [...page.points.map(text => ({ text })), ...chartValues],
+        extraText: chartVisibleText(page.chart),
         layoutHint: page.layoutHint, path: slidePath(project, page.page), outlineDigest: outline.digest, templateDigest: templateSpec.digest
     };
     return { ...contract, digest: sha256(canonicalJson(contract)) };
@@ -57,6 +65,9 @@ async function driveOutline(user, id, state, hooks, deps = {}) {
     if (requiresOutlineReconfirmation(outline)) throw runtime.error('该制作清单含有核对提示，请打开大纲，重新确认后制作。', 'PPT_MASTER_OUTLINE_EVIDENCE_REQUIRED', 409);
     state.messages ||= [];
     const production = state.outlineProduction ||= { pages: [], projectReady: false };
+    if (production.projectReady && !production.checkedReadable) {
+        throw runtime.error('此检查点未使用当前的可读性检查，请从已确认大纲重新制作。', 'PPT_MASTER_OUTLINE_FINAL_REVIEW_REQUIRED', 409);
+    }
     const health = await execute({ action: 'health' });
     if (health.status !== 'ready' || health.managedProject !== 1 || health.currentExport !== 1 || health.deliveryChecklist !== 1
         || !['write', 'run'].every(action => !health.actions || health.actions.includes(action))) {
@@ -91,7 +102,10 @@ async function driveOutline(user, id, state, hooks, deps = {}) {
             if (checked.exitCode !== 0) throw runtime.error('所选模板未通过项目校验，请重新选择。', 'PPT_MASTER_OUTLINE_TEMPLATE_INVALID', 422);
             await loadTemplateSpec(state, execute);
             await installTemplate(state, state.managedProject, execute);
-            const baseDesign = designFromSpec(state.templateSpec.text);
+            const templateDesign = designFromSpec(state.templateSpec.text);
+            const basePalette = paletteFor(templateDesign, templateDesign.palette, outline.productionProfile);
+            const baseDesign = { ...templateDesign, ...basePalette, palette: basePalette, productionProfile: outline.productionProfile,
+                totalPages: outline.pages.length };
             let visualSystem = production.visualSystem || null;
             if (useVisualPlanner && !visualSystem) {
                 await report('preparing', '正在结合主题与模板规范规划全稿视觉系统…');
@@ -125,6 +139,7 @@ async function driveOutline(user, id, state, hooks, deps = {}) {
             });
             const initialWindow = useAi ? AI_WINDOW_ATTEMPTS : ATTEMPTS_PER_RUN;
             production.aiWindow = useAi;
+            production.checkedReadable = true;
             production.pages = pages.map(contract => ({ contract, status: 'pending', attempts: 0, retryUntil: initialWindow, failures: [] }));
             production.projectReady = true;
             markMilestone(state, 'firstPlan');
@@ -144,11 +159,13 @@ async function driveOutline(user, id, state, hooks, deps = {}) {
     for (const page of production.pages) {
         if (page.status === 'passed') continue;
         const { contract } = page;
+        const pageData = outline.pages[contract.page - 1];
         const windowStart = Math.max(0, page.retryUntil - activeWindow);
-        let retryFeedback = null, forceFallbackForPage = false, lastAiFailure = '';
+        let retryFeedback = page.qualityFeedback ? { previousError: page.qualityFeedback } : null;
+        let forceFallbackForPage = false, lastAiFailure = '';
         while (page.attempts < page.retryUntil) {
             const attemptInWindow = Math.max(0, page.attempts - windowStart);
-            const tryingAi = useAi && !aiDisabledForRun && !forceFallbackForPage && attemptInWindow < activeWindow - 1;
+            const tryingAi = !pageData.chart && useAi && !aiDisabledForRun && !forceFallbackForPage && attemptInWindow < activeWindow - 1;
             const variant = tryingAi ? 0 : Math.min(ATTEMPTS_PER_RUN - 1, Math.max(0, useAi ? attemptInWindow - (activeWindow - 1) : page.attempts % ATTEMPTS_PER_RUN));
             const attempt = page.attempts + 1;
             page.attempts = attempt;
@@ -163,7 +180,6 @@ async function driveOutline(user, id, state, hooks, deps = {}) {
             let diff = null, actual = null;
             delete page.candidateDigest;
             try {
-                const pageData = outline.pages[contract.page - 1];
                 const svg = tryingAi
                     ? await authorPage({
                         user, state, outline, page: pageData, contract, design: production.design,
@@ -185,7 +201,7 @@ async function driveOutline(user, id, state, hooks, deps = {}) {
                 const started = Date.now();
                 try {
                     diff = inspectPageSource(svg, contract, health, {
-                        verifyClosedText: tryingAi && outline.availableMaterials === true,
+                        verifyClosedText: true,
                         totalPages: outline.pages.length
                     });
                 }
@@ -197,6 +213,8 @@ async function driveOutline(user, id, state, hooks, deps = {}) {
                 if (diff.missingTitle || diff.missingValues.length) {
                     throw runtime.error('页面的标题或正文与已确认大纲不一致。', 'PPT_MASTER_PAGE_SOURCE_REVIEW_REQUIRED', 422);
                 }
+                await assertReadableOutlineSvg(svg, { chart: Boolean(pageData.chart), page: contract, profile: outline.productionProfile,
+                    palette: outline.productionProfile ? production.design.palette : null });
                 const action = { action: 'write', path: contract.path, text: svg };
                 const result = await writeProjectFile(contract.path, svg);
                 page.status = 'written';
@@ -212,8 +230,11 @@ async function driveOutline(user, id, state, hooks, deps = {}) {
                     layoutError.svgDiagnostics = extractSvgDiagnostics(layout);
                     throw layoutError;
                 }
+                const notesName = contract.path.split('/').at(-1).replace(/\.svg$/u, '.md');
+                await writeProjectFile(project + '/notes/' + notesName, outlineNotes(outline, pageData));
                 page.status = 'passed';
-                page.renderMode = tryingAi ? 'ai' : 'fallback';
+                page.renderMode = tryingAi ? 'ai' : pageData.chart ? 'chart' : 'fallback';
+                delete page.qualityFeedback;
                 if (tryingAi) aiSuccessCount++;
                 if (!tryingAi && (lastAiFailure || aiDisableReason)) page.fallbackReason = lastAiFailure || aiDisableReason;
                 else delete page.fallbackReason;
@@ -308,7 +329,8 @@ async function driveOutline(user, id, state, hooks, deps = {}) {
     }
     await requireTool('finalize', [project], 'PPT_MASTER_OUTLINE_EXPORT_FAILED', '整稿定稿失败。');
     const path = project + '/exports/final.pptx';
-    const exportArgs = [project, '--no-notes', '-o', path];
+    const exportArgs = [project, '--with-notes',
+        ...(outline.pages.some(page => page.chart) ? ['--native-charts-and-tables'] : []), '-o', path];
     const exported = await requireTool('export', exportArgs, 'PPT_MASTER_OUTLINE_EXPORT_FAILED', 'PPTX 导出失败。');
     state.lastExport = { path, args: exportArgs };
     await hooks.captureProgress?.(state, { action: 'run', tool: 'export', args: exportArgs }, exported);
@@ -358,6 +380,7 @@ function outlineProgress(state) {
     if (!state?.outline) return undefined;
     const cap = state.outlineProduction?.aiWindow ? MAX_AI_ATTEMPTS : MAX_ATTEMPTS;
     const pages = state.outlineProduction?.pages || [];
+    const finalPages = new Set((state.outlineProduction?.visualReview?.pages || []).map(item => item.page));
     return state.outline.pages.map(page => {
         const current = pages[page.page - 1];
         return {
@@ -365,6 +388,7 @@ function outlineProgress(state) {
             status: current?.status || 'pending', attempts: current?.attempts || 0,
             ...(current?.renderMode ? { renderMode: current.renderMode } : {}),
             ...(current?.fallbackReason ? { fallbackReason: current.fallbackReason } : {}),
+            ...(finalPages.has(page.page) ? { finalVisual: 'passed' } : {}),
             checkedAt: current?.checkedAt, checkMs: current?.checkMs,
             failures: current?.failures || [], canRetry: current?.status === 'needs_attention'
                 && current.attempts >= current.retryUntil && current.attempts < cap,
@@ -376,9 +400,11 @@ function outlineProgress(state) {
 function outlineCompletionMessage(state) {
     const pages = (state.outlineProduction?.pages || []).filter(item => item.status === 'passed');
     const aiCount = pages.filter(item => item.renderMode === 'ai').length;
+    const charts = pages.filter(item => item.renderMode === 'chart').length;
     const fallback = pages.filter(item => item.renderMode === 'fallback').map(item => item.contract.page);
     const summary = [
-        aiCount > 0 && (fallback.length ? aiCount + ' 页完成 AI 模板精排。' : '全部 ' + aiCount + ' 页完成 AI 模板精排。'),
+        aiCount > 0 && (fallback.length || charts ? aiCount + ' 页完成 AI 模板精排。' : '全部 ' + aiCount + ' 页完成 AI 模板精排。'),
+        charts > 0 && (charts + ' 页包含经核对的原生图表。'),
         fallback.length > 0 && (fallback.length + ' 页使用保底版式（第 ' + fallback.join('、') + ' 页）。')
     ].filter(Boolean).join('');
     const description = state.request.draftFirst ? '待核对初稿已生成。' : '制作完成。';

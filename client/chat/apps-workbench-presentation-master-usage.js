@@ -118,8 +118,10 @@
         const passedCount = pages.filter(page => page.status === 'passed').length;
         const aiCount = pages.filter(page => page.renderMode === 'ai').length;
         const fallbackCount = pages.filter(page => page.renderMode === 'fallback').length;
-        const modeNote = aiCount || fallbackCount
-            ? `（AI 精排 ${aiCount} 页${fallbackCount ? ` · 保底 ${fallbackCount} 页` : ''}）` : '';
+        const chartCount = pages.filter(page => page.renderMode === 'chart').length;
+        const modes = [aiCount && 'AI 精排 ' + aiCount + ' 页', chartCount && '原生图表 ' + chartCount + ' 页',
+            fallbackCount && '保底 ' + fallbackCount + ' 页'].filter(Boolean);
+        const modeNote = modes.length ? '（' + modes.join(' · ') + '）' : '';
         const listSummary = node('summary', 'presentation-master-outline-pages-summary');
         listSummary.append(
             node('span', 'presentation-master-outline-pages-title', '查看逐页检查'),
@@ -145,9 +147,14 @@
                 rowSummary.appendChild(node('span', 'presentation-master-outline-page-badge is-ai', 'AI 模板精排'));
             } else if (fromOutline && page.renderMode === 'fallback') {
                 rowSummary.appendChild(node('span', 'presentation-master-outline-page-badge is-fallback', '保底版式'));
+            } else if (fromOutline && page.renderMode === 'chart') {
+                rowSummary.appendChild(node('span', 'presentation-master-outline-page-badge is-ai', '原生图表'));
             }
             if (fromOutline && page.evidenceIssues?.some(issue => issue.field !== 'visual')) {
                 rowSummary.appendChild(node('span', 'presentation-master-outline-page-badge is-checking', '依据待核对'));
+            }
+            if (fromOutline && page.finalVisual === 'passed') {
+                rowSummary.appendChild(node('span', 'presentation-master-outline-page-badge is-passed', '成稿渲染已核对'));
             }
             row.appendChild(rowSummary);
             const rowBody = node('div', 'presentation-master-outline-page-body');

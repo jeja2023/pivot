@@ -16,7 +16,8 @@ const diagram = object({ type: { type: 'string', enum: ['process', 'cycle', 'hie
     graph: object({ nodes: { type: 'array', minItems: 2, maxItems: 30, items: object({ id: text(96), label: text(240) }, ['id', 'label']) },
         edges: { type: 'array', maxItems: 60, items: object({ id: text(96), from: text(96), to: text(96), label: text(120), directed: { type: 'boolean' } }, ['from', 'to']) } }, ['nodes', 'edges'])
 }, ['type']);
-const productionProfile = object({ audience: text(240), purpose: text(600), consumptionMode: { type: 'string', enum: ['presentation', 'reading'] },
+const productionProfile = object({ audience: text(240), purpose: text(600), style: text(200),
+    colorTone: { type: 'string', enum: ['template', 'light', 'dark'] }, consumptionMode: { type: 'string', enum: ['presentation', 'reading'] },
     targetDurationSeconds: { type: 'number', minimum: 0, maximum: 43200 }, minimumBodyFontPt: { type: 'number', minimum: 9, maximum: 36 },
     requireCitations: { type: 'boolean' }, requireVisualReview: { type: 'boolean' }, requireOfficeReview: { type: 'boolean' } });
 

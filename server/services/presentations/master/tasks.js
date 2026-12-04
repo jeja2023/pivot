@@ -229,7 +229,7 @@ async function run(id, user, deps = {}) {
         if (state.request.outlinePlan && !state.outline) {
             const { id: planId, revision, digest } = state.request.outlinePlan;
             const { materials, ...approved } = await outlinePlans.read(user, planId, revision, digest);
-            state.outline = approved;
+            state.outline = { ...approved, visualReviewVersion: 1 };
             state.request.materials = materials;
         }
         if (!state.prepared) { state.request = await prepareInputs(user, id, state.request, deps); state.prepared = true; await checkpoint(state, progress); }
@@ -264,7 +264,14 @@ async function run(id, user, deps = {}) {
             if (templateApplication) result.receipt = { ...result.receipt, packageCheck: { ...result.receipt.packageCheck, templateApplication } };
         }
         else throw runtime.error('交付缺少已批准的核验记录，请重新确认。', 'PPT_MASTER_CHECKLIST_UNVERIFIED', 422);
-        const prepared = deps.deliver ? null : await (deps.prepareDelivery || prepareDelivery)(user, id, state.request, result.receipt, { signal, engine: state.engine });
+        if (state.outline && (!state.outlineProduction?.checkedReadable || state.outline.visualReviewVersion !== 1)) {
+            throw runtime.error('这份任务的页面尚未通过当前交付检查，请打开已确认大纲重新制作。', 'PPT_MASTER_OUTLINE_FINAL_REVIEW_REQUIRED', 409);
+        }
+        if (state.outline && !deps.deliver) await checkpoint(state, { phase: 'delivery', message: '正在核对最终 PPTX 的逐页渲染与整稿构图。' });
+        const prepared = deps.deliver ? null : await (deps.prepareDelivery || prepareDelivery)(user, id, state.request, result.receipt,
+            { signal, engine: state.engine, outline: state.outline, exportPath: state.lastExport?.path,
+                checklist: state.outline ? exportReview(state, state.deliveryReview.project).checklist : undefined });
+        if (prepared?.metadata?.checks?.visualReview) state.outlineProduction.visualReview = prepared.metadata.checks.visualReview;
         await ensureCurrent();
         const completion = result.receipt.templateOnly ? '模板工作区通过上游校验，完整模板源包已登记。尚未自动发布到组织模板库。'
             : state.request.outlinePlan ? outlineCompletionMessage(state)
@@ -285,6 +292,16 @@ async function run(id, user, deps = {}) {
         if (deps.deliver) await finish();
         else await repo.withExecution(user, id, lease, finish);
     } catch (error) {
+        if (error.code === 'PPT_MASTER_OUTLINE_FINAL_REVIEW_REQUIRED' && error.pageNumber > 0) {
+            const page = state?.outlineProduction?.pages[error.pageNumber - 1];
+            if (page) {
+                page.status = 'needs_attention';
+                page.retryUntil = page.attempts;
+                page.failures.push({ code: error.code, message: error.message });
+                page.qualityFeedback = error.message;
+                delete state.deliveryReceipt;
+            }
+        }
         const latestTask = await store.getForUser(id, user).catch(() => null);
         if (latestTask?.status === 'working') await store.complete(id, user, { state, progress: { ...progress, phase: 'interrupted' }, publicResult: { message: String(error.message).slice(0, 1200) } },
             { expectedLease: lease, failed: true, errorCode: error.code || 'PPT_MASTER_FAILED', errorMessage: String(error.message).slice(0, 1200) });
@@ -319,9 +336,7 @@ async function startOutline(user, planId, input) {
         throw runtime.error('请提供有效的已确认大纲版本和摘要。');
     }
     const plan = await outlinePlans.read(user, planId, input.revision, input.digest);
-    if (outlinePlans.requiresOutlineReconfirmation(plan)) {
-        throw runtime.error('这份旧大纲含有制作核对提示。请打开大纲重新核对并确认后再制作。', 'PPT_MASTER_OUTLINE_EVIDENCE_REQUIRED', 409);
-    }
+    outlinePlans.assertApprovedOutlineEvidence(plan);
     const template = outlinePlans.templateSnapshot(input.templateId || plan.template.id);
     if (input.templateId && input.templateVersion !== template.version || !input.templateId && plan.template.version !== template.version) {
         throw runtime.error('所选模板版本已变化，请重新选择。', 'PPT_MASTER_OUTLINE_TEMPLATE_INVALID', 409);
@@ -425,7 +440,11 @@ async function resume(user, id, input = {}) {
     await ensureAccess(user, state.request);
     if (state.request.outlinePlan) {
         const outline = state.request.outlinePlan;
-        await outlinePlans.read(user, outline.id, outline.revision, outline.digest);
+        const approved = await outlinePlans.read(user, outline.id, outline.revision, outline.digest);
+        outlinePlans.assertApprovedOutlineEvidence(approved);
+        if (state.outline && state.outline.visualReviewVersion !== 1) {
+            throw runtime.error('旧检查点缺少成稿视觉复核，请从已确认大纲重新制作。', 'PPT_MASTER_OUTLINE_FINAL_REVIEW_REQUIRED', 409);
+        }
         if (input.outlinePage !== undefined) retryOutlinePage(state, input.outlinePage);
         else if (state.outlineProduction?.projectError) {
             throw runtime.error('请更换模板或调整大纲后重新制作。', 'PPT_MASTER_OUTLINE_PROJECT_INVALID', 409);

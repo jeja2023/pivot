@@ -1,7 +1,7 @@
 'use strict';
 
 const { preview: previewOutline, indexEvidenceMaterials, findEvidence, evidenceMarker, materialClauseBoundary,
-    requiresOutlineReconfirmation, standardOutline, resultStatement, isOutcomeClaim } = require('./outline-plans');
+    assertApprovedOutlineEvidence, standardOutline, resultStatement, isOutcomeClaim } = require('./outline-plans');
 const { quantitativeClauses } = require('./title-evidence');
 const { parseAiJsonObject } = require('../presentation-ai');
 const { requireCompleteModelReply } = require('../presentation-generation-coverage');
@@ -213,10 +213,11 @@ function prepareAvailableOutlineRewrite(body) {
                 const item = byId.get(target.id);
                 return { kind: item?.kind, text: actionText(item, target) };
             });
-            const maxLength = page === 0 ? 120 : field === 'title' ? 180 : 120;
+            const maxLength = page === 0 ? 120 : field === 'title' ? 180 : field === 'notes' ? 600 : 120;
             const after = fitGroupLength(parts, edits, resolved, maxLength);
             if (page === 0) outline.title = after;
             else if (field === 'title') slides[page - 1].title = after;
+            else if (field === 'notes') slides[page - 1].speakerNotes = after;
             else slides[page - 1].keyPoints[Number(field.slice(6)) - 1] = after;
             changes.push({ page, field, before: original, after });
         }
@@ -321,19 +322,22 @@ function prepareAvailableOutlineRewrite(body) {
 }
 
 async function createAvailableMaterialsDraft(user, plan) {
-    if (plan.availableMaterials !== true || requiresOutlineReconfirmation(plan) || plan.issues.some(item => item.field !== 'visual')) {
-        throw error('请先确认按现有材料制作的大纲。', 'PPT_MASTER_OUTLINE_EVIDENCE_REQUIRED', 422);
-    }
+    assertApprovedOutlineEvidence(plan);
     const { createPresentation, resolveTemplateForUser } = require('../presentation-service');
     const { compileDesignPlan } = require('../presentation-design-compiler');
     let template = plan.standardTemplateId && await resolveTemplateForUser(user, plan.standardTemplateId);
     const outline = standardOutline(plan);
     const title = plan.title + '-初稿';
-    const slides = outline.slides.map(({ title, keyPoints: points, sourceRefs }) => ({
-        title, points, sourceRefs, layout: points.length ? 'content' : 'cover'
-    }));
+    const { outlineNotes } = require('./outline-notes');
+    const slides = outline.slides.map(({ title, keyPoints: points, sourceRefs }, index) => {
+        const page = plan.pages[index], chart = page.chart;
+        return { title, points, sourceRefs: [...new Set([...sourceRefs, ...(chart ? [chart.sourceId] : [])])],
+            layout: chart ? 'chart' : points.length ? 'title-content' : 'cover', speakerNotes: outlineNotes(plan, page),
+            ...(chart ? { chart: { type: chart.type === 'column' ? 'bar' : chart.type,
+                columns: ['类别', chart.measure + '（' + chart.unit + '）'], rows: chart.rows.map(row => [row.label, Number(row.value)]) } } : {}) };
+    });
     const supported = new Set(template?.definition.layouts.map(layout => layout.id));
-    if (slides.some(slide => !supported.has(slide.layout === 'content' ? 'design-title-content' : 'design-cover'))) {
+    if (slides.some(slide => !supported.has('design-' + slide.layout))) {
         template = await resolveTemplateForUser(user, 'executive-clean');
     }
     const { presentation, warnings } = await compileDesignPlan({ title, slides, productionProfile: plan.productionProfile }, template, plan.materials);

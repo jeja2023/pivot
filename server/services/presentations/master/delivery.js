@@ -23,8 +23,19 @@ async function prepareDelivery(user, taskId, request, receipt, context = {}) {
         throw runtime.error('交付文件缺少本次导出的版本回执，请使用更新的执行镜像重新导出。', 'PPT_MASTER_CHECKLIST_UNVERIFIED', 422);
     }
     if (actualDigest !== receipt.sha256 || receipt.packageCheck?.status !== 'passed') throw runtime.error('最终文件摘要或内容核验无效。', 'PPT_MASTER_DELIVERY_INVALID', 422);
+    let visualReview;
+    if (context.outline) {
+        const composition = await require('./outline-package-review').verifyOutlinePackage(primary, context.outline);
+        if (context.outline.visualReviewVersion === 1) {
+            visualReview = await require('./outline-render-review').verifyRenderedOutline(user, taskId, {
+                exportPath: context.exportPath, checklist: context.checklist, digest: actualDigest,
+                outline: context.outline, composition, signal: context.signal
+            });
+        }
+    }
     const metadata = { engine: 'ppt-master', revision: context.engine?.revision || runtime.lock.revision, runtimeId: context.engine?.runtimeId || '', taskId, title: request.title, operation: request.operation,
-        sourceDigest: request.sourceDigest, inputDigests: request.inputDigests, outputDigest: actualDigest, checks: receipt.packageCheck, productionProfile: request.productionProfile,
+        sourceDigest: request.sourceDigest, inputDigests: request.inputDigests, outputDigest: actualDigest,
+        checks: { ...receipt.packageCheck, ...(visualReview ? { visualReview } : {}) }, productionProfile: request.productionProfile,
         ...(request.outlinePlan ? { outline: { id: request.outlinePlan.id, revision: request.outlinePlan.revision, digest: request.outlinePlan.digest,
             templateId: request.template.id, templateVersion: request.outlinePlan.templateVersion, pendingEvidence: request.outlinePlan.hasIssues } } : {}),
         editing: '原生PPTX与上游项目源包保留；复杂对象尚未转换为Pivot画布元素。' };

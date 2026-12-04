@@ -1294,6 +1294,20 @@
                                                 <span class="presentation-label-text">表达风格</span>
                                                 <input id="presentation-create-style" class="form-input" maxlength="200" value="专业、简洁、可演示">
                                             </label>
+                                            <div class="presentation-property-grid">
+                                                <label class="presentation-create-label">
+                                                    <span class="presentation-label-text">配色明暗</span>
+                                                    <select id="presentation-create-color-tone" class="form-input">
+                                                        <option value="template">随模板</option>
+                                                        <option value="light">浅色</option>
+                                                        <option value="dark">深色</option>
+                                                    </select>
+                                                </label>
+                                                <label class="presentation-create-label">
+                                                    <span class="presentation-label-text">正文最小字号（pt）</span>
+                                                    <input id="presentation-create-minimum-body-font" type="number" class="form-input" min="9" max="36" step="0.5" placeholder="按演示用途自动选择">
+                                                </label>
+                                            </div>
 
                                             <div class="presentation-property-grid">
                                                 <label class="presentation-ai-model-selector" for="presentation-create-model">

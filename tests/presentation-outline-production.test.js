@@ -127,7 +127,7 @@ test('按现有材料核对无数字的完成结论，保留材料支持的结�
             }]
         }, materials: [{ id: 'source', title: '检查报告', text: '驱动已安装。若设备运行稳定，再记录结果。' }]
     };
-    assert.deepEqual(preview(body).issues, []);
+    assert.deepEqual(preview(body).issues.map(issue => issue.text), ['系统已通过验收', '设备运行稳定']);
     assert.deepEqual(preview({ ...body, availableMaterials: true }).issues.map(issue => issue.text), ['系统已通过验收', '设备运行稳定']);
     const result = prepareAvailableOutlineRewrite(body).apply([
         { id: 1, kind: 'plan', subject: '系统' }, { id: 2, kind: 'verify', subject: '设备运行' }
@@ -432,7 +432,7 @@ test('第五页候选重复失败时保留其它七页，重启后只重试选�
     assert.equal(outlineProgress(persisted).filter(page => page.status === 'passed').length, 7);
     retryOutlinePage(persisted, 5);
     await driveOutline({}, 'fixture', persisted, hooks, { ...deps, createPageRenderer });
-    assert.deepEqual(writes.slice(-1), [project + '/svg_output/P05.svg']);
+    assert.deepEqual(writes.slice(-2), [project + '/svg_output/P05.svg', project + '/notes/P05.md']);
     assert.ok(persisted.deliveryReceipt);
 });
 
@@ -997,6 +997,109 @@ test('真实执行器逐页检查、定稿、导出及回读四类 AI 版式与�
     } finally {
         await fsp.rm(tmpRoot, { recursive: true, force: true }).catch(() => { });
     }
+});
+
+test('普通智能制作拦截额外结论、编号以外的数值、实际深色卡片上的低对比及未登记图表', async () => {
+    const { assertReadableOutlineSvg } = require('../server/services/presentations/master/outline-readable-svg');
+    const contract = { page: 2, title: '部署核验', values: [{ text: '核验设备运行情况' }] };
+    const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="720" viewBox="0 0 1280 720">'
+        + '<rect width="1280" height="720" fill="#0B1220"/><rect x="65" y="150" width="900" height="140" fill="#131F36"/>'
+        + '<text x="86" y="125" fill="#F1F5F9" font-size="44">部署核验</text>'
+        + '<text x="90" y="220" fill="#F1F5F9" font-size="24">核验设备运行情况</text></svg>';
+    await assertReadableOutlineSvg(svg, { page: contract });
+    const rejected = svg.replace('</svg>', '<text x="100" y="350" fill="#F1F5F9" font-size="24">实测可用率达99.9%</text></svg>');
+    assert.deepEqual(inspectPageSource(rejected, contract, {}, { verifyClosedText: true }).unexpectedItems, ['实测可用率达99.9%']);
+    const lowContrast = svg.replace('fill="#F1F5F9" font-size="24"', 'fill="#182236" font-size="24"');
+    await assert.rejects(assertReadableOutlineSvg(lowContrast, { page: contract }), { code: 'PPT_MASTER_OUTLINE_PAGE_READABILITY' });
+    const injected = svg.replace('</svg>', '<g data-pptx-replace-with="chart"><metadata>{}</metadata></g></svg>');
+    await assert.rejects(assertReadableOutlineSvg(injected, { page: contract }), { code: 'PPT_MASTER_OUTLINE_PAGE_READABILITY' });
+});
+
+test('只清除角落的孤立装饰空环，保留成组图示和数据圆点', () => {
+    const raw = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720">'
+        + '<g id="empty-corner" data-pptx-role="decoration"><circle cx="1120" cy="96" r="44" fill="none" stroke="#38BDF8"/></g>'
+        + '<g id="diagram" data-pptx-role="decoration"><circle cx="1120" cy="96" r="30" fill="none" stroke="#38BDF8"/>'
+        + '<line x1="1120" y1="96" x2="1180" y2="96" stroke="#38BDF8"/></g>'
+        + '<circle id="data-point" cx="1100" cy="72" r="5" fill="#F5A623"/></svg>';
+    const normalized = extractSvg({ svg: raw }, { id: 'page1', page: 1 });
+    assert.doesNotMatch(normalized, /id="empty-corner"/u);
+    assert.match(normalized, /id="diagram"/u);
+    assert.match(normalized, /id="data-point"/u);
+});
+
+test('图表只绑定完整来源句与同一指标的数据，拒绝目标值、截取否定句与替换过的数字', () => {
+    const { confirmedOutlineChart } = require('../server/services/presentations/master/outline-chart');
+    const rows = [{ label: '第一周', value: '80', quote: '第一周设备数80台' }, { label: '第二周', value: '110', quote: '第二周设备数110台' }];
+    const chart = { type: 'column', measure: '设备数', unit: '台', sourceId: 'mat', rows };
+    const sources = texts => [{ id: 'mat', title: '材料', lines: texts.map((text, index) => ({ text, line: index + 1 })) }];
+    assert.equal(confirmedOutlineChart(chart, sources(rows.map(item => item.quote))).rows[1].line, 2);
+    const punctuated = { ...chart, rows: rows.map(row => ({ ...row, quote: row.quote + '。' })) };
+    assert.equal(confirmedOutlineChart(punctuated, sources(punctuated.rows.map(item => item.quote))).rows[0].line, 1);
+    assert.equal(confirmedOutlineChart(chart, sources(['目标第一周设备数80台', rows[1].quote])), null);
+    assert.equal(confirmedOutlineChart(chart, sources(['资料中并没有第一周设备数80台', rows[1].quote])), null);
+    assert.equal(confirmedOutlineChart({ ...chart, rows: [{ ...rows[0], value: '90' }, rows[1]] }, sources(rows.map(item => item.quote))), null);
+    const tableChart = { ...chart, headerQuote: '周次｜设备数（台）',
+        rows: rows.map(row => ({ ...row, quote: row.label + '｜' + row.value })) };
+    const tableSource = sources([tableChart.headerQuote, ...tableChart.rows.map(row => row.quote)]);
+    assert.equal(confirmedOutlineChart(tableChart, tableSource).headerLine, 1);
+    assert.equal(confirmedOutlineChart(tableChart, sources([tableChart.headerQuote, '另一份表', ...tableChart.rows.map(row => row.quote)])), null);
+});
+
+test('大纲和图表保留原文中的目标、待确认和定性判断的语境', () => {
+    const materials = [{ id: 'mat', title: '试点材料', text: [
+        '报告中“通过率99%”是目标设定，实际通过率尚未统计。',
+        '没有确认第一周设备数80台', '没有确认第二周设备数96台',
+        '暂无资料证明流程可以消除人工复核。', '',
+        '目标数据：', '周次｜设备数（台）', '第一周｜80', '第二周｜96', '',
+        '实测数据：', '第三周设备数110台', '第四周设备数130台', '目标为投诉率3%，实际投诉率2%'
+    ].join('\n') }];
+    const chart = (type, entries, headerQuote) => ({ type, measure: '设备数', unit: '台', sourceId: 'mat',
+        rows: entries.map(([label, value, quote]) => ({ label, value, quote })), headerQuote });
+    const unconfirmed = chart('column', [['第一周', '80', '没有确认第一周设备数80台'], ['第二周', '96', '没有确认第二周设备数96台']]);
+    const targetTable = chart('column', [['第一周', '80', '第一周｜80'], ['第二周', '96', '第二周｜96']], '周次｜设备数（台）');
+    const observed = chart('line', [['第三周', '110', '第三周设备数110台'], ['第四周', '130', '第四周设备数130台']]);
+    const result = preview({ materials, outline: { title: '试点记录', slides: [
+        { title: '通过率99%', keyPoints: ['流程可以消除人工复核', '客户对方案高度认可'], chart: unconfirmed },
+        { title: '各周设备情况', keyPoints: ['第一周设备数80台'], chart: targetTable },
+        { title: '按周记录设备数', keyPoints: ['第三周设备数110台', '投诉率2%'], chart: observed }
+    ] } });
+    assert.deepEqual(result.pages.map(page => Boolean(page.chart)), [false, false, true]);
+    assert.deepEqual(result.pages.map(page => page.points), [[], [], ['第三周设备数110台', '投诉率2%']]);
+    assert.equal(result.pages[0].title, '第 1 页内容');
+    assert.equal(result.issues.filter(issue => issue.field === 'visual').length, 2);
+    assert.ok(result.issues.some(issue => issue.text === '客户对方案高度认可'));
+});
+
+test('制作风格和明暗随确认设置保留，候选页拒绝越出色板和经缩放变小的正文', async () => {
+    const { fromRequest } = require('../server/services/presentations/presentation-production-profile');
+    const { paletteFor } = require('../server/services/presentations/master/outline-visual-contract');
+    const { assertReadableOutlineSvg } = require('../server/services/presentations/master/outline-readable-svg');
+    const profile = fromRequest({ style: '浅色咨询汇报', productionProfile: { minimumBodyFontPt: 24, colorTone: 'light' } });
+    assert.equal(profile.style, '浅色咨询汇报');
+    const palette = paletteFor({ bg: '#0B1220' }, { bg: '#0B1220', text: '#FFFFFF' }, profile);
+    assert.equal(palette.bg, '#F8FAFC');
+    const slide = '<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="720" viewBox="0 0 1280 720">'
+        + '<rect width="1280" height="720" fill="' + palette.bg + '"/><text x="80" y="120" font-size="44" fill="' + palette.text
+        + '">验收流程</text><text x="80" y="210" font-size="36" fill="' + palette.text + '">核对清单</text></svg>';
+    const options = { profile, palette, page: { page: 1, title: '验收流程' } };
+    await assertReadableOutlineSvg(slide, options);
+    await assert.rejects(assertReadableOutlineSvg(slide.replace('font-size="36"', 'font-size="36" transform="scale(.5)"'), options), /字号/u);
+    await assert.rejects(assertReadableOutlineSvg(slide.replace('font-size="36" fill="' + palette.text, 'font-size="36" fill="#781D11'), options), /色板/u);
+});
+
+test('最终画面检查拒绝空白和不符明暗的页面，跨用途相同版式被定位到具体页', async () => {
+    const sharp = require('sharp');
+    const { reviewRenderedPage } = require('../server/services/presentations/master/outline-render-review');
+    const { repeatedComposition } = require('../server/services/presentations/master/outline-composition-review');
+    const blank = await sharp({ create: { width: 1280, height: 720, channels: 3, background: '#FFFFFF' } }).png().toBuffer();
+    const dark = await sharp(Buffer.from('<svg width="1280" height="720"><rect width="1280" height="720" fill="#000000"/><rect x="90" y="100" width="350" height="120" fill="#FFFFFF"/></svg>')).png().toBuffer();
+    await assert.rejects(reviewRenderedPage(blank, 'template', 2), /第 2 页.*空白/u);
+    await assert.rejects(reviewRenderedPage(dark, 'light', 3), /第 3 页.*配色/u);
+    assert.equal((await reviewRenderedPage(dark, 'dark', 3)).page, 3);
+    const slides = [{ page: 1, family: 'cover', signature: 'same', regions: 3 },
+        { page: 2, family: 'cover', signature: 'same', regions: 3 },
+        { page: 3, family: 'comparison', signature: 'same', regions: 3 }];
+    assert.deepEqual(repeatedComposition(slides), { page: 3, previousPage: 2 });
 });
 
 const engineImage = process.env.PIVOT_TEST_OUTLINE_ENGINE_IMAGE;

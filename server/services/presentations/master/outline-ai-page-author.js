@@ -10,6 +10,7 @@ const { ensureModelQuota } = require('../../model-daily-quota');
 const { requestLimits } = require('./context');
 const { DECLARED_TYPOGRAPHY } = require('./outline-layout');
 const { canonicalPageRole, normalizeAuthoringSvg } = require('./outline-ai-svg-normalizer');
+const { paletteFor, minimumBodyPx, toneFor, compositionFor } = require('./outline-visual-contract');
 
 const MAX_PAGE_OUTPUT_TOKENS = 10240;
 const COMPACT_OUTPUT_LIMIT_THRESHOLD = 4096;
@@ -87,22 +88,9 @@ function pageRoleFor(page, totalPages) {
     return 'content';
 }
 
-function validHex(value) {
-    const raw = typeof value === 'string' ? value.trim().toUpperCase() : '';
-    return /^#[0-9A-F]{6}$/u.test(raw) ? raw : '';
-}
-
-function relativeLuminance(hex) {
-    const rgb = [1, 3, 5].map(offset => {
-        const channel = parseInt(hex.slice(offset, offset + 2), 16) / 255;
-        return channel <= 0.03928 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
-    });
-    return 0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2];
-}
-
-function contrastRatio(firstHex, secondHex) {
-    const a = relativeLuminance(firstHex), b = relativeLuminance(secondHex);
-    return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+function preferredComposition(page, totalPages) {
+    const composition = compositionFor(page, totalPages);
+    return composition === 'content' ? '' : composition;
 }
 
 function parseJsonObject(output) {
@@ -204,35 +192,24 @@ async function invokeModel({ user, state, messages, maxTokens, temperature, hook
     return { output, usageRef, limits };
 }
 
-function buildVisualPlanPrompt(closedTextMode = false) {
+function buildVisualPlanPrompt() {
     return [
         '你是 Pivot 中驱动 PPT Master 官方模板的视觉总监。你的任务是在开始逐页绘制 SVG 之前，为整份演示文稿制定一套高质感、全稿统一且高度契合主题的视觉系统与逐页构图蓝图。',
         '请仔细阅读所选 PPT Master 模板规范（selectedTemplate.designSpec）的沟通方法与风格原则，并结合演示主题自主确定专业配色方案：',
         '- 若模板未限定固定色板，应按主题气质挑选真正高级的配色：例如 AI/机房/工程/硬科技/算力类汇报优先采用深海暗夜科技系（如 #0B1220 底板 + #131F36 卡片底 + #F1F5F9 高对比白字 + #38BDF8 科技青辅助 + #F5A623 琥珀金强调），政企/咨询/经营汇报采用高对比冷静浅色系或深石板蓝系，切忌千篇一律退回单调米黄白底。',
         '- 保证 palette.bg 与 palette.text 具有极高对比度（至少 7:1），且 surface 与 bg 之间有清晰层次。',
         '- role 仅允许使用 PPT Master 标准角色：cover、toc、section、content、ending。',
-        closedTextMode
-            ? '- 当前大纲已开启严格闭合文本模式：所有 pageBlueprints 的 eyebrow 必须为空字符串 ""，motifs 中严禁规划英文眉标、额外副标题或未确认说明词句；允许使用纯数字序号徽章（01 / 02 / 03）、精确页码（如 01 / 08）以及坐标网格、雷达环、几何插画、卡片边框与强调色条构建高级视觉张力。'
-            : '- 为每一页规划差异化的构图原型（archetype）、精炼英文大写眉标（eyebrow，2-4 词）与具体矢量视觉元素（visualElement，例如封面坐标网格与同心雷达圆、三节点横向步骤流、终端架构面板+流程箭头、双栏对比卡片、Bento 卡片网格、收尾结论横幅），让整套 1-N 页既风格统一又有丰富节奏变化。',
+        '- 依据 expectedComposition 和每页任务变化构图。封面、步骤、方案对比、行动与总结应有各自的视觉层次。页眉、色板和字体可以统一，禁止给所有页复刻同一套大横条或角落插图。',
+        '- eyebrow 留空。只在图形承担关系、顺序、对照或引导阅读时使用图形。禁止角落悬空圆环、假徽章以及在不同用途页上重复放置纯装饰。',
         '只返回单个合法 JSON 对象：',
-        '{"themeName":"简短中文视觉主题名","palette":{"bg":"#0B1220","surface":"#131F36","surfaceAlt":"#1B2A47","text":"#F1F5F9","muted":"#94A3B8","primary":"#38BDF8","accent":"#F5A623","border":"#243B5E"},"motifs":{"backgroundLayer":"背景微纹理或坐标网格说明","coverVisual":"封面主体几何/图形视觉说明","cardStyle":"卡片圆角、边框与强调色条规则","headerStyle":"装饰短线与标题层级规则","highlightRule":"正文关键词与首句分层高亮规则"},"pageBlueprints":[{"page":1,"role":"cover","archetype":"asymmetric-hero-radar","eyebrow":"","visualElement":"右侧坐标网格与同心雷达圆环","emphasisNote":"高亮核心硬件与关键结论"}]}'
+        '{"themeName":"简短中文视觉主题名","palette":{"bg":"#0B1220","surface":"#131F36","surfaceAlt":"#1B2A47","text":"#F1F5F9","muted":"#94A3B8","primary":"#38BDF8","accent":"#F5A623","border":"#243B5E"},"motifs":{"backgroundLayer":"背景微纹理或坐标网格说明","coverVisual":"封面主体几何/图形视觉说明","cardStyle":"卡片圆角、边框与强调色条规则","headerStyle":"装饰短线与标题层级规则","highlightRule":"正文关键词与首句分层高亮规则"},"pageBlueprints":[{"page":1,"role":"cover","archetype":"cover","eyebrow":"","visualElement":"与内容相关的设备节点示意","emphasisNote":"高亮核心硬件与关键结论"}]}'
     ].join('\n');
 }
 
 function sanitizeVisualSystem(raw, baseDesign, outline) {
     const parsed = parseJsonObject(raw);
     if (!parsed || typeof parsed !== 'object') return null;
-    const p = parsed.palette && typeof parsed.palette === 'object' ? parsed.palette : {};
-    const bg = validHex(p.bg) || baseDesign.bg;
-    const isDark = relativeLuminance(bg) < 0.22;
-    let text = validHex(p.text) || (isDark ? '#F1F5F9' : baseDesign.text);
-    if (contrastRatio(bg, text) < 4.5) text = isDark ? '#F1F5F9' : '#0F172A';
-    const accent = validHex(p.accent) || baseDesign.accent;
-    const primary = validHex(p.primary) || accent;
-    const surface = validHex(p.surface) || (isDark ? '#142038' : '#FFFFFF');
-    const surfaceAlt = validHex(p.surfaceAlt) || (isDark ? '#1C2C4A' : '#F8FAFC');
-    const muted = validHex(p.muted) || (isDark ? '#94A3B8' : '#475569');
-    const border = validHex(p.border) || (isDark ? '#263B5E' : '#CBD5E1');
+    const palette = paletteFor(baseDesign, parsed.palette || {}, outline.productionProfile);
     const m = parsed.motifs && typeof parsed.motifs === 'object' ? parsed.motifs : {};
     const motifs = {
         backgroundLayer: String(m.backgroundLayer || '').trim().slice(0, 200),
@@ -246,11 +223,13 @@ function sanitizeVisualSystem(raw, baseDesign, outline) {
         for (const item of parsed.pageBlueprints) {
             const num = Number(item?.page);
             if (!Number.isInteger(num) || num < 1 || num > outline.pages.length) continue;
-            const defaultRole = pageRoleFor(outline.pages[num - 1] || { page: num }, outline.pages.length);
+            const page = outline.pages[num - 1] || { page: num };
+            const defaultRole = pageRoleFor(page, outline.pages.length);
+            const role = defaultRole === 'content' ? canonicalPageRole(item.role, defaultRole) : defaultRole;
             byPage.set(num, {
                 page: num,
-                role: canonicalPageRole(item.role, defaultRole),
-                archetype: String(item.archetype || '').trim().slice(0, 80),
+                role,
+                archetype: preferredComposition(page, outline.pages.length) || String(item.archetype || '').trim().slice(0, 80),
                 eyebrow: String(item.eyebrow || '').trim().slice(0, 60),
                 visualElement: String(item.visualElement || '').trim().slice(0, 200),
                 emphasisNote: String(item.emphasisNote || '').trim().slice(0, 160)
@@ -260,14 +239,14 @@ function sanitizeVisualSystem(raw, baseDesign, outline) {
     const pageBlueprints = outline.pages.map(page => byPage.get(page.page) || {
         page: page.page,
         role: pageRoleFor(page, outline.pages.length),
-        archetype: page.page === 1 ? 'asymmetric-hero-visual' : 'structured-cards',
+        archetype: preferredComposition(page, outline.pages.length) || 'content',
         eyebrow: '',
         visualElement: '',
         emphasisNote: ''
     });
     return {
         themeName: String(parsed.themeName || outline.template?.name || '主题视觉系统').trim().slice(0, 80),
-        palette: { bg, surface, surfaceAlt, text, muted, primary, accent, border },
+        palette,
         motifs,
         pageBlueprints
     };
@@ -277,7 +256,6 @@ async function planOutlineVisualSystem({ user, state, outline, baseDesign, templ
     const model = modelCache?.model || await (deps.resolveModel || resolveOutlineModel)(user, state.request);
     if (modelCache) modelCache.model = model;
     const limits = requestLimits(model);
-    const closedTextMode = outline.availableMaterials === true;
     const payload = {
         selectedTemplate: {
             id: templateSpec?.id || outline.template?.id || '',
@@ -287,13 +265,15 @@ async function planOutlineVisualSystem({ user, state, outline, baseDesign, templ
             fallbackPalette: { bg: baseDesign.bg, text: baseDesign.text, accent: baseDesign.accent, ...(baseDesign.palette || {}) },
             designSpec: trimSpecForWindow(templateSpec?.text, limits)
         },
-        closedTextMode,
+        closedTextMode: true,
         deck: {
             title: outline.title,
             totalPages: outline.pages.length,
             audience: outline.productionProfile?.audience || '',
             purpose: outline.productionProfile?.purpose || '',
-            style: outline.productionProfile?.style || ''
+            style: outline.productionProfile?.style || '',
+            colorTone: toneFor(outline.productionProfile),
+            minimumBodyFontPt: outline.productionProfile?.minimumBodyFontPt || 18
         },
         outlinePages: outline.pages.map(page => ({
             page: page.page,
@@ -303,11 +283,12 @@ async function planOutlineVisualSystem({ user, state, outline, baseDesign, templ
             title: page.title,
             purpose: page.purpose || '',
             layoutHint: page.layoutHint || '',
+            expectedComposition: preferredComposition(page, outline.pages.length),
             pointCount: page.points.length
         }))
     };
     const messages = [
-        { role: 'system', content: buildVisualPlanPrompt(closedTextMode) },
+        { role: 'system', content: buildVisualPlanPrompt() },
         { role: 'user', content: JSON.stringify(payload) }
     ];
     const { output } = await invokeModel({
@@ -316,24 +297,21 @@ async function planOutlineVisualSystem({ user, state, outline, baseDesign, templ
     return sanitizeVisualSystem(output, baseDesign, outline);
 }
 
-function buildPageSystemPrompt({ closedTextMode = false, compactBudget = false } = {}) {
+function buildPageSystemPrompt(compactBudget) {
     return [
         '你是 Pivot 中使用 PPT Master 官方风格模板进行单页视觉精排的资深演示设计师，目标是达到旗舰级发布会/专业咨询汇报水准。',
-        '必须严格沿用 visualSystem 中已锁定的全稿配色体系（bg / surface / surfaceAlt / text / muted / primary / accent / border）和视觉母版母题（motifs），结合 pageBlueprint 的构图原型（archetype）与视觉元素（visualElement）以及 selectedTemplate.designSpec 的方法论，绘制单页 1280x720 原生矢量 SVG。',
+        '必须遵守 visualRequirements 的正文字号和风格要求，并严格沿用 visualSystem 中已锁定的全稿配色体系（bg / surface / surfaceAlt / text / muted / primary / accent / border）和视觉母版母题（motifs），结合 pageBlueprint 的构图原型（archetype）与视觉元素（visualElement）以及 selectedTemplate.designSpec 的方法论，绘制单页 1280x720 原生矢量 SVG。',
         '【旗舰级视觉构图规范】',
         '- 严禁退回“单调纯色底 + 顶部一条线 + 无框纯文本列表”的低配样貌；每页必须具备明确的视觉锚点、容器层次与色彩主次对比。',
-        closedTextMode
-            ? '- 封面页（cover）：采用非对称大片感构图——左侧（x∈[80,700]）放强调色短横线、大号粗体主标题（48 或 56）及带圆角边框的要点摘要卡片；右侧（x∈[760,1200]）在独立 <g id="hero-deco" data-pptx-bounds="760 110 440 500" data-pptx-role="decoration"> 内绘制与主题契合的精致矢量主视觉（同心雷达环、节点拓扑或几何层叠卡片，不写额外说明词句）。'
-            : '- 封面页（cover）：采用非对称大片感构图——左侧（x∈[80,700]）放强调色短横线、英文大写眉标（font-size="16"）、大号粗体主标题（48 或 56）、带高亮关键词的摘要卡片及底部分隔落款；右侧（x∈[760,1200]）在独立 <g id="hero-deco" data-pptx-bounds="760 110 440 500" data-pptx-role="decoration"> 内绘制与主题强相关的精致矢量主视觉（同心雷达环、坐标网格、架构节点或几何层叠图形）。',
+        '- 落实本页构图和信息关系。对比把信息放在同一行并列，流程用顺序或连接，收尾用专用结论区。面对相邻的不同用途页，改变标题或内容区域的位置及结构，不能只改变卡片数量。禁止角落的孤立空圆、空容器和无内容的装饰标记。',
+        '- 封面页：用大号主标题及少量已确认的摘要，形成独立封面构图。可采用非对称色块或与主题相关的完整矢量主视觉。',
         '- 内容/步骤/对比页（content / toc / section）：按要点数灵活采用双栏卡片、三列步骤流、2x2 Bento 矩阵或“主结论横幅 + 下方分栏卡片”（<rect rx="12" fill="surface" stroke="border" stroke-width="1"/> + 4px 顶部/左侧强调色条 + 胶囊或圆形序号徽章 01/02/03 + 流程箭头 →）。',
-        '- 卡片内双层排版技巧（兼顾高级层次与原文零篡改）：在同一个 <text> 内，可将每条要点的前半句或冒号前短语放在首行粗体高亮 <tspan x="卡片文字X" dy="0" font-size="22" font-weight="bold" fill="primary">核心短语：</tspan>，后半句紧接在次行 <tspan x="卡片文字X" dy="32" font-size="18" fill="text">详细说明正文</tspan>，严禁增删任何原文字句或标点。',
+        '- 卡片内双层排版技巧（兼顾高级层次与原文零篡改）：在同一个 <text> 内，可将每条要点的前半句或冒号前短语放在首行粗体高亮 <tspan x="卡片文字X" dy="0" font-size="22" font-weight="bold" fill="primary">核心短语：</tspan>，后半句紧接在次行 <tspan x="卡片文字X" dy="32" font-size="20" fill="text">详细说明正文</tspan>，严禁增删任何原文字句或标点。',
         '- 收尾总结页（ending）：使用顶部/居中核心结论主横幅卡片（surfaceAlt 底 + accent 侧边条）配合下方行动要点卡片网格，形成完整视觉闭环。',
         '【必须严格遵守的 PPT Master 引擎红线（违反将被 SVG 校验器拦截）】',
         '1. 根节点必须是 <svg xmlns="http://www.w3.org/2000/svg" id="页面ID" width="1280" height="720" viewBox="0 0 1280 720" lang="zh-CN" font-family="Noto Sans CJK SC" data-pptx-page-role="cover|toc|section|content|ending">（注意收尾页角色固定写 ending，切勿写 closing）。',
-        closedTextMode
-            ? '2. 严格闭合文本模式（最高优先级）：requiredTitle 与每条 requiredPoints 必须一字不差地完整出现在各自单个 <text> 内（长句在该 <text> 内用直接子级 <tspan x="..." dy="..."> 换行或高亮，严禁拆到两个 <text>）；除标题、确认要点、纯数字序号徽章（01 / 02 / 03）和本页页码（如 01）外，严禁出现任何其他中文词句、英文眉标、副标题或落款文字。'
-            : '2. 文字零篡改且单一可回读：requiredTitle 与每条 requiredPoints 必须一字不差地完整出现在各自单个 <text> 元素内（长句在该 <text> 内用直接子级 <tspan x="..." dy="..."> 换行或用内联 <tspan fill="..."> 高亮关键词，严禁将同一条要点拆成两个无连接标点的 <text>；严禁增删数字、单位、型号或编造未提供的事实与“待核对”字样）。',
-        `3. 字号白名单：所有 font-size 仅允许使用以下无单位纯数字：${DECLARED_SIZES.join('、')}。`,
+        '2. 已确认标题与要点完整保留。长句可在同一文字对象中分行，或有明确分隔符时在同一卡片内拆排。只允许额外加入结构性序号和当前页码。',
+        `3. 字号：标题至少28，正文至少20，结构编号至少14。font-size 只使用以下无单位纯数字：${DECLARED_SIZES.join('、')}。`,
         '4. 唯一 id 与顶层模块边界（极其重要）：① 凡带 data-pptx-role="background|decoration|footer|header|page-number" 的任何元素（如背景 <rect id="bg" ... data-pptx-role="background"/>、装饰线、装饰组）都必须同时写上全页唯一的 id="..."；② <svg> 下每一个直接子级 <g>（包括 data-pptx-role="decoration" 的装饰插画组）都必须声明根坐标系 data-pptx-bounds="x y w h"；非 decoration 顶层 <g> 之间的 data-pptx-bounds 严禁重叠（至少留 16px 间距）。',
         '5. SVG 文本基线与折行（防止越界报错）：SVG <text y="..."> 是文字基线而非顶部！必须保证首行 y >= 所属模块 boundsY + fontSize + 10，末行 y + 0.45*fontSize + 10 <= boundsY + boundsH；中文按每字 1.12*fontSize 估算像素宽度并提前用直接子级 <tspan x="同X" dy="行高"> 换行（严禁在嵌套二层 <tspan> 上写 x/y/dy）；全部可见元素保持在 x∈[48,1232]、y∈[40,680]。',
         '6. 禁用属性：全部样式直接写 SVG 标准属性（fill、stroke、stroke-width、fill-opacity、stroke-opacity、font-size、font-weight），严禁使用 <style>、class、style="line-height:..."、<mask>、<foreignObject>、textPath、<script>、on* 事件属性及 HTML 命名实体（如 &nbsp;）；严禁对水平或垂直直线使用 url(#...) 渐变。',
@@ -390,9 +368,9 @@ async function authorOutlinePage({ user, state, outline, page, contract, design,
     const prevPage = outline.pages[page.page - 2];
     const nextPage = outline.pages[page.page];
     const blueprint = visualSystem?.pageBlueprints?.find(item => item.page === page.page) || null;
-    const closedTextMode = outline.availableMaterials === true;
     const compactBudget = limits.outputLimit < COMPACT_OUTPUT_LIMIT_THRESHOLD || retryFeedback?.truncated || retryFeedback?.timedOut;
-    const resolvedRole = canonicalPageRole(blueprint?.role || pageRole, pageRole);
+    const resolvedRole = pageRole === 'content' ? canonicalPageRole(blueprint?.role, pageRole) : pageRole;
+    const expectedComposition = preferredComposition(page, outline.pages.length) || blueprint?.archetype || 'content';
     const userPayload = {
         selectedTemplate: {
             id: templateSpec?.id || outline.template?.id || '',
@@ -409,14 +387,20 @@ async function authorOutlinePage({ user, state, outline, page, contract, design,
             themeName: outline.template?.name || design.visualStyle,
             palette: { bg: design.bg, text: design.text, accent: design.accent, ...(design.palette || {}) }
         },
-        ...(blueprint ? { pageBlueprint: { ...(closedTextMode ? { ...blueprint, eyebrow: '' } : blueprint), role: resolvedRole } } : {}),
-        ...(closedTextMode ? { closedTextRule: '当前大纲已开启严格闭合文本模式：requiredTitle 与每条 requiredPoints 必须逐字完整出现在各自单个 <text> 中；除纯数字序号徽章（01 / 02 / 03）和当前页码外，严禁新增任何其他中文词句、英文眉标、副标题或落款文字，请用卡片层次、几何插画、强调色条与同 <text> 内双层 <tspan> 打造高级版式。' } : {}),
+        pageBlueprint: { ...blueprint, eyebrow: '', role: resolvedRole, archetype: expectedComposition },
+        visualRequirements: { minimumBodyFontPx: minimumBodyPx(outline.productionProfile),
+            lockedPalette: true, style: outline.productionProfile?.style || '' },
+        adjacentCompositions: (visualSystem?.pageBlueprints || []).filter(item => Math.abs(item.page - page.page) === 1)
+            .map(({ page, archetype }) => ({ page, archetype })),
+        closedTextRule: '请完整保留 requiredTitle 和 requiredPoints。只允许额外加入结构性序号和当前页码。',
         deck: {
             title: outline.title,
             totalPages: outline.pages.length,
             audience: outline.productionProfile?.audience || '',
             purpose: outline.productionProfile?.purpose || '',
-            style: outline.productionProfile?.style || ''
+            style: outline.productionProfile?.style || '',
+            colorTone: toneFor(outline.productionProfile),
+            minimumBodyFontPt: outline.productionProfile?.minimumBodyFontPt || 18
         },
         page: {
             page: page.page,
@@ -434,7 +418,7 @@ async function authorOutlinePage({ user, state, outline, page, contract, design,
         ...(retryFeedback ? { retryFeedback } : {})
     };
     const buildMessages = compact => [
-        { role: 'system', content: buildPageSystemPrompt({ closedTextMode, compactBudget: compact }) },
+        { role: 'system', content: buildPageSystemPrompt(compact) },
         { role: 'user', content: JSON.stringify(compact ? {
             ...userPayload,
             selectedTemplate: { ...userPayload.selectedTemplate, designSpec: userPayload.selectedTemplate.designSpec.slice(0, 5000) },

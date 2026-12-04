@@ -4,6 +4,57 @@ function intent(purpose, stage = 'content') { return { purpose, takeaway: purpos
 function escapeSvgXml(value) {
     return String(value || '').replace(/[&<>"']/gu, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&apos;' })[ch]);
 }
+
+function fixturePageSvg({ page, visualSystem, pageBlueprint }) {
+    const p = page || {};
+    const pal = visualSystem?.palette || { bg: '#0B1220', surface: '#131F36', surfaceAlt: '#1B2A47',
+        text: '#F1F5F9', primary: '#38BDF8', accent: '#F5A623', border: '#243B5E' };
+    const role = p.role || 'content';
+    const layout = pageBlueprint?.archetype || role;
+    const points = p.requiredPoints || [];
+    const group = (id, x, y, width, height, body) => '<g id="' + id + '" data-pptx-bounds="' + [x, y, width, height].join(' ') + '">' + body + '</g>';
+    const shape = (id, x, y, width, height, fill, corner = 0) =>
+        '<rect id="' + id + '" x="' + x + '" y="' + y + '" width="' + width + '" height="' + height + '" fill="' + fill + '" rx="' + corner + '"/>';
+    const text = (value, x, y, size, color = pal.text, weight = 'normal') =>
+        '<text x="' + x + '" y="' + y + '" fill="' + color + '" font-size="' + size + '" font-weight="' + weight + '">' + escapeSvgXml(value) + '</text>';
+    const title = (id, x, y, width, size = 44) =>
+        group(id, x, y, width, 108, shape(id + '-rule', x + 6, y + 6, 56, 5, pal.accent) + text(p.requiredTitle, x + 6, y + 76, size, pal.text, 'bold'));
+    const card = (id, value, x, y, width, height, number = '', color = pal.surface) =>
+        group(id, x, y, width, height, shape(id + '-bg', x, y, width, height, color, 10)
+            + shape(id + '-accent', x, y, 5, height, pal.accent)
+            + (number ? text(number, x + 28, y + 42, 18, pal.primary, 'bold') : '')
+            + text(value, x + 28, y + (number ? 92 : 56), 24));
+    const blocks = (label, x, y, w, h, horizontal = false) =>
+        points.map((value, i) => card(label + '-' + (i + 1), value, x + (horizontal ? (w + 28) * i : 0),
+            y + (horizontal ? 0 : (h + 16) * i), w, h, horizontal ? String(i + 1).padStart(2, '0') : '')).join('');
+    let content;
+    if (layout === 'cover') {
+        content = shape('cover-side-panel', 944, 0, 336, 720, pal.surface)
+            + title('cover-title', 92, 170, 1052, 56) + blocks('cover-context', 100, 330, 820, 80);
+    } else if (layout === 'process' && points.length >= 2 && points.length <= 3) {
+        const columnWidth = points.length === 2 ? 546 : 354;
+        content = title('process-title', 80, 48, 1120) + shape('process-track', 106, 226, 1020, 6, pal.border)
+            + blocks('process-step', 80, 270, columnWidth, 190, true);
+    } else if (layout === 'comparison' && points.length === 2) {
+        content = title('comparison-title', 80, 48, 1120) + shape('comparison-divider', 637, 232, 4, 270, pal.border)
+            + card('comparison-left', points[0], 80, 230, 528, 268)
+            + card('comparison-right', points[1], 668, 230, 528, 268, '', pal.surfaceAlt || pal.surface);
+    } else if (layout === 'statement' && points.length <= 2) {
+        content = title('statement-title', 80, 200, 454, 44) + blocks('statement-body', 575, 218, 625, 100);
+    } else if (layout === 'grid' && points.length >= 2 && points.length <= 3) {
+        content = title('action-title', 80, 65, 1120) + blocks('action-card', 80, 218, points.length === 2 ? 546 : 354, 255, true);
+    } else if (layout === 'ending') {
+        content = shape('ending-panel', 0, 0, 1280, 370, pal.surface)
+            + title('ending-title', 130, 156, 1000, 56) + blocks('ending-next', 130, 400, 1020, 82);
+    } else {
+        content = title('content-title', 80, 48, 1120) + blocks('checklist-item', 80, 180, 1120, 84);
+    }
+    return '<svg xmlns="http://www.w3.org/2000/svg" id="' + escapeSvgXml(p.id || 'slide-' + p.page)
+        + '" width="1280" height="720" viewBox="0 0 1280 720" lang="zh-CN" font-family="Noto Sans CJK SC" data-pptx-page-role="'
+        + escapeSvgXml(role) + '"><rect id="bg" width="1280" height="720" fill="' + pal.bg
+        + '" data-pptx-role="background"/>' + content + '</svg>';
+}
+
 function turn(messages) {
     const system = String(messages.find(message => message.role === 'system')?.content || ''), prompt = String(messages.find(message => message.role === 'user')?.content || '');
     if (system.includes('驱动 PPT Master 官方模板的视觉总监')) {
@@ -11,24 +62,16 @@ function turn(messages) {
         return {
             themeName: '深海智算视觉',
             palette: { bg: '#0B1220', surface: '#131F36', surfaceAlt: '#1B2A47', text: '#F1F5F9', muted: '#94A3B8', primary: '#38BDF8', accent: '#F5A623', border: '#243B5E' },
-            motifs: { backgroundLayer: '坐标网格', coverVisual: '同心雷达环', cardStyle: '圆角边框卡片', headerStyle: '强调短横线', highlightRule: '首句高亮' },
+            motifs: { backgroundLayer: '留白和低噪声底色', coverVisual: '侧边色块', cardStyle: '圆角边框卡片', headerStyle: '强调短横线', highlightRule: '首句层次' },
             pageBlueprints: (data.outlinePages || []).map(item => ({
-                page: item.page, role: item.role || 'content', archetype: item.page === 1 ? 'asymmetric-hero-radar' : 'structured-cards',
+                page: item.page, role: item.role || 'content', archetype: item.expectedComposition || 'content',
                 eyebrow: '', visualElement: '圆角卡片与强调色条', emphasisNote: ''
             }))
         };
     }
     if (system.includes('单页视觉精排')) {
         const data = JSON.parse(prompt);
-        const p = data.page || {};
-        const pal = data.visualSystem?.palette || { bg: '#0B1220', surface: '#131F36', text: '#F1F5F9', primary: '#38BDF8', accent: '#F5A623', border: '#243B5E' };
-        const cards = (p.requiredPoints || []).map((pt, idx) => {
-            const y = 180 + idx * 108;
-            const num = String(idx + 1).padStart(2, '0');
-            return `<g id="card-${idx + 1}" data-pptx-bounds="80 ${y} 1120 90"><rect id="card-bg-${idx + 1}" x="80" y="${y}" width="1120" height="90" rx="12" fill="${pal.surface}" stroke="${pal.border}" stroke-width="1"/><rect id="card-bar-${idx + 1}" x="80" y="${y}" width="6" height="90" rx="3" fill="${pal.accent}" data-pptx-role="decoration"/><text x="108" y="${y + 54}" fill="${pal.primary}" font-size="18" font-weight="bold">${num}</text><text x="156" y="${y + 54}" fill="${pal.text}" font-size="22">${escapeSvgXml(pt)}</text></g>`;
-        }).join('');
-        const svg = `<svg xmlns="http://www.w3.org/2000/svg" id="${escapeSvgXml(p.id || 'slide-' + p.page)}" width="1280" height="720" viewBox="0 0 1280 720" lang="zh-CN" font-family="Noto Sans CJK SC" data-pptx-page-role="${escapeSvgXml(p.role || 'content')}"><rect id="bg" x="0" y="0" width="1280" height="720" fill="${pal.bg}" data-pptx-role="background"/><g id="deco" data-pptx-bounds="980 40 240 120" data-pptx-role="decoration"><circle cx="1120" cy="96" r="44" fill="none" stroke="${pal.primary}" stroke-opacity="0.3" stroke-width="2"/></g><g id="header" data-pptx-bounds="80 48 880 96"><rect id="title-rule" x="80" y="48" width="64" height="5" fill="${pal.accent}" data-pptx-role="decoration"/><text x="80" y="112" fill="${pal.text}" font-size="44" font-weight="bold">${escapeSvgXml(p.requiredTitle)}</text></g>${cards}</svg>`;
-        return { svg, composition: '双层主题卡片精排' };
+        return { svg: fixturePageSvg(data) };
     }
     if (system.includes('PPT 大纲现有材料改写助手')) {
         const targets = JSON.parse(prompt);

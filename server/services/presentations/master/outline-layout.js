@@ -2,9 +2,11 @@
 
 const { createTextMetrics, wrapByWidth } = require('../presentation-text-metrics');
 const { error } = require('./runtime');
+const { minimumBodyPx, compositionFor } = require('./outline-visual-contract');
 
 const FONT = 'Noto Sans CJK SC';
-const OUTLINE_LAYOUT_REVISION = 'ai-template-v4';
+const OUTLINE_LAYOUT_REVISION = 'ai-template-v7';
+const { outlineChartSvg } = require('./outline-chart');
 const DECLARED_TYPOGRAPHY = {
     caption: 14,
     footer: 16,
@@ -60,13 +62,26 @@ function composition(page, design, variant) {
     const keynote = mode === 'narrative' && design.visualStyle === 'editorial';
     const opening = page.page === 1 || /cover|section|封面|章节/iu.test(hint);
     const sparse = page.points.length <= 2;
+    const role = compositionFor(page, design.totalPages);
+    if (role === 'comparison' && page.points.length >= 2) {
+        return { kind: 'grid', titleX: 92, titleY: 68, titleWidth: 1094, titleSize: 44, x: 92, width: 1094, keynote };
+    }
+    if (['process', 'grid'].includes(role) && page.points.length >= 2 && page.points.length <= 3) {
+        return { kind: 'sequence', titleX: 92, titleY: 72, titleWidth: 1094, titleSize: 44, x: 92, width: 1094, keynote: false };
+    }
+    if (role === 'ending' || role === 'cover' && design.totalPages && !['narrative', 'showcase'].includes(mode)) {
+        return { kind: 'statement', titleX: 124, titleY: role === 'ending' ? 204 : 144, titleWidth: 970, titleSize: 56,
+            x: 124, width: 970, keynote };
+    }
     if (variant < 2 && opening && sparse && ['narrative', 'showcase'].includes(mode)) {
         return { kind: 'statement', titleX: 124, titleY: 171, titleWidth: 970, titleSize: 56, x: 124, width: 970, keynote };
     }
-    if (variant === 0 && page.points.length && page.points.length <= 4 && (keynote || mode === 'showcase')) {
+    if (variant === 0 && page.points.length && page.points.length <= 4 && (role === 'statement' || keynote || mode === 'showcase')) {
         return { kind: 'split', titleX: 96, titleY: 155, titleWidth: 425, titleSize: 48, x: 575, width: 609, keynote };
     }
-    const columns = variant === 0 && page.points.length >= 3 && (Boolean(mode) && page.points.length >= 4 || /compar|column|two|card|对比/iu.test(hint));
+    const comparison = /compar|column|two|对比|双栏/iu.test(hint);
+    const columns = variant === 0 && (comparison && page.points.length >= 2
+        || page.points.length >= 3 && (/card|卡片/iu.test(hint) || Boolean(mode) && page.points.length >= 4));
     return { kind: columns ? 'grid' : mode === 'instructional' ? 'steps' : 'linear', titleX: 92, titleY: 54,
         titleWidth: 1094, titleSize: variant ? 42 : 44, x: 92, width: 1094, keynote };
 }
@@ -91,14 +106,14 @@ function projectFiles(plan, design) {
         '<!-- ppt-master-schema: design-spec/v1 -->', '# ' + title + ' - Design Spec',
         '## I. Project Information', '| Item | Value |', '| --- | --- |',
         '| Page Count | ' + plan.pages.length + ' |', '| Project Name | ' + title + ' |',
-        '| Speaker Notes | disabled |', '| Custom Animations | disabled |', '| Narration Audio | disabled |',
+        '| Speaker Notes | enabled |', '| Custom Animations | disabled |', '| Narration Audio | disabled |',
         '## II. Canvas Specification', '| Property | Value |', '| --- | --- |',
         '| Format | PPT 16:9 |', '| Dimensions | 1280x720 |', '| viewBox | 0 0 1280 720 |',
-        '## III. Visual Theme', [specValue(plan.template.name), design.visualStyle, specValue(design.themeName)].filter(Boolean).join('，'),
-        '## IV. Typography System', FONT + '，标题 36 / 44 / 48 / 56 / 64 px，正文与卡片 18 / 20 / 22 / 24 / 28 px，页脚与标注 14 / 16 px。',
+        '## III. Visual Theme', [specValue(plan.template.name), design.visualStyle, specValue(design.themeName), specValue(plan.productionProfile?.style)].filter(Boolean).join('，'),
+        '## IV. Typography System', FONT + '，正文最低 ' + minimumBodyPx(plan.productionProfile) + ' px，页脚与标注 14 / 16 px。',
         '## V. Layout Principles', '按所选风格的沟通方式组织封面、重点陈述、分栏或步骤页，按确认页序保留可编辑文字。',
         '## VI. Icon Usage Specification', '无。', '## VIII. Image Resource List', '无。',
-        '## IX. Content Outline', '### Part 1 - 确认大纲', outline, '## X. Speaker Notes Requirements', '无。'
+        '## IX. Content Outline', '### Part 1 - 确认大纲', outline, '## X. Speaker Notes Requirements', '按页保存确认过的要点、讲解提示和材料出处。'
     ].join('\n') + '\n';
     const lock = [
         '<!-- ppt-master-schema: spec-lock/v1 -->', '# 执行锁',
@@ -137,22 +152,30 @@ async function createPageRenderer(design) {
     const cardFill = design.palette?.surface || (isDarkBg ? '#16243D' : '#F8FAFC');
     const cardStroke = design.palette?.border || (isDarkBg ? '#263B5E' : '#E2E8F0');
     return function render(page, variant) {
-        const layout = composition(page, design, variant);
-        const { titleX, titleY, titleWidth, titleSize, x, width, keynote } = layout;
-        const bodySize = [28, 27, 26][variant];
+        const layout = page.chart
+            ? { kind: 'evidence', titleX: 92, titleY: 56, titleWidth: 1094, titleSize: 44, x: 92, width: 1094, keynote: true }
+            : composition(page, design, variant);
+        const { titleX, titleY, titleWidth, x, width, keynote } = layout;
+        const fontAtLeast = value => Object.values(DECLARED_TYPOGRAPHY).find(size => size >= value);
+        const minimum = minimumBodyPx(design.productionProfile);
+        const titleSize = fontAtLeast(Math.max(layout.titleSize, minimum + 4));
+        const bodySize = fontAtLeast(Math.max(minimum, (page.chart ? [24, 22, 20] : [28, 24, 22])[variant]));
         const title = lines(page.title, titleWidth - 4, titleSize);
         const titleHeight = Math.ceil(title.length * titleSize * 1.25) + 12;
         const top = layout.kind === 'split' ? titleY : titleY + titleHeight + 34;
-        const useColumns = layout.kind === 'grid';
-        const columnWidth = useColumns ? 520 : width;
-        const split = useColumns ? Math.ceil(page.points.length / 2) : page.points.length;
-        const offsets = [top, top];
+        const horizontal = layout.kind === 'sequence';
+        const useColumns = layout.kind === 'grid' || horizontal;
+        const count = horizontal ? page.points.length : 2;
+        const gap = horizontal ? 24 : 50;
+        const columnWidth = useColumns ? Math.floor((width - gap * (count - 1)) / count) : width;
+        const split = horizontal ? 1 : useColumns ? Math.ceil(page.points.length / 2) : page.points.length;
+        const offsets = Array(count).fill(top);
         const points = page.points.map((point, index) => {
-            const column = useColumns && index >= split ? 1 : 0;
+            const column = useColumns ? Math.floor(index / split) : 0;
             const marker = useColumns ? 24 : keynote ? 0 : 24;
             const body = lines(point, columnWidth - marker - 12, bodySize);
             const boxHeight = Math.ceil(body.length * bodySize * 1.25) + (useColumns ? 14 : 8);
-            const y = offsets[column], left = x + column * 570;
+            const y = offsets[column], left = x + column * (columnWidth + gap);
             offsets[column] += boxHeight + (variant ? 7 : 12);
             const cardRect = keynote ? '' : `<rect id="point-card-${index + 1}" x="${left}" y="${y}" width="${columnWidth}" height="${boxHeight}" rx="8" fill="${cardFill}" stroke="${cardStroke}" stroke-width="1" data-pptx-role="decoration"/>`;
             const mark = marker ? `<rect id="point-mark-${index + 1}" x="${left}" y="${y + (useColumns ? 4 : 6)}" width="5" height="${Math.max(12, boxHeight - (useColumns ? 8 : 12))}" rx="2" fill="${design.accent}" data-pptx-role="decoration"/>` : '';
@@ -161,6 +184,8 @@ async function createPageRenderer(design) {
         if (top > 600 || titleY + titleHeight > 640 || offsets.some(y => y > 652)) {
             throw error('本页内容超出可读版式容量，请调整大纲或拆页。', 'PPT_MASTER_OUTLINE_LAYOUT_OVERFLOW', 422);
         }
+        const chartTop = Math.max(216, offsets[0] + 10);
+        const chart = page.chart ? outlineChartSvg(page, design, { x: 92, y: chartTop, width: 1094, height: 660 - chartTop }) : '';
         const header = `<g id="heading" data-pptx-bounds="${titleX} ${titleY} ${titleWidth} ${titleHeight}">${textObject(title, titleX, titleY, titleWidth, titleHeight, titleSize, true)}</g>`;
         const splitRule = layout.kind === 'split' ? `<rect id="split-rule" x="548" y="${titleY}" width="2" height="${Math.max(44, offsets[0] - top - 12)}" fill="${design.accent}" data-pptx-role="decoration"/>` : '';
         const footer = keynote ? '' : `<rect id="footer-rule" x="92" y="668" width="1094" height="1" fill="${design.accent}" data-pptx-role="decoration"/>
@@ -171,6 +196,7 @@ async function createPageRenderer(design) {
 ${header}
 ${splitRule}
 ${points.join('\n')}
+${chart}
 ${footer}
 </svg>`;
     };

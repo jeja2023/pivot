@@ -67,6 +67,8 @@ function normalizeProductionProfile(value) {
     if (!object(value)) throw invalid('制作要求必须是对象。');
     for (const key of ['requireCitations', 'requireVisualReview', 'requireOfficeReview']) if (value[key] !== undefined && typeof value[key] !== 'boolean') throw invalid('制作检查要求必须是布尔值。');
     return { audience: bounded(value.audience, 240, '受众'), purpose: bounded(value.purpose, 600, '演示目的'),
+        ...(value.style ? { style: bounded(value.style, 200, '视觉风格') } : {}),
+        ...(value.colorTone !== undefined ? { colorTone: enumeration(value.colorTone, ['template', 'light', 'dark'], 'template', '配色明暗') } : {}),
         consumptionMode: enumeration(value.consumptionMode, ['presentation', 'reading'], 'presentation', '阅读方式'),
         targetDurationSeconds: numeric(value.targetDurationSeconds, 0, 43200, 0, '目标演示时长'),
         minimumBodyFontPt: numeric(value.minimumBodyFontPt, 9, 36, value.consumptionMode === 'reading' ? 12 : 18, '正文最低字号'),

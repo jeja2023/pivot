@@ -726,6 +726,45 @@ function ensureUniqueIds(root) {
     }
 }
 
+function frameSequenceLabels(root) {
+    for (const node of Array.from(root.getElementsByTagName('text'))) {
+        const text = node.textContent.trim();
+        if (!/^(?:(?:STEP|PART|PHASE|STAGE)\s*)?0?[1-9]\d?$/iu.test(text)
+            || node.hasAttribute('data-pptx-frame') || elementChildren(node).length
+            || node.hasAttribute('transform') || (node.getAttribute('text-anchor') || 'start') !== 'start') continue;
+        const [x, y, size] = ['x', 'y', 'font-size'].map(name => parseNumber(node.getAttribute(name)));
+        if (![x, y, size].every(Number.isFinite)) continue;
+        const width = Math.ceil(Math.max(text.length * 0.85 + 0.9, 2.2) * size);
+        const top = Math.floor(y - size * 0.86);
+        const height = Math.ceil(size * 1.45);
+        if (x < 0 || x + width > CANVAS_W || top < 0 || top + height > CANVAS_H) continue;
+        node.setAttribute('data-pptx-frame', [x, top, width, height].join(' '));
+        node.setAttribute('data-pptx-text-baseline', 'metrics-v1');
+    }
+}
+
+function removeEmptyCornerRings(root) {
+    const source = serializeXml(root.ownerDocument);
+    const referenced = node => {
+        const id = node.getAttribute('id');
+        return id && (source.includes('url(#' + id + ')') || source.includes('href="#' + id + '"'));
+    };
+    for (const layer of elementChildren(root)) {
+        if (layer.getAttribute('data-pptx-role') !== 'decoration' || layer.hasAttribute('transform') || referenced(layer)) continue;
+        const children = elementChildren(layer);
+        const ring = layer.localName === 'g' && children.length === 1 ? children[0] : layer;
+        if (!['circle', 'ellipse'].includes(ring.localName) || ring.hasAttribute('transform') || referenced(ring)) continue;
+        const fill = ring.getAttribute('fill') || layer.getAttribute('fill');
+        const stroke = ring.getAttribute('stroke') || layer.getAttribute('stroke');
+        const cx = parseNumber(ring.getAttribute('cx'), -1), cy = parseNumber(ring.getAttribute('cy'), -1);
+        const radiusX = parseNumber(ring.getAttribute(ring.localName === 'circle' ? 'r' : 'rx'), 0);
+        const radiusY = ring.localName === 'circle' ? radiusX : parseNumber(ring.getAttribute('ry'), 0);
+        if (fill !== 'none' || !stroke || stroke === 'none' || radiusX <= 0 || radiusY <= 0
+            || cx - radiusX < 960 || cx + radiusX > 1280 || cy - radiusY < 0 || cy + radiusY > 168) continue;
+        root.removeChild(layer);
+    }
+}
+
 function normalizeAuthoringSvg(rawInput, options = {}) {
     const { page = null, defaultPageRole = 'content', declaredSizes = DECLARED_SIZES, contract = null } = options;
     const sanitized = sanitizeSvgSourceText(rawInput);
@@ -821,8 +860,10 @@ function normalizeAuthoringSvg(rawInput, options = {}) {
     });
 
     fixDegenerateGradients(root);
+    removeEmptyCornerRings(root);
     healSplitPointSeparators(root, contract);
     normalizeCanvasTextAndModules(root);
+    frameSequenceLabels(root);
     ensureUniqueIds(root);
 
     return serializeXml(doc);

@@ -5,6 +5,57 @@
     const node = (tag, text) => Object.assign(document.createElement(tag), { textContent: text || '' });
     const post = (body, signal) => ({ method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal });
 
+    function chartEditor(chart, materials) {
+        const panel = node('details');
+        panel.className = 'presentation-outline-review-field';
+        panel.open = Boolean(chart);
+        panel.append(node('summary', '原生图表数据'));
+        const add = (name, label, field) => {
+            const wrapper = Object.assign(node('label'), { className: 'presentation-create-label' });
+            field.className = 'form-input';
+            field.dataset.outlineChart = name;
+            wrapper.append(node('span', label), field);
+            panel.append(wrapper);
+            return field;
+        };
+        const type = add('type', '图表类型', node('select'));
+        type.replaceChildren(new Option('不添加图表', ''), new Option('柱状图', 'column'), new Option('折线图', 'line'), new Option('条形图', 'bar'));
+        type.value = chart?.type || '';
+        const data = node('div');
+        const source = add('sourceId', '图表材料', node('select'));
+        source.replaceChildren(new Option('选择材料', ''), ...materials.map(item => new Option(item.title, item.id)));
+        source.value = chart?.sourceId || materials[0]?.id || '';
+        const measure = add('measure', '指标名称', Object.assign(node('input'), { maxLength: 24, value: chart?.measure || '' }));
+        const unit = add('unit', '数值单位', Object.assign(node('input'), { maxLength: 12, value: chart?.unit || '' }));
+        const header = add('headerQuote', '材料表头原文（可选）', Object.assign(node('input'), {
+            maxLength: 200, value: chart?.headerQuote || '', placeholder: '如：周次｜设备数（台）'
+        }));
+        const rows = add('rows', '每行填写 类别｜数值｜对应材料原文', Object.assign(node('textarea'), {
+            rows: 3, maxLength: 2200, placeholder: '第一周｜80｜第一周设备数80台',
+            value: Array.isArray(chart?.rows) ? chart.rows.map(row => [row.label, row.value, row.quote].join('｜')).join('\n') : ''
+        }));
+        const fields = [source, measure, unit, header, rows].map(field => field.parentElement);
+        data.append(...fields);
+        panel.append(data);
+        const update = () => data.classList.toggle('hidden', !type.value);
+        type.addEventListener('change', update);
+        update();
+        return panel;
+    }
+
+    function readChart(card) {
+        const value = name => card?.querySelector('[data-outline-chart="' + name + '"]')?.value.trim() || '';
+        const type = value('type');
+        if (!type) return undefined;
+        const rows = value('rows').split('\n').filter(line => line.trim()).map(line => {
+            const [, label, number, quote] = /^([^｜|\t]+)[｜|\t]([^｜|\t]+)[｜|\t](.*)$/u.exec(line) || [];
+            return { label: label?.trim(), value: number?.trim(), quote: quote?.trim() };
+        });
+        const headerQuote = value('headerQuote');
+        return { type, sourceId: value('sourceId'), measure: value('measure'), unit: value('unit'), rows,
+            ...(headerQuote ? { headerQuote } : {}) };
+    }
+
     function create(requestJson) {
         let templates, recent;
         async function mount(selected) {
@@ -88,7 +139,8 @@
                 const list = Object.assign(document.createElement('ol'), { className: 'presentation-outline-evidence-list' });
                 for (const issue of result.issues) {
                     const location = issue.page ? '第 ' + issue.page + ' 页' : '文稿名称';
-                    const field = issue.field === 'title' ? '标题' : issue.field === 'visual' ? '版式' : '第 ' + issue.field.split('-')[1] + ' 项正文';
+                    const field = issue.field === 'title' ? '标题' : issue.field === 'visual' ? '版式'
+                        : issue.field === 'notes' ? '讲稿' : '第 ' + issue.field.split('-')[1] + ' 项正文';
                     const row = Object.assign(document.createElement('li'), { className: 'presentation-outline-evidence-item' });
                     const itemTop = Object.assign(document.createElement('div'), { className: 'presentation-outline-evidence-item-top' });
                     itemTop.append(
@@ -174,7 +226,7 @@
             return result?.templates.find(template => template.id === id);
         }
         return {
-            mount, mountModels, mountRecent, renderEvidence, selected, selectedModel,
+            mount, mountModels, mountRecent, renderEvidence, selected, selectedModel, chartEditor, readChart,
             preview: (body, signal) => requestJson(API + '/preview', post(body, signal)),
             rewrite: (body, options) => requestJson('/api/apps/presentations/ai/outline/available-materials', { ...options, body: JSON.stringify(body) }),
             editableDraft: (plan, signal) => requestJson(API + '/' + encodeURIComponent(plan.id) + '/editable-draft',

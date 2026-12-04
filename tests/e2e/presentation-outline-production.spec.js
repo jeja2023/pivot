@@ -3,6 +3,7 @@
 
 const { test, expect } = require('@playwright/test');
 const Zip = require('jszip');
+const fs = require('node:fs/promises');
 
 test('智能制作通过统一工作台编辑八页 PPTX，重开继续最新版本', async ({ page }) => {
     const endpoint = process.env.PIVOT_E2E_PPT_MASTER_SERVICE_URL;
@@ -28,20 +29,48 @@ test('智能制作通过统一工作台编辑八页 PPTX，重开继续最新版
     await page.getByRole('button', { name: '智能制作 PPT', exact: true }).click();
     await page.locator('#presentation-create-topic').fill('八页逐页制作验收');
     await page.locator('#presentation-create-pages').fill('8');
+    await page.getByLabel('配色明暗').selectOption('light');
+    await page.getByLabel('正文最小字号（pt）').fill('18');
+    await page.locator('#presentation-create-material').fill('第一周设备数80台\n第二周设备数96台\n第三周设备数110台');
     await page.locator('#presentation-create-model').selectOption(String(model.id));
     await page.locator('#presentation-create-submit-btn').click();
     await expect(page.locator('#presentation-outline-evidence')).toBeVisible();
+    await page.getByRole('textbox', { name: '第 1 页标题', exact: true }).fill('离线部署试点复盘');
+    await page.getByRole('textbox', { name: '第 1 页关键要点' }).fill('部署前检查与后续验收安排');
     await page.locator('[data-outline-page-tab="1"]').click();
     await page.getByRole('textbox', { name: '第 2 页标题', exact: true }).fill('本次测试的三项关键检查');
-    await page.getByRole('textbox', { name: '第 2 页关键要点' }).fill('三项均通过后\n核对执行结果');
+    await page.getByRole('combobox', { name: '第 2 页建议版式' }).selectOption('design-process');
+    await page.getByRole('textbox', { name: '第 2 页关键要点' }).fill('核验驱动与挂载目录\n核对镜像签名\n三项均通过后汇总');
+    await page.locator('details').filter({ has: page.getByRole('textbox', { name: '第 2 页讲稿', includeHidden: true }) }).locator('summary').click();
+    await page.getByRole('textbox', { name: '第 2 页讲稿' }).fill('请先说明检查条件，再解释如何记录验证结果。');
+    await page.locator('[data-outline-page-tab="2"]').click();
+    await page.getByRole('textbox', { name: '第 3 页标题', exact: true }).fill('标准镜像与离线包的适用条件');
+    await page.getByRole('combobox', { name: '第 3 页建议版式' }).selectOption('design-comparison');
+    await page.getByRole('textbox', { name: '第 3 页关键要点' }).fill('标准镜像依赖本地仓库\n离线包用于网络受限环境');
+    await page.locator('[data-outline-page-tab="3"]').click();
+    await page.getByRole('textbox', { name: '第 4 页标题', exact: true }).fill('各周纳入试点的设备数');
+    await page.getByRole('textbox', { name: '第 4 页关键要点' }).fill('设备数以周度登记为准');
+    const chartPanel = page.locator('details').filter({ has: page.getByText('原生图表数据', { exact: true }) }).filter({ visible: true });
+    await chartPanel.locator('summary').click();
+    await chartPanel.getByLabel('图表类型').selectOption('column');
+    await chartPanel.getByLabel('指标名称').fill('设备数');
+    await chartPanel.getByLabel('数值单位').fill('台');
+    await chartPanel.getByLabel('每行填写 类别｜数值｜对应材料原文').fill('第一周｜80｜第一周设备数80台\n第二周｜96｜第二周设备数96台\n第三周｜110｜第三周设备数110台');
     await page.locator('[data-outline-page-tab="7"]').click();
     await page.getByRole('textbox', { name: '第 8 页标题', exact: true }).fill('完成三项检查');
+    await page.getByRole('combobox', { name: '第 8 页建议版式' }).selectOption('design-summary');
     await page.getByRole('textbox', { name: '第 8 页关键要点' }).fill('可搭建带 RTX 2080 Ti 加速的现代化 AI 运行环境');
     await page.locator('[data-outline-page-tab="4"]').click();
     await page.getByRole('textbox', { name: '第 5 页标题', exact: true }).fill('核对本页资料');
+    await page.getByRole('combobox', { name: '第 5 页建议版式' }).selectOption('design-quote');
     const page5 = page.getByRole('textbox', { name: '第 5 页关键要点' });
     await page5.fill('待核对记录\n设备在线率达到97%');
+    await page.locator('[data-outline-page-tab="5"]').click();
+    await page.getByRole('textbox', { name: '第 6 页标题', exact: true }).fill('交接前检查资料完整性');
+    await page.getByRole('textbox', { name: '第 6 页关键要点' }).fill('核对镜像包清单\n保存回滚配置\n交接试点记录');
     await page.locator('[data-outline-page-tab="6"]').click();
+    await page.getByRole('textbox', { name: '第 7 页标题', exact: true }).fill('下一步行动与验收安排');
+    await page.getByRole('combobox', { name: '第 7 页建议版式' }).selectOption('design-risk-actions');
     await page.getByRole('textbox', { name: '第 7 页关键要点' }).fill('不进入下一项依赖验证\n已完成12项检查\n系统已通过验收');
     await page.locator('#presentation-create-master-template').selectOption('master-style-narrative-keynote');
     await page.getByRole('button', { name: '重新核对', exact: true }).click();
@@ -79,11 +108,17 @@ test('智能制作通过统一工作台编辑八页 PPTX，重开继续最新版
     const result = await getTask();
     expect(result.status, JSON.stringify(result.error || result.outlinePages)).toBe('completed');
     expect(result.outlinePages).toHaveLength(8);
-    expect(result.outlinePages.map(({ page, status, renderMode, attempts, failures }) =>
-        ({ page, status, renderMode, attempts, failures }))).toEqual(
-        Array.from({ length: 8 }, (_, index) => ({ page: index + 1, status: 'passed', renderMode: 'ai', attempts: 1, failures: [] }))
-    );
-    expect(result.result.message).toContain('全部 8 页');
+    expect(result.outlinePages.every(item => item.status === 'passed' && item.finalVisual === 'passed')).toBeTruthy();
+    expect(result.outlinePages[3].renderMode).toBe('chart');
+    const aiPages = result.outlinePages.filter(item => item.renderMode === 'ai');
+    const fallbackPages = result.outlinePages.filter(item => item.renderMode === 'fallback');
+    expect(aiPages.length).toBeGreaterThanOrEqual(6);
+    expect(fallbackPages.every(item => item.fallbackReason && item.failures.length)).toBeTruthy();
+    expect(result.result.message).toContain(aiPages.length + ' 页完成 AI 模板精排');
+    expect(result.result.message).toContain('1 页包含经核对的原生图表');
+    expect(result.result.checks.visualReview).toMatchObject({ status: 'passed', engine: 'LibreOffice', pptxDigest: result.result.outputDigest });
+    expect(result.result.checks.visualReview.pages.map(item => item.family)).toEqual(
+        ['cover', 'process', 'comparison', 'evidence', 'statement', 'content', 'grid', 'ending']);
     expect(result.outlinePages[4].title).toBe('核对本页资料');
     expect(result.outlinePages[1]).toMatchObject({ title: '本次测试的三项关键检查', evidenceIssues: [] });
     expect(result.outlinePages[7]).toMatchObject({ title: '完成三项检查', evidenceIssues: [] });
@@ -93,10 +128,27 @@ test('智能制作通过统一工作台编辑八页 PPTX，重开继续最新版
     expect(authorization.ok(), await authorization.text()).toBeTruthy();
     const resultFile = await page.request.get('/api/agents/renditions/' + file.renditionId + '/download?token=' + encodeURIComponent((await authorization.json()).token));
     expect(resultFile.ok(), await resultFile.text()).toBeTruthy();
-    const archive = await Zip.loadAsync(await resultFile.body());
+    const buffer = await resultFile.body();
+    if (process.env.PIVOT_TEST_OUTLINE_OUTPUT) await fs.writeFile(process.env.PIVOT_TEST_OUTLINE_OUTPUT, buffer);
+    const archive = await Zip.loadAsync(buffer);
     const slides = Object.keys(archive.files).filter(name => /^ppt\/slides\/slide\d+\.xml$/u.test(name));
     expect(slides).toHaveLength(8);
-    for (const name of slides) expect(await archive.file(name).async('string')).not.toContain('待核对');
+    const pageXml = index => archive.file('ppt/slides/slide' + index + '.xml').async('string');
+    const layouts = ['cover-title', 'process-track', 'comparison-divider', 'source-chart-4', 'statement-title',
+        'checklist-item-1', 'action-title', 'ending-panel'];
+    for (const [index, layout] of layouts.entries()) {
+        const xml = await pageXml(index + 1);
+        const fallback = result.outlinePages[index].renderMode === 'fallback';
+        expect(xml).toContain('name="' + (fallback ? 'heading' : layout) + '"');
+        expect(xml).not.toMatch(/待核对|prst="ellipse"/u);
+    }
+    const chartFiles = Object.keys(archive.files).filter(name => /^ppt\/charts\/chart\d+\.xml$/u.test(name));
+    expect(chartFiles).toHaveLength(1);
+    const chartXml = await archive.file(chartFiles[0]).async('string');
+    for (const expected of ['设备数', '第一周', '96', '110']) expect(chartXml).toContain(expected);
+    expect(Object.keys(archive.files).filter(name => /^ppt\/notesSlides\/notesSlide\d+\.xml$/u.test(name))).toHaveLength(8);
+    expect(await archive.file('ppt/notesSlides/notesSlide2.xml').async('string')).toContain('请先说明检查条件，再解释如何记录验证结果。');
+    expect(await archive.file('ppt/notesSlides/notesSlide4.xml').async('string')).toContain('第 1、2、3 行');
     expect(await archive.file('ppt/slides/slide5.xml').async('string')).toContain('核对本页资料');
     expect(await archive.file('ppt/slides/slide8.xml').async('string')).toContain('RTX 2080 Ti');
     const slide7 = await archive.file('ppt/slides/slide7.xml').async('string');
@@ -115,6 +167,7 @@ test('智能制作通过统一工作台编辑八页 PPTX，重开继续最新版
     expect(draft.presentation.content.slides).toHaveLength(8);
     const draftText = JSON.stringify(draft.presentation.content.slides);
     expect(draftText).toContain('安排验收相关工作');
+    expect(draft.presentation.content.slides[3].elements.some(item => item.type === 'chart')).toBeTruthy();
     expect(draftText).not.toMatch(/待核对|系统已通过验收|已完成12项检查/u);
     const processDialog = page.getByRole('dialog', { name: '完整制作过程' });
     await expect(processDialog.getByRole('button', { name: '编辑已生成页面' })).toBeVisible();

@@ -172,7 +172,8 @@ function inspectPageSource(text, expected, engine = {}, { verifyClosedText = fal
     const visible = [...texts, ...tables];
     let closedCheck = {};
     if (verifyClosedText) {
-        const allowed = new Set([expected.title, ...expected.values.map(value => value.text)].map(exactVisibleText).filter(Boolean));
+        const allowed = new Set([expected.title, ...expected.values.map(value => value.text), ...(expected.extraText || [])]
+            .map(exactVisibleText).filter(Boolean));
         const confirmedNodes = groupedAllowed ? confirmedGroupNodes(groupRuns, allowed) : new Set();
         const unexpectedItems = [
             ...fragments.filter(item => !confirmedNodes.has(item.node)).map(item => item.text),
@@ -361,4 +362,4 @@ function retryLegacySource(state, number) {
 }
 
 module.exports = { inspectPageSource, requirePageSource, withFirstPageCheck, resumeFirstPageCheck, recordPageProof, authoringPageGuidance, requireAuthoringPages,
-    recordSourceFailure, legacyPageProgress, retryLegacySource };
+    recordSourceFailure, legacyPageProgress, retryLegacySource, isStructuralSlideToken };

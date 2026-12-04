@@ -104,7 +104,7 @@ test('大纲确认默认单页切换，支持顶部页码胶囊、左右翻页�
             section: '主线',
             slides: [
                 { title: '第一页封面', purpose: '开场', keyPoints: ['要点一'], layoutHint: 'cover' },
-                { title: '第二页议程', purpose: '总览', keyPoints: ['要点二'], layoutHint: 'agenda' },
+                { title: '第二页正文', purpose: '说明现状', keyPoints: ['要点二'], layoutHint: 'design-content' },
                 { title: '第三页结论', purpose: '收口', keyPoints: ['要点三'], layoutHint: 'summary' }
             ]
         }]
@@ -112,7 +112,8 @@ test('大纲确认默认单页切换，支持顶部页码胶囊、左右翻页�
     const creation = api.create(state, {
         requestJson: async () => ({ outline }),
         beginAiRequest: () => new AbortController(), endAiRequest() {}, aiJsonOptions: (body, controller) => ({ body, controller }),
-        isAiAbort: () => false, toast: msg => toasts.push(msg), populateTemplateSelect() {}, templateById: () => ({ version: 1 }),
+        isAiAbort: () => false, toast: msg => toasts.push(msg), populateTemplateSelect() {},
+        templateById: () => ({ version: 1, definition: { layouts: ['cover', 'design-title-content', 'summary'].map(id => ({ id })) } }),
         defaultTemplateId: () => 'executive-clean', getModelId: () => 'model-1', requireModel: () => 'model-1', refreshModels: async () => {},
         generation: { generateSlides: async () => {} }
     });
@@ -125,6 +126,8 @@ test('大纲确认默认单页切换，支持顶部页码胶囊、左右翻页�
     const toggleBtn = all.find(node => node.dataset.outlineViewToggle === 'true');
 
     assert.equal(cards.length, 3);
+    assert.deepEqual(all.filter(node => node.dataset.outlineField === 'layoutHint').map(node => node.value),
+        ['cover', 'design-title-content', 'summary']);
     assert.equal(tabs.length, 3);
     assert.equal(cards[0].classList.contains('is-collapsed-page'), false);
     assert.equal(cards[1].classList.contains('is-collapsed-page'), true);

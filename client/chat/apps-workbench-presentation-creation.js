@@ -73,7 +73,12 @@
             const templateId = byId('presentation-create-template')?.value || helpers.defaultTemplateId();
             const topic = byId('presentation-create-topic')?.value.trim() || '';
             return {
-                productionProfile: window.Pivot.moduleApi('apps.presentations.goals').read('presentation-create'),
+                productionProfile: {
+                    ...window.Pivot.moduleApi('apps.presentations.goals').read('presentation-create'),
+                    colorTone: byId('presentation-create-color-tone')?.value || 'template',
+                    ...(byId('presentation-create-minimum-body-font')?.value
+                        ? { minimumBodyFontPt: Number(byId('presentation-create-minimum-body-font').value) } : {})
+                },
                 topic,
                 title: topic,
                 pageCount: byId('presentation-create-pages')?.value || 8,
@@ -289,7 +294,9 @@
                         option.textContent = item.name || item.id;
                         layout.appendChild(option);
                     });
-                    layout.value = layouts.some(item => item.id === row.slide?.layoutHint) ? row.slide.layoutHint : layouts[0].id;
+                    const fallback = layouts.find(item => index === 1
+                        ? /^(?:design-)?cover$/u.test(item.id) : /^(?:design-)?title-content$/u.test(item.id));
+                    layout.value = layouts.some(item => item.id === row.slide?.layoutHint) ? row.slide.layoutHint : (fallback || layouts[0]).id;
                     layoutLabel.appendChild(layout);
                     topRow.appendChild(layoutLabel);
                 }
@@ -322,6 +329,22 @@
                 keyPoints.placeholder = '每行一个关键要点';
                 pointsBox.appendChild(keyPoints);
                 card.appendChild(pointsBox);
+                if (review.intelligent) {
+                    const notesPanel = createNode('details', 'presentation-outline-review-field');
+                    notesPanel.appendChild(createNode('summary', 'presentation-outline-review-field-label', '逐页讲稿'));
+                    const notes = createNode('textarea', 'form-input');
+                    notes.rows = 3;
+                    notes.maxLength = 600;
+                    notes.value = row.slide.speakerNotes || '';
+                    notes.placeholder = '讲解衔接与提示（可选）。留空时使用已确认的要点生成备注。';
+                    notes.dataset.outlineSectionIndex = String(row.sectionIndex);
+                    notes.dataset.outlineSlideIndex = String(row.slideIndex);
+                    notes.dataset.outlineField = 'speakerNotes';
+                    notes.setAttribute('aria-label', `第 ${index} 页讲稿`);
+                    notesPanel.appendChild(notes);
+                    card.appendChild(notesPanel);
+                }
+                if (review.intelligent && review.request.materials?.length) card.appendChild(production.chartEditor(row.slide.chart, review.request.materials));
 
                 if (!layouts.length && row.slide?.layoutHint) {
                     card.appendChild(createNode('small', 'presentation-outline-review-layout', `建议版式：${row.slide.layoutHint}`));
@@ -411,6 +434,13 @@
                     slide.keyPoints = points;
                 } else slide[input.dataset.outlineField] = input.value.trim();
             }
+            if (review.intelligent && pagerUi?.cards.length === rows.length) {
+                rows.forEach(({ slide }, index) => {
+                    const chart = production.readChart(pagerUi.cards[index]);
+                    if (chart) slide.chart = chart;
+                    else if (pagerUi.cards[index].querySelector('[data-outline-chart]')) delete slide.chart;
+                });
+            }
             const invalidIdx = rows.findIndex(item => !String(item.slide?.title || '').trim());
             if (invalidIdx >= 0) {
                 selectReviewPage(invalidIdx, { focusTitle: true });
@@ -496,8 +526,12 @@
             const index = issue.pageId ? rows.findIndex(({ slide }) => slide.id === issue.pageId) : issue.page - 1;
             if (issue.page && index < 0) { helpers.toast('该页已移除，请重新核对。', 'info'); return; }
             if (issue.page) selectReviewPage(index);
-            const field = issue.field.startsWith('point-') ? 'keyPoints' : issue.field === 'visual' ? 'layoutHint' : 'title';
-            const input = issue.page ? pagerUi?.cards[index]?.querySelector(`[data-outline-field="${field}"]`) : byId('presentation-outline-title');
+            const field = issue.field.startsWith('point-') ? 'keyPoints'
+                : issue.field === 'notes' ? 'speakerNotes' : issue.field === 'visual' ? 'layoutHint' : 'title';
+            const selector = issue.field === 'visual' && issue.text === '图表数据' ? '[data-outline-chart="rows"]' : `[data-outline-field="${field}"]`;
+            const input = issue.page ? pagerUi?.cards[index]?.querySelector(selector) : byId('presentation-outline-title');
+            const details = input?.closest('details');
+            if (details) details.open = true;
             input?.scrollIntoView?.({ block: 'center' });
             input?.focus();
             if (!input?.setSelectionRange) return;
@@ -647,17 +681,10 @@
             const current = review, controller = helpers.beginAiRequest();
             const restoreButton = setBusy(byId('presentation-outline-fallback-btn'), '正在准备初稿…');
             try {
-                if (current.availableMaterials) {
-                    const result = await production.editableDraft(current.approved, controller.signal);
-                    if (controller.signal.aborted || review !== current) return;
-                    await helpers.generation.openDraft(result.draftId);
-                    helpers.toast(result.warnings[0] || '演示初稿已生成并保存。', result.warnings.length ? 'warning' : 'success');
-                    return;
-                }
-                const { plan, outline } = await production.read(current.approved.id, controller.signal);
+                const result = await production.editableDraft(current.approved, controller.signal);
                 if (controller.signal.aborted || review !== current) return;
-                state.pendingCreate = { ...current.request, title: plan.title, materials: plan.materials, draftFirst: false };
-                await helpers.generation.generateSlides(outline, { button: byId('presentation-outline-fallback-btn'), controller, isCurrent: () => review === current });
+                await helpers.generation.openDraft(result.draftId);
+                helpers.toast(result.warnings[0] || '演示初稿已生成并保存。', result.warnings.length ? 'warning' : 'success');
             } finally {
                 helpers.endAiRequest(controller);
                 restoreButton();
@@ -671,7 +698,8 @@
                 if (controller.signal.aborted || !intelligent) return;
                 const outline = { title: plan.originalTitle, slides: plan.pages.map(page => ({
                     id: page.id, title: page.originalTitle, purpose: page.purpose, keyPoints: page.originalPoints,
-                    layoutHint: page.layoutHint, sourceRefs: page.sourceRefs
+                    layoutHint: page.layoutHint, sourceRefs: page.sourceRefs, speakerNotes: page.originalSpeakerNotes || page.speakerNotes,
+                    ...(page.proposedChart || page.chart ? { chart: page.proposedChart || page.chart } : {})
                 })) };
                 const request = { title: plan.title, topic: plan.topic, templateId: plan.standardTemplateId || helpers.defaultTemplateId(),
                     templateVersion: helpers.templateById(plan.standardTemplateId)?.version, model: plan.modelId, materials: plan.materials,
