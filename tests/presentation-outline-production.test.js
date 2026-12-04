@@ -1559,6 +1559,42 @@ test('全面质量优化：多行tspan抬字号自动重折行、单页构图预
     assert.throws(() => retryOutlinePage(completedState, 1), { code: 'PPT_MASTER_OUTLINE_PAGE_RETRY_UNAVAILABLE' });
 });
 
+test('已确认大纲生成可编辑初稿时保留每页逐页叙事 intent（职责与阶段），避免编辑页读取 slides[0].intent 为 undefined', async () => {
+    const { createAvailableMaterialsDraft } = require('../server/services/presentations/master/available-outline-rewrite');
+    const { getBuiltInTemplate } = require('../server/services/presentations/presentation-templates');
+    const editorialTemplate = getBuiltInTemplate('executive-clean');
+    const resolvedTemplate = { id: editorialTemplate.id, version: editorialTemplate.version, definition: editorialTemplate };
+    const plan = {
+        id: 'plan_intent_test',
+        title: '无独立引擎时继续制作',
+        standardTemplateId: 'executive-clean',
+        materials: [{ id: 'source_1', title: '材料一', type: '用户输入', locator: '正文', text: '本阶段围绕流程在线化与标准协同展开说明。' }],
+        productionProfile: { audience: '管理层', purpose: '说明在线化进展', consumptionMode: 'presentation', targetDurationSeconds: 600, minimumBodyFontPt: 18 },
+        pages: [
+            { id: 'page_1', title: '无独立引擎时继续制作', purpose: '开场明确汇报主题', points: ['流程在线化与标准协同'], sourceRefs: ['source_1'], layoutHint: 'cover' },
+            { id: 'page_2', title: '核心进展概览', purpose: '拆解主要业务模块', points: ['围绕流程在线化展开说明'], sourceRefs: ['source_1'], layoutHint: 'title-content' },
+            { id: 'page_3', title: '后续推进建议', purpose: '收束并明确下一步', points: ['持续推进标准协同'], sourceRefs: ['source_1'], layoutHint: 'summary' }
+        ]
+    };
+    let savedPayload = null;
+    const result = await createAvailableMaterialsDraft({ id: 1 }, plan, {
+        presentationService: {
+            resolveTemplateForUser: async () => resolvedTemplate,
+            createPresentation: async (_user, payload) => {
+                savedPayload = payload;
+                return { id: 'draft_intent_1', ...payload };
+            }
+        }
+    });
+    assert.equal(result.draftId, 'draft_intent_1');
+    assert.equal(savedPayload.content.slides.length, 3);
+    assert.deepEqual(savedPayload.content.slides.map(slide => slide.intent), [
+        { purpose: '开场明确汇报主题', takeaway: '', stage: 'opening', relation: 'none', bridgeToNext: '', durationSeconds: 0 },
+        { purpose: '拆解主要业务模块', takeaway: '', stage: 'content', relation: 'none', bridgeToNext: '', durationSeconds: 0 },
+        { purpose: '收束并明确下一步', takeaway: '', stage: 'closing', relation: 'none', bridgeToNext: '', durationSeconds: 0 }
+    ]);
+});
+
 const engineImage = process.env.PIVOT_TEST_OUTLINE_ENGINE_IMAGE;
 test('独立执行器完成模板制作并返回 PPTX 回读核验', { skip: !engineImage, timeout: 480000 }, async t => {
     const client = require('../server/services/presentations/master/service-client');

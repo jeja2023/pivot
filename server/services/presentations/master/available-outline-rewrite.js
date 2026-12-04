@@ -321,18 +321,21 @@ function prepareAvailableOutlineRewrite(body) {
     return { needed: targets.length > 0, apply, generate };
 }
 
-async function createAvailableMaterialsDraft(user, plan) {
+async function createAvailableMaterialsDraft(user, plan, deps = {}) {
     assertApprovedOutlineEvidence(plan);
-    const { createPresentation, resolveTemplateForUser } = require('../presentation-service');
+    const service = deps.presentationService || require('../presentation-service');
+    const { createPresentation, resolveTemplateForUser } = service;
     const { compileDesignPlan } = require('../presentation-design-compiler');
     let template = plan.standardTemplateId && await resolveTemplateForUser(user, plan.standardTemplateId);
     const outline = standardOutline(plan);
     const title = plan.title + '-初稿';
     const { outlineNotes } = require('./outline-notes');
-    const slides = outline.slides.map(({ title, keyPoints: points, sourceRefs }, index) => {
+    const slides = outline.slides.map(({ title, keyPoints: points, sourceRefs, purpose }, index) => {
         const page = plan.pages[index], chart = page.chart;
+        const stage = index === 0 ? 'opening' : index === outline.slides.length - 1 ? 'closing' : 'content';
         return { title, points, sourceRefs: [...new Set([...sourceRefs, ...(chart ? [chart.sourceId] : [])])],
             layout: chart ? 'chart' : points.length ? 'title-content' : 'cover', speakerNotes: outlineNotes(plan, page),
+            intent: { purpose: String(purpose || page.purpose || '').trim().slice(0, 600), takeaway: '', stage, relation: 'none', bridgeToNext: '', durationSeconds: 0 },
             ...(chart ? { chart: { type: chart.type === 'column' ? 'bar' : chart.type,
                 columns: ['类别', chart.measure + '（' + chart.unit + '）'], rows: chart.rows.map(row => [row.label, Number(row.value)]) } } : {}) };
     });

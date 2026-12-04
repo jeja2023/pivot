@@ -65,7 +65,7 @@ test('独立PPT服务停机时标准AI创建、编辑与PPTX导出继续工作',
     expect(document.title).toContain('初稿');
     expect(document.content.metadata.planApproval).toMatchObject({ status: 'approved', approvalMethod: 'interactive_outline_review' });
     await page.locator('[data-presentation-panel="story"]').click(); await page.locator('#presentation-story-takeaway').fill('服务离线后的标准编辑'); await page.locator('#presentation-story-save').click();
-    await expect.poll(async () => (await (await page.request.get('/api/apps/presentations/' + document.id)).json()).presentation.content.slides[0].intent.takeaway).toBe('服务离线后的标准编辑');
+    await expect.poll(async () => (await (await page.request.get('/api/apps/presentations/' + document.id)).json()).presentation.content.slides[0]?.intent?.takeaway).toBe('服务离线后的标准编辑');
     const response = await page.request.post('/api/apps/presentations/' + document.id + '/export', { headers: await csrf(), data: { format: 'pptx' } });
     expect(response.ok(), await response.text()).toBeTruthy();
     const rendition = (await response.json()).rendition;
