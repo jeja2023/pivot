@@ -286,15 +286,14 @@ async function indexKnowledgeGraphForChunks({ userId, docId, chunks, deps = {} }
 }
 
 async function clearKnowledgeGraphForDocument(docId, deps = {}) {
-    const q = deps.query || query;
-    const exec = deps.execute || execute;
+    const q = deps.query || query, exec = deps.execute || execute;
     await invalidateKnowledgeGraphSources({ docId, reason: 'source_rebuilt' }, deps);
-    const chunkRows = await q('SELECT id FROM knowledge_chunks WHERE doc_id = ?', [docId]);
-    const chunkIds = (chunkRows || []).map(row => row.id);
-    if (chunkIds.length === 0) return;
-    const placeholders = chunkIds.map(() => '?').join(',');
-    await exec(`DELETE FROM knowledge_relations WHERE source_chunk_id IN (${placeholders})`, chunkIds);
-    await exec(`DELETE FROM knowledge_entity_mentions WHERE chunk_id IN (${placeholders})`, chunkIds);
+    const chunkIds = ((await q('SELECT id FROM knowledge_chunks WHERE doc_id = ?', [docId])) || []).map(row => row.id);
+    for (let index = 0; index < chunkIds.length; index += 200) {
+        const batch = chunkIds.slice(index, index + 200), placeholders = batch.map(() => '?').join(',');
+        await exec(`DELETE FROM knowledge_relations WHERE source_chunk_id IN (${placeholders})`, batch);
+        await exec(`DELETE FROM knowledge_entity_mentions WHERE chunk_id IN (${placeholders})`, batch);
+    }
 }
 
 async function refreshGraphEntityEvidenceForDocument(docId, deps = {}) {

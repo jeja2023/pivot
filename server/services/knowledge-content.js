@@ -578,7 +578,7 @@ async function publishLegacyDocumentProjection({ legacyDocId, userId, indexStatu
         };
         if (typeof enqueueLifecycle === 'function') await enqueueLifecycle(trx, projection);
         return projection;
-    });
+    }, { statementTimeoutMs: 120_000 });
 }
 
 async function getProductDocumentForUser(documentId, user) {

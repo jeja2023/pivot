@@ -1,3 +1,13 @@
+## [v0.7.218] - 2026-12-04
+
+### 知识库索引超时修复、补索引迁移与 PPT 初稿叙事保留
+
+- 修复生产知识库大文档持久化索引触发 20 秒 `statement_timeout` 导致任务重试耗尽失败的根因：`transaction` 新增 `SET LOCAL statement_timeout` 事务级选项；`swapKnowledgeIndexStage`、`discardKnowledgeIndexStage` 与 `clearKnowledgeGraphForDocument` 改为按 `200` 条分批删除/迁移分块与图谱关联，并为切换与投影事务提供 `120s` 事务级超时保护。
+- 新增迁移 `202612040001_knowledge_index_swap_indexes`，为 `knowledge_relations(source_doc_id)`、`knowledge_entities(source_doc_id)`、`knowledge_citations(version_id)`、`knowledge_entity_mentions(entity_id, source_state)` 补齐索引，消除大表全表扫描；索引失败日志新增 `phase` 阶段定位并隔离暂存清理异常。
+- 修复 PPT 已确认大纲经 `createAvailableMaterialsDraft` 生成可编辑初稿时丢失逐页 `intent`（`purpose` 与 `stage`）的问题，并加固离线回退 E2E 轮询断言。
+
+知识库索引切换与迁移专项测试（4/4）及 PPT 大纲制稿/客户端测试（28 通过，2 跳过）、ESLint、新增 raw SQL 检查与全部治理/规范门禁通过；生产规模 PostgreSQL 建索引与大文档重建待部署后复验。 [v0.7.218 发布说明](docs/releases/v0.7.218-知识库索引超时修复、补索引迁移与PPT初稿叙事保留.md)
+
 ## [v0.7.217] - 2026-12-04
 
 ### PPT 编辑器文字堆叠截断修复与演示模式渲染对齐

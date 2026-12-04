@@ -405,6 +405,7 @@ function createKnowledgeIngestionWorker({
                 err: error?.message,
                 jobId: job.id,
                 docId: job.docId,
+                phase: error?.indexPhase || '',
                 status: failure.status,
                 retryAt: failure.retryAt
             }, '知识库持久化索引任务执行失败');

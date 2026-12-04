@@ -203,6 +203,19 @@ async function acquirePgClientWithin(pool, timeoutMs) {
     }
 }
 
+function normalizeStatementTimeoutMs(timeoutMs) {
+    const parsedTimeout = Number.parseInt(timeoutMs, 10);
+    return Number.isSafeInteger(parsedTimeout) && parsedTimeout > 0
+        ? Math.min(parsedTimeout, 600_000)
+        : 0;
+}
+
+async function applyLocalStatementTimeout(client, safeTimeout) {
+    if (safeTimeout <= 0) return;
+    // safeTimeout 已归一化为有界正整数，SET LOCAL 仅作用于当前事务，归还连接后不会污染连接池。
+    await client.query(`SET LOCAL statement_timeout = ${safeTimeout}`);
+}
+
 /**
  * Execute one read query with a transaction-local PostgreSQL statement limit.
  *
@@ -213,10 +226,7 @@ async function acquirePgClientWithin(pool, timeoutMs) {
  * request after the client is released.
  */
 async function queryWithStatementTimeout(sql, params = [], timeoutMs = 0) {
-    const parsedTimeout = Number.parseInt(timeoutMs, 10);
-    const safeTimeout = Number.isSafeInteger(parsedTimeout) && parsedTimeout > 0
-        ? Math.min(parsedTimeout, 600_000)
-        : 0;
+    const safeTimeout = normalizeStatementTimeoutMs(timeoutMs);
     if (!safeTimeout) return await query(sql, params);
     if (getScopedSession()) throw new Error('持锁任务不支持独立超时查询。');
 
@@ -230,9 +240,7 @@ async function queryWithStatementTimeout(sql, params = [], timeoutMs = 0) {
     try {
         await client.query('BEGIN');
         transactionOpen = true;
-        // safeTimeout is normalized as an integer above, so this command does
-        // not interpolate user-controlled SQL.
-        await client.query(`SET LOCAL statement_timeout = ${safeTimeout}`);
+        await applyLocalStatementTimeout(client, safeTimeout);
         const result = await client.query(getPostgresSql(sql), params);
         await client.query('COMMIT');
         transactionOpen = false;
@@ -285,10 +293,12 @@ async function execute(sql, params = []) {
 /**
  * 事务执行
  * @param {(trx: {query, queryOne, execute}) => Promise<any>} fn
+ * @param {{ statementTimeoutMs?: number }} [options] 事务级选项（可覆盖当前事务 statement_timeout）
  * @returns {Promise<any>}
  */
-async function transaction(fn) {
+async function transaction(fn, options = {}) {
     if (getScopedSession()) throw new Error('持锁任务不支持独立数据库事务。');
+    const safeTimeout = normalizeStatementTimeoutMs(options?.statementTimeoutMs);
     const client = await getPgPool().connect();
     let releaseError = null;
     let committed = false, securityChanged = false, securityActorSet = false;
@@ -305,6 +315,7 @@ async function transaction(fn) {
     client.on('error', connectionError);
     try {
         await client.query('BEGIN');
+        await applyLocalStatementTimeout(client, safeTimeout);
         const trx = {
             query: async (sql, params = []) => {
                 await markSecurityWrite(sql);

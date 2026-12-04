@@ -502,6 +502,7 @@ async function processKnowledgeDocument({ docId, userId, user = null, force = fa
     const stageId = Number(stage?.id || 0);
     if (!stageId) throw new Error('无法创建知识库索引暂存记录');
     const keepOldIndex = doc.status === 'ready' && Number(doc.chunk_count || 0) > 0;
+    let indexPhase = 'extract';
     try {
         let extractionCoverage = null;
         const cachedOcrPages = await knowledgeOcrPages.loadPages(normalizedDocId, userId, sourceHash);
@@ -516,6 +517,7 @@ async function processKnowledgeDocument({ docId, userId, user = null, force = fa
             onCoverage: result => { extractionCoverage = result; }
         });
         if (!text.trim()) throw new Error('文档没有可索引的正文，请检查解析或 OCR 服务。');
+        indexPhase = 'chunk_index';
         const chunkCount = await indexDocumentChunks(stageId, text, {
             userId,
             user,
@@ -537,11 +539,11 @@ async function processKnowledgeDocument({ docId, userId, user = null, force = fa
         const indexStatus = missingEmbeddings > 0 ? 'lexical_ready' : 'ready';
         const coverageWarning = extractionCoverage?.complete === false
             ? `正文未完整索引：已处理 ${extractionCoverage.processedPages ?? '-'} / ${extractionCoverage.sourcePageCount ?? '-'} 页，未处理页 ${extractionCoverage.omittedPages.join(',') || '无'}，失败页 ${extractionCoverage.failedPages.join(',') || '无'}${extractionCoverage.truncated ? '，正文超过字符上限' : ''}` : '';
+        indexPhase = 'stage_swap';
         await swapKnowledgeIndexStage({ docId: normalizedDocId, stageId, userId, chunkCount, sourceHash, indexStatus, coverageWarning, extractionCoverage, indexFingerprint, lease });
         await knowledgeOcrPages.clearOtherVersions(normalizedDocId, userId, sourceHash).catch(error => logger.warn({ err: error.message, docId: normalizedDocId }, '清理旧版 OCR 页面失败'));
-        await refreshGraphEntityEvidenceForDocument(normalizedDocId).catch(error => {
-            logger.warn({ err: error.message, docId: normalizedDocId }, '知识图谱实体证据计数刷新失败');
-        });
+        await refreshGraphEntityEvidenceForDocument(normalizedDocId).catch(error => logger.warn({ err: error.message, docId: normalizedDocId }, '知识图谱实体证据计数刷新失败'));
+        indexPhase = 'projection';
         const projection = await publishLegacyDocumentProjection({
             legacyDocId: normalizedDocId,
             userId,
@@ -567,7 +569,8 @@ async function processKnowledgeDocument({ docId, userId, user = null, force = fa
             projection
         };
     } catch (e) {
-        await discardKnowledgeIndexStage(stageId);
+        if (e && typeof e === 'object' && !e.indexPhase) e.indexPhase = indexPhase;
+        await discardKnowledgeIndexStage(stageId).catch(cleanupError => logger.warn({ err: cleanupError.message, docId: normalizedDocId, stageId }, '清理知识库索引暂存记录失败'));
         if (e.code !== 'KNOWLEDGE_JOB_LEASE_LOST' && keepOldIndex) await markKnowledgeDocumentRebuildError({ docId: normalizedDocId, userId, error: e, lease });
         else if (e.code !== 'KNOWLEDGE_JOB_LEASE_LOST') await markKnowledgeDocumentError({ docId: normalizedDocId, userId, error: e, lease });
         throw e;

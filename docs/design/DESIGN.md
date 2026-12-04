@@ -4,9 +4,10 @@
 
 - Status: Active
 - Last refreshed: 2026-12-04
-- Release baseline: v0.7.217（源码，制品以各自构建版本为准）
+- Release baseline: v0.7.218（源码，制品以各自构建版本为准）
 - Primary product surfaces: 会话、应用、任务、自动化、知识库、工具库、设置、项目空间、桌面客户端
 - Evidence reviewed:
+  - 知识库持久化索引链路增加事务级 `SET LOCAL statement_timeout` 隔离、分块与图谱 200 条分批切换/清理及失败阶段日志定位，新增补索引迁移 `202612040001_knowledge_index_swap_indexes` 消除 `knowledge_relations`/`knowledge_entities`/`knowledge_citations`/`knowledge_entity_mentions` 大表全表扫描；PPT 已确认大纲生成可编辑初稿同步保留逐页叙事 `intent`。 [v0.7.218 发布说明](../releases/v0.7.218-知识库索引超时修复、补索引迁移与PPT初稿叙事保留.md)
   - PPT 标准工作台修复双栏重排多段正文全部堆入左栏与等分压扁问题，改为均衡分栏并按文本行数权重分配高度；编辑画布渲染后新增 `fitStageText` 无损防溢出适配，演示模式由固定 `0.55` 字体缩放改为按画布实测宽度等比缩放并补齐 `fitPresenterTextNodes`，移除 `.presentation-canvas-text` 的 `text-wrap: pretty`，对齐编辑与演示阅读比例。 [v0.7.217 发布说明](../releases/v0.7.217-PPT编辑器文字堆叠截断修复与演示模式渲染对齐.md)
   - 「智能制作 PPT」打通 AI 精排与可读性/锁定色板门禁闭环（含主色/强调色对比度校验、滤镜/外层多卡剥离、多行 `<tspan>` 自动重折行、单页构图预检、终稿 1 轮自动重排、2 页有界并发预取与精简 `designSpec`）；「确认演示大纲」配置栏扩展为 2×2 网格支持直接切换配色明暗与最小字号，进度面板展示视觉系统 8 色色卡并支持对已完成任务的保底页发起单页重新 AI 精排；标准 AI 制作与可编辑初稿全面适配深色图表、表格、导出页脚与自定义最小字号。 [v0.7.216 发布说明](../releases/v0.7.216-PPT智能精排可读性闭环、深色渲染与单页重排优化.md)
   - 「智能制作 PPT」大纲沿用确认流程。确认前核对事实语境和图表来源，冻结风格、配色和正文字号，交付前核对最终文件的逐页构图与渲染。重复构图和字号问题可定位到页，已有工作台继续用于编辑和回看。 [v0.7.215 发布说明](../releases/v0.7.215-PPT证据语境与成稿视觉复核.md)
