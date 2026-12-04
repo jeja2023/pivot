@@ -7,9 +7,13 @@ const { confirmedWrite } = require('./observations');
 const categories = [
     [/data-pptx-bounds overlaps/i, '页面对象区域重叠'],
     [/without explicit data-pptx-bounds/i, '页面模块缺少边界声明'],
+    [/with data-pptx-role requires a stable id|semantic markers require unique ids/i, '装饰或结构元素缺少唯一标识'],
     [/typography-size recurrence|undeclared font-size/i, '重复使用了规范未声明的字号'],
     [/zero intrinsic|non-degenerate path/i, '渐变路径的可见宽度或高度为零'],
+    [/exceeds .*root viewBox|exceeds canvas viewBox/i, '文字或模块超出画布边界'],
     [/exceeds .*data-pptx-bounds/i, '文字超出页面模块边界'],
+    [/nested <tspan> with/i, '嵌套文本分段包含不支持的换行坐标'],
+    [/unsupported inline style property|forbidden <style>|forbidden class attribute/i, '使用了受限的 SVG 样式属性'],
     [/not well-formed|parse error|invalid XML/i, 'SVG 格式无效']
 ];
 

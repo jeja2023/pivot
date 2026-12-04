@@ -18,7 +18,9 @@ const { RUN_LEVEL_MODEL_ERRORS, MODEL_FAILURE_CODES, planOutlineVisualSystem, au
 const { requiresOutlineReconfirmation } = require('./outline-plans');
 
 const ATTEMPTS_PER_RUN = 3;
+const AI_WINDOW_ATTEMPTS = 4;
 const MAX_ATTEMPTS = ATTEMPTS_PER_RUN * 2;
+const MAX_AI_ATTEMPTS = AI_WINDOW_ATTEMPTS * 2;
 const temporaryServiceErrors = new Set(['PPT_SERVICE_TIMEOUT', 'PPT_SERVICE_UNAVAILABLE', 'PPT_SERVICE_BUSY']);
 
 function pageContract(page, project, outline, templateSpec) {
@@ -121,7 +123,9 @@ async function driveOutline(user, id, state, hooks, deps = {}) {
                 project, summary: outline.title, pages,
                 templateUse: { id: state.templateSpec.id, digest: state.templateSpec.digest }
             });
-            production.pages = pages.map(contract => ({ contract, status: 'pending', attempts: 0, retryUntil: ATTEMPTS_PER_RUN, failures: [] }));
+            const initialWindow = useAi ? AI_WINDOW_ATTEMPTS : ATTEMPTS_PER_RUN;
+            production.aiWindow = useAi;
+            production.pages = pages.map(contract => ({ contract, status: 'pending', attempts: 0, retryUntil: initialWindow, failures: [] }));
             production.projectReady = true;
             markMilestone(state, 'firstPlan');
             await report('authoring', visualSystem ? `全稿视觉系统「${visualSystem.themeName}」已就绪，正在逐页精排。` : '项目规范已通过校验，正在制作页面。');
@@ -134,17 +138,18 @@ async function driveOutline(user, id, state, hooks, deps = {}) {
     }
     const project = state.managedProject;
     const renderer = await (deps.createPageRenderer || createPageRenderer)(production.design);
+    const activeWindow = production.aiWindow ? AI_WINDOW_ATTEMPTS : ATTEMPTS_PER_RUN;
     let aiSuccessCount = production.pages.filter(item => item.status === 'passed' && item.renderMode === 'ai').length;
     let aiDisabledForRun = false, aiDisableReason = '';
     for (const page of production.pages) {
         if (page.status === 'passed') continue;
         const { contract } = page;
-        const windowStart = Math.max(0, page.retryUntil - ATTEMPTS_PER_RUN);
+        const windowStart = Math.max(0, page.retryUntil - activeWindow);
         let retryFeedback = null, forceFallbackForPage = false, lastAiFailure = '';
         while (page.attempts < page.retryUntil) {
             const attemptInWindow = Math.max(0, page.attempts - windowStart);
-            const tryingAi = useAi && !aiDisabledForRun && !forceFallbackForPage && attemptInWindow < ATTEMPTS_PER_RUN - 1;
-            const variant = tryingAi ? 0 : Math.min(ATTEMPTS_PER_RUN - 1, Math.max(0, useAi ? attemptInWindow - (ATTEMPTS_PER_RUN - 1) : page.attempts % ATTEMPTS_PER_RUN));
+            const tryingAi = useAi && !aiDisabledForRun && !forceFallbackForPage && attemptInWindow < activeWindow - 1;
+            const variant = tryingAi ? 0 : Math.min(ATTEMPTS_PER_RUN - 1, Math.max(0, useAi ? attemptInWindow - (activeWindow - 1) : page.attempts % ATTEMPTS_PER_RUN));
             const attempt = page.attempts + 1;
             page.attempts = attempt;
             page.status = 'checking';
@@ -169,14 +174,20 @@ async function driveOutline(user, id, state, hooks, deps = {}) {
                 const knownFailure = page.failures.find(item => item.digest === digest && item.run === page.retryUntil);
                 if (knownFailure) {
                     page.status = 'needs_attention';
-                    if (tryingAi) forceFallbackForPage = true;
+                    if (tryingAi) {
+                        lastAiFailure = knownFailure.message;
+                        retryFeedback = { ...retryFeedback, previousError: knownFailure.message, repeatedCandidate: true };
+                    }
                     await report('authoring', `已保存第 ${contract.page} 页的相同失败记录。`);
                     continue;
                 }
                 page.candidateDigest = digest;
                 const started = Date.now();
                 try {
-                    diff = inspectPageSource(svg, contract, health, { verifyClosedText: tryingAi && outline.availableMaterials === true });
+                    diff = inspectPageSource(svg, contract, health, {
+                        verifyClosedText: tryingAi && outline.availableMaterials === true,
+                        totalPages: outline.pages.length
+                    });
                 }
                 catch (_) { throw runtime.error('页面 SVG 格式无效。', 'PPT_MASTER_OUTLINE_SOURCE_XML', 422); }
                 actual = diff.actual;
@@ -228,7 +239,10 @@ async function driveOutline(user, id, state, hooks, deps = {}) {
                 }
                 if (tryingAi) {
                     lastAiFailure = failure.expose ? failure.message : '模型精排未通过校验。';
-                    if (MODEL_FAILURE_CODES.has(failure.code)) {
+                    const timedOut = failure.code === 'PPT_MASTER_MODEL_TIMEOUT';
+                    const canRetryTimeout = timedOut && attemptInWindow < activeWindow - 2
+                        && !page.failures.some(item => item.run === page.retryUntil && item.code === failure.code);
+                    if (MODEL_FAILURE_CODES.has(failure.code) && !canRetryTimeout) {
                         // 若尚无任何页面通过 AI 精排，说明所选模型服务本身不可用或已熔断：
                         // 必须直接中断并明确提示用户切换模型，严禁静默生成整份低配保底稿假装完成。
                         if (aiSuccessCount === 0) {
@@ -254,7 +268,13 @@ async function driveOutline(user, id, state, hooks, deps = {}) {
                             previousError: lastAiFailure,
                             missingTitle: diff?.missingTitle === true,
                             missingPoints: (diff?.missingValues || []).map(index => ({ index, text: contract.values[index - 1]?.text || '' })),
-                            ...(diff?.unexpectedText ? { unexpectedText: true, actualTexts: diff.actual || [] } : {}),
+                            ...(diff?.unexpectedText ? {
+                                unexpectedText: true,
+                                unexpectedItems: diff.unexpectedItems || [],
+                                actualTexts: diff.actual || []
+                            } : {}),
+                            ...(retryFeedback?.truncated || failure.code === 'PPT_MASTER_OUTLINE_AI_SVG_TRUNCATED' ? { truncated: true } : {}),
+                            ...(retryFeedback?.timedOut || timedOut ? { timedOut: true } : {}),
                             svgDiagnostics: failure.svgDiagnostics || ''
                         };
                     }
@@ -323,17 +343,20 @@ async function driveOutline(user, id, state, hooks, deps = {}) {
 }
 
 function retryOutlinePage(state, pageNumber) {
+    const step = state.outlineProduction?.aiWindow ? AI_WINDOW_ATTEMPTS : ATTEMPTS_PER_RUN;
+    const cap = state.outlineProduction?.aiWindow ? MAX_AI_ATTEMPTS : MAX_ATTEMPTS;
     const page = state.outlineProduction?.pages.find(item => item.contract.page === pageNumber);
-    if (!page || page.status !== 'needs_attention' || page.attempts >= MAX_ATTEMPTS || page.attempts < page.retryUntil) {
+    if (!page || page.status !== 'needs_attention' || page.attempts >= cap || page.attempts < page.retryUntil) {
         throw runtime.error('本页当前无法重试，请检查任务状态或调整大纲后重新制作。', 'PPT_MASTER_OUTLINE_PAGE_RETRY_UNAVAILABLE', 409);
     }
-    page.retryUntil = Math.min(MAX_ATTEMPTS, page.attempts + ATTEMPTS_PER_RUN);
+    page.retryUntil = Math.min(cap, page.attempts + step);
     page.status = 'pending';
     page.serviceFailures = 0;
 }
 
 function outlineProgress(state) {
     if (!state?.outline) return undefined;
+    const cap = state.outlineProduction?.aiWindow ? MAX_AI_ATTEMPTS : MAX_ATTEMPTS;
     const pages = state.outlineProduction?.pages || [];
     return state.outline.pages.map(page => {
         const current = pages[page.page - 1];
@@ -344,10 +367,24 @@ function outlineProgress(state) {
             ...(current?.fallbackReason ? { fallbackReason: current.fallbackReason } : {}),
             checkedAt: current?.checkedAt, checkMs: current?.checkMs,
             failures: current?.failures || [], canRetry: current?.status === 'needs_attention'
-                && current.attempts >= current.retryUntil && current.attempts < MAX_ATTEMPTS,
+                && current.attempts >= current.retryUntil && current.attempts < cap,
             evidenceIssues: state.outline.issues.filter(issue => issue.page === page.page)
         };
     });
 }
 
-module.exports = { driveOutline, outlineProgress, retryOutlinePage };
+function outlineCompletionMessage(state) {
+    const pages = (state.outlineProduction?.pages || []).filter(item => item.status === 'passed');
+    const aiCount = pages.filter(item => item.renderMode === 'ai').length;
+    const fallback = pages.filter(item => item.renderMode === 'fallback').map(item => item.contract.page);
+    const summary = [
+        aiCount > 0 && (fallback.length ? aiCount + ' 页完成 AI 模板精排。' : '全部 ' + aiCount + ' 页完成 AI 模板精排。'),
+        fallback.length > 0 && (fallback.length + ' 页使用保底版式（第 ' + fallback.join('、') + ' 页）。')
+    ].filter(Boolean).join('');
+    const description = state.request.draftFirst ? '待核对初稿已生成。' : '制作完成。';
+    const detail = state.request.draftFirst ? '可在逐页检查中查看待核对事项和版式结果。'
+        : fallback.length ? '可在逐页检查中查看切换原因。' : '可下载原生 PPTX 和项目源包。';
+    return description + summary + detail;
+}
+
+module.exports = { driveOutline, outlineProgress, retryOutlinePage, outlineCompletionMessage };

@@ -78,19 +78,40 @@ function hidden(node) {
         || /(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*(?:hidden|collapse)|opacity\s*:\s*(?:0+(?:\.0+)?|\.0+)%?)\s*(?:;|$)/i.test(style);
 }
 
-function appendGroupTitles(groupTitles, parts) {
+function appendGroupTitles(groupTitles, parts, groupRuns = null) {
     let current = [];
-    for (const part of [...parts, '']) {
-        if (!part || /[\d.,+±−负-]$/u.test(compact(current.at(-1) || '')) && /^[\d.,%]/u.test(compact(part))) {
-            if (current.length > 1) groupTitles.push(current.join(' '));
+    for (const part of [...parts, null]) {
+        if (!part?.text || /[\d.,+±−负-]$/u.test(compact(current.at(-1)?.text || '')) && /^[\d.,%]/u.test(compact(part.text))) {
+            if (current.length > 1) {
+                groupTitles.push(current.map(item => item.text).join(' '));
+                if (groupRuns) groupRuns.push([...current]);
+            }
             current = [];
         }
         if (part) current.push(part);
     }
 }
 
+function isStructuralSlideToken(rawValue, { page = 0, totalPages = 0 } = {}) {
+    const value = exactVisibleText(rawValue);
+    if (!value) return true;
+    if (/^[→←↑↓↗↘•·◆◇▸▹►✦✧/|—–-]+$/u.test(value)) return true;
+    if (/^(?:#?(?:0?[1-9]|[12]\d|30)|[①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮⑯⑰⑱⑲⑳]|(?:STEP|PART|PHASE|STAGE|NO\.?)(?:0?[1-9]|[12]\d|30))$/iu.test(value)) {
+        return true;
+    }
+    if (Number.isInteger(page) && page > 0) {
+        const single = /^(?:P|PAGE)?0?(\d{1,2})$/iu.exec(value);
+        if (single && Number(single[1]) === page) return true;
+        const ratio = /^0?(\d{1,2})\/0?(\d{1,2})$/u.exec(value);
+        if (ratio && Number(ratio[1]) === page && (totalPages > 0 ? Number(ratio[2]) === totalPages : Number(ratio[2]) >= page && Number(ratio[2]) <= 50)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 function visibleText(root, allowGroupTitles) {
-    const fragments = [], tables = [], groupTitles = [];
+    const fragments = [], tables = [], groupTitles = [], groupRuns = [];
     function collectSvgFragments(node, inText = false) {
         if (node.nodeType === 3 || node.nodeType === 4) return inText ? node.nodeValue || '' : '';
         if (node.nodeType !== 1 || node.namespaceURI !== SVG || nonRendering.has(node.localName) || hidden(node)) return '';
@@ -100,37 +121,70 @@ function visibleText(root, allowGroupTitles) {
         const parts = children.map(child => collectSvgFragments(child, fromText));
         if (fromText) {
             const text = parts.join('');
-            if (!inText) fragments.push(text);
+            if (!inText) fragments.push({ node, text });
             return text;
         }
         if (allowGroupTitles && node.localName === 'g') {
             // 只合并同一显式组中的连续可见文本，不把相邻数字拼成新数值。
-            appendGroupTitles(groupTitles, parts.filter((_, index) => children[index].nodeType === 1));
+            appendGroupTitles(groupTitles, parts.flatMap((text, index) => children[index].nodeType === 1 ? [{ node: children[index], text }] : []), groupRuns);
         }
         return '';
     }
     collectSvgFragments(root);
-    return { fragments, tables, groupTitles };
+    return { fragments, tables, groupTitles, groupRuns };
 }
 
 function sourceError(message, page, kind) {
     return Object.assign(error(message, 'PPT_MASTER_PAGE_SOURCE_REVIEW_REQUIRED', 422), { pageCheck: { page, kind } });
 }
 
-function inspectPageSource(text, expected, engine = {}, { verifyClosedText = false } = {}) {
+const exactVisibleText = value => String(value ?? '').normalize('NFKC').replace(/\s+/gu, '');
+
+function confirmedGroupNodes(groupRuns, allowed) {
+    const accepted = new Set();
+    const maxLength = Math.max(0, ...Array.from(allowed, value => value.length));
+    for (const run of groupRuns) {
+        for (let start = 0; start < run.length - 1; start++) {
+            let combined = exactVisibleText(run[start].text);
+            for (let end = start + 1; end < run.length && combined.length < maxLength; end++) {
+                combined += exactVisibleText(run[end].text);
+                if (allowed.has(combined)) {
+                    for (const { node } of run.slice(start, end + 1)) accepted.add(node);
+                }
+            }
+        }
+    }
+    return accepted;
+}
+
+function inspectPageSource(text, expected, engine = {}, { verifyClosedText = false, totalPages = 0 } = {}) {
     const equivalent = engine.checklistDisplayEquivalence === 1;
+    const groupedAllowed = engine.checklistGroupedValues === 1;
     const { documentElement } = parsePageXml(text);
     if (documentElement?.localName !== 'svg' || documentElement.namespaceURI !== SVG) throw new Error('缺少有效的 SVG 根节点');
-    const { fragments, tables, groupTitles } = visibleText(documentElement, equivalent);
-    const missingTitle = ![...fragments, ...groupTitles].some(fragment => compact(fragment).includes(compact(expected.title))
+    const { fragments, tables, groupTitles, groupRuns } = visibleText(documentElement, equivalent || groupedAllowed);
+    const texts = fragments.map(item => item.text);
+    const missingTitle = ![...texts, ...(equivalent ? groupTitles : [])].some(fragment => compact(fragment).includes(compact(expected.title))
         || equivalent && matchesDisplayedValue(fragment, expected.title));
-    const contents = [...fragments, ...tables, ...(engine.checklistGroupedValues === 1 ? groupTitles : [])];
+    const contents = [...texts, ...tables, ...(groupedAllowed ? groupTitles : [])];
     const missingValues = expected.values.flatMap((value, index) =>
         value.chart || contents.some(fragment => (equivalent ? matchesDisplayedValue : containsValue)(fragment, value.text)) ? [] : [index + 1]);
-    const visible = [...fragments, ...tables];
-    const allowed = verifyClosedText && new Set([expected.title, ...expected.values.map(value => value.text)].map(compact));
-    return { missingTitle, missingValues, actual: visible.slice(0, 40).map(value => value.slice(0, 300)),
-        ...(allowed ? { unexpectedText: visible.map(compact).some(value => value && !allowed.has(value)) } : {}) };
+    const visible = [...texts, ...tables];
+    let closedCheck = {};
+    if (verifyClosedText) {
+        const allowed = new Set([expected.title, ...expected.values.map(value => value.text)].map(exactVisibleText).filter(Boolean));
+        const confirmedNodes = groupedAllowed ? confirmedGroupNodes(groupRuns, allowed) : new Set();
+        const unexpectedItems = [
+            ...fragments.filter(item => !confirmedNodes.has(item.node)).map(item => item.text),
+            ...tables
+        ].filter(raw => exactVisibleText(raw) && !allowed.has(exactVisibleText(raw))
+            && !isStructuralSlideToken(raw, { page: expected.page, totalPages }));
+        closedCheck = {
+            unexpectedText: unexpectedItems.length > 0,
+            ...(unexpectedItems.length ? { unexpectedItems: unexpectedItems.slice(0, 12).map(item => item.slice(0, 200)) } : {})
+        };
+    }
+    return { missingTitle, missingValues, actual: visible.slice(0, 40).map(value => value.slice(0, 300)), ...closedCheck };
 }
 
 function requirePageSource(state, action) {

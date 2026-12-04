@@ -9,9 +9,10 @@ const { estimateTokens } = require('../../../llm');
 const { ensureModelQuota } = require('../../model-daily-quota');
 const { requestLimits } = require('./context');
 const { DECLARED_TYPOGRAPHY } = require('./outline-layout');
+const { canonicalPageRole, normalizeAuthoringSvg } = require('./outline-ai-svg-normalizer');
 
-const MAX_PAGE_OUTPUT_TOKENS = 8192;
-const MIN_PAGE_OUTPUT_TOKENS = 2048;
+const MAX_PAGE_OUTPUT_TOKENS = 10240;
+const COMPACT_OUTPUT_LIMIT_THRESHOLD = 4096;
 const MAX_VISUAL_PLAN_OUTPUT_TOKENS = 3200;
 const MAX_SPEC_CHARS = 26000;
 const DECLARED_SIZES = Object.values(DECLARED_TYPOGRAPHY).sort((a, b) => a - b);
@@ -80,7 +81,8 @@ async function resolveOutlineModel(user, request) {
 function pageRoleFor(page, totalPages) {
     const hint = String(page.layoutHint || '');
     if (page.page === 1 || /cover|封面/iu.test(hint)) return 'cover';
-    if (page.page === totalPages && totalPages > 2 && /closing|summary|ending|conclusion|总结|结尾|致谢/iu.test(hint + ' ' + page.title)) return 'closing';
+    if (page.page === totalPages && totalPages > 2 && /closing|summary|ending|conclusion|总结|结尾|致谢/iu.test(hint + ' ' + page.title)) return 'ending';
+    if (page.page === 2 && totalPages > 3 && /toc|agenda|目录|议程/iu.test(hint + ' ' + page.title)) return 'toc';
     if (/section|divider|chapter|章节|过渡/iu.test(hint)) return 'section';
     return 'content';
 }
@@ -121,6 +123,13 @@ function trimSpecForWindow(specText, limits) {
     return raw.slice(0, charCap) + '\n[模板规范已按当前模型窗口截断]';
 }
 
+function outputCapacity(state, limits, inputEstimate, maxTokens) {
+    const window = limits.unbounded ? Infinity : limits.contextWindow - inputEstimate - 256;
+    const budget = Number(state.request?.tokenBudget || 0);
+    const remaining = budget > 0 ? budget - Number(state.usedTokens || 0) - inputEstimate : Infinity;
+    return { window, remaining, maxTokens: Math.min(limits.outputLimit, maxTokens, window, remaining) };
+}
+
 async function invokeModel({ user, state, messages, maxTokens, temperature, hooks, deps, modelCache }) {
     const tokenBudget = Number(state.request?.tokenBudget || 0);
     if (tokenBudget > 0 && Number(state.usedTokens || 0) >= tokenBudget) {
@@ -130,40 +139,46 @@ async function invokeModel({ user, state, messages, maxTokens, temperature, hook
     if (modelCache) modelCache.model = model;
     const limits = requestLimits(model);
     const inputEstimate = estimateMessagesTokens(messages);
-    const remainingBudget = tokenBudget > 0 ? Math.max(0, tokenBudget - Number(state.usedTokens || 0)) : Infinity;
-    if (Number.isFinite(remainingBudget) && inputEstimate + 1024 > remainingBudget) {
+    const capacity = outputCapacity(state, limits, inputEstimate, maxTokens);
+    if (capacity.remaining < 1024) {
         throw runtime.error('当前任务剩余模型预算不足以继续精排。', 'PPT_MASTER_BUDGET_EXHAUSTED', 429);
     }
-    const windowAvailable = Number.isFinite(limits.contextWindow) && limits.contextWindow > 0
-        ? Math.max(1024, limits.contextWindow - inputEstimate - 256)
-        : maxTokens;
-    const effectiveMaxTokens = Math.min(
-        limits.outputLimit || maxTokens,
-        maxTokens,
-        windowAvailable,
-        Number.isFinite(remainingBudget) ? Math.max(1024, remainingBudget - inputEstimate) : maxTokens
-    );
+    if (capacity.window < 1024) throw runtime.error('当前提示与模板超出模型上下文窗口，请切换更大窗口的制作模型。', 'PPT_MASTER_UPSTREAM_CONTEXT_LIMIT', 422);
+    const effectiveMaxTokens = capacity.maxTokens;
 
     await hooks.ensureCurrent();
     const usageRef = {};
     let releaseQuota = () => {};
     let output;
+    const callFn = deps.callModel || callModelJson;
+    const buildOptions = withJsonFormat => ({
+        user,
+        signal: hooks.signal,
+        maxTokens: effectiveMaxTokens,
+        firstResponseTimeoutMs: AGENT_MODEL_REQUEST_TIMEOUT_MS,
+        temperature,
+        usageRef,
+        quotaManaged: true,
+        enableThinking: false,
+        budget: deps.budget,
+        ...(withJsonFormat ? { responseFormat: { type: 'json_object' } } : {})
+    });
     try {
         if (!deps.callModel) {
             releaseQuota = await ensureModelQuota(user, model, messages, effectiveMaxTokens, { signal: hooks.signal, inputEstimate });
         }
-        output = await (deps.callModel || callModelJson)(model, messages, {
-            user,
-            signal: hooks.signal,
-            maxTokens: effectiveMaxTokens,
-            firstResponseTimeoutMs: AGENT_MODEL_REQUEST_TIMEOUT_MS,
-            temperature,
-            usageRef,
-            quotaManaged: true,
-            enableThinking: false,
-            budget: deps.budget,
-            responseFormat: { type: 'json_object' }
-        });
+        const preferJsonFormat = !modelCache?.disableJsonResponseFormat;
+        try {
+            output = await callFn(model, messages, buildOptions(preferJsonFormat));
+        } catch (firstErr) {
+            const status = Number(firstErr?.response?.status || firstErr?.statusCode || firstErr?.status);
+            if (preferJsonFormat && status === 400 && !hooks.signal?.aborted) {
+                if (modelCache) modelCache.disableJsonResponseFormat = true;
+                output = await callFn(model, messages, buildOptions(false));
+            } else {
+                throw firstErr;
+            }
+        }
     } catch (error) {
         releaseQuota();
         hooks.signal?.throwIfAborted();
@@ -195,11 +210,12 @@ function buildVisualPlanPrompt(closedTextMode = false) {
         '请仔细阅读所选 PPT Master 模板规范（selectedTemplate.designSpec）的沟通方法与风格原则，并结合演示主题自主确定专业配色方案：',
         '- 若模板未限定固定色板，应按主题气质挑选真正高级的配色：例如 AI/机房/工程/硬科技/算力类汇报优先采用深海暗夜科技系（如 #0B1220 底板 + #131F36 卡片底 + #F1F5F9 高对比白字 + #38BDF8 科技青辅助 + #F5A623 琥珀金强调），政企/咨询/经营汇报采用高对比冷静浅色系或深石板蓝系，切忌千篇一律退回单调米黄白底。',
         '- 保证 palette.bg 与 palette.text 具有极高对比度（至少 7:1），且 surface 与 bg 之间有清晰层次。',
+        '- role 仅允许使用 PPT Master 标准角色：cover、toc、section、content、ending。',
         closedTextMode
-            ? '- 当前大纲已开启严格闭合文本模式：所有 pageBlueprints 的 eyebrow 必须为空字符串 ""，motifs 中严禁规划英文眉标、数字徽标文字、额外副标题或页脚落款，全部视觉张力须通过坐标网格、雷达环、几何插画、卡片边框与强调色条构建。'
-            : '- 为每一页规划差异化的构图原型（archetype）、精炼英文大写眉标（eyebrow，2-4 词）与具体矢量视觉元素（visualElement，例如封面坐标网格与同心雷达圆、三节点横向步骤流、终端命令面板+架构箭头、双栏对比卡片、数据/要点卡片网格、收尾结论横幅），让整套 1-N 页既风格统一又有丰富节奏变化。',
+            ? '- 当前大纲已开启严格闭合文本模式：所有 pageBlueprints 的 eyebrow 必须为空字符串 ""，motifs 中严禁规划英文眉标、额外副标题或未确认说明词句；允许使用纯数字序号徽章（01 / 02 / 03）、精确页码（如 01 / 08）以及坐标网格、雷达环、几何插画、卡片边框与强调色条构建高级视觉张力。'
+            : '- 为每一页规划差异化的构图原型（archetype）、精炼英文大写眉标（eyebrow，2-4 词）与具体矢量视觉元素（visualElement，例如封面坐标网格与同心雷达圆、三节点横向步骤流、终端架构面板+流程箭头、双栏对比卡片、Bento 卡片网格、收尾结论横幅），让整套 1-N 页既风格统一又有丰富节奏变化。',
         '只返回单个合法 JSON 对象：',
-        '{"themeName":"简短中文视觉主题名","palette":{"bg":"#0B1220","surface":"#131F36","surfaceAlt":"#1B2A47","text":"#F1F5F9","muted":"#94A3B8","primary":"#38BDF8","accent":"#F5A623","border":"#243B5E"},"motifs":{"backgroundLayer":"背景微纹理或坐标网格说明","coverVisual":"封面主体几何/图形视觉说明","cardStyle":"卡片圆角、边框与强调色条规则","headerStyle":"装饰短线与标题层级规则","highlightRule":"正文关键词高亮规则"},"pageBlueprints":[{"page":1,"role":"cover","archetype":"asymmetric-hero-radar","eyebrow":"","visualElement":"右侧坐标网格与同心雷达圆环","emphasisNote":"高亮核心硬件与关键结论"}]}'
+        '{"themeName":"简短中文视觉主题名","palette":{"bg":"#0B1220","surface":"#131F36","surfaceAlt":"#1B2A47","text":"#F1F5F9","muted":"#94A3B8","primary":"#38BDF8","accent":"#F5A623","border":"#243B5E"},"motifs":{"backgroundLayer":"背景微纹理或坐标网格说明","coverVisual":"封面主体几何/图形视觉说明","cardStyle":"卡片圆角、边框与强调色条规则","headerStyle":"装饰短线与标题层级规则","highlightRule":"正文关键词与首句分层高亮规则"},"pageBlueprints":[{"page":1,"role":"cover","archetype":"asymmetric-hero-radar","eyebrow":"","visualElement":"右侧坐标网格与同心雷达圆环","emphasisNote":"高亮核心硬件与关键结论"}]}'
     ].join('\n');
 }
 
@@ -230,9 +246,10 @@ function sanitizeVisualSystem(raw, baseDesign, outline) {
         for (const item of parsed.pageBlueprints) {
             const num = Number(item?.page);
             if (!Number.isInteger(num) || num < 1 || num > outline.pages.length) continue;
+            const defaultRole = pageRoleFor(outline.pages[num - 1] || { page: num }, outline.pages.length);
             byPage.set(num, {
                 page: num,
-                role: String(item.role || '').trim().slice(0, 32),
+                role: canonicalPageRole(item.role, defaultRole),
                 archetype: String(item.archetype || '').trim().slice(0, 80),
                 eyebrow: String(item.eyebrow || '').trim().slice(0, 60),
                 visualElement: String(item.visualElement || '').trim().slice(0, 200),
@@ -299,32 +316,35 @@ async function planOutlineVisualSystem({ user, state, outline, baseDesign, templ
     return sanitizeVisualSystem(output, baseDesign, outline);
 }
 
-function buildPageSystemPrompt(closedTextMode = false) {
+function buildPageSystemPrompt({ closedTextMode = false, compactBudget = false } = {}) {
     return [
-        '你是 Pivot 中使用 PPT Master 官方风格模板进行单页视觉精排的资深演示设计师，目标是达到旗舰级发布会/专业汇报水准。',
+        '你是 Pivot 中使用 PPT Master 官方风格模板进行单页视觉精排的资深演示设计师，目标是达到旗舰级发布会/专业咨询汇报水准。',
         '必须严格沿用 visualSystem 中已锁定的全稿配色体系（bg / surface / surfaceAlt / text / muted / primary / accent / border）和视觉母版母题（motifs），结合 pageBlueprint 的构图原型（archetype）与视觉元素（visualElement）以及 selectedTemplate.designSpec 的方法论，绘制单页 1280x720 原生矢量 SVG。',
-        '【高级视觉设计要求】',
-        '- 严禁把页面画成“单调纯色底 + 顶部一条线 + 普通无样式项目符号列表”。',
+        '【旗舰级视觉构图规范】',
+        '- 严禁退回“单调纯色底 + 顶部一条线 + 无框纯文本列表”的低配样貌；每页必须具备明确的视觉锚点、容器层次与色彩主次对比。',
         closedTextMode
-            ? '- 封面页（cover）：采用非对称大片感构图——左侧放强调色短横线、大号粗体主标题（48 或 56）及带高亮关键词的要点卡片；右侧 35%–45% 区域绘制与主题强相关的精致纯矢量主视觉插画（如低透明坐标网格线 + 同心圆/雷达环/架构节点/几何层叠图形，标记 data-pptx-role="decoration"，图形内不放任何文字）。'
-            : '- 封面页（cover）：采用非对称大片感构图——左侧放强调色短横线、英文大写眉标（font-size="16"）、大号粗体主标题（48 或 56）、高亮关键词的副标题/核心要点卡片及底部分隔落款；右侧 35%–45% 区域绘制与主题强相关的精致矢量主视觉插画（如低透明坐标网格线 + 同心圆/雷达环/架构节点/几何层叠图形，标记 data-pptx-role="decoration"）。',
+            ? '- 封面页（cover）：采用非对称大片感构图——左侧（x∈[80,700]）放强调色短横线、大号粗体主标题（48 或 56）及带圆角边框的要点摘要卡片；右侧（x∈[760,1200]）在独立 <g id="hero-deco" data-pptx-bounds="760 110 440 500" data-pptx-role="decoration"> 内绘制与主题契合的精致矢量主视觉（同心雷达环、节点拓扑或几何层叠卡片，不写额外说明词句）。'
+            : '- 封面页（cover）：采用非对称大片感构图——左侧（x∈[80,700]）放强调色短横线、英文大写眉标（font-size="16"）、大号粗体主标题（48 或 56）、带高亮关键词的摘要卡片及底部分隔落款；右侧（x∈[760,1200]）在独立 <g id="hero-deco" data-pptx-bounds="760 110 440 500" data-pptx-role="decoration"> 内绘制与主题强相关的精致矢量主视觉（同心雷达环、坐标网格、架构节点或几何层叠图形）。',
+        '- 内容/步骤/对比页（content / toc / section）：按要点数灵活采用双栏卡片、三列步骤流、2x2 Bento 矩阵或“主结论横幅 + 下方分栏卡片”（<rect rx="12" fill="surface" stroke="border" stroke-width="1"/> + 4px 顶部/左侧强调色条 + 胶囊或圆形序号徽章 01/02/03 + 流程箭头 →）。',
+        '- 卡片内双层排版技巧（兼顾高级层次与原文零篡改）：在同一个 <text> 内，可将每条要点的前半句或冒号前短语放在首行粗体高亮 <tspan x="卡片文字X" dy="0" font-size="22" font-weight="bold" fill="primary">核心短语：</tspan>，后半句紧接在次行 <tspan x="卡片文字X" dy="32" font-size="18" fill="text">详细说明正文</tspan>，严禁增删任何原文字句或标点。',
+        '- 收尾总结页（ending）：使用顶部/居中核心结论主横幅卡片（surfaceAlt 底 + accent 侧边条）配合下方行动要点卡片网格，形成完整视觉闭环。',
+        '【必须严格遵守的 PPT Master 引擎红线（违反将被 SVG 校验器拦截）】',
+        '1. 根节点必须是 <svg xmlns="http://www.w3.org/2000/svg" id="页面ID" width="1280" height="720" viewBox="0 0 1280 720" lang="zh-CN" font-family="Noto Sans CJK SC" data-pptx-page-role="cover|toc|section|content|ending">（注意收尾页角色固定写 ending，切勿写 closing）。',
         closedTextMode
-            ? '- 议程/步骤/流程/内容页：充分运用圆角矢量卡片（<rect rx="12"> + 1px 细腻边框 + 顶部或左侧强调色条）、纯几何节点圆点与图标（不带额外文字）、横向/纵向流程连接线与箭头、关键术语高亮（在同一个 <text> 内用 <tspan fill="accent" font-weight="bold"> 高亮），保持舒适留白与清晰主次层次。'
-            : '- 议程/步骤/流程/内容页：充分运用圆角矢量卡片（<rect rx="12"> + 1px 细腻边框 + 顶部或左侧强调色条）、圆形或胶囊序号徽章（01 / 02 / 03）、横向/纵向流程连接线与箭头、终端命令框/架构图示区块、关键术语高亮（在同一个 <text> 内用 <tspan fill="accent" font-weight="bold"> 高亮），保持舒适留白与清晰主次层次。',
-        '- 收尾/总结页（closing）：使用核心结论主横幅卡片 + 底部关键行动要点网格或几何总结条，形成完整闭环。',
-        '【必须严格遵守的技术红线（违反将被 SVG 校验器拦截）】',
-        '1. 根节点必须是 <svg xmlns="http://www.w3.org/2000/svg" id="页面ID" width="1280" height="720" viewBox="0 0 1280 720" lang="zh-CN" font-family="Noto Sans CJK SC" data-pptx-page-role="页面角色">。',
-        closedTextMode
-            ? '2. 严格闭合文本模式（最高优先级）：整页 SVG 中每一个 <text> 元素的内容都必须与 requiredTitle 或 requiredPoints 某一条一字不差完全一致（长句在该 <text> 内部用多个 <tspan x="..." dy="..."> 换行，可用 <tspan fill="..."> 高亮其中关键词，严禁拆分到两个 <text>）；严禁出现任何其他 <text> 元素（包括页码、01/02 序号文字、英文眉标、卡片副标题或落款），否则校验将直接失败。'
-            : '2. 文字零篡改且单一可回读：requiredTitle 与 requiredPoints 的每一条原文必须一字不差地完整出现在同一个 <text> 元素内（长句在该 <text> 内部用多个 <tspan x="..." dy="..."> 换行，可用 <tspan fill="..."> 高亮其中关键词，但严禁把同一条原文拆到两个不同的 <text> 元素中；严禁增删数字、单位、型号或编造未提供的业务事实与“待核对”字样）。',
-        `3. 字号白名单：所有 <text> 的 font-size 必须仅使用以下纯数字（不带 px）：${DECLARED_SIZES.join('、')}。`,
-        '4. 模块边界与零重叠：每个可见内容模块（标题区、每张卡片、要点组、页脚等）必须包裹在带 data-pptx-bounds="x y w h" 的 <g> 中；不同内容模块的 data-pptx-bounds 严禁任何重叠（至少留出 16px 间距）；所有 <text> 必须留足内边距并完全位于所属 data-pptx-bounds 内部，中文按每字 1.05*fontSize 宽度估算并主动换行；全部可见元素保持在安全区 x∈[48,1232]、y∈[40,680]。全屏背景标 data-pptx-role="background"，纯装饰插画标 data-pptx-role="decoration"（装饰图形不得遮挡文字）。',
-        '5. 禁止元素与属性：严禁使用 <style>、class 属性、外部 CSS、<mask>、<foreignObject>、textPath、@font-face、<animate*>、<set>、<script>、on* 事件属性、<iframe> 及 HTML 命名实体（如 &nbsp;、&copy;；仅允许 &amp; &lt; &gt; &quot; &apos;）。严禁将渐变用于零宽或零高的水平/垂直线条或退化 <path>。',
-        '6. 输出格式：只返回单个合法 JSON 对象：{"svg":"<svg ...>...</svg>","composition":"简短中文版式说明"}，不要附带任何额外文本。'
-    ].join('\n');
+            ? '2. 严格闭合文本模式（最高优先级）：requiredTitle 与每条 requiredPoints 必须一字不差地完整出现在各自单个 <text> 内（长句在该 <text> 内用直接子级 <tspan x="..." dy="..."> 换行或高亮，严禁拆到两个 <text>）；除标题、确认要点、纯数字序号徽章（01 / 02 / 03）和本页页码（如 01）外，严禁出现任何其他中文词句、英文眉标、副标题或落款文字。'
+            : '2. 文字零篡改且单一可回读：requiredTitle 与每条 requiredPoints 必须一字不差地完整出现在各自单个 <text> 元素内（长句在该 <text> 内用直接子级 <tspan x="..." dy="..."> 换行或用内联 <tspan fill="..."> 高亮关键词，严禁将同一条要点拆成两个无连接标点的 <text>；严禁增删数字、单位、型号或编造未提供的事实与“待核对”字样）。',
+        `3. 字号白名单：所有 font-size 仅允许使用以下无单位纯数字：${DECLARED_SIZES.join('、')}。`,
+        '4. 唯一 id 与顶层模块边界（极其重要）：① 凡带 data-pptx-role="background|decoration|footer|header|page-number" 的任何元素（如背景 <rect id="bg" ... data-pptx-role="background"/>、装饰线、装饰组）都必须同时写上全页唯一的 id="..."；② <svg> 下每一个直接子级 <g>（包括 data-pptx-role="decoration" 的装饰插画组）都必须声明根坐标系 data-pptx-bounds="x y w h"；非 decoration 顶层 <g> 之间的 data-pptx-bounds 严禁重叠（至少留 16px 间距）。',
+        '5. SVG 文本基线与折行（防止越界报错）：SVG <text y="..."> 是文字基线而非顶部！必须保证首行 y >= 所属模块 boundsY + fontSize + 10，末行 y + 0.45*fontSize + 10 <= boundsY + boundsH；中文按每字 1.12*fontSize 估算像素宽度并提前用直接子级 <tspan x="同X" dy="行高"> 换行（严禁在嵌套二层 <tspan> 上写 x/y/dy）；全部可见元素保持在 x∈[48,1232]、y∈[40,680]。',
+        '6. 禁用属性：全部样式直接写 SVG 标准属性（fill、stroke、stroke-width、fill-opacity、stroke-opacity、font-size、font-weight），严禁使用 <style>、class、style="line-height:..."、<mask>、<foreignObject>、textPath、<script>、on* 事件属性及 HTML 命名实体（如 &nbsp;）；严禁对水平或垂直直线使用 url(#...) 渐变。',
+        compactBudget
+            ? '7. 紧凑输出预算：请输出单行紧凑 SVG（省略多余缩进换行与注释），装饰插画用 3-6 个精炼几何图元表达，避免大量重复网格线，确保整段 SVG 控制在 4500 字符以内并完整闭合 </svg>。'
+            : '7. 输出要求：保持 SVG 结构整洁紧凑，避免数十条重复的冗余背景细线，确保完整闭合 </svg>。',
+        '8. 只返回单个合法 JSON 对象：{"svg":"<svg ...>...</svg>","composition":"简短中文版式说明"}，不要附带任何额外说明。'
+    ].filter(Boolean).join('\n');
 }
 
-function extractSvg(output, page) {
+function extractRawSvgCandidate(output) {
     let source = output;
     if (typeof source === 'string') {
         const parsed = parseJsonObject(source);
@@ -332,7 +352,7 @@ function extractSvg(output, page) {
             source = parsed;
         }
     }
-    const raw = typeof source === 'string'
+    return typeof source === 'string'
         ? source
         : typeof source?.svg === 'string'
             ? source.svg
@@ -341,32 +361,25 @@ function extractSvg(output, page) {
                 : typeof source?.text === 'string'
                     ? source.text
                     : '';
-    const cleaned = raw.replace(/^```(?:svg|xml|json)?\s*/iu, '').replace(/\s*```$/iu, '').trim();
-    const match = /<svg\b[\s\S]*?<\/svg>/iu.exec(cleaned);
-    if (!match) throw runtime.error('模型未返回有效的单页 SVG。', 'PPT_MASTER_OUTLINE_AI_SVG_INVALID', 422);
-    let svg = match[0];
-    if (/<(?:script|foreignObject|iframe|style|mask)\b/iu.test(svg) || /\son[a-z]+\s*=/iu.test(svg)) {
-        throw runtime.error('模型返回的 SVG 包含受限标签或脚本属性。', 'PPT_MASTER_OUTLINE_AI_SVG_FORBIDDEN', 422);
-    }
-    const openEnd = svg.indexOf('>');
-    const head = openEnd > 0 ? svg.slice(0, openEnd + 1) : '';
-    const extra = [];
-    if (!/\bxmlns\s*=/iu.test(head)) extra.push('xmlns="http://www.w3.org/2000/svg"');
-    if (!/\bid\s*=/iu.test(head) && page?.id) extra.push(`id="${String(page.id).replace(/"/gu, '')}"`);
-    if (!/\bviewBox\s*=/iu.test(head)) extra.push('viewBox="0 0 1280 720"');
-    if (!/\bwidth\s*=/iu.test(head)) extra.push('width="1280"');
-    if (!/\bheight\s*=/iu.test(head)) extra.push('height="720"');
-    if (!/\bfont-family\s*=/iu.test(head)) extra.push('font-family="Noto Sans CJK SC"');
-    if (extra.length) svg = svg.replace(/^<svg\b/iu, '<svg ' + extra.join(' '));
-    return svg;
+}
+
+function extractSvg(output, page, options = {}) {
+    const raw = extractRawSvgCandidate(output);
+    const defaultPageRole = options.defaultPageRole || (page ? pageRoleFor(page, options.totalPages || page.page || 1) : 'content');
+    return normalizeAuthoringSvg(raw, {
+        page,
+        defaultPageRole,
+        declaredSizes: DECLARED_SIZES,
+        contract: options.contract || null
+    });
 }
 
 function extractSvgDiagnostics(checkResult) {
     const lines = String(checkResult?.stdout || '').split(/\r?\n/u)
-        .filter(line => /\[ERROR\]|overlap|bounds|font-size|overflow|exceed/iu.test(line))
+        .filter(line => /\[ERROR\]|overlap|bounds|font-size|overflow|exceed|stable id|unique ids|nested <tspan>|unsupported inline style/iu.test(line))
         .map(line => line.trim())
         .filter(Boolean);
-    return lines.slice(0, 12).join('\n').slice(0, 1200);
+    return lines.slice(0, 14).join('\n').slice(0, 1400);
 }
 
 async function authorOutlinePage({ user, state, outline, page, contract, design, visualSystem, templateSpec, retryFeedback, hooks, deps = {}, modelCache }) {
@@ -378,6 +391,8 @@ async function authorOutlinePage({ user, state, outline, page, contract, design,
     const nextPage = outline.pages[page.page];
     const blueprint = visualSystem?.pageBlueprints?.find(item => item.page === page.page) || null;
     const closedTextMode = outline.availableMaterials === true;
+    const compactBudget = limits.outputLimit < COMPACT_OUTPUT_LIMIT_THRESHOLD || retryFeedback?.truncated || retryFeedback?.timedOut;
+    const resolvedRole = canonicalPageRole(blueprint?.role || pageRole, pageRole);
     const userPayload = {
         selectedTemplate: {
             id: templateSpec?.id || outline.template?.id || '',
@@ -394,8 +409,8 @@ async function authorOutlinePage({ user, state, outline, page, contract, design,
             themeName: outline.template?.name || design.visualStyle,
             palette: { bg: design.bg, text: design.text, accent: design.accent, ...(design.palette || {}) }
         },
-        ...(blueprint ? { pageBlueprint: closedTextMode ? { ...blueprint, eyebrow: '' } : blueprint } : {}),
-        ...(closedTextMode ? { closedTextRule: '当前大纲已开启严格闭合文本模式：整页 SVG 中每一个 <text> 元素都必须精确等于 requiredTitle 或某一条 requiredPoints，严禁新增任何其他文字（包括页码、01/02 序号文字、英文眉标、副标题、卡片小标题或落款），请仅用纯矢量几何图形、卡片底板、网格、强调色条与 <tspan> 高亮打造高级视觉层次。' } : {}),
+        ...(blueprint ? { pageBlueprint: { ...(closedTextMode ? { ...blueprint, eyebrow: '' } : blueprint), role: resolvedRole } } : {}),
+        ...(closedTextMode ? { closedTextRule: '当前大纲已开启严格闭合文本模式：requiredTitle 与每条 requiredPoints 必须逐字完整出现在各自单个 <text> 中；除纯数字序号徽章（01 / 02 / 03）和当前页码外，严禁新增任何其他中文词句、英文眉标、副标题或落款文字，请用卡片层次、几何插画、强调色条与同 <text> 内双层 <tspan> 打造高级版式。' } : {}),
         deck: {
             title: outline.title,
             totalPages: outline.pages.length,
@@ -407,7 +422,7 @@ async function authorOutlinePage({ user, state, outline, page, contract, design,
             page: page.page,
             totalPages: outline.pages.length,
             id: page.id,
-            role: blueprint?.role || pageRole,
+            role: resolvedRole,
             section: page.section || '',
             layoutHint: page.layoutHint || '',
             purpose: page.purpose || '',
@@ -418,24 +433,40 @@ async function authorOutlinePage({ user, state, outline, page, contract, design,
         },
         ...(retryFeedback ? { retryFeedback } : {})
     };
-    const messages = [
-        { role: 'system', content: buildPageSystemPrompt(closedTextMode) },
-        { role: 'user', content: JSON.stringify(userPayload) }
+    const buildMessages = compact => [
+        { role: 'system', content: buildPageSystemPrompt({ closedTextMode, compactBudget: compact }) },
+        { role: 'user', content: JSON.stringify(compact ? {
+            ...userPayload,
+            selectedTemplate: { ...userPayload.selectedTemplate, designSpec: userPayload.selectedTemplate.designSpec.slice(0, 5000) },
+            compactSvgRule: '优先保留所有已确认标题和要点；先减少装饰与重复节点，再缩短 SVG，确保完整闭合 </svg>。'
+        } : userPayload) }
     ];
+    let messages = buildMessages(compactBudget);
+    if (!compactBudget && outputCapacity(state, limits, estimateMessagesTokens(messages), MAX_PAGE_OUTPUT_TOKENS).maxTokens < COMPACT_OUTPUT_LIMIT_THRESHOLD) {
+        messages = buildMessages(true);
+    }
     const { output, usageRef } = await invokeModel({
         user,
         state,
         messages,
-        maxTokens: Math.max(MIN_PAGE_OUTPUT_TOKENS, MAX_PAGE_OUTPUT_TOKENS),
-        temperature: retryFeedback ? 0.2 : 0.38,
+        maxTokens: MAX_PAGE_OUTPUT_TOKENS,
+        temperature: retryFeedback ? 0.2 : 0.35,
         hooks,
         deps,
         modelCache
     });
-    if (usageRef.truncated) {
+    const rawCandidate = extractRawSvgCandidate(output);
+    if (usageRef.truncated && !/<\/svg>/iu.test(rawCandidate)) {
         throw runtime.error('模型输出被截断，无法生成完整单页 SVG。', 'PPT_MASTER_OUTLINE_AI_SVG_TRUNCATED', 422);
     }
-    return extractSvg(output, page);
+    try {
+        return extractSvg(output, page, { defaultPageRole: resolvedRole, totalPages: outline.pages.length, contract });
+    } catch (err) {
+        if (usageRef.truncated && (err?.code === 'PPT_MASTER_OUTLINE_AI_SVG_INVALID' || err?.code === 'PPT_MASTER_OUTLINE_SOURCE_XML')) {
+            throw runtime.error('模型输出被截断，无法生成完整单页 SVG。', 'PPT_MASTER_OUTLINE_AI_SVG_TRUNCATED', 422);
+        }
+        throw err;
+    }
 }
 
 module.exports = {

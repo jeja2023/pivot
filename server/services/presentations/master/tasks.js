@@ -8,7 +8,7 @@ const runtime = require('./runtime');
 const contract = require('./contract');
 const { checkInputSize } = require('./input-snapshots');
 const { drive } = require('./driver');
-const { driveOutline, outlineProgress, retryOutlinePage } = require('./outline-production');
+const { driveOutline, outlineProgress, retryOutlinePage, outlineCompletionMessage } = require('./outline-production');
 const { legacyPageProgress, retryLegacySource } = require('./authoring-pages');
 const outlinePlans = require('./outline-plans');
 const { actionSummary, usageDiagnosticsView } = require('./observations');
@@ -266,22 +266,12 @@ async function run(id, user, deps = {}) {
         else throw runtime.error('交付缺少已批准的核验记录，请重新确认。', 'PPT_MASTER_CHECKLIST_UNVERIFIED', 422);
         const prepared = deps.deliver ? null : await (deps.prepareDelivery || prepareDelivery)(user, id, state.request, result.receipt, { signal, engine: state.engine });
         await ensureCurrent();
-        const outlinePages = state.outlineProduction?.pages || [];
-        const aiRenderedCount = outlinePages.filter(item => item.renderMode === 'ai').length;
-        const fallbackPageNumbers = outlinePages.filter(item => item.renderMode === 'fallback').map(item => item.contract?.page).filter(Boolean);
-        const outlineCompleteMessage = fallbackPageNumbers.length && aiRenderedCount
-            ? `制作完成。${aiRenderedCount} 页已完成模板 AI 视觉精排，第 ${fallbackPageNumbers.join('、')} 页使用保底版式，详见逐页检查。`
-            : fallbackPageNumbers.length
-                ? `制作完成。本次有 ${fallbackPageNumbers.length} 页使用保底版式生成，详见逐页检查。`
-                : aiRenderedCount
-                    ? `制作完成。全部 ${aiRenderedCount} 页已按所选模板完成 AI 视觉精排，可下载原生 PPTX 和项目源包。`
-                    : '制作完成。可下载原生 PPTX 和项目源包，复杂对象可在 PowerPoint 或上游项目中继续编辑。';
-        const message = result.receipt.templateOnly ? '模板工作区通过上游校验，完整模板源包已登记。尚未自动发布到组织模板库。'
-            : prepared?.sourcePackageWarning || (state.request.outlinePlan && state.request.draftFirst
-                ? '待核对初稿已生成。请在逐页检查中查看待补证据。'
+        const completion = result.receipt.templateOnly ? '模板工作区通过上游校验，完整模板源包已登记。尚未自动发布到组织模板库。'
+            : state.request.outlinePlan ? outlineCompletionMessage(state)
                 : state.request.draftFirst ? '初稿已生成。可预览、下载或提出修改要求。'
-                : state.request.outlinePlan ? outlineCompleteMessage
-                : '制作完成。可下载原生 PPTX 和项目源包，复杂对象可在 PowerPoint 或上游项目中继续编辑。');
+                    : '制作完成。可下载原生 PPTX 和项目源包，复杂对象可在 PowerPoint 或上游项目中继续编辑。';
+        const sourceWarning = prepared?.sourcePackageWarning;
+        const message = state.request.outlinePlan && sourceWarning ? completion + ' ' + sourceWarning : sourceWarning || completion;
         const finish = async executor => {
             const completionStore = executor ? taskStore.createToolTaskStore({ queryOne: executor.queryOne, execute: executor.execute }) : store;
             const output = deps.deliver ? await deps.deliver(user, id, state.request, result.receipt, { signal, engine: state.engine })

@@ -10,7 +10,7 @@ const { createPageRenderer, designFromSpec, projectFiles } = require('../server/
 const { extractSvg, sanitizeVisualSystem } = require('../server/services/presentations/master/outline-ai-page-author');
 const { buildOutlineMessages } = require('../server/services/presentations/presentation-ai');
 const { initializeReview } = require('../server/services/presentations/master/review-plan');
-const { legacyPageProgress } = require('../server/services/presentations/master/authoring-pages');
+const { legacyPageProgress, inspectPageSource } = require('../server/services/presentations/master/authoring-pages');
 const { projectValidationDetails } = require('../server/services/presentations/master/project-validation-diagnostics');
 const { sha256 } = require('../server/services/presentations/presentation-evidence');
 const { checkpointProgressView } = require('../server/services/presentations/master/checkpoint-progress');
@@ -18,16 +18,18 @@ const { prepareAvailableOutlineRewrite } = require('../server/services/presentat
 
 const source = '年度确认收入120万元。\n当年预算上限70万元。';
 const input = {
-    outline: { title: '经营情况', slides: [
-        { title: '新增客户92人', keyPoints: ['持续改进工作'] },
-        { title: '工作原则', keyPoints: ['按计划推进工作，并在每次阶段检查结束后整理记录和补充说明，将材料归档后交给项目负责人复核，以便统一回看处理过程和实际交付结果'] },
-        { title: '年度确认收入120万元', keyPoints: ['当年预算上限70万元'] },
-        { title: '预算执行', keyPoints: ['当年预算上限60万元'] },
-        { title: '后续工作安排', keyPoints: ['整理资料', '核对工作进度'] },
-        { title: '服务覆盖1200人', keyPoints: [] },
-        { title: '服务覆盖1500人；新增客户35人；追加预算40万元', keyPoints: ['季度利润提升25%'] },
-        { title: '总结', keyPoints: ['复核主要工作'] }
-    ] },
+    outline: {
+        title: '经营情况', slides: [
+            { title: '新增客户92人', keyPoints: ['持续改进工作'] },
+            { title: '工作原则', keyPoints: ['按计划推进工作，并在每次阶段检查结束后整理记录和补充说明，将材料归档后交给项目负责人复核，以便统一回看处理过程和实际交付结果'] },
+            { title: '年度确认收入120万元', keyPoints: ['当年预算上限70万元'] },
+            { title: '预算执行', keyPoints: ['当年预算上限60万元'] },
+            { title: '后续工作安排', keyPoints: ['整理资料', '核对工作进度'] },
+            { title: '服务覆盖1200人', keyPoints: [] },
+            { title: '服务覆盖1500人；新增客户35人；追加预算40万元', keyPoints: ['季度利润提升25%'] },
+            { title: '总结', keyPoints: ['复核主要工作'] }
+        ]
+    },
     materials: [{ id: 'summary', title: '经营材料', text: source }]
 };
 const template = templateSnapshot();
@@ -35,8 +37,12 @@ const template = templateSnapshot();
 function stateFor(body = input, chosen = template) {
     const digest = sha256(JSON.stringify(body));
     const outline = { ...preview(body), digest, template: chosen };
-    const state = { request: { operation: 'generate', profile: 'default', outlinePlan: { digest, templateVersion: chosen.version },
-        draftFirst: outline.issues.length > 0, template: { type: 'runtime', id: chosen.id } }, outline, steps: 0, usedTokens: 0 };
+    const state = {
+        request: {
+            operation: 'generate', profile: 'default', outlinePlan: { digest, templateVersion: chosen.version },
+            draftFirst: outline.issues.length > 0, template: { type: 'runtime', id: chosen.id }
+        }, outline, steps: 0, usedTokens: 0
+    };
     initializeReview(state);
     return state;
 }
@@ -67,10 +73,16 @@ test('模型给出的核对提示也不会作为正文写入，旧版带提示�
 });
 
 test('按现有材料只改写未核证的分句，保留有依据的数据、顺序及页面属性', async () => {
-    const body = { outline: { title: '运行状况', outline: [{ section: '技术', slides: [
-        { id: 'page_1', title: '设备在线率达到97%', keyPoints: ['收入120万元，预算60万元', '检查输入文件'], layoutHint: 'two-column', sourceRefs: ['source'] },
-        { id: 'page_2', title: '原样保留的页面', keyPoints: ['记录下一步安排'] }
-    ] }] }, materials: [{ id: 'source', title: '运行材料', text: '收入120万元。' }] };
+    const body = {
+        outline: {
+            title: '运行状况', outline: [{
+                section: '技术', slides: [
+                    { id: 'page_1', title: '设备在线率达到97%', keyPoints: ['收入120万元，预算60万元', '检查输入文件'], layoutHint: 'two-column', sourceRefs: ['source'] },
+                    { id: 'page_2', title: '原样保留的页面', keyPoints: ['记录下一步安排'] }
+                ]
+            }]
+        }, materials: [{ id: 'source', title: '运行材料', text: '收入120万元。' }]
+    };
     const first = body.outline.outline[0].slides[0], rewrite = prepareAvailableOutlineRewrite(body);
     const result = await rewrite.generate(async messages => {
         const data = JSON.parse(messages[1].content);
@@ -89,9 +101,15 @@ test('按现有材料只改写未核证的分句，保留有依据的数据、�
 });
 
 test('改写复合结论保留可独立核证的数值，移除未核证的变化值与核对提示', () => {
-    const body = { outline: { title: '运行状况', slides: [{ title: '部署进展', keyPoints: [
-        '收入120万元，同比增加35%', '收入120万元；设备信息待核对'
-    ] }] }, materials: [{ id: 'source', title: '统计', text: '收入120万元。成本同比增加35%。' }] };
+    const body = {
+        outline: {
+            title: '运行状况', slides: [{
+                title: '部署进展', keyPoints: [
+                    '收入120万元，同比增加35%', '收入120万元；设备信息待核对'
+                ]
+            }]
+        }, materials: [{ id: 'source', title: '统计', text: '收入120万元。成本同比增加35%。' }]
+    };
     const rewrite = prepareAvailableOutlineRewrite(body);
     const result = rewrite.apply([{ id: 1, kind: 'verify', subject: '' }, { id: 2, kind: 'check', subject: '设备信息' }]);
     assert.deepEqual(result.outline.slides[0].keyPoints, ['收入120万元，验证相关指标及统计口径', '收入120万元；核验设备信息']);
@@ -100,17 +118,25 @@ test('改写复合结论保留可独立核证的数值，移除未核证的变�
 });
 
 test('按现有材料核对无数字的完成结论，保留材料支持的结果与操作指令', () => {
-    const body = { outline: { title: '验收情况', slides: [{ title: '系统已通过验收', keyPoints: [
-        '驱动已安装，设备运行稳定', '核验驱动是否已安装', '检查通过后再导入镜像'
-    ] }] }, materials: [{ id: 'source', title: '检查报告', text: '驱动已安装。若设备运行稳定，再记录结果。' }] };
+    const body = {
+        outline: {
+            title: '验收情况', slides: [{
+                title: '系统已通过验收', keyPoints: [
+                    '驱动已安装，设备运行稳定', '核验驱动是否已安装', '检查通过后再导入镜像'
+                ]
+            }]
+        }, materials: [{ id: 'source', title: '检查报告', text: '驱动已安装。若设备运行稳定，再记录结果。' }]
+    };
     assert.deepEqual(preview(body).issues, []);
     assert.deepEqual(preview({ ...body, availableMaterials: true }).issues.map(issue => issue.text), ['系统已通过验收', '设备运行稳定']);
     const result = prepareAvailableOutlineRewrite(body).apply([
         { id: 1, kind: 'plan', subject: '系统' }, { id: 2, kind: 'verify', subject: '设备运行' }
     ]);
-    assert.deepEqual(result.outline.slides[0], { title: '安排系统相关工作', keyPoints: [
-        '驱动已安装，验证设备运行', '核验驱动是否已安装', '检查通过后再导入镜像'
-    ] });
+    assert.deepEqual(result.outline.slides[0], {
+        title: '安排系统相关工作', keyPoints: [
+            '驱动已安装，验证设备运行', '核验驱动是否已安装', '检查通过后再导入镜像'
+        ]
+    });
     assert.equal(result.evidence.evidence[0].quote, '驱动已安装。若设备运行稳定，再记录结果。');
     assert.deepEqual(result.evidence.issues, []);
 });
@@ -336,8 +362,12 @@ test('规范与执行锁覆盖一至三十页并声明关系与受控字体字�
     const design = designFromSpec('- **Preferred Mode**: pyramid\n- **Preferred Visual Style**: swiss-minimal');
     const render = await createPageRenderer(design);
     for (const count of [1, 3, 8, 16, 30]) {
-        const body = { ...input, outline: { title: '制作样本', slides: Array.from({ length: count }, (_, index) =>
-            ({ id: 'item_' + index, title: '阶段总结', keyPoints: ['逐项整理经授权的资料并回看执行情况'] })) } };
+        const body = {
+            ...input, outline: {
+                title: '制作样本', slides: Array.from({ length: count }, (_, index) =>
+                    ({ id: 'item_' + index, title: '阶段总结', keyPoints: ['逐项整理经授权的资料并回看执行情况'] }))
+            }
+        };
         const plan = { ...preview(body), template };
         const project = projectFiles(plan, design);
         assert.equal((project['design_spec.md'].match(/\*\*Relationships\*\*/gu) || []).length, count);
@@ -354,9 +384,11 @@ test('规范与执行锁覆盖一至三十页并声明关系与受控字体字�
     assert.match(locked, /- mode_behavior: 保持论证顺序。/u);
     assert.match(locked, /- visual_style_behavior: 用色强调重要信息。/u);
     assert.match(locked, /- bg: #0E1B2E/u);
-    assert.deepEqual(projectValidationDetails({ exitCode: 1,
-        stdout: "[ERROR]\n  - spec_lock.md schema: condition 'custom-mode' requires field 'mode_behavior' in section 'mode'\n\n[WARN]" }),
-    ['spec_lock.md mode 中的 mode_behavior 缺失']);
+    assert.deepEqual(projectValidationDetails({
+        exitCode: 1,
+        stdout: "[ERROR]\n  - spec_lock.md schema: condition 'custom-mode' requires field 'mode_behavior' in section 'mode'\n\n[WARN]"
+    }),
+        ['spec_lock.md mode 中的 mode_behavior 缺失']);
     assert.throws(() => preview({ ...input, outline: { title: '越界', slides: [{ title: '资料汇总', keyPoints: ['文'.repeat(121)] }] } }), {
         code: 'PPT_MASTER_OUTLINE_INVALID'
     });
@@ -366,7 +398,7 @@ test('第五页候选重复失败时保留其它七页，重启后只重试选�
     const state = stateFor(), all = [], writes = [];
     const project = 'pivot_authoring_20261202';
     const spec = '- **Preferred Mode**: pyramid\n- **Preferred Visual Style**: swiss-minimal';
-    const hooks = { ensureCurrent: async () => {}, checkpoint: async () => {}, signal: new AbortController().signal };
+    const hooks = { ensureCurrent: async () => { }, checkpoint: async () => { }, signal: new AbortController().signal };
     const deps = {
         createPageRenderer: async design => {
             const render = await createPageRenderer(design);
@@ -379,8 +411,12 @@ test('第五页候选重复失败时保留其它七页，重启后只重试选�
             if (action.action === 'read_runtime') return { text: spec };
             if (action.action === 'write') { writes.push(action.path); return { path: action.path, sha256: sha256(action.text) }; }
             if (action.tool === 'apply_template') return { exitCode: 0, templateSpecDigest: sha256(spec) };
-            if (action.action === 'deliver') return { packageCheck: { checklistDigest: sha256(JSON.stringify(action.checklist)), slideCount: 8,
-                checkedPages: 8, checkedValues: action.checklist.reduce((sum, row) => sum + row[1].length, 0), templateSpecDigest: sha256(spec) } };
+            if (action.action === 'deliver') return {
+                packageCheck: {
+                    checklistDigest: sha256(JSON.stringify(action.checklist)), slideCount: 8,
+                    checkedPages: 8, checkedValues: action.checklist.reduce((sum, row) => sum + row[1].length, 0), templateSpecDigest: sha256(spec)
+                }
+            };
             return { exitCode: 0 };
         }
     };
@@ -403,9 +439,11 @@ test('第五页候选重复失败时保留其它七页，重启后只重试选�
 test('旧检查点按页展示已有失败历史和证据问题，不推断未保存的缺项', () => {
     const pages = preview(input).pages;
     const failure = { action: 'write', pageCheck: { page: 5, kind: 'source_content' } };
-    const state = { review: { approvals: { design: { plan: { pages } } } },
+    const state = {
+        review: { approvals: { design: { plan: { pages } } } },
         usageDiagnostics: Array.from({ length: 19 }, () => ({ turnSummary: { actions: [failure] } })),
-        draftCitationIssues: preview(input).issues };
+        draftCitationIssues: preview(input).issues
+    };
     const progress = legacyPageProgress(state);
     assert.equal(progress[4].failures.length, 19);
     assert.equal(progress[4].status, 'needs_attention');
@@ -464,7 +502,7 @@ test('方案 A：两步法全稿视觉规划 + 逐页精排、故障明示不静
 ${points.map((text, idx) => `<g id="card-${idx + 1}" data-pptx-bounds="80 ${180 + idx * 120} 1120 96"><rect x="80" y="${180 + idx * 120}" width="1120" height="96" rx="12" fill="#131F36"/><text x="108" y="${236 + idx * 120}" fill="#F1F5F9" font-size="24">${text}</text></g>`).join('\n')}
 </svg>`;
     const project = 'pivot_authoring_20261202';
-    const hooks = { ensureCurrent: async () => {}, checkpoint: async () => {}, signal: new AbortController().signal };
+    const hooks = { ensureCurrent: async () => { }, checkpoint: async () => { }, signal: new AbortController().signal };
 
     // 场景 1：Step 1 规划深海暗夜视觉系统写入 spec_lock.md -> Step 2 按该视觉系统逐页精排，支持 JSON 字符串解包、核验修正与单页保底
     const state = stateFor(richOutline);
@@ -499,7 +537,7 @@ ${points.map((text, idx) => `<g id="card-${idx + 1}" data-pptx-bounds="80 ${180 
                 assert.match(payload.retryFeedback.svgDiagnostics, /data-pptx-bounds overlaps/u);
                 return JSON.stringify({ svg: makeSvg(id, requiredTitle, requiredPoints, 'ai-p2-fixed'), composition: 'two-step' });
             }
-            return JSON.stringify({ svg: makeSvg(id, requiredTitle, requiredPoints, `ai-p3-bad-${payload.retryFeedback ? 2 : 1}`), composition: 'p3' });
+            return JSON.stringify({ svg: makeSvg(id, requiredTitle, requiredPoints, `ai-p3-bad-${calls.length}`), composition: 'p3' });
         },
         execute: async (_user, _id, action) => {
             if (action.action === 'health') return { status: 'ready', managedProject: 1, currentExport: 1, deliveryChecklist: 1 };
@@ -519,16 +557,20 @@ ${points.map((text, idx) => `<g id="card-${idx + 1}" data-pptx-bounds="80 ${180 
                 return { exitCode: 0 };
             }
             if (action.action === 'deliver') {
-                return { packageCheck: { checklistDigest: sha256(JSON.stringify(action.checklist)), slideCount: 3,
-                    checkedPages: 3, checkedValues: action.checklist.reduce((sum, row) => sum + row[1].length, 0), templateSpecDigest: sha256(narrativeSpec) } };
+                return {
+                    packageCheck: {
+                        checklistDigest: sha256(JSON.stringify(action.checklist)), slideCount: 3,
+                        checkedPages: 3, checkedValues: action.checklist.reduce((sum, row) => sum + row[1].length, 0), templateSpecDigest: sha256(narrativeSpec)
+                    }
+                };
             }
             return { exitCode: 0 };
         }
     };
     const { receipt } = await driveOutline({ id: 1 }, 'fixture-ai', state, hooks, deps);
     assert.ok(receipt);
-    assert.equal(calls.length, 7); // 1 次全稿视觉规划 + 6 次单页调用
-    assert.equal(state.usedTokens, 8400);
+    assert.equal(calls.length, 8); // 1 次全稿视觉规划 + 7 次单页调用（P1 2次 + P2 2次 + P3 3次后切换保底）
+    assert.equal(state.usedTokens, 9600);
     assert.match(writtenFiles.get(project + '/spec_lock.md'), /- bg: #0B1220/u);
     assert.match(writtenFiles.get(project + '/spec_lock.md'), /- accent: #F5A623/u);
     assert.match(writtenFiles.get(project + '/design_spec.md'), /深海暗夜科技/u);
@@ -578,6 +620,34 @@ ${points.map((text, idx) => `<g id="card-${idx + 1}" data-pptx-bounds="80 ${180 
     assert.match(midProgress[1].fallbackReason, /502|暂不可用/u);
     assert.match(midProgress[2].fallbackReason, /502|暂不可用/u);
 
+    const retryState = stateFor(richOutline);
+    retryState.request.modelId = 'model-1';
+    await driveOutline({ id: 1 }, 'fixture-compact-retry', retryState, hooks, {
+        ...deps,
+        callModel: async (_model, messages, { usageRef }) => {
+            const payload = JSON.parse(messages[1].content);
+            if (payload.outlinePages) return JSON.stringify(visualSystemPlan);
+            const { page, id, requiredTitle, requiredPoints } = payload.page;
+            if (page === 1 && !payload.retryFeedback) {
+                usageRef.truncated = true;
+                return '{"svg":"<svg>';
+            }
+            if (page === 2 && !payload.retryFeedback) throw Object.assign(new Error('timed out'), { code: 'ETIMEDOUT' });
+            if (page < 3) {
+                assert.equal(payload.retryFeedback[page === 1 ? 'truncated' : 'timedOut'], true);
+                assert.ok(payload.compactSvgRule);
+            }
+            if (page === 1 && !payload.retryFeedback.missingTitle) {
+                return JSON.stringify({ svg: makeSvg(id, '错误标题', requiredPoints, 'compact-bad') });
+            }
+            return JSON.stringify({ svg: makeSvg(id, requiredTitle, requiredPoints, 'compact-ok') });
+        }
+    });
+    const retried = outlineProgress(retryState);
+    assert.deepEqual(retried.map(item => [item.renderMode, item.attempts]), [['ai', 3], ['ai', 2], ['ai', 1]]);
+    assert.deepEqual(retried.slice(0, 2).map(item => item.failures[0].code),
+        ['PPT_MASTER_OUTLINE_AI_SVG_TRUNCATED', 'PPT_MASTER_MODEL_TIMEOUT']);
+
     // 场景 3：严格闭合文本模式（availableMaterials: true）屏蔽眉标、拦截新增文字并回传 unexpectedText 反馈修正
     const evidenceState = stateFor(richOutline);
     evidenceState.request.modelId = 'model-1';
@@ -626,6 +696,309 @@ ${points.map((text, idx) => `<g id="card-${idx + 1}" data-pptx-bounds="80 ${180 
     assert.equal(safeVisual.palette.text, '#F1F5F9');
 });
 
+test('SVG 契约规范化、结构徽标放行、初稿降级消息透传、输出截断收敛与 response_format 兼容回退', async () => {
+    const { authorOutlinePage, pageRoleFor } = require('../server/services/presentations/master/outline-ai-page-author');
+    const { checkIssues } = require('../server/services/presentations/master/repair-check-diagnostics');
+    const { outlineCompletionMessage } = require('../server/services/presentations/master/outline-production');
+
+    // 1. pageRoleFor 收尾页与议程页标准枚举
+    assert.equal(pageRoleFor({ page: 1, title: '首页' }, 6), 'cover');
+    assert.equal(pageRoleFor({ page: 2, title: '汇报议程' }, 6), 'toc');
+    assert.equal(pageRoleFor({ page: 6, title: '总结与下一步' }, 6), 'ending');
+
+    // 2. extractSvg 确定性修复：缺 id 的 role 节点、缺 bounds 的顶层装饰组、closing 角色归一、基线越界包络扩展、超宽单行中文自动折行、HTML 实体与裸 &、直线渐变降级与分拆冒号补齐
+    const contract = {
+        page: 2,
+        title: '三项前置检查 & 推进节奏',
+        values: [
+            { text: '显卡环境核查：确认 RTX 2080 Ti 驱动状态与离线容器运行库兼容性并完成本地签名核验以确保服务稳定启动' },
+            { text: '镜像仓库校验：核对本地离线仓库完整性' }
+        ]
+    };
+    const dirtyAiSvg = `<svg viewBox="0 0 1280 720" data-pptx-page-role="closing" fill="#0B1220" data-pptx-master="legacy">
+<linearGradient id="lineGrad"><stop offset="0%" stop-color="#38BDF8"/><stop offset="100%" stop-color="#F5A623"/></linearGradient>
+<rect x="0" y="0" width="1280" height="720" fill="#0B1220" data-pptx-role="background"/>
+<g data-pptx-role="decoration" style="fill:none; line-height: 1.5">
+  <circle cx="1060" cy="120" r="68" stroke="#38BDF8" stroke-opacity="0.3"/>
+  <line x1="80" y1="148" x2="620" y2="148" stroke="url(#lineGrad)" stroke-width="2" data-pptx-role="decoration"/>
+</g>
+<g id="dup" data-pptx-bounds="80 56 1120 72">
+  <text x="80" y="72" font-size="43px" font-weight="bold" fill="#F1F5F9">三项前置检查 &nbsp;& 推进节奏</text>
+</g>
+<g id="dup" data-pptx-bounds="80 176 540 240">
+  <rect x="80" y="176" width="540" height="240" rx="12" fill="#131F36" stroke="#243B5E"/>
+  <text x="108" y="218" font-size="15px" fill="#38BDF8">01</text>
+  <text x="108" y="264" font-size="22" fill="#F1F5F9">显卡环境核查：确认 RTX 2080 Ti 驱动状态与离线容器运行库兼容性并完成本地签名核验以确保服务稳定启动</text>
+</g>
+<g data-pptx-bounds="660 176 540 240">
+  <rect x="660" y="176" width="540" height="240" rx="12" fill="#131F36" stroke="#243B5E"/>
+  <text x="688" y="224" font-size="22" font-weight="bold" fill="#38BDF8">镜像仓库校验</text>
+  <text x="688" y="268" font-size="20" fill="#F1F5F9">核对本地离线仓库完整性</text>
+</g>
+</svg>`;
+    const normalizedSvg = extractSvg({ svg: dirtyAiSvg }, { id: 'p2', page: 2 }, { defaultPageRole: 'content', totalPages: 3, contract });
+    assert.match(normalizedSvg, /data-pptx-page-role="ending"/u);
+    assert.doesNotMatch(normalizedSvg, /data-pptx-master=/u);
+    assert.doesNotMatch(normalizedSvg, /line-height/u);
+    assert.doesNotMatch(normalizedSvg, /&nbsp;/u);
+    assert.match(normalizedSvg, /<defs><linearGradient id="lineGrad"/u);
+    assert.doesNotMatch(normalizedSvg, /stroke="url\(#lineGrad\)"/u);
+    assert.match(normalizedSvg, /font-size="44"/u);
+    assert.match(normalizedSvg, /font-size="16"/u);
+    assert.match(normalizedSvg, /<tspan x="108" dy="0">/u);
+
+    // 3. inspectPageSource 闭合文本模式放行纯结构序号徽章、连接符、精确页码及同组双 text 拼接，严格拦截未确认业务词句和数值
+    const closedEngine = { checklistDisplayEquivalence: 1, checklistGroupedValues: 1 };
+    const closedPass = inspectPageSource(normalizedSvg, contract, closedEngine, { verifyClosedText: true, totalPages: 3 });
+    assert.equal(closedPass.missingTitle, false);
+    assert.deepEqual(closedPass.missingValues, []);
+    assert.equal(closedPass.unexpectedText, false);
+    const separatedCopy = normalizedSvg.replace('</svg>', '<text x="100" y="500">镜像仓库校验：</text></svg>');
+    assert.deepEqual(inspectPageSource(separatedCopy, contract, closedEngine,
+        { verifyClosedText: true, totalPages: 3 }).unexpectedItems, ['镜像仓库校验：']);
+
+    const withPageBadge = normalizedSvg.replace('</svg>', '<g id="pg" data-pptx-bounds="1140 676 60 28"><text x="1144" y="696" font-size="16" fill="#94A3B8">02 / 03</text></g></svg>');
+    assert.equal(inspectPageSource(withPageBadge, contract, closedEngine, { verifyClosedText: true, totalPages: 3 }).unexpectedText, false);
+    assert.deepEqual(inspectPageSource(withPageBadge.replace('02 / 03', '02 / 08'), contract, closedEngine,
+        { verifyClosedText: true, totalPages: 3 }).unexpectedItems, ['02 / 08']);
+
+    const withWrongPageOrClaim = normalizedSvg.replace('</svg>', '<g id="pg-bad" data-pptx-bounds="960 676 240 28"><text x="964" y="696" font-size="16" fill="#94A3B8">可用率 99.9%</text></g></svg>');
+    const rejectedClosed = inspectPageSource(withWrongPageOrClaim, contract, closedEngine, { verifyClosedText: true, totalPages: 3 });
+    assert.equal(rejectedClosed.unexpectedText, true);
+    assert.deepEqual(rejectedClosed.unexpectedItems, ['可用率 99.9%']);
+
+    // 4. checkIssues 新增错误分类
+    const diag = checkIssues({
+        exitCode: 1,
+        stdout: [
+            '[ERROR] P01.svg - Failed',
+            '  [ERROR] <rect> with data-pptx-role requires a stable id',
+            '  [ERROR] <text> exceeds the root viewBox on the horizontal axis',
+            '  [ERROR] <text> contains a nested <tspan> with dy',
+            '  [ERROR] <g> uses unsupported inline style property \'line-height\''
+        ].join('\n')
+    }, ['proj/svg_output/P01.svg']);
+    assert.deepEqual(diag[0].reasons, [
+        '装饰或结构元素缺少唯一标识',
+        '文字或模块超出画布边界',
+        '嵌套文本分段包含不支持的换行坐标',
+        '使用了受限的 SVG 样式属性'
+    ]);
+
+    // 5. Item 3：outlinePlan && draftFirst 完成消息必须保留 AI 精排与保底页统计，不能掩盖降级提示
+    const message = outlineCompletionMessage({
+        request: { draftFirst: true },
+        outlineProduction: { pages: [
+            { contract: { page: 1 }, status: 'passed', renderMode: 'ai' },
+            { contract: { page: 2 }, status: 'passed', renderMode: 'fallback' }
+        ] }
+    });
+    assert.match(message, /待核对初稿已生成/u);
+    assert.match(message, /1 页完成 AI 模板精排。1 页使用保底版式（第 2 页）/u);
+
+    // 6. Item 4：response_format HTTP 400 自动回退无 response_format，且截断重试自动启用 compactSvgRule
+    let formatAttempts = 0;
+    const modelCache = {};
+    const smallModel = { id: 'm-tight', name: '紧凑模型', context_window: 32000, max_tokens: 3600 };
+    const baseState = { request: { modelId: 'm-tight' }, usedTokens: 0 };
+    const hooks = { ensureCurrent: async () => { }, signal: new AbortController().signal };
+    const outline = { title: '测试汇报', pages: [{ id: 's1', page: 1, title: '首页标题', points: ['核心结论'] }] };
+    const pageContract = { page: 1, title: '首页标题', values: [{ text: '核心结论' }] };
+    const design = { visualStyle: 'swiss-minimal', mode: 'pyramid', bg: '#0B1220', text: '#F1F5F9', accent: '#F5A623' };
+
+    const fallbackFormatSvg = await authorOutlinePage({
+        user: { id: 1 }, state: baseState, outline, page: outline.pages[0], contract: pageContract, design,
+        visualSystem: null, templateSpec: { id: 't1', text: 'spec' }, retryFeedback: null, hooks, modelCache,
+        deps: {
+            resolveModel: async () => smallModel,
+            callModel: async (_m, messages, opts) => {
+                formatAttempts++;
+                const userObj = JSON.parse(messages[1].content);
+                assert.ok(userObj.compactSvgRule, '输出上限 <= 4500 时应自动注入紧凑矢量预算提示');
+                if (opts.responseFormat) {
+                    throw Object.assign(new Error('response_format json_object is not supported'), { status: 400 });
+                }
+                return '```json\n{"svg":"<svg><rect x=\\"0\\" y=\\"0\\" width=\\"1280\\" height=\\"720\\" fill=\\"#0B1220\\" data-pptx-role=\\"background\\"/><g data-pptx-bounds=\\"80 80 800 120\\"><text x=\\"80\\" y=\\"140\\" font-size=\\"44\\" fill=\\"#F1F5F9\\">首页标题</text></g><g data-pptx-bounds=\\"80 240 800 100\\"><text x=\\"80\\" y=\\"290\\" font-size=\\"24\\" fill=\\"#F1F5F9\\">核心结论</text></g></svg>"}\n```';
+            }
+        }
+    });
+    assert.equal(formatAttempts, 2);
+    assert.equal(modelCache.disableJsonResponseFormat, true);
+    assert.match(fallbackFormatSvg, /id="background-1"/u);
+
+    await assert.rejects(authorOutlinePage({
+        user: { id: 1 }, state: baseState, outline, page: outline.pages[0], contract: pageContract, design,
+        visualSystem: null, templateSpec: { id: 't1', text: 'spec' }, retryFeedback: null, hooks, modelCache,
+        deps: {
+            resolveModel: async () => smallModel,
+            callModel: async (_m, _messages, opts) => {
+                opts.usageRef.truncated = true;
+                return '{"svg":"<svg><rect width=\\"1280\\"';
+            }
+        }
+    }), { code: 'PPT_MASTER_OUTLINE_AI_SVG_TRUNCATED' });
+});
+
+const fsSync = require('node:fs');
+const pathMod = require('node:path');
+const { spawnSync } = require('node:child_process');
+const checkerScript = pathMod.resolve(__dirname, '../artifacts/ppt-master-runtime/skill/scripts/svg_quality_checker.py');
+const finalizeScript = pathMod.resolve(__dirname, '../artifacts/ppt-master-runtime/skill/scripts/finalize_svg.py');
+const projectScript = pathMod.resolve(__dirname, '../artifacts/ppt-master-runtime/skill/scripts/project_manager.py');
+const pythonBin = (() => {
+    if (!fsSync.existsSync(checkerScript)) return '';
+    for (const cmd of ['python', 'python3']) {
+        const probe = spawnSync(cmd, ['--version'], { encoding: 'utf8' });
+        if (probe.status === 0) return cmd;
+    }
+    return '';
+})();
+
+test('真实执行器逐页检查、定稿、导出及回读四类 AI 版式与保底页', { skip: !pythonBin }, async t => {
+    const fsp = require('node:fs/promises');
+    const os = require('node:os');
+    const storylineModel = require('../scripts/test_support/ppt_storyline_model');
+
+    const tmpRoot = await fsp.mkdtemp(pathMod.join(os.tmpdir(), 'pivot-svg-gate-'));
+    try {
+        const projDir = pathMod.join(tmpRoot, 'proj');
+        await fsp.mkdir(pathMod.join(projDir, 'svg_output'), { recursive: true });
+
+        const sampleOutline = {
+            ...preview({
+                outline: {
+                    title: '离线机房 AI 部署汇报',
+                    slides: [
+                        { id: 'cover', title: '离线机房 AI 部署汇报', keyPoints: ['聚焦无网环境 GPU 推理落地与容器化交付'] },
+                        { id: 'checks', title: '三项前置检查', keyPoints: ['显卡环境核查：确认 RTX 2080 Ti 驱动状态与离线容器运行库兼容性并完成本地签名核验', '导入离线镜像包并完成本地仓库签名核验'] },
+                        { id: 'compare', title: '部署路径对比', keyPoints: ['标准方式：使用统一镜像', '离线方式：使用本地仓库'] },
+                        { id: 'fallback', title: '巡检与跟踪', keyPoints: ['形成标准化巡检清单', '推进算力节点联调', '建立离线回滚预案', '持续跟踪推理服务稳定性'] },
+                        { id: 'summary', title: '阶段结论与下一步安排', keyPoints: ['落实巡检责任', '持续记录联调进度'] }
+                    ]
+                },
+                materials: []
+            }),
+            template
+        };
+        const darkDesign = {
+            ...designFromSpec('- **Preferred Mode**: pyramid\n- **Preferred Visual Style**: swiss-minimal'),
+            bg: '#0B1220', text: '#F1F5F9', accent: '#F5A623', primary: '#38BDF8',
+            palette: { bg: '#0B1220', surface: '#131F36', text: '#F1F5F9', primary: '#38BDF8', accent: '#F5A623', border: '#243B5E' },
+            themeName: '深海智算视觉'
+        };
+        for (const [name, content] of Object.entries(projectFiles(sampleOutline, darkDesign))) {
+            await fsp.writeFile(pathMod.join(projDir, name), content, 'utf8');
+        }
+
+        // P01：故意包含典型大模型违规项（无 id 的 background/decoration、无 bounds 的顶层装饰组、基线偏高、直线渐变）
+        const rawCover = `<svg viewBox="0 0 1280 720" data-pptx-page-role="cover">
+<defs><linearGradient id="g1"><stop offset="0%" stop-color="#38BDF8"/><stop offset="100%" stop-color="#F5A623"/></linearGradient></defs>
+<rect x="0" y="0" width="1280" height="720" fill="#0B1220" data-pptx-role="background"/>
+<g data-pptx-role="decoration">
+  <circle cx="980" cy="360" r="180" fill="none" stroke="#38BDF8" stroke-opacity="0.25" stroke-width="1.5"/>
+  <circle cx="980" cy="360" r="110" fill="none" stroke="#F5A623" stroke-opacity="0.4" stroke-width="2"/>
+</g>
+<g id="hero-left" data-pptx-bounds="80 140 620 420">
+  <line x1="80" y1="145" x2="160" y2="145" stroke="url(#g1)" stroke-width="4" data-pptx-role="decoration"/>
+  <text x="80" y="152" fill="#38BDF8" font-size="16" font-weight="bold">OFFLINE AI ENVIRONMENT</text>
+  <text x="80" y="236" fill="#F1F5F9" font-size="48" font-weight="bold">离线机房 AI 部署汇报</text>
+  <rect x="80" y="296" width="580" height="104" rx="12" fill="#131F36" stroke="#243B5E" stroke-width="1"/>
+  <text x="108" y="356" fill="#F1F5F9" font-size="22">聚焦无网环境 <tspan fill="#F5A623" font-weight="bold">GPU 推理</tspan>落地与容器化交付</text>
+</g>
+</svg>`;
+        const p01 = extractSvg({ svg: rawCover }, sampleOutline.pages[0], {
+            defaultPageRole: 'cover',
+            totalPages: 5,
+            contract: { page: 1, title: sampleOutline.pages[0].title, values: sampleOutline.pages[0].points.map(text => ({ text })) }
+        });
+        await fsp.writeFile(pathMod.join(projDir, 'svg_output/P01.svg'), p01, 'utf8');
+
+        // P02：由 E2E storyline 模拟模型生成后经 extractSvg 规范化
+        const p02Turn = storylineModel.turn([
+            { role: 'system', content: '单页视觉精排' },
+            {
+                role: 'user', content: JSON.stringify({
+                    visualSystem: { palette: darkDesign.palette },
+                    page: { page: 2, id: 'checks', role: 'content', requiredTitle: sampleOutline.pages[1].title, requiredPoints: sampleOutline.pages[1].points }
+                })
+            }
+        ]);
+        const p02 = extractSvg(p02Turn, sampleOutline.pages[1], {
+            defaultPageRole: 'content',
+            totalPages: 5,
+            contract: { page: 2, title: sampleOutline.pages[1].title, values: sampleOutline.pages[1].points.map(text => ({ text })) }
+        });
+        await fsp.writeFile(pathMod.join(projDir, 'svg_output/P02.svg'), p02, 'utf8');
+
+        const comparison = sampleOutline.pages[2], ending = sampleOutline.pages[4];
+        const paletteBackground = '<rect width="1280" height="720" fill="#0B1220" data-pptx-role="background"/>';
+        const text = (x, y, size, value) => '<text x="' + x + '" y="' + y + '" fill="#F1F5F9" font-size="' + size + '">' + value + '</text>';
+        const module = (x, y, w, h, children) => '<g data-pptx-bounds="' + [x, y, w, h].join(' ') + '">' + children + '</g>';
+        const card = (x, y, w, h, content) => module(x, y, w, h, '<rect x="' + x + '" y="' + y + '" width="' + w
+            + '" height="' + h + '" rx="12" fill="#131F36" stroke="#243B5E"/>' + content);
+        const header = page => module(80, 56, 1120, 96, text(96, 126, 36, page.title));
+        const comparisonSvg = '<svg>' + paletteBackground + header(comparison)
+            + card(80, 180, 540, 400, text(104, 240, 18, 'STEP 01') + text(104, 312, 28, '标准方式') + text(104, 366, 22, '使用统一镜像'))
+            + card(660, 180, 540, 400, text(684, 240, 18, 'STEP 02') + text(684, 312, 28, '离线方式') + text(684, 366, 22, '使用本地仓库'))
+            + '</svg>';
+        const endingSvg = '<svg data-pptx-page-role="closing">' + paletteBackground + card(160, 128, 960, 172, text(190, 228, 48, ending.title))
+            + card(160, 352, 460, 162, text(186, 444, 28, ending.points[0]))
+            + card(660, 352, 460, 162, text(686, 444, 28, ending.points[1]))
+            + module(1050, 610, 150, 42, text(1080, 640, 16, '05 / 05')) + '</svg>';
+        for (const [name, raw, page] of [['P03.svg', comparisonSvg, comparison], ['P05.svg', endingSvg, ending]]) {
+            const contract = { page: page.page, title: page.title, values: page.points.map(text => ({ text })) };
+            const svg = extractSvg({ svg: raw }, page, { totalPages: 5, contract });
+            const verification = inspectPageSource(svg, contract, { checklistDisplayEquivalence: 1, checklistGroupedValues: 1 },
+                { verifyClosedText: true, totalPages: 5 });
+            assert.deepEqual([verification.missingTitle, verification.missingValues, verification.unexpectedText], [false, [], false]);
+            await fsp.writeFile(pathMod.join(projDir, 'svg_output', name), svg, 'utf8');
+        }
+
+        const fallbackRenderer = await createPageRenderer(darkDesign);
+        const fallbackSvg = fallbackRenderer(sampleOutline.pages[3], 0);
+        assert.match(fallbackSvg, /id="point-card-1"/u);
+        await fsp.writeFile(pathMod.join(projDir, 'svg_output/P04.svg'), fallbackSvg, 'utf8');
+
+        const runPy = args => spawnSync(pythonBin, args, { encoding: 'utf8' });
+        const validated = runPy([projectScript, 'validate', projDir]);
+        assert.equal(validated.status, 0, validated.stdout + '\n' + validated.stderr);
+
+        const sourceFiles = ['P01.svg', 'P02.svg', 'P03.svg', 'P04.svg', 'P05.svg'];
+        for (const file of sourceFiles) {
+            const pageRes = runPy([checkerScript, projDir, '--canonical-authoring', '--stage', 'page', '--page', pathMod.join(projDir, 'svg_output', file), '--json']);
+            assert.equal(pageRes.status, 0, `${file} 单页校验失败:\n${pageRes.stdout}\n${pageRes.stderr}`);
+        }
+        const finalRes = runPy([checkerScript, projDir, '--canonical-authoring', '--stage', 'final', '--json']);
+        assert.equal(finalRes.status, 0, `终稿校验失败:\n${finalRes.stdout}\n${finalRes.stderr}`);
+
+        const finalized = runPy([finalizeScript, projDir]);
+        assert.equal(finalized.status, 0, `finalize_svg 失败:\n${finalized.stdout}\n${finalized.stderr}`);
+        for (const file of sourceFiles) assert.equal(fsSync.existsSync(pathMod.join(projDir, 'svg_final', file)), true);
+        const hasExporter = runPy(['-c', 'import pptx']).status === 0;
+        await t.test('将五页导为原生 PPTX 并回读已确认文字', { skip: hasExporter ? false : '本机 Python 未安装 PPT Master 导出依赖' }, () => {
+            const output = pathMod.join(tmpRoot, 'checked.pptx');
+            const exported = runPy([pathMod.join(pathMod.dirname(checkerScript), 'svg_to_pptx.py'), projDir, '--no-notes', '-o', output]);
+            assert.equal(exported.status, 0, exported.stdout + '\n' + exported.stderr);
+            const checklist = sampleOutline.pages.map(page => [page.title, page.points]);
+            const reader = [
+                'import json, re, sys, zipfile',
+                'sys.path.insert(0, sys.argv[1])',
+                'from delivery_checklist import verify_checklist',
+                'with zipfile.ZipFile(sys.argv[2]) as archive:',
+                '    slides = [name for name in archive.namelist() if re.fullmatch(r"ppt/slides/slide\\d+\\.xml", name)]',
+                '    print(json.dumps(verify_checklist(archive, slides, json.loads(sys.argv[3]))))'
+            ].join('\n');
+            const result = runPy(['-c', reader, pathMod.resolve(__dirname, '../docker/ppt-master'), output, JSON.stringify(checklist)]);
+            assert.equal(result.status, 0, result.stdout + '\n' + result.stderr);
+            const receipt = JSON.parse(result.stdout);
+            assert.equal(receipt.checkedPages, 5);
+            assert.equal(receipt.checkedValues, 11);
+        });
+    } finally {
+        await fsp.rm(tmpRoot, { recursive: true, force: true }).catch(() => { });
+    }
+});
+
 const engineImage = process.env.PIVOT_TEST_OUTLINE_ENGINE_IMAGE;
 test('独立执行器完成模板制作并返回 PPTX 回读核验', { skip: !engineImage, timeout: 480000 }, async t => {
     const client = require('../server/services/presentations/master/service-client');
@@ -661,7 +1034,7 @@ test('独立执行器完成模板制作并返回 PPTX 回读核验', { skip: !en
                 const slides = Array.from({ length: count }, (_, index) => ({ ...input.outline.slides[index % 8], id: 'page_' + (index + 1) }));
                 const state = stateFor({ ...input, outline: { ...input.outline, slides } }, templateSnapshot(templateId));
                 const user = { id: 1 }, id = 'tooltask_' + randomBytes(24).toString('base64url');
-                const hooks = { ensureCurrent: async () => {}, checkpoint: async () => {}, signal: new AbortController().signal };
+                const hooks = { ensureCurrent: async () => { }, checkpoint: async () => { }, signal: new AbortController().signal };
                 const { receipt } = await driveOutline(user, id, state, hooks, {
                     execute: async (actor, taskId, action) => {
                         const response = await client.execute(actor, taskId, action, { env });
@@ -691,6 +1064,6 @@ test('独立执行器完成模板制作并返回 PPTX 回读核验', { skip: !en
         const positions = xml => [...xml.matchAll(/<a:off x="(\d+)" y="(\d+)"/gu)].map(match => match.slice(1));
         if (firstSlides.length >= 2) assert.notDeepEqual(positions(firstSlides[0]), positions(firstSlides[1]));
     } finally {
-        await run('docker', ['rm', '-fv', name]).catch(() => {});
+        await run('docker', ['rm', '-fv', name]).catch(() => { });
     }
 });

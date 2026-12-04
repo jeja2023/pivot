@@ -79,7 +79,11 @@ test('智能制作通过统一工作台编辑八页 PPTX，重开继续最新版
     const result = await getTask();
     expect(result.status, JSON.stringify(result.error || result.outlinePages)).toBe('completed');
     expect(result.outlinePages).toHaveLength(8);
-    expect(result.outlinePages.every(item => item.status === 'passed')).toBeTruthy();
+    expect(result.outlinePages.map(({ page, status, renderMode, attempts, failures }) =>
+        ({ page, status, renderMode, attempts, failures }))).toEqual(
+        Array.from({ length: 8 }, (_, index) => ({ page: index + 1, status: 'passed', renderMode: 'ai', attempts: 1, failures: [] }))
+    );
+    expect(result.result.message).toContain('全部 8 页');
     expect(result.outlinePages[4].title).toBe('核对本页资料');
     expect(result.outlinePages[1]).toMatchObject({ title: '本次测试的三项关键检查', evidenceIssues: [] });
     expect(result.outlinePages[7]).toMatchObject({ title: '完成三项检查', evidenceIssues: [] });

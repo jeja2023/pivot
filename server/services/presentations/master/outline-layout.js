@@ -4,7 +4,7 @@ const { createTextMetrics, wrapByWidth } = require('../presentation-text-metrics
 const { error } = require('./runtime');
 
 const FONT = 'Noto Sans CJK SC';
-const OUTLINE_LAYOUT_REVISION = 'ai-template-v3';
+const OUTLINE_LAYOUT_REVISION = 'ai-template-v4';
 const DECLARED_TYPOGRAPHY = {
     caption: 14,
     footer: 16,
@@ -132,6 +132,10 @@ async function createPageRenderer(design) {
             `<tspan x="${x}" dy="${index ? Math.ceil(size * 1.25) : 0}">${escapeXml(line)}</tspan>`).join('');
         return `<text x="${x}" y="${y + size}" fill="${design.text}" font-size="${size}" data-pptx-frame="${x} ${y} ${width} ${height}" data-pptx-text-baseline="metrics-v1"${bold ? ' font-weight="bold"' : ''}>${content}</text>`;
     }
+    const isDarkBg = /^#[0-9A-F]{6}$/iu.test(design.bg || '')
+        && parseInt(design.bg.slice(1, 3), 16) * 0.299 + parseInt(design.bg.slice(3, 5), 16) * 0.587 + parseInt(design.bg.slice(5, 7), 16) * 0.114 < 96;
+    const cardFill = design.palette?.surface || (isDarkBg ? '#16243D' : '#F8FAFC');
+    const cardStroke = design.palette?.border || (isDarkBg ? '#263B5E' : '#E2E8F0');
     return function render(page, variant) {
         const layout = composition(page, design, variant);
         const { titleX, titleY, titleWidth, titleSize, x, width, keynote } = layout;
@@ -150,8 +154,9 @@ async function createPageRenderer(design) {
             const boxHeight = Math.ceil(body.length * bodySize * 1.25) + (useColumns ? 14 : 8);
             const y = offsets[column], left = x + column * 570;
             offsets[column] += boxHeight + (variant ? 7 : 12);
-            const mark = marker ? `<rect x="${left}" y="${y + (useColumns ? 4 : 16)}" width="${useColumns || layout.kind === 'steps' ? 4 : 7}" height="${useColumns ? boxHeight - 8 : layout.kind === 'steps' ? 16 : 7}" fill="${design.accent}"/>` : '';
-            return `<g id="point-${index + 1}" data-pptx-bounds="${left} ${y} ${columnWidth} ${boxHeight}">${mark}${textObject(body, left + marker, y, columnWidth - marker, boxHeight, bodySize)}</g>`;
+            const cardRect = keynote ? '' : `<rect id="point-card-${index + 1}" x="${left}" y="${y}" width="${columnWidth}" height="${boxHeight}" rx="8" fill="${cardFill}" stroke="${cardStroke}" stroke-width="1" data-pptx-role="decoration"/>`;
+            const mark = marker ? `<rect id="point-mark-${index + 1}" x="${left}" y="${y + (useColumns ? 4 : 6)}" width="5" height="${Math.max(12, boxHeight - (useColumns ? 8 : 12))}" rx="2" fill="${design.accent}" data-pptx-role="decoration"/>` : '';
+            return `<g id="point-${index + 1}" data-pptx-bounds="${left} ${y} ${columnWidth} ${boxHeight}">${cardRect}${mark}${textObject(body, left + marker, y, columnWidth - marker, boxHeight, bodySize)}</g>`;
         });
         if (top > 600 || titleY + titleHeight > 640 || offsets.some(y => y > 652)) {
             throw error('本页内容超出可读版式容量，请调整大纲或拆页。', 'PPT_MASTER_OUTLINE_LAYOUT_OVERFLOW', 422);
