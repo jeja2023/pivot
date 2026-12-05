@@ -8,6 +8,8 @@ function registerChatTaskFeedRoutes(router, { authMiddleware, pauseAgentRun, ref
         const feed = await getChatTaskFeed(req.params.id, req.user, req.query);
         if (!feed) return res.status(404).json({ error: '任务不存在或当前账号无权查看。', code: 'CHAT_TASK_NOT_FOUND' });
         res.setHeader('Cache-Control', 'no-store');
+        if (feed.knowledgeAccess?.current === false) return res.status(feed.knowledgeAccess.notFound ? 404 : 403)
+            .json({ error: feed.knowledgeAccess.message, code: feed.knowledgeAccess.reasonCode });
         res.json(feed);
     }));
     router.post('/agents/runs/:id/pause', authMiddleware, asyncHandler(async (req, res) => {

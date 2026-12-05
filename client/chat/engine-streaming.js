@@ -561,7 +561,7 @@ function renderFinalAssistantStats(statsEl, { modelName = '', costTime = 0, toke
     footerEl?.classList.remove('hover-time-only');
 }
 
-function renderAgentTaskStats(statsEl, { modelName = '', costTime = 0, outputTokens = 0, inputTokens = 0, totalTokens = 0, status = '' } = {}) {
+function renderAgentTaskStats(statsEl, { modelName = '', costTime = 0, outputTokens = 0, inputTokens = 0, totalTokens = 0, status = '', showTime = true } = {}) {
     if (!statsEl) return;
     const normalizedModelName = String(modelName || statsEl.dataset.modelName || '').trim();
     if (normalizedModelName) statsEl.dataset.modelName = normalizedModelName;
@@ -580,7 +580,7 @@ function renderAgentTaskStats(statsEl, { modelName = '', costTime = 0, outputTok
         : `<span class="stat-item">${isTimeout ? '模型未返回可计量输出' : '连续任务'}</span>`;
     PivotSafeHtml.setHtml(statsEl, `
         ${modelHtml}
-        <span class="stat-item">${ICONS.time}${safeCostTime.toFixed(1)}s</span>
+        ${showTime ? `<span class="stat-item">${ICONS.time}${safeCostTime.toFixed(1)}s</span>` : ''}
         ${outputHtml}
     `);
     const footerEl = statsEl.closest('.message-footer');

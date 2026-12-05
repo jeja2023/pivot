@@ -7,6 +7,7 @@ const { asyncHandler, normalizeLimit } = require('../../http');
 const { createSafeUpload, uploadSecurityMiddleware } = require('../../upload');
 const { extractDocumentText, truncateExtractedText } = require('../../document-text');
 const { callModelTextWithBudget } = require('../../services/model-text-call');
+const { reportPresentationGatewayFailure } = require('../../services/presentations/presentation-model-error');
 const { queryOne, execute } = require('../../db/client');
 const { assertTenantContext } = require('../../services/agent-tenant-context');
 const { getModelDailyUsageAsync } = require('../../services/models');
@@ -142,9 +143,14 @@ async function resolvePresentationAiModel(req) {
 async function callPresentationAi({ req, logAction, messages, source, auditAction, maxTokens, signal, modelCfg, jsonObject }) {
     modelCfg ||= await resolvePresentationAiModel(req);
     logAction(req, auditAction, `模型: ${modelCfg.name}`);
-    const result = await callModelTextWithBudget({ modelCfg, user: req.user, messages, source, maxTokens, maxOutputTokensCap: maxTokens,
-        temperature: 0.25, timeout: 180000, signal, jsonObject });
-    return { ...result, model: modelCfg.model_name };
+    try {
+        const result = await callModelTextWithBudget({ modelCfg, user: req.user, messages, source, maxTokens, maxOutputTokensCap: maxTokens,
+            temperature: 0.25, timeout: 180000, signal, jsonObject });
+        return { ...result, model: modelCfg.model_name };
+    } catch (error) {
+        if (signal?.aborted) throw error;
+        throw reportPresentationGatewayFailure(error, { req, modelId: modelCfg.id, source });
+    }
 }
 
 function isPresentationAiJsonError(error) {

@@ -94,6 +94,7 @@ test('聊天输入框默认使用智能自适应，并将资料和工具控制�
     assert.match(shell, /id="chat-route-override-state" hidden/);
     assert.match(shell, /id="upload-file-choice"/);
     assert.match(shell, /id="upload-folder-choice"/);
+    assert.match(shell, /id="make-presentation-choice"/);
     assert.doesNotMatch(shell, /id="chat-agent-execute-btn"/);
     assert.doesNotMatch(shell, /id="chat-task-suggestion"/);
     assert.match(shell, /id="chat-task-draft-modal"/);
@@ -119,7 +120,7 @@ test('聊天输入框默认使用智能自适应，并将资料和工具控制�
     assert.match(autoRoute, /mentionScope !== 'tool'/);
     assert.match(autoRoute, /allowlist\.has\(item\.fullName\)/);
     assert.doesNotMatch(autoRoute, /pivot_chat_auto_route_enabled/);
-    assert.match(main, /function canSelectChatAttachment\(\)/);
+    assert.match(main, /bind\('upload-file-choice'[\s\S]*?getElementById\('file-input'\)\?\.click\(\)/);
     assert.doesNotMatch(main, /chat-agent-execute-btn/);
     assert.equal(workspace.includes("if (getChatMcpToolMode() === 'auto') return null;"), true);
     assert.match(workspace, /window\.Pivot\.exposeModule\('chat\.inputMenu'/);
@@ -141,7 +142,7 @@ test('聊天输入框默认使用智能自适应，并将资料和工具控制�
     assert.match(taskSuggestion, /promoteFromInput/);
     assert.match(taskSuggestion, /CREATIVE_OR_QA_PATTERN/);
     assert.doesNotMatch(taskSuggestion, /apiFetch\(/);
-    assert.match(engine, /const chatMode = sendOptions\.chatMode === 'agent' \? 'agent' : 'normal';/);
+    assert.match(engine, /const chatMode = presentationCommand \? 'presentation' : sendOptions\.chatMode === 'agent' \? 'agent' : 'normal';/);
     assert.match(engine, /const chatMode = ephemeralVoice \? 'normal' : requestedChatMode;/);
     assert.match(engine, /data\.type === 'mcp_consent_required'[\s\S]*textBody\.classList\.add\('hidden'\)/);
 });

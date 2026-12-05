@@ -138,8 +138,13 @@ async function pauseAgentRun(runId, user) {
     return await getRunForUser(runId, user);
 }
 
-async function createChildRunFromExisting(run, user) {
-    const metadata = getRunMetadata(run);
+async function createChildRunFromExisting(run, user, { dedupeKey = null, rereadSources = false } = {}) {
+    const metadata = { ...getRunMetadata(run) };
+    if (rereadSources) {
+        delete metadata.sourceReadProgress;
+        delete metadata.resumeContext;
+        delete metadata.resumedFromRunId;
+    }
     return await createAgentRun({
         user,
         goal: run.goal,
@@ -164,6 +169,7 @@ async function createChildRunFromExisting(run, user) {
         scheduleId: run.schedule_id,
         contextConfig: parseJsonObject(run.context_config) || {},
         parentRunId: run.id,
+        dedupeKey,
         metadata,
         chatAgent: isChatAgentRun(run),
         forkHistory: metadata.forkHistory || metadata.fork_history || 'none',
@@ -171,7 +177,7 @@ async function createChildRunFromExisting(run, user) {
     });
 }
 
-async function rerunAgentRun(runId, user) {
+async function rerunAgentRun(runId, user, { requestKey = '' } = {}) {
     const run = await getRunForUser(runId, user);
     if (!run) return null;
     if (ACTIVE_STATUSES.has(run.status)) {
@@ -179,7 +185,15 @@ async function rerunAgentRun(runId, user) {
         err.status = 400;
         throw err;
     }
-    return await createChildRunFromExisting(run, user);
+    const metadata = getRunMetadata(run);
+    const formats = metadata.taskContract?.acceptance?.requiredFormats;
+    const presentationTask = isChatAgentRun(run) && Array.isArray(formats) && formats.includes('pptx');
+    if (presentationTask) {
+        const source = await require('../../repositories/chat-conversation-turns').readTaskSource(run.id, user.id);
+        if (!source) throw Object.assign(new Error('原始资料已不可用，请重新上传并发起 PPT 制作。'), { code: 'CHAT_SOURCE_REVOKED', status: 409 });
+        await require('../chat-presentation-materials').assertChatPresentationMaterials(source.content, user.id, run.session_id);
+    }
+    return await createChildRunFromExisting(run, user, { dedupeKey: requestKey ? `rerun:${run.id}:${requestKey}` : null, rereadSources: presentationTask });
 }
 
 async function buildDagResumeSpec(originalRun, startNodeId = '', user = null) {

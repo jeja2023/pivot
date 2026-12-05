@@ -95,6 +95,7 @@ async function executePresentationTool(name, input, user, context = {}) {
         if (runId && context.run?.session_id) {
             const source = await require('../repositories/chat-conversation-turns').readTaskSource(runId, user.id, input.sourceMessageId);
             if (!source || source.requestedMessageFallback) throw new Error('PPT 来源不属于当前任务或已不可访问，请重新选择材料。');
+            await require('./chat-presentation-materials').assertChatPresentationMaterials(source.content, user.id, context.run.session_id);
             sources = [{ id: 'task_source', title: '用户上传材料及任务要求', type: 'user_message', locator: `message:${source.id}`,
                 digest: crypto.createHash('sha256').update(source.content).digest('hex'), text: source.content, excerpt: source.content.slice(0, 2400), excerptTruncated: source.content.length > 2400 }];
         }

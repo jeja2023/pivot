@@ -34,6 +34,35 @@ test('开始、完成和乱序历史合并到同一操作，重复事件不增�
     assert.equal(state.run.status, 'completed');
 });
 
+test('内联预览最多显示三项，保留仍在执行的较早操作且不打乱顺序', () => {
+    const api = harness();
+    const state = api.create('run', 'session');
+    const row = (seq, status, kind = 'tool') => ({ id: `event:${seq}`, seq, kind, operationId: `op-${seq}`, status });
+    api.applyFeed(state, feed('running', 6, [row(1, 'running'), row(2, 'failed'), row(3, 'completed'), row(4, 'completed'), row(5, 'completed'), row(6, 'completed', 'phase')]));
+    const records = api.records(state);
+    assert.deepEqual(Array.from(api.recentOperations(records), record => record.seq), [1, 4, 5]);
+    assert.equal(records.length, 6);
+});
+
+test('独立运行摘要不计入分页记录，完成后清除旧运行，用权限拒绝阻止迟到历史', () => {
+    const api = harness();
+    const state = api.create('run', 'session');
+    const running = { id: 'event:1', seq: 1, kind: 'tool', operationId: 'long-op', status: 'running' };
+    const recent = { id: 'event:40', seq: 40, kind: 'tool', operationId: 'short-op', status: 'completed' };
+    api.applyFeed(state, feed('running', 40, [recent], { activeOperations: [running], older: { hasMore: true } }));
+    assert.deepEqual(Array.from(api.recentOperations(api.records(state), state.activeOperations), row => row.seq), [1, 40]);
+    assert.equal(api.records(state).length, 1);
+    api.applyFeed(state, feed('running', 40, [running]), { history: true });
+    assert.deepEqual(Array.from(api.recentOperations(api.records(state), state.activeOperations), row => row.seq), [1, 40]);
+    api.applyFeed(state, feed('running', 41, [], { activeOperations: [] }));
+    assert.deepEqual(Array.from(api.recentOperations(api.records(state), state.activeOperations), row => row.seq), [40]);
+    api.forbid(state);
+    assert.equal(api.applyFeed(state, feed('running', 41, [recent]), { history: true }), false);
+    assert.equal(api.records(state).length, 0);
+    assert.equal(state.older, null);
+    assert.equal(state.activeOperations, null);
+});
+
 test('审批、等待提交和终态不会被模型流覆盖，模型输出结束不等于执行成功', () => {
     const api = harness();
     for (const status of ['approval_required', 'needs_input', 'awaiting_commit', 'completed', 'cancelled']) {

@@ -24,6 +24,7 @@ function buildChatRequestState(req) {
     const content = body.content;
     const displayContent = body.displayContent;
     const modelContent = String(content || '').trim();
+    const requestedMode = String(body.chatMode || body.mode || '').trim().toLowerCase();
     const autoRouteEnabled = body.autoRouteEnabled !== false;
     const ragPreference = normalizeCapabilityPreference(body.ragPreference);
     const mcpToolAllowlist = Array.isArray(body.mcpToolAllowlist)
@@ -44,7 +45,7 @@ function buildChatRequestState(req) {
         // 授权后继续同一条消息会复用 regenerate 的消息读取机制，但它不是用户
         // 点击“重新生成”。保留明确来源，避免审计日志误导用户和管理员。
         continuationKind: normalizeChatContinuationKind(body.continuationKind || body.continuation_kind),
-        chatMode: String(body.chatMode || body.mode || '').trim().toLowerCase() === 'agent' ? 'agent' : 'normal',
+        chatMode: ['agent', 'presentation'].includes(requestedMode) ? requestedMode : 'normal',
         ephemeralVoice: body.ephemeralVoice === true,
         voiceSessionId: String(body.voiceSessionId || body.voice_session_id || '').trim().slice(0, 128),
         voiceHistory: body.ephemeralVoice === true ? require('./chat-voice-context').normalizeVoiceHistory(body.voiceHistory) : [],

@@ -3,6 +3,7 @@
 const { currentUserText, currentRequestText, isPlanOnlyRequest } = require('./chat-request-constraints');
 const { classifyChatAutoExecution } = require('./chat-auto-execution');
 const { capabilitiesCoverTool } = require('./agent-capability-registry');
+const { requestedPresentationFormats } = require('./task-display-title');
 
 function explicitContinuationTarget(prompt, tasks = []) {
     const text = currentRequestText(prompt).replace(/[。！!，,\s]+$/u, '');
@@ -49,8 +50,9 @@ function reconcileIntentAction(raw, prompt, { tasks = [], history = [] } = {}) {
         return { raw: { ...raw, action: 'agent_run', objective: currentUserText(prompt), routing: { ...raw.routing, tools: 'task' } }, adjustments: ['explicit_delegated_task'] };
     }
     if (!raw.requiredCapabilities.includes('document.render')) return { raw, adjustments: [] };
-    const explicit = /^(?:请|帮我|替我|为我|麻烦|把|将|现在|这次|本轮|分析|总结|翻译|please\b|can\s+you\b|could\s+you\b|analy[sz]e\b|summari[sz]e\b|review\b|export\b|create\b|generate\b|convert\b)/iu.test(text);
-    const artifact = /可下载|(?:生成|制作|导出|做成|转成|转换为|保存).{0,24}(?:文件|\b(?:word|pdf|pptx?|powerpoint|excel|docx|xlsx)\b)|\b(?:export|save|create|generate|convert|make)\b.{0,40}\b(?:file|document|word|pdf|pptx?|powerpoint|excel|docx|xlsx)\b/iu.test(text);
+    const presentationDelivery = requestedPresentationFormats(prompt).includes('pptx');
+    const explicit = presentationDelivery || /^(?:请|帮我|替我|为我|麻烦|把|将|现在|这次|本轮|分析|总结|翻译|please\b|can\s+you\b|could\s+you\b|analy[sz]e\b|summari[sz]e\b|review\b|export\b|create\b|generate\b|convert\b)/iu.test(text);
+    const artifact = presentationDelivery || /可下载|(?:生成|制作|导出|做成|转成|转换为|保存).{0,24}(?:文件|\b(?:word|pdf|excel|docx|xlsx)\b)|\b(?:export|save|create|generate|convert|make)\b.{0,40}\b(?:file|document|word|pdf|excel|docx|xlsx)\b/iu.test(text);
     const unexpected = raw.requiredCapabilities.some(capability => /^(?:filesystem\.write|code\.|desktop\.|workflow\.|network\.http_request)/.test(capability));
     if (!explicit || !artifact || discussion || unexpected || isPlanOnlyRequest(prompt)) return { raw, adjustments: [] };
     return { raw: { ...raw, action: 'agent_run', objective: currentUserText(prompt),

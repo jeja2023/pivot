@@ -2,6 +2,7 @@
 
 const assert = require('node:assert/strict');
 const test = require('node:test');
+const crypto = require('node:crypto');
 const { execute, queryOne } = require('../server/db/client');
 const { getRunForUser } = require('../server/services/agent-runs');
 const { getAgentRunTitle, getRunMetadata } = require('../server/services/agent-runtime/metadata');
@@ -185,6 +186,30 @@ test('工作流节点重跑与完整重跑继承剩余预算和模型策略', sk
             assert.equal(parseJsonObject(resumed.budget_config).max_tokens_total, 1735413);
         } finally { await current.cleanup(); }
     }
+});
+
+test('PPT 重跑并发请求只建立一项新任务，保留原结果并重新读取授权资料', skipWithoutDatabase, async () => {
+    const user = await queryOne('SELECT id FROM users ORDER BY id LIMIT 1');
+    const sessionId = crypto.randomUUID();
+    await execute("INSERT INTO sessions(id,user_id,title) VALUES (?,?,'PPT 重跑回归')", [sessionId, user.id]);
+    const message = await queryOne("INSERT INTO messages(session_id,user_id,role,content) VALUES (?,?,'user','制作项目汇报 PPT') RETURNING id", [sessionId, user.id]);
+    const current = await fixture({ sessionId, metadata: { autoPersonalSkill: false, chatBridge: { version: 1, sessionId, userMessageId: Number(message.id) },
+        taskContract: { acceptance: { artifactRequired: true, requiredFormats: ['pptx'] } },
+        resumeContext: { latestStepIndex: 9, latestCheckpointId: 'old-ppt-checkpoint' },
+        sourceReadProgress: { [message.id]: { totalChars: 10, ranges: [[0, 10]] } } } });
+    try {
+        await execute("UPDATE agent_runs SET status = 'completed', final_answer = '原有 PPT 已生成' WHERE id = ?", [current.original.id]);
+        const retry = { requestKey: 'ppt-retry-0001' };
+        const [first, second] = await Promise.all([current.lifecycle.rerunAgentRun(current.original.id, current.user, retry), current.lifecycle.rerunAgentRun(current.original.id, current.user, retry)]);
+        assert.equal(first.id, second.id);
+        assert.equal(first.parent_run_id, current.original.id);
+        assert.equal(getRunMetadata(first).sourceReadProgress, undefined);
+        assert.equal(getRunMetadata(first).resumeContext, undefined);
+        assert.deepEqual(getRunMetadata(first).taskContract.acceptance.requiredFormats, ['pptx']);
+        assert.equal((await getRunForUser(current.original.id, current.user)).final_answer, '原有 PPT 已生成');
+        await execute('UPDATE messages SET deleted_at = NOW() WHERE id = ?', [message.id]);
+        await assert.rejects(() => current.lifecycle.rerunAgentRun(current.original.id, current.user, { requestKey: 'ppt-retry-0002' }), { code: 'CHAT_SOURCE_REVOKED' });
+    } finally { await current.cleanup(); await execute('DELETE FROM messages WHERE session_id = ?', [sessionId]); await execute('DELETE FROM sessions WHERE id = ?', [sessionId]); }
 });
 
 test('显式子任务超额仍拒绝，实际耗尽返回冲突提示而不是内部错误', skipWithoutDatabase, async () => {

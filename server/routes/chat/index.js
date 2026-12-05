@@ -59,6 +59,8 @@ const { persistAssistantTurn } = require('../../services/chat-persistence');
 const { createRetainedChatResponse } = require('../../services/chat-response-retention');
 const { runs: { createAgentRun } } = require('../../services/agent-runtime');
 const { createChatAgentHandoff } = require('../../services/chat-agent-handoff');
+const { assertChatPresentationMaterials } = require('../../services/chat-presentation-materials');
+const { requestedPresentationFormats } = require('../../services/task-display-title');
 const { beginChatTurn } = require('../../services/chat-turn-ledger');
 const conversationTurns = require('../../repositories/chat-conversation-turns');
 const { decideAutomaticChatExecution, handleAutomaticTaskControl, applyAutomaticExecutionDecision } = require('../../services/chat-auto-execution-handler');
@@ -239,9 +241,9 @@ function createChatRouter({
 
         sse.writeComment('stream-ready');
 
-        if (chatMode === 'agent' && !agentExecutionAllowed) {
+        if (chatMode !== 'normal' && !agentExecutionAllowed) {
             writeSse(JSON.stringify({
-                error: '管理员已暂时关闭以 Agent 执行，请直接发送普通消息。',
+                error: chatMode === 'presentation' ? '管理员已暂时关闭任务执行，请联系管理员启用后再制作 PPT。' : '管理员已暂时关闭以 Agent 执行，请直接发送普通消息。',
                 code: 'AGENT_EXECUTION_DISABLED',
                 chatMode: 'normal'
             }));
@@ -263,7 +265,7 @@ function createChatRouter({
         }
 
         // --- 业务逻辑检查 ---
-        const taskControl = !regenerate && !ephemeralVoice && chatMode === 'normal' ? detectChatTaskControl(modelContent) : null;
+        const taskControl = !regenerate && !ephemeralVoice && chatMode !== 'agent' ? detectChatTaskControl(modelContent) : null;
         const preflight = await validateChatPreflight({
             state: chatState,
             taskControl: Boolean(taskControl),
@@ -346,7 +348,7 @@ function createChatRouter({
             writeSse(JSON.stringify({
                 type: 'route',
                 status: 'automatic_execution',
-                message: '已识别为明确任务，正在建立受控执行。',
+                message: automaticExecution.application === 'presentations' ? '正在启动 PPT 制作任务。' : '已识别为明确任务，正在建立受控执行。',
                 execution: {
                     mode: 'automatic',
                     reasonCode: automaticExecution.reasonCode,
@@ -391,6 +393,22 @@ function createChatRouter({
 
         chatTrace.addSpan('preflight', { modelId: modelCfg.id });
 
+        const useChatAgent = chatMode === 'agent' || automaticExecution.action === 'agent_run';
+        if (useChatAgent && (automaticExecution.application === 'presentations' || requestedPresentationFormats(modelContent).length)) {
+            try { await assertChatPresentationMaterials(modelContent, userId, sessionId); }
+            catch (error) {
+                const incomplete = error.code === 'CHAT_PPT_INCOMPLETE_MATERIAL';
+                const message = incomplete ? error.message : '暂时无法核对 PPT 材料，请稍后重试。';
+                const code = incomplete ? error.code : 'CHAT_PPT_MATERIAL_UNAVAILABLE';
+                await writeChatErrorSse({ writeSse, sessionId, userId, modelId: modelCfg.id, error: message,
+                    statusCode: incomplete ? 422 : 503, code, retryable: !incomplete, persist: userMessagePersisted, log: req.log,
+                    onPersisted: saved => conversationTurns.updateTurn(conversationTurn, { assistant_message_id: saved.messageId,
+                        status: 'completed', outcome: { status: 'error', code } }) });
+                finishChatTrace('error', { mode: 'presentation_materials', code });
+                return res.end();
+            }
+        }
+
         if (contentContainsVisionInput(modelContent) && !modelSupportsVision(modelCfg)) {
             const assistantContent = buildVisionUnsupportedMessage(modelCfg);
             const assistantTokens = estimateTokens(assistantContent);
@@ -417,7 +435,6 @@ function createChatRouter({
 
         // 显式 Agent 请求保持兼容。在普通对话中，
         // 服务端高置信度决策可直接接入同一治理运行时，无需手动模式选择或指令。
-        const useChatAgent = chatMode === 'agent' || automaticExecution.action === 'agent_run';
         if (useChatAgent) {
             try {
                 const sessionMessages = regenerationMessages || await sessionsRepository.listMessages(sessionId, userId);

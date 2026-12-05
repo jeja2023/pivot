@@ -20,6 +20,7 @@ const { createChatIntentBudget } = require('./chat-intent-budget');
 const { ACTIVE_STATUSES } = require('./agent-validators');
 const { getAgentRunTitle } = require('./agent-runtime/metadata');
 const { currentUserText } = require('./chat-request-constraints');
+const { selectedPresentationDecision } = require('./chat-request-delivery');
 
 async function decideAutomaticChatExecution(options = {}, deps = {}) {
     const startedAt = Date.now();
@@ -62,7 +63,7 @@ async function decideWithinIntentBudget({
     const providedSources = [...String(modelContent).matchAll(/【参考文档:\s*([^\n】]{1,240})】\s*\n/g)].slice(0, 20).map(match => ({ kind: 'inline_attachment', name: match[1], available: true, sourceMessageId: userMessageId }));
     let requestScope = resolveChatRequestScope(modelContent, { ...(suppliedScope || {}), providedSources, routeOverrides, sourceLength: modelContent.length });
     const initial = classifyChatAutoExecution({ prompt: intentPrompt });
-    if (regenerate || ephemeralVoice || chatMode !== 'normal') return { action: 'direct_answer', reasonCode: 'not_evaluated' };
+    if (regenerate || ephemeralVoice || chatMode === 'agent') return { action: 'direct_answer', reasonCode: 'not_evaluated' };
     const correction = detectChatRouteCorrection(intentPrompt, { includeMixed: true });
     if (correction) {
         const corrected = await applyChatRouteCorrection({ correction, intentPrompt, sessionId, userId, user, userMessageId, signal, sessionsRepository, log, writeSse }, deps);
@@ -71,6 +72,13 @@ async function decideWithinIntentBudget({
     }
     // 停止与遗忘属于用户控制权，关闭自动执行开关也不能使其失效。
     if (['control', 'memory'].includes(initial.action)) return initial;
+    if (chatMode === 'presentation') {
+        if (!agentExecutionAllowed || routeOverrides.excludeTools === true) return { action: 'direct_answer', reasonCode: 'execution_not_enabled' };
+        const selected = selectedPresentationDecision(modelContent);
+        if (selected.objective) selected.objective = selected.objective.slice(0, maxGoalLength);
+        if (selected.action === 'plan_only') writeSse?.(JSON.stringify({ type: 'route', status: 'plan_only', message: '本轮仅提供大纲或方案' }));
+        return constrainChatDecision(selected, requestScope);
+    }
     // 附件直答只能跳过语义模型，不能跳过对活动任务的显式纠正与来源撤销。
     if (requestScope.directSourceAnswer) return (deps.resolveChatIntent || resolveChatIntent)({ prompt: intentPrompt, providedSources, requestScope,
         sourceLength: modelContent.length, user, modelCfg, sessionId, userMessageId, signal });

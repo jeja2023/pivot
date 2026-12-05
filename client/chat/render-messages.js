@@ -253,6 +253,7 @@ function appendMessage(role, content, id = null, stats = null, mountOptions = nu
         : Promise.resolve(false);
     optionalVendorLoad.then(loaded => {
         if (!loaded || !div.isConnected) return;
+        if (div.querySelector('[data-chat-task-access="denied"]')) return;
         const body = div.querySelector('.text-body');
         if (!body) return;
         const html = role === 'assistant' ? renderAiMessage(displayContent, false) : buildUserMessageHtml(displayContent, stats);
@@ -268,6 +269,7 @@ function appendMessage(role, content, id = null, stats = null, mountOptions = nu
     if (messageContent) messageContent._rawMessageContent = displayContent;
     if (role === 'assistant' && stats?.agentRunId) {
         messageContent.dataset.chatAgentRunId = String(stats.agentRunId);
+        messageContent.querySelector('[data-message-action="regenerate"]')?.remove();
         window.Pivot.moduleApi('chat.tasks').attachHistorical?.(messageContent, stats.agentRunId);
     }
     return messageContent;
@@ -322,7 +324,7 @@ function setMessageActionId(messageContent, id) {
         copyButton.insertAdjacentElement('afterend', forkButton);
     }
 
-    if (role === 'assistant' && !actions.querySelector('[data-message-action="regenerate"]')) {
+    if (role === 'assistant' && !messageContent.dataset.chatAgentRunId && !actions.querySelector('[data-message-action="regenerate"]')) {
         const regenerateButton = document.createElement('button');
         regenerateButton.className = 'action-btn';
         regenerateButton.type = 'button';

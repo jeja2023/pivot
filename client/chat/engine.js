@@ -248,7 +248,15 @@ window.Pivot.legacy.sendMessage = async function(options = false) {
         : '';
     const ephemeralVoice = sendOptions.ephemeralVoice === true;
     const voiceSessionId = ephemeralVoice ? String(sendOptions.voiceSessionId || '').trim() : '';
-    const chatMode = sendOptions.chatMode === 'agent' ? 'agent' : 'normal';
+    const draft = document.getElementById('user-input')?.value.trim() || '';
+    const presentationCommand = !shouldRegenerate && !ephemeralVoice && /^\/ppt(?:\s|$)/i.test(draft);
+    const presentationRequest = presentationCommand
+        ? draft.slice(4).trim() || (window.Pivot.legacy.pendingAttachments.length ? '根据附件制作汇报 PPT' : '') : null;
+    if (presentationRequest === '') {
+        showToast('请输入 PPT 的主题或添加参考资料。', 'info');
+        return;
+    }
+    const chatMode = presentationCommand ? 'presentation' : sendOptions.chatMode === 'agent' ? 'agent' : 'normal';
     const resumeRouteOverrides = sendOptions.routeOverrides && typeof sendOptions.routeOverrides === 'object'
         ? sendOptions.routeOverrides
         : null;
@@ -256,7 +264,7 @@ window.Pivot.legacy.sendMessage = async function(options = false) {
     if (!shouldRegenerate && !hasSendableChatPayload()) return;
 
     await window.Pivot.moduleApi('chat.generations').run(generation => runSendMessage(shouldRegenerate, regenerateMessageId, resumeRouteOverrides,
-        { ephemeralVoice, voiceSessionId, voiceHistory: ephemeralVoice ? sendOptions.voiceHistory : [], continuationKind, chatMode, generation }));
+        { ephemeralVoice, voiceSessionId, voiceHistory: ephemeralVoice ? sendOptions.voiceHistory : [], continuationKind, chatMode, presentationRequest, generation }));
 };
 
 // “生成计划”入口与普通发送完全分离：它只创建可审阅的持久化草案，
@@ -326,7 +334,7 @@ async function runSendMessage(shouldRegenerate, regenerateMessageId = null, resu
     const ephemeralVoice = options.ephemeralVoice === true;
     const voiceSessionId = ephemeralVoice ? String(options.voiceSessionId || '').trim() : '';
     const continuationKind = String(options.continuationKind || '');
-    const requestedChatMode = options.chatMode === 'agent' ? 'agent' : 'normal';
+    const requestedChatMode = options.chatMode;
     if (ephemeralVoice && (!voiceSessionId || shouldRegenerate)) {
         showToast('临时语音会话参数无效，已拒绝发送。', 'error');
         return;
@@ -335,7 +343,7 @@ async function runSendMessage(shouldRegenerate, regenerateMessageId = null, resu
         showToast('请先发送或移除待发送附件，再开始临时语音对话。', 'warning');
         return;
     }
-    const userVisibleContent = document.getElementById('user-input').value.trim();
+    const userVisibleContent = options.presentationRequest ?? document.getElementById('user-input').value.trim();
     let content = userVisibleContent;
     let displayContent = userVisibleContent;
     const modelId = document.getElementById('model-selector').value;

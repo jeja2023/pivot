@@ -20,7 +20,8 @@ async function startApi(t, call, resolveModel = async () => ({ id: 1, model_name
         authMiddleware: (req, _res, next) => { req.user = user; next(); },
         uploadLimiter: passthrough, upload: { single: () => passthrough }
     }));
-    app.use((error, _req, res, _next) => res.status(error.status || 500).json({ code: error.code, error: error.message }));
+    app.use((error, _req, res, _next) => res.status(error.status || 500).json({ code: error.code,
+        error: error.expose || error.status < 500 ? error.message : '服务器内部错误，请联系管理员' }));
     const server = await new Promise(resolve => { const listener = app.listen(0, '127.0.0.1', () => resolve(listener)); });
     t.after(() => new Promise(resolve => { server.close(resolve); server.closeAllConnections(); }));
     t.after(() => delete require.cache[routerPath]);
@@ -31,6 +32,36 @@ async function startApi(t, call, resolveModel = async () => ({ id: 1, model_name
     };
     return { user, request };
 }
+
+test('大纲接口保留上游网关状态并返回脱敏提示，恢复后可用同一请求标识重试', { skip: !process.env.DATABASE_URL }, async t => {
+    const diagnostics = [];
+    t.mock.method(require('../server/logger').logger, 'warn', (fields, message) => {
+        if (message === 'PPT 上游模型请求失败') diagnostics.push(fields);
+    });
+    let upstreamStatus = 502, calls = 0;
+    const { request } = await startApi(t, () => {
+        calls++;
+        if (upstreamStatus) throw Object.assign(new Error('测试原始上游错误正文'), {
+            status: upstreamStatus, response: { status: upstreamStatus, data: { error: { message: '测试上游内部信息' } } }
+        });
+        return { content: JSON.stringify({ outline: [{ section: '概况', slides: [{ title: '项目概况', keyPoints: ['介绍项目目标'] }] }] }) };
+    });
+    const body = { title: '项目汇报', topic: '项目汇报', pageCount: 1, model: '1', idempotencyKey: 'ppt-outline-gateway-' + crypto.randomUUID() };
+    for (const status of [502, 503, 504]) {
+        upstreamStatus = status;
+        const result = await request('/ai/outline', body);
+        assert.equal(result.status, status);
+        assert.equal(result.data.code, status === 504 ? 'PRESENTATION_MODEL_GATEWAY_TIMEOUT' : 'PRESENTATION_MODEL_GATEWAY_UNAVAILABLE');
+        assert.match(result.data.error, new RegExp(`HTTP ${status}.*切换可用模型`));
+        assert.doesNotMatch(JSON.stringify(result.data), /内部信息|原始上游错误正文/);
+    }
+    upstreamStatus = 0;
+    const recovered = await request('/ai/outline', body);
+    assert.equal(recovered.status, 200, JSON.stringify(recovered.data));
+    assert.equal(calls, 4);
+    assert.deepEqual(diagnostics.map(event => [event.modelId, event.source, event.upstreamStatus]), [502, 503, 504].map(status => [1, 'presentation_outline', status]));
+    assert.doesNotMatch(JSON.stringify(diagnostics), /内部信息|原始上游错误正文/);
+});
 
 test('真实改写路由按文稿保存的设计模板生成语义页，并拒绝批准页', { skip: !process.env.DATABASE_URL }, async t => {
     let calls = 0;

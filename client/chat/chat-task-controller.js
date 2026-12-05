@@ -3,7 +3,9 @@
     const entries = new Map();
     const cachedStates = new Map();
     const listeners = new Set();
+    const WAITING_POLL_MS = 8000;
     let source = null;
+    let realtimeReady = false;
     let channelSource = null;
     let channelRetryTimer = null;
     let channelFeedAvailable = false;
@@ -43,6 +45,7 @@
     function closeSource() {
         source?.close();
         source = null;
+        realtimeReady = false;
         channelSource?.close();
         channelSource = null;
         channelFeedAvailable = false;
@@ -82,8 +85,11 @@
     function syncSource() {
         if (!currentUser || !needsSource()) return closeSource();
         if (source || !window.EventSource || !currentUser) return;
-        source = new EventSource(`${API_BASE}/events?channels=1`, { withCredentials: true });
-        source.addEventListener('connected', event => {
+        const realtime = new EventSource(`${API_BASE}/events?channels=1`, { withCredentials: true });
+        source = realtime;
+        realtime.addEventListener('connected', event => {
+            if (source !== realtime) return;
+            realtimeReady = true;
             try {
                 channelFeedAvailable = JSON.parse(event.data || '{}').channelFeed === true;
                 if (channelFeedAvailable) openChannelSource();
@@ -92,13 +98,15 @@
             listeners.forEach(listener => listener('connected', event));
             for (const entry of entries.values()) if (current(entry)) schedule(entry, 50);
         });
-        source.addEventListener('realtime.resync', event => {
+        realtime.addEventListener('realtime.resync', event => {
+            if (source !== realtime) return;
             listeners.forEach(listener => listener('realtime.resync', event));
             for (const entry of entries.values()) if (current(entry)) schedule(entry, 50);
         });
         for (const type of ['agent.event', 'agent.run', 'agent.notification', 'agent.streaming', 'agent.channel',
             'presentation.updated', 'presentation.comments', 'presentation.collaborators', 'presentation.access_revoked']) {
-            source.addEventListener(type, event => {
+            realtime.addEventListener(type, event => {
+                if (source !== realtime) return;
                 if (type === 'agent.channel') deliverChannel(type, event);
                 else listeners.forEach(listener => listener(type, event));
                 let payload;
@@ -113,13 +121,14 @@
                 schedule(entry, 180);
             });
         }
-        source.onerror = event => {
+        realtime.onerror = event => {
+            if (source !== realtime) return;
+            realtimeReady = false;
             listeners.forEach(listener => listener('error', event));
             for (const entry of entries.values()) {
-                if (!current(entry) || model().isTerminal(entry.state.run.status)) continue;
-                entry.state.connection = 'unavailable';
-                render(entry);
-                schedule(entry, 2500);
+                if (!current(entry) || entry.state.connection === 'forbidden' || model().isTerminal(entry.state.run.status)) continue;
+                // 实时连接断开时用 HTTP 确认状态，只有状态接口失败才显示连接异常。
+                if (!entry.timer && !entry.inFlight) schedule(entry, 2500);
             }
         };
     }
@@ -134,17 +143,24 @@
     function renderAnswer(entry) {
         const { state, element } = entry;
         if (!element?.isConnected) return;
+        if (state.connection === 'forbidden') {
+            clearUnavailableAnswer(element);
+            return;
+        }
         if (state.highWater < 0 && entry.historical && !state.actionFeedback) return;
         const run = state.run;
         const body = element.querySelector('.text-body');
         const showAnswer = model().isTerminal(run.status) || model().isWaiting(run.status);
-        const answer = state.connection === 'forbidden' ? '' : showAnswer
+        const answer = showAnswer
             ? (run.status === 'cancelled' || (model().isWaiting(run.status) && run.status !== 'needs_input') ? run.final_answer || ''
                 : window.Pivot.legacy.chatAgentResultText?.(run) || run.final_answer || '') : '';
         const diagramResultFiles = state.artifacts.some(artifact => artifact.rendition?.ready && String(artifact.rendition.format).toLowerCase() === 'svg');
         if (body && (entry.renderedAnswer !== answer || entry.renderedDiagramFiles !== diagramResultFiles)) {
             window.Pivot.legacy.teardownPivotCharts?.(body);
             PivotSafeHtml.setHtml(body, answer ? renderAiMessage(answer, false, [], { diagramResultFiles }) : '');
+            element._rawMessageContent = answer;
+            const message = element.closest('.message');
+            if (message) message._rawMessageContent = answer;
             entry.renderedAnswer = answer;
             entry.renderedDiagramFiles = diagramResultFiles;
             if (answer) window.Pivot.legacy.renderPivotCharts?.(body);
@@ -158,18 +174,49 @@
                 stats.className = 'message-stats';
                 footer.insertBefore(stats, footer.firstChild);
             }
-            const end = model().timestamp(run.completed_at || run.updated_at);
-            const start = model().timestamp(run.started_at || run.created_at);
             window.Pivot.moduleApi('chat.streaming').renderAgentTaskStats?.(stats, {
-                modelName: run.model_name, costTime: start && end ? Math.max(0, (end - start) / 1000) : 0,
+                modelName: run.model_name, showTime: false,
                 inputTokens: run.input_tokens, outputTokens: run.output_tokens, totalTokens: run.total_tokens, status: run.status
             });
             footer.classList.remove('hidden', 'hover-time-only');
         }
     }
 
+    function clearUnavailableAnswer(element) {
+        const body = element.querySelector('.text-body');
+        if (body) {
+            window.Pivot.legacy.teardownPivotCharts?.(body);
+            body.replaceChildren();
+        }
+        element.dataset.chatTaskAccess = 'denied';
+        delete element._rawMessageContent;
+        const message = element.closest('.message');
+        if (message) delete message._rawMessageContent;
+        element.querySelectorAll('.chat-answer-evidence, .chat-answer-trace, .message-stats, [data-message-action="copy"], [data-message-action="fork"]').forEach(node => node.remove());
+    }
+
+    function forbid(entry) {
+        if (!current(entry) || entry.state.connection === 'forbidden') return;
+        const artifactIds = entry.state.artifacts.map(artifact => artifact.id);
+        entry.controlRevision = (entry.controlRevision || 0) + 1;
+        clearTimeout(entry.timer);
+        entry.timer = null;
+        entry.refreshAgain = false;
+        entry.pendingReset = false;
+        entry.fetchController?.abort();
+        entry.historyController?.abort();
+        model().forbid(entry.state);
+        entry.renderedHtml = null;
+        entry.renderedArtifactsHtml = '';
+        entry.renderedAnswer = undefined;
+        window.Pivot.moduleApi('chat.messageVirtualizer').forgetTaskContent?.(entry.runId);
+        window.Pivot.moduleApi('chat.taskActions').closeRunPreview?.(entry.runId, artifactIds);
+        render(entry);
+        syncSource();
+    }
+
     function render(entry) {
-        if (!current(entry) || document.hidden) return;
+        if (!current(entry) || (document.hidden && entry.state.connection !== 'forbidden')) return;
         if (entry.element?.isConnected) {
             const container = document.getElementById('message-container');
             const pinBottom = container && container.scrollHeight - container.scrollTop - container.clientHeight < 80;
@@ -189,7 +236,7 @@
         clearTimeout(entry.timer);
         entry.timer = null;
         const controlRevision = entry.controlRevision || 0;
-        const isFreshRequest = () => current(entry) && controlRevision === (entry.controlRevision || 0);
+        const isFreshRequest = () => current(entry) && entry.state.connection !== 'forbidden' && controlRevision === (entry.controlRevision || 0);
         const fetchController = new AbortController();
         entry.fetchController = fetchController;
         const requestTimeout = setTimeout(() => fetchController.abort(), 15000);
@@ -201,12 +248,7 @@
                 const response = await apiFetch(`${API_BASE}/agents/runs/${encodeURIComponent(entry.runId)}/chat-feed?${params}`, { signal: fetchController.signal });
                 if (!isFreshRequest()) return;
                 if ([403, 404].includes(response.status)) {
-                    entry.state.connection = 'forbidden';
-                    entry.state.run = { id: entry.runId, status: 'deleted' };
-                    entry.state.records.clear();
-                    entry.state.artifacts = [];
-                    entry.state.approval = null;
-                    render(entry);
+                    forbid(entry);
                     return;
                 }
                 if (response.status === 409 && !reset) {
@@ -214,13 +256,16 @@
                     entry.state.after = undefined;
                     entry.state.older = null;
                     entry.state.records.clear();
+                    entry.state.activeOperations = null;
                     entry.refreshAgain = true;
                     entry.pendingReset = true;
                     return;
                 }
                 if (!response.ok) throw new Error('任务进度暂时不可用');
                 const feed = await response.json();
-                if (!isFreshRequest() || !model().applyFeed(entry.state, feed)) return;
+                if (!isFreshRequest()) return;
+                if (feed.knowledgeAccess?.current === false) return forbid(entry);
+                if (!model().applyFeed(entry.state, feed)) return;
                 entry.failures = 0;
                 render(entry);
                 if (feed.run.terminal && entry.finishedStatus !== feed.run.status) {
@@ -230,6 +275,7 @@
                 }
                 nextDelay = feed.hasMore ? 60 : feed.pollAfterMs;
                 if (hasPendingDelivery(entry)) nextDelay ||= 4000;
+                if (!realtimeReady && model().isWaiting(entry.state.run.status)) nextDelay ||= WAITING_POLL_MS;
                 if (feed.run.terminal && !feed.run.messageId && entry.terminalReadCount++ < 4) nextDelay ||= 1200;
             } catch (_) {
                 if (!isFreshRequest()) return;
@@ -255,7 +301,7 @@
     }
 
     function applyControlResult(entry, result, feedback = '') {
-        if (!current(entry) || !result?.run?.id) return false;
+        if (!current(entry) || entry.state.connection === 'forbidden' || !result?.run?.id) return false;
         if (result.run.id !== entry.runId) replaceRun(entry, result.run.id);
         entry.controlRevision = (entry.controlRevision || 0) + 1;
         entry.fetchController?.abort();
@@ -287,8 +333,10 @@
             }
         } else {
             const state = cachedStates.get(id) || model().create(id, sessionId);
-            if (status && state.highWater < 0) state.run.status = status;
-            if (title && !state.run.title) state.run.title = title;
+            if (state.connection !== 'forbidden') {
+                if (status && state.highWater < 0) state.run.status = status;
+                if (title && !state.run.title) state.run.title = title;
+            }
             entry = { runId: id, element, state, epoch: sessionEpoch, disposed: false, terminalReadCount: 0, historical };
             entries.set(id, entry);
             cachedStates.set(id, state);
@@ -296,6 +344,7 @@
         for (const [key, item] of entries) {
             if (key !== id && model().isTerminal(item.state.run.status) && !item.element?.isConnected) {
                 clearTimeout(item.timer);
+                item.historyController?.abort();
                 item.disposed = true;
                 entries.delete(key);
             }
@@ -309,33 +358,50 @@
         element.dataset.chatAgentRunId = id;
         element.dataset.chatAgentTaskManaged = 'true';
         element.querySelector('.chat-agent-controls')?.remove();
-        if (entry.state.highWater >= 0) render(entry);
+        element.querySelector('[data-message-action="regenerate"]')?.remove();
+        if (entry.state.highWater >= 0 || entry.state.connection === 'forbidden') render(entry);
         if (!entry.inFlight && !entry.timer && (entry.state.highWater < 0 || !model().isTerminal(entry.state.run.status))) schedule(entry, 0);
         return entry;
     }
 
     function attachHistorical(element, runId) {
         const sessionId = String(currentSessionId || '');
+        if (cachedStates.get(String(runId))?.connection === 'forbidden') clearUnavailableAnswer(element);
         setTimeout(() => {
             if (element?.isConnected && sessionId === String(currentSessionId || '')) attach(element, runId, { sessionId, historical: true });
         }, 0);
     }
 
     async function loadOlder(entry) {
-        const older = entry.state.older;
-        if (!older?.hasMore || !current(entry)) return;
+        const state = entry.state;
+        const older = state.older;
+        if (!older?.hasMore || !current(entry) || state.connection === 'forbidden' || entry.historyController) return;
         const params = new URLSearchParams({ limit: '40' });
         if (older.before) params.set('before', String(older.before));
         if (older.beforeStep) params.set('beforeStep', String(older.beforeStep));
-        const response = await apiFetch(`${API_BASE}/agents/runs/${encodeURIComponent(entry.runId)}/chat-feed?${params}`);
-        if (!response.ok) throw new Error('读取更早的执行记录失败，请稍后重试。');
-        const feed = await response.json();
-        if (current(entry) && model().applyFeed(entry.state, feed, { history: true })) render(entry);
+        const controller = new AbortController();
+        entry.historyController = controller;
+        const isFresh = () => current(entry) && entry.state === state && state.connection !== 'forbidden' && !controller.signal.aborted;
+        try {
+            const response = await apiFetch(`${API_BASE}/agents/runs/${encodeURIComponent(entry.runId)}/chat-feed?${params}`, { signal: controller.signal, timeoutMs: 15000 });
+            if (!isFresh()) return;
+            if ([403, 404].includes(response.status)) return forbid(entry);
+            if (!response.ok) throw new Error('读取更早的执行记录失败，请稍后重试。');
+            const feed = await response.json();
+            if (!isFresh()) return;
+            if (feed.knowledgeAccess?.current === false) return forbid(entry);
+            if (model().applyFeed(state, feed, { history: true })) render(entry);
+        } catch (error) {
+            if (isFresh()) throw error;
+        } finally {
+            if (entry.historyController === controller) entry.historyController = null;
+        }
     }
 
     function replaceRun(entry, nextRunId) {
         entries.delete(entry.runId);
         clearTimeout(entry.timer);
+        entry.historyController?.abort();
         const previous = entry.state;
         entry.runId = String(nextRunId);
         entry.state = model().create(entry.runId, previous.sessionId);
@@ -354,6 +420,7 @@
             entry.disposed = true;
             clearTimeout(entry.timer);
             entry.fetchController?.abort();
+            entry.historyController?.abort();
         }
         entries.clear();
         cachedStates.clear();

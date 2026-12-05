@@ -462,23 +462,22 @@ bind('send-btn', () => window.Pivot.legacy.sendMessage());
 bind('chat-voice-input', () => window.Pivot?.moduleApi?.('chat.memoryActions')?.startChatVoiceInput?.());
 bind('chat-realtime-voice', () => window.Pivot?.moduleApi?.('chat.realtimeVoice')?.startRealtimeVoice?.());
 bind('stop-btn', () => window.Pivot.legacy.cancelCurrentChatAgent?.() || currentAbortController?.abort());
-function canSelectChatAttachment() {
-    const modelId = document.getElementById('model-selector')?.value;
-    const model = (window.Pivot.legacy._cachedModels || [])
-        .find(item => String(item.id) === String(modelId));
-    if (model && Number(model.supports_vision || 0) === 1) return true;
-    showToast('当前选中的模型不具备视觉或文档分析能力', 'error');
-    return false;
-}
 bind('upload-file-choice', () => {
-    if (!canSelectChatAttachment()) return;
     window.Pivot.modules['chat.inputMenu']?.setOpen?.(false);
     document.getElementById('file-input')?.click();
 });
 bind('upload-folder-choice', () => {
-    if (!canSelectChatAttachment()) return;
     window.Pivot.modules['chat.inputMenu']?.setOpen?.(false);
     document.getElementById('folder-input')?.click();
+});
+bind('make-presentation-choice', () => {
+    const input = document.getElementById('user-input');
+    if (!input) return;
+    window.Pivot.moduleApi('chat.inputMenu').setOpen?.(false);
+    if (!/^\s*\/ppt(?:\s|$)/i.test(input.value)) input.value = `/ppt ${input.value}`;
+    input.focus();
+    input.setSelectionRange(input.value.length, input.value.length);
+    input.dispatchEvent(new Event('input', { bubbles: true }));
 });
 bind('context-usage-pill', () => window.Pivot.legacy.compactCurrentSessionContext?.());
 bind('sidebar-toggle-btn', () => window.Pivot.legacy.toggleSidebar());

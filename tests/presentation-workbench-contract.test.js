@@ -225,7 +225,8 @@ test('PPT 迁移建立版本、模板、素材和导出审计业务表', () => {
     assert.match(presentationRoutes, /buildPresentationDataNarrative/);
     assert.match(presentationRoutes, /buildPresentationDeliveryGuide/);
     assert.match(presentationRoutes, /runRenderedPresentationQuality/);
-    assert.match(presentationRoutes, /buildSlideLayoutVariants/);
+    assert.match(presentationRoutes, /registerPresentationLayoutRoutes\(router/);
+    assert.match(source('server/routes/apps/presentation-layout.js'), /buildSlideLayoutVariants\(slide/);
     assert.match(editor, /presentation-toggle-slide-review-btn/);
     assert.match(presentationPresenter, /function formatChangeImpact/);
     assert.match(presentationPresenter, /function reviewActiveSlide/);

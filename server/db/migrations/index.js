@@ -202,7 +202,9 @@ const migrationModules = [
     require('./model-consumption-ledger'),
     require('./presentation-generation-progress'),
     require('./presentation-native-collab-remote'),
-    require('./knowledge-index-swap-indexes')
+    require('./knowledge-index-swap-indexes'),
+    require('./chat-pdf-text-coverage'),
+    require('./chat-task-active-operation-index')
 ];
 
 module.exports = migrationModules

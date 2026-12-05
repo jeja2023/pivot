@@ -938,7 +938,9 @@ function createAgentsRouter({ authMiddleware, logAction, automationLimiter, devi
     }));
 
     router.post('/agents/runs/:id/rerun', authMiddleware, asyncHandler(async (req, res) => {
-        const run = await rerunAgentRun(req.params.id, req.user);
+        const requestKey = req.get('Idempotency-Key') || '';
+        if (requestKey && !/^[A-Za-z0-9_-]{8,128}$/.test(requestKey)) return res.status(400).json({ error: '重跑请求标识无效，请刷新后重试。' });
+        const run = await rerunAgentRun(req.params.id, req.user, { requestKey });
         if (!run) return res.status(404).json({ error: '智能体任务不存在。' });
         logAction(req, '重新运行智能体任务', `任务ID: ${run.id}，来源任务ID: ${req.params.id}`);
         res.status(202).json({ success: true, run });

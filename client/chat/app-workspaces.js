@@ -11,6 +11,8 @@ function getChatMode() {
 }
 
 function applyChatAgentExecutionState() {
+    const presentationChoice = document.getElementById('make-presentation-choice');
+    if (presentationChoice) presentationChoice.disabled = !chatAgentExecutionEnabled;
     document.dispatchEvent(new window.CustomEvent('pivot:chat-agent-execution-state', {
         detail: { enabled: chatAgentExecutionEnabled }
     }));

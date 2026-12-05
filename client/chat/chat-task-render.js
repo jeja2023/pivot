@@ -15,18 +15,19 @@
         return `<button type="button" class="${['btn-primary', 'btn-secondary', 'btn-danger-outline'].includes(className) ? className : 'btn-secondary'}" data-task-action="${action}" title="${attr(title)}" aria-label="${attr(title)}" ${extra}${disabled ? ' disabled' : ''}>${escape(label)}</button>`;
     }
 
-    function recordMarkup(record, state) {
+    function recordMarkup(record, state, compact = false) {
         const label = operationLabels[record.status] || '已记录';
-        const symbol = ['failed', 'rejected', 'denied'].includes(record.status) ? '!' : record.status === 'uncertain' ? '?' : ['running', 'preparing', 'waiting', 'staged'].includes(record.status) ? '·' : '✓';
-        const elapsed = model().duration(record.durationMs);
+        const symbol = ['failed', 'rejected', 'denied'].includes(record.status) ? '!' : record.status === 'uncertain' ? '?'
+            : record.status === 'cancelled' ? '–' : ['running', 'preparing', 'waiting', 'staged'].includes(record.status) ? '·' : '✓';
+        const elapsed = compact ? '' : model().duration(record.durationMs);
         const key = String(record.operationId || record.id);
         const open = state.disclosures?.has(key) ? ' open' : '';
-        return `<li class="chat-task-record is-${attr(record.status)}" data-task-operation="${attr(key)}">
+        return `<li class="chat-task-operation ${compact ? 'chat-task-recent-record' : 'chat-task-record'} is-${attr(record.status)}" data-task-operation="${attr(key)}">
             <span class="chat-task-record-symbol" aria-hidden="true">${symbol}</span>
             <div class="chat-task-record-main"><div class="chat-task-record-line"><span class="chat-task-record-title"><span class="chat-task-record-title-text">${escape(record.title)}${record.attempt > 1 ? `（第 ${record.attempt} 次尝试）` : ''}</span>
                     ${record.location ? `<span class="chat-task-record-location">· ${escape(record.location)}</span>` : ''}</span>
                 <span class="chat-task-record-meta">${escape(label)}${elapsed ? ` · ${escape(elapsed)}` : ''}</span></div>
-                ${record.detail ? `<details class="chat-task-record-detail" data-task-disclosure="${attr(key)}"${open}><summary>查看说明</summary><p>${escape(record.detail)}</p></details>` : ''}
+                ${!compact && record.detail ? `<details class="chat-task-record-detail" data-task-disclosure="${attr(key)}"${open}><summary>查看说明</summary><p>${escape(record.detail)}</p></details>` : ''}
             </div></li>`;
     }
 
@@ -34,7 +35,7 @@
         const approval = state.approval;
         if (!approval) return '';
         const expired = approval.expiresAt && model().timestamp(approval.expiresAt) <= Date.now();
-        const rememberHtml = !expired ? `<label class="chat-task-approval-remember" style="display:flex;align-items:center;gap:6px;margin:8px 0;font-size:0.8rem;color:var(--text-secondary);cursor:pointer;"><input type="checkbox" data-task-approval-remember="1"> <span>在此次任务中信任该工具后续操作（免密继续）</span></label>` : '';
+        const rememberHtml = !expired ? '<label class="chat-task-approval-remember"><input type="checkbox" data-task-approval-remember="1"> <span>在此次任务中信任该工具后续操作（免密继续）</span></label>' : '';
         return `<section class="chat-task-approval" aria-label="操作授权">
             <strong>${escape(approval.title)}需要你的确认</strong>
             <p>执行位置：${escape(approval.location)}。本次决定仅作用于当前操作和参数。</p>
@@ -67,14 +68,15 @@
                 <span class="chat-task-artifact-status">${escape(delivery || (rendition?.ready ? '文件已生成，可下载' : rendition?.status === 'expired' ? '文件已过期' : '结果已记录，尚无可下载文件'))}</span>
             </div>
             <div class="chat-task-artifact-actions">
-                ${button('preview', '预览', '查看结果内容与版本', 'btn-secondary', selector)}
+                ${artifact.presentationId && format === 'PPTX' ? button('open-presentation', '在 PPT 应用中打开', '在 PPT 应用中打开源稿', 'btn-secondary', selector)
+                    : button('preview', '预览', '查看结果内容与版本', 'btn-secondary', selector)}
                 ${rendition?.ready ? button('download', '下载', '下载已生成的结果文件', 'btn-secondary', selector) : ''}
                 ${rendition?.ready && window.pivotDesktop?.getDeliveryStatus && !saved ? button('save-local', '保存到本机', '选择授权目录保存结果文件', 'btn-secondary', selector) : ''}
             </div>
         </li>`;
     }
 
-    function controlsMarkup(entry) {
+    function controlsMarkup(entry, quick = false) {
         const { state } = entry;
         const status = state.run.status;
         const terminal = model().isTerminal(status);
@@ -83,20 +85,60 @@
         const control = (action, label, title, className = 'btn-secondary') => button(action,
             entry.busyAction === action ? ({ cancel: '正在停止…', pause: '正在暂停…', resume: '正在继续…' })[action] || '处理中…' : label,
             title, className, '', entry.actionInFlight);
-        return `<div class="chat-task-actions"><div class="chat-task-actions-primary">${button('details', '任务详情', '查看完整执行记录与诊断')}
-            ${terminal && (status === 'completed' || state.run.final_answer) ? button('create-schedule', '转为计划', '将本次调试成功的任务创建为周期计划') : ''}
-            ${terminal && (status === 'completed' || state.run.final_answer) ? button('save-template', '另存模板', '保存为常用智能体模板') : ''}
-            ${state.connection === 'unavailable' ? button('refresh', terminal ? '刷新记录' : '重新连接', '重新获取任务最新状态') : ''}
-            ${!terminal && status !== 'awaiting_commit' ? button('steer', '补充要求', '为当前任务补充要求') : ''}
-            ${!terminal && !waiting ? control('pause', '暂停', '暂停当前任务，可随后继续') : ''}
-            ${resumable ? control('resume', terminal ? '续跑任务' : '继续', '从上次执行位置继续任务', 'btn-primary') : ''}
-            ${status === 'awaiting_commit' ? button('details', '查看提交决定', '查看待提交操作并决定提交或回滚', 'btn-primary') : ''}
-            </div>${!terminal && status !== 'awaiting_commit' ? control('cancel', '停止任务', '停止当前任务的后续处理', 'btn-danger-outline') : ''}</div>`;
+        if (status === 'deleted') return '';
+        const reusable = terminal && (status === 'completed' || state.run.final_answer);
+        const buttons = quick ? [
+            state.connection === 'unavailable' && button('refresh', terminal ? '刷新记录' : '重新连接', '重新获取任务最新状态'),
+            resumable && control('resume', terminal ? '续跑任务' : '继续', '从上次执行位置继续任务', 'btn-primary'),
+            status === 'awaiting_commit' && button('details', '查看提交决定', '查看待提交操作并决定提交或回滚', 'btn-primary'),
+            !terminal && status !== 'awaiting_commit' && control('cancel', '停止任务', '停止当前任务的后续处理', 'btn-danger-outline')
+        ] : [
+            button('details', '任务详情', '查看完整执行记录与诊断'),
+            !terminal && status !== 'awaiting_commit' && button('steer', '补充要求', '为当前任务补充要求'),
+            !terminal && !waiting && control('pause', '暂停', '暂停当前任务，可随后继续'),
+            reusable && button('create-schedule', '转为计划', '将本次调试成功的任务创建为周期计划'),
+            reusable && button('save-template', '另存模板', '保存为常用智能体模板')
+        ];
+        const markup = buttons.filter(Boolean).join('');
+        return markup ? `<div class="chat-task-actions${quick ? ' chat-task-quick-actions' : ''}">${markup}</div>` : '';
+    }
+
+    function handleAction(entry, event) {
+        const target = event.target.closest('[data-task-action]');
+        if (!target || !event.currentTarget.contains(target)) return;
+        event.preventDefault();
+        void window.Pivot.moduleApi('chat.taskActions').perform?.(entry, target.dataset.taskAction, target);
+    }
+
+    function renderArtifacts(entry) {
+        const { element, state } = entry;
+        let output = element.querySelector('.chat-task-artifacts');
+        const canRerun = state.run.application === 'presentations' && model().isTerminal(state.run.status) && state.run.status !== 'deleted';
+        if (!state.artifacts.length && !canRerun) {
+            output?.remove();
+            entry.renderedArtifactsHtml = '';
+            return;
+        }
+        const files = state.artifacts.length ? `<strong>结果文件<span>${state.artifacts.length} 份</span></strong><ul>${state.artifacts.map(artifactMarkup).join('')}</ul>` : '';
+        const html = `${files}${canRerun ? `<div class="chat-task-artifact-actions chat-task-result-actions">${button('rerun', entry.busyAction === 'rerun' ? '正在重新制作…' : '重新制作 PPT', '重新制作 PPT，保留本次结果', 'btn-secondary', '', entry.actionInFlight)}</div>` : ''}`;
+        if (!output) {
+            output = document.createElement('section');
+            output.className = 'chat-task-artifacts';
+            element.insertBefore(output, element.querySelector('.message-footer'));
+            output.addEventListener('click', event => handleAction(entry, event));
+        } else if (entry.renderedArtifactsHtml === html) return;
+        output.setAttribute('aria-label', state.artifacts.length ? '结果文件' : '任务结果');
+        const focused = output.contains(document.activeElement) ? document.activeElement.dataset : null;
+        PivotSafeHtml.setHtml(output, html);
+        entry.renderedArtifactsHtml = html;
+        if (focused) Array.from(output.querySelectorAll('[data-task-action]')).find(node => node.dataset.taskAction === focused.taskAction
+            && node.dataset.taskArtifact === focused.taskArtifact && node.dataset.taskRendition === focused.taskRendition)?.focus({ preventScroll: true });
     }
 
     function render(entry) {
         const { state, element } = entry;
         if (!element) return;
+        renderArtifacts(entry);
         let panel = element.querySelector('.chat-task-panel');
         if (!panel) {
             panel = document.createElement('section');
@@ -110,54 +152,81 @@
         const waitingAction = ['needs_input', 'approval_required', 'waiting_approval', 'awaiting_approval', 'awaiting_commit'].includes(state.run.status)
             || Boolean(state.approval);
         const completedCleanly = state.run.status === 'completed' && !hasError && !waitingAction;
-        const expanded = state.expanded ?? !terminal;
+        const previousProcess = panel.querySelector('.chat-task-process');
+        if (previousProcess && previousProcess.open !== entry.renderedExpanded) state.expanded = previousProcess.open;
+        const expanded = state.expanded === true;
 
         const tools = rows.filter(row => row.kind === 'tool').length;
-        const summary = model().summary(state);
         const connectionProblem = state.connection === 'unavailable' && !terminal;
+        const unavailable = state.connection === 'forbidden';
+        const summary = connectionProblem || unavailable ? model().summary(state) : '';
         const tone = connectionProblem ? 'warning' : ['error', 'failed'].includes(state.run.status) ? 'error'
             : completedCleanly ? 'complete' : ['partial', 'completed_with_errors', 'needs_input'].includes(state.run.status) ? 'warning'
                 : state.run.status === 'cancelled' ? 'cancelled' : 'active';
         panel.dataset.tone = tone;
         panel.dataset.taskCompleted = completedCleanly ? 'true' : 'false';
-        panel.dataset.processExpanded = expanded ? 'true' : 'false';
-        const verification = state.run.status === 'verifying'
-            ? { status: 'verifying', label: '正在核验本次结果', missing: [] } : state.verification;
-        const showVerification = verification && ((terminal && state.run.status !== 'cancelled')
-            || ['verifying', 'awaiting_commit', 'needs_input'].includes(state.run.status));
-        const statusLabel = connectionProblem ? '读取异常' : state.run.statusText || model().labels[state.run.status] || '正在确认';
+        const verification = state.verification;
+        const showVerification = !unavailable && verification && ((terminal && state.run.status !== 'cancelled')
+            || ['awaiting_commit', 'needs_input'].includes(state.run.status));
+        const verificationMarkup = showVerification ? `<div class="chat-task-verification" data-verification-status="${attr(verification.status)}">${escape(verification.label || '暂无独立核验记录')}${verification.missing?.length ? `<p>${verification.needsBusinessInput ? '请补充' : '待处理'}：${verification.missing.map(escape).join('；')}</p>` : ''}</div>` : '';
+        const showVerificationInline = showVerification && !completedCleanly && verification.status !== 'unknown';
+        const statusLabel = connectionProblem ? '连接异常' : state.run.statusText || model().labels[state.run.status] || '正在确认';
         const emptyText = connectionProblem ? '执行记录暂时无法读取。可以重新连接，或直接停止此任务。'
             : terminal ? '当前任务暂无执行记录。' : state.run.status === 'queued' ? '任务正在排队，开始后将显示操作记录。' : '正在等待第一条执行记录…';
-        const countText = !rows.length ? '暂无记录'
-            : tools > 0 && tools !== rows.length ? `${rows.length} 步记录（含 ${tools} 项操作）`
-            : tools > 0 ? `${tools} 项操作`
-            : `${rows.length} 步记录`;
-        const html = `<header class="chat-task-status" role="status" aria-live="polite" aria-atomic="true">
+        const countText = tools ? `${tools} 项操作` : rows.length ? `${rows.length} 条记录` : '';
+        const start = model().timestamp(state.run.started_at || state.run.created_at);
+        const end = model().timestamp(state.run.completed_at || state.run.updated_at);
+        const elapsed = terminal && start && end > start ? model().duration(end - start) : '';
+        const processMeta = [elapsed ? `用时 ${elapsed}` : '', countText && state.older?.hasMore ? `已加载 ${countText}` : countText].filter(Boolean).join(' · ');
+        const recent = !expanded && !terminal && !waitingAction && !connectionProblem && state.run.status !== 'verifying'
+            ? model().recentOperations(rows, state.activeOperations) : [];
+        const lastIssue = hasError && !state.run.error_message ? rows.findLast(row => ['failed', 'denied', 'rejected', 'uncertain'].includes(row.status)) : null;
+        const terminalNote = state.run.error_message && (hasError || ['partial', 'cancelled'].includes(state.run.status))
+            ? state.run.error_message : lastIssue?.detail || lastIssue?.title;
+        const processTitle = attr(state.run.title || '查看执行记录');
+        const detailMarkup = expanded ? `
+                ${state.run.title ? `<div class="chat-task-heading">${escape(state.run.title)}</div>` : ''}
                 ${state.progress?.totalRoundLimit && state.run.run_mode !== 'dag' ? `<small>本段 ${Number(state.progress.segmentRoundCount || 0)}/${Number(state.progress.segmentRoundLimit)} 轮 · 累计 ${Number(state.progress.totalRoundCount || 0)}/${Number(state.progress.totalRoundLimit)} 轮</small>` : ''}
-                <div class="chat-task-heading"><span class="chat-task-sparkle" aria-hidden="true">✦</span><strong>${escape(state.run.title || '对话任务')}</strong><span class="chat-task-status-summary chat-task-status-badge">${escape(statusLabel)}</span></div>
-                ${summary !== statusLabel ? `<span class="chat-task-current-action">${escape(summary)}</span>` : ''}
-                ${connectionProblem && state.highWater >= 0 ? `<small>最后确认：${escape(state.run.statusText || model().labels[state.run.status] || '')}</small>` : ''}
-            </header>
-            ${state.actionFeedback ? `<p class="chat-task-feedback" role="status">${escape(state.actionFeedback)}</p>` : ''}
-            ${showVerification ? `<div class="chat-task-verification" data-verification-status="${attr(verification.status)}">${escape(verification.label || '暂无独立核验记录')}${verification.missing?.length ? `<p>${verification.needsBusinessInput ? '请补充' : '待处理'}：${verification.missing.map(escape).join('；')}</p>` : ''}</div>` : ''}
-            ${state.artifacts.length ? `<section class="chat-task-artifacts" aria-label="结果文件"><strong>结果文件</strong><ul>${state.artifacts.map(artifactMarkup).join('')}</ul></section>` : ''}
-            <details class="chat-task-process"${expanded ? ' open' : ''}><summary tabindex="0"><span>执行过程</span><span>${escape(countText)}</span></summary>
                 ${rows.length ? `<ol class="chat-task-records">${rows.map(row => recordMarkup(row, state)).join('')}</ol>` : `<p class="chat-task-empty">${escape(emptyText)}</p>`}
                 ${state.older?.hasMore ? button('older', '加载更早记录', '加载更早的执行记录') : ''}
-                ${completedCleanly ? controlsMarkup(entry) : ''}
-            </details>
-            ${approvalMarkup(state)}
-            ${['waiting_approval', 'awaiting_approval'].includes(state.run.status) && !state.approval ? '<p class="chat-task-empty">审批已发起，可在任务详情查看审批对象与处理进度。</p>' : ''}
-            ${state.run.error_message && (hasError || ['partial', 'cancelled'].includes(state.run.status)) ? `<p class="chat-task-result-note chat-task-error-note">${escape(state.run.error_message)}</p>` : ''}
-            ${state.warnings?.length ? `<p class="chat-task-result-note">${state.warnings.map(item => escape(item.message)).join('；')}</p>` : ''}
-            ${!completedCleanly ? controlsMarkup(entry) : ''}`;
+                ${showVerificationInline ? '' : verificationMarkup}
+                ${controlsMarkup(entry)}` : '';
+        const html = `<div class="chat-task-header"><details class="chat-task-process"${expanded ? ' open' : ''}>
+                <summary title="${processTitle}"><span class="chat-task-process-label">执行记录</span><span class="chat-task-status-summary" role="status">${escape(statusLabel)}</span>${processMeta ? `<span class="chat-task-process-meta">${escape(processMeta)}</span>` : ''}</summary>${detailMarkup}
+            </details>${controlsMarkup(entry, true)}</div>
+            ${recent.length ? `<ol class="chat-task-recent" aria-label="最近操作">${recent.map(row => recordMarkup(row, state, true)).join('')}</ol>` : ''}
+            ${!expanded && !terminal && !recent.length && state.run.title ? `<p class="chat-task-current-title" title="${attr(state.run.title)}">${escape(state.run.title)}</p>` : ''}
+            ${summary ? `<p class="chat-task-current-action" role="status">${escape(summary)}${connectionProblem && state.highWater >= 0 ? ` · 上次状态 ${escape(state.run.statusText || model().labels[state.run.status] || '')}` : ''}</p>` : ''}
+            ${state.actionFeedback ? `<p class="chat-task-feedback" role="status">${escape(state.actionFeedback)}</p>` : ''}
+            ${unavailable ? '' : approvalMarkup(state)}
+            ${['waiting_approval', 'awaiting_approval'].includes(state.run.status) && !state.approval ? `<div class="chat-task-approval-hint">审批已发起 ${button('details', '查看审批进度', '查看审批对象与处理进度')}</div>` : ''}
+            ${showVerificationInline ? verificationMarkup : ''}
+            ${terminalNote ? `<p class="chat-task-result-note chat-task-error-note">${escape(terminalNote)}</p>` : ''}
+            ${!unavailable && state.warnings?.length ? `<p class="chat-task-result-note">${state.warnings.map(item => escape(item.message)).join('；')}</p>` : ''}`;
         if (entry.renderedHtml === html) return;
-        const focused = document.activeElement?.closest?.('[data-task-action]');
-        const focusAction = panel.contains(focused) ? focused?.dataset.taskAction : '';
+        const focused = panel.contains(document.activeElement) ? document.activeElement : null;
+        const disclosureKey = focused?.closest('[data-task-disclosure]')?.dataset.taskDisclosure;
+        const keepProcessFocus = focused?.parentElement?.classList.contains('chat-task-process') && focused.matches('summary');
+        const approvalBinding = state.approval?.binding;
+        const sameApproval = entry.renderedApprovalBinding && approvalBinding && ['inputHash', 'key', 'requestedAt']
+            .every(key => entry.renderedApprovalBinding[key] === approvalBinding[key]);
+        const remember = sameApproval && panel.querySelector('[data-task-approval-remember]')?.checked;
+        const previousRecords = panel.querySelector('.chat-task-records');
+        const previousScroll = previousRecords?.scrollTop || 0;
+        const followLatest = !terminal && (!previousRecords || previousRecords.scrollHeight - previousScroll - previousRecords.clientHeight < 8);
         PivotSafeHtml.setHtml(panel, html);
         entry.renderedHtml = html;
-        panel.querySelector('.chat-task-process')?.addEventListener('click', event => {
-            if (event.target.closest('summary')?.parentElement?.classList.contains('chat-task-process')) state.expanded = !panel.querySelector('.chat-task-process').open;
+        entry.renderedExpanded = expanded;
+        entry.renderedApprovalBinding = approvalBinding;
+        const rememberInput = panel.querySelector('[data-task-approval-remember]');
+        if (remember && rememberInput) rememberInput.checked = true;
+        const process = panel.querySelector('.chat-task-process');
+        const recordList = process?.querySelector('.chat-task-records');
+        if (recordList && entry.busyAction !== 'older') recordList.scrollTop = followLatest ? recordList.scrollHeight : previousScroll;
+        process?.addEventListener('toggle', () => {
+            if (!process.isConnected || process.open === expanded) return;
+            state.expanded = process.open;
+            render(entry);
         });
         panel.querySelectorAll('[data-task-disclosure]').forEach(details => {
             details.addEventListener('click', event => {
@@ -167,13 +236,16 @@
                 else state.disclosures.add(details.dataset.taskDisclosure);
             });
         });
-        panel.onclick = event => {
-            const target = event.target.closest('[data-task-action]');
-            if (!target || !panel.contains(target)) return;
-            event.preventDefault();
-            void window.Pivot.moduleApi('chat.taskActions').perform?.(entry, target.dataset.taskAction, target);
-        };
-        if (focusAction) panel.querySelector(`[data-task-action="${focusAction}"]`)?.focus({ preventScroll: true });
+        panel.onclick = event => handleAction(entry, event);
+        if (focused?.dataset.taskAction) {
+            const replacement = Array.from(panel.querySelectorAll('[data-task-action]')).find(node => !node.disabled && node.dataset.taskAction === focused.dataset.taskAction
+                && node.getAttribute('aria-label') === focused.getAttribute('aria-label'));
+            (replacement || process?.querySelector('summary'))?.focus({ preventScroll: true });
+        }
+        else if (keepProcessFocus) process?.querySelector('summary')?.focus({ preventScroll: true });
+        else if (disclosureKey) Array.from(panel.querySelectorAll('[data-task-disclosure]')).find(node => node.dataset.taskDisclosure === disclosureKey)
+            ?.querySelector('summary')?.focus({ preventScroll: true });
+        else if (sameApproval && focused?.hasAttribute('data-task-approval-remember')) rememberInput?.focus({ preventScroll: true });
     }
 
     window.Pivot.exposeModule('chat.taskRender', { render, dateText });

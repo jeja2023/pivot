@@ -49,6 +49,7 @@ function presentArtifact(row) {
     const ready = Boolean(row.rendition_id) && row.rendition_status === 'ready' && !expired;
     return { id: String(row.id), title: safeTaskText(row.title || '任务结果', 160), type: String(row.type || ''),
         version: Number(row.version || 1), updatedAt: row.updated_at,
+        ...(row.presentation_client_id ? { presentationId: String(row.presentation_client_id) } : {}),
         rendition: row.rendition_id ? { id: String(row.rendition_id), format: String(row.format),
             byteSize: Math.max(0, Number(row.byte_size || 0)), status: expired ? 'expired' : String(row.rendition_status), ready } : null,
         delivery: row.delivery_state ? { state: String(row.delivery_state), updatedAt: row.delivery_updated_at } : null };
@@ -66,15 +67,19 @@ async function getChatTaskFeed(runId, user, options = {}, dependencies = {}) {
     const highWater = Math.max(0, Number(row.event_seq || 0));
     if (normalized.after > highWater) throw Object.assign(new Error('任务记录已变化，请重新加载执行过程。'), { status: 409, code: 'CHAT_TASK_CURSOR_AHEAD' });
     const tenant = await (dependencies.resolveTenantContext || resolveTenantContext)(user);
+    const status = String(row.status || 'queued');
+    const includeActive = normalized.before === undefined && !normalized.beforeStep && (normalized.after === undefined || normalized.after < highWater)
+        && !TERMINAL.has(status);
     let artifactReadFailed = false;
-    const [eventRows, legacyRows, artifactRows] = await Promise.all([
+    const [eventRows, legacyRows, artifactRows, activeRows] = await Promise.all([
         store.listTaskEvents(runId, user.id, { ...normalized, highWater, types: EVENT_TYPES }),
         (row.has_events || row.has_tool_events || Number(row.event_seq || 0) > 0) ? [] : store.listLegacySteps(runId, normalized),
         tenant.resolvable ? store.listTaskArtifacts(runId, user.id, tenant.tenantId).catch(error => {
             artifactReadFailed = true;
             logger.warn({ runId, code: error.code || 'ARTIFACT_READ_FAILED' }, '对话任务文件列表暂不可用，保留执行进度与控制能力');
             return [];
-        }) : []
+        }) : [],
+        includeActive && highWater > 0 && row.has_tool_events ? store.listActiveTaskOperations(runId, user.id, highWater) : []
     ]);
     const forward = normalized.after !== undefined;
     const hasExtra = eventRows.length > normalized.limit;
@@ -83,12 +88,12 @@ async function getChatTaskFeed(runId, user, options = {}, dependencies = {}) {
     // 隐藏的模型增量也占事件序号；页面读尽时推进至快照水位，不能停在最后一条公开事件。
     const nextAfter = forward && hasExtra ? Number(selected[selected.length - 1].event_seq) : highWater;
     const legacy = legacyRows.slice(0, normalized.limit).reverse();
-    const status = String(row.status || 'queued');
     return {
         version: 1,
         progress: require('./agent-round-progress').buildRunProgress(row),
         run: {
             id: String(row.id), run_mode: row.run_mode || 'standard', session_id: row.session_id || null, conversationTaskId: row.conversation_task_id || String(row.id),
+            ...(row.presentation_task ? { application: 'presentations' } : {}),
             title: safeTaskText(taskDisplayTitle(row.title), 160), status, statusText: STATUS_LABELS[status] || '正在确认任务状态',
             final_answer: sanitizeUserVisibleText(row.final_answer || ''), error_message: safeTaskText(row.error_message, 500),
             created_at: row.created_at, updated_at: row.updated_at, started_at: row.started_at, completed_at: row.completed_at,
@@ -101,6 +106,7 @@ async function getChatTaskFeed(runId, user, options = {}, dependencies = {}) {
         verification: presentVerification(row), artifacts: artifactRows.map(presentArtifact),
         warnings: artifactReadFailed ? [{ code: 'ARTIFACTS_UNAVAILABLE', message: '结果文件暂时无法读取，执行记录和任务控制仍可使用。' }] : [],
         events: selected.map(presentTaskEvent).filter(Boolean), legacySteps: legacy.map(presentLegacyStep),
+        ...(includeActive ? { activeOperations: activeRows.reverse().map(presentTaskEvent).filter(Boolean) } : {}),
         cursor: { eventSeq: highWater }, nextAfter, hasMore: forward && hasExtra,
         older: { before: selected[0] ? Number(selected[0].event_seq) : normalized.before || 0,
             beforeStep: legacy[0] ? Number(legacy[0].id) : normalized.beforeStep,

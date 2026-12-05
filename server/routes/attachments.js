@@ -6,7 +6,7 @@ const path = require('path');
 const { query, queryOne, execute } = require('../db/client');
 const { asyncHandler } = require('../http');
 const { getBeijingTimestamp } = require('../time');
-const { extractDocumentText, isPasswordError, renderPdfPages, truncateExtractedText } = require('../document-text');
+const { isPasswordError, renderPdfPages } = require('../document-text');
 const { isImagePath, isLikelyImageMime, normalizeUploadedImage } = require('../image-safety');
 const { logger } = require('../logger');
 const { normalizeUploadedOriginalName } = require('../upload');
@@ -16,7 +16,7 @@ const {
     getActiveAttachmentById,
     getActiveAttachmentByFilePath
 } = require('../repositories/attachments');
-const { getAttachmentContextLimit } = require('../services/resource-limits');
+const { readChatAttachmentText } = require('../services/chat-presentation-materials');
 const { clearDirSizeCache } = require('../services/dir-size-cache');
 
 const projectRoot = path.resolve(__dirname, '../..');
@@ -180,6 +180,7 @@ function createAttachmentsRouter({
         const now = getBeijingTimestamp();
         const expiresAt = getBeijingTimestamp(Date.now() + 7 * 24 * 60 * 60 * 1000);
         let extractedText = null;
+        let pdfTextCoverage = null;
         const visionAttachments = [];
 
         try {
@@ -188,10 +189,9 @@ function createAttachmentsRouter({
                 await removeLocalFile(req.file.path);
             } else {
                 try {
-                    extractedText = truncateExtractedText(
-                        await extractDocumentText(req.file.path, mimeType, originalName, { password, maxChars: getAttachmentContextLimit() }),
-                        getAttachmentContextLimit()
-                    );
+                    const document = await readChatAttachmentText(req.file.path, { mimeType, fileName: originalName, password });
+                    extractedText = document.text;
+                    pdfTextCoverage = document.coverage;
                 } catch (readErr) {
                     logger.error({ err: readErr.message, path: req.file.path, originalName }, '附件文本读取失败');
                     if (isPasswordError(readErr) || readErr.code === 'PASSWORD_UNSUPPORTED') {
@@ -239,9 +239,9 @@ function createAttachmentsRouter({
             }
 
             await execute(`
-                INSERT INTO attachments (user_id, session_id, file_name, file_path, file_type, file_size, access_token, expires_at, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-            `, [userId, sessionId, originalName, relativePath, imageOutput ? 'image/jpeg' : mimeType, req.file.size, accessToken, expiresAt, now]);
+                INSERT INTO attachments (user_id, session_id, file_name, file_path, file_type, file_size, access_token, expires_at, created_at, pdf_text_coverage)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb)
+            `, [userId, sessionId, originalName, relativePath, imageOutput ? 'image/jpeg' : mimeType, req.file.size, accessToken, expiresAt, now, pdfTextCoverage && JSON.stringify(pdfTextCoverage)]);
 
             logAction(req, '上传附件', `上传附件: ${originalName} (会话: ${sessionId})`);
             clearDirSizeCache();

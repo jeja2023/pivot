@@ -11,10 +11,10 @@ function taskDisplayTitle(value, fallback = '对话任务') {
 }
 
 function requestedPresentationFormats(value = '') {
-    const text = String(value).split(/\n---\s*\n【参考文档/)[0];
-    const create = /(?:生成|制作|创建|做|输出|交付|导出|转成|转换为|转为|create|generate|make|export)[^。！？\n；;]{0,30}(?:\b(?:pptx?|powerpoint)\b|幻灯片|演示文稿)/i.test(text);
+    const text = require('./chat-request-constraints').currentRequestText(value);
+    const create = /(?:生成|制作|创建|做|输出|交付|导出|转成|转换为|转为|create|generate|make|export)[^，,。！？\n；;]{0,30}(?:\b(?:pptx?|powerpoint)\b|幻灯片|演示文稿)(?!\s*(?:的\s*)?(?:制作(?:流程|方法|建议)|大纲|提纲|讲稿|文案|结构|方案|教程))/iu.test(text);
     const otherOnly = /(?:只(?:要|需|生成|输出|导出)|仅(?:需|要|生成|输出|导出))[^。！？\n]{0,14}\b(?:svg|png|pdf)\b/i.test(text);
-    return create && !otherOnly && !/(?:不要|不用|无需|不生成).{0,8}(?:PPTX?|PowerPoint)/i.test(text) ? ['pptx'] : [];
+    return create && !otherOnly && !/(?:不要|不用|无需|不生成|不制作).{0,8}(?:\b(?:pptx?|powerpoint)\b|幻灯片|演示文稿)/iu.test(text) ? ['pptx'] : [];
 }
 
 function requestedDeliveryFormats(value = '') {

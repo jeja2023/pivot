@@ -10,6 +10,7 @@ async function getTaskSnapshot(runId, userId) {
                r.created_at, r.updated_at, r.started_at, r.completed_at, r.last_heartbeat_at,
                r.input_tokens, r.output_tokens, r.total_tokens, r.event_seq,
                COALESCE(cm.name, m.name, '') AS model_name,
+               r.metadata->'taskContract'->'acceptance'->'requiredFormats' @> '["pptx"]'::jsonb AS presentation_task,
                r.metadata->>'conversationTaskId' AS conversation_task_id,
                COALESCE(r.metadata->'chatBridge'->>'messageId',
                    (SELECT id::text FROM messages WHERE agent_run_id = r.id AND user_id = r.user_id
@@ -51,6 +52,28 @@ async function listTaskEvents(runId, userId, { after, before, highWater, limit, 
     `, parameters);
 }
 
+async function listActiveTaskOperations(runId, userId, highWater) {
+    return query(`
+        SELECT candidate.id, candidate.event_seq, candidate.event_type, candidate.step_index, candidate.payload, candidate.created_at
+        FROM agent_events candidate
+        WHERE candidate.run_id = ? AND candidate.user_id = ? AND candidate.event_seq <= ?
+          AND candidate.payload->>'operationKey' <> ''
+          AND candidate.event_type IN ('tool.requested', 'tool.started')
+          AND NOT EXISTS (
+              SELECT 1 FROM agent_events later
+              WHERE later.run_id = candidate.run_id AND later.user_id = candidate.user_id
+                AND later.payload->>'operationKey' = candidate.payload->>'operationKey'
+                AND later.payload->>'operationKey' <> ''
+                AND (candidate.event_type = 'tool.requested'
+                    OR COALESCE(later.payload->>'attempt', '1') = COALESCE(candidate.payload->>'attempt', '1'))
+                AND later.event_seq > candidate.event_seq AND later.event_seq <= ?
+                AND later.event_type IN ('tool.requested', 'tool.started', 'tool.completed', 'tool.failed', 'tool.denied',
+                    'tool.replayed', 'sandbox.denied', 'transaction.denied', 'transaction.effect_staged')
+          )
+        ORDER BY candidate.event_seq DESC LIMIT 3
+    `, [runId, userId, highWater, highWater]);
+}
+
 async function listLegacySteps(runId, { beforeStep = 0, limit = 40 } = {}) {
     return query(`
         SELECT id, step_index, type, title, tool_name, status, duration_ms, completed_at, created_at
@@ -60,15 +83,22 @@ async function listLegacySteps(runId, { beforeStep = 0, limit = 40 } = {}) {
 }
 
 async function listTaskArtifacts(runId, userId, tenantId, client = { query }) {
+    // 任务产物类型绑定源稿，工作台可更新最新导出记录，历史文件仍可定位原稿。
     return client.query(`
         SELECT a.id, a.title, a.type, COALESCE(av.version, a.version, 1) AS version, a.updated_at,
                ar.id AS rendition_id, ar.format, ar.mime_type, ar.byte_size, ar.status AS rendition_status,
-               ar.expires_at, d.state AS delivery_state, d.updated_at AS delivery_updated_at
+               ar.expires_at, ppt.presentation_client_id, d.state AS delivery_state, d.updated_at AS delivery_updated_at
         FROM agent_artifacts a
         LEFT JOIN agent_artifact_versions av ON av.id::text = to_jsonb(a)->>'current_version_id' AND av.artifact_id = a.id
-        LEFT JOIN LATERAL (SELECT id, format, mime_type, byte_size, status, expires_at
+        LEFT JOIN LATERAL (SELECT id, format, mime_type, byte_size, status, expires_at, tenant_id, created_by
             FROM agent_artifact_renditions WHERE artifact_id::text = a.id::text AND created_by = ? AND tenant_id = ?
             ORDER BY created_at DESC, id DESC LIMIT 8) ar ON TRUE
+        LEFT JOIN LATERAL (
+            SELECT p.client_id AS presentation_client_id FROM presentation_documents p
+            WHERE ar.format = 'pptx' AND p.tenant_id = ar.tenant_id AND p.owner_user_id = ar.created_by AND p.deleted_at IS NULL
+              AND a.type = 'presentation_' || left(encode(sha256(convert_to(p.client_id, 'UTF8')), 'hex'), 16)
+            LIMIT 1
+        ) ppt ON a.type ~ '^presentation_[0-9a-f]{16}$'
         LEFT JOIN LATERAL (SELECT state, updated_at FROM agent_artifact_delivery_intents
             WHERE rendition_id = ar.id AND requested_by = ? AND tenant_id = ? AND channel = 'local_device'
             ORDER BY updated_at DESC, id DESC LIMIT 1) d ON TRUE
@@ -77,4 +107,4 @@ async function listTaskArtifacts(runId, userId, tenantId, client = { query }) {
     `, [userId, tenantId, userId, tenantId, runId, userId]);
 }
 
-module.exports = { getTaskSnapshot, listTaskEvents, listLegacySteps, listTaskArtifacts };
+module.exports = { getTaskSnapshot, listTaskEvents, listActiveTaskOperations, listLegacySteps, listTaskArtifacts };

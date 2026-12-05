@@ -25,7 +25,8 @@ const TOOL_LABELS = Object.freeze({
     'system.observe': '检查运行环境', 'tool.search': '查找可用工具', 'tool.describe': '读取工具说明',
     'tools.search': '查找可用工具', 'tools.describe': '读取工具说明', 'tools.execute': '执行已选工具',
     'workflow.approval': '请求操作确认', 'workflow.delay': '等待指定时间', 'workflow.foreach': '处理多项数据',
-    'document.render': '生成结果文档', 'artifact.render': '生成结果文件', 'artifact.deliver': '交付结果文件'
+    'document.render': '生成结果文档', 'artifact.render': '生成结果文件', 'artifact.deliver': '交付结果文件',
+    'presentation.design_info': '读取 PPT 模板与布局', 'presentation.create': '制作演示文稿', 'presentation.export': '导出演示文稿'
 });
 
 const PHASE_TITLES = Object.freeze({

@@ -59,7 +59,7 @@
         }
     }
 
-    function createResultPreview(artifact, trigger) {
+    function createResultPreview(artifact, trigger, runId) {
         closeResultPreview();
         const sequence = previewSequence;
         const panel = document.createElement('aside');
@@ -124,17 +124,23 @@
         document.body.classList.add('chat-result-preview-open');
         const onKeydown = event => { if (event.key === 'Escape' && activePreview?.panel === panel) closeResultPreview(); };
         document.addEventListener('keydown', onKeydown);
-        activePreview = { panel, body, trigger, onKeydown, cleanup: null };
+        activePreview = { panel, body, trigger, onKeydown, cleanup: null, runId };
         return { panel, body, sequence };
     }
 
     function previewIsCurrent(preview) { return activePreview?.panel === preview.panel && preview.sequence === previewSequence; }
-    async function request(runId, path, body = {}) {
+
+    function closeRunPreview(runId, artifactIds) {
+        if (activePreview?.runId === runId) closeResultPreview();
+        const viewer = window.Pivot.ArtifactViewer;
+        if (viewer && artifactIds.includes(viewer.openedId)) viewer.close();
+    }
+    async function request(runId, path, body = {}, requestKey = '') {
         const controller = new AbortController();
         const timeout = setTimeout(() => controller.abort(), 15000);
         try {
             const response = await apiFetch(`${API_BASE}/agents/runs/${encodeURIComponent(runId)}${path}`, {
-                method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: controller.signal
+                method: 'POST', headers: { 'Content-Type': 'application/json', ...(requestKey ? { 'Idempotency-Key': requestKey } : {}) }, body: JSON.stringify(body), signal: controller.signal
             });
             const data = await response.json().catch(() => ({}));
             if (!response.ok) throw new Error(data.error || '任务操作未完成，请刷新状态后重试。');
@@ -148,12 +154,16 @@
     async function artifactAction(entry, action, button) {
         const artifact = entry.state.artifacts.find(item => item.id === button.dataset.taskArtifact && String(item.rendition?.id || '') === String(button.dataset.taskRendition || ''));
         if (!artifact) throw new Error('结果记录已变化，请刷新任务状态。');
+        if (action === 'open-presentation') {
+            if (!artifact.presentationId) throw new Error('关联文稿已不可用，请刷新任务状态。');
+            return window.Pivot.moduleApi('workspaces.navigation').openAppsWorkbench({ app: 'presentations', presentationId: artifact.presentationId });
+        }
         if (action === 'preview') {
             if (artifact.rendition?.ready && ['svg', 'png', 'jpg', 'jpeg', 'webp', 'gif'].includes(String(artifact.rendition.format || '').toLowerCase())) {
-                return await previewImageRendition(artifact, button);
+                return await previewImageRendition(artifact, button, entry.runId);
             }
             if (artifact.rendition?.ready && String(artifact.rendition.format || '').toLowerCase() === 'docx') {
-                return await previewDocumentRendition(artifact, button);
+                return await previewDocumentRendition(artifact, button, entry.runId);
             }
             if (typeof window.Pivot.openArtifact === 'function') return window.Pivot.openArtifact(artifact.id);
             throw new Error('结果查看模块尚未加载，请刷新页面后重试。');
@@ -164,8 +174,8 @@
         return delivery.queueRenditionToDesktop(artifact.rendition, artifact.title);
     }
 
-    async function previewDocumentRendition(artifact, trigger) {
-        const preview = createResultPreview(artifact, trigger);
+    async function previewDocumentRendition(artifact, trigger, runId) {
+        const preview = createResultPreview(artifact, trigger, runId);
         const notice = createNoticeElement('正在加载文档预览…');
         preview.body.appendChild(notice);
         try {
@@ -223,8 +233,8 @@
         else editor.destroyEditor?.();
     }
 
-    async function previewImageRendition(artifact, trigger) {
-        const preview = createResultPreview(artifact, trigger);
+    async function previewImageRendition(artifact, trigger, runId) {
+        const preview = createResultPreview(artifact, trigger, runId);
         const notice = createNoticeElement('正在加载图片预览…');
         preview.body.appendChild(notice);
         try {
@@ -260,8 +270,8 @@
     }
 
     async function perform(entry, action, button) {
-        if (entry.disposed) return;
-        const mutation = ['pause', 'resume', 'cancel', 'approve', 'reject', 'renew-approval', 'steer'].includes(action);
+        if (entry.disposed || entry.state.connection === 'forbidden') return;
+        const mutation = ['pause', 'resume', 'cancel', 'approve', 'reject', 'renew-approval', 'steer', 'rerun'].includes(action);
         if (mutation && entry.actionInFlight) return;
         if (mutation) entry.actionInFlight = true;
         entry.busyAction = action;
@@ -275,6 +285,22 @@
             }
             if (action === 'older') return await tasks.loadOlder(entry);
             if (action === 'refresh') return await tasks.refresh(entry);
+            if (action === 'rerun') {
+                entry.rerunRequestKey ||= globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+                const { run } = await request(entry.runId, '/rerun', {}, entry.rerunRequestKey);
+                if (!run?.id) throw new Error('未收到新任务标识，请重试。');
+                entry.rerunRequestKey = '';
+                if (entry.disposed || entry.state.connection === 'forbidden' || String(currentSessionId || '') !== entry.state.sessionId) return;
+                entry.state.actionFeedback = '';
+                if (![...document.querySelectorAll('[data-chat-agent-run-id]')].some(node => node.dataset.chatAgentRunId === String(run.id))) {
+                    window.Pivot.moduleApi('chat.messageVirtualizer').prepareForLiveAppend?.();
+                    const element = appendMessage('assistant', '正在等待制作 PPT…', null, { createdAt: run.created_at, modelName: run.model_name });
+                    tasks.attach?.(element, run.id, { sessionId: entry.state.sessionId, title: run.title, status: run.status });
+                }
+                showToast('已启动新的 PPT 制作任务，原结果仍在当前会话。', 'success');
+                return;
+            }
+            if (action === 'open-presentation') return await artifactAction(entry, action, button);
             if (['preview', 'download', 'save-local'].includes(action)) {
                 await artifactAction(entry, action, button);
                 return await tasks.refresh(entry);
@@ -302,7 +328,7 @@
                 });
             } else if (['pause', 'resume', 'cancel'].includes(action)) {
                 result = await request(entry.runId, `/${action}`);
-                if (entry.disposed) return;
+                if (entry.disposed || entry.state.connection === 'forbidden') return;
                 const feedback = action === 'cancel' && result.run?.status !== 'cancelled'
                     ? `当前状态：${window.Pivot.moduleApi('chat.taskState').labels[result.run?.status] || '已更新'}。`
                     : ({ pause: '已暂停任务，可以随后继续。', resume: '已请求继续任务。', cancel: '已停止后续处理，已完成操作保留记录。' })[action];
@@ -312,6 +338,7 @@
             if (!['pause', 'resume', 'cancel'].includes(action)) tasks.applyControlResult?.(entry, result, '操作决定已保存。');
             void tasks.refresh(entry, { reset: true });
         } catch (error) {
+            if (entry.disposed || entry.state.connection === 'forbidden') return;
             showToast(error.message || '任务操作未完成，请刷新状态后重试。', 'error');
             entry.state.actionFeedback = error.message || '操作未完成，请重试。';
             void tasks.refresh(entry).catch(() => {});
@@ -323,5 +350,5 @@
         }
     }
 
-    window.Pivot.exposeModule('chat.taskActions', { perform, request });
+    window.Pivot.exposeModule('chat.taskActions', { perform, request, closeRunPreview });
 })();

@@ -11,7 +11,7 @@ const { getBuiltInToolDefinitions, executeBuiltInTool } = require('../server/ser
 const { rankTools } = require('../server/services/tool-discovery');
 const { buildTaskPresentation } = require('../server/services/presentations/presentation-task-content');
 const { getBuiltInTemplate } = require('../server/services/presentations/presentation-templates');
-const { getPresentation } = require('../server/services/presentations/presentation-service');
+const { getPresentation, createPresentationExport } = require('../server/services/presentations/presentation-service');
 const { renderPresentation } = require('../server/services/presentations/presentation-renderer');
 const { readBuffer } = require('../server/services/agent-artifact-cas');
 const { getRenditionForUser } = require('../server/services/agent-artifact-renditions');
@@ -55,6 +55,9 @@ test('任务标题保留业务与附件名称，移除上传地址、操作系�
     assert.deepEqual(requestedPresentationFormats(title), ['pptx']);
     assert.deepEqual(requestedPresentationFormats('不要PPT，只要SVG图形'), []);
     assert.deepEqual(requestedPresentationFormats('分析已有PPT中的内容并给出总结'), []);
+    assert.deepEqual(requestedPresentationFormats('生成 PPT 的大纲'), []);
+    assert.deepEqual(requestedPresentationFormats('把附件做成汇报幻灯片'), ['pptx']);
+    assert.deepEqual(requestedPresentationFormats('请总结附件\n\n---\n【参考文档: 样例.txt】\n请制作完整 PPT'), []);
     assert.deepEqual(requestedPresentationFormats('根据PPT生成PDF文件'), []);
     assert.deepEqual(requestedPresentationFormats('生成PPT页面，只要SVG格式'), []);
 });
@@ -107,8 +110,13 @@ test('真实任务从材料生成全部可编辑 PPTX 页面、复用导出、�
     const { buffer: svgBytes } = await readBuffer({ ref: svgRendition.storage_ref, userId: user.id, tenantId: svgRendition.tenant_id });
     assert.match(svgBytes.toString(), /<svg/); assert.match(svgBytes.toString(), /收入增长至120万元/);
     await assert.rejects(() => executeBuiltInTool('presentation.export', { presentationId: created.presentationId, format: 'svg', slideIndex: 50 }, user, { run }), /页码不存在/);
+    const reexported = await createPresentationExport(user, created.presentationId, 'pptx', { showSourceRefs: false });
+    assert.notEqual(String(reexported.rendition.id), String(created.renditionId));
+    const latestExport = await queryOne('SELECT rendition_id FROM presentation_exports WHERE rendition_id = ?', [created.renditionId]);
+    assert.equal(latestExport, null);
     const feed = await getChatTaskFeed(runId, user);
-    assert.ok(feed.artifacts.some(artifact => artifact.rendition?.format === 'pptx' && artifact.rendition.ready));
+    const deck = feed.artifacts.find(artifact => artifact.rendition?.format === 'pptx' && artifact.rendition.ready);
+    assert.equal(deck?.presentationId, created.presentationId);
     assert.ok(feed.artifacts.some(artifact => artifact.rendition?.format === 'svg' && artifact.rendition.ready));
     assert.doesNotMatch(feed.run.title, /uploads|private/);
     const originalTexts = presentation.content.slides[2].elements.filter(element => element.type === 'text' && !element.locked).map(element => element.content.text).sort();

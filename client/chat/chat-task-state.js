@@ -22,7 +22,13 @@
         return { runId: String(runId), sessionId: String(sessionId || ''), run: { id: String(runId), status: 'queued' },
             records: new Map(), highWater: -1, after: undefined, older: null, approval: null,
             verification: { status: 'unknown' }, artifacts: [], connection: 'loading',
-            expanded: null, streaming: null };
+            expanded: null, streaming: null, activeOperations: null };
+    }
+
+    function forbid(state) {
+        const { runId, sessionId } = state;
+        Object.assign(state, create(runId, sessionId), { run: { id: runId, status: 'deleted' }, connection: 'forbidden',
+            actionFeedback: '', progress: null, warnings: [], disclosures: null });
     }
 
     function mergeRecord(state, record) {
@@ -41,7 +47,7 @@
     }
 
     function applyFeed(state, feed, { history = false } = {}) {
-        if (String(feed?.run?.id || '') !== state.runId || String(feed.run.session_id || state.sessionId) !== state.sessionId) return false;
+        if (state.connection === 'forbidden' || String(feed?.run?.id || '') !== state.runId || String(feed.run.session_id || state.sessionId) !== state.sessionId) return false;
         const highWater = Number(feed.cursor?.eventSeq || 0);
         const oldSnapshot = highWater < state.highWater
             || (highWater === state.highWater && timestamp(feed.run.updated_at) < timestamp(state.run.updated_at));
@@ -55,6 +61,7 @@
             state.approval = feed.approval || null;
             state.verification = feed.verification || { status: 'unknown' };
             state.artifacts = Array.isArray(feed.artifacts) ? feed.artifacts : [];
+            if (Array.isArray(feed.activeOperations)) state.activeOperations = feed.activeOperations;
             state.warnings = Array.isArray(feed.warnings) ? feed.warnings : [];
             state.connection = 'connected';
             state.streaming = null;
@@ -69,6 +76,25 @@
             if (left.firstSeq && right.firstSeq) return left.firstSeq - right.firstSeq;
             return timestamp(left.firstAt || left.at) - timestamp(right.firstAt || right.at) || String(left.id).localeCompare(String(right.id));
         });
+    }
+
+    function recentOperations(rows, activeOperations = null) {
+        const operations = rows.filter(row => row.kind === 'tool');
+        const active = row => ['running', 'preparing', 'waiting', 'staged'].includes(row.status);
+        if (activeOperations) {
+            const key = row => row.operationId || row.id;
+            const current = activeOperations.slice(-3);
+            const currentKeys = new Set(current.map(key));
+            const slots = 3 - current.length;
+            const recent = slots ? operations.filter(row => !['running', 'preparing'].includes(row.status) && !currentKeys.has(key(row))).slice(-slots) : [];
+            return [...current, ...recent].sort((left, right) => (left.firstSeq || left.seq || 0) - (right.firstSeq || right.seq || 0));
+        }
+        // 较早开始但仍在执行的操作，优先于刚结束的短操作。
+        const running = operations.filter(active).slice(-3);
+        const slots = 3 - running.length;
+        const finished = slots ? operations.filter(row => !active(row)).slice(-slots) : [];
+        const selected = new Set([...running, ...finished]);
+        return operations.filter(row => selected.has(row));
     }
 
     function summary(state) {
@@ -97,6 +123,6 @@
         return `${(value / 60000).toFixed(1)} 分钟`;
     }
 
-    window.Pivot.exposeModule('chat.taskState', { create, applyFeed, applyStreaming, mergeRecord, records, summary, duration, timestamp,
+    window.Pivot.exposeModule('chat.taskState', { create, forbid, applyFeed, applyStreaming, mergeRecord, records, recentOperations, summary, duration, timestamp,
         isTerminal: status => terminal.has(status), isWaiting: status => waiting.has(status), labels });
 })();

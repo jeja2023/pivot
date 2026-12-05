@@ -3,10 +3,11 @@
 ## Source of truth
 
 - Status: Active
-- Last refreshed: 2026-12-04
-- Release baseline: v0.7.219（源码，制品以各自构建版本为准）
+- Last refreshed: 2026-12-05
+- Release baseline: v0.7.220（源码，制品以各自构建版本为准）
 - Primary product surfaces: 会话、应用、任务、自动化、知识库、工具库、设置、项目空间、桌面客户端
 - Evidence reviewed:
+  - 对话中的智能体任务默认展示轻量执行记录。运行时保留最多三项操作，正常完成后收起，审批与异常直接可见。对话可发起 PPT 制作，校验 PDF 文字覆盖，交付文件可打开原稿，重跑保留原结果。 [v0.7.220 发布说明](../releases/v0.7.220-对话内联执行记录与PPT制作.md)
   - 「生成可编辑初稿」新增默认关闭的自由排版。Pivot 先保存初稿，再基于既有单页版式接口生成候选。用户逐页对比和应用，失败、取消或原页修改后保留当前页。开发环境的功能和 PowerPoint 样稿验证已完成，真实 Qwen、DeepSeek 联调及 24 页中文盲比待验收。 [v0.7.219 发布说明](../releases/v0.7.219-PPT可编辑初稿自由排版与逐页回退.md)
   - 知识库持久化索引链路增加事务级 `SET LOCAL statement_timeout` 隔离、分块与图谱 200 条分批切换/清理及失败阶段日志定位，新增补索引迁移 `202612040001_knowledge_index_swap_indexes` 消除 `knowledge_relations`/`knowledge_entities`/`knowledge_citations`/`knowledge_entity_mentions` 大表全表扫描；PPT 已确认大纲生成可编辑初稿同步保留逐页叙事 `intent`。 [v0.7.218 发布说明](../releases/v0.7.218-知识库索引超时修复、补索引迁移与PPT初稿叙事保留.md)
   - PPT 标准工作台修复双栏重排多段正文全部堆入左栏与等分压扁问题，改为均衡分栏并按文本行数权重分配高度；编辑画布渲染后新增 `fitStageText` 无损防溢出适配，演示模式由固定 `0.55` 字体缩放改为按画布实测宽度等比缩放并补齐 `fitPresenterTextNodes`，移除 `.presentation-canvas-text` 的 `text-wrap: pretty`，对齐编辑与演示阅读比例。 [v0.7.217 发布说明](../releases/v0.7.217-PPT编辑器文字堆叠截断修复与演示模式渲染对齐.md)

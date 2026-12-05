@@ -2,12 +2,14 @@
 const path = require('node:path');
 const fs = require('node:fs');
 const crypto = require('node:crypto');
+const { PDFDocument } = require('pdf-lib');
 const { test, expect } = require('@playwright/test');
 const { execute, queryOne } = require('../../server/db/client');
 const { createToolOrchestrator } = require('../../server/services/agent-tool-orchestrator');
 const { saveAssistantMessage } = require('../../server/services/chat-messages');
 const { writeSnapshot } = require('../../server/services/realtime-stream-snapshot');
 const { enqueueChannelDelivery } = require('../../server/services/agent-channel-adapters');
+const { recordAgentEvent } = require('../../server/services/agent-event-log');
 
 async function loginAndSession(page, title) {
     const login = await page.request.post('/api/auth/login', { data: { username: 'admin', password: process.env.DEFAULT_ADMIN_PASSWORD || 'E2eAdmin123' } });
@@ -107,7 +109,9 @@ test('真实持久事件驱动工具执行、完成回看与受控文件下载',
         const card = page.locator(`[data-chat-agent-run-id="${runId}"]`);
         await expect(card).toHaveCount(1);
         await expect(card).toContainText('查询业务数据');
-        await expect(card.locator('.chat-task-record-meta')).toContainText('执行中');
+        await expect(card.locator('.chat-task-recent .chat-task-record-meta')).toContainText('执行中');
+        await expect(card.locator('.chat-task-record')).toHaveCount(0);
+        await expect(card.locator('.message-stats')).not.toContainText('0.0s');
         await page.evaluate(id => window.Pivot.legacy.handleChatAgentStreamingEvent({ runId: id, completed: true, partialToolCalls: [{ name: 'db.read' }] }), runId);
         await expect(card.locator('.chat-task-record-meta')).toContainText('执行中');
         await page.screenshot({ path: path.resolve(__dirname, '../../.tmp/chat-task-running.png') });
@@ -115,7 +119,7 @@ test('真实持久事件驱动工具执行、完成回看与受控文件下载',
         await operation;
         await refreshTask(page, runId);
         await expect(card.locator('.chat-task-record-meta')).toContainText('完成');
-        await expect(card.locator('.chat-task-record')).toHaveCount(1);
+        await expect(card.locator('.chat-task-recent-record')).toHaveCount(1);
         const content = '已整理两条记录，合计为 3。';
         const currentCsrf = (await page.context().cookies()).find(cookie => cookie.name === 'pivot_csrf_token')?.value;
         const generated = await page.request.post('/api/agents/code-renditions', { headers: { ...headers, 'x-csrf-token': currentCsrf }, data: { filename: '执行结果.txt', language: 'txt', content } });
@@ -129,7 +133,10 @@ test('真实持久事件驱动工具执行、完成回看与受控文件下载',
         await refreshTask(page, runId);
         await expect(card).toContainText(answer);
         await expect(card).toContainText('执行结果.txt');
-        await expect(card).toContainText('暂无独立核验记录');
+        await expect(card.locator('.text-body + .chat-task-artifacts')).toHaveCount(1);
+        await expect(card.locator('.chat-task-process')).not.toHaveAttribute('open');
+        await expect(card.locator('.chat-task-verification')).toHaveCount(0);
+        await expect(card.locator('.chat-task-recent')).toHaveCount(0);
         const [download] = await Promise.all([page.waitForEvent('download'), card.getByRole('button', { name: '下载已生成的结果文件', exact: true }).click()]);
         expect(download.suggestedFilename()).toBe('执行结果.txt');
         expect(fs.readFileSync(await download.path(), 'utf8')).toBe(content);
@@ -141,6 +148,7 @@ test('真实持久事件驱动工具执行、完成回看与受控文件下载',
         await expect(restored).toContainText('执行结果.txt');
         await restored.locator('.chat-task-process > summary').click();
         await expect(restored.locator('.chat-task-record')).toHaveCount(1);
+        await expect(restored).toContainText('暂无独立核验记录');
         await page.evaluate(() => { document.getElementById('message-container').scrollTop = 0; });
         await page.screenshot({ path: path.resolve(__dirname, '../../.tmp/chat-task-completed-desktop.png'), fullPage: true });
         await page.setViewportSize({ width: 390, height: 844 });
@@ -155,6 +163,82 @@ test('真实持久事件驱动工具执行、完成回看与受控文件下载',
         await execute('DELETE FROM agent_artifacts WHERE run_id = ?', [runId]);
         await execute('DELETE FROM agent_runs WHERE id = ?', [runId]);
     }
+});
+
+test('对话菜单可发起 PPT 任务，完成后可打开对应的应用源稿', async ({ page }) => {
+    const { session, headers } = await loginAndSession(page, '对话发起 PPT');
+    const title = '项目例会汇报';
+    const documentResponse = await page.request.post('/api/apps/presentations', { headers, data: { title, templateId: 'executive-clean' } });
+    expect(documentResponse.ok()).toBeTruthy();
+    const { presentation } = await documentResponse.json();
+    const modelName = `对话 PPT 测试模型 ${crypto.randomUUID()}`;
+    expect((await page.request.post('/api/models', { headers, data: { name: modelName, url: process.env.E2E_MODEL_URL, model_name: 'chat-ppt-test' } })).ok()).toBeTruthy();
+    const { data: models } = await (await page.request.get('/api/models?limit=100')).json();
+    await page.request.put('/api/settings/default-model', { headers, data: { default_model_id: models.find(model => model.name === modelName).id } });
+
+    const runId = 'browser-ppt-result';
+    const run = { id: runId, session_id: session.id, title, status: 'completed', terminal: true, messageId: 1000, application: 'presentations',
+        started_at: '2026-12-05T10:00:00Z', completed_at: '2026-12-05T10:01:00Z', final_answer: '演示文稿已生成。' };
+    let request;
+    await page.route('**/api/chat', route => {
+        request = route.request().postDataJSON();
+        return route.fulfill({ contentType: 'text/event-stream', body: `data: ${JSON.stringify({ type: 'agent_handoff', runId, status: 'queued', automatic: true })}\n\ndata: [DONE]\n\n` });
+    });
+    await page.route(`**/api/agents/runs/${runId}/chat-feed?*`, route => route.fulfill({ json: {
+        run, cursor: { eventSeq: 1 }, nextAfter: 1,
+        events: [{ id: 'event:1', seq: 1, kind: 'tool', operationId: 'ppt', title: '生成完整 PPTX 演示文稿', status: 'completed', location: '服务器' }],
+        artifacts: [{ id: 'ppt-file', presentationId: presentation.id, title, version: 1, rendition: { id: '101', format: 'pptx', ready: true } }]
+    } }));
+    const retryKeys = [];
+    const retryRun = { id: 'browser-ppt-retry', session_id: session.id, title: '重新制作项目例会汇报', status: 'running', statusText: '正在制作新稿' };
+    await page.route(`**/api/agents/runs/${runId}/rerun`, route => {
+        retryKeys.push(route.request().headers()['idempotency-key']);
+        return retryKeys.length === 1 ? route.fulfill({ status: 503, json: { error: '重跑状态暂不可用，请重试。' } }) : route.fulfill({ status: 202, json: { run: retryRun } });
+    });
+    await page.route(`**/api/agents/runs/${retryRun.id}/chat-feed?*`, route => route.fulfill({ json: { run: retryRun,
+        events: [], artifacts: [], cursor: { eventSeq: 1 }, nextAfter: 1 } }));
+    await openSession(page, session.id);
+    await page.waitForFunction(() => Boolean(document.getElementById('model-selector')?.value));
+    await page.locator('#chat-tools-menu-btn').click();
+    const [fileChooser] = await Promise.all([page.waitForEvent('filechooser'), page.getByRole('menuitem', { name: '选择文件', exact: true }).click()]);
+    const notes = await PDFDocument.create();
+    notes.addPage().drawText('Budget confirmation is pending.');
+    notes.addPage().drawText('The review is scheduled for Friday.');
+    await fileChooser.setFiles({ name: '例会纪要.pdf', mimeType: 'application/pdf', buffer: Buffer.from(await notes.save()) });
+    await expect(page.locator('#attachment-preview')).toContainText('例会纪要.pdf');
+    await page.locator('#user-input').fill('根据已经录入的会议纪要制作项目例会汇报');
+    await page.locator('#chat-tools-menu-btn').click();
+    await page.getByRole('menuitem', { name: '制作 PPT' }).click();
+    await expect(page.locator('#user-input')).toHaveValue('/ppt 根据已经录入的会议纪要制作项目例会汇报');
+    await page.locator('#user-input').press('Enter');
+
+    const card = page.locator(`[data-chat-agent-run-id="${runId}"]`);
+    await expect(card.locator('.text-body')).toContainText(run.final_answer);
+    expect(request.chatMode).toBe('presentation');
+    expect(request.content).toMatch(/^根据已经录入的会议纪要制作项目例会汇报/);
+    expect(request.content).toContain('The review is scheduled for Friday.');
+    await expect(card.locator('.chat-task-process > summary')).toContainText('用时 1.0 分钟');
+    await expect(card.locator('.chat-task-process')).not.toHaveAttribute('open');
+    await card.screenshot({ path: path.resolve(__dirname, '../../.tmp/chat-ppt-result-desktop.png'), animations: 'disabled' });
+    await card.locator('.chat-task-process > summary').press('Enter');
+    await expect(card.locator('.chat-task-record')).toBeVisible();
+    await page.setViewportSize({ width: 390, height: 844 });
+    await expect.poll(() => page.locator('.sidebar').evaluate(node => node.getBoundingClientRect().right)).toBeLessThanOrEqual(1);
+    const result = card.locator('.text-body + .chat-task-artifacts');
+    await expect(result.getByRole('button', { name: '下载已生成的结果文件' })).toBeVisible();
+    await expect(card.locator('[data-message-action="regenerate"]')).toHaveCount(0);
+    const retry = result.getByRole('button', { name: '重新制作 PPT，保留本次结果' });
+    await retry.click();
+    await expect(card.locator('.chat-task-feedback')).toContainText('重跑状态暂不可用');
+    await expect(card.locator('.text-body')).toContainText(run.final_answer);
+    await retry.click();
+    await expect(page.locator(`[data-chat-agent-run-id="${retryRun.id}"] .chat-task-status-summary`)).toHaveText(retryRun.statusText);
+    expect(retryKeys).toEqual([expect.any(String), retryKeys[0]]);
+    await expect(result.getByRole('button', { name: '下载已生成的结果文件' })).toBeVisible();
+    expect(await result.evaluate(node => node.scrollWidth <= node.clientWidth + 1)).toBeTruthy();
+    await card.screenshot({ path: path.resolve(__dirname, '../../.tmp/chat-ppt-result-mobile.png'), animations: 'disabled' });
+    await result.getByRole('button', { name: '在 PPT 应用中打开源稿' }).click();
+    await expect(page.locator('#presentation-title-input')).toHaveValue(title);
 });
 
 test('审批卡不被模型流覆盖，明确绑定决定并在断线时保留最后确认状态', async ({ page }) => {
@@ -180,6 +264,7 @@ test('审批卡不被模型流覆盖，明确绑定决定并在断线时保留�
     await openSession(page, session.id);
     const card = page.locator('[data-chat-agent-run-id="browser-approval"]');
     await expect(card).toHaveCount(1);
+    await expect(card.locator('.chat-task-process')).not.toHaveAttribute('open');
     await expect(card).toContainText('已授权工作目录');
     await page.evaluate(() => window.Pivot.legacy.handleChatAgentStreamingEvent({ runId: 'browser-approval', completed: true, partialToolCalls: [{ name: 'workspace.patch' }] }));
     await expect(card.getByRole('button', { name: '允许当前操作并继续任务', exact: true })).toBeVisible();
@@ -189,14 +274,50 @@ test('审批卡不被模型流覆盖，明确绑定决定并在断线时保留�
     unavailable = true;
     await refreshTask(page, 'browser-approval');
     await expect(card).toContainText('暂时无法确认最新状态');
-    await expect(card).toContainText('最后确认：正在处理任务');
-    unavailable = false;
+    await expect(card).toContainText('上次状态 正在处理任务');
+    const reconnect = page.waitForRequest(request => request.url().includes('/agents/runs/browser-approval/chat-feed?'));
     await card.getByRole('button', { name: '重新获取任务最新状态', exact: true }).click();
+    await reconnect;
+    unavailable = false;
+    await refreshTask(page, 'browser-approval');
     await expect(card).not.toContainText('暂时无法确认最新状态');
     stage = 'verifying';
     await refreshTask(page, 'browser-approval');
-    await expect(card).toContainText('正在核验本次结果');
+    await expect(card).toContainText('正在核验结果');
     await expect(card).not.toContainText('结果已通过核验');
+});
+
+test('实时连接持续不可用时，已成功刷新过的待审批任务仍通过轮询恢复', async ({ page }) => {
+    const { session } = await loginAndSession(page, '断线时的审批恢复');
+    const runId = 'approval-poll-fallback';
+    let reads = 0;
+    const run = (status = 'approval_required') => ({ id: runId, session_id: session.id, status, title: '等待资料更新授权', terminal: status === 'completed' });
+    await page.addInitScript(() => {
+        const NativeEventSource = window.EventSource;
+        window.EventSource = class extends NativeEventSource {
+            constructor(url, options) {
+                super(url, options);
+                if (String(url).endsWith('/events?channels=1')) this.addEventListener('error', () => this.close(), { once: true });
+            }
+        };
+    });
+    await page.route(/\/api\/events\?channels=1$/, route => route.abort());
+    await page.route(/\/api\/agents\/runs\/chat-active(?:\?.*)?$/, route => route.fulfill({ json: { runs: [run()] } }));
+    await page.route(`**/api/agents/runs/${runId}/chat-feed?*`, route => {
+        reads += 1;
+        const complete = reads >= 3;
+        return route.fulfill({ json: { run: { ...run(complete ? 'completed' : 'approval_required'), messageId: complete ? 1 : null,
+            final_answer: complete ? '授权完成，已更新资料。' : '' },
+        cursor: { eventSeq: reads }, nextAfter: reads, pollAfterMs: null, artifacts: [], events: [],
+        approval: complete ? null : { title: '更新资料', location: '服务器', binding: { inputHash: 'a'.repeat(64) } } } });
+    });
+    await openSession(page, session.id);
+    const card = page.locator(`[data-chat-agent-run-id="${runId}"]`);
+    await expect(card.locator('.chat-task-approval')).toBeVisible();
+    await expect(card.locator('.chat-task-status-summary')).toHaveText('等待操作授权');
+    await expect(card.locator('.text-body')).toHaveText('授权完成，已更新资料。', { timeout: 22000 });
+    await expect(card.locator('.chat-task-approval')).toHaveCount(0);
+    expect(reads).toBeGreaterThanOrEqual(3);
 });
 
 test('等待输入与核验故障显示具体缺口，部分完成不显示为完整成功', async ({ page }) => {
@@ -283,10 +404,24 @@ test('多任务卡补充与暂停绑定指定任务，历史翻页和迟到响�
     });
     await openSession(page, session.id);
     const card = page.locator('[data-chat-agent-run-id="browser-task-b"]');
+    const disclosure = card.locator('.chat-task-process > summary');
+    await expect(card.locator('.chat-task-recent-record')).toHaveCount(3);
+    await expect(card.locator('.chat-task-record')).toHaveCount(0);
+    await expect(disclosure).toContainText('已加载 30 项操作');
+    await expect(card.getByRole('button', { name: '为当前任务补充要求' })).toHaveCount(0);
+    await disclosure.press('Enter');
+    await expect(disclosure).toBeFocused();
     await expect(card.locator('.chat-task-record')).toHaveCount(30);
     await card.getByRole('button', { name: '加载更早的执行记录', exact: true }).click();
     await expect(card.locator('.chat-task-record')).toHaveCount(33);
     await expect(card.locator('.chat-task-record').first()).toContainText('第 1 份资料');
+    await disclosure.press('Enter');
+    await expect(card.locator('.chat-task-record')).toHaveCount(0);
+    await refreshTask(page, 'browser-task-b');
+    await expect(card.locator('.chat-task-process')).not.toHaveAttribute('open');
+    await expect(card.locator('.chat-task-recent-record')).toHaveCount(3);
+    await disclosure.press('Enter');
+    await expect(card.locator('.chat-task-record')).toHaveCount(33);
     const stoppedText = await page.evaluate(async () => {
         let aborted = false;
         currentAbortController = { pivotAgentRunId: 'browser-task-b', abort() { aborted = true; } };
@@ -339,6 +474,9 @@ test('任务长文本、审批和文件卡适配深浅主题与桌面及窄屏',
     await openSession(page, session.id);
     const card = page.locator('[data-chat-agent-run-id="browser-layout"]');
     await expect(card.locator('.chat-task-approval')).toBeVisible();
+    await expect(card.locator('.chat-task-record')).toHaveCount(0);
+    await card.locator('.chat-task-process > summary').click();
+    await expect(card.locator('.chat-task-record')).toHaveCount(2);
     for (const colorScheme of ['light', 'dark']) {
         await page.emulateMedia({ colorScheme, reducedMotion: 'reduce' });
         for (const width of [1280, 390, 320]) {
@@ -348,12 +486,17 @@ test('任务长文本、审批和文件卡适配深浅主题与桌面及窄屏',
                 const panel = node.querySelector('.chat-task-panel');
                 const style = getComputedStyle(node);
                 const input = document.querySelector('.input-area');
+                const artifact = node.querySelector('.chat-task-artifacts');
                 return { pageOverflow: document.documentElement.scrollWidth > window.innerWidth, panelOverflow: panel.scrollWidth > panel.clientWidth + 1,
-                    inputOverflow: input.scrollWidth > input.clientWidth + 1, foreground: style.color, background: style.backgroundColor };
+                    inputOverflow: input.scrollWidth > input.clientWidth + 1, foreground: style.color, background: style.backgroundColor,
+                    artifactText: getComputedStyle(artifact.querySelector('.chat-task-artifact-title')).color, artifactBackground: getComputedStyle(artifact).backgroundColor };
             });
             expect(metrics.pageOverflow, `${colorScheme} ${width} 页面`).toBe(false);
             expect(metrics.panelOverflow, `${colorScheme} ${width} 任务`).toBe(false);
             expect(metrics.inputOverflow, `${colorScheme} ${width} 输入区`).toBe(false);
+            const titleLines = await card.locator('[data-task-operation="long-operation"] .chat-task-record-title-text').evaluate(node =>
+                Math.ceil(node.getBoundingClientRect().height / Number.parseFloat(getComputedStyle(node).lineHeight)));
+            expect(titleLines, `${colorScheme} ${width} 长步骤标题`).toBeLessThanOrEqual(3);
             const discoveryRow = card.locator('.chat-task-record').filter({ hasText: '搜索可用工具' });
             const titleAndLocation = await discoveryRow.evaluate(node => {
                 const title = node.querySelector('.chat-task-record-title-text').getBoundingClientRect();
@@ -369,6 +512,9 @@ test('任务长文本、审批和文件卡适配深浅主题与桌面及窄屏',
             const foreground = luminance(metrics.foreground);
             const background = luminance(metrics.background);
             expect((Math.max(foreground, background) + 0.05) / (Math.min(foreground, background) + 0.05), `${colorScheme} ${width} 正文对比度`).toBeGreaterThanOrEqual(4.5);
+            const artifactText = luminance(metrics.artifactText);
+            const artifactBackground = luminance(metrics.artifactBackground);
+            expect((Math.max(artifactText, artifactBackground) + 0.05) / (Math.min(artifactText, artifactBackground) + 0.05), `${colorScheme} ${width} 文件标题对比度`).toBeGreaterThanOrEqual(4.5);
         }
     }
     await page.screenshot({ path: path.resolve(__dirname, '../../.tmp/chat-task-dark-mobile.png'), animations: 'disabled' });
@@ -385,10 +531,11 @@ test('任务卡保留过程展开与控制，停止任务在进度接口失败�
         const card = page.locator(`[data-chat-agent-run-id="${runId}"]`);
         await expect(card).toContainText('任务进度暂时无法读取');
         await expect(card).toContainText('核对订单并生成汇总');
-        await card.locator('.chat-task-process > summary').click();
         await expect(card.locator('.chat-task-process')).not.toHaveAttribute('open');
         await card.locator('.chat-task-process > summary').click();
         await expect(card.locator('.chat-task-process')).toHaveAttribute('open');
+        await card.locator('.chat-task-process > summary').click();
+        await expect(card.locator('.chat-task-process')).not.toHaveAttribute('open');
         await expect(page.locator('#chat-task-composer-bar')).toHaveCount(0);
         await page.screenshot({ path: path.resolve(__dirname, '../../.tmp/task-card-only-desktop.png') });
         const cancelled = page.waitForResponse(response => response.url().endsWith(`/agents/runs/${runId}/cancel`));
@@ -442,6 +589,101 @@ test('停止确认不被迟到的运行快照覆盖，操作按钮有处理中�
     await expect(page.locator('#chat-task-composer-bar')).toHaveCount(0);
 });
 
+test('历史任务首次拒绝访问或分页期间撤权时清除正文和缓存，迟到的历史不会重新出现', async ({ page }) => {
+    const { session } = await loginAndSession(page, '历史任务访问变化');
+    const user = await queryOne("SELECT id FROM users WHERE username = 'admin'");
+    const storedId = `revoked-initial-${crypto.randomUUID()}`;
+    const liveId = `revoked-history-${crypto.randomUUID()}`;
+    const note = '此前已经授权的历史正文';
+    for (const id of [storedId, liveId]) {
+        await execute("INSERT INTO agent_runs (id,user_id,session_id,title,goal,status,metadata) VALUES (?,?,?,'访问变化','核对资料','completed',?)",
+            [id, user.id, session.id, JSON.stringify({ chatBridge: { version: 1, sessionId: session.id } })]);
+        await saveAssistantMessage({ sessionId: session.id, userId: user.id, content: note, agentRunId: id });
+    }
+    let holdPage;
+    let releasePage;
+    const olderSeen = new Promise(resolve => { holdPage = resolve; });
+    const delayed = new Promise(resolve => { releasePage = resolve; });
+    let denied = false;
+    await page.route(`**/api/agents/runs/${storedId}/chat-feed?*`, route => route.fulfill({ status: 403, json: { error: '资料已撤回。' } }));
+    await page.route(`**/api/agents/runs/${liveId}/chat-feed?*`, async route => {
+        const history = new URL(route.request().url()).searchParams.has('before');
+        const run = { id: liveId, session_id: session.id, status: 'completed', terminal: true, messageId: 1, final_answer: note };
+        if (history) {
+            holdPage();
+            await delayed;
+            await route.fulfill({ json: { run, cursor: { eventSeq: 2 }, events: [{ id: 'older', seq: 1, kind: 'tool', status: 'completed', title: '已撤权操作详情' }], older: { hasMore: false } } }).catch(() => {});
+            return;
+        }
+        if (denied) return route.fulfill({ status: 403, json: { error: '资料已撤回。' } });
+        return route.fulfill({ json: { run, cursor: { eventSeq: 2 }, nextAfter: 2,
+            events: [{ id: 'current', seq: 2, kind: 'tool', status: 'completed', title: '已授权操作' }],
+            artifacts: [{ id: 'old-file', title: '原有附件', rendition: null }], older: { before: 2, hasMore: true } } });
+    });
+    const unavailable = '任务已删除或当前账号无权查看';
+    const assertCleared = async card => {
+        await expect(card).toContainText(unavailable);
+        await expect(card.locator('.text-body')).toBeEmpty();
+        await expect(card.locator('[data-message-action="copy"], .chat-task-artifacts, .chat-task-operation')).toHaveCount(0);
+        expect(await card.evaluate(node => Boolean(node._rawMessageContent || node.closest('.message')._rawMessageContent))).toBe(false);
+    };
+    try {
+        await openSession(page, session.id);
+        await assertCleared(page.locator(`[data-chat-agent-run-id="${storedId}"]`));
+        const card = page.locator(`[data-chat-agent-run-id="${liveId}"]`);
+        await expect(card.locator('.text-body')).toContainText(note);
+        await expect(card.locator('.chat-task-artifacts')).toContainText('原有附件');
+        await card.locator('.chat-task-process > summary').click();
+        await card.getByRole('button', { name: '加载更早的执行记录' }).click();
+        await olderSeen;
+        denied = true;
+        await refreshTask(page, liveId);
+        releasePage();
+        await assertCleared(card);
+        await expect(card.getByRole('button', { name: '加载更早的执行记录' })).toHaveCount(0);
+        const cachedText = await page.evaluate(() => {
+            const virtualizer = window.Pivot.moduleApi('chat.messageVirtualizer');
+            if (!virtualizer.isActive()) return null;
+            window.Pivot.moduleApi('chat.tasks').detachAll();
+            virtualizer.prepareForLiveAppend();
+            return document.getElementById('message-container').textContent;
+        });
+        expect(cachedText).not.toBeNull();
+        expect(cachedText).not.toContain(note);
+    } finally {
+        releasePage();
+        await execute('DELETE FROM agent_runs WHERE id IN (?, ?)', [storedId, liveId]);
+    }
+});
+
+test('重新进入长任务后仍显示早期运行操作，操作结束后从摘要更新', async ({ page }) => {
+    const { session } = await loginAndSession(page, '长任务运行摘要');
+    const user = await queryOne("SELECT id FROM users WHERE username = 'admin'");
+    const id = `long-task-${crypto.randomUUID()}`;
+    await execute("INSERT INTO agent_runs (id,user_id,session_id,title,goal,status,metadata,last_heartbeat_at) VALUES (?,?,?,'汇总多份资料','汇总资料','running',?,NOW())",
+        [id, user.id, session.id, JSON.stringify({ chatBridge: { version: 1, sessionId: session.id } })]);
+    const event = (type, operationKey, toolTitle) => recordAgentEvent({ runId: id, userId: user.id, type,
+        payload: { tool: 'db.read', operationKey, toolTitle } });
+    const longTitle = '持续读取大批资料';
+    try {
+        await event('tool.started', 'long-operation', longTitle);
+        for (let i = 0; i < 42; i += 1) await event('tool.completed', `short-${i}`, `读取第 ${i + 1} 份短资料`);
+        await openSession(page, session.id);
+        await page.reload({ waitUntil: 'domcontentloaded' });
+        await page.waitForFunction(() => Boolean(window.Pivot?.legacy?.selectSession));
+        await page.evaluate(sessionId => window.Pivot.legacy.selectSession(sessionId), session.id);
+        const card = page.locator(`[data-chat-agent-run-id="${id}"]`);
+        const running = card.locator('.chat-task-recent-record').filter({ hasText: longTitle });
+        await expect(running).toContainText('执行中');
+        await expect(card.locator('.chat-task-recent-record')).toHaveCount(3);
+        await expect(card.locator('.chat-task-process > summary')).toContainText('已加载 40 项操作');
+        await event('tool.completed', 'long-operation', longTitle);
+        await refreshTask(page, id);
+        await expect(running).toContainText('完成');
+        await expect(card.locator('.chat-task-recent-record')).toHaveCount(3);
+    } finally { await execute('DELETE FROM agent_runs WHERE id = ?', [id]); }
+});
+
 test('历史任务随虚拟列表滚动恢复，输入区不重复显示任务状态', async ({ page }) => {
     const { session } = await loginAndSession(page, '虚拟消息中的任务定位');
     const user = await queryOne("SELECT id FROM users WHERE username = 'admin'");
@@ -460,7 +702,7 @@ test('历史任务随虚拟列表滚动恢复，输入区不重复显示任务�
         await page.locator('#message-container').evaluate(el => { el.scrollTop = 0; el.dispatchEvent(new Event('scroll')); });
         const card = page.locator(`[data-chat-agent-run-id="${id}"]`);
         await expect(card).toHaveCount(1);
-        await expect(card.locator('.chat-task-process')).toHaveAttribute('open');
+        await expect(card.locator('.chat-task-process')).not.toHaveAttribute('open');
         await expect(card.getByRole('button', { name: '停止当前任务的后续处理', exact: true })).toBeVisible();
         await expect(page.locator('#chat-task-composer-bar')).toHaveCount(0);
     } finally { await execute('DELETE FROM agent_runs WHERE id = ?', [id]); }

@@ -11,6 +11,18 @@
         return `message:${record.id}`;
     }
 
+    function redactTaskRecord(record, deniedRuns) {
+        if (!record.agent_run_id || !deniedRuns.has(String(record.agent_run_id))) return record;
+        return { id: record.id, role: record.role, created_at: record.created_at, agent_run_id: record.agent_run_id,
+            content: '任务已删除或当前账号无权查看' };
+    }
+
+    function forgetTaskContent(runId) {
+        if (!state?.active) return;
+        state.deniedRuns.add(String(runId));
+        state.records = state.records.map(record => redactTaskRecord(record, state.deniedRuns));
+    }
+
     function estimateRecordHeight(record) {
         const contentLength = String(record?.content || '').length;
         const lines = Math.max(1, Math.ceil(contentLength / (record?.role === 'assistant' ? 72 : 90)));
@@ -271,7 +283,8 @@
             if (state !== activeState || !state.active) return;
             const existingIds = new Set(state.records.map(record => Number(record.id)));
             const older = (Array.isArray(data.messages) ? data.messages : [])
-                .filter(record => !existingIds.has(Number(record.id)));
+                .filter(record => !existingIds.has(Number(record.id)))
+                .map(record => redactTaskRecord(record, state.deniedRuns));
             const addedHeight = older.reduce((sum, record) => sum + estimateRecordHeight(record), 0);
             const previousTop = state.container.scrollTop;
             state.records = older.concat(state.records);
@@ -327,6 +340,7 @@
             page: page || { hasMore: false, beforeId: null },
             heights: new Map(),
             uiStates: new Map(),
+            deniedRuns: new Set(),
             offsets: [],
             range: { start: -1, end: -1 },
             resizeObserver: null,
@@ -400,6 +414,7 @@
     window.Pivot.exposeModule('chat.messageVirtualizer', {
         isActive: () => Boolean(state?.active),
         loadOlderMessages,
+        forgetTaskContent,
         prepareForLiveAppend,
         scrollToMessage,
         start,

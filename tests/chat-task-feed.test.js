@@ -73,6 +73,7 @@ test('文件列表单独读取失败不会阻断任务状态、执行记录或�
         repository: {
             getTaskSnapshot: async () => ({ id: 'task-with-file-error', user_id: 1, status: 'running', event_seq: 1, has_tool_events: true }),
             listTaskEvents: async () => [{ id: 1, event_seq: 1, event_type: 'tool.started', payload: { tool: 'db.read', operationKey: 'read' } }],
+            listActiveTaskOperations: async () => [],
             listTaskArtifacts: async () => { throw Object.assign(new Error('模拟产物列表异常'), { code: '42703' }); }
         }
     });
@@ -122,6 +123,30 @@ test('轻量任务进度按账号和有效来源会话隔离，并且隐藏模�
         await assert.rejects(getChatTaskFeed(value.runId, value.user, { after: delta.nextAfter + 1 }), error => error.status === 409);
         await execute('UPDATE sessions SET deleted_at = NOW() WHERE id = ?', [value.sessionId]);
         assert.equal(await getChatTaskFeed(value.runId, value.user), null);
+    } finally { await value.cleanup(); }
+});
+
+test('尚在运行的操作超出首屏事件时仍返回独立摘要，历史与增量分页保持原游标', async () => {
+    const value = await fixture('running');
+    const record = (type, operationKey, attempt) => recordAgentEvent({ runId: value.runId, userId: value.user.id, type,
+        payload: { tool: 'db.read', operationKey, ...(attempt ? { attempt } : {}) } });
+    try {
+        await record('tool.requested', 'slow');
+        const started = await record('tool.started', 'slow', 2);
+        await record('tool.requested', 'already-done');
+        await record('tool.completed', 'already-done', 2);
+        for (let i = 0; i < 42; i += 1) await record('tool.completed', `short-${i}`);
+        const initial = await getChatTaskFeed(value.runId, value.user);
+        assert.equal(initial.events.length, 40);
+        assert.equal(initial.older.hasMore, true);
+        assert.deepEqual(initial.activeOperations.map(note => [note.seq, note.operationId, note.status]), [[Number(started.event_seq), 'slow:attempt:2', 'running']]);
+        const history = await getChatTaskFeed(value.runId, value.user, { before: initial.older.before });
+        assert.ok(history.events.some(note => note.seq === Number(started.event_seq)));
+        assert.equal(history.activeOperations, undefined);
+        await record('tool.completed', 'slow', 2);
+        const updated = await getChatTaskFeed(value.runId, value.user, { after: initial.nextAfter });
+        assert.deepEqual(updated.activeOperations, []);
+        assert.equal(updated.events[0].operationId, 'slow:attempt:2');
     } finally { await value.cleanup(); }
 });
 
