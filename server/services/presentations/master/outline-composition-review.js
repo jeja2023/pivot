@@ -1,6 +1,6 @@
 'use strict';
 
-const { NS, children, all, text } = require('../presentation-pptx-xml');
+const { NS, children, all, text, parse: parseSvg } = require('../presentation-pptx-xml');
 const { isStructuralSlideToken } = require('./authoring-pages');
 const { compositionFor } = require('./outline-visual-contract');
 
@@ -74,15 +74,45 @@ function describeFinalComposition(tree, page, slideSize, profile, totalPages) {
     return { page: page.page, family, regions: regions.length, signature: geometrySignature(regions), issue };
 }
 
+const compositionGroup = family => (family === 'grid' || family === 'content') ? 'body' : family;
+
+function describeSvgComposition(svg, page, totalPages) {
+    const family = compositionFor(page, totalPages);
+    let doc;
+    try { doc = parseSvg(svg); } catch (_) { return { page: page.page, family, regions: 0, signature: '' }; }
+    const root = doc?.documentElement;
+    if (!root) return { page: page.page, family, regions: 0, signature: '' };
+    const titleKey = compact(page.title);
+    const pointKeys = (page.points || []).map(compact).filter(Boolean);
+    const regions = [];
+    for (let child = root.firstChild; child; child = child.nextSibling) {
+        if (child.nodeType !== 1 || child.localName !== 'g') continue;
+        const role = String(child.getAttribute('data-pptx-role') || '').trim().toLowerCase();
+        if (role === 'decoration' || role === 'background' || role === 'page-number') continue;
+        const parts = String(child.getAttribute('data-pptx-bounds') || '').trim().split(/[\s,]+/u).map(Number);
+        if (parts.length !== 4 || parts.some(n => !Number.isFinite(n)) || parts[2] <= 0 || parts[3] <= 0) continue;
+        const content = compact(child.textContent || '');
+        const title = Boolean(titleKey && content.includes(titleKey));
+        const hasPoint = pointKeys.some(pt => content.includes(pt));
+        if (!title && !hasPoint) continue;
+        regions.push({
+            box: { x: parts[0] / 1280, y: parts[1] / 720, w: parts[2] / 1280, h: parts[3] / 720 },
+            title
+        });
+    }
+    return { page: page.page, family, regions: regions.length, signature: geometrySignature(regions) };
+}
+
 function repeatedComposition(pages) {
     const seen = new Map();
     for (const item of pages) {
         if (!item.signature || item.regions < 2 || item.family === 'evidence') continue;
+        const group = compositionGroup(item.family);
         const first = seen.get(item.signature);
-        if (first && first.family !== item.family) return { page: item.page, previousPage: first.page };
-        seen.set(item.signature, item);
+        if (first && first.group !== group) return { page: item.page, previousPage: first.page };
+        seen.set(item.signature, { ...item, group });
     }
     return null;
 }
 
-module.exports = { describeFinalComposition, repeatedComposition };
+module.exports = { describeFinalComposition, describeSvgComposition, repeatedComposition };

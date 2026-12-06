@@ -17,8 +17,16 @@ async function list(user, tenantId) {
         ORDER BY d.updated_at DESC LIMIT 100`, [user.id, user.id, tenantId, user.id]);
 }
 async function listSharedForLibrary(user, tenantId, options = {}) {
-    const conditions = ['d.tenant_id=?', 'd.deleted_at IS NULL', 'd.owner_user_id<>?'];
-    const params = [user.id, tenantId, user.id];
+    // 返回两类需要出现在文稿库列表的原生 PPTX 文稿：
+    // 1) 他人共享给当前用户的原生文稿（pc.user_id IS NOT NULL）；
+    // 2) 当前用户自己转存/导入的独立原生文稿（如「将已通过页转存为独立文稿」「手动编辑草稿副本」「导入或打开 PPTX」），
+    //    排除由已完成完整制作任务（sourceRenditionId）或标准工作台文稿（presentationId）关联打开的副本，避免文稿库重复条目。
+    const conditions = [
+        'd.tenant_id=?',
+        'd.deleted_at IS NULL',
+        "((d.owner_user_id<>? AND pc.user_id IS NOT NULL) OR (d.owner_user_id=? AND COALESCE(t1.input_request->>'sourceRenditionId','')='' AND COALESCE(t1.input_request->>'presentationId','')=''))"
+    ];
+    const params = [user.id, user.id, tenantId, user.id, user.id];
     if (options.search) {
         const escaped = String(options.search).replace(/[\\%_]/g, char => '\\' + char);
         conditions.push('d.title ILIKE ?');
@@ -32,9 +40,11 @@ async function listSharedForLibrary(user, tenantId, options = {}) {
     if (options.updatedFrom) { conditions.push('d.updated_at >= ?::date'); params.push(options.updatedFrom); }
     if (options.updatedTo) { conditions.push("d.updated_at < (?::date + INTERVAL '1 day')"); params.push(options.updatedTo); }
     const limit = Math.max(1, Math.min(Number(options.limit) || 50, 100));
-    return query(`SELECT d.id,d.title,d.current_version,d.updated_at,pc.role AS collaborator_role,owner.username,owner.nickname
+    return query(`SELECT d.id,d.title,d.current_version,d.updated_at,(d.owner_user_id=?) AS is_owner,COALESCE(pc.role,'') AS collaborator_role,owner.username,owner.nickname
         FROM presentation_native_documents d
-        JOIN presentation_native_collaborators pc ON pc.document_id=d.id AND pc.user_id=?
+        LEFT JOIN presentation_native_collaborators pc ON pc.document_id=d.id AND pc.user_id=?
+        LEFT JOIN presentation_native_versions v1 ON v1.document_id=d.id AND v1.version=1
+        LEFT JOIN tool_tasks t1 ON t1.id=v1.job_id AND t1.tool_name='presentation.native'
         LEFT JOIN users owner ON owner.id=d.owner_user_id
         WHERE ${conditions.join(' AND ')}
         ORDER BY d.updated_at DESC LIMIT ?`, [...params, limit]);

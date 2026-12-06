@@ -25,7 +25,10 @@ const RUN_LEVEL_MODEL_ERRORS = new Set([
     'PPT_MASTER_MODEL_AUTH',
     'PPT_MASTER_BUDGET_EXHAUSTED',
     'AI_ENDPOINT_CIRCUIT_OPEN',
-    'PPT_MASTER_MODEL_CONNECTION',
+    'PPT_MASTER_MODEL_CONNECTION'
+]);
+
+const TRANSIENT_MODEL_ERRORS = new Set([
     'PPT_MASTER_MODEL_TIMEOUT',
     'PPT_MASTER_MODEL_RATE_LIMIT',
     'AI_QUEUE_FULL',
@@ -34,6 +37,7 @@ const RUN_LEVEL_MODEL_ERRORS = new Set([
 
 const MODEL_FAILURE_CODES = new Set([
     ...RUN_LEVEL_MODEL_ERRORS,
+    ...TRANSIENT_MODEL_ERRORS,
     'PPT_MASTER_MODEL_REQUEST_REJECTED',
     'PPT_MASTER_UPSTREAM_CONTEXT_LIMIT'
 ]);
@@ -491,6 +495,7 @@ async function authorOutlinePage({ user, state, outline, page, contract, design,
 
 module.exports = {
     RUN_LEVEL_MODEL_ERRORS,
+    TRANSIENT_MODEL_ERRORS,
     MODEL_FAILURE_CODES,
     planOutlineVisualSystem,
     sanitizeVisualSystem,

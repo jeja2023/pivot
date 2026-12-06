@@ -92,17 +92,23 @@ function appendGroupTitles(groupTitles, parts, groupRuns = null) {
     }
 }
 
+const decorativePrimitives = new Set(['rect', 'line', 'circle', 'ellipse', 'path', 'polyline', 'polygon']);
+
 function isStructuralSlideToken(rawValue, { page = 0, totalPages = 0 } = {}) {
     const value = exactVisibleText(rawValue);
     if (!value) return true;
-    if (/^[→←↑↓↗↘•·◆◇▸▹►✦✧/|—–-]+$/u.test(value)) return true;
-    if (/^(?:#?(?:0?[1-9]|[12]\d|30)|[①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮⑯⑰⑱⑲⑳]|(?:STEP|PART|PHASE|STAGE|NO\.?)(?:0?[1-9]|[12]\d|30))$/iu.test(value)) {
+    if (/^[→←↑↓↗↘•·◆◇▸▹►▶✦✧/|—–-]+$/u.test(value)) return true;
+    if (/^(?:#?(?:0?[1-9]|[12]\d|30)[.:]?|[①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮⑯⑰⑱⑲⑳][.]?|(?:STEP|PART|PHASE|STAGE|NO\.?)(?:0?[1-9]|[12]\d|30)[.:]?|第?(?:0?[1-9]|[12]\d|30)[步项阶段]|步骤(?:0?[1-9]|[12]\d|30)|阶段[一二三四五六七八九十]|(?:方案|对比)?[A-H]|VS)$/iu.test(value)) {
         return true;
     }
     if (Number.isInteger(page) && page > 0) {
-        const single = /^(?:P|PAGE)?0?(\d{1,2})$/iu.exec(value);
+        const single = /^(?:P|PAGE)?0?(\d{1,2})页?$/iu.exec(value);
         if (single && Number(single[1]) === page) return true;
-        const ratio = /^0?(\d{1,2})\/0?(\d{1,2})$/u.exec(value);
+        const cnPage = /^第0?(\d{1,2})(?:\/0?(\d{1,2}))?页$/u.exec(value);
+        if (cnPage && Number(cnPage[1]) === page && (!cnPage[2] || (totalPages > 0 ? Number(cnPage[2]) === totalPages : Number(cnPage[2]) >= page && Number(cnPage[2]) <= 50))) {
+            return true;
+        }
+        const ratio = /^(?:P|PAGE)?0?(\d{1,2})\/0?(\d{1,2})$/iu.exec(value);
         if (ratio && Number(ratio[1]) === page && (totalPages > 0 ? Number(ratio[2]) === totalPages : Number(ratio[2]) >= page && Number(ratio[2]) <= 50)) {
             return true;
         }
@@ -125,8 +131,13 @@ function visibleText(root, allowGroupTitles) {
             return text;
         }
         if (allowGroupTitles && node.localName === 'g') {
-            // 只合并同一显式组中的连续可见文本，不把相邻数字拼成新数值。
-            appendGroupTitles(groupTitles, parts.flatMap((text, index) => children[index].nodeType === 1 ? [{ node: children[index], text }] : []), groupRuns);
+            // 只合并同一显式组中的连续可见文本（跳过卡片内的分隔线/底框等纯几何图元），不把相邻数字拼成新数值。
+            appendGroupTitles(groupTitles, parts.flatMap((text, index) => {
+                const child = children[index];
+                if (child.nodeType !== 1) return [];
+                if (!text && decorativePrimitives.has(child.localName)) return [];
+                return [{ node: child, text }];
+            }), groupRuns);
         }
         return '';
     }

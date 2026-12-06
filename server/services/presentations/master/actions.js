@@ -15,6 +15,19 @@ const { preparePlanBatch } = require('./plan-batches');
 
 const invalid = message => error(message, 'PPT_MASTER_ACTION_INVALID', 422);
 const benignMetadata = new Set(['message', 'description', 'reason']);
+const benignTurnChatter = new Set(['message', 'thought', 'reasoning', 'notes', 'explanation', 'comment']);
+
+function applyAlias(target, aliases, { stringOnly = true } = {}) {
+    for (const [alias, canonical] of aliases) {
+        if (!Object.hasOwn(target, alias)) continue;
+        const val = target[alias];
+        if (stringOnly && typeof val !== 'string') continue;
+        if (target[canonical] === undefined || target[canonical] === val) {
+            target[canonical] = val;
+            delete target[alias];
+        }
+    }
+}
 
 function normalizeAction(action) {
     if (!action || typeof action !== 'object' || typeof action.action !== 'string' || !Object.hasOwn(actionFields, action.action)) return action;
@@ -24,27 +37,102 @@ function normalizeAction(action) {
         if (typeof normalized[field] === 'string' && normalized[field].length <= 500) delete normalized[field];
     }
     if (normalized.action === 'write') {
-        for (const [alias, target] of [['content', 'text'], ['file_path', 'path'], ['filePath', 'path']]) {
-            if (typeof normalized[alias] === 'string' && (normalized[target] === undefined || normalized[target] === normalized[alias])) {
-                normalized[target] = normalized[alias];
-                delete normalized[alias];
-            }
-        }
+        applyAlias(normalized, [['content', 'text'], ['file_path', 'path'], ['filePath', 'path']]);
         if (normalized.offset === 0) delete normalized.offset;
         if (typeof normalized.encoding === 'string' && /^utf-?8$/i.test(normalized.encoding)) delete normalized.encoding;
         if (normalized.append === false) delete normalized.append;
+        if (normalized.overwrite === true) delete normalized.overwrite;
+        if (typeof normalized.mode === 'string' && /^(?:w|write)$/i.test(normalized.mode)) delete normalized.mode;
+        if (normalized.createDirs === true) delete normalized.createDirs;
+        if (normalized.mkdir === true) delete normalized.mkdir;
         if (normalized.tool === '') delete normalized.tool;
         if (Array.isArray(normalized.args) && !normalized.args.length) delete normalized.args;
+    } else if (['read', 'read_runtime', 'validate_template'].includes(normalized.action)) {
+        applyAlias(normalized, [['file_path', 'path'], ['filePath', 'path']]);
+        if (typeof normalized.encoding === 'string' && /^utf-?8$/i.test(normalized.encoding)) delete normalized.encoding;
+    } else if (['copy', 'copy_template'].includes(normalized.action)) {
+        applyAlias(normalized, [['file_path', 'path'], ['filePath', 'path'], ['dest', 'path'], ['to', 'path'], ['target', 'path'], ['src', 'source'], ['from', 'source']]);
+        if (typeof normalized.encoding === 'string' && /^utf-?8$/i.test(normalized.encoding)) delete normalized.encoding;
+    } else if (normalized.action === 'list') {
+        applyAlias(normalized, [['dir', 'path'], ['directory', 'path']]);
+    } else if (normalized.action === 'run') {
+        applyAlias(normalized, [['command', 'tool'], ['name', 'tool']]);
+        applyAlias(normalized, [['arguments', 'args'], ['parameters', 'args']], { stringOnly: false });
+        if (Array.isArray(normalized.args)) {
+            normalized.args = normalized.args.map(arg => (typeof arg === 'number' && Number.isFinite(arg)) || typeof arg === 'boolean' ? String(arg) : arg);
+        }
+    }
+    if (['read', 'read_runtime', 'read_history'].includes(normalized.action)) {
+        if (normalized.length === undefined && Number.isSafeInteger(normalized.limit) && normalized.limit > 0) {
+            normalized.length = normalized.limit;
+            delete normalized.limit;
+        }
+        if (normalized.offset === undefined && Number.isSafeInteger(normalized.start) && normalized.start >= 0) {
+            normalized.offset = normalized.start;
+            delete normalized.start;
+        }
     }
     return normalized;
 }
+
+function extractBalancedJsonObject(text) {
+    const start = text.indexOf('{');
+    if (start < 0) return '';
+    let depth = 0, inString = false, escaped = false;
+    for (let i = start; i < text.length; i++) {
+        const ch = text[i];
+        if (inString) {
+            if (escaped) escaped = false;
+            else if (ch === '\\') escaped = true;
+            else if (ch === '"') inString = false;
+            continue;
+        }
+        if (ch === '"') inString = true;
+        else if (ch === '{') depth++;
+        else if (ch === '}' && --depth === 0) return text.slice(start, i + 1);
+    }
+    return '';
+}
+
+function stripTrailingCommas(jsonText) {
+    let out = '', inString = false, escaped = false;
+    for (let i = 0; i < jsonText.length; i++) {
+        const ch = jsonText[i];
+        if (inString) {
+            out += ch;
+            if (escaped) escaped = false;
+            else if (ch === '\\') escaped = true;
+            else if (ch === '"') inString = false;
+            continue;
+        }
+        if (ch === '"') { inString = true; out += ch; continue; }
+        if (ch === ',') {
+            let j = i + 1;
+            while (j < jsonText.length && /\s/.test(jsonText[j])) j++;
+            if (jsonText[j] === '}' || jsonText[j] === ']') continue;
+        }
+        out += ch;
+    }
+    return out;
+}
+
 function parsedOutput(output) {
     if (output && typeof output === 'object' && !Array.isArray(output)) return output;
-    const source = String(output || '').trim().replace(/^\x60\x60\x60(?:json)?\s*/i, '').replace(/\s*\x60\x60\x60$/i, '');
-    try {
-        const value = JSON.parse(source);
-        if (value && typeof value === 'object' && !Array.isArray(value)) return value;
-    } catch (_) {}
+    const raw = String(output || '').trim();
+    const fenced = raw.match(/```(?:json)?\s*([\s\S]*?)```/i);
+    const candidates = [
+        raw.replace(/^\x60\x60\x60(?:json)?\s*/i, '').replace(/\s*\x60\x60\x60$/i, ''),
+        fenced ? fenced[1].trim() : '',
+        extractBalancedJsonObject(raw)
+    ].filter(Boolean);
+    for (const candidate of candidates) {
+        for (const attempt of [candidate, stripTrailingCommas(candidate)]) {
+            try {
+                const value = JSON.parse(attempt);
+                if (value && typeof value === 'object' && !Array.isArray(value)) return value;
+            } catch (_) {}
+        }
+    }
     throw error('模型未返回完整的制作操作，请重试或切换模型。', 'PPT_MASTER_MODEL_OUTPUT_INVALID', 422);
 }
 
@@ -96,7 +184,10 @@ function validateAction(action, state) {
         if (!state.review.approvals.design) throw invalid('请先取得最终页面清单批准，再写入 SVG 页面。');
         if (!action.path.startsWith(state.managedProject + '/svg_output/')) throw invalid('页面须写入当前批准项目的 svg_output 目录。');
     }
-    if (['copy', 'copy_template'].includes(action.action) && !presentationPath(action.source)) throw invalid('复制须提供安全的任务内来源路径。');
+    if (['copy', 'copy_template'].includes(action.action)) {
+        if (!presentationPath(action.source)) throw invalid('复制须提供安全的任务内来源路径。');
+        if (/^(?:inputs|delivery)(?:\/|$)/.test(action.path)) throw invalid('复制目标不能覆盖输入或交付目录。');
+    }
     if (action.action === 'validate_template' && !['brand', 'style', 'layout', 'deck'].includes(action.kind)) throw invalid('请选择有效的模板校验类型。');
     if (['read', 'read_runtime', 'read_history'].includes(action.action)) {
         const maxLength = action.action === 'read_history' ? HISTORY_PAGE_CHARS : 60000;
@@ -128,7 +219,9 @@ async function validateTurn(output, state, verifySource, { hostCompletion = fals
     let turn = parsedOutput(output);
     let citationPatch;
     if (Object.hasOwn(turn, 'planPages')) {
-        if (Object.keys(turn).some(key => !['planPages', 'message'].includes(key))) throw invalid('分批清单须单独提交 planPages。');
+        const unexpected = Object.keys(turn).filter(key => key !== 'planPages'
+            && !(benignTurnChatter.has(key) && typeof turn[key] === 'string' && turn[key].length <= 1000));
+        if (unexpected.length) throw invalid('分批清单须单独提交 planPages。');
         const coverage = imageCoverage(state);
         if (coverage.read < coverage.total) throw invalid(`须先从 offset=${coverage.nextOffset} 读取未送达的原图。`);
         return preparePlanBatch(turn.planPages, state, verifySource);
@@ -140,6 +233,13 @@ async function validateTurn(output, state, verifySource, { hostCompletion = fals
         if (turn.actions || turn.complete || turn.requestInput) throw invalid('引用修正不能与操作、询问或交付一并提交。');
         citationPatch = patchCitationDraft(state, turn.repairCitations);
         turn = { requestInput: citationPatch.draft, ...(citationPatch.ignored ? { citationPatchIgnored: citationPatch.ignored } : {}) };
+    }
+    if (turn.actions && !Array.isArray(turn.actions) && typeof turn.actions === 'object' && typeof turn.actions.action === 'string') {
+        turn = { ...turn, actions: [turn.actions] };
+    }
+    if (Array.isArray(turn.actions) && turn.actions.length === 0 && (turn.requestInput || turn.complete)) {
+        const { actions: _emptyActions, ...rest } = turn;
+        turn = rest;
     }
     if (state.citationFacts?.length && (turn.complete || Array.isArray(turn.actions) && turn.actions.some(action => action?.action === 'run' && action.tool === 'export'))) {
         throw invalid('尚有待核对的引文，请先修正并提交最终清单确认，再执行导出及交付。');

@@ -65,11 +65,28 @@ function composition(page, design, variant) {
     const opening = page.page === 1 || /cover|section|封面|章节/iu.test(hint);
     const sparse = page.points.length <= 2;
     const role = compositionFor(page, design.totalPages);
+    // 为不同页面用途分配互不重叠的几何构图桶，避免保底版式在终稿构图核验中跨用途碰撞。
     if (role === 'comparison' && page.points.length >= 2) {
         return { kind: 'grid', titleX: 92, titleY: 68, titleWidth: 1094, titleSize: 44, x: 92, width: 1094, keynote };
     }
-    if (['process', 'grid'].includes(role) && page.points.length >= 2 && page.points.length <= 3) {
-        return { kind: 'sequence', titleX: 92, titleY: 72, titleWidth: 1094, titleSize: 44, x: 92, width: 1094, keynote: false };
+    if (role === 'process') {
+        if (page.points.length >= 2 && page.points.length <= (variant === 0 ? 4 : 3)) {
+            return { kind: 'sequence', titleX: 128, titleY: 64, titleWidth: 1024, titleSize: 44, x: 76, width: 1128, keynote: false };
+        }
+        return { kind: 'steps', titleX: 128, titleY: 64, titleWidth: 1024, titleSize: variant ? 40 : 44, x: 156, width: 1030, keynote: false };
+    }
+    if (role === 'grid' && page.points.length >= 2) {
+        const useHorizontal = page.points.length <= 3 && variant === 0;
+        return { kind: useHorizontal ? 'sequence' : 'grid', titleX: 68, titleY: 46, titleWidth: 1144, titleSize: variant ? 40 : 44, x: 68, width: 1144, keynote: false };
+    }
+    if (role === 'toc') {
+        return { kind: 'linear', titleX: 92, titleY: 54, titleWidth: 1094, titleSize: variant ? 40 : 44, x: 184, width: 1002, keynote: false };
+    }
+    if (role === 'section') {
+        if (variant === 0 && page.points.length >= 1 && page.points.length <= 4) {
+            return { kind: 'split', titleX: 96, titleY: 220, titleWidth: 425, titleSize: 48, x: 575, width: 609, keynote };
+        }
+        return { kind: 'statement', titleX: 124, titleY: 112, titleWidth: 970, titleSize: variant ? 48 : 56, x: 124, width: 970, keynote };
     }
     if (role === 'ending' || role === 'cover' && design.totalPages && !['narrative', 'showcase'].includes(mode)) {
         return { kind: 'statement', titleX: 124, titleY: role === 'ending' ? 204 : 144, titleWidth: 970, titleSize: 56,
@@ -84,8 +101,16 @@ function composition(page, design, variant) {
     const comparison = /compar|column|two|对比|双栏/iu.test(hint);
     const columns = variant === 0 && (comparison && page.points.length >= 2
         || page.points.length >= 3 && (/card|卡片/iu.test(hint) || Boolean(mode) && page.points.length >= 4));
-    return { kind: columns ? 'grid' : mode === 'instructional' ? 'steps' : 'linear', titleX: 92, titleY: 54,
-        titleWidth: 1094, titleSize: variant ? 42 : 44, x: 92, width: 1094, keynote };
+    return {
+        kind: columns ? 'grid' : mode === 'instructional' ? 'steps' : 'linear',
+        titleX: 92,
+        titleY: 54,
+        titleWidth: 1094,
+        titleSize: variant ? 42 : 44,
+        x: columns ? 124 : 92,
+        width: columns ? 1032 : 1094,
+        keynote
+    };
 }
 
 function projectFiles(plan, design) {

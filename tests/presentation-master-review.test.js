@@ -919,3 +919,71 @@ test('密集清单逐批核实并合并，保持页序、数据和占位', async
     assert.equal(turn.requestInput.plan.pages[39].values[11].text, '数据待核对（第 12 项）');
     assert.equal(turn.batchIssues[0].page, 40);
 });
+
+test('清单确认与分批提交兼容缺省阶段、缺省 values、字符串数据项和相对项目路径，仍严守数字引文核验', async () => {
+    const state = makeState();
+    state.request.draftFirst = true;
+    state.managedProject = 'report';
+    const verify = async () => '原始收入120万元。';
+    const omitted = {
+        requestInput: {
+            kind: 'confirmation',
+            question: '请确认大纲？',
+            plan: {
+                pages: [{ title: '战略定位', points: ['聚焦高价值客户', '   '] }]
+            }
+        }
+    };
+    const normalized = await validateTurn(omitted, state, verify);
+    assert.equal(normalized.requestInput.stage, 'design');
+    assert.equal(normalized.requestInput.plan.project, 'report');
+    assert.match(normalized.requestInput.plan.summary, /战略定位/);
+    assert.deepEqual(normalized.requestInput.plan.pages[0].values, []);
+    assert.deepEqual(normalized.requestInput.plan.pages[0].keyPoints, ['聚焦高价值客户']);
+
+    const aliased = {
+        requestInput: {
+            kind: 'confirmation',
+            stage: '页面清单',
+            question: '请确认清单？',
+            plan: {
+                project: './report/',
+                pages: [{
+                    title: '核心亮点',
+                    values: [
+                        '品牌升级与生态协同',
+                        { text: '收入120万元', source: { path: 'instruction', quote: '原始收入120万元。' }, chart: { series: '收入', category: '本期', number: 120 } }
+                    ]
+                }]
+            }
+        }
+    };
+    const aliasedOut = await validateTurn(aliased, state, verify);
+    assert.equal(aliasedOut.requestInput.stage, 'design');
+    assert.equal(aliasedOut.requestInput.plan.project, 'report');
+    assert.deepEqual(aliasedOut.requestInput.plan.pages[0].values[0], { text: '品牌升级与生态协同' });
+    assert.equal(aliasedOut.requestInput.plan.pages[0].values[1].chart.number, '120');
+
+    const ungroundedStringValue = {
+        requestInput: {
+            kind: 'confirmation',
+            question: '请确认？',
+            plan: { project: 'report', pages: [{ title: '财务指标', values: ['收入999万元'] }] }
+        }
+    };
+    await assert.rejects(validateTurn(ungroundedStringValue, state, verify), /未通过核验|引文|引用/);
+
+    const batchState = makeState();
+    batchState.request.draftFirst = true;
+    batchState.managedProject = 'report';
+    batchState.request.pageCount = 1;
+    const batchTurn = await validateTurn({
+        thought: '先提交第 1 批页面规划',
+        planPages: {
+            pages: [{ title: '封面概述', keyPoints: ['年度经营总览'] }]
+        }
+    }, batchState, verify);
+    assert.equal(batchTurn.requestInput.stage, 'design');
+    assert.equal(batchTurn.requestInput.plan.project, 'report');
+    assert.deepEqual(batchTurn.requestInput.plan.pages[0].values, []);
+});

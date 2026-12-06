@@ -33,25 +33,30 @@ function publicDocument(row) {
     };
 }
 async function list(user) { const tenant = await assertTenantContext(user); return repository.list(user, tenant.tenantId); }
-async function listSharedForLibrary(user, options = {}) {
+async function listSharedForLibrary(user, options = {}, deps = {}) {
     if ((options.status && options.status !== 'draft') || options.favorite || options.tag || options.templateId) return [];
-    const tenant = await assertTenantContext(user);
-    const rows = await repository.listSharedForLibrary(user, tenant.tenantId, options);
-    return rows.map(row => ({
-        id: row.id,
-        nativeShared: true,
-        nativeDocumentId: row.id,
-        title: row.title,
-        version: Number(row.current_version || 1),
-        status: 'draft',
-        isOwner: false,
-        collaboratorRole: row.collaborator_role || 'viewer',
-        ownerName: row.nickname || row.username || '',
-        tags: [],
-        favorite: false,
-        updatedAt: row.updated_at,
-        template: { id: 'native-pptx', name: '原生 PPTX' }
-    }));
+    const tenant = deps.tenant || await assertTenantContext(user);
+    const listRows = deps.listRows || repository.listSharedForLibrary;
+    const rows = await listRows(user, tenant.tenantId, options);
+    return rows.map(row => {
+        const isOwner = row.is_owner === true;
+        return {
+            id: row.id,
+            nativeDocument: true,
+            nativeShared: !isOwner,
+            nativeDocumentId: row.id,
+            title: row.title,
+            version: Number(row.current_version || 1),
+            status: 'draft',
+            isOwner,
+            collaboratorRole: isOwner ? '' : (row.collaborator_role || 'viewer'),
+            ownerName: row.nickname || row.username || '',
+            tags: [],
+            favorite: false,
+            updatedAt: row.updated_at,
+            template: { id: 'native-pptx', name: '原生 PPTX' }
+        };
+    });
 }
 async function versions(user, id) { const row = await get(user, id); return repository.versions(user, row.tenant_id, row.id); }
 async function preview(user, id, version, slideIndex) {

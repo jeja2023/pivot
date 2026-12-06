@@ -10,16 +10,20 @@ async function preparePlanBatch(batch, state, verifySource) {
     const saved = state.planBatch;
     if (!state.request.draftFirst || state.request.operation === 'create_template' || state.pageRepair || state.review?.approvals?.design
         || !state.review || !batch || typeof batch !== 'object' || Array.isArray(batch)) throw invalid('当前阶段不能分批登记页面清单。');
-    const { offset, pages } = batch;
-    const pageCount = saved?.pageCount ?? batch.pageCount;
+    const { pages } = batch;
+    const offset = batch.offset === undefined ? (saved?.pages.length || 0) : batch.offset;
     const fixed = state.request.operation === 'generate' && ['default', 'quick', 'image_to_pptx'].includes(state.request.profile);
+    const pageCount = saved?.pageCount ?? (batch.pageCount === undefined && fixed ? state.request.pageCount : batch.pageCount);
     if (!Number.isSafeInteger(pageCount) || pageCount < 1 || pageCount > 100 || fixed && pageCount !== state.request.pageCount
         || batch.pageCount !== undefined && batch.pageCount !== pageCount || offset !== (saved?.pages.length || 0)
         || !Array.isArray(pages) || !pages.length || pages.length > 6 || offset + pages.length > pageCount) {
         throw invalid('请按已登记的总页数和下一 offset 分批提交，每批 1 至 6 页。');
     }
-    const project = saved?.project ?? batch.project, summary = saved?.summary ?? batch.summary;
-    if (saved && (batch.project !== undefined && batch.project !== project || batch.summary !== undefined && batch.summary !== summary)) {
+    const cleanProject = value => value === undefined ? undefined : String(value).trim().replace(/^\.\//, '').replace(/\/+$/, '');
+    const batchProject = cleanProject(batch.project);
+    const project = saved?.project ?? (batchProject || state.managedProject);
+    const summary = saved?.summary ?? batch.summary;
+    if (saved && (batchProject !== undefined && batchProject !== project || batch.summary !== undefined && batch.summary !== summary)) {
         throw invalid('分批登记期间须沿用已登记的项目、页数和方案说明。');
     }
     const input = { kind: 'confirmation', stage: 'design', question: '登记页面清单', plan: { project, summary, pages } };

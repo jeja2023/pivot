@@ -282,10 +282,10 @@ function healSplitPointSeparators(root, contract) {
     const separators = ['：', ':', '—', '–', '-', '、', '，', '；'];
     walkElements(root, group => {
         if (localTag(group).toLowerCase() !== 'g' || isHiddenNode(group)) return;
-        const texts = elementChildren(group);
+        // 忽略卡片标题与正文之间的分隔线/底框等纯图形兄弟节点，仅按文档顺序配对可见 <text>。
+        const texts = elementChildren(group).filter(node => localTag(node).toLowerCase() === 'text' && !isHiddenNode(node));
         if (texts.length < 2) return;
         for (let i = 0; i < texts.length - 1; i++) {
-            if ([texts[i], texts[i + 1]].some(node => localTag(node).toLowerCase() !== 'text' || isHiddenNode(node))) continue;
             const firstText = collectNodeText(texts[i]);
             const secondText = collectNodeText(texts[i + 1]);
             const c1 = compact(firstText), c2 = compact(secondText);
@@ -587,9 +587,46 @@ function clampExpansionAgainstPeers(current, desired, peers) {
     return result;
 }
 
+function compactModuleTextToFit(group, bounds) {
+    let changed = false;
+    walkElements(group, node => {
+        if (localTag(node).toLowerCase() !== 'text' || isHiddenNode(node)) return;
+        const baseSize = parseNumber(node.getAttribute('font-size'), 24) || 24;
+        const minDy = Math.ceil(baseSize * 1.16);
+        for (const span of elementChildren(node)) {
+            if (localTag(span).toLowerCase() !== 'tspan') continue;
+            const dy = parseNumber(span.getAttribute('dy'), 0);
+            if (dy > minDy) {
+                span.setAttribute('dy', String(minDy));
+                changed = true;
+            }
+        }
+    });
+    if (!changed) return false;
+    const after = measureGroupGeometry(group);
+    if (after.textBox && after.textBox.maxY > bounds.bottom - 1 && after.textBox.minY > bounds.top + 14) {
+        const lift = Math.min(Math.floor(after.textBox.minY - (bounds.top + 8)), Math.ceil(after.textBox.maxY - (bounds.bottom - 2)));
+        if (lift > 0) {
+            walkElements(group, node => {
+                if (localTag(node).toLowerCase() !== 'text' || isHiddenNode(node)) return;
+                const y = parseNumber(node.getAttribute('y'), NaN);
+                if (Number.isFinite(y)) node.setAttribute('y', formatCoord(y - lift));
+            });
+        }
+    }
+    return true;
+}
+
+function shiftGroupVertically(group, deltaY) {
+    if (!Number.isFinite(deltaY) || deltaY === 0) return;
+    const current = (group.getAttribute('transform') || '').trim();
+    const translation = `translate(0 ${formatCoord(deltaY)})`;
+    group.setAttribute('transform', current ? `${translation} ${current}` : translation);
+}
+
 function normalizeCanvasTextAndModules(root) {
     // 1. 可见 <text> 的字形顶端高于 y=4 或底端低于 y=716 时整体平移回画布；
-    // 左对齐单行 <text> 超出所在卡片或画布宽度时自动按估算字宽折行。
+    // 单行或多行 <text> 超出所在卡片或画布宽度时自动按估算字宽折行（兼容左对齐、居中与右对齐）。
     function adjustTextNodes(node, parentTf, inheritedSize, inheritedAnchor, owningBounds) {
         if (isHiddenNode(node)) return;
         const tag = localTag(node).toLowerCase();
@@ -616,16 +653,25 @@ function normalizeCanvasTextAndModules(root) {
         if (tag === 'text') {
             const measured = measureTextElement(node, tf, curSize || 20, curAnchor || 'start');
             if (!measured) return;
-            if (measured.anchor === 'start' && Math.abs(tf.sx - 1) < 1e-3) {
+            if (Math.abs(tf.sx - 1) < 1e-3) {
+                const containerLeft = ownBounds ? Math.max(12, ownBounds.left + 12) : 24;
                 const containerRight = ownBounds ? Math.min(CANVAS_W - 12, ownBounds.right - 12) : CANVAS_W - 24;
                 const localTextX = tf.tx + parseNumber(node.getAttribute('x'), 0);
-                const maxLineWidth = containerRight - localTextX;
+                const maxLineWidth = measured.anchor === 'middle'
+                    ? Math.min(localTextX - containerLeft, containerRight - localTextX) * 2
+                    : measured.anchor === 'end'
+                        ? localTextX - containerLeft
+                        : containerRight - localTextX;
+                const overflowsHoriz = measured.maxX > containerRight + 2 || measured.minX < containerLeft - 2;
                 if (measured.singleLine) {
-                    if (maxLineWidth >= measured.fontSize * 5 && measured.maxX > containerRight + 2) {
+                    if (maxLineWidth >= measured.fontSize * 5 && overflowsHoriz) {
                         wrapSingleLineTextToWidth(node, maxLineWidth, measured.fontSize);
                     }
-                } else if (measured.maxX > containerRight + 2) {
-                    rewrapMultiTspanTextToWidth(node, containerRight, tf.tx, measured.fontSize);
+                } else if (overflowsHoriz) {
+                    rewrapMultiTspanTextToWidth(node, containerRight, tf.tx, measured.fontSize, {
+                        anchor: measured.anchor,
+                        containerLeft
+                    });
                 }
             }
             const afterWrap = measureTextElement(node, tf, curSize || 20, curAnchor || 'start');
@@ -650,7 +696,7 @@ function normalizeCanvasTextAndModules(root) {
         let bounds = parseBoundsAttr(group.getAttribute('data-pptx-bounds'));
         if (!bounds) {
             const src = geom.combinedBox || { minX: 48, minY: 40, maxX: 248, maxY: 120 };
-            bounds = writeBoundsAttr(group, { left: src.minX - 4, top: src.minY - 4, right: src.maxX + 4, bottom: src.maxY + 4 });
+            bounds = writeBoundsAttr(group, { left: src.minX - 6, top: src.minY - 6, right: src.maxX + 6, bottom: src.maxY + 6 });
         }
         const role = (group.getAttribute('data-pptx-role') || '').trim().toLowerCase();
         return { group, geom, bounds, exempt: STRUCTURAL_ROLES.has(role) };
@@ -666,20 +712,23 @@ function normalizeCanvasTextAndModules(root) {
         }
     }
 
-    // 3. 在不与其他模块重叠的空间内扩展顶层 <g> 的 data-pptx-bounds，避免内部文字越界。
+    // 3. 在不与其他模块重叠的空间内扩展顶层 <g> 的 data-pptx-bounds；若字号抬升后仍超出下边界则压缩行距收口。
     for (const rec of records) {
         const tb = rec.geom.textBox;
         if (!tb) continue;
         const needsExpand = tb.minX < rec.bounds.left + 1 || tb.minY < rec.bounds.top + 1
             || tb.maxX > rec.bounds.right - 1 || tb.maxY > rec.bounds.bottom - 1;
         if (!needsExpand) continue;
-        const desired = { left: tb.minX - 4, top: tb.minY - 4, right: tb.maxX + 6, bottom: tb.maxY + 4 };
+        const desired = { left: tb.minX - 6, top: tb.minY - 6, right: tb.maxX + 8, bottom: tb.maxY + 6 };
         const peers = rec.exempt ? [] : records.filter(other => other !== rec && !other.exempt).map(other => other.bounds);
         rec.bounds = writeBoundsAttr(rec.group, clampExpansionAgainstPeers(rec.bounds, desired, peers));
-        if (!rec.exempt) extendCardRectForText(rec.group, tb, rec.bounds);
+        if (!rec.exempt && tb.maxY > rec.bounds.bottom - 1 && compactModuleTextToFit(rec.group, rec.bounds)) {
+            rec.geom = measureGroupGeometry(rec.group);
+        }
+        if (!rec.exempt) extendCardRectForText(rec.group, rec.geom.textBox || tb, rec.bounds);
     }
 
-    // 4. 两个非装饰顶层模块的声明边界轻微重叠而文字框互不相交时，在共享边上收紧留白。
+    // 4. 两个非装饰顶层模块的声明边界重叠时，优先在共享留白处收紧；若纵向仍挤占且下方有余量，则顺移下方模块。
     const active = records.filter(r => !r.exempt);
     for (let i = 0; i < active.length; i++) {
         for (let j = i + 1; j < active.length; j++) {
@@ -696,6 +745,15 @@ function normalizeCanvasTextAndModules(root) {
                     const mid = Math.round(((upperMinBottom + lowerMaxTop) / 2) * 10) / 10;
                     upper.bounds = writeBoundsAttr(upper.group, { ...upper.bounds, bottom: mid - 1 });
                     lower.bounds = writeBoundsAttr(lower.group, { ...lower.bounds, top: mid + 1 });
+                } else {
+                    const delta = Math.ceil(upper.bounds.bottom + 6 - lower.bounds.top);
+                    const shifted = { ...lower.bounds, top: lower.bounds.top + delta, bottom: lower.bounds.bottom + delta };
+                    const collidesPeer = active.some(other => other !== lower && other !== upper && boxesOverlap(shifted, other.bounds, 0.5));
+                    if (delta > 0 && shifted.bottom <= CANVAS_H - 48 && !collidesPeer) {
+                        shiftGroupVertically(lower.group, delta);
+                        lower.bounds = writeBoundsAttr(lower.group, shifted);
+                        lower.geom = measureGroupGeometry(lower.group);
+                    }
                 }
             } else {
                 const leftMod = a.bounds.left <= b.bounds.left ? a : b;

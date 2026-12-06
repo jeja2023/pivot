@@ -117,6 +117,33 @@ function parseNum(value, fallback = NaN) {
     return Number.isFinite(n) ? n : fallback;
 }
 
+function parseTranslateOffset(raw) {
+    let tx = 0, ty = 0;
+    if (!raw) return { tx, ty };
+    for (const match of String(raw).matchAll(/([a-zA-Z]+)\s*\(([^)]*)\)/gu)) {
+        const fn = match[1].toLowerCase();
+        const nums = match[2].trim().split(/[\s,]+/u).map(Number).filter(Number.isFinite);
+        if (fn === 'translate' && nums.length >= 1) {
+            tx += nums[0];
+            ty += nums[1] || 0;
+        } else if (fn === 'matrix' && nums.length === 6) {
+            tx += nums[4];
+            ty += nums[5];
+        }
+    }
+    return { tx, ty };
+}
+
+function accumulatedOffset(node) {
+    let tx = 0, ty = 0;
+    for (let current = node; current && current.nodeType === 1; current = current.parentNode) {
+        const offset = parseTranslateOffset(current.getAttribute('transform'));
+        tx += offset.tx;
+        ty += offset.ty;
+    }
+    return { tx, ty };
+}
+
 function resolveTextAnchorPoint(node) {
     const host = localName(node) === 'tspan' && node.parentNode && localName(node.parentNode) === 'text' ? node.parentNode : node;
     const x = parseNum(node.getAttribute('x'), parseNum(host.getAttribute('x'), NaN));
@@ -124,20 +151,22 @@ function resolveTextAnchorPoint(node) {
     const size = parseNum(node.getAttribute('font-size'), parseNum(host.getAttribute('font-size'), 24));
     if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
     const anchor = String(host.getAttribute('text-anchor') || '').trim().toLowerCase();
-    const probeX = anchor === 'middle' ? x : anchor === 'end' ? x - size * 0.5 : x + size * 0.5;
-    return { x: probeX, y: y - size * 0.35 };
+    const offset = accumulatedOffset(host);
+    const probeX = offset.tx + (anchor === 'middle' ? x : anchor === 'end' ? x - size * 0.5 : x + size * 0.5);
+    return { x: probeX, y: offset.ty + y - size * 0.35 };
 }
 
 function shapeCoversPoint(shape, point) {
     const tag = localName(shape);
+    const offset = accumulatedOffset(shape);
     if (tag === 'rect') {
-        const x = parseNum(shape.getAttribute('x'), 0), y = parseNum(shape.getAttribute('y'), 0);
+        const x = offset.tx + parseNum(shape.getAttribute('x'), 0), y = offset.ty + parseNum(shape.getAttribute('y'), 0);
         const w = parseNum(shape.getAttribute('width'), 0), h = parseNum(shape.getAttribute('height'), 0);
         if (w < 16 || h < 16) return false;
         return !point || (point.x >= x - 4 && point.x <= x + w + 4 && point.y >= y - 4 && point.y <= y + h + 4);
     }
     if (tag === 'circle' || tag === 'ellipse') {
-        const cx = parseNum(shape.getAttribute('cx'), NaN), cy = parseNum(shape.getAttribute('cy'), NaN);
+        const cx = offset.tx + parseNum(shape.getAttribute('cx'), NaN), cy = offset.ty + parseNum(shape.getAttribute('cy'), NaN);
         const rx = parseNum(shape.getAttribute(tag === 'circle' ? 'r' : 'rx'), 0);
         const ry = tag === 'circle' ? rx : parseNum(shape.getAttribute('ry'), 0);
         if (!Number.isFinite(cx) || !Number.isFinite(cy) || rx < 8 || ry < 8) return false;
@@ -147,7 +176,31 @@ function shapeCoversPoint(shape, point) {
     return false;
 }
 
-function resolveLocalBackgroundHex(node, palette) {
+function collectGradientStops(root) {
+    const map = new Map();
+    walkTree(root, el => {
+        const tag = localName(el);
+        if (tag !== 'lineargradient' && tag !== 'radialgradient') return;
+        const id = (el.getAttribute('id') || '').trim();
+        if (!id) return;
+        for (const child of childElements(el)) {
+            if (localName(child) !== 'stop') continue;
+            const stopHex = hex(child.getAttribute('stop-color'));
+            if (stopHex) { map.set(id, stopHex); break; }
+        }
+    });
+    return map;
+}
+
+function resolveShapeFillHex(shape, gradientStops) {
+    const raw = (shape.getAttribute('fill') || '').trim();
+    const direct = hex(raw);
+    if (direct) return direct;
+    const gradId = /^url\(\s*#([^)\s'"]+)\s*\)$/iu.exec(raw)?.[1];
+    return gradId && gradientStops ? (gradientStops.get(gradId) || '') : '';
+}
+
+function resolveLocalBackgroundHex(node, palette, gradientStops = null) {
     const fallbackBg = hex(palette?.bg) || '#FFFFFF';
     const point = resolveTextAnchorPoint(node);
     const host = localName(node) === 'tspan' && node.parentNode && localName(node.parentNode) === 'text' ? node.parentNode : node;
@@ -160,7 +213,7 @@ function resolveLocalBackgroundHex(node, palette) {
             const limit = idx >= 0 ? idx : siblings.length;
             for (let i = limit - 1; i >= 0; i--) {
                 const sibling = siblings[i];
-                const fillHex = hex(sibling.getAttribute('fill'));
+                const fillHex = resolveShapeFillHex(sibling, gradientStops);
                 if (!fillHex || parseNum(sibling.getAttribute('fill-opacity'), 1) < 0.7) continue;
                 if (shapeCoversPoint(sibling, point)) return fillHex;
             }
@@ -191,8 +244,9 @@ function quantizePaletteColors(root, palette) {
     const paintAttrs = ['fill', 'stroke', 'stop-color', 'color'];
     const alphaAttr = { fill: 'fill-opacity', stroke: 'stroke-opacity', 'stop-color': 'stop-opacity' };
 
+    let gradientStops = null;
     const pickReadableTextHex = (rawRgb, el) => {
-        const localBg = resolveLocalBackgroundHex(el, palette);
+        const localBg = resolveLocalBackgroundHex(el, palette, gradientStops);
         const readablePool = candidates.filter(c => contrast(localBg, c) >= 4.5);
         if (!readablePool.length) return inkHex;
         return rawRgb ? nearestHex(rawRgb, readablePool) : (readablePool.includes(inkHex) ? inkHex : readablePool[0]);
@@ -204,7 +258,7 @@ function quantizePaletteColors(root, palette) {
         const tag = localName(el);
         const directHex = hex(trimmed);
         if ((tag === 'text' || tag === 'tspan') && attrName === 'fill') {
-            const localBg = resolveLocalBackgroundHex(el, palette);
+            const localBg = resolveLocalBackgroundHex(el, palette, gradientStops);
             if (directHex && allowed.has(directHex) && contrast(localBg, directHex) >= 4.5) {
                 return { color: directHex, alpha: 1 };
             }
@@ -249,6 +303,9 @@ function quantizePaletteColors(root, palette) {
         if (changed) el.setAttribute('style', nextParts.join(';'));
     });
 
+    // 量化完图形与渐变色标后建立渐变首色映射，供文字局部背景检测使用。
+    gradientStops = collectGradientStops(root);
+
     // 再量化文字与 tspan，确保所有文字色均在锁定色板内且与局部背景对比度不低于 4.5。
     walkTree(root, el => {
         const tag = localName(el);
@@ -280,7 +337,7 @@ function quantizePaletteColors(root, palette) {
         if (tag === 'text' && !el.getAttribute('fill') && !/(?:^|;)\s*fill\s*:/iu.test(el.getAttribute('style') || '')) {
             const inherited = effectiveInheritedFill(el);
             const inheritedHex = hex(inherited);
-            const localBg = resolveLocalBackgroundHex(el, palette);
+            const localBg = resolveLocalBackgroundHex(el, palette, gradientStops);
             if (!inheritedHex || !allowed.has(inheritedHex) || contrast(localBg, inheritedHex) < 4.5) {
                 el.setAttribute('fill', pickReadableTextHex(parseColorRgb(inherited), el));
             }
@@ -412,12 +469,14 @@ function splitTextLines(raw, maxPixelWidth, fontSize) {
     return lines.length ? lines : [raw];
 }
 
-function rewrapMultiTspanTextToWidth(textEl, containerRight, parentTx, baseFontSize) {
+function rewrapMultiTspanTextToWidth(textEl, containerRight, parentTx, baseFontSize, options = {}) {
     const direct = childElements(textEl);
     if (!direct.length || direct.some(node => localName(node) !== 'tspan')) return false;
     // 仅处理每行独立定位（或首行续行）的扁平 tspan，保留嵌套内联样式不破坏。
     if (direct.some(node => childElements(node).length > 0)) return false;
     const baseX = parseNum(textEl.getAttribute('x'), 80);
+    const anchor = String(options.anchor || textEl.getAttribute('text-anchor') || 'start').trim().toLowerCase();
+    const containerLeft = Number.isFinite(options.containerLeft) ? options.containerLeft : 24;
     let changed = false;
     const doc = textEl.ownerDocument;
     const copyAttrs = ['fill', 'font-size', 'font-weight', 'font-style', 'fill-opacity', 'letter-spacing', 'style'];
@@ -428,12 +487,16 @@ function rewrapMultiTspanTextToWidth(textEl, containerRight, parentTx, baseFontS
         const hasOwnX = span.hasAttribute('x');
         const spanX = hasOwnX ? parseNum(span.getAttribute('x'), baseX) : baseX;
         const absX = parentTx + spanX;
-        const maxWidth = containerRight - absX;
+        const maxWidth = anchor === 'middle'
+            ? Math.min(absX - containerLeft, containerRight - absX) * 2
+            : anchor === 'end'
+                ? absX - containerLeft
+                : containerRight - absX;
         const size = parseNum(span.getAttribute('font-size'), baseFontSize || 24);
         if (maxWidth < size * 4 || estimateWidth(ownText, size) <= maxWidth + 2) continue;
         const lines = splitTextLines(ownText, maxWidth, size);
         if (lines.length <= 1) continue;
-        const lineStep = Math.ceil(size * 1.3);
+        const lineStep = Math.ceil(size * 1.28);
         const origDy = span.getAttribute('dy');
         lines.forEach((line, idx) => {
             const nextSpan = doc.createElementNS(SVG_NS, 'tspan');

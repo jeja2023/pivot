@@ -174,6 +174,7 @@
         editor?.classList.remove('is-native-presentation');
         editor?.classList.toggle('hidden', !presentationState.active);
         byId('presentation-library')?.classList.toggle('hidden', Boolean(presentationState.active));
+        if (!presentationState.active) helpers?.loadDocuments?.().catch(() => {});
         epoch++;
         documentValue = null; job = null; selected = ''; readPatch = null; slideIndex = 0; sourceActions = null;
         byId('presentation-native-upload').value = '';
@@ -672,6 +673,7 @@
         if (!current(sequence)) return;
         job = data.task;
         if (job.reused && job.status === 'completed' && job.result?.documentId) {
+            helpers?.loadDocuments?.().catch(() => {});
             await loadDocument(job.result.documentId);
         } else await poll(job.id, sequence);
     }
@@ -693,6 +695,7 @@
         else if (job.status === 'completed' && job.result?.documentId && !job.result.file) {
             const result = job.result; readPatch = null;
             await library(sequence);
+            helpers?.loadDocuments?.().catch(() => {});
             if (current(sequence)) await loadDocument(result.documentId);
         }
     }

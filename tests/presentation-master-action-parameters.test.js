@@ -181,3 +181,66 @@ test('一次报告全部字段问题，递减的局部修正可继续且整批�
     assert.deepEqual(executed.map(item => item.action), ['list', 'read']);
     assert.match(usageDiagnosticsView(state)[0].fieldMessage, /第 1 项 list.*第 2 项 read/);
 });
+
+test('容错解析带说明和尾随逗号的 JSON、单动作对象、空动作伴随及各动作无害别名，同时保留安全边界', async () => {
+    const state = { ...stateForTest(), engine: { tools: ['project', 'check_svg', 'export'] } };
+    const proseWrapped = '好的，先读取规范文件：\n```json\n{"actions": {"action": "read", "filePath": "project/spec.md", "start": 0, "limit": 200, "encoding": "utf-8",},}\n```\n读取完成后继续。';
+    assert.deepEqual((await validateTurn(proseWrapped, state)).actions, [
+        { action: 'read', path: 'project/spec.md', offset: 0, length: 200 }
+    ]);
+    const writeWithBenign = { ...write, overwrite: true, mode: 'write', createDirs: true, mkdir: true };
+    assert.deepEqual((await validateTurn({ actions: [writeWithBenign] }, state)).actions, [write]);
+    await assert.rejects(validateTurn({ actions: [{ ...write, overwrite: false }] }, state), { code: 'PPT_MASTER_ACTION_INVALID' });
+    const aliases = {
+        actions: [
+            { action: 'copy', src: 'project/a.svg', dest: 'project/b.svg', encoding: 'utf8' },
+            { action: 'list', dir: './project/' },
+            { action: 'run', command: 'project', parameters: ['validate', 'project', 2, true] }
+        ]
+    };
+    assert.deepEqual((await validateTurn(aliases, state)).actions, [
+        { action: 'copy', source: 'project/a.svg', path: 'project/b.svg' },
+        { action: 'list', path: './project/' },
+        { action: 'run', tool: 'project', args: ['validate', 'project', '2', 'true'] }
+    ]);
+    const withEmptyActions = await validateTurn({ actions: [], requestInput: { kind: 'clarification', question: '请确认主题配色？' } }, state);
+    assert.equal(withEmptyActions.actions, undefined);
+    assert.equal(withEmptyActions.requestInput.kind, 'clarification');
+    await assert.rejects(validateTurn({ actions: [{ action: 'copy', src: 'project/a.svg', dest: 'inputs/override.svg' }] }, state), /不能覆盖输入/);
+    await assert.rejects(validateTurn({ actions: [{ action: 'run', command: 'rm_rf', parameters: ['project'] }] }, state), { code: 'PPT_MASTER_ACTION_INVALID' });
+});
+
+test('不同可修正格式错误在同轮最多重试三次并可恢复，超限仍终止', async () => {
+    const state = stateForTest();
+    let calls = 0;
+    const replies = [
+        '这是一段没有 JSON 的纯文本回复',
+        { actions: [{ action: 'unknown_tool' }] },
+        { actions: [] },
+        { requestInput: { kind: 'clarification', question: '已修正并继续' } }
+    ];
+    const result = await drive({ id: 1 }, 'fixture', state, hooks, {
+        resolveModel: async () => model,
+        callModel: async () => replies[calls++],
+        execute: async () => ({})
+    });
+    assert.equal(calls, 4);
+    assert.equal(state.actionRetries, 3);
+    assert.equal(result.pending.question, '已修正并继续');
+
+    const cappedState = stateForTest();
+    let cappedCalls = 0;
+    const failingReplies = [
+        '没有 JSON 的回复',
+        { actions: [{ action: 'unknown_a' }] },
+        { actions: [] },
+        { actions: [{ action: 'run', tool: 'not_allowed' }] }
+    ];
+    await assert.rejects(drive({ id: 1 }, 'fixture', cappedState, hooks, {
+        resolveModel: async () => model,
+        callModel: async () => failingReplies[cappedCalls++],
+        execute: async () => ({})
+    }), { code: 'PPT_MASTER_ACTION_INVALID' });
+    assert.equal(cappedCalls, 4);
+    assert.equal(cappedState.actionRetries, 3);
+});

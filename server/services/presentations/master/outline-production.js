@@ -14,10 +14,11 @@ const { sourceBundleLimit } = require('./delivery');
 const { markMilestone } = require('./milestones');
 const { deliverWithRecovery } = require('./delivery-recovery');
 const { designFromSpec, projectFiles, createPageRenderer, slidePath } = require('./outline-layout');
-const { RUN_LEVEL_MODEL_ERRORS, MODEL_FAILURE_CODES, planOutlineVisualSystem, authorOutlinePage, extractSvgDiagnostics } = require('./outline-ai-page-author');
+const { RUN_LEVEL_MODEL_ERRORS, TRANSIENT_MODEL_ERRORS, MODEL_FAILURE_CODES, planOutlineVisualSystem, authorOutlinePage, extractSvgDiagnostics } = require('./outline-ai-page-author');
 const { requiresOutlineReconfirmation } = require('./outline-plans');
 const { assertReadableOutlineSvg } = require('./outline-readable-svg');
 const { assertPageCompositionIntent } = require('./outline-ai-svg-readability-normalizer');
+const { describeSvgComposition, repeatedComposition } = require('./outline-composition-review');
 const { paletteFor } = require('./outline-visual-contract');
 const { chartVisibleText } = require('./outline-chart');
 const { outlineNotes } = require('./outline-notes');
@@ -157,10 +158,11 @@ async function driveOutline(user, id, state, hooks, deps = {}) {
     const activeWindow = production.aiWindow ? AI_WINDOW_ATTEMPTS : ATTEMPTS_PER_RUN;
     let aiSuccessCount = production.pages.filter(item => item.status === 'passed' && item.renderMode === 'ai').length;
     let aiDisabledForRun = false, aiDisableReason = '';
-    const AI_PREFETCH_AHEAD = 2;
+    let prefetchDisabled = false, consecutiveTransientFailures = 0;
+    const AI_PREFETCH_AHEAD = 1;
     const prefetchMap = new Map();
     const schedulePrefetch = fromIndex => {
-        if (!useAi || aiDisabledForRun || aiSuccessCount < 1) return;
+        if (!useAi || aiDisabledForRun || prefetchDisabled || aiSuccessCount < 1) return;
         let scheduled = 0;
         for (let idx = fromIndex + 1; idx < production.pages.length && scheduled < AI_PREFETCH_AHEAD; idx++) {
             const candidate = production.pages[idx];
@@ -250,8 +252,20 @@ async function driveOutline(user, id, state, hooks, deps = {}) {
                 }
                 await assertReadableOutlineSvg(svg, { chart: Boolean(pageData.chart), page: contract, profile: outline.productionProfile,
                     palette: outline.productionProfile ? production.design.palette : null, totalPages: outline.pages.length });
+                const candidateComposition = outline.visualReviewVersion === 1
+                    ? describeSvgComposition(svg, pageData, outline.pages.length) : null;
                 if (tryingAi && outline.visualReviewVersion === 1) {
                     assertPageCompositionIntent(svg, pageData, outline.pages.length);
+                    const priorCompositions = production.pages
+                        .filter(item => item.status === 'passed' && item.contract.page !== contract.page && item.composition)
+                        .map(item => item.composition);
+                    const duplicate = candidateComposition && repeatedComposition([...priorCompositions, candidateComposition]);
+                    if (duplicate && duplicate.page === contract.page) {
+                        throw runtime.error(
+                            `本页构图与不同用途的第 ${duplicate.previousPage} 页过于相似，请改变标题位置或内容分栏结构后再排布。`,
+                            'PPT_MASTER_OUTLINE_PAGE_COMPOSITION', 422
+                        );
+                    }
                 }
                 const action = { action: 'write', path: contract.path, text: svg };
                 const result = await writeProjectFile(contract.path, svg);
@@ -272,8 +286,12 @@ async function driveOutline(user, id, state, hooks, deps = {}) {
                 await writeProjectFile(project + '/notes/' + notesName, outlineNotes(outline, pageData));
                 page.status = 'passed';
                 page.renderMode = tryingAi ? 'ai' : pageData.chart ? 'chart' : 'fallback';
+                if (candidateComposition) page.composition = candidateComposition;
                 delete page.qualityFeedback;
-                if (tryingAi) aiSuccessCount++;
+                if (tryingAi) {
+                    aiSuccessCount++;
+                    consecutiveTransientFailures = 0;
+                }
                 if (!tryingAi && (lastAiFailure || aiDisableReason)) page.fallbackReason = lastAiFailure || aiDisableReason;
                 else delete page.fallbackReason;
                 page.sourceDigest = result.sha256;
@@ -320,6 +338,15 @@ async function driveOutline(user, id, state, hooks, deps = {}) {
                         if (RUN_LEVEL_MODEL_ERRORS.has(failure.code)) {
                             aiDisabledForRun = true;
                             aiDisableReason = lastAiFailure;
+                        } else if (TRANSIENT_MODEL_ERRORS.has(failure.code)) {
+                            // 瞬态超时或限流先关闭预取改为串行，仅连续两页受阻时才暂停剩余页 AI 精排。
+                            prefetchDisabled = true;
+                            prefetchMap.clear();
+                            consecutiveTransientFailures++;
+                            if (consecutiveTransientFailures >= 2) {
+                                aiDisabledForRun = true;
+                                aiDisableReason = lastAiFailure;
+                            }
                         }
                         forceFallbackForPage = true;
                     } else {

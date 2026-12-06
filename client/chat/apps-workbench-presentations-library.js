@@ -37,10 +37,11 @@
             return;
         }
         pageDocs.forEach((doc, idx) => {
-            const action = doc.nativeShared ? 'open-native' : doc.masterDraft ? 'open-master' : 'open';
+            const isNative = Boolean(doc.nativeDocument || doc.nativeShared);
+            const action = isNative ? 'open-native' : doc.masterDraft ? 'open-master' : 'open';
             const tr = document.createElement('tr'); tr.dataset.presentationDocId = doc.id;
             if (doc.masterDraft) tr.dataset.presentationMasterDocument = 'true';
-            if (doc.nativeShared) tr.dataset.presentationNativeDocument = doc.nativeDocumentId || doc.id;
+            if (isNative) tr.dataset.presentationNativeDocument = doc.nativeDocumentId || doc.id;
             if (doc.favorite) tr.classList.add('is-favorite');
             const tdIdx = document.createElement('td'); tdIdx.className = 'text-center'; tdIdx.textContent = String(startIndex + idx + 1);
             const tdTitle = document.createElement('td'), wrap = document.createElement('div'); wrap.className = 'presentation-table-title-cell';
@@ -72,7 +73,9 @@
             const tdTime = document.createElement('td'); const ft = formatTime(doc.updatedAt); tdTime.textContent = ft; tdTime.title = ft;
             const tdAct = document.createElement('td'); tdAct.className = 'text-center'; const acts = document.createElement('div'); acts.className = 'presentation-row-actions';
             const commands = [['打开', action, 'btn-primary']];
-            if (!doc.nativeShared) {
+            if (isNative) {
+                if (doc.isOwner !== false) commands.push(['删除', 'delete', 'btn-secondary btn-danger-hover']);
+            } else {
                 commands.push([doc.favorite ? '取消收藏' : '收藏', 'favorite', 'btn-secondary']);
                 if (doc.isOwner !== false || doc.collaboratorRole === 'editor') commands.push(['标签', 'tags', 'btn-secondary']);
                 if (doc.isOwner !== false) commands.push(['复制', 'duplicate', 'btn-secondary'], ['删除', 'delete', 'btn-secondary btn-danger-hover']);
@@ -145,7 +148,8 @@
             } else if (action === 'delete') {
                 const notice = master ? '删除后文稿将归档，已导出的文件仍可在制作记录中查看。' : '删除后文稿将归档，不会影响已导出的历史文件。';
                 if (!await window.Pivot.legacy.showConfirm?.('删除演示文稿', notice)) return;
-                await requestJson(url + (master ? '/library' : ''), master ? json('PATCH', { archived: true }) : { method: 'DELETE' });
+                if (nativeRow) await requestJson(API + '/native/documents/' + encodeURIComponent(nativeRow.dataset.presentationNativeDocument || id), { method: 'DELETE' });
+                else await requestJson(url + (master ? '/library' : ''), master ? json('PATCH', { archived: true }) : { method: 'DELETE' });
                 toast('演示文稿已归档。');
             }
             await loadDocuments();

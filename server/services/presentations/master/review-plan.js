@@ -87,16 +87,39 @@ function citationExcerpt(source, anchor, fallbackQuote = '') {
     return bestScore >= minScore ? best.slice(0, 240) : '';
 }
 
+const STAGE_ALIASES = Object.freeze({
+    design: 'design', '页面清单': 'design', '最终清单': 'design', '最终页面与关键数据清单': 'design', '内容方案': 'design', '大纲清单': 'design',
+    template: 'template', '模板': 'template', '模板方案': 'template', '模板制作方案': 'template',
+    direction: 'direction'
+});
+
+function resolveInputStage(rawStage, expectedStage) {
+    const trimmed = String(rawStage ?? '').trim();
+    if (!trimmed) return expectedStage;
+    return STAGE_ALIASES[trimmed.toLowerCase()] || STAGE_ALIASES[trimmed] || trimmed;
+}
+
+function normalizeProjectInput(rawProject, managedProject) {
+    const cleaned = String(rawProject ?? '').trim().replace(/^\.\//, '').replace(/\/+$/, '');
+    if (!cleaned && managedProject) return managedProject;
+    return cleaned;
+}
+
 async function normalizeStage(input, state, verifySource, { partial = false, trustedPlaceholders = false, pageOffset = 0 } = {}) {
-    const stage = input.stage;
-    if (stage !== confirmationStage(state.request)) {
+    const expectedStage = confirmationStage(state.request);
+    const stage = resolveInputStage(input.stage, expectedStage);
+    if (stage !== expectedStage) {
         throw invalid('请按制作流程提交当前待确认阶段：' + (labels[nextStage(state)] || '已批准方案的修订') + '。');
     }
     if (!input.plan || typeof input.plan !== 'object' || Array.isArray(input.plan)) throw invalid('请提供结构化的待确认方案。');
     const unread = Object.entries(state.revisionReadOffsets || {}).find(([, offset]) => offset != null);
     if (unread) throw invalid(`请先用 read 从 ${unread[0]} 的 offset=${unread[1]} 继续读取原稿修订依据。`);
-    const summary = valueText(input.plan.summary, 4000, '方案说明');
-    const project = valueText(input.plan.project, 180, '任务项目目录');
+    const rawPages = input.plan.pages;
+    const rawSummary = String(input.plan.summary ?? '').trim()
+        || (Array.isArray(rawPages) && rawPages.length && typeof rawPages[0]?.title === 'string' && rawPages[0].title.trim()
+            ? `共 ${rawPages.length} 页：${rawPages[0].title.trim().slice(0, 80)}` : '');
+    const summary = valueText(rawSummary, 4000, '方案说明');
+    const project = valueText(normalizeProjectInput(input.plan.project, state.managedProject), 180, '任务项目目录');
     if (!projectPath.test(project)) throw invalid('请填写实际任务项目的相对目录。');
     if (state.managedProject && project !== state.managedProject) throw invalid('请使用宿主已经准备的项目：' + state.managedProject);
     if (stage === 'template') return { stage, plan: { summary, project } };
@@ -135,17 +158,24 @@ async function normalizeStage(input, state, verifySource, { partial = false, tru
     let totalValues = 0;
     for (const [pageIndex, page] of pages.entries()) {
         const title = valueText(page?.title, 180, '页面标题');
-        if (!Array.isArray(page.values) || page.values.length > perPage || (totalValues += page.values.length) > total) {
+        // 封面、目录及定性说明页常省略 values，无损归一化为空数组而非直接打回。
+        const rawValues = page?.values === undefined || page?.values === null
+            ? (Array.isArray(page?.items) ? page.items : Array.isArray(page?.facts) ? page.facts : [])
+            : page.values;
+        if (!Array.isArray(rawValues) || rawValues.length > perPage || (totalValues += rawValues.length) > total) {
             throw invalid(`每页最多核验 ${perPage} 项关键数据，全稿最多 ${total} 项。请将密集数据分布到适当页面，没有关键数据的页面填空数组。`);
         }
         const values = [];
-        for (const [valueIndex, entry] of page.values.entries()) {
+        for (const [valueIndex, rawEntry] of rawValues.entries()) {
+            const entry = typeof rawEntry === 'string' ? { text: rawEntry } : rawEntry;
             const text = valueText(entry?.text, 120, '关键数据原文');
             const value = { text };
             if (entry.chart !== undefined) {
                 const series = valueText(entry.chart?.series, 120, '图表系列');
                 const category = valueText(entry.chart?.category, 120, '图表分类');
-                const number = valueText(entry.chart?.number, 48, '图表数字');
+                const rawNumber = typeof entry.chart?.number === 'number' && Number.isFinite(entry.chart.number)
+                    ? String(entry.chart.number) : entry.chart?.number;
+                const number = valueText(rawNumber, 48, '图表数字');
                 const numericLiteral = /^[+-]?[0-9]+(?:\.[0-9]+)?$/.test(number)
                     && matchesChartNumber(text, number);
                 if (!numericLiteral) {
@@ -231,9 +261,12 @@ async function normalizeStage(input, state, verifySource, { partial = false, tru
         }
         const normalizedPage = { title, values };
         if (state.request.draftFirst) {
-            if (page.keyPoints !== undefined) {
-                if (!Array.isArray(page.keyPoints) || page.keyPoints.length > 6) throw invalid('每页最多填写六条正文要点。');
-                const keyPoints = [...new Set(page.keyPoints.map(point => valueText(point, 120, '正文要点')))].filter(point => point !== title);
+            const rawKeyPoints = page.keyPoints !== undefined ? page.keyPoints : (Array.isArray(page.points) ? page.points : undefined);
+            if (rawKeyPoints !== undefined) {
+                if (!Array.isArray(rawKeyPoints)) throw invalid('每页最多填写六条正文要点。');
+                const nonEmpty = rawKeyPoints.filter(point => typeof point !== 'string' || point.trim());
+                if (nonEmpty.length > 6) throw invalid('每页最多填写六条正文要点。');
+                const keyPoints = [...new Set(nonEmpty.map(point => valueText(point, 120, '正文要点')))].filter(point => point !== title);
                 if (keyPoints.some(point => quantitativeClauses(point).length)) throw invalid('含业务数字的要点请填入关键数据数组并附原文依据。正文要点保留定性内容。');
                 if (keyPoints.length) normalizedPage.keyPoints = keyPoints;
             }

@@ -1663,3 +1663,195 @@ test('独立执行器完成模板制作并返回 PPTX 回读核验', { skip: !en
         await run('docker', ['rm', '-fv', name]).catch(() => { });
     }
 });
+
+test('保底版式全用途零构图碰撞、AI SVG 变换底色与卡片分隔符规范化及瞬态错误隔离', async () => {
+    const fsSync = require('node:fs');
+    const fsp = require('node:fs/promises');
+    const os = require('node:os');
+    const pathMod = require('node:path');
+    const { spawnSync } = require('node:child_process');
+    const { fromRequest } = require('../server/services/presentations/presentation-production-profile');
+    const { paletteFor, minimumBodyPx } = require('../server/services/presentations/master/outline-visual-contract');
+    const { createPageRenderer, projectFiles } = require('../server/services/presentations/master/outline-layout');
+    const { describeSvgComposition, repeatedComposition } = require('../server/services/presentations/master/outline-composition-review');
+    const { extractSvg } = require('../server/services/presentations/master/outline-ai-page-author');
+    const { inspectPageSource } = require('../server/services/presentations/master/authoring-pages');
+    const { assertReadableOutlineSvg } = require('../server/services/presentations/master/outline-readable-svg');
+
+    // 1. 八页全用途保底版式互不发生跨用途构图碰撞，且通过真实 svg_quality_checker 终稿校验
+    const profile = fromRequest({ style: '浅色咨询汇报', productionProfile: { minimumBodyFontPt: 18, colorTone: 'light' } });
+    const palette = paletteFor({ bg: '#F8FAFC', text: '#172B3A' }, {}, profile);
+    const pages = [
+        { page: 1, id: 'p1', title: '年度数字化转型汇报', layoutHint: '封面', points: ['聚焦组织协同与架构演进'] },
+        { page: 2, id: 'p2', title: '汇报目录与结构', layoutHint: '目录', points: ['背景与现状评估', '核心推进路径', '重点风险防控'] },
+        { page: 3, id: 'p3', title: '第一部分：现状诊断', layoutHint: '章节过渡', points: ['梳理业务瓶颈与能力短板', '明确阶段性治理目标'] },
+        { page: 4, id: 'p4', title: '新旧架构核心差异', layoutHint: '双栏对比', points: ['传统方案：系统耦合度高且维护成本偏高', '目标架构：模块化拆分提升扩展弹性'] },
+        { page: 5, id: 'p5', title: '四阶段实施路线图', layoutHint: '流程步骤', points: ['调研梳理', '试点上线', '全面推广', '持续优化'] },
+        { page: 6, id: 'p6', title: '三项核心风险与应对', layoutHint: 'three-card', points: ['进度风险：建立双周里程碑评审', '数据风险：全链路校核与容灾演练', '协同风险：设立跨部门联合推进组'] },
+        { page: 7, id: 'p7', title: '关键保障举措说明', layoutHint: '正文要点', points: ['组织保障：成立专项工作组', '制度保障：完善变更评审规范', '技术保障：建设自动化观测体系', '培训保障：开展分层实操演练'] },
+        { page: 8, id: 'p8', title: '总结与下一步行动', layoutHint: '总结结尾', points: ['按季度复盘阶段成果并动态校准资源投入'] }
+    ];
+    const design = { visualStyle: 'swiss-minimal', mode: 'briefing', ...palette, palette, productionProfile: profile, totalPages: pages.length };
+    const renderFallback = await createPageRenderer(design);
+    const renderedSvgs = pages.map(page => renderFallback(page, 0));
+    const compositions = renderedSvgs.map((svg, idx) => describeSvgComposition(svg, pages[idx], pages.length));
+    assert.equal(repeatedComposition(compositions), null, '不同用途保底版式不应出现跨用途构图碰撞');
+    // grid 与 content 同属通用内容卡片组不误判，但 process 与 comparison 同构图仍须拦截
+    assert.equal(repeatedComposition([
+        { page: 5, family: 'grid', signature: 'sig-body', regions: 4 },
+        { page: 6, family: 'content', signature: 'sig-body', regions: 4 }
+    ]), null);
+    assert.deepEqual(repeatedComposition([
+        { page: 5, family: 'process', signature: 'sig-same', regions: 4 },
+        { page: 6, family: 'comparison', signature: 'sig-same', regions: 4 }
+    ]), { page: 6, previousPage: 5 });
+
+    // 2. AI SVG 含 transform 卡片、标题/正文间分隔线、结构徽标（步骤 1 / VS / P2/6）及居中长文抬字号后均通过核验
+    const darkProfile = fromRequest({ style: '深海科技', productionProfile: { minimumBodyFontPt: 18, colorTone: 'dark' } });
+    const darkPalette = paletteFor({ bg: '#0B1220', text: '#F1F5F9' }, { bg: '#0B1220', surface: '#142038', surfaceAlt: '#1C2C4A', text: '#F1F5F9', primary: '#67D5F5', accent: '#F5B84B', border: '#37516F' }, darkProfile);
+    const aiContract = {
+        page: 2,
+        title: '双栏方案对比分析',
+        values: [
+            { text: '传统方式：人工逐项核对耗时且易遗漏边界细节' },
+            { text: '智能引擎：自动完成原文出处核对与矢量边界防重叠排版' }
+        ]
+    };
+    const aiSvgRaw = [
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720">',
+        `<rect id="bg" x="0" y="0" width="1280" height="720" fill="${darkPalette.bg}" data-pptx-role="background"/>`,
+        `<g id="heading" data-pptx-bounds="80 48 1120 76"><text x="640" y="102" text-anchor="middle" font-size="44" font-weight="bold" fill="${darkPalette.text}">双栏方案对比分析</text></g>`,
+        `<g id="card-1" transform="translate(80 168)" data-pptx-bounds="80 168 510 380">`,
+        `<rect x="0" y="0" width="510" height="380" rx="12" fill="${darkPalette.surface}" stroke="${darkPalette.border}" data-pptx-role="decoration"/>`,
+        `<rect x="24" y="20" width="96" height="34" rx="17" fill="${darkPalette.primary}" data-pptx-role="decoration"/>`,
+        `<text x="72" y="44" text-anchor="middle" font-size="16" font-weight="bold" fill="#FFFFFF">步骤 1</text>`,
+        `<text x="24" y="104" font-size="20" font-weight="bold" fill="${darkPalette.primary}">传统方式</text>`,
+        `<line x1="24" y1="122" x2="486" y2="122" stroke="${darkPalette.border}" stroke-width="1" data-pptx-role="decoration"/>`,
+        `<text x="24" y="162" font-size="20" fill="${darkPalette.text}">人工逐项核对耗时且易遗漏边界细节</text>`,
+        '</g>',
+        `<g id="vs-badge" data-pptx-bounds="610 320 60 44"><text x="640" y="350" text-anchor="middle" font-size="20" font-weight="bold" fill="${darkPalette.accent}">VS</text></g>`,
+        `<g id="card-2" transform="translate(690 168)" data-pptx-bounds="690 168 510 380">`,
+        `<rect x="0" y="0" width="510" height="380" rx="12" fill="${darkPalette.surface}" stroke="${darkPalette.border}" data-pptx-role="decoration"/>`,
+        `<text x="255" y="104" text-anchor="middle" font-size="20" fill="${darkPalette.text}">智能引擎：自动完成原文出处核对与矢量边界防重叠排版</text>`,
+        '</g>',
+        `<g id="page-num" data-pptx-role="page-number" data-pptx-bounds="1140 676 70 30"><text x="1150" y="698" font-size="16" fill="${darkPalette.muted}">P2/6</text></g>`,
+        '</svg>'
+    ].join('');
+    const normalizedAiSvg = extractSvg({ svg: aiSvgRaw }, { id: 'p2', page: 2, layoutHint: '双栏对比' }, {
+        defaultPageRole: 'content', totalPages: 6, contract: aiContract, palette: darkPalette, minBodyPx: minimumBodyPx(darkProfile)
+    });
+    const diff = inspectPageSource(normalizedAiSvg, aiContract, { checklistGroupedValues: 1 }, { verifyClosedText: true, totalPages: 6 });
+    assert.equal(diff.missingTitle, false);
+    assert.deepEqual(diff.missingValues, []);
+    assert.equal(diff.unexpectedText, false);
+    await assertReadableOutlineSvg(normalizedAiSvg, { page: aiContract, profile: darkProfile, palette: darkPalette, totalPages: 6 });
+
+    const checkerScript = pathMod.resolve(__dirname, '../artifacts/ppt-master-runtime/skill/scripts/svg_quality_checker.py');
+    const pythonBin = ['python', 'python3'].find(bin => spawnSync(bin, ['--version'], { encoding: 'utf8' }).status === 0);
+    if (pythonBin && fsSync.existsSync(checkerScript)) {
+        const tmpRoot = await fsp.mkdtemp(pathMod.join(os.tmpdir(), 'pivot-fallback-ai-check-'));
+        try {
+            const projDir = pathMod.join(tmpRoot, 'proj');
+            await fsp.mkdir(pathMod.join(projDir, 'svg_output'), { recursive: true });
+            const files = projectFiles({ title: '八页全用途验证', template: { id: template.id, name: template.name }, productionProfile: profile, pages }, design);
+            for (const [name, content] of Object.entries(files)) await fsp.writeFile(pathMod.join(projDir, name), content, 'utf8');
+            for (let i = 0; i < renderedSvgs.length; i++) {
+                await fsp.writeFile(pathMod.join(projDir, 'svg_output', `P${String(i + 1).padStart(2, '0')}.svg`), renderedSvgs[i], 'utf8');
+            }
+            const finalRes = spawnSync(pythonBin, [checkerScript, projDir, '--canonical-authoring', '--stage', 'final', '--json'], { encoding: 'utf8' });
+            assert.equal(finalRes.status, 0, `八页保底版式真实终稿质检未通过:\n${finalRes.stdout}\n${finalRes.stderr}`);
+            const aiFile = pathMod.join(projDir, 'svg_output', 'P02.svg');
+            await fsp.writeFile(aiFile, normalizedAiSvg, 'utf8');
+            const aiRes = spawnSync(pythonBin, [checkerScript, projDir, '--canonical-authoring', '--stage', 'page', '--page', aiFile, '--json'], { encoding: 'utf8' });
+            assert.equal(aiRes.status, 0, `AI 规范化页面真实质检未通过:\n${aiRes.stdout}\n${aiRes.stderr}`);
+        } finally {
+            await fsp.rm(tmpRoot, { recursive: true, force: true }).catch(() => { });
+        }
+    }
+
+    // 3. 单页瞬态限流（429）仅降级当前页并关闭预取，不误杀后续页 AI 精排；单页构图碰撞在制作中即触发重排
+    const threePagePlan = {
+        ...input,
+        outline: {
+            title: '瞬态与构图预检验证',
+            slides: [
+                { id: 's1', title: '总体方案封面', layoutHint: 'cover', keyPoints: ['核心目标概述'] },
+                { id: 's2', title: '方案双栏对比', layoutHint: 'comparison', keyPoints: ['方案甲：低成本稳态部署', '方案乙：弹性扩展架构'] },
+                { id: 's3', title: '三步落地流程', layoutHint: 'process', keyPoints: ['步骤准备', '灰度发布', '全面验收'] }
+            ]
+        }
+    };
+    const transientState = stateFor(threePagePlan);
+    transientState.request.modelId = 'model-1';
+    const hooks = { ensureCurrent: async () => { }, checkpoint: async () => { } };
+    const written = new Map();
+    const specText = '# Template Spec\n- **Preferred Mode**: briefing\n- **Preferred Visual Style**: swiss-minimal\n';
+    const mockExec = async (_user, _id, action) => {
+        if (action.action === 'health') return { status: 'ready', managedProject: 1, currentExport: 1, deliveryChecklist: 1, checklistGroupedValues: 1 };
+        if (action.action === 'list') return { files: [{ path: 'pivot_authoring/validation/workflow.log' }] };
+        if (action.action === 'read_runtime' || action.action === 'read') return { text: specText };
+        if (action.action === 'copy_template') return { ok: true };
+        if (action.action === 'validate_template') return { exitCode: 0 };
+        if (action.action === 'write') { written.set(action.path, action.text); return { path: action.path, sha256: sha256(action.text) }; }
+        if (action.tool === 'apply_template') return { exitCode: 0, templateSpecDigest: sha256(specText) };
+        if (action.action === 'run') return { exitCode: 0 };
+        if (action.action === 'deliver') {
+            return {
+                packageCheck: {
+                    checklistDigest: sha256(JSON.stringify(action.checklist)),
+                    slideCount: 3,
+                    checkedPages: 3,
+                    checkedValues: action.checklist.reduce((sum, row) => sum + row[1].length, 0),
+                    templateSpecDigest: sha256(specText)
+                }
+            };
+        }
+        return {};
+    };
+    const buildOkSvg = (id, title, pts, variant) => {
+        const yTitle = variant === 'process' ? 76 : 68;
+        const xTitle = variant === 'process' ? 128 : 92;
+        const cards = pts.map((pt, idx) => {
+            const left = variant === 'process' ? 76 + idx * 380 : 92 + idx * 560;
+            const width = variant === 'process' ? 356 : 520;
+            return `<g id="pt-${idx + 1}" data-pptx-bounds="${left} 190 ${width} 220"><rect x="${left}" y="190" width="${width}" height="220" rx="10" fill="#FFFFFF" stroke="#CED9E5" data-pptx-role="decoration"/><text x="${left + 20}" y="246" font-size="24" fill="#172B3A">${pt}</text></g>`;
+        }).join('');
+        return `<svg xmlns="http://www.w3.org/2000/svg" id="${id}" width="1280" height="720" viewBox="0 0 1280 720" font-family="Noto Sans CJK SC" data-pptx-page-role="${variant === 'cover' ? 'cover' : 'content'}"><rect id="bg" x="0" y="0" width="1280" height="720" fill="#F8FAFC" data-pptx-role="background"/><g id="hd" data-pptx-bounds="${xTitle} ${yTitle} 1024 72"><text x="${xTitle}" y="${yTitle + 48}" font-size="44" font-weight="bold" fill="#172B3A">${title}</text></g>${cards}</svg>`;
+    };
+    await driveOutline({ id: 1 }, 'fixture-transient-isolation', transientState, hooks, {
+        resolveModel: async () => ({ id: 'model-1', context_window_tokens: 128000, max_tokens: 8192 }),
+        planVisualSystem: null,
+        execute: mockExec,
+        callModel: async (_model, messages) => {
+            const payload = JSON.parse(messages[1].content);
+            if (payload.page.page === 2) throw Object.assign(new Error('rate limited'), { status: 429 });
+            return JSON.stringify({ svg: buildOkSvg(payload.page.id, payload.page.requiredTitle, payload.page.requiredPoints, payload.page.page === 1 ? 'cover' : 'process') });
+        }
+    });
+    assert.deepEqual(outlineProgress(transientState).map(p => p.renderMode), ['ai', 'fallback', 'ai']);
+
+    // 验证单页构图预检：P3 首轮返回与 P2 相同几何时被单页拦截并携带反馈重排通过
+    const dupState = stateFor(threePagePlan);
+    dupState.request.modelId = 'model-1';
+    dupState.outline.visualReviewVersion = 1;
+    let sawDupFeedback = false;
+    await driveOutline({ id: 1 }, 'fixture-single-page-dup', dupState, hooks, {
+        resolveModel: async () => ({ id: 'model-1', context_window_tokens: 128000, max_tokens: 8192 }),
+        planVisualSystem: null,
+        execute: mockExec,
+        callModel: async (_model, messages) => {
+            const payload = JSON.parse(messages[1].content);
+            const { page, id, requiredTitle, requiredPoints } = payload.page;
+            if (page === 1) return JSON.stringify({ svg: buildOkSvg(id, requiredTitle, requiredPoints, 'cover') });
+            if (page === 2) return JSON.stringify({ svg: buildOkSvg(id, requiredTitle, requiredPoints, 'comparison') });
+            if (!payload.retryFeedback) {
+                // 故意用与 P2 完全相同的双栏位置返回 P3（仅放前 2 张相同位置卡片加第 3 项并入第 2 张）
+                return JSON.stringify({ svg: buildOkSvg(id, requiredTitle, [requiredPoints[0], requiredPoints[1] + ' ' + requiredPoints[2]], 'comparison').replace(requiredPoints[1] + ' ' + requiredPoints[2], requiredPoints[1] + '</text><text x="672" y="310" font-size="24" fill="#172B3A">' + requiredPoints[2]) });
+            }
+            if (/过于相似|构图/u.test(payload.retryFeedback.previousError || '')) sawDupFeedback = true;
+            return JSON.stringify({ svg: buildOkSvg(id, requiredTitle, requiredPoints, 'process') });
+        }
+    });
+    assert.equal(sawDupFeedback, true, '跨用途同构图应在单页精排阶段被拦截并回传反馈');
+    assert.deepEqual(outlineProgress(dupState).map(p => p.renderMode), ['ai', 'ai', 'ai']);
+});

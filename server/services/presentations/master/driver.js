@@ -46,6 +46,7 @@ const correctable = new Set(['PPT_MASTER_ACTION_INVALID', 'PPT_MASTER_MODEL_OUTP
     'PPT_MASTER_CHECKLIST_REQUIRED', 'PPT_MASTER_PAGE_SOURCE_REVIEW_REQUIRED']);
 const MAX_CITATION_REPAIRS = 3;
 const MAX_INSPECTION_REPAIRS = 2;
+const MAX_FORMAT_RETRIES = 3;
 const PAGED_READS = new Set(['read', 'read_runtime', 'read_history']);
 const CITATION_REPAIR_GUIDANCE = '上一份清单有未通过核验的引用。按实际数据项核对引用，优先用本轮 citationRepairEvidence.excerpt 和已读取的原文。quote 必须保留原文，覆盖页面显示数据的指标、精确数值和限定条件。人民币单位换算及百分比小数位调整须精确等值。只有现有证据不足时才定向读取缺失的材料范围；仍缺事实时提出具体的补充问题。';
 const CITATION_PATCH_GUIDANCE = 'savedCitationPlan 是本轮待修的完整清单。修正已有 id 的数据项时，返回 repairCitations 数组，每项只填 id、path 和原文 quote。其余由宿主保留。确需更正数据时用 correctedText，图表数字变化时同时填 correctedNumber，口径须可唯一核实。若修正 titleClaim 或 missing 项，需要重提完整清单，并在受影响页提供 titleSource 或修订标题、补齐缺项。';
@@ -60,6 +61,8 @@ async function nextTurn(user, id, state, hooks, deps, inspection) {
     let correction = '', actionRepair;
     let model;
     let fieldRetries = 0;
+    let formatRetries = 0;
+    let lastFailureSignature = '';
     const verifySource = async path => path === 'instruction' ? state.request.instruction
         : (await (deps.inputBuffer || runtime.inputBuffer)(user, id, path.slice('inputs/'.length), 500000)).toString('utf8');
     for (;;) {
@@ -171,9 +174,17 @@ async function nextTurn(user, id, state, hooks, deps, inspection) {
             const improved = fieldRetries < 6 && issues?.length && previous?.length && countFields(issues) < countFields(previous)
                 && issues.every(issue => previous.some(item => item.actionIndex === issue.actionIndex && item.actionType === issue.actionType
                     && issue.rejectedFields.every(field => item.rejectedFields.includes(field))));
-            const willRetry = Boolean(state.review && (!correction || improved) && correctable.has(failure.code));
+            // 同一字段错误或完全相同的格式错误未见收敛时保持单次纠错避免原地循环；不同可修正问题及输出截断允许同轮最多纠正 3 次。
+            const failureSignature = `${failure.code || ''}|${failure.message || ''}`;
+            const repeatedSameFailure = Boolean(lastFailureSignature && failureSignature === lastFailureSignature
+                && failure.code !== 'PPT_MASTER_MODEL_TRUNCATED');
+            const stuckFieldError = failure.correctionKind === 'action_fields' && Boolean(previous?.length) && !improved;
+            const willRetry = Boolean(state.review && correctable.has(failure.code) && !stuckFieldError
+                && (!correction || improved || (!repeatedSameFailure && formatRetries < MAX_FORMAT_RETRIES)));
             recordTurnDiagnostic(state, { ...diagnostic, outcome: willRetry ? 'retry' : 'failed', ...(failure.code ? { errorCode: failure.code } : {}) });
             if (!willRetry) throw failure;
+            formatRetries++;
+            lastFailureSignature = failureSignature;
             correction = '上一回复未执行任何制作动作。请修正并只返回一个合法 JSON 对象。问题：' + correctionReason;
             if (issues?.length && Array.isArray(candidate?.actions)) {
                 actionRepair = { turn: candidate, issues };
@@ -184,7 +195,9 @@ async function nextTurn(user, id, state, hooks, deps, inspection) {
             }
             state.actionRetries = Number(state.actionRetries || 0) + 1;
             state.lastActionCorrection = failure.code;
-            let message = '模型操作格式或制作阶段不符，正在修正一次。';
+            let message = formatRetries > 1
+                ? `模型操作格式或制作阶段不符，正在修正（第 ${formatRetries}/${MAX_FORMAT_RETRIES} 次）。`
+                : '模型操作格式或制作阶段不符，正在修正一次。';
             if (failure.correctionKind || failure.pageCheck) message = failure.message;
             else if (state.pageRepair?.automatic) message = '修页操作未通过校验。请仅写回已选源页，复检、定稿和导出由宿主执行。';
             await hooks.checkpoint(state, { phase: 'authoring', message });

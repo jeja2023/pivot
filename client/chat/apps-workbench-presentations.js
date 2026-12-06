@@ -834,7 +834,7 @@
         window.Pivot.moduleApi('apps.presentations.master').bind(state, { requestJson, openCreateModal, loadDocuments, toast,
             openOutline: id => { openCreationMode(); return creation.reopenConfirmed(id); } });
         await load(['presentation-native-geometry', 'apps-workbench-presentation-native-properties', 'apps-workbench-presentation-native']);
-        window.Pivot.moduleApi('apps.presentations.native').bind(state, { requestJson });
+        window.Pivot.moduleApi('apps.presentations.native').bind(state, { requestJson, loadDocuments });
         await load(['apps-workbench-presentation-catalog']);
         window.Pivot.moduleApi('apps.presentations.catalog').bind(state, { requestJson, openCreateModal, openCreationMode, createBlank, applyTemplate, importTemplate: importTemplatePackage, reloadTemplates: loadTemplates, flush: () => persistence.flush(), toast });
         if (showSequence !== state.showSequence) return;

@@ -271,3 +271,35 @@ test('PPT 产品级补齐覆盖完整文稿筛选、高级编辑、导出选项�
     assert.match(workspace, /option value="1\.1">110%/);
     assert.match(source('client/chat/styles/workspaces/apps/presentations.css'), /\.presentation-stage-scroll\s*\{\s*padding:\s*16px\s+20px\s*;?\s*\}/);
 });
+
+test('已通过页转存为独立原生文稿后在文稿库列表可见，并支持打开、归档删除与自动刷新', async () => {
+    const nativeDocs = require('../server/services/presentations/native/documents');
+    const items = await nativeDocs.listSharedForLibrary({ id: 7 }, {}, {
+        tenant: { tenantId: 1 },
+        listRows: async () => [
+            { id: 'native_passed_1', title: '季度汇报-已通过页面（部分文稿）', current_version: 1, updated_at: '2026-12-06T07:00:00Z', is_owner: true, collaborator_role: '', username: 'alice', nickname: 'Alice' },
+            { id: 'native_shared_2', title: '他人共享原稿', current_version: 2, updated_at: '2026-12-06T06:00:00Z', is_owner: false, collaborator_role: 'editor', username: 'bob', nickname: 'Bob' }
+        ]
+    });
+    assert.equal(items.length, 2);
+    assert.deepEqual(
+        { id: items[0].id, nativeDocument: items[0].nativeDocument, nativeShared: items[0].nativeShared, isOwner: items[0].isOwner, collaboratorRole: items[0].collaboratorRole },
+        { id: 'native_passed_1', nativeDocument: true, nativeShared: false, isOwner: true, collaboratorRole: '' }
+    );
+    assert.deepEqual(
+        { id: items[1].id, nativeDocument: items[1].nativeDocument, nativeShared: items[1].nativeShared, isOwner: items[1].isOwner, collaboratorRole: items[1].collaboratorRole },
+        { id: 'native_shared_2', nativeDocument: true, nativeShared: true, isOwner: false, collaboratorRole: 'editor' }
+    );
+
+    const nativeRepo = source('server/repositories/presentation-native.js');
+    assert.match(nativeRepo, /COALESCE\(t1\.input_request->>'sourceRenditionId',''\)=''/);
+    assert.match(nativeRepo, /COALESCE\(t1\.input_request->>'presentationId',''\)=''/);
+
+    const libraryClient = source('client/chat/apps-workbench-presentations-library.js');
+    assert.match(libraryClient, /const isNative = Boolean\(doc\.nativeDocument \|\| doc\.nativeShared\);/);
+    assert.match(libraryClient, /if \(nativeRow\) await requestJson\(API \+ '\/native\/documents\/' \+ encodeURIComponent/);
+
+    const nativeClient = source('client/chat/apps-workbench-presentation-native.js');
+    assert.match(nativeClient, /helpers\?\.loadDocuments\?\.\(\)\.catch\(\(\) => \{\}\);/);
+    assert.match(source('client/chat/apps-workbench-presentations.js'), /moduleApi\('apps\.presentations\.native'\)\.bind\(state, \{ requestJson, loadDocuments \}\)/);
+});
