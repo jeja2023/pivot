@@ -1,6 +1,7 @@
 'use strict';
 
 const { normalizePresentation, computePresentationDigest, presentationError } = require('./presentation-schema');
+const { parseAiJsonObject } = require('./presentation-ai');
 const { renderPresentation } = require('./presentation-renderer');
 const { getAccessibleModelAsync, getRunnableModelForUserAsync, modelSupportsVision, getModelDailyUsageAsync } = require('../models');
 const { callModelJson, recordAgentModelUsage } = require('../agent-model');
@@ -27,13 +28,35 @@ async function reviewPresentationSlide(content, user, options = {}, deps = {}) {
     const output = await (deps.callModel || callModelJson)(model, messages, { user, signal: options.signal, budget: options.budget, usageRef, maxTokens: 1600, temperature: 0, timeoutMs: 60000, enableThinking: false });
     if (!deps.callModel) await recordAgentModelUsage(user, model, messages, output, 'presentation_visual_review', options.runId || '', { usageRef, budget: options.budget });
     options.signal?.throwIfAborted();
-    const parsed = typeof output === 'string' ? JSON.parse(output.replace(/^```(?:json)?\s*|\s*```$/g, '')) : output;
+    let parsed;
+    try {
+        parsed = typeof output === 'string' ? parseAiJsonObject(output, '视觉检查响应无效，不能标记为已通过，请重试。') : output;
+    } catch (_) {
+        throw new Error('视觉检查响应无效，不能标记为已通过，请重试。');
+    }
     if (usageRef.truncated || !parsed || !Array.isArray(parsed.issues) || parsed.issues.length > 40) throw new Error('视觉检查响应无效，不能标记为已通过，请重试。');
     const ids = new Set(slide.elements.map(element => element.id));
+    const LEVEL_ALIASES = { blocking: 'blocking', blocker: 'blocking', high: 'blocking', error: 'blocking', critical: 'blocking', warning: 'warning', warn: 'warning', medium: 'warning', minor: 'warning', info: 'info', low: 'info', notice: 'info', suggestion: 'info' };
+    const PAGE_LEVEL_TOKENS = new Set(['', 'none', 'null', 'page', 'slide', slide.id]);
     const issues = parsed.issues.map((issue, i) => {
-        if (!['blocking', 'warning', 'info'].includes(issue.level) || typeof issue.message !== 'string' || !issue.message.trim() || issue.message.length > 1000 || String(issue.suggestion || '').length > 1600
-            || (issue.elementId && !ids.has(issue.elementId))) throw new Error('视觉检查返回了无效问题或元素编号，请重试。');
-        return { level: issue.level, slideId: slide.id, elementId: issue.elementId || null, code: `VISUAL_${i + 1}`, message: issue.message, suggestion: String(issue.suggestion || '') };
+        const rawLevel = String(issue?.level ?? issue?.severity ?? '').trim().toLowerCase();
+        const level = LEVEL_ALIASES[rawLevel];
+        const rawElId = typeof issue?.elementId === 'string' ? issue.elementId.trim() : '';
+        let resolvedElementId = null;
+        if (rawElId && !PAGE_LEVEL_TOKENS.has(rawElId.toLowerCase()) && rawElId !== slide.id) {
+            if (ids.has(rawElId)) resolvedElementId = rawElId;
+            else if (rawElId.includes(',')) {
+                const parts = rawElId.split(',').map(part => part.trim()).filter(Boolean);
+                if (parts.length && parts.every(part => ids.has(part))) resolvedElementId = parts[0];
+                else throw new Error('视觉检查返回了无效问题或元素编号，请重试。');
+            } else {
+                throw new Error('视觉检查返回了无效问题或元素编号，请重试。');
+            }
+        }
+        if (!level || typeof issue?.message !== 'string' || !issue.message.trim() || issue.message.length > 1000 || String(issue.suggestion || '').length > 1600) {
+            throw new Error('视觉检查返回了无效问题或元素编号，请重试。');
+        }
+        return { level, slideId: slide.id, elementId: resolvedElementId, code: `VISUAL_${i + 1}`, message: issue.message.trim(), suggestion: String(issue.suggestion || '').trim() };
     });
     const status = issues.some(issue => issue.level === 'blocking') ? 'blocked' : issues.length ? 'warning' : 'passed';
     return { ...base, status, modelId: model.id, modelName: model.name, issues, message: `已完成第 ${index + 1} 页视觉复核${issues.length ? `，发现 ${issues.length} 项问题` : '，未发现新增问题'}。` };

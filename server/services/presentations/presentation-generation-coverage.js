@@ -15,12 +15,25 @@ function requireCompleteModelReply(response) {
 function locateExcerpt(page, quote) {
     const exact = page.indexOf(quote);
     if (exact >= 0) return { index: exact, text: quote };
-    const words = quote.trim().split(/\s+/u).map(word => word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+    const trimmed = quote.trim();
+    const words = trimmed.split(/\s+/u).map(word => word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
     const search = new RegExp(words.join('\\s+'), 'g');
     const match = search.exec(page);
-    if (!match || match[0].length > 180) return null;
-    search.lastIndex = match.index + 1;
-    return search.test(page) ? null : { index: match.index, text: match[0] };
+    if (match && match[0].length <= 300) {
+        search.lastIndex = match.index + 1;
+        return search.test(page) ? null : { index: match.index, text: match[0] };
+    }
+    // 兼容 PDF/DOCX 抽取文本中汉字间偶发软换行，仅在原文存在唯一匹配且返回真实原文子串时采纳。
+    const chars = Array.from(trimmed.replace(/\s+/gu, ''));
+    if (chars.length >= 6 && chars.length <= 240) {
+        const fuzzy = new RegExp(chars.map(ch => ch.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('\\s*'), 'gu');
+        const found = fuzzy.exec(page);
+        if (found && found[0].length <= 320) {
+            fuzzy.lastIndex = found.index + 1;
+            return fuzzy.test(page) ? null : { index: found.index, text: found[0] };
+        }
+    }
+    return null;
 }
 
 async function extractSegment(page, context, call) {
@@ -35,9 +48,13 @@ async function extractSegment(page, context, call) {
         try {
             requireCompleteModelReply(response);
             const { quotes } = parseAiJsonObject(response.content, '材料分段摘录格式无效，请重试。', invalid);
-            if (Array.isArray(quotes) && quotes.length <= 6) {
-                const located = quotes.map(quote => typeof quote === 'string' && quote.trim() && quote.length <= 180 ? locateExcerpt(page, quote) : null);
-                if (located.every(Boolean)) return [...new Map(located.map(item => [item.index + ':' + item.text.length, item])).values()];
+            if (Array.isArray(quotes)) {
+                const sliced = quotes.slice(0, 6);
+                const located = sliced.map(quote => typeof quote === 'string' && quote.trim() && quote.length <= 300 ? locateExcerpt(page, quote) : null);
+                const valid = located.filter(Boolean);
+                if (!sliced.length || located.every(Boolean) || (retry && valid.length > 0)) {
+                    return [...new Map(valid.map(item => [item.index + ':' + item.text.length, item])).values()];
+                }
             }
             throw presentationError('材料分段摘录与原文不一致。请拆分材料或切换模型后重试。', 422, invalid);
         } catch (error) {
@@ -97,8 +114,12 @@ async function prepareGenerationMaterials(materials, model, build, maxTokens, ca
 }
 
 function confirmedRoster(outline) {
-    const rows = Array.isArray(outline?.outline) ? outline.outline.flatMap(section => Array.isArray(section?.slides)
-        ? section.slides.map(slide => ({ section: section.section, slide })) : [])
+    const rawSections = Array.isArray(outline?.outline) ? outline.outline
+        : (Array.isArray(outline?.sections) ? outline.sections : null);
+    const rows = rawSections
+        ? rawSections.flatMap(section => Array.isArray(section?.slides)
+            ? section.slides.map(slide => ({ section: section.section || section.title || '', slide }))
+            : (typeof section?.title === 'string' && section.title.trim() ? [{ section: '', slide: section }] : []))
         : (Array.isArray(outline?.slides) ? outline.slides.map(slide => ({ section: '', slide })) : []);
     if (!rows.length || rows.length > 30 || rows.some(({ slide }) => typeof slide?.title !== 'string' || !slide.title.trim())) {
         throw presentationError('请确认一至三十页且每页有主题的大纲。', 422, 'PRESENTATION_OUTLINE_REQUIRED');
@@ -131,7 +152,8 @@ async function generateRosterPages(roster, callPages, { compilePage, onAccepted 
         }
         const candidates = new Map();
         for (const page of Array.isArray(proposal.slides) ? proposal.slides : []) {
-            const id = page?.outlinePageId ?? page?.id;
+            const rawId = page?.outlinePageId ?? page?.outline_page_id ?? page?.pageId ?? page?.id;
+            const id = typeof rawId === 'string' ? rawId.trim() : rawId;
             if (requested.has(id)) candidates.set(id, candidates.has(id) ? null : page);
         }
         const accepted = [];
@@ -157,7 +179,7 @@ async function generateRosterPages(roster, callPages, { compilePage, onAccepted 
         await collectGeneratedBatch(batch, false);
         const missing = batch.filter(page => !completed.has(page.outlinePageId));
         if (!missing.length) continue;
-        const retryBatches = issues.get(batch[0].outlinePageId)?.code === OUTPUT_TRUNCATED ? missing.map(page => [page]) : [missing];
+        const retryBatches = missing.some(page => issues.get(page.outlinePageId)?.code === OUTPUT_TRUNCATED) ? missing.map(page => [page]) : [missing];
         for (const retry of retryBatches) await collectGeneratedBatch(retry, true);
     }
     const missing = roster.filter(page => !completed.has(page.outlinePageId));

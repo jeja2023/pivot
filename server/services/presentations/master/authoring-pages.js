@@ -56,7 +56,7 @@ function sourcePath(action, project) {
 }
 
 function pageNumber(path) {
-    return Number(/^(?:[A-Za-z]+[-_]?)?(\d+)(?:[-_][\w.-]+)?\.svg$/i.exec(posix.basename(path))?.[1]);
+    return Number(/^(?:[A-Za-z]+[-_]?)?(\d+)(?:[-_][\p{L}\p{N}._-]+)?\.svg$/iu.exec(posix.basename(path))?.[1]);
 }
 
 function comparePageNames(leftPath, rightPath) {
@@ -81,7 +81,7 @@ function hidden(node) {
 function appendGroupTitles(groupTitles, parts, groupRuns = null) {
     let current = [];
     for (const part of [...parts, null]) {
-        if (!part?.text || /[\d.,+±−负-]$/u.test(compact(current.at(-1)?.text || '')) && /^[\d.,%]/u.test(compact(part.text))) {
+        if (!part?.text || /[\d.,+±−负-]$/u.test(compact(current.at(-1)?.text || '')) && /^[\d.,]/u.test(compact(part.text))) {
             if (current.length > 1) {
                 groupTitles.push(current.map(item => item.text).join(' '));
                 if (groupRuns) groupRuns.push([...current]);
@@ -98,7 +98,7 @@ function isStructuralSlideToken(rawValue, { page = 0, totalPages = 0 } = {}) {
     const value = exactVisibleText(rawValue);
     if (!value) return true;
     if (/^[→←↑↓↗↘•·◆◇▸▹►▶✦✧/|—–-]+$/u.test(value)) return true;
-    if (/^(?:#?(?:0?[1-9]|[12]\d|30)[.:]?|[①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮⑯⑰⑱⑲⑳][.]?|(?:STEP|PART|PHASE|STAGE|NO\.?)(?:0?[1-9]|[12]\d|30)[.:]?|第?(?:0?[1-9]|[12]\d|30)[步项阶段]|步骤(?:0?[1-9]|[12]\d|30)|阶段[一二三四五六七八九十]|(?:方案|对比)?[A-H]|VS)$/iu.test(value)) {
+    if (/^(?:#?(?:0?[1-9]|[12]\d|30)[.:]?|[①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮⑯⑰⑱⑲⑳][.]?|(?:STEP|PART|PHASE|STAGE|NO\.?)(?:0?[1-9]|[12]\d|30)[.:]?|第?(?:0?[1-9]|[12]\d|30)(?:步|项|阶段)|第[一二三四五六七八九十](?:步|项|阶段)|步骤(?:0?[1-9]|[12]\d|30|[一二三四五六七八九十])|阶段[一二三四五六七八九十]|(?:方案|对比)?[A-H]|VS)$/iu.test(value)) {
         return true;
     }
     if (Number.isInteger(page) && page > 0) {
@@ -269,7 +269,10 @@ function recordPageProof(state, action, observation) {
     if (path && confirmedWrite(action, observation)) {
         const page = pageNumber(path);
         gate.paths[page] = path;
-        if (state.sourceFailures?.[page]) state.sourceFailures[page].resolved = true;
+        if (state.sourceFailures?.[page]) {
+            state.sourceFailures[page].resolved = true;
+            state.sourceFailures[page].attempts = 0;
+        }
         if (page === 1) gate.first = 'pending';
         return;
     }

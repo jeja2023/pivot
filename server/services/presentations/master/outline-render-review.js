@@ -33,7 +33,15 @@ async function reviewRenderedPage(image, mode, page) {
             const value = brightness((y * thumb.width + x) * thumb.channels);
             return mode === 'light' ? value >= 150 : value <= 125;
         });
-        if (matches.length < 2) throw failure('第 ' + page + ' 页最终背景与确认的配色明暗不一致。', page);
+        let tonePixels = 0;
+        for (let b = 0; b < 256; b++) {
+            if (mode === 'light' ? b >= 150 : b <= 125) tonePixels += hist[b];
+        }
+        const dominantMatches = mode === 'light' ? main >= 150 : main <= 125;
+        // 兼容非对称封面/深浅装饰带遮挡边角：四角命中 >=2 或整页目标明暗像素占比 >=45% 且主峰一致即放行。
+        if (matches.length < 2 && !(tonePixels / total >= 0.45 && dominantMatches)) {
+            throw failure('第 ' + page + ' 页最终背景与确认的配色明暗不一致。', page);
+        }
     }
     return { page, previewDigest: sha256(image), width: info.width, height: info.height };
 }
@@ -56,7 +64,8 @@ async function verifyRenderedOutline(user, id, { exportPath, checklist, digest, 
         }
         const image = await readOutput(user, id, item.file, maximumPage);
         size += image.length;
-        if (size > 32 * 1024 * 1024) throw failure('整稿渲染超过检查上限，请拆分文稿。');
+        const maxTotalBytes = Math.min(160 * 1024 * 1024, Math.max(32 * 1024 * 1024, roster.length * 4 * 1024 * 1024));
+        if (size > maxTotalBytes) throw failure('整稿渲染超过检查上限，请拆分文稿。');
         pages.push({ ...expected.get(item.page), ...await reviewRenderedPage(image, toneFor(outline.productionProfile), item.page) });
     }
     if (new Set(pages.map(item => item.previewDigest)).size !== pages.length) {

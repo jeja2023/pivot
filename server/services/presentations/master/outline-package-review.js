@@ -17,17 +17,29 @@ async function xml(zip, path) {
 }
 
 function unapprovedText(shapeTree, page, pageCount) {
-    const allowed = new Set([page.title, ...page.points].map(key));
+    const allowed = new Set([page.title, ...page.points].map(key).filter(Boolean));
+    const maxCombined = Math.max(180, ...Array.from(allowed, value => value.length));
+    const blocksNumericJoin = (prev, next) => /[\d.,+±−负-]$/u.test(prev) && /^[\d.,]/u.test(next);
     function visit(parent) {
         const shapes = Array.from(parent.childNodes).filter(node => node.nodeType === 1);
         const pieces = shapes.map(shape => shape.localName === 'sp' ? key(text(shape)) : '');
+        const isContainerBoundary = shape => shape.localName === 'grpSp' || shape.localName === 'graphicFrame';
         const approved = new Set();
         for (let first = 0; first < pieces.length; first++) {
+            if (!pieces[first]) continue;
             let combined = '';
-            for (let last = first; last < pieces.length && pieces[last] && combined.length < 180; last++) {
-                combined += pieces[last];
+            let prevPiece = '';
+            const indices = [];
+            for (let last = first; last < pieces.length && combined.length <= maxCombined; last++) {
+                if (isContainerBoundary(shapes[last])) break;
+                const piece = pieces[last];
+                if (!piece) continue; // 跳过卡片内的分隔线/底框等无文本装饰图形
+                if (prevPiece && blocksNumericJoin(prevPiece, piece)) break;
+                combined += piece;
+                prevPiece = piece;
+                indices.push(last);
                 if (allowed.has(combined)) {
-                    for (let i = first; i <= last; i++) approved.add(i);
+                    for (const idx of indices) approved.add(idx);
                 }
             }
         }

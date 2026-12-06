@@ -3,6 +3,7 @@
 const { preview: previewOutline, indexEvidenceMaterials, findEvidence, evidenceMarker, materialClauseBoundary,
     assertApprovedOutlineEvidence, standardOutline, resultStatement, isOutcomeClaim } = require('./outline-plans');
 const { quantitativeClauses } = require('./title-evidence');
+const clauseSplitPattern = /(?:\r?\n|(?<=\S)[。；;：:！？!?])+/u;
 const { parseAiJsonObject } = require('../presentation-ai');
 const { requireCompleteModelReply } = require('../presentation-generation-coverage');
 const { normalizeMaterials } = require('../presentation-evidence');
@@ -168,13 +169,30 @@ function prepareAvailableOutlineRewrite(body) {
     const targets = [];
     const indexed = indexEvidenceMaterials(normalizeMaterials(body.materials));
     const segments = new RegExp('(' + materialClauseBoundary.source + ')', 'u');
+    const coarseSegments = new RegExp('(' + clauseSplitPattern.source + ')', 'u');
     const collectGroupEdits = (text, group, context, compound) => {
         const parts = text.split(segments);
+        // 若 outline-plans 按不含中文逗号的子句边界产出了含逗号的 missing 项，先定位命中的粗子句，
+        // 标记该子句内部含未核证数值或完成结论的具体分片，避免因切分粒度不一致导致 edits 为空。
+        const missingWithComma = [...group.missing].filter(item => /[,，]/u.test(item));
+        const coarseMissingSlices = new Set();
+        if (missingWithComma.length) {
+            for (const coarsePart of text.split(coarseSegments)) {
+                const normalizedCoarse = coarsePart.trim().normalize('NFKC');
+                if (normalizedCoarse && group.missing.has(normalizedCoarse)) {
+                    for (const sub of coarsePart.split(segments)) {
+                        const subTrim = sub.trim().normalize('NFKC');
+                        if (subTrim) coarseMissingSlices.add(subTrim);
+                    }
+                }
+            }
+        }
         const edits = [];
         for (const [index, part] of parts.entries()) {
             const claim = part.trim().normalize('NFKC');
-            const unresolvedPart = compound && index % 2 === 0 && (evidenceMarker.test(claim)
-                || quantitativeClauses(claim).length && (dependentClause.test(claim) || !findEvidence(indexed, claim)));
+            const unresolvedPart = (compound || coarseMissingSlices.has(claim)) && index % 2 === 0 && (evidenceMarker.test(claim)
+                || quantitativeClauses(claim).length && (dependentClause.test(claim) || !findEvidence(indexed, claim))
+                || isOutcomeClaim(claim) && !findEvidence(indexed, claim));
             if (!group.missing.has(claim) && !unresolvedPart) continue;
             const target = { id: targets.length + edits.length + 1, role: group.field === 'title' ? 'title' : 'point', source: part.trim(), context };
             edits.push({ index, target });

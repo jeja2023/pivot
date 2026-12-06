@@ -1,5 +1,6 @@
 'use strict';
 
+const { setTimeout: delay } = require('node:timers/promises');
 const runtime = require('./runtime');
 const { sha256 } = require('../presentation-evidence');
 const { canonicalJson } = require('../../canonical-json');
@@ -111,9 +112,17 @@ async function driveOutline(user, id, state, hooks, deps = {}) {
             let visualSystem = production.visualSystem || null;
             if (useVisualPlanner && !visualSystem) {
                 await report('preparing', '正在结合主题与模板规范规划全稿视觉系统…');
-                visualSystem = await planVisualSystem({
-                    user, state, outline, baseDesign, templateSpec: state.templateSpec, hooks, deps, modelCache
-                });
+                try {
+                    visualSystem = await planVisualSystem({
+                        user, state, outline, baseDesign, templateSpec: state.templateSpec, hooks, deps, modelCache
+                    });
+                } catch (planErr) {
+                    if (!TRANSIENT_MODEL_ERRORS.has(planErr?.code)) throw planErr;
+                    await delay(1500, undefined, { signal: hooks.signal }).catch(() => { hooks.signal?.throwIfAborted(); });
+                    visualSystem = await planVisualSystem({
+                        user, state, outline, baseDesign, templateSpec: state.templateSpec, hooks, deps, modelCache
+                    });
+                }
                 if (visualSystem) production.visualSystem = visualSystem;
             }
             production.design = visualSystem ? {
@@ -188,10 +197,12 @@ async function driveOutline(user, id, state, hooks, deps = {}) {
         const windowStart = Math.max(0, page.retryUntil - activeWindow);
         let retryFeedback = page.qualityFeedback ? { previousError: page.qualityFeedback } : null;
         let forceFallbackForPage = false, lastAiFailure = '';
+        let fallbackAttempts = 0;
+        let firstPageTransientRetried = false;
         while (page.attempts < page.retryUntil) {
             const attemptInWindow = Math.max(0, page.attempts - windowStart);
             const tryingAi = !pageData.chart && useAi && !aiDisabledForRun && !forceFallbackForPage && attemptInWindow < activeWindow - 1;
-            const variant = tryingAi ? 0 : Math.min(ATTEMPTS_PER_RUN - 1, Math.max(0, useAi ? attemptInWindow - (activeWindow - 1) : page.attempts % ATTEMPTS_PER_RUN));
+            const variant = tryingAi ? 0 : Math.min(ATTEMPTS_PER_RUN - 1, fallbackAttempts++);
             const attempt = page.attempts + 1;
             page.attempts = attempt;
             page.status = 'checking';
@@ -254,13 +265,13 @@ async function driveOutline(user, id, state, hooks, deps = {}) {
                     palette: outline.productionProfile ? production.design.palette : null, totalPages: outline.pages.length });
                 const candidateComposition = outline.visualReviewVersion === 1
                     ? describeSvgComposition(svg, pageData, outline.pages.length) : null;
-                if (tryingAi && outline.visualReviewVersion === 1) {
-                    assertPageCompositionIntent(svg, pageData, outline.pages.length);
+                if (outline.visualReviewVersion === 1) {
+                    if (tryingAi) assertPageCompositionIntent(svg, pageData, outline.pages.length);
                     const priorCompositions = production.pages
                         .filter(item => item.status === 'passed' && item.contract.page !== contract.page && item.composition)
                         .map(item => item.composition);
                     const duplicate = candidateComposition && repeatedComposition([...priorCompositions, candidateComposition]);
-                    if (duplicate && duplicate.page === contract.page) {
+                    if (duplicate && duplicate.page === contract.page && (tryingAi || fallbackAttempts < ATTEMPTS_PER_RUN)) {
                         throw runtime.error(
                             `本页构图与不同用途的第 ${duplicate.previousPage} 页过于相似，请改变标题位置或内容分栏结构后再排布。`,
                             'PPT_MASTER_OUTLINE_PAGE_COMPOSITION', 422
@@ -317,8 +328,17 @@ async function driveOutline(user, id, state, hooks, deps = {}) {
                 if (tryingAi) {
                     lastAiFailure = failure.expose ? failure.message : '模型精排未通过校验。';
                     const timedOut = failure.code === 'PPT_MASTER_MODEL_TIMEOUT';
+                    const isTransient = TRANSIENT_MODEL_ERRORS.has(failure.code);
                     const canRetryTimeout = timedOut && attemptInWindow < activeWindow - 2
                         && !page.failures.some(item => item.run === page.retryUntil && item.code === failure.code);
+                    const canRetryFirstTransient = isTransient && !timedOut && aiSuccessCount === 0 && !firstPageTransientRetried;
+                    if (canRetryFirstTransient) {
+                        firstPageTransientRetried = true;
+                        page.attempts = Math.max(0, page.attempts - 1);
+                        await report('authoring', `模型服务短暂繁忙，稍后自动重试第 ${contract.page} 页精排。`);
+                        await delay(1500, undefined, { signal: hooks.signal }).catch(() => { hooks.signal?.throwIfAborted(); });
+                        continue;
+                    }
                     if (MODEL_FAILURE_CODES.has(failure.code) && !canRetryTimeout) {
                         // 若尚无任何页面通过 AI 精排，说明所选模型服务本身不可用或已熔断：
                         // 必须直接中断并明确提示用户切换模型，严禁静默生成整份低配保底稿假装完成。
@@ -364,6 +384,13 @@ async function driveOutline(user, id, state, hooks, deps = {}) {
                             svgDiagnostics: failure.svgDiagnostics || ''
                         };
                     }
+                } else if (fallbackAttempts < ATTEMPTS_PER_RUN
+                    && ['PPT_MASTER_OUTLINE_LAYOUT_OVERFLOW', 'PPT_MASTER_OUTLINE_CHART_CAPACITY', 'PPT_MASTER_OUTLINE_PAGE_COMPOSITION'].includes(failure.code)) {
+                    // 由 AI 切入保底时若首个保底档位（variant=0）溢出或构图碰撞，顺延允许尝试更紧凑的后续保底档位。
+                    const maxCap = production.aiWindow ? MAX_AI_ATTEMPTS : MAX_ATTEMPTS;
+                    if (page.attempts >= page.retryUntil && page.retryUntil < maxCap) {
+                        page.retryUntil = Math.min(maxCap, page.attempts + (ATTEMPTS_PER_RUN - fallbackAttempts));
+                    }
                 }
                 page.failures.push({
                     code: failure.code || 'PPT_MASTER_OUTLINE_PAGE_FAILED',
@@ -383,14 +410,18 @@ async function driveOutline(user, id, state, hooks, deps = {}) {
     const finalCheck = await execute({ action: 'run', tool: 'check_svg', args: [project, '--canonical-authoring', '--stage', 'final', '--json'] });
     if (finalCheck.exitCode !== 0) {
         const issues = checkIssues(finalCheck, production.pages.map(page => page.contract.path));
+        const finalDiagnostics = extractSvgDiagnostics(finalCheck);
         for (const issue of issues) {
             const page = production.pages[issue.page - 1];
             if (!page) continue;
+            const reasonText = '整稿版式检查未通过。' + issue.reasons.join('、');
             page.status = 'needs_attention';
             page.retryUntil = page.attempts;
-            page.failures.push({ code: 'PPT_MASTER_OUTLINE_FINAL_LAYOUT', message: '整稿版式检查未通过。' + issue.reasons.join('、') });
+            page.qualityFeedback = finalDiagnostics ? `${reasonText}\n${finalDiagnostics}` : reasonText;
+            page.failures.push({ code: 'PPT_MASTER_OUTLINE_FINAL_LAYOUT', message: reasonText, digest: page.sourceDigest });
         }
-        throw runtime.error('整稿矢量检查未通过，请核对逐页结果与模板。', 'PPT_MASTER_OUTLINE_FINAL_LAYOUT', 422);
+        const detail = !issues.length && finalDiagnostics ? ' ' + finalDiagnostics.slice(0, 300) : '';
+        throw runtime.error('整稿矢量检查未通过，请核对逐页结果与模板。' + detail, 'PPT_MASTER_OUTLINE_FINAL_LAYOUT', 422);
     }
     await requireTool('finalize', [project], 'PPT_MASTER_OUTLINE_EXPORT_FAILED', '整稿定稿失败。');
     const path = project + '/exports/final.pptx';
@@ -406,7 +437,7 @@ async function driveOutline(user, id, state, hooks, deps = {}) {
     }, execute, hooks);
     if (receipt.reviewFailure) {
         const { sha256: digest, byteSize } = receipt.reviewDraft || {};
-        if (/^[a-f0-9]{64}$/u.test(digest || '') && Number.isSafeInteger(byteSize) && byteSize > 0 && byteSize <= 60 * 1024 * 1024) {
+        if (/^[a-f0-9]{64}$/u.test(digest || '') && Number.isSafeInteger(byteSize) && byteSize > 0 && byteSize <= sourceBundleLimit()) {
             state.reviewDraft = { sha256: digest, byteSize };
             state.pageReview = pageReviewFor(state, receipt.pageReview, expected.checklist);
             state.pageSources = pageRepairSources(receipt.pageReview, project, expected.checklist.length);

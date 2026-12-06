@@ -41,7 +41,7 @@ const NON_VISUAL_TAGS = new Set([
     'lineargradient', 'radialgradient', 'filter', 'pattern', 'symbol', 'marker', 'mask'
 ]);
 const DEFINITION_TAGS = new Set(['lineargradient', 'radialgradient', 'filter', 'clippath', 'pattern', 'marker', 'symbol']);
-const FORBIDDEN_TAGS = new Set(['script', 'foreignobject', 'iframe', 'style', 'mask', 'textpath', 'set']);
+const FORBIDDEN_TAGS = new Set(['script', 'foreignobject', 'iframe', 'style', 'textpath']);
 const ROOT_PAINT_ATTRS = [
     'clip-path', 'color', 'fill', 'fill-opacity', 'fill-rule', 'marker-end', 'marker-mid', 'marker-start',
     'mask', 'opacity', 'paint-order', 'filter', 'stroke', 'stroke-dasharray', 'stroke-linecap',
@@ -77,10 +77,11 @@ function canonicalPageRole(raw, fallback = 'content') {
 }
 
 function snapFontSize(raw, declaredSizes = DECLARED_SIZES) {
-    const match = /^([+-]?(?:\d+(?:\.\d+)?|\.\d+))(?:px|pt)?$/iu.exec(String(raw || '').trim());
+    const match = /^([+-]?(?:\d+(?:\.\d+)?|\.\d+))(px|pt)?$/iu.exec(String(raw || '').trim());
     if (!match) return null;
-    const value = Number(match[1]);
-    if (!Number.isFinite(value) || value <= 0) return null;
+    const rawNum = Number(match[1]);
+    if (!Number.isFinite(rawNum) || rawNum <= 0) return null;
+    const value = match[2] && match[2].toLowerCase() === 'pt' ? (rawNum * 4) / 3 : rawNum;
     let best = declaredSizes[0] || 20;
     let bestDist = Math.abs(value - best);
     for (const candidate of declaredSizes) {
@@ -433,7 +434,10 @@ function measureTextElement(textEl, tf, inheritedSize, inheritedAnchor) {
 
 function wrapSingleLineTextToWidth(textEl, maxPixelWidth, fontSize) {
     const raw = collectNodeText(textEl);
-    if (!raw || elementChildren(textEl).length > 0) return false;
+    if (!raw) return false;
+    const kids = elementChildren(textEl);
+    // 兼容单行内联样式 <tspan>（不含嵌套子元素）超宽时的自动折行。
+    if (kids.length > 0 && kids.some(c => localTag(c).toLowerCase() !== 'tspan' || elementChildren(c).length > 0)) return false;
     const trimmed = raw.trim();
     if (trimmed.length < 6) return false;
     const safeWidth = Math.max(fontSize * 4, maxPixelWidth * 0.92);
@@ -718,12 +722,13 @@ function normalizeCanvasTextAndModules(root) {
         if (!tb) continue;
         const needsExpand = tb.minX < rec.bounds.left + 1 || tb.minY < rec.bounds.top + 1
             || tb.maxX > rec.bounds.right - 1 || tb.maxY > rec.bounds.bottom - 1;
-        if (!needsExpand) continue;
-        const desired = { left: tb.minX - 6, top: tb.minY - 6, right: tb.maxX + 8, bottom: tb.maxY + 6 };
-        const peers = rec.exempt ? [] : records.filter(other => other !== rec && !other.exempt).map(other => other.bounds);
-        rec.bounds = writeBoundsAttr(rec.group, clampExpansionAgainstPeers(rec.bounds, desired, peers));
-        if (!rec.exempt && tb.maxY > rec.bounds.bottom - 1 && compactModuleTextToFit(rec.group, rec.bounds)) {
-            rec.geom = measureGroupGeometry(rec.group);
+        if (needsExpand) {
+            const desired = { left: tb.minX - 6, top: tb.minY - 6, right: tb.maxX + 8, bottom: tb.maxY + 6 };
+            const peers = rec.exempt ? [] : records.filter(other => other !== rec && !other.exempt).map(other => other.bounds);
+            rec.bounds = writeBoundsAttr(rec.group, clampExpansionAgainstPeers(rec.bounds, desired, peers));
+            if (!rec.exempt && tb.maxY > rec.bounds.bottom - 1 && compactModuleTextToFit(rec.group, rec.bounds)) {
+                rec.geom = measureGroupGeometry(rec.group);
+            }
         }
         if (!rec.exempt) extendCardRectForText(rec.group, rec.geom.textBox || tb, rec.bounds);
     }
@@ -877,10 +882,10 @@ function normalizeAuthoringSvg(rawInput, options = {}) {
         throw runtime.error('模型未返回有效的单页 SVG 根节点。', 'PPT_MASTER_OUTLINE_AI_SVG_INVALID', 422);
     }
 
-    // 在解析后的节点树上执行安全黑名单检查。
+    // 在解析后的节点树上执行安全黑名单检查（纯视觉不兼容标签如 mask/animate/set 交由下游安全剥离）。
     walkElements(root, el => {
         const tag = localTag(el).toLowerCase();
-        if (FORBIDDEN_TAGS.has(tag) || tag.startsWith('animate')) {
+        if (FORBIDDEN_TAGS.has(tag)) {
             throw runtime.error('模型返回的 SVG 包含受限标签或脚本元素。', 'PPT_MASTER_OUTLINE_AI_SVG_FORBIDDEN', 422);
         }
         const attrs = Array.from(el.attributes || []);

@@ -88,4 +88,41 @@ test('视觉复核使用真实页面图，未配置、非法响应和撤回请�
     await assert.rejects(() => reviewPresentationSlide(content, { id: 1 }, { slideIndex: 0 }, { ...deps, callModel: async () => ({ issues: [{ level: 'warning', elementId: 'forged', message: '问题' }] }) }), /无效问题|元素编号/);
     const controller = new AbortController(); controller.abort();
     await assert.rejects(() => reviewPresentationSlide(content, { id: 1 }, { slideIndex: 0, signal: controller.signal }, deps), /abort/i);
+
+    // 兼容 <think> 思考块、severity 别名及页级 elementId（如 page/none）
+    const aliased = await reviewPresentationSlide(content, { id: 1 }, { slideIndex: 0 }, {
+        ...deps,
+        callModel: async () => '<think>逐元素核对版式</think>\n```json\n{"issues":[{"severity":"medium","elementId":"page","message":"页眉留白略紧","suggestion":"微调页眉位置"}]}\n```'
+    });
+    assert.equal(aliased.status, 'warning');
+    assert.equal(aliased.issues[0].level, 'warning');
+    assert.equal(aliased.issues[0].elementId, null);
+});
+
+test('标准语义编译兼容 think 标签、别名字段、超8条自动拆页及图表页溢出要点转入备注', async () => {
+    const { compilePresentationProposal } = require('../server/services/presentations/presentation-ai');
+    const { getBuiltInTemplate } = require('../server/services/presentations/presentation-templates');
+    const raw = '<think>整理完整结构</think>\n```json\n' + JSON.stringify({
+        title: '容错编译验证',
+        slides: [
+            { title: '年度概览', layout: 'cover', points: ['季度经营复盘'] },
+            {
+                title: '十项重点推进举措',
+                layout: 'bullets',
+                points: Array.from({ length: 10 }, (_, idx) => `第${idx + 1}项推进举措确保核心里程碑按期落地`)
+            },
+            {
+                title: '季度增长趋势',
+                layout: 'chart',
+                chart: { type: 'column', columns: ['季度', '营收'], rows: [['Q1', '1,200'], ['Q2', '1,560']] },
+                points: Array.from({ length: 8 }, (_, idx) => `详细解读要点${idx + 1}：说明跨区域业务协同、交付节奏优化与成本结构持续改善情况`)
+            }
+        ]
+    }) + '\n```';
+    const compiled = await compilePresentationProposal(raw, { template: getBuiltInTemplate('executive-clean') });
+    assert.ok(compiled.presentation.slides.length >= 4, '超过 8 条要点的页面应自动拆分为多页');
+    const chartSlide = compiled.presentation.slides.find(slide => slide.elements.some(el => el.type === 'chart'));
+    assert.ok(chartSlide, 'column 图表类型应自动归一化为 bar 并成功编译');
+    assert.equal(chartSlide.elements.find(el => el.type === 'chart').chartType, 'bar');
+    assert.ok(String(chartSlide.speakerNotes || '').includes('详细解读要点'), '图表页溢出的洞察要点应转入演讲者备注');
 });

@@ -60,19 +60,44 @@ async function fitDesignPresentation(content, options = {}) {
         ? Math.max(12, Math.min(48, Math.ceil(Number(profile.minimumBodyFontPt) / 0.75)))
         : 24;
     const titleMin = Math.max(36, bodyMin + 4);
+    const titleFloor = Math.max(26, bodyMin);
+    const { diagramScene } = require('../../../client/chat/presentation-graphics');
     for (const slide of next.slides.filter(slide => String(slide.layoutId).startsWith('design-'))) {
         for (const element of slide.elements.filter(element => element.type === 'text' && !element.locked)) {
             const minimum = element.id === 'title' ? titleMin : bodyMin;
             if (Number(element.style?.fontSize || 0) < minimum) element.style.fontSize = minimum;
-            const crowded = () => {
-                const lines = metrics.lines(element);
-                const orphan = String(element.content?.text || '').split('\n').some(paragraph => {
-                    const wrapped = metrics.lines({ ...element, content: { text: paragraph } });
-                    return wrapped.length > 1 && Array.from(wrapped[wrapped.length - 1].trim()).length < 3;
+            const overflowsHeight = () => metrics.lines(element).length * element.style.fontSize * element.style.lineHeight + element.style.padding * 2 > element.height;
+            const hasOrphan = () => String(element.content?.text || '').split('\n').some(paragraph => {
+                const wrapped = metrics.lines({ ...element, content: { text: paragraph } });
+                return wrapped.length > 1 && Array.from(wrapped[wrapped.length - 1].trim()).length < 3;
+            });
+            while (element.style.fontSize > minimum && (overflowsHeight() || (element.style.fontSize > minimum + 2 && hasOrphan()))) {
+                element.style.fontSize--;
+            }
+            // 长标题或 4:3 画幅下标题仍溢出时，温和下探至 titleFloor（不低于正文下限且 >=26px）避免整稿 422 失败。
+            if (element.id === 'title' && overflowsHeight()) {
+                while (element.style.fontSize > titleFloor && overflowsHeight()) element.style.fontSize--;
+            }
+        }
+        for (const diagram of slide.elements.filter(element => element.type === 'diagram' && element.visible && !element.locked)) {
+            const fitsDiagram = () => {
+                const scene = diagramScene(diagram);
+                return scene.nodes.every(node => {
+                    const proxy = { width: node.width, content: { text: node.label }, style: { fontSize: diagram.style.fontSize, fontFamily: next.theme.fonts.body, padding: 6 } };
+                    return metrics.lines(proxy).length * diagram.style.fontSize * 1.3 + 12 <= node.height + 2;
                 });
-                return orphan || lines.length * element.style.fontSize * element.style.lineHeight + element.style.padding * 2 > element.height;
             };
-            while (element.style.fontSize > minimum && crowded()) element.style.fontSize--;
+            while (Number(diagram.style?.fontSize || 24) > 14 && !fitsDiagram()) diagram.style.fontSize--;
+        }
+        for (const table of slide.elements.filter(element => element.type === 'table' && element.visible && !element.locked)) {
+            const rows = [table.columns, ...table.rows];
+            const colWidth = table.width / Math.max(1, table.columns.length);
+            const rowHeight = table.height / Math.max(1, rows.length);
+            const fitsTable = () => {
+                const style = { fontFamily: next.theme.fonts.body, fontSize: table.style.fontSize, padding: 8 };
+                return !rows.some(row => row.some(cell => metrics.lines({ width: colWidth, content: { text: cell }, style }).length * style.fontSize * 1.25 + 5 > rowHeight));
+            };
+            while (Number(table.style?.fontSize || 24) > 14 && !fitsTable()) table.style.fontSize--;
         }
     }
     return next;

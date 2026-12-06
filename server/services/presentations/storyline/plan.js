@@ -1,7 +1,9 @@
 'use strict';
 
 const crypto = require('node:crypto');
+const { isDeepStrictEqual } = require('node:util');
 const { canonicalJson } = require('../../canonical-json');
+const { parseAiJsonObject } = require('../presentation-ai');
 const { normalizePresentation, computePresentationDigest, presentationError } = require('../presentation-schema');
 const { normalizeSlideIntent } = require('../presentation-semantics');
 const { runPresentationValidation } = require('../presentation-validation');
@@ -11,15 +13,28 @@ const title = slide => slide.elements.find(item => item.id === 'title')?.content
 function text(value, length, label) { if (typeof value !== 'string' || value.length > length || /\u0000/.test(value)) throw invalid(label + '格式无效或过长。'); return value.trim(); }
 function keys(value, allowed) { if (!value || typeof value !== 'object' || Array.isArray(value) || Object.keys(value).some(key => !allowed.includes(key))) throw invalid('调整方案包含未支持字段。'); }
 function quantities(text) {
-    const normalized = text.normalize('NFKC').replace(/−|负(?=\d)/gu, '-');
+    // 剔除行首纯序号（如 "1. "、"2、"），避免整理要点编号被误判为引入新数值。
+    const stripped = String(text || '').replace(/(?:^|\n)[ \t]*\d+[.、)）][ \t]+/gu, '\n');
+    const normalized = stripped.normalize('NFKC').replace(/−|负(?=\d)/gu, '-');
     const pattern = /([$¥€£])?[ \t]*([+±-]?\d+(?:[.,]\d+)*)[ \t]*(个百分点|百分点|[%‰]|[千万元亿]*(?:元|美元|欧元)|[万亿]?(?:公里|[台件人笔份项吨套米秒日年月])|[万亿])?/gu;
     const decimal = /^[+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?$/u;
     return Array.from(normalized.matchAll(pattern), ([, currency, number, unit]) => (currency || '')
         + (decimal.test(number) ? exactDecimal(number) : number) + ':' + (unit || ''));
 }
+function collectSlideNumericTexts(slide) {
+    const texts = [];
+    for (const item of slide.elements || []) {
+        if (item.type === 'text') texts.push(item.content?.text || '');
+        else if (item.type === 'table') texts.push(...(item.columns || []), ...(item.rows || []).flat().map(cell => String(cell ?? '')));
+        else if (item.type === 'chart') texts.push(item.title || '', ...(item.data?.columns || []), ...(item.data?.rows || []).flat().map(cell => String(cell ?? '')));
+        else if (item.type === 'diagram') texts.push(...(item.items || []).map(node => typeof node === 'string' ? node : [node?.label, node?.description].filter(Boolean).join(' ')));
+    }
+    if (slide.speakerNotes) texts.push(slide.speakerNotes);
+    return texts;
+}
 function prepare(input, document, scope = 'deck', slideId = '') {
     let raw;
-    try { raw = typeof input === 'string' ? JSON.parse(input.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '')) : input; }
+    try { raw = typeof input === 'string' ? parseAiJsonObject(input, '模型没有返回完整调整方案，请重新生成。', 'PRESENTATION_STORY_PLAN_INVALID') : input; }
     catch (_) { throw invalid('模型没有返回完整调整方案，请重新生成。'); }
     keys(raw, ['summary', 'slideOrder', 'updates']);
     const source = normalizePresentation(document.content || document), slides = source.slides, byId = new Map(slides.map(slide => [slide.id, slide]));
@@ -29,32 +44,36 @@ function prepare(input, document, scope = 'deck', slideId = '') {
     if (scope === 'page' && raw.slideOrder.some((id, index) => id !== slides[index].id)) throw invalid('单页调整不能改变整稿顺序。');
     for (const slide of slides) if (slide.review?.status === 'approved' && raw.slideOrder.indexOf(slide.id) !== slide.index) throw invalid('方案不能移动已批准页面，请先解除批准。');
     const next = JSON.parse(JSON.stringify(source)), nextById = new Map(next.slides.map(slide => [slide.id, slide])), seen = new Set(), changes = [];
-    const updates = raw.updates.map(update => {
+    const updates = [];
+    for (const update of raw.updates) {
         keys(update, ['slideId', 'reason', 'intent', 'textEdits']);
         if (!selected.has(update.slideId) || seen.has(update.slideId)) throw invalid('方案修改了范围外或重复的页面。');
         seen.add(update.slideId); const before = byId.get(update.slideId), after = nextById.get(update.slideId);
-        if (before.review?.status === 'approved') throw invalid('已批准页面不能自动调整，请先解除批准。');
-        const reason = text(update.reason, 1000, '调整原因');
+        const rawTextEdits = update.textEdits === undefined ? [] : update.textEdits;
+        if (!Array.isArray(rawTextEdits) || rawTextEdits.length > 40) throw invalid('每页文字修改数量无效。');
         if (update.intent !== undefined) keys(update.intent, ['purpose', 'takeaway', 'bridgeToNext', 'stage', 'relation', 'durationSeconds']);
         const intent = update.intent === undefined ? before.intent : normalizeSlideIntent(update.intent);
-        if (!Array.isArray(update.textEdits) || update.textEdits.length > 40) throw invalid('每页文字修改数量无效。');
+        if (before.review?.status === 'approved') {
+            if (!rawTextEdits.length && isDeepStrictEqual(intent, before.intent)) continue;
+            throw invalid('已批准页面不能自动调整，请先解除批准。');
+        }
+        const reason = text(update.reason || '优化表达与页间衔接', 1000, '调整原因');
+        const originalNumbers = new Set(collectSlideNumericTexts(before).flatMap(quantities));
         const edited = new Set(), edits = [];
-        for (const edit of update.textEdits) {
+        for (const edit of rawTextEdits) {
             keys(edit, ['elementId', 'text']);
             const element = before.elements.find(item => item.id === edit.elementId);
             if (!element || element.type !== 'text' || element.locked || String(element.id).startsWith('pivotTemplate_') || String(element.id).startsWith('pivotBrand_') || edited.has(element.id)) throw invalid('方案修改了锁定、模板或非文字对象。');
             edited.add(element.id); const value = text(edit.text, 4000, '调整文字');
             if (!value) throw invalid('不能用空文字删除现有内容。');
-            const originalNumbers = new Set(before.elements.filter(item => item.type === 'text').map(item => item.content.text)
-                .concat(before.speakerNotes).flatMap(quantities));
             if (quantities(value).some(number => !originalNumbers.has(number))) throw invalid('方案引入了当前页没有的数值或单位，请先核对材料后手工补充。');
             if (value !== element.content.text) { nextById.get(before.id).elements.find(item => item.id === element.id).content.text = value; edits.push({ elementId: element.id, text: value }); }
         }
         if (intent !== undefined) after.intent = intent;
         changes.push({ slideId: before.id, title: title(before), reason, intentBefore: before.intent || null, intentAfter: intent || null,
             textEdits: edits.map(edit => ({ elementId: edit.elementId, before: before.elements.find(item => item.id === edit.elementId).content.text, after: edit.text })) });
-        return { slideId: before.id, reason, intent, textEdits: edits };
-    });
+        updates.push({ slideId: before.id, reason, intent, textEdits: edits });
+    }
     next.slides = raw.slideOrder.map((id, index) => ({ ...nextById.get(id), index }));
     const candidate = normalizePresentation(next), validation = runPresentationValidation(candidate);
     if (computePresentationDigest(candidate) === computePresentationDigest(source)) throw invalid('模型未提出实际修改，可继续手动编辑或补充调整要求。');

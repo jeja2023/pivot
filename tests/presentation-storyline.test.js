@@ -78,3 +78,32 @@ test('统一目标进入创建、续写和Master契约，标准与语义生成�
     assert.throws(() => profile.fromRequest({ productionProfile: { targetDurationSeconds: -1 } }));
     assert.ok(messages(source, 'page', 'slide_1', '突出结论')[1].content.includes('确定后续行动'));
 });
+
+test('故事线识别本页表格/图表数值、放行行首编号与思考标签包裹 JSON，并跳过未实际改动的已批准页', () => {
+    const source = document();
+    source.content.slides[0].elements.push({
+        id: 'tbl_1', type: 'table', x: 80, y: 360, width: 600, height: 220,
+        columns: ['指标', '数值'], rows: [['利润率', '18.5%']]
+    });
+    source.content.slides[1].review = { status: 'approved', reviewedBy: '1', reviewedAt: new Date().toISOString() };
+    const bodyEl = source.content.slides[0].elements[1];
+    bodyEl.height = 180;
+    const wrappedJson = '<think>整理页间逻辑</think>\n```json\n' + JSON.stringify({
+        summary: '结合表格指标提炼要点',
+        slideOrder: ['slide_1', 'slide_2'],
+        updates: [
+            {
+                slideId: 'slide_1',
+                reason: '按条列出核心结论',
+                textEdits: [{ elementId: bodyEl.id, text: '1. 收入120万元\n2. 利润率18.5%' }]
+            },
+            {
+                slideId: 'slide_2',
+                reason: '已批准页保持不变'
+            }
+        ]
+    }) + '\n```';
+    const prepared = prepare(wrappedJson, source);
+    assert.equal(prepared.plan.updates.length, 1);
+    assert.equal(prepared.preview.changes[0].textEdits[0].after, '1. 收入120万元\n2. 利润率18.5%');
+});

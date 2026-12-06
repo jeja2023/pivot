@@ -297,6 +297,13 @@ test('质量检查提示页面和演讲者备注中的敏感信息', () => {
     assert.ok(result.issues.some(issue => issue.code === 'SENSITIVE_NOTES'));
     assert.throws(() => assertSensitiveExportAllowed(result, { allowSensitiveExport: false }), /敏感内容/);
     assert.equal(assertSensitiveExportAllowed(result, { allowSensitiveExport: true }).length, 2);
+
+    // 正常中文强调括号【核心结论】、脚注 [1] 与年份序列 2021-2022-2023-2024 不应误报占位符或敏感卡号
+    const clean = testPresentation();
+    clean.slides[0].elements[1].content.text = '【核心结论】2021-2022-2023-2024 年度复盘详见说明 [1]。';
+    const cleanResult = runPresentationValidation(clean);
+    assert.ok(!cleanResult.issues.some(issue => issue.code === 'PLACEHOLDER_REMAINS'));
+    assert.ok(!cleanResult.issues.some(issue => issue.code === 'SENSITIVE_CONTENT'));
 });
 
 test('模板包必须具备版本、类型和受控主题/布局定义', () => {

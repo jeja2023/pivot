@@ -34,11 +34,13 @@ async function reviewPresentationProduction(input, options = {}, deps = {}) {
         if (!available) issues.push({ level: 'blocking', code: 'PRODUCTION_ASSET_MISSING', slideId: null, elementId: null, message: '文稿引用的素材或字体不可读取。', suggestion: '重新上传有权素材或恢复对应资源后再次检查。', domain: 'assets', assetRef: ref });
     }
     const minimum = Number(profile.minimumBodyFontPt || (profile.consumptionMode === 'reading' ? 12 : 18));
+    const dataComponentMinimum = Math.min(minimum, 12);
     for (const slide of presentation.slides) {
         for (const element of slide.elements.filter(item => item.visible && !item.locked)) {
             const size = ['text', 'table', 'diagram'].includes(element.type) ? element.style.fontSize * 0.75 : element.type === 'chart' ? element.options.labelFontSize * 0.75 : null;
-            if (size !== null && size < minimum) issues.push({ level: 'warning', code: 'PRODUCTION_READABILITY', slideId: slide.id, elementId: element.id, domain: 'readability',
-                message: `本页对象字号${Math.round(size * 10) / 10}pt，低于当前制作目标的${minimum}pt。`, suggestion: '增加对象尺寸、调整构图或拆页；阅读材料可单独设置适当的字号目标。' });
+            const threshold = ['table', 'chart'].includes(element.type) ? dataComponentMinimum : minimum;
+            if (size !== null && size < threshold) issues.push({ level: 'warning', code: 'PRODUCTION_READABILITY', slideId: slide.id, elementId: element.id, domain: 'readability',
+                message: `本页对象字号${Math.round(size * 10) / 10}pt，低于当前制作目标的${threshold}pt。`, suggestion: '增加对象尺寸、调整构图或拆页；阅读材料可单独设置适当的字号目标。' });
         }
     }
     let native, nativeBuffer = null, outputDigest = '';
@@ -50,8 +52,9 @@ async function reviewPresentationProduction(input, options = {}, deps = {}) {
         issues.push(...native.issues.map(issue => ({ ...issue, level: 'blocking', domain: 'native_export' })));
     } catch (error) {
         options.signal?.throwIfAborted();
-        native = { status: 'blocked', issues: [], message: '最终PPTX无法生成或回读。' };
-        issues.push({ level: 'blocking', code: 'PRODUCTION_NATIVE_EXPORT_FAILED', slideId: null, elementId: null, domain: 'native_export', message: '最终PPTX无法完成原生对象核验。', suggestion: '检查素材、对象支持及导出问题后重试。' });
+        const reason = String(error?.message || '').replace(/\s+/g, ' ').trim().slice(0, 180);
+        native = { status: 'blocked', issues: [], message: reason ? `最终PPTX无法生成或回读：${reason}` : '最终PPTX无法生成或回读。' };
+        issues.push({ level: 'blocking', code: 'PRODUCTION_NATIVE_EXPORT_FAILED', slideId: null, elementId: null, domain: 'native_export', message: reason ? `最终PPTX无法完成原生对象核验（${reason}）。` : '最终PPTX无法完成原生对象核验。', suggestion: '检查素材、对象支持及导出问题后重试。' });
     }
     const visual = currentVisualStatus(presentation, options.visualReport);
     const office = deps.officeReview && nativeBuffer ? await deps.officeReview(nativeBuffer, presentation, { ...options, contentDigest: digest, outputDigest }) : { status: 'not_checked', engine: '', message: '尚未针对最终文件执行独立Office渲染。' };

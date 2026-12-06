@@ -44,7 +44,8 @@ function coversCheck(candidate, failed) {
     if (old.includes('--template-mode')) return target === previous && option(args, '--template-kind') === option(old, '--template-kind');
     if (old.includes('--roundtrip')) return target === previous;
     const stage = option(args, '--stage'), previousStage = option(old, '--stage');
-    if (stage === 'final' && !option(args, '--page') && args.includes('--canonical-authoring') && svgDirectory(previous) === svgDirectory(target)) return true;
+    if ((stage === 'final' || !stage) && !option(args, '--page') && (!old.includes('--canonical-authoring') || args.includes('--canonical-authoring'))
+        && svgDirectory(previous) === svgDirectory(target)) return true;
     if (stage === 'page' && previousStage === 'page' && svgPage(candidate) && svgPage(candidate) === svgPage(failed)) {
         return !old.includes('--canonical-authoring') || args.includes('--canonical-authoring');
     }

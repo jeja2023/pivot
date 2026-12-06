@@ -10,7 +10,13 @@ function stripMarkdownFormatting(value) {
         .replace(/^[ \t]*(?:#{1,6}[ \t]+|>[ \t]*|[-*+][ \t]+)/gmu, '')
         .replace(/(\*\*|__)(?=\S)(.+?)(?<=\S)\1/gu, '$2')
         .replace(/`([^`]+)`/gu, '$1')
-        .replace(/\\([.*_\-()[\]#])/gu, '$1');
+        .replace(/\\([.*_\-()[\]#])/gu, '$1')
+        // 清理 Markdown 表格竖线分隔符，但若左右相邻有效字符均为数字则保留竖线边界，防止两列数字误拼接成新数值。
+        .replace(/[ \t]*\|[ \t]*/gu, (match, offset, full) => {
+            const left = full.slice(0, offset).trimEnd();
+            const right = full.slice(offset + match.length).trimStart();
+            return /\d$/u.test(left) && /^\d/u.test(right) ? '|' : ' ';
+        });
 }
 const compact = value => stripMarkdownFormatting(value)
     .normalize('NFKC')
@@ -18,6 +24,7 @@ const compact = value => stripMarkdownFormatting(value)
     .replace(/[‘’]/gu, "'")
     .replace(/\s+/gu, '');
 const citationFields = new Set(['id', 'page', 'item', 'text', 'path', 'quote', 'correctedText', 'correctedNumber']);
+const benignCitationEchoFields = new Set(['location', 'title', 'reason', 'excerpt']);
 const numericText = value => compact(value).replace(/−|负(?=\d)/gu, '-');
 const escapePattern = text => text.replace(/[.*+?^\${}()|[\]\\]/g, '\\$&');
 const numberPattern = /[+-]?\d+(?:,\d{3})*(?:\.\d+)?/g;
@@ -30,11 +37,12 @@ function containsValue(source, value) {
     return new RegExp(before + escapePattern(needle) + after).test(numericText(source));
 }
 
-const unitScale = { 亿元: 8, 万元: 4, 千元: 3, 元: 0, '%': 0 };
-const exactUnitValue = /(?<![\dA-Za-z.,+±\-$€£¥])([+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)(亿元|万元|千元|元|%)/gu;
+const unitScale = { 亿元: 8, 亿: 8, 万元: 4, 万: 4, 千元: 3, 元: 0, '%': 0 };
+const exactUnitValue = /(?<![\dA-Za-z.,+±\-$€£¥])([+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)(亿元|亿(?![\p{sc=Han}])|万元|万(?![\p{sc=Han}])|千元|元|%)/gu;
+const generalDecimal = /(?<![\d.,+±-])([+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)(?!\d|\.\d|,\d{3})/gu;
 
 function normalizeDisplayUnits(text) {
-    return numericText(text).replace(exactUnitValue, (_, number, unit) => {
+    const unitNormalized = numericText(text).replace(exactUnitValue, (_, number, unit) => {
         // 只移动十进制小数点，避免浮点运算把实际不同的值判成等值。
         const [whole, fraction = ''] = number.replace(/^[+-]|,/g, '').split('.');
         const at = whole.length + unitScale[unit];
@@ -42,6 +50,12 @@ function normalizeDisplayUnits(text) {
         const integer = digits.slice(0, at).padEnd(at, '0').replace(/^0+(?=\d)/, '');
         const remainder = digits.slice(at).replace(/0+$/, '');
         return (number.startsWith('-') ? '-' : '') + integer + (remainder ? '.' + remainder : '') + (unit === '%' ? '%' : '元');
+    });
+    return unitNormalized.replace(generalDecimal, (_, num) => {
+        const sign = num.startsWith('-') ? '-' : '';
+        const [whole, frac = ''] = num.replace(/^[+-]|,/g, '').split('.');
+        const cleanFrac = frac.replace(/0+$/, '');
+        return sign + whole.replace(/^0+(?=\d)/, '') + (cleanFrac ? '.' + cleanFrac : '');
     });
 }
 
@@ -171,8 +185,13 @@ function patchCitationDraft(state, changes) {
     const byPosition = new Map(pending.map(issue => [issue.page + '/' + issue.item, issue]));
     const draft = globalThis.structuredClone(state.citationDraft);
     const candidates = new Map();
-    for (const change of changes) {
-        if (!change || typeof change !== 'object' || Object.keys(change).some(field => !citationFields.has(field))) continue;
+    for (const rawChange of changes) {
+        if (!rawChange || typeof rawChange !== 'object' || Object.keys(rawChange).some(field => !citationFields.has(field) && !benignCitationEchoFields.has(field))) continue;
+        const change = {
+            ...rawChange,
+            ...(typeof rawChange.correctedNumber === 'number' && Number.isFinite(rawChange.correctedNumber)
+                ? { correctedNumber: String(rawChange.correctedNumber) } : {})
+        };
         const { id, page, item, text, path, quote, correctedText, correctedNumber } = change;
         const issue = id === undefined
             ? (Number.isInteger(page) && Number.isInteger(item) && byPosition.get(page + '/' + item))

@@ -37,6 +37,16 @@ async function readWorkbook(buffer) {
     return sheets;
 }
 
+function workbookCategoryMatches(actual, expected) {
+    const a = String(actual ?? '').trim();
+    const b = String(expected ?? '').trim();
+    if (a === b) return true;
+    // Excel 工作簿会将纯数字分类标签（如 "01"、"2024.10"）序列化为数值字符串（"1"、"2024.1"），
+    // 在图表 XML 缓存已逐字匹配的前提下允许等价数值标签通过。
+    if (a && b && /^[+-]?\d+(?:\.\d+)?$/.test(a) && /^[+-]?\d+(?:\.\d+)?$/.test(b) && Number(a) === Number(b)) return true;
+    return false;
+}
+
 async function inspectNativeChart(zip, slideFile, record, element, workbookCache) {
     const issues = [], add = (code, message) => issues.push({ code, elementId: element.id, message });
     if (!record) { add('EXPORT_NATIVE_CHART_MISSING', 'PPTX 缺少对应原生图表对象。'); return issues; }
@@ -63,7 +73,7 @@ async function inspectNativeChart(zip, slideFile, record, element, workbookCache
         const categories = formulaValues(all(all(item, NS.c, 'cat')[0] || item, NS.c, 'f')[0]?.textContent, sheets);
         const values = formulaValues(all(all(item, NS.c, 'val')[0] || item, NS.c, 'f')[0]?.textContent, sheets);
         return !names || names[0] !== element.data.columns[index + 1] || !categories || !values || categories.length !== element.data.rows.length || values.length !== element.data.rows.length
-            || element.data.rows.some((row, rowIndex) => String(categories[rowIndex]) !== String(row[0]) || values[rowIndex] === undefined || values[rowIndex] === '' || Number(values[rowIndex]) !== Number(row[index + 1]));
+            || element.data.rows.some((row, rowIndex) => !workbookCategoryMatches(categories[rowIndex], row[0]) || values[rowIndex] === undefined || values[rowIndex] === '' || Number(values[rowIndex]) !== Number(row[index + 1]));
     });
     if (workbookMismatch) add('EXPORT_CHART_WORKBOOK_MISMATCH', '图表嵌入工作簿中的名称、分类或数值与源稿不一致。');
     return issues;

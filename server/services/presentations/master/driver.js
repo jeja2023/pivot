@@ -90,7 +90,20 @@ async function nextTurn(user, id, state, hooks, deps, inspection) {
         if (state.request.tokenBudget !== 0 && state.usedTokens > state.request.tokenBudget) throw runtime.error('本次制作的实际模型用量已超过预算，本轮未继续执行制作动作。检查点已保留。', 'PPT_MASTER_BUDGET_EXHAUSTED', 429);
         let candidate;
         try {
-            if (usageRef.truncated) throw runtime.error('模型输出被截断。清单请改用 planPages 分批提交，制稿请拆为单页或减少同轮动作。', 'PPT_MASTER_MODEL_TRUNCATED', 422);
+            if (usageRef.truncated) {
+                // 仅当截断输出无法完整解析或含 write（避免半截文件落盘）时硬拒绝；短指令若已完整闭合可安全放行。
+                let parsedShort = null;
+                try {
+                    const candidateShort = repairedTurn(output, actionRepair);
+                    const hasWrite = Array.isArray(candidateShort?.actions) && candidateShort.actions.some(a => a?.action === 'write');
+                    if (!hasWrite) parsedShort = await validateTurn(candidateShort, state, verifySource);
+                } catch (_) { parsedShort = null; }
+                if (!parsedShort) {
+                    throw runtime.error('模型输出被截断。清单请改用 planPages 分批提交，制稿请拆为单页或减少同轮动作。', 'PPT_MASTER_MODEL_TRUNCATED', 422);
+                }
+                if (parsedShort.complete?.path) requireAuthoringPages(state, parsedShort.complete.path.split('/exports/')[0]);
+                return { turn: withFirstPageCheck(state, parsedShort), readResultBudget, pendingCitations: parsedShort.batchIssues };
+            }
             candidate = repairedTurn(output, actionRepair);
             const turn = await validateTurn(candidate, state, verifySource);
             if (turn.complete?.path) requireAuthoringPages(state, turn.complete.path.split('/exports/')[0]);
@@ -383,6 +396,23 @@ async function drive(user, id, state, hooks, deps = {}) {
             await hooks.checkpoint(state, { phase: 'authoring', message: '已准备初稿清单，开始生成页面。' });
             continue;
         }
+        // 写入消息历史前对自主制作 SVG 做受控节点清理（保留安全 <image>），且仅在确实修改节点时替换文本以保持 confirmedWrite SHA-256 一致。
+        if (Array.isArray(turn.actions)) {
+            for (const action of turn.actions) {
+                if (action?.action === 'write' && typeof action.text === 'string'
+                    && /\/(?:svg_output|authoring-svg-flat)\/[^/]+\.svg$/iu.test(action.path || '')) {
+                    try {
+                        const { parse: parseSvgXml, serialize: serializeSvgXml } = require('../presentation-pptx-xml');
+                        const { stripUnsupportedInspectableNodes } = require('./outline-ai-svg-readability-normalizer');
+                        const doc = parseSvgXml(action.text);
+                        if (doc?.documentElement?.localName === 'svg'
+                            && stripUnsupportedInspectableNodes(doc.documentElement, null, { allowImage: true })) {
+                            action.text = serializeSvgXml(doc);
+                        }
+                    } catch (_) { /* 保留原始文本交由下游 XML/SVG 校验报告精确错误 */ }
+                }
+            }
+        }
         const { imageReview: _imageReview, projectRepairSignature, ...visibleTurn } = turn;
         state.messages.push({ role: 'assistant', content: JSON.stringify(visibleTurn) });
         if (turn.requestInput) {
@@ -417,7 +447,7 @@ async function drive(user, id, state, hooks, deps = {}) {
             } catch (failure) {
                 if (!automatic) recordTurnDiagnostic(state, summarizeExecutedTurn(turn, null, { outcome: 'failed', ...(failure.code ? { errorCode: failure.code } : {}) }));
                 if (failure.code === 'PPT_MASTER_OPERATION_FAILED') stopAutomaticRepair(state);
-                if (automatic && failure.code === 'PPT_MASTER_DELIVERY_REEXPORT_FAILED') {
+                if (failure.code === 'PPT_MASTER_DELIVERY_REEXPORT_FAILED') {
                     state.deferredExport = path;
                     if (state.pageRepair?.automatic) stopAutomaticRepair(state);
                     else if (!exhausted) {
@@ -431,7 +461,7 @@ async function drive(user, id, state, hooks, deps = {}) {
                 delete state.deliveryPendingPath;
                 state.deferredExport = path;
                 const { sha256, byteSize } = receipt.reviewDraft || {};
-                if (typeof sha256 === 'string' && /^[a-f0-9]{64}$/.test(sha256) && Number.isSafeInteger(byteSize) && byteSize > 0 && byteSize <= 60 * 1024 * 1024) {
+                if (typeof sha256 === 'string' && /^[a-f0-9]{64}$/.test(sha256) && Number.isSafeInteger(byteSize) && byteSize > 0 && byteSize <= sourceBundleLimit()) {
                     state.reviewDraft = { sha256, byteSize };
                     state.pageReview = pageReviewFor(state, receipt.pageReview, expected.checklist);
                     state.pageSources = pageRepairSources(receipt.pageReview, project, expected.checklist.length);
@@ -472,12 +502,18 @@ async function drive(user, id, state, hooks, deps = {}) {
         for (const action of turn.actions) {
             await hooks.ensureCurrent();
             let result;
+            let hostPrecheckBlocked = false;
             try {
-                requireValidatedProject(state, action);
-                requirePageSource(state, action);
-                if (action.action === 'run' && ['export', 'finalize'].includes(action.tool)) {
-                    requireAuthoringPages(state, action.args[0]);
-                    if (action.tool === 'export') requireChecks(state, action.args[0], [], { exportArgs: action.args });
+                try {
+                    requireValidatedProject(state, action);
+                    requirePageSource(state, action);
+                    if (action.action === 'run' && ['export', 'finalize'].includes(action.tool)) {
+                        requireAuthoringPages(state, action.args[0]);
+                        if (action.tool === 'export') requireChecks(state, action.args[0], [], { exportArgs: action.args });
+                    }
+                } catch (precheckErr) {
+                    hostPrecheckBlocked = true;
+                    throw precheckErr;
                 }
                 if (action.action === 'read_images') {
                     const page = selectImagePage(state, action.offset, action.length);
@@ -488,20 +524,8 @@ async function drive(user, id, state, hooks, deps = {}) {
                 } else {
                     const supplement = action.action === 'read' && getSupplement(state, action.path);
                     const pageLimit = action.action === 'read_history' ? HISTORY_PAGE_CHARS : READ_PAGE_CHARS;
-                    let toolAction = PAGED_READS.has(action.action)
+                    const toolAction = PAGED_READS.has(action.action)
                         ? { ...action, length: Math.min(action.length ?? pageLimit, pageLimit, batchPageLimit) } : action;
-                    if (toolAction.action === 'write' && typeof toolAction.text === 'string'
-                        && /\/(?:svg_output|authoring-svg-flat)\/[^/]+\.svg$/iu.test(toolAction.path || '')) {
-                        try {
-                            const { parse: parseSvgXml, serialize: serializeSvgXml } = require('../presentation-pptx-xml');
-                            const { stripUnsupportedInspectableNodes } = require('./outline-ai-svg-readability-normalizer');
-                            const doc = parseSvgXml(toolAction.text);
-                            if (doc?.documentElement?.localName === 'svg') {
-                                stripUnsupportedInspectableNodes(doc.documentElement, null);
-                                toolAction = { ...toolAction, text: serializeSvgXml(doc) };
-                            }
-                        } catch (_) { /* 保留原始文本交由下游 XML/SVG 校验报告精确错误 */ }
-                    }
                     result = supplement ? readSupplement(supplement, toolAction)
                         : action.action === 'read_history' ? await readHistory(state, toolAction)
                             : previousProjectFailure(state, toolAction) || await execute(user, id, toolAction, hooks);
@@ -524,7 +548,7 @@ async function drive(user, id, state, hooks, deps = {}) {
                     observations.push({ action: 'read', result: { path: action.path, unavailable: true,
                         message: '这份可选报告尚未生成。继续本批其他动作。' } });
                 } else {
-                    recordCheck(state, action, { exitCode: 1 });
+                    if (!hostPrecheckBlocked) recordCheck(state, action, { exitCode: 1 });
                     observations.push({ action: action.action, error: String(error.message).slice(0, 2000),
                         ...(error.publicMessage ? { publicError: String(error.publicMessage).slice(0, 500) } : {}),
                         ...(error.pageCheck ? { pageCheck: error.pageCheck } : {}),

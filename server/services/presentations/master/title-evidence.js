@@ -20,30 +20,39 @@ const checklistOutcome = new RegExp('(?:已(?:完成|通过|执行)|累计(?:完
 const gpuCount = /[\d零〇一二两三四五六七八九十百千万亿]\s*(?:张|块)\s*(?:(?:NVIDIA|GeForce)\s*)?(?:RTX|GTX|GPU|显卡|加速卡)/iu;
 const measuredResult = /(?:已(?:完成|通过|执行|开展)|累计|实际|共(?:完成|通过)|完成了|通过了)\s*$/u;
 
-// 保留原句核对指标及单位。年份、日期、季度、章节编号和结构修辞本身不构成业务数字。
+const techIdentifier = /(?<![A-Z\d])(?:v\d+(?:\.\d+)+|5G|4G|6G|IPv[46]|HTTP\/\d(?:\.\d)?|Wi-?Fi\s*\d+|B2B|B2C|C2C|O2O|K8s|Web3|[23]D|[48]K|工业\s*4\.0|Qwen\s*\d+(?:\.\d+)?|GPT-?\d+(?:\.\d+)?|DeepSeek-?[RV]\d+(?:\.\d+)?|(?:A|H|L|B|V|T|P)\d{2,3}(?:0|SXM|PCIe)?)(?![\d.%‰]|万?元|个?百分点|[台张块人件家倍项笔])/giu;
+const nonMetricIdioms = /(?:[一二三四]季度|一次性|二次|一流|统一|[一二三多]元(?:化|结构|体系)?|千家万户|一体化|一站式|全方位)/gu;
+
+// 保留原句核对指标及单位。年份、日期、季度、章节编号、技术标识和结构修辞本身不构成业务数字。
 function quantitativeClauses(title) {
     const normalized = String(title || '').normalize('NFKC');
     const clauses = normalized.split(clauseBoundary).map(s => s.trim());
     const claims = clauses.filter(clause => {
         if (gpuCount.test(clause) || checklistOutcome.test(clause)) return true;
-        const body = clause.replace(standardId, ' ').replace(gpuModel, ' ').replace(labelledModel, ' ')
+        const body = clause.replace(standardId, ' ').replace(gpuModel, ' ').replace(labelledModel, ' ').replace(techIdentifier, ' ')
             .replace(checklistLabel, '').replace(checklistPrerequisites, '').replace(checklistInstruction, '').replace(checklistCondition, '')
             .replace(/(?:下|上)一项(?=[\p{sc=Han}\s]|$)/gu, '')
+            .replace(nonMetricIdioms, ' ')
             .replace(structuralChinese, (match, offset, source) => measuredResult.test(source.slice(0, offset)) ? match : ' ')
             .replace(/(?:19|20)\d{2}\s*[-–—至/]\s*(?:19|20)\d{2}(?:\s*年)?(?![\d%万亿元])/gu, '')
-            .replace(/(?<!\d)(?:19|20)\d{2}(?:\s*年(?:度|\d{1,2}月(?:\d{1,2}日)?)?|[-/]\d{1,2}(?:[-/]\d{1,2})?|(?=Q[1-4]))/giu, '')
-            .replace(/第\s*[\d一二三四五六七八九十]+\s*(?:页|章|节|季|部分)|\bQ[1-4]\b/giu, '')
+            .replace(/(?<!\d)(?:19|20)\d{2}(?:\s*年(?:度|\d{1,2}月(?:\d{1,2}日)?)?|[-/]\d{1,2}(?:[-/]\d{1,2})?|(?=Q[1-4])|(?![\d.%‰万亿元人件台吨家倍项笔]))/giu, '')
+            .replace(/第\s*[\d一二三四五六七八九十]+\s*(?:页|章|节|季|部分|阶段|步|期|批|轮|层|类)|\bQ[1-4]\b/giu, '')
+            .replace(/(?<!\d)[1-9]\s*(?:大|步|类|层|维|重)(?=[\p{sc=Han}])/gu, '')
             .replace(/^\s*(?:FY\s*)?(?:19|20)\d{2}(?=\s|$)/iu, '')
             .replace(/\(\s*(?:19|20)\d{2}\s*\)|(?:财年|年度|年报)\s*(?:19|20)\d{2}(?!\d)/gu, '')
-            .replace(/^\s*\d+[.、)）]\s*(?=\p{L})/u, '')
+            .replace(/^\s*(?:\d+[.、)）]|[（(]\d{1,2}[）)])\s*(?=\p{L})/u, '')
             .replace(/^(?:经营回顾|标题|章节|附录|方案|案例|页面|图|表|slide|page|appendix)\s*[-#]?\s*\d+$/iu, '');
         if (/\p{Nd}/u.test(body)) return true;
         return /(?:[¥￥$€£]|百分之|千分之)\s*[\d零〇一二两三四五六七八九十百千万亿]|[\d零〇一二两三四五六七八九十百千万亿]\s*(?:[%‰]|个?百分点|[百千万元亿]*元|美元|人民币|[人件台吨家倍项笔]|万元|亿元|万亿|万|亿|USD\b|million\b|billion\b)/iu.test(body)
             || /(?:增长|下降|增加|减少|提高|降低|达到|增至|降至|营收|收入|成本|利润|销量|预算|占比|同比|环比|revenue|profit|sales|growth|cost)\s*[^，。；]{0,10}?[\d零〇一二两三四五六七八九十百千万亿]/iu.test(body);
     });
     // 单独的数值或省略指标的后半句须连同前文核证，避免把另一个指标的相同数值当作依据。
+    // 若首句本身为无具体指标词的纯定性冒号引语（如“核心业绩突破：达到12.5亿元”），仅在首句含业务指标词或逗号连接时拼合整句。
     if (clauses.length > 1 && claims.some(claim => /^(?:[-+\d¥￥$€£]|同比|环比|增长|下降|增加|提高|达到|减少|为)/u.test(claim)
-        && claim !== clauses[0])) return [normalized];
+        && claim !== clauses[0])) {
+        const colonSeparated = /^[^：:]{2,16}[：:]/u.test(normalized) && !/(?:营收|收入|成本|利润|销量|预算|占比|费用|金额|数量|人数|规模|用户|客户|订单|产值|资产)/u.test(clauses[0]);
+        if (!colonSeparated) return [normalized];
+    }
     return claims;
 }
 

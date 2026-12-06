@@ -65,7 +65,16 @@ async function runQualityTask(id, user, input, deps = {}) {
                 document = await ensureCurrent();
                 result.progress = { completed: index, total: document.content.slides.length, phase: 'visual', message: `正在复核第 ${index + 1} 页` };
                 await publish(id, user, result);
-                const review = await (deps.reviewSlide || reviewPresentationSlide)(workingContent, user, { ...options, slideIndex: index, modelId: input.modelId, budget: deps.budget, runId: input.runId });
+                const reviewSlideFn = deps.reviewSlide || reviewPresentationSlide;
+                const reviewOpts = { ...options, slideIndex: index, modelId: input.modelId, budget: deps.budget, runId: input.runId };
+                let review;
+                try {
+                    review = await reviewSlideFn(workingContent, user, reviewOpts);
+                } catch (err) {
+                    const retryable = !signal.aborted && /视觉检查响应无效|视觉检查返回了无效问题|JSON 无效/.test(String(err?.message || ''));
+                    if (!retryable) throw err;
+                    review = await reviewSlideFn(workingContent, user, reviewOpts);
+                }
                 await ensureCurrent();
                 result.reviews.push(review);
                 result.progress.completed = index + 1;

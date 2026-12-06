@@ -9,6 +9,7 @@ const { contrast: contrastRatio, textBackground } = require('../../../client/cha
 // 避免“密码：***”这类面向展示的文本因 Unicode 单词边界而漏报。
 const PRESENTATION_SENSITIVE_LABEL_RE = /(?:密码|密钥|令牌|访问令牌|授权码|API\s*(?:密钥|Key)|身份证(?:号)?|银行卡(?:号)?|手机号|手机号码)\s*[:：=]/i;
 const SYSTEM_FONT_FAMILIES = new Set(['microsoft yahei', '微软雅黑', 'noto sans sc', 'noto sans cjk sc', 'arial', 'helvetica', 'times new roman', 'calibri', 'cambria', 'sans-serif', 'serif']);
+const PLACEHOLDER_RE = /\b(?:xxx|todo|tbd)\b|请填写|待补充|待完善|示例文本|(?:[\[【]\s*(?:xxx|todo|tbd|请填写|待补充|待完善|占位|此处填写|填入|输入)[^\]】]{0,24}[\]】])/i;
 
 function hasKnownFont(element, presentation) {
     const family = String(element.style?.fontFamily || '').trim().toLowerCase();
@@ -79,7 +80,7 @@ function runPresentationValidation(input) {
                 if (element.style.fontSize < 12) {
                     issues.push(makeIssue('warning', 'TEXT_TOO_SMALL', slide.id, element.id, '字号低于 12px，可读性较弱。', '建议将正文字号调整到 16px 以上。'));
                 }
-                if (/\b(?:xxx|todo|tbd)\b|请填写|待补充|\[.*?\]|【.*?】/i.test(String(element.content.text || ''))) {
+                if (PLACEHOLDER_RE.test(String(element.content.text || ''))) {
                     issues.push(makeIssue('warning', 'PLACEHOLDER_REMAINS', slide.id, element.id, '页面仍包含待替换占位内容。', '请在导出前补全占位内容。'));
                 }
                 if (!slide.background.imageAssetRef && contrastRatio(element.style.color, textBackground(slide, element)) < (element.style.fontSize >= 24 ? 3 : 4.5)) {

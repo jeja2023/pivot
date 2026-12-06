@@ -1855,3 +1855,109 @@ test('保底版式全用途零构图碰撞、AI SVG 变换底色与卡片分隔�
     assert.equal(sawDupFeedback, true, '跨用途同构图应在单页精排阶段被拦截并回传反馈');
     assert.deepEqual(outlineProgress(dupState).map(p => p.renderMode), ['ai', 'ai', 'ai']);
 });
+
+test('P0-P2 终稿空装饰跳过、SVG 裁剪与内联折行、多列表格图表及非对称底色放行', async () => {
+    const { normalizeAuthoringSvg } = require('../server/services/presentations/master/outline-ai-svg-normalizer');
+    const { stripUnsupportedInspectableNodes } = require('../server/services/presentations/master/outline-ai-svg-readability-normalizer');
+    const { confirmedOutlineChart } = require('../server/services/presentations/master/outline-chart');
+    const { verifyOutlinePackage } = require('../server/services/presentations/master/outline-package-review');
+    const { reviewRenderedPage } = require('../server/services/presentations/master/outline-render-review');
+    const { DOMParser } = require('@xmldom/xmldom');
+    const sharp = require('sharp');
+    const Zip = require('jszip');
+
+    // 1. SVG 规范化：<clipPath> 剥离（allowImage=false）、pt 字号转换、CSS4 rgb、内联 tspan 折行与卡片扩高
+    const palette = { bg: '#F8FAFC', surface: '#FFFFFF', ink: '#172B3A', muted: '#4A5F73', primary: '#1E5B9A', accent: '#0F766E' };
+    const rawClipSvg = `<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="720" viewBox="0 0 1280 720">
+        <defs><clipPath id="c1"><rect x="0" y="0" width="1280" height="720"/></clipPath></defs>
+        <rect x="0" y="0" width="1280" height="720" fill="rgb(248 250 252 / 1)" data-pptx-role="background"/>
+        <g id="card" transform="translate(80, 140)" clip-path="url(#c1)" data-pptx-bounds="80 140 360 90">
+            <rect x="0" y="0" width="360" height="90" fill="#FFFFFF" stroke="#CBD5E1" data-pptx-role="decoration"/>
+            <text x="16" y="34" font-size="18pt" fill="#172B3A" opacity="0.65"><tspan font-weight="bold">关键结论：</tspan><tspan>跨区域协同交付周期显著缩短并覆盖全部生产业务核心节点与重点客户</tspan></text>
+        </g>
+    </svg>`;
+    const normSvg = normalizeAuthoringSvg(rawClipSvg, {
+        palette,
+        contract: { page: 2, title: '关键结论', values: [{ text: '关键结论：跨区域协同交付周期显著缩短并覆盖全部生产业务核心节点与重点客户' }] }
+    });
+    assert.doesNotMatch(normSvg, /<clipPath|clip-path=/iu, '大纲纯矢量精排应剥离 clipPath 与 clip-path');
+    assert.doesNotMatch(normSvg, /font-size="18pt"/iu, 'pt 字号应统一换算为 px');
+    assert.match(normSvg, /opacity="1"/u, '低不透明度正文应自动提亮');
+    const normDoc = new DOMParser().parseFromString(normSvg, 'image/svg+xml');
+    const cardRect = Array.from(normDoc.getElementsByTagName('rect')).find(r => r.getAttribute('data-pptx-role') === 'decoration');
+    assert.ok(Number(cardRect.getAttribute('height')) > 90, '折行后装饰卡片高度应自动向下扩展避免文字溢出');
+
+    // allowImage=true 时保留 <image> 与 <clipPath>
+    const imgDoc = new DOMParser().parseFromString(
+        '<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="720"><defs><clipPath id="p"><rect x="0" y="0" width="200" height="200"/></clipPath></defs><image href="a.png" x="0" y="0" width="200" height="200" clip-path="url(#p)"/></svg>',
+        'image/svg+xml'
+    );
+    const modifiedImg = stripUnsupportedInspectableNodes(imgDoc.documentElement, palette, { allowImage: true });
+    assert.equal(modifiedImg, false, 'allowImage=true 且无禁用滤镜/遮罩时不应改写 SVG');
+    assert.equal(imgDoc.getElementsByTagName('image').length, 1);
+    assert.equal(imgDoc.getElementsByTagName('clipPath').length, 1);
+
+    // 2. 多列表格图表校验支持 3 列定位、负数、千分位与自然句中性“的”
+    const tableLines = [
+        { line: 1, text: '| 季度 | 营收(万元) | 净利润(万元) |' },
+        { line: 2, text: '| --- | --- | --- |' },
+        { line: 3, text: '| Q1 | 1,200 | -150 |' },
+        { line: 4, text: '| Q2 | 1,850 | 320 |' },
+        { line: 5, text: '| Q3 | 2,400 | 1,080 |' },
+        { line: 8, text: '- 华东区的净利润为 1,080 万元。' },
+        { line: 9, text: '- 华南区的净利润为 -150 万元。' }
+    ];
+    const chartMaterials = [{ id: 'src_1', lines: tableLines }];
+    const tableChart = confirmedOutlineChart({
+        type: 'column', measure: '净利润', unit: '万元', sourceId: 'src_1',
+        headerQuote: tableLines[0].text,
+        rows: [
+            { label: 'Q1', value: '-150', quote: tableLines[2].text },
+            { label: 'Q2', value: '320', quote: tableLines[3].text },
+            { label: 'Q3', value: '1,080', quote: tableLines[4].text }
+        ]
+    }, chartMaterials);
+    assert.ok(tableChart, '3 列表格含负数与千分位时应正确通过图表核验');
+    assert.deepEqual(tableChart.rows.map(r => r.value), ['-150', '320', '1080']);
+
+    const proseChart = confirmedOutlineChart({
+        type: 'bar', measure: '净利润', unit: '万元', sourceId: 'src_1',
+        rows: [
+            { label: '华东区', value: '1,080', quote: tableLines[5].text },
+            { label: '华南区', value: '-150', quote: tableLines[6].text }
+        ]
+    }, chartMaterials);
+    assert.ok(proseChart, '带列表前缀、中性“的”、负数与千分位的自然句图表引文应通过核验');
+
+    // 3. 终稿包核验：两个相邻文本之间夹着空装饰形状时仍能拼回完整批准文本，未授权新词仍被拦截
+    const makeSlideXml = (shapesXml) => `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+<p:cSld><p:spTree>${shapesXml}</p:spTree></p:cSld></p:sld>`;
+    const textSp = (id, x, y, w, h, str) => `<p:sp><p:nvSpPr><p:cNvPr id="${id}" name="t${id}"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="${x}" y="${y}"/><a:ext cx="${w}" cy="${h}"/></a:xfrm></p:spPr><p:txBody><a:bodyPr/><a:p><a:r><a:rPr sz="2400"/><a:t>${str}</a:t></a:r></a:p></p:txBody></p:sp>`;
+    const emptyDecorSp = (id) => `<p:sp><p:nvSpPr><p:cNvPr id="${id}" name="d${id}"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="100" cy="100"/></a:xfrm></p:spPr></p:sp>`;
+    const zipOk = new Zip();
+    zipOk.file('ppt/presentation.xml', '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><p:sldIdLst><p:sldId id="256" r:id="rId1"/></p:sldIdLst><p:sldSz cx="12192000" cy="6858000"/></p:presentation>');
+    zipOk.file('ppt/_rels/presentation.xml.rels', '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide1.xml"/></Relationships>');
+    zipOk.file('ppt/slides/slide1.xml', makeSlideXml(
+        textSp(1, 500000, 300000, 8000000, 600000, '核心架构说明')
+        + textSp(2, 500000, 1400000, 4000000, 500000, '第一阶段完成基础')
+        + emptyDecorSp(3)
+        + textSp(4, 500000, 2000000, 4000000, 500000, '部署与上线验收')
+    ));
+    zipOk.file('ppt/slides/_rels/slide1.xml.rels', '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/notesSlide" Target="../notesSlides/notesSlide1.xml"/></Relationships>');
+    zipOk.file('ppt/notesSlides/notesSlide1.xml', '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><p:notes xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><p:cSld><p:spTree><p:sp><p:nvSpPr><p:cNvPr id="2" name="Notes"/><p:cNvSpPr/><p:nvPr><p:ph type="body"/></p:nvPr></p:nvSpPr><p:txBody><a:bodyPr/><a:p><a:r><a:t>核心架构说明 讲稿摘要</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:notes>');
+    const pkgPass = await verifyOutlinePackage(await zipOk.generateAsync({ type: 'nodebuffer' }), {
+        title: '核心架构说明',
+        pages: [{ page: 1, id: 'p1', title: '核心架构说明', role: 'content', points: ['第一阶段完成基础部署与上线验收'], speakerNotes: '核心架构说明 讲稿摘要' }]
+    });
+    assert.ok(pkgPass, '空装饰形状间隔相邻拆分文本不应触发 unapprovedText');
+
+    // 4. 终稿渲染检查：非对称封面（浅色顶部横幅+右侧竖栏遮挡 3 个边角，主体深蓝占 60%+）经直方图判定通过深色底色检查
+    const coverPng = await sharp({ create: { width: 1280, height: 720, channels: 3, background: { r: 15, g: 23, b: 42 } } })
+        .composite([
+            { input: await sharp({ create: { width: 1280, height: 80, channels: 3, background: { r: 248, g: 250, b: 252 } } }).png().toBuffer(), left: 0, top: 0 },
+            { input: await sharp({ create: { width: 320, height: 720, channels: 3, background: { r: 248, g: 250, b: 252 } } }).png().toBuffer(), left: 960, top: 0 }
+        ])
+        .png().toBuffer();
+    await assert.doesNotReject(() => reviewRenderedPage(coverPng, 'dark', 1), '3 个边角被浅色装饰遮挡但主体深色占比超 45% 的封面应通过明暗校验');
+});

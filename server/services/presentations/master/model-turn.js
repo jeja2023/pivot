@@ -1,6 +1,7 @@
 'use strict';
 
 const { performance } = require('node:perf_hooks');
+const { setTimeout: delay } = require('node:timers/promises');
 const runtime = require('./runtime');
 const { callModelJson, recordAgentModelUsage, AGENT_MODEL_REQUEST_TIMEOUT_MS } = require('../../agent-model');
 const { normalizeChatError } = require('../../chat-errors');
@@ -121,10 +122,42 @@ async function runModelTurn(user, id, state, model, hooks, deps, progressGuidanc
             turnStartMs = performance.now();
             if (deps.callModel) beforeProviderRequest();
             // 非流式调用使用该选项设置 HTTP 等待时限。PPT 必须等完整 JSON，再校验和执行动作。
-            output = await (deps.callModel || callModelJson)(model, view.messages, { user, signal: hooks.signal, maxTokens: plan.maxTokens,
+            const buildCallOpts = withJsonFormat => ({
+                user, signal: hooks.signal, maxTokens: plan.maxTokens,
                 firstResponseTimeoutMs: AGENT_MODEL_REQUEST_TIMEOUT_MS,
                 temperature: 0.2, usageRef, quotaManaged: true, enableThinking: false, budget: deps.budget, beforeProviderRequest,
-                responseFormat: { type: 'json_object' } });
+                ...(withJsonFormat ? { responseFormat: { type: 'json_object' } } : {})
+            });
+            const callProvider = async () => {
+                const preferJsonFormat = !state.disableJsonResponseFormat;
+                try {
+                    return await (deps.callModel || callModelJson)(model, view.messages, buildCallOpts(preferJsonFormat));
+                } catch (firstErr) {
+                    const st = Number(firstErr?.response?.status || firstErr?.statusCode || firstErr?.status);
+                    const diagnosed = modelFailure(firstErr, AGENT_MODEL_REQUEST_TIMEOUT_MS);
+                    if (preferJsonFormat && (st === 400 || st === 422) && diagnosed.code !== 'PPT_MASTER_UPSTREAM_CONTEXT_LIMIT' && !hooks.signal?.aborted) {
+                        state.disableJsonResponseFormat = true;
+                        return await (deps.callModel || callModelJson)(model, view.messages, buildCallOpts(false));
+                    }
+                    throw firstErr;
+                }
+            };
+            // 真实网络调用遇上游瞬态 429/502/503/504 或连接重置时，短退避最多重试 2 次以提升长任务成功率。
+            const allowTransientRetry = !deps.callModel || deps.retryTransient === true;
+            const isTransientTransport = err => {
+                const st = Number(err?.response?.status || err?.statusCode || err?.status);
+                return [429, 502, 503, 504].includes(st)
+                    || ['ECONNRESET', 'EPIPE', 'ERR_STREAM_PREMATURE_CLOSE'].includes(err?.code);
+            };
+            for (let attempt = 0; ; attempt++) {
+                try {
+                    output = await callProvider();
+                    break;
+                } catch (err) {
+                    if (!allowTransientRetry || attempt >= 2 || hooks.signal?.aborted || !isTransientTransport(err)) throw err;
+                    await delay((attempt + 1) * 1500, undefined, { signal: hooks.signal }).catch(() => { hooks.signal?.throwIfAborted(); });
+                }
+            }
         } catch (error) {
             const timing = turnStartMs === undefined ? null : finishTiming();
             releaseQuota();

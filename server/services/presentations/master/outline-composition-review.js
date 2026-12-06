@@ -49,22 +49,60 @@ function geometrySignature(regions) {
         .map(row => row.join(':')).sort().join('|');
 }
 
+function mergeBoxes(list) {
+    const minX = Math.min(...list.map(b => b.x));
+    const minY = Math.min(...list.map(b => b.y));
+    const maxX = Math.max(...list.map(b => b.x + b.w));
+    const maxY = Math.max(...list.map(b => b.y + b.h));
+    return { x: minX, y: minY, w: maxX - minX, h: maxY - minY };
+}
+
 function describeFinalComposition(tree, page, slideSize, profile, totalPages) {
     const family = compositionFor(page, totalPages);
-    const regions = children(tree, NS.p).flatMap(node => {
+    const topNodes = children(tree, NS.p);
+    const regions = topNodes.flatMap(node => {
         const box = elementBox(node, slideSize);
         const title = containsPoint(node, page.title);
         const pointIndices = page.points.flatMap((point, index) => containsPoint(node, point) ? [index] : []);
         return box && (title || pointIndices.length) ? [{ box, title, pointIndices }] : [];
     });
+    // 若要点因拆排分散在同级相邻文本 <p:sp> 中，通过滑窗合并还原对应的主体区域外包框。
+    const matchedPoints = new Set(regions.flatMap(item => item.pointIndices));
+    if (matchedPoints.size < page.points.length) {
+        const spEntries = topNodes.map(node => ({
+            node,
+            box: node.localName === 'sp' ? elementBox(node, slideSize) : null,
+            txt: node.localName === 'sp' ? compact(text(node)) : ''
+        }));
+        for (let first = 0; first < spEntries.length; first++) {
+            if (!spEntries[first].txt || !spEntries[first].box) continue;
+            let combined = '';
+            const boxes = [];
+            for (let last = first; last < spEntries.length && combined.length < 320; last++) {
+                const entry = spEntries[last];
+                if (entry.node.localName === 'grpSp' || entry.node.localName === 'graphicFrame') break;
+                if (!entry.txt || !entry.box) continue;
+                combined += entry.txt;
+                boxes.push(entry.box);
+                const newlyMatched = page.points.flatMap((pt, idx) => !matchedPoints.has(idx) && combined.includes(compact(pt)) ? [idx] : []);
+                if (newlyMatched.length) {
+                    for (const idx of newlyMatched) matchedPoints.add(idx);
+                    regions.push({ box: mergeBoxes(boxes), title: false, pointIndices: newlyMatched });
+                    first = last;
+                    break;
+                }
+            }
+        }
+    }
     const body = regions.filter(item => item.pointIndices.length > 0);
     const boxes = body.map(item => item.box);
     const leftRight = boxes.some(a => boxes.some(b => b.x - (a.x + a.w) >= -0.025
         && Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y) > 0.02));
+    const minPt = profile ? Number(profile.minimumBodyFontPt || 18) : 15;
     let issue = '';
     if (regions.some(({ box }) => box.x < -0.012 || box.y < -0.012 || box.x + box.w > 1.012 || box.y + box.h > 1.012)) {
         issue = '最终页面的内容对象超出画布';
-    } else if (fontTooSmall(tree, Number(profile?.minimumBodyFontPt || 18), page, totalPages)) {
+    } else if (fontTooSmall(tree, minPt, page, totalPages)) {
         issue = '最终页面的字号低于已确认的正文最小字号';
     } else if (family === 'comparison' && page.points.length > 1 && !leftRight) {
         issue = '对比页缺少在同一视区并列的比较对象';

@@ -78,3 +78,44 @@ test('模型超时与用户取消不会再发起模型请求', async () => {
     const controller = new AbortController();
     await assert.rejects(generate(async () => { controller.abort(); return safe; }, controller.signal), { name: 'AbortError' });
 });
+
+test('自由排版容忍既有低清图告警、1-8px 边缘舍入、多候选与无害回显字段，同时仍拒绝改写内容', async () => {
+    const lowResImage = {
+        id: 'photo', type: 'image', x: 680, y: 455, width: 240, height: 135,
+        assetRef: 'artifact-cas://0123456789abcdef0123456789abcdef', intrinsicWidth: 400, intrinsicHeight: 225, opacity: 1
+    };
+    const imgDeck = normalizePresentation({
+        title: '带低清图页',
+        slides: [{ id: 'page', elements: [text, chart, lowResImage, locked], sourceRefs: ['report'] }],
+        sources: [{ id: 'report', title: '经营报告', locator: '第 2 页', excerpt: '第二季度收入 120 万元' }]
+    });
+    const png1x1 = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
+    const assetResolver = async () => ({ buffer: png1x1, mimeType: 'image/png' });
+
+    // 多候选数组 + 边缘 4px 舍入越界 + 无害只读回显字段（type/locked）+ 移动已有 IMAGE_LOW_RESOLUTION 的图片
+    const tolerantReply = {
+        content: JSON.stringify({
+            variants: [
+                { slide: { elements: [
+                    { id: 'chart', type: 'chart', locked: false, x: 60, y: 185, width: 575, height: 395 },
+                    { id: 'photo', type: 'image', x: 1044, y: 460, width: 240, height: 135 }
+                ] } },
+                { slide: { elements: [{ id: 'chart', x: 70, y: 185, width: 560, height: 390 }] } }
+            ]
+        })
+    };
+    const ok = await generateFreeLayout({
+        canvas: imgDeck, slide: imgDeck.slides[0], assetResolver,
+        invoke: async () => tolerantReply, signal: new AbortController().signal
+    });
+    assert.equal(ok.variants.length, 1, ok.reason);
+    const movedPhoto = ok.variants[0].slide.elements.find(el => el.id === 'photo');
+    assert.equal(movedPhoto.x + movedPhoto.width, 1280, '4px 边缘舍入越界应自动收敛至画布边界');
+
+    // 试图篡改非白名单内容字段（content）仍应被拒绝
+    const badContent = await generate(async () => ({
+        content: JSON.stringify({ variants: [{ slide: { elements: [{ id: 'headline', x: 60, y: 50, width: 1080, height: 110, content: { text: '篡改标题' } }] } }] })
+    }));
+    assert.deepEqual(badContent.variants, []);
+    assert.match(badContent.reason, /非排版字段/);
+});

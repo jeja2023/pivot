@@ -28,7 +28,9 @@ function presentationAiSystemPrompt() {
 
 function templateForAi(body = {}) {
     const supplied = body.template && typeof body.template === 'object' && !Array.isArray(body.template) ? body.template : null;
-    const definition = supplied?.definition && typeof supplied.definition === 'object' ? supplied.definition : null;
+    const definition = supplied?.definition && typeof supplied.definition === 'object'
+        ? supplied.definition
+        : (supplied?.theme && Array.isArray(supplied.layouts) ? supplied : null);
     if (definition?.theme && Array.isArray(definition.layouts) && definition.layouts.length) {
         return {
             id: String(supplied.id || body.templateId || 'business-blue'),
@@ -91,7 +93,7 @@ function buildOutlineMessages(body = {}) {
                 `输出语言：${clamp(body.language || 'zh-CN', 40)}`,
                 `风格：${clamp(body.style || '专业、简洁、可演示', 200)}`,
                 body.instruction ? `修改要求：${clamp(body.instruction, 2000)}` : '',
-                `允许布局：${templateLayoutSummary(template).map(item => item.id).join('、') || 'cover、section、title-content、two-column、three-card、image-focus、chart、table、quote、summary'}`,
+                `允许布局：${templateLayoutSummary(template).map(item => item.id).filter(id => !/image-focus$/iu.test(id)).join('、') || 'cover、section、title-content、two-column、three-card、chart、table、quote、summary'}（未上传受控图片素材时请勿使用 image-focus 布局）`,
                 `数据图表：${body.needsCharts === true ? '需要；仅在材料存在可核实数值时安排图表页' : '按内容需要决定，不得编造数据'}`,
                 `来源引用：${body.retainSourceRefs === false ? '仅保留内部来源关系，不在页面文字中展示来源' : '对重要事实、数字和结论保留来源引用'}；sourceRefs 只能使用本次材料的来源标识：${sourceIds.length ? sourceIds.join('、') : '无（必须为空数组）'}`,
                 body.mustInclude ? `必须包含：${clamp(body.mustInclude, 1000)}` : '',
@@ -263,28 +265,48 @@ function buildLayoutVariantsMessages(body = {}) {
 }
 
 function extractAiJsonObject(content) {
-    const source = String(content || '').replace(/^\uFEFF/, '').trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim();
-    const start = source.indexOf('{');
-    if (start < 0) return '';
-    let depth = 0;
-    let quoted = false;
-    let escaped = false;
-    for (let index = start; index < source.length; index += 1) {
-        const char = source[index];
-        if (quoted) {
-            if (escaped) escaped = false;
-            else if (char === '\\') escaped = true;
-            else if (char === '"') quoted = false;
-            continue;
+    const cleaned = String(content || '')
+        .replace(/^\uFEFF/, '')
+        .replace(/<think>[\s\S]*?<\/think>/giu, '')
+        .trim();
+    const fenced = cleaned.match(/```(?:json)?\s*([\s\S]*?)```/iu);
+    const source = (fenced ? fenced[1] : cleaned.replace(/^```(?:json)?\s*/iu, '').replace(/\s*```$/iu, '')).trim();
+    const objects = [];
+    for (let cursor = 0; cursor < source.length; cursor += 1) {
+        if (source[cursor] !== '{') continue;
+        let depth = 0, quoted = false, escaped = false;
+        let end = -1;
+        for (let index = cursor; index < source.length; index += 1) {
+            const char = source[index];
+            if (quoted) {
+                if (escaped) escaped = false;
+                else if (char === '\\') escaped = true;
+                else if (char === '"') quoted = false;
+                continue;
+            }
+            if (char === '"') { quoted = true; continue; }
+            if (char === '{') depth += 1;
+            if (char === '}') {
+                depth -= 1;
+                if (depth === 0) { end = index; break; }
+            }
         }
-        if (char === '"') { quoted = true; continue; }
-        if (char === '{') depth += 1;
-        if (char === '}') {
-            depth -= 1;
-            if (depth === 0) return source.slice(start, index + 1);
+        if (end >= cursor) {
+            objects.push(source.slice(cursor, end + 1));
+            cursor = end;
+        } else {
+            objects.push(source.slice(cursor));
+            break;
         }
     }
-    return source.slice(start);
+    if (!objects.length) return '';
+    for (let i = objects.length - 1; i >= 0; i -= 1) {
+        try {
+            const parsed = JSON.parse(objects[i]);
+            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return objects[i];
+        } catch (_) { /* 交给 parseAiJsonObject 做控制字符与尾随逗号修复 */ }
+    }
+    return objects[objects.length - 1];
 }
 
 function escapeAiJsonStringControls(source) {
@@ -610,14 +632,85 @@ function parsePresentationProposal(content, { templateId = 'business-blue', temp
     return { ...proposal, presentation: contentObject };
 }
 
+const DESIGN_LAYOUT_ALIASES = {
+    title_content: 'title-content',
+    bullets: 'title-content',
+    bullet: 'title-content',
+    list: 'title-content',
+    two_column: 'two-column',
+    twocolumn: 'two-column',
+    three_card: 'three-card',
+    key_metrics: 'key-metrics',
+    executive_summary: 'executive-summary',
+    risk_actions: 'risk-actions',
+    image_focus: 'image-focus',
+    ending: 'summary',
+    closing: 'summary',
+    toc: 'agenda'
+};
+
+function sanitizeDesignSlide(slide, index, template, sources, warnings) {
+    if (!slide || typeof slide !== 'object' || Array.isArray(slide)) return slide;
+    const next = { ...slide };
+    const sourceIds = new Set((sources || []).map(s => s.id));
+    if (Array.isArray(next.sourceRefs)) {
+        next.sourceRefs = [...new Set(next.sourceRefs.filter(ref => sourceIds.has(ref)))];
+        if (!next.sourceRefs.length && sources.length === 1) next.sourceRefs = [sources[0].id];
+    }
+    const rawLayout = String(next.layout || next.layoutId || (index ? 'content' : 'cover')).trim().toLowerCase().replace(/^design-/, '');
+    const mappedLayout = DESIGN_LAYOUT_ALIASES[rawLayout] || rawLayout.replace(/_/g, '-');
+    const knownLayouts = new Set((template.layouts || []).map(l => String(l.id || '').replace(/^design-/, '')));
+    next.layout = (mappedLayout === 'content' || knownLayouts.has(mappedLayout))
+        ? mappedLayout
+        : (index === 0 ? 'cover' : 'title-content');
+    if (next.diagram && (Array.isArray(next.points) && next.points.length || next.left?.length || next.right?.length)) {
+        const extra = [...(next.points || []), ...(next.left || []), ...(next.right || [])].filter(Boolean).join('\n');
+        next.speakerNotes = [next.speakerNotes, extra].filter(Boolean).join('\n').slice(0, 4000);
+        delete next.points;
+        delete next.left;
+        delete next.right;
+        warnings.push(`第 ${index + 1} 页图示外的额外要点已自动移入演讲备注以保留完整内容。`);
+    }
+    if (next.table && Array.isArray(next.table.columns) && Array.isArray(next.table.rows)) {
+        const colCount = next.table.columns.length;
+        next.table = {
+            ...next.table,
+            columns: next.table.columns.map(c => String(c ?? '')),
+            rows: next.table.rows.map(row => {
+                const arr = Array.isArray(row) ? row.map(cell => String(cell ?? '')) : [];
+                while (arr.length < colCount) arr.push('');
+                return arr.slice(0, colCount);
+            })
+        };
+    }
+    if (next.chart && typeof next.chart === 'object') {
+        const rawType = String(next.chart.type || '').trim().toLowerCase();
+        const chartType = rawType === 'column' ? 'bar' : rawType;
+        const rows = Array.isArray(next.chart.rows) ? next.chart.rows.map(row => {
+            if (!Array.isArray(row)) return row;
+            return row.map((cell, colIdx) => {
+                if (colIdx === 0 || typeof cell !== 'string') return cell;
+                const cleaned = cell.trim();
+                if (/^[+-]?\d{1,3}(?:,\d{3})+(?:\.\d+)?$/u.test(cleaned)) return Number(cleaned.replace(/,/g, ''));
+                if (/^[+-]?\d+(?:\.\d+)?$/u.test(cleaned)) return Number(cleaned);
+                return cell;
+            });
+        }) : next.chart.rows;
+        next.chart = { ...next.chart, type: chartType, rows };
+    }
+    return next;
+}
+
 async function compilePresentationProposal(content, options = {}) {
     const raw = parseAiJsonObject(content, 'AI 返回的演示文稿 JSON 无效。', 'PRESENTATION_AI_JSON_INVALID');
     const template = templateForAi({ templateId: options.templateId, template: options.template });
     if (!Array.isArray(raw.slides) || raw.slides.some(slide => Array.isArray(slide?.elements))) return parsePresentationProposal(content, options);
     if (!template.layouts.some(layout => String(layout.id).startsWith('design-'))) return parsePresentationProposal(content, options);
     const sources = options.sources || [];
-    const compiled = await require('./presentation-design-compiler').compileDesignPlan({ title: raw.title || options.title, slides: raw.slides, productionProfile: options.productionProfile }, template, sources, options);
-    return { ...raw, ...compiled, warnings: [...(Array.isArray(raw.warnings) ? raw.warnings.map(String) : []), ...compiled.warnings] };
+    const prepWarnings = [];
+    const sanitizedSlides = raw.slides.map((slide, idx) => sanitizeDesignSlide(slide, options.outlinePosition ?? idx, template, sources, prepWarnings));
+    const compiled = await require('./presentation-design-compiler').compileDesignPlan({ title: raw.title || options.title, slides: sanitizedSlides, productionProfile: options.productionProfile }, template, sources, options);
+    return { ...raw, ...compiled, warnings: [...(Array.isArray(raw.warnings) ? raw.warnings.map(String) : []), ...prepWarnings, ...compiled.warnings] };
 }
 
 async function compileRewriteProposal(content, options) {

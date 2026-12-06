@@ -24,7 +24,7 @@ function selectImagePage(state, offset = 0, length = getMaxImagesPerMessage()) {
 async function sourceImage(user, id, relative) {
     if (!/^inputs\/[A-Za-z0-9][A-Za-z0-9_.-]*\.(?:png|jpe?g|webp)$/.test(relative || '')) throw runtime.error('模型图片必须来自当前任务的输入快照。');
     const buffer = await runtime.inputBuffer(user, id, relative.slice('inputs/'.length), MAX_IMAGE_UPLOAD_BYTES);
-    const normalized = await sharp(buffer, { animated: false, failOn: 'warning', limitInputPixels: MAX_IMAGE_INPUT_PIXELS })
+    const normalized = await sharp(buffer, { animated: false, failOn: 'error', limitInputPixels: MAX_IMAGE_INPUT_PIXELS })
         .rotate().resize({ width: IMAGE_OUTPUT_SIZE, height: IMAGE_OUTPUT_SIZE, fit: 'inside', withoutEnlargement: true }).jpeg({ quality: 82 }).toBuffer();
     if (normalized.length > MAX_IMAGE_OUTPUT_BYTES) throw runtime.error('模型图片压缩后仍超过输入上限。');
     return 'data:image/jpeg;base64,' + normalized.toString('base64');

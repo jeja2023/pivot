@@ -5,7 +5,7 @@ const crypto = require('crypto');
 const fs = require('fs/promises');
 const { asyncHandler, normalizeLimit } = require('../../http');
 const { createSafeUpload, uploadSecurityMiddleware } = require('../../upload');
-const { extractDocumentText, truncateExtractedText } = require('../../document-text');
+const { extractPresentationMaterial } = require('../../services/presentations/presentation-evidence');
 const { callModelTextWithBudget } = require('../../services/model-text-call');
 const { reportPresentationGatewayFailure } = require('../../services/presentations/presentation-model-error');
 const { queryOne, execute } = require('../../db/client');
@@ -198,13 +198,14 @@ async function inspectAiIdempotencyRow(row, context) {
         if (cached) return { ...context, cached };
         throw aiIdempotencyError('已完成的 AI 请求结果损坏，请使用新的 Idempotency-Key 重试。', 'PRESENTATION_AI_RESULT_INVALID');
     }
-    if (row.status === 'processing') {
+    const staleProcessing = row.status === 'processing' && row.updated_at && (Date.now() - new Date(row.updated_at).getTime() > 10 * 60 * 1000);
+    if (row.status === 'processing' && !staleProcessing) {
         throw aiIdempotencyError('相同 AI 请求正在处理中，请稍后重试。', 'PRESENTATION_AI_REQUEST_IN_PROGRESS');
     }
     const reclaimed = await queryOne(`
         UPDATE presentation_ai_requests
         SET status = 'processing', response_json = '', error_code = '', updated_at = NOW()
-        WHERE tenant_id = ? AND user_id = ? AND idempotency_key = ? AND request_digest = ? AND status = 'failed'
+        WHERE tenant_id = ? AND user_id = ? AND idempotency_key = ? AND request_digest = ? AND (status = 'failed' OR (status = 'processing' AND updated_at < NOW() - INTERVAL '10 minutes'))
         RETURNING id
     `, [context.tenantId, context.userId, context.key, context.digest]);
     if (reclaimed) return { ...context, cached: null };
@@ -380,10 +381,10 @@ function createPresentationsRouter({ authMiddleware, logAction, uploadLimiter, u
     router.post('/apps/presentations/materials/extract', authMiddleware, uploadLimiter, upload.single('file'), asyncHandler(async (req, res) => {
         try {
             if (!req.file?.path) return res.status(400).json({ error: '请选择需要转换的材料文件。' });
-            const text = truncateExtractedText(await extractDocumentText(req.file.path, req.file.mimetype, req.file.originalname, { maxChars: MAX_MATERIAL_TEXT }), MAX_MATERIAL_TEXT);
+            const { text, truncated } = await extractPresentationMaterial(req.file, { maxChars: MAX_MATERIAL_TEXT });
             if (!text.trim()) return res.status(422).json({ error: '未能从材料中提取可用文本，请检查文件内容或先进行 OCR。', code: 'PRESENTATION_MATERIAL_EMPTY' });
             writeLog(req, '提取PPT材料', `文件: ${String(req.file.originalname || '').slice(0, 120)}`);
-            return res.json({ material: { id: `source_${Date.now()}`, title: String(req.file.originalname || '材料').slice(0, 240), type: '文件材料', locator: `文件 ${String(req.file.originalname || '材料').slice(0, 240)}`, text, truncated: text.length >= MAX_MATERIAL_TEXT } });
+            return res.json({ material: { id: `source_${Date.now()}`, title: String(req.file.originalname || '材料').slice(0, 240), type: '文件材料', locator: `文件 ${String(req.file.originalname || '材料').slice(0, 240)}`, text, truncated } });
         } finally {
             await removeUpload(req.file);
         }
@@ -494,7 +495,8 @@ function createPresentationsRouter({ authMiddleware, logAction, uploadLimiter, u
             || existingTitles.some(title => typeof title !== 'string' || title.length > 180))) {
             return res.status(400).json({ error: '已生成的页面标题列表无效，请修订大纲后重试。', code: 'PRESENTATION_OUTLINE_INVALID' });
         }
-        const outlineTokens = body.guidedOutline === true ? 6500 : 2600;
+        const requestedPages = Math.min(30, Math.max(1, Number(body.pages) || 10));
+        const outlineTokens = body.guidedOutline === true ? 6500 : Math.min(8000, Math.max(3200, requestedPages * 300));
         return runAiRequest(req, res, body, null, { source: 'presentation_outline', auditAction: 'PPT AI生成大纲', maxTokens: outlineTokens,
             generate: async (model, call) => {
                 const build = materials => buildOutlineMessages({ ...body, materials });
@@ -503,8 +505,13 @@ function createPresentationsRouter({ authMiddleware, logAction, uploadLimiter, u
                 const parse = () => filterOutlineSourceRefs(parsePresentationProposal(requireCompleteModelReply(result).content, { title: body.topic, templateId: body.templateId,
                     template: body.template, aspectRatio: body.aspectRatio, language: body.language }), body.materials);
                 try { outline = parse(); } catch (error) {
-                    if (!isPresentationAiJsonError(error)) throw error;
-                    result = await call(buildAiJsonRepairMessages(result.content), { sourceSuffix: '_json_repair' });
+                    if (!isPresentationAiJsonError(error) && error.code !== 'PRESENTATION_AI_OUTPUT_TRUNCATED') throw error;
+                    result = await call(
+                        error.code === 'PRESENTATION_AI_OUTPUT_TRUNCATED'
+                            ? [...build(prepared.materials), { role: 'user', content: '上一份大纲输出达到长度上限被截断。请精简每页要点表述并确保返回完整闭合的 JSON 对象。' }]
+                            : buildAiJsonRepairMessages(result.content),
+                        { sourceSuffix: error.code === 'PRESENTATION_AI_OUTPUT_TRUNCATED' ? '_truncate_retry' : '_json_repair', maxTokens: Math.min(8192, outlineTokens + 1500) }
+                    );
                     outline = parse();
                 }
                 confirmedRoster(outline);

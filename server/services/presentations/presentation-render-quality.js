@@ -24,7 +24,7 @@ async function runRenderedPresentationQuality(input, { assetResolver, signal, me
                 if (metrics.lines(proxy).length * element.style.fontSize * 1.3 + 12 > node.height + 2) renderIssues.push({ ...makeIssue('blocking', 'DIAGRAM_TEXT_OVERFLOW', slide.id, `图示节点“${node.label}”的文字放不下。`, '扩大图示区域、简化节点标注并将详细说明保留到讲稿，或拆为多页。'), elementId: element.id, nodeId: node.id });
             }
         }
-        if (measureAllText || String(slide.layoutId).startsWith('design-')) for (const element of slide.elements.filter(element => element.type === 'text' && element.visible)) {
+        if (measureAllText || String(slide.layoutId).startsWith('design-')) for (const element of slide.elements.filter(element => element.type === 'text' && element.visible && !element.locked)) {
             const height = metrics.lines(element).length * element.style.fontSize * element.style.lineHeight + element.style.padding * 2;
             if (height > element.height + 2) renderIssues.push({ ...makeIssue('blocking', 'MEASURED_TEXT_OVERFLOW', slide.id, '实际字体测量发现文字放不下。', '请调整布局、拆页或将详细内容放入讲稿，不要继续缩小正文。'), elementId: element.id });
         }

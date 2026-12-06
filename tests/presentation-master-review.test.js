@@ -987,3 +987,57 @@ test('清单确认与分批提交兼容缺省阶段、缺省 values、字符串�
     assert.equal(batchTurn.requestInput.plan.project, 'report');
     assert.deepEqual(batchTurn.requestInput.plan.pages[0].values, []);
 });
+
+test('P0-P2 技术专词/冒号标题免误报、Markdown 表格与千分位/亿引文等价及预检 400 降级', async () => {
+    const { quantitativeClauses } = require('../server/services/presentations/master/title-evidence');
+    const { matchesDisplayedValue, patchCitationDraft } = require('../server/services/presentations/master/citation-repair');
+    const { sendCompatibilityProbe } = require('../server/services/presentations/master/model-preflight');
+
+    // 1. 技术标识符、序号与成语不再被误判为需要引文的统计数值
+    for (const safeTitle of ['5G 与 IPv6 双栈演进', '工业4.0 下的 K8s 与 Qwen3 架构', '第一季度一次性统一治理', '第2阶段推进路线']) {
+        assert.deepEqual(quantitativeClauses(safeTitle), [], `技术/序号标题不应要求数值引文: ${safeTitle}`);
+    }
+    assert.ok(quantitativeClauses('年度营收突破 120 万元').length > 0, '真实统计数值标题仍须核证');
+    const clauses = quantitativeClauses('性能对比：响应耗时降低 35%');
+    assert.deepEqual(clauses, ['响应耗时降低 35%'], '纯定性冒号前缀不应强绑到后续数值分句');
+
+    // 2. Markdown 表格竖线、千分位/尾零与亿/亿元等价匹配
+    assert.equal(matchesDisplayedValue('| 指标 | 营收 | 增长 |\n| --- | --- | --- |\n| 本年 | 1,200.0 亿元 | 15.0% |', '1200亿'), true);
+    assert.equal(matchesDisplayedValue('| 指标 | 12 | 34 |', '1234'), false, '表格相邻单元格数字不可跨列拼接为 1234');
+
+    // patchCitationDraft 容忍无害回显字段与数字类型 correctedNumber
+    const draft = {
+        plan: { project: 'report', summary: '概览', pages: [{ title: '业绩', values: [{ text: '收入 100 万元', chart: { series: '收入', category: '本期', number: '100' } }] }] }
+    };
+    const issue = { page: 1, item: 1, title: '业绩', text: '收入 100 万元' };
+    const { citationId } = require('../server/services/presentations/master/citation-repair');
+    const patched = patchCitationDraft({ request: {}, citationDraft: draft, citationRepair: [issue] }, [{
+        id: citationId(issue), path: 'inputs/a.md', quote: '实际收入 120 万元', correctedText: '收入 120 万元',
+        correctedNumber: 120, location: '第1页', title: '业绩', reason: '按原文修正'
+    }]);
+    assert.equal(patched.edits.length, 1);
+    assert.equal(patched.draft.plan.pages[0].values[0].text, '收入 120 万元');
+    assert.equal(patched.draft.plan.pages[0].values[0].chart.number, '120');
+
+    // 3. 预检支持 400/422 回退去掉 responseFormat，以及语义蓝色判定
+    let preflightCalls = 0;
+    await sendCompatibilityProbe(
+        { id: 1 },
+        { id: 'preflight-400-test', name: 'test-model', context_window_tokens: 128000, max_tokens: 8192 },
+        true,
+        {
+            reserveQuota: async () => () => {},
+            recordUsage: async () => {},
+            callModel: async (_model, _messages, opts) => {
+                preflightCalls += 1;
+                if (preflightCalls === 1) {
+                    assert.ok(opts.responseFormat);
+                    throw Object.assign(new Error('unsupported response_format'), { status: 400 });
+                }
+                assert.equal(opts.responseFormat, undefined);
+                return JSON.stringify({ result: 'PPT_MASTER_PREFLIGHT_V1', color: 'deep blue' });
+            }
+        }
+    );
+    assert.equal(preflightCalls, 2);
+});

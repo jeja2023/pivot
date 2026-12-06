@@ -7,6 +7,7 @@ const service = require('../presentation-service');
 const { isAdmin } = require('../../../permissions');
 const { getRunnableModelForUserAsync, getModelDailyUsageAsync } = require('../../models');
 const { callModelTextWithBudget } = require('../../model-text-call');
+const { requireCompleteModelReply } = require('../presentation-ai');
 const { computePresentationDigest, presentationError } = require('../presentation-schema');
 const planner = require('./plan');
 const executions = new Map();
@@ -42,8 +43,9 @@ async function run(user, presentationId, id, deps = {}) {
         const document = await accessible(user, presentationId);
         if (computePresentationDigest(document.content) !== request.contentDigest || Number(document.version) !== request.baseVersion) throw presentationError('文稿已修改，请基于最新内容重新生成方案。', 409, 'PRESENTATION_STORY_STALE');
         const model = await modelFor(user, request.modelId);
-        const response = await (deps.callModel || callModelTextWithBudget)({ modelCfg: model, user, messages: planner.messages(document, request.scope, request.slideId, request.instruction), source: 'presentation_storyline', maxTokens: 12000, maxOutputTokensCap: 12000, timeout: 120000, signal });
+        const response = await (deps.callModel || callModelTextWithBudget)({ modelCfg: model, user, messages: planner.messages(document, request.scope, request.slideId, request.instruction), source: 'presentation_storyline', maxTokens: 12000, maxOutputTokensCap: 12000, timeout: 120000, jsonObject: true, signal });
         signal.throwIfAborted();
+        requireCompleteModelReply(response);
         const latest = await accessible(user, presentationId);
         if (computePresentationDigest(latest.content) !== request.contentDigest || Number(latest.version) !== request.baseVersion) throw presentationError('生成期间文稿已修改，旧方案不再可用。', 409, 'PRESENTATION_STORY_STALE');
         const result = planner.prepare(response.content, document, request.scope, request.slideId);

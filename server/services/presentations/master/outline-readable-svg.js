@@ -111,7 +111,8 @@ async function assertReadableOutlineSvg(svg, { chart = false, page, profile, pal
     if (page) {
         for (const node of ink) {
             const value = node.textContent;
-            const label = isStructuralSlideToken(value, { page: page.page, totalPages }) || page.extraText?.includes(value);
+            const trimmedValue = value.trim();
+            const label = isStructuralSlideToken(trimmedValue, { page: page.page, totalPages }) || page.extraText?.includes(trimmedValue);
             const minimum = label ? 14 : Math.max(minimumBodyPx(profile),
                 value.replace(/\s+/gu, '') === page.title.replace(/\s+/gu, '') ? 28 : 20);
             if ([node, ...Array.from(node.getElementsByTagName('tspan')).filter(visibleText)]
@@ -133,7 +134,7 @@ async function assertReadableOutlineSvg(svg, { chart = false, page, profile, pal
     }
     const low = new Uint16Array(40 * 23), cores = new Uint16Array(low.length);
     for (let n = 0; n < 1280 * 720; n++) {
-        if (glyphs[n * 4 + 3] < 249) continue;
+        if (glyphs[n * 4 + 3] < 253) continue;
         const cell = Math.floor((n % 1280) / 32) + Math.floor(n / (1280 * 32)) * 40;
         cores[cell]++;
         const a = luminance(rendered, n * 3), b = luminance(underlay, n * 3);

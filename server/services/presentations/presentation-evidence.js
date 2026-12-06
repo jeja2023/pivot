@@ -5,6 +5,7 @@
  * 既能在后续改写和核验中恢复事实上下文，也不会把整份上传报告复制到文稿 IR。
  */
 const crypto = require('crypto');
+const { extractDocumentText, truncateExtractedText } = require('../../document-text');
 
 const MAX_MATERIALS = 20;
 const MAX_MATERIAL_TEXT_CHARS = 120000;
@@ -96,9 +97,17 @@ function normalizeEvidenceSlices(input, sourceDigest) {
     });
 }
 
+async function extractPresentationMaterial(file, { maxChars = MAX_MATERIAL_TEXT_CHARS } = {}) {
+    const extracted = await extractDocumentText(file.path, file.mimetype, file.originalname, { maxChars: maxChars + 1 });
+    const truncated = extracted.length > maxChars;
+    const text = truncateExtractedText(extracted, maxChars);
+    return { text, truncated };
+}
+
 module.exports = {
     MAX_MATERIAL_TEXT_CHARS,
     MAX_SOURCE_EXCERPT_CHARS,
+    extractPresentationMaterial,
     materialToPresentationSource,
     bindPresentationEvidence,
     normalizeEvidenceSlices,

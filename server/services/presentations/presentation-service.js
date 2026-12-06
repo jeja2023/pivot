@@ -371,8 +371,10 @@ async function createPresentation(user, body = {}, { generation = null } = {}) {
         : blankCanvas ? blankCanvasPresentation({ presentationId: clientId, title, template, aspectRatio: body.aspectRatio || template.aspectRatio })
             : defaultPresentation({ presentationId: clientId, title, template, aspectRatio: body.aspectRatio || template.aspectRatio });
     if (!blankCanvas) {
-        content = applyTemplateLayoutLayers(content, template, { reflow: true });
-        content = applyTemplateBrandControls(content, template);
+        const tonedTemplate = require('./presentation-editorial-templates').adaptEditorialTemplateForTone(template, content.metadata?.productionProfile?.colorTone);
+        const alreadyCompiled = content.metadata?.designSkillVersion === '2.0.0' && Boolean(body.content);
+        content = applyTemplateLayoutLayers(content, tonedTemplate, { reflow: !alreadyCompiled });
+        content = applyTemplateBrandControls(content, tonedTemplate);
         content = await require('./presentation-text-metrics').fitDesignPresentation(content);
     }
     content = attachApprovedOutline(content, body.planApproval || body.plan_approval, user);
@@ -452,9 +454,10 @@ async function savePresentationContent(user, clientId, body = {}, options = {}) 
         content = normalizePresentation({ ...content, metadata });
     }
     if (!preserveBlankCanvas) {
-        content = applyTemplateLayoutLayers(content, activeTemplate, { reflow: Boolean(options.generation) || templateApplyMode === 'reflow',
+        const tonedActive = require('./presentation-editorial-templates').adaptEditorialTemplateForTone(activeTemplate, content.metadata?.productionProfile?.colorTone);
+        content = applyTemplateLayoutLayers(content, tonedActive, { reflow: Boolean(options.generation) || templateApplyMode === 'reflow',
             recolor: templateApplyMode === 'theme' || templateChanged });
-        content = applyTemplateBrandControls(content, activeTemplate);
+        content = applyTemplateBrandControls(content, tonedActive);
         if (options.generation || templateApplyMode === 'reflow') content = await require('./presentation-text-metrics').fitDesignPresentation(content);
     }
     if (options.generation) {

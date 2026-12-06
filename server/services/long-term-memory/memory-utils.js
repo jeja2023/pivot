@@ -60,11 +60,39 @@ const SENSITIVE_PATTERNS = [
     /\b(?:api[_-]?key|secret|token|password|passwd|pwd|密钥|密码|口令|令牌)\b\s*[:：=]/i,
     /\bsk-[A-Za-z0-9_-]{16,}\b/,
     /\bAKIA[0-9A-Z]{16}\b/,
-    /\b(?:\d[ -]*?){13,19}\b/,
-    /\b\d{15}|\d{17}[\dXx]\b/,
+    /\b(?:\d{15}|\d{17}[\dXx])\b/,
     /\b1[3-9]\d{9}\b/,
     /-----BEGIN [A-Z ]*PRIVATE KEY-----/
 ];
+
+function passesLuhn(digits) {
+    let sum = 0;
+    let shouldDouble = false;
+    for (let i = digits.length - 1; i >= 0; i -= 1) {
+        let d = digits.charCodeAt(i) - 48;
+        if (d < 0 || d > 9) return false;
+        if (shouldDouble) {
+            d *= 2;
+            if (d > 9) d -= 9;
+        }
+        sum += d;
+        shouldDouble = !shouldDouble;
+    }
+    return sum % 10 === 0;
+}
+
+// 过滤诸如 "2021-2022-2023-2024" 等年份或日期序列误报，仅匹配符合银行卡号位长与 Luhn 校验的序列。
+function hasLikelyBankCardNumber(text) {
+    const matches = String(text || '').match(/\b\d(?:[ -]?\d){12,18}\b/g);
+    if (!matches) return false;
+    for (const raw of matches) {
+        if (/^(?:19|20)\d{2}(?:[ -]+(?:19|20)\d{2}){2,}$/.test(raw.trim())) continue;
+        if (/^(?:19|20)\d{2}-\d{2}-\d{2}\s*-\s*(?:19|20)\d{2}-\d{2}-\d{2}$/.test(raw.trim())) continue;
+        const digits = raw.replace(/[ -]/g, '');
+        if (digits.length >= 13 && digits.length <= 19 && passesLuhn(digits)) return true;
+    }
+    return false;
+}
 
 // 长期记忆会被重放到后续提示中；即使不含凭据，指令型内容也不得持久化。
 const UNSAFE_MEMORY_INSTRUCTION_PATTERNS = [
@@ -142,7 +170,7 @@ function parseJsonArray(value) {
 
 function hasSensitiveContent(text) {
     const value = String(text || '');
-    return SENSITIVE_PATTERNS.some(pattern => pattern.test(value));
+    return SENSITIVE_PATTERNS.some(pattern => pattern.test(value)) || hasLikelyBankCardNumber(value);
 }
 
 function hasUnsafeMemoryInstruction(text) {

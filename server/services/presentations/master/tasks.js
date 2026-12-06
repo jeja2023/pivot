@@ -261,7 +261,7 @@ async function run(id, user, deps = {}) {
             }
         };
         let result, prepared;
-        for (let finalPass = 0; finalPass < 2; finalPass++) {
+        for (let finalPass = 0; finalPass < 4; finalPass++) {
             result = state.deliveryReceipt ? { receipt: state.deliveryReceipt }
                 : await (deps.drive || (state.request.outlinePlan ? driveOutline : drive))(user, id, state, { signal, ensureCurrent, checkpoint, captureProgress }, deps.driverDeps || {});
             await ensureCurrent();
@@ -285,17 +285,21 @@ async function run(id, user, deps = {}) {
                 break;
             } catch (reviewErr) {
                 const autoRepairs = Number(state.outlineProduction?.finalAutoRepairs || 0);
+                const repairedPages = Array.isArray(state.outlineProduction?.finalAutoRepairedPages)
+                    ? state.outlineProduction.finalAutoRepairedPages : [];
                 const targetPage = reviewErr.code === 'PPT_MASTER_OUTLINE_FINAL_REVIEW_REQUIRED' && reviewErr.pageNumber > 0
                     ? state?.outlineProduction?.pages?.[reviewErr.pageNumber - 1] : null;
-                if (finalPass === 0 && state.request.outlinePlan && targetPage && autoRepairs < 1) {
+                if (finalPass < 3 && state.request.outlinePlan && targetPage && autoRepairs < 3 && !repairedPages.includes(reviewErr.pageNumber)) {
                     const cap = state.outlineProduction?.aiWindow ? 8 : 6;
                     if (targetPage.attempts < cap) {
                         state.outlineProduction.finalAutoRepairs = autoRepairs + 1;
+                        state.outlineProduction.finalAutoRepairedPages = [...repairedPages, reviewErr.pageNumber];
                         targetPage.status = 'pending';
                         targetPage.retryUntil = Math.min(cap, Math.max(targetPage.retryUntil, targetPage.attempts + 2));
-                        targetPage.failures.push({ code: reviewErr.code, message: reviewErr.message });
+                        targetPage.failures.push({ code: reviewErr.code, message: reviewErr.message, digest: targetPage.sourceDigest });
                         targetPage.qualityFeedback = reviewErr.message;
                         delete state.deliveryReceipt;
+                        delete state.deliveryRetryAttempted;
                         await checkpoint(state, { phase: 'authoring', message: `第 ${reviewErr.pageNumber} 页终稿视觉复核未通过，正在自动重排修复。` });
                         continue;
                     }
@@ -548,6 +552,9 @@ async function resume(user, id, input = {}) {
     } else if (paused && changedModel) resetCitationRepair(state);
     const stalled = ['PPT_MASTER_NO_PROGRESS', 'PPT_MASTER_AUTHORING_READ_LIMIT'].includes(row.error_code);
     if (stalled || row.error_code === 'PPT_MASTER_PHASE_LIMIT' || workflow && workflow.calls >= workflow.limit) delete state.workflowProgress;
+    else if (state.workflowProgress && workflow && workflow.calls > Math.max(0, workflow.limit - 4)) {
+        state.workflowProgress.calls = Math.max(0, workflow.limit - 4);
+    }
     delete state.firstPageInspectionRounds;
     if (state.projectPreparation) delete state.projectPreparation.recoveryRounds;
     if (stalled || state.inspectionRepairPending) delete state.focusModelHistory;

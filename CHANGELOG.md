@@ -1,3 +1,14 @@
+## [v0.7.223] - 2026-12-06
+
+### PPT 全链路成功率加固与容错优化
+
+- 强化 PPT Master 大纲精排与终稿核验：终稿文本核验跳过空装饰形状与连接线并动态计算拼接上限，拆分正文滑窗合并、统一 15pt/20px 默认正文阈值，终稿渲染总图上限按页数弹性放宽（32MB–160MB）并引入直方图辅助明暗判定兼容非对称封面；修复 `keynote`/`showcase` 保底构图碰撞并增加多栏/紧凑字号变体与独立 `fallbackAttempts` 计数，终稿自动修页扩展至每页 1 次、整稿最多 3 次，同时补齐 `planVisualSystem` 与首张瞬态重试、含逗号缺失分句改写及多列表格负数/千分位图表核验。
+- 完善 AI SVG 规范化与 Master 自主制作执行器：大纲精排自动剥离 `<clipPath>`/`clip-path`/`mask` 与动画标签、支持 `pt -> px` 转换、CSS4 `rgb()`、多边形/路径背景检测、内联 `<tspan>` 折行与卡片自动扩高；`driver.js` 写入 SVG 时以 `allowImage: true` 保留 `<image>` 与 `<clipPath>` 且避免无改写时破坏 `confirmedWrite` 哈希；`model-turn.js` 与 `model-preflight.js` 补齐 HTTP 400/422 去掉 `responseFormat` 回退与瞬态 429/502/503/504 退避重试；`title-evidence.js` 与 `citation-repair.js` 扩充技术专词/序号/成语白名单、支持 Markdown 表格竖线清理（防跨列拼接）、千分位/尾零与 `亿↔亿元` 等价匹配。
+- 优化标准 PPT 工作台全链路容错：`presentation-ai.js` 解析 JSON 自动剥离 `<think>` 思考块并修复 `templateForAi` 直接传入模板对象时误回退问题，支持布局/图表别名、超 8 条要点自动拆页及图表/表格页溢出要点转入备注，无图片素材时自动排除 `image-focus` 布局；路由层清理超 10 分钟僵死幂等键、动态扩充大纲输出预算并自动重试截断。
+- 改进自由排版、故事线、视觉复核、静态校验与导出核验：自由排版容忍既有低清图/低对比告警与 1–8px 边缘舍入；故事线识别本页表格/图表数值与行首编号并跳过未改动的已批准页；视觉复核兼容思考块、`severity` 别名与页级 `elementId` 并支持单页解析重试；`memory-utils.js` 修复身份证分组正则并为银行卡号加入 Luhn 与年份序列过滤，`presentation-validation.js` 消除 `【核心结论】` 与 `[1]` 占位符误报，导出来源页脚升至 `12px` 并透出具体核验失败原因。
+
+无需数据库迁移。32 个 PPT 单元测试套件共 294 项非 PG 用例（含真实 `svg_quality_checker.py`）、ESLint 及全部开发规范与架构治理门禁通过；PG 集成测试、浏览器 E2E 及生产大模型/独立执行器端到端待 CI 与上线复验。详见 [v0.7.223 发布说明](docs/releases/v0.7.223-PPT全链路成功率加固与容错优化.md)。
+
 ## [v0.7.222] - 2026-12-06
 
 ### PPT 制作容错、SVG 精排与构图核验优化

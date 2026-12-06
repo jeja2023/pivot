@@ -88,7 +88,7 @@ function preparePresentationForExport(content, options = {}) {
             const width = targetSize.width; const height = targetSize.height;
             const slideBg = slide.background?.fill || next.theme?.colors?.background || '#FFFFFF';
             const footerColor = readableTextColor(slideBg, '#475569');
-            slide.elements.push({ id: 'pivotExport_sources', type: 'text', x: 48, y: height - 30, width: width - 96, height: 20, rotation: 0, zIndex: 999, locked: true, visible: true, sourceRefs: refs, content: { text: '来源：' + refs.map(ref => sourceTitle.get(ref)).join('；') }, style: { fontFamily: 'Microsoft YaHei', fontSize: 11, fontWeight: 400, color: footerColor, align: 'left', verticalAlign: 'middle', lineHeight: 1.1, italic: false, underline: false, bullet: false, padding: 0 } });
+            slide.elements.push({ id: 'pivotExport_sources', type: 'text', x: 48, y: height - 32, width: width - 96, height: 24, rotation: 0, zIndex: 999, locked: true, visible: true, sourceRefs: refs, content: { text: '来源：' + refs.map(ref => sourceTitle.get(ref)).join('；') }, style: { fontFamily: 'Microsoft YaHei', fontSize: 12, fontWeight: 400, color: footerColor, align: 'left', verticalAlign: 'middle', lineHeight: 1.15, italic: false, underline: false, bullet: false, padding: 0 } });
         });
     }
     return normalizePresentation(next);
@@ -139,7 +139,11 @@ function createExportService(deps) {
         const assets = await resolvePresentationAssets(user, exportContent, { presentationId: current.id });
         const rendered = await renderPresentation(exportContent, normalizedFormat, { ...normalizedOptions, assetResolver: async ref => assets.get(ref) || null });
         const exportChecks = normalizedFormat === 'pptx' ? await require('./presentation-export-verification').verifyPptxExport(rendered.buffer, exportContent, { ...normalizedOptions, signal: taskContext.signal }) : null;
-        if (exportChecks?.status === 'blocked') throw publicError('PPTX 导出内容未通过完整性核验，请查看源稿后重试。', 422, 'PRESENTATION_EXPORT_CONTENT_INVALID');
+        if (exportChecks?.status === 'blocked') {
+            const firstIssue = (exportChecks.issues || []).find(item => item?.message)?.message;
+            const detail = firstIssue ? `（${firstIssue}）` : '';
+            throw publicError(`PPTX 导出内容未通过完整性核验${detail}，请查看源稿后重试。`, 422, 'PRESENTATION_EXPORT_CONTENT_INVALID');
+        }
         taskContext.signal?.throwIfAborted();
         const output = await putBuffer({ buffer: rendered.buffer, mimeType: rendered.mimeType, tenantId: tenant.tenantId, ownerUserId: user.id, kind: `presentation_${normalizedFormat}` });
         const runId = taskContext.runId || `standalone-artifact:${artifact.id}`;

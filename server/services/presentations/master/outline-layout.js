@@ -73,40 +73,49 @@ function composition(page, design, variant) {
         if (page.points.length >= 2 && page.points.length <= (variant === 0 ? 4 : 3)) {
             return { kind: 'sequence', titleX: 128, titleY: 64, titleWidth: 1024, titleSize: 44, x: 76, width: 1128, keynote: false };
         }
-        return { kind: 'steps', titleX: 128, titleY: 64, titleWidth: 1024, titleSize: variant ? 40 : 44, x: 156, width: 1030, keynote: false };
+        return {
+            kind: page.points.length >= 5 || variant >= 1 ? 'grid' : 'steps',
+            titleX: 128, titleY: 64, titleWidth: 1024, titleSize: variant ? 36 : 44, x: 156, width: 1030, keynote: false
+        };
     }
     if (role === 'grid' && page.points.length >= 2) {
         const useHorizontal = page.points.length <= 3 && variant === 0;
-        return { kind: useHorizontal ? 'sequence' : 'grid', titleX: 68, titleY: 46, titleWidth: 1144, titleSize: variant ? 40 : 44, x: 68, width: 1144, keynote: false };
+        return { kind: useHorizontal ? 'sequence' : 'grid', titleX: 68, titleY: 46, titleWidth: 1144, titleSize: variant ? 36 : 44, x: 68, width: 1144, keynote: false };
     }
     if (role === 'toc') {
-        return { kind: 'linear', titleX: 92, titleY: 54, titleWidth: 1094, titleSize: variant ? 40 : 44, x: 184, width: 1002, keynote: false };
+        const multiCol = page.points.length >= 6 || (variant >= 1 && page.points.length >= 4);
+        return { kind: multiCol ? 'grid' : 'linear', titleX: 92, titleY: 54, titleWidth: 1094, titleSize: variant ? 36 : 44, x: 184, width: 1002, keynote: false };
     }
     if (role === 'section') {
         if (variant === 0 && page.points.length >= 1 && page.points.length <= 4) {
             return { kind: 'split', titleX: 96, titleY: 220, titleWidth: 425, titleSize: 48, x: 575, width: 609, keynote };
         }
-        return { kind: 'statement', titleX: 124, titleY: 112, titleWidth: 970, titleSize: variant ? 48 : 56, x: 124, width: 970, keynote };
+        return { kind: 'statement', titleX: 124, titleY: 112, titleWidth: 970, titleSize: variant ? 44 : 56, x: 124, width: 970, keynote };
     }
     if (role === 'ending' || role === 'cover' && design.totalPages && !['narrative', 'showcase'].includes(mode)) {
-        return { kind: 'statement', titleX: 124, titleY: role === 'ending' ? 204 : 144, titleWidth: 970, titleSize: 56,
+        return { kind: 'statement', titleX: 124, titleY: role === 'ending' ? 204 : 144, titleWidth: 970, titleSize: variant ? 44 : 56,
             x: 124, width: 970, keynote };
     }
-    if (variant < 2 && opening && sparse && ['narrative', 'showcase'].includes(mode)) {
-        return { kind: 'statement', titleX: 124, titleY: 171, titleWidth: 970, titleSize: 56, x: 124, width: 970, keynote };
+    if (variant < 2 && opening && (sparse || role === 'cover') && ['narrative', 'showcase'].includes(mode)) {
+        return { kind: 'statement', titleX: 124, titleY: 171, titleWidth: 970, titleSize: variant ? 44 : 56, x: 124, width: 970, keynote };
     }
     if (variant === 0 && page.points.length && page.points.length <= 4 && (role === 'statement' || keynote || mode === 'showcase')) {
+        // 区分 statement 与 narrative/showcase 下的 content 分栏位置，避免同稿跨用途构图碰撞。
+        if (role !== 'statement') {
+            return { kind: 'split', titleX: 84, titleY: 96, titleWidth: 420, titleSize: 44, x: 536, width: 656, keynote };
+        }
         return { kind: 'split', titleX: 96, titleY: 155, titleWidth: 425, titleSize: 48, x: 575, width: 609, keynote };
     }
     const comparison = /compar|column|two|对比|双栏/iu.test(hint);
-    const columns = variant === 0 && (comparison && page.points.length >= 2
-        || page.points.length >= 3 && (/card|卡片/iu.test(hint) || Boolean(mode) && page.points.length >= 4));
+    const columns = (variant === 0 && (comparison && page.points.length >= 2
+        || page.points.length >= 3 && (/card|卡片/iu.test(hint) || Boolean(mode) && page.points.length >= 4)))
+        || (variant >= 1 && page.points.length >= 5);
     return {
         kind: columns ? 'grid' : mode === 'instructional' ? 'steps' : 'linear',
         titleX: 92,
         titleY: 54,
         titleWidth: 1094,
-        titleSize: variant ? 42 : 44,
+        titleSize: variant >= 2 ? 36 : variant ? 40 : 44,
         x: columns ? 124 : 92,
         width: columns ? 1032 : 1094,
         keynote
@@ -214,11 +223,12 @@ async function createPageRenderer(design) {
         const { titleX, titleY, titleWidth, x, width, keynote } = layout;
         const fontAtLeast = value => Object.values(DECLARED_TYPOGRAPHY).find(size => size >= value);
         const minimum = minimumBodyPx(design.productionProfile);
-        const titleSize = fontAtLeast(Math.max(layout.titleSize, minimum + 4));
-        const bodySize = fontAtLeast(Math.max(minimum, (page.chart ? [24, 22, 20] : [28, 24, 22])[variant]));
+        const targetTitleSize = variant >= 2 ? Math.min(layout.titleSize, 36) : variant === 1 ? Math.min(layout.titleSize, 40) : layout.titleSize;
+        const titleSize = fontAtLeast(Math.max(targetTitleSize, minimum + 4));
+        const bodySize = fontAtLeast(Math.max(minimum, (page.chart ? [24, 20, 18] : [28, 24, 20])[variant] || minimum));
         const title = lines(page.title, titleWidth - 4, titleSize);
         const titleHeight = Math.ceil(title.length * titleSize * 1.25) + 12;
-        const top = layout.kind === 'split' ? titleY : titleY + titleHeight + 30;
+        const top = layout.kind === 'split' ? titleY : titleY + titleHeight + (variant >= 2 ? 18 : 30);
         const role = compositionFor(page, design.totalPages);
 
         // 图表页优先采用左图右文双栏卡片（要点较多时避免压扁图表区），无要点时图表全宽居中。
@@ -226,20 +236,23 @@ async function createPageRenderer(design) {
             const hasPoints = page.points.length > 0;
             const sideBySide = hasPoints && (page.points.length >= 2 || page.points.some(p => p.length > 36));
             const chartRegion = sideBySide
-                ? { x: 84, y: top, width: 676, height: Math.max(288, 652 - top) }
+                ? { x: 84, y: top, width: variant >= 1 ? 620 : 676, height: Math.max(288, 652 - top) }
                 : null;
             const points = [];
             let stackedBottom = top;
             if (sideBySide) {
-                const colX = 784, colW = 412;
+                const colX = variant >= 1 ? 724 : 784, colW = variant >= 1 ? 472 : 412;
+                const leadBold = variant === 0;
+                const padV = variant >= 2 ? 12 : variant === 1 ? 18 : 28;
+                const gapV = variant >= 2 ? 8 : variant === 1 ? 10 : 14;
                 let curY = top;
                 page.points.forEach((point, index) => {
-                    const lineCount = measurePointLines(point, colW - 36, bodySize, true);
-                    const boxH = Math.ceil(lineCount * bodySize * 1.25) + 28;
+                    const lineCount = measurePointLines(point, colW - 36, bodySize, leadBold);
+                    const boxH = Math.ceil(lineCount * bodySize * 1.25) + padV;
                     const cardRect = `<rect id="point-card-${index + 1}" x="${colX}" y="${curY}" width="${colW}" height="${boxH}" rx="10" fill="${cardFill}" stroke="${cardStroke}" stroke-width="1" data-pptx-role="decoration"/>`;
                     const mark = `<rect id="point-mark-${index + 1}" x="${colX}" y="${curY + 8}" width="5" height="${Math.max(16, boxH - 16)}" rx="2" fill="${design.accent}" data-pptx-role="decoration"/>`;
-                    points.push(`<g id="point-${index + 1}" data-pptx-bounds="${colX} ${curY} ${colW} ${boxH}">${cardRect}${mark}${styledPointObject(point, colX + 20, curY + 12, colW - 32, boxH - 20, bodySize, true)}</g>`);
-                    curY += boxH + 14;
+                    points.push(`<g id="point-${index + 1}" data-pptx-bounds="${colX} ${curY} ${colW} ${boxH}">${cardRect}${mark}${styledPointObject(point, colX + 20, curY + Math.floor(padV / 2), colW - 32, boxH - Math.floor(padV / 2) - 4, bodySize, leadBold)}</g>`);
+                    curY += boxH + gapV;
                 });
                 stackedBottom = curY;
             } else {
@@ -279,16 +292,16 @@ ${footer}
         const columnWidth = useColumns ? Math.floor((width - gap * (count - 1)) / count) : width;
         const split = horizontal ? 1 : useColumns ? Math.ceil(page.points.length / 2) : page.points.length;
         const offsets = Array(count).fill(top);
-        const showBadge = !keynote && (horizontal || useColumns || layout.kind === 'steps') && page.points.length >= 2;
+        const showBadge = !keynote && variant < 2 && (horizontal || useColumns || layout.kind === 'steps') && page.points.length >= 2;
         const points = page.points.map((point, index) => {
             const column = useColumns ? Math.floor(index / split) : 0;
             const padX = keynote ? 0 : (showBadge ? 20 : 24);
             const badgeBand = showBadge ? 34 : 0;
-            const lineCount = measurePointLines(point, columnWidth - padX - 18, bodySize, !keynote);
-            const padV = keynote ? 8 : (useColumns ? 22 : 16);
+            const lineCount = measurePointLines(point, columnWidth - padX - 18, bodySize, !keynote && variant < 2);
+            const padV = keynote ? 8 : (variant >= 2 ? 12 : useColumns ? 22 : 16);
             const boxHeight = Math.ceil(lineCount * bodySize * 1.25) + padV + badgeBand;
             const y = offsets[column], left = x + column * (columnWidth + gap);
-            offsets[column] += boxHeight + (variant ? 10 : 14);
+            offsets[column] += boxHeight + (variant >= 2 ? 8 : variant ? 10 : 14);
             const cardRect = keynote ? '' : `<rect id="point-card-${index + 1}" x="${left}" y="${y}" width="${columnWidth}" height="${boxHeight}" rx="10" fill="${role === 'ending' && index === 0 ? cardAltFill : cardFill}" stroke="${cardStroke}" stroke-width="1" data-pptx-role="decoration"/>`;
             const mark = keynote ? ''
                 : horizontal
@@ -298,7 +311,7 @@ ${footer}
                 ? `<rect id="point-badge-bg-${index + 1}" x="${left + padX}" y="${y + 12}" width="38" height="24" rx="12" fill="${badgeFill}" data-pptx-role="decoration"/><text id="point-badge-${index + 1}" x="${left + padX + 19}" y="${y + 30}" text-anchor="middle" fill="${badgeText}" font-size="16" font-weight="bold">${number(index + 1)}</text>`
                 : '';
             const textTop = y + (showBadge ? 44 : Math.floor(padV / 2));
-            return `<g id="point-${index + 1}" data-pptx-bounds="${left} ${y} ${columnWidth} ${boxHeight}">${cardRect}${mark}${badge}${styledPointObject(point, left + padX, textTop, columnWidth - padX - 16, boxHeight - (textTop - y) - 4, bodySize, !keynote)}</g>`;
+            return `<g id="point-${index + 1}" data-pptx-bounds="${left} ${y} ${columnWidth} ${boxHeight}">${cardRect}${mark}${badge}${styledPointObject(point, left + padX, textTop, columnWidth - padX - 16, boxHeight - (textTop - y) - 4, bodySize, !keynote && variant < 2)}</g>`;
         });
         if (top > 600 || titleY + titleHeight > 640 || offsets.some(y => y > 652)) {
             throw error('本页内容超出可读版式容量，请调整大纲或拆页。', 'PPT_MASTER_OUTLINE_LAYOUT_OVERFLOW', 422);

@@ -11,9 +11,10 @@ const SVG_NS = 'http://www.w3.org/2000/svg';
 
 const INSPECTABLE_TAGS = new Set([
     'svg', 'g', 'text', 'tspan', 'defs', 'lineargradient', 'radialgradient',
-    'stop', 'clippath', 'marker', 'title', 'desc', 'metadata',
+    'stop', 'marker', 'title', 'desc', 'metadata',
     'rect', 'circle', 'ellipse', 'path', 'line', 'polyline', 'polygon'
 ]);
+const AUTONOMOUS_INSPECTABLE_TAGS = new Set([...INSPECTABLE_TAGS, 'image', 'clippath']);
 const VISUAL_PRIMITIVE_TAGS = new Set(['rect', 'circle', 'ellipse', 'path', 'line', 'polyline', 'polygon', 'text', 'image']);
 const NAMED_COLORS = {
     white: '#FFFFFF', black: '#000000', gray: '#808080', grey: '#808080',
@@ -56,7 +57,7 @@ function parseColorRgb(raw) {
             alpha: Math.round((parseInt(trimmed.slice(7, 9), 16) / 255) * 100) / 100
         };
     }
-    const rgbMatch = /^rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)(?:\s*,\s*([\d.]+%?))?\s*\)$/iu.exec(trimmed);
+    const rgbMatch = /^rgba?\(\s*([\d.]+)\s*[,\s]\s*([\d.]+)\s*[,\s]\s*([\d.]+)(?:\s*[,/]\s*([\d.]+%?))?\s*\)$/iu.exec(trimmed);
     if (!rgbMatch) return null;
     const alphaRaw = rgbMatch[4];
     const alpha = alphaRaw == null ? 1 : alphaRaw.endsWith('%') ? parseFloat(alphaRaw) / 100 : parseFloat(alphaRaw);
@@ -80,36 +81,50 @@ function nearestHex(rgb, candidates) {
     return best;
 }
 
-function stripUnsupportedInspectableNodes(root, palette) {
+function stripUnsupportedInspectableNodes(root, palette, { allowImage = false } = {}) {
+    const allowedTags = allowImage ? AUTONOMOUS_INSPECTABLE_TAGS : INSPECTABLE_TAGS;
     const removedIds = new Set();
     const toRemove = [];
     walkTree(root, el => {
         if (el === root) return;
         const tag = localName(el);
-        if (!INSPECTABLE_TAGS.has(tag)) {
+        if (!allowedTags.has(tag)) {
             const id = (el.getAttribute('id') || '').trim();
             if (id) removedIds.add(id);
             toRemove.push(el);
         }
     });
+    let modified = toRemove.length > 0;
     for (const el of toRemove) {
         if (el.parentNode) el.parentNode.removeChild(el);
     }
     const fallbackBg = hex(palette?.bg) || 'none';
+    const stripAttrs = allowImage ? ['filter', 'mask'] : ['filter', 'mask', 'clip-path'];
+    const stripStyleRe = allowImage ? /^\s*(?:filter|mask)\s*:/iu : /^\s*(?:filter|mask|clip-path)\s*:/iu;
     walkTree(root, el => {
-        el.removeAttribute('filter');
+        for (const attr of stripAttrs) {
+            if (el.hasAttribute(attr)) {
+                el.removeAttribute(attr);
+                modified = true;
+            }
+        }
         const style = el.getAttribute('style');
-        if (style && /\bfilter\s*:/iu.test(style)) {
-            const next = style.split(';').filter(part => !/^\s*filter\s*:/iu.test(part)).join(';').trim();
+        if (style && stripStyleRe.test(style.replace(/;/gu, '\n'))) {
+            const next = style.split(';').filter(part => !stripStyleRe.test(part)).join(';').trim();
             if (next) el.setAttribute('style', next);
             else el.removeAttribute('style');
+            modified = true;
         }
         if (!removedIds.size) return;
         for (const attr of ['fill', 'stroke']) {
             const ref = /^url\(\s*#([^)\s'"]+)\s*\)$/iu.exec(String(el.getAttribute(attr) || '').trim())?.[1];
-            if (ref && removedIds.has(ref)) el.setAttribute(attr, attr === 'fill' ? fallbackBg : 'none');
+            if (ref && removedIds.has(ref)) {
+                el.setAttribute(attr, attr === 'fill' ? fallbackBg : 'none');
+                modified = true;
+            }
         }
     });
+    return modified;
 }
 
 function parseNum(value, fallback = NaN) {
@@ -173,6 +188,21 @@ function shapeCoversPoint(shape, point) {
         if (!point) return true;
         return ((point.x - cx) / rx) ** 2 + ((point.y - cy) / ry) ** 2 <= 1.25;
     }
+    if (tag === 'polygon' || tag === 'path') {
+        const rawCoords = tag === 'path' ? (shape.getAttribute('d') || '') : (shape.getAttribute('points') || '');
+        const nums = [...rawCoords.matchAll(/[+-]?(?:\d+(?:\.\d*)?|\.\d+)/gu)].map(m => Number(m[0]));
+        if (nums.length < 6) return false;
+        let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+        for (let i = 0; i + 1 < nums.length; i += 2) {
+            const px = offset.tx + nums[i], py = offset.ty + nums[i + 1];
+            if (px < minX) minX = px;
+            if (px > maxX) maxX = px;
+            if (py < minY) minY = py;
+            if (py > maxY) maxY = py;
+        }
+        if (maxX - minX < 16 || maxY - minY < 16) return false;
+        return !point || (point.x >= minX - 4 && point.x <= maxX + 4 && point.y >= minY - 4 && point.y <= maxY + 4);
+    }
     return false;
 }
 
@@ -193,11 +223,30 @@ function collectGradientStops(root) {
 }
 
 function resolveShapeFillHex(shape, gradientStops) {
-    const raw = (shape.getAttribute('fill') || '').trim();
+    let raw = (shape.getAttribute('fill') || '').trim();
+    if (!raw) {
+        const style = shape.getAttribute('style') || '';
+        raw = /(?:^|;)\s*fill\s*:\s*([^;]+)/iu.exec(style)?.[1]?.trim() || '';
+    }
     const direct = hex(raw);
     if (direct) return direct;
     const gradId = /^url\(\s*#([^)\s'"]+)\s*\)$/iu.exec(raw)?.[1];
     return gradId && gradientStops ? (gradientStops.get(gradId) || '') : '';
+}
+
+function findBackgroundInNode(node, point, gradientStops) {
+    const tag = localName(node);
+    if (tag === 'g') {
+        const kids = childElements(node);
+        for (let i = kids.length - 1; i >= 0; i--) {
+            const found = findBackgroundInNode(kids[i], point, gradientStops);
+            if (found) return found;
+        }
+        return '';
+    }
+    const fillHex = resolveShapeFillHex(node, gradientStops);
+    if (!fillHex || parseNum(node.getAttribute('fill-opacity'), 1) < 0.7 || parseNum(node.getAttribute('opacity'), 1) < 0.7) return '';
+    return shapeCoversPoint(node, point) ? fillHex : '';
 }
 
 function resolveLocalBackgroundHex(node, palette, gradientStops = null) {
@@ -212,10 +261,8 @@ function resolveLocalBackgroundHex(node, palette, gradientStops = null) {
             const idx = siblings.indexOf(current);
             const limit = idx >= 0 ? idx : siblings.length;
             for (let i = limit - 1; i >= 0; i--) {
-                const sibling = siblings[i];
-                const fillHex = resolveShapeFillHex(sibling, gradientStops);
-                if (!fillHex || parseNum(sibling.getAttribute('fill-opacity'), 1) < 0.7) continue;
-                if (shapeCoversPoint(sibling, point)) return fillHex;
+                const found = findBackgroundInNode(siblings[i], point, gradientStops);
+                if (found) return found;
             }
         }
         current = parent;
@@ -267,7 +314,7 @@ function quantizePaletteColors(root, palette) {
         }
         if (directHex && allowed.has(directHex)) return { color: directHex, alpha: 1 };
         const rgb = parseColorRgb(trimmed);
-        if (!rgb) return { color: inkHex, alpha: 1 };
+        if (!rgb) return { color: hex(palette.surface) || hex(palette.bg) || inkHex, alpha: 1 };
         return { color: nearestHex(rgb, candidates), alpha: rgb.alpha };
     };
 
@@ -342,6 +389,11 @@ function quantizePaletteColors(root, palette) {
                 el.setAttribute('fill', pickReadableTextHex(parseColorRgb(inherited), el));
             }
         }
+        // 文字或 tspan 若设置了偏低透明度，渲染后易低于 4.5:1 对比度；收口至不透明确保清晰可读。
+        for (const opAttr of ['opacity', 'fill-opacity']) {
+            const opVal = parseNum(el.getAttribute(opAttr), NaN);
+            if (Number.isFinite(opVal) && opVal > 0 && opVal < 0.92) el.setAttribute(opAttr, '1');
+        }
     });
 }
 
@@ -359,6 +411,21 @@ function clearInlineFontSize(node) {
     const next = style.split(';').filter(part => !/^\s*font-size\s*:/iu.test(part)).join(';').trim();
     if (next) node.setAttribute('style', next);
     else node.removeAttribute('style');
+}
+
+function effectiveAncestorScale(node) {
+    let scale = 1;
+    for (let current = node; current && current.nodeType === 1; current = current.parentNode) {
+        for (const [, type, values] of (current.getAttribute('transform') || '').matchAll(/(scale|matrix)\s*\(([^)]+)\)/gu)) {
+            const nums = values.trim().split(/[\s,]+/u).map(Number);
+            if (type === 'scale' && Number.isFinite(nums[0])) scale *= Math.min(Math.abs(nums[0]), Math.abs(nums[1] ?? nums[0]));
+            else if (type === 'matrix' && nums.length === 6 && nums.every(Number.isFinite)) {
+                const denom = Math.hypot(nums[0], nums[1], nums[2], nums[3]) || 1;
+                scale *= nums[1] === 0 && nums[2] === 0 ? Math.min(Math.abs(nums[0]), Math.abs(nums[3])) : Math.abs(nums[0] * nums[3] - nums[1] * nums[2]) / denom;
+            }
+        }
+    }
+    return Number.isFinite(scale) && scale > 0.05 ? scale : 1;
 }
 
 function enforceMinimumTypography(root, { contract = null, minBodyPx = 0, totalPages = 0, declaredSizes = [] } = {}) {
@@ -382,7 +449,8 @@ function enforceMinimumTypography(root, { contract = null, minBodyPx = 0, totalP
         if (!rawText) continue;
         if (isStructuralSlideToken(rawText, { page: contract?.page || 0, totalPages })) continue;
         const isTitle = Boolean(titleKey) && compact(rawText) === titleKey;
-        const floor = isTitle ? titleFloor : bodyFloor;
+        const scale = effectiveAncestorScale(textEl);
+        const floor = pickFloor((isTitle ? titleFloor : bodyFloor) / scale);
         const current = readNodeFontSize(textEl);
         let lifted = false;
         if (!Number.isFinite(current) || current < floor) {
@@ -411,18 +479,29 @@ function enforceMinimumTypography(root, { contract = null, minBodyPx = 0, totalP
 
 function unwrapMultiCardWrappers(root) {
     const inheritable = ['fill', 'stroke', 'font-size', 'font-weight', 'font-family', 'text-anchor', 'opacity'];
+    const doc = root.ownerDocument;
     for (const group of childElements(root)) {
         if (localName(group) !== 'g') continue;
         const role = (group.getAttribute('data-pptx-role') || '').trim().toLowerCase();
         if (role === 'decoration' || role === 'background') continue;
         const children = childElements(group);
         if (children.length < 2) continue;
-        if (children.some(c => VISUAL_PRIMITIVE_TAGS.has(localName(c)) || localName(c) !== 'g')) continue;
-        const textGroups = children.filter(c => c.getElementsByTagName('text').length > 0);
+        // 含直接文字子节点说明自身是单个复合卡片，不解包；若仅含多个子卡片 <g> 与纯图形连接线/分隔线，则解包并将装饰单独成组。
+        if (children.some(c => localName(c) === 'text' || (localName(c) !== 'g' && !VISUAL_PRIMITIVE_TAGS.has(localName(c))))) continue;
+        const childGroups = children.filter(c => localName(c) === 'g');
+        const textGroups = childGroups.filter(c => c.getElementsByTagName('text').length > 0);
         if (textGroups.length < 2) continue;
+        const strayPrimitives = children.filter(c => localName(c) !== 'g');
 
         const parentTf = (group.getAttribute('transform') || '').trim();
-        for (const child of children) {
+        if (strayPrimitives.length) {
+            const decorGroup = doc.createElementNS(SVG_NS, 'g');
+            decorGroup.setAttribute('data-pptx-role', 'decoration');
+            if (parentTf) decorGroup.setAttribute('transform', parentTf);
+            for (const prim of strayPrimitives) decorGroup.appendChild(prim);
+            root.insertBefore(decorGroup, group);
+        }
+        for (const child of childGroups) {
             if (parentTf) {
                 const ownTf = (child.getAttribute('transform') || '').trim();
                 child.setAttribute('transform', ownTf ? `${parentTf} ${ownTf}` : parentTf);
@@ -481,7 +560,12 @@ function rewrapMultiTspanTextToWidth(textEl, containerRight, parentTx, baseFontS
     const doc = textEl.ownerDocument;
     const copyAttrs = ['fill', 'font-size', 'font-weight', 'font-style', 'fill-opacity', 'letter-spacing', 'style'];
 
+    let extraYShift = 0;
     for (const span of direct) {
+        if (extraYShift > 0 && span.hasAttribute('y')) {
+            const oldY = parseNum(span.getAttribute('y'), NaN);
+            if (Number.isFinite(oldY)) span.setAttribute('y', String(Math.round((oldY + extraYShift) * 100) / 100));
+        }
         const ownText = String(span.textContent || '');
         if (!ownText.trim()) continue;
         const hasOwnX = span.hasAttribute('x');
@@ -498,16 +582,19 @@ function rewrapMultiTspanTextToWidth(textEl, containerRight, parentTx, baseFontS
         if (lines.length <= 1) continue;
         const lineStep = Math.ceil(size * 1.28);
         const origDy = span.getAttribute('dy');
+        const origY = span.getAttribute('y');
         lines.forEach((line, idx) => {
             const nextSpan = doc.createElementNS(SVG_NS, 'tspan');
             nextSpan.setAttribute('x', String(spanX));
-            nextSpan.setAttribute('dy', idx === 0 ? (origDy ?? '0') : String(lineStep));
+            if (idx === 0 && origY != null) nextSpan.setAttribute('y', origY);
+            else nextSpan.setAttribute('dy', idx === 0 ? (origDy ?? '0') : String(lineStep));
             for (const attr of copyAttrs) {
                 if (span.hasAttribute(attr)) nextSpan.setAttribute(attr, span.getAttribute(attr));
             }
             nextSpan.appendChild(doc.createTextNode(line));
             textEl.insertBefore(nextSpan, span);
         });
+        extraYShift += (lines.length - 1) * lineStep;
         textEl.removeChild(span);
         changed = true;
     }
@@ -523,11 +610,13 @@ function extendCardRectForText(group, textBox, bounds) {
         const h = parseNum(child.getAttribute('height'), NaN);
         const w = parseNum(child.getAttribute('width'), NaN);
         if (!Number.isFinite(y) || !Number.isFinite(h) || !Number.isFinite(w)) continue;
-        // 仅顺延主体卡片底框（宽>=120、高>=60），不改动顶部装饰细条或小序号徽章。
+        // 仅顺延主体卡片底框（宽>=120、高>=60），按根坐标系换算以兼容带 transform 的父级 <g>。
         if (w < 120 || h < 60) continue;
-        const curBottom = y + h;
-        if (y <= textBox.minY + 12 && curBottom < desiredBottom && curBottom >= textBox.minY + 24) {
-            child.setAttribute('height', String(Math.ceil(desiredBottom - y)));
+        const ty = accumulatedOffset(child).ty;
+        const rootY = ty + y;
+        const curBottom = rootY + h;
+        if (rootY <= textBox.minY + 12 && curBottom < desiredBottom && curBottom >= textBox.minY + 24) {
+            child.setAttribute('height', String(Math.ceil(desiredBottom - rootY)));
         }
     }
 }

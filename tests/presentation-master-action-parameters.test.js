@@ -244,3 +244,24 @@ test('不同可修正格式错误在同轮最多重试三次并可恢复，超�
     assert.equal(cappedCalls, 4);
     assert.equal(cappedState.actionRetries, 3);
 });
+
+test('driver 写入含内嵌图片与 clipPath 的 SVG 时保留图片且 confirmedWrite 哈希一致', async () => {
+    const state = stateForTest();
+    const svgWithImage = '<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="720" viewBox="0 0 1280 720"><defs><clipPath id="photoClip"><rect x="40" y="40" width="400" height="300" rx="12"/></clipPath></defs><image href="../images/hero.png" x="40" y="40" width="400" height="300" clip-path="url(#photoClip)"/></svg>';
+    const writeSvg = { action: 'write', path: 'report/svg_output/01_cover.svg', text: svgWithImage };
+    let calls = 0;
+    let writtenText = '';
+    const result = await drive({ id: 1 }, 'fixture-svg-img', state, hooks, {
+        resolveModel: async () => model,
+        callModel: async () => (++calls === 1 ? { actions: [writeSvg] } : { requestInput: { kind: 'clarification', question: '已完成页面写入' } }),
+        execute: async (_user, _id, action) => {
+            writtenText = action.text;
+            return { path: action.path, sha256: createHash('sha256').update(action.text).digest('hex') };
+        }
+    });
+    assert.equal(result.pending.question, '已完成页面写入');
+    assert.equal(writtenText, svgWithImage, '合法的 image + clipPath SVG 不应被误剥离或改写');
+    const digest = createHash('sha256').update(svgWithImage).digest('hex');
+    assert.equal(state.messages.some(m => m.role === 'assistant' && m.content.includes('<image')), true);
+    assert.equal(state.messages.some(m => m.role === 'user' && m.content.includes(digest)), true);
+});

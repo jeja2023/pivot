@@ -184,7 +184,7 @@ async function invokeModel({ user, state, messages, maxTokens, temperature, hook
             output = await callFn(model, messages, buildOptions(preferJsonFormat));
         } catch (firstErr) {
             const status = Number(firstErr?.response?.status || firstErr?.statusCode || firstErr?.status);
-            if (preferJsonFormat && status === 400 && !hooks.signal?.aborted) {
+            if (preferJsonFormat && (status === 400 || status === 422) && !hooks.signal?.aborted) {
                 if (modelCache) modelCache.disableJsonResponseFormat = true;
                 output = await callFn(model, messages, buildOptions(false));
             } else {
@@ -343,7 +343,7 @@ function buildPageSystemPrompt(compactBudget, { minBodyPx = 24 } = {}) {
         '4. 锁定色板与文字对比度（极其重要）：页面中所有 fill、stroke、stop-color 只能严格使用 visualSystem.palette 里给出的 8 个精确 HEX 值（禁止自行编造 #FFFFFF/#000000/rgba(...)/命名色等色板外颜色）；所有文字必须放置在纯色卡片或背景区之上，确保渲染后与底色对比度 >= 4.5:1，禁止任何装饰图形、网格线、水印或强调色条穿过或遮挡文字区域。',
         '5. 唯一 id 与顶层模块边界（极其重要）：① 凡带 data-pptx-role="background|decoration|footer|header|page-number" 的任何元素（如背景 <rect id="bg" ... data-pptx-role="background"/>、装饰线、装饰组）都必须同时写上全页唯一的 id="..."；② <svg> 下每一个直接子级 <g>（包括 data-pptx-role="decoration" 的装饰插画组）都必须声明根坐标系 data-pptx-bounds="x y w h"；非 decoration 顶层 <g> 之间的 data-pptx-bounds 严禁重叠（至少留 16px 间距）。',
         '6. SVG 文本基线与折行（防止越界报错）：SVG <text y="..."> 是文字基线而非顶部！必须保证首行 y >= 所属模块 boundsY + fontSize + 10，末行 y + 0.45*fontSize + 10 <= boundsY + boundsH；中文按每字 1.12*fontSize 估算像素宽度并提前用直接子级 <tspan x="同X" dy="行高"> 换行（严禁在嵌套二层 <tspan> 上写 x/y/dy）；全部可见元素保持在 x∈[48,1232]、y∈[40,680]。',
-        '7. 禁用标签与属性：全部样式直接写 SVG 标准属性（fill、stroke、stroke-width、fill-opacity、stroke-opacity、font-size、font-weight），只使用 svg/g/text/tspan/defs/linearGradient/radialGradient/stop/clipPath/marker/rect/circle/ellipse/path/line/polyline/polygon；严禁使用 <filter>/<fe*>/<pattern>/<symbol>/<use>/<style>/class/style="line-height:..."/<mask>/<foreignObject>/textPath/<script>/on* 事件属性及 HTML 命名实体（如 &nbsp;）；严禁对水平或垂直直线使用 url(#...) 渐变。',
+        '7. 禁用标签与属性：全部样式直接写 SVG 标准属性（fill、stroke、stroke-width、fill-opacity、stroke-opacity、font-size、font-weight），只使用 svg/g/text/tspan/defs/linearGradient/radialGradient/stop/marker/rect/circle/ellipse/path/line/polyline/polygon；严禁使用 <clipPath>/clip-path/<filter>/<fe*>/<pattern>/<symbol>/<use>/<style>/class/style="line-height:..."/<mask>/<foreignObject>/textPath/<script>/on* 事件属性及 HTML 命名实体（如 &nbsp;）；严禁对水平或垂直直线使用 url(#...) 渐变。',
         compactBudget
             ? '8. 紧凑输出预算：请输出单行紧凑 SVG（省略多余缩进换行与注释），装饰插画用 3-6 个精炼几何图元表达，避免大量重复网格线，确保整段 SVG 控制在 4500 字符以内并完整闭合 </svg>。'
             : '8. 输出要求：保持 SVG 结构整洁紧凑，避免数十条重复的冗余背景细线，确保完整闭合 </svg>。',
@@ -359,7 +359,7 @@ function extractRawSvgCandidate(output) {
             source = parsed;
         }
     }
-    return typeof source === 'string'
+    const candidate = typeof source === 'string'
         ? source
         : typeof source?.svg === 'string'
             ? source.svg
@@ -368,6 +368,16 @@ function extractRawSvgCandidate(output) {
                 : typeof source?.text === 'string'
                     ? source.text
                     : '';
+    // 外层 JSON 偶发语法瑕疵导致 parseJsonObject 失败时，若内嵌 SVG 带 JSON 转义引号，先反转义还原。
+    if (candidate && /<svg\b[^>]*\\"/iu.test(candidate)) {
+        return candidate
+            .replace(/\\"/gu, '"')
+            .replace(/\\n/gu, '\n')
+            .replace(/\\r/gu, '\r')
+            .replace(/\\t/gu, '\t')
+            .replace(/\\\\/gu, '\\');
+    }
+    return candidate;
 }
 
 function extractSvg(output, page, options = {}) {
@@ -386,7 +396,7 @@ function extractSvg(output, page, options = {}) {
 
 function extractSvgDiagnostics(checkResult) {
     const lines = String(checkResult?.stdout || '').split(/\r?\n/u)
-        .filter(line => /\[ERROR\]|overlap|bounds|font-size|overflow|exceed|stable id|unique ids|nested <tspan>|unsupported inline style/iu.test(line))
+        .filter(line => /\[ERROR\]|overlap|bounds|font-size|overflow|exceed|stable id|unique ids|nested <tspan>|unsupported inline style|clip-path|gradient|marker/iu.test(line))
         .map(line => line.trim())
         .filter(Boolean);
     return lines.slice(0, 14).join('\n').slice(0, 1400);

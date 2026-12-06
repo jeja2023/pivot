@@ -65,11 +65,23 @@ function resolveEditorialLayout(layout, slide) {
     }
     if (kind === 'title-content') {
         const items = grouped(slide, ['body']);
-        const count = Math.max(1, items.length), height = (360 - 20 * (count - 1)) / count;
+        const count = Math.max(1, items.length);
+        const gap = count > 4 ? 14 : 20;
+        const avail = 360 - gap * (count - 1);
         const original = slots.find(slot => slot.role === 'body');
-        original.height = height;
-        for (let index = 1; index < count; index++) slots.push({ ...original, id: `slot_body_${index + 1}`, role: `body_${index + 1}`, y: original.y + index * (height + 20) });
-        for (let index = 0; index < count; index++) next.decorations.push(label(`body_number_${index}`, String(index + 1).padStart(2, '0'), 82, original.y + index * (height + 20) + 1, 42, muted, 22));
+        const weights = items.length ? items.map(el => Math.max(1, Math.ceil(Array.from(String(el.content?.text || '')).length / 32))) : [1];
+        const totalWeight = weights.reduce((sum, w) => sum + w, 0) || 1;
+        const heights = weights.map(w => Math.max(38, Math.floor((avail * w) / totalWeight)));
+        let curY = original.y;
+        original.height = heights[0];
+        next.decorations.push(label('body_number_0', '01', 82, curY + 1, 42, muted, 22));
+        curY += heights[0] + gap;
+        for (let index = 1; index < count; index++) {
+            const h = heights[index] || Math.floor(avail / count);
+            slots.push({ ...original, id: `slot_body_${index + 1}`, role: `body_${index + 1}`, y: curY, height: h });
+            next.decorations.push(label(`body_number_${index}`, String(index + 1).padStart(2, '0'), 82, curY + 1, 42, muted, 22));
+            curY += h + gap;
+        }
     }
     if (!['cover', 'section', 'summary'].includes(kind)) next.decorations.push(shape('footer_rule', 80, 656, 1120, 1, rule));
     // 版式中的文字都使用内容色，装饰标号仅辅助阅读，不作为材料事实。

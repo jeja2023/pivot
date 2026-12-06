@@ -18,8 +18,11 @@ const successful = new Map();
 const probing = new Map();
 const TTL_MS = 90_000;
 
-async function sendCompatibilityProbe(user, model, vision) {
+async function sendCompatibilityProbe(user, model, vision, deps = {}) {
     const marker = 'PPT_MASTER_PREFLIGHT_V1';
+    const invoke = deps.callModel || callModelJson;
+    const reserveQuota = deps.reserveQuota || ensureModelQuota;
+    const recordUsage = deps.recordUsage || recordAgentModelUsage;
     const timeoutMs = Math.min(readTypedEnv('PIVOT_PPT_MASTER_MODEL_PREFLIGHT_TIMEOUT_MS'), AGENT_MODEL_REQUEST_TIMEOUT_MS);
     const signal = AbortSignal.timeout(timeoutMs);
     const prompt = `这是不含业务资料的 PPT 模型兼容性预检。只输出 JSON 对象，result 写 "${marker}"。`
@@ -35,9 +38,22 @@ async function sendCompatibilityProbe(user, model, vision) {
     let raw;
     try {
         try {
-            releaseQuotaReservation = await ensureModelQuota(user, model, messages, 120, { signal, inputEstimate: estimateMessagesTokens(messages) });
-            raw = await callModelJson(model, messages, { user, signal, maxTokens: 120, timeoutMs, firstResponseTimeoutMs: timeoutMs, enableThinking: false,
-                temperature: 0, usageRef, quotaManaged: true, responseFormat: { type: 'json_object' } });
+            releaseQuotaReservation = await reserveQuota(user, model, messages, 512, { signal, inputEstimate: estimateMessagesTokens(messages) });
+            const probeOpts = withJsonFormat => ({
+                user, signal, maxTokens: 512, timeoutMs, firstResponseTimeoutMs: timeoutMs, enableThinking: false,
+                temperature: 0, usageRef, quotaManaged: true,
+                ...(withJsonFormat ? { responseFormat: { type: 'json_object' } } : {})
+            });
+            try {
+                raw = await invoke(model, messages, probeOpts(true));
+            } catch (firstErr) {
+                const status = Number(firstErr?.response?.status || firstErr?.statusCode || firstErr?.status);
+                if ((status === 400 || status === 422) && !signal.aborted) {
+                    raw = await invoke(model, messages, probeOpts(false));
+                } else {
+                    throw firstErr;
+                }
+            }
         } catch (cause) {
             if (signal.aborted || ['ECONNABORTED', 'ETIMEDOUT', 'AGENT_MODEL_FIRST_RESPONSE_TIMEOUT'].includes(cause?.code) || cause?.response?.status === 504) {
                 throw error(`模型预检等待超时（本次上限 ${Math.ceil(timeoutMs / 1000)} 秒）。请检查排队和模型响应时间后重试。`,
@@ -46,12 +62,14 @@ async function sendCompatibilityProbe(user, model, vision) {
             if (['AI_ENDPOINT_CIRCUIT_OPEN', 'AI_QUEUE_TIMEOUT', 'AI_QUEUE_FULL', 'INSUFFICIENT_QUOTA'].includes(cause?.code)) throw cause;
             throw error('模型端点未通过 JSON 或图片兼容性预检，请核对服务状态、接口协议与模型能力。', 'PPT_MASTER_MODEL_PREFLIGHT_FAILED', 422);
         }
-        await recordAgentModelUsage(user, model, messages, raw, 'ppt_master_preflight', '', { usageRef });
+        await recordUsage(user, model, messages, raw, 'ppt_master_preflight', '', { usageRef });
     } finally { releaseQuotaReservation?.(); }
     let parsed;
     try { parsed = parsedOutput(raw); } catch (_) {}
     const color = typeof parsed?.color === 'string' ? parsed.color.normalize('NFKC').trim().toLowerCase() : '';
-    if (usageRef.truncated || parsed?.result !== marker || (vision && !['蓝', '蓝色', '藍', '藍色', 'blue'].includes(color))) {
+    const blueSemantic = /(?:蓝|藍|blue)/iu.test(color) && !/(?:红|紅|red|绿|綠|green)/iu.test(color);
+    const resultOk = typeof parsed?.result === 'string' && parsed.result.trim() === marker;
+    if (!resultOk || (vision && !blueSemantic) || (usageRef.truncated && !resultOk)) {
         throw error('模型未返回完整的预检 JSON，请选择能稳定输出 JSON 的模型。', 'PPT_MASTER_MODEL_PREFLIGHT_FAILED', 422);
     }
 }
@@ -97,4 +115,4 @@ async function checkModel(user, request, { visionRequired = false, probeModel = 
     return { contextWindow: limits.contextWindow, inputBudget: limits.inputBudget, outputLimit: limits.outputLimit, vision };
 }
 
-module.exports = { checkModel };
+module.exports = { checkModel, sendCompatibilityProbe };

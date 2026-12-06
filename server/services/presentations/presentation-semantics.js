@@ -8,37 +8,52 @@ const OPERATIONS = Object.freeze(['sum', 'difference', 'ratio', 'percent_change'
 const object = value => value && typeof value === 'object' && !Array.isArray(value);
 function invalid(message) { const error = new Error(message); error.status = 400; error.code = 'PRESENTATION_SEMANTICS_INVALID'; return error; }
 function bounded(value, limit, label, required = false) {
-    if (value !== undefined && typeof value !== 'string') throw invalid(`${label}必须是文字。`);
-    const text = String(value || '').trim();
+    if (value === null || value === undefined) {
+        if (required) throw invalid(`${label}为空或超过长度上限。`);
+        return '';
+    }
+    if (typeof value !== 'string') throw invalid(`${label}必须是文字。`);
+    const text = value.trim();
     if (text.length > limit || (required && !text)) throw invalid(`${label}为空或超过长度上限。`);
     return text;
 }
 function id(value, label) { const text = bounded(value, 96, label, true); if (!/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(text)) throw invalid(`${label}格式无效。`); return text; }
-function enumeration(value, allowed, fallback, label) { if (value === undefined) return fallback; if (!allowed.includes(value)) throw invalid(`${label}无效。`); return value; }
-function numeric(value, min, max, fallback, label) { if (value === undefined) return fallback; if (typeof value !== 'number' || !Number.isFinite(value) || value < min || value > max) throw invalid(`${label}无效。`); return value; }
+function enumeration(value, allowed, fallback, label, { tolerant = false } = {}) {
+    if (value === undefined || value === null || value === '') return fallback;
+    if (allowed.includes(value)) return value;
+    if (tolerant && fallback !== undefined) return fallback;
+    throw invalid(`${label}无效。`);
+}
+function numeric(value, min, max, fallback, label, { coerce = false } = {}) {
+    if (value === undefined || value === null || value === '') return fallback;
+    const parsed = coerce && typeof value === 'string' && /^[+-]?\d+(?:\.\d+)?$/u.test(value.trim()) ? Number(value.trim()) : value;
+    if (typeof parsed !== 'number' || !Number.isFinite(parsed) || parsed < min || parsed > max) throw invalid(`${label}无效。`);
+    return parsed;
+}
 
 function normalizeSlideIntent(value) {
-    if (value === undefined) return undefined;
+    if (value === undefined || value === null) return undefined;
     if (!object(value)) throw invalid('页面目标必须是对象。');
     return {
         purpose: bounded(value.purpose, 600, '页面职责'), takeaway: bounded(value.takeaway, 400, '页面核心结论'),
-        stage: enumeration(value.stage, STAGES, 'content', '故事线阶段'), relation: enumeration(value.relation, RELATIONS, 'none', '信息关系'),
+        stage: enumeration(value.stage, STAGES, 'content', '故事线阶段', { tolerant: true }),
+        relation: enumeration(value.relation, RELATIONS, 'none', '信息关系', { tolerant: true }),
         bridgeToNext: bounded(value.bridgeToNext, 400, '与下一页的衔接'),
-        durationSeconds: numeric(value.durationSeconds, 0, 1800, 0, '页面讲解时长')
+        durationSeconds: numeric(value.durationSeconds, 0, 1800, 0, '页面讲解时长', { coerce: true })
     };
 }
 
 function normalizeClaims(value) {
-    if (value === undefined) return undefined;
+    if (value === undefined || value === null) return undefined;
     if (!Array.isArray(value) || value.length > 30) throw invalid('每页论点最多三十条。');
     const ids = new Set();
     return value.map((claim, index) => {
         if (!object(claim)) throw invalid('论点必须是对象。');
-        const claimId = id(claim.id || `claim_${index + 1}`, '论点标识');
-        if (ids.has(claimId)) throw invalid('同一页面的论点标识重复。');
+        const rawId = typeof claim.id === 'string' && /^[A-Za-z0-9][A-Za-z0-9_-]{0,95}$/.test(claim.id.trim()) ? claim.id.trim() : `claim_${index + 1}`;
+        const claimId = ids.has(rawId) ? `claim_${index + 1}_${ids.size + 1}` : rawId;
         ids.add(claimId);
-        if (claim.sourceRefs !== undefined && (!Array.isArray(claim.sourceRefs) || claim.sourceRefs.length > 20)) throw invalid('论点来源数量无效。');
-        if (claim.evidence !== undefined && (!Array.isArray(claim.evidence) || claim.evidence.length > 10)) throw invalid('论点证据数量无效。');
+        if (claim.sourceRefs !== undefined && claim.sourceRefs !== null && (!Array.isArray(claim.sourceRefs) || claim.sourceRefs.length > 20)) throw invalid('论点来源数量无效。');
+        if (claim.evidence !== undefined && claim.evidence !== null && (!Array.isArray(claim.evidence) || claim.evidence.length > 10)) throw invalid('论点证据数量无效。');
         const evidence = (claim.evidence || []).map(item => {
             if (!object(item)) throw invalid('证据必须是对象。');
             return { sourceId: id(item.sourceId, '证据来源'), quote: bounded(item.quote, 1000, '原文证据', true), locator: bounded(item.locator, 500, '证据定位') };
@@ -46,16 +61,17 @@ function normalizeClaims(value) {
         const result = { id: claimId, text: bounded(claim.text, 1200, '论点文字', true),
             type: enumeration(claim.type, ['fact', 'calculation', 'assumption', 'recommendation'], 'fact', '论点类型'),
             sourceRefs: [...new Set((claim.sourceRefs || []).map(value => id(value, '论点来源')))], evidence };
-        if (claim.basisDigest !== undefined) {
+        if (claim.basisDigest !== undefined && claim.basisDigest !== null) {
             if (!/^[a-f0-9]{64}$/.test(String(claim.basisDigest))) throw invalid('论点对应的页面内容摘要无效。');
             result.basisDigest = claim.basisDigest;
         }
-        if (claim.calculation !== undefined) {
+        if (claim.calculation !== undefined && claim.calculation !== null) {
             const calc = claim.calculation;
-            if (result.type !== 'calculation' || !object(calc) || !Array.isArray(calc.values) || !calc.values.length || calc.values.length > 20 || calc.values.some(value => typeof value !== 'number' || !Number.isFinite(value))) throw invalid('推导须提供明确的运算、输入数值与结果。');
+            const rawVals = Array.isArray(calc?.values) ? calc.values.map(v => typeof v === 'string' && /^[+-]?\d+(?:\.\d+)?$/u.test(v.trim()) ? Number(v.trim()) : v) : [];
+            if (result.type !== 'calculation' || !object(calc) || !rawVals.length || rawVals.length > 20 || rawVals.some(value => typeof value !== 'number' || !Number.isFinite(value))) throw invalid('推导须提供明确的运算、输入数值与结果。');
             const operation = enumeration(calc.operation, OPERATIONS, undefined, '推导运算');
-            if (!operation || (['difference', 'ratio', 'percent_change'].includes(operation) && calc.values.length !== 2)) throw invalid('该推导运算需要两个输入数值。');
-            result.calculation = { operation, values: calc.values, result: numeric(calc.result, -Number.MAX_VALUE, Number.MAX_VALUE, undefined, '推导结果'), unit: bounded(calc.unit, 40, '推导单位') };
+            if (!operation || (['difference', 'ratio', 'percent_change'].includes(operation) && rawVals.length !== 2)) throw invalid('该推导运算需要两个输入数值。');
+            result.calculation = { operation, values: rawVals, result: numeric(calc.result, -Number.MAX_VALUE, Number.MAX_VALUE, undefined, '推导结果', { coerce: true }), unit: bounded(calc.unit, 40, '推导单位') };
             if (result.calculation.result === undefined) throw invalid('推导缺少结果。');
         }
         return result;

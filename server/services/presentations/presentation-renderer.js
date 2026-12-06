@@ -500,8 +500,8 @@ async function renderPptx(presentation, options = {}) {
                 continue;
             }
             if (element.type === 'attachment') {
-                slide.addShape(pptx.ShapeType.roundRect, { ...pos, rectRadius: 0.08, fill: { color: 'F8FAFC' }, line: { color: '64748B', width: 1 } });
-                slide.addText('附件：' + element.filename, { ...pos, margin: 0.08, color: '1E293B', fontSize: 11, valign: 'mid' });
+                slide.addShape(pptx.ShapeType.roundRect, { ...pos, rectRadius: 0.08, fill: { color: 'F8FAFC' }, line: { color: '64748B', width: 1 }, objectName: `${exportedAnimationName(element)}_bg` });
+                slide.addText('附件：' + element.filename, { ...pos, margin: 0.08, color: '1E293B', fontSize: 11, valign: 'mid', objectName: exportedAnimationName(element) });
                 continue;
             }
             if (element.type === 'diagram') {
