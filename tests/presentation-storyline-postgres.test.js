@@ -35,7 +35,7 @@ test('取消后立即重建时，恢复查询总是返回新任务而非同秒�
 
 test('故事线持久化方案只预览，显式确认后保存新版本，重试不会重复落版本', options, async () => {
     const f = await fixture(), task = await propose(f);
-    assert.equal(task.status, 'input_required'); assert.equal(task.phase, 'proposed'); assert.ok(task.planDigest);
+    assert.equal(task.status, 'input_required', task.error?.message); assert.equal(task.phase, 'proposed'); assert.ok(task.planDigest);
     assert.equal(computePresentationDigest((await service.getPresentation(f.user, f.document.id)).content), computePresentationDigest(f.document.content));
     assert.equal((await tasks.get(f.user, f.document.id)).id, task.id);
     await assert.rejects(() => tasks.apply(f.user, f.document.id, task.id, { confirm: false, planDigest: task.planDigest }), { code: 'PRESENTATION_STORY_CONFIRM_REQUIRED' });
@@ -47,6 +47,16 @@ test('故事线持久化方案只预览，显式确认后保存新版本，重�
     assert.equal(replay.reused, true); assert.equal(replay.appliedVersion, applied.appliedVersion);
     assert.equal((await service.listPresentationVersions(f.user, f.document.id)).length, 2);
     assert.equal((await tasks.get(f.user, f.document.id)).stale, false);
+});
+
+test('模型输出达到上限时，即使回复是有效 JSON 也不生成故事线预览', options, async () => {
+    const f = await fixture();
+    const task = await create(f);
+    await tasks.run(f.user, f.document.id, task.id, { callModel: async () => ({ ...response(f), truncated: true }) });
+    const failed = await tasks.get(f.user, f.document.id, task.id);
+    assert.equal(failed.status, 'failed');
+    assert.equal(failed.error?.code, 'PRESENTATION_AI_OUTPUT_TRUNCATED');
+    assert.equal(failed.preview, null);
 });
 
 test('相同版本号的草稿新改动使方案失效，放弃后也不能应用', options, async () => {
