@@ -13,6 +13,7 @@ const { resolveUploadUrlPath } = require('../server/security');
 const { getChatTaskFeed } = require('../server/services/chat-task-feed');
 const { executeBuiltInTool, getBuiltInToolDefinitions } = require('../server/services/agent-tools');
 const { inferChatApplication, selectedApplicationDecision } = require('../server/services/chat-application-intent');
+const { officialFontsOrSkip } = require('./helpers/official-writing-rendering');
 
 async function fixture(application, files = []) {
     const user = await queryOne('SELECT * FROM users ORDER BY id LIMIT 1');
@@ -62,22 +63,28 @@ test('应用路由识别实际交付，解释请求与引用内容保持普通�
     assert.ok(tools.some(tool => tool.name === 'chat_document.ocr'));
 });
 
-test('思维导图和公文生成真实文件并保留同一工作台原稿', async () => {
-    const map = await fixture('mindmaps');
-    const renderedMap = await executeBuiltInTool('viz.mindmap', { tree: { id: 'root', text: '项目部署', children: [{ id: 'review', text: '复核目标' }] } }, map.user, map.context);
-    const mapFeed = await getChatTaskFeed(map.context.run.id, map.user);
-    assert.ok(mapFeed.artifacts.some(artifact => artifact.type === 'mindmap' && artifact.rendition?.format === 'svg' && artifact.rendition.ready));
-    assert.equal((await require('../server/services/mindmaps/documents').get(map.user, renderedMap.mindmapArtifactId)).title, '项目部署');
+test('思维导图和公文生成真实文件并保留同一工作台原稿', async t => {
+    await t.test('思维导图生成真实 SVG 并保留同一工作台原稿', async () => {
+        const map = await fixture('mindmaps');
+        const renderedMap = await executeBuiltInTool('viz.mindmap', { tree: { id: 'root', text: '项目部署', children: [{ id: 'review', text: '复核目标' }] } }, map.user, map.context);
+        const mapFeed = await getChatTaskFeed(map.context.run.id, map.user);
+        assert.ok(mapFeed.artifacts.some(artifact => artifact.type === 'mindmap' && artifact.rendition?.format === 'svg' && artifact.rendition.ready));
+        assert.equal((await require('../server/services/mindmaps/documents').get(map.user, renderedMap.mindmapArtifactId)).title, '项目部署');
+    });
 
-    const writing = await fixture('official-writing');
-    const input = { title: '项目会议通知', docType: '通知', draft: '各部门：\n会议安排待确认，请提前准备项目材料。' };
-    const first = await executeBuiltInTool('official_writing.create', input, writing.user, writing.context);
-    const second = await executeBuiltInTool('official_writing.create', input, writing.user, writing.context);
-    assert.equal(first.documentId, second.documentId);
-    assert.equal(String(first.renditionId), String(second.renditionId));
-    const writingFeed = await getChatTaskFeed(writing.context.run.id, writing.user);
-    assert.ok(writingFeed.artifacts.some(artifact => artifact.officialDocumentId === first.documentId && artifact.rendition?.format === 'docx' && artifact.rendition.ready));
-    assert.equal((await require('../server/services/official-writing-documents').getOfficialWritingDocument(writing.user, first.documentId)).state.draft, input.draft);
+    await t.test('公文生成真实普通版式 DOCX 并保留同一工作台原稿', async sub => {
+        // 严格公文版式依赖已授权方正/宋体/Times New Roman 字体，未安装字体环境按项目约定跳过 DOCX 导出断言。
+        if (!await officialFontsOrSkip(sub)) return;
+        const writing = await fixture('official-writing');
+        const input = { title: '项目会议通知', docType: '通知', draft: '各部门：\n会议安排待确认，请提前准备项目材料。' };
+        const first = await executeBuiltInTool('official_writing.create', input, writing.user, writing.context);
+        const second = await executeBuiltInTool('official_writing.create', input, writing.user, writing.context);
+        assert.equal(first.documentId, second.documentId);
+        assert.equal(String(first.renditionId), String(second.renditionId));
+        const writingFeed = await getChatTaskFeed(writing.context.run.id, writing.user);
+        assert.ok(writingFeed.artifacts.some(artifact => artifact.officialDocumentId === first.documentId && artifact.rendition?.format === 'docx' && artifact.rendition.ready));
+        assert.equal((await require('../server/services/official-writing-documents').getOfficialWritingDocument(writing.user, first.documentId)).state.draft, input.draft);
+    });
 });
 
 test('OCR 与 PDF 复用真实作业，PDF 按原顺序合并，重复提交只建一次且文件有归属', { timeout: 45000 }, async () => {
