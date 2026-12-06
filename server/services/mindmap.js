@@ -205,6 +205,9 @@ function mindmapSvg(input, themeName = 'indigo') {
 }
 
 async function saveMindmap(user, input, context = {}) {
+    if (require('./agent-validators').parseJsonObject(context.run?.metadata)?.chatBridge?.application === 'mindmaps') {
+        await require('./chat-application-intent').assertChatApplicationEnabled('mindmaps');
+    }
     const tree = normalizeMindmap(input.tree);
     const documents = require('./mindmaps/documents');
     if (input.artifactId) await documents.get(user, input.artifactId);

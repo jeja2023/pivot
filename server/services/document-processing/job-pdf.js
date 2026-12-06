@@ -43,12 +43,20 @@ function createPdfJobProcessor(deps) {
             const pages = await preparePagesForJob({ job, file: targetFile, filePath: targetPath, config: searchableConfig });
             const recognized = await recognizePages({ job, file: targetFile, pages, config: searchableConfig });
             const finalPages = await getPages(job.id);
+            const unavailable = finalPages.filter(page => page.processing_state !== JOB_STATUSES.SUCCEEDED || !String(page.text || '').trim())
+                .map(page => Number(page.page_number));
+            if (unavailable.length || finalPages.length !== pages.length) {
+                const failedPages = unavailable.length ? `第 ${unavailable.slice(0, 12).join('、')} 页` : '部分页面';
+                return { status: JOB_STATUSES.FAILED, progress: 100, errorMessage: `${failedPages}缺少可搜索文字，请查看识别结果后重试。`,
+                    result: { operation, coverage: recognized.coverage, failedPages: unavailable, outputs: [] } };
+            }
             const blocks = await getBlocks(job.id);
             const output = await createSearchablePdfOutput({ userId: job.user_id, file: targetFile, job, pages: finalPages, blocks });
             return {
                 status: recognized.needsReview ? JOB_STATUSES.NEEDS_REVIEW : JOB_STATUSES.SUCCEEDED,
                 progress: 100,
-                result: { operation, outputs: [output], processedFiles: 1, processedPages: finalPages.length, lowConfidence: recognized.needsReview, truncated: recognized.truncated }
+                result: { operation, outputs: [output], processedFiles: 1, processedPages: finalPages.length, lowConfidence: recognized.needsReview,
+                    truncated: recognized.truncated, coverage: recognized.coverage }
             };
         }
         const runOne = async (source, index = 0, total = 1) => await processPdfToolOperation({

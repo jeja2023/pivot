@@ -15,6 +15,33 @@ function reply(res, content, stream) {
         : JSON.stringify({ choices: [{ message: { role: 'assistant', content }, finish_reason: 'stop' }] }));
 }
 
+test('聊天应用通过受控任务入口进入同一会话，并限定可执行工具', async () => {
+    const { execute } = require('../server/db/client');
+    const fixture = createChatFixture({ prefix: 'chat_apps' });
+    const runs = [];
+    const server = await startChatRouteServer({ fixture, agentExecutionEnabled: true, agentRunFactory: async request => {
+        runs.push(request);
+        const id = `chat-app-http-${fixture.sessionId}-${runs.length}`;
+        await execute("INSERT INTO agent_runs (id,user_id,session_id,title,goal,status,metadata) VALUES (?,?,?,?,?,'queued',?)",
+            [id, fixture.userId, fixture.sessionId, request.title, request.goal, JSON.stringify(request.metadata)]);
+        return { id, status: 'queued', metadata: request.metadata };
+    } });
+    try {
+        for (const [chatMode, content, tool, format] of [
+            ['mindmaps', '梳理项目计划', 'viz.mindmap', 'svg'],
+            ['official-writing', '起草项目会议通知', 'official_writing.create', 'docx'],
+            ['ocr', '识别这份扫描件的文字', 'chat_document.ocr', ''],
+            ['pdf-tools', '把这两份 PDF 合并', 'chat_document.pdf', '']
+        ]) {
+            const response = await postChat(server.port, { sessionId: fixture.sessionId, modelId: fixture.modelId, chatMode, content, autoRouteEnabled: false });
+            assert.ok(response.findByType('agent_handoff'), JSON.stringify(response.events));
+            assert.equal(runs.at(-1).metadata.chatBridge.application, chatMode);
+            assert.deepEqual(runs.at(-1).toolAllowlist, ['chat.read_source', tool]);
+            assert.deepEqual(runs.at(-1).metadata.taskContract.acceptance.requiredFormats, format ? [format] : []);
+        }
+    } finally { await server.close(); fixture.cleanup(); }
+});
+
 test('对话制作 PPT 注册真实交付任务，遵守任务开关与只要大纲的要求', async () => {
     const { execute } = require('../server/db/client');
     const upstream = await startFakeUpstream({ replyChunks: ['以下是大纲。'], intentDecision: {

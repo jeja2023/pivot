@@ -45,7 +45,7 @@ function buildChatRequestState(req) {
         // 授权后继续同一条消息会复用 regenerate 的消息读取机制，但它不是用户
         // 点击“重新生成”。保留明确来源，避免审计日志误导用户和管理员。
         continuationKind: normalizeChatContinuationKind(body.continuationKind || body.continuation_kind),
-        chatMode: ['agent', 'presentation'].includes(requestedMode) ? requestedMode : 'normal',
+        chatMode: ['agent', 'presentation'].includes(requestedMode) || Object.hasOwn(require('./chat-application-intent').APPLICATIONS, requestedMode) ? requestedMode : 'normal',
         ephemeralVoice: body.ephemeralVoice === true,
         voiceSessionId: String(body.voiceSessionId || body.voice_session_id || '').trim().slice(0, 128),
         voiceHistory: body.ephemeralVoice === true ? require('./chat-voice-context').normalizeVoiceHistory(body.voiceHistory) : [],
@@ -91,7 +91,9 @@ async function validateChatPreflight({ state, user, req, logAction, taskControl 
     }
 
     try {
-        fitMessagesToContextBudget([{ role: 'user', content: modelContent }], modelCfg);
+        const fileApplication = ['ocr', 'pdf-tools'].includes(state.chatMode);
+        const preflightContent = fileApplication ? modelContent.split(/\n---\s*\n【参考文档/)[0] : modelContent;
+        fitMessagesToContextBudget([{ role: 'user', content: preflightContent }], modelCfg);
     } catch (e) {
         if (e instanceof ContextLengthExceededError || e.code === 'CONTEXT_LENGTH_EXCEEDED') {
             req?.log?.warn?.({

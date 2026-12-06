@@ -391,30 +391,30 @@ async function recoverDocumentProcessingJobs({ limit = JOB_RECOVERY_BATCH } = {}
     return { requeued, failed, enqueued: pending.length, exportsRecovered: exports.recovered };
 }
 
-async function createJobRecord({ userId, fileId, jobType, sourceModule, config, parentJobId = null }) {
+async function createJobRecord({ userId, fileId, jobType, sourceModule, config, parentJobId = null, chatBinding }) {
     const now = getBeijingTimestamp();
     const normalizedConfig = normalizeConfig(config);
     const row = await queryOne(`
         INSERT INTO document_jobs (
-            user_id, file_id, job_type, status, progress, config_json, result_json, attempts, max_attempts, source_module, config_version, parent_job_id, attempt_token, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            user_id, file_id, job_type, status, progress, config_json, result_json, attempts, max_attempts, source_module, config_version, parent_job_id, attempt_token, created_at, updated_at, chat_run_id, idempotency_key
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         RETURNING *
-    `, [userId, fileId, normalizeJobType(jobType), JOB_STATUSES.QUEUED, 0, safeJson(normalizedConfig), '{}', 0, 3, sourceModule, normalizedConfig.configVersion || 2, parentJobId, crypto.randomUUID(), now, now]);
+    `, [userId, fileId, normalizeJobType(jobType), JOB_STATUSES.QUEUED, 0, safeJson(normalizedConfig), '{}', 0, 3, sourceModule, normalizedConfig.configVersion || 2, parentJobId, crypto.randomUUID(), now, now, chatBinding?.runId || null, chatBinding?.requestKey || '']);
     return row;
 }
 
-async function createJobFromUpload({ user, file, jobType = JOB_TYPES.AUTO, sourceModule = 'document_processing', sourceRef = '', config = {} }) {
+async function createJobFromUpload({ user, file, jobType = JOB_TYPES.AUTO, sourceModule = 'document_processing', sourceRef = '', config = {}, queueOnly = false, chatBinding }) {
     const registeredFile = await registerUploadedFile({ user, file, sourceModule, sourceRef, metadata: { createdBy: sourceModule } });
     let job;
     try {
-        job = await createJobRecord({ userId: user.id, fileId: registeredFile.id, jobType, sourceModule, config });
+        job = await createJobRecord({ userId: user.id, fileId: registeredFile.id, jobType, sourceModule, config, chatBinding });
         if (String(config.password || '').trim()) await storeJobPassword({ userId: user.id, jobId: job.id, password: config.password });
     } catch (error) {
         await cleanupJobSourceFiles({ file_id: registeredFile.id, config_json: '{}' }, user.id).catch(() => {});
         throw error;
     }
     enqueueJob(job.id);
-    return await getJobDetail({ userId: user.id, jobId: job.id });
+    return queueOnly ? { job: serializeJob(job) } : await getJobDetail({ userId: user.id, jobId: job.id });
 }
 
 const ocrOperations = createOcrOperations({
@@ -459,7 +459,7 @@ async function getOcrChatContext({ userId, jobId }) {
 const ocrRegions = createOcrRegionService({ canAccessDocumentJob, recognizePage });
 const ocrFeedback = createOcrFeedbackService({ canAccessDocumentJob });
 
-async function createPdfToolJobFromUploads({ user, files = [], operation, sourceRef = '', config = {} }) {
+async function createPdfToolJobFromUploads({ user, files = [], operation, sourceRef = '', config = {}, queueOnly = false, chatBinding }) {
     const uploadFiles = Array.isArray(files) ? files.filter(Boolean) : [files].filter(Boolean);
     if (!uploadFiles.length) {
         const error = new Error('请上传需要处理的 PDF 或图片文件。');
@@ -494,7 +494,7 @@ async function createPdfToolJobFromUploads({ user, files = [], operation, source
             userId: user.id,
             fileId: firstFile.id,
             jobType: JOB_TYPES.PDF_TOOL,
-            sourceModule: 'pdf_tools',
+            sourceModule: 'pdf_tools', chatBinding,
             config: {
                 ...config,
                 operation,
@@ -512,7 +512,7 @@ async function createPdfToolJobFromUploads({ user, files = [], operation, source
         throw error;
     }
     enqueueJob(job.id);
-    return await getJobDetail({ userId: user.id, jobId: job.id });
+    return queueOnly ? { job: serializeJob(job) } : await getJobDetail({ userId: user.id, jobId: job.id });
 }
 
 async function listJobs({ userId, page = 1, limit = 15, status = '', jobType = '', sourceModule = '' }) {

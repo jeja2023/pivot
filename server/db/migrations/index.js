@@ -204,7 +204,8 @@ const migrationModules = [
     require('./presentation-native-collab-remote'),
     require('./knowledge-index-swap-indexes'),
     require('./chat-pdf-text-coverage'),
-    require('./chat-task-active-operation-index')
+    require('./chat-task-active-operation-index'),
+    require('./chat-document-job-binding')
 ];
 
 module.exports = migrationModules

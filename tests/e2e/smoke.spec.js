@@ -1428,7 +1428,9 @@ test.describe('Pivot browser smoke', () => {
         await expect(page.locator('#chat-tools-menu-panel')).toBeVisible();
         await expect(page.locator('#upload-file-choice')).toBeVisible();
         await expect(page.locator('#upload-folder-choice')).toBeVisible();
-        await expect(page.locator('#chat-tools-menu-panel button')).toHaveCount(2);
+        await expect(page.locator('#make-presentation-choice')).toBeVisible();
+        await expect(page.locator('#chat-tools-menu-panel button:not([data-chat-app-command])')).toHaveCount(2);
+        await expect(page.locator('#chat-tools-menu-panel button[data-chat-app-command]')).toHaveCount(5);
         const attachmentMenuBounds = await page.locator('#chat-tools-menu-panel').evaluate(panel => {
             const rect = panel.getBoundingClientRect();
             return { top: rect.top, bottom: rect.bottom, viewportHeight: window.innerHeight };

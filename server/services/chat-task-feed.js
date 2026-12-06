@@ -37,7 +37,8 @@ function presentVerification(row) {
         verifier_timeout: '核验等待超时，已有结果已保留', verifier_invalid_response: '未获得有效核验结论，已有结果已保留', verification_evidence_incomplete: '完整核验证据不可用，请重新读取资料后再核验', verification_context_limit: '核验材料超过模型上下文容量，已有结果已保留，请分批处理或选择更大上下文的模型',
         source_revoked: '资料来源已失效或无权访问', source_not_fully_read: '资料尚未读取完整',
         artifact_not_materialized: '尚未生成要求的文件', artifact_format_missing: '尚未生成全部要求的文件格式',
-        artifact_integrity_failed: '文件未通过完整性检查', deliverables_missing: '交付内容仍有缺口', budget_exceeded: '已达到执行预算，请核对部分结果' };
+        artifact_integrity_failed: '文件未通过完整性检查', deliverables_missing: '交付内容仍有缺口', application_job_missing: '文档处理作业尚未提交',
+        budget_exceeded: '已达到执行预算，请核对部分结果' };
     const missing = Array.isArray(report.semanticVerification?.missing) ? report.semanticVerification.missing : [];
     return { status, reason, label: status === 'verified' ? '结果已通过核验' : reasons[reason] || (status === 'partial' ? '结果部分通过核验' : '结果尚未通过完整核验'),
         needsBusinessInput: reason === 'user_input_required', checkedAt: report.verifiedAt || null,
@@ -50,6 +51,7 @@ function presentArtifact(row) {
     return { id: String(row.id), title: safeTaskText(row.title || '任务结果', 160), type: String(row.type || ''),
         version: Number(row.version || 1), updatedAt: row.updated_at,
         ...(row.presentation_client_id ? { presentationId: String(row.presentation_client_id) } : {}),
+        ...(row.official_client_id ? { officialDocumentId: String(row.official_client_id) } : {}),
         rendition: row.rendition_id ? { id: String(row.rendition_id), format: String(row.format),
             byteSize: Math.max(0, Number(row.byte_size || 0)), status: expired ? 'expired' : String(row.rendition_status), ready } : null,
         delivery: row.delivery_state ? { state: String(row.delivery_state), updatedAt: row.delivery_updated_at } : null };
@@ -71,7 +73,7 @@ async function getChatTaskFeed(runId, user, options = {}, dependencies = {}) {
     const includeActive = normalized.before === undefined && !normalized.beforeStep && (normalized.after === undefined || normalized.after < highWater)
         && !TERMINAL.has(status);
     let artifactReadFailed = false;
-    const [eventRows, legacyRows, artifactRows, activeRows] = await Promise.all([
+    const [eventRows, legacyRows, artifactRows, activeRows, applicationJobs] = await Promise.all([
         store.listTaskEvents(runId, user.id, { ...normalized, highWater, types: EVENT_TYPES }),
         (row.has_events || row.has_tool_events || Number(row.event_seq || 0) > 0) ? [] : store.listLegacySteps(runId, normalized),
         tenant.resolvable ? store.listTaskArtifacts(runId, user.id, tenant.tenantId).catch(error => {
@@ -79,7 +81,8 @@ async function getChatTaskFeed(runId, user, options = {}, dependencies = {}) {
             logger.warn({ runId, code: error.code || 'ARTIFACT_READ_FAILED' }, '对话任务文件列表暂不可用，保留执行进度与控制能力');
             return [];
         }) : [],
-        includeActive && highWater > 0 && row.has_tool_events ? store.listActiveTaskOperations(runId, user.id, highWater) : []
+        includeActive && highWater > 0 && row.has_tool_events ? store.listActiveTaskOperations(runId, user.id, highWater) : [],
+        ['ocr', 'pdf-tools'].includes(row.chat_application) ? require('./chat-document-apps').listChatDocumentJobs(runId, user.id) : []
     ]);
     const forward = normalized.after !== undefined;
     const hasExtra = eventRows.length > normalized.limit;
@@ -93,8 +96,9 @@ async function getChatTaskFeed(runId, user, options = {}, dependencies = {}) {
         progress: require('./agent-round-progress').buildRunProgress(row),
         run: {
             id: String(row.id), run_mode: row.run_mode || 'standard', session_id: row.session_id || null, conversationTaskId: row.conversation_task_id || String(row.id),
-            ...(row.presentation_task ? { application: 'presentations' } : {}),
-            title: safeTaskText(taskDisplayTitle(row.title), 160), status, statusText: STATUS_LABELS[status] || '正在确认任务状态',
+            ...(row.presentation_task || row.chat_application ? { application: row.chat_application || 'presentations' } : {}),
+            title: safeTaskText(taskDisplayTitle(row.title), 160), status, statusText: status === 'completed' && applicationJobs.length
+                ? '已提交应用处理' : STATUS_LABELS[status] || '正在确认任务状态',
             final_answer: sanitizeUserVisibleText(row.final_answer || ''), error_message: safeTaskText(row.error_message, 500),
             created_at: row.created_at, updated_at: row.updated_at, started_at: row.started_at, completed_at: row.completed_at,
             last_heartbeat_at: row.last_heartbeat_at, model_name: safeTaskText(row.model_name, 80),
@@ -104,6 +108,7 @@ async function getChatTaskFeed(runId, user, options = {}, dependencies = {}) {
         },
         approval: status === 'approval_required' ? approvalSummary(row.pending_approval) : null,
         verification: presentVerification(row), artifacts: artifactRows.map(presentArtifact),
+        applicationJobs,
         warnings: artifactReadFailed ? [{ code: 'ARTIFACTS_UNAVAILABLE', message: '结果文件暂时无法读取，执行记录和任务控制仍可使用。' }] : [],
         events: selected.map(presentTaskEvent).filter(Boolean), legacySteps: legacy.map(presentLegacyStep),
         ...(includeActive ? { activeOperations: activeRows.reverse().map(presentTaskEvent).filter(Boolean) } : {}),

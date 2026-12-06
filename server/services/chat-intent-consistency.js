@@ -26,6 +26,7 @@ function explicitContinuationTarget(prompt, tasks = []) {
 
 function isStandaloneTextDraft(prompt, { history = [], tasks = [], providedSources = [] } = {}) {
     if (history.length || tasks.length || providedSources.length || String(prompt).length > 240) return false;
+    if (require('./chat-application-intent').inferChatApplication(prompt)) return false;
     const text = currentUserText(prompt).trim();
     if (/[\n；;]|(?:根据|依据|结合).*(?:文件|附件|资料|制度|数据)|公司|部门|内部|真实|实际|本周|本月|本年|今年|昨天|今天|最新|实时|\d{4}|(?:查询|检索|读取|核对|联网|下载|保存|导出|发送|发给|执行|运行|修改|修复|汇总)|\b(?:file|pdf|pptx?|word|excel|docx|xlsx|save|send|export|download|run|execute)\b/iu.test(text)) return false;
     // 只为无历史、无来源、无外部动作的独立文本草稿保留快捷路径。产品名称

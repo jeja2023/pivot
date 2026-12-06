@@ -21,7 +21,7 @@
     function create(runId, sessionId) {
         return { runId: String(runId), sessionId: String(sessionId || ''), run: { id: String(runId), status: 'queued' },
             records: new Map(), highWater: -1, after: undefined, older: null, approval: null,
-            verification: { status: 'unknown' }, artifacts: [], connection: 'loading',
+            verification: { status: 'unknown' }, artifacts: [], applicationJobs: [], connection: 'loading',
             expanded: null, streaming: null, activeOperations: null };
     }
 
@@ -61,6 +61,7 @@
             state.approval = feed.approval || null;
             state.verification = feed.verification || { status: 'unknown' };
             state.artifacts = Array.isArray(feed.artifacts) ? feed.artifacts : [];
+            state.applicationJobs = Array.isArray(feed.applicationJobs) ? feed.applicationJobs : [];
             if (Array.isArray(feed.activeOperations)) state.activeOperations = feed.activeOperations;
             state.warnings = Array.isArray(feed.warnings) ? feed.warnings : [];
             state.connection = 'connected';

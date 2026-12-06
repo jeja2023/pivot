@@ -26,6 +26,7 @@ const TOOL_LABELS = Object.freeze({
     'tools.search': '查找可用工具', 'tools.describe': '读取工具说明', 'tools.execute': '执行已选工具',
     'workflow.approval': '请求操作确认', 'workflow.delay': '等待指定时间', 'workflow.foreach': '处理多项数据',
     'document.render': '生成结果文档', 'artifact.render': '生成结果文件', 'artifact.deliver': '交付结果文件',
+    'chat_document.ocr': '提交文字识别', 'chat_document.pdf': '提交 PDF 处理', 'official_writing.create': '保存公文初稿', 'viz.mindmap': '创建思维导图',
     'presentation.design_info': '读取 PPT 模板与布局', 'presentation.create': '制作演示文稿', 'presentation.export': '导出演示文稿'
 });
 

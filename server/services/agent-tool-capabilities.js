@@ -18,6 +18,9 @@ const { normalizeCapabilityList } = require('./agent-capability-registry');
 /** 内置工具的精确能力登记。新增内置工具必须在此登记，否则只获得最小能力。 */
 const BUILTIN_TOOL_CAPABILITIES = Object.freeze({
     'document.compare': ['document.render'],
+    'chat_document.ocr': ['document.render'],
+    'chat_document.pdf': ['document.render'],
+    'official_writing.create': ['document.render'],
     'viz.mindmap': ['viz.render'],
     'finance.transactionSummary': ['data.dataset.read'],
     'skill.resources': ['artifact.read'],

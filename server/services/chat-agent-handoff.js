@@ -2,6 +2,7 @@
 
 const crypto = require('crypto');
 const { requestedDeliveryFormats } = require('./task-display-title');
+const { APPLICATIONS, assertChatApplicationEnabled } = require('./chat-application-intent');
 const { resolveChatRequestScope, constrainChatDecision, capabilityAllowedByRequestScope, requestScopeInstructions } = require('./chat-request-scope');
 const { resolveChatProject } = require('./chat-preference-context');
 const { resolveChatAgentBudget } = require('./agent-token-policy');
@@ -45,11 +46,15 @@ async function createChatAgentHandoff({
     if (typeof agentRunFactory !== 'function') throw new Error('Agent 运行时尚未初始化。');
     const automatic = automaticExecution?.action === 'agent_run';
     const selectedPresentation = automatic && automaticExecution.application === 'presentations';
+    const application = automatic && Object.hasOwn(APPLICATIONS, automaticExecution.application) ? APPLICATIONS[automaticExecution.application] : null;
+    if (application) await assertChatApplicationEnabled(automaticExecution.application);
     const requiredFormats = requestedDeliveryFormats(modelContent);
+    if (application?.fileJob) requiredFormats.length = 0;
+    if (application?.format && !requiredFormats.includes(application.format)) requiredFormats.unshift(application.format);
     if (selectedPresentation && !requiredFormats.includes('pptx')) requiredFormats.unshift('pptx');
     const presentationDelivery = automatic && requiredFormats.includes('pptx');
     const goal = normalizeAgentGoal(automatic ? automaticExecution.objective || currentUserText(modelContent) : modelContent, { maxLength: MAX_CHAT_AGENT_GOAL_LENGTH });
-    const requiresSourceRead = automatic && (presentationDelivery || modelContent.length > MAX_CHAT_AGENT_GOAL_LENGTH);
+    const requiresSourceRead = automatic && (presentationDelivery || Boolean(application?.format) || (!application?.fileJob && modelContent.length > MAX_CHAT_AGENT_GOAL_LENGTH));
     if (requiresSourceRead && !(Number(userMessageId) > 0)) throw Object.assign(new Error('原始资料尚未保存，请重新发送后重试。'), { code: 'CHAT_SOURCE_REQUIRED' });
     const requestScope = resolveChatRequestScope(modelContent, { routeOverrides, ragEnabled, ragScope, ...(automaticExecution?.requestScope || {}) });
     if (automaticExecution) automaticExecution = constrainChatDecision(automaticExecution, requestScope);
@@ -84,15 +89,18 @@ async function createChatAgentHandoff({
     const effectiveMcpEnabled = routeOverrides.excludeTools !== true && Boolean(mcpEnabled || (automatic && automaticExecution.allowMcp === true) || selectedTools.length);
     const capabilities = automatic ? [...new Set([...(automaticExecution.requiredCapabilities || ['agent.execute']), 'conversation.read_source',
         ...(presentationDelivery ? ['document.render', 'model.invoke'] : []), ...(ragEnabled && knowledgeSelected ? ['knowledge.search'] : []),
+        ...(application ? [application.capability] : []),
         ...selectedTools.flatMap(tool => tool.capabilities || [])])].filter(capability => capabilityAllowedByRequestScope(capability, requestScope)) : [];
     const presentationTools = ['presentation.design_info', 'presentation.create', 'presentation.export'];
-    const toolAllowlist = selectedPresentation || selection.names.length ? [...(selection.executionNames || selection.names), 'chat.read_source',
+    const toolAllowlist = selectedPresentation || application || selection.names.length ? [...(selection.executionNames || selection.names), 'chat.read_source',
+        ...(application ? [application.tool] : []),
         ...(presentationDelivery ? presentationTools : []), ...(ragEnabled && knowledgeSelected ? ['rag.search', 'knowledge.list', 'knowledge.graph.query'] : [])] : [];
     const automaticEndpoints = automatic && effectiveMcpEnabled && !selection.names.length
         ? await require('./chat-selected-tools').resolveAutomaticMcpEndpoints(user, capabilities, mcpToolAllowlist) : {};
     const taskBudget = resolveChatAgentBudget({ modelCfg, decision: automaticExecution || {}, ragEnabled, mcpEnabled: effectiveMcpEnabled,
         content: modelContent, history: chatHistory, systemPrompt: sessionSystemPrompt, context: agentContext });
     const budget = taskBudget.budget;
+    const taskContent = application?.fileJob ? modelContent.split(/\n---\s*\n【参考文档/)[0] : modelContent;
     const authorizationRef = `user_message:${userMessageId}`;
     const budgetRef = `sha256:${crypto.createHash('sha256').update(JSON.stringify(budget)).digest('hex')}`;
     const conversationTaskId = automaticExecution?.conversationTaskId || turn?.id || `chat:${sessionId}:${userMessageId}`;
@@ -110,16 +118,17 @@ async function createChatAgentHandoff({
         capabilityConstraints: { excludeKnowledge: requestScope.excludeKnowledge, excludeWeb: requestScope.excludeWeb, excludeData: requestScope.excludeData === true, sourceOnly: requestScope.sourceOnly },
         ...(automatic ? {
             capabilityConstraints: { present: true, capabilities, excludeKnowledge: requestScope.excludeKnowledge, excludeWeb: requestScope.excludeWeb,
-                excludeData: requestScope.excludeData === true, sourceOnly: requestScope.sourceOnly, requireSourceBeforeTools: requiresSourceRead || automaticExecution.inputContext?.complete === false, authorizationRef, budgetRef, sourceMessageId: userMessageId },
+                excludeData: requestScope.excludeData === true, sourceOnly: requestScope.sourceOnly,
+                requireSourceBeforeTools: requiresSourceRead || (!application?.fileJob && automaticExecution.inputContext?.complete === false), authorizationRef, budgetRef, sourceMessageId: userMessageId },
             taskContract: {
                 goal,
                 constraints: automaticExecution.constraints || [],
                 businessScope: automaticExecution.businessScope || {},
                 deliverables: automaticExecution.deliverables?.length ? automaticExecution.deliverables : [automaticExecution.objective || visibleContent],
                 acceptance: {
-                    requireCompleteSource: modelContent.length > 12000 || presentationDelivery,
+                    requireCompleteSource: !application?.fileJob && (modelContent.length > 12000 || presentationDelivery || Boolean(application?.format)),
                     requireEvidence: automaticExecution.acceptance?.requireEvidence === true,
-                    artifactRequired: automaticExecution.acceptance?.artifactRequired === true || requiredFormats.length > 0 || /导出|下载|生成.{0,8}文件/.test(visibleContent),
+                    artifactRequired: !application?.fileJob && (automaticExecution.acceptance?.artifactRequired === true || requiredFormats.length > 0 || /导出|下载|生成.{0,8}文件/.test(visibleContent)),
                     requiredFormats,
                     requireSemanticVerification: true
                 },
@@ -137,7 +146,7 @@ async function createChatAgentHandoff({
             mcpToolAllowlist,
             ragEnabled,
             ragScope,
-            currentContent: modelContent,
+            currentContent: taskContent,
             memoryContext: agentContext.memoryContext,
             memoryUsageReasons: agentContext.memoryUsageReasons,
             ragContext: agentContext.ragContext
@@ -173,10 +182,11 @@ async function createChatAgentHandoff({
         } : {})
     };
     metadata.chatBridge.executionProfile = taskBudget.profile;
+    if (application) metadata.chatBridge.application = automaticExecution.application;
     metadata.chatBridge.selectedTools = selection.names;
     if (selection.names.length) metadata.chatHistory.push({ role: 'user', content: `本次已选择工具：${selection.names.join('、')}。使用真实目录中的工具引用，工具权限与审批仍由服务端核验。` });
     if (automaticExecution?.completedWork) metadata.chatHistory.push({ role: 'assistant', content: `上一任务已结束。本次仅处理用户新要求，已完成操作不重放。\n${JSON.stringify(automaticExecution.completedWork).slice(0, 10000)}` });
-    if (automatic && modelContent.length > 12000) metadata.chatHistory.push({ role: 'assistant', content: '本轮原始资料超过内联上限。必须通过 chat.read_source 从 offset=0 开始分页读取完整来源，不得把截断片段当作完整附件。' });
+    if (automatic && !application?.fileJob && modelContent.length > 12000) metadata.chatHistory.push({ role: 'assistant', content: '本轮原始资料超过内联上限。必须通过 chat.read_source 从 offset=0 开始分页读取完整来源，不得把截断片段当作完整附件。' });
     const presentationNote = presentationDelivery ? '先通过 chat.read_source 读完整轮原始资料，再读取 PPT 模板与布局。用 presentation.create 提交全部页面并实际生成可编辑的 PPTX 和应用源稿。以工具结果确认交付，可按要求额外导出 PDF。' : '';
     const run = await agentRunFactory({
         user,
@@ -195,7 +205,7 @@ async function createChatAgentHandoff({
         timeoutMs: AGENT_DEFAULT_TIMEOUT_MS,
         toolTimeoutMs: AGENT_TOOL_TIMEOUT_MS,
         retryLimit: 1,
-        contextConfig: { mode: 'recent', notes: [modeNote, presentationNote,
+        contextConfig: { mode: 'recent', notes: [modeNote, presentationNote, application?.note,
             selectedTools.length ? `用户选择的工具：${selectedTools.map(tool => tool.name).join('、')}。请先搜索并使用返回的工具引用。` : ''].filter(Boolean).join('\n') },
         networkPolicy: { enabled: routeOverrides.excludeTools !== true && (selection.names.length > 0 || !automatic || capabilities.some(cap => /^(?:network\.|data\.)/.test(cap))),
             ...(selection.origins.length ? { allowed_origins: selection.origins, allowed_ports: selection.ports, allow_redirect: false } : {}),

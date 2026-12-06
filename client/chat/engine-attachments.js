@@ -292,7 +292,8 @@ function createUploadProgress(label) {
 async function queueChatAttachmentFiles(inputFiles, { emptyMessage = '没有支持的文件' } = {}) {
     const modelId = document.getElementById('model-selector').value;
     const model = (window.Pivot.legacy._cachedModels || []).find(m => String(m.id) === String(modelId));
-    const hasVision = Number(model?.supports_vision || 0) === 1;
+    const documentApplication = /^\s*\/(?:ocr|pdf)(?:\s|$)/i.test(document.getElementById('user-input')?.value || '');
+    const hasVision = documentApplication || Number(model?.supports_vision || 0) === 1;
 
     const selectedFiles = Array.from(inputFiles || []).map(item => {
         if (item?.file) return { file: item.file, relativePath: String(item.relativePath || '') };

@@ -12,6 +12,7 @@ async function getTaskSnapshot(runId, userId) {
                COALESCE(cm.name, m.name, '') AS model_name,
                r.metadata->'taskContract'->'acceptance'->'requiredFormats' @> '["pptx"]'::jsonb AS presentation_task,
                r.metadata->>'conversationTaskId' AS conversation_task_id,
+               r.metadata->'chatBridge'->>'application' AS chat_application,
                COALESCE(r.metadata->'chatBridge'->>'messageId',
                    (SELECT id::text FROM messages WHERE agent_run_id = r.id AND user_id = r.user_id
                        AND deleted_at IS NULL AND role = 'assistant' LIMIT 1)) AS message_id,
@@ -87,7 +88,7 @@ async function listTaskArtifacts(runId, userId, tenantId, client = { query }) {
     return client.query(`
         SELECT a.id, a.title, a.type, COALESCE(av.version, a.version, 1) AS version, a.updated_at,
                ar.id AS rendition_id, ar.format, ar.mime_type, ar.byte_size, ar.status AS rendition_status,
-               ar.expires_at, ppt.presentation_client_id, d.state AS delivery_state, d.updated_at AS delivery_updated_at
+               ar.expires_at, ppt.presentation_client_id, ow.client_id AS official_client_id, d.state AS delivery_state, d.updated_at AS delivery_updated_at
         FROM agent_artifacts a
         LEFT JOIN agent_artifact_versions av ON av.id::text = to_jsonb(a)->>'current_version_id' AND av.artifact_id = a.id
         LEFT JOIN LATERAL (SELECT id, format, mime_type, byte_size, status, expires_at, tenant_id, created_by
@@ -99,6 +100,8 @@ async function listTaskArtifacts(runId, userId, tenantId, client = { query }) {
               AND a.type = 'presentation_' || left(encode(sha256(convert_to(p.client_id, 'UTF8')), 'hex'), 16)
             LIMIT 1
         ) ppt ON a.type ~ '^presentation_[0-9a-f]{16}$'
+        LEFT JOIN official_writing_documents ow ON a.type ~ '^official_[0-9a-f]{27}$'
+            AND ow.user_id::text = a.user_id::text AND ow.deleted_at IS NULL AND ow.client_id = 'chatdoc_' || substring(a.type FROM 10)
         LEFT JOIN LATERAL (SELECT state, updated_at FROM agent_artifact_delivery_intents
             WHERE rendition_id = ar.id AND requested_by = ? AND tenant_id = ? AND channel = 'local_device'
             ORDER BY updated_at DESC, id DESC LIMIT 1) d ON TRUE

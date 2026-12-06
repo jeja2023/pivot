@@ -249,14 +249,20 @@ window.Pivot.legacy.sendMessage = async function(options = false) {
     const ephemeralVoice = sendOptions.ephemeralVoice === true;
     const voiceSessionId = ephemeralVoice ? String(sendOptions.voiceSessionId || '').trim() : '';
     const draft = document.getElementById('user-input')?.value.trim() || '';
-    const presentationCommand = !shouldRegenerate && !ephemeralVoice && /^\/ppt(?:\s|$)/i.test(draft);
-    const presentationRequest = presentationCommand
-        ? draft.slice(4).trim() || (window.Pivot.legacy.pendingAttachments.length ? '根据附件制作汇报 PPT' : '') : null;
-    if (presentationRequest === '') {
-        showToast('请输入 PPT 的主题或添加参考资料。', 'info');
+    const command = !shouldRegenerate && !ephemeralVoice ? /^\/(ppt|mindmap|ocr|pdf|official)(?:\s|$)/i.exec(draft) : null;
+    const selectedCommand = !shouldRegenerate && !ephemeralVoice ? String(window.Pivot?.moduleApi?.('chat.inputApp')?.getCommand?.() || '').toLowerCase() : '';
+    const appModes = { ppt: 'presentation', mindmap: 'mindmaps', ocr: 'ocr', pdf: 'pdf-tools', official: 'official-writing' };
+    const activeCommand = command ? command[1].toLowerCase() : (appModes[selectedCommand] ? selectedCommand : '');
+    const appMode = activeCommand ? appModes[activeCommand] : null;
+    const attachmentDefaults = { presentation: '根据附件制作汇报 PPT', mindmaps: '根据附件生成思维导图', ocr: '识别附件中的文字', 'official-writing': '根据附件起草公文' };
+    const rawAppText = command ? draft.slice(command[0].length).trim() : draft;
+    const applicationRequest = appMode ? rawAppText
+        || (window.Pivot.legacy.pendingAttachments.length ? attachmentDefaults[appMode] || '' : '') : null;
+    if (applicationRequest === '') {
+        showToast('请输入应用处理要求，或添加参考资料。', 'info');
         return;
     }
-    const chatMode = presentationCommand ? 'presentation' : sendOptions.chatMode === 'agent' ? 'agent' : 'normal';
+    const chatMode = appMode || (sendOptions.chatMode === 'agent' ? 'agent' : 'normal');
     const resumeRouteOverrides = sendOptions.routeOverrides && typeof sendOptions.routeOverrides === 'object'
         ? sendOptions.routeOverrides
         : null;
@@ -264,7 +270,7 @@ window.Pivot.legacy.sendMessage = async function(options = false) {
     if (!shouldRegenerate && !hasSendableChatPayload()) return;
 
     await window.Pivot.moduleApi('chat.generations').run(generation => runSendMessage(shouldRegenerate, regenerateMessageId, resumeRouteOverrides,
-        { ephemeralVoice, voiceSessionId, voiceHistory: ephemeralVoice ? sendOptions.voiceHistory : [], continuationKind, chatMode, presentationRequest, generation }));
+        { ephemeralVoice, voiceSessionId, voiceHistory: ephemeralVoice ? sendOptions.voiceHistory : [], continuationKind, chatMode, applicationRequest, generation }));
 };
 
 // “生成计划”入口与普通发送完全分离：它只创建可审阅的持久化草案，
@@ -343,7 +349,7 @@ async function runSendMessage(shouldRegenerate, regenerateMessageId = null, resu
         showToast('请先发送或移除待发送附件，再开始临时语音对话。', 'warning');
         return;
     }
-    const userVisibleContent = options.presentationRequest ?? document.getElementById('user-input').value.trim();
+    const userVisibleContent = options.applicationRequest ?? document.getElementById('user-input').value.trim();
     let content = userVisibleContent;
     let displayContent = userVisibleContent;
     const modelId = document.getElementById('model-selector').value;
@@ -355,7 +361,7 @@ async function runSendMessage(shouldRegenerate, regenerateMessageId = null, resu
                 ? window.Pivot.legacy.isChatImageAttachment(file)
                 : String(file.type || '').startsWith('image/')
         );
-        if (hasPendingImages && (!model || Number(model.supports_vision || 0) !== 1)) {
+        if (hasPendingImages && !['ocr', 'pdf-tools'].includes(requestedChatMode) && (!model || Number(model.supports_vision || 0) !== 1)) {
             showToast('当前模型不支持图片视觉分析，请移除图片附件或切换至视觉模型', 'error');
             return;
         }
@@ -431,6 +437,7 @@ async function runSendMessage(shouldRegenerate, regenerateMessageId = null, resu
 
     if (!generations.owned(generation) || generation.superseded || String(currentSessionId || '') !== generation.sessionId) return;
     document.getElementById('user-input').value = '';
+    window.Pivot?.moduleApi?.('chat.inputApp')?.clear?.();
     if (window.Pivot.legacy.resizeUserInput) window.Pivot.legacy.resizeUserInput();
     clearPendingAttachments();
 

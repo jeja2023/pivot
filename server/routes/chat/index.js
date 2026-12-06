@@ -243,7 +243,7 @@ function createChatRouter({
 
         if (chatMode !== 'normal' && !agentExecutionAllowed) {
             writeSse(JSON.stringify({
-                error: chatMode === 'presentation' ? '管理员已暂时关闭任务执行，请联系管理员启用后再制作 PPT。' : '管理员已暂时关闭以 Agent 执行，请直接发送普通消息。',
+                error: chatMode === 'agent' ? '管理员已暂时关闭以 Agent 执行，请直接发送普通消息。' : '管理员已暂时关闭任务执行，请联系管理员启用后再使用对话应用。',
                 code: 'AGENT_EXECUTION_DISABLED',
                 chatMode: 'normal'
             }));
@@ -394,11 +394,11 @@ function createChatRouter({
         chatTrace.addSpan('preflight', { modelId: modelCfg.id });
 
         const useChatAgent = chatMode === 'agent' || automaticExecution.action === 'agent_run';
-        if (useChatAgent && (automaticExecution.application === 'presentations' || requestedPresentationFormats(modelContent).length)) {
+        if (useChatAgent && (['presentations', 'mindmaps', 'official-writing'].includes(automaticExecution.application) || requestedPresentationFormats(modelContent).length)) {
             try { await assertChatPresentationMaterials(modelContent, userId, sessionId); }
             catch (error) {
                 const incomplete = error.code === 'CHAT_PPT_INCOMPLETE_MATERIAL';
-                const message = incomplete ? error.message : '暂时无法核对 PPT 材料，请稍后重试。';
+                const message = incomplete ? error.message : '暂时无法核对附件材料，请稍后重试。';
                 const code = incomplete ? error.code : 'CHAT_PPT_MATERIAL_UNAVAILABLE';
                 await writeChatErrorSse({ writeSse, sessionId, userId, modelId: modelCfg.id, error: message,
                     statusCode: incomplete ? 422 : 503, code, retryable: !incomplete, persist: userMessagePersisted, log: req.log,
@@ -409,7 +409,7 @@ function createChatRouter({
             }
         }
 
-        if (contentContainsVisionInput(modelContent) && !modelSupportsVision(modelCfg)) {
+        if (!['ocr', 'pdf-tools'].includes(automaticExecution.application) && contentContainsVisionInput(modelContent) && !modelSupportsVision(modelCfg)) {
             const assistantContent = buildVisionUnsupportedMessage(modelCfg);
             const assistantTokens = estimateTokens(assistantContent);
             const { assistantMessageResult, assistantMessageId } = await persistAssistantResponse({

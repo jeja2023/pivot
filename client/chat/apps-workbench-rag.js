@@ -606,9 +606,13 @@ async function openAppsWorkbench(options = {}) {
             showAppsHome();
         }
     } else if (targetApp === 'ocr' || getStoredAppsActiveApp() === 'ocr') {
-        showOcrAppFromRegistry().catch(() => showAppsHome());
+        await showOcrAppFromRegistry().then(() => {
+            if (options.jobId && navigationSequence === appsWorkbenchNavigationSequence) return window.Pivot.legacy.PivotOcr?.loadDetail(options.jobId);
+        }).catch(error => { if (options.jobId) throw error; showAppsHome(); });
     } else if (targetApp === 'pdf-tools' || getStoredAppsActiveApp() === 'pdf-tools') {
-        showPdfToolsAppFromRegistry().catch(() => showAppsHome());
+        await showPdfToolsAppFromRegistry().then(() => {
+            if (options.jobId && navigationSequence === appsWorkbenchNavigationSequence) return window.Pivot.legacy.PivotPdfTools?.loadDetail(options.jobId);
+        }).catch(error => { if (options.jobId) throw error; showAppsHome(); });
     } else {
         showAppsHome();
     }

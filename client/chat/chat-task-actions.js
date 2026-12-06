@@ -158,6 +158,8 @@
             if (!artifact.presentationId) throw new Error('关联文稿已不可用，请刷新任务状态。');
             return window.Pivot.moduleApi('workspaces.navigation').openAppsWorkbench({ app: 'presentations', presentationId: artifact.presentationId });
         }
+        if (action === 'open-mindmap' && artifact.type === 'mindmap') return window.Pivot.moduleApi('workspaces.navigation').openAppsWorkbench({ app: 'mindmaps', artifactId: artifact.id });
+        if (action === 'open-official' && artifact.officialDocumentId) return window.Pivot.moduleApi('workspaces.navigation').openAppsWorkbench({ app: 'official-writing', docId: artifact.officialDocumentId });
         if (action === 'preview') {
             if (artifact.rendition?.ready && ['svg', 'png', 'jpg', 'jpeg', 'webp', 'gif'].includes(String(artifact.rendition.format || '').toLowerCase())) {
                 return await previewImageRendition(artifact, button, entry.runId);
@@ -172,6 +174,25 @@
         const delivery = window.Pivot.moduleApi('chat.codeDelivery');
         if (action === 'download') return delivery.downloadRendition(artifact.rendition, artifact.title);
         return delivery.queueRenditionToDesktop(artifact.rendition, artifact.title);
+    }
+
+    async function jobAction(entry, action, button) {
+        const job = entry.state.applicationJobs?.find(item => item.id === button.dataset.taskJob);
+        if (!job || !['ocr', 'pdf-tools'].includes(job.application) || !/^\d+$/.test(job.id)) throw new Error('任务记录已变化，请刷新后重试。');
+        if (action === 'open-app-job') return window.Pivot.moduleApi('workspaces.navigation').openAppsWorkbench({ app: job.application, jobId: job.id });
+        if (action === 'cancel-app-job') {
+            const response = await apiFetch(`${API_BASE}/apps/${job.application}/jobs/${job.id}/cancel`, { method: 'POST' });
+            if (!response.ok) throw new Error('未能取消处理，请在应用工作台中查看状态。');
+            return window.Pivot.moduleApi('chat.tasks').refresh(entry);
+        }
+        const file = job.files.find(item => item.id === button.dataset.taskOutput);
+        if (!file || !/^\d+$/.test(file.id)) throw new Error('结果文件已失效，请刷新后重试。');
+        const link = document.createElement('a');
+        link.href = `${API_BASE}/apps/${job.application}/outputs/${file.id}/download`;
+        link.download = file.title;
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
     }
 
     async function previewDocumentRendition(artifact, trigger, runId) {
@@ -271,7 +292,7 @@
 
     async function perform(entry, action, button) {
         if (entry.disposed || entry.state.connection === 'forbidden') return;
-        const mutation = ['pause', 'resume', 'cancel', 'approve', 'reject', 'renew-approval', 'steer', 'rerun'].includes(action);
+        const mutation = ['pause', 'resume', 'cancel', 'approve', 'reject', 'renew-approval', 'steer', 'rerun', 'cancel-app-job'].includes(action);
         if (mutation && entry.actionInFlight) return;
         if (mutation) entry.actionInFlight = true;
         entry.busyAction = action;
@@ -300,7 +321,8 @@
                 showToast('已启动新的 PPT 制作任务，原结果仍在当前会话。', 'success');
                 return;
             }
-            if (action === 'open-presentation') return await artifactAction(entry, action, button);
+            if (['open-presentation', 'open-mindmap', 'open-official'].includes(action)) return await artifactAction(entry, action, button);
+            if (['open-app-job', 'download-job-file', 'cancel-app-job'].includes(action)) return await jobAction(entry, action, button);
             if (['preview', 'download', 'save-local'].includes(action)) {
                 await artifactAction(entry, action, button);
                 return await tasks.refresh(entry);

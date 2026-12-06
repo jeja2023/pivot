@@ -470,14 +470,103 @@ bind('upload-folder-choice', () => {
     window.Pivot.modules['chat.inputMenu']?.setOpen?.(false);
     document.getElementById('folder-input')?.click();
 });
-bind('make-presentation-choice', () => {
+const CHAT_DEFAULT_INPUT_PLACEHOLDER = '输入消息… 需要指定资料或工具时可输入 @';
+const CHAT_APP_COMMANDS = Object.freeze({
+    ppt: { label: '制作 PPT', placeholder: '输入 PPT 主题、页数或汇报要求，可附加参考资料…' },
+    mindmap: { label: '思维导图', placeholder: '输入主题或贴入资料，生成结构化思维导图…' },
+    ocr: { label: '文字识别', placeholder: '上传图片或扫描 PDF，输入识别或整理要求…' },
+    pdf: { label: 'PDF 工具', placeholder: '上传 PDF 并说明处理需求（合并、拆分、可搜索 PDF 等）…' },
+    official: { label: '公文写作', placeholder: '输入公文文种、事由与核心要点（如通知、请示、总结）…' }
+});
+const CHAT_APP_SLASH_PREFIX = /^\s*\/(ppt|mindmap|ocr|pdf|official)\s+([\s\S]*)$/i;
+let selectedChatAppCommand = '';
+
+function setSelectedChatAppCommand(command, { focus = false } = {}) {
+    const normalized = CHAT_APP_COMMANDS[String(command || '').trim().toLowerCase()] ? String(command).trim().toLowerCase() : '';
+    selectedChatAppCommand = normalized;
+    const config = CHAT_APP_COMMANDS[normalized] || null;
+    const pill = document.getElementById('chat-selected-app-pill');
+    const iconSlot = document.getElementById('chat-selected-app-pill-icon');
+    const labelSlot = document.getElementById('chat-selected-app-pill-label');
     const input = document.getElementById('user-input');
-    if (!input) return;
+    if (pill) {
+        pill.hidden = !config;
+        pill.dataset.chatSelectedApp = normalized;
+    }
+    if (labelSlot) labelSlot.textContent = config ? config.label : '';
+    if (iconSlot) {
+        const sourceIcon = normalized
+            ? document.querySelector(`#chat-tools-menu-panel [data-chat-app-command="${normalized}"] .chat-menu-item-icon`)
+            : null;
+        if (sourceIcon) iconSlot.replaceChildren(sourceIcon.cloneNode(true));
+        else iconSlot.replaceChildren();
+    }
+    document.querySelectorAll('#chat-tools-menu-panel [data-chat-app-command]').forEach(item => {
+        const active = Boolean(normalized) && item.dataset.chatAppCommand === normalized;
+        item.classList.toggle('is-active', active);
+        item.setAttribute('aria-current', active ? 'true' : 'false');
+    });
+    if (input) {
+        input.placeholder = config ? config.placeholder : CHAT_DEFAULT_INPUT_PLACEHOLDER;
+        if (focus) {
+            input.focus();
+            input.setSelectionRange(input.value.length, input.value.length);
+        }
+    }
+    return normalized;
+}
+
+window.Pivot?.exposeModule?.('chat.inputApp', {
+    getCommand: () => selectedChatAppCommand,
+    setCommand: setSelectedChatAppCommand,
+    clear: () => setSelectedChatAppCommand('')
+});
+
+bind('chat-selected-app-pill-clear', () => {
+    setSelectedChatAppCommand('', { focus: true });
+});
+
+document.addEventListener('pivot:chat-agent-execution-state', event => {
+    if (event?.detail?.enabled === false && selectedChatAppCommand) {
+        setSelectedChatAppCommand('');
+    }
+});
+
+document.getElementById('chat-tools-menu-panel')?.addEventListener('click', event => {
+    const button = event.target.closest('[data-chat-app-command]');
+    const command = button?.dataset.chatAppCommand;
+    if (!command || button.disabled) return;
+    const input = document.getElementById('user-input');
     window.Pivot.moduleApi('chat.inputMenu').setOpen?.(false);
-    if (!/^\s*\/ppt(?:\s|$)/i.test(input.value)) input.value = `/ppt ${input.value}`;
-    input.focus();
-    input.setSelectionRange(input.value.length, input.value.length);
-    input.dispatchEvent(new Event('input', { bubbles: true }));
+    if (input) {
+        const cleaned = input.value.replace(/^\s*\/(?:ppt|mindmap|ocr|pdf|official)(?:\s+|$)/i, '');
+        if (cleaned !== input.value) {
+            input.value = cleaned;
+            input.dispatchEvent(new Event('input', { bubbles: true }));
+        }
+    }
+    setSelectedChatAppCommand(command, { focus: true });
+});
+
+// 兼容键盘党手打「/ppt 」等斜杠指令：键入空格后自动转为底部应用胶囊，空输入按退格键可退出应用模式。
+document.getElementById('user-input')?.addEventListener('input', event => {
+    const input = event.target;
+    if (!input || typeof input.value !== 'string') return;
+    const match = CHAT_APP_SLASH_PREFIX.exec(input.value);
+    if (!match) return;
+    const command = match[1].toLowerCase();
+    const trigger = document.querySelector(`#chat-tools-menu-panel [data-chat-app-command="${command}"]`);
+    if (trigger?.disabled) return;
+    input.value = match[2];
+    setSelectedChatAppCommand(command);
+});
+
+document.getElementById('user-input')?.addEventListener('keydown', event => {
+    const input = event.target;
+    if (event.key === 'Backspace' && selectedChatAppCommand && input && !input.value) {
+        event.preventDefault();
+        setSelectedChatAppCommand('');
+    }
 });
 bind('context-usage-pill', () => window.Pivot.legacy.compactCurrentSessionContext?.());
 bind('sidebar-toggle-btn', () => window.Pivot.legacy.toggleSidebar());

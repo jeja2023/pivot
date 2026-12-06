@@ -1,5 +1,7 @@
 const fs = require('fs');
 const path = require('path');
+const { performance } = require('node:perf_hooks');
+const { setTimeout: delay } = require('node:timers/promises');
 const axios = require('axios');
 const { assertSafeOutboundHost, createSafeHttpAgents, isLoopbackHost } = require('../../../../security');
 const { getAppSettingValue } = require('../../../app-settings');
@@ -19,6 +21,7 @@ function getServiceUrl() {
 
 const DEFAULT_MAX_IMAGE_BYTES = 50 * 1024 * 1024;
 const MAX_OCR_BLOCKS = readTypedEnv('OCR_SERVICE_MAX_BLOCKS');
+const BUSY_RETRY_DELAYS_MS = [500, 1000, 2000, 4000];
 
 function formatBytes(value) {
     const size = Number(value || 0);
@@ -117,6 +120,26 @@ function normalizeBlocks(data) {
         .filter(block => block.text);
 }
 
+async function requestRecognition(serviceUrl, body, options) {
+    const deadline = performance.now() + options.timeout;
+    for (let attempt = 0; ; attempt += 1) {
+        const remainingMs = Math.max(1, Math.floor(deadline - performance.now()));
+        try {
+            return await axios.post(`${serviceUrl}/ocr`, { ...body, timeoutMs: Math.min(body.timeoutMs, remainingMs) },
+                { ...options, timeout: remainingMs });
+        } catch (error) {
+            const backoff = BUSY_RETRY_DELAYS_MS[attempt];
+            if (error.response?.status !== 429 || !backoff) throw error;
+
+            const header = String(error.response.headers?.['retry-after'] || '').trim();
+            const retryAfterMs = /^\d+$/u.test(header) ? Number(header) * 1000 : Date.parse(header) - Date.now();
+            const waitMs = Math.max(backoff, Number.isNaN(retryAfterMs) ? 0 : retryAfterMs);
+            if (waitMs > BUSY_RETRY_DELAYS_MS.at(-1) || waitMs >= deadline - performance.now()) throw error;
+            await delay(waitMs, undefined, { signal: options.signal || undefined });
+        }
+    }
+}
+
 async function recognizePage(imagePath, options = {}) {
     const useVl = options.ocrMode === OCR_MODES.VL;
     const serviceUrl = useVl ? requireOcrVlServiceUrl() : getServiceUrl();
@@ -131,7 +154,7 @@ async function recognizePage(imagePath, options = {}) {
     const responseMaxBytes = Math.min(Math.max(Number.parseInt(process.env.OCR_SERVICE_MAX_RESPONSE_BYTES || String(16 * 1024 * 1024), 10) || 16 * 1024 * 1024, 1024 * 1024), 128 * 1024 * 1024);
     try {
         const requestOptions = await buildSafeOcrRequestOptions(serviceUrl, { timeoutMs: timeoutMs + 5000, maxContentLength: responseMaxBytes, useVl });
-        const response = await axios.post(`${serviceUrl}/ocr`, {
+        const response = await requestRecognition(serviceUrl, {
             imageBase64: buffer.toString('base64'),
             fileName: path.basename(imagePath),
             language,

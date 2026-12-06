@@ -161,7 +161,7 @@ const {
         let runtimeMetadata = getRunMetadata(run);
         let plannerChatHistory = Array.isArray(runtimeMetadata.chatHistory) ? runtimeMetadata.chatHistory : [];
         let plannerCurrentMessage = runtimeMetadata.chatBridge?.currentMessage || null;
-        if (runtimeMetadata.chatBridge && run.session_id && user?.id) {
+        if (runtimeMetadata.chatBridge && !['ocr', 'pdf-tools'].includes(runtimeMetadata.chatBridge.application) && run.session_id && user?.id) {
             try {
                 const sourceMessages = [
                     ...plannerChatHistory,

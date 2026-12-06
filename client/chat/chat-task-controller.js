@@ -37,6 +37,10 @@
         return entry.state.artifacts.some(artifact => ['pending', 'claimed'].includes(artifact.delivery?.state));
     }
 
+    function hasPendingApplicationJob(entry) {
+        return entry.state.applicationJobs?.some(job => ['queued', 'processing'].includes(job.status));
+    }
+
     function needsSource() {
         return listeners.size || [...entries.values()].some(entry => current(entry) && entry.state.connection !== 'forbidden'
             && (!model().isTerminal(entry.state.run.status) || hasPendingDelivery(entry)));
@@ -275,6 +279,7 @@
                 }
                 nextDelay = feed.hasMore ? 60 : feed.pollAfterMs;
                 if (hasPendingDelivery(entry)) nextDelay ||= 4000;
+                if (hasPendingApplicationJob(entry)) nextDelay ||= 4000;
                 if (!realtimeReady && model().isWaiting(entry.state.run.status)) nextDelay ||= WAITING_POLL_MS;
                 if (feed.run.terminal && !feed.run.messageId && entry.terminalReadCount++ < 4) nextDelay ||= 1200;
             } catch (_) {
@@ -282,7 +287,7 @@
                 entry.state.connection = 'unavailable';
                 entry.failures = (entry.failures || 0) + 1;
                 render(entry);
-                if (!model().isTerminal(entry.state.run.status)) nextDelay = Math.min(1500 * 2 ** Math.min(entry.failures, 5), 30000);
+                if (!model().isTerminal(entry.state.run.status) || hasPendingApplicationJob(entry)) nextDelay = Math.min(1500 * 2 ** Math.min(entry.failures, 5), 30000);
             } finally {
                 clearTimeout(requestTimeout);
                 if (entry.fetchController === fetchController) entry.fetchController = null;
@@ -360,7 +365,7 @@
         element.querySelector('.chat-agent-controls')?.remove();
         element.querySelector('[data-message-action="regenerate"]')?.remove();
         if (entry.state.highWater >= 0 || entry.state.connection === 'forbidden') render(entry);
-        if (!entry.inFlight && !entry.timer && (entry.state.highWater < 0 || !model().isTerminal(entry.state.run.status))) schedule(entry, 0);
+        if (!entry.inFlight && !entry.timer && (entry.state.highWater < 0 || !model().isTerminal(entry.state.run.status) || hasPendingApplicationJob(entry))) schedule(entry, 0);
         return entry;
     }
 

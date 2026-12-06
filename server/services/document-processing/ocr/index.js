@@ -29,6 +29,10 @@ function sanitizeOcrError(error, engine, options = {}) {
         .find(Boolean)
         ?.slice(0, 500)
         || (error?.code ? `调用异常（${error.code}）` : 'OCR 识别失败');
+    if (error?.response?.status === 429) {
+        const label = options.ocrMode === OCR_MODES.VL ? '文档解析（VL）服务' : engineLabel(engine);
+        return Object.assign(new Error(`${label}繁忙，请稍后重试。`), { code: 'OCR_SERVICE_BUSY', httpStatus: 429 });
+    }
     if (options.ocrMode === OCR_MODES.VL) {
         const safe = new Error(`文档解析（VL）服务识别失败：${message}。请检查 VL 服务是否已部署，并确认 OCR_VL_SERVICE_URL 配置正确。`);
         safe.code = error?.code || 'OCR_FAILED';

@@ -4,6 +4,7 @@ const { evaluateToolPolicy, normalizeAllowlist, resolveSkillPolicyContext } = re
 const { isDiscoveryMetaTool } = require('./agent-tool-progressive-discovery');
 const { narrowDatabaseConnections } = require('./agent-tool-identities');
 const INTERNAL_RENDER_TOOLS = new Set(['policy.review_report', 'presentation.create', 'presentation.from_analysis', 'presentation.export', 'presentation.relayout', 'presentation.review_deck', 'diagram.render_svg']);
+const CHAT_APP_TOOLS = Object.freeze({ 'chat_document.ocr': 'ocr', 'chat_document.pdf': 'pdf-tools', 'official_writing.create': 'official-writing' });
 
 function runMetadata(run = {}) {
     if (run.metadata && typeof run.metadata === 'object') return run.metadata;
@@ -16,6 +17,7 @@ function filterRunToolCatalog(tools = [], run = {}, user = null) {
     const skill = resolveSkillPolicyContext(run);
     const allowlists = [normalizeAllowlist(run.tool_allowlist || run.toolAllowlist), ...(skill.present ? [skill.tools] : [])];
     return tools.map(tool => {
+        if (Object.hasOwn(CHAT_APP_TOOLS, tool.name) && CHAT_APP_TOOLS[tool.name] !== bridge?.application) return null;
         if (isDiscoveryMetaTool(tool)) return tool;
         tool = narrowDatabaseConnections(tool, allowlists);
         if (!tool) return null;

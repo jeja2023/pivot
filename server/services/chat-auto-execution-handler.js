@@ -21,6 +21,7 @@ const { ACTIVE_STATUSES } = require('./agent-validators');
 const { getAgentRunTitle } = require('./agent-runtime/metadata');
 const { currentUserText } = require('./chat-request-constraints');
 const { selectedPresentationDecision } = require('./chat-request-delivery');
+const { APPLICATIONS, inferChatApplication, selectedApplicationDecision } = require('./chat-application-intent');
 
 async function decideAutomaticChatExecution(options = {}, deps = {}) {
     const startedAt = Date.now();
@@ -72,9 +73,9 @@ async function decideWithinIntentBudget({
     }
     // 停止与遗忘属于用户控制权，关闭自动执行开关也不能使其失效。
     if (['control', 'memory'].includes(initial.action)) return initial;
-    if (chatMode === 'presentation') {
+    if (chatMode === 'presentation' || Object.hasOwn(APPLICATIONS, chatMode)) {
         if (!agentExecutionAllowed || routeOverrides.excludeTools === true) return { action: 'direct_answer', reasonCode: 'execution_not_enabled' };
-        const selected = selectedPresentationDecision(modelContent);
+        const selected = chatMode === 'presentation' ? selectedPresentationDecision(modelContent) : selectedApplicationDecision(chatMode, modelContent);
         if (selected.objective) selected.objective = selected.objective.slice(0, maxGoalLength);
         if (selected.action === 'plan_only') writeSse?.(JSON.stringify({ type: 'route', status: 'plan_only', message: '本轮仅提供大纲或方案' }));
         return constrainChatDecision(selected, requestScope);
@@ -111,7 +112,8 @@ async function decideWithinIntentBudget({
             prompt: intentPrompt, userId, sessionId, userMessageId, applied: { status: 'semantic_reroute', action: resolved.action, continuationOf: resolved.continuationOf || null }
         }), { optional: true, fallback: [], timeoutMs: 500 });
     }
-    return constrainChatDecision(resolved, requestScope);
+    const application = resolved.action === 'agent_run' && routeOverrides.excludeTools !== true ? inferChatApplication(modelContent) : '';
+    return constrainChatDecision(application ? { ...resolved, application } : resolved, requestScope);
 }
 
 async function handleAutomaticTaskControl(options = {}, deps = {}) {

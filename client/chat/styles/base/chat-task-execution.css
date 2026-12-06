@@ -334,6 +334,9 @@
     max-width: 100%;
 }
 .chat-task-result-actions { padding: 6px 12px; justify-content: flex-end; }
+.chat-task-app-job { display: grid; gap: 6px; min-width: 0; padding: 8px 12px; border-top: 1px solid var(--border); }
+.chat-task-app-job p { margin: 0; color: var(--text-muted); }
+.chat-task-app-job button { max-width: 100%; height: auto; line-height: 1.4; white-space: normal; overflow-wrap: anywhere; }
 body.dark-mode .chat-task-artifact-badge {
     background: var(--bg-secondary, rgba(51, 65, 85, 0.6));
     border-color: var(--border-subtle, rgba(71, 85, 105, 0.5));

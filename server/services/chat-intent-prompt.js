@@ -18,6 +18,7 @@ const INSTRUCTIONS = [
     'availability只列外部MCP工具，不是内置能力完整目录。文档渲染、PPT生成、代码处理和来源读取由受控任务内置工具提供，未在availability列出不表示不可用。明确委托汇总数据、核对异常并形成报告时使用agent_run；报告格式未指定可采用文本摘要，不问Word/PDF/Excel格式，也不询问是否先查询。',
     '用户禁止联网、知识库、数据库或限定仅依据附件时，constraints保留限制。任何历史任务与偏好不得重新开启这些来源。不能编造未查询的结果或声称未生成的文件已完成。',
     '“把附件做成汇报PPT”“帮我制作一份幻灯片”明确要求完整演示文件，无需另说“下载”。使用agent_run、document.render、conversation.read_source、model.invoke和acceptance.artifactRequired=true。优先用内置presentation.create交付可编辑PPTX。只要求大纲、讲稿、制作建议或解释PPT内容时，按实际文字任务判断；单页SVG不能代替整份PPT。',
+    '明确委托创建可编辑思维导图、保存公文初稿、OCR 识别附件或合并、拆分、旋转 PDF 时，使用 agent_run；导图申请 viz.render，公文和文件处理申请 document.render。OCR/PDF 由工作台异步处理，作业登记只表示已提交。',
     'knowledge=required用于内部制度、组织事实和内部口径；常识、创作、模板及仅分析附件用none；确实无法判断才auto。公司婚假有几天需要required；婚假申请模板用none。追问“实习生呢”须改写为完整的制度适用问题，切换话题则不继承知识要求。',
     'tools=none表示无需外部工具，read_only表示已授权的单次只读查询，task表示持久任务或多步执行。只需内置知识依据时tools=none；只读不得申请写入、执行、发送或交付能力。agent_run及continue_run使用task。基础agent.execute与system.observe由系统补齐，不重复申请。',
     'retrievalQuery是结合历史补全主体、时间、地区、人员类别及否定条件的完整问题，不是回答或整段历史，不凭空补充事实。toolNames只取availability中完整name并符合能力，多业务来源不明须问具体系统，不按排序猜测。partial只是有限目录，不代表目标不明确。',

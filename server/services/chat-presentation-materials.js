@@ -42,7 +42,7 @@ async function assertChatPresentationMaterials(content, userId, sessionId) {
         const attachment = relative && await getActiveAttachmentByFilePath(relative);
         if (!attachment || String(attachment.user_id) !== String(userId) || String(attachment.session_id) !== String(sessionId)
             || (attachment.expires_at && !(new Date(attachment.expires_at).getTime() > Date.now()))) {
-            throw materialsError('PDF 附件已失效或不属于当前会话，请重新上传后制作 PPT。');
+            throw materialsError('PDF 附件已失效或不属于当前会话，请重新上传后继续。');
         }
         const title = String(attachment.file_name || 'PDF 附件').slice(0, 100);
         let coverage = attachment.pdf_text_coverage;
@@ -51,17 +51,17 @@ async function assertChatPresentationMaterials(content, userId, sessionId) {
             try { coverage = (await readChatPdfText(target)).coverage; }
             catch (_) { throw materialsError(`无法核对「${title}」的完整页数，请重新上传，或先用 OCR 生成可搜索 PDF。`); }
         }
-        if (coverage.truncated) throw materialsError(`「${title}」的文字超过对话材料上限，请拆分文件后重新制作 PPT。`);
+        if (coverage.truncated) throw materialsError(`「${title}」的文字超过对话材料上限，请拆分文件后重新提交。`);
         if (!coverage.pageCount || coverage.missingPageCount) {
             const pages = coverage.missingPages.length ? `第 ${coverage.missingPages.join('、')} 页${coverage.missingPageCount > coverage.missingPages.length ? '等' : ''}` : '部分页面';
-            throw materialsError(`「${title}」${pages}缺少可用文字。请先用 OCR 生成可搜索 PDF，或上传完整文字稿后制作 PPT。`);
+            throw materialsError(`「${title}」${pages}缺少可用文字。请先用 OCR 生成可搜索 PDF，或上传完整文字稿后继续。`);
         }
         // 新上传的附件应以相同的全文进入任务，不能用一个文件名或截取片段充当已读的正文。
         if (attachment.pdf_text_coverage?.textDigest) {
             const marker = `\n---\n【参考文档: ${attachment.file_name}】\n`;
             const fragments = source.split(marker).slice(1);
             if (!fragments.some(fragment => textDigest(fragment.slice(0, coverage.textLength)) === coverage.textDigest)) {
-                throw materialsError(`「${title}」的完整正文未进入当前对话，请重新上传后再制作 PPT。`);
+                throw materialsError(`「${title}」的完整正文未进入当前对话，请重新上传后继续。`);
             }
         }
     }

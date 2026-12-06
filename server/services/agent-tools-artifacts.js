@@ -18,6 +18,8 @@ function jsonSchema(properties = {}, required = []) {
 
 function getArtifactToolDefinitions() {
     return [
+        require('./chat-official-writing').definition(),
+        ...require('./chat-document-apps').definitions(),
         ...require('./agent-tools-policy-review').definitions(),
         ...require('./agent-tools-presentations').presentationToolDefinitions(),
         { name: 'diagram.render_svg', title: '生成 SVG 图形或页面图片', capabilities: ['viz.render'], idempotent: true, side_effect: true, concurrency: 'write',
@@ -73,6 +75,8 @@ function resolveToolCallId(context = {}) {
 }
 
 async function executeArtifactTool(name, input = {}, user, context = {}) {
+    if (name === 'official_writing.create') return require('./chat-official-writing').execute(input, user, context);
+    if (['chat_document.ocr', 'chat_document.pdf'].includes(name)) return require('./chat-document-apps').execute(name, input, user, context);
     if (name === 'policy.review_report') return require('./agent-tools-policy-review').execute(input, user, context);
     if (['presentation.create', 'presentation.from_analysis', 'presentation.export', 'presentation.design_info', 'presentation.review', 'presentation.relayout', 'presentation.review_deck', 'presentation.master'].includes(name)) return require('./agent-tools-presentations').executePresentationTool(name, input, user, context);
     if (name === 'diagram.render_svg') return require('./tool-result-artifacts').materializeToolArtifact({ structuredContent: { pivotArtifact: {
@@ -143,7 +147,7 @@ async function executeArtifactTool(name, input = {}, user, context = {}) {
     };
 }
 
-const ARTIFACT_TOOL_NAMES = Object.freeze(['policy.review_report', 'presentation.design_info', 'presentation.review', 'presentation.relayout', 'presentation.review_deck', 'presentation.create', 'presentation.from_analysis', 'presentation.export', 'presentation.create_from_artifact', 'diagram.render_svg', 'artifact.render', 'artifact.list_renditions']);
+const ARTIFACT_TOOL_NAMES = Object.freeze(['official_writing.create', 'chat_document.ocr', 'chat_document.pdf', 'policy.review_report', 'presentation.design_info', 'presentation.review', 'presentation.relayout', 'presentation.review_deck', 'presentation.create', 'presentation.from_analysis', 'presentation.export', 'presentation.create_from_artifact', 'diagram.render_svg', 'artifact.render', 'artifact.list_renditions']);
 
 module.exports = {
     ARTIFACT_TOOL_NAMES,

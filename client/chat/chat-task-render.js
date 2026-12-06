@@ -57,6 +57,9 @@
         const delivery = artifact.delivery ? ({ delivered: '已保存到授权本机目录', confirmed: '已保存到授权本机目录',
             pending: '已加入本机保存队列', claimed: '正在保存到本机', failed: '本机保存失败，可查看详情', expired: '本机保存请求已过期', cancelled: '本机保存已取消' })[artifact.delivery.state] : '';
         const selector = `data-task-artifact="${attr(artifact.id)}" data-task-rendition="${attr(rendition?.id || '')}"`;
+        const openOriginal = artifact.presentationId && format === 'PPTX' ? ['open-presentation', '在 PPT 应用中打开', '在 PPT 应用中打开源稿']
+            : artifact.officialDocumentId ? ['open-official', '在公文写作中打开', '打开可编辑公文初稿']
+                : artifact.type === 'mindmap' ? ['open-mindmap', '在思维导图中打开', '打开可编辑思维导图'] : null;
         return `<li class="chat-task-artifact">
             <div class="chat-task-artifact-info">
                 <span class="chat-task-artifact-icon" aria-hidden="true">
@@ -68,12 +71,28 @@
                 <span class="chat-task-artifact-status">${escape(delivery || (rendition?.ready ? '文件已生成，可下载' : rendition?.status === 'expired' ? '文件已过期' : '结果已记录，尚无可下载文件'))}</span>
             </div>
             <div class="chat-task-artifact-actions">
-                ${artifact.presentationId && format === 'PPTX' ? button('open-presentation', '在 PPT 应用中打开', '在 PPT 应用中打开源稿', 'btn-secondary', selector)
-                    : button('preview', '预览', '查看结果内容与版本', 'btn-secondary', selector)}
+                ${openOriginal ? button(...openOriginal, 'btn-secondary', selector) : ''}
+                ${!openOriginal || artifact.type === 'mindmap' ? button('preview', '预览', '查看结果内容与版本', 'btn-secondary', selector) : ''}
                 ${rendition?.ready ? button('download', '下载', '下载已生成的结果文件', 'btn-secondary', selector) : ''}
                 ${rendition?.ready && window.pivotDesktop?.getDeliveryStatus && !saved ? button('save-local', '保存到本机', '选择授权目录保存结果文件', 'btn-secondary', selector) : ''}
             </div>
         </li>`;
+    }
+
+    function applicationJobMarkup(job) {
+        const label = job.application === 'ocr' ? '文字识别' : ({ merge: '合并 PDF', split: '拆分 PDF', rotate: '旋转 PDF',
+            extract_text: '提取 PDF 文字', searchable_pdf: '生成可搜索 PDF' })[job.operation] || 'PDF 处理';
+        const status = { queued: '等待处理', processing: `处理中 ${Number(job.progress)}%`, succeeded: '处理完成', failed: '处理失败',
+            partial_success: '部分完成', needs_review: '待复核', cancelled: '已取消' }[job.status] || '待确认';
+        const selector = `data-task-job="${attr(job.id)}"`;
+        const downloads = (job.files || []).map(file => button('download-job-file', file.title, `下载 ${file.title}`, 'btn-secondary', `${selector} data-task-output="${attr(file.id)}"`));
+        const coverage = [job.sourcePages > 0 ? `已处理 ${Number(job.processedPages)}/${Number(job.sourcePages)} 页` : '',
+            job.failedPages > 0 ? `${Number(job.failedPages)} 页失败` : '', job.omittedPages > 0 ? `${Number(job.omittedPages)} 页未选` : ''].filter(Boolean);
+        return `<li class="chat-task-app-job"><strong>${escape(label)} · ${escape(job.title)}</strong>
+            <span class="chat-task-record-meta" role="status">${escape([status, ...coverage].join(' · '))}</span>${job.error ? `<p>${escape(job.error)}</p>` : ''}
+            <div class="chat-task-artifact-actions">${button('open-app-job', '打开处理任务', '在应用工作台中打开处理任务', 'btn-secondary', selector)}
+            ${['queued', 'processing'].includes(job.status) ? button('cancel-app-job', '取消处理', '取消该文档处理任务', 'btn-danger-outline', selector) : ''}
+            ${downloads.join('')}</div></li>`;
     }
 
     function controlsMarkup(entry, quick = false) {
@@ -113,26 +132,29 @@
     function renderArtifacts(entry) {
         const { element, state } = entry;
         let output = element.querySelector('.chat-task-artifacts');
+        const jobs = state.applicationJobs || [];
         const canRerun = state.run.application === 'presentations' && model().isTerminal(state.run.status) && state.run.status !== 'deleted';
-        if (!state.artifacts.length && !canRerun) {
+        if (!state.artifacts.length && !jobs.length && !canRerun) {
             output?.remove();
             entry.renderedArtifactsHtml = '';
             return;
         }
         const files = state.artifacts.length ? `<strong>结果文件<span>${state.artifacts.length} 份</span></strong><ul>${state.artifacts.map(artifactMarkup).join('')}</ul>` : '';
-        const html = `${files}${canRerun ? `<div class="chat-task-artifact-actions chat-task-result-actions">${button('rerun', entry.busyAction === 'rerun' ? '正在重新制作…' : '重新制作 PPT', '重新制作 PPT，保留本次结果', 'btn-secondary', '', entry.actionInFlight)}</div>` : ''}`;
+        const jobSection = jobs.length ? `<strong>文档处理任务</strong><ul>${jobs.map(applicationJobMarkup).join('')}</ul>` : '';
+        const html = `${files}${jobSection}${canRerun ? `<div class="chat-task-artifact-actions chat-task-result-actions">${button('rerun', entry.busyAction === 'rerun' ? '正在重新制作…' : '重新制作 PPT', '重新制作 PPT，保留本次结果', 'btn-secondary', '', entry.actionInFlight)}</div>` : ''}`;
         if (!output) {
             output = document.createElement('section');
             output.className = 'chat-task-artifacts';
             element.insertBefore(output, element.querySelector('.message-footer'));
             output.addEventListener('click', event => handleAction(entry, event));
         } else if (entry.renderedArtifactsHtml === html) return;
-        output.setAttribute('aria-label', state.artifacts.length ? '结果文件' : '任务结果');
+        output.setAttribute('aria-label', state.artifacts.length ? '结果文件' : jobs.length ? '文档处理任务' : '任务结果');
         const focused = output.contains(document.activeElement) ? document.activeElement.dataset : null;
         PivotSafeHtml.setHtml(output, html);
         entry.renderedArtifactsHtml = html;
         if (focused) Array.from(output.querySelectorAll('[data-task-action]')).find(node => node.dataset.taskAction === focused.taskAction
-            && node.dataset.taskArtifact === focused.taskArtifact && node.dataset.taskRendition === focused.taskRendition)?.focus({ preventScroll: true });
+            && node.dataset.taskArtifact === focused.taskArtifact && node.dataset.taskRendition === focused.taskRendition
+            && node.dataset.taskJob === focused.taskJob && node.dataset.taskOutput === focused.taskOutput)?.focus({ preventScroll: true });
     }
 
     function render(entry) {

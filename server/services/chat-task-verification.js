@@ -10,7 +10,12 @@ async function verifyAutomaticTaskWithModel({ run, user, contract, answer, obser
     const fresh = contract.authorizationRef || contract.acceptance?.requireCompleteSource
         ? await (deps.currentExecutionScope || require('../repositories/chat-conversation-turns').currentExecutionScope)(run.id, user.id) : null;
     if (contract.authorizationRef && (!fresh || fresh.source_active === false)) return { passed: false, reason: 'source_revoked' };
-    const knowledgeScope = require('./agent-validators').parseJsonObject(fresh?.metadata || run.metadata)?.chatKnowledgeScope;
+    const taskMetadata = require('./agent-validators').parseJsonObject(fresh?.metadata || run.metadata);
+    if (['ocr', 'pdf-tools'].includes(taskMetadata?.chatBridge?.application)) {
+        const jobs = await require('./chat-document-apps').listChatDocumentJobs(run.id, user.id);
+        if (!jobs.length) return { passed: false, reason: 'application_job_missing', missing: ['文档处理作业尚未提交'] };
+    }
+    const knowledgeScope = taskMetadata?.chatKnowledgeScope;
     if (knowledgeScope) observations = observations.map(item => require('./chat-knowledge-revision').projectKnowledgeObservation(item, { ...run, metadata: fresh?.metadata || run.metadata }));
     if (contract.acceptance?.requireCompleteSource) {
         const metadata = typeof fresh?.metadata === 'string' ? JSON.parse(fresh.metadata) : fresh?.metadata || {};
