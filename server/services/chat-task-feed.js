@@ -104,6 +104,7 @@ async function getChatTaskFeed(runId, user, options = {}, dependencies = {}) {
             last_heartbeat_at: row.last_heartbeat_at, model_name: safeTaskText(row.model_name, 80),
             input_tokens: Math.max(0, Number(row.input_tokens || 0)), output_tokens: Math.max(0, Number(row.output_tokens || 0)),
             total_tokens: Math.max(0, Number(row.total_tokens || 0)), messageId: Number(row.message_id || 0) || null,
+            userMessageId: Number(row.user_message_id || 0) || null,
             terminal: TERMINAL.has(status), waiting: WAITING.has(status)
         },
         approval: status === 'approval_required' ? approvalSummary(row.pending_approval) : null,

@@ -140,6 +140,7 @@ test('同轮的意图与下一步审计使用可信租户，历史读取超时�
         assert.ok(before.some(row => row.scenario === 'chat.next_step'));
         assert.ok(before.every(row => Number(row.tenant_id) === Number(org.id)));
         const decision = await decideAutomaticChatExecution({ user: fixture.user, userId: fixture.userId, sessionId: fixture.sessionId,
+            agentExecutionAllowed: true, autoExecutionEnabled: true,
             modelContent: '请核对合成资料中的交付明细。', sessionsRepository: { listMessages: () => new Promise(() => {}) }
         }, { config: { mode: 'active', rolloutPercent: 100, timeoutMs: 120 } });
         assert.equal(decision.failureStage, 'history');

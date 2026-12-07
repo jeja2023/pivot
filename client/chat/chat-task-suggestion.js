@@ -32,7 +32,7 @@
     }
 
     function isAgentExecutionAvailable() {
-        return window.Pivot.moduleApi('chat.inputMenu')?.isAgentExecutionEnabled?.() !== false;
+        return window.Pivot.moduleApi('chat.inputMenu')?.isChatGenericAgentEnabled?.() === true;
     }
 
     function removeActiveCard() {
@@ -117,6 +117,7 @@
     }
 
     async function promoteFromInput() {
+        if (!isAgentExecutionAvailable()) return false;
         const input = document.getElementById('user-input');
         const value = String(input?.value || '').trim();
         if (!/^\/task\s+.+/i.test(value)) return false;
@@ -128,7 +129,7 @@
     }
 
     document.addEventListener('pivot:chat-agent-execution-state', event => {
-        if (event.detail?.enabled === false) removeActiveCard();
+        if (event.detail?.enabled === false || event.detail?.genericAgentEnabled === false) removeActiveCard();
     });
 
     window.Pivot.exposeModule('chat.taskSuggestion', {

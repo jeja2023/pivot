@@ -172,12 +172,16 @@ async function startChatRouteServer({
     publicUrl = '',
     autoAgent = false,
     agentExecutionEnabled,
+    autoExecutionEnabled,
     agentRunFactory
 } = {}) {
     const express = require('express');
     const auditRecords = [];
     const app = express();
     app.use(express.json());
+    const resolvedAutoExecutionEnabled = autoExecutionEnabled !== undefined
+        ? autoExecutionEnabled
+        : (agentExecutionEnabled !== undefined ? agentExecutionEnabled : autoAgent);
     app.use(createChatRouter({
         authMiddleware: (req, _res, next) => {
             req.user = { ...fixture.user };
@@ -191,6 +195,7 @@ async function startChatRouteServer({
         publicUrl,
         autoAgent,
         agentExecutionEnabled,
+        autoExecutionEnabled: resolvedAutoExecutionEnabled,
         agentRunFactory
     }));
     const server = http.createServer(app);

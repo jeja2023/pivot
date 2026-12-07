@@ -238,14 +238,10 @@ window.Pivot.exposeModule('chat.agentBridge', {
 
 // 同一会话的新消息串行接管；其它会话正在生成的回复继续接收。
 window.Pivot.legacy.sendMessage = async function(options = false) {
-    const sendOptions = options && typeof options === 'object'
-        ? options
-        : { regenerate: options === true };
+    const sendOptions = options && typeof options === 'object' ? options : { regenerate: options === true };
     const shouldRegenerate = sendOptions.regenerate === true;
     const regenerateMessageId = Number.parseInt(sendOptions.regenerateMessageId, 10) || null;
-    const continuationKind = ['mcp_authorized', 'mcp_skipped'].includes(String(sendOptions.continuationKind || ''))
-        ? String(sendOptions.continuationKind)
-        : '';
+    const continuationKind = ['mcp_authorized', 'mcp_skipped', 'task_fallback_direct'].includes(String(sendOptions.continuationKind || '')) ? String(sendOptions.continuationKind) : '';
     const ephemeralVoice = sendOptions.ephemeralVoice === true;
     const voiceSessionId = ephemeralVoice ? String(sendOptions.voiceSessionId || '').trim() : '';
     const draft = document.getElementById('user-input')?.value.trim() || '';
@@ -265,10 +261,8 @@ window.Pivot.legacy.sendMessage = async function(options = false) {
         showToast(msg, 'info');
         return;
     }
-    const chatMode = appMode || (sendOptions.chatMode === 'agent' ? 'agent' : 'normal');
-    const resumeRouteOverrides = sendOptions.routeOverrides && typeof sendOptions.routeOverrides === 'object'
-        ? sendOptions.routeOverrides
-        : null;
+    const chatMode = continuationKind === 'task_fallback_direct' ? 'normal' : (appMode || (sendOptions.chatMode === 'agent' ? 'agent' : 'normal'));
+    const resumeRouteOverrides = sendOptions.routeOverrides && typeof sendOptions.routeOverrides === 'object' ? sendOptions.routeOverrides : null;
     // 空输入不应打断正在进行的生成
     if (!shouldRegenerate && !hasSendableChatPayload()) return;
 
@@ -281,21 +275,15 @@ window.Pivot.legacy.sendMessage = async function(options = false) {
 async function createChatTaskDraft(options = {}) {
     if (activeTaskDraftCreation) return await activeTaskDraftCreation;
     const task = (async () => {
-    if (window.Pivot.moduleApi('chat.generations').busy?.()) {
-        showToast('请等待当前回复结束后再规划新任务。', 'warning');
+    if (window.Pivot.moduleApi('chat.inputMenu')?.isChatGenericAgentEnabled?.() !== true) {
+        showToast('聊天内通用任务入口已收口，请直接发送普通问答，或使用「＋」专用应用与「自动化」工作台。', 'info');
         return false;
     }
-    if (window.Pivot.legacy.pendingAttachments?.length) {
-        showToast('任务规划当前只接收文本目标；请先发送附件，或在目标中说明附件用途。', 'warning');
-        return false;
-    }
+    if (window.Pivot.moduleApi('chat.generations').busy?.()) { showToast('请等待当前回复结束后再规划新任务。', 'warning'); return false; }
+    if (window.Pivot.legacy.pendingAttachments?.length) { showToast('任务规划当前只接收文本目标；请先发送附件，或在目标中说明附件用途。', 'warning'); return false; }
     const rawGoal = String(options.goal ?? document.getElementById('user-input')?.value ?? '').trim();
     const goal = rawGoal.replace(/^\/task\s+/i, '').trim();
-    if (!goal) {
-        showToast('请先输入任务目标，再规划执行。', 'warning');
-        document.getElementById('user-input')?.focus();
-        return false;
-    }
+    if (!goal) { showToast('请先输入任务目标，再规划执行。', 'warning'); document.getElementById('user-input')?.focus(); return false; }
     if (!currentSessionId) {
         const data = await createSession(`${goal.slice(0, 15)}...`);
         if (!data?.id) return false;
@@ -343,6 +331,7 @@ async function runSendMessage(shouldRegenerate, regenerateMessageId = null, resu
     const ephemeralVoice = options.ephemeralVoice === true;
     const voiceSessionId = ephemeralVoice ? String(options.voiceSessionId || '').trim() : '';
     const continuationKind = String(options.continuationKind || '');
+    const ignorePendingAttachments = continuationKind === 'task_fallback_direct';
     const requestedChatMode = options.chatMode;
     if (ephemeralVoice && (!voiceSessionId || shouldRegenerate)) {
         showToast('临时语音会话参数无效，已拒绝发送。', 'error');
@@ -358,7 +347,7 @@ async function runSendMessage(shouldRegenerate, regenerateMessageId = null, resu
     const modelId = document.getElementById('model-selector').value;
     const model = (window.Pivot.legacy._cachedModels || []).find(m => String(m.id) === String(modelId));
     
-    if (window.Pivot.legacy.pendingAttachments.length > 0) {
+    if (!ignorePendingAttachments && window.Pivot.legacy.pendingAttachments.length > 0) {
         const hasPendingImages = window.Pivot.legacy.pendingAttachments.some(file =>
             typeof window.Pivot.legacy.isChatImageAttachment === 'function'
                 ? window.Pivot.legacy.isChatImageAttachment(file)
@@ -370,9 +359,9 @@ async function runSendMessage(shouldRegenerate, regenerateMessageId = null, resu
         }
     }
     
-    if (!content && window.Pivot.legacy.pendingAttachments.length === 0 && !shouldRegenerate) return;
+    if (!content && (ignorePendingAttachments || window.Pivot.legacy.pendingAttachments.length === 0) && !shouldRegenerate) return;
 
-    if (window.Pivot.legacy.pendingAttachments.length > 0) {
+    if (!ignorePendingAttachments && window.Pivot.legacy.pendingAttachments.length > 0) {
         const sessionMismatches = window.Pivot.legacy.pendingAttachments.some(item => item?.kind === 'uploaded' && !attachmentBelongsToSession(item, currentSessionId));
         if (sessionMismatches) {
             clearPendingAttachments('附件属于其他会话，请重新上传后发送');
@@ -396,7 +385,7 @@ async function runSendMessage(shouldRegenerate, regenerateMessageId = null, resu
         } else return;
     }
 
-    if (window.Pivot.legacy.pendingAttachments.length > 0) {
+    if (!ignorePendingAttachments && window.Pivot.legacy.pendingAttachments.length > 0) {
         const uploadSessionId = String(currentSessionId || '').trim() || null;
         try {
             const uploadResult = await window.Pivot.legacy.preparePendingAttachmentsForSend?.(uploadSessionId, { signal: generation.controller?.signal });
@@ -416,7 +405,7 @@ async function runSendMessage(shouldRegenerate, regenerateMessageId = null, resu
             .join('');
         if (docTexts) content += docTexts;
     }
-    const sentAttachments = window.Pivot.legacy.pendingAttachments.map(item => ({ ...item }));
+    const sentAttachments = ignorePendingAttachments ? [] : window.Pivot.legacy.pendingAttachments.map(item => ({ ...item }));
 
     const chatInputMenu = window.Pivot.modules['chat.inputMenu'];
     const autoRouteEnabled = chatInputMenu?.isAutoRouteAvailable?.() !== false
@@ -441,11 +430,13 @@ async function runSendMessage(shouldRegenerate, regenerateMessageId = null, resu
     }
 
     if (!generations.owned(generation) || generation.superseded || generation.stopped || generation.controller?.signal.aborted || String(currentSessionId || '') !== generation.sessionId) return;
-    document.getElementById('user-input').value = '';
-    window.Pivot.moduleApi('chat.sessions')?.clearSessionDraft?.(currentSessionId);
-    window.Pivot?.moduleApi?.('chat.inputApp')?.clear?.();
-    if (window.Pivot.legacy.resizeUserInput) window.Pivot.legacy.resizeUserInput();
-    clearPendingAttachments();
+    if (continuationKind !== 'task_fallback_direct') {
+        document.getElementById('user-input').value = '';
+        window.Pivot.moduleApi('chat.sessions')?.clearSessionDraft?.(currentSessionId);
+        window.Pivot?.moduleApi?.('chat.inputApp')?.clear?.();
+        if (window.Pivot.legacy.resizeUserInput) window.Pivot.legacy.resizeUserInput();
+        clearPendingAttachments();
+    }
 
     const requestSessionId = String(currentSessionId);
     const isViewingRequestSession = () => String(currentSessionId || '') === requestSessionId && generations.owned(generation);

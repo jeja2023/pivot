@@ -5,6 +5,7 @@ const CHAT_MCP_TOOL_ALLOWLIST_KEY = 'pivot_chat_mcp_tool_allowlist';
 const CHAT_MCP_TOOL_MODE_KEY = 'pivot_chat_mcp_tool_mode';
 let chatMcpToolsCache = [];
 let chatAgentExecutionEnabled = true;
+let chatGenericAgentEnabled = false;
 let chatApplicationsEnabled = { presentations: true, mindmaps: true, 'official-writing': true, ocr: true, 'pdf-tools': true };
 const CHAT_APP_COMMAND_MAP = Object.freeze({ ppt: 'presentations', mindmap: 'mindmaps', ocr: 'ocr', pdf: 'pdf-tools', official: 'official-writing' });
 
@@ -21,7 +22,11 @@ function applyChatAgentExecutionState() {
         if (!appEnabled) choice.title = '该应用已关闭，请联系系统管理员';
     });
     document.dispatchEvent(new window.CustomEvent('pivot:chat-agent-execution-state', {
-        detail: { enabled: chatAgentExecutionEnabled, applications: { ...chatApplicationsEnabled } }
+        detail: {
+            enabled: chatAgentExecutionEnabled,
+            genericAgentEnabled: chatGenericAgentEnabled,
+            applications: { ...chatApplicationsEnabled }
+        }
     }));
     return chatAgentExecutionEnabled;
 }
@@ -32,11 +37,15 @@ async function loadChatModeCapabilities() {
         const data = await response.json().catch(() => ({}));
         if (!response.ok) throw new Error(data.error || '聊天模式状态读取失败');
         chatAgentExecutionEnabled = data.agentExecutionEnabled !== false;
+        chatGenericAgentEnabled = data.chatGenericAgentEnabled === true;
         if (data.applications && typeof data.applications === 'object') {
             chatApplicationsEnabled = { ...chatApplicationsEnabled, ...data.applications };
         }
         window.Pivot.moduleApi('chat.autoRoute').setAvailable?.(data.autoRoute?.enabled !== false);
-    } catch (_error) { chatAgentExecutionEnabled = true; }
+    } catch (_error) {
+        chatAgentExecutionEnabled = true;
+        chatGenericAgentEnabled = false;
+    }
     applyChatAgentExecutionState();
     return chatAgentExecutionEnabled;
 }
@@ -343,6 +352,7 @@ window.Pivot.exposeModule('chat.inputMenu', {
     getMcpToolAllowlist: getChatMcpToolAllowlist,
     getChatMode,
     isAgentExecutionEnabled: () => chatAgentExecutionEnabled,
+    isChatGenericAgentEnabled: () => chatGenericAgentEnabled,
     setOpen: setChatToolsMenuOpen
 });
 window.Pivot.legacy.resizeUserInput = () => {
@@ -361,7 +371,7 @@ userInput && (userInput.onkeydown = (e) => {
     if (e.isComposing || e.keyCode === 229) return;
     if (e.key === 'Enter' && !e.shiftKey) {
         e.preventDefault();
-        if (/^\/task\s+.+/i.test(String(userInput.value || '').trim())) {
+        if (chatGenericAgentEnabled && /^\/task\s+.+/i.test(String(userInput.value || '').trim())) {
             window.Pivot.moduleApi('chat.taskSuggestion').promoteFromInput?.();
             return;
         }

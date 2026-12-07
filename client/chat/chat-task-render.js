@@ -101,8 +101,10 @@
         const terminal = model().isTerminal(status);
         const waiting = model().isWaiting(status);
         const resumable = ['partial', 'needs_input', 'error', 'failed', 'cancelled'].includes(status);
+        const canRetryDirect = Boolean(state.sessionId)
+            && ['error', 'failed', 'completed_with_errors', 'partial', 'cancelled'].includes(status);
         const control = (action, label, title, className = 'btn-secondary') => button(action,
-            entry.busyAction === action ? ({ cancel: '正在停止…', pause: '正在暂停…', resume: '正在继续…' })[action] || '处理中…' : label,
+            entry.busyAction === action ? ({ cancel: '正在停止…', pause: '正在暂停…', resume: '正在继续…', 'retry-direct': '正在转普通问答…' })[action] || '处理中…' : label,
             title, className, '', entry.actionInFlight);
         if (status === 'deleted') return '';
         const pendingHistorical = entry.historical && state.highWater < 0;
@@ -116,6 +118,7 @@
         const reusable = terminal && (status === 'completed' || state.run.final_answer);
         const buttons = quick ? [
             state.connection === 'unavailable' && button('refresh', terminal ? '刷新记录' : '重新连接', '重新获取任务最新状态'),
+            canRetryDirect && control('retry-direct', '改用普通问答重试', '保留原任务记录，使用原问题直接进行普通问答回复', 'btn-secondary'),
             resumable && control('resume', terminal ? '续跑任务' : '继续', '从上次执行位置继续任务', 'btn-primary'),
             status === 'awaiting_commit' && button('details', '查看提交决定', '查看待提交操作并决定提交或回滚', 'btn-primary'),
             !terminal && status !== 'awaiting_commit' && control('cancel', '停止任务', '停止当前任务的后续处理', 'chat-task-btn-danger')

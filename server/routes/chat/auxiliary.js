@@ -18,6 +18,8 @@ function registerChatAuxiliaryRoutes(router, {
 
     router.get('/chat/capabilities', authMiddleware, asyncHandler(async (_req, res) => {
         const enabled = typeof readAgentExecutionEnabled === 'function' ? readAgentExecutionEnabled() : false;
+        const autoExecution = typeof readAutoExecutionEnabled === 'function' ? readAutoExecutionEnabled() : false;
+        const chatGenericAgentEnabled = enabled && autoExecution;
         const autoRoute = getChatAutoRouteConfig();
         let applications = { presentations: true, mindmaps: true, 'official-writing': true, ocr: true, 'pdf-tools': true };
         try {
@@ -34,14 +36,15 @@ function registerChatAuxiliaryRoutes(router, {
         res.json({
             success: true,
             defaultMode: 'normal',
-            modes: enabled ? ['normal', 'agent'] : ['normal'],
+            modes: chatGenericAgentEnabled ? ['normal', 'agent'] : ['normal'],
             agentExecutionEnabled: enabled,
+            chatGenericAgentEnabled,
             applications,
             autoRoute: {
                 enabled: autoRoute.enabled,
                 rag: autoRoute.autoRagEnabled,
                 toolDiscovery: autoRoute.autoToolDiscoveryEnabled,
-                execution: typeof readAutoExecutionEnabled === 'function' ? readAutoExecutionEnabled() : false,
+                execution: autoExecution,
                 shadow: autoRoute.shadowMode
             }
         });

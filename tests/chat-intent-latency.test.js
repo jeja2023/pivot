@@ -43,7 +43,7 @@ test('预算接近截止时跳过可选工作，保留总截止和取消边界',
 test('总预算超时保留模型排队或上游阶段，迟到结果不能启动任务', async () => {
     for (const phase of ['model_queue', 'model_provider']) {
         let release;
-        const result = await decideAutomaticChatExecution({ ...input, userId: 9, modelContent: input.prompt, sessionsRepository: { listMessages: async () => [] } }, {
+        const result = await decideAutomaticChatExecution({ ...input, userId: 9, agentExecutionAllowed: true, autoExecutionEnabled: true, modelContent: input.prompt, sessionsRepository: { listMessages: async () => [] } }, {
             config: { timeoutMs: 100 }, getConversationTasks: async () => [], retrieveLongTermMemories: async () => [],
             getChatCapabilityAvailability: async () => ({ tools: [] }),
             resolveChatIntent: options => resolveChatIntent(options, { ...deps, callModelJson: (_model, _messages, options) => {

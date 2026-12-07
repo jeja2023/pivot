@@ -36,16 +36,23 @@ test('语义指明需要知识依据后，旧关键词入口和学习层不能�
     assert.equal(blocked.execution.rag.shouldRetrieve, false, '语义判断不能重新开启用户关闭的知识库许可');
 });
 
-test('关闭自动任务仍理解业务问题，但不能因模型建议自动创建或续接运行', async () => {
+test('关闭自动任务后普通问答直接跳过意图模型，直接调用意图解析仍禁止自动创建或续接运行', async () => {
     let called = false;
-    const result = await decideAutomaticChatExecution({ ...input, userId: 9, modelContent: input.prompt, sessionsRepository: { listMessages: async () => [] } }, {
-        getConversationTasks: async () => [], retrieveLongTermMemories: async () => [], getChatCapabilityAvailability: async () => ({ tools: [] }),
-        resolveChatIntent: async value => { called = true; assert.equal(value.executionAllowed, false); return resolveChatIntent(value, modelDeps({ ...decision, action: 'agent_run', routing: { ...decision.routing, tools: 'task' } })); }
+    const skipped = await decideAutomaticChatExecution({ ...input, userId: 9, modelContent: input.prompt, sessionsRepository: { listMessages: async () => { throw new Error('不应读取历史'); } } }, {
+        getConversationTasks: async () => { throw new Error('不应读取任务'); },
+        retrieveLongTermMemories: async () => { throw new Error('不应读取记忆'); },
+        getChatCapabilityAvailability: async () => { throw new Error('不应读取工具目录'); },
+        resolveChatIntent: async () => { called = true; throw new Error('不应调用意图模型'); }
     });
-    assert.equal(called, true);
-    assert.equal(result.action, 'direct_answer');
-    assert.equal(result.reasonCode, 'execution_not_enabled');
-    assert.equal(result.routing.tools, 'none');
+    assert.equal(called, false);
+    assert.equal(skipped.action, 'direct_answer');
+    assert.equal(skipped.reasonCode, 'direct_chat_only');
+    assert.equal(skipped.modelCalls, 0);
+
+    const guarded = await resolveChatIntent({ ...input, executionAllowed: false }, modelDeps({ ...decision, action: 'agent_run', routing: { ...decision.routing, tools: 'task' } }));
+    assert.equal(guarded.action, 'direct_answer');
+    assert.equal(guarded.reasonCode, 'execution_not_enabled');
+    assert.equal(guarded.routing.tools, 'none');
 });
 
 test('短只读查询可自动规划已有权限的能力，不能自动纳入写入、审批和非幂等工具', async () => {

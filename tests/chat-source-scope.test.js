@@ -87,7 +87,7 @@ test('短附件分析直接进入回答，不依赖意图模型、工具目录�
     assert.equal(result.routing.knowledge, 'none');
     assert.equal(result.routing.tools, 'none');
     assert.equal(result.capabilityDecisionUnavailable, undefined);
-    const followUp = await decideAutomaticChatExecution({ user, userId: user.id, modelContent: '继续分析刚才的附件，不检索知识库', sessionId: 'scope',
+    const followUp = await decideAutomaticChatExecution({ user, userId: user.id, agentExecutionAllowed: true, autoExecutionEnabled: true, modelContent: '继续分析刚才的附件，不检索知识库', sessionId: 'scope',
         sessionsRepository: { listMessages: async () => [{ id: 1, role: 'user', content: attachment('分析附件') }] } }, {
         getChatCapabilityAvailability: async () => { throw new Error('附件追问不应加载工具目录'); },
         resolveChatIntent: input => resolveChatIntent(input, { callModelJson: async () => { throw new Error('附件追问不应调用意图模型'); } })

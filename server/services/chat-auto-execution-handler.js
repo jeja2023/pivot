@@ -14,7 +14,7 @@ const { getChatCapabilityAvailability } = require('./chat-capability-scope');
 const { resolveChatRequestScope, constrainChatDecision, toolAllowedByRequestScope } = require('./chat-request-scope');
 const { applyChatRouteCorrection } = require('./chat-route-correction-handler');
 const { buildIntentFallback, buildUnappliedIntent } = require('./chat-intent-fallback');
-const { getChatIntentConfig, chatIntentApplies } = require('./chat-route-config');
+const { getChatAutoRouteConfig, getChatIntentConfig, chatIntentApplies } = require('./chat-route-config');
 const { createChatIntentAudit } = require('./chat-intent-audit');
 const { createChatIntentBudget } = require('./chat-intent-budget');
 const { ACTIVE_STATUSES } = require('./agent-validators');
@@ -84,6 +84,26 @@ async function decideWithinIntentBudget({
     if (requestScope.directSourceAnswer) return (deps.resolveChatIntent || resolveChatIntent)({ prompt: intentPrompt, providedSources, requestScope,
         sourceLength: modelContent.length, user, modelCfg, sessionId, userMessageId, signal });
     if (isDirectConversation(intentPrompt)) return { ...initial, action: 'direct_answer' };
+    const intentConfig = getChatIntentConfig(deps.config);
+    const executionAllowed = Boolean(agentExecutionAllowed && autoExecutionEnabled);
+    const shadowObserving = intentConfig.mode === 'shadow'
+        || (observeOnly && intentConfig.mode === 'active' && Boolean(deps.shadowMode ?? getChatAutoRouteConfig().shadowMode));
+    if (intentConfig.mode === 'disabled' || (!executionAllowed && !shadowObserving)) {
+        const action = initial.action === 'plan_only' ? 'plan_only' : 'direct_answer';
+        if (action === 'plan_only') writeSse?.(JSON.stringify({ type: 'route', status: 'plan_only', message: '本轮仅提供计划' }));
+        return constrainChatDecision({
+            ...initial,
+            action,
+            nextAction: action,
+            delegated: false,
+            continuation: false,
+            continuationOf: null,
+            requiredCapabilities: [],
+            modelCalls: 0,
+            durationMs: 0,
+            reasonCode: intentConfig.mode === 'disabled' ? 'intent_disabled' : 'direct_chat_only'
+        }, requestScope);
+    }
     writeSse?.(JSON.stringify({ type: 'route', status: 'understanding', message: '正在理解任务并安排处理' }));
     void intentAudit.resolveTenant().catch(() => {});
     const history = (await deps.budget.run('history', () => sessionsRepository.listMessages(sessionId, userId))).filter(item => Number(item.id) !== Number(userMessageId));

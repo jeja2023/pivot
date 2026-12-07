@@ -123,7 +123,7 @@ test('长上下文保留尾部限制并只发送白名单元数据，不传入�
 test('长请求不绕过语义入口，资料正文仍通过来源读取而非决策提示传递', async () => {
     const prompt = '请核对订单并生成摘要。' + '业务背景。'.repeat(2500);
     let received;
-    await decideAutomaticChatExecution({ ...input, userId: 9, modelContent: prompt, sessionsRepository: { listMessages: async () => [] } }, {
+    await decideAutomaticChatExecution({ ...input, userId: 9, agentExecutionAllowed: true, autoExecutionEnabled: true, modelContent: prompt, sessionsRepository: { listMessages: async () => [] } }, {
         getConversationTasks: async () => [], retrieveLongTermMemories: async () => [], getChatCapabilityAvailability: async () => availability,
         resolveChatIntent: async value => { received = value; return { action: 'direct_answer' }; }
     });

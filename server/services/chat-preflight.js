@@ -16,7 +16,7 @@ function normalizeCapabilityPreference(value) {
 
 function normalizeChatContinuationKind(value) {
     const kind = String(value || '').trim().toLowerCase();
-    return ['mcp_authorized', 'mcp_skipped'].includes(kind) ? kind : '';
+    return ['mcp_authorized', 'mcp_skipped', 'task_fallback_direct'].includes(kind) ? kind : '';
 }
 
 function buildChatRequestState(req) {

@@ -28,8 +28,9 @@ test('设置页具备加载失败恢复、请求竞态和键盘导航契约', ()
     assert.match(settings, /timeoutMs: 30000/);
     assert.match(settings, /settings-state-retry/);
     assert.match(settings, /chat_auto_agent_enabled/);
-    assert.match(settings, /关闭后聊天不会创建受控任务/);
+    assert.match(settings, /控制聊天内专用应用/);
     assert.match(settings, /chat_auto_execution_enabled/);
+    assert.match(settings, /跳过前置任务意图模型/);
     assert.match(settings, /input.type === 'checkbox'/);
     assert.match(shell, /tab-content-global-params/);
     assert.match(shell, /role="tablist"/);

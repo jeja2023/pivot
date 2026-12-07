@@ -315,7 +315,7 @@
                                                 <label for="runtime-setting-chat-auto-agent-enabled" class="agent-toggle-title">允许聊天启动受控任务</label>
                                                 <small class="runtime-key-note">chat_auto_agent_enabled</small>
                                             </div>
-                                            <p class="agent-toggle-desc">关闭后聊天不会创建受控任务；普通回答、手工 Agent 和工作流仍可使用。</p>
+                                            <p class="agent-toggle-desc">控制聊天内专用应用（如 PPT、思维导图、公文、OCR/PDF）的任务执行权限；关闭后仅保留普通回答与独立自动化工作台。</p>
                                         </div>
                                         <label class="runtime-agent-toggle">
                                             <input id="runtime-setting-chat-auto-agent-enabled" type="checkbox" data-runtime-key="chat_auto_agent_enabled">
@@ -326,10 +326,10 @@
                                     <div class="global-params-agent-toggle-card">
                                         <div class="agent-toggle-info">
                                             <div class="agent-toggle-title-row">
-                                                <label for="runtime-setting-chat-auto-execution-enabled" class="agent-toggle-title">自动处理明确委托</label>
+                                                <label for="runtime-setting-chat-auto-execution-enabled" class="agent-toggle-title">聊天自动处理明确任务</label>
                                                 <small class="runtime-key-note">chat_auto_execution_enabled</small>
                                             </div>
-                                            <p class="agent-toggle-desc">开启后，明确委托且范围充分的多步骤请求会自动进入受控任务。工具、网络与外部操作仍按现有策略和审批处理。</p>
+                                            <p class="agent-toggle-desc">默认关闭。关闭后普通发送始终直接回答并跳过前置任务意图模型，同时收起聊天内通用任务建议与草案入口；不影响「＋」专用应用、知识库检索与自动化工作台。</p>
                                         </div>
                                         <label class="runtime-agent-toggle">
                                             <input id="runtime-setting-chat-auto-execution-enabled" type="checkbox" data-runtime-key="chat_auto_execution_enabled">

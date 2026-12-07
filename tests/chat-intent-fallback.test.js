@@ -40,7 +40,7 @@ test('文本降级显式关闭已启用的工具、强制检索与手动工具�
 
 test('上下文读取故障仍保留本轮文本回复路径，诊断日志不包含请求正文', async () => {
     const warnings = [];
-    const result = await decideAutomaticChatExecution({ ...input, userId: 9, modelContent: '生成脚本：不可记录的正文', sessionsRepository: { listMessages: async () => { throw new Error('上下文不可用'); } }, log: { warn: (...args) => warnings.push(args) } });
+    const result = await decideAutomaticChatExecution({ ...input, userId: 9, agentExecutionAllowed: true, autoExecutionEnabled: true, modelContent: '生成脚本：不可记录的正文', sessionsRepository: { listMessages: async () => { throw new Error('上下文不可用'); } }, log: { warn: (...args) => warnings.push(args) } });
     assert.equal(result.action, 'direct_answer'); assert.equal(result.failureCode, 'intent_context_unavailable');
     assert.doesNotMatch(JSON.stringify(warnings), /不可记录的正文/);
 });

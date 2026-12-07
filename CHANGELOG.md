@@ -1,3 +1,13 @@
+## [v0.7.232] - 2026-12-07
+
+### 对话直答收敛、通用任务入口收口与失败任务普通问答重试
+
+- **聊天内通用任务入口前后端收口与默认收敛**：将 `PIVOT_CHAT_AUTO_EXECUTION_ENABLED`（默认 `false`）与运行时配置 `chat_auto_execution_enabled`（默认 `0`）收敛为默认关闭，新增一次性幂等迁移 `202612070002_chat_auto_execution_default_off` 将存量库历史默认值归零（保留后续管理员手动调整）；同步收起回复后「生成计划」建议卡与 `/task` 快捷指令，服务端在 `/api/chat/capabilities` 透出 `chatGenericAgentEnabled`，并在 `POST /api/chat`（`chatMode='agent'`）与 `/api/agents/task-drafts` 创建/修订/审批/启动接口执行统一拦截，同时完整保留「＋」与 `/ppt`、`/mindmap`、`/ocr`、`/pdf`、`/official` 专用应用、自动化工作台以及已有历史任务的查看、停止与结果下载。
+- **普通问答跳过前置任务意图模型**：在 `server/services/chat-auto-execution-handler.js` 中，关闭自动执行且非影子观测时普通发送直接返回 `direct_answer`（`reasonCode: 'direct_chat_only'`、`modelCalls: 0`），不再下发「正在理解任务并安排处理」、不再额外查询历史/任务/记忆/工具目录或调用任务意图模型，同时保留显式纠偏、停止/暂停任务控制、长期记忆、模型思考过程与知识库检索（并在 `server/services/semantic-router.js` 补强常见企业制度/假期/报销问法的 `requiresKnowledgeRetrieval` 规则）。
+- **失败任务复用 `regenerate` 链路「改用普通问答重试」**：在 `chat-task-feed` 透出原用户消息 ID（`userMessageId`），为 `POST /api/chat` 新增 `continuationKind: 'task_fallback_direct'`（强制普通问答、按原用户消息权限复用原文与附件、记录独立审计，并对原涉及文件产出或外部操作的请求提示交付文字大纲/草稿/步骤且不虚构已完成操作）；前端任务卡对 `failed`/`error`/`completed_with_errors`/`partial`/`cancelled` 状态渲染「改用普通问答重试」按钮，点击后保留原任务记录、不触碰或清空输入框暂存草稿与待发附件。
+
+含自动幂等迁移 `202612070002_chat_auto_execution_default_off`。新增 `tests/chat-direct-answer-convergence.test.js`（6/6）并同步回归相关对话路由、任务卡片、草案与设置契约测试（非数据库用例共 87/87 全部通过），`npm run check`（含 226 条 PG 迁移覆盖与 2767 个 JS 语法检查）、ESLint 与 TypeScript 类型检查全部通过；真实 PG 集成测试及同模型首字延迟实测待 CI 及部署环境复验。 [v0.7.232 发布说明](docs/releases/v0.7.232-对话直答收敛与通用任务入口收口及失败重试.md)
+
 ## [v0.7.231] - 2026-12-07
 
 ### 模型关闭思考协议配置化与共享限流跨分钟边界修复

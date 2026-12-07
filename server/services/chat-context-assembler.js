@@ -180,6 +180,9 @@ async function assembleChatContext({
     if (state.intentDecision?.action === 'plan_only') {
         history = [{ role: 'system', content: '本轮用户只要求计划。请交付目标、步骤、依赖、验收方法和阻断信息，不调用工具、不宣称已经执行；不要要求用户选择普通或智能体模式。' }, ...history];
     }
+    if (state.continuationKind === 'task_fallback_direct') {
+        history = [{ role: 'system', content: '本轮由未完成的受控任务转为普通问答直接回复，不启动后台任务或执行外部写操作。请基于当前上下文与已有资料直接给出清晰、可用的完整回答；若原请求涉及生成可下载文件（如 PPTX、DOCX、PDF）或执行实际业务操作，请直接提供结构化大纲、正文草稿或可执行步骤，并明确说明本轮交付的是文字方案或草稿、尚未自动生成文件或执行实际操作，不得虚构已完成外部执行。' }, ...history];
+    }
     if (state.intentDecision?.reasonCode === 'standalone_text_draft') {
         history = [{ role: 'system', content: '本轮是无来源要求的独立文本草稿。直接交付可修改的正文，未提供的产品名称、日期、人员及业务数值使用清晰占位符，不编造事实；一般版式可自行确定，不因这些占位项再次要求用户补充资料。' }, ...history];
     }

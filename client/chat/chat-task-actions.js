@@ -304,9 +304,23 @@
         }
     }
 
+    function resolveSourceUserMessageId(entry) {
+        const fromRun = Number.parseInt(entry?.state?.run?.userMessageId, 10);
+        if (Number.isSafeInteger(fromRun) && fromRun > 0) return fromRun;
+        let cursor = entry?.element?.closest?.('.message')?.previousElementSibling || null;
+        while (cursor) {
+            if (cursor.classList?.contains('user')) {
+                const candidate = Number.parseInt(cursor.dataset?.messageId, 10);
+                if (Number.isSafeInteger(candidate) && candidate > 0) return candidate;
+            }
+            cursor = cursor.previousElementSibling;
+        }
+        return null;
+    }
+
     async function perform(entry, action, button) {
         if (entry.disposed || entry.state.connection === 'forbidden') return;
-        const mutation = ['pause', 'resume', 'cancel', 'approve', 'reject', 'renew-approval', 'steer', 'rerun', 'cancel-app-job'].includes(action);
+        const mutation = ['pause', 'resume', 'cancel', 'approve', 'reject', 'renew-approval', 'steer', 'rerun', 'retry-direct', 'cancel-app-job'].includes(action);
         if (mutation && entry.actionInFlight) return;
         if (mutation) entry.actionInFlight = true;
         entry.busyAction = action;
@@ -320,6 +334,30 @@
             }
             if (action === 'older') return await tasks.loadOlder(entry);
             if (action === 'refresh') return await tasks.refresh(entry);
+            if (action === 'retry-direct') {
+                if (String(currentSessionId || '') !== String(entry.state.sessionId || '')) {
+                    throw new Error('请先切回该任务所属会话后再改用普通问答重试。');
+                }
+                if (window.Pivot.moduleApi('chat.generations')?.busy?.()) {
+                    throw new Error('当前会话正在生成回复，请等待结束后再重试。');
+                }
+                const sourceUserMessageId = resolveSourceUserMessageId(entry);
+                if (!sourceUserMessageId) {
+                    throw new Error('未找到对应的原用户消息，请直接重新发送问题进行普通问答。');
+                }
+                if (typeof window.Pivot.legacy.sendMessage !== 'function') {
+                    throw new Error('聊天发送模块尚未就绪，请刷新页面后重试。');
+                }
+                entry.state.actionFeedback = '已保留原任务记录，正在改用普通问答重试…';
+                tasks.renderEntry?.(entry);
+                await window.Pivot.legacy.sendMessage({
+                    regenerate: true,
+                    regenerateMessageId: sourceUserMessageId,
+                    chatMode: 'normal',
+                    continuationKind: 'task_fallback_direct'
+                });
+                return;
+            }
             if (action === 'rerun') {
                 entry.rerunRequestKey ||= globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(36).slice(2)}`;
                 const { run } = await request(entry.runId, '/rerun', {}, entry.rerunRequestKey);

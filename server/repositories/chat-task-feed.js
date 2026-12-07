@@ -13,6 +13,7 @@ async function getTaskSnapshot(runId, userId) {
                r.metadata->'taskContract'->'acceptance'->'requiredFormats' @> '["pptx"]'::jsonb AS presentation_task,
                r.metadata->>'conversationTaskId' AS conversation_task_id,
                r.metadata->'chatBridge'->>'application' AS chat_application,
+               r.metadata->'chatBridge'->>'userMessageId' AS user_message_id,
                COALESCE(r.metadata->'chatBridge'->>'messageId',
                    (SELECT id::text FROM messages WHERE agent_run_id = r.id AND user_id = r.user_id
                        AND deleted_at IS NULL AND role = 'assistant' LIMIT 1)) AS message_id,
