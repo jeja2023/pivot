@@ -140,7 +140,8 @@ test('硬指标验收：普通发送不创建通用任务且零意图模型调�
     assert.equal(stopDecision.action, 'control');
 });
 
-test('跳过意图模型后，常见企业制度与假期报销问法仍命中知识库检索规则', () => {
+test('跳过意图模型后，常见企业制度与假期报销问法仍命中知识库检索规则与必要证据校验', () => {
+    const { buildStructuredTaskState } = require('../server/services/structured-task-state');
     for (const prompt of [
         '我们公司婚假有几天？',
         '出差住宿怎么报销',
@@ -149,14 +150,18 @@ test('跳过意图模型后，常见企业制度与假期报销问法仍命中�
         '请根据知识库说明采购审批流程'
     ]) {
         assert.equal(requiresKnowledgeRetrieval(prompt), true, prompt);
+        assert.equal(buildStructuredTaskState({ prompt }).evidenceNeeds.includes('knowledge_base'), true, prompt);
     }
     for (const prompt of [
         '你好',
         '帮我润色下面这段发言稿',
+        '请介绍机器学习的基本概念',
         '起草一份内部报销制度模板'
     ]) {
         assert.equal(requiresKnowledgeRetrieval(prompt), false, prompt);
     }
+    assert.equal(buildStructuredTaskState({ prompt: '请介绍机器学习的基本概念' }).evidenceNeeds.includes('knowledge_base'), false);
+    assert.equal(buildStructuredTaskState({ prompt: '公司团建预算是多少，不检索知识库' }).evidenceNeeds.includes('knowledge_base'), false);
 });
 
 test('服务端收口聊天通用任务入口：能力接口、chatMode=agent 与任务草案创建/启动均受约束', async () => {

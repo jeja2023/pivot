@@ -713,7 +713,7 @@ test('知识检索不占主模型并发槽，上游请求开始后才占用', as
     const routeServer = await startChatRouteServer({ fixture, isRagEnabled: () => true,
         retrieveContext: async () => { duringRetrieval = aiSemaphore.getStatus().active; return null; } });
     try {
-        const result = await postChat(routeServer.port, { sessionId: fixture.sessionId, content: '公司团建预算是多少', modelId: fixture.modelId });
+        const result = await postChat(routeServer.port, { sessionId: fixture.sessionId, content: '请介绍机器学习的基本概念', ragPreference: 'enabled', modelId: fixture.modelId });
         assert.equal(duringRetrieval, baseline);
         assert.ok(duringModel > baseline, `检索前 ${baseline}，检索中 ${duringRetrieval}，模型请求时 ${duringModel}，错误 ${JSON.stringify(result.errorEvent)}`);
         assert.match(result.streamedContent, /回答/);

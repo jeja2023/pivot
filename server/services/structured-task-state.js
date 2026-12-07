@@ -36,8 +36,15 @@ function inferToolIntent(query) {
 function inferEvidenceNeeds(query) {
     const value = text(query, MAX_QUERY_LENGTH);
     const needs = [];
-    if (/(?:知识库|资料库|文档库)|(?:依据|查阅|检索|查询|引用).{0,20}(?:制度|规定|政策|手册)|(?:公司|单位|内部|组织).{0,12}(?:制度|规定|政策|手册|福利|报销)/iu.test(value)
-        && !resolveChatRequestScope(query).excludeKnowledge) needs.push('knowledge_base');
+    const draftingOnly = /(?:写|撰写|起草|生成|润色|改写|翻译|总结|制定|设计).{0,48}(?:制度|规定|政策|流程|手册|文档|材料|方案|申请|邮件|通知)/iu.test(value);
+    const explicitKnowledge = /(?:知识库|资料库|文档库)|(?:依据|查阅|检索|查询|引用).{0,20}(?:制度|规定|政策|手册)/iu.test(value);
+    const controlledOrgFact = !draftingOnly && (
+        /(?:公司|本公司|本单位|本部门|内部|现行|现有|组织).{0,18}(?:制度|规定|政策|流程|手册|审批口径|报销规则|预算标准|预算|标准|福利|补贴|报销|婚假|年假|产假|病假|事假|陪产假|育儿假|探亲假|休假|调休|薪资|薪酬|绩效|试用期|入职|离职|晋升|职级|加班|考勤)/iu.test(value)
+        || /(?:差旅|出差|报销|发票|审批|采购|合同|请假|考勤|婚假|年假|产假|陪产假|育儿假|病假|调休).{0,24}(?:如何|怎样|怎么|几天|多少|哪些|需要|流程|规定|政策|标准|审批|报销|办理|适用)/iu.test(value)
+    );
+    if ((explicitKnowledge || controlledOrgFact) && !resolveChatRequestScope(query).excludeKnowledge) {
+        needs.push('knowledge_base');
+    }
     if (/(?:最新|实时|今天|当前|现在|库存|余额)/iu.test(value)) needs.push('realtime');
     if (/(?:本机|本地|电脑|目录|文件|文档|报表)/iu.test(value)) needs.push('local_document');
     return unique(needs, 8);
