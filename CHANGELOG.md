@@ -1,3 +1,15 @@
+## [v0.7.225] - 2026-12-07
+
+### 内网离线 HTML 交互沙箱与内置前端库体系
+
+- 内置 29 个常用离线前端库及校验门禁：新增 `scripts/build_sandbox_vendor.js` 与 `scripts/check_sandbox_vendor.js`（接入 `npm run check`），在 `client/common/vendor/sandbox/` 构建并归档 23 个宽松许可（MIT / ISC / BSD-2-Clause）离线库（含 `Three.js 0.187.0` ESM/全局版及 `OrbitControls`/`EffectComposer`/`UnrealBloomPass`/`GLTFLoader`/`RoomEnvironment` 等 35 个常用扩展、`Chart.js`、`D3`、`Vue 3`、`Alpine.js`、`Tailwind CSS Browser v4`、`Lucide`、`Anime.js`、`Matter.js`、`Cannon-es`、`Simplex Noise`、`Leaflet`、`Cytoscape`、`Rough.js`、`SortableJS`、`PapaParse`、`Canvas Confetti`、`TopoJSON`、`QRCode`、`Day.js`、`Lodash`、`JSZip`、`js-yaml`，总计 5.56 MiB），复用既有 `ECharts`、`Mermaid`、`KaTeX`、`Marked`、`DOMPurify`、`Highlight.js` 共 29 个库，并同步更新 `docs/licenses/THIRD_PARTY_NOTICES.md`。
+- 服务端离线沙箱宿主页与白名单资产路由：新增 `server/services/sandbox-preview-assets.js` 与 `server/routes/sandbox-preview-assets.js` 并在 `server/app.js` 注册；`GET /common/sandbox-assets/*` 仅按白名单只读放行内置离线库并附带 `Access-Control-Allow-Origin: *` 与 `Cross-Origin-Resource-Policy: cross-origin`（拒绝路径穿越与元数据文件）；`GET /common/sandbox-runner.html` 提供主机路径级隔离 CSP（仅放行内联与本机 `/common/sandbox-assets/`、`connect-src 'none'`、`form-action 'none'`、`frame-src 'none'`、`base-uri 'none'`），在不放宽主聊天页严格 nonce CSP 的前提下支持离线脚本与 `importmap`。
+- 公网 CDN / ImportMap 自动本地重写与独立离线打包：新增 `client/common/sandbox-offline-runtime.js`，自动将常见公网 CDN、`importmap` 与 ES Module 引用透明重写为内网本地路径并剥离外网 SRI 校验，拦截并展示未内置外网资源；支持「下载离线版」将经典脚本、样式及 ESM 模块（`data:text/javascript;base64,...`）打进单个 `.html`，脱离服务端双击 `file:///` 亦可离线运行。
+- 对话 HTML 预览、产物沙箱与系统提示词协同：升级 `client/chat/render-code-preview.js` 与 `client/chat/styles/base/markdown.css`（同步编译 `client/chat/chat.shell.css`），默认保持 `sandbox=""` 静态安全预览，对纯脚本绘制页（如 Three.js/Canvas）展示提示遮罩而非黑屏，用户显式点击「离线沙箱运行」后切入 `sandbox="allow-scripts"`（无 `allow-same-origin`），支持自适应高度、全屏（`Esc` 退出）、重新运行、切回静态、异常透出与账号切换自动销毁；`client/chat/artifact-renderer.js` 同步接入离线沙箱宿主页与 CDN 重写；`server/services/chat-helpers.js` 补充内网离线 HTML 生成与内置库提示引导。
+- 样式回归修复：恢复 `client/common/styles/theme.css` 中 `.btn-danger-outline` 边框与文字色优先级，并将对话任务停止按钮隔离为 `.chat-task-btn-danger`，修复数据建模画布 E2E 边框色断言回归。
+
+无需数据库迁移。离线沙箱单元测试与 Playwright 浏览器测试 12/12 全部通过，离线库校验、语法（2,762 文件）、安全 HTML、全局变量、架构边界、死导出、类型检查与 ESLint 均通过；全量 3,700+ 测试套件与完整 E2E 待 CI 复验。详见 [v0.7.225 发布说明](docs/releases/v0.7.225-内网离线HTML交互沙箱与内置前端库体系.md)。
+
 ## [v0.7.224] - 2026-12-07
 
 ### 对话 HTML 预览自适应、步骤记录布局与各应用接入加固

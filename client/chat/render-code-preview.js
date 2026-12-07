@@ -1,37 +1,76 @@
-/* HTML 源码只在无脚本、无网络、无同源权限的独立文档中预览。 */
+/* HTML 源码默认在无脚本、无网络、无同源权限的静态文档中预览；用户显式点击后可切入无同源、禁外联的离线交互沙箱。 */
 (function () {
     'use strict';
     const cards = new Map();
     const MIN_PREVIEW_HEIGHT = 160;
     const DEFAULT_PREVIEW_HEIGHT = 480;
+    const SANDBOX_MIN_HEIGHT = 360;
+    const SANDBOX_CANVAS_MIN_HEIGHT = 520;
+    const SANDBOX_CANVAS_MAX_HEIGHT = 760;
     const MAX_PREVIEW_HEIGHT = 2400;
     const MAX_SCALE_SOURCE_WIDTH = 1800;
     const MIN_FIT_SCALE = 0.45;
     const HEIGHT_SAFETY_BUFFER = 24;
     const PREVIEW_BASE_STYLE = '<style>:where(html,body){box-sizing:border-box;}:where(img,svg){max-width:100%;height:auto;}</style>';
+    const STATIC_STATUS_TEXT = '静态预览：脚本和外部资源未加载；下载或保存的是原始源码。';
+
     const user = () => String(window.Pivot.legacy?.currentUser?.id || 'current-page');
     const safeHtml = () => window.Pivot.legacy.PivotSafeHtml;
-    function markup(pending) {
-        return `<div class="code-preview-panel" aria-label="HTML 静态预览"><p class="code-preview-status" role="status">${pending ? '正在接收 HTML 源码，完整后显示预览。' : '正在准备 HTML 静态预览…'}</p><div class="code-preview-content"></div></div>`;
+    const sandboxOffline = () => window.Pivot?.moduleApi?.('chat.sandboxOffline') || null;
+
+    function createToken() {
+        try {
+            if (typeof window.crypto?.randomUUID === 'function') return window.crypto.randomUUID();
+        } catch (_) { /* ignore */ }
+        return `sbx_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
     }
+
+    function markup(pending) {
+        return `<div class="code-preview-panel" aria-label="HTML 预览">`
+            + `<div class="code-preview-header">`
+            + `<p class="code-preview-status" role="status">${pending ? '正在接收 HTML 源码，完整后显示预览。' : '正在准备 HTML 静态预览…'}</p>`
+            + `<div class="code-preview-actions"></div>`
+            + `</div>`
+            + `<div class="code-preview-banner hidden" role="status"></div>`
+            + `<div class="code-preview-content"></div>`
+            + `</div>`;
+    }
+
     function current(card, state) {
         return card.isConnected && cards.get(card) === state && state.userId === user() && card.querySelector('code')?.textContent === state.source;
     }
+
     function dispose(card) {
         const prev = cards.get(card);
         if (prev?.resizeObserver) {
             try { prev.resizeObserver.disconnect(); } catch (_) { /* ignore */ }
         }
         if (prev?.resizeRaf) window.cancelAnimationFrame(prev.resizeRaf);
+        if (prev?.fullscreen) {
+            card.querySelector('.code-preview-panel')?.classList.remove('is-fullscreen');
+            prev.fullscreen = false;
+        }
         card.querySelector('.code-preview-content')?.replaceChildren();
+        card.querySelector('.code-preview-actions')?.replaceChildren();
+        const banner = card.querySelector('.code-preview-banner');
+        if (banner) {
+            banner.replaceChildren();
+            banner.classList.add('hidden');
+            banner.classList.remove('is-error', 'is-warning');
+        }
         cards.delete(card);
     }
+
     function cleanup() {
         for (const [card, state] of cards) {
             if (!card.isConnected) dispose(card);
-            else if (state.userId !== user()) { dispose(card); card.textContent = '账号已切换，请重新打开当前回复。'; }
+            else if (state.userId !== user()) {
+                dispose(card);
+                card.textContent = '账号已切换，请重新打开当前回复。';
+            }
         }
     }
+
     // 净化静态预览 CSS 中的外部资源引用（@import / @font-face / 非 data: url），消除沙箱外联请求与控制台告警。
     function stripExternalCssText(cssText) {
         return String(cssText || '')
@@ -40,6 +79,7 @@
             .replace(/image-set\s*\([^)]*\)/gi, 'none')
             .replace(/url\s*\(\s*(['"]?)(?!data:)[^)]*\1\s*\)/gi, 'none');
     }
+
     function sanitizePreviewCssResources(sanitizedHtml) {
         if (typeof DOMParser === 'undefined') return sanitizedHtml;
         try {
@@ -55,6 +95,7 @@
             return sanitizedHtml;
         }
     }
+
     // 测量阶段彻底剥离外部/同源资源引用与视口高度撑高，确保零网络请求且不夸大空白高度。
     function stripUnsafeMeasureCss(cssText) {
         return String(cssText || '')
@@ -66,15 +107,17 @@
             .replace(/(^|[\s,{>+~])body(?=$|[\s,{>+~.:[#])/gi, '$1.pivot-pm-body')
             .replace(/:root\b/gi, '.pivot-pm-html');
     }
+
     function sanitizeMeasureInlineStyle(styleText) {
         return String(styleText || '')
             .replace(/(?:url|image-set)\s*\([^)]*\)/gi, 'none')
             .replace(/\b(min-height|height)\s*:\s*\d+(?:\.\d+)?(?:d|s|l)?vh\b/gi, '$1: auto');
     }
+
     // 在隔离的 closed ShadowRoot 中同步测量已净化静态 HTML 的自然宽高，避免放宽 iframe sandbox="" 安全边界。
     function measureSanitizedHtml(sanitizedHtml, availableWidth) {
         const width = Math.max(240, Math.floor(availableWidth || 0));
-        if (typeof DOMParser === 'undefined' || !document.documentElement?.attachShadow && !document.createElement('div').attachShadow) {
+        if (typeof DOMParser === 'undefined' || (!document.documentElement?.attachShadow && !document.createElement('div').attachShadow)) {
             return { width, height: DEFAULT_PREVIEW_HEIGHT };
         }
         let host = null;
@@ -126,7 +169,7 @@
             const bodyStyle = getComputedStyle(bodyWrap);
             const marginX = (parseFloat(bodyStyle.marginLeft) || 0) + (parseFloat(bodyStyle.marginRight) || 0);
             const marginY = (parseFloat(bodyStyle.marginTop) || 0) + (parseFloat(bodyStyle.marginBottom) || 0);
-            let naturalWidth = Math.max(width, Math.ceil(htmlWrap.scrollWidth), Math.ceil(bodyWrap.scrollWidth + marginX));
+            const naturalWidth = Math.max(width, Math.ceil(htmlWrap.scrollWidth), Math.ceil(bodyWrap.scrollWidth + marginX));
             if (naturalWidth > width + 4 && naturalWidth <= MAX_SCALE_SOURCE_WIDTH) {
                 host.style.width = `${naturalWidth}px`;
             }
@@ -146,13 +189,54 @@
             host?.remove();
         }
     }
+
     function applyPreviewLayout(card, state) {
-        if (!current(card, state) || !state.frame || !state.stage || !state.sanitizedHtml) return;
+        if (!current(card, state) || !state.frame || !state.stage) return;
         const container = card.querySelector('.code-preview-content');
         const availableWidth = Math.floor(container?.clientWidth || card.clientWidth || 0);
         if (availableWidth < 120) return;
+
+        if (state.mode === 'sandbox') {
+            if (state.fullscreen) {
+                state.stage.style.height = '';
+                state.frame.style.width = '100%';
+                state.frame.style.height = '100%';
+                state.frame.style.transform = '';
+                return;
+            }
+            const preferredCanvasHeight = Math.max(
+                SANDBOX_CANVAS_MIN_HEIGHT,
+                Math.min(SANDBOX_CANVAS_MAX_HEIGHT, Math.round(availableWidth * 0.6))
+            );
+            let targetHeight;
+            if (state.sandboxFullViewport || (state.analysis?.hasCanvasOrWebgl && (!state.sandboxMeasuredHeight || state.sandboxMeasuredHeight < 220))) {
+                targetHeight = preferredCanvasHeight;
+            } else if (state.sandboxMeasuredHeight > 0) {
+                targetHeight = Math.min(MAX_PREVIEW_HEIGHT, Math.max(SANDBOX_MIN_HEIGHT, state.sandboxMeasuredHeight + HEIGHT_SAFETY_BUFFER));
+            } else {
+                targetHeight = state.analysis?.hasCanvasOrWebgl ? preferredCanvasHeight : DEFAULT_PREVIEW_HEIGHT;
+            }
+            state.stage.style.height = `${targetHeight}px`;
+            state.frame.style.width = '100%';
+            state.frame.style.height = `${targetHeight}px`;
+            state.frame.style.transform = '';
+            state.frame.style.transformOrigin = '';
+            return;
+        }
+
+        if (!state.sanitizedHtml) return;
         if (state.lastWidth && Math.abs(state.lastWidth - availableWidth) < 2) return;
         state.lastWidth = availableWidth;
+
+        if (state.analysis?.isScriptDrivenEmpty) {
+            const compactHeight = 240;
+            state.stage.style.height = `${compactHeight}px`;
+            state.frame.style.width = '100%';
+            state.frame.style.height = `${compactHeight}px`;
+            state.frame.style.transform = '';
+            state.frame.style.transformOrigin = '';
+            return;
+        }
 
         const measured = measureSanitizedHtml(state.sanitizedHtml, availableWidth);
         const rawHeight = measured.height + HEIGHT_SAFETY_BUFFER;
@@ -176,6 +260,7 @@
         state.frame.style.transform = '';
         state.frame.style.transformOrigin = '';
     }
+
     function scheduleLayout(card, state, force = false) {
         if (force) state.lastWidth = 0;
         if (state.resizeRaf) window.cancelAnimationFrame(state.resizeRaf);
@@ -184,6 +269,244 @@
             applyPreviewLayout(card, state);
         });
     }
+
+    function createActionButton(action, label, extraClass = '') {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = `code-preview-btn${extraClass ? ` ${extraClass}` : ''}`;
+        btn.dataset.codeSandbox = action;
+        btn.textContent = label;
+        return btn;
+    }
+
+    function updateBanner(card, state) {
+        const banner = card.querySelector('.code-preview-banner');
+        if (!banner) return;
+        banner.replaceChildren();
+        banner.classList.remove('is-error', 'is-warning');
+
+        if (state.mode !== 'sandbox') {
+            banner.classList.add('hidden');
+            return;
+        }
+
+        const parts = [];
+        if (state.sandboxError) {
+            banner.classList.add('is-error');
+            const errEl = document.createElement('div');
+            errEl.className = 'code-preview-banner-line';
+            errEl.textContent = `沙箱运行异常：${state.sandboxError}`;
+            parts.push(errEl);
+        }
+        if (state.mappedLibraries?.length) {
+            const names = [...new Set(state.mappedLibraries.map(item => item.name))];
+            const mappedEl = document.createElement('div');
+            mappedEl.className = 'code-preview-banner-line';
+            mappedEl.textContent = `已自动切换为内网离线库：${names.join('、')}`;
+            parts.push(mappedEl);
+        }
+        if (state.unmappedExternalUrls?.length) {
+            if (!state.sandboxError) banner.classList.add('is-warning');
+            const previewUrls = state.unmappedExternalUrls.slice(0, 3).join('、');
+            const extra = state.unmappedExternalUrls.length > 3 ? ` 等 ${state.unmappedExternalUrls.length} 项` : '';
+            const warnEl = document.createElement('div');
+            warnEl.className = 'code-preview-banner-line';
+            warnEl.textContent = `内网环境已拦截未内置外网资源：${previewUrls}${extra}（建议改用原生实现或 Pivot 内置离线库）`;
+            parts.push(warnEl);
+        }
+
+        if (!parts.length) {
+            banner.classList.add('hidden');
+            return;
+        }
+        for (const node of parts) banner.appendChild(node);
+        banner.classList.remove('hidden');
+    }
+
+    function updateActionBar(card, state) {
+        const actions = card.querySelector('.code-preview-actions');
+        if (!actions) return;
+        actions.replaceChildren();
+
+        const runtime = sandboxOffline();
+        if (!runtime || !state.analysis?.hasScript) return;
+
+        if (state.mode === 'static') {
+            actions.appendChild(createActionButton('run', '离线沙箱运行', 'code-preview-btn-primary'));
+            if (state.analysis.detectedLibraries?.length) {
+                actions.appendChild(createActionButton('download-offline', '下载离线版'));
+            }
+            return;
+        }
+
+        actions.appendChild(createActionButton('static', '切回静态'));
+        actions.appendChild(createActionButton('rerun', '重新运行'));
+        actions.appendChild(createActionButton('fullscreen', state.fullscreen ? '退出全屏' : '全屏'));
+        if (state.mappedLibraries?.length || state.analysis.detectedLibraries?.length) {
+            actions.appendChild(createActionButton('download-offline', '下载离线版'));
+        }
+    }
+
+    function buildScriptOverlay(analysis) {
+        const overlay = document.createElement('div');
+        overlay.className = 'code-preview-script-notice';
+
+        const title = document.createElement('div');
+        title.className = 'code-preview-script-notice-title';
+        title.textContent = analysis.hasCanvasOrWebgl
+            ? '该页面由脚本动态绘制画面'
+            : '该页面依赖脚本渲染内容';
+
+        const desc = document.createElement('p');
+        desc.className = 'code-preview-script-notice-desc';
+        const libs = analysis.detectedLibraries?.length
+            ? `已识别内网内置库：${analysis.detectedLibraries.join('、')}。`
+            : '';
+        desc.textContent = `${libs}静态预览默认不执行脚本以保障安全；点击下方按钮可在无同源权限、禁止外联的离线沙箱中运行。`;
+
+        const actionRow = document.createElement('div');
+        actionRow.className = 'code-preview-script-notice-actions';
+        actionRow.appendChild(createActionButton('run', '离线沙箱运行', 'code-preview-btn-primary'));
+
+        overlay.appendChild(title);
+        overlay.appendChild(desc);
+        overlay.appendChild(actionRow);
+        return overlay;
+    }
+
+    function renderStaticMode(card, state) {
+        const status = card.querySelector('.code-preview-status');
+        const contentEl = card.querySelector('.code-preview-content');
+        const panel = card.querySelector('.code-preview-panel');
+        if (!contentEl) return;
+
+        state.mode = 'static';
+        state.sandboxToken = '';
+        state.sandboxError = '';
+        state.sandboxMeasuredHeight = 0;
+        state.sandboxFullViewport = false;
+        state.mappedLibraries = [];
+        state.unmappedExternalUrls = [];
+        if (state.fullscreen) {
+            panel?.classList.remove('is-fullscreen');
+            state.fullscreen = false;
+        }
+
+        const stage = document.createElement('div');
+        stage.className = 'code-preview-stage';
+        const frame = document.createElement('iframe');
+        frame.className = 'code-preview-frame';
+        frame.title = 'HTML 静态预览';
+        frame.setAttribute('sandbox', '');
+        frame.setAttribute('referrerpolicy', 'no-referrer');
+        frame.onload = () => {
+            if (!current(card, state) || state.mode !== 'static') return;
+            if (status) status.textContent = STATIC_STATUS_TEXT;
+            scheduleLayout(card, state, false);
+        };
+        const policy = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'";
+        // 策略置于所有用户内容之前；页面 CSS 与 HTML 不进入聊天主文档。
+        safeHtml().setSrcdoc(frame, `<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${policy}">${PREVIEW_BASE_STYLE}${state.sanitizedHtml}`);
+        stage.appendChild(frame);
+
+        if (state.analysis?.isScriptDrivenEmpty && sandboxOffline()) {
+            stage.appendChild(buildScriptOverlay(state.analysis));
+        }
+
+        contentEl.replaceChildren(stage);
+        state.stage = stage;
+        state.frame = frame;
+        state.lastWidth = 0;
+        updateActionBar(card, state);
+        updateBanner(card, state);
+        applyPreviewLayout(card, state);
+    }
+
+    function startInteractiveSandbox(card, state) {
+        const runtime = sandboxOffline();
+        const status = card.querySelector('.code-preview-status');
+        const contentEl = card.querySelector('.code-preview-content');
+        if (!runtime || !contentEl) return;
+
+        const token = createToken();
+        const built = runtime.buildOfflineSandboxDocument(state.source, {
+            origin: window.location.origin,
+            token
+        });
+
+        state.mode = 'sandbox';
+        state.sandboxToken = token;
+        state.sandboxHtml = built.html;
+        state.sandboxDelivered = false;
+        state.sandboxError = '';
+        state.sandboxMeasuredHeight = 0;
+        state.sandboxFullViewport = Boolean(state.analysis?.hasCanvasOrWebgl);
+        state.mappedLibraries = built.mappedLibraries || [];
+        state.unmappedExternalUrls = built.unmappedExternalUrls || [];
+
+        const stage = document.createElement('div');
+        stage.className = 'code-preview-stage code-preview-stage-interactive';
+        const frame = document.createElement('iframe');
+        frame.className = 'code-preview-frame code-preview-frame-interactive';
+        frame.title = 'HTML 离线交互沙箱';
+        // 仅开放 allow-scripts，严禁加 allow-same-origin，隔绝主页面 DOM、Cookie、登录态与接口访问；
+        // 通过独立沙箱宿主页获得隔离 CSP，避免受主聊天页严格 nonce CSP 拦截或放宽主页面策略。
+        frame.setAttribute('sandbox', 'allow-scripts');
+        frame.setAttribute('referrerpolicy', 'no-referrer');
+        frame.src = `/common/sandbox-runner.html#${encodeURIComponent(token)}`;
+
+        stage.appendChild(frame);
+        contentEl.replaceChildren(stage);
+
+        state.stage = stage;
+        state.frame = frame;
+        state.lastWidth = 0;
+        if (status) status.textContent = '正在启动离线交互沙箱…';
+        updateActionBar(card, state);
+        updateBanner(card, state);
+        applyPreviewLayout(card, state);
+    }
+
+    async function downloadStandaloneOfflineFile(card, state, button) {
+        const runtime = sandboxOffline();
+        if (!runtime || !button || button.disabled) return;
+        const originalText = button.textContent;
+        button.disabled = true;
+        button.textContent = '正在打包…';
+        try {
+            const packaged = await runtime.buildStandaloneOfflineHtml(state.source, async (assetUrl) => {
+                const res = await window.fetch(assetUrl);
+                if (!res.ok) throw new Error(`读取本地离线库失败：${assetUrl}`);
+                return res.text();
+            });
+            if (!current(card, state)) return;
+            const blob = new Blob([packaged.html], { type: 'text/html;charset=utf-8' });
+            const url = window.URL.createObjectURL(blob);
+            const link = document.createElement('a');
+            link.href = url;
+            link.download = '离线页面.html';
+            document.body.appendChild(link);
+            link.click();
+            link.remove();
+            window.setTimeout(() => window.URL.revokeObjectURL(url), 1000);
+            const toast = window.Pivot?.legacy?.showToast;
+            if (typeof toast === 'function') {
+                const libText = packaged.inlinedLibraries.length
+                    ? `（已内联 ${packaged.inlinedLibraries.join('、')}）`
+                    : '';
+                toast(`已生成可离线独立运行的 HTML 文件${libText}。`, 'success');
+            }
+        } catch (error) {
+            const toast = window.Pivot?.legacy?.showToast;
+            if (typeof toast === 'function') toast(error?.message || '离线打包失败，请稍后重试。', 'error');
+        } finally {
+            if (button.isConnected) {
+                button.disabled = false;
+                button.textContent = originalText;
+            }
+        }
+    }
+
     function render(root = document) {
         cleanup();
         const elements = [...(root.querySelectorAll?.('[data-code-preview]') || [])];
@@ -193,7 +516,25 @@
             const old = cards.get(card);
             if (old?.source === source && old.userId === user()) continue;
             dispose(card);
-            const state = { source, userId: user(), sanitizedHtml: '', frame: null, stage: null, lastWidth: 0, resizeObserver: null, resizeRaf: 0 };
+            const state = {
+                source,
+                userId: user(),
+                mode: 'static',
+                fullscreen: false,
+                sanitizedHtml: '',
+                analysis: null,
+                frame: null,
+                stage: null,
+                lastWidth: 0,
+                resizeObserver: null,
+                resizeRaf: 0,
+                sandboxToken: '',
+                sandboxError: '',
+                sandboxMeasuredHeight: 0,
+                sandboxFullViewport: false,
+                mappedLibraries: [],
+                unmappedExternalUrls: []
+            };
             cards.set(card, state);
             const status = card.querySelector('.code-preview-status');
             if (card.dataset.codePending === 'true') continue;
@@ -201,53 +542,131 @@
                 if (new Blob([source]).size > 2 * 1024 * 1024) throw new Error('HTML 预览超过大小限制，请查看源码或下载文件。');
                 if (!window.DOMPurify) throw new Error('安全预览组件未就绪，请刷新后重试。');
                 const rawSanitized = safeHtml().sanitizeHtml(source, {
-                    WHOLE_DOCUMENT: true, USE_PROFILES: { html: true, svg: true },
+                    WHOLE_DOCUMENT: true,
+                    USE_PROFILES: { html: true, svg: true },
                     FORBID_TAGS: ['script', 'iframe', 'frame', 'frameset', 'object', 'embed', 'form', 'input', 'button', 'select', 'textarea', 'base', 'link', 'meta', 'audio', 'video', 'source', 'track'],
                     FORBID_ATTR: ['href', 'xlink:href', 'src', 'srcset', 'action', 'formaction', 'target', 'ping', 'autofocus', 'tabindex', 'poster', 'data', 'background']
                 });
-                const html = sanitizePreviewCssResources(rawSanitized);
-                const stage = document.createElement('div');
-                stage.className = 'code-preview-stage';
-                const frame = document.createElement('iframe');
-                frame.className = 'code-preview-frame'; frame.title = 'HTML 静态预览';
-                frame.setAttribute('sandbox', ''); frame.setAttribute('referrerpolicy', 'no-referrer');
-                frame.onload = () => {
-                    if (!current(card, state)) return;
-                    status.textContent = '静态预览：脚本和外部资源未加载；下载或保存的是原始源码。';
-                    scheduleLayout(card, state, false);
+                state.sanitizedHtml = sanitizePreviewCssResources(rawSanitized);
+                state.analysis = sandboxOffline()?.analyzeHtmlForPreview?.(source) || {
+                    hasScript: /<script\b/i.test(source),
+                    hasCanvasOrWebgl: false,
+                    isScriptDrivenEmpty: false,
+                    detectedLibraries: [],
+                    unmappedExternalUrls: []
                 };
-                const policy = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'";
-                // 策略置于所有用户内容之前；页面 CSS 与 HTML 不进入聊天主文档。
-                safeHtml().setSrcdoc(frame, `<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${policy}">${PREVIEW_BASE_STYLE}${html}`);
-                stage.appendChild(frame);
+                renderStaticMode(card, state);
                 const contentEl = card.querySelector('.code-preview-content');
-                contentEl.replaceChildren(stage);
-                state.sanitizedHtml = html;
-                state.stage = stage;
-                state.frame = frame;
-                applyPreviewLayout(card, state);
-                if (typeof window.ResizeObserver === 'function') {
+                if (typeof window.ResizeObserver === 'function' && contentEl) {
                     state.resizeObserver = new window.ResizeObserver(() => scheduleLayout(card, state, false));
                     state.resizeObserver.observe(contentEl);
                 }
-            } catch (error) { status.textContent = `${error.message || 'HTML 预览失败。'} 可切换到源码查看。`; }
+            } catch (error) {
+                if (status) status.textContent = `${error.message || 'HTML 预览失败。'} 可切换到源码查看。`;
+            }
         }
     }
+
     document.addEventListener('click', event => {
+        const sandboxTrigger = event.target.closest?.('[data-code-sandbox]');
+        if (sandboxTrigger) {
+            const card = sandboxTrigger.closest('[data-code-preview]');
+            if (!card) return;
+            cleanup();
+            const state = cards.get(card);
+            if (!state || !current(card, state)) return;
+            const action = sandboxTrigger.dataset.codeSandbox;
+            if (action === 'run' || action === 'rerun') {
+                startInteractiveSandbox(card, state);
+            } else if (action === 'static') {
+                renderStaticMode(card, state);
+            } else if (action === 'fullscreen') {
+                const panel = card.querySelector('.code-preview-panel');
+                state.fullscreen = !state.fullscreen;
+                panel?.classList.toggle('is-fullscreen', state.fullscreen);
+                updateActionBar(card, state);
+                scheduleLayout(card, state, true);
+            } else if (action === 'download-offline') {
+                downloadStandaloneOfflineFile(card, state, sandboxTrigger);
+            }
+            return;
+        }
+
         const trigger = event.target.closest?.('[data-code-view]');
         const card = trigger?.closest('[data-code-preview]');
         if (!card) return;
         cleanup();
-        if (!card.querySelector('.code-preview-panel')) return;
-        const source = trigger.dataset.codeView === 'source';
-        card.querySelector('.code-preview-panel').classList.toggle('hidden', source);
-        card.querySelector('.code-preview-source').classList.toggle('hidden', !source);
+        const panel = card.querySelector('.code-preview-panel');
+        if (!panel) return;
+        const showSource = trigger.dataset.codeView === 'source';
+        const state = cards.get(card);
+        if (showSource && state?.fullscreen) {
+            state.fullscreen = false;
+            panel.classList.remove('is-fullscreen');
+            updateActionBar(card, state);
+        }
+        panel.classList.toggle('hidden', showSource);
+        card.querySelector('.code-preview-source').classList.toggle('hidden', !showSource);
         card.querySelectorAll('[data-code-view]').forEach(button => button.setAttribute('aria-pressed', String(button === trigger)));
-        if (!source) {
-            const state = cards.get(card);
-            if (state) scheduleLayout(card, state, true);
+        if (!showSource && state) scheduleLayout(card, state, true);
+    });
+
+    document.addEventListener('keydown', event => {
+        if (event.key !== 'Escape') return;
+        for (const [card, state] of cards) {
+            if (!state.fullscreen) continue;
+            state.fullscreen = false;
+            card.querySelector('.code-preview-panel')?.classList.remove('is-fullscreen');
+            updateActionBar(card, state);
+            scheduleLayout(card, state, true);
         }
     });
+
+    window.addEventListener('message', event => {
+        const data = event.data;
+        if (!data || !data.token) return;
+        if (data.type === 'pivot-sandbox-ready') {
+            for (const [card, state] of cards) {
+                if (state.mode !== 'sandbox' || state.sandboxToken !== data.token || state.sandboxDelivered) continue;
+                if (!state.frame || event.source !== state.frame.contentWindow) continue;
+                if (!current(card, state)) continue;
+                state.sandboxDelivered = true;
+                state.frame.contentWindow.postMessage({
+                    type: 'pivot-sandbox-load',
+                    token: state.sandboxToken,
+                    html: state.sandboxHtml || ''
+                }, '*');
+                const status = card.querySelector('.code-preview-status');
+                if (status) status.textContent = '离线沙箱运行中：已隔绝主页面权限并禁止外网请求；下载或保存的是原始源码。';
+                scheduleLayout(card, state, true);
+                break;
+            }
+            return;
+        }
+        if (data.type !== 'pivot-sandbox-event') return;
+        for (const [card, state] of cards) {
+            if (state.mode !== 'sandbox' || state.sandboxToken !== data.token) continue;
+            if (!state.frame || event.source !== state.frame.contentWindow) continue;
+            if (!current(card, state)) continue;
+            if (data.kind === 'error') {
+                const msg = String(data.message || '脚本执行失败').slice(0, 240);
+                if (state.sandboxError !== msg) {
+                    state.sandboxError = msg;
+                    updateBanner(card, state);
+                }
+            } else if (data.kind === 'resize') {
+                const height = Number(data.height) || 0;
+                const isFullViewport = Boolean(data.isFullViewport);
+                const changed = isFullViewport !== state.sandboxFullViewport
+                    || Math.abs(height - (state.sandboxMeasuredHeight || 0)) >= 12;
+                state.sandboxFullViewport = isFullViewport;
+                if (height > 0) state.sandboxMeasuredHeight = height;
+                if (changed) scheduleLayout(card, state, true);
+            }
+            break;
+        }
+    });
+
     let observer;
     let scheduled = false;
     function start() {

@@ -8,6 +8,7 @@ const express = require('express');
 const helmet = require('helmet');
 const { chromium } = require('playwright');
 const { normalizeCodeFile } = require('../server/services/agent-code-renditions');
+const { registerSandboxPreviewAssets } = require('../server/routes/sandbox-preview-assets');
 const { inputPromptMarkup, answerInputPrompt } = require('./helpers/code-input-prompt');
 
 async function fixture(run) {
@@ -17,6 +18,7 @@ async function fixture(run) {
         ...helmet.contentSecurityPolicy.getDefaultDirectives(), 'script-src': ["'self'"], 'style-src': ["'self'", "'unsafe-inline'"],
         'img-src': ["'self'", 'data:', 'blob:'], 'frame-src': ["'self'", 'blob:'], 'connect-src': ["'self'"], 'upgrade-insecure-requests': null
     } } }));
+    registerSandboxPreviewAssets(app);
     app.use('/common', express.static(path.resolve('client/common'))); app.use('/chat', express.static(path.resolve('client/chat')));
     app.get('/fixture.js', (_req, res) => res.type('js').send(`
         window.API_BASE = '/api'; window.apiFetch = (url, options) => fetch(url, options); window.showToast = message => { document.getElementById('notice').textContent = message; };
@@ -38,7 +40,7 @@ async function fixture(run) {
     app.get('/', (_req, res) => res.send(`<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
         <link rel="stylesheet" href="/common/styles/theme.css"><link rel="stylesheet" href="/chat/chat.shell.css">
         ${['/common/vendor/marked.min.js', '/common/vendor/purify.min.js', '/chat/pivot-core.js', '/chat/safe-html.js', '/common/code-formats.js',
-        '/chat/render-code-preview.js', '/chat/render-markdown-emphasis.js', '/chat/render.js', '/chat/render-charts.js', '/chat/render-messages.js', '/chat/code-delivery.js', '/fixture.js', '/chat/app/dialogs.js'].map(src => `<script defer src="${src}"></script>`).join('')}
+        '/common/sandbox-offline-runtime.js', '/chat/render-code-preview.js', '/chat/render-markdown-emphasis.js', '/chat/render.js', '/chat/render-charts.js', '/chat/render-messages.js', '/chat/code-delivery.js', '/fixture.js', '/chat/app/dialogs.js'].map(src => `<script defer src="${src}"></script>`).join('')}
         </head><body>${inputPromptMarkup}<main class="text-body" id="answer"></main><p id="notice"></p></body></html>`));
     app.use((error, _req, res, _next) => res.status(error.status || 500).json({ error: error.message }));
     const service = app.listen(0, '127.0.0.1'); await new Promise(resolve => service.once('listening', resolve));
@@ -260,5 +262,98 @@ test('HTML 静态预览按实际内容自适应宽高并缩放宽幅页面，避
     assert.ok(afterToggleHeight >= 300, `切回预览后应保持完整高度，实际=${afterToggleHeight}`);
     assert.equal(await page.evaluate(() => document.documentElement.querySelectorAll(':scope > div[aria-hidden="true"]').length), 0);
     assert.deepEqual(outbound, []);
+    assert.deepEqual(errors, []);
+}));
+
+test('内网离线沙箱：纯脚本 Three.js 页默认展示提示遮罩，点击后无外联本地加载并隔离主页面，支持独立离线下载与切回静态', { timeout: 60000 }, async () => fixture(async ({ page }) => {
+    const outbound = [];
+    const errors = [];
+    page.on('request', request => {
+        const url = request.url();
+        if (!url.startsWith(new URL(page.url()).origin) && !url.startsWith('blob:') && !url.startsWith('data:')) {
+            outbound.push(url);
+        }
+    });
+    page.on('pageerror', error => errors.push(error.message));
+
+    const threeHtml = `<!doctype html><html><head>
+        <style>html,body{margin:0;background:#0a0d16;color:#e2e8f0;overflow:hidden;font-family:sans-serif}#hud{padding:12px}</style>
+        <script type="importmap">
+        {
+            "imports": {
+                "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
+                "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/"
+            }
+        }
+        </script>
+    </head><body>
+        <script type="module">
+            import * as THREE from 'three';
+            import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+            let parentBlocked = false;
+            try { void window.parent.document.title; } catch (_) { parentBlocked = true; }
+            const scene = new THREE.Scene();
+            const camera = new THREE.PerspectiveCamera(45, 2, 0.1, 100);
+            const canvas = document.createElement('canvas');
+            canvas.width = 320; canvas.height = 180;
+            const controls = new OrbitControls(camera, canvas);
+            const box = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshToonMaterial({ color: 0xffaa00 }));
+            scene.add(box);
+            const hud = document.createElement('div');
+            hud.id = 'hud';
+            hud.textContent = 'THREE_OK:' + scene.children.length + ':ORBIT:' + (typeof controls.update) + ':ISOLATED:' + parentBlocked;
+            document.body.appendChild(hud);
+        </script>
+    </body></html>`;
+
+    await show(page, 'html', threeHtml);
+    // 1. 默认仍保持静态安全预览，不执行脚本、不外联，且给出明确脚本提示遮罩而非黑屏
+    await page.waitForFunction(() => document.querySelector('.code-preview-status')?.textContent.includes('脚本和外部资源未加载'));
+    const staticFrame = page.locator('.code-preview-frame');
+    assert.equal(await staticFrame.getAttribute('sandbox'), '');
+    assert.equal(await staticFrame.evaluate(el => el.contentDocument), null);
+    assert.equal(await page.locator('.code-preview-script-notice').isVisible(), true);
+
+    // 2. 用户显式点击「离线沙箱运行」
+    await page.locator('.code-preview-script-notice [data-code-sandbox="run"]').click();
+    const interactiveFrame = page.locator('.code-preview-frame-interactive');
+    await interactiveFrame.waitFor({ state: 'visible' });
+    assert.equal(await interactiveFrame.getAttribute('sandbox'), 'allow-scripts');
+    assert.equal(await interactiveFrame.evaluate(el => el.contentDocument), null);
+
+    const hudText = await page.frameLocator('.code-preview-frame-interactive').locator('#hud').textContent({ timeout: 15000 });
+    assert.equal(hudText, 'THREE_OK:1:ORBIT:function:ISOLATED:true');
+    assert.match(await page.locator('.code-preview-banner').textContent(), /已自动切换为内网离线库.*Three\.js/);
+    assert.deepEqual(outbound, [], '离线沙箱运行 Three.js 与 OrbitControls 不得产生任何外网请求');
+
+    // 3. 下载独立离线版 HTML：外网 CDN 均已转为内联/data URI，可脱离服务端双击打开
+    const [offlineDownload] = await Promise.all([
+        page.waitForEvent('download', { timeout: 30000 }),
+        page.locator('[data-code-sandbox="download-offline"]').click()
+    ]);
+    assert.equal(offlineDownload.suggestedFilename(), '离线页面.html');
+    const standaloneText = await fs.readFile(await offlineDownload.path(), 'utf8');
+    assert.equal(standaloneText.includes('unpkg.com'), false, '独立离线文件不应残留 unpkg 外链');
+    assert.ok(standaloneText.includes('data:text/javascript;base64,'), '独立离线文件应内联 Three.js 与 OrbitControls 模块');
+
+    // 4. 切回静态预览，恢复严格无脚本状态
+    await page.locator('[data-code-sandbox="static"]').click();
+    await page.waitForFunction(() => document.querySelector('.code-preview-frame')?.getAttribute('sandbox') === '');
+    assert.equal(await page.locator('.code-preview-frame-interactive').count(), 0);
+
+    // 5. 测试内置经典脚本（Chart.js）+ 未内置外链拦截告警
+    const mixedHtml = `<!doctype html><html><head>
+        <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+        <script src="https://cdn.example.com/unbundled-widget.js"></script>
+    </head><body>
+        <h1>图表沙箱</h1><canvas id="c" width="320" height="160"></canvas><p id="res"></p>
+        <script>document.getElementById('res').textContent = 'CHART:' + typeof window.Chart;</script>
+    </body></html>`;
+    await show(page, 'html', mixedHtml);
+    await page.locator('.code-preview-actions [data-code-sandbox="run"]').click();
+    const chartText = await page.frameLocator('.code-preview-frame-interactive').locator('#res').textContent({ timeout: 15000 });
+    assert.equal(chartText, 'CHART:function');
+    assert.match(await page.locator('.code-preview-banner').textContent(), /内网环境已拦截未内置外网资源.*unbundled-widget\.js/);
+    assert.deepEqual(outbound, [], '未内置外网脚本必须被拦截，不得发起任何外网请求');
     assert.deepEqual(errors, []);
 }));

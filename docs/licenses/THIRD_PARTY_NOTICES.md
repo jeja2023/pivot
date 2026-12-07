@@ -31,6 +31,7 @@
 | Silero VAD | 无语音过滤 | MIT |
 | Transformers | FunASR 模型运行依赖 | Apache-2.0 |
 | SeACo Paraformer、流式 Paraformer、CT-Transformer 标点模型 | 管理员离线导入的中文识别与标点权重 | Apache-2.0 |
+| 内网离线 HTML 沙箱前端库集合（Three.js 0.187.0、Chart.js 4.6.3、D3 7.9.2、Vue 3.5.47、Alpine.js 3.17.6、Tailwind CSS Browser 4.3.5、Lucide 1.88.0、Anime.js 5.0.0、Matter.js 0.20.0、Cannon-es 0.20.0、Simplex Noise 4.0.3、Leaflet 1.9.4、Cytoscape 3.34.4、Rough.js 4.6.6、SortableJS 1.15.7、PapaParse 5.7.1、Canvas Confetti 1.9.4、TopoJSON Client 3.1.0、QRCode Generator 2.0.4、Day.js 1.11.23、Lodash 4.18.1、JSZip 3.10.1、js-yaml 5.4.1） | 对话与产物离线交互沙箱的本地前端运行时（含 Three.js 常用扩展） | MIT / ISC / BSD-2-Clause（JSZip 双许可选择 MIT 分支），完整许可与摘要见 `client/common/vendor/sandbox/` |
 
 libvips 以动态链接库形式与应用分发；用户可以替换该动态库。项目未修改 libvips 本身。有关源代码和许可信息，请访问组件各自的上游发布页或本发行包内的相关许可文件。
 

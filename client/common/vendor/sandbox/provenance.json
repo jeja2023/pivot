@@ -1,0 +1,201 @@
+{
+  "bundle": "pivot-offline-sandbox-vendors",
+  "bundler": "esbuild@0.28.2",
+  "buildSha256": "7fe156bd96f23db45a373e53c9ac88d576daca84d5d5e8396e892343bbd16bd2",
+  "packages": [
+    {
+      "name": "three",
+      "version": "0.187.0",
+      "license": "MIT"
+    },
+    {
+      "name": "chart.js",
+      "version": "4.6.3",
+      "license": "MIT"
+    },
+    {
+      "name": "d3",
+      "version": "7.9.2",
+      "license": "ISC"
+    },
+    {
+      "name": "lucide",
+      "version": "1.88.0",
+      "license": "ISC"
+    },
+    {
+      "name": "vue",
+      "version": "3.5.47",
+      "license": "MIT"
+    },
+    {
+      "name": "alpinejs",
+      "version": "3.17.6",
+      "license": "MIT"
+    },
+    {
+      "name": "animejs",
+      "version": "5.0.0",
+      "license": "MIT"
+    },
+    {
+      "name": "matter-js",
+      "version": "0.20.0",
+      "license": "MIT"
+    },
+    {
+      "name": "leaflet",
+      "version": "1.9.4",
+      "license": "BSD-2-Clause"
+    },
+    {
+      "name": "sortablejs",
+      "version": "1.15.7",
+      "license": "MIT"
+    },
+    {
+      "name": "papaparse",
+      "version": "5.7.1",
+      "license": "MIT"
+    },
+    {
+      "name": "roughjs",
+      "version": "4.6.6",
+      "license": "MIT"
+    },
+    {
+      "name": "canvas-confetti",
+      "version": "1.9.4",
+      "license": "ISC"
+    },
+    {
+      "name": "topojson-client",
+      "version": "3.1.0",
+      "license": "ISC"
+    },
+    {
+      "name": "qrcode-generator",
+      "version": "2.0.4",
+      "license": "MIT"
+    },
+    {
+      "name": "simplex-noise",
+      "version": "4.0.3",
+      "license": "MIT"
+    },
+    {
+      "name": "cannon-es",
+      "version": "0.20.0",
+      "license": "MIT"
+    },
+    {
+      "name": "@tailwindcss/browser",
+      "version": "4.3.5",
+      "license": "MIT"
+    },
+    {
+      "name": "dayjs",
+      "version": "1.11.23",
+      "license": "MIT"
+    },
+    {
+      "name": "lodash",
+      "version": "4.18.1",
+      "license": "MIT"
+    },
+    {
+      "name": "jszip",
+      "version": "3.10.1",
+      "license": "MIT"
+    },
+    {
+      "name": "js-yaml",
+      "version": "5.4.1",
+      "license": "MIT"
+    },
+    {
+      "name": "cytoscape",
+      "version": "3.34.4",
+      "license": "MIT"
+    }
+  ],
+  "files": {
+    "LICENSES.txt": "da1a3337aa88646467e13f6096698474a559c799dcc3004f8fc50a5404ee8290",
+    "alpinejs/alpine.min.js": "ec12bbfe1107631b4947819a300ba3a10d648ce440902b66e791f97c044c23fe",
+    "animejs/anime.esm.min.mjs": "411b4755c1d08717611ce3ef3091728d47f9fa69cd9bff00df902ab798131244",
+    "animejs/anime.umd.min.js": "212e4fcd42cfdeaed3e764c0ea8edd070b21937869ade64d5bb60ebaafefd3b8",
+    "cannon-es/cannon-es.esm.min.mjs": "aafa65bc1afb837302f5947cd91dfd753a36dfd1c3d13fb115d412fa7608be14",
+    "cannon-es/cannon-es.global.min.js": "0a479c928207e3899e04cbe528e9c456b36df9e935cbc6a17848c9f3785a32c2",
+    "canvas-confetti/confetti.browser.min.js": "a86e043cfe4d54ad522669d2479767fc659f7b57a46bba44972562b209225924",
+    "canvas-confetti/confetti.module.min.mjs": "55a2c96ce55e4e399439609f19b29b5f8b75ba65fdd59307164fda3c1694c846",
+    "chart.js/chart.umd.min.js": "aa7281a46b2bee72d57d87f710ff7d4e085b6c44681b0eb79556dd2513c96ea8",
+    "cytoscape/cytoscape.esm.min.mjs": "0d7e373a706f0f01d6fb7a6ccf04988c01307cee1c2f9bcc7b068e9f6b431e3f",
+    "cytoscape/cytoscape.min.js": "081591ab735b2b6a3b31a3c60f8f3a3e2fee8c92939e0c7820ad1208571b6cd8",
+    "d3/d3.min.js": "912111098ea99503a6f4967361d2bbdc9dbf58cf9c678c8e27e5b02d1a07f0c1",
+    "d3/d3.min.mjs": "9d7cadffa2d832ec3c728c4239e4a01385f2dec3502da0b5741f9ae43c443ffd",
+    "dayjs/dayjs.min.js": "0198dd0b1f760cded169c7e7ff7eaf56bc36c4c22c7c9b7c683e59437ed8700e",
+    "js-yaml/js-yaml.esm.min.mjs": "1a3a83c18fc6e0366872cd22974135f2b5c105141d8318824d4e78851882a3d1",
+    "js-yaml/js-yaml.umd.min.js": "f6749a9b01645262815eb4852341fe40f7ff2a228805ec3f634ab8a8c4cbe61b",
+    "jszip/jszip.min.js": "acc7e41455a80765b5fd9c7ee1b8078a6d160bbbca455aeae854de65c947d59e",
+    "leaflet/images/layers-2x.png": "066daca850d8ffbef007af00b06eac0015728dee279c51f3cb6c716df7c42edf",
+    "leaflet/images/layers.png": "1dbbe9d028e292f36fcba8f8b3a28d5e8932754fc2215b9ac69e4cdecf5107c6",
+    "leaflet/images/marker-icon-2x.png": "00179c4c1ee830d3a108412ae0d294f55776cfeb085c60129a39aa6fc4ae2528",
+    "leaflet/images/marker-icon.png": "574c3a5cca85f4114085b6841596d62f00d7c892c7b03f28cbfa301deb1dc437",
+    "leaflet/images/marker-shadow.png": "264f5c640339f042dd729062cfc04c17f8ea0f29882b538e3848ed8f10edb4da",
+    "leaflet/leaflet.css": "a7837102824184820dfa198d1ebcd109ff6d0ff9a2672a074b9a1b4d147d04c6",
+    "leaflet/leaflet.js": "db49d009c841f5ca34a888c96511ae936fd9f5533e90d8b2c4d57596f4e5641a",
+    "lodash/lodash.min.js": "a8d7e6291ad80256f976ace90824a71018d2f706992c9107b20bdced97bee27b",
+    "lucide/lucide.min.js": "cedbcbf9aa0767bf5cce4a968430388d38e9995cc0b39dcec03dc8a7618c99ed",
+    "matter-js/matter.min.js": "72d30be0f579eb02ce1e0b6f9d359a4f392e6837e5a26ba8be5dbee7f88e24ae",
+    "papaparse/papaparse.min.js": "e032656b2c709e9a756d5be817da9885d58b2313c43d432c414eb8534a752685",
+    "qrcode-generator/qrcode.min.js": "c318736ccf7369f0353258ce57f74cac1a9a085a3c99ab1e04af304607f8e951",
+    "roughjs/rough.esm.min.mjs": "7e722329e020eef61b71d36c95f3adec03f340e369211455710007e9adb4c527",
+    "roughjs/rough.min.js": "6440f3f10c4f618dacd1c9360d1a4fea657f9de61c4af432587b1609deb14214",
+    "simplex-noise/simplex-noise.esm.min.mjs": "5380ccb05ef0d7267d92093f3a97a6bfea2485ef3fdb1c755dcd1c555e915f55",
+    "simplex-noise/simplex-noise.global.min.js": "d29a88dc1dca00d0f328f6133cc817cf35a1a8ea17c833effb6946b594543d31",
+    "sortablejs/sortable.min.js": "bf4241bc73fef7f11c59a283a69fe8051cdd31c6d8ff5a2b9ba219e7831fcf76",
+    "tailwindcss/browser.min.js": "2d0753619d37bb4452761b874ffc6ae6429e9e051eb26f44c5ac83c7362fc7b1",
+    "three/addons/controls/DragControls.mjs": "efc808cfb41e09f40e50e6bd26bd2c6e960761bb7e5f1ce315c631ec5b0f86b4",
+    "three/addons/controls/FlyControls.mjs": "699fbb17bac81923d0befeb52a1e69874ae6785b2d86541ab0a0cf2379ac1908",
+    "three/addons/controls/MapControls.mjs": "3cbe3bad19d9a6b85ae586cb5067943809a6afc0baeb55108f1459337e1b5fa9",
+    "three/addons/controls/OrbitControls.mjs": "049afe5ade97b21e25c727127ce84bfabc0f8e1694d34e9b5453fb014e6ac3e4",
+    "three/addons/controls/PointerLockControls.mjs": "2efcfc94bd324b26b29ff954997a39117c073813ba6a905d07124af4c059478f",
+    "three/addons/controls/TrackballControls.mjs": "3b64fd4ece8cf2d12f769968423e9068dc18942974fc77ea3cc1554719605973",
+    "three/addons/controls/TransformControls.mjs": "890d6598736bc05a0776d7947c5c47653e35f6f80d2242fd4e3990146ec6e01d",
+    "three/addons/environments/RoomEnvironment.mjs": "9de10ad0555df65aa696fad81d044c9cf2282296ac3308d1d866e23d73f6cd6e",
+    "three/addons/geometries/RoundedBoxGeometry.mjs": "3a207603ac5ad0eed115041bf8d0e7f880cccd8125e31af3c08f5b9371bc9c57",
+    "three/addons/geometries/TextGeometry.mjs": "5c87e7f5cefbd6d31cf9a32bb9a4bea2e2677bfce49a7dec26f98362ddc6b6e1",
+    "three/addons/lines/Line2.mjs": "0b129b4e95c1d98fa75cba8d50e914ee232e5da1e9b0cf95d989193b8db7dd0c",
+    "three/addons/lines/LineGeometry.mjs": "e568d1763d9023812f4074b77108246d05546ec7a58eb8a04776219094e74bc9",
+    "three/addons/lines/LineMaterial.mjs": "26fd7077851acb418d14a32cc7bd6b373ad71cc1b3b73b202e1e1049c246872b",
+    "three/addons/loaders/FontLoader.mjs": "6dda1b821be48c73127fc98428b898b8b8386dc1b9af3b5cf8a0d8ef8fd7ae4c",
+    "three/addons/loaders/GLTFLoader.mjs": "e191250da2a6fbed37aec5dd9e5fef9269a0ad294a7a125707c1219e5216525d",
+    "three/addons/loaders/HDRLoader.mjs": "424af6e9e384114f03cd9be79e49dbc670f6144c69334f549599194ca501831f",
+    "three/addons/loaders/OBJLoader.mjs": "1187115a00c3fd2a7c635bc4c6a618cfb0f700af57cf38b2c40c13517b3a0e72",
+    "three/addons/loaders/RGBELoader.mjs": "221fbbc153ae4caf0df98165a8f8be194d3d0e29c060ab7721ce9fbaa7e2a174",
+    "three/addons/loaders/STLLoader.mjs": "84a9678767746615686b1483efda4268a18554ce92f695a6694ea1a8ae62d646",
+    "three/addons/loaders/SVGLoader.mjs": "b06f121241862cf03688a36f93e3a636bfab55479445879faa0f1e9e6b11672f",
+    "three/addons/objects/Reflector.mjs": "b193e3265527f0b725ff11b53fb7da9a5e9070a0b6c8b7e85739ff431725e6b9",
+    "three/addons/objects/Sky.mjs": "dc5aa2a194136a3e1a746de4ab2886b0f77490f9daf9c02c13bb03d43922fdc9",
+    "three/addons/objects/Water.mjs": "6705bfc5799537b3febbc2b7cbc38ebb66a51bb710f7369695442b8652af47c3",
+    "three/addons/postprocessing/BokehPass.mjs": "137052cde8a69eb41e817647b2eb02eaa886729ed62a16ba0575b7e3e2c560b9",
+    "three/addons/postprocessing/EffectComposer.mjs": "87acb9f3e848fe6ec563f29b2629cf6ba322b22e0177f7b6815e8d64e37e089d",
+    "three/addons/postprocessing/FXAAPass.mjs": "98dc1085dc84388e7ab1f93fbcc302bf2b14adf36b03e7e24206a9834c484d5e",
+    "three/addons/postprocessing/FilmPass.mjs": "a521cb185f284a4d294aec9ecc1de5105a19cf09c755239be6f0136c0c2d935a",
+    "three/addons/postprocessing/OutlinePass.mjs": "c89f6aee9ff4ec2ecaf531ed5f10004504e6e65a1b1198a93c3a90b5f13f8486",
+    "three/addons/postprocessing/OutputPass.mjs": "1c7e6d29a2c08ae7d6ee4f6b6f6645d99c0212a873319dce96dcd595a34522b3",
+    "three/addons/postprocessing/RenderPass.mjs": "af194f8263b9e89f6d887334286b8fa00c72ada322878a78e323b7f71418d305",
+    "three/addons/postprocessing/SMAAPass.mjs": "cce65e4968de3a2865edf7c954953d35cde6b7e9b5f271b1fbb5034cbd94b057",
+    "three/addons/postprocessing/ShaderPass.mjs": "fa7d4fdbca7538af261ac1e36bfde4a9e568e4821bf17fc2e1b04411759f7014",
+    "three/addons/postprocessing/UnrealBloomPass.mjs": "94dad50305a05edd4ee0c763335a4797c49982d0ae625a7ad435c6bbd7372548",
+    "three/addons/renderers/CSS2DRenderer.mjs": "8fd7654a26ccc61f9010098f83d2aaa2e7ce980101f37f04fbe76841979aedec",
+    "three/addons/renderers/CSS3DRenderer.mjs": "c1852c6e133dc20613a8c3d5ea43cf91eb0e847d896ee848c0b81aefbb2a5815",
+    "three/addons/utils/BufferGeometryUtils.mjs": "6e531b5376343300e07c233fd2d0d5a21d1ace2034a62599af40a1b0677f8a55",
+    "three/orbit-controls.global.min.js": "de918deec091a244f2a0a9cfb3a9fdcac25668f13d5e08d0d90c60fa20bfb8cd",
+    "three/three.global.min.js": "ead2b82a21e20a8d3e152e36a0a8d70b00d1c59ecd59578aecb20a7a20275294",
+    "three/three.module.min.mjs": "f0b701b88055285086b2c913486b1230b74c298713780cfdfe69381ece446f43",
+    "topojson-client/topojson-client.min.js": "25cd02ae486cc5063e0215a4e4cfb15de83700c87ac48bac4d57dc6aaf3ebb89",
+    "vue/vue.esm-browser.prod.mjs": "0c38fce8c5ad28a949c86b5fbc32f0efef7f71883c25effca987666a930ef0bd",
+    "vue/vue.global.prod.js": "1b419f3d6630a59dedf1151e1f391cdb368fbf54eb1e0d6fac6a7261e948e96f"
+  }
+}

@@ -116,8 +116,9 @@
 
             const iframe = document.createElement('iframe');
             iframe.className = 'pivot-artifact-iframe';
-            // 安全沙箱限制：允许脚本运行，防止顶级跳转与破坏父窗体
+            // 安全沙箱限制：允许脚本运行，防止顶级跳转与破坏父窗体（不赋予 allow-same-origin）
             iframe.setAttribute('sandbox', 'allow-scripts allow-modals allow-forms');
+            iframe.setAttribute('referrerpolicy', 'no-referrer');
 
             // 包装完整的 HTML 文档
             let fullDoc = htmlContent.trim();
@@ -142,6 +143,43 @@
   ${htmlContent}
 </body>
 </html>`;
+            }
+
+            const offlineRuntime = window.Pivot?.moduleApi?.('chat.sandboxOffline');
+            if (offlineRuntime?.buildOfflineSandboxDocument) {
+                const built = offlineRuntime.buildOfflineSandboxDocument(fullDoc, {
+                    origin: window.location.origin
+                });
+                fullDoc = built.html;
+                if (built.unmappedExternalUrls?.length) {
+                    const notice = document.createElement('div');
+                    notice.className = 'code-preview-banner is-warning';
+                    const previewUrls = built.unmappedExternalUrls.slice(0, 3).join('、');
+                    notice.textContent = `内网离线模式已拦截未内置外网资源：${previewUrls}`;
+                    iframeContainer.appendChild(notice);
+                }
+                const token = `art_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+                let cleanupTimer = null;
+                const onReady = (event) => {
+                    if (!iframe.isConnected) {
+                        window.removeEventListener('message', onReady);
+                        if (cleanupTimer) window.clearTimeout(cleanupTimer);
+                        return;
+                    }
+                    if (event.source !== iframe.contentWindow) return;
+                    if (event.data?.type !== 'pivot-sandbox-ready' || event.data?.token !== token) return;
+                    window.removeEventListener('message', onReady);
+                    if (cleanupTimer) window.clearTimeout(cleanupTimer);
+                    iframe.contentWindow.postMessage({ type: 'pivot-sandbox-load', token, html: fullDoc }, '*');
+                    loading.style.opacity = '0';
+                    setTimeout(() => loading.remove(), 250);
+                };
+                cleanupTimer = window.setTimeout(() => window.removeEventListener('message', onReady), 30000);
+                window.addEventListener('message', onReady);
+                iframe.src = `/common/sandbox-runner.html#${encodeURIComponent(token)}`;
+                iframeContainer.appendChild(iframe);
+                viewport.appendChild(iframeContainer);
+                return;
             }
 
             PivotSafeHtml.setSrcdoc(iframe, fullDoc);

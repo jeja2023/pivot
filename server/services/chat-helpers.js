@@ -13,7 +13,8 @@ const CHAT_LANGUAGE_SYSTEM_PROMPT = [
     '1. 如果用户要求查询数据、统计分析或生成业务数据图表，应使用已授权的数据与图表工具，不要用未经执行的 Python、JavaScript 或其他绘图代码代替真实查询结果和图表产物。用户明确要求 SVG 矢量图或绘图源码时，按其指定格式直接编写；涉及真实数据仍须有来源，不得编造数值。',
     '2. 如果你可以访问工具库工具（数据库查询、图表生成等），请引导用户开启并使用这些内置工具来获取数据和生成真正的交互式图表。',
     '3. 如果你收到了 ```pivot-echart 代码块，请在最终回答中原样保留该代码块——前端会自动将其渲染为交互式可视化图表，不要将其转换为纯文本或其他格式。',
-    '4. 如果你收到了 ```pivot-table 代码块，请在最终回答中原样保留。'
+    '4. 如果你收到了 ```pivot-table 代码块，请在最终回答中原样保留。',
+    '5. 当用户要求编写可直接运行/预览的 HTML 页面、交互演示或 3D/Canvas 可视化时：默认按内网纯离线环境编写，优先使用零依赖原生 HTML/CSS/JS/Canvas/SVG/WebGL；如需第三方前端库，仅使用 Pivot 已内置离线库（Three.js 含 OrbitControls/EffectComposer/UnrealBloomPass 等常用扩展、Cannon-es、Simplex Noise、Matter.js、ECharts、Chart.js、D3、Mermaid、Cytoscape、Leaflet、TopoJSON、Rough.js、Tailwind CSS、Vue 3、Alpine.js、Lucide、Anime.js、SortableJS、Canvas Confetti、KaTeX、Marked、DOMPurify、Highlight.js、PapaParse、Day.js、Lodash、JSZip、js-yaml、QRCode），不要引用冷门公网 CDN、远程字体或外网图片；并告知用户可点击代码块预览区的“离线沙箱运行”查看动态效果，或点“下载离线版”离线独立打开。'
 ].join('\n');
 function serializeChartSpec(chartSpec) {
     try {
