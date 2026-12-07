@@ -385,6 +385,24 @@ test('浏览器验证 Mermaid 防裁切与防误触发灯箱、移动端侧栏�
         assert.notEqual(lightCodeColors.preBg, 'rgb(11, 18, 32)');
         assert.equal(lightCodeColors.codeColor, 'rgb(55, 65, 81)');
 
+        // 1.6 验证在 <body class="light-mode"> 上显式切换 .dark-mode 时，--surface/--bg-main/--text-main 仍正确进入暗色主题
+        const explicitDarkTokens = await page.evaluate(() => {
+            document.body.classList.add('dark-mode');
+            const probe = document.createElement('div');
+            probe.style.backgroundColor = 'var(--surface)';
+            probe.style.color = 'var(--text-main)';
+            document.body.appendChild(probe);
+            const result = {
+                surface: getComputedStyle(probe).backgroundColor,
+                text: getComputedStyle(probe).color
+            };
+            probe.remove();
+            document.body.classList.remove('dark-mode');
+            return result;
+        });
+        assert.notEqual(explicitDarkTokens.surface, 'rgb(255, 255, 255)', '显式开启 body.dark-mode 时 --surface 应为暗色背景');
+        assert.equal(explicitDarkTokens.text, 'rgb(236, 236, 241)', '显式开启 body.dark-mode 时 --text-main 应为浅色文字');
+
         // 2. 验证 Mermaid 图形不被 .message-content img 强制裁切到 200x140
         const mermaidBox = await page.locator('#test-mermaid-img').boundingBox();
         assert.ok(mermaidBox && mermaidBox.width > 400, `Mermaid 图形宽度应大于 400px，实际：${mermaidBox?.width}`);

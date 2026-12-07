@@ -1,3 +1,13 @@
+## [v0.7.229] - 2026-12-07
+
+### 公文写作保存审计分层合并与自动保存防抖优化
+
+- **服务端保存审计分层与 5 分钟合并**：新增 `server/services/official-writing-save-audit.js` 并接入 `server/routes/apps/official-writing.js`；通过 PostgreSQL `(xmax = 0) AS is_created` 精确区分新建与同内容重放（`isModified === false` 跳过不记）。新建公文必记 `新建公文写作草稿`，用户主动关键保存（手动保存、保存版本、恢复版本、重命名、清理历史、导出前保存）必记 `保存公文写作草稿` 并在详情注明公文标题、方式与版本号；高频自动保存及旧端未标注请求按「同一用户 + 同一公文」5 分钟窗口合并记录 1 条 `自动保存公文草稿`（含过期清理、4096 上限淘汰及删除清窗）。
+- **前端自动保存防抖调优与保存类型透传**：将 `client/chat/apps-workbench-library.js` 普通输入自动保存防抖由 `450ms` 调优至 `1800ms`（保留切页、关闭、切换文档与导出前的立即落库零丢稿），向服务端透传 `saveReason` 且保护显式操作类型不被后续自动保存覆盖降级，覆盖新建、重命名、冲突副本、版本快照/恢复、历史清理、导出前同步与失败重试入口。
+- **暗黑主题显式切换回归修复**：在 `client/common/styles/theme.css` 的 `@media (prefers-color-scheme: dark)` 规则中将选择器调整为 `body:not(.light-mode), body.dark-mode`，在继续防止 `body.light-mode` 页面受系统暗色误注入白字的同时，确保在 `<body class="light-mode">` 上显式切换 `.dark-mode` 时 `--surface` 等暗色变量正常生效（修复 `workflow-product.spec.js` 暗色主题输入面板背景断言失败）。
+
+无需数据库迁移。公文单元测试（7/7，含新增策略与路由级回归）、浏览器交互测试（9/9）及隔离/版式/来源核验测试（13/13）共 29/29 全部通过，ESLint、TypeScript 与开发规范/治理门禁均通过；需隔离 PostgreSQL 的 Playwright E2E 待 CI 复验。 [v0.7.229 发布说明](docs/releases/v0.7.229-公文写作保存审计分层合并与自动保存防抖优化.md)
+
 ## [v0.7.228] - 2026-12-07
 
 ### 大模型对话全链路 P0–P2 全面加固与体验升级

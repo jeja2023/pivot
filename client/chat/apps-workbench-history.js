@@ -77,7 +77,7 @@ async function clearOfficialWritingHistory() {
     officialWritingState.versions = [];
     officialWritingState.autoSaves = [];
     officialWritingState.materialVersions = {};
-    saveOfficialWritingState({ immediate: true });
+    saveOfficialWritingState({ immediate: true, saveReason: 'clear_history' });
     renderOfficialWritingVersions();
     showToast('历史版本已清理，当前正文与材料已保留');
 }

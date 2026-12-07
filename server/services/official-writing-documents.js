@@ -87,6 +87,7 @@ async function saveOfficialWritingDocument(user, clientIdInput, body = {}) {
     const state = normalizeState(body.state);
     const clientVersion = Number(body.version || 0);
     if (!Number.isSafeInteger(clientVersion) || clientVersion < 0) throw documentError('公文版本无效。');
+    const hasClientVersion = Object.hasOwn(body, 'version');
 
     const row = await queryOne(`
         INSERT INTO official_writing_documents
@@ -116,16 +117,22 @@ async function saveOfficialWritingDocument(user, clientIdInput, body = {}) {
               (official_writing_documents.title = EXCLUDED.title
                AND official_writing_documents.manual_title = EXCLUDED.manual_title
                AND official_writing_documents.state = EXCLUDED.state))
-        RETURNING client_id, title, manual_title, state, summary, artifact_id, version, created_at, updated_at
-    `, [user.id, clientId, title, manualTitle, state, JSON.stringify(model.summary(JSON.parse(state))), Object.hasOwn(body, 'version') ? 1 : 0, clientVersion]);
+        RETURNING client_id, title, manual_title, state, summary, artifact_id, version, created_at, updated_at, (xmax = 0) AS is_created
+    `, [user.id, clientId, title, manualTitle, state, JSON.stringify(model.summary(JSON.parse(state))), hasClientVersion ? 1 : 0, clientVersion]);
     if (!row) {
         const existing = await queryOne('SELECT version FROM official_writing_documents WHERE user_id = ? AND client_id = ? AND deleted_at IS NULL', [user.id, clientId]);
         if (existing) throw documentError('公文已在其他窗口更新。请保留本页内容并复制正文，再刷新查看最新版本。', 409, 'OFFICIAL_WRITING_DOCUMENT_CONFLICT');
         throw documentError('公文不存在或已删除。', 404, 'OFFICIAL_WRITING_DOCUMENT_NOT_FOUND');
     }
     const publicDoc = toPublicDocument(row);
-    // 当客户端显式传入了当前版本号且更新后版本未自增时，判定为内容无变动
-    publicDoc.isModified = clientVersion > 0 ? Number(row.version) !== clientVersion : true;
+    const isCreated = typeof row.is_created === 'boolean'
+        ? row.is_created
+        : (clientVersion === 0 && Number(row.version) === 1);
+    publicDoc.isCreated = isCreated;
+    // 新建必视为已变更；若客户端显式传入 version 且更新后版本未自增（含 version=0 同内容重放），判定为内容无变动。
+    publicDoc.isModified = isCreated
+        ? true
+        : (hasClientVersion ? (clientVersion > 0 && Number(row.version) !== clientVersion) : true);
     return publicDoc;
 }
 

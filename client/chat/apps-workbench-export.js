@@ -300,7 +300,7 @@ function bindOfficialWritingExportArtifact(artifactId, documentId = officialWrit
 async function ensureOfficialWritingArtifact(doc = getActiveOfficialWritingDoc()) {
     if (!doc?._loaded) throw new Error('请先打开公文');
     const owner = getOfficialWritingOwner();
-    if (!await scheduleOfficialWritingDocumentSave(doc, { immediate: true })) throw new Error('请先解决保存失败或版本冲突');
+    if (!await scheduleOfficialWritingDocumentSave(doc, { immediate: true, saveReason: 'export' })) throw new Error('请先解决保存失败或版本冲突');
     const res = await apiFetch(OFFICIAL_WRITING_DOCUMENTS_API + '/' + encodeURIComponent(doc.id) + '/export-artifact', {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ version: doc.version })
     });

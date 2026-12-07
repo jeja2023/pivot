@@ -37,8 +37,9 @@ const {
 } = require('../../services/official-writing-documents');
 const { extractCompletionContent, buildModelSecretErrorPayload, shouldDisableThinking, applyNoThinkSoftSwitch, buildThinkingControlPayload, resolveOfficialWritingModel } = require('./helpers');
 const { createOfficialWritingTextFilter } = require('../../services/official-writing-stream');
+const { createOfficialWritingSaveAuditor } = require('../../services/official-writing-save-audit');
 
-function registerOfficialWritingRoutes({ router, authMiddleware, logAction }) {
+function registerOfficialWritingRoutes({ router, authMiddleware, logAction, saveAuditor = createOfficialWritingSaveAuditor() }) {
     router.get('/apps/official-writing/format', authMiddleware, asyncHandler(async (_req, res) => {
         res.json(await require('../../services/document-rendering/official-fonts').officialFontStatus());
     }));
@@ -63,8 +64,13 @@ function registerOfficialWritingRoutes({ router, authMiddleware, logAction }) {
             return res.status(409).json({ error: '公文编辑器已升级，请保留当前正文并刷新页面后继续编辑。', code: 'OFFICIAL_WRITING_CLIENT_UPGRADE_REQUIRED' });
         }
         const document = await saveOfficialWritingDocument(req.user, req.params.clientId, req.body || {});
-        if (document.isModified !== false) {
-            logAction(req, '保存公文写作草稿', `公文标识: ${document.id}`);
+        const auditEntry = saveAuditor.evaluate({
+            userId: req.user?.id,
+            document,
+            saveReason: req.body?.saveReason
+        });
+        if (auditEntry) {
+            logAction(req, auditEntry.action, auditEntry.details);
         }
         res.json({ success: true, document });
     }));
@@ -72,6 +78,7 @@ function registerOfficialWritingRoutes({ router, authMiddleware, logAction }) {
     router.delete('/apps/official-writing/documents/:clientId', authMiddleware, asyncHandler(async (req, res) => {
         const deleted = await deleteOfficialWritingDocument(req.user, req.params.clientId);
         if (!deleted) return res.status(404).json({ error: '公文不存在或无权访问。' });
+        saveAuditor.clear(req.user?.id, req.params.clientId);
         logAction(req, '删除公文写作草稿', `公文标识: ${req.params.clientId}`);
         return res.json({ success: true });
     }));

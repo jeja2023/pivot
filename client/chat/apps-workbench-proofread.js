@@ -484,7 +484,7 @@ function saveOfficialWritingVersion(stage = '') {
     officialWritingState.versions = compact.versions;
     officialWritingState.autoSaves = compact.autoSaves;
     officialWritingState.materialVersions = compact.materialVersions;
-    saveOfficialWritingState();
+    saveOfficialWritingState({ immediate: true, saveReason: 'version_snapshot' });
     renderOfficialWritingWorkspace();
     showToast(stageLabel ? `${stageLabel}已生成` : '版本已保存');
 }
@@ -498,7 +498,7 @@ function loadOfficialWritingVersion(versionId) {
     if (document.getElementById('official-writing-restore-materials')?.checked && (Object.hasOwn(version, 'sourceRef') || typeof version.source === 'string')) {
         setOfficialWritingTextareaValue('source', resolveOfficialWritingVersionSource(version));
     }
-    syncOfficialWritingStateFromInputs();
+    syncOfficialWritingStateFromInputs({ immediate: true, saveReason: 'version_restore' });
     renderOfficialWritingWorkspace();
     showToast('已载入版本到正文稿');
 }

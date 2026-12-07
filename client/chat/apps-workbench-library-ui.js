@@ -301,7 +301,7 @@ function createOfficialWritingDoc(options = {}) {
     officialWritingUiState.lastSelection = null;
     updateOfficialWritingUndoRedoButtons();
     hydrateOfficialWritingForm();
-    scheduleOfficialWritingDocumentSave(doc, { immediate: true });
+    scheduleOfficialWritingDocumentSave(doc, { immediate: true, saveReason: 'create' });
     renderOfficialWritingWorkspace();
     renderOfficialWritingDocList();
     setOfficialWritingScreen('editor');
@@ -330,7 +330,7 @@ async function renameOfficialWritingDoc(docId) {
     doc.title = trimmed.slice(0, 120);
     doc.manualTitle = true;
     doc.updatedAt = new Date().toISOString();
-    scheduleOfficialWritingDocumentSave(doc, { immediate: true });
+    scheduleOfficialWritingDocumentSave(doc, { immediate: true, saveReason: 'rename' });
     renderOfficialWritingDocList();
 }
 
@@ -399,7 +399,7 @@ async function saveOfficialWritingConflictCopy() {
     const original = getActiveOfficialWritingDoc();
     if (!original) return;
     const copy = createOfficialWritingDoc({ title: original.title + '-副本', state: original.state });
-    if (await scheduleOfficialWritingDocumentSave(copy, { immediate: true })) {
+    if (await scheduleOfficialWritingDocumentSave(copy, { immediate: true, saveReason: 'manual' })) {
         await fetchOfficialWritingDocument(original.id).catch(() => {});
         showToast('已保存为独立副本，原文档未被覆盖');
     }

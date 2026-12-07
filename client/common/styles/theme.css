@@ -54,9 +54,10 @@
 /* 全局隐藏类 (符合规范第39条) */
 .hidden { display: none !important; }
 
-/* 暗黑主题自动适配（显式启用 .light-mode 的页面不强制切为浅色文字） */
+/* 暗黑主题自动适配（显式启用 .light-mode 的页面不强制切为浅色文字，除非同时启用 .dark-mode） */
 @media (prefers-color-scheme: dark) {
-    body:not(.light-mode) {
+    body:not(.light-mode),
+    body.dark-mode {
         --bg-main: #1a1a1b;
         --bg-side: #202123;
         --text-main: #ececf1;

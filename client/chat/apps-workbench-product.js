@@ -22,7 +22,7 @@ function hideOfficialWritingModal(id) {
 function bindOfficialWritingProductEvents(panel) {
     bindOfficialWritingAttachmentEvents();
     const click = (id, fn) => document.getElementById(id)?.addEventListener('click', fn);
-    click('official-writing-retry-save-btn', () => { void flushOfficialWritingSaves(); });
+    click('official-writing-retry-save-btn', () => { void flushOfficialWritingSaves({ saveReason: 'manual' }); });
     click('official-writing-conflict-copy-btn', () => { void saveOfficialWritingConflictCopy(); });
     click('official-writing-conflict-compare-btn', () => { void compareOfficialWritingServerVersion(); });
     click('official-writing-conflict-copy-text-btn', () => { void copyAppsText(officialWritingState.draft).then(() => showToast('当前稿已复制')); });

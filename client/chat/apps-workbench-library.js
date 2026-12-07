@@ -1,4 +1,5 @@
 // 文档缓存、分页摘要和保存队列。只在成功加载后替换列表，失败保留当前账号的未保存工作。
+const OFFICIAL_WRITING_AUTOSAVE_DEBOUNCE_MS = 1800;
 let officialWritingOwner = '';
 let officialWritingPageIds = [];
 
@@ -122,17 +123,23 @@ function syncActiveOfficialWritingDoc() {
     doc.summary = officialWritingDocument.summary(officialWritingState);
 }
 
-function officialWritingDocumentPayload(doc) {
-    return { title: doc.title || '未命名公文', manualTitle: doc.manualTitle === true, version: Number(doc.version || 0), state: sanitizeOfficialWritingState(doc.state) };
+function officialWritingDocumentPayload(doc, { saveReason = 'auto' } = {}) {
+    return {
+        title: doc.title || '未命名公文',
+        manualTitle: doc.manualTitle === true,
+        version: Number(doc.version || 0),
+        saveReason: String(saveReason || 'auto'),
+        state: sanitizeOfficialWritingState(doc.state)
+    };
 }
 
-async function persistOfficialWritingDocument(doc) {
+async function persistOfficialWritingDocument(doc, { saveReason = 'auto' } = {}) {
     if (!doc?._loaded || (doc._owner && doc._owner !== getOfficialWritingOwner()) || officialWritingDeletedDocumentIds.has(doc.id)) return;
     const owner = getOfficialWritingOwner();
     const fingerprint = computeOfficialWritingDocFingerprint(doc);
     if (doc.version && doc._savedFingerprint === fingerprint) return;
     if (!doc.version && !doc.manualTitle && isOfficialWritingStateEmpty(doc.state)) return;
-    const payload = officialWritingDocumentPayload(doc);
+    const payload = officialWritingDocumentPayload(doc, { saveReason });
     if (officialWritingDocument.bytes(payload.state) > officialWritingDocument.MAX_STATE_BYTES) {
         throw new Error('单篇公文超过 4 MiB，请精简材料或清理历史后重试。');
     }
@@ -156,12 +163,16 @@ async function persistOfficialWritingDocument(doc) {
     doc._saveError = '';
 }
 
-function scheduleOfficialWritingDocumentSave(doc, { immediate = false } = {}) {
+function scheduleOfficialWritingDocumentSave(doc, { immediate = false, saveReason = 'auto' } = {}) {
     if (!doc?._loaded || officialWritingDeletedDocumentIds.has(doc.id)) return Promise.resolve(true);
     if (doc._owner && doc._owner !== getOfficialWritingOwner()) return Promise.resolve(false);
     const owner = getOfficialWritingOwner();
     const dirty = computeOfficialWritingDocFingerprint(doc) !== doc._savedFingerprint;
     if (!dirty || (!doc.version && !doc.manualTitle && isOfficialWritingStateEmpty(doc.state))) return Promise.resolve(true);
+    const normalizedReason = String(saveReason || 'auto').trim() || 'auto';
+    if (normalizedReason !== 'auto' || !doc._pendingSaveReason) {
+        doc._pendingSaveReason = normalizedReason;
+    }
     if (doc._saveStatus !== 'conflict') doc._saveStatus = 'dirty';
     renderOfficialWritingSaveStatus();
     const timer = officialWritingSaveTimers.get(doc.id);
@@ -172,7 +183,9 @@ function scheduleOfficialWritingDocumentSave(doc, { immediate = false } = {}) {
         const task = (async () => {
             if (previous) await previous;
             if (owner !== getOfficialWritingOwner() || officialWritingDeletedDocumentIds.has(doc.id) || doc._saveStatus === 'conflict') return false;
-            try { await persistOfficialWritingDocument(doc); return true; }
+            const reasonToSend = doc._pendingSaveReason || 'auto';
+            doc._pendingSaveReason = 'auto';
+            try { await persistOfficialWritingDocument(doc, { saveReason: reasonToSend }); return true; }
             catch (error) {
                 doc._saveStatus = error.status === 409 ? 'conflict' : 'error';
                 doc._saveError = error.message;
@@ -188,13 +201,13 @@ function scheduleOfficialWritingDocumentSave(doc, { immediate = false } = {}) {
         }
     };
     if (immediate) return save();
-    officialWritingSaveTimers.set(doc.id, setTimeout(() => { officialWritingSaveTimers.delete(doc.id); void save(); }, 450));
+    officialWritingSaveTimers.set(doc.id, setTimeout(() => { officialWritingSaveTimers.delete(doc.id); void save(); }, OFFICIAL_WRITING_AUTOSAVE_DEBOUNCE_MS));
     return Promise.resolve(true);
 }
 
-async function flushOfficialWritingSaves() {
+async function flushOfficialWritingSaves({ saveReason = 'auto' } = {}) {
     if (getActiveOfficialWritingDoc()?._loaded) syncOfficialWritingStateFromInputs();
-    const results = await Promise.all(officialWritingLibrary.docs.filter(doc => doc._loaded).map(doc => scheduleOfficialWritingDocumentSave(doc, { immediate: true })));
+    const results = await Promise.all(officialWritingLibrary.docs.filter(doc => doc._loaded).map(doc => scheduleOfficialWritingDocumentSave(doc, { immediate: true, saveReason })));
     return results.every(Boolean);
 }
 
