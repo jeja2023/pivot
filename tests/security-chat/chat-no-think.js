@@ -133,6 +133,8 @@ test('thinking control payload targets self-hosted Qwen3 only', () => {
     // Qwen3 / QwQ 的 /no_think 软开关在部分版本失效，必须显式下发 chat_template_kwargs。
     assert.deepEqual(buildThinkingControlPayload({ model_name: 'Qwen3.6-35B' }), disabled);
     assert.deepEqual(buildThinkingControlPayload({ model_name: 'Qwen/Qwen3.6-35B-A3B-FP8' }), disabled);
+    assert.deepEqual(buildThinkingControlPayload({ model_name: 'qwen4-35B-A3B' }), disabled);
+    assert.deepEqual(buildThinkingControlPayload({ name: 'Qwen-4-35B-A3B' }), disabled);
     assert.deepEqual(buildThinkingControlPayload({ model_name: 'qwen-3-32b' }), disabled);
     assert.deepEqual(buildThinkingControlPayload({ name: 'QwQ-32B' }), disabled);
     // 其他厂商对未知字段会直接返回 400，即使标记了 supports_reasoning 也不能附加。
@@ -168,6 +170,15 @@ test('chat stream payload closes Qwen3 thinking unless explicitly enabled', () =
     // 管理员显式开启对话思考时必须保留思维链，不能被强制关闭。
     assert.equal(
         buildChatRequestData({ model_name: 'Qwen3.6-35B', supports_reasoning: 1, chat_thinking_enabled: 1 }, 'Qwen3.6-35B').chat_template_kwargs,
+        undefined
+    );
+    // Qwen4 同理：关闭对话思考时显式下发 enable_thinking: false，开启对话思考时保留思维链。
+    assert.deepEqual(
+        buildChatRequestData({ model_name: 'qwen4-35B-A3B', supports_reasoning: 1, chat_thinking_enabled: 0 }, 'qwen4-35B-A3B').chat_template_kwargs,
+        disabled
+    );
+    assert.equal(
+        buildChatRequestData({ model_name: 'qwen4-35B-A3B', supports_reasoning: 1, chat_thinking_enabled: 1 }, 'qwen4-35B-A3B').chat_template_kwargs,
         undefined
     );
     // 其他厂商即使关闭思考也不能附加该字段，否则会因未知字段返回 400。

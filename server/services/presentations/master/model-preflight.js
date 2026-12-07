@@ -48,7 +48,7 @@ async function sendCompatibilityProbe(user, model, vision, deps = {}) {
                 raw = await invoke(model, messages, probeOpts(true));
             } catch (firstErr) {
                 const status = Number(firstErr?.response?.status || firstErr?.statusCode || firstErr?.status);
-                if ((status === 400 || status === 422) && !signal.aborted) {
+                if ((status === 400 || status === 422 || status === 500) && !signal.aborted) {
                     raw = await invoke(model, messages, probeOpts(false));
                 } else {
                     throw firstErr;

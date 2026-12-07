@@ -92,7 +92,69 @@ test('请求 JSON 对象仅在端点明确拒绝时兼容回退，截断仍真�
     behavior = async () => { throw Object.assign(new Error('input invalid'), { response: { status: 400 } }); };
     await assert.rejects(run({ jsonObject: true }), /input invalid/);
     assert.equal(calls, 3);
+
+    // 上游在携带 response_format: json_object 时返回 HTTP 500（如自托管无思考 Qwen4/vLLM 受限解码故障），应自动去格式回退一次
+    const sentOn500 = [];
+    behavior = async input => {
+        sentOn500.push(input.data.response_format);
+        if (input.data.response_format) {
+            throw Object.assign(new Error('Request failed with status code 500'), {
+                code: 'ERR_BAD_RESPONSE',
+                response: { status: 500, data: { error: { message: 'xgrammar backend internal error' } } }
+            });
+        }
+        return { data: { choices: [{ finish_reason: 'stop', message: { content: '{"title":"大纲","outline":[]}' } }],
+            usage: { prompt_tokens: 4, completion_tokens: 8, total_tokens: 12 } } };
+    };
+    const recovered500 = await run({ jsonObject: true });
+    assert.deepEqual(sentOn500, [{ type: 'json_object' }, undefined]);
+    assert.equal(recovered500.jsonObjectAccepted, false);
+    assert.equal(recovered500.content, '{"title":"大纲","outline":[]}');
+    assert.equal(used, 27);
+
+    // 400/422 明确报 guided_decoding / xgrammar 失败时同样自动回退
+    const sentOnGuided = [];
+    behavior = async input => {
+        sentOnGuided.push(input.data.response_format);
+        if (input.data.response_format) {
+            throw Object.assign(new Error('guided_decoding failed'), { response: { status: 422, data: { error: { message: 'xgrammar grammar build failed' } } } });
+        }
+        return { data: { choices: [{ finish_reason: 'stop', message: { content: '{"ok":true}' } }],
+            usage: { prompt_tokens: 2, completion_tokens: 3, total_tokens: 5 } } };
+    };
+    const recoveredGuided = await run({ jsonObject: true });
+    assert.deepEqual(sentOnGuided, [{ type: 'json_object' }, undefined]);
+    assert.equal(recoveredGuided.jsonObjectAccepted, false);
     behavior = null;
+});
+
+test('shouldDisableThinking 与 buildThinkingControlPayload 识别 Qwen4 推理模型（即使未勾选 supports_reasoning）', () => {
+    const { shouldDisableThinking, buildThinkingControlPayload } = require('../server/services/model-response');
+    assert.equal(shouldDisableThinking({ model_name: 'qwen4-35B-A3B', supports_reasoning: 0 }), true);
+    assert.equal(shouldDisableThinking({ name: '离线 Qwen-4-35B-A3B', supports_reasoning: 0 }), true);
+    assert.equal(shouldDisableThinking({ model_name: 'Qwen2.5-32B', supports_reasoning: 0 }), false);
+    assert.deepEqual(buildThinkingControlPayload({ model_name: 'qwen4-35B-A3B', supports_reasoning: 1, chat_thinking_enabled: 1 }), {
+        chat_template_kwargs: { enable_thinking: false }
+    });
+    assert.deepEqual(buildThinkingControlPayload({ model_name: 'Qwen2.5-32B' }), {});
+});
+
+test('PPT 模型错误处理将残余上游 HTTP 500 归类为可暴露的 502 且不泄漏原始正文', () => {
+    const { reportPresentationModelFailure } = require('../server/services/presentations/presentation-model-error');
+    const warns = [];
+    const req = { log: { warn: (fields, msg) => warns.push({ fields, msg }) } };
+    const upstreamErr = Object.assign(new Error('Request failed with status code 500'), {
+        code: 'ERR_BAD_RESPONSE',
+        response: { status: 500, data: { error: { message: '内部堆栈敏感信息' } } }
+    });
+    const reported = reportPresentationModelFailure(upstreamErr, { req, modelId: 9, source: 'presentation_outline', timeoutMs: 300_000 });
+    assert.equal(reported.status, 502);
+    assert.equal(reported.code, 'PRESENTATION_MODEL_UPSTREAM_ERROR');
+    assert.equal(reported.expose, true);
+    assert.match(reported.message, /HTTP 500.*切换可用模型/);
+    assert.doesNotMatch(reported.message, /内部堆栈敏感信息|ERR_BAD_RESPONSE/);
+    assert.equal(warns.length, 1);
+    assert.deepEqual(warns[0].fields, { modelId: 9, source: 'presentation_outline', upstreamStatus: 500, code: 'PRESENTATION_MODEL_UPSTREAM_ERROR' });
 });
 
 test('用量读取期间另一请求结算释放预留，旧快照必须重读再接纳', async () => {

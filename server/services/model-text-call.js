@@ -15,11 +15,16 @@ const { ensureModelQuota } = require('./model-daily-quota');
 
 function rejectsJsonObject(error) {
     const { status, data } = error?.response || {};
+    const statusCode = Number(status);
+    // 自托管推理引擎（vLLM / SGLang / llama.cpp 等）在无思考模板或特定量化/分词器下，
+    // 开启 response_format: { type: 'json_object' } 触发受限解码（xgrammar/outlines/grammar）失败时
+    // 常直接返回 HTTP 500，允许去掉 response_format 后用纯提示词 JSON 契约安全回退一次。
+    if (statusCode === 500) return true;
     const detail = typeof data === 'string' ? data : JSON.stringify(data || {});
     const text = `${error?.message || ''} ${detail}`;
-    return [400, 422].includes(Number(status))
-        && /response[_ ]format|json[_ ]object/i.test(text)
-        && /unsupported|unrecognized|unknown|not (?:supported|allowed|available)|不支持/i.test(text);
+    return [400, 422].includes(statusCode)
+        && /response[_ ]format|json[_ ]object|guided[_ ]?decoding|xgrammar|outlines|structured[_ ]?output|grammar/i.test(text)
+        && /unsupported|unrecognized|unknown|not (?:supported|allowed|available)|invalid|failed|error|不支持|失败/i.test(text);
 }
 
 /**

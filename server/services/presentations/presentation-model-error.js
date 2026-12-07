@@ -14,6 +14,11 @@ function reportPresentationModelFailure(error, { req, modelId, source, timeoutMs
         (req.log || logger).warn({ modelId, source, code, timeoutMs, timeoutKind: localTimeout ? 'local' : 'transport' }, 'PPT 模型请求超时');
         return presentationError(`${message}请减少单次生成内容后重试，或在 PPT 工作台切换可用模型。`, 504, code);
     }
+    if (status === 500) {
+        const code = 'PRESENTATION_MODEL_UPSTREAM_ERROR';
+        (req.log || logger).warn({ modelId, source, upstreamStatus: status, code }, 'PPT 上游模型请求失败');
+        return presentationError('所选模型服务返回内部错误（HTTP 500）。请核对模型服务状态后重试，或在 PPT 工作台切换可用模型。', 502, code);
+    }
     if (![502, 503, 504].includes(status)) return error;
 
     const timeout = status === 504;

@@ -1,3 +1,12 @@
+## [v0.7.230] - 2026-12-07
+
+### Qwen4 思考关闭适配与 PPT 生成截断及上游 500 回退修复
+
+- **Qwen4 思考关闭适配**：将 `server/services/models.js` 的 `buildThinkingControlPayload` 与 `server/services/model-response.js` 的 `shouldDisableThinking` 扩展支持 `qwen-?4`（覆盖 `qwen4-35B-A3B` 等自托管推理模型），在 PPT 单页 SVG 精排、PPT 大纲/预检、公文写作、标题生成、记忆抽取及普通聊天关闭「聊天中开启思考」时显式下发 `chat_template_kwargs: { enable_thinking: false }`（保留 `MODEL_THINKING_TEMPLATE_KWARGS=0` 开关与普通聊天开启思考时的完整思维链），解决 PPT 制作极慢及思考吃光预算导致「模型输出被截断，无法生成完整单页 SVG」连续降级问题。
+- **JSON 模式上游 HTTP 500 回退与错误归类**：扩展 `server/services/model-text-call.js`、`outline-ai-page-author.js`、`model-turn.js` 与 `model-preflight.js`，在携带 `response_format: { type: 'json_object' }` 遇到上游 HTTP `500` 或 `400/422` 受限解码（`guided_decoding`/`xgrammar`/`outlines`/`grammar`）异常时自动去格式回退一次；`server/services/presentations/presentation-model-error.js` 将残余上游 HTTP `500` 归类为脱敏 HTTP `502`（`PRESENTATION_MODEL_UPSTREAM_ERROR`），不再以原始 `ERR_BAD_RESPONSE` 透出通用系统 500。
+
+无需数据库迁移。`tests/model-text-quota.test.js`（8/8）、`tests/security-chat/chat-no-think.js`（10/10）及 `tests/presentation-outline-production.test.js` 非跳过项全部通过，ESLint、TypeScript、文本完整性与开发规范/治理门禁均通过；生产离线 `qwen4-35B-A3B` 实测待部署复验。 [v0.7.230 发布说明](docs/releases/v0.7.230-Qwen4思考关闭适配与PPT生成截断及上游500回退修复.md)
+
 ## [v0.7.229] - 2026-12-07
 
 ### 公文写作保存审计分层合并与自动保存防抖优化

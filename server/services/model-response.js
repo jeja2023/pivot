@@ -15,7 +15,7 @@ function extractCompletionContent(data) {
 function shouldDisableThinking(modelCfg) {
     if (modelSupportsReasoning(modelCfg)) return true;
     const name = String(modelCfg?.model_name || modelCfg?.name || '');
-    return /qwen-?3|qwq|deepseek-?r1/i.test(name);
+    return /qwen-?3|qwen-?4|qwq|deepseek-?r1/i.test(name);
 }
 
 function requiresSingleLeadingSystemMessage(modelCfg = {}) {

@@ -135,7 +135,7 @@ async function runModelTurn(user, id, state, model, hooks, deps, progressGuidanc
                 } catch (firstErr) {
                     const st = Number(firstErr?.response?.status || firstErr?.statusCode || firstErr?.status);
                     const diagnosed = modelFailure(firstErr, AGENT_MODEL_REQUEST_TIMEOUT_MS);
-                    if (preferJsonFormat && (st === 400 || st === 422) && diagnosed.code !== 'PPT_MASTER_UPSTREAM_CONTEXT_LIMIT' && !hooks.signal?.aborted) {
+                    if (preferJsonFormat && (st === 400 || st === 422 || st === 500) && diagnosed.code !== 'PPT_MASTER_UPSTREAM_CONTEXT_LIMIT' && !hooks.signal?.aborted) {
                         state.disableJsonResponseFormat = true;
                         return await (deps.callModel || callModelJson)(model, view.messages, buildCallOpts(false));
                     }
