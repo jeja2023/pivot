@@ -68,7 +68,8 @@
         const sequence = previewSequence;
         const panel = document.createElement('aside');
         panel.className = 'chat-result-preview';
-        panel.dataset.previewOwner = currentUserKey();
+        const owner = currentUserKey();
+        panel.setAttribute('data-preview-owner', owner);
         panel.setAttribute('role', 'region');
         panel.setAttribute('aria-label', `${artifact.title || '结果文件'}预览`);
 
@@ -129,7 +130,7 @@
         document.body.classList.add('chat-result-preview-open');
         const onKeydown = event => { if (event.key === 'Escape' && activePreview?.panel === panel) closeResultPreview(); };
         document.addEventListener('keydown', onKeydown);
-        activePreview = { panel, body, trigger, onKeydown, cleanup: null, runId };
+        activePreview = { panel, body, trigger, onKeydown, cleanup: null, runId, owner };
         return { panel, body, sequence };
     }
 
@@ -392,9 +393,9 @@
         }
     }
 
-    window.addEventListener('pagehide', closeResultPreview);
-    document.addEventListener('pivot:app-shown', () => {
-        if (activePreview && activePreview.panel?.dataset?.previewOwner !== currentUserKey()) closeResultPreview();
+    window.addEventListener?.('pagehide', closeResultPreview);
+    document.addEventListener?.('pivot:app-shown', () => {
+        if (activePreview && activePreview.owner !== currentUserKey()) closeResultPreview();
     });
     window.Pivot.exposeModule('chat.taskActions', { perform, request, closeRunPreview, closeResultPreview });
 })();

@@ -256,7 +256,8 @@ test('OCR 工作区状态筛选与刷新按钮位于右侧数据表格上方且�
 
         const select = filterPill.locator('#ocr-status-filter');
         await expect(select).toBeVisible();
-        await expect(select.locator('option')).toHaveCount(7);
+        await expect(select.locator('option')).toHaveCount(8);
+        await expect(select.locator('option[value="partial_success"]')).toHaveText('部分完成');
 
         const refreshBtn = toolbar.locator('#ocr-refresh-btn');
         await expect(refreshBtn).toBeVisible();
