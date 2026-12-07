@@ -165,130 +165,60 @@ test('真实持久事件驱动工具执行、完成回看与受控文件下载',
     }
 });
 
-test('对话菜单可发起 PPT 任务，完成后可打开对应的应用源稿', async ({ page }) => {
+test('对话「＋」仅保留文件与打开应用入口，普通发送始终走普通对话且不触发旧斜杠应用胶囊', async ({ page }) => {
     test.setTimeout(90000);
-    const { session, headers } = await loginAndSession(page, '对话发起 PPT');
-    const title = '项目例会汇报';
-    const documentResponse = await page.request.post('/api/apps/presentations', { headers, data: { title, templateId: 'executive-clean' } });
-    expect(documentResponse.ok()).toBeTruthy();
-    const { presentation } = await documentResponse.json();
-    const modelName = `对话 PPT 测试模型 ${crypto.randomUUID()}`;
-    expect((await page.request.post('/api/models', { headers, data: { name: modelName, url: process.env.E2E_MODEL_URL, model_name: 'chat-ppt-test' } })).ok()).toBeTruthy();
+    const { session, headers } = await loginAndSession(page, '对话普通发送与入口收口');
+    const modelName = `对话收口测试模型 ${crypto.randomUUID()}`;
+    expect((await page.request.post('/api/models', { headers, data: { name: modelName, url: process.env.E2E_MODEL_URL, model_name: 'chat-normal-test' } })).ok()).toBeTruthy();
     const { data: models } = await (await page.request.get('/api/models?limit=100')).json();
     await page.request.put('/api/settings/default-model', { headers, data: { default_model_id: models.find(model => model.name === modelName).id } });
 
-    const runId = 'browser-ppt-result';
-    const run = { id: runId, session_id: session.id, title, status: 'completed', terminal: true, messageId: 1000, application: 'presentations',
-        started_at: '2026-12-05T10:00:00Z', completed_at: '2026-12-05T10:01:00Z', final_answer: '演示文稿已生成。' };
     let request;
     await page.route('**/api/chat', route => {
         request = route.request().postDataJSON();
-        return route.fulfill({ contentType: 'text/event-stream', body: `data: ${JSON.stringify({ type: 'agent_handoff', runId, status: 'queued', automatic: true })}\n\ndata: [DONE]\n\n` });
+        return route.fulfill({ contentType: 'text/event-stream', body: `data: ${JSON.stringify({ choices: [{ delta: { content: '已按普通对话回答。' } }] })}\n\ndata: [DONE]\n\n` });
     });
-    await page.route(`**/api/agents/runs/${runId}/chat-feed?*`, route => route.fulfill({ json: {
-        run, cursor: { eventSeq: 1 }, nextAfter: 1,
-        events: [{ id: 'event:1', seq: 1, kind: 'tool', operationId: 'ppt', title: '生成完整 PPTX 演示文稿', status: 'completed', location: '服务器' }],
-        artifacts: [{ id: 'ppt-file', presentationId: presentation.id, title, version: 1, rendition: { id: '101', format: 'pptx', ready: true } }]
-    } }));
-    const retryKeys = [];
-    const retryRun = { id: 'browser-ppt-retry', session_id: session.id, title: '重新制作项目例会汇报', status: 'running', statusText: '正在制作新稿' };
-    await page.route(`**/api/agents/runs/${runId}/rerun`, route => {
-        retryKeys.push(route.request().headers()['idempotency-key']);
-        return retryKeys.length === 1 ? route.fulfill({ status: 503, json: { error: '重跑状态暂不可用，请重试。' } }) : route.fulfill({ status: 202, json: { run: retryRun } });
-    });
-    await page.route(`**/api/agents/runs/${retryRun.id}/chat-feed?*`, route => route.fulfill({ json: { run: retryRun,
-        events: [], artifacts: [], cursor: { eventSeq: 1 }, nextAfter: 1 } }));
+    await openSession(page, session.id);
+    await page.waitForFunction(() => Boolean(document.getElementById('model-selector')?.value));
+    await page.locator('#chat-tools-menu-btn').click();
+    await expect(page.getByRole('menuitem', { name: '选择文件', exact: true })).toBeVisible();
+    await expect(page.getByRole('menuitem', { name: '选择文件夹', exact: true })).toBeVisible();
+    await expect(page.getByRole('menuitem', { name: '打开应用', exact: true })).toBeVisible();
+    await expect(page.locator('#chat-tools-menu-panel [data-chat-app-command]')).toHaveCount(0);
+    await expect(page.locator('#chat-selected-app-pill')).toHaveCount(0);
+    await page.locator('#chat-tools-menu-btn').click();
+
+    await page.locator('#user-input').fill('/ppt 季度例会汇报');
+    await expect(page.locator('#user-input')).toHaveValue('/ppt 季度例会汇报');
+    await page.locator('#user-input').press('Enter');
+    await expect.poll(() => request?.chatMode).toBe('normal');
+    await expect(page.locator('.message.assistant .text-body').last()).toContainText('已按普通对话回答。');
+});
+
+test('待发 PDF 附件可一键带入 PDF 工具预填文件并支持返回原对话', async ({ page }) => {
+    test.setTimeout(90000);
+    const { session, headers } = await loginAndSession(page, '对话附件带入 PDF 工具');
+    const model = await page.request.post('/api/models', { headers, data: { name: '对话应用交接模型', url: process.env.E2E_MODEL_URL, model_name: 'chat-handoff-test' } });
+    expect(model.ok()).toBeTruthy();
+
     await openSession(page, session.id);
     await page.waitForFunction(() => Boolean(document.getElementById('model-selector')?.value));
     await page.locator('#chat-tools-menu-btn').click();
     const [fileChooser] = await Promise.all([page.waitForEvent('filechooser'), page.getByRole('menuitem', { name: '选择文件', exact: true }).click()]);
     const notes = await PDFDocument.create();
     notes.addPage().drawText('Budget confirmation is pending.');
-    notes.addPage().drawText('The review is scheduled for Friday.');
     await fileChooser.setFiles({ name: '例会纪要.pdf', mimeType: 'application/pdf', buffer: Buffer.from(await notes.save()) });
     await expect(page.locator('#attachment-preview')).toContainText('例会纪要.pdf');
-    await page.locator('#user-input').fill('根据已经录入的会议纪要制作项目例会汇报');
-    await page.locator('#chat-tools-menu-btn').click();
-    await page.getByRole('menuitem', { name: '制作 PPT' }).click();
-    await expect(page.locator('#chat-selected-app-pill')).toBeVisible();
-    await expect(page.locator('#chat-selected-app-pill-label')).toHaveText('制作 PPT');
-    await expect(page.locator('#user-input')).toHaveValue('根据已经录入的会议纪要制作项目例会汇报');
-    await page.locator('#user-input').press('Enter');
-
-    const card = page.locator(`[data-chat-agent-run-id="${runId}"]`);
-    await expect(card.locator('.text-body')).toContainText(run.final_answer);
-    expect(request.chatMode).toBe('presentation');
-    expect(request.content).toMatch(/^根据已经录入的会议纪要制作项目例会汇报/);
-    expect(request.content).toContain('The review is scheduled for Friday.');
-    await expect(card.locator('.chat-task-process > summary')).toContainText('用时 1.0 分钟');
-    await expect(card.locator('.chat-task-process')).not.toHaveAttribute('open');
-    await card.screenshot({ path: path.resolve(__dirname, '../../.tmp/chat-ppt-result-desktop.png'), animations: 'disabled' });
-    await card.locator('.chat-task-process > summary').press('Enter');
-    await expect(card.locator('.chat-task-record')).toBeVisible();
-    await page.setViewportSize({ width: 390, height: 844 });
-    await expect.poll(() => page.locator('.sidebar').evaluate(node => node.getBoundingClientRect().right)).toBeLessThanOrEqual(1);
-    const result = card.locator('.text-body + .chat-task-artifacts');
-    await expect(result.getByRole('button', { name: '下载已生成的结果文件' })).toBeVisible();
-    await expect(card.locator('[data-message-action="regenerate"]')).toHaveCount(0);
-    const retry = result.getByRole('button', { name: '重新制作 PPT，保留本次结果' });
-    await retry.click();
-    await expect(card.locator('.chat-task-feedback')).toContainText('重跑状态暂不可用');
-    await expect(card.locator('.text-body')).toContainText(run.final_answer);
-    await retry.click();
-    await expect(page.locator(`[data-chat-agent-run-id="${retryRun.id}"] .chat-task-status-summary`)).toHaveText(retryRun.statusText);
-    expect(retryKeys).toEqual([expect.any(String), retryKeys[0]]);
-    await expect(result.getByRole('button', { name: '下载已生成的结果文件' })).toBeVisible();
-    expect(await result.evaluate(node => node.scrollWidth <= node.clientWidth + 1)).toBeTruthy();
-    await card.screenshot({ path: path.resolve(__dirname, '../../.tmp/chat-ppt-result-mobile.png'), animations: 'disabled' });
-    await result.getByRole('button', { name: '在 PPT 应用中打开源稿' }).click();
-    await expect(page.locator('#presentation-title-input')).toHaveValue(title, { timeout: 15000 });
-});
-
-test('聊天应用菜单可选择 PDF 工具，后台作业完成后在原消息下载或打开任务', async ({ page }) => {
-    test.setTimeout(90000);
-    const { session, headers } = await loginAndSession(page, '聊天的 PDF 作业');
-    const model = await page.request.post('/api/models', { headers, data: { name: '对话应用模型', url: process.env.E2E_MODEL_URL, model_name: 'chat-apps-test' } });
-    expect(model.ok()).toBeTruthy();
-    const runId = 'browser-chat-pdf';
-    let sent;
-    let reads = 0;
-    await page.route('**/api/chat', route => {
-        sent = route.request().postDataJSON();
-        return route.fulfill({ contentType: 'text/event-stream', body: `data: ${JSON.stringify({ type: 'agent_handoff', runId, status: 'queued', automatic: true })}\n\ndata: [DONE]\n\n` });
-    });
-    await page.route(`**/api/agents/runs/${runId}/chat-feed?*`, route => {
-        const done = ++reads > 1;
-        return route.fulfill({ json: { run: { id: runId, session_id: session.id, status: 'completed', terminal: true, messageId: 10, final_answer: '文件已提交处理。' },
-            cursor: { eventSeq: 1 }, nextAfter: 1, events: [], artifacts: [], applicationJobs: [{ id: '29', application: 'pdf-tools', operation: 'searchable_pdf', title: '会议资料.pdf',
-                status: done ? 'succeeded' : 'processing', progress: done ? 100 : 48, sourcePages: 2, processedPages: done ? 2 : 1,
-                files: done ? [{ id: '30', title: '可搜索资料.pdf' }] : [] }, { id: '28', application: 'pdf-tools', operation: 'merge', title: '旧会议资料.pdf',
-                status: 'succeeded', progress: 100, files: [{ id: '27', title: '旧合并稿.pdf' }] }] } });
-    });
-    await page.route('**/api/apps/pdf-tools/outputs/30/download', route => route.fulfill({ body: 'test-pdf', headers: { 'Content-Disposition': 'attachment; filename=result.pdf' } }));
-    await page.route('**/api/apps/pdf-tools/jobs/29', route => route.fulfill({ json: {
-        job: { id: 29, status: 'succeeded', progress: 100, config: { operation: 'searchable_pdf' } }, file: { originalName: '会议资料.pdf' }, outputs: []
-    } }));
-    await openSession(page, session.id);
-    await page.waitForFunction(() => Boolean(document.getElementById('model-selector')?.value));
-    await page.locator('#chat-tools-menu-btn').click();
-    for (const label of ['制作 PPT', '思维导图', '文字识别', '公文写作']) await expect(page.getByRole('menuitem', { name: label, exact: true })).toBeVisible();
-    await page.getByRole('menuitem', { name: 'PDF 工具', exact: true }).click();
-    await expect(page.locator('#chat-selected-app-pill')).toBeVisible();
-    await expect(page.locator('#chat-selected-app-pill-label')).toHaveText('PDF 工具');
-    await expect(page.locator('#user-input')).toHaveValue('');
+    await expect(page.locator('#attachment-preview [data-handoff-app="ocr"]')).toBeVisible();
+    await expect(page.locator('#attachment-preview [data-handoff-app="pdf-tools"]')).toBeVisible();
     await page.locator('#user-input').fill('生成可搜索 PDF');
-    await page.locator('#user-input').press('Enter');
-    const card = page.locator(`[data-chat-agent-run-id="${runId}"]`);
-    const revisedJob = card.locator('.chat-task-app-job').filter({ hasText: '生成可搜索 PDF' });
-    await expect(revisedJob).toContainText('处理完成 · 已处理 2/2 页', { timeout: 12000 });
-    await expect(card.getByRole('button', { name: '下载 旧合并稿.pdf' })).toBeVisible();
-    expect(sent.chatMode).toBe('pdf-tools');
-    const download = page.waitForEvent('download');
-    await revisedJob.getByRole('button', { name: '下载 可搜索资料.pdf' }).click();
-    expect((await download).suggestedFilename()).toBe('可搜索资料.pdf');
-    await revisedJob.getByRole('button', { name: '在应用工作台中打开处理任务' }).click();
-    await expect(page.locator('#pdf-detail-panel')).toBeVisible({ timeout: 15000 });
-    await expect(page.locator('#pdf-detail-title')).toHaveText('会议资料.pdf');
+    await page.locator('#attachment-preview [data-handoff-app="pdf-tools"]').click();
+
+    await expect(page.locator('#pdf-tools-view')).toBeVisible({ timeout: 15000 });
+    await expect(page.locator('#pdf-handoff-banner')).toContainText('例会纪要.pdf');
+    await expect(page.locator('#pdf-handoff-return-btn')).toBeVisible();
+    await page.locator('#pdf-handoff-return-btn').click();
+    await expect(page.locator('#user-input')).toBeVisible({ timeout: 10000 });
 });
 
 test('审批卡不被模型流覆盖，明确绑定决定并在断线时保留最后确认状态', async ({ page }) => {

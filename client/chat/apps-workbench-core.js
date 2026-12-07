@@ -616,6 +616,7 @@ async function showPdfToolsAppFromRegistry() {
         await window.Pivot.legacy.showPdfToolsApp();
         return;
     }
+    await window.Pivot?.loadScriptOnce?.('/chat/apps-workbench-pdf-handoff.js');
     await window.Pivot?.loadScriptOnce?.('/chat/apps-workbench-pdf-tools.js');
     await window.Pivot.legacy.showPdfToolsApp?.();
 }

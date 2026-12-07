@@ -650,7 +650,8 @@
     }
 
     async function submitUpload(form, suppliedFiles = null, { ocrMode } = {}) {
-        const files = suppliedFiles ? Array.from(suppliedFiles) : Array.from(document.getElementById('ocr-file-input')?.files || []);
+        const inputFiles = Array.from(document.getElementById('ocr-file-input')?.files || []);
+        const files = suppliedFiles ? Array.from(suppliedFiles) : (inputFiles.length ? inputFiles : Array.from(state.handoffFiles || []));
         if (!files.length) {
             toast('请选择文件', 'warning');
             return;
@@ -685,6 +686,7 @@
             state.activeJobId = String(created.job?.id || '');
             state.activePageId = '';
             form.reset();
+            ocrActions.clearHandoff?.({ keepReturn: true });
             ocrActions.renderModes(VL_MODE);
             renderEngines();
             document.getElementById('ocr-dpi-input').value = '220';
@@ -752,7 +754,7 @@
         if (target === 'chat') {
             const context = await requestJson(`${API}/jobs/${encodeURIComponent(state.activeJobId)}/context`);
             const contextText = String(context.context?.text || text);
-            if (appendToChatInput(contextText)) toast('\u5df2\u653e\u5165\u804a\u5929\u8f93\u5165\u6846\uff0c\u5df2\u4fdd\u7559\u4efb\u52a1\u548c\u9875\u7801\u6765\u6e90', 'success');
+            if (appendToChatInput(contextText)) { toast('\u5df2\u653e\u5165\u804a\u5929\u8f93\u5165\u6846\uff0c\u5df2\u4fdd\u7559\u4efb\u52a1\u548c\u9875\u7801\u6765\u6e90', 'success'); void ocrActions.returnToChat?.(); }
             else {
                 const copied = await copyText(contextText);
                 toast(copied ? '\u672a\u627e\u5230\u804a\u5929\u8f93\u5165\u6846\uff0c\u5df2\u590d\u5236\u5e26\u6765\u6e90\u7684\u6587\u672c' : '\u672a\u627e\u5230\u804a\u5929\u8f93\u5165\u6846\uff0c\u8bf7\u624b\u52a8\u590d\u5236\u6587\u672c', 'warning');
@@ -802,6 +804,7 @@
             submitUpload(event.target).catch(e => toast(e.message || '创建任务失败', 'error'));
         });
         view.addEventListener('change', event => {
+            if (event.target?.id === 'ocr-file-input' && event.target.files?.length) ocrActions.clearHandoff?.();
             if (event.target?.id === 'ocr-status-filter') {
                 state.status = event.target.value;
                 state.page = 1;
@@ -984,6 +987,7 @@
         ready: true,
         state,
         showOcrApp,
+        applyHandoff: ocrActions.applyHandoff,
         loadJobs,
         loadDetail
     };

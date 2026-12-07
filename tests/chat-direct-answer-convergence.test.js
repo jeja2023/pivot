@@ -98,30 +98,29 @@ test('硬指标验收：普通发送不创建通用任务且零意图模型调�
     assert.equal(historyReads, 0, '普通发送不应在意图前置阶段重复读取历史');
     assert.equal(sseEvents.some(item => String(item).includes('正在理解任务并安排处理')), false);
 
-    // 专用应用显式选择在 autoExecutionEnabled=false 时仍正常启动
-    for (const [chatMode, expectedApp] of [
-        ['presentation', 'presentations'],
-        ['mindmaps', 'mindmaps'],
-        ['official-writing', 'official-writing'],
-        ['ocr', 'ocr'],
-        ['pdf-tools', 'pdf-tools']
-    ]) {
+    // 已退役的聊天内应用模式（presentation/mindmaps/official-writing/ocr/pdf-tools）均收敛为普通直答且零意图调用
+    for (const legacyMode of ['presentation', 'mindmaps', 'official-writing', 'ocr', 'pdf-tools']) {
+        const reqState = buildChatRequestState({
+            body: { content: '按这份材料执行专用应用任务', chatMode: legacyMode, sessionId: 'direct-chat-session' },
+            user
+        });
+        assert.equal(reqState.chatMode, 'normal', legacyMode);
         const appDecision = await decideAutomaticChatExecution({
             user,
             userId: user.id,
             sessionId: 'direct-chat-session',
             userMessageId: 102,
-            chatMode,
+            chatMode: legacyMode,
             agentExecutionAllowed: true,
             autoExecutionEnabled: false,
             modelContent: '按这份材料执行专用应用任务',
             modelCfg: { id: 7 },
             sessionsRepository: { listMessages: async () => [] }
         }, {
-            resolveChatIntent: async () => { throw new Error('显式应用不应走任务意图模型'); }
+            resolveChatIntent: async () => { throw new Error('已退役应用模式不应走任务意图模型'); }
         });
-        assert.equal(appDecision.action, 'agent_run', chatMode);
-        assert.equal(appDecision.application, expectedApp, chatMode);
+        assert.equal(appDecision.action, 'direct_answer', legacyMode);
+        assert.equal(appDecision.modelCalls, 0, legacyMode);
     }
 
     // 停止任务与长期记忆控制指令仍保持生效
@@ -398,11 +397,351 @@ test('环境模板唯一声明且 dotenv 解析为 false，首页主输入进对
     const agentHtml = readClient('client/chat/partials/workspaces/agent.html');
 
     assert.match(personalHtml, /type="submit">开始对话/);
-    assert.match(personalJs, /personal-quick-task-form[\s\S]*?openQuickTask\('chat'\)/);
+    assert.match(personalJs, /personal-quick-task-form[\s\S]*?startConversation\(\)/);
     assert.match(personalJs, /action === 'open-automation'[\s\S]*?openAgentDagWorkbench\?\.\(\{\s*tab:\s*'workflows'\s*\}\)/);
     assert.match(mainJs, /bind\('automation-workbench-btn',[\s\S]*?openAgentDagWorkbench\?\.\(\{\s*tab:\s*'workflows'\s*\}\)/);
 
     const tabOrder = /data-automation-section="workflows"[\s\S]*?data-automation-section="schedules"[\s\S]*?data-automation-section="tasks"[\s\S]*?data-automation-section="workbench"/;
     assert.match(dagHtml, tabOrder);
     assert.match(agentHtml, tabOrder);
+});
+
+test('第一步与清理收口：对话「＋」仅保留文件、文件夹与打开应用，清理斜杠指令与历史聊天任务卡', () => {
+    const shell = readClient('client/chat/partials/workspaces/chat-shell.html');
+    const mainJs = readClient('client/chat/app/main.js');
+    const engineJs = readClient('client/chat/engine.js');
+    const taskControllerJs = readClient('client/chat/chat-task-controller.js');
+    const panelMatch = shell.match(/id="chat-tools-menu-panel"[\s\S]*?<div id="chat-route-override-state"/);
+    assert.ok(panelMatch, '应存在 #chat-tools-menu-panel');
+    const panelHtml = panelMatch[0];
+    assert.match(panelHtml, /id="upload-file-choice"/);
+    assert.match(panelHtml, /id="upload-folder-choice"/);
+    assert.match(panelHtml, /id="open-apps-choice"/);
+    assert.doesNotMatch(panelHtml, /data-chat-app-command=/);
+    assert.doesNotMatch(shell, /id="chat-selected-app-pill"/);
+    assert.doesNotMatch(mainJs, /CHAT_APP_SLASH_PREFIX/);
+    assert.doesNotMatch(mainJs, /chat\.inputApp/);
+    assert.doesNotMatch(engineJs, /chat\.inputApp/);
+    const renderMessagesJs = readClient('client/chat/render-messages.js');
+    assert.doesNotMatch(renderMessagesJs, /attachHistorical/);
+    assert.doesNotMatch(taskControllerJs, /attachHistorical/);
+    assert.match(renderMessagesJs, /if \(file\?\.ocrOnly\) return '仅文字识别';/);
+    assert.match(renderMessagesJs, /data-handoff-app="ocr"/);
+    assert.match(renderMessagesJs, /data-handoff-app="pdf-tools"/);
+    assert.match(mainJs, /bind\('open-apps-choice',[\s\S]*?openAppsWorkbench\?\.\(\{\s*home:\s*true\s*\}\)/);
+});
+
+test('第二步核心：纯文本模型下图片暂存为仅文字识别并支持一键带入 OCR / PDF 工具应用', async () => {
+    const modules = {};
+    const openedWorkbenches = [];
+    const toasts = [];
+    let standaloneOcrEnabled = true;
+    const mockWindow = {
+        Pivot: {
+            legacy: {
+                _cachedModels: [{ id: 'text-1', name: '纯文本模型', supports_vision: 0 }],
+                pendingAttachments: [],
+                openAppsWorkbench: async options => { openedWorkbenches.push(options); }
+            },
+            exposeModule(name, api) { modules[name] = api; },
+            moduleApi(name) {
+                if (name === 'chat.inputMenu') {
+                    return {
+                        isChatApplicationEnabled: () => false,
+                        isStandaloneApplicationEnabled: appId => (appId === 'ocr' ? standaloneOcrEnabled : true)
+                    };
+                }
+                if (name === 'workspaces.navigation') {
+                    return { openAppsWorkbench: async options => { openedWorkbenches.push(options); } };
+                }
+                if (name === 'chat.inputApp') return { getCommand: () => '' };
+                return modules[name] || {};
+            }
+        },
+        URL: { createObjectURL: () => 'blob:mock-preview', revokeObjectURL() {} }
+    };
+    const elements = {
+        'model-selector': { value: 'text-1', addEventListener() {} },
+        'user-input': { value: '请把这张发票里的金额识别出来', addEventListener() {} },
+        'attachment-preview': { innerHTML: '', classList: { add() {}, remove() {} }, querySelectorAll: () => [] }
+    };
+    const sandbox = {
+        window: mockWindow,
+        document: {
+            getElementById: id => elements[id] || null,
+            querySelector: () => null,
+            addEventListener() {}
+        },
+        URL: mockWindow.URL,
+        Blob: globalThis.Blob,
+        File: class MockFile {
+            constructor(parts, name, opts = {}) {
+                this.parts = parts;
+                this.name = name;
+                this.type = opts.type || '';
+                this.size = 128;
+            }
+        },
+        currentSessionId: 'sess-handoff-1',
+        API_BASE: '/api',
+        showToast: (msg, level) => toasts.push({ msg, level }),
+        renderAttachmentPreviews() {},
+        apiFetch: async () => ({ ok: true, blob: async () => new globalThis.Blob(['pdf']) })
+    };
+
+    vm.runInNewContext(readClient('client/chat/engine-attachments.js'), sandbox);
+
+    const png = new sandbox.File(['png'], 'invoice.png', { type: 'image/png' });
+    const pdf = new sandbox.File(['pdf'], 'contract.pdf', { type: 'application/pdf' });
+
+    // 1. 纯文本模型 + 独立 OCR 可用（即使聊天内执行关闭）：允许暂存 PNG 且标记 ocrOnly
+    const res1 = await modules['chat.attachments'].queueChatAttachmentFiles([png, pdf]);
+    assert.equal(res1.acceptedCount, 2);
+    assert.equal(res1.ocrOnlyImageCount, 1);
+    assert.equal(mockWindow.Pivot.legacy.pendingAttachments[0].ocrOnly, true);
+    assert.equal(Boolean(mockWindow.Pivot.legacy.pendingAttachments[1].ocrOnly), false);
+    assert.ok(toasts.some(item => item.msg.includes('文字识别')));
+
+    // 2. 点击「文字识别」带入 OCR 应用，点击「PDF 工具」带入 PDF 应用
+    assert.equal(await modules['chat.attachments'].handoffPendingAttachmentToApp(0, 'ocr'), true);
+    assert.equal(await modules['chat.attachments'].handoffPendingAttachmentToApp(1, 'pdf-tools'), true);
+    assert.equal(openedWorkbenches.length, 2);
+    assert.equal(openedWorkbenches[0].app, 'ocr');
+    assert.equal(openedWorkbenches[0].handoff.files[0].name, 'invoice.png');
+    assert.equal(openedWorkbenches[0].handoff.prompt, '请把这张发票里的金额识别出来');
+    assert.equal(openedWorkbenches[0].handoff.sourceSessionId, 'sess-handoff-1');
+    assert.equal(openedWorkbenches[1].app, 'pdf-tools');
+    assert.equal(openedWorkbenches[1].handoff.files[0].name, 'contract.pdf');
+
+    // 3. 当 OCR 应用被管理员禁用时，纯文本模型仍拒绝图片附件
+    standaloneOcrEnabled = false;
+    modules['chat.attachments'].clearPendingAttachments();
+    const res2 = await modules['chat.attachments'].queueChatAttachmentFiles([png]);
+    assert.equal(res2.acceptedCount, 0);
+    assert.equal(res2.rejected, true);
+});
+
+test('第二步应用承接：OCR 与 PDF 工具 applyHandoff 预填文件并展示确认横幅，不自动提交', () => {
+    // 验证 OCR applyHandoff / clearHandoff
+    const ocrState = { handoffFiles: [] };
+    const ocrBanner = { id: 'ocr-handoff-banner', textContent: '', hidden: false, classList: { add(c) { if (c === 'hidden') ocrBanner.hidden = true; }, remove(c) { if (c === 'hidden') ocrBanner.hidden = false; } }, setAttribute() {} };
+    let ocrFocused = false;
+    const ocrInput = { required: true, files: [] };
+    const ocrNodes = {
+        'ocr-file-input': ocrInput,
+        'ocr-upload-form': { prepend() {} },
+        'ocr-handoff-banner': ocrBanner,
+        'ocr-submit-btn': { focus() { ocrFocused = true; } }
+    };
+    const ocrSandbox = {
+        window: { Pivot: { legacy: {} } },
+        document: { getElementById: id => ocrNodes[id] || null, createElement: () => ocrBanner },
+        Array
+    };
+    vm.runInNewContext(readClient('client/chat/apps-workbench-ocr-actions.js'), ocrSandbox);
+    const ocrActions = ocrSandbox.window.Pivot.legacy.PivotOcrActions.create({
+        api: '/api/apps/ocr',
+        state: ocrState,
+        requestJson: async () => { throw new Error('applyHandoff 不应自动提交任务'); },
+        toast() {},
+        esc: s => String(s),
+        loadJobs: async () => {},
+        loadDetail: async () => {},
+        renderDetail() {}
+    });
+    assert.equal(ocrActions.applyHandoff({ files: [{ name: 'receipt.png', type: 'image/png' }], prompt: '提取发票号' }), true);
+    assert.equal(ocrState.handoffFiles.length, 1);
+    assert.equal(ocrInput.required, false);
+    assert.equal(ocrBanner.hidden, false);
+    assert.match(ocrBanner.textContent, /receipt\.png/);
+    assert.match(ocrBanner.textContent, /提取发票号/);
+    assert.equal(ocrFocused, true);
+    ocrActions.clearHandoff();
+    assert.equal(ocrState.handoffFiles.length, 0);
+    assert.equal(ocrInput.required, true);
+    assert.equal(ocrBanner.hidden, true);
+
+    // 验证 PDF 工具 applyHandoff 智能匹配操作类型（单 PDF / 多 PDF / 图片转 PDF）
+    const pdfBanner = { id: 'pdf-handoff-banner', textContent: '', hidden: false, classList: { add(c) { if (c === 'hidden') pdfBanner.hidden = true; }, remove(c) { if (c === 'hidden') pdfBanner.hidden = false; } }, setAttribute() {} };
+    const pdfOpSelect = { value: 'merge' };
+    let pdfFocused = false;
+    const pdfNodes = {
+        'pdf-files-input': { files: [] },
+        'pdf-operation-select': pdfOpSelect,
+        'pdf-tools-form': { prepend() {} },
+        'pdf-handoff-banner': pdfBanner,
+        'pdf-submit-btn': { focus() { pdfFocused = true; } }
+    };
+    const pdfSandbox = {
+        window: { Pivot: { legacy: {} } },
+        document: {
+            getElementById: id => pdfNodes[id] || null,
+            createElement: () => pdfBanner,
+            querySelectorAll: () => []
+        },
+        PivotSafeHtml: { setHtml() {} },
+        API_BASE: '/api',
+        apiFetch: async () => { throw new Error('applyHandoff 不应自动请求接口'); },
+        showToast() {}
+    };
+    vm.runInNewContext(readClient('client/chat/apps-workbench-pdf-handoff.js'), pdfSandbox);
+    vm.runInNewContext(readClient('client/chat/apps-workbench-pdf-tools.js'), pdfSandbox);
+    const pdfApi = pdfSandbox.window.Pivot.legacy.PivotPdfTools;
+
+    assert.equal(pdfApi.applyHandoff({ files: [{ name: '单份扫描件.pdf', type: 'application/pdf' }], prompt: '做成可搜索版' }), true);
+    assert.equal(pdfOpSelect.value, 'searchable_pdf');
+    assert.equal(pdfApi.state.handoffFiles.length, 1);
+    assert.match(pdfBanner.textContent, /单份扫描件\.pdf/);
+    assert.equal(pdfFocused, true);
+
+    assert.equal(pdfApi.applyHandoff({ files: [{ name: 'a.pdf', type: 'application/pdf' }, { name: 'b.pdf', type: 'application/pdf' }] }), true);
+    assert.equal(pdfOpSelect.value, 'merge');
+
+    assert.equal(pdfApi.applyHandoff({ files: [{ name: 'page1.png', type: 'image/png' }] }), true);
+    assert.equal(pdfOpSelect.value, 'images_to_pdf');
+});
+
+test('第二步闭环补全：批量交接、历史附件安全校验与带回原对话全链路', async () => {
+    const modules = {};
+    const openedWorkbenches = [];
+    const returnedSessions = [];
+    const queuedBackFiles = [];
+    const toasts = [];
+    const elements = {
+        'model-selector': { value: 'text-1', addEventListener() {} },
+        'user-input': { value: '请合并并整理要点', addEventListener() {}, dispatchEvent() {}, focus() {} },
+        'attachment-preview': { innerHTML: '', classList: { add() {}, remove() {} }, querySelectorAll: () => [] }
+    };
+    const mockWindow = {
+        Pivot: {
+            legacy: {
+                _cachedModels: [{ id: 'text-1', name: '纯文本模型', supports_vision: 0 }],
+                pendingAttachments: []
+            },
+            exposeModule(name, api) { modules[name] = api; },
+            moduleApi(name) {
+                if (name === 'chat.inputMenu') {
+                    return { isStandaloneApplicationEnabled: () => true, isChatApplicationEnabled: () => true };
+                }
+                if (name === 'workspaces.navigation') {
+                    return { openAppsWorkbench: async options => { openedWorkbenches.push(options); } };
+                }
+                if (name === 'apps.handoff') {
+                    return { returnToChatSession: async sid => { returnedSessions.push(sid); return true; } };
+                }
+                if (name === 'chat.inputApp') return { getCommand: () => '' };
+                if (name === 'chat.attachments') {
+                    return {
+                        ...modules['chat.attachments'],
+                        queueChatAttachmentFiles: async files => {
+                            queuedBackFiles.push(...files);
+                            return { acceptedCount: files.length };
+                        }
+                    };
+                }
+                return modules[name] || {};
+            }
+        },
+        URL: { createObjectURL: () => 'blob:mock', revokeObjectURL() {} }
+    };
+    class MockFile {
+        constructor(parts, name, opts = {}) {
+            this.parts = parts;
+            this.name = name;
+            this.type = opts.type || '';
+            this.size = 64;
+        }
+    }
+    const sandbox = {
+        window: mockWindow,
+        document: { getElementById: id => elements[id] || null, querySelector: () => null, addEventListener() {} },
+        URL: mockWindow.URL,
+        Blob: globalThis.Blob,
+        File: MockFile,
+        Event: globalThis.Event,
+        currentSessionId: 'sess-closure-1',
+        API_BASE: '/api',
+        showToast: (msg, level) => toasts.push({ msg, level }),
+        renderAttachmentPreviews() {},
+        apiFetch: async url => {
+            if (String(url).includes('/outputs/99/download')) {
+                return {
+                    ok: true,
+                    headers: { get: () => 'text/plain; charset=utf-8' },
+                    text: async () => '第一页提取正文'
+                };
+            }
+            if (String(url).includes('/outputs/100/download')) {
+                return {
+                    ok: true,
+                    headers: { get: () => 'application/pdf' },
+                    blob: async () => new globalThis.Blob(['%PDF-1.7'])
+                };
+            }
+            return { ok: true, blob: async () => new globalThis.Blob(['%PDF-1.7']) };
+        }
+    };
+
+    vm.runInNewContext(readClient('client/chat/engine-attachments.js'), sandbox);
+    const pdf1 = new MockFile(['p1'], 'a.pdf', { type: 'application/pdf' });
+    const pdf2 = new MockFile(['p2'], 'b.pdf', { type: 'application/pdf' });
+    await modules['chat.attachments'].queueChatAttachmentFiles([pdf1, pdf2]);
+
+    // 1. 批量带入全部匹配附件到 PDF 工具
+    assert.equal(await modules['chat.attachments'].handoffAllPendingAttachmentsToApp('pdf-tools'), true);
+    assert.equal(openedWorkbenches.length, 1);
+    assert.equal(openedWorkbenches[0].app, 'pdf-tools');
+    assert.deepEqual(Array.from(openedWorkbenches[0].handoff.files, f => f.name), ['a.pdf', 'b.pdf']);
+
+    // 2. 历史消息附件带入：仅允许 /uploads/ 路径，拒绝外部 URL
+    assert.equal(await modules['chat.attachments'].handoffUrlAttachmentToApp({ url: 'https://evil.example/a.pdf', name: 'a.pdf', appId: 'ocr' }), false);
+    assert.equal(await modules['chat.attachments'].handoffUrlAttachmentToApp({ url: '/uploads/u1/history.pdf', name: 'history.pdf', appId: 'ocr' }), true);
+    assert.equal(openedWorkbenches[1].app, 'ocr');
+    assert.equal(openedWorkbenches[1].handoff.files[0].name, 'history.pdf');
+
+    // 3. 助手消息带入 PPT / 思维导图 / 公文写作（PPT 同时附带待发区文档材料）
+    assert.equal(await modules['chat.attachments'].handoffChatContentToApp('presentations', { text: '# 季度总结\n主要成果与下步计划' }), true);
+    assert.equal(openedWorkbenches[2].app, 'presentations');
+    assert.equal(openedWorkbenches[2].handoff.files.length, 2);
+    assert.match(openedWorkbenches[2].handoff.text, /季度总结/);
+
+    // 4. PDF 结果带回原对话：文本结果写入输入框，PDF 文件结果入待发区，并切回原会话
+    const pdfHandoffSandbox = {
+        window: mockWindow,
+        document: sandbox.document,
+        apiFetch: sandbox.apiFetch,
+        Event: globalThis.Event,
+        File: MockFile
+    };
+    vm.runInNewContext(readClient('client/chat/apps-workbench-pdf-handoff.js'), pdfHandoffSandbox);
+    const pdfHandoff = mockWindow.Pivot.legacy.PivotPdfHandoff;
+    const pdfState = { handoffSessionId: 'sess-closure-1' };
+    assert.equal(await pdfHandoff.sendOutputToChat('99', 'extract.txt', pdfState, '/api/apps/pdf-tools', (m, l) => toasts.push({ msg: m, level: l })), true);
+    assert.match(elements['user-input'].value, /第一页提取正文/);
+    assert.equal(returnedSessions[0], 'sess-closure-1');
+
+    assert.equal(await pdfHandoff.sendOutputToChat('100', 'merged.pdf', pdfState, '/api/apps/pdf-tools', (m, l) => toasts.push({ msg: m, level: l })), true);
+    assert.equal(queuedBackFiles.length, 1);
+    assert.equal(queuedBackFiles[0].name, 'merged.pdf');
+    assert.equal(returnedSessions[1], 'sess-closure-1');
+
+    // 5. 验证 PPT / 思维导图 / 公文写作预填承接与不自动提交
+    const renderMessagesJs = readClient('client/chat/render-messages.js');
+    assert.match(renderMessagesJs, /data-handoff-batch-app="ocr"/);
+    assert.match(renderMessagesJs, /data-handoff-batch-app="pdf-tools"/);
+    assert.match(renderMessagesJs, /data-handoff-url=/);
+    assert.match(renderMessagesJs, /data-message-action="handoff-apps"/);
+
+    const pptCreationJs = readClient('client/chat/apps-workbench-presentation-creation.js');
+    assert.match(pptCreationJs, /function applyHandoff\(handoff = \{\}\)/);
+    assert.match(pptCreationJs, /presentation-handoff-return-btn/);
+
+    const mindmapDialogsJs = readClient('client/chat/mindmaps/dialogs.js');
+    assert.match(mindmapDialogsJs, /function showAiDialog\(onAction, handoff = null\)/);
+    assert.match(mindmapDialogsJs, /mindmap-handoff-return-btn/);
+
+    const ragJs = readClient('client/chat/apps-workbench-rag.js');
+    assert.match(ragJs, /function applyOfficialWritingHandoff\(handoff = \{\}\)/);
+    assert.match(ragJs, /official-writing-handoff-return-btn/);
+    assert.match(ragJs, /function returnToChatSession\(sourceSessionId = ''\)/);
 });

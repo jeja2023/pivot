@@ -15,34 +15,31 @@ function reply(res, content, stream) {
         : JSON.stringify({ choices: [{ message: { role: 'assistant', content }, finish_reason: 'stop' }] }));
 }
 
-test('聊天应用通过受控任务入口进入同一会话，并限定可执行工具', async () => {
-    const { execute } = require('../server/db/client');
-    const fixture = createChatFixture({ prefix: 'chat_apps' });
+test('已退役的聊天内应用模式统一收敛为普通对话直答，不再创建聊天任务', async () => {
+    const upstream = await startFakeUpstream({ replyChunks: ['已按普通对话回复。'] });
+    const fixture = createChatFixture({ prefix: 'chat_apps', upstreamUrl: upstream.url });
     const runs = [];
     const server = await startChatRouteServer({ fixture, agentExecutionEnabled: true, agentRunFactory: async request => {
         runs.push(request);
-        const id = `chat-app-http-${fixture.sessionId}-${runs.length}`;
-        await execute("INSERT INTO agent_runs (id,user_id,session_id,title,goal,status,metadata) VALUES (?,?,?,?,?,'queued',?)",
-            [id, fixture.userId, fixture.sessionId, request.title, request.goal, JSON.stringify(request.metadata)]);
-        return { id, status: 'queued', metadata: request.metadata };
+        return { id: 'should-not-create', status: 'queued', metadata: request.metadata };
     } });
     try {
-        for (const [chatMode, content, tool, format] of [
-            ['mindmaps', '梳理项目计划', 'viz.mindmap', 'svg'],
-            ['official-writing', '起草项目会议通知', 'official_writing.create', 'docx'],
-            ['ocr', '识别这份扫描件的文字', 'chat_document.ocr', ''],
-            ['pdf-tools', '把这两份 PDF 合并', 'chat_document.pdf', '']
+        for (const [chatMode, content] of [
+            ['presentation', '制作一份季度汇报 PPT'],
+            ['mindmaps', '梳理项目计划'],
+            ['official-writing', '起草项目会议通知'],
+            ['ocr', '识别这份扫描件的文字'],
+            ['pdf-tools', '把这两份 PDF 合并']
         ]) {
             const response = await postChat(server.port, { sessionId: fixture.sessionId, modelId: fixture.modelId, chatMode, content, autoRouteEnabled: false });
-            assert.ok(response.findByType('agent_handoff'), JSON.stringify(response.events));
-            assert.equal(runs.at(-1).metadata.chatBridge.application, chatMode);
-            assert.deepEqual(runs.at(-1).toolAllowlist, ['chat.read_source', tool]);
-            assert.deepEqual(runs.at(-1).metadata.taskContract.acceptance.requiredFormats, format ? [format] : []);
+            assert.equal(response.findByType('agent_handoff'), undefined, JSON.stringify(response.events));
+            assert.equal(response.streamedContent, '已按普通对话回复。');
         }
-    } finally { await server.close(); fixture.cleanup(); }
+        assert.equal(runs.length, 0);
+    } finally { await server.close(); await upstream.close(); fixture.cleanup(); }
 });
 
-test('对话制作 PPT 注册真实交付任务，遵守任务开关与只要大纲的要求', async () => {
+test('显式开启自动执行时自然语言制作 PPT 仍可受控委派，关闭自动路由时保持普通对话', async () => {
     const { execute } = require('../server/db/client');
     const upstream = await startFakeUpstream({ replyChunks: ['以下是大纲。'], intentDecision: {
         action: 'direct_answer', requiredCapabilities: ['document.render'], routing: { knowledge: 'none', tools: 'none' }
@@ -57,50 +54,27 @@ test('对话制作 PPT 注册真实交付任务，遵守任务开关与只要大
         return { id, status: 'queued', metadata: request.metadata };
     };
     const enabled = await startChatRouteServer({ fixture, agentExecutionEnabled: true, agentRunFactory: attach });
-    const disabled = await startChatRouteServer({ fixture, agentExecutionEnabled: false, agentRunFactory: attach });
-    const request = { sessionId: fixture.sessionId, modelId: fixture.modelId, chatMode: 'presentation', autoRouteEnabled: false, ragPreference: 'disabled' };
+    const request = { sessionId: fixture.sessionId, modelId: fixture.modelId, chatMode: 'normal', autoRouteEnabled: false, ragPreference: 'disabled' };
     try {
-        const result = await postChat(enabled.port, { ...request, content: '根据资料讲解项目计划\n\n---\n【参考文档: 项目材料.txt】\n预算尚未确定。' });
-        assert.ok(result.events.some(event => event.type === 'agent_handoff'), JSON.stringify(result.events));
-        const [task] = runs;
-        assert.match(task.goal, /制作可编辑的 PPTX.*\n根据资料讲解项目计划/u);
-        assert.deepEqual(task.metadata.taskContract.acceptance.requiredFormats, ['pptx']);
-        assert.equal(task.metadata.taskContract.acceptance.artifactRequired, true);
-        assert.equal(task.metadata.capabilityConstraints.requireSourceBeforeTools, true);
-        assert.deepEqual(task.metadata.requiredSourceMessages, [task.metadata.chatBridge.userMessageId]);
-        assert.deepEqual(task.toolAllowlist, ['chat.read_source', 'presentation.design_info', 'presentation.create', 'presentation.export']);
-        assert.equal(task.toolPolicy, 'builtin_only');
+        const direct = await postChat(enabled.port, { ...request, chatMode: 'presentation', content: '只给我 PPT 大纲' });
+        assert.equal(direct.findByType('agent_handoff'), undefined);
+        assert.equal(direct.streamedContent, '以下是大纲。');
+        assert.equal(runs.length, 0);
 
-        const outlined = await postChat(enabled.port, { ...request, content: '只给我 PPT 大纲' });
-        assert.ok(outlined.events.some(event => event.type === 'route' && event.status === 'plan_only'));
-        assert.equal(outlined.streamedContent, '以下是大纲。');
-
-        const forbidden = await postChat(disabled.port, { ...request, content: '制作项目汇报' });
-        assert.equal(forbidden.errorEvent?.code, 'AGENT_EXECUTION_DISABLED');
-        assert.equal(runs.length, 1);
-
-        const natural = await postChat(enabled.port, { ...request, chatMode: 'normal', autoRouteEnabled: true, content: '制作一份介绍项目目标的幻灯片' });
+        const natural = await postChat(enabled.port, { ...request, autoRouteEnabled: true, content: '制作一份介绍项目目标的幻灯片' });
         assert.ok(natural.events.some(event => event.type === 'agent_handoff'), JSON.stringify(natural.events));
-        assert.deepEqual(runs[1].metadata.taskContract.acceptance.requiredFormats, ['pptx']);
-    } finally { await enabled.close(); await disabled.close(); await upstream.close(); fixture.cleanup(); }
+        assert.deepEqual(runs[0].metadata.taskContract.acceptance.requiredFormats, ['pptx']);
+    } finally { await enabled.close(); await upstream.close(); fixture.cleanup(); }
 });
 
-test('对话制作 PPT 拒绝缺页的混合 PDF 与旧扫描附件，允许全文可读 PDF', async () => {
+test('PPT 材料核验拒绝缺页的混合 PDF、旧扫描附件、缺失正文和过期附件，允许全文可读 PDF', async () => {
     const { execute } = require('../server/db/client');
     const { PDFDocument } = require('pdf-lib');
     const fs = require('node:fs/promises');
     const path = require('node:path');
     const { resolveUploadUrlPath } = require('../server/security');
-    const { readChatPdfText } = require('../server/services/chat-presentation-materials');
+    const { assertChatPresentationMaterials, readChatPdfText } = require('../server/services/chat-presentation-materials');
     const fixture = createChatFixture({ prefix: 'chat_ppt_pdf' });
-    let handoffs = 0;
-    const route = await startChatRouteServer({ fixture, agentExecutionEnabled: true, agentRunFactory: async request => {
-        handoffs += 1;
-        const id = `ppt-coverage-${fixture.sessionId}`;
-        await execute("INSERT INTO agent_runs (id,user_id,session_id,title,goal,status,metadata) VALUES (?,?,?,?,?,'queued',?)",
-            [id, fixture.userId, fixture.sessionId, request.title, request.goal, JSON.stringify(request.metadata)]);
-        return { id, status: 'queued', metadata: request.metadata };
-    } });
     const file = `uploads/${fixture.userId}/${fixture.sessionId}/materials.pdf`;
     const target = resolveUploadUrlPath('/' + file);
     try {
@@ -113,15 +87,10 @@ test('对话制作 PPT 拒绝缺页的混合 PDF 与旧扫描附件，允许全�
         assert.deepEqual(coverage.missingPages, [2]);
         await execute('INSERT INTO attachments (user_id,session_id,file_name,file_path,pdf_text_coverage) VALUES (?,?,?,?,?::jsonb)',
             [fixture.userId, fixture.sessionId, '汇报资料.pdf', file, JSON.stringify(coverage)]);
-        const body = { sessionId: fixture.sessionId, modelId: fixture.modelId, chatMode: 'presentation', autoRouteEnabled: false, ragPreference: 'disabled',
-            content: `制作汇报 PPT\n[附件: 汇报资料.pdf](/${file})\n![首页预览](/uploads/first-page.png)` };
-        const rejected = await postChat(route.port, body);
-        assert.equal(rejected.errorEvent?.code, 'CHAT_PPT_INCOMPLETE_MATERIAL');
-        assert.match(rejected.errorEvent.error, /第 2 页.*OCR/u);
+        const baseContent = `制作汇报 PPT\n[附件: 汇报资料.pdf](/${file})\n![首页预览](/uploads/first-page.png)`;
+        await assert.rejects(() => assertChatPresentationMaterials(baseContent, fixture.userId, fixture.sessionId), err => err.code === 'CHAT_PPT_INCOMPLETE_MATERIAL' && /第 2 页.*OCR/u.test(err.message));
         await execute('UPDATE attachments SET pdf_text_coverage = NULL WHERE file_path = ?', [file]);
-        const legacy = await postChat(route.port, body);
-        assert.equal(legacy.errorEvent?.code, 'CHAT_PPT_INCOMPLETE_MATERIAL');
-        assert.equal(handoffs, 0);
+        await assert.rejects(() => assertChatPresentationMaterials(baseContent, fixture.userId, fixture.sessionId), err => err.code === 'CHAT_PPT_INCOMPLETE_MATERIAL');
         next.drawText('Second page has the remaining report data.');
         await fs.writeFile(target, await pdf.save());
         const complete = await readChatPdfText(target);
@@ -129,19 +98,13 @@ test('对话制作 PPT 拒绝缺页的混合 PDF 与旧扫描附件，允许全�
         assert.match(complete.text, /Second page/);
         await execute('UPDATE attachments SET pdf_text_coverage = ?::jsonb WHERE file_path = ?', [JSON.stringify(complete.coverage), file]);
         const attachment = `制作项目汇报\n[附件: 汇报资料.pdf](/${file})`;
-        const missingText = await postChat(route.port, { ...body, content: attachment });
-        assert.equal(missingText.errorEvent?.code, 'CHAT_PPT_INCOMPLETE_MATERIAL');
-        assert.match(missingText.errorEvent.error, /完整正文/);
-        const completeRequest = { ...body, content: `${attachment}\n\n---\n【参考文档: 汇报资料.pdf】\n${complete.text}\n---` };
+        await assert.rejects(() => assertChatPresentationMaterials(attachment, fixture.userId, fixture.sessionId), err => err.code === 'CHAT_PPT_INCOMPLETE_MATERIAL' && /完整正文/.test(err.message));
+        const completeContent = `${attachment}\n\n---\n【参考文档: 汇报资料.pdf】\n${complete.text}\n---`;
         await execute("UPDATE attachments SET expires_at = NOW() - INTERVAL '1 day' WHERE file_path = ?", [file]);
-        const expired = await postChat(route.port, completeRequest);
-        assert.equal(expired.errorEvent?.code, 'CHAT_PPT_INCOMPLETE_MATERIAL');
-        assert.match(expired.errorEvent.error, /已失效/);
+        await assert.rejects(() => assertChatPresentationMaterials(completeContent, fixture.userId, fixture.sessionId), err => err.code === 'CHAT_PPT_INCOMPLETE_MATERIAL' && /已失效/.test(err.message));
         await execute('UPDATE attachments SET expires_at = NULL WHERE file_path = ?', [file]);
-        const allowed = await postChat(route.port, completeRequest);
-        assert.ok(allowed.events.some(event => event.type === 'agent_handoff'), JSON.stringify(allowed.events));
-        assert.equal(handoffs, 1);
-    } finally { await route.close(); await fs.rm(target, { force: true }); fixture.cleanup(); }
+        await assertChatPresentationMaterials(completeContent, fixture.userId, fixture.sessionId);
+    } finally { await fs.rm(target, { force: true }); fixture.cleanup(); }
 });
 
 test('能力上下文复用执行器可用性判定，配置地址和密钥不进入提示词', () => {

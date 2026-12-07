@@ -133,7 +133,7 @@ test('个人工作台入口和刷新操作通过受控模块共享', () => {
     const main = read('client/chat/app/main.js');
 
     assert.match(workspaces, /openPersonalWorkbench: openPersonalWorkbenchEntrypoint/);
-    assert.match(personal, /exposeModule\?\.\('workspaces\.personal', \{ loadPersonalWorkbench \}\)/);
+    assert.match(personal, /exposeModule\?\.\('workspaces\.personal', \{ loadPersonalWorkbench, reset: resetPersonalWorkbench \}\)/);
     assert.match(personal, /exposeModule\?\.\('workspaces\.implementations', \{ openPersonalWorkbench \}\)/);
     assert.doesNotMatch(personal, /legacy\.openPersonalWorkbench\s*=/);
     assert.doesNotMatch(personal, /legacy\.loadPersonalWorkbench\s*=/);

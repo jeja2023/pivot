@@ -248,7 +248,82 @@
             });
         }
 
-        return { authorizeWatchDirectory, bindRegionPointerEvents, bindWatchEvents, cancelJob, captureDesktopScreenshot, deleteJob, downloadOutput, exportOutput, extractFields, openReviewers, recognizeSelectedRegion, renderModes, retryJob, revokeWatchDirectory, saveReviewers, submitFeedback };
+        function renderHandoffBanner(message, { showReturn = false } = {}) {
+            const form = document.getElementById('ocr-upload-form');
+            if (!form) return;
+            let banner = document.getElementById('ocr-handoff-banner');
+            if (!banner) {
+                banner = document.createElement('div');
+                banner.id = 'ocr-handoff-banner';
+                banner.className = 'doc-tool-handoff-banner';
+                banner.setAttribute('role', 'status');
+                form.prepend(banner);
+            }
+            if (typeof banner.replaceChildren === 'function') {
+                const textNode = document.createElement('span');
+                textNode.className = 'doc-tool-handoff-text';
+                textNode.textContent = message;
+                const nodes = [textNode];
+                if (showReturn) {
+                    const returnBtn = document.createElement('button');
+                    returnBtn.id = 'ocr-handoff-return-btn';
+                    returnBtn.type = 'button';
+                    returnBtn.className = 'btn-secondary btn-xs doc-tool-handoff-return-btn';
+                    returnBtn.textContent = '返回原对话';
+                    returnBtn.addEventListener('click', () => { void returnToChat(); });
+                    nodes.push(returnBtn);
+                }
+                banner.replaceChildren(...nodes);
+            } else {
+                banner.textContent = message;
+            }
+            banner.classList.remove('hidden');
+        }
+
+        async function returnToChat() {
+            return await window.Pivot?.moduleApi?.('apps.handoff')?.returnToChatSession?.(state.handoffSessionId || '') || false;
+        }
+
+        function clearHandoff({ keepReturn = false } = {}) {
+            state.handoffFiles = [];
+            const input = document.getElementById('ocr-file-input');
+            if (input) input.required = true;
+            if (keepReturn && state.handoffSessionId) {
+                renderHandoffBanner('识别任务已提交。复核完成后可点击「分发结果 → 放入当前聊天」将文本带回，或随时返回原对话。', { showReturn: true });
+                return;
+            }
+            state.handoffSessionId = '';
+            const banner = document.getElementById('ocr-handoff-banner');
+            if (banner) { banner.textContent = ''; banner.classList.add('hidden'); }
+        }
+
+        function applyHandoff(handoff = {}) {
+            const files = Array.from(handoff?.files || []).filter(Boolean);
+            if (!files.length) return false;
+            state.handoffFiles = files;
+            state.handoffSessionId = String(handoff?.sourceSessionId || '').trim();
+            const input = document.getElementById('ocr-file-input');
+            let populatedInput = false;
+            if (input && typeof globalThis.DataTransfer === 'function') {
+                try {
+                    const transfer = new globalThis.DataTransfer();
+                    files.forEach(file => transfer.items.add(file));
+                    input.files = transfer.files;
+                    populatedInput = input.files.length === files.length;
+                } catch (_) {
+                    populatedInput = false;
+                }
+            }
+            if (input && !populatedInput) input.required = false;
+            const names = files.map(file => file.name || '文件').slice(0, 3).join('、');
+            const promptHint = String(handoff?.prompt || '').trim();
+            const message = `已带入来自对话的 ${files.length} 份文件（${names}${files.length > 3 ? ' 等' : ''}），确认参数后点击下方按钮开始识别。${promptHint ? ` 原要求：${promptHint.slice(0, 80)}` : ''}`;
+            renderHandoffBanner(message, { showReturn: Boolean(state.handoffSessionId) });
+            document.getElementById('ocr-submit-btn')?.focus?.();
+            return true;
+        }
+
+        return { applyHandoff, authorizeWatchDirectory, bindRegionPointerEvents, bindWatchEvents, cancelJob, captureDesktopScreenshot, clearHandoff, deleteJob, downloadOutput, exportOutput, extractFields, openReviewers, recognizeSelectedRegion, renderModes, retryJob, returnToChat, revokeWatchDirectory, saveReviewers, submitFeedback };
     }
 
     pivotLegacy.PivotOcrActions = { create };

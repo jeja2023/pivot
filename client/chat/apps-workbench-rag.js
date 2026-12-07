@@ -597,6 +597,8 @@ async function openAppsWorkbench(options = {}) {
             await showOfficialWritingApp();
             if (options?.docId && navigationSequence === appsWorkbenchNavigationSequence && typeof switchOfficialWritingDoc === 'function') {
                 switchOfficialWritingDoc(options.docId, { openEditor: true });
+            } else if (options?.handoff && navigationSequence === appsWorkbenchNavigationSequence) {
+                applyOfficialWritingHandoff(options.handoff);
             }
         } catch (_) {
             if (navigationSequence === appsWorkbenchNavigationSequence) showAppsHome();
@@ -613,11 +615,15 @@ async function openAppsWorkbench(options = {}) {
         }
     } else if (targetApp === 'ocr' || getStoredAppsActiveApp() === 'ocr') {
         await showOcrAppFromRegistry().then(() => {
-            if (options.jobId && navigationSequence === appsWorkbenchNavigationSequence) return window.Pivot.legacy.PivotOcr?.loadDetail(options.jobId);
+            if (navigationSequence !== appsWorkbenchNavigationSequence) return;
+            if (options.handoff) window.Pivot.legacy.PivotOcr?.applyHandoff?.(options.handoff);
+            if (options.jobId) return window.Pivot.legacy.PivotOcr?.loadDetail(options.jobId);
         }).catch(error => { if (options.jobId) throw error; showAppsHome(); });
     } else if (targetApp === 'pdf-tools' || getStoredAppsActiveApp() === 'pdf-tools') {
         await showPdfToolsAppFromRegistry().then(() => {
-            if (options.jobId && navigationSequence === appsWorkbenchNavigationSequence) return window.Pivot.legacy.PivotPdfTools?.loadDetail(options.jobId);
+            if (navigationSequence !== appsWorkbenchNavigationSequence) return;
+            if (options.handoff) window.Pivot.legacy.PivotPdfTools?.applyHandoff?.(options.handoff);
+            if (options.jobId) return window.Pivot.legacy.PivotPdfTools?.loadDetail(options.jobId);
         }).catch(error => { if (options.jobId) throw error; showAppsHome(); });
     } else {
         showAppsHome();
@@ -629,6 +635,20 @@ async function canLeavePresentations() {
     return await window.Pivot.moduleApi('apps.presentations.native')?.close?.({ restoreFocus: false }) !== false;
 }
 
+async function returnToChatSession(sourceSessionId = '') {
+    if (!await canLeavePresentations()) return false;
+    window.Pivot.legacy.setAppsWorkbenchVisibility?.(false);
+    window.Pivot.moduleApi('workspaces.navigation').showMainWorkspace?.('chat');
+    const targetId = String(sourceSessionId || '').trim();
+    const sessionsApi = window.Pivot.moduleApi('chat.sessions');
+    const selectSessionFn = sessionsApi?.selectSession || window.Pivot.legacy.selectSession;
+    if (targetId && String(window.Pivot.legacy.currentSessionId || '') !== targetId && typeof selectSessionFn === 'function') {
+        await selectSessionFn(targetId);
+    }
+    window.setTimeout(() => document.getElementById('user-input')?.focus?.(), 0);
+    return true;
+}
+
 window.Pivot.legacy.closeAppsWorkbench = async function() {
     if (!await canLeavePresentations()) return;
     setStoredAppsActiveApp('');
@@ -636,4 +656,51 @@ window.Pivot.legacy.closeAppsWorkbench = async function() {
     window.Pivot.legacy.setAppsWorkbenchVisibility?.(false);
     window.Pivot.moduleApi('workspaces.navigation').returnFromWorkspace?.('personal');
 }
+function applyOfficialWritingHandoff(handoff = {}) {
+    const source = String(handoff?.text || '').trim();
+    const prompt = String(handoff?.prompt || '').trim();
+    const title = String(handoff?.title || '').trim().slice(0, 60) || '来自对话的公文草稿';
+    const sourceSessionId = String(handoff?.sourceSessionId || '').trim();
+    if (!source && !prompt) return false;
+    const requirements = prompt || `请根据已带入的参考材料起草「${title}」，结构规范、表达简洁正式。`;
+    if (typeof createOfficialWritingDoc === 'function' && typeof createOfficialWritingState === 'function') {
+        createOfficialWritingDoc({
+            title,
+            state: createOfficialWritingState({ source, requirements })
+        });
+    } else {
+        const sourceEl = document.getElementById('official-writing-source');
+        if (sourceEl && source) sourceEl.value = source;
+        const reqEl = document.getElementById('official-writing-requirements');
+        if (reqEl) reqEl.value = requirements;
+    }
+    if (typeof openOfficialWritingDraftDialog === 'function') {
+        openOfficialWritingDraftDialog();
+    }
+    const instruction = document.getElementById('official-writing-draft-instruction');
+    if (instruction) instruction.value = requirements;
+    const desc = document.getElementById('official-writing-draft-modal-desc');
+    if (desc) {
+        const msg = '已将对话内容带入参考材料，请核对起草要求后点击「开始起草」。';
+        if (sourceSessionId && typeof desc.replaceChildren === 'function') {
+            const textNode = document.createElement('span');
+            textNode.textContent = msg + ' ';
+            const returnBtn = document.createElement('button');
+            returnBtn.id = 'official-writing-handoff-return-btn';
+            returnBtn.type = 'button';
+            returnBtn.className = 'btn-secondary btn-xs';
+            returnBtn.textContent = '返回原对话';
+            returnBtn.addEventListener('click', () => {
+                if (typeof closeOfficialWritingDraftDialog === 'function') closeOfficialWritingDraftDialog();
+                void returnToChatSession(sourceSessionId);
+            });
+            desc.replaceChildren(textNode, returnBtn);
+        } else {
+            desc.textContent = msg;
+        }
+    }
+    return true;
+}
+
 window.Pivot.exposeModule('workspaces.implementations', { openAppsWorkbench });
+window.Pivot.exposeModule('apps.handoff', { applyOfficialWritingHandoff, returnToChatSession });

@@ -227,7 +227,9 @@
             closeDialog();
         }
 
-        function showAiDialog(onAction) {
+        function showAiDialog(onAction, handoff = null) {
+            const sourceSessionId = String(handoff?.sourceSessionId || '').trim();
+            const prefill = [String(handoff?.prompt || '').trim(), String(handoff?.text || '').trim()].filter(Boolean).join('\n\n').slice(0, 12000);
             const aiHtml = `
 <div class="mm-modal-form mm-ai-modal">
     <div class="mm-modal-subtitle">输入核心主题或粘贴长文大纲，AI 模型将智能解析并构建思维导图层级结构</div>
@@ -261,6 +263,7 @@
     <div class="mm-modal-footer">
         <span class="mm-footer-hint">支持按 Ctrl + Enter 快捷生成</span>
         <div class="mm-footer-btns">
+            ${sourceSessionId ? '<button type="button" class="btn-secondary mm-modal-return" id="mindmap-handoff-return-btn">返回原对话</button>' : ''}
             <button type="button" class="btn-secondary mm-modal-cancel" data-mm-action="dialog-close">取消</button>
             <button type="button" class="btn-primary mm-modal-submit" data-mm-action="ai-generate">
                 <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2v4M12 18v4M4.93 4.93l2.83 2.83M16.24 16.24l2.83 2.83M2 12h4M18 12h4M4.93 19.07l2.83-2.83M16.24 7.76l2.83-2.83"/></svg>
@@ -273,6 +276,7 @@
             window.Pivot.moduleApi('apps.modelSelector').refresh?.('mindmaps', 'mindmap-ai-model');
             const promptInput = $('mindmap-ai-prompt');
             if (promptInput) {
+                if (prefill) promptInput.value = prefill;
                 promptInput.focus();
                 promptInput.addEventListener('keydown', e => {
                     if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
@@ -281,6 +285,13 @@
                     }
                 });
             }
+            if (prefill && $('mindmap-ai-status')) {
+                $('mindmap-ai-status').textContent = '已带入来自对话的内容，确认或补充后点击「生成预览」。';
+            }
+            $('mindmap-handoff-return-btn')?.addEventListener('click', () => {
+                closeDialog();
+                void window.Pivot?.moduleApi?.('apps.handoff')?.returnToChatSession?.(sourceSessionId);
+            });
         }
 
         async function generateAi() {

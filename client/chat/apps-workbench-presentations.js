@@ -847,6 +847,13 @@
         await refreshPresentationAiModelSelectors();
         if (showSequence !== state.showSequence) return;
         if (options?.presentationId) { await openPresentation(options.presentationId); return; }
+        if (options?.handoff) {
+            byId('presentation-library')?.classList.remove('hidden');
+            byId('presentation-editor')?.classList.add('hidden');
+            openCreateModal();
+            creation?.applyHandoff?.(options.handoff);
+            return;
+        }
         if (!state.active && !byId('presentation-editor')?.matches('.is-native-presentation,.is-delivered-preview')) {
             byId('presentation-library')?.classList.remove('hidden');
             byId('presentation-editor')?.classList.add('hidden');

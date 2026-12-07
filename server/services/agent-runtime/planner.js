@@ -183,7 +183,6 @@ function buildPlannerMessages(goal, toolList, observations, runMode = 'standard'
         ...(contextConfig?.taskWorkingState && typeof contextConfig.taskWorkingState === 'object'
             ? [{ role: 'system', content: buildWorkingStatePrompt(contextConfig.taskWorkingState, { coveredGoal: goal }) }]
             : []),
-        ...require('../agent-projects').projectMessages(contextConfig.projectContextPack?.project),
         ...chatHistoryMessages(contextConfig),
         ...longTermMemoryContextMessages(contextConfig),
         ...chatAgentContextMessages(contextConfig),
@@ -224,7 +223,6 @@ function buildFinalAnswerPrompt(goal, observations, options = {}, activeSummaryC
             role: 'system',
             content: renderPromptSections(sections)
         },
-        ...require('../agent-projects').projectMessages(finalContext.projectContextPack?.project),
         ...chatHistoryMessages(finalContext),
         ...longTermMemoryContextMessages(finalContext),
         ...chatAgentContextMessages(finalContext),

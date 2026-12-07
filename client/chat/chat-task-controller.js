@@ -396,14 +396,6 @@
         return entry;
     }
 
-    function attachHistorical(element, runId) {
-        const sessionId = String(currentSessionId || '');
-        if (cachedStates.get(String(runId))?.connection === 'forbidden') clearUnavailableAnswer(element);
-        setTimeout(() => {
-            if (element?.isConnected && sessionId === String(currentSessionId || '')) attach(element, runId, { sessionId, historical: true });
-        }, 0);
-    }
-
     async function loadOlder(entry) {
         const state = entry.state;
         const older = state.older;
@@ -495,6 +487,6 @@
         }
     });
     window.addEventListener('pagehide', closeSource);
-    window.Pivot.exposeModule('chat.tasks', { attach, attachHistorical, refresh, loadOlder, replaceRun, applyControlResult,
+    window.Pivot.exposeModule('chat.tasks', { attach, refresh, loadOlder, replaceRun, applyControlResult,
         renderEntry: render, detachAll, handleStreaming, subscribe });
 })();

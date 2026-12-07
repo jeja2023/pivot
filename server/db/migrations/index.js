@@ -207,7 +207,8 @@ const migrationModules = [
     require('./chat-task-active-operation-index'),
     require('./chat-document-job-binding'),
     require('./model-thinking-control-mode'),
-    require('./chat-auto-execution-default-off')
+    require('./chat-auto-execution-default-off'),
+    require('./agent-project-space-retirement')
 ];
 
 module.exports = migrationModules

@@ -63,7 +63,7 @@ const ENV_CONFIG_REGISTRY = Object.freeze({
     PIVOT_CHAT_AUTO_ROUTE_ENABLED: { group: '对话自适应路由', type: 'boolean', defaultValue: true, description: '是否启用对话的统一自适应路由总开关。关闭后保留原有 RAG 与 MCP 流程。' },
     PIVOT_CHAT_AUTO_RAG_ENABLED: { group: '对话自适应路由', type: 'boolean', defaultValue: true, description: '是否在问题明确要求或确实依赖受控资料时，自动检索并缩小知识库 Collection 范围；普通问答不会触发检索。' },
     PIVOT_CHAT_AUTO_TOOL_DISCOVERY_ENABLED: { group: '对话自适应路由', type: 'boolean', defaultValue: true, description: '是否在用户明确需要实时数据、本机文件、指定网页或外部操作时，自动发现受治理的 MCP 工具；普通回答不会触发授权。' },
-    PIVOT_CHAT_AUTO_EXECUTION_ENABLED: { group: '对话自适应路由', type: 'boolean', defaultValue: false, description: '是否开放聊天内通用任务入口（含普通对话自动转受控任务与任务草案）。默认关闭，普通对话始终直接回答且跳过任务意图模型；专用应用（/ppt、/mindmap、/ocr、/pdf、/official）与自动化工作台不受影响。' },
+    PIVOT_CHAT_AUTO_EXECUTION_ENABLED: { group: '对话自适应路由', type: 'boolean', defaultValue: false, description: '是否开放聊天内通用任务入口（含普通对话自动转受控任务与任务草案）。默认关闭，普通对话始终直接回答且跳过任务意图模型；独立专业应用与自动化工作台不受影响。' },
     PIVOT_CHAT_INTENT_MODE: { group: '对话自适应路由', type: 'enum', values: ['active', 'shadow', 'disabled'], defaultValue: 'active', description: '任务语义裁决模式。shadow 只记录建议；disabled 关闭语义调用和自动任务。' },
     PIVOT_CHAT_BACKGROUND_REVIEW_ENABLED: { group: '对话自适应路由', type: 'boolean', defaultValue: true, description: '是否允许独立审查组件核对已知只读适配器的任务范围。不能放行策略拒绝、强制人工、写入、发送或权限变更；失败时回到原审批边界。' },
     PIVOT_CHAT_INTENT_TIMEOUT_MS: { group: '对话自适应路由', type: 'integer', min: 1000, max: 120000, defaultValue: 30000, description: '统一语义判断的总超时，包含排队；失败后仅提供文本回答，不创建任务、不调用工具或检索，不伪称实际操作或文件已完成。明确问候保留快速路径，其他请求使用同一次语义判断。' },

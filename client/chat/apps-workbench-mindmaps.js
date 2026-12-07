@@ -788,6 +788,11 @@
         const body = $('apps-home-view').parentElement;
         for (const view of body.children) if (view.id.endsWith('-view')) view.classList.toggle('hidden', view.id !== 'mindmaps-view');
         $('apps-back-btn').classList.remove('hidden'); $('apps-workspace-title').textContent = '思维导图'; $('apps-workspace-desc').textContent = '编辑、保存与管理你的思维导图';
+        if (options.handoff) {
+            await library();
+            dialogs.showAiDialog(action, options.handoff);
+            return;
+        }
         const artifactId = options.artifactId || sessionStorage.getItem(`pivot_mindmap_active:${state.userId}`);
         if (artifactId) {
             try { await open(artifactId); }

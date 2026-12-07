@@ -100,17 +100,23 @@ function item(kind, id, data) {
 
 async function listAgentInbox(user, options = {}) {
     const limit = normalizeLimit(options.limit, 50);
+    const actionableOnly = options.actionableOnly === true;
+    const runStatuses = actionableOnly
+        ? ['waiting_approval', 'approval_required', 'awaiting_approval', 'awaiting_commit']
+        : ['running', 'queued', 'waiting_approval', 'approval_required', 'awaiting_approval', 'awaiting_commit', 'failed', 'error', 'completed_with_errors'];
+    const unreadClause = actionableOnly ? "AND status IS DISTINCT FROM 'read'" : '';
     const items = [];
     const [notifications, approvals, runs, proposals, events] = await Promise.all([
-        query(`SELECT * FROM agent_notifications WHERE user_id = ? AND (snoozed_until IS NULL OR snoozed_until <= ?) AND (muted_until IS NULL OR muted_until <= ?) ORDER BY created_at DESC, id DESC LIMIT ?`, [user.id, getBeijingTimestamp(), getBeijingTimestamp(), limit]),
+        query(`SELECT * FROM agent_notifications WHERE user_id = ? ${unreadClause} AND (snoozed_until IS NULL OR snoozed_until <= ?) AND (muted_until IS NULL OR muted_until <= ?) ORDER BY created_at DESC, id DESC LIMIT ?`, [user.id, getBeijingTimestamp(), getBeijingTimestamp(), limit]),
         query(`SELECT * FROM agent_approval_requests WHERE user_id = ? AND status IN ('pending', 'waiting') ORDER BY created_at ASC LIMIT ?`, [user.id, limit]),
-        query(`SELECT id, title, goal, status, error_message, metadata, created_at, updated_at FROM agent_runs WHERE user_id = ? AND deleted_at IS NULL AND status IN ('running', 'queued', 'waiting_approval', 'approval_required', 'awaiting_commit', 'failed', 'error', 'completed_with_errors') ORDER BY updated_at DESC LIMIT ?`, [user.id, limit]),
+        query(`SELECT id, title, goal, status, error_message, metadata, created_at, updated_at FROM agent_runs WHERE user_id = ? AND deleted_at IS NULL AND status = ANY(?::text[]) ORDER BY updated_at DESC LIMIT ?`, [user.id, runStatuses, limit]),
         query(`SELECT * FROM agent_evolution_proposals WHERE user_id = ? AND status IN ('draft', 'pending', 'pending_review', 'sandbox_validate', 'validation_failed', 'versioned_draft') ORDER BY updated_at DESC LIMIT ?`, [user.id, limit])
         // v0.1.163 之前，agent_notifications 会额外镜像为同内容的 inbox event。
         // 通知本身已是收件箱权威记录；保留旧镜像以便审计，但列表中必须排除，
         // 否则一次工作流完成会出现两条完全相同的“需要我处理”。
         ,query(`SELECT * FROM agent_inbox_events
                 WHERE user_id = ?
+                  ${unreadClause}
                   AND event_key NOT LIKE 'notification:%'
                   AND event_type NOT LIKE 'notification.%'
                   AND (snoozed_until IS NULL OR snoozed_until <= ?)
@@ -187,7 +193,9 @@ async function listAgentInbox(user, options = {}) {
     const type = String(options.type || '').trim();
     const deduped = dedupeInboxNotifications(items);
     const filtered = type ? deduped.filter(entry => entry.sourceType === type) : deduped;
-    filtered.sort((a, b) => String(b.updatedAt || b.createdAt || '').localeCompare(String(a.updatedAt || a.createdAt || '')));
+    const priority = entry => actionableOnly && (entry.sourceType === 'approval' || entry.sourceType === 'run');
+    filtered.sort((a, b) => Number(priority(b)) - Number(priority(a))
+        || String(b.updatedAt || b.createdAt || '').localeCompare(String(a.updatedAt || a.createdAt || '')));
     return {
         data: filtered.slice(0, limit),
         total: filtered.length,

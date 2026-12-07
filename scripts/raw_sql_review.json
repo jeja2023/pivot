@@ -6,6 +6,12 @@
   "verification": "npm run test:all",
   "entries": [
     {
+      "file": "server/repositories/agent-workflows.js",
+      "count": 12,
+      "rationale": "个人工作台只读取本人未删除且已发布的工作流摘要。发布版本与工作流共同校验，返回字段和数量均有边界，不读取流程节点或凭据。",
+      "verification": "tests/personal-workbench.test.js 覆盖发布状态、工作流归属和计划摘要隔离。"
+    },
+    {
       "file": "server/repositories/web-local-helper.js",
       "count": 16,
       "rationale": "独立助手配对使用短期一次性摘要、行锁和设备公钥证明；受限凭据仅以摘要持久化。浏览器绑定、账号版本、租户、在线租约和撤销均在执行入口复核；撤销原子关闭设备、授权和未完成任务。全部查询参数化，不接受客户端表名或路径。",
@@ -837,12 +843,6 @@
       "rationale": "文件扫描使用有界可回绕游标，游标只在目标仍活动、修订未变且 claim_token 相同条件下参数化推进；数据库水位线继续在创建幂等任务后提交。没有拼接请求输入为 SQL。 锁定所属运行与目标，投递和摘要同事务登记；有界查询待补发终态，按已存投递键恢复。",
       "verification": "tests/agent-execution-remediation.test.js 使用隔离 PostgreSQL 验证事务并发、暂停或断连恢复。",
       "reviewedAt": "2026-11-20"
-    },
-    {
-      "file": "server/repositories/agent-projects.js",
-      "count": 11,
-      "rationale": "个人项目仓储按当前user_id读取和写入；账号行锁串行化配额与修订，版本条件阻止旧写覆盖。项目任务/产物由既有context_config关联，读取后业务层复核来源及产物权限；里程碑任务需同项目、同账号且真实verified。参数均绑定，不新增共享权限。 个人数据导出与明确擦除复用同一账号边界；擦除在现有个人数据事务内执行。",
-      "verification": "tests/agent-projects.test.js 覆盖HTTP鉴权、跨账号、旧令牌、并发修订、归档、任务工厂快照和里程碑证据；tests/agent-projects-browser.test.js 覆盖桌面/移动与保存冲突。"
     },
     {
       "file": "server/repositories/agent-skill-resources.js",

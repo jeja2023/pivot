@@ -10,28 +10,54 @@
         ocr: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 3H5a2 2 0 0 0-2 2v2"/><path d="M17 3h2a2 2 0 0 1 2 2v2"/><path d="M21 17v2a2 2 0 0 1-2 2h-2"/><path d="M3 17v2a2 2 0 0 0 2 2h2"/><line x1="7" x2="17" y1="12" y2="12"/></svg>',
         'pdf-tools': '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><circle cx="12" cy="15" r="2"/></svg>',
         check: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>',
-        automation: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="3" width="6" height="6" rx="1.5"/><path d="M12 9v3"/><path d="M6 16v-2a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v2"/><rect x="3" y="16" width="6" height="6" rx="1.5"/><rect x="15" y="16" width="6" height="6" rx="1.5"/></svg>',
         sparkle: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m12 3-1.9 5.8a2 2 0 0 1-1.3 1.3L3 12l5.8 1.9a2 2 0 0 1 1.3 1.3L12 21l1.9-5.8a2 2 0 0 1 1.3-1.3L21 12l-5.8-1.9a2 2 0 0 1-1.3-1.3Z"/></svg>',
-        clock: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>',
-        calendar: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="18" height="18" x="3" y="4" rx="2" ry="2"/><line x1="16" x2="16" y1="2" y2="6"/><line x1="8" x2="8" y1="2" y2="6"/><line x1="3" x2="21" y1="10" y2="10"/></svg>',
         fileText: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" x2="8" y1="13" y2="13"/><line x1="16" x2="8" y1="17" y2="17"/></svg>',
         dataset: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/><path d="M3 12c0 1.66 4 3 9 3s9-1.34 9-3"/></svg>',
-        plus: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/><path d="M12 5v14"/></svg>',
         presentation: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="14" rx="2"/><path d="M8 21h8"/><path d="M12 18v3"/><path d="M7 14V10"/><path d="M11 14V7"/><path d="M15 14v-2"/></svg>',
         mindmap: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><circle cx="3" cy="6" r="2"/><circle cx="3" cy="18" r="2"/><circle cx="21" cy="6" r="2"/><circle cx="21" cy="18" r="2"/><path d="M5 6h4l3 6-3 6H5"/><path d="M19 6h-4l-3 6 3 6h4"/></svg>'
     };
 
     const shortcutCatalog = {
-        'official-writing': { label: '公文写作', hint: '起草、润色与规范排版', iconSvg: ICONS['official-writing'] },
         presentations: { label: 'PPT 制作', hint: 'AI 生成与结构化演示文稿', iconSvg: ICONS.presentation },
+        'official-writing': { label: '公文写作', hint: '起草、润色与规范排版', iconSvg: ICONS['official-writing'] },
         'data-analysis': { label: '数据分析', hint: '导入、透视与 AI 图表', iconSvg: ICONS['data-analysis'] },
-        regulations: { label: '法规查询', hint: '条文分级与制度检索', iconSvg: ICONS.regulations },
         ocr: { label: '文字识别', hint: '图片与扫描件高精提取', iconSvg: ICONS.ocr },
         'pdf-tools': { label: 'PDF 工具', hint: '快速拆合、重排与提取', iconSvg: ICONS['pdf-tools'] },
+        mindmaps: { label: '思维导图', hint: '梳理大纲、方案与结构化脑图', iconSvg: ICONS.mindmap },
+        regulations: { label: '法规查询', hint: '条文分级与制度检索', iconSvg: ICONS.regulations },
         workflows: { label: '工作流', hint: '编排可复用自动化', iconSvg: ICONS.workflows }
     };
 
-    const state = { dashboard: null, loading: false, requestId: 0 };
+    const ARTIFACT_TYPE_LABELS = {
+        presentation: 'PPT 演示文稿',
+        ppt_master: 'PPT 智能制作',
+        official_writing: '公文写作',
+        mindmap: '思维导图',
+        summary: '摘要文档',
+        report: '分析报告',
+        table: '数据表格',
+        document: '文档成果',
+        markdown: '文档成果',
+        code: '代码成果',
+        chart: '图表成果'
+    };
+
+    const defaultShortcuts = ['presentations', 'official-writing', 'data-analysis', 'ocr', 'pdf-tools', 'workflows'];
+    const state = { dashboard: null, loading: false, requestId: 0, recentFilter: 'all' };
+
+    function sanitizeWorkbenchText(value) {
+        let text = String(value || '');
+        if (!text) return '';
+        text = text.split(/\n---\s*\n【参考文档/)[0];
+        text = text.replace(/!\[([^\]]*)\]\(\/uploads\/[^)]+\)/g, (_, alt) => {
+            const cleanAlt = String(alt || '').trim();
+            return cleanAlt ? `（图片：${cleanAlt}）` : '（图片）';
+        });
+        text = text.replace(/\[(?:附件|文件)[:：]\s*([^\]]+)\]\(\/uploads\/[^)]+\)/g, (_, name) => `（${String(name || '').trim()}）`);
+        text = text.replace(/\[([^\]]+)\]\(\/uploads\/[^)]+\)/g, (_, name) => `（${String(name || '').trim()}）`);
+        text = text.replace(/\/uploads\/[^\s)\]]+/g, '');
+        return text.replace(/\s+/g, ' ').replace(/\s+（/g, '（').trim();
+    }
 
     function formatRelativeTime(value) {
         const time = new Date(value || '').getTime();
@@ -47,9 +73,9 @@
 
     function formatScheduledTime(value) {
         const time = new Date(value || '').getTime();
-        if (!Number.isFinite(time)) return '等待安排';
+        if (!Number.isFinite(time)) return '时间待定';
         const minutes = Math.round((time - Date.now()) / 60000);
-        if (minutes <= 0) return '即将运行';
+        if (minutes <= 0) return '已到计划时间';
         if (minutes < 60) return `${minutes} 分钟后`;
         const hours = Math.floor(minutes / 60);
         if (hours < 24) return `${hours} 小时后`;
@@ -109,18 +135,21 @@
         return node;
     }
 
-    function renderAttention(items = []) {
+    function renderAttention(items = [], unavailable = false) {
         const container = document.getElementById('personal-attention-list');
         if (!container) return;
         clear(container);
 
         const list = Array.isArray(items) ? items : [];
+        const countBadge = document.getElementById('personal-attention-count');
+        if (countBadge) {
+            countBadge.textContent = list.length ? String(list.length) : '';
+            countBadge.classList.toggle('hidden', list.length === 0);
+        }
         if (!list.length) {
-            return container.appendChild(createEmpty('暂时没有需要处理的事项，所有任务已就绪。', {
-                iconSvg: ICONS.check,
-                actionText: '查看待办中心',
-                onAction: () => window.Pivot.moduleApi('workspaces.navigation').openAgentWorkbench?.({ tab: 'inbox', subview: 'inbox' })
-            }));
+            return container.appendChild(createEmpty(unavailable ? '待办暂时无法读取。' : '暂无待办，所有事项均已处理完毕。', unavailable
+                ? { actionText: '重试', onAction: () => loadPersonalWorkbench() }
+                : { iconSvg: ICONS.check }));
         }
 
         list.forEach(item => {
@@ -139,9 +168,9 @@
 
             const copy = document.createElement('span');
             copy.className = 'personal-row-copy';
-            appendText(copy, 'strong', 'personal-row-title', item.title || '待处理事项');
+            appendText(copy, 'strong', 'personal-row-title', sanitizeWorkbenchText(item.title) || '待处理事项');
 
-            let bodyText = String(item.body || '').trim();
+            let bodyText = sanitizeWorkbenchText(item.body);
             bodyText = bodyText.replace(/任务状态：\s*([a-zA-Z_]+)/g, (match, s) => {
                 const statusLabel = window.Pivot?.moduleApi?.('agent.runUtils')?.statusLabel?.(s);
                 return statusLabel ? `任务状态：${statusLabel}` : match;
@@ -177,46 +206,97 @@
         });
     }
 
-    function renderGoals(goals = []) {
-        const container = document.getElementById('personal-goals-list');
+    function renderAutomation({ workflows = [], plans = [], recentRuns = [] } = {}) {
+        const container = document.getElementById('personal-automation-list');
         if (!container) return;
         clear(container);
 
-        const list = Array.isArray(goals) ? goals : [];
-        if (!list.length) {
-            return container.appendChild(createEmpty('还没有运行中的持续自动化目标，可先编排工作流或新建持续目标。', {
-                iconSvg: ICONS.clock,
-                actionText: '前往工作流',
-                onAction: () => window.Pivot.moduleApi('workspaces.navigation').openAgentDagWorkbench?.({ tab: 'workflows' })
-            }));
+        const groups = [
+            {
+                title: '即将运行的计划', items: plans, empty: '暂无待执行计划。', action: 'open-schedules',
+                description: item => formatScheduledTime(item.nextRunAt)
+            },
+            {
+                title: '我发布的工作流', items: workflows, empty: '暂无已发布工作流。', action: 'open-workflow',
+                description: item => `已发布版本 ${item.version}`
+            }
+        ];
+        for (const group of groups) {
+            const section = document.createElement('section');
+            section.className = 'personal-automation-group';
+            const heading = document.createElement('header');
+            heading.className = 'personal-automation-heading';
+            appendText(heading, 'h4', '', group.title);
+            if (group.action === 'open-schedules') {
+                const button = appendText(heading, 'button', 'btn-secondary personal-card-link', '计划任务');
+                button.type = 'button';
+                button.dataset.personalAction = group.action;
+            }
+            section.appendChild(heading);
+            if (!group.items?.length) appendText(section, 'p', 'personal-automation-empty', group.items ? group.empty : '暂时无法读取。');
+            for (const item of group.items || []) {
+                const row = document.createElement('div');
+                row.className = 'personal-automation-row';
+                const button = document.createElement('button');
+                button.type = 'button';
+                button.className = 'personal-row';
+                button.dataset.personalAction = group.action;
+                button.dataset.personalAutomationId = item.id;
+                appendText(button, 'strong', 'personal-row-title', item.name);
+                appendText(button, 'span', 'personal-row-meta', group.description(item));
+                row.appendChild(button);
+                if (item.lastRunId) {
+                    const lastRun = appendText(row, 'button', 'btn-secondary personal-card-link', `上次：${item.lastRunStatus}`);
+                    lastRun.type = 'button';
+                    lastRun.dataset.personalRecentId = item.lastRunId;
+                    lastRun.dataset.personalRecentKind = 'run';
+                    lastRun.setAttribute('aria-label', `查看${item.name}上次运行：${item.lastRunStatus}`);
+                }
+                section.appendChild(row);
+            }
+            container.appendChild(section);
         }
 
-        list.forEach((goal, index) => {
-            const row = document.createElement('button');
-            row.type = 'button';
-            row.className = 'personal-row personal-goal-row';
-            row.dataset.personalAction = 'open-goals';
+        if (Array.isArray(recentRuns) && recentRuns.length) {
+            const runSection = document.createElement('section');
+            runSection.className = 'personal-automation-group';
+            const runHeading = document.createElement('header');
+            runHeading.className = 'personal-automation-heading';
+            appendText(runHeading, 'h4', '', '最近运行记录');
+            const runsLink = appendText(runHeading, 'button', 'btn-secondary personal-card-link', '运行记录');
+            runsLink.type = 'button';
+            runsLink.dataset.personalAction = 'open-runs';
+            runSection.appendChild(runHeading);
+            for (const run of recentRuns.slice(0, 3)) {
+                const button = document.createElement('button');
+                button.type = 'button';
+                button.className = 'personal-row personal-automation-run-row';
+                button.dataset.personalRecentId = run.id;
+                button.dataset.personalRecentKind = 'run';
+                const copy = document.createElement('span');
+                copy.className = 'personal-row-copy';
+                appendText(copy, 'strong', 'personal-row-title', sanitizeWorkbenchText(run.title) || '未命名运行');
+                appendText(copy, 'span', 'personal-row-meta', `${run.kind || '运行'} · ${formatRelativeTime(run.updatedAt)}`);
+                const tone = ['failed', 'error'].includes(String(run.status || '')) ? 'personal-pill-danger'
+                    : ['waiting_approval', 'approval_required', 'awaiting_commit', 'running', 'queued'].includes(String(run.status || '')) ? 'personal-pill-warning'
+                        : 'personal-pill-success';
+                const pill = appendText(button, 'span', `personal-pill-badge ${tone}`, run.statusText || '已完成');
+                button.prepend(copy);
+                pill.setAttribute('aria-label', pill.textContent);
+                runSection.appendChild(button);
+            }
+            container.appendChild(runSection);
+        }
 
-            const iconBox = document.createElement('span');
-            const boxClass = goal.iconBoxClass || (index % 3 === 0 ? 'icon-box-purple' : index % 3 === 1 ? 'icon-box-green' : 'icon-box-blue');
-            iconBox.className = `personal-row-icon-box ${boxClass}`;
-            PivotSafeHtml.setHtml(iconBox, goal.iconSvg || ICONS.clock);
-            iconBox.setAttribute('aria-hidden', 'true');
-
-            const copy = document.createElement('span');
-            copy.className = 'personal-row-copy';
-            appendText(copy, 'strong', 'personal-row-title', goal.title || goal.goal || '未命名自动目标');
-
-            const metaText = goal.meta || (goal.nextRunAt ? `下次运行：${formatScheduledTime(goal.nextRunAt)}` : (goal.status === 'active' ? '持续运行中' : '等待事件触发'));
-            appendText(copy, 'span', 'personal-row-meta', metaText);
-
-            const statusText = goal.statusText || (goal.status === 'active' ? '运行中' : goal.status === 'completed' ? '已完成' : '已暂停');
-            const statusClass = goal.statusClass || (statusText === '运行中' ? 'status-active' : 'status-done');
-            appendText(row, 'span', `personal-status-text ${statusClass}`, statusText);
-
-            row.prepend(iconBox, copy);
-            container.appendChild(row);
-        });
+        const footer = document.createElement('div');
+        footer.className = 'personal-automation-footer';
+        const newWorkflowBtn = appendText(footer, 'button', 'btn-secondary personal-automation-action', '管理工作流');
+        newWorkflowBtn.type = 'button';
+        newWorkflowBtn.dataset.personalAction = 'open-automation';
+        const runsBtn = appendText(footer, 'button', 'btn-secondary personal-automation-action', '运行记录');
+        runsBtn.type = 'button';
+        runsBtn.dataset.personalAction = 'open-runs';
+        container.appendChild(footer);
     }
 
     function openAssistantSection(section = 'profile') {
@@ -251,7 +331,7 @@
                 action: 'open-assistant-learning',
                 title: `我的经验：${Number(assistant.experiences || 0)} 项已验证`,
                 meta: Number(assistant.pendingExperiences || 0) ? `${Number(assistant.pendingExperiences)} 项待确认改进` : (assistant.autoLearning ? '完成重复任务后会在低风险范围内沉淀经验' : '自动学习已暂停，可随时恢复'),
-                icon: ICONS.automation,
+                icon: ICONS.workflows,
                 status: Number(assistant.pendingExperiences || 0) ? '待确认' : '查看经验',
                 statusClass: Number(assistant.pendingExperiences || 0) ? 'status-warning' : 'status-active'
             }
@@ -275,17 +355,37 @@
         });
     }
 
+    function syncRecentFilterTabs() {
+        document.querySelectorAll('[data-personal-recent-filter]').forEach(tab => {
+            const active = tab.dataset.personalRecentFilter === state.recentFilter;
+            tab.classList.toggle('is-active', active);
+            tab.setAttribute('aria-selected', active ? 'true' : 'false');
+        });
+    }
+
     function renderRecentWork(items = []) {
         const container = document.getElementById('personal-recent-list');
         if (!container) return;
         clear(container);
+        syncRecentFilterTabs();
 
-        const list = (Array.isArray(items) ? items : []).slice(0, 5);
+        const allItems = Array.isArray(items) ? items : [];
+        const filtered = state.recentFilter === 'session'
+            ? allItems.filter(item => (item.kind || 'session') === 'session')
+            : state.recentFilter === 'artifact'
+                ? allItems.filter(item => ['artifact', 'presentation'].includes(item.kind || ''))
+                : allItems;
+        const list = filtered.slice(0, 5);
         if (!list.length) {
-            return container.appendChild(createEmpty('还没有可继续的工作。发起一次对话或运行任务即可在这里看到它。', {
-                iconSvg: ICONS.chat,
-                actionText: '发起新对话',
-                onAction: () => openShortcut('chat')
+            const emptyMsg = state.recentFilter === 'session'
+                ? '暂无最近对话记录。'
+                : state.recentFilter === 'artifact'
+                    ? '暂无最近应用文稿，前往应用中心新建一份即可在此续接。'
+                    : '还没有可继续的工作。发起一次对话或打开专业应用即可在这里看到它。';
+            return container.appendChild(createEmpty(emptyMsg, {
+                iconSvg: state.recentFilter === 'artifact' ? ICONS.fileText : ICONS.chat,
+                actionText: state.recentFilter === 'artifact' ? '打开应用中心' : '发起新对话',
+                onAction: () => openShortcut(state.recentFilter === 'artifact' ? 'apps' : 'chat')
             }));
         }
 
@@ -294,7 +394,7 @@
             row.type = 'button';
             row.className = 'personal-row personal-recent-row';
             const kind = item.kind || 'session';
-            const artifactType = item.artifactType || (kind === 'presentation' ? 'presentation' : '');
+            const artifactType = String(item.artifactType || (kind === 'presentation' ? 'presentation' : ''));
             const targetId = item.targetId || item.id || '';
             row.dataset.personalRecentKind = kind;
             row.dataset.personalRecentId = targetId;
@@ -304,7 +404,7 @@
             if (item.documentId) row.dataset.personalRecentDocumentId = item.documentId;
 
             const iconBox = document.createElement('span');
-            const isPpt = kind === 'presentation' || artifactType === 'presentation';
+            const isPpt = kind === 'presentation' || artifactType === 'presentation' || artifactType === 'ppt_master';
             const isDoc = artifactType === 'official_writing';
             const isMindmap = artifactType === 'mindmap';
             const boxClass = item.iconBoxClass || (isPpt ? 'icon-box-blue' : isMindmap ? 'icon-box-purple' : kind === 'artifact' ? (isDoc ? 'icon-box-blue' : 'icon-box-purple') : kind === 'session' ? 'icon-box-green' : 'icon-box-amber');
@@ -315,8 +415,12 @@
 
             const copy = document.createElement('span');
             copy.className = 'personal-row-copy';
-            appendText(copy, 'strong', 'personal-row-title', item.title || (isPpt ? '未命名演示文稿' : (isDoc ? '未命名公文' : (isMindmap ? '未命名思维导图' : '未命名工作'))));
-            let metaText = String(item.meta || (isPpt ? '演示文稿' : (isDoc ? '公文' : (isMindmap ? '思维导图' : '最近更新'))));
+            const fallbackTitle = isPpt ? '未命名演示文稿' : (isDoc ? '未命名公文' : (isMindmap ? '未命名思维导图' : '未命名工作'));
+            appendText(copy, 'strong', 'personal-row-title', sanitizeWorkbenchText(item.title) || fallbackTitle);
+            let metaText = String(item.meta || ARTIFACT_TYPE_LABELS[artifactType] || (isPpt ? 'PPT 演示文稿' : (isDoc ? '公文写作' : (isMindmap ? '思维导图' : '最近更新'))));
+            if (Object.hasOwn(ARTIFACT_TYPE_LABELS, metaText.trim().toLowerCase())) {
+                metaText = ARTIFACT_TYPE_LABELS[metaText.trim().toLowerCase()];
+            }
             metaText = metaText.replace(/任务状态：\s*([a-zA-Z_]+)/g, (match, s) => {
                 const statusLabel = window.Pivot?.moduleApi?.('agent.runUtils')?.statusLabel?.(s);
                 return statusLabel ? `任务状态：${statusLabel}` : match;
@@ -337,8 +441,9 @@
         if (!container) return;
         clear(container);
 
-        const activeShortcuts = shortcuts.length ? shortcuts : ['official-writing', 'data-analysis', 'regulations', 'ocr', 'pdf-tools'];
+        const activeShortcuts = shortcuts.length ? shortcuts : defaultShortcuts;
         const validShortcuts = activeShortcuts.filter(key => shortcutCatalog[key]).slice(0, 6);
+        container.style.setProperty('--shortcut-cols', String(Math.max(1, Math.min(validShortcuts.length || 1, 6))));
 
         validShortcuts.forEach(key => {
             const shortcut = shortcutCatalog[key];
@@ -364,30 +469,6 @@
             container.appendChild(button);
         });
 
-        // 选中的入口不足 6 个时在末尾展示“+ 增加入口”卡片；满 6 个时填满 6 宫格，由标题右侧“自定义”按钮调起设置
-        if (validShortcuts.length < 6) {
-            const addBtn = document.createElement('button');
-            addBtn.type = 'button';
-            addBtn.className = 'btn-secondary personal-shortcut personal-shortcut-add';
-            addBtn.dataset.personalAction = 'edit-shortcuts';
-            addBtn.setAttribute('aria-label', '增加入口');
-
-            // 加号图标容器
-            const addIcon = document.createElement('span');
-            addIcon.className = 'personal-shortcut-icon personal-shortcut-icon-add';
-            PivotSafeHtml.setHtml(addIcon, ICONS.plus);
-            addIcon.setAttribute('aria-hidden', 'true');
-            addBtn.appendChild(addIcon);
-
-            // 底部：入口标题与提示
-            const info = document.createElement('div');
-            info.className = 'personal-shortcut-info';
-            appendText(info, 'strong', 'personal-shortcut-title', '增加入口');
-            appendText(info, 'span', 'personal-shortcut-hint', '自定义常用入口');
-            addBtn.appendChild(info);
-
-            container.appendChild(addBtn);
-        }
     }
 
     function renderDashboard(dashboard = {}) {
@@ -398,9 +479,6 @@
         const greeting = hour < 12 ? '上午好' : hour < 18 ? '下午好' : '晚上好';
         const initial = String(userName).trim().slice(0, 1) || '我';
 
-        const greetingEl = document.getElementById('personal-workbench-greeting');
-        if (greetingEl) greetingEl.textContent = '直接开始普通对话，或按需使用专业应用与工作流。';
-
         const heroTitle = document.getElementById('personal-hero-title');
         if (heroTitle) heroTitle.textContent = `${greeting}，${userName}。今天想先处理什么？`;
 
@@ -410,8 +488,8 @@
         const railUserInitial = document.getElementById('personal-rail-user-initial');
         if (railUserInitial) railUserInitial.textContent = initial;
 
-        renderAttention(dashboard.inbox);
-        renderGoals(dashboard.goals);
+        renderAttention(dashboard.inbox, dashboard.inboxUnavailable);
+        renderAutomation(dashboard.automation);
         renderAssistant(dashboard.assistant);
         renderRecentWork(dashboard.recentWork);
         renderShortcuts(dashboard.shortcuts);
@@ -419,24 +497,48 @@
 
     async function loadPersonalWorkbench({ silent = false } = {}) {
         const stateNode = document.getElementById('personal-workbench-state');
-        if (state.loading) return;
+        const userId = getCurrentUser()?.id;
+        if (!userId || state.loading) return;
         const requestId = ++state.requestId;
+        const isCurrent = () => requestId === state.requestId && getCurrentUser()?.id === userId;
         state.loading = true;
         if (stateNode && !silent) stateNode.textContent = '正在加载个人工作台…';
         try {
             const response = await apiFetch(`${API_BASE}/user/workbench-summary`);
             const data = await response.json().catch(() => ({}));
             if (!response.ok) throw new Error(data.error || '个人工作台数据加载失败');
-            if (requestId !== state.requestId) return;
+            if (!isCurrent()) return;
             renderDashboard(data.dashboard || {});
             if (stateNode) stateNode.textContent = '';
         } catch (error) {
-            if (requestId !== state.requestId) return;
+            if (!isCurrent()) return;
             if (stateNode) stateNode.textContent = error.message || '个人工作台暂时无法加载';
             if (!silent) window.Pivot.legacy.showToast?.(error.message || '个人工作台暂时无法加载', 'error');
         } finally {
             if (requestId === state.requestId) state.loading = false;
         }
+    }
+
+    function resetPersonalWorkbench() {
+        state.requestId++;
+        state.dashboard = null;
+        state.loading = false;
+        state.recentFilter = 'all';
+        syncRecentFilterTabs();
+        closeShortcutEditor({ restoreFocus: false });
+        closeUserProfileModal();
+        for (const id of ['personal-attention-list', 'personal-automation-list', 'personal-recent-list',
+            'personal-shortcuts-list', 'personal-assistant-list', 'personal-workbench-state']) {
+            clear(document.getElementById(id));
+        }
+        const countBadge = document.getElementById('personal-attention-count');
+        if (countBadge) { countBadge.textContent = ''; countBadge.classList.add('hidden'); }
+        const input = document.getElementById('personal-quick-task');
+        if (input) input.value = '';
+        const title = document.getElementById('personal-hero-title');
+        if (title) title.textContent = '今天想先处理什么？';
+        const avatar = document.getElementById('personal-rail-user-initial');
+        if (avatar) avatar.textContent = '我';
     }
 
     async function openPersonalWorkbench() {
@@ -454,45 +556,35 @@
         if (key === 'automation') return window.Pivot.moduleApi('workspaces.navigation').openAgentDagWorkbench?.({ tab: 'workflows' });
         if (key === 'tasks') return window.Pivot.moduleApi('workspaces.navigation').openAgentWorkbench?.({ tab: 'tasks' });
         if (key === 'apps') return window.Pivot.moduleApi('workspaces.navigation').openAppsWorkbench?.({ home: true });
-        if (key === 'presentations') return window.Pivot.moduleApi('workspaces.navigation').openAppsWorkbench?.({ app: 'presentations' });
         if (key === 'official-writing') return window.Pivot.moduleApi('workspaces.navigation').openAppsWorkbench?.({ app: 'official-writing' });
         if (key === 'knowledge') return window.Pivot.moduleApi('workspaces.navigation').openKnowledgeWorkbench?.();
         if (key === 'workflows') return window.Pivot.moduleApi('workspaces.navigation').openAgentDagWorkbench?.({ tab: 'workflows' });
-        await window.Pivot.moduleApi('workspaces.navigation').openAppsWorkbench?.();
-        const appId = key === 'official-writing' ? 'official-writing' : key;
-        document.querySelector(`[data-app-id="${appId}"]`)?.click();
+        if (Object.hasOwn(shortcutCatalog, key)) return window.Pivot.moduleApi('workspaces.navigation').openAppsWorkbench?.({ app: key });
     }
 
-    async function openQuickTask(mode) {
+    async function startConversation() {
         const input = document.getElementById('personal-quick-task');
         const goal = String(input?.value || '').trim();
-        if (!goal) {
-            window.Pivot.legacy.showToast?.('先输入想处理的事情。', 'warning');
-            return;
-        }
-        if (mode === 'agent') {
-            await window.Pivot.moduleApi('workspaces.navigation').openAgentWorkbench?.({ tab: 'tasks', create: true });
-            const target = document.getElementById('agent-goal-input') || document.getElementById('agent-task-goal');
-            if (target) {
-                target.value = goal;
-                target.focus?.();
-                target.dispatchEvent(new Event('input', { bubbles: true }));
-            }
-            return;
-        }
         await openShortcut('chat');
-        if (input) input.value = '';
-        const target = document.getElementById('user-input') || document.getElementById('message-input') || document.getElementById('chat-input');
-        if (target) { target.value = goal; target.focus(); target.dispatchEvent(new Event('input', { bubbles: true })); }
+        const target = document.getElementById('user-input');
+        if (!target) return;
+        if (goal) {
+            target.value = goal;
+            target.dispatchEvent(new Event('input', { bubbles: true }));
+            if (input) input.value = '';
+        }
+        target.focus();
     }
 
     function openShortcutEditor() {
         const modal = document.getElementById('personal-shortcuts-modal');
         const options = document.getElementById('personal-shortcuts-options');
         if (!modal || !options) return;
-        const selected = new Set(state.dashboard?.shortcuts || ['official-writing', 'data-analysis', 'regulations', 'ocr', 'pdf-tools']);
+        const selected = new Set(state.dashboard?.shortcuts || defaultShortcuts);
         clear(options);
-        Object.entries(shortcutCatalog).forEach(([key, shortcut]) => {
+        for (const key of new Set([...selected, ...Object.keys(shortcutCatalog)])) {
+            const shortcut = shortcutCatalog[key];
+            if (!shortcut) continue;
             const option = document.createElement('label');
             option.className = 'personal-shortcuts-option';
             const checkbox = document.createElement('input');
@@ -504,12 +596,16 @@
             appendText(copy, 'small', 'personal-shortcuts-option-hint', shortcut.hint);
             option.append(checkbox, copy);
             options.appendChild(option);
-        });
+        }
         modal.classList.remove('hidden');
+        options.querySelector('input')?.focus();
     }
 
-    function closeShortcutEditor() {
-        document.getElementById('personal-shortcuts-modal')?.classList.add('hidden');
+    function closeShortcutEditor({ restoreFocus = true } = {}) {
+        const modal = document.getElementById('personal-shortcuts-modal');
+        if (!modal || modal.classList.contains('hidden')) return;
+        modal.classList.add('hidden');
+        if (restoreFocus) document.querySelector('[data-personal-action="edit-shortcuts"]')?.focus();
     }
 
     async function saveShortcuts() {
@@ -518,15 +614,23 @@
             window.Pivot.legacy.showToast?.('请至少保留一个常用入口', 'warning');
             return;
         }
+        if (shortcuts.length > 6) {
+            window.Pivot.legacy.showToast?.('最多可保留 6 个常用入口。', 'warning');
+            return;
+        }
+        const userId = getCurrentUser()?.id;
+        const originalOrder = state.dashboard?.shortcuts || defaultShortcuts;
+        const ordered = [...new Set([...originalOrder.filter(key => shortcuts.includes(key)), ...shortcuts])];
         const response = await apiFetch(`${API_BASE}/agents/workbench/shortcuts`, {
             method: 'PUT',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ shortcuts })
+            body: JSON.stringify({ shortcuts: ordered })
         });
         const data = await response.json().catch(() => ({}));
+        if (getCurrentUser()?.id !== userId) return;
         if (!response.ok) throw new Error(data.error || '常用入口保存失败');
         state.dashboard = state.dashboard || {};
-        state.dashboard.shortcuts = data.shortcuts || shortcuts;
+        state.dashboard.shortcuts = data.shortcuts || ordered;
         renderShortcuts(state.dashboard.shortcuts);
         closeShortcutEditor();
         window.Pivot.legacy.showToast?.('常用入口已保存');
@@ -641,12 +745,7 @@
             return window.Pivot.moduleApi('workspaces.navigation').openAppsWorkbench?.({ app: 'mindmaps', artifactId });
         }
         if (runId || (kind === 'run' && id)) {
-            const effectiveRunId = runId || id;
-            const openAgentRun = window.Pivot?.legacy?.openAgentRun || (typeof globalThis['openAgentRun'] === 'function' ? globalThis['openAgentRun'] : null);
-            if (effectiveRunId && typeof openAgentRun === 'function') {
-                return openAgentRun(effectiveRunId, { returnTab: 'workbench', returnSubview: 'tasks', returnLabel: '个人工作台' });
-            }
-            return window.Pivot.moduleApi('workspaces.navigation').openAgentWorkbench?.({ tab: 'tasks', query: effectiveRunId });
+            return window.Pivot.moduleApi('agent.detailLoader')?.openFromChat?.(runId || id);
         }
         if (kind === 'artifact') {
             const artifactId = targetId || id;
@@ -661,28 +760,31 @@
         return window.Pivot.moduleApi('workspaces.navigation').showMainWorkspace?.('chat');
     }
 
-    function markAttentionItemRead(rowEl, sourceType, sourceId) {
+    async function markAttentionItemRead(rowEl, sourceType, sourceId) {
+        const userId = getCurrentUser()?.id;
         const isNotification = sourceType === 'notification';
         const url = isNotification
             ? `${API_BASE}/agents/inbox/notification/${encodeURIComponent(sourceId)}/read`
             : `${API_BASE}/agents/inbox/${encodeURIComponent(sourceType)}/${encodeURIComponent(sourceId)}/read`;
-        apiFetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }).catch(() => {});
-
-        if (rowEl && rowEl.parentElement) {
-            const parent = rowEl.parentElement;
-            rowEl.remove();
-            if (!parent.children.length) {
-                parent.appendChild(createEmpty('暂时没有需要处理的事项，所有任务已就绪。', {
-                    iconSvg: ICONS.check,
-                    actionText: '查看待办中心',
-                    onAction: () => window.Pivot.moduleApi('workspaces.navigation').openAgentWorkbench?.({ tab: 'inbox', subview: 'inbox' })
-                }));
+        rowEl.dataset.personalUnread = '0';
+        try {
+            const response = await apiFetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+            if (!response.ok) throw new Error('待办标记已读失败，请重试。');
+            if (getCurrentUser()?.id === userId && state.dashboard) {
+                state.dashboard.inbox = state.dashboard.inbox.filter(item =>
+                    item.sourceType !== sourceType || String(item.sourceId || item.id) !== sourceId);
+                renderAttention(state.dashboard.inbox, state.dashboard.inboxUnavailable);
             }
+        } catch (error) {
+            if (getCurrentUser()?.id !== userId) return;
+            rowEl.dataset.personalUnread = '1';
+            window.Pivot.legacy.showToast?.(error.message || '待办标记已读失败，请重试。', 'warning');
         }
     }
 
     document.addEventListener('click', async event => {
-        const action = event.target.closest('[data-personal-action]')?.dataset.personalAction;
+        const actionButton = event.target.closest('[data-personal-action]');
+        const action = actionButton?.dataset.personalAction;
         if (action) {
             if (action === 'refresh') return loadPersonalWorkbench();
             if (action === 'open-chat') {
@@ -703,12 +805,18 @@
                 if (searchApi?.open) return searchApi.open('', { scope: 'global' });
                 return document.getElementById('session-search-open')?.click();
             }
-            if (action === 'open-apps') return window.Pivot.moduleApi('workspaces.navigation').openAppsWorkbench?.({ home: true });
+            if (action === 'open-apps' || action === 'open-app-catalog') return openShortcut('apps');
             if (action === 'open-automation') {
                 return window.Pivot.moduleApi('workspaces.navigation').openAgentDagWorkbench?.({ tab: 'workflows' });
             }
-            if (action === 'open-goals') {
-                return window.Pivot.moduleApi('workspaces.navigation').openAgentWorkbench?.({ tab: 'goals', subview: 'goals' });
+            if (action === 'open-runs') {
+                return window.Pivot.moduleApi('workspaces.navigation').openAgentDagWorkbench?.({ tab: 'tasks' });
+            }
+            if (action === 'open-schedules') {
+                return window.Pivot.moduleApi('workspaces.navigation').openAgentDagWorkbench?.({ tab: 'schedules', scheduleId: actionButton.dataset.personalAutomationId });
+            }
+            if (action === 'open-workflow') {
+                return window.Pivot.moduleApi('workspaces.navigation').openAgentDagWorkbench?.({ workflowId: actionButton.dataset.personalAutomationId });
             }
             if (action === 'open-assistant-profile') return openAssistantSection('profile');
             if (action === 'open-assistant-memory') return openAssistantSection('memory');
@@ -731,12 +839,13 @@
             if (action === 'open-inbox') {
                 return window.Pivot.moduleApi('workspaces.navigation').openAgentWorkbench?.({ tab: 'inbox', subview: 'inbox' });
             }
-            if (action === 'open-history') {
-                window.Pivot.legacy.setChatSidebarDrawerOpen?.(true);
-                window.Pivot.moduleApi?.('chat.sessions')?.clearActiveChatSession?.();
-                return window.Pivot.moduleApi('workspaces.navigation').showMainWorkspace?.('chat');
-            }
             if (action === 'edit-shortcuts') return openShortcutEditor();
+        }
+        const recentFilter = event.target.closest('[data-personal-recent-filter]')?.dataset.personalRecentFilter;
+        if (recentFilter) {
+            state.recentFilter = recentFilter;
+            renderRecentWork(state.dashboard?.recentWork);
+            return;
         }
         const shortcut = event.target.closest('[data-personal-shortcut]')?.dataset.personalShortcut;
         if (shortcut) await openShortcut(shortcut);
@@ -754,15 +863,11 @@
             const sourceId = attention.dataset.personalItemId;
             const isUnread = attention.dataset.personalUnread === '1';
 
-            if (isUnread && sourceType && sourceId) {
-                attention.dataset.personalUnread = '0';
-                markAttentionItemRead(attention, sourceType, sourceId);
+            if (isUnread && sourceId && ['notification', 'event'].includes(sourceType)) {
+                void markAttentionItemRead(attention, sourceType, sourceId);
             }
 
-            const openAgentRun = window.Pivot?.legacy?.openAgentRun || (typeof globalThis['openAgentRun'] === 'function' ? globalThis['openAgentRun'] : null);
-            if (runId && typeof openAgentRun === 'function') {
-                return openAgentRun(runId, { returnTab: 'workbench', returnSubview: 'inbox', returnLabel: '待办中心' });
-            }
+            if (runId) return window.Pivot.moduleApi('agent.detailLoader')?.openFromChat?.(runId);
             if (sourceType === 'approval' || sourceType === 'evolution') {
                 return window.Pivot.moduleApi('workspaces.navigation').openAgentWorkbench?.({ tab: 'inbox', subview: sourceType === 'approval' ? 'approvals' : 'proposals' });
             }
@@ -773,7 +878,7 @@
     document.addEventListener('submit', event => {
         if (event.target?.id !== 'personal-quick-task-form') return;
         event.preventDefault();
-        openQuickTask('chat').catch(error => window.Pivot.legacy.showToast?.(error.message || '打开对话失败', 'error'));
+        startConversation().catch(error => window.Pivot.legacy.showToast?.(error.message || '打开对话失败', 'error'));
     });
 
     document.getElementById('personal-shortcuts-modal')?.addEventListener('click', event => {
@@ -804,6 +909,6 @@
         saveShortcuts().catch(error => window.Pivot.legacy.showToast?.(error.message || '常用入口保存失败', 'error'));
     });
     renderSearchShortcutLabel();
-    window.Pivot?.exposeModule?.('workspaces.personal', { loadPersonalWorkbench });
+    window.Pivot?.exposeModule?.('workspaces.personal', { loadPersonalWorkbench, reset: resetPersonalWorkbench });
     window.Pivot?.exposeModule?.('workspaces.implementations', { openPersonalWorkbench });
 })();

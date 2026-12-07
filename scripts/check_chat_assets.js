@@ -92,7 +92,10 @@ if (describesRemovedTaskWorkspace(manualMarkdown)) {
     fail('使用帮助.md must not describe the removed task-run workspace');
 }
 const manualNavSection = /### 1\.2 认识左侧导航([\s\S]*?)(?=\n### 1\.3)/.exec(manualMarkdown)?.[1] || '';
-const expectedSidebarLabels = ['**搜索**', '**应用**', '**自动化**', '**知识库**', '**工具库**', '**项目**', '**设置**'];
+const expectedSidebarLabels = ['**搜索**', '**应用**', '**自动化**', '**知识库**', '**工具库**', '**设置**'];
+if (manualNavSection.includes('**项目**')) {
+    fail('使用帮助.md must not list the removed project navigation item');
+}
 let lastSidebarLabelIndex = -1;
 expectedSidebarLabels.forEach(label => {
     const index = manualNavSection.indexOf(label);

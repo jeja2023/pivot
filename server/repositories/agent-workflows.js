@@ -56,6 +56,17 @@ async function getWorkflowForUser(workflowId) {
     return row || null;
 }
 
+function listPublishedOwnedWorkflowSummaries(userId, limit = 3) {
+    return query(`
+        SELECT w.id, w.name, pv.version AS published_version
+        FROM agent_workflows w
+        JOIN agent_workflow_versions pv ON pv.id = w.published_version_id AND pv.workflow_id = w.id
+        WHERE w.user_id = ? AND w.deleted_at IS NULL
+        ORDER BY w.published_at DESC NULLS LAST, w.id DESC
+        LIMIT ?
+    `, [userId, Math.min(10, Math.max(1, Number.parseInt(limit, 10) || 3))]);
+}
+
 function listWorkflowsForUser(userId, limit = 200, search = '') {
     const safeLimit = Math.min(Math.max(Number.parseInt(limit, 10) || 200, 1), 200);
     const searchText = String(search || '').trim();
@@ -181,6 +192,7 @@ module.exports = {
     getOwnedWorkflow,
     getWorkflowForUser,
     listWorkflowsForUser,
+    listPublishedOwnedWorkflowSummaries,
     getWorkflowVersionContext,
     getWorkflowVersionById,
     getWorkflowVersionByNumber,

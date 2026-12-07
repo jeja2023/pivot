@@ -6,18 +6,17 @@ let agentRunsLoadSequence = 0;
 let agentContextCollectionsCache = [];
 
 async function loadAgentContextCollections() {
-    await window.Pivot.moduleApi('agent.projects')?.refreshSelect?.();
     const select = document.getElementById('agent-context-collections');
     if (!select) return [];
     const refresh = document.getElementById('agent-context-collections-refresh');
     if (refresh && refresh.dataset.agentContextPackBound !== '1') {
         refresh.dataset.agentContextPackBound = '1';
-        refresh.addEventListener('click', () => loadAgentContextCollections().catch(error => showToast(error.message || '项目资料包加载失败', 'error')));
+        refresh.addEventListener('click', () => loadAgentContextCollections().catch(error => showToast(error.message || '知识库范围加载失败', 'error')));
     }
     const selected = new Set([...select.selectedOptions].map(option => String(option.value)));
     const response = await apiFetch(`${API_BASE}/agents/context-packs/collections`);
     const data = await response.json().catch(() => ({}));
-    if (!response.ok) throw new Error(data.error || '项目资料包加载失败');
+    if (!response.ok) throw new Error(data.error || '知识库范围加载失败');
     agentContextCollectionsCache = Array.isArray(data.data) ? data.data : [];
     PivotSafeHtml.setHtml(select, agentContextCollectionsCache.length
         ? agentContextCollectionsCache.map(collection => {

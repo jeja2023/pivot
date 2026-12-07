@@ -331,10 +331,7 @@ function createUploadProgress(label) {
 async function queueChatAttachmentFiles(inputFiles, { emptyMessage = '没有支持的文件' } = {}) {
     const modelId = document.getElementById('model-selector').value;
     const model = (window.Pivot.legacy._cachedModels || []).find(m => String(m.id) === String(modelId));
-    const selectedApp = String(window.Pivot?.moduleApi?.('chat.inputApp')?.getCommand?.() || '').trim().toLowerCase();
-    const documentApplication = ['ocr', 'pdf'].includes(selectedApp)
-        || /^\s*\/(?:ocr|pdf)(?:\s|$)/i.test(document.getElementById('user-input')?.value || '');
-    const hasVision = documentApplication || Number(model?.supports_vision || 0) === 1;
+    const hasVision = Number(model?.supports_vision || 0) === 1;
 
     const selectedFiles = Array.from(inputFiles || []).map(item => {
         if (item?.file) return { file: item.file, relativePath: String(item.relativePath || '') };
@@ -353,17 +350,25 @@ async function queueChatAttachmentFiles(inputFiles, { emptyMessage = '没有支�
     }
 
     let skippedImageCount = 0;
+    let ocrOnlyImageCount = 0;
+    const inputMenuApi = window.Pivot?.moduleApi?.('chat.inputMenu');
+    const ocrAppAvailable = typeof inputMenuApi?.isStandaloneApplicationEnabled === 'function'
+        ? inputMenuApi.isStandaloneApplicationEnabled('ocr') !== false
+        : inputMenuApi?.isChatApplicationEnabled?.('ocr') !== false;
     if (!hasVision) {
         const nonImageFiles = files.filter(item => !isChatImageAttachment(item.file));
-        skippedImageCount = files.length - nonImageFiles.length;
-        if (nonImageFiles.length === 0) {
-            showToast('当前模型不支持图片视觉分析，无法添加图片附件 (请切换至视觉模型)', TOAST_WARN);
-            return { acceptedCount: 0, rejected: true };
-        }
-        if (skippedImageCount > 0) {
+        const imageCount = files.length - nonImageFiles.length;
+        if (imageCount > 0 && !ocrAppAvailable) {
+            skippedImageCount = imageCount;
+            if (nonImageFiles.length === 0) {
+                showToast('当前模型不支持图片视觉分析，无法添加图片附件 (请切换至视觉模型)', TOAST_WARN);
+                return { acceptedCount: 0, rejected: true };
+            }
             showToast(`当前模型仅支持文档解析，已跳过 ${skippedImageCount} 个图片文件`, TOAST_WARN);
+            files = nonImageFiles;
+        } else if (imageCount > 0) {
+            ocrOnlyImageCount = imageCount;
         }
-        files = nonImageFiles;
     }
     const maxAttachments = getMaxPendingAttachments();
     if (pendingAttachments.length >= maxAttachments) {
@@ -374,10 +379,15 @@ async function queueChatAttachmentFiles(inputFiles, { emptyMessage = '没有支�
     const acceptedFiles = files.slice(0, availableSlots);
     const skippedCount = files.length - acceptedFiles.length;
     acceptedFiles.forEach(item => {
-        pendingAttachments.push(createLocalAttachment(item.file, currentSessionId || '', item.relativePath));
+        const record = createLocalAttachment(item.file, currentSessionId || '', item.relativePath);
+        if (!hasVision && isChatImageAttachment(item.file)) record.ocrOnly = true;
+        pendingAttachments.push(record);
     });
     syncPendingAttachmentsGlobal();
     renderAttachmentPreviews();
+    if (ocrOnlyImageCount > 0) {
+        showToast('当前模型不支持图片视觉分析，已暂存图片——点击图片上的「文字识别」可直接带入 OCR 应用处理，或切换视觉模型', TOAST_INFO);
+    }
     if (skippedCount > 0 || unsupportedCount > 0) {
         const details = [
             skippedCount ? '超出数量上限 ' + skippedCount + ' 个' : '',
@@ -385,7 +395,7 @@ async function queueChatAttachmentFiles(inputFiles, { emptyMessage = '没有支�
         ].filter(Boolean).join('，');
         showToast('已添加 ' + acceptedFiles.length + ' 个附件，跳过' + details, TOAST_INFO);
     }
-    return { acceptedCount: acceptedFiles.length, skippedCount, unsupportedCount };
+    return { acceptedCount: acceptedFiles.length, skippedCount, unsupportedCount, ocrOnlyImageCount };
 }
 
 async function handleChatAttachmentInput(e) {
@@ -544,12 +554,166 @@ async function retryPendingAttachment(index) {
     }
 }
 
+function isPdfAttachmentItem(item) {
+    const cleanName = String(item?.name || '').split(/[?#]/)[0];
+    const cleanUrl = String(item?.url || '').split(/[?#]/)[0];
+    return /\.pdf$/i.test(cleanName) || /\.pdf$/i.test(cleanUrl) || String(item?.type || '').toLowerCase() === 'application/pdf';
+}
+
+function isPresentationMaterialFile(item) {
+    const cleanName = String(item?.name || item?.url || '').split(/[?#]/)[0];
+    return /\.(pdf|docx?|xlsx?|xls|csv|md|markdown|txt)$/i.test(cleanName);
+}
+
+function deriveHandoffTitle(text = '', fallback = '') {
+    const raw = String(text || '').trim();
+    if (!raw) return String(fallback || '').trim().slice(0, 80);
+    const lines = raw.split(/\r?\n/).map(line => line.replace(/^[#>*\-\d.\s]+/, '').trim()).filter(Boolean);
+    const first = lines[0] || raw;
+    return first.slice(0, 80);
+}
+
+async function resolveAttachmentFileForHandoff(item) {
+    if (item?.file) return item.file;
+    if (!item?.url) throw new Error('该附件暂无法读取原文件，请重新选择后再试。');
+    const cleanUrl = String(item.url || '').trim();
+    if (!/^\/uploads\//.test(cleanUrl)) throw new Error('仅支持带入当前系统已上传的附件文件。');
+    const response = await apiFetch(cleanUrl);
+    if (!response.ok) throw new Error(`读取附件失败（${response.status}），请重试。`);
+    const blob = await response.blob();
+    const safeName = String(item.name || 'attachment').split('/').pop() || 'attachment';
+    return new File([blob], safeName, { type: (item.type && item.type !== 'image' ? item.type : '') || blob.type || 'application/octet-stream' });
+}
+
+async function handoffPendingAttachmentToApp(index, appId) {
+    const targetApp = String(appId || '').trim().toLowerCase();
+    if (!['ocr', 'pdf-tools'].includes(targetApp)) return false;
+    const item = pendingAttachments[index];
+    if (!item) return false;
+    try {
+        const file = await resolveAttachmentFileForHandoff(item);
+        const prompt = String(document.getElementById('user-input')?.value || '').trim();
+        await window.Pivot.moduleApi('workspaces.navigation').openAppsWorkbench?.({
+            app: targetApp,
+            handoff: {
+                files: [file],
+                prompt,
+                sourceSessionId: String(currentSessionId || '')
+            }
+        });
+        return true;
+    } catch (error) {
+        showToast(error?.message || '带入应用失败，请重试', 'error');
+        return false;
+    }
+}
+
+async function handoffAllPendingAttachmentsToApp(appId) {
+    const targetApp = String(appId || '').trim().toLowerCase();
+    if (!['ocr', 'pdf-tools'].includes(targetApp)) return false;
+    const candidates = pendingAttachments.filter(item =>
+        item && item.status !== 'uploading' && (isChatImageAttachment(item) || isPdfAttachmentItem(item))
+    );
+    if (!candidates.length) {
+        showToast('当前没有可带入该应用的图片或 PDF 附件', 'warning');
+        return false;
+    }
+    try {
+        const files = [];
+        for (const item of candidates) {
+            files.push(await resolveAttachmentFileForHandoff(item));
+        }
+        const prompt = String(document.getElementById('user-input')?.value || '').trim();
+        await window.Pivot.moduleApi('workspaces.navigation').openAppsWorkbench?.({
+            app: targetApp,
+            handoff: {
+                files,
+                prompt,
+                sourceSessionId: String(currentSessionId || '')
+            }
+        });
+        return true;
+    } catch (error) {
+        showToast(error?.message || '批量带入应用失败，请重试', 'error');
+        return false;
+    }
+}
+
+async function handoffUrlAttachmentToApp({ url = '', name = '', type = '', appId = '' } = {}) {
+    const targetApp = String(appId || '').trim().toLowerCase();
+    if (!['ocr', 'pdf-tools'].includes(targetApp)) return false;
+    const cleanUrl = String(url || '').trim();
+    if (!/^\/uploads\//.test(cleanUrl)) {
+        showToast('仅支持带入本会话已上传的附件文件', 'warning');
+        return false;
+    }
+    try {
+        const file = await resolveAttachmentFileForHandoff({ url: cleanUrl, name: name || '附件', type });
+        const prompt = String(document.getElementById('user-input')?.value || '').trim();
+        await window.Pivot.moduleApi('workspaces.navigation').openAppsWorkbench?.({
+            app: targetApp,
+            handoff: {
+                files: [file],
+                prompt,
+                sourceSessionId: String(currentSessionId || '')
+            }
+        });
+        return true;
+    } catch (error) {
+        showToast(error?.message || '带入历史附件失败，请重试', 'error');
+        return false;
+    }
+}
+
+async function handoffChatContentToApp(appId, options = {}) {
+    const targetApp = String(appId || '').trim().toLowerCase();
+    if (!['presentations', 'mindmaps', 'official-writing'].includes(targetApp)) return false;
+    const text = String(options.text || '').trim();
+    const inputPrompt = String(options.prompt ?? (document.getElementById('user-input')?.value || '')).trim();
+    const title = String(options.title || '').trim() || deriveHandoffTitle(inputPrompt || text, '来自对话的材料');
+    const files = [];
+    if (targetApp === 'presentations' && options.includeAttachments !== false) {
+        for (const item of pendingAttachments) {
+            if (!item || item.status === 'uploading' || !isPresentationMaterialFile(item)) continue;
+            try {
+                files.push(await resolveAttachmentFileForHandoff(item));
+            } catch (_) {
+                // 单份附件读取失败时不阻断正文材料交接
+            }
+        }
+    }
+    if (!text && !inputPrompt && !files.length) {
+        showToast('暂无可带入应用的内容或材料', 'warning');
+        return false;
+    }
+    try {
+        await window.Pivot.moduleApi('workspaces.navigation').openAppsWorkbench?.({
+            app: targetApp,
+            handoff: {
+                title,
+                text,
+                prompt: inputPrompt,
+                files,
+                sourceSessionId: String(options.sourceSessionId || currentSessionId || '')
+            }
+        });
+        return true;
+    } catch (error) {
+        showToast(error?.message || '打开应用失败，请重试', 'error');
+        return false;
+    }
+}
+
 window.Pivot.exposeModule('chat.attachments', {
     attachmentBelongsToSession,
     buildAttachmentMarkdown,
     clearPendingAttachments,
     getMaxPendingAttachments,
     getPendingAttachments: () => pendingAttachments,
+    handoffAllPendingAttachmentsToApp,
+    handoffChatContentToApp,
+    handoffPendingAttachmentToApp,
+    handoffUrlAttachmentToApp,
     isChatImageAttachment,
     queueChatAttachmentFiles,
     preparePendingAttachmentsForSend,
@@ -561,6 +725,10 @@ window.Pivot.exposeModule('chat.attachments', {
     attachmentBelongsToSession: 'attachmentBelongsToSession',
     clearPendingAttachments: 'clearPendingAttachments',
     getMaxPendingAttachments: 'getMaxPendingAttachments',
+    handoffAllPendingAttachmentsToApp: 'handoffAllPendingAttachmentsToApp',
+    handoffChatContentToApp: 'handoffChatContentToApp',
+    handoffPendingAttachmentToApp: 'handoffPendingAttachmentToApp',
+    handoffUrlAttachmentToApp: 'handoffUrlAttachmentToApp',
     isChatImageAttachment: 'isChatImageAttachment',
     queueChatAttachmentFiles: 'queueChatAttachmentFiles',
     preparePendingAttachmentsForSend: 'preparePendingAttachmentsForSend',

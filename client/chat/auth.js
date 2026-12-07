@@ -61,6 +61,7 @@ async function loadAuthConfig() {
 // 显式定义界面显示控制逻辑
 window.Pivot.legacy.showAuth = () => {
     window.Pivot.ArtifactViewer?.close?.();
+    window.Pivot.moduleApi('workspaces.personal')?.reset?.();
     window.Pivot.moduleApi('chat.generations')?.clear?.();
     window.Pivot.moduleApi('chat.sessions')?.clearActiveChatSession?.();
     window.Pivot.moduleApi('chat.tasks')?.detachAll?.();
@@ -236,7 +237,6 @@ window.Pivot.legacy.logout = async () => {
     window.Pivot.moduleApi('chat.taskActions')?.closeResultPreview?.();
     window.Pivot.moduleApi('chat.mcpTools')?.clearChatMcpConsent?.();
     window.Pivot.moduleApi('chat.autoRoute')?.resetAccountCache?.();
-    window.Pivot.moduleApi('agent.projects')?.reset?.();
     window.Pivot.moduleApi('chat.generations').clear?.();
     await window.Pivot?.moduleApi?.('apps.officialWriting')?.flush?.();
     window.Pivot?.moduleApi?.('apps.officialWriting')?.reset?.();

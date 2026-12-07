@@ -830,7 +830,49 @@
             return true;
         }
 
-        return { open, requestOutline, reopenConfirmed, handleClick, confirmOutline };
+        function applyHandoff(handoff = {}) {
+            const topic = String(handoff?.title || handoff?.prompt || '').trim().slice(0, 300);
+            const purpose = String(handoff?.prompt || '').trim().slice(0, 300);
+            const material = String(handoff?.text || '').trim().slice(0, 24000);
+            const files = Array.from(handoff?.files || []).filter(Boolean).slice(0, 10);
+            const topicInput = byId('presentation-create-topic');
+            const purposeInput = byId('presentation-create-purpose');
+            const materialInput = byId('presentation-create-material');
+            const fileInput = byId('presentation-create-material-file');
+            if (topicInput && topic) topicInput.value = topic;
+            if (purposeInput && purpose && purpose !== topic) purposeInput.value = purpose;
+            if (materialInput && material) materialInput.value = material;
+            if (fileInput && files.length && typeof globalThis.DataTransfer === 'function') {
+                try {
+                    const transfer = new globalThis.DataTransfer();
+                    files.forEach(file => transfer.items.add(file));
+                    fileInput.files = transfer.files;
+                } catch (_) {}
+            }
+            const note = byId('presentation-create-design-note');
+            if (note) {
+                const fileHint = files.length ? `与 ${files.length} 份附件` : '';
+                const textMsg = `已带入来自对话的内容${fileHint}，确认主题与参数后点击「生成大纲」。`;
+                const sourceSessionId = String(handoff?.sourceSessionId || '').trim();
+                if (sourceSessionId && typeof note.replaceChildren === 'function') {
+                    const span = createNode('span', '', textMsg + ' ');
+                    const backBtn = createNode('button', 'btn-secondary btn-xs', '返回原对话');
+                    backBtn.type = 'button';
+                    backBtn.id = 'presentation-handoff-return-btn';
+                    backBtn.addEventListener('click', () => {
+                        close();
+                        void window.Pivot?.moduleApi?.('apps.handoff')?.returnToChatSession?.(sourceSessionId);
+                    });
+                    note.replaceChildren(span, backBtn);
+                } else {
+                    note.textContent = textMsg;
+                }
+                note.classList.remove('hidden');
+            }
+            return Boolean(topic || material || files.length);
+        }
+
+        return { open, applyHandoff, requestOutline, reopenConfirmed, handleClick, confirmOutline };
     }
 
     window.Pivot?.exposeModule?.('apps.presentations.creation', { create });

@@ -147,6 +147,7 @@ async function listRuns(userId, options = {}) {
         params.push(pattern, pattern, pattern);
     }
     const whereSql = where.join('\n          AND ');
+    const orderBy = options.recentActivity === true ? 'COALESCE(updated_at, created_at) DESC, id DESC' : 'created_at DESC';
 
     const totalRow = await queryOne(`
         SELECT COUNT(*) AS count
@@ -170,7 +171,7 @@ async function listRuns(userId, options = {}) {
             LEFT JOIN models m ON m.id = r.model_id
             LEFT JOIN models cm ON cm.id = r.chosen_model_id
             WHERE ${whereSql}
-            ORDER BY r.created_at DESC
+            ORDER BY ${options.recentActivity === true ? 'COALESCE(r.updated_at, r.created_at) DESC, r.id DESC' : 'r.created_at DESC'}
             LIMIT ?
             OFFSET ?
         ),
@@ -189,7 +190,7 @@ async function listRuns(userId, options = {}) {
                COALESCE(ss.error_count, 0) AS error_count
         FROM filtered_runs fr
         LEFT JOIN step_stats ss ON ss.run_id = fr.id
-        ORDER BY fr.created_at DESC
+        ORDER BY ${orderBy}
     `, [...params, safeLimit, offset]);
 
     await enrichRunModelNames(data);

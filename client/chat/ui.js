@@ -318,22 +318,30 @@ function selectDropdownModel(id, shouldClose = true) {
         uploadBtn.style.opacity = '1';
         uploadBtn.style.cursor = 'pointer';
         if (hasVision) {
-            uploadBtn.title = '添加文件或图片 (支持图片与文档解析)';
+            uploadBtn.title = '添加文件、图片或打开应用';
         } else {
-            uploadBtn.title = '添加文档或文件 (当前模型不支持图片识别，图片需切换至视觉模型)';
+            uploadBtn.title = '添加文件或打开应用（纯文本模型下图片可直接交给文字识别 OCR）';
         }
     }
 
-    const selectedApp = String(window.Pivot?.moduleApi?.('chat.inputApp')?.getCommand?.() || '').trim().toLowerCase();
-    const documentAppSelected = ['ocr', 'pdf'].includes(selectedApp)
-        || /^\s*\/(?:ocr|pdf)(?:\s|$)/i.test(document.getElementById('user-input')?.value || '');
-    const hasPendingImages = (window.Pivot.legacy.pendingAttachments || []).some(file =>
-        typeof window.Pivot.legacy.isChatImageAttachment === 'function'
-            ? window.Pivot.legacy.isChatImageAttachment(file)
-            : String(file.type || '').startsWith('image/')
-    );
-    if (hasPendingImages && !hasVision && !documentAppSelected) {
-        showToast('警告：当前模型不支持图片视觉分析，图片附件发送将受限', 'warning');
+    const isImageFile = file => (typeof window.Pivot.legacy.isChatImageAttachment === 'function'
+        ? window.Pivot.legacy.isChatImageAttachment(file)
+        : String(file?.type || '').startsWith('image/'));
+    let ocrFlagChanged = false;
+    (window.Pivot.legacy.pendingAttachments || []).forEach(file => {
+        if (!isImageFile(file)) return;
+        const nextOcrOnly = !hasVision;
+        if (Boolean(file.ocrOnly) !== nextOcrOnly) {
+            file.ocrOnly = nextOcrOnly;
+            ocrFlagChanged = true;
+        }
+    });
+    if (ocrFlagChanged && typeof window.Pivot.legacy.renderAttachmentPreviews === 'function') {
+        window.Pivot.legacy.renderAttachmentPreviews();
+    }
+    const hasPendingImages = (window.Pivot.legacy.pendingAttachments || []).some(isImageFile);
+    if (hasPendingImages && !hasVision) {
+        showToast('当前模型不支持图片视觉分析，可直接点击图片上的「文字识别」在 OCR 应用中处理，或切换视觉模型', 'warning');
     }
 
     if (shouldClose) {

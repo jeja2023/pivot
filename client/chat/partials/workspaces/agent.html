@@ -46,18 +46,11 @@
                         </div>
                         <div id="agent-goal-draft-preview" class="agent-goal-draft-preview hidden" role="status" aria-live="polite"></div>
                     </section>
-                    <div class="modal-form-grid modal-form-grid--2">
-                        <label class="modal-form-field">
-                            <span>目标名称</span>
-                            <input id="agent-goal-title" class="form-input agent-title-input" maxlength="160"
-                                placeholder="例如：每日晨间项目风险与待办巡检" required>
-                        </label>
-                        <label class="modal-form-field">
-                            <span>所属项目（可选）</span>
-                            <select id="agent-goal-project" class="form-input"><option value="">不关联项目</option></select>
-                            <span class="agent-goal-hint">归档后停止接纳新任务。</span>
-                        </label>
-                    </div>
+                    <label class="modal-form-field">
+                        <span>目标名称</span>
+                        <input id="agent-goal-title" class="form-input agent-title-input" maxlength="160"
+                            placeholder="例如：每日晨间项目风险与待办巡检" required>
+                    </label>
                     <label class="modal-form-field agent-task-goal-field">
                         <span>目标描述</span>
                         <textarea id="agent-goal-goal" class="form-input agent-goal-input" rows="2" maxlength="12000"
@@ -266,14 +259,13 @@
                                 </label>
                                 <p id="agent-token-budget-help" class="agent-token-budget-help hidden">累计计算输入和输出
                                     Token；达到上限后任务将停止，留空或填写 0 使用自动分配预算。</p>
-                                <label><span>所属项目</span><select id="agent-project-select" class="form-input"><option value="">不使用项目</option></select><button type="button" class="btn-secondary btn-xs" data-open-projects>管理项目</button></label>
                                 <label class="agent-context-notes-field">
                                     <span>补充说明</span>
                                     <textarea id="agent-context-notes" class="form-input" rows="2"
                                         placeholder="可选，限定范围、部门或资料来源"></textarea>
                                 </label>
                                 <label class="agent-context-collections-field">
-                                    <span>项目资料包（可选）</span>
+                                    <span>知识库范围（可选）</span>
                                     <select id="agent-context-collections" class="form-input" multiple size="3"
                                         aria-describedby="agent-context-collections-help"></select>
                                     <small id="agent-context-collections-help">只检索所选、且当前账号仍有权限访问的知识库集合；权限变化会在运行时再次校验。</small>

@@ -1308,8 +1308,11 @@ test.describe('Pivot browser smoke', () => {
     });
 
     test('long chat opens at the newest message and remains scrollable both ways', async ({ page }) => {
+        const authCheck = page.waitForResponse(response => new URL(response.url()).pathname === '/api/auth/me').catch(() => null);
         await page.goto('/chat', { waitUntil: 'domcontentloaded' });
+        await authCheck;
         await page.waitForFunction('() => Boolean(window.Pivot?.modules?.["chat.messageVirtualizer"])');
+        await page.evaluate(() => window.Pivot?.api?.waitForInitialAuth?.());
         await page.evaluate(() => {
             const container = document.getElementById('message-container');
             document.body.appendChild(container);
@@ -1428,9 +1431,9 @@ test.describe('Pivot browser smoke', () => {
         await expect(page.locator('#chat-tools-menu-panel')).toBeVisible();
         await expect(page.locator('#upload-file-choice')).toBeVisible();
         await expect(page.locator('#upload-folder-choice')).toBeVisible();
-        await expect(page.locator('#make-presentation-choice')).toBeVisible();
-        await expect(page.locator('#chat-tools-menu-panel button:not([data-chat-app-command])')).toHaveCount(2);
-        await expect(page.locator('#chat-tools-menu-panel button[data-chat-app-command]')).toHaveCount(5);
+        await expect(page.locator('#open-apps-choice')).toBeVisible();
+        await expect(page.locator('#chat-tools-menu-panel button:not([data-chat-app-command])')).toHaveCount(3);
+        await expect(page.locator('#chat-tools-menu-panel button[data-chat-app-command]')).toHaveCount(0);
         const attachmentMenuBounds = await page.locator('#chat-tools-menu-panel').evaluate(panel => {
             const rect = panel.getBoundingClientRect();
             return { top: rect.top, bottom: rect.bottom, viewportHeight: window.innerHeight };
@@ -1469,7 +1472,7 @@ test.describe('Pivot browser smoke', () => {
         ))).toEqual({ collections: [], tools: ['mcp.17.report.read_report'], wikiSpaces: [] });
     });
 
-    test('普通发送保持直答，明确委托会自动进入受控 Agent', async ({ page }) => {
+    test('普通发送默认保持直答不触发通用任务，自然纠正与知识库问答正常生效', async ({ page }) => {
         const requests = [];
         const agentRunRequests = [];
         page.on('request', request => {
@@ -1510,12 +1513,16 @@ test.describe('Pivot browser smoke', () => {
         await expect(page.locator('#send-btn')).toBeVisible();
         await expect(page.locator('.chat-task-suggestion-card')).toHaveCount(0);
 
+        const reportResponse = page.waitForResponse(response => new URL(response.url()).pathname === '/api/chat' && response.request().method() === 'POST');
         await page.locator('#user-input').fill('请汇总本周订单，核对异常并生成一份风险报告。');
         await page.locator('#send-btn').click();
         await expect.poll(() => requests.length).toBe(2);
         expect(requests[1].chatMode).toBe('normal');
         expect(requests[1].clientRequestId).not.toBe(requests[0].clientRequestId);
-        await expect.poll(() => agentRunRequests.length).toBeGreaterThan(0);
+        const reportStream = await (await reportResponse).text();
+        expect(reportStream).not.toContain('"status":"automatic_execution"');
+        expect(reportStream).not.toContain('"type":"agent_handoff"');
+        expect(agentRunRequests).toHaveLength(0);
         await expect(page.locator('.chat-task-suggestion-card')).toHaveCount(0);
         expect(requests).toHaveLength(2);
 

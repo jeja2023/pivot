@@ -7,20 +7,12 @@ let chatMcpToolsCache = [];
 let chatAgentExecutionEnabled = true;
 let chatGenericAgentEnabled = false;
 let chatApplicationsEnabled = { presentations: true, mindmaps: true, 'official-writing': true, ocr: true, 'pdf-tools': true };
-const CHAT_APP_COMMAND_MAP = Object.freeze({ ppt: 'presentations', mindmap: 'mindmaps', ocr: 'ocr', pdf: 'pdf-tools', official: 'official-writing' });
 
 function getChatMode() {
     return 'normal';
 }
 
 function applyChatAgentExecutionState() {
-    document.querySelectorAll('[data-chat-app-command]').forEach(choice => {
-        const cmd = String(choice.dataset.chatAppCommand || '').trim().toLowerCase();
-        const appId = CHAT_APP_COMMAND_MAP[cmd];
-        const appEnabled = !appId || chatApplicationsEnabled[appId] !== false;
-        choice.disabled = !chatAgentExecutionEnabled || !appEnabled;
-        if (!appEnabled) choice.title = '该应用已关闭，请联系系统管理员';
-    });
     document.dispatchEvent(new window.CustomEvent('pivot:chat-agent-execution-state', {
         detail: {
             enabled: chatAgentExecutionEnabled,
@@ -353,6 +345,7 @@ window.Pivot.exposeModule('chat.inputMenu', {
     getChatMode,
     isAgentExecutionEnabled: () => chatAgentExecutionEnabled,
     isChatGenericAgentEnabled: () => chatGenericAgentEnabled,
+    isStandaloneApplicationEnabled: id => { const appId = String(id || '').trim().toLowerCase(); return !appId || chatApplicationsEnabled[appId] !== false; },
     setOpen: setChatToolsMenuOpen
 });
 window.Pivot.legacy.resizeUserInput = () => {

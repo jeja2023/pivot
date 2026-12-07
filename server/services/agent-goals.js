@@ -14,7 +14,8 @@ const {
     normalizePositiveInt,
     normalizeToolAllowlist,
     normalizeToolPolicy,
-    normalizeOptionalMaxSteps
+    normalizeOptionalMaxSteps,
+    rejectRetiredProjectBinding
 } = require('./agent-validators');
 
 const GOAL_STATUSES = Object.freeze(['active', 'paused', 'suspended', 'completed', 'failed', 'deleted']);
@@ -153,8 +154,7 @@ function normalizeAuthorization(raw = {}, source = {}) {
     const rawModelId = input.modelId ?? input.model_id ?? source.modelId ?? source.model_id;
     const modelId = rawModelId === undefined || rawModelId === null || rawModelId === '' ? null : Number(rawModelId);
     if (modelId !== null && (!['string', 'number'].includes(typeof rawModelId) || !Number.isSafeInteger(modelId) || modelId <= 0)) throw invalid('持续目标的执行模型标识无效，请重新选择模型。');
-    const projectId=input.projectId??input.project_id??'';
-    if(typeof projectId!=='string'||projectId&&!/^project_[a-f0-9-]{36}$/.test(projectId))throw invalid('项目标识无效，请重新选择项目。');
+    rejectRetiredProjectBinding(input.projectId ?? input.project_id);
     return {
         toolPolicy: normalizeToolPolicy(input.toolPolicy || input.tool_policy || source.toolPolicy || source.tool_policy),
         toolAllowlist: normalizeToolAllowlist(input.toolAllowlist || input.tool_allowlist || source.toolAllowlist || source.tool_allowlist),
@@ -162,7 +162,6 @@ function normalizeAuthorization(raw = {}, source = {}) {
         networkPolicy: input.networkPolicy && typeof input.networkPolicy === 'object' ? input.networkPolicy : {},
         expiresAt: input.expiresAt || input.expires_at || null,
         modelId,
-        projectId,
         modelRouter: normalizeModelRouterStrategy(input.modelRouter || input.model_router || source.modelRouter || source.model_router || 'fixed'),
         timezone,
         deliveryBindingIds: normalizeStringList(input.deliveryBindingIds || input.delivery_binding_ids || source.deliveryBindingIds || source.delivery_binding_ids, 10, 128),
@@ -296,7 +295,6 @@ async function updateAgentGoal(id, user, body = {}) {
 }
 
 async function assertGoalModel(user, authorization = {}) {
-    if(authorization.projectId)await require('./agent-projects').resolveProject(user,authorization.projectId);
     if (!authorization.modelId) throw invalid('请选择持续目标的执行模型后重试。');
     if (!await getRunnableModelForUserAsync(authorization.modelId, user)) throw invalid('持续目标的执行模型不可用或无权使用，请重新选择模型。');
 }
@@ -363,8 +361,8 @@ async function claimAgentGoal(goalId, claimToken = crypto.randomUUID()) {
 }
 
 async function runAgentGoalNow(goal, user, options = {}) {
-    const run = ensureCreateRun();
     const auth = parseJson(goal.authorization_spec ?? goal.authorizationSpec, {});
+    const run = ensureCreateRun();
     const budget = parseJson(goal.budget_spec ?? goal.budgetSpec, {});
     if (auth.expiresAt && new Date(auth.expiresAt).getTime() <= Date.now()) throw invalid('持续目标授权已过期。', 403);
     const triggerKey = String(options.triggerKey || `goal:${goal.id}:${options.scheduledFor || Date.now()}`).slice(0, 256);
@@ -409,7 +407,6 @@ async function runAgentGoalNow(goal, user, options = {}) {
         maxSteps: budget.maxSteps,
         maxTokenBudget: budget.maxTokenBudget,
         dedupeKey: triggerKey,
-        contextConfig: auth.projectId?{projectId:auth.projectId}:undefined,
         metadata: {
             source: 'goal',
             goalId: goal.id,
@@ -529,7 +526,7 @@ async function previewAgentGoal(user, body = {}) {
                 maxFailures: data.maxFailures
             }
         },
-        contextConfig: { mode: 'none', ...(auth.projectId?{projectId:auth.projectId}:{}), notes: '这是持续目标的单次预览；不会创建、启用或修改任何调度。' }
+        contextConfig: { mode: 'none', notes: '这是持续目标的单次预览；不会创建、启用或修改任何调度。' }
     });
 }
 

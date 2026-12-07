@@ -28,10 +28,6 @@
                     <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/></svg>
                     <small>工具库</small>
                 </button>
-                <button class="btn-secondary personal-rail-item" type="button" data-open-projects aria-label="项目空间" title="项目空间">
-                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/><path d="M7 11v5M12 11v2M17 11v7"/></svg>
-                    <small>项目</small>
-                </button>
             </nav>
             <div class="personal-rail-bottom">
                 <button class="btn-secondary personal-rail-item" type="button" data-personal-action="open-manual" aria-label="帮助" title="使用帮助">
@@ -75,7 +71,7 @@
                 <section class="personal-hero" aria-label="今日工作入口">
                     <div class="personal-hero-copy">
                         <h2 id="personal-hero-title">今天想先处理什么？</h2>
-                        <span id="personal-workbench-greeting">直接开始普通对话，或按需使用专业应用与工作流。</span>
+                        <p class="personal-hero-subtitle">大模型对话直答，按需进入专业应用与自动化工作流</p>
                     </div>
                     <form id="personal-quick-task-form" class="personal-command-form" aria-label="快速开始对话">
                         <div class="personal-command-row">
@@ -84,67 +80,60 @@
                             <button class="btn-primary personal-command-submit" type="submit">开始对话 <span aria-hidden="true">→</span></button>
                         </div>
                         <div class="personal-command-footer">
-                            <span>默认进入普通对话；需要多步编排或自主任务，可前往左侧「自动化」。</span>
                             <div class="personal-hero-examples" aria-label="示例提问">
-                                <em>试试</em>
-                                <button type="button" class="btn-secondary" data-personal-example="帮我梳理今天的工作待办，并按优先级给出推进顺序。">整理待办</button>
-                                <button type="button" class="btn-secondary" data-personal-example="请帮我起草一份季度工作复盘汇报大纲。">方案提纲</button>
-                                <button type="button" class="btn-secondary" data-personal-example="请按背景、问题和建议三部分总结这份资料的核心要点。">资料总结</button>
+                                <button type="button" class="btn-secondary" data-personal-example="帮我梳理今天的工作待办，并按优先级给出推进顺序。">整理今日重点</button>
+                                <button type="button" class="btn-secondary" data-personal-example="请按背景、核心结论和待确认项三部分提炼这份材料的要点。">提炼材料要点</button>
+                                <button type="button" class="btn-secondary" data-personal-example="请帮我起草一份季度工作复盘汇报提纲。">起草方案提纲</button>
                             </div>
                         </div>
                     </form>
                 </section>
                 <div class="personal-workbench-grid">
+                    <section class="personal-card personal-card-shortcuts" aria-labelledby="personal-shortcuts-title">
+                        <header class="personal-card-header">
+                            <h3 id="personal-shortcuts-title">常用入口</h3>
+                            <div class="personal-shortcut-actions">
+                                <button class="btn-secondary personal-card-link" type="button" data-personal-action="edit-shortcuts">自定义</button>
+                                <button class="btn-secondary personal-card-link" type="button" data-personal-action="open-app-catalog">全部应用 <span class="link-arrow">→</span></button>
+                            </div>
+                        </header>
+                        <div id="personal-shortcuts-list" class="personal-shortcuts"></div>
+                    </section>
                     <section class="personal-card personal-card-attention" aria-labelledby="personal-attention-title">
                         <header class="personal-card-header">
-                            <div>
+                            <div class="personal-card-title-group">
                                 <h3 id="personal-attention-title">需要我处理</h3>
-                                <p>按紧急程度聚合待办、审批和提醒</p>
+                                <span id="personal-attention-count" class="personal-header-count hidden" aria-live="polite"></span>
                             </div>
                             <button class="btn-secondary personal-card-link" type="button" data-personal-action="open-inbox">查看全部 <span class="link-arrow">→</span></button>
                         </header>
                         <div id="personal-attention-list" class="personal-list"></div>
                     </section>
-                    <section class="personal-card personal-card-goals" aria-labelledby="personal-goals-title">
-                        <header class="personal-card-header">
-                            <div>
-                                <h3 id="personal-goals-title">我的自动化</h3>
-                                <p>持续运行的工作</p>
-                            </div>
-                            <button class="btn-secondary personal-card-link" type="button" data-personal-action="open-goals">管理 <span class="link-arrow">→</span></button>
-                        </header>
-                        <div id="personal-goals-list" class="personal-list"></div>
-                    </section>
-                    <section class="personal-card personal-card-assistant" aria-labelledby="personal-assistant-title">
-                        <header class="personal-card-header">
-                            <div>
-                                <h3 id="personal-assistant-title">我的智能助手</h3>
-                                <p>档案、记忆和个人经验会在受控范围内持续生效</p>
-                            </div>
-                            <button class="btn-secondary personal-card-link" type="button" data-personal-action="open-assistant-profile">管理 <span class="link-arrow">→</span></button>
-                        </header>
-                        <div id="personal-assistant-list" class="personal-list"></div>
-                    </section>
                     <section class="personal-card personal-card-recent" aria-labelledby="personal-recent-title">
                         <header class="personal-card-header">
-                            <div>
-                                <h3 id="personal-recent-title">继续工作</h3>
-                                <p>从上次离开的地方继续</p>
+                            <h3 id="personal-recent-title">继续工作</h3>
+                            <div class="personal-recent-header-actions">
+                                <div class="personal-recent-tabs" role="tablist" aria-label="筛选最近工作">
+                                    <button type="button" class="btn-secondary personal-recent-tab is-active" role="tab" aria-selected="true" data-personal-recent-filter="all">全部</button>
+                                    <button type="button" class="btn-secondary personal-recent-tab" role="tab" aria-selected="false" data-personal-recent-filter="session">对话</button>
+                                    <button type="button" class="btn-secondary personal-recent-tab" role="tab" aria-selected="false" data-personal-recent-filter="artifact">文稿</button>
+                                </div>
+                                <button class="btn-secondary personal-card-link" type="button" data-personal-action="open-search">搜索历史 <span class="link-arrow">→</span></button>
                             </div>
-                            <button class="btn-secondary personal-card-link" type="button" data-personal-action="open-history">打开历史 <span class="link-arrow">→</span></button>
                         </header>
                         <div id="personal-recent-list" class="personal-list"></div>
                     </section>
-                    <section class="personal-card personal-card-shortcuts" aria-labelledby="personal-shortcuts-title">
+                    <section class="personal-card personal-card-automation" aria-labelledby="personal-automation-title">
                         <header class="personal-card-header">
-                            <div>
-                                <h3 id="personal-shortcuts-title">常用入口</h3>
-                                <p>一键进入你的高频工作</p>
-                            </div>
-                            <button class="btn-secondary personal-card-link" type="button" data-personal-action="edit-shortcuts">自定义</button>
+                            <h3 id="personal-automation-title">我的自动化</h3>
+                            <button class="btn-secondary personal-card-link" type="button" data-personal-action="open-automation">查看工作流 <span class="link-arrow">→</span></button>
                         </header>
-                        <div id="personal-shortcuts-list" class="personal-shortcuts"></div>
+                        <div id="personal-automation-list" class="personal-list"></div>
                     </section>
+                    <details class="personal-card personal-card-assistant">
+                        <summary class="personal-card-header">偏好与记忆</summary>
+                        <div id="personal-assistant-list" class="personal-list"></div>
+                    </details>
                 </div>
             </div>
         </div>
@@ -152,7 +141,7 @@
     <div id="personal-shortcuts-modal" class="modal-overlay personal-shortcuts-modal hidden" role="dialog" aria-modal="true" aria-labelledby="personal-shortcuts-modal-title">
         <div class="modal personal-shortcuts-dialog">
             <h3 id="personal-shortcuts-modal-title">自定义常用入口</h3>
-            <p>选择需要显示在个人工作台的能力。入口会按此处选择的顺序展示。</p>
+            <p>最多保留 6 个入口。新选择的入口会添加到末尾。</p>
             <div id="personal-shortcuts-options" class="personal-shortcuts-options"></div>
             <div class="personal-shortcuts-dialog-actions">
                 <button id="personal-shortcuts-cancel" class="btn-secondary" type="button">取消</button>

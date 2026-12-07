@@ -400,12 +400,21 @@ async function openAgentDagWorkbench(options = {}) {
         renderAgentWorkflowLibrary();
         showAutomationWorkflowEditor('', { keepDraft: true });
         showToast('自主任务已转为工作流草稿，检查节点后可保存、发布或计划运行。', 'success');
-    } else if (options.editor || requestedWorkflowId) {
-        showAutomationWorkflowEditor(requestedWorkflowId);
+    } else if (requestedWorkflowId) {
+        const workflow = agentWorkflowsCache.find(item => String(item.id) === String(requestedWorkflowId));
+        if (workflow) showAutomationWorkflowEditor(requestedWorkflowId, { readOnly: workflow.can_edit === false });
+        else {
+            showAutomationAssetCenter({ tab: 'workflows' });
+            showToast('暂时无法打开此工作流，请在列表中重新查找。', 'warning');
+        }
+    } else if (options.editor) {
+        showAutomationWorkflowEditor();
     } else {
         showAutomationAssetCenter({ tab: options.tab });
         if (options.scheduleDraft) {
             window.Pivot.moduleApi('agent.schedules').openEditor?.('', { draft: options.scheduleDraft });
+        } else if (options.scheduleId && agentSchedulesCache.some(schedule => String(schedule.id) === String(options.scheduleId))) {
+            window.Pivot.moduleApi('agent.schedules').openEditor?.(options.scheduleId);
         }
     }
     window.Pivot.legacy.bindAgentDagWorkbench?.();

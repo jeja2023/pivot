@@ -258,17 +258,18 @@ test('浏览器验证步骤运行记录布局、窄屏顶部控制、深色标�
         });
         assert.ok(narrowLayout.quickBottom <= narrowLayout.detailTop + 2, `窄屏展开时快捷停止按钮应保持在顶部: ${JSON.stringify(narrowLayout)}`);
 
-        // 纯文本模型在选中 chat.inputApp('ocr') 胶囊后允许添加 PNG 图片附件
+        // 纯文本模型下直接允许暂存 PNG 图片（标记 ocrOnly）以直通 OCR 应用，无需先选斜杠指令或胶囊
         await page.addScriptTag({ path: path.resolve(__dirname, '../client/chat/engine-attachments.js') });
         const attachResult = await page.evaluate(async () => {
             window.Pivot.legacy._cachedModels = [{ id: '1', name: 'DeepSeek-Text', supports_vision: 0 }];
-            window.Pivot.exposeModule('chat.inputApp', { getCommand: () => 'ocr' });
             window.renderAttachmentPreviews = () => {};
             document.getElementById('user-input').value = '识别图片里的表格';
             const png = new window.File([new Uint8Array([137, 80, 78, 71])], 'invoice.png', { type: 'image/png' });
-            return await window.Pivot.legacy.queueChatAttachmentFiles([png]);
+            const res = await window.Pivot.legacy.queueChatAttachmentFiles([png]);
+            return { ...res, ocrOnly: Boolean(window.Pivot.legacy.pendingAttachments[0]?.ocrOnly) };
         });
-        assert.equal(attachResult.acceptedCount, 1, `纯文本模型选 /ocr 胶囊后应放行图片附件: ${JSON.stringify(attachResult)}`);
+        assert.equal(attachResult.acceptedCount, 1, `纯文本模型下应暂存图片以便直通 OCR 应用: ${JSON.stringify(attachResult)}`);
+        assert.equal(attachResult.ocrOnly, true, `纯文本模型暂存图片应标记 ocrOnly: ${JSON.stringify(attachResult)}`);
     } finally {
         await browser.close();
     }

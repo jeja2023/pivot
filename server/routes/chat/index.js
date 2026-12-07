@@ -254,16 +254,7 @@ function createChatRouter({
 
         if (chatMode === 'agent' && (!agentExecutionAllowed || !autoExecutionAllowed)) {
             writeSse(JSON.stringify({
-                error: '聊天内通用任务入口已收口，请直接发送普通问答，或通过「＋」启动专用应用与「自动化」工作台。',
-                code: 'AGENT_EXECUTION_DISABLED',
-                chatMode: 'normal'
-            }));
-            finishChatTrace('completed', { mode: 'agent_disabled' });
-            return res.end();
-        }
-        if (chatMode !== 'normal' && chatMode !== 'agent' && !agentExecutionAllowed) {
-            writeSse(JSON.stringify({
-                error: '管理员已暂时关闭任务执行，请联系管理员启用后再使用对话应用。',
+                error: '聊天内通用任务入口已收口，请直接发送普通问答，或通过「＋ → 打开应用」与「自动化」工作台处理。',
                 code: 'AGENT_EXECUTION_DISABLED',
                 chatMode: 'normal'
             }));

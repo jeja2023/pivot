@@ -244,30 +244,13 @@ window.Pivot.legacy.sendMessage = async function(options = false) {
     const continuationKind = ['mcp_authorized', 'mcp_skipped', 'task_fallback_direct'].includes(String(sendOptions.continuationKind || '')) ? String(sendOptions.continuationKind) : '';
     const ephemeralVoice = sendOptions.ephemeralVoice === true;
     const voiceSessionId = ephemeralVoice ? String(sendOptions.voiceSessionId || '').trim() : '';
-    const draft = document.getElementById('user-input')?.value.trim() || '';
-    const command = !shouldRegenerate && !ephemeralVoice ? /^\/(ppt|mindmap|ocr|pdf|official)(?:\s|$)/i.exec(draft) : null;
-    const selectedCommand = !shouldRegenerate && !ephemeralVoice ? String(window.Pivot?.moduleApi?.('chat.inputApp')?.getCommand?.() || '').toLowerCase() : '';
-    const appModes = { ppt: 'presentation', mindmap: 'mindmaps', ocr: 'ocr', pdf: 'pdf-tools', official: 'official-writing' };
-    const activeCommand = command ? command[1].toLowerCase() : (appModes[selectedCommand] ? selectedCommand : '');
-    const appMode = activeCommand ? appModes[activeCommand] : null;
-    const attachmentDefaults = { presentation: '根据附件制作汇报 PPT', mindmaps: '根据附件生成思维导图', ocr: '识别附件中的文字', 'official-writing': '根据附件起草公文' };
-    const rawAppText = command ? draft.slice(command[0].length).trim() : draft;
-    const applicationRequest = appMode ? rawAppText
-        || (window.Pivot.legacy.pendingAttachments.length ? attachmentDefaults[appMode] || '' : '') : null;
-    if (applicationRequest === '') {
-        const msg = appMode === 'pdf-tools' && window.Pivot.legacy.pendingAttachments.length
-            ? '请说明 PDF 处理方式（如：合并、拆分第1-3页、旋转90度、提取文字或生成可搜索 PDF）。'
-            : '请输入应用处理要求，或添加参考资料。';
-        showToast(msg, 'info');
-        return;
-    }
-    const chatMode = continuationKind === 'task_fallback_direct' ? 'normal' : (appMode || (sendOptions.chatMode === 'agent' ? 'agent' : 'normal'));
+    const chatMode = continuationKind === 'task_fallback_direct' ? 'normal' : (sendOptions.chatMode === 'agent' ? 'agent' : 'normal');
     const resumeRouteOverrides = sendOptions.routeOverrides && typeof sendOptions.routeOverrides === 'object' ? sendOptions.routeOverrides : null;
     // 空输入不应打断正在进行的生成
     if (!shouldRegenerate && !hasSendableChatPayload()) return;
 
     await window.Pivot.moduleApi('chat.generations').run(generation => runSendMessage(shouldRegenerate, regenerateMessageId, resumeRouteOverrides,
-        { ephemeralVoice, voiceSessionId, voiceHistory: ephemeralVoice ? sendOptions.voiceHistory : [], continuationKind, chatMode, applicationRequest, generation }));
+        { ephemeralVoice, voiceSessionId, voiceHistory: ephemeralVoice ? sendOptions.voiceHistory : [], continuationKind, chatMode, generation }));
 };
 
 // “生成计划”入口与普通发送完全分离：它只创建可审阅的持久化草案，
@@ -276,7 +259,7 @@ async function createChatTaskDraft(options = {}) {
     if (activeTaskDraftCreation) return await activeTaskDraftCreation;
     const task = (async () => {
     if (window.Pivot.moduleApi('chat.inputMenu')?.isChatGenericAgentEnabled?.() !== true) {
-        showToast('聊天内通用任务入口已收口，请直接发送普通问答，或使用「＋」专用应用与「自动化」工作台。', 'info');
+        showToast('聊天内通用任务入口已收口，请直接发送普通问答，或通过「＋ → 打开应用」与「自动化」工作台处理。', 'info');
         return false;
     }
     if (window.Pivot.moduleApi('chat.generations').busy?.()) { showToast('请等待当前回复结束后再规划新任务。', 'warning'); return false; }
@@ -341,7 +324,7 @@ async function runSendMessage(shouldRegenerate, regenerateMessageId = null, resu
         showToast('请先发送或移除待发送附件，再开始临时语音对话。', 'warning');
         return;
     }
-    const userVisibleContent = options.applicationRequest ?? document.getElementById('user-input').value.trim();
+    const userVisibleContent = document.getElementById('user-input').value.trim();
     let content = userVisibleContent;
     let displayContent = userVisibleContent;
     const modelId = document.getElementById('model-selector').value;
@@ -353,8 +336,8 @@ async function runSendMessage(shouldRegenerate, regenerateMessageId = null, resu
                 ? window.Pivot.legacy.isChatImageAttachment(file)
                 : String(file.type || '').startsWith('image/')
         );
-        if (hasPendingImages && !['ocr', 'pdf-tools'].includes(requestedChatMode) && (!model || Number(model.supports_vision || 0) !== 1)) {
-            showToast('当前模型不支持图片视觉分析，请移除图片附件或切换至视觉模型', 'error');
+        if (hasPendingImages && (!model || Number(model.supports_vision || 0) !== 1)) {
+            showToast('当前模型不支持图片视觉分析，请点击图片上的「文字识别」在 OCR 应用中处理，或移除图片 / 切换视觉模型', 'error');
             return;
         }
     }
@@ -433,7 +416,6 @@ async function runSendMessage(shouldRegenerate, regenerateMessageId = null, resu
     if (continuationKind !== 'task_fallback_direct') {
         document.getElementById('user-input').value = '';
         window.Pivot.moduleApi('chat.sessions')?.clearSessionDraft?.(currentSessionId);
-        window.Pivot?.moduleApi?.('chat.inputApp')?.clear?.();
         if (window.Pivot.legacy.resizeUserInput) window.Pivot.legacy.resizeUserInput();
         clearPendingAttachments();
     }

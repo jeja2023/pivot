@@ -227,8 +227,19 @@ function normalizeContextConfig(value) {
     };
 }
 
+function rejectRetiredProjectBinding(projectId) {
+    if (projectId == null || projectId === '') return;
+    throw Object.assign(new Error('项目空间已移除，请重新确认资料范围后提交。'), { status: 409, code: 'AGENT_PROJECT_RETIRED' });
+}
+
+function normalizeNewRunContextConfig(value) {
+    const config = normalizeContextConfig(value);
+    if (config.projectId?.startsWith('project_')) rejectRetiredProjectBinding(config.projectId);
+    return config;
+}
+
 function serializeContextConfig(value) {
-    return JSON.stringify(normalizeContextConfig(value));
+    return JSON.stringify(normalizeNewRunContextConfig(value));
 }
 
 const DAG_WHEN_OPERATORS = new Set([
@@ -580,6 +591,8 @@ module.exports = {
     normalizePositiveInt,
     normalizeScheduleFrequency,
     normalizeContextConfig,
+    normalizeNewRunContextConfig,
+    rejectRetiredProjectBinding,
     serializeContextConfig,
     normalizeDagNodeInputAndUi,
     normalizeDagSpec,

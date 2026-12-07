@@ -18,7 +18,7 @@ const {
     normalizeApprovalPolicy,
     normalizePositiveInt,
     SCHEDULE_FREQUENCIES,
-    normalizeContextConfig,
+    normalizeNewRunContextConfig,
     normalizeDagSpec,
     normalizeToolAllowlist
 } = require('./agent-validators');
@@ -183,7 +183,7 @@ function normalizeSchedulePayload(body = {}) {
             approvalPolicy: normalizeApprovalPolicy(body.approvalPolicy || body.approval_policy),
             retryLimit: normalizePositiveInt(body.retryLimit || body.retry_limit, 1, 0, 5),
             maxTokenBudget: normalizePositiveInt(body.maxTokenBudget || body.max_token_budget, 0, 0, 10000000),
-            contextConfig: normalizeContextConfig(body.contextConfig || body.context_config),
+            contextConfig: normalizeNewRunContextConfig(body.contextConfig || body.context_config),
             dagSpec: runMode === 'dag' ? normalizeDagSpec(body.dagSpec || body.dag_spec || {}) : { nodes: [] },
             dagInputs: runMode === 'dag' ? normalizeDagInputsPayload(body.dagInputs || body.dag_inputs || {}) : {},
             workflowId,
@@ -198,15 +198,21 @@ async function assertScheduleTemplateAccess(templateId, user) {
     if (!assertTemplateAccess(template, user, false)) throw invalid('任务模板不存在或无权使用。', 403);
 }
 
-async function listAgentSchedules(user) {
+async function listAgentSchedules(user, { upcomingLimit = 0 } = {}) {
+    const limit = Math.min(10, Math.max(0, Number.parseInt(upcomingLimit, 10) || 0));
+    const columns = limit ? 's.id, s.name, s.last_run_id, COALESCE(s.dispatch_retry_at, s.next_run_at) AS next_run_at, r.status AS last_run_status'
+        : 's.*, t.name AS template_name, m.name AS model_name';
+    const joins = limit ? 'LEFT JOIN agent_runs r ON r.id = s.last_run_id AND r.user_id = s.user_id AND r.deleted_at IS NULL'
+        : 'LEFT JOIN agent_templates t ON t.id = s.template_id LEFT JOIN models m ON m.id = s.model_id';
     return await query(`
-        SELECT s.*, t.name AS template_name, m.name AS model_name
+        SELECT ${columns}
         FROM agent_schedules s
-        LEFT JOIN agent_templates t ON t.id = s.template_id
-        LEFT JOIN models m ON m.id = s.model_id
+        ${joins}
         WHERE s.user_id = ? AND s.deleted_at IS NULL
-        ORDER BY s.status ASC, COALESCE(s.dispatch_retry_at, s.next_run_at) ASC, s.updated_at DESC
-    `, [user.id]);
+        ${limit ? "AND s.status = 'active' AND COALESCE(s.dispatch_retry_at, s.next_run_at) IS NOT NULL" : ''}
+        ORDER BY s.status ASC, COALESCE(s.dispatch_retry_at, s.next_run_at) ASC, s.updated_at DESC, s.id DESC
+        ${limit ? 'LIMIT ?' : ''}
+    `, limit ? [user.id, limit] : [user.id]);
 }
 
 async function createAgentSchedule(user, body = {}) {

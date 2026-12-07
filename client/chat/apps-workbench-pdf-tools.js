@@ -1,23 +1,9 @@
 (function () {
     if (window.Pivot.legacy.PivotPdfTools?.ready) return;
 
+    const pdfHandoff = () => window.Pivot.legacy.PivotPdfHandoff;
     const API = '/api/apps/pdf-tools';
-    const state = {
-        jobs: [],
-        detail: null,
-        activeJobId: '',
-        status: '',
-        page: 1,
-        limit: 12,
-        total: 0,
-        capabilities: null,
-        timer: null,
-        polling: false,
-        activePresetId: '',
-        pagePlan: [],
-        pagePlanHistory: [],
-        pagePlanFuture: []
-    };
+    const state = { jobs: [], detail: null, activeJobId: '', status: '', page: 1, limit: 12, total: 0, capabilities: null, timer: null, polling: false, activePresetId: '', pagePlan: [], pagePlanHistory: [], pagePlanFuture: [] };
 
     const FALLBACK_OPERATIONS = {
         merge: { label: '合并 PDF', inputMode: 'combine', accept: 'pdf' },
@@ -413,6 +399,7 @@
                                     <button class="btn-secondary pdf-output-dispatch-btn" type="button" data-pdf-output-dispatch="${esc(output.id)}" data-pdf-dispatch-target="regulations" title="流转到法规导入">
                                         <span>发送到法规导入</span>
                                     </button>
+                                    ${pdfHandoff()?.chatButton?.(output, name) || ''}
                                 </div>
                             </div>
                         </div>
@@ -687,43 +674,37 @@
     }
 
     async function submitJob(form) {
-        const files = Array.from(document.getElementById('pdf-files-input')?.files || []);
-        if (!files.length) {
-            toast('请选择需要处理的文件。', 'warning');
-            document.getElementById('pdf-files-input')?.focus();
-            return;
-        }
+        const files = pdfHandoff()?.resolveFiles?.(state) || Array.from(document.getElementById('pdf-files-input')?.files || []);
+        if (!files.length) { toast('请选择需要处理的文件。', 'warning'); document.getElementById('pdf-files-input')?.focus(); return; }
         const data = new FormData();
         files.forEach(file => data.append('files', file));
         const selectedOperation = currentOperation();
         const meta = operation(selectedOperation);
         data.set('operation', selectedOperation);
-        if (meta.inputMode === 'single-or-batch') appendOptionalFormValue(data, 'pdf-mode-input', 'mode');
-        if (meta.supportsPages) appendOptionalFormValue(data, 'pdf-pages-input', 'pages');
-        if (meta.supportsOrder) appendOptionalFormValue(data, 'pdf-order-input', 'pageOrder');
-        if (selectedOperation === 'rotate') appendOptionalFormValue(data, 'pdf-rotate-input', 'rotateDegrees');
-        if (meta.supportsDpi) {
-            appendOptionalFormValue(data, 'pdf-dpi-input', 'dpi');
-            appendOptionalFormValue(data, 'pdf-max-pages-input', 'maxToolPages');
-        }
-        if (meta.supportsWatermark) [['pdf-watermark-text', 'watermarkText'], ['pdf-watermark-position', 'watermarkPosition'], ['pdf-watermark-opacity', 'watermarkOpacity']].forEach(([id, name]) => appendOptionalFormValue(data, id, name));
-        if (meta.supportsPageNumbers) [['pdf-page-number-start', 'pageNumberStart'], ['pdf-page-number-position', 'pageNumberPosition'], ['pdf-skip-cover', 'skipCover']].forEach(([id, name]) => appendOptionalFormValue(data, id, name));
-        if (meta.supportsCrop) [['pdf-crop-left', 'cropLeft'], ['pdf-crop-right', 'cropRight'], ['pdf-crop-top', 'cropTop'], ['pdf-crop-bottom', 'cropBottom']].forEach(([id, name]) => appendOptionalFormValue(data, id, name));
-        if (meta.supportsBlankPage) [['pdf-blank-after', 'blankPageAfter'], ['pdf-blank-count', 'blankPageCount']].forEach(([id, name]) => appendOptionalFormValue(data, id, name));
-        if (selectedOperation === 'images_to_pdf') [['pdf-page-size', 'pageSize'], ['pdf-image-fit', 'imageFit']].forEach(([id, name]) => appendOptionalFormValue(data, id, name));
-        if (meta.supportsCompression) [['pdf-compression-mode', 'compressionMode'], ['pdf-compression-jpeg-quality', 'compressionJpegQuality']].forEach(([id, name]) => appendOptionalFormValue(data, id, name));
+        const opt = (id, name) => appendOptionalFormValue(data, id, name);
+        const optList = pairs => pairs.forEach(([id, name]) => opt(id, name));
+        if (meta.inputMode === 'single-or-batch') opt('pdf-mode-input', 'mode');
+        if (meta.supportsPages) opt('pdf-pages-input', 'pages');
+        if (meta.supportsOrder) opt('pdf-order-input', 'pageOrder');
+        if (selectedOperation === 'rotate') opt('pdf-rotate-input', 'rotateDegrees');
+        if (meta.supportsDpi) optList([['pdf-dpi-input', 'dpi'], ['pdf-max-pages-input', 'maxToolPages']]);
+        if (meta.supportsWatermark) optList([['pdf-watermark-text', 'watermarkText'], ['pdf-watermark-position', 'watermarkPosition'], ['pdf-watermark-opacity', 'watermarkOpacity']]);
+        if (meta.supportsPageNumbers) optList([['pdf-page-number-start', 'pageNumberStart'], ['pdf-page-number-position', 'pageNumberPosition'], ['pdf-skip-cover', 'skipCover']]);
+        if (meta.supportsCrop) optList([['pdf-crop-left', 'cropLeft'], ['pdf-crop-right', 'cropRight'], ['pdf-crop-top', 'cropTop'], ['pdf-crop-bottom', 'cropBottom']]);
+        if (meta.supportsBlankPage) optList([['pdf-blank-after', 'blankPageAfter'], ['pdf-blank-count', 'blankPageCount']]);
+        if (selectedOperation === 'images_to_pdf') optList([['pdf-page-size', 'pageSize'], ['pdf-image-fit', 'imageFit']]);
+        if (meta.supportsCompression) optList([['pdf-compression-mode', 'compressionMode'], ['pdf-compression-jpeg-quality', 'compressionJpegQuality']]);
         if (meta.supportsProtection) {
-            appendOptionalFormValue(data, 'pdf-output-password', 'outputPassword');
-            appendOptionalFormValue(data, 'pdf-owner-password', 'ownerPassword');
+            optList([['pdf-output-password', 'outputPassword'], ['pdf-owner-password', 'ownerPassword']]);
             data.set('outputPermissions', JSON.stringify({ print: Boolean(document.getElementById('pdf-protect-print')?.checked), modify: Boolean(document.getElementById('pdf-protect-modify')?.checked) }));
         }
-        if (meta.supportsCompare) appendOptionalFormValue(data, 'pdf-compare-dpi', 'compareDpi');
-        if (meta.supportsPdfa) appendOptionalFormValue(data, 'pdf-pdfa-profile', 'pdfaProfile');
+        if (meta.supportsCompare) opt('pdf-compare-dpi', 'compareDpi');
+        if (meta.supportsPdfa) opt('pdf-pdfa-profile', 'pdfaProfile');
         if (meta.supportsRedaction) appendJsonValue(data, 'pdf-redact-regions', 'redactRegions', 'array');
         if (meta.supportsAnnotations) appendJsonValue(data, 'pdf-annotations', 'annotations', 'array');
         if (meta.supportsFormFill) appendJsonValue(data, 'pdf-form-values', 'formValues', 'object');
         if (meta.supportsPagePlan) appendJsonValue(data, 'pdf-page-plan', 'pagePlan', 'array');
-        appendOptionalFormValue(data, 'pdf-password-input', 'password');
+        opt('pdf-password-input', 'password');
         const button = document.getElementById('pdf-submit-btn');
         const label = button?.textContent;
         if (button) { button.disabled = true; button.textContent = '正在创建'; }
@@ -731,6 +712,7 @@
             const created = await requestJson(`${API}/jobs`, { method: 'POST', body: data });
             state.activeJobId = String(created.job?.id || '');
             form.reset();
+            pdfHandoff()?.clear?.(state, { keepReturn: true });
             state.activePresetId = '';
             renderQuickPresets();
             syncOperationOptions();
@@ -771,9 +753,7 @@
     async function deleteJob(jobId) { if (!await confirmAction('删除 PDF 任务', '将删除该任务及其不再被引用的文件，此操作不可恢复。确定删除吗？')) return; await requestJson(`${API}/jobs/${encodeURIComponent(jobId)}`, { method: 'DELETE' }); if (String(state.activeJobId) === String(jobId)) { state.activeJobId = ''; state.detail = null; closeDetail(); } toast('PDF 任务已删除。', 'success'); await loadJobs({ keepActive: false }); }
     async function dispatchOutput(outputId, target) {
         const targetLabel = target === 'regulations' ? '法规导入' : '知识库';
-        const message = target === 'regulations'
-            ? '将把该 PDF 作为待审核材料发送到法规导入。导入后仍需人工确认文本、来源和效力信息。确定继续吗？'
-            : '将把该 PDF 发送到知识库，并按知识库规则继续索引。确定继续吗？';
+        const message = target === 'regulations' ? '将把该 PDF 作为待审核材料发送到法规导入。导入后仍需人工确认文本、来源和效力信息。确定继续吗？' : '将把该 PDF 发送到知识库，并按知识库规则继续索引。确定继续吗？';
         if (!await confirmAction(`发送到${targetLabel}`, message)) return;
         const dispatch = await requestJson(`${API}/jobs/${encodeURIComponent(state.activeJobId)}/dispatch`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ outputId, target }) });
         toast(`已发送到${targetLabel}。`, 'success');
@@ -785,12 +765,9 @@
         view.dataset.bound = '1';
         view.addEventListener('submit', event => { if (event.target?.id === 'pdf-tools-form') { event.preventDefault(); submitJob(event.target).catch(error => toast(error.message || '创建任务失败。', 'error')); } });
         view.addEventListener('change', event => {
-            if (event.target?.id === 'pdf-operation-select') {
-                clearActivePreset();
-                syncOperationOptions();
-            } else if (event.target?.closest?.('#pdf-tools-form') && event.target?.id !== 'pdf-files-input') {
-                clearActivePreset();
-            }
+            if (event.target?.id === 'pdf-operation-select') { clearActivePreset(); syncOperationOptions(); }
+            else if (event.target?.id === 'pdf-files-input') pdfHandoff()?.clear?.(state);
+            else if (event.target?.closest?.('#pdf-tools-form')) clearActivePreset();
             if (event.target?.id === 'pdf-status-filter') { state.status = event.target.value; state.page = 1; loadJobs({ keepActive: false }).catch(error => toast(error.message, 'error')); }
         });
         view.addEventListener('input', event => {
@@ -814,6 +791,7 @@
             if (closest('#pdf-refresh-btn')) return void loadJobs({ keepActive: true }).catch(error => toast(error.message, 'error'));
             const output = closest('[data-pdf-output-download]'); if (output) return void downloadOutput(output.dataset.pdfOutputDownload, output.dataset.outputName).catch(error => toast(error.message, 'error'));
             const dispatch = closest('[data-pdf-output-dispatch]'); if (dispatch) return void dispatchOutput(dispatch.dataset.pdfOutputDispatch, dispatch.dataset.pdfDispatchTarget).catch(error => toast(error.message, 'error'));
+            const chatOut = closest('[data-pdf-output-chat]'); if (chatOut) return void pdfHandoff()?.sendOutputToChat?.(chatOut.dataset.pdfOutputChat, chatOut.dataset.outputName, state, API, toast).catch(error => toast(error.message, 'error'));
             const download = closest('[data-pdf-job-download]'); if (download) return void downloadJobOutputs(download.dataset.pdfJobDownload).catch(error => toast(error.message, 'error'));
             const retry = closest('[data-pdf-job-retry]'); if (retry) return void retryJob(retry.dataset.pdfJobRetry).catch(error => toast(error.message, 'error'));
             const reprocess = closest('[data-pdf-job-reprocess]'); if (reprocess) return void reprocessJob(reprocess.dataset.pdfJobReprocess).catch(error => toast(error.message, 'error'));
@@ -848,6 +826,7 @@
         await loadJobs({ keepActive: true });
     }
 
-    window.Pivot.legacy.PivotPdfTools = { ready: true, state, showPdfToolsApp, loadJobs, loadDetail };
+    const applyHandoff = handoff => pdfHandoff()?.apply?.(handoff, { state, operations, syncOperationOptions }) || false;
+    window.Pivot.legacy.PivotPdfTools = { ready: true, state, showPdfToolsApp, applyHandoff, loadJobs, loadDetail };
     window.Pivot.legacy.showPdfToolsApp = showPdfToolsApp;
 })();

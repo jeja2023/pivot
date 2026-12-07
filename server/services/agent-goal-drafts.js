@@ -9,6 +9,7 @@
  */
 const crypto = require('crypto');
 const { canonicalJson } = require('./canonical-json');
+const { rejectRetiredProjectBinding } = require('./agent-validators');
 
 const DRAFT_VERSION = 1;
 const DRAFT_TTL_MS = 15 * 60 * 1000;
@@ -293,8 +294,9 @@ function confirmedGoalDraftInput(user, token, options = {}) {
 function mergeConfirmedGoalDraftOverrides(goalInput, overrides = {}) {
     const raw = overrides && typeof overrides === 'object' && !Array.isArray(overrides) ? overrides : {};
     const authorization = raw.authorizationSpec && typeof raw.authorizationSpec === 'object' ? raw.authorizationSpec : {};
+    rejectRetiredProjectBinding(authorization.projectId ?? authorization.project_id);
     const allowed = {};
-    for (const key of ['modelId', 'projectId', 'modelRouter', 'timezone', 'deliveryBindingIds', 'resultRetentionDays']) {
+    for (const key of ['modelId', 'modelRouter', 'timezone', 'deliveryBindingIds', 'resultRetentionDays']) {
         if (Object.prototype.hasOwnProperty.call(authorization, key)) allowed[key] = authorization[key];
     }
     return {

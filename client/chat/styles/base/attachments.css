@@ -238,6 +238,116 @@
     white-space: nowrap;
 }
 
+.preview-state-badge.is-ocr-only {
+    background: var(--bg-warning, var(--warning-bg));
+    color: var(--text-warning, var(--warning));
+}
+
+.preview-handoff-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+    margin-top: 3px;
+}
+
+.preview-handoff-btn {
+    padding: 1px 6px;
+    font-size: 0.65rem;
+    line-height: 1.35;
+    border-radius: 6px;
+    min-height: 20px;
+}
+
+.doc-tool-handoff-banner {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 8px 10px;
+    border-radius: 8px;
+    border: 1px solid var(--primary-border, var(--border));
+    background: var(--primary-bg, var(--bg-side));
+    color: var(--text-main);
+    font-size: 0.82rem;
+    line-height: 1.45;
+}
+
+.doc-tool-handoff-text {
+    flex: 1 1 220px;
+}
+
+.doc-tool-handoff-return-btn {
+    flex-shrink: 0;
+}
+
+.preview-batch-handoff-bar {
+    flex: 1 0 100%;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 8px;
+    border-radius: 8px;
+    background: var(--bg-side);
+    font-size: 0.72rem;
+}
+
+.preview-batch-handoff-label {
+    color: var(--text-muted, #64748b);
+    font-weight: 500;
+}
+
+.doc-card-wrap {
+    display: inline-flex;
+    flex-direction: column;
+    gap: 4px;
+    max-width: 100%;
+}
+
+.doc-card-handoff-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+    padding-left: 2px;
+}
+
+.doc-card-handoff-btn {
+    padding: 1px 6px;
+    font-size: 0.68rem;
+    line-height: 1.35;
+    border-radius: 6px;
+    min-height: 20px;
+}
+
+.chat-message-handoff-popover {
+    position: absolute;
+    bottom: calc(100% + 6px);
+    left: 0;
+    z-index: 40;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    min-width: 124px;
+    padding: 6px;
+    border-radius: 10px;
+    border: 1px solid var(--border);
+    background: var(--surface);
+    box-shadow: var(--shadow-md);
+}
+
+.chat-message-handoff-item {
+    width: 100%;
+    justify-content: flex-start;
+    text-align: left;
+    padding: 4px 8px;
+    font-size: 0.76rem;
+}
+
+.message-actions:has(.chat-message-handoff-popover) {
+    opacity: 1;
+}
+
 .remove-preview {
     position: absolute;
     top: 4px;

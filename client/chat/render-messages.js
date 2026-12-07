@@ -33,6 +33,18 @@ function normalizeAttachmentSnapshot(items = []) {
     }).filter(Boolean);
 }
 
+function isStandaloneAppEnabledForHandoff(appId) {
+    const menuApi = window.Pivot?.moduleApi?.('chat.inputMenu');
+    if (typeof menuApi?.isStandaloneApplicationEnabled === 'function') return menuApi.isStandaloneApplicationEnabled(appId) !== false;
+    return menuApi?.isChatApplicationEnabled?.(appId) !== false;
+}
+
+function isPdfAttachmentMeta(file) {
+    const cleanName = String(file?.name || '').split(/[?#]/)[0];
+    const cleanUrl = String(file?.url || '').split(/[?#]/)[0];
+    return /\.pdf$/i.test(cleanName) || /\.pdf$/i.test(cleanUrl) || String(file?.type || '').toLowerCase() === 'application/pdf';
+}
+
 function renderMessageAttachmentTiles(attachments = []) {
     if (!Array.isArray(attachments) || attachments.length === 0) return '';
     const resolveBadge = window.Pivot?.legacy?.getAttachmentFormatBadge
@@ -47,14 +59,27 @@ function renderMessageAttachmentTiles(attachments = []) {
                 const isImage = typeof window.Pivot.legacy.isChatImageAttachment === 'function'
                     ? window.Pivot.legacy.isChatImageAttachment(file)
                     : String(file.type || '').startsWith('image/') || /\.(png|jpe?g|gif|webp|bmp|avif)(?:[?#].*)?$/i.test(file.url);
+                const isPdf = isPdfAttachmentMeta(file);
                 const badge = resolveBadge(file.name, isImage ? 'image' : file.type);
+                const handoffBtns = [];
+                if ((isImage || isPdf) && hasAttachmentUrl(file.url)) {
+                    if (isStandaloneAppEnabledForHandoff('ocr')) {
+                        handoffBtns.push(`<button type="button" class="btn-secondary btn-xs doc-card-handoff-btn" data-handoff-app="ocr" data-handoff-url="${safeUrl}" data-handoff-name="${safeAttrName}" data-handoff-type="${escapeAttrValue(isImage ? 'image' : (file.type || ''))}" title="带入文字识别（OCR）应用处理">文字识别</button>`);
+                    }
+                    if (isStandaloneAppEnabledForHandoff('pdf-tools')) {
+                        handoffBtns.push(`<button type="button" class="btn-secondary btn-xs doc-card-handoff-btn" data-handoff-app="pdf-tools" data-handoff-url="${safeUrl}" data-handoff-name="${safeAttrName}" data-handoff-type="${escapeAttrValue(isImage ? 'image' : (file.type || ''))}" title="带入 PDF 工具应用处理">PDF 工具</button>`);
+                    }
+                }
                 return `
-                    <a href="${safeUrl}" target="_blank" rel="noopener noreferrer" class="doc-card-link" title="${safeAttrName}" data-attachment-preview data-attachment-url="${safeUrl}" data-attachment-name="${safeAttrName}" data-attachment-type="${escapeAttrValue(isImage ? 'image' : (file.type || ''))}">
-                        <div class="doc-card">
-                            <span class="doc-format-tag doc-format-${escapeAttrValue(badge.type)}">${escapeCodeHtml(badge.text)}</span>
-                            <div class="doc-info"><div class="doc-name" title="${safeAttrName}">${safeName}</div></div>
-                        </div>
-                    </a>
+                    <div class="doc-card-wrap">
+                        <a href="${safeUrl}" target="_blank" rel="noopener noreferrer" class="doc-card-link" title="${safeAttrName}" data-attachment-preview data-attachment-url="${safeUrl}" data-attachment-name="${safeAttrName}" data-attachment-type="${escapeAttrValue(isImage ? 'image' : (file.type || ''))}">
+                            <div class="doc-card">
+                                <span class="doc-format-tag doc-format-${escapeAttrValue(badge.type)}">${escapeCodeHtml(badge.text)}</span>
+                                <div class="doc-info"><div class="doc-name" title="${safeAttrName}">${safeName}</div></div>
+                            </div>
+                        </a>
+                        ${handoffBtns.length ? `<div class="doc-card-handoff-actions">${handoffBtns.join('')}</div>` : ''}
+                    </div>
                 `;
             }).join('')}
         </div>
@@ -155,12 +180,8 @@ function buildAssistantStatsHtml(stats = {}) {
     }
     if (stats && stats.costTime !== undefined) {
         items.push(`<span class="stat-item">${ICONS.time}${Number(stats.costTime).toFixed(1)}s</span>`);
-        if (stats.agentRunId) {
-            items.push('<span class="stat-item">连续任务</span>');
-        } else {
-            items.push(`<span class="stat-item">${ICONS.token}${stats.tokenCount || 0} Tokens</span>`);
-            items.push(`<span class="stat-item">${ICONS.speed}${Number(stats.tps).toFixed(1)} t/s</span>`);
-        }
+        items.push(`<span class="stat-item">${ICONS.token}${stats.tokenCount || 0} Tokens</span>`);
+        items.push(`<span class="stat-item">${ICONS.speed}${Number(stats.tps).toFixed(1)} t/s</span>`);
     }
     if (!items.length) return '';
     return `<div class="message-stats"${modelName ? ` data-model-name="${escapeAttrValue(modelName)}"` : ''}>${items.join('')}</div>`;
@@ -201,6 +222,7 @@ function appendMessage(role, content, id = null, stats = null, mountOptions = nu
             <div class="message-actions">
                 ${role === 'user' ? messageTimeHtml : ''}
                 <button class="action-btn" data-message-action="copy" title="复制">${ICONS.copy}</button>
+                ${role === 'assistant' ? `<button type="button" class="action-btn btn-secondary" data-message-action="handoff-apps" title="带着这段内容打开应用（PPT / 思维导图 / 公文写作）"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"></rect><rect x="14" y="3" width="7" height="7" rx="1.5"></rect><rect x="3" y="14" width="7" height="7" rx="1.5"></rect><path d="M14 17.5h7M17.5 14v7"></path></svg></button>` : ''}
                 ${role === 'user' && id ? `<button type="button" class="action-btn btn-secondary" data-message-action="edit" data-message-id="${id}" title="编辑并重新发送">${ICONS.edit}</button>` : ''}
                 ${id ? `<button class="action-btn" data-message-action="fork" data-message-id="${id}" title="从这里分叉">${ICONS.fork}</button>` : ''}
                 ${role === 'assistant' && id ? `<button class="action-btn" data-message-action="regenerate" data-message-id="${id}" title="重新回答"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="1 4 1 10 7 10"/><polyline points="23 20 23 14 17 14"/><path d="M20.49 9A9 9 0 0 0 5.64 5.64L1 10M23 14l-4.64 4.36A9 9 0 0 1 3.51 15"/></svg></button>` : ''}
@@ -239,11 +261,6 @@ function appendMessage(role, content, id = null, stats = null, mountOptions = nu
     }
     const messageContent = div.querySelector('.message-content');
     if (messageContent) messageContent._rawMessageContent = displayContent;
-    if (role === 'assistant' && stats?.agentRunId) {
-        messageContent.dataset.chatAgentRunId = String(stats.agentRunId);
-        messageContent.querySelector('[data-message-action="regenerate"]')?.remove();
-        window.Pivot.moduleApi('chat.tasks').attachHistorical?.(messageContent, stats.agentRunId);
-    }
     return messageContent;
 }
 
@@ -427,7 +444,22 @@ function renderAttachmentPreviews() {
     const resolveBadgeText = (file, isLocal) => {
         if (file?.status === 'uploading') return '上传中';
         if (file?.status === 'error') return '上传失败';
+        if (file?.ocrOnly) return '仅文字识别';
         return isLocal ? '待上传' : '已上传';
+    };
+    const isAppAvailable = isStandaloneAppEnabledForHandoff;
+    const isPdfFile = isPdfAttachmentMeta;
+    const handoffButtons = (file, index, isImage) => {
+        if (file?.status === 'uploading') return '';
+        const buttons = [];
+        if ((isImage || isPdfFile(file)) && isAppAvailable('ocr')) {
+            buttons.push(`<button type="button" class="btn-secondary btn-xs preview-handoff-btn" data-handoff-app="ocr" data-handoff-attachment="${index}" title="带入文字识别（OCR）应用处理">文字识别</button>`);
+        }
+        if ((isImage || isPdfFile(file)) && isAppAvailable('pdf-tools')) {
+            const pdfActionTitle = isImage ? '带入 PDF 工具转为 PDF' : '带入 PDF 工具应用处理';
+            buttons.push(`<button type="button" class="btn-secondary btn-xs preview-handoff-btn" data-handoff-app="pdf-tools" data-handoff-attachment="${index}" title="${pdfActionTitle}">PDF 工具</button>`);
+        }
+        return buttons.length ? `<div class="preview-handoff-actions">${buttons.join('')}</div>` : '';
     };
     const retryButton = (file, index) => {
         if (file?.status !== 'error') return '';
@@ -441,7 +473,7 @@ function renderAttachmentPreviews() {
         const fallbackDetail = hasPreviewUrl ? '预览加载中' : (isLocal ? '发送时上传' : '可打开原文件');
         const stateBadge = resolveBadgeText(file, isLocal);
         return `
-            <div class="preview-card image-card preview-card-local${file?.status === 'error' ? ' is-error' : ''}" data-image-preview-card data-preview-local="${isLocal ? 'true' : 'false'}" data-preview-state="${hasPreviewUrl ? 'loading' : 'empty'}" title="${escapeAttrValue(file?.errorMessage || name)}">
+            <div class="preview-card image-card preview-card-local${file?.status === 'error' ? ' is-error' : ''}${file?.ocrOnly ? ' is-ocr-only' : ''}" data-image-preview-card data-preview-local="${isLocal ? 'true' : 'false'}" data-preview-state="${hasPreviewUrl ? 'loading' : 'empty'}" title="${escapeAttrValue(file?.errorMessage || name)}">
                 <div class="preview-image-frame${hasPreviewUrl ? ' is-loading' : ' is-empty'}" data-preview-image-frame>
                     ${hasPreviewUrl ? `<img class="preview-image" data-preview-image data-preview-src="${escapeAttrValue(previewUrl)}" alt="" decoding="async">` : ''}
                     <div class="preview-image-fallback" data-preview-fallback aria-live="polite">
@@ -454,8 +486,9 @@ function renderAttachmentPreviews() {
                 </div>
                 <div class="file-main">
                     <div class="file-name">${escapeCodeHtml(name)}</div>
-                    <span class="preview-state-badge">${stateBadge}</span>
+                    <span class="preview-state-badge${file?.ocrOnly ? ' is-ocr-only' : ''}">${stateBadge}</span>
                     ${retryButton(file, index)}
+                    ${handoffButtons(file, index, true)}
                 </div>
                 ${removeButton(index)}
             </div>
@@ -465,10 +498,30 @@ function renderAttachmentPreviews() {
         const icon = `<div class="file-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg></div>`;
         const name = String(file?.name || '附件');
         const stateBadge = resolveBadgeText(file, isLocal);
-        return `<div class="preview-card file-card preview-card-local${file?.status === 'error' ? ' is-error' : ''}" title="${escapeAttrValue(file?.errorMessage || name)}">${icon}<div class="file-main"><div class="file-name">${escapeCodeHtml(name)}</div>${(isLocal || file?.status === 'error' || file?.status === 'uploading') ? `<span class="preview-state-badge">${stateBadge}</span>` : ''}${retryButton(file, index)}</div>${removeButton(index)}</div>`;
+        return `<div class="preview-card file-card preview-card-local${file?.status === 'error' ? ' is-error' : ''}" title="${escapeAttrValue(file?.errorMessage || name)}">${icon}<div class="file-main"><div class="file-name">${escapeCodeHtml(name)}</div>${(isLocal || file?.status === 'error' || file?.status === 'uploading') ? `<span class="preview-state-badge">${stateBadge}</span>` : ''}${retryButton(file, index)}${handoffButtons(file, index, false)}</div>${removeButton(index)}</div>`;
     };
 
-    PivotSafeHtml.setHtml(previewArea, window.Pivot.legacy.pendingAttachments.map((file, index) => {
+    const compatibleBatchItems = window.Pivot.legacy.pendingAttachments.filter(file => {
+        if (!file || file.status === 'uploading') return false;
+        const isImg = typeof window.Pivot.legacy.isChatImageAttachment === 'function'
+            ? window.Pivot.legacy.isChatImageAttachment(file)
+            : String(file.type || '').startsWith('image/');
+        return isImg || isPdfFile(file);
+    });
+    const batchButtons = [];
+    if (compatibleBatchItems.length >= 2) {
+        if (isAppAvailable('ocr')) {
+            batchButtons.push(`<button type="button" class="btn-secondary btn-xs preview-handoff-btn" data-handoff-batch-app="ocr">全部文字识别 (${compatibleBatchItems.length})</button>`);
+        }
+        if (isAppAvailable('pdf-tools')) {
+            batchButtons.push(`<button type="button" class="btn-secondary btn-xs preview-handoff-btn" data-handoff-batch-app="pdf-tools">全部带入 PDF 工具 (${compatibleBatchItems.length})</button>`);
+        }
+    }
+    const batchBarHtml = batchButtons.length
+        ? `<div class="preview-batch-handoff-bar" role="region" aria-label="批量带入应用"><span class="preview-batch-handoff-label">批量处理：</span>${batchButtons.join('')}</div>`
+        : '';
+
+    PivotSafeHtml.setHtml(previewArea, batchBarHtml + window.Pivot.legacy.pendingAttachments.map((file, index) => {
         const isImage = typeof window.Pivot.legacy.isChatImageAttachment === 'function'
             ? window.Pivot.legacy.isChatImageAttachment(file)
             : String(file.type || '').startsWith('image/');
@@ -508,12 +561,60 @@ function renderAttachmentPreviews() {
     });
 }
 
+function closeMessageHandoffPopover() {
+    document.getElementById('chat-message-handoff-popover')?.remove();
+}
+
+function toggleMessageHandoffPopover(trigger) {
+    const existing = document.getElementById('chat-message-handoff-popover');
+    if (existing && existing._trigger === trigger) {
+        existing.remove();
+        return;
+    }
+    existing?.remove();
+    const messageContent = trigger.closest('.message-content');
+    const rawText = String(messageContent?._rawMessageContent || messageContent?.querySelector('.text-body')?.innerText || '').trim();
+    const apps = [
+        { id: 'presentations', label: '制作 PPT' },
+        { id: 'mindmaps', label: '生成思维导图' },
+        { id: 'official-writing', label: '公文写作' }
+    ].filter(app => isStandaloneAppEnabledForHandoff(app.id));
+    if (!apps.length) {
+        window.Pivot.legacy.showToast?.('暂无可用的目标应用', 'warning');
+        return;
+    }
+    const popover = document.createElement('div');
+    popover.id = 'chat-message-handoff-popover';
+    popover.className = 'chat-message-handoff-popover';
+    popover.setAttribute('role', 'menu');
+    popover._trigger = trigger;
+    apps.forEach(app => {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'btn-secondary btn-xs chat-message-handoff-item';
+        btn.setAttribute('role', 'menuitem');
+        btn.dataset.messageHandoffApp = app.id;
+        btn.textContent = app.label;
+        btn.addEventListener('click', () => {
+            closeMessageHandoffPopover();
+            void window.Pivot.moduleApi('chat.attachments')?.handoffChatContentToApp?.(app.id, { text: rawText });
+        });
+        popover.appendChild(btn);
+    });
+    const actionsEl = trigger.closest('.message-actions') || messageContent;
+    actionsEl?.appendChild(popover);
+}
+
 document.addEventListener('click', (event) => {
+    if (!event.target.closest('#chat-message-handoff-popover') && !event.target.closest('[data-message-action="handoff-apps"]')) {
+        closeMessageHandoffPopover();
+    }
     const messageButton = event.target.closest('[data-message-action]');
     if (messageButton) {
         const action = messageButton.dataset.messageAction;
         const messageId = Number.parseInt(messageButton.dataset.messageId || '', 10);
         if (action === 'copy') window.Pivot.legacy.copyMsg(messageButton);
+        if (action === 'handoff-apps') toggleMessageHandoffPopover(messageButton);
         if (action === 'edit' && Number.isSafeInteger(messageId)) window.Pivot.moduleApi('chat.messageEdit')?.startEdit?.(messageId, messageButton);
         if (action === 'fork' && Number.isSafeInteger(messageId)) window.Pivot.legacy.forkSessionFromMessage?.(messageId);
         if (action === 'regenerate' && Number.isSafeInteger(messageId)) window.Pivot.legacy.regenerateMsg(messageId);
@@ -532,6 +633,35 @@ document.addEventListener('click', (event) => {
     if (retryButton) {
         const index = Number.parseInt(retryButton.dataset.retryAttachment || '', 10);
         if (Number.isSafeInteger(index)) window.Pivot.moduleApi('chat.attachments')?.retryPendingAttachment?.(index);
+        return;
+    }
+
+    const batchHandoffButton = event.target.closest('[data-handoff-batch-app]');
+    if (batchHandoffButton) {
+        const appId = batchHandoffButton.dataset.handoffBatchApp;
+        if (appId) void window.Pivot.moduleApi('chat.attachments')?.handoffAllPendingAttachmentsToApp?.(appId);
+        return;
+    }
+
+    const urlHandoffButton = event.target.closest('[data-handoff-url][data-handoff-app]');
+    if (urlHandoffButton) {
+        const appId = urlHandoffButton.dataset.handoffApp;
+        const url = urlHandoffButton.dataset.handoffUrl;
+        const name = urlHandoffButton.dataset.handoffName || '附件';
+        const type = urlHandoffButton.dataset.handoffType || '';
+        if (appId && url) {
+            void window.Pivot.moduleApi('chat.attachments')?.handoffUrlAttachmentToApp?.({ url, name, type, appId });
+        }
+        return;
+    }
+
+    const handoffButton = event.target.closest('[data-handoff-app][data-handoff-attachment]');
+    if (handoffButton) {
+        const index = Number.parseInt(handoffButton.dataset.handoffAttachment || '', 10);
+        const appId = handoffButton.dataset.handoffApp;
+        if (Number.isSafeInteger(index) && appId) {
+            void window.Pivot.moduleApi('chat.attachments')?.handoffPendingAttachmentToApp?.(index, appId);
+        }
     }
 });
 

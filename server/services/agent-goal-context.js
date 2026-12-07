@@ -60,7 +60,7 @@ function goalContextMessages(context) {
 }
 
 function assertGoalContextPreserved(before, after) {
-    const required = before.filter(message => typeof message.content === 'string' && ['PIVOT_GOAL_CONTEXT_BEGIN\n', 'PIVOT_PROJECT_CONTEXT_BEGIN\n'].some(marker=>message.content.startsWith(marker)));
+    const required = before.filter(message => typeof message.content === 'string' && message.content.startsWith('PIVOT_GOAL_CONTEXT_BEGIN\n'));
     if (required.some(message => !after.some(item => item.content === message.content))) {
         throw failure('当前模型无法完整容纳本次触发资料与接续记录，请缩小任务或选择更大上下文模型。', 'AGENT_GOAL_CONTEXT_LIMIT');
     }
