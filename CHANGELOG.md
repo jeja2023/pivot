@@ -1,3 +1,13 @@
+## [v0.7.233] - 2026-12-07
+
+### 三支柱产品入口收敛、配置模板唯一化与自动化工作流导航重构
+
+- **配置模板唯一化去重**：删除 `.env.example` 底部「智能体运行治理」区重复声明的 `PIVOT_CHAT_AUTO_EXECUTION_ENABLED`，全文件仅保留类型化配置注册表区的唯一声明（`PIVOT_CHAT_AUTO_EXECUTION_ENABLED=false`），经 `dotenv.parse` 实测确认为 `'false'`，消除后续重复键覆盖默认值的隐患。
+- **首页主输入与卡片文案对齐三支柱定位**：将个人工作台主输入（`client/chat/partials/workspaces/personal.html` 与 `client/chat/personal-workbench.js`）由发起 Agent 任务改为默认进入普通对话（「开始对话 →」），并同步调整「需要我处理」副标题、「我的自动化」空态入口以及 `README.md`、`使用帮助.md` 的导航说明。
+- **「自动化」工作台默认优先展示工作流、计划任务与运行记录**：点击个人工作台与侧边栏「自动化」入口默认进入工作流视图（`openAgentDagWorkbench({ tab: 'workflows' })`）；统一 `agent-dag.html` 与 `agent.html` 顶部一级标签为 **「工作流 → 计划任务 → 运行记录 → 智能体管理」**，支持在资产中心内直接切换工作流与计划任务，并将通用自主任务收口至「运行记录」（任务中心）按需显式新建；底层继续复用 `agent_runs`（`run_mode='dag'`）、审批、产物交付与文档处理队列。
+
+无需数据库迁移。`tests/chat-direct-answer-convergence.test.js`（7/7）、`tests/personal-workbench.test.js`（10/10）、`tests/agent-personal-journeys.test.js`（4/4）与 `tests/security-agent.test.js` 自动化中心契约用例全部通过，`npm run check`、ESLint 与 TypeScript 类型检查全部通过；Playwright 浏览器 E2E 与真实模型环境实测待 CI 及部署复验。 [v0.7.233 发布说明](docs/releases/v0.7.233-三支柱入口收敛与自动化工作流导航重构.md)
+
 ## [v0.7.232] - 2026-12-07
 
 ### 对话直答收敛、通用任务入口收口与失败任务普通问答重试

@@ -3,8 +3,8 @@
     <div class="agent-modal">
         <div class="agent-modal-header">
             <div>
-                <h3>任务</h3>
-                <p id="agent-workspace-subtitle">集中创建、运行和复盘自主任务、工作流任务与计划执行。</p>
+                <h3>运行记录</h3>
+                <p id="agent-workspace-subtitle">集中查看工作流、计划执行与历史任务记录；需要由模型自主推进的少数任务可在此显式新建。</p>
             </div>
             <div class="agent-modal-header-actions">
                 <button id="agent-refresh-btn" class="btn-secondary" type="button">刷新</button>
@@ -12,10 +12,12 @@
             </div>
         </div>
         <div class="automation-primary-tabs" role="tablist" aria-label="自动化功能">
-            <button class="automation-primary-tab active" type="button" data-automation-section="tasks" role="tab"
-                aria-controls="agent-workbench-modal" aria-selected="true" tabindex="0">任务</button>
             <button class="automation-primary-tab" type="button" data-automation-section="workflows" role="tab"
                 aria-controls="automation-workflows-panel" aria-selected="false" tabindex="-1">工作流</button>
+            <button class="automation-primary-tab" type="button" data-automation-section="schedules" role="tab"
+                aria-controls="automation-schedules-panel" aria-selected="false" tabindex="-1">计划任务</button>
+            <button class="automation-primary-tab active" type="button" data-automation-section="tasks" role="tab"
+                aria-controls="agent-workbench-modal" aria-selected="true" tabindex="0">运行记录</button>
             <button class="automation-primary-tab" type="button" data-automation-section="workbench" role="tab"
                 aria-controls="agent-control-plane" aria-selected="false" tabindex="-1">智能体管理</button>
         </div>

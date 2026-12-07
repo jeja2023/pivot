@@ -1180,7 +1180,7 @@ test.describe('Pivot browser smoke', () => {
 
         const cases = [
             ['open-apps', '#apps-workbench-modal', '#apps-modal-close'],
-            ['open-automation', '#agent-workbench-modal', '#agent-modal-close'],
+            ['open-automation', '#agent-dag-workbench-modal', '#automation-close-btn'],
             ['open-knowledge', '#knowledge-workbench-modal', '#knowledge-modal-close'],
             ['open-tools', '#mcp-workbench-modal', '#mcp-modal-close'],
             ['open-settings', '#admin-container', '#admin-modal-close']

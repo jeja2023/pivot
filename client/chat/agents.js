@@ -149,6 +149,9 @@ window.Pivot.legacy.bindUnifiedAutomationTabs = function() {
                 }
                 if (section === 'tasks') return window.Pivot.moduleApi('workspaces.navigation').openAgentWorkbench?.({ tab: 'tasks' });
                 if (section === 'workbench') return window.Pivot.moduleApi('workspaces.navigation').openAgentWorkbench?.({ tab: 'workbench' });
+                if (document.body?.dataset.activeWorkspace === 'agent-dag' && !isWorkflowEditorOpen && typeof setAutomationTab === 'function') {
+                    return setAutomationTab(section);
+                }
                 return window.Pivot.moduleApi('workspaces.navigation').openAgentDagWorkbench?.({ tab: section });
             } catch (error) {
                 showToast(error.message || '自动化页面加载失败', 'error');

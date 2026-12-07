@@ -71,11 +71,13 @@ function setAutomationTab(tab = 'workflows') {
     document.getElementById('automation-new-schedule-btn')?.classList.toggle('hidden', activeAutomationTab !== 'schedules');
     const input = document.getElementById('automation-assets-search-input');
     if (input) input.placeholder = activeAutomationTab === 'workflows' ? '搜索工作流' : '搜索计划任务';
+    const title = document.getElementById('automation-workspace-title');
+    if (title) title.textContent = activeAutomationTab === 'schedules' ? '计划任务' : '工作流';
     const description = document.getElementById('automation-workspace-description');
     if (description) {
         description.textContent = activeAutomationTab === 'workflows'
             ? '编排、发布和复用可控的多步骤工作流。'
-            : '统一安排自主任务和已发布工作流的单次或周期执行。';
+            : '统一安排已发布工作流和显式任务的单次或周期执行。';
     }
     renderAutomationAssetCenter();
 }
@@ -324,10 +326,6 @@ function showAutomationAssetCenter(options = {}) {
     document.getElementById('agent-dag-back-btn')?.classList.add('hidden');
     document.getElementById('agent-workflow-management-menu')?.classList.remove('hidden');
     editorView?.classList.remove('is-readonly');
-    const title = document.getElementById('automation-workspace-title');
-    const description = document.getElementById('automation-workspace-description');
-    if (title) title.textContent = '工作流';
-    if (description) description.textContent = '集中管理工作流与计划任务，可视化编排、发布与执行多步流程。';
     setAutomationTab(options.tab || activeAutomationTab);
 }
 

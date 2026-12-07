@@ -184,10 +184,10 @@
 
         const list = Array.isArray(goals) ? goals : [];
         if (!list.length) {
-            return container.appendChild(createEmpty('还没有运行中的自动化目标，把重复工作交给 Agent 吧。', {
+            return container.appendChild(createEmpty('还没有运行中的持续自动化目标，可先编排工作流或新建持续目标。', {
                 iconSvg: ICONS.clock,
-                actionText: '新建自动化目标',
-                onAction: () => window.Pivot.moduleApi('workspaces.navigation').openAgentWorkbench?.({ tab: 'goals', subview: 'goals', create: true })
+                actionText: '前往工作流',
+                onAction: () => window.Pivot.moduleApi('workspaces.navigation').openAgentDagWorkbench?.({ tab: 'workflows' })
             }));
         }
 
@@ -399,7 +399,7 @@
         const initial = String(userName).trim().slice(0, 1) || '我';
 
         const greetingEl = document.getElementById('personal-workbench-greeting');
-        if (greetingEl) greetingEl.textContent = '把目标交给 Agent，逐步完成。';
+        if (greetingEl) greetingEl.textContent = '直接开始普通对话，或按需使用专业应用与工作流。';
 
         const heroTitle = document.getElementById('personal-hero-title');
         if (heroTitle) heroTitle.textContent = `${greeting}，${userName}。今天想先处理什么？`;
@@ -451,7 +451,8 @@
             window.Pivot.moduleApi?.('chat.sessions')?.clearActiveChatSession?.();
             return window.Pivot.moduleApi('workspaces.navigation').showMainWorkspace?.('chat');
         }
-        if (key === 'automation' || key === 'tasks') return window.Pivot.moduleApi('workspaces.navigation').openAgentWorkbench?.({ tab: 'tasks' });
+        if (key === 'automation') return window.Pivot.moduleApi('workspaces.navigation').openAgentDagWorkbench?.({ tab: 'workflows' });
+        if (key === 'tasks') return window.Pivot.moduleApi('workspaces.navigation').openAgentWorkbench?.({ tab: 'tasks' });
         if (key === 'apps') return window.Pivot.moduleApi('workspaces.navigation').openAppsWorkbench?.({ home: true });
         if (key === 'presentations') return window.Pivot.moduleApi('workspaces.navigation').openAppsWorkbench?.({ app: 'presentations' });
         if (key === 'official-writing') return window.Pivot.moduleApi('workspaces.navigation').openAppsWorkbench?.({ app: 'official-writing' });
@@ -480,6 +481,7 @@
             return;
         }
         await openShortcut('chat');
+        if (input) input.value = '';
         const target = document.getElementById('user-input') || document.getElementById('message-input') || document.getElementById('chat-input');
         if (target) { target.value = goal; target.focus(); target.dispatchEvent(new Event('input', { bubbles: true })); }
     }
@@ -703,7 +705,7 @@
             }
             if (action === 'open-apps') return window.Pivot.moduleApi('workspaces.navigation').openAppsWorkbench?.({ home: true });
             if (action === 'open-automation') {
-                return window.Pivot.moduleApi('workspaces.navigation').openAgentWorkbench?.({ tab: 'tasks' });
+                return window.Pivot.moduleApi('workspaces.navigation').openAgentDagWorkbench?.({ tab: 'workflows' });
             }
             if (action === 'open-goals') {
                 return window.Pivot.moduleApi('workspaces.navigation').openAgentWorkbench?.({ tab: 'goals', subview: 'goals' });
@@ -771,7 +773,7 @@
     document.addEventListener('submit', event => {
         if (event.target?.id !== 'personal-quick-task-form') return;
         event.preventDefault();
-        openQuickTask('agent').catch(error => window.Pivot.legacy.showToast?.(error.message || '创建 Agent 任务失败', 'error'));
+        openQuickTask('chat').catch(error => window.Pivot.legacy.showToast?.(error.message || '打开对话失败', 'error'));
     });
 
     document.getElementById('personal-shortcuts-modal')?.addEventListener('click', event => {

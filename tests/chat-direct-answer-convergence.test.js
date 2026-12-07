@@ -378,3 +378,26 @@ test('存量库一次性迁移正确注册且仅收敛 chat_auto_execution_enabl
     assert.match(statements[0], /WHERE key = 'chat_auto_execution_enabled'/i);
     assert.match(statements[0], /AND value = '1'/i);
 });
+
+test('环境模板唯一声明且 dotenv 解析为 false，首页主输入进对话、自动化默认优先展示工作流与计划任务', () => {
+    const dotenv = require('dotenv');
+    const envExample = readClient('.env.example');
+    const occurrences = envExample.match(/^PIVOT_CHAT_AUTO_EXECUTION_ENABLED=/gm) || [];
+    assert.equal(occurrences.length, 1, '.env.example 不应重复声明 PIVOT_CHAT_AUTO_EXECUTION_ENABLED');
+    assert.equal(dotenv.parse(envExample).PIVOT_CHAT_AUTO_EXECUTION_ENABLED, 'false');
+
+    const personalHtml = readClient('client/chat/partials/workspaces/personal.html');
+    const personalJs = readClient('client/chat/personal-workbench.js');
+    const mainJs = readClient('client/chat/app/main.js');
+    const dagHtml = readClient('client/chat/partials/workspaces/agent-dag.html');
+    const agentHtml = readClient('client/chat/partials/workspaces/agent.html');
+
+    assert.match(personalHtml, /type="submit">开始对话/);
+    assert.match(personalJs, /personal-quick-task-form[\s\S]*?openQuickTask\('chat'\)/);
+    assert.match(personalJs, /action === 'open-automation'[\s\S]*?openAgentDagWorkbench\?\.\(\{\s*tab:\s*'workflows'\s*\}\)/);
+    assert.match(mainJs, /bind\('automation-workbench-btn',[\s\S]*?openAgentDagWorkbench\?\.\(\{\s*tab:\s*'workflows'\s*\}\)/);
+
+    const tabOrder = /data-automation-section="workflows"[\s\S]*?data-automation-section="schedules"[\s\S]*?data-automation-section="tasks"[\s\S]*?data-automation-section="workbench"/;
+    assert.match(dagHtml, tabOrder);
+    assert.match(agentHtml, tabOrder);
+});

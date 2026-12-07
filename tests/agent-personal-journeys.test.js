@@ -13,7 +13,7 @@ test('个人助手直接可用，档案可选管理，不自动弹出首次设�
     const service = read('server/services/agent-experience-events.js');
     assert.doesNotMatch(partial, /id="personal-agent-onboarding"/);
     assert.match(partial, /id="personal-quick-task-form"/);
-    assert.match(partial, /type="submit">开始处理/);
+    assert.match(partial, /type="submit">开始对话/);
     assert.doesNotMatch(partial, /data-personal-action="quick-chat"/);
     assert.doesNotMatch(client, /action === 'quick-chat'/);
     assert.equal((client.match(/personal-quick-task-form[^\n]*addEventListener\('submit'/g) || []).length, 0);

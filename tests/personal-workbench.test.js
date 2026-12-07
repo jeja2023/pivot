@@ -61,8 +61,8 @@ test('个人工作台使用不重复的行动优先 Hero 和内容自适应卡�
     assert.match(template, /id="personal-search-shortcut"/);
     assert.match(client, /function getSearchShortcutLabel\(\)/);
     assert.match(client, /Mac\|iPhone\|iPad\|iPod/);
-    assert.match(client, /把目标交给 Agent，逐步完成/);
-    assert.match(template, /输入目标进入任务设置；普通对话使用左侧「对话」/);
+    assert.match(client, /直接开始普通对话，或按需使用专业应用与工作流/);
+    assert.match(template, /默认进入普通对话；需要多步编排或自主任务，可前往左侧「自动化」/);
     assert.doesNotMatch(template, /personal-hero-pulse|personal-workbench-stats/);
     assert.doesNotMatch(styles, /\.personal-top-icon/);
     assert.doesNotMatch(client, /function renderStats|function renderHeroPulse|personal-stat-attention/);
@@ -122,9 +122,9 @@ test('从个人工作台进入对话默认不创建或恢复会话记录', () =>
     assert.match(sessions, /persistActiveChatSession\?\.\(''\)/);
 });
 
-test('从个人工作台打开自动化时，默认跳转到任务列表页面', () => {
+test('从个人工作台打开自动化时，默认跳转到工作流页面', () => {
     const personal = read('client/chat/personal-workbench.js');
-    assert.match(personal, /action === 'open-automation'[\s\S]*?openAgentWorkbench\?\.\(\{\s*tab:\s*'tasks'\s*\}\)/);
+    assert.match(personal, /action === 'open-automation'[\s\S]*?openAgentDagWorkbench\?\.\(\{\s*tab:\s*'workflows'\s*\}\)/);
 });
 
 test('任务状态全面中文化且需要我处理精准过滤非审批任务', () => {
