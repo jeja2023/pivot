@@ -511,7 +511,7 @@ function createChatRouter({
                 req.log.error({ sessionId, userId, err: error.message }, '普通聊天 Agent 接管失败');
                 await writeChatErrorSse({
                     writeSse, sessionId, userId, modelId: modelCfg.id, conversationTurnId: conversationTurn?.id || null,
-                    error: '连续 Agent 启动失败', detail: error.code ? error.message : '启动受控执行任务时发生内部错误，请稍后重试。',
+                    error: '连续 Agent 启动失败', detail: error.message || '启动受控执行任务时发生内部错误，请稍后重试。',
                     code: error.code || 'AGENT_HANDOFF_FAILED', persist: userMessagePersisted || regenerate, log: req.log,
                     onPersisted: saved => settleChatTurnError(conversationTurn, { saved, code: error.code || 'AGENT_HANDOFF_FAILED', log: req.log })
                 });

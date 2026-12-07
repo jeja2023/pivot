@@ -406,6 +406,21 @@ function fitMessagesToContextBudget(messages = [], modelCfg = {}, options = {}) 
         metadata.droppedMcpContexts += 1;
     }
 
+    // 窄窗口模型在裁剪完普通历史与工具上下文后，若次级系统提示仍超出总预算，
+    // 优先按剩余预算精简次级系统提示尾部（保留头部核心约束与首条系统提示），避免误报超限。
+    for (let i = working.length - 1; i >= 0 && total > budget.inputBudget; i -= 1) {
+        const msg = working[i];
+        if (msg?.role !== 'system' || msg.__originIndex === firstSystemOriginIndex || isRagMessage(msg)) continue;
+        const currentContentTokens = estimateContentTokens(msg.content);
+        const overflow = total - budget.inputBudget;
+        const targetContentTokens = Math.max(64, currentContentTokens - overflow - 16);
+        if (currentContentTokens > targetContentTokens) {
+            msg.content = truncateContentToTokens(msg.content, targetContentTokens, '\n[已按模型窗口精简]');
+            total = estimateMessagesTokens(working);
+            metadata.adjusted = true;
+        }
+    }
+
     if (total > budget.inputBudget) {
         throw new ContextLengthExceededError(
             '本次请求包含的系统提示、历史会话、知识库内容和当前输入合计过长，已超过当前模型上下文长度。请缩短输入内容，或新建会话后重试。',

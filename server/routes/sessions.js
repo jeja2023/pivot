@@ -816,7 +816,7 @@ function createSessionsRouter({
 
     router.delete('/messages/:id', authMiddleware, asyncHandler(async (req, res) => {
         const { id } = req.params;
-        const cascadeAfter = req.query.cascadeAfter === '1' || req.query.cascadeAfter === 'true';
+        const cascadeAfter = req.query?.cascadeAfter === '1' || req.query?.cascadeAfter === 'true';
         let msgDeleted = 0;
         let deletedIds = [];
         await transaction(async trx => {
