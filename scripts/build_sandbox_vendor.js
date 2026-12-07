@@ -112,7 +112,16 @@ const COPY_FILES = [
     ['cytoscape/dist/cytoscape.esm.min.mjs', 'cytoscape/cytoscape.esm.min.mjs']
 ];
 
+const TEXT_EXTENSIONS = new Set(['.js', '.mjs', '.css', '.txt', '.json']);
 const digest = value => crypto.createHash('sha256').update(value).digest('hex');
+function digestFile(filePath) {
+    const ext = path.extname(filePath).toLowerCase();
+    if (TEXT_EXTENSIONS.has(ext)) {
+        const normalized = fs.readFileSync(filePath, 'utf8').replace(/\r\n/g, '\n');
+        return digest(Buffer.from(normalized, 'utf8'));
+    }
+    return digest(fs.readFileSync(filePath));
+}
 
 function ensureDir(filePath) {
     fs.mkdirSync(path.dirname(filePath), { recursive: true });
@@ -160,13 +169,17 @@ async function main() {
     fs.rmSync(outRoot, { recursive: true, force: true });
     fs.mkdirSync(outRoot, { recursive: true });
 
-    // 1. 直接复制上游已编译的稳定浏览器产物
+    // 1. 直接复制上游已编译的稳定浏览器产物（文本文件统一为 LF，避免跨平台 CRLF 差异影响哈希）
     for (const [srcRel, destRel] of COPY_FILES) {
         const src = path.join(root, 'node_modules', srcRel);
         if (!fs.existsSync(src)) throw new Error(`缺少离线库源文件：${srcRel}`);
         const dest = path.join(outRoot, destRel);
         ensureDir(dest);
-        fs.copyFileSync(src, dest);
+        if (TEXT_EXTENSIONS.has(path.extname(dest).toLowerCase())) {
+            fs.writeFileSync(dest, fs.readFileSync(src, 'utf8').replace(/\r\n/g, '\n'), 'utf8');
+        } else {
+            fs.copyFileSync(src, dest);
+        }
     }
 
     // 2. 构建 Three.js ESM 核心、经典全局版及常用扩展模块（external: three 保持零重复）
@@ -307,16 +320,20 @@ async function main() {
         packages.push({ name: info.name, version: info.version, license: selectedLicense });
         licenses.push(`${info.name}@${info.version} (${selectedLicense})\n\n${info.licenseText}`);
     }
-    fs.writeFileSync(path.join(outRoot, 'LICENSES.txt'), licenses.join('\n\n' + '='.repeat(60) + '\n\n') + '\n');
+    fs.writeFileSync(
+        path.join(outRoot, 'LICENSES.txt'),
+        (licenses.join('\n\n' + '='.repeat(60) + '\n\n') + '\n').replace(/\r\n/g, '\n'),
+        'utf8'
+    );
 
     const builtFiles = walkRelativeFiles(outRoot).filter(file => file !== 'provenance.json');
     const files = Object.fromEntries(
-        builtFiles.map(rel => [rel, digest(fs.readFileSync(path.join(outRoot, rel)))])
+        builtFiles.map(rel => [rel, digestFile(path.join(outRoot, rel))])
     );
     const provenance = {
         bundle: 'pivot-offline-sandbox-vendors',
         bundler: `esbuild@${require('esbuild/package.json').version}`,
-        buildSha256: digest(fs.readFileSync(__filename)),
+        buildSha256: digestFile(__filename),
         packages,
         files
     };

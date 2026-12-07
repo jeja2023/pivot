@@ -10,14 +10,23 @@ const provenancePath = path.join(outRoot, 'provenance.json');
 const buildScriptPath = path.join(__dirname, 'build_sandbox_vendor.js');
 
 const ALLOWED_SELECTED_LICENSES = new Set(['MIT', 'ISC', 'BSD-2-Clause', 'BSD-3-Clause', 'Apache-2.0']);
+const TEXT_EXTENSIONS = new Set(['.js', '.mjs', '.css', '.txt', '.json']);
 const digest = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
+function digestFile(filePath) {
+    const ext = path.extname(filePath).toLowerCase();
+    if (TEXT_EXTENSIONS.has(ext)) {
+        const normalized = fs.readFileSync(filePath, 'utf8').replace(/\r\n/g, '\n');
+        return digest(Buffer.from(normalized, 'utf8'));
+    }
+    return digest(fs.readFileSync(filePath));
+}
 
 if (!fs.existsSync(provenancePath)) {
     throw new Error('缺少离线沙箱库 provenance.json，请先运行 npm run build:sandbox-vendor。');
 }
 
 const manifest = JSON.parse(fs.readFileSync(provenancePath, 'utf8'));
-if (manifest.buildSha256 !== digest(fs.readFileSync(buildScriptPath))) {
+if (manifest.buildSha256 !== digestFile(buildScriptPath)) {
     throw new Error('scripts/build_sandbox_vendor.js 已变更，请重新运行 npm run build:sandbox-vendor。');
 }
 if (!Array.isArray(manifest.packages) || manifest.packages.length < 15) {
@@ -35,7 +44,7 @@ if (!listed.length) throw new Error('离线沙箱库文件摘要清单为空。'
 for (const [rel, expected] of listed) {
     const target = path.join(outRoot, rel);
     if (!fs.existsSync(target)) throw new Error(`离线沙箱库缺少文件：${rel}`);
-    if (digest(fs.readFileSync(target)) !== expected) {
+    if (digestFile(target) !== expected) {
         throw new Error(`离线沙箱库文件校验失败：${rel}`);
     }
 }
