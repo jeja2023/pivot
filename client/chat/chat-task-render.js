@@ -12,7 +12,7 @@
     }
 
     function button(action, label, title, className = 'btn-secondary', extra = '', disabled = false) {
-        return `<button type="button" class="${['btn-primary', 'btn-secondary', 'btn-danger-outline'].includes(className) ? className : 'btn-secondary'}" data-task-action="${action}" title="${attr(title)}" aria-label="${attr(title)}" ${extra}${disabled ? ' disabled' : ''}>${escape(label)}</button>`;
+        return `<button type="button" class="${['btn-primary', 'btn-secondary', 'btn-danger-outline', 'chat-task-btn-danger'].includes(className) ? className : 'btn-secondary'}" data-task-action="${action}" title="${attr(title)}" aria-label="${attr(title)}" ${extra}${disabled ? ' disabled' : ''}>${escape(label)}</button>`;
     }
 
     function recordMarkup(record, state, compact = false) {
@@ -118,7 +118,7 @@
             state.connection === 'unavailable' && button('refresh', terminal ? '刷新记录' : '重新连接', '重新获取任务最新状态'),
             resumable && control('resume', terminal ? '续跑任务' : '继续', '从上次执行位置继续任务', 'btn-primary'),
             status === 'awaiting_commit' && button('details', '查看提交决定', '查看待提交操作并决定提交或回滚', 'btn-primary'),
-            !terminal && status !== 'awaiting_commit' && control('cancel', '停止任务', '停止当前任务的后续处理', 'btn-danger-outline')
+            !terminal && status !== 'awaiting_commit' && control('cancel', '停止任务', '停止当前任务的后续处理', 'chat-task-btn-danger')
         ] : [
             button('details', '任务详情', '查看完整执行记录与诊断'),
             !terminal && status !== 'awaiting_commit' && button('steer', '补充要求', '为当前任务补充要求'),

@@ -151,8 +151,8 @@ input, textarea, select, button { font-family: inherit; }
 .btn-red-outline,
 .btn-danger-outline {
     background: transparent;
-    border: 1px solid var(--danger, #ef4444);
-    color: var(--danger, #ef4444);
+    border: 1px solid var(--danger, #ef4444) !important;
+    color: var(--danger, #ef4444) !important;
 }
 .btn-red-outline:hover,
 .btn-danger-outline:hover {
