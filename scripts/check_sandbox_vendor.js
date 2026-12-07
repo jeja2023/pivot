@@ -3,6 +3,8 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
+const vm = require('node:vm');
+const acorn = require('acorn');
 
 const root = path.resolve(__dirname, '..');
 const outRoot = path.join(root, 'client', 'common', 'vendor', 'sandbox');
@@ -46,6 +48,11 @@ for (const [rel, expected] of listed) {
     if (!fs.existsSync(target)) throw new Error(`离线沙箱库缺少文件：${rel}`);
     if (digestFile(target) !== expected) {
         throw new Error(`离线沙箱库文件校验失败：${rel}`);
+    }
+    if (rel.endsWith('.mjs')) {
+        acorn.parse(fs.readFileSync(target, 'utf8'), { ecmaVersion: 'latest', sourceType: 'module' });
+    } else if (rel.endsWith('.js')) {
+        new vm.Script(fs.readFileSync(target, 'utf8'), { filename: rel });
     }
 }
 

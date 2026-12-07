@@ -289,9 +289,10 @@ async function main() {
         outfile: jsYamlEsmOut
     });
     // YAML 显式键序列化常量（问号加空格）会触发文本完整性检查的孤立问号启发式规则，改写为等价字符码构造。
+    const yamlQuestionToken = '"' + String.fromCharCode(63) + ' "';
     fs.writeFileSync(
         jsYamlEsmOut,
-        fs.readFileSync(jsYamlEsmOut, 'utf8').replace(new RegExp(`"${String.fromCharCode(63)} "`, 'g'), 'String.fromCharCode(63,32)')
+        fs.readFileSync(jsYamlEsmOut, 'utf8').split(yamlQuestionToken).join('String.fromCharCode(63,32)')
     );
     await buildEsbuild({
         entryPoints: [path.join(root, 'node_modules/cannon-es/dist/cannon-es.js')],
