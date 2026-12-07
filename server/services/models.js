@@ -11,7 +11,7 @@ const {
     readModelUsageSnapshot
 } = require('./db-write-queue');
 
-const modelListFields = "id, user_id, name, url, model_name, is_default, status, daily_token_limit, allowed_units, monitor_url, max_input_tokens, max_tokens, max_concurrent, supports_vision, supports_reasoning, chat_thinking_enabled, supports_tool_calls, tool_call_mode, tool_call_probe_status, tool_call_probe_protocol, tool_call_probe_error, tool_call_probed_at, input_price_per_million, output_price_per_million, price_currency, created_at, (CASE WHEN api_key IS NOT NULL AND length(api_key) > 0 THEN '********' ELSE '' END) AS api_key";
+const modelListFields = "id, user_id, name, url, model_name, is_default, status, daily_token_limit, allowed_units, monitor_url, max_input_tokens, max_tokens, max_concurrent, supports_vision, supports_reasoning, chat_thinking_enabled, thinking_control_mode, supports_tool_calls, tool_call_mode, tool_call_probe_status, tool_call_probe_protocol, tool_call_probe_error, tool_call_probed_at, input_price_per_million, output_price_per_million, price_currency, created_at, (CASE WHEN api_key IS NOT NULL AND length(api_key) > 0 THEN '********' ELSE '' END) AS api_key";
 
 const normalizeTags = (value) => String(value || '')
     .split(',')
@@ -84,20 +84,106 @@ function isChatThinkingEnabled(model) {
     return modelSupportsReasoning(model) && !shouldDisableChatThinking(model);
 }
 
-// Qwen3 / Qwen4 系列的思考模式默认开启，而 /no_think 软开关在较新版本的 chat template 中已不生效。
-// 软开关失效时模型会在思考里先写完答案、再正式输出一遍：输出 token 翻倍、首字延迟翻倍，
-// 输出预算紧或单页 SVG 精排等场景还会被思考整段吃掉导致输出截断或彻底失效。
-// 这里按 vLLM / SGLang 的约定显式关闭。
-//
-// 函数自带模型判定，调用方无需再包条件：只对 Qwen3 / Qwen4 / QwQ 这类自部署模型返回非空，
-// 其他厂商（如 OpenAI）会因未知字段直接返回 400，因此一律返回空对象。
-// 需要保留思维链的路径（对话的第三档配置、Agent 规划）不要调用它。
+const THINKING_CONTROL_MODE_SET = new Set(['auto', 'chat_template_kwargs', 'thinking_disabled', 'soft_switch', 'none']);
+const STRICT_PUBLIC_VENDOR_HOSTS = new Set([
+    'api.openai.com',
+    'api.anthropic.com',
+    'generativelanguage.googleapis.com',
+    'openrouter.ai',
+    'api.groq.com',
+    'api.mistral.ai',
+    'api.cohere.ai',
+    'api.cohere.com'
+]);
+const MAX_UNSUPPORTED_THINKING_CACHE = 512;
+const unsupportedThinkingFields = new Map();
+
+function normalizeThinkingControlMode(value) {
+    const raw = String(value || '').trim().toLowerCase();
+    return THINKING_CONTROL_MODE_SET.has(raw) ? raw : 'auto';
+}
+
+function shouldAppendNoThinkDirective(model) {
+    return normalizeThinkingControlMode(model?.thinking_control_mode) !== 'none';
+}
+
+function thinkingEndpointKey(model, field) {
+    const url = String(model?.url || '').trim().replace(/\/+$/, '').toLowerCase();
+    const modelName = String(model?.model_name || model?.name || '').trim().toLowerCase();
+    return `${url}|${modelName}|${String(field || '').trim()}`;
+}
+
+function isThinkingControlUnsupported(model, field) {
+    if (!model?.url && !model?.model_name && !model?.name) return false;
+    return unsupportedThinkingFields.has(thinkingEndpointKey(model, field));
+}
+
+function markThinkingControlUnsupported(model, field) {
+    if (!model || !field) return;
+    const key = thinkingEndpointKey(model, field);
+    unsupportedThinkingFields.delete(key);
+    unsupportedThinkingFields.set(key, Date.now());
+    while (unsupportedThinkingFields.size > MAX_UNSUPPORTED_THINKING_CACHE) {
+        const oldest = unsupportedThinkingFields.keys().next().value;
+        if (oldest === undefined) break;
+        unsupportedThinkingFields.delete(oldest);
+    }
+}
+
+function clearThinkingControlCache(model = null) {
+    if (!model) {
+        unsupportedThinkingFields.clear();
+        return;
+    }
+    unsupportedThinkingFields.delete(thinkingEndpointKey(model, 'chat_template_kwargs'));
+    unsupportedThinkingFields.delete(thinkingEndpointKey(model, 'thinking'));
+}
+
+function parseModelHostname(url) {
+    try {
+        return new URL(String(url || '').trim()).hostname.toLowerCase();
+    } catch (_) {
+        return '';
+    }
+}
+
+// 思考模式关闭控制：
+// - 优先遵守模型配置中的 thinking_control_mode，换任意新模型或自定义别名无需修改代码：
+//   - chat_template_kwargs: 显式下发 { chat_template_kwargs: { enable_thinking: false } }（vLLM / SGLang 等）
+//   - thinking_disabled: 显式下发 { thinking: { type: 'disabled' } }（DeepSeek / 火山 / 智谱等）
+//   - soft_switch / none: 不附加额外 JSON 控制字段
+// - auto 模式：按已知协议（DeepSeek 官方域名、Qwen3/Qwen4/QwQ）以及「已勾选思考模型且为私有/非严格公网厂商地址」自动下发，
+//   并由 model-forwarder 在遇到上游 400/422 未知字段时自动剥离重试并缓存降级。
 function buildThinkingControlPayload(model) {
+    const mode = normalizeThinkingControlMode(model?.thinking_control_mode);
+    if (mode === 'none' || mode === 'soft_switch') return {};
+    if (mode === 'chat_template_kwargs') {
+        if (isThinkingControlUnsupported(model, 'chat_template_kwargs')) return {};
+        return { chat_template_kwargs: { enable_thinking: false } };
+    }
+    if (mode === 'thinking_disabled') {
+        if (isThinkingControlUnsupported(model, 'thinking')) return {};
+        return { thinking: { type: 'disabled' } };
+    }
+
     if (String(process.env.MODEL_THINKING_TEMPLATE_KWARGS || '1') === '0') return {};
-    // 管理员可能只在显示名里写明 Qwen3 / Qwen4，因此模型名和显示名一起参与匹配。
+    const host = parseModelHostname(model?.url);
+    if (host === 'api.deepseek.com') {
+        if (isThinkingControlUnsupported(model, 'thinking')) return {};
+        return { thinking: { type: 'disabled' } };
+    }
     const name = `${model?.model_name || ''} ${model?.name || ''}`;
-    if (!/qwen-?[34]|qwq/i.test(name)) return {};
-    return { chat_template_kwargs: { enable_thinking: false } };
+    if (/qwen-?[34]|qwq/i.test(name)) {
+        if (isThinkingControlUnsupported(model, 'chat_template_kwargs')) return {};
+        return { chat_template_kwargs: { enable_thinking: false } };
+    }
+    const modelName = String(model?.model_name || '').trim();
+    const isStrictVendorModel = /^(?:gpt-|o[134](?:[-.]|$)|claude-|gemini-)/i.test(modelName);
+    if (modelSupportsReasoning(model) && host && !STRICT_PUBLIC_VENDOR_HOSTS.has(host) && !isStrictVendorModel) {
+        if (isThinkingControlUnsupported(model, 'chat_template_kwargs')) return {};
+        return { chat_template_kwargs: { enable_thinking: false } };
+    }
+    return {};
 }
 
 function contentContainsVisionInput(content) {
@@ -391,6 +477,10 @@ module.exports = {
     modelSupportsReasoning,
     shouldDisableChatThinking,
     isChatThinkingEnabled,
+    normalizeThinkingControlMode,
+    shouldAppendNoThinkDirective,
+    markThinkingControlUnsupported,
+    clearThinkingControlCache,
     buildThinkingControlPayload,
     contentContainsVisionInput,
     messagesContainVisionInput,

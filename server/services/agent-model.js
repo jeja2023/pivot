@@ -142,8 +142,10 @@ async function forwardStreamingWithFirstResponseDeadline(request, options = {}) 
 
 function applyAgentThinkingControls(data, modelCfg, options = {}) {
     if (agentThinkingKept(modelCfg, options)) return data;
+    const control = buildThinkingControlPayload(modelCfg);
+    if (Object.keys(control).length > 0) return Object.assign(data, control);
     if (options.enableThinking === false && isDeepSeekApi(modelCfg.url)) return Object.assign(data, { thinking: { type: 'disabled' } });
-    return Object.assign(data, buildThinkingControlPayload(modelCfg));
+    return data;
 }
 
 async function withAgentModelConcurrency(modelCfg, operation, options = {}) {

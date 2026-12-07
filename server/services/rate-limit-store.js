@@ -20,8 +20,7 @@ function createRateLimitStore(prefix = 'default') {
 
     function localIncrement(key) {
         const now = Date.now();
-        const windowStart = Math.floor(now / windowMs) * windowMs;
-        const resetAt = windowStart + windowMs;
+        const resetAt = now + windowMs;
         const current = fallback.get(key);
         const next = !current || current.resetAt <= now
             ? { hits: 1, resetAt }
@@ -40,8 +39,10 @@ function createRateLimitStore(prefix = 'default') {
     async function increment(key) {
         const scopedKey = keyFor(key);
         const now = Date.now();
-        const windowStart = Math.floor(now / windowMs) * windowMs;
-        const resetAt = windowStart + windowMs;
+        // 以首次命中的时间戳锚定窗口（与 express-rate-limit MemoryStore 一致），
+        // 避免按自然分钟边界对齐导致跨秒（如 :59.99 -> :00.01）时计数立刻归零。
+        const windowStart = now;
+        const resetAt = now + windowMs;
         try {
             const rows = await query(`
                 INSERT INTO rate_limit_counters (key, window_start_ms, reset_at_ms, hits, updated_at)

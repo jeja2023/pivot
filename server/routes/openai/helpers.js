@@ -296,19 +296,28 @@ function isQwen3CompletionModel(modelCfg = {}) {
 
 function applyCompletionThinkingControls(payload = {}, modelCfg = {}) {
     const control = buildThinkingControlPayload(modelCfg);
-    if (!control.chat_template_kwargs) return payload;
-    const existingKwargs = payload.chat_template_kwargs
-        && typeof payload.chat_template_kwargs === 'object'
-        && !Array.isArray(payload.chat_template_kwargs)
-        ? payload.chat_template_kwargs
-        : {};
-    return {
-        ...payload,
-        chat_template_kwargs: {
-            ...existingKwargs,
-            ...control.chat_template_kwargs
-        }
-    };
+    let next = payload;
+    if (control.chat_template_kwargs) {
+        const existingKwargs = next.chat_template_kwargs
+            && typeof next.chat_template_kwargs === 'object'
+            && !Array.isArray(next.chat_template_kwargs)
+            ? next.chat_template_kwargs
+            : {};
+        next = {
+            ...next,
+            chat_template_kwargs: {
+                ...existingKwargs,
+                ...control.chat_template_kwargs
+            }
+        };
+    }
+    if (control.thinking && !next.thinking) {
+        next = {
+            ...next,
+            thinking: control.thinking
+        };
+    }
+    return next;
 }
 
 function appendCompletionNoThinkDirective(content) {

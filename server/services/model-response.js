@@ -1,5 +1,10 @@
 const { extractModelText } = require('./chat-route-helpers');
-const { modelSupportsReasoning, buildThinkingControlPayload } = require('./models');
+const {
+    modelSupportsReasoning,
+    buildThinkingControlPayload,
+    normalizeThinkingControlMode,
+    shouldAppendNoThinkDirective
+} = require('./models');
 
 function stripThinkTags(text) {
     return String(text || '')
@@ -13,9 +18,12 @@ function extractCompletionContent(data) {
 }
 
 function shouldDisableThinking(modelCfg) {
+    if (!shouldAppendNoThinkDirective(modelCfg)) return false;
     if (modelSupportsReasoning(modelCfg)) return true;
+    const mode = normalizeThinkingControlMode(modelCfg?.thinking_control_mode);
+    if (mode !== 'auto') return true;
     const name = String(modelCfg?.model_name || modelCfg?.name || '');
-    return /qwen-?3|qwen-?4|qwq|deepseek-?r1/i.test(name);
+    return /qwen-?[34]|qwq|deepseek-?r1/i.test(name);
 }
 
 function requiresSingleLeadingSystemMessage(modelCfg = {}) {

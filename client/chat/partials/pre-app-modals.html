@@ -393,12 +393,25 @@
                         <div class="form-item model-capability-row">
                             <div>
                                 <label>聊天中开启思考</label>
-                                <small>仅对思考模型生效；关闭时普通聊天会隐藏思考过程并追加 /no_think。</small>
+                                <small>仅对思考模型生效；关闭时按下方「关闭思考控制方式」抑制并隐藏思考过程。</small>
                             </div>
                             <label class="switch" title="聊天中开启思考">
                                 <input type="checkbox" id="m-chat-thinking-enabled">
                                 <span class="switch-slider"></span>
                             </label>
+                        </div>
+                    </div>
+                    <div class="model-form-row" id="m-thinking-control-row">
+                        <div class="form-item">
+                            <label for="m-thinking-control-mode">关闭思考控制方式</label>
+                            <select id="m-thinking-control-mode" class="form-input">
+                                <option value="auto">自动适配（推荐）</option>
+                                <option value="chat_template_kwargs">vLLM / SGLang 模板（enable_thinking: false）</option>
+                                <option value="thinking_disabled">标准 thinking 参数（thinking.type = disabled）</option>
+                                <option value="soft_switch">仅软开关（/no_think + 隐藏思考输出）</option>
+                                <option value="none">不发送控制参数（仅隐藏思考输出）</option>
+                            </select>
+                            <small>用于关闭思考或运行 PPT/公文等结构化任务时抑制思维链；更换新模型或自定义别名可直接选择，无需改代码。</small>
                         </div>
                     </div>
                     <div class="model-form-row">

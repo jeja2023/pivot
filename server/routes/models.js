@@ -17,6 +17,8 @@ const {
     normalizePriceCurrency,
     normalizePriceValue,
     isChatThinkingEnabled,
+    normalizeThinkingControlMode,
+    clearThinkingControlCache,
     getAccessibleModelAsync,
     getUserRunnableModelsAsync
 } = require('../services/models');
@@ -125,6 +127,7 @@ function createModelsRouter({ authMiddleware, logAction, normalizePage, normaliz
             supports_vision: model.supports_vision,
             supports_reasoning: model.supports_reasoning,
             chat_thinking_enabled: isChatThinkingEnabled(model) ? 1 : 0,
+            thinking_control_mode: normalizeThinkingControlMode(model.thinking_control_mode),
             supports_tool_calls: model.supports_tool_calls,
             tool_call_mode: normalizeToolCallMode(model.tool_call_mode),
             tool_call_probe_status: model.tool_call_probe_status || 'unknown',
@@ -356,7 +359,7 @@ function createModelsRouter({ authMiddleware, logAction, normalizePage, normaliz
                 END) as url,
                 m.model_name, m.is_default, COALESCE(m.status, 'active') as status, 
                 m.daily_token_limit, m.allowed_units, m.created_at,
-                m.temperature, m.max_input_tokens, m.max_tokens, m.context_window_tokens, m.monitor_url, m.max_concurrent, m.supports_vision, m.supports_reasoning, m.chat_thinking_enabled, m.supports_tool_calls, m.tool_call_mode, m.tool_call_probe_status, m.tool_call_probe_protocol, m.tool_call_probe_error, m.tool_call_probed_at,
+                m.temperature, m.max_input_tokens, m.max_tokens, m.context_window_tokens, m.monitor_url, m.max_concurrent, m.supports_vision, m.supports_reasoning, m.chat_thinking_enabled, m.thinking_control_mode, m.supports_tool_calls, m.tool_call_mode, m.tool_call_probe_status, m.tool_call_probe_protocol, m.tool_call_probe_error, m.tool_call_probed_at,
                 m.input_price_per_million, m.output_price_per_million, m.price_currency,
                 (CASE WHEN m.api_key IS NOT NULL AND length(m.api_key) > 0 THEN '********' ELSE '' END) AS api_key,
                 COALESCE(NULLIF(u.deleted_username, ''), u.username) as owner_name, u.nickname as owner_nickname, u.role as owner_role
@@ -369,6 +372,7 @@ function createModelsRouter({ authMiddleware, logAction, normalizePage, normaliz
         const models = (await query(sql, [isSA, req.user.id, ...filterParams, limit, offset]))
             .map(model => ({
                 ...model,
+                thinking_control_mode: normalizeThinkingControlMode(model.thinking_control_mode),
                 price_currency: normalizePriceCurrency(model.price_currency)
             }));
         const countSql = `
@@ -404,6 +408,7 @@ function createModelsRouter({ authMiddleware, logAction, normalizePage, normaliz
         const supportsVision = normalizeBooleanFlag(req.body.supports_vision);
         const supportsReasoning = normalizeBooleanFlag(req.body.supports_reasoning);
         const chatThinkingEnabled = normalizeChatThinkingEnabledFlag(req.body);
+        const thinkingControlMode = normalizeThinkingControlMode(req.body.thinking_control_mode);
         const toolCallMode = normalizeToolCallMode(req.body.tool_call_mode);
         const inputPricePerMillion = normalizePriceValue(req.body.input_price_per_million);
         const outputPricePerMillion = normalizePriceValue(req.body.output_price_per_million);
@@ -411,8 +416,8 @@ function createModelsRouter({ authMiddleware, logAction, normalizePage, normaliz
         const status = req.body.status === 'disabled' ? 'disabled' : 'active';
 
         await execute(
-            'INSERT INTO models (user_id, name, url, api_key, model_name, status, daily_token_limit, allowed_units, created_at, temperature, max_input_tokens, max_tokens, context_window_tokens, monitor_url, max_concurrent, supports_vision, supports_reasoning, chat_thinking_enabled, supports_tool_calls, tool_call_mode, input_price_per_million, output_price_per_million, price_currency) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-            [targetUserId, name, url, encryptSecret(api_key, 'models.api_key'), model_name, status, dailyLimit, allowedUnits, getBeijingTimestamp(), temp, maxInputTokens, maxTokens, contextWindowTokens, monitor_url || '', maxConcurrent, supportsVision, supportsReasoning, chatThinkingEnabled, 0, toolCallMode, inputPricePerMillion, outputPricePerMillion, priceCurrency]
+            'INSERT INTO models (user_id, name, url, api_key, model_name, status, daily_token_limit, allowed_units, created_at, temperature, max_input_tokens, max_tokens, context_window_tokens, monitor_url, max_concurrent, supports_vision, supports_reasoning, chat_thinking_enabled, thinking_control_mode, supports_tool_calls, tool_call_mode, input_price_per_million, output_price_per_million, price_currency) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+            [targetUserId, name, url, encryptSecret(api_key, 'models.api_key'), model_name, status, dailyLimit, allowedUnits, getBeijingTimestamp(), temp, maxInputTokens, maxTokens, contextWindowTokens, monitor_url || '', maxConcurrent, supportsVision, supportsReasoning, chatThinkingEnabled, thinkingControlMode, 0, toolCallMode, inputPricePerMillion, outputPricePerMillion, priceCurrency]
         );
 
         logAction(req, '添加模型', `添加${targetUserId === null ? '全局' : '个人'}模型: ${name}`);
@@ -452,6 +457,7 @@ function createModelsRouter({ authMiddleware, logAction, normalizePage, normaliz
         const supportsVision = normalizeBooleanFlag(req.body.supports_vision);
         const supportsReasoning = normalizeBooleanFlag(req.body.supports_reasoning);
         const chatThinkingEnabled = normalizeChatThinkingEnabledFlag(req.body);
+        const thinkingControlMode = normalizeThinkingControlMode(req.body.thinking_control_mode ?? existing.thinking_control_mode);
         const toolCallMode = normalizeToolCallMode(req.body.tool_call_mode ?? existing.tool_call_mode);
         const inputPricePerMillion = normalizePriceValue(req.body.input_price_per_million);
         const outputPricePerMillion = normalizePriceValue(req.body.output_price_per_million);
@@ -464,8 +470,8 @@ function createModelsRouter({ authMiddleware, logAction, normalizePage, normaliz
         if (isSuperAdmin(req.user)) {
             changed = await transaction(async trx => {
                 const updated = await trx.execute(
-                    'UPDATE models SET user_id = ?, is_default = CASE WHEN ? = \'personal\' OR ? = \'disabled\' THEN 0 ELSE is_default END, status = ?, name = ?, url = ?, api_key = ?, model_name = ?, daily_token_limit = ?, allowed_units = ?, temperature = ?, max_input_tokens = ?, max_tokens = ?, context_window_tokens = ?, monitor_url = ?, max_concurrent = ?, supports_vision = ?, supports_reasoning = ?, chat_thinking_enabled = ?, tool_call_mode = ?, tool_call_probe_status = CASE WHEN tool_call_mode = ? THEN tool_call_probe_status ELSE \'unknown\' END, tool_call_probe_error = CASE WHEN tool_call_mode = ? THEN tool_call_probe_error ELSE \'\' END, input_price_per_million = ?, output_price_per_million = ?, price_currency = ? WHERE id = ? AND user_id IS NOT DISTINCT FROM ?',
-                    [nextUserId, nextScope, requestedStatus, requestedStatus, name, url, nextApiKey, model_name, dailyLimit, allowedUnits, temp, maxInputTokens, maxTokens, contextWindowTokens, monitor_url || '', maxConcurrent, supportsVision, supportsReasoning, chatThinkingEnabled, toolCallMode, toolCallMode, toolCallMode, inputPricePerMillion, outputPricePerMillion, priceCurrency, req.params.id, existing.user_id]
+                    'UPDATE models SET user_id = ?, is_default = CASE WHEN ? = \'personal\' OR ? = \'disabled\' THEN 0 ELSE is_default END, status = ?, name = ?, url = ?, api_key = ?, model_name = ?, daily_token_limit = ?, allowed_units = ?, temperature = ?, max_input_tokens = ?, max_tokens = ?, context_window_tokens = ?, monitor_url = ?, max_concurrent = ?, supports_vision = ?, supports_reasoning = ?, chat_thinking_enabled = ?, thinking_control_mode = ?, tool_call_mode = ?, tool_call_probe_status = CASE WHEN tool_call_mode = ? THEN tool_call_probe_status ELSE \'unknown\' END, tool_call_probe_error = CASE WHEN tool_call_mode = ? THEN tool_call_probe_error ELSE \'\' END, input_price_per_million = ?, output_price_per_million = ?, price_currency = ? WHERE id = ? AND user_id IS NOT DISTINCT FROM ?',
+                    [nextUserId, nextScope, requestedStatus, requestedStatus, name, url, nextApiKey, model_name, dailyLimit, allowedUnits, temp, maxInputTokens, maxTokens, contextWindowTokens, monitor_url || '', maxConcurrent, supportsVision, supportsReasoning, chatThinkingEnabled, thinkingControlMode, toolCallMode, toolCallMode, toolCallMode, inputPricePerMillion, outputPricePerMillion, priceCurrency, req.params.id, existing.user_id]
                 );
                 if (!updated) return 0;
                 if ((nextScope === 'personal' || requestedStatus === 'disabled') && currentScope === 'global') {
@@ -479,12 +485,14 @@ function createModelsRouter({ authMiddleware, logAction, normalizePage, normaliz
             if (changed && (nextScope === 'personal' || requestedStatus === 'disabled') && currentScope === 'global') await require('../services/app-settings').refreshAppSettingsCache().catch(() => {});
         } else {
             changed = await execute(
-                'UPDATE models SET status = ?, is_default = CASE WHEN ? = \'disabled\' THEN 0 ELSE is_default END, name = ?, url = ?, api_key = ?, model_name = ?, daily_token_limit = ?, temperature = ?, max_input_tokens = ?, max_tokens = ?, context_window_tokens = ?, monitor_url = ?, max_concurrent = ?, supports_vision = ?, supports_reasoning = ?, chat_thinking_enabled = ?, tool_call_mode = ?, tool_call_probe_status = CASE WHEN tool_call_mode = ? THEN tool_call_probe_status ELSE \'unknown\' END, tool_call_probe_error = CASE WHEN tool_call_mode = ? THEN tool_call_probe_error ELSE \'\' END, input_price_per_million = ?, output_price_per_million = ?, price_currency = ? WHERE id = ? AND user_id = ?',
-                [requestedStatus, requestedStatus, name, url, nextApiKey, model_name, dailyLimit, temp, maxInputTokens, maxTokens, contextWindowTokens, monitor_url || '', maxConcurrent, supportsVision, supportsReasoning, chatThinkingEnabled, toolCallMode, toolCallMode, toolCallMode, inputPricePerMillion, outputPricePerMillion, priceCurrency, req.params.id, req.user.id]
+                'UPDATE models SET status = ?, is_default = CASE WHEN ? = \'disabled\' THEN 0 ELSE is_default END, name = ?, url = ?, api_key = ?, model_name = ?, daily_token_limit = ?, temperature = ?, max_input_tokens = ?, max_tokens = ?, context_window_tokens = ?, monitor_url = ?, max_concurrent = ?, supports_vision = ?, supports_reasoning = ?, chat_thinking_enabled = ?, thinking_control_mode = ?, tool_call_mode = ?, tool_call_probe_status = CASE WHEN tool_call_mode = ? THEN tool_call_probe_status ELSE \'unknown\' END, tool_call_probe_error = CASE WHEN tool_call_mode = ? THEN tool_call_probe_error ELSE \'\' END, input_price_per_million = ?, output_price_per_million = ?, price_currency = ? WHERE id = ? AND user_id = ?',
+                [requestedStatus, requestedStatus, name, url, nextApiKey, model_name, dailyLimit, temp, maxInputTokens, maxTokens, contextWindowTokens, monitor_url || '', maxConcurrent, supportsVision, supportsReasoning, chatThinkingEnabled, thinkingControlMode, toolCallMode, toolCallMode, toolCallMode, inputPricePerMillion, outputPricePerMillion, priceCurrency, req.params.id, req.user.id]
             );
         }
 
         if (changed > 0) {
+            clearThinkingControlCache(existing);
+            clearThinkingControlCache({ url, model_name });
             if (!isSuperAdmin(req.user) && requestedStatus === 'disabled') {
                 await clearModelDefaultReferences(req.params.id);
             }

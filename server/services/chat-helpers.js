@@ -1,5 +1,5 @@
 const { estimateTokens, stripThoughtContent, stripVisibleReasoningScaffold } = require('../llm');
-const { shouldDisableChatThinking } = require('./models');
+const { shouldDisableChatThinking, shouldAppendNoThinkDirective } = require('./models');
 
 const CHAT_LANGUAGE_SYSTEM_PROMPT = [
     '【重要语言规则】你必须全程使用中文，包括：',
@@ -165,7 +165,7 @@ function appendNoThinkToContent(content) {
 
 function applyChatNoThinkSoftSwitch(history = [], modelCfg = {}) {
     const messages = Array.isArray(history) ? history : [];
-    if (!shouldDisableChatThinking(modelCfg)) return messages;
+    if (!shouldDisableChatThinking(modelCfg) || !shouldAppendNoThinkDirective(modelCfg)) return messages;
 
     let lastUserIndex = -1;
     for (let i = messages.length - 1; i >= 0; i -= 1) {

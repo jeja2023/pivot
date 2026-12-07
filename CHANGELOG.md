@@ -1,3 +1,12 @@
+## [v0.7.231] - 2026-12-07
+
+### 模型关闭思考协议配置化与共享限流跨分钟边界修复
+
+- **模型关闭思考协议配置化与未知字段自动回退**：新增迁移 `202612070001_model_thinking_control_mode`（`models.thinking_control_mode`，默认 `auto`），在模型管理界面新增「关闭思考控制方式」配置（`auto` / `chat_template_kwargs` / `thinking_disabled` / `soft_switch` / `none`），彻底解除对模型名称硬编码的依赖；`auto` 模式支持任意私有部署的思考模型自动启用 `chat_template_kwargs: { enable_thinking: false }`（跳过 OpenAI/Anthropic/Google 等公网严格厂商），并由 `server/services/model-forwarder.js` 在上游 HTTP `400/422` 拒绝思考控制字段时自动剥离重试并按端点有界缓存降级。
+- **共享限流存储跨分钟边界修复**：将 `server/services/rate-limit-store.js` 的 PostgreSQL 与本地回退计数从自然整分钟对齐改为首击时间戳锚定窗口（`resetAt = now + windowMs`），修复跨整分钟瞬间计数重置导致的 `tests/shared-route-rate-limit.test.js` CI 失败与边界突发放行问题。
+
+含自动幂等迁移 `202612070001_model_thinking_control_mode`。`tests/security-chat/chat-no-think.js`（12/12）、`tests/model-text-quota.test.js`（8/8）及 `tests/shared-route-rate-limit.test.js` 边界单测全部通过，ESLint、TypeScript、PostgreSQL 迁移/索引基线及全套规范治理门禁均通过；真实 PG 迁移与全量 E2E 待 CI 及部署复验。 [v0.7.231 发布说明](docs/releases/v0.7.231-模型关闭思考协议配置化与共享限流跨分钟边界修复.md)
+
 ## [v0.7.230] - 2026-12-07
 
 ### Qwen4 思考关闭适配与 PPT 生成截断及上游 500 回退修复

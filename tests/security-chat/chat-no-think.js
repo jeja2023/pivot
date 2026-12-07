@@ -10,6 +10,12 @@ const {
 } = require('../security-helpers');
 const { limitVisionImages } = require('../../server/services/chat-vision');
 const { buildThinkingControlPayload } = require('../../server/routes/apps/helpers');
+const {
+    normalizeThinkingControlMode,
+    markThinkingControlUnsupported,
+    clearThinkingControlCache
+} = require('../../server/services/models');
+const { shouldDisableThinking } = require('../../server/services/model-response');
 const { buildChatRequestData } = require('../../server/services/model-stream-service');
 
 test('chat no-think switch only applies to reasoning models', () => {
@@ -190,4 +196,107 @@ test('chat stream payload closes Qwen3 thinking unless explicitly enabled', () =
         buildChatRequestData({ model_name: 'qwen2.5-72b' }, 'qwen2.5-72b').chat_template_kwargs,
         undefined
     );
+});
+
+test('thinking_control_mode 支持按模型配置驱动关闭思考，无需按模型名硬编码', () => {
+    clearThinkingControlCache();
+    assert.equal(normalizeThinkingControlMode('CHAT_TEMPLATE_KWARGS'), 'chat_template_kwargs');
+    assert.equal(normalizeThinkingControlMode('thinking_disabled'), 'thinking_disabled');
+    assert.equal(normalizeThinkingControlMode('soft_switch'), 'soft_switch');
+    assert.equal(normalizeThinkingControlMode('none'), 'none');
+    assert.equal(normalizeThinkingControlMode('unknown'), 'auto');
+
+    // 任意新模型/自定义中文别名：显式指定协议即生效，无需改代码
+    assert.deepEqual(
+        buildThinkingControlPayload({ name: '内网主力模型', model_name: 'future-model-70b', thinking_control_mode: 'chat_template_kwargs' }),
+        { chat_template_kwargs: { enable_thinking: false } }
+    );
+    assert.deepEqual(
+        buildThinkingControlPayload({ name: '自定义网关模型', model_name: 'custom-reasoner', thinking_control_mode: 'thinking_disabled' }),
+        { thinking: { type: 'disabled' } }
+    );
+    assert.deepEqual(
+        buildThinkingControlPayload({ model_name: 'qwen4-35B-A3B', thinking_control_mode: 'soft_switch' }),
+        {}
+    );
+    assert.equal(shouldDisableThinking({ model_name: 'qwen4-35B-A3B', thinking_control_mode: 'soft_switch' }), true);
+
+    // none 模式：不发 JSON 控制字段，也不追加 /no_think 软开关
+    const noneModel = { model_name: 'qwen4-35B-A3B', supports_reasoning: 1, chat_thinking_enabled: 0, thinking_control_mode: 'none' };
+    assert.deepEqual(buildThinkingControlPayload(noneModel), {});
+    assert.equal(shouldDisableThinking(noneModel), false);
+    const msgs = [{ role: 'user', content: '你好' }];
+    assert.deepEqual(applyChatNoThinkSoftSwitch(msgs, noneModel), msgs);
+
+    // auto 模式：任意私有化部署且勾选「思考模型」的新模型自动启用 chat_template_kwargs，公网严格厂商仍不附带
+    const privateNewModel = { name: '离线GLM', model_name: 'glm-4.5-air', url: 'http://10.0.0.8:8000/v1', supports_reasoning: 1, thinking_control_mode: 'auto' };
+    assert.deepEqual(buildThinkingControlPayload(privateNewModel), { chat_template_kwargs: { enable_thinking: false } });
+    assert.deepEqual(
+        buildThinkingControlPayload({ model_name: 'o3-mini', url: 'https://api.openai.com/v1', supports_reasoning: 1, thinking_control_mode: 'auto' }),
+        {}
+    );
+    assert.deepEqual(
+        buildThinkingControlPayload({ model_name: 'deepseek-reasoner', url: 'https://api.deepseek.com/v1', supports_reasoning: 1, thinking_control_mode: 'auto' }),
+        { thinking: { type: 'disabled' } }
+    );
+
+    // 探测缓存降级与清理
+    markThinkingControlUnsupported(privateNewModel, 'chat_template_kwargs');
+    assert.deepEqual(buildThinkingControlPayload(privateNewModel), {});
+    clearThinkingControlCache(privateNewModel);
+    assert.deepEqual(buildThinkingControlPayload(privateNewModel), { chat_template_kwargs: { enable_thinking: false } });
+});
+
+test('forwardChatCompletion 遇上游 400/422 拒绝思考控制字段时自动剥离重试并缓存降级', async () => {
+    clearThinkingControlCache();
+    const axios = require('axios');
+    const adapterPath = require.resolve('../../server/services/model-adapter');
+    const forwarderPath = require.resolve('../../server/services/model-forwarder');
+    const originalPost = axios.post;
+    const originalAdapter = require.cache[adapterPath];
+    const originalForwarder = require.cache[forwarderPath];
+
+    const sentPayloads = [];
+    try {
+        require.cache[adapterPath] = {
+            id: adapterPath,
+            filename: adapterPath,
+            loaded: true,
+            exports: {
+                ...originalAdapter.exports,
+                assertSafeModelRuntimeUrl: async () => ({ hostname: '10.0.0.9' }),
+                createSafeModelHttpAgents: () => ({})
+            }
+        };
+        axios.post = async (_url, payload) => {
+            sentPayloads.push(payload);
+            if (payload.chat_template_kwargs) {
+                throw Object.assign(new Error('Request failed with status code 422'), {
+                    response: { status: 422, data: { error: { message: 'Extra inputs are not permitted: chat_template_kwargs' } } }
+                });
+            }
+            return { data: { choices: [{ message: { content: 'ok' } }] } };
+        };
+        delete require.cache[forwarderPath];
+        const { forwardChatCompletion } = require('../../server/services/model-forwarder');
+        const modelCfg = { name: '严格内网网关', model_name: 'custom-r1', url: 'http://10.0.0.9:8000/v1', supports_reasoning: 1, thinking_control_mode: 'auto' };
+        const res = await forwardChatCompletion({
+            modelCfg,
+            url: 'http://10.0.0.9:8000/v1/chat/completions',
+            headers: {},
+            data: { model: 'custom-r1', messages: [{ role: 'user', content: 'hi' }], ...buildThinkingControlPayload(modelCfg) }
+        });
+        assert.equal(res.data.choices[0].message.content, 'ok');
+        assert.equal(sentPayloads.length, 2);
+        assert.deepEqual(sentPayloads[0].chat_template_kwargs, { enable_thinking: false });
+        assert.equal(sentPayloads[1].chat_template_kwargs, undefined);
+        // 已被缓存降级，下次构造 payload 直接跳过 chat_template_kwargs
+        assert.deepEqual(buildThinkingControlPayload(modelCfg), {});
+    } finally {
+        axios.post = originalPost;
+        clearThinkingControlCache();
+        if (originalAdapter) require.cache[adapterPath] = originalAdapter;
+        if (originalForwarder) require.cache[forwarderPath] = originalForwarder;
+        else delete require.cache[forwarderPath];
+    }
 });

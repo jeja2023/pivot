@@ -359,6 +359,11 @@ window.Pivot.legacy.prepareEditModel = (model) => {
     if (supportsReasoningEl) supportsReasoningEl.checked = Number(model.supports_reasoning || 0) === 1;
     const chatThinkingEnabledEl = document.getElementById('m-chat-thinking-enabled');
     if (chatThinkingEnabledEl) chatThinkingEnabledEl.checked = Number(model.chat_thinking_enabled || 0) === 1;
+    const thinkingControlModeEl = document.getElementById('m-thinking-control-mode');
+    if (thinkingControlModeEl) {
+        const mode = String(model.thinking_control_mode || 'auto').trim();
+        thinkingControlModeEl.value = ['auto', 'chat_template_kwargs', 'thinking_disabled', 'soft_switch', 'none'].includes(mode) ? mode : 'auto';
+    }
     const inputPriceEl = document.getElementById('m-input-price');
     if (inputPriceEl) inputPriceEl.value = model.input_price_per_million || '';
     const outputPriceEl = document.getElementById('m-output-price');
@@ -445,6 +450,8 @@ window.Pivot.legacy.resetModelForm = () => {
     if (supportsReasoningEl) supportsReasoningEl.checked = false;
     const chatThinkingEnabledEl = document.getElementById('m-chat-thinking-enabled');
     if (chatThinkingEnabledEl) chatThinkingEnabledEl.checked = false;
+    const thinkingControlModeEl = document.getElementById('m-thinking-control-mode');
+    if (thinkingControlModeEl) thinkingControlModeEl.value = 'auto';
     const statusEnabledEl = document.getElementById('m-status-enabled');
     if (statusEnabledEl) statusEnabledEl.checked = true;
     const keyInput = document.getElementById('m-key');
