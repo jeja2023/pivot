@@ -104,9 +104,9 @@
     },
     {
       "file": "server/repositories/sessions.js",
-      "count": 18,
-      "rationale": "新增只读消息来源元数据查询，按用户和会话绑定参数；不读取正文，用于列表、搜索、快照及分支入口复核来源，不在路由新增 SQL。",
-      "verification": "knowledge-lineage-access、knowledge-graph-workflow-postgres 验证会话、历史和后续上下文的来源保护。"
+      "count": 28,
+      "rationale": "在会话仓储边界内新增参数化查询：消息来源元数据单会话与批量 ANY($1) 只读查询（消除侧边栏 N+1）、搜索定位 aroundMessageId 补拉及更早页判断、分叉会话克隆附件权限与新令牌（?::jsonb）、按归属更新单条助手消息统计、编辑重发事务级软删截断（从 routes/sessions.js 下沉 2 条并扩展 cascadeAfter），均绑定 userId/sessionId 参数且不在路由层新增 SQL。",
+      "verification": "knowledge-lineage-access、knowledge-graph-workflow-postgres 与 chat-deep-hardening 验证会话批量血缘校验、定位、分叉附件隔离、编辑重发截断与消息统计归属校验。"
     },
     {
       "file": "server/repositories/knowledge-run-evidence.js",

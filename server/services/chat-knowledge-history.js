@@ -54,10 +54,42 @@ async function inspectSessionKnowledgeAccess(sessionId, user, deps = {}) {
     return { current: !messages.some(message => message.knowledge_access?.current === false) };
 }
 
-async function presentKnowledgeSessions(sessions, user, { hideUnavailable = false } = {}) {
+function rowNeedsKnowledgeCheck(row) {
+    if (!row) return false;
+    if (row.agent_run_id) return true;
+    const raw = typeof row.route_metadata === 'string' ? row.route_metadata : JSON.stringify(row.route_metadata || '');
+    return raw.includes('knowledgeEvidence') || raw.includes('"rag"');
+}
+
+async function presentKnowledgeSessions(sessions, user, { hideUnavailable = false, deps = {} } = {}) {
+    if (!Array.isArray(sessions) || sessions.length === 0) return [];
+    const batchReader = deps.readBatch || require('../repositories/sessions').listMessageKnowledgeMetadataBatch;
+    const allRows = typeof batchReader === 'function'
+        ? await batchReader(sessions.map(item => item.id), user.id)
+        : null;
+    const rowsBySession = new Map();
+    if (Array.isArray(allRows)) {
+        for (const row of allRows) {
+            const key = String(row.session_id || '');
+            const list = rowsBySession.get(key) || [];
+            list.push(row);
+            rowsBySession.set(key, list);
+        }
+    }
     const output = [];
     for (const session of sessions) {
-        const access = await inspectSessionKnowledgeAccess(session.id, user);
+        let access;
+        if (Array.isArray(allRows)) {
+            const sessionRows = rowsBySession.get(String(session.id)) || [];
+            if (!sessionRows.some(rowNeedsKnowledgeCheck)) {
+                access = { current: true };
+            } else {
+                const messages = await presentKnowledgeMessages(sessionRows, user, deps);
+                access = { current: !messages.some(message => message.knowledge_access?.current === false) };
+            }
+        } else {
+            access = await inspectSessionKnowledgeAccess(session.id, user, deps);
+        }
         if (access.current) output.push(session);
         else if (!hideUnavailable) output.push({ ...session, title: '资料来源不可用的会话', tags: '', snippet: '', system_prompt: '', knowledge_access: access });
     }

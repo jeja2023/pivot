@@ -131,7 +131,8 @@
                 onend: () => {
                     if (voice !== session) return;
                     echo.expiresAt = echoDeadline(session); session.speaking = false;
-                    speakNext(); if (!session.speechQueue.length) { startRecognition(session); listeningStatus(session); }
+                    if (session.speechQueue.length) speakNext();
+                    else { startRecognition(session); listeningStatus(session); }
                 },
                 onerror: () => { if (voice === session) { showToast('统一朗读失败，请检查服务与音频设备。', 'error'); release({ event: 'failed' }); } }
             });
@@ -175,8 +176,12 @@
             echo.expiresAt = echoDeadline(session);
             session.utterance = null;
             session.speaking = false;
-            setTimeout(() => { if (voice === session && session.active) speakNext(); }, 0);
-            if (!session.speechQueue.length) { startRecognition(session); listeningStatus(session); }
+            if (session.speechQueue.length) {
+                setTimeout(() => { if (voice === session && session.active) speakNext(); }, 0);
+            } else {
+                startRecognition(session);
+                listeningStatus(session);
+            }
         };
         utterance.onerror = failPlayback;
         try {
@@ -191,17 +196,58 @@
     }
 
     function queueSpeech(text) {
-        const value = String(text || '').trim();
-        if (!voice?.active || !value) return;
-        voice.speechQueue.push(...voiceText().speechSegments(value));
+        const spoken = typeof voiceText().toSpokenText === 'function'
+            ? voiceText().toSpokenText(text)
+            : String(text || '').trim();
+        if (!voice?.active || !spoken) return;
+        voice.speechQueue.push(...voiceText().speechSegments(spoken));
         speakNext();
+    }
+
+    function filterStreamingThoughtDelta(session, chunk) {
+        let input = `${session.thoughtTagBuffer || ''}${String(chunk || '')}`;
+        session.thoughtTagBuffer = '';
+        let visible = '';
+        while (input.length) {
+            if (session.inThoughtTag) {
+                const closeToken = `</${session.inThoughtTag}>`;
+                const closeIdx = input.toLowerCase().indexOf(closeToken);
+                if (closeIdx !== -1) {
+                    input = input.slice(closeIdx + closeToken.length);
+                    session.inThoughtTag = '';
+                    continue;
+                }
+                // 保留可能是半截闭合标签的末尾字符
+                const tailStart = Math.max(0, input.length - closeToken.length);
+                session.thoughtTagBuffer = input.slice(tailStart);
+                break;
+            }
+            const openMatch = /<(thought|think|thinking)\b[^>]*>/i.exec(input);
+            if (openMatch) {
+                visible += input.slice(0, openMatch.index);
+                session.inThoughtTag = openMatch[1].toLowerCase();
+                input = input.slice(openMatch.index + openMatch[0].length);
+                continue;
+            }
+            const partialIdx = input.lastIndexOf('<');
+            if (partialIdx !== -1 && input.length - partialIdx <= 16 && /^<\/?(?:t(?:h(?:i(?:n(?:k(?:i(?:n(?:g)?)?)?)?)?|o(?:u(?:g(?:h(?:t)?)?)?)?)?)?)?$/i.test(input.slice(partialIdx))) {
+                visible += input.slice(0, partialIdx);
+                session.thoughtTagBuffer = input.slice(partialIdx);
+                break;
+            }
+            visible += input;
+            break;
+        }
+        return visible;
     }
 
     function handleAssistantDelta(delta, voiceSessionId) {
         if (!voice?.active || voice.replyInterrupted || voiceSessionId && voice.id !== voiceSessionId) return;
         const value = String(delta || '');
         voice.answerText += value;
-        voice.speechBuffer += value;
+        const visibleDelta = filterStreamingThoughtDelta(voice, value);
+        if (!visibleDelta) return;
+        voice.speechBuffer += visibleDelta;
         const buffer = voice.speechBuffer;
         const sentenceEnd = /[。！？!?；;]\s*/gu;
         let boundary = 0;
@@ -217,14 +263,24 @@
     function flushAssistantSpeech(content = '', voiceSessionId) {
         if (!voice?.active || voice.replyInterrupted || voiceSessionId && voice.id !== voiceSessionId) return;
         const session = voice;
-        // 最终全文可能包含流式阶段未到达的尾部，只追加差量，重复完成事件不会重读。
+        // 最终全文可能包含流式阶段未到达的尾部，只追加可见正文差量，重复完成事件不会重读。
         if (content) {
             const fullText = String(content);
             if (fullText.startsWith(session.answerText)) {
-                session.speechBuffer += fullText.slice(session.answerText.length);
-            } else if (!session.spokenAny) session.speechBuffer = fullText;
+                const tail = filterStreamingThoughtDelta(session, fullText.slice(session.answerText.length));
+                if (tail) session.speechBuffer += tail;
+            } else if (!session.spokenAny) {
+                session.speechBuffer = typeof voiceText().stripThoughtBlocks === 'function'
+                    ? voiceText().stripThoughtBlocks(fullText)
+                    : fullText;
+            }
             session.answerText = fullText;
         }
+        if (!session.inThoughtTag && session.thoughtTagBuffer) {
+            session.speechBuffer += session.thoughtTagBuffer;
+        }
+        session.thoughtTagBuffer = '';
+        session.inThoughtTag = '';
         if (session.speechBuffer.trim()) queueSpeech(session.speechBuffer);
         session.speechBuffer = '';
     }
@@ -278,6 +334,8 @@
         session.spokenAny = false;
         session.answerText = '';
         session.speechBuffer = '';
+        session.inThoughtTag = '';
+        session.thoughtTagBuffer = '';
         input.value = text;
         input.dispatchEvent(new Event('input', { bubbles: true }));
         void recordEvent(session.id, 'turn_started').catch(() => {});

@@ -4,6 +4,7 @@ const ICONS = {
     user: `<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="white" stroke-width="2.5"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>`,
     ai: `<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="white" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m12 3-1.9 5.8a2 2 0 0 1-1.3 1.3L3 12l5.8 1.9a2 2 0 0 1 1.3 1.3L12 21l1.9-5.8a2 2 0 0 1 1.3-1.3L21 12l-5.8-1.9a2 2 0 0 1-1.3-1.3Z"/></svg>`,
     copy: `<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.5"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>`,
+    edit: `<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 1 1 3 3L7 19l-4 1 1-4Z"/></svg>`,
     delete: `<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><line x1="10" y1="11" x2="10" y2="17"/><line x1="14" y1="11" x2="14" y2="17"/></svg>`,
     fork: `<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="6" r="3"/><circle cx="18" cy="6" r="3"/><circle cx="18" cy="18" r="3"/><path d="M9 6h3a6 6 0 0 1 6 6v3"/><path d="M9 6h9"/></svg>`,
     time: `<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>`,
@@ -66,9 +67,11 @@ const PROSE_CODE_LANGUAGES = new Set([
 const escapeRegExp = (value) => String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const highlightCache = new Map();
 const HIGHLIGHT_CACHE_LIMIT = 128;
+const katexCache = new Map();
+const KATEX_CACHE_LIMIT = 256;
 const AUTO_HIGHLIGHT_LANGUAGES = ['javascript', 'python', 'json', 'sql', 'bash', 'typescript', 'java', 'go', 'xml', 'yaml', 'ini', 'markdown'];
 const OPTIONAL_VENDOR_CODE_RE = /```|~~~/;
-const OPTIONAL_VENDOR_MATH_RE = /\$\$|\\\(|(?<!\\)\$[^$\n]+\$/;
+const OPTIONAL_VENDOR_MATH_RE = /\$\$|\\\[|\\\(|(?<!\\)\$(?!\s)[^$\n]+?(?<!\s)\$(?!\d)/;
 
 function ensureKatexStylesheet() {
     const href = '/common/vendor/katex.min.css';
@@ -118,6 +121,20 @@ function cachedCodeHighlight(language, code) {
     } catch (_error) { /* 使用安全转义后的文本 */ }
     if (highlightCache.size >= HIGHLIGHT_CACHE_LIMIT) highlightCache.delete(highlightCache.keys().next().value);
     highlightCache.set(key, html);
+    return html;
+}
+
+function cachedKatexRender(text, displayMode) {
+    const key = `${displayMode ? '1' : '0'}\n${text}`;
+    const cached = katexCache.get(key);
+    if (cached !== undefined) {
+        katexCache.delete(key);
+        katexCache.set(key, cached);
+        return cached;
+    }
+    const html = katex.renderToString(text, { displayMode: Boolean(displayMode), throwOnError: false });
+    if (katexCache.size >= KATEX_CACHE_LIMIT) katexCache.delete(katexCache.keys().next().value);
+    katexCache.set(key, html);
     return html;
 }
 
@@ -280,6 +297,37 @@ let scrollMessagesToBottomTimer = null;
 let scrollMessagesToBottomUntil = 0;
 let scrollMessagesToBottomObserver = null;
 let scrollMessagesToBottomObserved = null;
+let scrollMessagesToBottomSeq = 0;
+let scrollUserInterruptBoundContainer = null;
+
+function cancelScrollMessagesToBottom() {
+    scrollMessagesToBottomSeq += 1;
+    scrollMessagesToBottomUntil = 0;
+    if (scrollMessagesToBottomTimer) {
+        clearInterval(scrollMessagesToBottomTimer);
+        scrollMessagesToBottomTimer = null;
+    }
+    disconnectScrollMessagesToBottomObserver();
+}
+
+function bindScrollUserInterrupt(container) {
+    if (!container || scrollUserInterruptBoundContainer === container) return;
+    scrollUserInterruptBoundContainer = container;
+    container.addEventListener('wheel', (event) => {
+        if (event.deltaY < 0) cancelScrollMessagesToBottom();
+    }, { passive: true });
+    container.addEventListener('touchstart', () => {
+        cancelScrollMessagesToBottom();
+    }, { passive: true });
+    container.addEventListener('pointerdown', (event) => {
+        // 用户拖拽滚动条或按住滚轮时立即让出滚动控制权
+        if (event.target === container) cancelScrollMessagesToBottom();
+    }, { passive: true });
+    container.addEventListener('scroll', () => {
+        const distanceFromBottom = container.scrollHeight - container.scrollTop - container.clientHeight;
+        if (distanceFromBottom > 48) cancelScrollMessagesToBottom();
+    }, { passive: true });
+}
 
 function disconnectScrollMessagesToBottomObserver() {
     if (scrollMessagesToBottomObserver) scrollMessagesToBottomObserver.disconnect();
@@ -287,13 +335,13 @@ function disconnectScrollMessagesToBottomObserver() {
     scrollMessagesToBottomObserved = null;
 }
 
-function observeScrollMessagesToBottom(container) {
+function observeScrollMessagesToBottom(container, seq) {
     if (!container || typeof ResizeObserver === 'undefined') return;
     if (scrollMessagesToBottomObserver && scrollMessagesToBottomObserved === container) return;
     disconnectScrollMessagesToBottomObserver();
     scrollMessagesToBottomObserved = container;
     scrollMessagesToBottomObserver = new ResizeObserver(() => {
-        if (Date.now() > scrollMessagesToBottomUntil) return;
+        if (seq !== scrollMessagesToBottomSeq || Date.now() > scrollMessagesToBottomUntil) return;
         const currentContainer = document.getElementById('message-container');
         if (currentContainer) currentContainer.scrollTop = currentContainer.scrollHeight;
     });
@@ -304,7 +352,10 @@ function observeScrollMessagesToBottom(container) {
 window.Pivot.legacy.scrollMessagesToBottom = function(options = {}) {
     const container = document.getElementById('message-container');
     if (!container) return;
+    bindScrollUserInterrupt(container);
+    const seq = ++scrollMessagesToBottomSeq;
     const apply = () => {
+        if (seq !== scrollMessagesToBottomSeq) return;
         const currentContainer = document.getElementById('message-container');
         if (currentContainer) currentContainer.scrollTop = currentContainer.scrollHeight;
     };
@@ -317,14 +368,19 @@ window.Pivot.legacy.scrollMessagesToBottom = function(options = {}) {
     const duration = Number.isFinite(Number(options.duration)) ? Math.max(0, Number(options.duration)) : 120;
     if (duration <= 0) return;
     scrollMessagesToBottomUntil = Math.max(scrollMessagesToBottomUntil, Date.now() + duration);
-    observeScrollMessagesToBottom(container);
-    if (scrollMessagesToBottomTimer) return;
-    scrollMessagesToBottomTimer = setInterval(() => {
-        apply();
-        if (Date.now() < scrollMessagesToBottomUntil) return;
+    observeScrollMessagesToBottom(container, seq);
+    if (scrollMessagesToBottomTimer) {
         clearInterval(scrollMessagesToBottomTimer);
         scrollMessagesToBottomTimer = null;
-        disconnectScrollMessagesToBottomObserver();
+    }
+    scrollMessagesToBottomTimer = setInterval(() => {
+        if (seq !== scrollMessagesToBottomSeq || Date.now() >= scrollMessagesToBottomUntil) {
+            clearInterval(scrollMessagesToBottomTimer);
+            scrollMessagesToBottomTimer = null;
+            disconnectScrollMessagesToBottomObserver();
+            return;
+        }
+        apply();
     }, 80);
 };
 const customRenderer = new marked.Renderer();
@@ -354,7 +410,8 @@ customRenderer.code = (code, infostring, _escaped) => {
     const languageLabel = language || '纯文本';
     let codeHtml;
     const wrapProseCode = PROSE_CODE_LANGUAGES.has(normalizedLanguage);
-    if (wrapProseCode) {
+    // 流式尚未闭合的代码块跳过语法高亮与缓存写入，避免逐帧反复执行 highlightAuto 并冲刷已完成块的缓存
+    if (wrapProseCode || pending) {
         codeHtml = escapeCodeHtml(code);
     } else if (typeof hljs !== 'undefined') {
         codeHtml = cachedCodeHighlight(language, code);
@@ -370,7 +427,7 @@ customRenderer.code = (code, infostring, _escaped) => {
                         <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2"><rect x="9" y="9" width="13" height="13" rx="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>
                         <span>复制</span>
                     </button>
-                    <button type="button" class="btn-secondary code-download-btn" title="下载源码文件"><span>下载文件</span></button>
+                    <button type="button" class="btn-secondary code-download-btn" title="下载源码文件"><span>${preview?.markup ? '下载源码' : '下载文件'}</span></button>
                     <button type="button" class="btn-secondary code-save-local-btn" title="保存到本机授权目录">
                         <span>保存到本机</span>
                     </button>
@@ -530,42 +587,61 @@ function unwrapSingleMarkdownFence(content) {
 
 // --- 数学公式与思考块扩展配置 (KaTeX + Marked) ---
 if (typeof marked !== 'undefined') {
-    // 1. 行内数学公式 $...$
+    // 1. 行内数学公式 $...$ 与 \(...\)（遵循 Pandoc 边界规则，避免 $100 到 $200 误触发公式）
     const inlineMath = {
         name: 'inlineMath',
         level: 'inline',
-        start(src) { return src.indexOf('$'); },
+        start(src) {
+            const dollarIndex = src.indexOf('$');
+            const parenIndex = src.indexOf('\\(');
+            if (dollarIndex === -1) return parenIndex;
+            if (parenIndex === -1) return dollarIndex;
+            return Math.min(dollarIndex, parenIndex);
+        },
         tokenizer(src) {
-            const rule = /^\$((?:\\\$|[^\$\n])+?)\$/;
-            const match = rule.exec(src);
-            if (match) {
-                return { type: 'inlineMath', raw: match[0], text: match[1].replace(/\\(\$)/g, '$').trim() };
+            const parenMatch = /^\\\(([^\n]+?)\\\)/.exec(src);
+            if (parenMatch) {
+                const text = parenMatch[1].trim();
+                if (text) return { type: 'inlineMath', raw: parenMatch[0], text };
+            }
+            const dollarMatch = /^\$(?!\$)(?!\s)((?:\\\$|[^$\n])+?)(?<!\s)\$(?!\d)/.exec(src);
+            if (dollarMatch) {
+                return { type: 'inlineMath', raw: dollarMatch[0], text: dollarMatch[1].replace(/\\(\$)/g, '$').trim() };
             }
         },
         renderer(token) {
             if (typeof katex === 'undefined') return token.raw;
             try {
-                return katex.renderToString(token.text, { displayMode: false, throwOnError: false });
+                return cachedKatexRender(token.text, false);
             } catch (e) { return token.raw; }
         }
     };
 
-    // 2. 块级数学公式 $$...$$
+    // 2. 块级数学公式 $$...$$ 与 \[...\]
     const blockMath = {
         name: 'blockMath',
         level: 'block',
-        start(src) { return src.indexOf('$$'); },
+        start(src) {
+            const dollarIndex = src.indexOf('$$');
+            const bracketIndex = src.indexOf('\\[');
+            if (dollarIndex === -1) return bracketIndex;
+            if (bracketIndex === -1) return dollarIndex;
+            return Math.min(dollarIndex, bracketIndex);
+        },
         tokenizer(src) {
-            const rule = /^\$\$\s*([\s\S]+?)\s*\$\$/;
-            const match = rule.exec(src);
-            if (match) {
-                return { type: 'blockMath', raw: match[0], text: match[1].trim() };
+            const dollarMatch = /^\$\$\s*([\s\S]+?)\s*\$\$/.exec(src);
+            if (dollarMatch) {
+                return { type: 'blockMath', raw: dollarMatch[0], text: dollarMatch[1].trim() };
+            }
+            const bracketMatch = /^\\\[\s*([\s\S]+?)\s*\\\]/.exec(src);
+            if (bracketMatch) {
+                return { type: 'blockMath', raw: bracketMatch[0], text: bracketMatch[1].trim() };
             }
         },
         renderer(token) {
             if (typeof katex === 'undefined') return token.raw;
             try {
-                return `<div class="math-block">${katex.renderToString(token.text, { displayMode: true, throwOnError: false })}</div>`;
+                return `<div class="math-block">${cachedKatexRender(token.text, true)}</div>`;
             } catch (e) { return token.raw; }
         }
     };
@@ -592,14 +668,19 @@ if (typeof marked !== 'undefined') {
             }
         },
         renderer(token) {
-            const isOpen = window.Pivot.legacy._tempThoughtStates && window.Pivot.legacy._tempThoughtStates[window.Pivot.legacy._tempThoughtCounter++];
-            const thinkingClass = token.isClosed ? '' : ' thinking';
-            const summary = token.isClosed ? '模型思考内容' : '模型正在思考';
+            // 空的已闭合思考块不渲染，避免出现多余的空白折叠卡片
+            if (token.isClosed && !token.text) return '';
+            const isOpen = Boolean(window.Pivot.legacy._tempThoughtStates && window.Pivot.legacy._tempThoughtStates[window.Pivot.legacy._tempThoughtCounter++]);
+            const isActivelyThinking = !token.isClosed && markdownIsStreaming;
+            const thinkingClass = isActivelyThinking ? ' thinking' : '';
+            const summary = token.isClosed
+                ? '模型思考内容'
+                : (isActivelyThinking ? '模型正在思考' : '模型思考内容（未完成）');
             const thoughtHtml = renderMarkdown(token.text, {
                 streaming: Boolean(this.parser.options.pivotStreamingTail),
                 recoverEmphasis: Boolean(this.parser.options.pivotRecoverEmphasis)
             });
-            return `<div class="thought-block${thinkingClass}${isOpen ? ' is-open' : ''}"><div class="thought-summary">${summary}</div><div class="thought-content-wrapper"><div class="thought-content-inner"><div class="thought-content">${thoughtHtml}</div></div></div></div>`;
+            return `<div class="thought-block${thinkingClass}${isOpen ? ' is-open' : ''}"><div role="button" tabindex="0" aria-expanded="${isOpen ? 'true' : 'false'}" class="thought-summary">${summary}</div><div class="thought-content-wrapper"><div class="thought-content-inner"><div class="thought-content">${thoughtHtml}</div></div></div></div>`;
         }
     };
 
@@ -632,6 +713,8 @@ function renderMarkdown(content, options = {}) {
 
     // 为生成的表格统一包裹外部滚动容器，彻底规避 marked 渲染器 API 版本兼容性问题
     rawHtml = rawHtml.replace(/<table>/g, '<div class="table-wrapper"><table>').replace(/<\/table>/g, '</table></div>');
+    // 为表格滚动容器补充快捷复制工具栏（TSV 格式，可直接粘贴到 Excel）
+    rawHtml = rawHtml.replace(/<div class="table-wrapper">/g, '<div class="table-wrapper"><div class="table-toolbar"><button type="button" class="btn-secondary btn-xs table-copy-btn" title="复制表格数据"><span>复制表格</span></button></div>');
 
     // 所有调用方通过 PivotSafeHtml.setHtml/prependHtml 写入 DOM；在那里只消毒
     // 一次，且与 Markdown 的 MathML/详情白名单使用同一配置。

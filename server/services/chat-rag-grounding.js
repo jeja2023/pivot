@@ -16,19 +16,29 @@ async function groundChatRagAnswer({
     writeSse,
     routePlan,
     question,
+    signal = null,
     validateCitationKeys = require('../repositories/knowledge').validateCitationKeys,
     captureKnowledgeEvidence = require('./chat-knowledge-history').captureChatKnowledgeEvidence
 } = {}) {
     if (!contextResult?.ragGrounding?.required) return { assistantContent, ragGrounding: null };
+    if (signal?.aborted) return { assistantContent, ragGrounding: null };
     releaseSemaphore?.();
+    writeSse?.(JSON.stringify({
+        type: 'rag_grounding',
+        status: 'verifying',
+        message: '正在核验知识库引用与依据一致性…'
+    }));
     const ragGrounding = await verifyKnowledgeAnswerWithRepair({
         answer: assistantContent,
         ragContext: contextResult.ragContext,
         question,
         modelCfg,
         user,
+        signal,
+        timeout: 45000,
         callModel: callModelTextWithBudget
     });
+    if (signal?.aborted) return { assistantContent, ragGrounding: null };
     if (ragGrounding.grounding.accepted && ragGrounding.grounding.status !== 'insufficient_evidence') {
         const citedIndexes = ragGrounding.grounding.citedSourceIndexes || [];
         const citedSources = ragGrounding.sources.filter(source => citedIndexes.includes(source.index));

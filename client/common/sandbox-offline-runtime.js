@@ -495,12 +495,53 @@
             .replace(/\s+crossorigin(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+))?/gi, '');
     }
 
+    const RAW_TEXT_ELEMENTS = new Set([
+        'script', 'style', 'title', 'textarea', 'iframe', 'xmp', 'noembed', 'noframes', 'noscript', 'plaintext'
+    ]);
+
+    // 只匹配文档中的标签，跳过注释、属性值和原始文本，避免改写脚本字符串里的 HTML。
+    function* documentElements(source) {
+        const opener = /<!--[\s\S]*?(?:-->|$)|<([a-z][\w:.-]*)(?=[\s/>])((?:"[^"]*"|'[^']*'|[^"'<>])*)>/gi;
+        let match;
+        while ((match = opener.exec(source))) {
+            if (!match[1]) continue;
+            const tag = match[1].toLowerCase();
+            const start = match.index;
+            const openEnd = opener.lastIndex;
+            let body = '';
+            let closing = '';
+            if (RAW_TEXT_ELEMENTS.has(tag)) {
+                const closer = new RegExp('</' + tag + '(?=[\\s/>])[^>]*>', 'gi');
+                closer.lastIndex = openEnd;
+                const endTag = tag === 'plaintext' ? null : closer.exec(source);
+                body = source.slice(openEnd, endTag?.index ?? source.length);
+                closing = endTag?.[0] || '';
+                opener.lastIndex = endTag ? closer.lastIndex : source.length;
+            }
+            const end = opener.lastIndex;
+            yield { tag, attrs: match[2], body, closing, start, end, openEnd };
+        }
+    }
+
+    function rewriteDocumentElements(source, transform) {
+        const parts = [];
+        let cursor = 0;
+        for (const element of documentElements(source)) {
+            const replacement = transform(element);
+            if (replacement === undefined) continue;
+            parts.push(source.slice(cursor, element.start), replacement);
+            cursor = element.end;
+        }
+        return parts.join('') + source.slice(cursor);
+    }
+
     function buildTelemetryBridgeScript(token) {
         const safeToken = JSON.stringify(String(token || ''));
         return `<script>(function(){`
             + `var T=${safeToken};`
             + `function send(kind,payload){try{window.parent.postMessage(Object.assign({type:'pivot-sandbox-event',token:T,kind:kind},payload||{}),'*');}catch(_){}}`
-            + `window.addEventListener('error',function(e){send('error',{message:(e&&e.message)||'脚本运行出错'});});`
+            + `window.addEventListener('error',function(e){var error=e.error;`
+            + `send('error',{message:(error&&error.message)||e.message||'脚本运行出错',syntaxError:!!(error&&error.name==='SyntaxError')});});`
             + `window.addEventListener('unhandledrejection',function(e){var r=e&&e.reason;send('error',{message:(r&&r.message)||String(r||'未处理的异步异常')});});`
             + `function isFullViewport(){try{var de=document.documentElement,b=document.body;if(!b)return false;`
             + `var cs=getComputedStyle(b),hs=getComputedStyle(de);`
@@ -517,18 +558,25 @@
 
     function injectIntoDocumentHead(html, headSnippet) {
         const source = String(html || '');
-        if (/<head\b[^>]*>/i.test(source)) {
-            return source.replace(/<head\b[^>]*>/i, match => `${match}\n${headSnippet}\n`);
+        let htmlEnd = 0;
+        for (const element of documentElements(source)) {
+            if (element.tag === 'head') {
+                return `${source.slice(0, element.openEnd)}\n${headSnippet}\n${source.slice(element.openEnd)}`;
+            }
+            if (element.tag === 'html' && !htmlEnd) htmlEnd = element.openEnd;
+            if (element.tag === 'body') break;
         }
-        if (/<html\b[^>]*>/i.test(source)) {
-            return source.replace(/<html\b[^>]*>/i, match => `${match}\n<head>\n${headSnippet}\n</head>`);
-        }
+        if (htmlEnd) return `${source.slice(0, htmlEnd)}\n<head>\n${headSnippet}\n</head>${source.slice(htmlEnd)}`;
         return `<!doctype html>\n<html lang="zh-CN">\n<head>\n<meta charset="utf-8">\n${headSnippet}\n</head>\n<body>\n${source}\n</body>\n</html>`;
     }
 
     function analyzeHtmlForPreview(source) {
         const raw = String(source || '');
-        const hasScriptTag = /<script\b/i.test(raw);
+        const elements = [];
+        for (const element of documentElements(raw)) {
+            if (element.tag === 'script' || element.tag === 'link') elements.push(element);
+        }
+        const hasScriptTag = elements.some(element => element.tag === 'script');
         const hasInlineHandler = /\son[a-z]+\s*=/i.test(raw);
         const hasScript = hasScriptTag || hasInlineHandler;
         const hasCanvasOrWebgl = /<canvas\b/i.test(raw) || /\b(?:WebGLRenderer|THREE\.|getContext\s*\(\s*['"](?:2d|webgl|webgl2)['"]|echarts\.init|new\s+Chart\b|Matter\.Engine|d3\.select)/i.test(raw);
@@ -550,7 +598,8 @@
         const unmappedSet = new Set();
         const assetBase = '/common/sandbox-assets';
 
-        raw.replace(/<script\b([^>]*?)>([\s\S]*?)<\/script>/gi, (_full, attrs, body) => {
+        for (const { tag, attrs, body, closing } of elements) {
+            if (tag !== 'script' || !closing) continue;
             const typeMatch = attrs.match(/\btype\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i);
             const scriptType = String(typeMatch?.[1] || typeMatch?.[2] || typeMatch?.[3] || '').trim().toLowerCase();
             const srcMatch = attrs.match(/\bsrc\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i);
@@ -574,10 +623,10 @@
             } else if (scriptType === 'module' && body) {
                 rewriteModuleImportSpecifiers(body, assetBase, mappedMap, unmappedSet);
             }
-            return '';
-        });
+        }
 
-        raw.replace(/<link\b([^>]*?)>/gi, (_full, attrs) => {
+        for (const { tag, attrs } of elements) {
+            if (tag !== 'link') continue;
             const relMatch = attrs.match(/\brel\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i);
             const rel = String(relMatch?.[1] || relMatch?.[2] || relMatch?.[3] || '').toLowerCase();
             const hrefMatch = attrs.match(/\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i);
@@ -592,8 +641,7 @@
                     if (!resolved) unmappedSet.add(href);
                 }
             }
-            return '';
-        });
+        }
 
         return {
             hasScript,
@@ -614,18 +662,12 @@
         let hasModuleScript = false;
         let hasImportMap = false;
 
-        // 清理用户源码自带的 CSP / base 标签，避免削弱沙箱策略或劫持相对路径
-        let transformed = String(source || '')
-            .replace(/<meta\b[^>]*http-equiv\s*=\s*(?:"content-security-policy"|'content-security-policy'|content-security-policy)[^>]*>/gi, '')
-            .replace(/<base\b[^>]*>/gi, '');
-
-        // 重写 <link> 外部样式表与预加载标签
-        transformed = transformed.replace(/<link\b([^>]*?)>/gi, (full, attrs) => {
+        function rewriteLink({ attrs }) {
             const relMatch = attrs.match(/\brel\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i);
             const rel = String(relMatch?.[1] || relMatch?.[2] || relMatch?.[3] || '').toLowerCase();
             const hrefMatch = attrs.match(/\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i);
             const href = hrefMatch?.[1] || hrefMatch?.[2] || hrefMatch?.[3] || '';
-            if (!href || !isExternalHttpUrl(href)) return full;
+            if (!href || !isExternalHttpUrl(href)) return undefined;
             if (rel.includes('stylesheet')) {
                 const resolved = resolveOfflineLibraryUrl(href, { mode: 'css', assetBase });
                 if (resolved) {
@@ -642,11 +684,10 @@
             if (rel.includes('preconnect') || rel.includes('dns-prefetch') || rel.includes('icon') || rel.includes('preload') || rel.includes('modulepreload')) {
                 return '';
             }
-            return full;
-        });
+            return undefined;
+        }
 
-        // 重写 <script>（包括 importmap、外部 src 与内联 ES module）
-        transformed = transformed.replace(/<script\b([^>]*?)>([\s\S]*?)<\/script>/gi, (full, attrs, body) => {
+        function rewriteScript({ attrs, body, closing }) {
             const typeMatch = attrs.match(/\btype\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i);
             const scriptType = String(typeMatch?.[1] || typeMatch?.[2] || typeMatch?.[3] || '').trim().toLowerCase();
             const srcMatch = attrs.match(/\bsrc\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i);
@@ -675,9 +716,9 @@
                         }
                     }
                     const nextMap = { ...parsed, imports: nextImports };
-                    return `<script${attrs}>${JSON.stringify(nextMap, null, 2)}</script>`;
+                    return `<script${attrs}>${JSON.stringify(nextMap, null, 2)}${closing}`;
                 } catch (_) {
-                    return full;
+                    return undefined;
                 }
             }
 
@@ -691,7 +732,7 @@
                         /\bsrc\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/i,
                         `src="${resolved.url}"`
                     );
-                    return `<script${cleanAttrs}>${body}</script>`;
+                    return `<script${cleanAttrs}>${body}${closing}`;
                 }
                 unmappedSet.add(src);
                 return `<!-- Pivot 离线沙箱已拦截不可达外网脚本: ${src.replace(/-->/g, '')} -->`;
@@ -699,21 +740,27 @@
 
             if (scriptType === 'module' && body) {
                 const rewrittenBody = rewriteModuleImportSpecifiers(body, assetBase, mappedMap, unmappedSet);
-                return `<script${attrs}>${rewrittenBody}</script>`;
+                if (rewrittenBody !== body) return `<script${attrs}>${rewrittenBody}${closing}`;
             }
 
-            return full;
-        });
+            return undefined;
+        }
 
-        // 剥离内联 CSS 里的外部 @import / url(http...)，防止内网超时卡顿或外联
-        transformed = transformed.replace(/<style\b([^>]*?)>([\s\S]*?)<\/style>/gi, (_full, attrs, css) => {
-            const cleanedCss = String(css || '')
-                .replace(/@import\s+(?:url\(\s*)?['"]?(?:https?:)?\/\/[^)'";]+['"]?\s*\)?[^;]*;/gi, (match) => {
+        const transformed = rewriteDocumentElements(String(source || ''), element => {
+            const { tag, attrs, body, closing } = element;
+            // 清理用户自己的 CSP 和 base，保留宿主页的策略和资源基址。
+            if (tag === 'base' || (tag === 'meta' && /\shttp-equiv\s*=\s*(?:"content-security-policy"|'content-security-policy'|content-security-policy(?=\s|$))/i.test(attrs))) return '';
+            if (tag === 'link') return rewriteLink(element);
+            if (tag === 'script' && closing) return rewriteScript(element);
+            if (tag === 'style' && closing) {
+                const cleanedCss = body.replace(/@import\s+(?:url\(\s*)?['"]?(?:https?:)?\/\/[^)'";]+['"]?\s*\)?[^;]*;/gi, (match) => {
                     const urlMatch = match.match(/(?:https?:)?\/\/[^)'"\s;]+/i);
                     if (urlMatch) unmappedSet.add(urlMatch[0]);
                     return '/* Pivot 离线沙箱已拦截外网 CSS @import */';
                 });
-            return `<style${attrs}>${cleanedCss}</style>`;
+                if (cleanedCss !== body) return `<style${attrs}>${cleanedCss}${closing}`;
+            }
+            return undefined;
         });
 
         const cspOrigin = origin || "'self'";
@@ -813,12 +860,12 @@
             }
         };
 
-        raw.replace(/<script\b([^>]*?)>([\s\S]*?)<\/script>/gi, (_full, attrs, body) => {
+        for (const { tag, attrs, body, closing } of documentElements(raw)) {
+            if (tag !== 'script' || !closing) continue;
             const typeMatch = attrs.match(/\btype\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i);
             const scriptType = String(typeMatch?.[1] || typeMatch?.[2] || typeMatch?.[3] || '').trim().toLowerCase();
             if (scriptType === 'module' && body) collectModuleImports(body);
-            return '';
-        });
+        }
 
         // 为 importmap 里的每个 ESM 模块生成 data:text/javascript;base64,... URI
         const dataImportMap = {};
@@ -828,44 +875,35 @@
             inlinedLibraries.add(resolved.name);
         }
 
-        // 2. 替换外部 <link rel="stylesheet">
-        let result = '';
-        let lastIndex = 0;
-        const linkRegex = /<link\b([^>]*?)>/gi;
-        let match;
-        while ((match = linkRegex.exec(raw))) {
-            result += raw.slice(lastIndex, match.index);
-            lastIndex = linkRegex.lastIndex;
-            const attrs = match[1];
-            const relMatch = attrs.match(/\brel\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i);
-            const rel = String(relMatch?.[1] || relMatch?.[2] || relMatch?.[3] || '').toLowerCase();
-            const hrefMatch = attrs.match(/\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i);
-            const href = hrefMatch?.[1] || hrefMatch?.[2] || hrefMatch?.[3] || '';
-            if (href && isExternalHttpUrl(href) && rel.includes('stylesheet')) {
-                const resolved = resolveOfflineLibraryUrl(href, { mode: 'css', assetBase });
-                if (resolved) {
-                    const css = await loadRel(resolved.rel);
-                    inlinedLibraries.add(resolved.name);
-                    result += `<style>/* Pivot 离线内联样式: ${resolved.name} */\n${css}\n</style>`;
-                    continue;
-                }
-                unmappedExternalUrls.add(href);
-            }
-            result += match[0];
-        }
-        result += raw.slice(lastIndex);
-
-        // 3. 替换 <script>（importmap 改为 data: URI，外链 classic script 直接内联）
-        const scriptRegex = /<script\b([^>]*?)>([\s\S]*?)<\/script>/gi;
+        // 2. 内联原文里的外部样式和脚本，替换 importmap。
         let finalHtml = '';
-        lastIndex = 0;
+        let lastIndex = 0;
         let hasImportMapTag = false;
         let hasModuleTag = false;
-        while ((match = scriptRegex.exec(result))) {
-            finalHtml += result.slice(lastIndex, match.index);
-            lastIndex = scriptRegex.lastIndex;
-            const attrs = match[1];
-            const body = match[2];
+        for (const { tag, attrs, body, closing, start, end } of documentElements(raw)) {
+            if (tag !== 'link' && (tag !== 'script' || !closing)) continue;
+            finalHtml += raw.slice(lastIndex, start);
+            lastIndex = end;
+
+            if (tag === 'link') {
+                const relMatch = attrs.match(/\brel\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i);
+                const rel = String(relMatch?.[1] || relMatch?.[2] || relMatch?.[3] || '').toLowerCase();
+                const hrefMatch = attrs.match(/\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i);
+                const href = hrefMatch?.[1] || hrefMatch?.[2] || hrefMatch?.[3] || '';
+                if (isExternalHttpUrl(href) && rel.includes('stylesheet')) {
+                    const resolved = resolveOfflineLibraryUrl(href, { mode: 'css', assetBase });
+                    if (resolved) {
+                        const css = await loadRel(resolved.rel);
+                        inlinedLibraries.add(resolved.name);
+                        finalHtml += `<style>/* Pivot 离线内联样式: ${resolved.name} */\n${css}\n</style>`;
+                        continue;
+                    }
+                    unmappedExternalUrls.add(href);
+                }
+                finalHtml += raw.slice(start, end);
+                continue;
+            }
+
             const typeMatch = attrs.match(/\btype\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i);
             const scriptType = String(typeMatch?.[1] || typeMatch?.[2] || typeMatch?.[3] || '').trim().toLowerCase();
             const srcMatch = attrs.match(/\bsrc\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i);
@@ -894,7 +932,7 @@
                     finalHtml += `<script type="importmap">${JSON.stringify({ ...parsed, imports: nextImports })}</script>`;
                     continue;
                 } catch (_) {
-                    finalHtml += match[0];
+                    finalHtml += raw.slice(start, end);
                     continue;
                 }
             }
@@ -913,9 +951,9 @@
                 unmappedExternalUrls.add(src);
             }
 
-            finalHtml += match[0];
+            finalHtml += raw.slice(start, end);
         }
-        finalHtml += result.slice(lastIndex);
+        finalHtml += raw.slice(lastIndex);
 
         if (hasModuleTag && !hasImportMapTag && Object.keys(dataImportMap).length) {
             finalHtml = injectIntoDocumentHead(

@@ -165,9 +165,50 @@ async function createSession(title) {
     }
 }
 
+let sessionSelectAbortController = null;
+
+function sessionDraftStorageKey(sessionId) {
+    const uid = String(window.Pivot.legacy?.currentUser?.id || 'anonymous');
+    const sid = String(sessionId || 'new');
+    return `pivot_chat_draft:${uid}:${sid}`;
+}
+
+function saveSessionDraft(sessionId) {
+    const input = document.getElementById('user-input');
+    if (!input) return;
+    try {
+        const text = String(input.value || '');
+        const key = sessionDraftStorageKey(sessionId);
+        if (text.trim()) sessionStorage.setItem(key, text);
+        else sessionStorage.removeItem(key);
+    } catch (_) { /* 忽略存储异常 */ }
+}
+
+function restoreSessionDraft(sessionId) {
+    const input = document.getElementById('user-input');
+    if (!input) return;
+    try {
+        const saved = sessionStorage.getItem(sessionDraftStorageKey(sessionId));
+        input.value = saved || '';
+        window.Pivot.legacy.resizeUserInput?.();
+    } catch (_) { /* 忽略存储异常 */ }
+}
+
+function clearSessionDraft(sessionId) {
+    try {
+        sessionStorage.removeItem(sessionDraftStorageKey(sessionId));
+    } catch (_) { /* 忽略存储异常 */ }
+}
+
 function clearActiveChatSession() {
+    if (sessionSelectAbortController) {
+        try { sessionSelectAbortController.abort(); } catch (_) {}
+        sessionSelectAbortController = null;
+    }
     window.Pivot.moduleApi('chat.realtimeVoice')?.stopRealtimeVoice?.();
     window.Pivot.moduleApi('chat.memoryActions')?.stopChatVoiceInput?.();
+    window.Pivot.moduleApi('chat.serverVoiceSynthesis')?.cancel?.();
+    window.Pivot.moduleApi('chat.taskDrafts')?.close?.(true);
     sessionSelectionSequence += 1;
     detachReattachedChatAgents();
     currentSessionId = null;
@@ -183,19 +224,31 @@ function clearActiveChatSession() {
 
 async function selectSession(id, title, options = {}) {
     const selectionSequence = ++sessionSelectionSequence;
+    if (sessionSelectAbortController) {
+        try { sessionSelectAbortController.abort(); } catch (_) {}
+    }
+    const AbortCtor = (typeof window !== 'undefined' && typeof window.AbortController === 'function')
+        ? window.AbortController
+        : (typeof AbortController === 'function' ? AbortController : null);
+    const fetchController = AbortCtor ? new AbortCtor() : null;
+    sessionSelectAbortController = fetchController;
     detachReattachedChatAgents();
+    const previousSessionId = String(currentSessionId || '');
     const requestedSessionId = String(id || '');
     const isCurrentSelection = () => (
         selectionSequence === sessionSelectionSequence
         && String(currentSessionId || '') === requestedSessionId
     );
     window.Pivot.moduleApi('workspaces.navigation').showMainWorkspace?.('chat');
-    if (String(currentSessionId || '') !== requestedSessionId) {
+    if (previousSessionId !== requestedSessionId) {
+        saveSessionDraft(previousSessionId);
         window.Pivot.moduleApi('chat.realtimeVoice')?.stopRealtimeVoice?.();
         window.Pivot.moduleApi('chat.memoryActions')?.stopChatVoiceInput?.();
+        window.Pivot.moduleApi('chat.taskDrafts')?.close?.(true);
         clearPendingAttachments('已清空未发送附件，避免发送到错误会话');
     }
     currentSessionId = id;
+    if (previousSessionId !== requestedSessionId) restoreSessionDraft(requestedSessionId);
     window.Pivot.moduleApi('chat.generations').syncControls?.();
     window.Pivot.legacy.persistActiveChatSession?.(id);
     window.Pivot.legacy.markActiveSessionInList?.(id);
@@ -203,7 +256,9 @@ async function selectSession(id, title, options = {}) {
 
     let data = null;
     try {
-        const res = await apiFetch(API_BASE + `/sessions/${id}?messageLimit=60`);
+        const aroundParam = options.targetMessageId ? `&aroundMessageId=${encodeURIComponent(options.targetMessageId)}` : '';
+        const fetchOpts = fetchController ? { signal: fetchController.signal } : undefined;
+        const res = await apiFetch(API_BASE + `/sessions/${id}?messageLimit=60${aroundParam}`, fetchOpts);
         // 会话切换是异步的；旧请求晚返回时不能覆盖用户刚选中的会话。
         if (!isCurrentSelection()) return;
         if (!res.ok) {
@@ -218,11 +273,15 @@ async function selectSession(id, title, options = {}) {
                 if (!options.restore) showToast('会话不存在或已被删除', 'warning');
                 return;
             }
+            window.Pivot?.moduleApi?.('chat.messageVirtualizer')?.stop?.();
+            const msgEl = document.getElementById('message-container');
+            if (msgEl) PivotSafeHtml.setHtml(msgEl, '<div class="error-detail">加载会话内容失败，请重新点击该会话重试。</div>');
             showToast('加载会话失败，请稍后重试', 'error');
             return;
         }
         data = await res.json();
     } catch (e) {
+        if (e?.name === 'AbortError') return;
         console.error('加载会话失败', e);
         if (!isCurrentSelection()) return;
         if (options.restore) {
@@ -233,6 +292,9 @@ async function selectSession(id, title, options = {}) {
             if (titleEl) titleEl.innerText = '请选择或新建对话';
             return;
         }
+        window.Pivot?.moduleApi?.('chat.messageVirtualizer')?.stop?.();
+        const msgEl = document.getElementById('message-container');
+        if (msgEl) PivotSafeHtml.setHtml(msgEl, '<div class="error-detail">加载会话内容失败，请检查网络后重试。</div>');
         showToast('加载会话失败，请稍后重试', 'error');
         return;
     }
@@ -248,7 +310,7 @@ async function selectSession(id, title, options = {}) {
     const messageVirtualizer = window.Pivot?.modules?.['chat.messageVirtualizer'];
     if (messageVirtualizer) {
         messageVirtualizer.start({ sessionId: id, records: messages, page: data.page, targetMessageId: options.targetMessageId });
-        if (!options.targetMessageId) window.Pivot.moduleApi('chat.generations').restore?.(id, messages);
+        window.Pivot.moduleApi('chat.generations').restore?.(id, messages);
         if (options.refreshSidebar) window.Pivot.moduleApi('chat.sidebar').loadSessions?.();
         attachChatAgentRunsForSession(id);
         return;
@@ -275,10 +337,10 @@ async function selectSession(id, title, options = {}) {
             if (m.role === 'assistant' && contentEl) assistantContentNodes.push(contentEl);
         });
     container.appendChild(fragment);
-    if (!options.targetMessageId) window.Pivot.moduleApi('chat.generations').restore?.(id, messages);
+    window.Pivot.moduleApi('chat.generations').restore?.(id, messages);
     assistantContentNodes.forEach(node => window.Pivot.legacy.renderPivotCharts?.(node));
     if (options.targetMessageId) {
-        const targetEl = container.querySelector(`.message[data-id="${options.targetMessageId}"]`);
+        const targetEl = container.querySelector(`.message[data-message-id="${options.targetMessageId}"]`);
         if (targetEl) {
             setTimeout(() => {
                 targetEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
@@ -300,6 +362,7 @@ async function selectSession(id, title, options = {}) {
 
 window.Pivot.exposeModule('chat.sessions', {
     clearActiveChatSession,
+    clearSessionDraft,
     createSession,
     selectSession,
     attachChatAgentRunsForSession

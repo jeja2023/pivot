@@ -180,17 +180,32 @@ function coerceSimpleChartSpec(input) {
     };
 }
 
-function buildEchartsOptionFromPivotSpec(spec) {
-    if (spec.echartsOption && typeof spec.echartsOption === 'object') return polishEchartsLayoutOption(sanitizeEchartsOption(spec.echartsOption));
+function readPivotChartTheme(target) {
+    const fallbackStyle = typeof getComputedStyle === 'function' && typeof document !== 'undefined'
+        ? getComputedStyle(target || document.body || document.documentElement)
+        : null;
+    const readVar = (name, fallback) => {
+        const value = fallbackStyle?.getPropertyValue?.(name)?.trim();
+        return value || fallback;
+    };
+    const textMain = readVar('--text-main', fallbackStyle?.color || 'currentColor');
+    const textMuted = readVar('--text-muted', textMain);
+    const border = readVar('--border', textMuted);
+    const surface = readVar('--surface', fallbackStyle?.backgroundColor || 'transparent');
+    return { textMain, textMuted, border, surface };
+}
+
+function buildEchartsOptionFromPivotSpec(spec, theme = readPivotChartTheme()) {
+    if (spec.echartsOption && typeof spec.echartsOption === 'object') return polishEchartsLayoutOption(sanitizeEchartsOption(spec.echartsOption), theme);
     const chartType = spec.chartType === 'area' ? 'line' : spec.chartType;
     const exactTooltip = spec.numericContract === 'decimal_string' ? { renderMode: 'richText', formatter: input => (Array.isArray(input) ? input : [input]).map(item => `${item.name}\n${item.seriesName}：${item.data?.exactValue ?? '无有效值'}`).join('\n') } : {};
-    const baseTitle = { text: spec.title, left: 18, top: 16, textStyle: { fontSize: 15, fontWeight: 700, color: '#334155' } };
+    const baseTitle = { text: spec.title, left: 18, top: 16, textStyle: { fontSize: 15, fontWeight: 700, color: theme.textMain } };
     if (chartType === 'pie') {
         const values = spec.series[0]?.data || [];
         return {
             title: baseTitle,
-            tooltip: { trigger: 'item', ...exactTooltip },
-            legend: { top: 50, left: 'center', type: 'scroll' },
+            tooltip: { trigger: 'item', backgroundColor: theme.surface, borderColor: theme.border, textStyle: { color: theme.textMain }, ...exactTooltip },
+            legend: { top: 50, left: 'center', type: 'scroll', textStyle: { color: theme.textMuted } },
             series: [{
                 name: spec.series[0]?.name || '系列',
                 type: 'pie',
@@ -203,16 +218,17 @@ function buildEchartsOptionFromPivotSpec(spec) {
     return {
         title: baseTitle,
         color: ['#10a37f', '#2563eb', '#f59e0b', '#ef4444', '#7c3aed', '#0891b2'],
-        tooltip: { trigger: 'axis', confine: true, ...exactTooltip },
-        legend: { top: 50, right: 18, type: 'scroll' },
+        tooltip: { trigger: 'axis', confine: true, backgroundColor: theme.surface, borderColor: theme.border, textStyle: { color: theme.textMain }, ...exactTooltip },
+        legend: { top: 50, right: 18, type: 'scroll', textStyle: { color: theme.textMuted } },
         grid: { left: 68, right: 32, top: 96, bottom: 64, containLabel: true },
         xAxis: {
             type: 'category',
             name: spec.xAxis?.label || spec.xAxis?.field || '分类',
             nameLocation: 'middle',
             nameGap: 38,
-            nameTextStyle: { color: '#64748b', fontWeight: 600 },
-            axisLabel: { hideOverlap: true, margin: 12 },
+            nameTextStyle: { color: theme.textMuted, fontWeight: 600 },
+            axisLabel: { hideOverlap: true, margin: 12, color: theme.textMuted },
+            axisLine: { lineStyle: { color: theme.border } },
             data: spec.labels
         },
         yAxis: {
@@ -221,9 +237,9 @@ function buildEchartsOptionFromPivotSpec(spec) {
             nameLocation: 'middle',
             nameRotate: 90,
             nameGap: 56,
-            nameTextStyle: { color: '#64748b', fontWeight: 600 },
-            axisLabel: { margin: 10 },
-            splitLine: { lineStyle: { color: '#e2e8f0' } }
+            nameTextStyle: { color: theme.textMuted, fontWeight: 600 },
+            axisLabel: { margin: 10, color: theme.textMuted },
+            splitLine: { lineStyle: { color: theme.border } }
         },
         series: spec.series.map(item => ({
             name: item.name,
@@ -236,18 +252,19 @@ function buildEchartsOptionFromPivotSpec(spec) {
     };
 }
 
-function polishEchartsLayoutOption(option) {
+function polishEchartsLayoutOption(option, theme = readPivotChartTheme()) {
     const polishTitle = (title = {}) => ({
         ...title,
         left: title.left ?? 18,
         top: 16,
-        textStyle: { fontSize: 15, fontWeight: 700, color: '#334155', ...(title.textStyle || {}) }
+        textStyle: { fontSize: 15, fontWeight: 700, color: theme.textMain, ...(title.textStyle || {}) }
     });
     const polishLegend = (legend = {}) => ({
         ...legend,
         top: 50,
         right: legend.right ?? 18,
-        type: legend.type || 'scroll'
+        type: legend.type || 'scroll',
+        textStyle: { color: theme.textMuted, ...(legend.textStyle || {}) }
     });
     const polishGrid = (grid = {}) => ({
         ...grid,
@@ -262,15 +279,15 @@ function polishEchartsLayoutOption(option) {
         ...(type === 'x' ? {
             nameLocation: 'middle',
             nameGap: Number(axis?.nameGap || 0) < 36 ? 38 : axis.nameGap,
-            nameTextStyle: { color: '#64748b', fontWeight: 600, ...(axis?.nameTextStyle || {}) },
-            axisLabel: { hideOverlap: true, margin: 12, ...(axis?.axisLabel || {}) }
+            nameTextStyle: { color: theme.textMuted, fontWeight: 600, ...(axis?.nameTextStyle || {}) },
+            axisLabel: { hideOverlap: true, margin: 12, color: theme.textMuted, ...(axis?.axisLabel || {}) }
         } : {
             nameLocation: 'middle',
             nameRotate: 90,
             nameGap: Number(axis?.nameGap || 0) < 52 ? 56 : axis.nameGap,
-            nameTextStyle: { color: '#64748b', fontWeight: 600, ...(axis?.nameTextStyle || {}) },
-            axisLabel: { margin: 10, ...(axis?.axisLabel || {}) },
-            splitLine: { lineStyle: { color: '#e2e8f0' }, ...(axis?.splitLine || {}) }
+            nameTextStyle: { color: theme.textMuted, fontWeight: 600, ...(axis?.nameTextStyle || {}) },
+            axisLabel: { margin: 10, color: theme.textMuted, ...(axis?.axisLabel || {}) },
+            splitLine: { lineStyle: { color: theme.border }, ...(axis?.splitLine || {}) }
         })
     });
     const polishAxes = (axes, type) => Array.isArray(axes)
@@ -367,7 +384,7 @@ function renderEcharts(block, spec) {
     PivotSafeHtml.setHtml(mount, '');
     try {
         const chart = window.echarts.init(mount, null, { renderer: 'canvas' });
-        chart.setOption(buildEchartsOptionFromPivotSpec(spec), true);
+        chart.setOption(buildEchartsOptionFromPivotSpec(spec, readPivotChartTheme(block)), true);
         bindPivotChartResize();
         livePivotCharts.add(chart);
         block._pivotEchart = chart;
@@ -426,10 +443,10 @@ function drawPivotChart(canvas, spec) {
     const valueRange = rangeMax - rangeMin || 1;
     const valueToY = (value) => padTop + chartH - ((value - rangeMin) / valueRange) * chartH;
     const zeroY = valueToY(0);
-    const xAxisLabel = String(spec.xAxis?.label || spec.xAxis?.field || '??').trim();
-    const yAxisLabel = String(spec.yAxis?.label || (spec.yAxis?.field === '__count__' ? '??' : spec.yAxis?.field || '??')).trim();
+    const xAxisLabel = String(spec.xAxis?.label || spec.xAxis?.field || '分类').trim();
+    const yAxisLabel = String(spec.yAxis?.label || (spec.yAxis?.field === '__count__' ? '数量' : spec.yAxis?.field || '数值')).trim();
     const legendItems = spec.series.slice(0, 4).map((item, index) => ({
-        label: String(item.name || '??').trim() || '??',
+        label: String(item.name || '系列').trim() || '系列',
         color: palette[index % palette.length]
     }));
 
@@ -462,7 +479,8 @@ function drawPivotChart(canvas, spec) {
         return;
     }
 
-    ctx.strokeStyle = '#e5e7eb';
+    const chartTheme = readPivotChartTheme(canvas);
+    ctx.strokeStyle = chartTheme.border;
     ctx.lineWidth = 1;
     for (let i = 0; i <= 4; i += 1) {
         const y = padTop + chartH * (i / 4);
@@ -471,7 +489,7 @@ function drawPivotChart(canvas, spec) {
         ctx.lineTo(width - padRight, y);
         ctx.stroke();
     }
-    ctx.fillStyle = '#64748b';
+    ctx.fillStyle = chartTheme.textMuted;
     ctx.font = '11px sans-serif';
     ctx.textAlign = 'right';
     for (let i = 0; i <= 4; i += 1) {
@@ -490,7 +508,7 @@ function drawPivotChart(canvas, spec) {
         ctx.save();
         ctx.translate(18, padTop + chartH / 2);
         ctx.rotate(-Math.PI / 2);
-        ctx.fillStyle = '#64748b';
+        ctx.fillStyle = chartTheme.textMuted;
         ctx.font = '600 11px sans-serif';
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
@@ -505,7 +523,7 @@ function drawPivotChart(canvas, spec) {
         ctx.textBaseline = 'middle';
         const legendLabels = legendItems.map(item => ({
             color: item.color,
-            label: item.label.toLowerCase() === 'count' ? '??' : item.label
+            label: item.label.toLowerCase() === 'count' ? '数量' : item.label
         }));
         const itemWidths = legendLabels.map(item => ctx.measureText(item.label).width + 20);
         let legendX = width - padRight - itemWidths.reduce((sum, value) => sum + value, 0) - Math.max(0, legendItems.length - 1) * 10;
@@ -565,7 +583,7 @@ function drawPivotChart(canvas, spec) {
     }
 
     const labelStep = Math.max(1, Math.ceil(labels.length / Math.max(4, Math.floor(width / 90))));
-    ctx.fillStyle = '#64748b';
+    ctx.fillStyle = chartTheme.textMuted;
     ctx.font = '11px sans-serif';
     ctx.textAlign = 'center';
     labels.forEach((label, index) => {
@@ -575,7 +593,7 @@ function drawPivotChart(canvas, spec) {
     });
 
     if (xAxisLabel) {
-        ctx.fillStyle = '#64748b';
+        ctx.fillStyle = chartTheme.textMuted;
         ctx.font = '600 11px sans-serif';
         ctx.textAlign = 'center';
         ctx.fillText(xAxisLabel, padLeft + chartW / 2, height - 14);

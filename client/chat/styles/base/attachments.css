@@ -291,8 +291,8 @@
     }
 }
 
-/* 聊天消息内媒体预览与缩略图规范 */
-.message-content img {
+/* 聊天消息内媒体预览与缩略图规范（排除 Mermaid/SVG 矢量图形卡片） */
+.message-content img:not(.mermaid-image) {
     max-width: min(100%, 200px);
     max-height: 140px;
     border-radius: 6px;
@@ -305,7 +305,7 @@
     object-fit: cover;
 }
 
-.message-content img:hover {
+.message-content img:not(.mermaid-image):hover {
     transform: scale(1.02);
     box-shadow: var(--shadow-md);
 }

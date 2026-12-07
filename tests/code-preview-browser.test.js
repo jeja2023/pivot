@@ -3,7 +3,9 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
+const os = require('node:os');
 const path = require('node:path');
+const { pathToFileURL } = require('node:url');
 const express = require('express');
 const helmet = require('helmet');
 const { chromium } = require('playwright');
@@ -15,7 +17,8 @@ async function fixture(run) {
     const app = express(); const calls = []; const files = new Map();
     app.use(express.json({ limit: '3mb' }));
     app.use(helmet({ crossOriginEmbedderPolicy: false, hsts: false, contentSecurityPolicy: { directives: {
-        ...helmet.contentSecurityPolicy.getDefaultDirectives(), 'script-src': ["'self'"], 'style-src': ["'self'", "'unsafe-inline'"],
+        ...helmet.contentSecurityPolicy.getDefaultDirectives(), 'script-src': ["'self'", "'nonce-code-preview-fixture'", 'blob:'],
+        'script-src-elem': ["'self'", "'nonce-code-preview-fixture'", 'blob:'], 'style-src': ["'self'", "'unsafe-inline'"],
         'img-src': ["'self'", 'data:', 'blob:'], 'frame-src': ["'self'", 'blob:'], 'connect-src': ["'self'"], 'upgrade-insecure-requests': null
     } } }));
     registerSandboxPreviewAssets(app);
@@ -46,7 +49,8 @@ async function fixture(run) {
     const service = app.listen(0, '127.0.0.1'); await new Promise(resolve => service.once('listening', resolve));
     const browser = await chromium.launch({ headless: true });
     try {
-        const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+        const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+        const page = await context.newPage();
         await page.goto(`http://127.0.0.1:${service.address().port}/`);
         await page.waitForFunction(() => (
             window.Pivot?.moduleApi('chat.codeFormats')?.extensionForLanguage
@@ -293,6 +297,7 @@ test('内网离线沙箱：纯脚本 Three.js 页默认展示提示遮罩，点�
             let parentBlocked = false;
             try { void window.parent.document.title; } catch (_) { parentBlocked = true; }
             const scene = new THREE.Scene();
+            const example = document.createTextNode("<link rel='stylesheet' href='https://unpkg.com/leaflet@1.9.4/dist/leaflet.css'>");
             const camera = new THREE.PerspectiveCamera(45, 2, 0.1, 100);
             const canvas = document.createElement('canvas');
             canvas.width = 320; canvas.height = 180;
@@ -301,6 +306,7 @@ test('内网离线沙箱：纯脚本 Three.js 页默认展示提示遮罩，点�
             scene.add(box);
             const hud = document.createElement('div');
             hud.id = 'hud';
+            hud.dataset.example = example.textContent;
             hud.textContent = 'THREE_OK:' + scene.children.length + ':ORBIT:' + (typeof controls.update) + ':ISOLATED:' + parentBlocked;
             document.body.appendChild(hud);
         </script>
@@ -313,9 +319,23 @@ test('内网离线沙箱：纯脚本 Three.js 页默认展示提示遮罩，点�
     assert.equal(await staticFrame.getAttribute('sandbox'), '');
     assert.equal(await staticFrame.evaluate(el => el.contentDocument), null);
     assert.equal(await page.locator('.code-preview-script-notice').isVisible(), true);
+    const runButton = page.getByRole('button', { name: '离线沙箱运行', exact: true });
+    const downloadOffline = page.getByRole('button', { name: '下载离线版' });
+    assert.equal(await runButton.count(), 1);
+    assert.equal(await page.getByRole('button', { name: '下载源码' }).isVisible(), true);
+    assert.equal(await page.getByRole('button', { name: '保存到本机' }).isVisible(), true);
+    for (const width of [390, 1280]) {
+        await page.setViewportSize({ width, height: 844 });
+        const bounds = await page.locator('.code-block').boundingBox();
+        assert.ok(bounds.x >= 0 && bounds.x + bounds.width <= width + 1);
+        for (const button of [runButton, downloadOffline]) {
+            const action = await button.boundingBox();
+            assert.ok(action.x >= bounds.x && action.x + action.width <= bounds.x + bounds.width + 1);
+        }
+    }
 
     // 2. 用户显式点击「离线沙箱运行」
-    await page.locator('.code-preview-script-notice [data-code-sandbox="run"]').click();
+    await runButton.click();
     const interactiveFrame = page.locator('.code-preview-frame-interactive');
     await interactiveFrame.waitFor({ state: 'visible' });
     assert.equal(await interactiveFrame.getAttribute('sandbox'), 'allow-scripts');
@@ -323,37 +343,70 @@ test('内网离线沙箱：纯脚本 Three.js 页默认展示提示遮罩，点�
 
     const hudText = await page.frameLocator('.code-preview-frame-interactive').locator('#hud').textContent({ timeout: 15000 });
     assert.equal(hudText, 'THREE_OK:1:ORBIT:function:ISOLATED:true');
-    assert.match(await page.locator('.code-preview-banner').textContent(), /已自动切换为内网离线库.*Three\.js/);
+    assert.equal(await page.frameLocator('.code-preview-frame-interactive').locator('#hud').getAttribute('data-example'),
+        "<link rel='stylesheet' href='https://unpkg.com/leaflet@1.9.4/dist/leaflet.css'>");
+    assert.match(await page.locator('.code-preview-banner').textContent(), /内网离线库映射.*Three\.js/);
+    assert.equal(await page.locator('.code-preview-banner.is-error').count(), 0);
     assert.deepEqual(outbound, [], '离线沙箱运行 Three.js 与 OrbitControls 不得产生任何外网请求');
 
     // 3. 下载独立离线版 HTML：外网 CDN 均已转为内联/data URI，可脱离服务端双击打开
     const [offlineDownload] = await Promise.all([
         page.waitForEvent('download', { timeout: 30000 }),
-        page.locator('[data-code-sandbox="download-offline"]').click()
+        downloadOffline.click()
     ]);
     assert.equal(offlineDownload.suggestedFilename(), '离线页面.html');
     const standaloneText = await fs.readFile(await offlineDownload.path(), 'utf8');
-    assert.equal(standaloneText.includes('unpkg.com'), false, '独立离线文件不应残留 unpkg 外链');
+    assert.equal(standaloneText.includes('unpkg.com/three'), false, '独立离线文件不应残留 Three.js 的 unpkg 外链');
     assert.ok(standaloneText.includes('data:text/javascript;base64,'), '独立离线文件应内联 Three.js 与 OrbitControls 模块');
+    const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'pivot-offline-preview-'));
+    const offlinePage = await page.context().newPage();
+    try {
+        const filename = path.join(directory, 'preview.html');
+        await offlineDownload.saveAs(filename);
+        await offlinePage.goto(pathToFileURL(filename).href);
+        assert.equal(await offlinePage.locator('#hud').getAttribute('data-example', { timeout: 15000 }),
+            "<link rel='stylesheet' href='https://unpkg.com/leaflet@1.9.4/dist/leaflet.css'>");
+    } finally {
+        await offlinePage.close();
+        await fs.rm(directory, { recursive: true, force: true });
+    }
 
     // 4. 切回静态预览，恢复严格无脚本状态
     await page.locator('[data-code-sandbox="static"]').click();
     await page.waitForFunction(() => document.querySelector('.code-preview-frame')?.getAttribute('sandbox') === '');
     assert.equal(await page.locator('.code-preview-frame-interactive').count(), 0);
+    assert.equal(await runButton.count(), 1);
 
     // 5. 测试内置经典脚本（Chart.js）+ 未内置外链拦截告警
     const mixedHtml = `<!doctype html><html><head>
         <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
         <script src="https://cdn.example.com/unbundled-widget.js"></script>
     </head><body>
-        <h1>图表沙箱</h1><canvas id="c" width="320" height="160"></canvas><p id="res"></p>
+        <h1>图表沙箱</h1><p>这段静态说明在图表脚本启动前就会显示。</p><canvas id="c" width="320" height="160"></canvas><p id="res"></p>
         <script>document.getElementById('res').textContent = 'CHART:' + typeof window.Chart;</script>
     </body></html>`;
     await show(page, 'html', mixedHtml);
+    assert.equal(await runButton.count(), 1);
+    assert.equal(await page.locator('.code-preview-script-notice').count(), 0);
     await page.locator('.code-preview-actions [data-code-sandbox="run"]').click();
     const chartText = await page.frameLocator('.code-preview-frame-interactive').locator('#res').textContent({ timeout: 15000 });
     assert.equal(chartText, 'CHART:function');
     assert.match(await page.locator('.code-preview-banner').textContent(), /内网环境已拦截未内置外网资源.*unbundled-widget\.js/);
     assert.deepEqual(outbound, [], '未内置外网脚本必须被拦截，不得发起任何外网请求');
     assert.deepEqual(errors, []);
+}));
+
+test('离线沙箱将源码语法错误与已映射的库分开提示，保留源码和重新运行入口', { timeout: 60000 }, async () => fixture(async ({ page }) => {
+    const source = `<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+<script>document.body.appendChild(document.createTextNode('示例');</script>`;
+    await show(page, 'html', source);
+    await page.getByRole('button', { name: '离线沙箱运行', exact: true }).click();
+    const banner = page.locator('.code-preview-banner.is-error');
+    const feedback = await banner.textContent({ timeout: 15000 });
+    assert.match(feedback, /HTML 脚本语法错误.*missing \) after argument list.*请查看源码/);
+    assert.match(feedback, /内网离线库映射.*Chart\.js/);
+    assert.doesNotMatch(feedback, /Failed to execute 'write'/);
+    assert.equal(await page.getByRole('button', { name: '重新运行' }).isVisible(), true);
+    await page.getByRole('button', { name: '源码', exact: true }).click();
+    assert.equal(await page.locator('.code-preview-source code').textContent(), source);
 }));

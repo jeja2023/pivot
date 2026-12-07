@@ -18,6 +18,19 @@
     --ui-focus: rgba(5, 150, 105, 0.2);
 }
 
+body.dark-mode,
+[data-theme="dark"] {
+    --ui-page: var(--bg-main);
+    --ui-sidebar: var(--bg-side);
+    --ui-surface: var(--surface);
+    --ui-ink: var(--text-main);
+    --ui-muted: var(--text-muted);
+    --ui-line: var(--border);
+    --ui-primary: var(--primary);
+    --ui-primary-soft: color-mix(in srgb, var(--primary) 16%, transparent);
+    --ui-focus: color-mix(in srgb, var(--primary) 28%, transparent);
+}
+
 #app {
     background: var(--ui-page);
 }

@@ -27,6 +27,15 @@ const { isAdmin, isSuperAdmin } = require('../permissions');
 const { safeJsonGet } = require('../services/safe-http-client');
 const { exactCsvTokenSql } = require('../services/unit-visibility');
 
+function normalizeModelTemperature(raw) {
+    if (raw === undefined || raw === null || raw === '') return { value: null };
+    const numeric = Number(raw);
+    if (!Number.isFinite(numeric) || numeric < 0 || numeric > 2) {
+        return { error: '模型温度（temperature）必须在 0 到 2 之间' };
+    }
+    return { value: numeric };
+}
+
 async function clearModelDefaultReferences(modelId) {
     const id = String(modelId || '').trim();
     if (!id) return;
@@ -385,7 +394,9 @@ function createModelsRouter({ authMiddleware, logAction, normalizePage, normaliz
         const dailyLimit = Math.max(parseInt(req.body.daily_token_limit, 10) || 0, 0);
         const allowedUnits = targetUserId === null ? normalizeTags(req.body.allowed_units) : '';
 
-        const temp = temperature !== undefined && temperature !== '' ? parseFloat(temperature) : null;
+        const tempResult = normalizeModelTemperature(temperature);
+        if (tempResult.error) return res.status(400).json({ error: tempResult.error });
+        const temp = tempResult.value;
         const tokenSettings = validateModelTokenSettings({ max_input_tokens, max_tokens, context_window_tokens });
         if (tokenSettings.error) return res.status(400).json({ error: tokenSettings.error });
         const { maxInputTokens, maxTokens, contextWindowTokens } = tokenSettings.values;
@@ -431,7 +442,9 @@ function createModelsRouter({ authMiddleware, logAction, normalizePage, normaliz
             ? (req.body.allowed_units === undefined ? (existing.allowed_units || '') : normalizeTags(req.body.allowed_units))
             : '';
 
-        const temp = temperature !== undefined && temperature !== '' ? parseFloat(temperature) : null;
+        const tempResult = normalizeModelTemperature(temperature);
+        if (tempResult.error) return res.status(400).json({ error: tempResult.error });
+        const temp = tempResult.value;
         const tokenSettings = validateModelTokenSettings({ max_input_tokens, max_tokens, context_window_tokens });
         if (tokenSettings.error) return res.status(400).json({ error: tokenSettings.error });
         const { maxInputTokens, maxTokens, contextWindowTokens } = tokenSettings.values;

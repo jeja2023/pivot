@@ -4,6 +4,7 @@ const { createStreamTextReconciler } = require('./streaming-text');
 function extractStreamPayload(json) {
     let delta = '';
     let isThought = false;
+    let segments = null;
 
     if (json.type === 'response.output_text.delta' || json.type === 'response.text_delta') {
         delta = json.delta || json.text || '';
@@ -14,11 +15,23 @@ function extractStreamPayload(json) {
         delta = json.delta?.text || '';
     } else if (Array.isArray(json.choices) && json.choices[0]?.delta) {
         const d = json.choices[0].delta;
-        if (d.reasoning_content !== undefined && d.reasoning_content !== null) {
-            delta = d.reasoning_content;
+        const reasoningDelta = typeof d.reasoning_content === 'string' && d.reasoning_content.length > 0
+            ? d.reasoning_content
+            : (typeof d.reasoning === 'string' && d.reasoning.length > 0 ? d.reasoning : '');
+        const contentDelta = typeof d.content === 'string' && d.content.length > 0 ? d.content : '';
+        if (reasoningDelta && contentDelta) {
+            // 同帧同时包含思考和正文时拆成有序双段，防止任一字段被静默丢弃。
+            segments = [
+                { delta: reasoningDelta, isThought: true },
+                { delta: contentDelta, isThought: false }
+            ];
+            delta = contentDelta;
+            isThought = false;
+        } else if (reasoningDelta) {
+            delta = reasoningDelta;
             isThought = true;
-        } else if (d.content !== undefined && d.content !== null) {
-            delta = d.content;
+        } else if (contentDelta) {
+            delta = contentDelta;
             isThought = false;
         }
     } else if (Array.isArray(json.choices) && json.choices[0]?.message) {
@@ -42,6 +55,7 @@ function extractStreamPayload(json) {
     return {
         delta,
         isThought,
+        ...(segments ? { segments } : {}),
         usage: json.usage || json.response?.usage || null
     };
 }
@@ -66,7 +80,9 @@ function classifyProviderStreamEvent(json = {}) {
     if (json.usage) return { type: 'chat.usage', protocol: 'chat_completions' };
     if (Array.isArray(delta.tool_calls) && delta.tool_calls.length) return { type: 'chat.tool_call.delta', protocol: 'chat_completions' };
     if (delta.function_call) return { type: 'chat.tool_call.delta', protocol: 'chat_completions' };
-    if (delta.reasoning_content !== undefined || delta.reasoning) return { type: 'chat.reasoning.delta', protocol: 'chat_completions' };
+    if ((typeof delta.reasoning_content === 'string' && delta.reasoning_content.length > 0) || delta.reasoning) {
+        return { type: 'chat.reasoning.delta', protocol: 'chat_completions' };
+    }
     if (delta.content !== undefined || choice?.finish_reason) {
         return choice?.finish_reason
             ? { type: 'chat.completed', protocol: 'chat_completions' }
@@ -108,10 +124,23 @@ function createProviderEventStateMachine({ onEvent, maxRecentEvents = 256 } = {}
         const response = frame.response || frame;
         if (response.id && !state.responseId) state.responseId = String(response.id);
         if (frame.id && !state.responseId) state.responseId = String(frame.id);
-        const extracted = textReconciler.ingest(frame, extractStreamPayload(frame));
-        if (extracted.delta) {
-            if (extracted.isThought) state.reasoningText += String(extracted.delta);
-            else state.outputText += String(extracted.delta);
+        const rawExtracted = extractStreamPayload(frame);
+        let deltaLength = 0;
+        if (Array.isArray(rawExtracted.segments) && rawExtracted.segments.length) {
+            for (const segment of rawExtracted.segments) {
+                const text = String(segment.delta || '');
+                deltaLength += text.length;
+                if (segment.isThought) state.reasoningText += text;
+                else state.outputText += text;
+            }
+        } else {
+            const extracted = textReconciler.ingest(frame, rawExtracted);
+            if (extracted.delta) {
+                const text = String(extracted.delta);
+                deltaLength = text.length;
+                if (extracted.isThought) state.reasoningText += text;
+                else state.outputText += text;
+            }
         }
         if (frame.usage) state.usage = safeUsage(frame.usage);
         if (frame.response?.usage) state.usage = safeUsage(frame.response.usage);
@@ -155,7 +184,7 @@ function createProviderEventStateMachine({ onEvent, maxRecentEvents = 256 } = {}
             protocol: state.protocol,
             responseId: state.responseId,
             status: state.status,
-            deltaLength: String(extracted.delta || '').length,
+            deltaLength,
             usage: state.usage,
             finishReason: state.finishReason,
             toolCallCount: state.toolCalls.size
@@ -269,10 +298,7 @@ function createStreamAccumulator({ includeThoughtTags = false, includeThoughtCon
     let usage = null;
     let lastWasThought = false;
 
-    const pushJson = (json) => {
-        if (json.usage) usage = json.usage;
-        const { delta, isThought, usage: extractedUsage } = textReconciler.ingest(json, extractStreamPayload(json));
-        if (extractedUsage) usage = extractedUsage;
+    const emitSegment = (delta, isThought, extractedUsage) => {
         if (!delta) return '';
         if (isThought && !includeThoughtContent) return '';
 
@@ -302,6 +328,22 @@ function createStreamAccumulator({ includeThoughtTags = false, includeThoughtCon
             }
         }
         return sendContent;
+    };
+
+    const pushJson = (json) => {
+        if (json.usage) usage = json.usage;
+        const rawExtracted = extractStreamPayload(json);
+        if (Array.isArray(rawExtracted.segments) && rawExtracted.segments.length) {
+            if (rawExtracted.usage) usage = rawExtracted.usage;
+            let combined = '';
+            for (const seg of rawExtracted.segments) {
+                combined += emitSegment(seg.delta, seg.isThought, rawExtracted.usage);
+            }
+            return combined;
+        }
+        const { delta, isThought, usage: extractedUsage } = textReconciler.ingest(json, rawExtracted);
+        if (extractedUsage) usage = extractedUsage;
+        return emitSegment(delta, isThought, extractedUsage);
     };
 
     const pushPayload = (payload) => {

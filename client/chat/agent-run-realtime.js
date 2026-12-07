@@ -119,6 +119,21 @@ function scheduleAgentRealtimeRefresh(payload = {}) {
     }, 300);
 }
 
+function handleChatSessionTitleEvent(event) {
+    let payload;
+    try { payload = JSON.parse(event.data || '{}'); } catch (_) { return; }
+    const targetSessionId = String(payload?.sessionId || '');
+    const nextTitle = String(payload?.title || '').trim();
+    if (!targetSessionId || !nextTitle) return;
+    if (String(window.Pivot?.legacy?.currentSessionId || currentSessionId || '') === targetSessionId) {
+        const titleEl = document.getElementById('current-title');
+        if (titleEl) titleEl.innerText = nextTitle;
+    }
+    const item = document.querySelector(`.session-item[data-session-id="${targetSessionId}"]`);
+    const itemTitle = item?.querySelector('.session-title-content');
+    if (itemTitle) itemTitle.textContent = nextTitle;
+}
+
 function handleAgentRealtimeEvent(event) {
     const payload = JSON.parse(event.data || '{}');
     if (payload.type === 'agent.notification' && payload.notification?.status === 'unread') {
@@ -136,6 +151,7 @@ window.Pivot.legacy.initAgentRealtime = function() {
             if (type === 'connected' || type === 'realtime.resync') { agentRealtimeConnected = true; updateAgentAutoRefresh(); window.Pivot.moduleApi('agent.controlPlaneRecovery')?.schedule?.({ immediate: true }); void refreshAgentStreamingSnapshot(activeAgentRunId); }
             else if (type === 'error') { agentRealtimeConnected = false; updateAgentAutoRefresh(); }
             else if (type === 'agent.streaming') handleAgentStreamingEvent(event);
+            else if (type === 'chat.session_title') handleChatSessionTitleEvent(event);
             else if (type === 'agent.run' || type === 'agent.notification' || type === 'agent.channel') handleAgentRealtimeEvent(event);
         }, { channel: true });
         agentRealtimeSource = { close: unsubscribe };
@@ -155,6 +171,7 @@ window.Pivot.legacy.initAgentRealtime = function() {
     agentRealtimeSource.addEventListener('agent.notification', handleAgentRealtimeEvent);
     agentRealtimeSource.addEventListener('agent.channel', handleAgentRealtimeEvent);
     agentRealtimeSource.addEventListener('agent.streaming', handleAgentStreamingEvent);
+    agentRealtimeSource.addEventListener('chat.session_title', handleChatSessionTitleEvent);
     agentRealtimeSource.onerror = () => {
         agentRealtimeConnected = false;
         updateAgentAutoRefresh();

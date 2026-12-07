@@ -157,19 +157,63 @@ function normalizeChatError({ error, detail, statusCode, code } = {}) {
         return { title, detailText, statusCode: finalStatusCode, code: finalCode };
     }
 
+    // 5.5 权限拒绝 / 403
+    if (finalStatusCode === 403) {
+        title = '模型服务拒绝访问（权限不足）';
+        finalCode = finalCode || 'FORBIDDEN';
+        detailText = '当前模型凭证没有访问目标模型或接口的权限。\n\n💡 建议解决方案：请在【模型管理】中确认密钥权限或联系模型服务管理员。';
+        return { title, detailText, statusCode: finalStatusCode, code: finalCode, retryable: false };
+    }
+
+    // 5.6 内容安全审查拦截
+    if (/content_filter|data_inspection_failed|inappropriate content|safety policy|moderation/i.test(combinedText)) {
+        title = '内容触发上游安全合规审查';
+        finalCode = finalCode || 'CONTENT_FILTERED';
+        detailText = '本次输入或生成内容触发了模型服务商的内容安全过滤策略。\n\n💡 建议解决方案：请调整提问措辞后重新尝试。';
+        return { title, detailText, statusCode: finalStatusCode, code: finalCode, retryable: false };
+    }
+
+    // 5.7 请求超时或连接中途重置
+    if (/ECONNABORTED|timeout of \d+ms exceeded|MODEL_STREAM_IDLE_TIMEOUT/i.test(combinedText)) {
+        title = '模型响应超时';
+        finalCode = finalCode || 'UPSTREAM_TIMEOUT';
+        detailText = '等待上游模型返回数据超过超时限制。\n\n💡 建议解决方案：请稍后重试，或精简上下文/改用响应更快的模型。';
+        return { title, detailText, statusCode: finalStatusCode, code: finalCode, retryable: true };
+    }
+    if (/ECONNRESET|socket hang up|EPIPE|premature close/i.test(combinedText)) {
+        title = '与模型服务的连接意外断开';
+        finalCode = finalCode || 'UPSTREAM_CONNECTION_RESET';
+        detailText = '模型响应传输过程中底层网络连接被重置或中断。\n\n💡 建议解决方案：请稍后点击重试；如频繁发生请检查内网网关超时配置。';
+        return { title, detailText, statusCode: finalStatusCode, code: finalCode, retryable: true };
+    }
+
+    // 5.8 上游服务端 502/503/504 网关异常（普通 500 保留原始错误标题与详情）
+    if (finalStatusCode === 502 || finalStatusCode === 503 || finalStatusCode === 504) {
+        title = `上游模型服务暂不可用（HTTP ${finalStatusCode}）`;
+        finalCode = finalCode || `UPSTREAM_HTTP_${finalStatusCode}`;
+        detailText = '上游模型网关或推理服务当前返回服务端错误。\n\n💡 建议解决方案：请稍后重试，或临时切换到其他可用模型。';
+        return { title, detailText, statusCode: finalStatusCode, code: finalCode, retryable: true };
+    }
+
     // 6. 网络连接失败 (ECONNREFUSED / ETIMEDOUT / ENOTFOUND)
-    if (/ECONNREFUSED|ETIMEDOUT|ENOTFOUND|EHOSTUNREACH/i.test(combinedText)) {
+    if (/ECONNREFUSED|ETIMEDOUT|ENOTFOUND|EHOSTUNREACH|CERT_|UNABLE_TO_VERIFY_LEAF_SIGNATURE/i.test(combinedText)) {
         title = '无法连接到模型服务';
         finalCode = finalCode || 'UPSTREAM_UNAVAILABLE';
-        detailText = '无法建立与上游模型服务的网络连接（连接超时或服务未启动）。\n\n💡 建议解决方案：请检查模型服务地址是否可达、本地 Ollama / vLLM 进程是否正常运行。';
-        return { title, detailText, statusCode: finalStatusCode, code: finalCode };
+        detailText = '无法建立与上游模型服务的网络连接（连接超时、证书校验失败或服务未启动）。\n\n💡 建议解决方案：请检查模型服务地址是否可达、证书配置及本地 Ollama / vLLM 进程是否正常运行。';
+        return { title, detailText, statusCode: finalStatusCode, code: finalCode, retryable: true };
+    }
+
+    // 过滤上游 502/网关 HTML 页面，避免把整段 HTML 源代码直接暴露给用户。
+    if (/^\s*<!doctype\s+html|^\s*<html\b/i.test(detailText)) {
+        detailText = '上游服务返回了异常网页响应，请稍后重试或检查模型端点地址配置。';
     }
 
     return {
         title,
         detailText: compactText(detailText, 4000),
         statusCode: finalStatusCode,
-        code: finalCode
+        code: finalCode,
+        retryable: finalStatusCode === 429 || (finalStatusCode >= 500 && finalStatusCode < 600)
     };
 }
 
@@ -185,7 +229,7 @@ function buildPersistedChatErrorContent({ error, detail, statusCode, code } = {}
     return lines.join('\n');
 }
 
-async function persistAssistantErrorMessage({ sessionId, userId, modelId, error, detail, statusCode, code, log }) {
+async function persistAssistantErrorMessage({ sessionId, userId, modelId, conversationTurnId = null, error, detail, statusCode, code, log }) {
     if (!sessionId || !userId) return null;
     const content = buildPersistedChatErrorContent({ error, detail, statusCode, code });
     const tokenCount = estimateTokens(content);
@@ -195,7 +239,8 @@ async function persistAssistantErrorMessage({ sessionId, userId, modelId, error,
             userId,
             content,
             tokenCount,
-            modelId
+            modelId,
+            conversationTurnId
         });
         await touchSession(sessionId);
         return { content, messageId: result.lastInsertRowid, tokenCount };
@@ -210,6 +255,7 @@ async function writeChatErrorSse({
     sessionId,
     userId,
     modelId,
+    conversationTurnId = null,
     error,
     detail,
     statusCode,
@@ -220,18 +266,20 @@ async function writeChatErrorSse({
     onPersisted
 }) {
     const normalized = normalizeChatError({ error, detail, statusCode, code });
+    const resolvedRetryable = retryable !== undefined ? Boolean(retryable) : Boolean(normalized.retryable);
     const payload = {
         error: normalized.title,
         detail: normalized.detailText,
         statusCode: normalized.statusCode,
-        code: normalized.code
+        code: normalized.code,
+        retryable: resolvedRetryable
     };
-    if (retryable !== undefined) payload.retryable = retryable;
     if (persist) {
         const saved = await persistAssistantErrorMessage({
             sessionId,
             userId,
             modelId,
+            conversationTurnId,
             error: normalized.title,
             detail: normalized.detailText,
             statusCode: normalized.statusCode,

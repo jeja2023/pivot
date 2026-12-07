@@ -3,8 +3,17 @@
 const { presentationError } = require('./presentation-schema');
 const { logger } = require('../../logger');
 
-function reportPresentationGatewayFailure(error, { req, modelId, source }) {
+function reportPresentationModelFailure(error, { req, modelId, source, timeoutMs }) {
     const status = Number(error?.response?.status);
+    if (!error?.response && ['ECONNABORTED', 'ETIMEDOUT'].includes(error?.code)) {
+        const localTimeout = !error.syscall && /^timeout of \d+ms exceeded$/i.test(error.message);
+        const code = 'PRESENTATION_MODEL_TIMEOUT';
+        const message = localTimeout
+            ? `所选模型未在 ${Math.ceil(timeoutMs / 1000)} 秒内返回结果。`
+            : '连接所选模型服务超时。';
+        (req.log || logger).warn({ modelId, source, code, timeoutMs, timeoutKind: localTimeout ? 'local' : 'transport' }, 'PPT 模型请求超时');
+        return presentationError(`${message}请减少单次生成内容后重试，或在 PPT 工作台切换可用模型。`, 504, code);
+    }
     if (![502, 503, 504].includes(status)) return error;
 
     const timeout = status === 504;
@@ -14,4 +23,4 @@ function reportPresentationGatewayFailure(error, { req, modelId, source }) {
     return presentationError(`${message}（HTTP ${status}）。请稍后重试，或在 PPT 工作台切换可用模型。`, status, code);
 }
 
-module.exports = { reportPresentationGatewayFailure };
+module.exports = { reportPresentationModelFailure };

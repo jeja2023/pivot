@@ -4,6 +4,7 @@
  *
  * 全部接口返回 Promise，调用方统一使用 async/await。
  */
+const crypto = require('crypto');
 const { query, queryOne, execute } = require('../db/client');
 
 async function getSessionById(sessionId, userId) {
@@ -18,6 +19,15 @@ async function getSessionById(sessionId, userId) {
 
 function listMessageKnowledgeMetadata(sessionId, userId) {
     return query('SELECT id,role,is_summary,route_metadata,agent_run_id FROM messages WHERE session_id = ? AND user_id = ? AND deleted_at IS NULL ORDER BY id', [sessionId, userId]);
+}
+
+function listMessageKnowledgeMetadataBatch(sessionIds, userId) {
+    const ids = Array.isArray(sessionIds) ? [...new Set(sessionIds.map(id => String(id || '').trim()).filter(Boolean))] : [];
+    if (!ids.length) return Promise.resolve([]);
+    return query(
+        'SELECT session_id,id,role,is_summary,route_metadata,agent_run_id FROM messages WHERE session_id = ANY(?::text[]) AND user_id = ? AND deleted_at IS NULL ORDER BY session_id, id',
+        [ids, userId]
+    );
 }
 
 async function listMessages(sessionId, userId) {
@@ -74,11 +84,14 @@ async function updateMessageContextTokenCounts(rows = []) {
     }
 }
 
-async function listMessagePage(sessionId, userId, { beforeId = null, limit = 60 } = {}) {
+async function listMessagePage(sessionId, userId, { beforeId = null, aroundMessageId = null, limit = 60 } = {}) {
     const safeLimit = Math.min(Math.max(Number.parseInt(limit, 10) || 60, 1), 100);
     const normalizedBeforeId = Number.parseInt(beforeId, 10);
     const hasBeforeId = Number.isSafeInteger(normalizedBeforeId) && normalizedBeforeId > 0;
-    const rows = await query(`
+    const normalizedAroundId = Number.parseInt(aroundMessageId, 10);
+    const hasAroundId = !hasBeforeId && Number.isSafeInteger(normalizedAroundId) && normalizedAroundId > 0;
+
+    let rows = await query(`
         SELECT m.*, COALESCE(md.name, md.model_name, '') AS model_name, md.model_name AS model_api_name
         FROM messages m
         LEFT JOIN models md ON md.id = m.model_id
@@ -90,8 +103,34 @@ async function listMessagePage(sessionId, userId, { beforeId = null, limit = 60 
         ORDER BY m.id DESC
         LIMIT ?
     `, [sessionId, userId, ...(hasBeforeId ? [normalizedBeforeId] : []), safeLimit + 1]);
-    const hasMore = rows.length > safeLimit;
-    const messages = rows.slice(0, safeLimit).reverse();
+    let hasMore = rows.length > safeLimit;
+    let messages = rows.slice(0, safeLimit).reverse();
+
+    // 当搜索跳转的目标消息早于最近一页时，补拉从目标消息附近到当前页之间的记录，确保前端可精确定位。
+    if (hasAroundId && messages.length && Number(messages[0].id) > normalizedAroundId) {
+        const aroundRows = await query(`
+            SELECT m.*, COALESCE(md.name, md.model_name, '') AS model_name, md.model_name AS model_api_name
+            FROM messages m
+            LEFT JOIN models md ON md.id = m.model_id
+            WHERE m.session_id = ?
+              AND m.user_id = ?
+              AND m.deleted_at IS NULL
+              AND m.role IN ('user', 'assistant')
+              AND m.id >= ?
+            ORDER BY m.id DESC
+            LIMIT 400
+        `, [sessionId, userId, Math.max(1, normalizedAroundId - 5)]);
+        if (aroundRows.length) {
+            messages = aroundRows.reverse();
+            const olderCheck = await queryOne(`
+                SELECT 1 AS has_older
+                FROM messages
+                WHERE session_id = ? AND user_id = ? AND deleted_at IS NULL AND role IN ('user', 'assistant') AND id < ?
+                LIMIT 1
+            `, [sessionId, userId, Number(messages[0].id)]);
+            hasMore = Boolean(olderCheck);
+        }
+    }
     return {
         messages: await require('../services/chat-knowledge-history').presentKnowledgeMessages(messages, { id: userId }),
         page: {
@@ -148,6 +187,8 @@ function updateSessionTitle(sessionId, userId, title) {
 }
 
 async function insertMessage({ sessionId, userId, role, content, tokenCount, contextTokenCount = null, modelId, agentRunId = null, routeMetadata = null, conversationTurnId = null, createdAt }) {
+    const activeSession = await getSessionIdForUser(sessionId, userId);
+    if (!activeSession) return { changes: 0, lastInsertRowid: null };
     const row = await queryOne(`
         INSERT INTO messages (session_id, user_id, role, content, token_count, context_token_count, model_id, agent_run_id, route_metadata, conversation_turn_id, created_at)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -155,7 +196,62 @@ async function insertMessage({ sessionId, userId, role, content, tokenCount, con
         DO UPDATE SET conversation_turn_id = EXCLUDED.conversation_turn_id
         RETURNING id
     `, [sessionId, userId, role, content, tokenCount, contextTokenCount, modelId || null, agentRunId || null, routeMetadata || '{}', conversationTurnId, createdAt]);
-    return { changes: 1, lastInsertRowid: row ? row.id : null };
+    return { changes: row ? 1 : 0, lastInsertRowid: row ? row.id : null };
+}
+
+async function cloneSessionAttachmentsForFork(trx, { sourceSessionId, targetSessionId, userId, now }) {
+    const rows = await trx.query(`
+        SELECT file_name, file_path, file_type, file_size, expires_at, pdf_text_coverage
+        FROM attachments
+        WHERE user_id = ? AND session_id = ? AND deleted_at IS NULL
+    `, [userId, sourceSessionId]);
+    for (const item of rows || []) {
+        const accessToken = crypto.randomBytes(24).toString('hex');
+        await trx.execute(`
+            INSERT INTO attachments (user_id, session_id, file_name, file_path, file_type, file_size, access_token, expires_at, created_at, pdf_text_coverage)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb)
+        `, [
+            userId,
+            targetSessionId,
+            item.file_name,
+            item.file_path,
+            item.file_type,
+            item.file_size || 0,
+            accessToken,
+            item.expires_at || null,
+            now,
+            item.pdf_text_coverage == null
+                ? null
+                : (typeof item.pdf_text_coverage === 'string' ? item.pdf_text_coverage : JSON.stringify(item.pdf_text_coverage))
+        ]);
+    }
+    return (rows || []).length;
+}
+
+async function softDeleteMessageTurn(trx, { messageId, userId, cascadeAfter = false, now }) {
+    const source = await trx.queryOne(
+        'SELECT id, session_id FROM messages WHERE id = ? AND user_id = ? AND deleted_at IS NULL FOR UPDATE',
+        [messageId, userId]
+    );
+    if (!source) return { deletedIds: [], changes: 0 };
+    if (!cascadeAfter) {
+        const changes = await trx.execute(
+            'UPDATE messages SET deleted_at = ?, deleted_by_user = 1 WHERE id = ? AND user_id = ? AND deleted_at IS NULL',
+            [now, source.id, userId]
+        );
+        return { deletedIds: changes > 0 ? [source.id] : [], changes };
+    }
+    const rows = await trx.query(
+        'SELECT id FROM messages WHERE session_id = ? AND user_id = ? AND id >= ? AND deleted_at IS NULL ORDER BY id ASC FOR UPDATE',
+        [source.session_id, userId, source.id]
+    );
+    const deletedIds = (rows || []).map(row => row.id);
+    if (!deletedIds.length) return { deletedIds: [], changes: 0 };
+    const changes = await trx.execute(
+        'UPDATE messages SET deleted_at = ?, deleted_by_user = 1 WHERE session_id = ? AND user_id = ? AND id >= ? AND deleted_at IS NULL',
+        [now, source.session_id, userId, source.id]
+    );
+    return { deletedIds, changes };
 }
 
 function touchSession(sessionId, timestamp) {
@@ -177,6 +273,14 @@ function updateMessageStats(messageId, costTime, tokensPerSec) {
     );
 }
 
+async function updateOwnedMessageStats(messageId, userId, costTime, tokensPerSec) {
+    const result = await execute(
+        'UPDATE messages SET cost_time = ?, tokens_per_sec = ? WHERE id = ? AND user_id = ? AND role = \'assistant\' AND deleted_at IS NULL',
+        [costTime, tokensPerSec, messageId, userId]
+    );
+    return Number(result?.changes || 0) > 0;
+}
+
 async function countVisibleConversationMessages(sessionId, userId) {
     const row = await queryOne(`
         SELECT COUNT(*) AS count
@@ -188,6 +292,7 @@ async function countVisibleConversationMessages(sessionId, userId) {
 
 module.exports = {
     listMessageKnowledgeMetadata,
+    listMessageKnowledgeMetadataBatch,
     getSessionById,
     listMessages,
     getMessageContextTokenState,
@@ -199,9 +304,12 @@ module.exports = {
     getSessionTitle,
     updateSessionTitle,
     insertMessage,
+    cloneSessionAttachmentsForFork,
+    softDeleteMessageTurn,
     touchSession,
     updateMessageContextTokenCounts,
     getLastAssistantMessage,
     updateMessageStats,
+    updateOwnedMessageStats,
     countVisibleConversationMessages
 };

@@ -237,10 +237,35 @@ const copyMsg = async (btn) => {
     }
 };
 
+const deletingMessageIds = new Set();
 const deleteMsg = (id, btn) => {
+    const key = String(id || '');
+    if (!key || deletingMessageIds.has(key)) return;
     window.Pivot.legacy.showConfirm('删除消息', '确定要删除这条消息吗？', async () => {
-        const res = await apiFetch(`${API_BASE}/messages/${id}`, { method: 'DELETE' });
-        if (res.ok) { btn.closest('.message').remove(); showToast('消息已删除'); }
+        if (deletingMessageIds.has(key)) return;
+        deletingMessageIds.add(key);
+        if (btn) btn.disabled = true;
+        try {
+            const res = await apiFetch(`${API_BASE}/messages/${id}`, { method: 'DELETE' });
+            if (res.ok) {
+                const msgEl = btn?.closest?.('.message');
+                if (msgEl) {
+                    window.Pivot.legacy.teardownPivotCharts?.(msgEl);
+                    msgEl.remove();
+                }
+                window.Pivot.moduleApi('chat.messageVirtualizer')?.removeRecord?.(id);
+                window.Pivot.legacy.refreshCurrentContextUsage?.(currentSessionId);
+                showToast('消息已删除');
+            } else {
+                const payload = await res.json().catch(() => ({}));
+                showToast(payload.error || '删除消息失败，请稍后重试', 'error');
+            }
+        } catch (_e) {
+            showToast('删除消息失败，请检查网络连接', 'error');
+        } finally {
+            deletingMessageIds.delete(key);
+            if (btn?.isConnected) btn.disabled = false;
+        }
     });
 };
 
@@ -249,26 +274,50 @@ const deleteSession = (id) => {
         const res = await apiFetch(`${API_BASE}/sessions/${id}`, { method: 'DELETE' });
         if (res.ok) {
             window.Pivot.moduleApi('chat.generations').discardSession?.(id);
-            if (currentSessionId === id) {
-                currentSessionId = null;
-                window.Pivot.legacy.persistActiveChatSession?.('');
-                document.getElementById('current-title').innerText = '请选择或新建对话';
-                PivotSafeHtml.setHtml(document.getElementById('message-container'), '');
+            if (String(currentSessionId || '') === String(id)) {
+                window.Pivot.moduleApi('chat.sessions')?.clearActiveChatSession?.();
             }
             window.Pivot.legacy.loadSessions();
             showToast('会话已删除');
+        } else {
+            showToast('删除会话失败，请稍后重试', 'error');
         }
     });
 };
 
-const regenerateMsg = async (id) => {
-    const res = await apiFetch(`${API_BASE}/messages/${id}`, { method: 'DELETE' });
-    if (res.ok) {
-        PivotSafeHtml.setHtml(document.getElementById('message-container'), '');
-        await selectSession(currentSessionId);
-        window.Pivot.legacy.sendMessage(true);
-    } else {
-        showToast('请求失败，请稍后重试', 'error');
+const regeneratingSessions = new Set();
+const regenerateMsg = async (id, btn = null) => {
+    const targetSessionId = String(currentSessionId || '');
+    if (!targetSessionId || regeneratingSessions.has(targetSessionId)) return;
+    regeneratingSessions.add(targetSessionId);
+    if (btn) btn.disabled = true;
+    try {
+        // 定位该助手消息对应的上一条用户消息，避免中间轮次重答被后端误判为末轮。
+        let sourceUserMessageId = null;
+        const msgEl = btn?.closest?.('.message') || document.querySelector(`.message.assistant[data-message-id="${id}"]`);
+        let cursor = msgEl?.previousElementSibling;
+        while (cursor) {
+            if (cursor.classList?.contains('user') && cursor.dataset?.messageId) {
+                sourceUserMessageId = Number(cursor.dataset.messageId) || null;
+                break;
+            }
+            cursor = cursor.previousElementSibling;
+        }
+        const res = await apiFetch(`${API_BASE}/messages/${id}`, { method: 'DELETE' });
+        if (!res.ok) {
+            showToast('请求失败，请稍后重试', 'error');
+            return;
+        }
+        if (String(currentSessionId || '') !== targetSessionId) return;
+        window.Pivot.moduleApi('chat.messageVirtualizer')?.removeRecord?.(id);
+        await selectSession(targetSessionId);
+        if (String(currentSessionId || '') !== targetSessionId) return;
+        window.Pivot.legacy.sendMessage(sourceUserMessageId ? { regenerate: true, regenerateMessageId: sourceUserMessageId } : true);
+    } catch (_e) {
+        showToast('重新生成失败，请稍后重试', 'error');
+    } finally {
+        regeneratingSessions.delete(targetSessionId);
+        if (btn?.isConnected) btn.disabled = false;
     }
 };
 
@@ -453,10 +502,17 @@ syncSidebarForViewport();
 sidebarViewportMedia.addEventListener?.('change', syncSidebarForViewport);
 
 // 会话管理
+let creatingNewChat = false;
 bind('new-chat-btn', async () => {
-    window.Pivot.moduleApi('workspaces.navigation').showMainWorkspace('chat');
-    const s = await createSession('新对话');
-    if (s) selectSession(s.id, s.title, { refreshSidebar: true });
+    if (creatingNewChat) return;
+    creatingNewChat = true;
+    try {
+        window.Pivot.moduleApi('workspaces.navigation').showMainWorkspace('chat');
+        const s = await createSession('新对话');
+        if (s) selectSession(s.id, s.title, { refreshSidebar: true });
+    } finally {
+        creatingNewChat = false;
+    }
 });
 bind('send-btn', () => window.Pivot.legacy.sendMessage());
 bind('chat-voice-input', () => window.Pivot?.moduleApi?.('chat.memoryActions')?.startChatVoiceInput?.());
@@ -747,8 +803,108 @@ bind('model-cost-export-btn', () => window.Pivot.legacy.exportModelCosts?.());
 bind('compliance-export-btn', () => window.Pivot.legacy.exportCompliancePackage?.());
 bind('details-export-btn', () => window.Pivot.legacy.exportDetails());
 
-// 其他
-bind('image-viewer-modal', () => window.Pivot.legacy.closeImageViewer());
+// 用户消息行内编辑并截断后续轮次重发
+const editingMessageIds = new Set();
+function startEditUserMessage(messageId, triggerBtn) {
+    const key = String(messageId || '');
+    const targetSessionId = String(window.Pivot.legacy.currentSessionId || currentSessionId || '');
+    if (!key || !targetSessionId || editingMessageIds.has(key)) return;
+    const messageEl = triggerBtn?.closest?.('.message.user') || document.querySelector(`.message.user[data-message-id="${key}"]`);
+    const textBody = messageEl?.querySelector?.('.text-body');
+    if (!messageEl || !textBody) return;
+    const originalHtml = textBody.innerHTML;
+    const rawSource = String(messageEl._rawMessageContent || messageEl.querySelector('.message-content')?._rawMessageContent || textBody.innerText || '').trim();
+    editingMessageIds.add(key);
+
+    const editor = document.createElement('div');
+    editor.className = 'message-inline-editor';
+    const textarea = document.createElement('textarea');
+    textarea.className = 'message-edit-textarea';
+    textarea.value = rawSource;
+    textarea.rows = Math.min(8, Math.max(2, rawSource.split('\n').length + 1));
+    textarea.setAttribute('aria-label', '编辑消息内容');
+    const actionsRow = document.createElement('div');
+    actionsRow.className = 'message-inline-editor-actions';
+    const submitBtn = document.createElement('button');
+    submitBtn.type = 'button';
+    submitBtn.className = 'btn-primary btn-sm';
+    submitBtn.textContent = '保存并重发';
+    const cancelBtn = document.createElement('button');
+    cancelBtn.type = 'button';
+    cancelBtn.className = 'btn-secondary btn-sm';
+    cancelBtn.textContent = '取消';
+    actionsRow.append(cancelBtn, submitBtn);
+    editor.append(textarea, actionsRow);
+    textBody.replaceChildren(editor);
+    textarea.focus();
+    textarea.setSelectionRange(textarea.value.length, textarea.value.length);
+
+    const cancelEdit = () => {
+        editingMessageIds.delete(key);
+        if (textBody.isConnected) PivotSafeHtml.setHtml(textBody, originalHtml);
+    };
+
+    const submitEdit = async () => {
+        const edited = textarea.value.trim();
+        if (!edited) {
+            showToast('编辑后的消息不能为空', 'warning');
+            textarea.focus();
+            return;
+        }
+        if (String(window.Pivot.legacy.currentSessionId || currentSessionId || '') !== targetSessionId) {
+            cancelEdit();
+            return;
+        }
+        submitBtn.disabled = true;
+        cancelBtn.disabled = true;
+        textarea.disabled = true;
+        try {
+            const res = await apiFetch(`${API_BASE}/messages/${encodeURIComponent(key)}?cascadeAfter=1`, { method: 'DELETE' });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok || data.success === false) {
+                throw new Error(data.error || '截断原消息失败，请稍后重试');
+            }
+            editingMessageIds.delete(key);
+            if (String(window.Pivot.legacy.currentSessionId || currentSessionId || '') !== targetSessionId) return;
+            await window.Pivot.legacy.selectSession?.(targetSessionId);
+            if (String(window.Pivot.legacy.currentSessionId || currentSessionId || '') !== targetSessionId) return;
+            const input = document.getElementById('user-input');
+            if (input) {
+                input.value = edited;
+                input.dispatchEvent(new Event('input', { bubbles: true }));
+            }
+            await window.Pivot.legacy.sendMessage?.();
+        } catch (err) {
+            submitBtn.disabled = false;
+            cancelBtn.disabled = false;
+            textarea.disabled = false;
+            showToast(err?.message || '编辑重发失败', 'error');
+        }
+    };
+
+    cancelBtn.addEventListener('click', cancelEdit);
+    submitBtn.addEventListener('click', () => void submitEdit());
+    textarea.addEventListener('keydown', (event) => {
+        if (event.key === 'Escape') {
+            event.preventDefault();
+            cancelEdit();
+        } else if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) {
+            event.preventDefault();
+            void submitEdit();
+        }
+    });
+}
+
+window.Pivot?.exposeModule?.('chat.messageEdit', {
+    startEdit: startEditUserMessage
+});
+
+// 其他：仅点击遮罩或关闭按钮时关闭图片查看器，避免点击图片本身误关
+document.getElementById('image-viewer-modal')?.addEventListener('click', (event) => {
+    if (event.target.id === 'image-viewer-modal' || event.target.closest('.close-viewer')) {
+        window.Pivot.legacy.closeImageViewer();
+    }
+});
 
 // --- 搜索防抖 ---
 let searchTimer = null;

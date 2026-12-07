@@ -844,6 +844,17 @@ body.pivot-desktop-runtime .session-list.scrollbar-visible::-webkit-scrollbar-th
 @media (max-width: 720px) {
     .sidebar {
         --sidebar-width: min(336px, calc(100vw - 48px));
+        position: fixed;
+        inset: 0 auto 0 0;
+        z-index: 200;
+        transform: translateX(0);
+        transition: transform 0.22s ease;
+        box-shadow: var(--shadow-md);
+    }
+    .sidebar.collapsed {
+        margin-left: 0;
+        transform: translateX(-100%);
+        pointer-events: none;
     }
     .sidebar-header-mobile-bar {
         display: flex;

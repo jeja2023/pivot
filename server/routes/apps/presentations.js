@@ -7,7 +7,7 @@ const { asyncHandler, normalizeLimit } = require('../../http');
 const { createSafeUpload, uploadSecurityMiddleware } = require('../../upload');
 const { extractPresentationMaterial } = require('../../services/presentations/presentation-evidence');
 const { callModelTextWithBudget } = require('../../services/model-text-call');
-const { reportPresentationGatewayFailure } = require('../../services/presentations/presentation-model-error');
+const { reportPresentationModelFailure } = require('../../services/presentations/presentation-model-error');
 const { queryOne, execute } = require('../../db/client');
 const { assertTenantContext } = require('../../services/agent-tenant-context');
 const { getModelDailyUsageAsync } = require('../../services/models');
@@ -72,7 +72,7 @@ const {
 const { listSharedPresence, recordSharedPresence, leaveSharedPresence } = require('../../services/presentations/presentation-shared-presence');
 const { getDeploymentProfile } = require('../../services/deployment-profile');
 const { runPresentationValidation } = require('../../services/presentations/presentation-validation');
-const { buildOutlineMessages, buildSlidesMessages, buildContinueMessages, buildRewriteMessages, buildValidationMessages, filterOutlineSourceRefs, parsePresentationProposal, compileRewriteProposal, parseValidationProposal } = require('../../services/presentations/presentation-ai');
+const { outlinePageCount, buildOutlineMessages, buildSlidesMessages, buildContinueMessages, buildRewriteMessages, buildValidationMessages, filterOutlineSourceRefs, parsePresentationProposal, compileRewriteProposal, parseValidationProposal } = require('../../services/presentations/presentation-ai');
 const { resolveAppsModel, buildModelSecretErrorPayload } = require('./helpers');
 const { buildChart } = require('../../services/data-analysis');
 const { getPresentationMetricsSnapshot, recordPresentationOutcome } = require('../../services/presentations/presentation-metrics');
@@ -86,6 +86,7 @@ const generationDrafts = require('../../services/presentations/presentation-gene
 
 const MAX_MATERIAL_TEXT = MAX_MATERIAL_TEXT_CHARS;
 const SOURCE_FORMAT_PIVOT = 'pivot';
+const OUTLINE_MODEL_TIMEOUT_MS = 300_000;
 
 function contentDisposition(filename) {
     const safe = String(filename || 'presentation').replace(/[\\/\r\n"]/g, '_').slice(0, 180);
@@ -140,16 +141,16 @@ async function resolvePresentationAiModel(req) {
     return modelCfg;
 }
 
-async function callPresentationAi({ req, logAction, messages, source, auditAction, maxTokens, signal, modelCfg, jsonObject }) {
+async function callPresentationAi({ req, logAction, messages, source, auditAction, maxTokens, signal, modelCfg, jsonObject, timeoutMs = 180_000 }) {
     modelCfg ||= await resolvePresentationAiModel(req);
     logAction(req, auditAction, `模型: ${modelCfg.name}`);
     try {
         const result = await callModelTextWithBudget({ modelCfg, user: req.user, messages, source, maxTokens, maxOutputTokensCap: maxTokens,
-            temperature: 0.25, timeout: 180000, signal, jsonObject });
+            temperature: 0.25, timeout: timeoutMs, signal, jsonObject });
         return { ...result, model: modelCfg.model_name };
     } catch (error) {
         if (signal?.aborted) throw error;
-        throw reportPresentationGatewayFailure(error, { req, modelId: modelCfg.id, source });
+        throw reportPresentationModelFailure(error, { req, modelId: modelCfg.id, source, timeoutMs });
     }
 }
 
@@ -439,7 +440,7 @@ function createPresentationsRouter({ authMiddleware, logAction, uploadLimiter, u
                 modelCfg ||= await resolvePresentationAiModel(req);
                 result = await callPresentationAi({ req, logAction: writeLog, messages: input, source: (options.source || 'presentation_ai') + (callOptions.sourceSuffix || ''),
                     auditAction: (options.auditAction || 'PPT AI操作') + (callOptions.auditSuffix || ''), maxTokens: callOptions.maxTokens || options.maxTokens || 4000,
-                    signal: abort.signal, modelCfg, jsonObject });
+                    signal: abort.signal, modelCfg, jsonObject, timeoutMs: callOptions.timeoutMs });
                 if (result.jsonObjectAccepted === false) jsonObject = false;
                 for (const key of Object.keys(usage)) usage[key] += Number(result.usage?.[key] || 0);
                 return result;
@@ -495,13 +496,13 @@ function createPresentationsRouter({ authMiddleware, logAction, uploadLimiter, u
             || existingTitles.some(title => typeof title !== 'string' || title.length > 180))) {
             return res.status(400).json({ error: '已生成的页面标题列表无效，请修订大纲后重试。', code: 'PRESENTATION_OUTLINE_INVALID' });
         }
-        const requestedPages = Math.min(30, Math.max(1, Number(body.pages) || 10));
+        const requestedPages = outlinePageCount(body);
         const outlineTokens = body.guidedOutline === true ? 6500 : Math.min(8000, Math.max(3200, requestedPages * 300));
         return runAiRequest(req, res, body, null, { source: 'presentation_outline', auditAction: 'PPT AI生成大纲', maxTokens: outlineTokens,
             generate: async (model, call) => {
                 const build = materials => buildOutlineMessages({ ...body, materials });
                 const prepared = await prepareGenerationMaterials(body.materials, model, build, outlineTokens, call, body.topic);
-                let result = await call(build(prepared.materials)), outline;
+                let result = await call(build(prepared.materials), { timeoutMs: OUTLINE_MODEL_TIMEOUT_MS }), outline;
                 const parse = () => filterOutlineSourceRefs(parsePresentationProposal(requireCompleteModelReply(result).content, { title: body.topic, templateId: body.templateId,
                     template: body.template, aspectRatio: body.aspectRatio, language: body.language }), body.materials);
                 try { outline = parse(); } catch (error) {
@@ -510,7 +511,11 @@ function createPresentationsRouter({ authMiddleware, logAction, uploadLimiter, u
                         error.code === 'PRESENTATION_AI_OUTPUT_TRUNCATED'
                             ? [...build(prepared.materials), { role: 'user', content: '上一份大纲输出达到长度上限被截断。请精简每页要点表述并确保返回完整闭合的 JSON 对象。' }]
                             : buildAiJsonRepairMessages(result.content),
-                        { sourceSuffix: error.code === 'PRESENTATION_AI_OUTPUT_TRUNCATED' ? '_truncate_retry' : '_json_repair', maxTokens: Math.min(8192, outlineTokens + 1500) }
+                        {
+                            sourceSuffix: error.code === 'PRESENTATION_AI_OUTPUT_TRUNCATED' ? '_truncate_retry' : '_json_repair',
+                            maxTokens: Math.min(8192, outlineTokens + 1500),
+                            timeoutMs: OUTLINE_MODEL_TIMEOUT_MS
+                        }
                     );
                     outline = parse();
                 }

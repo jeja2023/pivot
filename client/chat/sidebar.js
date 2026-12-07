@@ -140,7 +140,11 @@ function bindSessionListScrollbarHover(list) {
 }
 
 async function loadSessions(append = false) {
-    if (sidebarState.isLoading) return;
+    if (sidebarState.isLoading) {
+        if (!append) sidebarState.pendingReload = true;
+        return;
+    }
+    sidebarState.pendingReload = false;
     ensureSessionTagTools();
 
     const searchVal = document.getElementById('session-search-input')?.value || '';
@@ -180,6 +184,7 @@ async function loadSessions(append = false) {
 
         bindSessionListScrolling(list);
 
+        const fragment = document.createDocumentFragment();
         sessions.forEach(s => {
             const title = s.title || '新对话';
             const safeHTMLTitle = title.replace(/</g, "&lt;").replace(/>/g, "&gt;");
@@ -224,17 +229,25 @@ async function loadSessions(append = false) {
                     </div>
                 </div>
             `);
-            list.appendChild(div);
+            fragment.appendChild(div);
         });
+        list?.appendChild(fragment);
 
         sidebarState.hasMore = hasMore;
         sidebarState.cursor = result.nextCursor || '';
         sidebarState.page++;
         updateSessionBatchBar();
         if (!append) await loadSessionTagSummary();
-        updateSessionListStatus(hasMore ? '' : (sessions.length ? '已加载全部' : '暂无会话'));
+        const totalRendered = list ? list.querySelectorAll('.session-item').length : sessions.length;
+        updateSessionListStatus(hasMore ? '' : (totalRendered > 0 ? '已加载全部' : '暂无会话'));
     } catch (e) { console.error('加载会话失败:', e); }
-    finally { sidebarState.isLoading = false; }
+    finally {
+        sidebarState.isLoading = false;
+        if (sidebarState.pendingReload) {
+            sidebarState.pendingReload = false;
+            void loadSessions(false);
+        }
+    }
 };
 
 document.getElementById('session-list')?.addEventListener('click', (event) => {
@@ -270,6 +283,9 @@ document.getElementById('session-list')?.addEventListener('click', (event) => {
     const session = sessionMenuData.get(String(id));
     if (session) {
         window.Pivot.legacy.selectSession(session.id, session.title);
+        if (window.matchMedia('(max-width: 720px)').matches) {
+            setChatSidebarDrawerOpen(false, { persist: false });
+        }
     }
 }
 });
@@ -521,14 +537,24 @@ function readChatSidebarDrawerState() {
 function setChatSidebarDrawerOpen(open, { persist = true } = {}) {
     const sidebar = document.querySelector('.sidebar');
     if (!sidebar) return false;
-    const shouldOpen = Boolean(open) && !window.matchMedia('(max-width: 720px)').matches;
+    const isMobile = window.matchMedia('(max-width: 720px)').matches;
+    const shouldOpen = Boolean(open);
     sidebar.classList.toggle('collapsed', !shouldOpen);
     document.body?.classList.toggle('is-chat-sidebar-drawer-open', shouldOpen);
-    if (persist) {
+    if (persist && !isMobile) {
         try { localStorage.setItem(CHAT_SIDEBAR_DRAWER_STORAGE_KEY, shouldOpen ? 'true' : 'false'); } catch (_) {}
     }
     return shouldOpen;
 }
+
+document.addEventListener('keydown', (event) => {
+    if (event.key !== 'Escape') return;
+    if (!window.matchMedia('(max-width: 720px)').matches) return;
+    const sidebar = document.querySelector('.sidebar');
+    if (sidebar && !sidebar.classList.contains('collapsed')) {
+        setChatSidebarDrawerOpen(false, { persist: false });
+    }
+});
 
 const toggleSidebar = () => {
     const sidebar = document.querySelector('.sidebar');
@@ -550,12 +576,17 @@ const toggleArchiveSession = async (id, currentArchived) => {
     const res = await apiFetch(`${API_BASE}/sessions/${id}/archive`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ isArchived: !currentArchived }) });
     if (res.ok) {
         showToast(!currentArchived ? '已归档' : '已恢复');
-        if (currentSessionId === id && !sidebarState.archived) {
-            currentSessionId = null;
-            window.Pivot.moduleApi('chat.generations').syncControls?.();
-            window.Pivot.legacy.persistActiveChatSession?.('');
-            document.getElementById('current-title').innerText = '请选择或新建对话';
-            PivotSafeHtml.setHtml(document.getElementById('message-container'), '');
+        if (String(currentSessionId || '') === String(id) && !sidebarState.archived) {
+            window.Pivot.moduleApi('chat.generations')?.discardSession?.(id);
+            if (typeof window.Pivot.moduleApi?.('chat.sessions')?.clearActiveChatSession === 'function') {
+                window.Pivot.moduleApi('chat.sessions').clearActiveChatSession();
+            } else {
+                currentSessionId = null;
+                window.Pivot.moduleApi('chat.generations').syncControls?.();
+                window.Pivot.legacy.persistActiveChatSession?.('');
+                document.getElementById('current-title').innerText = '请选择或新建对话';
+                PivotSafeHtml.setHtml(document.getElementById('message-container'), '');
+            }
         }
         await loadSessions();
     }

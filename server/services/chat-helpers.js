@@ -71,7 +71,7 @@ function buildAssistantSpeedStats({
 } = {}) {
     const finalContent = appendStreamedChartsToAssistantContent(assistantContent, streamedChartSpecs);
     const estimatedAssistantTokens = estimateTokens(finalContent);
-    const apiCompletionTokens = Number(apiUsage?.completion_tokens || 0);
+    const apiCompletionTokens = Number(apiUsage?.completion_tokens ?? apiUsage?.output_tokens ?? 0);
     const assistantTokens = apiCompletionTokens > 0
         ? Math.max(apiCompletionTokens, estimatedAssistantTokens)
         : estimatedAssistantTokens;

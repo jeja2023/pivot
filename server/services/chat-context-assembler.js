@@ -128,12 +128,13 @@ async function assembleChatContext({
     releaseSemaphore,
     writeChatErrorSse,
     persistOnError = false,
+    maxMessageId = null,
     signal = null
 }) {
     require('./chat-intent-fallback').restrictIntentFallbackState(state);
     let { sessionId, userId, modelId, modelContent, ragEnabled, ragScope, mcpEnabled, mcpToolAllowlist } = state;
     const requestPrompt = currentUserText(modelContent);
-    let history = await getContext(sessionId, userId, modelCfg, { user: req.user, signal });
+    let history = await getContext(sessionId, userId, modelCfg, { user: req.user, signal, ...(maxMessageId ? { maxMessageId } : {}) });
     const requestScope = resolveChatRequestScope(modelContent, { ...state, ...(state.requestScope || {}), history });
     if (requestScope.excludeKnowledge) {
         ragEnabled = false;
@@ -338,9 +339,14 @@ async function assembleChatContext({
             maxCitations: Math.max(8, (getModelContextBudget(modelCfg).inputBudget > 0 ? 12 : 8))
         });
     })();
-    const [memoryResult, ragResult] = await Promise.allSettled([
+    const wikiPromise = (async () => {
+        if (shouldClarify || !shouldRetrieveRag) return null;
+        return await retrieveWikiContext({ user: req.user, queryText: retrievalQuery, spaceId: wikiSpaceId, limit: 3 });
+    })();
+    const [memoryResult, ragResult, wikiResult] = await Promise.allSettled([
         !shouldClarify && memoryQuery ? retrieveLongTermMemories(userId, memoryQuery, { user: req.user, sessionId, projectId: state.projectId }) : Promise.resolve([]),
-        ragPromise
+        ragPromise,
+        wikiPromise
     ]);
 
     try {
@@ -461,22 +467,18 @@ async function assembleChatContext({
         }
     }
 
-    // Wiki 是知识检索内部的辅助策略：原始资料已进入本轮上下文后，可按问题
-    // 自动检索来源仍有效的综合页；@Wiki Space 则将该检索限定到指定 Space。
-    // 它从不在原始资料未命中时单独回答，也不会触发工具授权。
+    // Wiki 与 RAG 并行检索，仅在原始资料已进入本轮上下文后合并注入；来源不足时绝不单独回答。
     if (!shouldClarify && shouldRetrieveRag) {
-        try {
-            const wiki = await retrieveWikiContext({ user: req.user, queryText: retrievalQuery, spaceId: wikiSpaceId, limit: 3 });
-            if (wiki.context) {
-                history = injectRagContextBeforeLatestUser(history, `PIVOT_WIKI_CONTEXT_BEGIN\n${wiki.context}\nPIVOT_WIKI_CONTEXT_END\nWiki 综合页只作导航与跨资料总结，原始证据优先；来源不足时不得补全。`);
-                writeSse(JSON.stringify({
-                    type: 'wiki', status: 'hit',
-                    message: `${wikiSpaceId ? '已关联' : '已自动关联'} ${wiki.pages.length} 个 Wiki 综合页，并保留原始依据。`,
-                    pages: wiki.pages.map(page => ({ id: page.id, title: page.title, sourceCount: page.sourceCount }))
-                }));
-            }
-        } catch (error) {
-            req.log.warn({ sessionId, userId, err: error.message, wikiSpaceId }, '知识 Wiki 检索失败，已继续使用原始资料检索');
+        if (wikiResult.status === 'fulfilled' && wikiResult.value?.context) {
+            const wiki = wikiResult.value;
+            history = injectRagContextBeforeLatestUser(history, `PIVOT_WIKI_CONTEXT_BEGIN\n${wiki.context}\nPIVOT_WIKI_CONTEXT_END\nWiki 综合页只作导航与跨资料总结，原始证据优先；来源不足时不得补全。`);
+            writeSse(JSON.stringify({
+                type: 'wiki', status: 'hit',
+                message: `${wikiSpaceId ? '已关联' : '已自动关联'} ${wiki.pages.length} 个 Wiki 综合页，并保留原始依据。`,
+                pages: wiki.pages.map(page => ({ id: page.id, title: page.title, sourceCount: page.sourceCount }))
+            }));
+        } else if (wikiResult.status === 'rejected') {
+            req.log.warn({ sessionId, userId, err: wikiResult.reason?.message, wikiSpaceId }, '知识 Wiki 检索失败，已继续使用原始资料检索');
         }
     }
 

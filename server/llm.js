@@ -110,9 +110,10 @@ function stripInternalAgentScaffolding(text = '') {
         .trim();
 }
 
-/** 用户可见文本统一清洗入口；代码块中的英文语法不翻译，只清除内部控制内容。 */
-function sanitizeUserVisibleText(text = '') {
-    return stripVisibleReasoningScaffold(stripInternalAgentScaffolding(String(text || '')));
+/** 用户可见文本统一清洗入口；代码块中的英文语法不翻译，只清除内部控制内容。开启对话思考时可按需保留思考块。 */
+function sanitizeUserVisibleText(text = '', { preserveThought = false } = {}) {
+    const cleaned = stripInternalAgentScaffolding(String(text || ''));
+    return preserveThought ? cleaned : stripVisibleReasoningScaffold(cleaned);
 }
 
 /** 流式删除跨 chunk 的内部 Agent 区块，避免最终答案干净但过程仍泄漏。 */
@@ -484,7 +485,12 @@ async function resolveOwnedAttachmentPath(uploadUrl, userId, sessionId) {
         WHERE user_id = ? AND session_id = ? AND file_path = ?
           AND deleted_at IS NULL
     `, [userId, sessionId, filePath]);
-    if (!attachment || !fs.existsSync(targetPath)) return null;
+    if (!attachment) return null;
+    try {
+        await fs.promises.access(targetPath, fs.constants.R_OK);
+    } catch (_) {
+        return null;
+    }
     return targetPath;
 }
 
@@ -525,101 +531,108 @@ async function getSessionContextMeta(sessionId, userId) {
     });
 }
 
-async function hydrateMessageContent(message, userId, sessionId, totalImageCounter, logger) {
+function hasInlineDocumentBlock(content, fileName) {
+    const escaped = String(fileName || '').trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    if (!escaped) return false;
+    return new RegExp(`【参考文档:\\s*${escaped}\\s*】`).test(String(content || ''));
+}
+
+async function hydrateMessageContent(message, userId, sessionId, totalImageCounter, logger, imageAllowance = null) {
     const content = String(message.content || '');
     const maxImagesPerMessage = Math.max(1, Number.parseInt(getMaxImagesPerMessage(), 10) || 1);
     const attachmentContextMaxChars = Math.max(1, Number.parseInt(getAttachmentContextLimit(), 10) || 80000);
     const uploadUrlPattern = String.raw`\/uploads\/(?:[^()]|\([^)]*\))+`;
-    const imgRegex = new RegExp(String.raw`!\[.*?\]\((${uploadUrlPattern})\)`, 'g');
-    const fileRegex = new RegExp(String.raw`\[附件:\s*([^\]]+)\]\((${uploadUrlPattern})\)`, 'g');
+    const combinedRegex = new RegExp(
+        String.raw`!\[.*?\]\((${uploadUrlPattern})\)|\[附件:\s*([^\]]+)\]\((${uploadUrlPattern})\)`,
+        'g'
+    );
     let match;
-    let finalContent = [];
+    const finalContent = [];
     let lastIndex = 0;
     let imageCount = 0;
+    const messageAllowedImages = imageAllowance !== null ? imageAllowance : maxImagesPerMessage;
 
-    while ((match = imgRegex.exec(content)) !== null) {
+    while ((match = combinedRegex.exec(content)) !== null) {
         if (match.index > lastIndex) {
             finalContent.push({ type: 'text', text: content.slice(lastIndex, match.index) });
         }
-        if (imageCount >= maxImagesPerMessage) {
-            finalContent.push({ type: 'text', text: '[图片已跳过：数量超过限制]' });
-            lastIndex = imgRegex.lastIndex;
-            continue;
-        }
-
-        const localPath = await resolveOwnedAttachmentPath(match[1], userId, sessionId);
-        if (localPath) {
-            const imageUrl = await imageFileToDataUrl(localPath);
-            if (imageUrl && totalImageCounter.count < maxImagesPerMessage) {
-                finalContent.push({ type: 'image_url', image_url: { url: imageUrl } });
-                imageCount += 1;
-                totalImageCounter.count += 1;
-            } else {
+        if (match[1]) {
+            if (imageCount >= messageAllowedImages || totalImageCounter.count >= maxImagesPerMessage) {
                 finalContent.push({
                     type: 'text',
-                    text: totalImageCounter.count >= maxImagesPerMessage
-                        ? `[图片已跳过：当前单次最多解析 ${maxImagesPerMessage} 张图片]`
-                        : '[图片已跳过：文件过大或格式不支持]'
+                    text: `[图片已跳过：当前单次最多解析 ${maxImagesPerMessage} 张图片]`
                 });
+                lastIndex = combinedRegex.lastIndex;
+                continue;
             }
-        } else {
-            finalContent.push({ type: 'text', text: match[0] });
-        }
-        lastIndex = imgRegex.lastIndex;
-    }
-
-    if (lastIndex === 0) {
-        let fileMatch;
-        let fileFinalContent = [];
-        let fileLastIndex = 0;
-
-        while ((fileMatch = fileRegex.exec(content)) !== null) {
-            if (fileMatch.index > fileLastIndex) {
-                fileFinalContent.push({ type: 'text', text: content.slice(fileLastIndex, fileMatch.index) });
-            }
-            const fileName = fileMatch[1];
-            const localPath = await resolveOwnedAttachmentPath(fileMatch[2], userId, sessionId);
-
+            const localPath = await resolveOwnedAttachmentPath(match[1], userId, sessionId);
             if (localPath) {
-                try {
-                    const text = truncateExtractedText(await extractDocumentText(localPath, '', fileName, { maxChars: attachmentContextMaxChars }), attachmentContextMaxChars);
-                    fileFinalContent.push({
+                const imageUrl = await imageFileToDataUrl(localPath);
+                if (imageUrl && totalImageCounter.count < maxImagesPerMessage) {
+                    finalContent.push({ type: 'image_url', image_url: { url: imageUrl } });
+                    imageCount += 1;
+                    totalImageCounter.count += 1;
+                } else {
+                    finalContent.push({
                         type: 'text',
-                        text: text
-                            ? `\n\n--- 附件内容 (${fileName}) ---\n${text}\n--- 结束 ---\n\n`
-                            : fileMatch[0]
+                        text: totalImageCounter.count >= maxImagesPerMessage
+                            ? `[图片已跳过：当前单次最多解析 ${maxImagesPerMessage} 张图片]`
+                            : '[图片已跳过：文件过大或格式不支持]'
                     });
-                } catch (err) {
-                    logger.error({ err: err.message, localPath }, '读取附件内容失败');
-                    fileFinalContent.push({ type: 'text', text: fileMatch[0] });
                 }
             } else {
-                fileFinalContent.push({ type: 'text', text: fileMatch[0] });
+                finalContent.push({ type: 'text', text: match[0] });
             }
-            fileLastIndex = fileRegex.lastIndex;
+        } else if (match[2] && match[3]) {
+            const fileName = match[2].trim();
+            // 前端已在正文内联【参考文档: ...】时避免再次读盘双重注入导致 Token 翻倍。
+            if (hasInlineDocumentBlock(content, fileName)) {
+                finalContent.push({ type: 'text', text: match[0] });
+            } else {
+                const localPath = await resolveOwnedAttachmentPath(match[3], userId, sessionId);
+                if (localPath) {
+                    try {
+                        const text = truncateExtractedText(
+                            await extractDocumentText(localPath, '', fileName, { maxChars: attachmentContextMaxChars }),
+                            attachmentContextMaxChars
+                        );
+                        finalContent.push({
+                            type: 'text',
+                            text: text
+                                ? `\n\n--- 附件内容 (${fileName}) ---\n${text}\n--- 结束 ---\n\n`
+                                : match[0]
+                        });
+                    } catch (err) {
+                        logger.error({ err: err.message, localPath }, '读取附件内容失败');
+                        finalContent.push({ type: 'text', text: match[0] });
+                    }
+                } else {
+                    finalContent.push({ type: 'text', text: match[0] });
+                }
+            }
         }
-
-        if (fileLastIndex < content.length) {
-            fileFinalContent.push({ type: 'text', text: content.slice(fileLastIndex) });
-        }
-        if (fileFinalContent.length > 0) {
-            finalContent = fileFinalContent;
-            lastIndex = content.length;
-        }
+        lastIndex = combinedRegex.lastIndex;
     }
 
     if (lastIndex < content.length) {
         finalContent.push({ type: 'text', text: content.slice(lastIndex) });
     }
-    if (finalContent.length === 1 && finalContent[0].type === 'text') {
-        return getMessageContentForContext({ ...message, content: finalContent[0].text });
+    if (finalContent.length === 0) {
+        return getMessageContentForContext({ ...message, content });
     }
-    return getMessageContentForContext({ ...message, content: finalContent.length > 0 ? finalContent : content });
+    if (finalContent.every(part => part.type === 'text')) {
+        return getMessageContentForContext({ ...message, content: finalContent.map(part => part.text).join('') });
+    }
+    return getMessageContentForContext({ ...message, content: finalContent });
 }
 
 async function getContext(sessionId, userId, modelCfg, options = {}) {
-    const session = await queryOne('SELECT system_prompt FROM sessions WHERE id = ? AND deleted_at IS NULL', [sessionId]);
+    const session = await queryOne('SELECT system_prompt FROM sessions WHERE id = ? AND user_id = ? AND deleted_at IS NULL', [sessionId, userId]);
     let messages = (await loadSessionMessages(sessionId, userId)) || [];
+    const maxMessageId = Number(options.maxMessageId || 0);
+    if (Number.isInteger(maxMessageId) && maxMessageId > 0) {
+        messages = messages.filter(m => Number(m?.id || 0) <= maxMessageId);
+    }
 
     const { logger } = require('./logger');
     let contextMeta = buildContextMeta(messages);
@@ -634,7 +647,7 @@ async function getContext(sessionId, userId, modelCfg, options = {}) {
         }
     } catch (_err) {}
 
-    if (contextMeta.activeTokens > compactionThreshold && contextMeta.activeCount > MIN_MESSAGES_TO_COMPRESS) {
+    if (!maxMessageId && contextMeta.activeTokens > compactionThreshold && contextMeta.activeCount > MIN_MESSAGES_TO_COMPRESS) {
         try {
             const result = await runGuardedCompression(sessionId, userId, messages, modelCfg, options);
             if (result?.skipped) {
@@ -649,12 +662,28 @@ async function getContext(sessionId, userId, modelCfg, options = {}) {
         }
     }
 
-    const totalImageCounter = { count: 0 };
     const contextMessages = orderMessagesForContext(messages);
-    const hydratedHistory = await Promise.all(contextMessages.map(async m => ({
-        role: m.role,
-        content: await hydrateMessageContent(m, userId, sessionId, totalImageCounter, logger)
-    })));
+    const maxImagesPerMessage = Math.max(1, Number.parseInt(getMaxImagesPerMessage(), 10) || 1);
+    const uploadImgCountRe = /!\[.*?\]\(\/uploads\/(?:[^()]|\([^)]*\))+\)/g;
+    // 倒序分配图片配额，优先保留最新用户消息上传的图片，并避免并发修改计数器竞态。
+    const allowances = new Array(contextMessages.length).fill(0);
+    let remainingImages = maxImagesPerMessage;
+    for (let i = contextMessages.length - 1; i >= 0 && remainingImages > 0; i -= 1) {
+        const found = String(contextMessages[i]?.content || '').match(uploadImgCountRe)?.length || 0;
+        if (!found) continue;
+        const granted = Math.min(found, remainingImages);
+        allowances[i] = granted;
+        remainingImages -= granted;
+    }
+    const hydratedHistory = [];
+    const totalImageCounter = { count: 0 };
+    for (let i = 0; i < contextMessages.length; i += 1) {
+        const m = contextMessages[i];
+        hydratedHistory.push({
+            role: m.role,
+            content: await hydrateMessageContent(m, userId, sessionId, totalImageCounter, logger, allowances[i])
+        });
+    }
     const history = hydratedHistory.filter(message => {
         if (message.role !== 'assistant') return true;
         return contentHasContextValue(message.content);

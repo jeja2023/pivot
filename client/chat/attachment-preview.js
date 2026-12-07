@@ -2,6 +2,8 @@
 /* 附件预览 */
 const ATTACHMENT_TEXT_LIMIT = 12000;
 let activeAttachmentOfficeEditor = null;
+let attachmentPreviewSeq = 0;
+let attachmentPreviewAbortController = null;
 
 const escapePreviewHtml = (value) => window.Pivot.legacy.PivotSafeHtml
     ? window.Pivot.legacy.PivotSafeHtml.escapeHtml(value)
@@ -166,18 +168,24 @@ function renderAttachmentExcelPreview(content, excelData) {
     showSheet(0);
 }
 
-async function renderOfficeOrDocPreview(content, url) {
+async function renderOfficeOrDocPreview(content, url, { seq, signal } = {}) {
     renderAttachmentPreviewLoading(content, '正在准备文档预览…');
     const response = await apiFetch('/api/attachments/preview-config', {
         method: 'POST',
         headers: typeof authHeaders === 'function' ? authHeaders({ 'Content-Type': 'application/json' }) : { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ url })
+        body: JSON.stringify({ url }),
+        signal
     });
     const data = await response.json().catch(() => ({}));
+    if (seq !== attachmentPreviewSeq) return;
     if (!response.ok) throw new Error(data.error || '获取文档预览配置失败。');
 
     if (data.mode === 'onlyoffice' && data.onlyoffice) {
         await renderAttachmentOfficePreview(content, data.onlyoffice);
+        if (seq !== attachmentPreviewSeq && activeAttachmentOfficeEditor) {
+            try { activeAttachmentOfficeEditor.destroyEditor?.(); } catch (_) {}
+            activeAttachmentOfficeEditor = null;
+        }
         return;
     }
     if (data.mode === 'excel' && data.excel) {
@@ -232,18 +240,29 @@ function renderAttachmentPdfPreview(content, url, title = 'PDF 预览') {
     content.replaceChildren(frame);
 }
 
-async function renderAttachmentTextPreview(content, url, name = '') {
+async function renderAttachmentTextPreview(content, url, name = '', { seq, signal } = {}) {
     renderAttachmentPreviewLoading(content);
     const response = await apiFetch(url, {
-        headers: typeof authHeaders === 'function' ? authHeaders() : {}
+        headers: typeof authHeaders === 'function' ? authHeaders() : {},
+        signal
     });
+    if (seq !== attachmentPreviewSeq) return;
     if (!response.ok) throw new Error(`预览失败 (${response.status})`);
-    const text = (await response.text()).slice(0, ATTACHMENT_TEXT_LIMIT);
+    const fullText = await response.text();
+    if (seq !== attachmentPreviewSeq) return;
+    const isTruncated = fullText.length > ATTACHMENT_TEXT_LIMIT;
+    const text = isTruncated ? fullText.slice(0, ATTACHMENT_TEXT_LIMIT) : fullText;
+    const noticeHtml = isTruncated
+        ? `<div class="attachment-preview-notice">内容较长，当前仅预览前 ${ATTACHMENT_TEXT_LIMIT} 字，请下载查看完整文件。</div>`
+        : '';
     const isMarkdown = /\.(md|markdown)$/i.test(name || url);
-    if (isMarkdown && typeof marked !== 'undefined') {
-        const rawHtml = marked.parse(text);
+    if (isMarkdown && (typeof window.Pivot?.legacy?.renderMarkdown === 'function' || typeof marked !== 'undefined')) {
+        const rawHtml = typeof window.Pivot?.legacy?.renderMarkdown === 'function'
+            ? window.Pivot.legacy.renderMarkdown(text)
+            : marked.parse(text);
         PivotSafeHtml.setHtml(content, `
             <div class="attachment-preview-text-wrapper">
+                ${noticeHtml}
                 <div class="attachment-preview-text attachment-preview-markdown markdown-body">${rawHtml}</div>
             </div>
         `);
@@ -251,12 +270,13 @@ async function renderAttachmentTextPreview(content, url, name = '') {
     }
     PivotSafeHtml.setHtml(content, `
         <div class="attachment-preview-text-wrapper">
+            ${noticeHtml}
             <pre class="attachment-preview-text">${escapePreviewHtml(text)}</pre>
         </div>
     `);
 }
 
-async function renderAttachmentPreview(content, url, kind, title = '') {
+async function renderAttachmentPreview(content, url, kind, title = '', options = {}) {
     if (kind === 'image') {
         PivotSafeHtml.setHtml(content, `<img class="attachment-preview-image" src="${escapePreviewHtml(url)}" alt="Attachment preview">`);
         return;
@@ -266,11 +286,11 @@ async function renderAttachmentPreview(content, url, kind, title = '') {
         return;
     }
     if (['word', 'excel', 'slide'].includes(kind)) {
-        await renderOfficeOrDocPreview(content, url);
+        await renderOfficeOrDocPreview(content, url, options);
         return;
     }
     if (kind === 'text') {
-        await renderAttachmentTextPreview(content, url, title);
+        await renderAttachmentTextPreview(content, url, title, options);
         return;
     }
     PivotSafeHtml.setHtml(content, `
@@ -285,23 +305,41 @@ const openAttachmentPreview = async function(url, title = '', mimeType = '') {
     const modal = document.getElementById('attachment-preview-modal');
     const content = document.getElementById('attachment-preview-content');
     if (!modal || !content || !url) return;
+    if (activeAttachmentOfficeEditor) {
+        try { activeAttachmentOfficeEditor.destroyEditor?.(); } catch (_) {}
+        activeAttachmentOfficeEditor = null;
+    }
+    if (attachmentPreviewAbortController) {
+        try { attachmentPreviewAbortController.abort(); } catch (_) {}
+    }
+    const controller = typeof AbortController === 'function' ? new AbortController() : null;
+    attachmentPreviewAbortController = controller;
+    const seq = ++attachmentPreviewSeq;
     const kind = guessAttachmentKind(url, mimeType, title);
     setAttachmentPreviewMeta(modal, title, url, kind, mimeType);
     modal.classList.remove('hidden');
     renderAttachmentPreviewLoading(content);
     try {
-        await renderAttachmentPreview(content, url, kind, title);
+        await renderAttachmentPreview(content, url, kind, title, { seq, signal: controller?.signal });
     } catch (e) {
+        if (seq !== attachmentPreviewSeq || e?.name === 'AbortError') return;
         PivotSafeHtml.setHtml(content, `
             <div class="attachment-preview-empty">
                 <div>预览失败：${escapePreviewHtml(e.message || 'unknown error')}</div>
                 <div><a href="${escapePreviewHtml(url)}" target="_blank" rel="noopener noreferrer">在新标签页打开</a></div>
             </div>
         `);
+    } finally {
+        if (attachmentPreviewAbortController === controller) attachmentPreviewAbortController = null;
     }
 };
 
 const closeAttachmentPreview = function() {
+    attachmentPreviewSeq += 1;
+    if (attachmentPreviewAbortController) {
+        try { attachmentPreviewAbortController.abort(); } catch (_) {}
+        attachmentPreviewAbortController = null;
+    }
     if (activeAttachmentOfficeEditor) {
         try { activeAttachmentOfficeEditor.destroyEditor?.(); } catch (_) {}
         activeAttachmentOfficeEditor = null;
@@ -334,6 +372,11 @@ function bindAttachmentPreviewEvents() {
     });
     document.getElementById('attachment-preview-modal')?.addEventListener('click', (event) => {
         if (event.target.id === 'attachment-preview-modal') closeAttachmentPreview();
+    });
+    document.addEventListener('keydown', (event) => {
+        if (event.key !== 'Escape') return;
+        const modal = document.getElementById('attachment-preview-modal');
+        if (modal && !modal.classList.contains('hidden')) closeAttachmentPreview();
     });
 }
 

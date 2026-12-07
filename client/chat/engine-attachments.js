@@ -95,13 +95,21 @@ function createUploadedVisionAttachmentRecord(item, sessionId, fallbackSessionId
     };
 }
 
-async function uploadChatFile(file, uploadSessionId, password = '', onProgress = null, relativePath = '') {
+async function uploadChatFile(file, uploadSessionId, password = '', onProgress = null, relativePath = '', signal = null) {
     const fd = new FormData();
     fd.append('file', file);
     if (password) fd.append('password', password);
     if (relativePath) fd.append('relativePath', relativePath);
     return new Promise((resolve, reject) => {
+        if (signal?.aborted) {
+            const abortErr = new Error('上传已取消');
+            abortErr.name = 'AbortError';
+            return reject(abortErr);
+        }
         const xhr = new XMLHttpRequest();
+        const onAbort = () => { try { xhr.abort(); } catch (_) {} };
+        signal?.addEventListener?.('abort', onAbort, { once: true });
+        const cleanup = () => signal?.removeEventListener?.('abort', onAbort);
         xhr.open('POST', `${API_BASE}/upload?sessionId=${encodeURIComponent(uploadSessionId)}`);
         Object.entries(authHeaders()).forEach(([key, value]) => xhr.setRequestHeader(key, value));
         xhr.upload.onprogress = (event) => {
@@ -110,6 +118,7 @@ async function uploadChatFile(file, uploadSessionId, password = '', onProgress =
             }
         };
         xhr.onload = () => {
+            cleanup();
             let data = {};
             try {
                 data = JSON.parse(xhr.responseText || '{}');
@@ -124,16 +133,22 @@ async function uploadChatFile(file, uploadSessionId, password = '', onProgress =
             err.data = data;
             reject(err);
         };
-        xhr.onerror = () => reject(new Error('上传连接失败'));
+        xhr.onabort = () => {
+            cleanup();
+            const abortErr = new Error('上传已取消');
+            abortErr.name = 'AbortError';
+            reject(abortErr);
+        };
+        xhr.onerror = () => { cleanup(); reject(new Error('上传连接失败')); };
         xhr.send(fd);
     });
 }
 
-async function uploadPendingAttachmentItem(item, uploadSessionId) {
+async function uploadPendingAttachmentItem(item, uploadSessionId, signal = null) {
     const uploadOnce = async (password = '') => {
         const progress = createUploadProgress(item.name);
         try {
-            return await uploadChatFile(item.file, uploadSessionId, password, percent => progress.update(percent), item.relativePath || '');
+            return await uploadChatFile(item.file, uploadSessionId, password, percent => progress.update(percent), item.relativePath || '', signal);
         } finally {
             progress.close();
         }
@@ -167,7 +182,7 @@ async function uploadPendingAttachmentItem(item, uploadSessionId) {
     return { uploadedItem, extraItems };
 }
 
-async function preparePendingAttachmentsForSend(uploadSessionId) {
+async function preparePendingAttachmentsForSend(uploadSessionId, { signal = null } = {}) {
     const sessionId = String(uploadSessionId || '').trim();
     if (!sessionId) throw new Error('缺少会话 ID，请先创建或选择会话');
 
@@ -176,14 +191,36 @@ async function preparePendingAttachmentsForSend(uploadSessionId) {
     let skippedCount = 0;
 
     for (let index = 0; index < pendingAttachments.length; index += 1) {
+        if (signal?.aborted) return { aborted: true, uploadedCount, skippedCount };
         if (String(currentSessionId || '') !== sessionId) {
             throw new Error('会话已切换，附件无法继续发送');
         }
         const item = pendingAttachments[index];
         if (!item || item.kind === 'uploaded' || !item.file) continue;
 
-        const result = await uploadPendingAttachmentItem(item, sessionId);
-        if (result.aborted) return { aborted: true, uploadedCount, skippedCount };
+        item.status = 'uploading';
+        item.errorMessage = '';
+        renderAttachmentPreviews();
+
+        let result;
+        try {
+            result = await uploadPendingAttachmentItem(item, sessionId, signal);
+        } catch (err) {
+            if (err?.name === 'AbortError' || signal?.aborted) {
+                item.status = 'local';
+                renderAttachmentPreviews();
+                return { aborted: true, uploadedCount, skippedCount };
+            }
+            item.status = 'error';
+            item.errorMessage = err?.message || '上传失败';
+            renderAttachmentPreviews();
+            throw new Error(`附件「${item.name || '未命名文件'}」上传失败：${err?.message || '请稍后重试'}`);
+        }
+        if (result.aborted) {
+            item.status = 'local';
+            renderAttachmentPreviews();
+            return { aborted: true, uploadedCount, skippedCount };
+        }
 
         revokeAttachmentPreview(item);
         pendingAttachments[index] = result.uploadedItem;
@@ -432,10 +469,30 @@ chatInputWrapper?.addEventListener('drop', async event => {
     }
 });
 document.getElementById('user-input')?.addEventListener('paste', async event => {
-    const files = Array.from(event.clipboardData?.files || []);
-    if (!files.length) return;
+    const rawFiles = Array.from(event.clipboardData?.files || []);
+    if (!rawFiles.length && event.clipboardData?.items) {
+        for (const item of Array.from(event.clipboardData.items)) {
+            if (item.kind === 'file') {
+                const file = item.getAsFile?.();
+                if (file) rawFiles.push(file);
+            }
+        }
+    }
+    if (!rawFiles.length) return;
+    const normalizedFiles = rawFiles.map((file, idx) => {
+        const mime = String(file.type || '').toLowerCase();
+        if (mime.startsWith('image/') && !/\.(png|jpe?g|gif|webp|bmp|avif)$/i.test(String(file.name || ''))) {
+            const ext = mime.includes('jpeg') ? 'jpg' : (mime.split('/')[1]?.replace(/[^a-z0-9]/g, '') || 'png');
+            try {
+                return new File([file], `粘贴图片_${Date.now()}_${idx + 1}.${ext}`, { type: file.type, lastModified: file.lastModified });
+            } catch (_) {
+                return file;
+            }
+        }
+        return file;
+    });
     event.preventDefault();
-    await queueChatAttachmentFiles(files, { emptyMessage: '剪贴板中没有支持的文件' });
+    await queueChatAttachmentFiles(normalizedFiles, { emptyMessage: '剪贴板中没有支持的文件' });
 });
 
 function removeAttachment(index) {
@@ -443,6 +500,48 @@ function removeAttachment(index) {
     pendingAttachments.splice(index, 1);
     syncPendingAttachmentsGlobal();
     renderAttachmentPreviews();
+}
+
+async function retryPendingAttachment(index) {
+    const item = pendingAttachments[index];
+    if (!item || item.kind === 'uploaded' || !item.file || item.status === 'uploading') return false;
+    let targetSessionId = String(currentSessionId || '').trim();
+    if (!targetSessionId) {
+        const created = await window.Pivot?.moduleApi?.('chat.sessions')?.createSession?.('新对话');
+        if (!created?.id) {
+            showToast('无法创建会话以重试上传', 'error');
+            return false;
+        }
+        currentSessionId = created.id;
+        targetSessionId = String(created.id);
+        window.Pivot.legacy.persistActiveChatSession?.(targetSessionId);
+        window.Pivot.legacy.loadSessions?.();
+    }
+    item.status = 'uploading';
+    item.errorMessage = '';
+    renderAttachmentPreviews();
+    try {
+        const result = await uploadPendingAttachmentItem(item, targetSessionId);
+        if (result.aborted) {
+            item.status = 'local';
+            renderAttachmentPreviews();
+            return false;
+        }
+        const currentIdx = pendingAttachments.indexOf(item);
+        if (currentIdx === -1) return false;
+        revokeAttachmentPreview(item);
+        pendingAttachments[currentIdx] = result.uploadedItem;
+        syncPendingAttachmentsGlobal();
+        renderAttachmentPreviews();
+        showToast(`附件「${item.name}」已重新上传`, 'success');
+        return true;
+    } catch (err) {
+        item.status = 'error';
+        item.errorMessage = err?.message || '上传失败';
+        renderAttachmentPreviews();
+        showToast(`附件「${item.name}」重试失败：${item.errorMessage}`, 'error');
+        return false;
+    }
 }
 
 window.Pivot.exposeModule('chat.attachments', {
@@ -455,6 +554,7 @@ window.Pivot.exposeModule('chat.attachments', {
     queueChatAttachmentFiles,
     preparePendingAttachmentsForSend,
     removeAttachment,
+    retryPendingAttachment,
     setMaxPendingAttachments,
     syncPendingAttachmentsGlobal
 }, {

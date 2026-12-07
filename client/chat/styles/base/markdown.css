@@ -402,16 +402,16 @@
     margin: 12px 0; 
 }
 
-/* 核心代码块容器 (marked 渲染器生成) */
+/* 核心代码块容器 (marked 渲染器生成，统一浅色语义卡片风格) */
 .code-block {
-    margin: 16px 0;
+    margin: 14px 0;
     width: 100%;
     max-width: 100%;
-    border-radius: 8px;
+    border-radius: var(--radius-md);
     overflow: hidden;
-    background: #0b1220;
-    border: 1px solid rgba(100, 116, 139, 0.32);
-    box-shadow: 0 10px 30px rgba(15, 23, 42, 0.12);
+    background: var(--surface);
+    border: 1px solid var(--border);
+    box-shadow: var(--shadow-sm);
     font-style: normal;
 }
 .code-block .code-toolbar {
@@ -422,8 +422,8 @@
     gap: 6px 12px;
     min-height: 38px;
     padding: 6px 12px;
-    background: #1e293b;
-    border-bottom: 1px solid rgba(148, 163, 184, 0.15);
+    background: var(--bg-side);
+    border-bottom: 1px solid var(--border);
 }
 .code-toolbar-actions {
     display: inline-flex;
@@ -435,8 +435,8 @@
     max-width: 100%;
 }
 .code-language {
-    color: #94a3b8;
-    font-size: 0.7rem;
+    color: var(--text-muted);
+    font-size: 0.72rem;
     font-weight: 700;
     text-transform: uppercase;
     display: flex;
@@ -451,9 +451,8 @@
     width: 6px;
     height: 6px;
     flex: 0 0 6px;
-    background: #10b981;
+    background: var(--primary);
     border-radius: 50%;
-    box-shadow: 0 0 8px #10b981;
 }
 .code-copy-btn,
 .code-download-btn,
@@ -462,16 +461,16 @@
     display: inline-flex;
     align-items: center;
     gap: 4px;
-    height: 24px;
-    padding: 0 8px;
-    background: rgba(255, 255, 255, 0.05);
-    border: 1px solid rgba(255, 255, 255, 0.1);
-    border-radius: 4px;
-    color: #cbd5e1;
-    font-size: 0.7rem;
+    height: 26px;
+    padding: 0 9px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    color: var(--text-main);
+    font-size: 0.73rem;
     font-weight: 600;
     cursor: pointer;
-    transition: 0.2s;
+    transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
     flex: 0 0 auto;
     white-space: nowrap;
 }
@@ -479,23 +478,24 @@
 .code-download-btn:hover,
 .code-toolbar-actions [data-code-view]:hover,
 .code-save-local-btn:hover {
-    background: rgba(255, 255, 255, 0.1);
-    border-color: #10b981;
-    color: #10b981;
+    background: var(--bg-hover);
+    border-color: var(--primary);
+    color: var(--primary);
 }
 .code-toolbar-actions [data-code-view][aria-pressed="true"] {
     color: var(--primary);
     border-color: var(--primary);
+    background: color-mix(in srgb, var(--primary) 10%, var(--surface));
 }
 .code-copy-btn.copied {
-    background: #10b981;
-    color: white;
-    border-color: #10b981;
+    background: var(--primary);
+    color: var(--pwa-update-action-text);
+    border-color: var(--primary);
 }
 .code-block pre {
     margin: 0 !important;
     padding: 14px 16px !important;
-    background: #0b1220 !important;
+    background: color-mix(in srgb, var(--bg-side) 82%, var(--surface)) !important;
     border-radius: 0 !important;
     max-width: 100%;
     max-height: 500px;
@@ -503,15 +503,84 @@
     overscroll-behavior: contain;
     scrollbar-gutter: stable;
 }
-.code-block pre code {
+.code-block pre code,
+.code-block pre code.hljs {
     display: block;
     min-width: max-content;
+    padding: 0;
     white-space: pre;
     font-family: "Fira Code", Consolas, monospace;
     font-size: 0.82rem;
-    line-height: 1.6;
-    color: #e2e8f0;
+    line-height: 1.62;
+    background: transparent !important;
+    color: var(--text-main);
     font-style: normal;
+}
+/* 浅色代码块语法高亮语义色板（覆盖默认 github-dark 配色，确保高对比度清晰可读） */
+.code-block .hljs-comment,
+.code-block .hljs-code,
+.code-block .hljs-formula {
+    color: var(--text-muted);
+    font-style: italic;
+}
+.code-block .hljs-doctag,
+.code-block .hljs-keyword,
+.code-block .hljs-meta .hljs-keyword,
+.code-block .hljs-template-tag,
+.code-block .hljs-template-variable,
+.code-block .hljs-type,
+.code-block .hljs-variable.language_ {
+    color: color-mix(in srgb, var(--danger) 76%, var(--text-main));
+    font-weight: 600;
+}
+.code-block .hljs-title,
+.code-block .hljs-title.class_,
+.code-block .hljs-title.class_.inherited__,
+.code-block .hljs-title.function_,
+.code-block .hljs-section {
+    color: color-mix(in srgb, var(--primary-hover) 52%, var(--text-main));
+    font-weight: 600;
+}
+.code-block .hljs-meta .hljs-string,
+.code-block .hljs-regexp,
+.code-block .hljs-string {
+    color: color-mix(in srgb, var(--primary-hover) 84%, var(--text-main));
+}
+.code-block .hljs-attr,
+.code-block .hljs-attribute,
+.code-block .hljs-literal,
+.code-block .hljs-meta,
+.code-block .hljs-number,
+.code-block .hljs-operator,
+.code-block .hljs-selector-attr,
+.code-block .hljs-selector-class,
+.code-block .hljs-selector-id,
+.code-block .hljs-variable {
+    color: color-mix(in srgb, var(--warning) 48%, var(--text-main));
+}
+.code-block .hljs-built_in,
+.code-block .hljs-symbol,
+.code-block .hljs-bullet {
+    color: color-mix(in srgb, var(--warning) 62%, var(--text-main));
+}
+.code-block .hljs-name,
+.code-block .hljs-quote,
+.code-block .hljs-selector-pseudo,
+.code-block .hljs-selector-tag {
+    color: var(--primary-hover);
+}
+.code-block .hljs-subst,
+.code-block .hljs-emphasis,
+.code-block .hljs-strong {
+    color: var(--text-main);
+}
+.code-block .hljs-addition {
+    color: var(--primary-hover);
+    background-color: color-mix(in srgb, var(--success) 14%, var(--surface));
+}
+.code-block .hljs-deletion {
+    color: var(--danger);
+    background-color: color-mix(in srgb, var(--danger) 12%, var(--surface));
 }
 .code-block-wrap pre {
     overflow-x: hidden;
@@ -831,16 +900,27 @@
 .thought-block .thought-content p:first-child { margin-top: 0; }
 .thought-block .thought-content p:last-child { margin-bottom: 0; }
 
-/* 窄屏和触屏无法可靠悬浮，消息操作应在气泡内可见且可点击。 */
-@media (max-width: 720px), (hover: none) {
+/* 窄桌面（含侧栏展开态）和触屏下消息操作栏移入气泡底部流，防止右侧溢出或无法点击。 */
+@media (max-width: 1180px), (hover: none) {
     .message.assistant .message-actions,
     .message.user .message-actions {
         position: static;
         margin: 8px 0 0;
         flex-wrap: wrap;
         justify-content: flex-end;
+        opacity: 0.78;
+        transform: none;
+    }
+    .message-content:hover .message-actions,
+    .message-content:focus-within .message-actions {
         opacity: 1;
         transform: none;
+    }
+}
+@media (max-width: 720px), (hover: none) {
+    .message.assistant .message-actions,
+    .message.user .message-actions {
+        opacity: 1;
     }
 }
 
@@ -858,6 +938,30 @@
     .thought-block .thought-summary::after {
         transition: none;
     }
+}
+.message-content .table-wrapper {
+    position: relative;
+}
+.message-content .table-toolbar {
+    display: flex;
+    justify-content: flex-end;
+    padding: 4px 6px 2px;
+    background: var(--bg-side);
+    border-bottom: 1px solid var(--border);
+}
+.message-content .table-copy-btn {
+    opacity: 0.85;
+}
+.message-content .table-copy-btn:hover {
+    opacity: 1;
+}
+.chat-error-actions {
+    margin-top: 8px;
+    display: flex;
+    gap: 8px;
+}
+.preview-retry-btn {
+    margin-top: 4px;
 }
 .message.assistant .message-content:has(.code-preview-block) {
     width: min(96%, 1160px);

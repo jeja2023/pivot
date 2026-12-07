@@ -355,6 +355,7 @@ function createSessionsRouter({
         if (Number.isSafeInteger(requestedLimit) && requestedLimit > 0) {
             const pageResult = await sessionsRepository.listMessagePage(req.params.id, req.user.id, {
                 beforeId: req.query.beforeMessageId,
+                aroundMessageId: req.query.aroundMessageId,
                 limit: requestedLimit
             });
             const messages = await appendAttachmentTokens(pageResult.messages, req.user.id, req.params.id);
@@ -490,7 +491,10 @@ function createSessionsRouter({
                 now
             ]);
 
+            const hasSummary = copiedMessages.some(message => Number(message.is_summary) === 1 && !Number(message.context_archived));
             for (const message of copiedMessages) {
+                const keepArchived = hasSummary ? (message.context_archived || 0) : 0;
+                const keepCompressedAt = hasSummary ? (message.compressed_at || null) : null;
                 await trx.execute(`
                     INSERT INTO messages (
                         session_id, user_id, role, content, token_count, context_token_count, is_summary, context_archived,
@@ -504,14 +508,20 @@ function createSessionsRouter({
                     message.token_count || 0,
                     message.context_token_count,
                     message.is_summary || 0,
-                    message.context_archived || 0,
-                    message.compressed_at || null,
+                    keepArchived,
+                    keepCompressedAt,
                     message.model_id || null,
                     message.created_at || now,
                     message.route_metadata || '{}',
                     message.agent_run_id || null
                 ]);
             }
+            await sessionsRepository.cloneSessionAttachmentsForFork(trx, {
+                sourceSessionId: source.id,
+                targetSessionId: newSessionId,
+                userId: req.user.id,
+                now
+            });
         });
 
         const forkedSession = await sessionsRepository.getSessionById(newSessionId, req.user.id);
@@ -522,7 +532,8 @@ function createSessionsRouter({
     router.get('/sessions/:id/export', authMiddleware, asyncHandler(async (req, res) => {
         const session = await sessionsRepository.getSessionById(req.params.id, req.user.id);
         if (!session) return res.status(404).json({ error: '会话不存在' });
-        const messages = await sessionsRepository.listMessages(req.params.id, req.user.id);
+        const rawMessages = await sessionsRepository.listMessages(req.params.id, req.user.id);
+        const messages = await appendAttachmentTokens(rawMessages, req.user.id, req.params.id);
 
         let content = `# ${session.title}\n\n`;
         content += `> 导出时间: ${getBeijingTimestamp()}\n\n`;
@@ -541,7 +552,8 @@ function createSessionsRouter({
     router.get('/sessions/:id/print', authMiddleware, asyncHandler(async (req, res) => {
         const session = await sessionsRepository.getSessionById(req.params.id, req.user.id);
         if (!session) return res.status(404).json({ error: '会话不存在' });
-        const messages = await sessionsRepository.listMessages(req.params.id, req.user.id);
+        const rawMessages = await sessionsRepository.listMessages(req.params.id, req.user.id);
+        const messages = await appendAttachmentTokens(rawMessages, req.user.id, req.params.id);
 
         const escapeHtml = (value) => String(value ?? '')
             .replace(/&/g, '&amp;')
@@ -643,11 +655,11 @@ function createSessionsRouter({
   <script src="/common/vendor/purify.min.js" nonce="${nonce}"></script>
   <script nonce="${nonce}">
     (function () {
-      // 移除 AI 思考过程标签（<thought>…</thought> / <thinking>…</thinking>），导出版默认不保留
+      // 移除 AI 思考过程标签（<thought>/<thinking>/<think> 及其未闭合片段），导出版默认不保留
       function stripThoughtBlocks(text) {
         return String(text || '')
-          .replace(/<thought>[\\s\\S]*?<\\/thought>/gi, '')
-          .replace(/<thinking>[\\s\\S]*?<\\/thinking>/gi, '')
+          .replace(/<(thought|thinking|think)\\b[^>]*>[\\s\\S]*?<\\/\\1>/gi, '')
+          .replace(/<(thought|thinking|think)\\b[^>]*>[\\s\\S]*$/gi, '')
           .replace(/^[ \\t]*\\n/gm, '');
       }
       function safeMarkdownToHtml(text) {
@@ -804,19 +816,24 @@ function createSessionsRouter({
 
     router.delete('/messages/:id', authMiddleware, asyncHandler(async (req, res) => {
         const { id } = req.params;
+        const cascadeAfter = req.query.cascadeAfter === '1' || req.query.cascadeAfter === 'true';
         let msgDeleted = 0;
+        let deletedIds = [];
         await transaction(async trx => {
-            const source = await trx.queryOne('SELECT id FROM messages WHERE id = ? AND user_id = ? AND deleted_at IS NULL FOR UPDATE', [id, req.user.id]);
-            if (!source) return;
-            await revokeMemoriesForSourceMessages(req.user.id, [source.id], { reason: 'source_message_deleted' }, { executor: trx });
-            await cancelMemoryExtractionJobs(req.user.id, { messageIds: [source.id], reason: 'SOURCE_MESSAGE_DELETED' }, { execute: trx.execute });
-            msgDeleted = await trx.execute(
-                'UPDATE messages SET deleted_at = ?, deleted_by_user = 1 WHERE id = ? AND user_id = ? AND deleted_at IS NULL',
-                [getBeijingTimestamp(), id, req.user.id]
-            );
+            const result = await sessionsRepository.softDeleteMessageTurn(trx, {
+                messageId: id,
+                userId: req.user.id,
+                cascadeAfter,
+                now: getBeijingTimestamp()
+            });
+            deletedIds = result.deletedIds;
+            msgDeleted = result.changes;
+            if (!deletedIds.length) return;
+            await revokeMemoriesForSourceMessages(req.user.id, deletedIds, { reason: 'source_message_deleted' }, { executor: trx });
+            await cancelMemoryExtractionJobs(req.user.id, { messageIds: deletedIds, reason: 'SOURCE_MESSAGE_DELETED' }, { execute: trx.execute });
         });
-        if (msgDeleted > 0) logAction(req, '删除消息', `消息ID: ${id}`);
-        res.json({ success: msgDeleted > 0 });
+        if (msgDeleted > 0) logAction(req, cascadeAfter ? '编辑重发截断消息' : '删除消息', `消息ID: ${id}${cascadeAfter ? ` (共 ${deletedIds.length} 条)` : ''}`);
+        res.json({ success: msgDeleted > 0, deletedIds });
     }));
 
     router.delete('/sessions/:id', authMiddleware, asyncHandler(async (req, res) => {

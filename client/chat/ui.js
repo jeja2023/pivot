@@ -75,7 +75,22 @@ const describeSelectorModel = (model, simple = false) => {
     return parts.join(' | ');
 };
 
+let _lastContextUsageMeta = null;
+
+function resolveSelectedModelContextWindow() {
+    const selectedId = document.getElementById('model-selector')?.value;
+    const models = window.Pivot?.legacy?._cachedModels || [];
+    const model = models.find(m => String(m.id) === String(selectedId));
+    if (!model) return 0;
+    const maxInput = Number(model.max_input_tokens || 0);
+    const contextWindow = Number(model.context_window_tokens || 0);
+    if (Number.isFinite(maxInput) && maxInput > 0) return maxInput;
+    if (Number.isFinite(contextWindow) && contextWindow > 0) return contextWindow;
+    return 0;
+}
+
 function updateContextUsage(meta = null) {
+    _lastContextUsageMeta = meta ? { ...meta } : null;
     const pill = document.getElementById('context-usage-pill');
     const ring = document.getElementById('context-usage-ring');
     if (!pill || !ring) return;
@@ -91,11 +106,22 @@ function updateContextUsage(meta = null) {
         return;
     }
 
-    const percent = Math.min(100, Math.max(0, Number(meta.percent || 0)));
+    const activeTokens = Math.max(0, Number(meta.activeTokens || 0));
+    const baseThreshold = Math.max(0, Number(meta.threshold || 0));
+    const modelWindow = resolveSelectedModelContextWindow();
+    const effectiveThreshold = modelWindow > 0 && (baseThreshold <= 0 || modelWindow < baseThreshold)
+        ? modelWindow
+        : baseThreshold;
+    const percent = effectiveThreshold > 0
+        ? Math.min(100, Math.max(0, Math.round((activeTokens / effectiveThreshold) * 100)))
+        : Math.min(100, Math.max(0, Number(meta.percent || 0)));
     const archived = Number(meta.archivedCount || 0);
     const summaryCount = Number(meta.summaryCount || 0);
-    const active = Number(meta.activeTokens || 0).toLocaleString();
-    const limit = Number(meta.threshold || 0).toLocaleString();
+    const active = activeTokens.toLocaleString();
+    const limit = effectiveThreshold.toLocaleString();
+    const status = effectiveThreshold > 0
+        ? (percent >= 90 ? 'critical' : (percent >= 75 ? 'warn' : 'ok'))
+        : String(meta.status || 'ok');
 
     ring.style.setProperty('--progress', percent);
     const tooltipParts = [`上下文用量: ${percent}% (已用 ${active}, 阈值 ${limit})`];
@@ -109,8 +135,8 @@ function updateContextUsage(meta = null) {
     pill.removeAttribute('title');
     pill.setAttribute('aria-label', tooltipText);
 
-    if (meta.status === 'critical') pill.classList.add('is-critical');
-    else if (meta.status === 'warn') pill.classList.add('is-warn');
+    if (status === 'critical') pill.classList.add('is-critical');
+    else if (status === 'warn') pill.classList.add('is-warn');
 };
 
 async function compactCurrentSessionContext() {
@@ -313,11 +339,16 @@ function selectDropdownModel(id, shouldClose = true) {
     if (shouldClose) {
         setModelDropdownOpen(false);
     }
+    if (_lastContextUsageMeta) {
+        updateContextUsage(_lastContextUsageMeta);
+    }
     hiddenInput.dispatchEvent(new Event('change'));
 };
 
 // --- 初始化 ---
 document.addEventListener('DOMContentLoaded', () => {
+    // 清理早期版本遗留的幽灵开关，避免已移除 DOM 的旧本地配置静默影响 RAG。
+    try { localStorage.removeItem('pivot_chat_rag_enabled'); } catch (_) {}
     renderCopyright();
     if (window.Pivot.legacy.showAuth) window.Pivot.legacy.showAuth();
     
@@ -400,17 +431,23 @@ window.Pivot.exposeModule('chat.ui', {
     updateContextUsage: 'updateContextUsage'
 });
 
-// 使用事件委托，监听聊天区域内所有的图片点击
+// 使用事件委托，监听聊天区域内所有的图片点击（排除自带全屏查看器的 Mermaid/SVG 图形卡片）
 document.addEventListener('DOMContentLoaded', () => {
     const msgContainer = document.getElementById('message-container');
     if (msgContainer) {
         msgContainer.addEventListener('click', (e) => {
-            if (e.target.tagName === 'IMG') {
-                const viewer = document.getElementById('image-viewer-modal');
-                const viewerImg = document.getElementById('viewer-img');
-                viewerImg.src = e.target.src; // 获取被点击图片的真实地址
-                viewer.classList.remove('hidden');
-            }
+            if (e.target.tagName !== 'IMG') return;
+            if (e.target.closest('[data-mermaid-card]')) return;
+            const viewer = document.getElementById('image-viewer-modal');
+            const viewerImg = document.getElementById('viewer-img');
+            if (!viewer || !viewerImg) return;
+            viewerImg.src = e.target.src; // 获取被点击图片的真实地址
+            viewer.classList.remove('hidden');
         });
     }
+    document.addEventListener('keydown', (e) => {
+        if (e.key !== 'Escape') return;
+        const viewer = document.getElementById('image-viewer-modal');
+        if (viewer && !viewer.classList.contains('hidden')) closeImageViewer();
+    });
 });

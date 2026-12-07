@@ -1,5 +1,4 @@
 'use strict';
-const { estimateTokens } = require('../llm');
 const { ConcurrencySemaphore } = require('./concurrency');
 const reservations = new Map();
 const admissions = new Map();
@@ -40,7 +39,12 @@ async function ensureModelQuota(user, model, messages, maxOutputTokens, { signal
             used = await require('./models').getModelDailyUsageAsync(user.id, model.id);
             signal?.throwIfAborted();
         } while (revision !== admission.settlementRevision);
-        const inputTokens = Number.isFinite(inputEstimate) && inputEstimate >= 0 ? inputEstimate : estimateTokens(JSON.stringify(messages));
+        const hasMultimodalPayload = Array.isArray(messages) && messages.some(msg => Array.isArray(msg?.content));
+        const inputTokens = Number.isFinite(inputEstimate) && inputEstimate >= 0
+            ? inputEstimate
+            : (hasMultimodalPayload
+                ? require('./context-budget').estimateMessagesTokens(messages)
+                : require('../llm').estimateTokens(JSON.stringify(messages || [])));
         const estimated = inputTokens + Math.max(1, Number(maxOutputTokens) || 1200);
         if (used + getInflightQuota(user.id, model.id) + estimated > limit) {
             throw Object.assign(new Error('模型今日额度不足以继续调用，请提高额度或切换模型。'), { status: 429, statusCode: 429, code: 'INSUFFICIENT_QUOTA' });

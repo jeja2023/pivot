@@ -33,49 +33,10 @@ function normalizeAttachmentSnapshot(items = []) {
     }).filter(Boolean);
 }
 
-function getAttachmentFormatBadge(filename = '', mimeType = '') {
-    const rawName = String(filename || '').split('?')[0].split('#')[0];
-    const ext = rawName.includes('.') ? rawName.split('.').pop().toLowerCase() : '';
-    const mime = String(mimeType || '').toLowerCase();
-
-    if (/^(png|jpe?g|gif|webp|bmp|avif|svg)$/.test(ext) || mime.startsWith('image/')) {
-        return { text: ext ? ext.toUpperCase() : 'IMG', type: 'image' };
-    }
-    if (/^(docx?|dotx?)$/.test(ext) || mime.includes('word') || mime === 'application/msword') {
-        return { text: ext ? ext.toUpperCase() : 'DOC', type: 'doc' };
-    }
-    if (/^pdf$/.test(ext) || mime === 'application/pdf') {
-        return { text: 'PDF', type: 'pdf' };
-    }
-    if (/^(xlsx?|xls|csv|xlsm|tsv)$/.test(ext) || mime.includes('excel') || mime.includes('spreadsheet')) {
-        return { text: ext ? ext.toUpperCase() : 'XLS', type: 'excel' };
-    }
-    if (/^(pptx?|ppt|potx?)$/.test(ext) || mime.includes('powerpoint') || mime.includes('presentation')) {
-        return { text: ext ? ext.toUpperCase() : 'PPT', type: 'ppt' };
-    }
-    if (/^(txt|text|log|ini|conf)$/.test(ext) || mime.startsWith('text/plain')) {
-        return { text: ext ? ext.toUpperCase() : 'TXT', type: 'text' };
-    }
-    if (/^(md|markdown)$/.test(ext)) {
-        return { text: 'MD', type: 'md' };
-    }
-    if (/^(zip|rar|7z|tar|gz|bz2|xz)$/.test(ext) || mime.includes('zip') || mime.includes('compressed') || mime.includes('archive')) {
-        return { text: ext ? ext.toUpperCase() : 'ZIP', type: 'zip' };
-    }
-    if (/^(js|ts|jsx|tsx|py|java|c|cpp|cs|go|rs|php|rb|swift|kt|sh|bat|cmd|sql|html?|css|json|xml|yaml|yml)$/.test(ext)) {
-        return { text: ext.toUpperCase().slice(0, 4), type: 'code' };
-    }
-    if (ext && ext.length <= 4) {
-        return { text: ext.toUpperCase(), type: 'other' };
-    }
-    return { text: 'FILE', type: 'other' };
-}
-
 function renderMessageAttachmentTiles(attachments = []) {
     if (!Array.isArray(attachments) || attachments.length === 0) return '';
-    const resolveBadge = typeof getAttachmentFormatBadge === 'function'
-        ? getAttachmentFormatBadge
-        : (window.Pivot?.legacy?.getAttachmentFormatBadge || (() => ({ text: 'FILE', type: 'other' })));
+    const resolveBadge = window.Pivot?.legacy?.getAttachmentFormatBadge
+        || (() => ({ text: 'FILE', type: 'other' }));
 
     return `
         <div class="message-attachments-group message-attachments-files" data-attachment-count="${attachments.length}">
@@ -173,7 +134,12 @@ function buildUserMessageHtml(content, stats = null) {
 
 function attachMessageImageLoadPinning(root) {
     root?.querySelectorAll?.('img.message-image').forEach(img => {
-        img.addEventListener('load', () => window.Pivot.legacy.scrollMessagesToBottom?.(), { once: true });
+        img.addEventListener('load', () => {
+            const container = document.getElementById('message-container');
+            if (!container) return;
+            const distanceFromBottom = container.scrollHeight - container.scrollTop - container.clientHeight;
+            if (distanceFromBottom < 120) window.Pivot.legacy.scrollMessagesToBottom?.();
+        }, { once: true });
     });
 }
 
@@ -235,6 +201,7 @@ function appendMessage(role, content, id = null, stats = null, mountOptions = nu
             <div class="message-actions">
                 ${role === 'user' ? messageTimeHtml : ''}
                 <button class="action-btn" data-message-action="copy" title="复制">${ICONS.copy}</button>
+                ${role === 'user' && id ? `<button type="button" class="action-btn btn-secondary" data-message-action="edit" data-message-id="${id}" title="编辑并重新发送">${ICONS.edit}</button>` : ''}
                 ${id ? `<button class="action-btn" data-message-action="fork" data-message-id="${id}" title="从这里分叉">${ICONS.fork}</button>` : ''}
                 ${role === 'assistant' && id ? `<button class="action-btn" data-message-action="regenerate" data-message-id="${id}" title="重新回答"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="1 4 1 10 7 10"/><polyline points="23 20 23 14 17 14"/><path d="M20.49 9A9 9 0 0 0 5.64 5.64L1 10M23 14l-4.64 4.36A9 9 0 0 1 3.51 15"/></svg></button>` : ''}
                 ${id ? `<button class="action-btn" data-message-action="delete" data-message-id="${id}" title="删除">${ICONS.delete}</button>` : ''}
@@ -256,9 +223,14 @@ function appendMessage(role, content, id = null, stats = null, mountOptions = nu
         if (div.querySelector('[data-chat-task-access="denied"]')) return;
         const body = div.querySelector('.text-body');
         if (!body) return;
-        const html = role === 'assistant' ? renderAiMessage(displayContent, false) : buildUserMessageHtml(displayContent, stats);
+        const thoughtState = role === 'assistant' ? rememberThoughtStateBeforeRender(body) : null;
+        if (role === 'assistant') window.Pivot.legacy.teardownPivotCharts?.(body);
+        const html = role === 'assistant'
+            ? renderAiMessage(displayContent, false, thoughtState?.openStates || [])
+            : buildUserMessageHtml(displayContent, stats);
         PivotSafeHtml.setHtml(body, html);
-        attachMessageImageLoadPinning(body);
+        if (thoughtState) restoreThoughtStateAfterRender(body, thoughtState);
+        if (!mountOptions?.disableImagePinning) attachMessageImageLoadPinning(body);
         if (role === 'assistant') window.Pivot.legacy.renderPivotCharts?.(body);
     }).catch(() => {});
     if (!deferRender) {
@@ -312,6 +284,17 @@ function setMessageActionId(messageContent, id) {
     actions.querySelectorAll('[data-message-id]').forEach(button => {
         button.dataset.messageId = String(messageId);
     });
+
+    if (role === 'user' && !actions.querySelector('[data-message-action="edit"]')) {
+        const editButton = document.createElement('button');
+        editButton.className = 'action-btn btn-secondary';
+        editButton.type = 'button';
+        editButton.dataset.messageAction = 'edit';
+        editButton.dataset.messageId = String(messageId);
+        editButton.title = '编辑并重新发送';
+        PivotSafeHtml.setHtml(editButton, ICONS.edit);
+        copyButton.insertAdjacentElement('afterend', editButton);
+    }
 
     if (!actions.querySelector('[data-message-action="fork"]')) {
         const forkButton = document.createElement('button');
@@ -415,7 +398,15 @@ function renderAttachmentPreviews() {
     const maxAttachments = typeof window.Pivot.legacy.getMaxPendingAttachments === 'function'
         ? window.Pivot.legacy.getMaxPendingAttachments()
         : (window.Pivot.legacy.MAX_PENDING_ATTACHMENTS || 5);
-    if (window.Pivot.legacy.pendingAttachments.length > maxAttachments) window.Pivot.legacy.pendingAttachments.splice(maxAttachments);
+    if (window.Pivot.legacy.pendingAttachments.length > maxAttachments) {
+        const overflowed = window.Pivot.legacy.pendingAttachments.splice(maxAttachments);
+        overflowed.forEach(item => {
+            const url = String(item?.previewUrl || '');
+            if (url.startsWith('blob:') && typeof URL?.revokeObjectURL === 'function') {
+                try { URL.revokeObjectURL(url); } catch (_) {}
+            }
+        });
+    }
     if (typeof window.Pivot.legacy.syncPendingAttachmentsGlobal === 'function') window.Pivot.legacy.syncPendingAttachmentsGlobal();
     previewArea.classList.remove('hidden');
     const imageCount = window.Pivot.legacy.pendingAttachments.filter(file => typeof window.Pivot.legacy.isChatImageAttachment === 'function'
@@ -433,13 +424,24 @@ function renderAttachmentPreviews() {
         </button>
     `;
     const imageIcon = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="3"></rect><circle cx="9" cy="9" r="1.5"></circle><path d="M21 16l-5-5-4 4-2-2-5 5"></path></svg>';
+    const resolveBadgeText = (file, isLocal) => {
+        if (file?.status === 'uploading') return '上传中';
+        if (file?.status === 'error') return '上传失败';
+        return isLocal ? '待上传' : '已上传';
+    };
+    const retryButton = (file, index) => {
+        if (file?.status !== 'error') return '';
+        const errorDetail = escapeAttrValue(file.errorMessage || '重试上传');
+        return `<button type="button" class="btn-secondary btn-xs preview-retry-btn" data-retry-attachment="${index}" aria-label="重试上传" title="重试上传：${errorDetail}">重试</button>`;
+    };
     const renderImageCard = (file, index, previewUrl, isLocal) => {
         const name = String(file?.name || '图片');
         const hasPreviewUrl = Boolean(previewUrl);
         const fallbackTitle = hasPreviewUrl ? '正在读取图片' : (isLocal ? '图片待发送' : '图片预览不可用');
         const fallbackDetail = hasPreviewUrl ? '预览加载中' : (isLocal ? '发送时上传' : '可打开原文件');
+        const stateBadge = resolveBadgeText(file, isLocal);
         return `
-            <div class="preview-card image-card preview-card-local" data-image-preview-card data-preview-local="${isLocal ? 'true' : 'false'}" data-preview-state="${hasPreviewUrl ? 'loading' : 'empty'}" title="${escapeAttrValue(name)}">
+            <div class="preview-card image-card preview-card-local${file?.status === 'error' ? ' is-error' : ''}" data-image-preview-card data-preview-local="${isLocal ? 'true' : 'false'}" data-preview-state="${hasPreviewUrl ? 'loading' : 'empty'}" title="${escapeAttrValue(file?.errorMessage || name)}">
                 <div class="preview-image-frame${hasPreviewUrl ? ' is-loading' : ' is-empty'}" data-preview-image-frame>
                     ${hasPreviewUrl ? `<img class="preview-image" data-preview-image data-preview-src="${escapeAttrValue(previewUrl)}" alt="" decoding="async">` : ''}
                     <div class="preview-image-fallback" data-preview-fallback aria-live="polite">
@@ -452,7 +454,8 @@ function renderAttachmentPreviews() {
                 </div>
                 <div class="file-main">
                     <div class="file-name">${escapeCodeHtml(name)}</div>
-                    <span class="preview-state-badge">${isLocal ? '待上传' : '已上传'}</span>
+                    <span class="preview-state-badge">${stateBadge}</span>
+                    ${retryButton(file, index)}
                 </div>
                 ${removeButton(index)}
             </div>
@@ -461,7 +464,8 @@ function renderAttachmentPreviews() {
     const renderFileCard = (file, index, isLocal) => {
         const icon = `<div class="file-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg></div>`;
         const name = String(file?.name || '附件');
-        return `<div class="preview-card file-card preview-card-local">${icon}<div class="file-main"><div class="file-name">${escapeCodeHtml(name)}</div>${isLocal ? '<span class="preview-state-badge">待上传</span>' : ''}</div>${removeButton(index)}</div>`;
+        const stateBadge = resolveBadgeText(file, isLocal);
+        return `<div class="preview-card file-card preview-card-local${file?.status === 'error' ? ' is-error' : ''}" title="${escapeAttrValue(file?.errorMessage || name)}">${icon}<div class="file-main"><div class="file-name">${escapeCodeHtml(name)}</div>${(isLocal || file?.status === 'error' || file?.status === 'uploading') ? `<span class="preview-state-badge">${stateBadge}</span>` : ''}${retryButton(file, index)}</div>${removeButton(index)}</div>`;
     };
 
     PivotSafeHtml.setHtml(previewArea, window.Pivot.legacy.pendingAttachments.map((file, index) => {
@@ -510,6 +514,7 @@ document.addEventListener('click', (event) => {
         const action = messageButton.dataset.messageAction;
         const messageId = Number.parseInt(messageButton.dataset.messageId || '', 10);
         if (action === 'copy') window.Pivot.legacy.copyMsg(messageButton);
+        if (action === 'edit' && Number.isSafeInteger(messageId)) window.Pivot.moduleApi('chat.messageEdit')?.startEdit?.(messageId, messageButton);
         if (action === 'fork' && Number.isSafeInteger(messageId)) window.Pivot.legacy.forkSessionFromMessage?.(messageId);
         if (action === 'regenerate' && Number.isSafeInteger(messageId)) window.Pivot.legacy.regenerateMsg(messageId);
         if (action === 'delete' && Number.isSafeInteger(messageId)) window.Pivot.legacy.deleteMsg(messageId, messageButton);
@@ -520,6 +525,13 @@ document.addEventListener('click', (event) => {
     if (removeButton) {
         const index = Number.parseInt(removeButton.dataset.removeAttachment || '', 10);
         if (Number.isSafeInteger(index)) window.Pivot.legacy.removeAttachment(index);
+        return;
+    }
+
+    const retryButton = event.target.closest('[data-retry-attachment]');
+    if (retryButton) {
+        const index = Number.parseInt(retryButton.dataset.retryAttachment || '', 10);
+        if (Number.isSafeInteger(index)) window.Pivot.moduleApi('chat.attachments')?.retryPendingAttachment?.(index);
     }
 });
 
@@ -546,17 +558,27 @@ function restoreThoughtScrollStates(root, states = []) {
 function bindThoughtStateTracking(root) {
     if (!root || root.dataset.thoughtTrackingBound === '1') return;
     root.dataset.thoughtTrackingBound = '1'; root._thoughtOpenStates = []; root._thoughtScrollStates = [];
-    root.addEventListener('click', (event) => {
-        const summary = event.target.closest('.thought-summary'); if (!summary) return;
-        const block = summary.closest('.thought-block'); if (!block) return;
+    const toggleThoughtBlock = (summary) => {
+        const block = summary?.closest('.thought-block'); if (!block) return;
         const blocks = Array.from(root.querySelectorAll('.thought-block'));
         const index = blocks.indexOf(block);
         if (index >= 0) {
             const willBeOpen = !block.classList.contains('is-open');
             block.classList.toggle('is-open', willBeOpen);
+            summary.setAttribute('aria-expanded', String(willBeOpen));
             root._thoughtOpenStates[index] = willBeOpen;
             root._thoughtScrollStates = getThoughtScrollStates(root);
         }
+    };
+    root.addEventListener('click', (event) => {
+        const summary = event.target.closest('.thought-summary'); if (!summary) return;
+        toggleThoughtBlock(summary);
+    }, true);
+    root.addEventListener('keydown', (event) => {
+        if (event.key !== 'Enter' && event.key !== ' ') return;
+        const summary = event.target.closest?.('.thought-summary'); if (!summary) return;
+        event.preventDefault();
+        toggleThoughtBlock(summary);
     }, true);
     root.addEventListener('scroll', (event) => {
         if (!event.target.closest?.('.thought-content-inner')) return;
@@ -577,8 +599,92 @@ function restoreThoughtStateAfterRender(root, state) {
     restoreThoughtScrollStates(root, root._thoughtScrollStates);
 }
 
-// --- 代码块复制功能实现 ---
+// 表格快捷复制（TSV 格式，可直接粘贴到 Excel/Word）
+async function copyPlainTextToClipboard(text) {
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        try {
+            await navigator.clipboard.writeText(text);
+            return true;
+        } catch (_) {}
+    }
+    const textArea = document.createElement('textarea');
+    textArea.value = text;
+    textArea.setAttribute('readonly', '');
+    textArea.className = 'sr-only';
+    const selection = document.getSelection();
+    const originalRange = selection && selection.rangeCount > 0 ? selection.getRangeAt(0) : null;
+    document.body.appendChild(textArea);
+    textArea.focus();
+    textArea.select();
+    textArea.setSelectionRange(0, textArea.value.length);
+    const success = document.execCommand('copy');
+    document.body.removeChild(textArea);
+    if (originalRange && selection) {
+        selection.removeAllRanges();
+        selection.addRange(originalRange);
+    }
+    return Boolean(success);
+}
+
+// 划词复制 KaTeX 渲染公式时提取原始 LaTeX annotation，避免粘贴出重复乱码。
+if (typeof document !== 'undefined') {
+    document.addEventListener('copy', (event) => {
+        const selection = window.getSelection?.();
+        if (!selection || selection.isCollapsed || selection.rangeCount === 0) return;
+        const container = document.getElementById('message-container');
+        if (!container || !container.contains(selection.anchorNode)) return;
+        const range = selection.getRangeAt(0);
+        const fragment = range.cloneContents();
+        const katexNodes = fragment.querySelectorAll?.('.katex');
+        if (!katexNodes || katexNodes.length === 0) return;
+        katexNodes.forEach(node => {
+            const annotation = node.querySelector('annotation[encoding="application/x-tex"]');
+            if (!annotation) return;
+            const tex = String(annotation.textContent || '').trim();
+            if (!tex) return;
+            const isDisplay = Boolean(node.closest?.('.katex-display'));
+            const replacement = document.createTextNode(isDisplay ? `$$${tex}$$` : `$${tex}$`);
+            node.replaceWith(replacement);
+        });
+        const cleaned = (fragment.textContent || '').trim();
+        if (!cleaned || !event.clipboardData) return;
+        event.preventDefault();
+        event.clipboardData.setData('text/plain', cleaned);
+    });
+}
+
+// --- 代码块与表格复制功能实现 ---
 document.addEventListener('click', async (e) => {
+    const tableCopyBtn = e.target.closest('.table-copy-btn');
+    if (tableCopyBtn) {
+        const table = tableCopyBtn.closest('.table-wrapper')?.querySelector('table');
+        if (!table) return;
+        const tsv = Array.from(table.querySelectorAll('tr')).map(row => (
+            Array.from(row.querySelectorAll('th, td'))
+                .map(cell => String(cell.textContent || '').replace(/\s+/g, ' ').trim())
+                .join('\t')
+        )).join('\n');
+        if (!tsv) return;
+        try {
+            const ok = await copyPlainTextToClipboard(tsv);
+            if (!ok) throw new Error('复制表格失败');
+            if (window.Pivot.legacy.showToast) showToast('表格已复制到剪贴板');
+            const span = tableCopyBtn.querySelector('span') || tableCopyBtn;
+            if (!tableCopyBtn.dataset.copyOriginalLabel) tableCopyBtn.dataset.copyOriginalLabel = span.textContent || '复制表格';
+            if (tableCopyBtn._copyResetTimer) clearTimeout(tableCopyBtn._copyResetTimer);
+            span.textContent = '已复制';
+            tableCopyBtn.classList.add('copied');
+            tableCopyBtn._copyResetTimer = setTimeout(() => {
+                span.textContent = tableCopyBtn.dataset.copyOriginalLabel || '复制表格';
+                tableCopyBtn.classList.remove('copied');
+                tableCopyBtn._copyResetTimer = null;
+            }, 2000);
+        } catch (err) {
+            console.error('复制表格失败:', err);
+            if (window.Pivot.legacy.showToast) showToast('复制表格失败，请手动选择复制', 'error');
+        }
+        return;
+    }
     const downloadCodeButton = e.target.closest('.code-download-btn');
     if (downloadCodeButton) {
         e.preventDefault();
@@ -633,15 +739,19 @@ document.addEventListener('click', async (e) => {
 
         if (window.Pivot.legacy.showToast) showToast('代码已复制到剪贴板');
 
-        // 按钮文字反馈
+        // 按钮文字反馈（防止连续双击把“已复制”当成原始文案锁死）
         const span = btn.querySelector('span');
         if (span) {
-            const oldText = span.innerText;
-            span.innerText = '已复制';
+            if (!btn.dataset.copyOriginalLabel) {
+                btn.dataset.copyOriginalLabel = span.textContent || '复制';
+            }
+            if (btn._copyResetTimer) clearTimeout(btn._copyResetTimer);
+            span.textContent = '已复制';
             btn.classList.add('copied');
-            setTimeout(() => {
-                span.innerText = oldText;
+            btn._copyResetTimer = setTimeout(() => {
+                span.textContent = btn.dataset.copyOriginalLabel || '复制';
                 btn.classList.remove('copied');
+                btn._copyResetTimer = null;
             }, 2000);
         }
     } catch (err) {

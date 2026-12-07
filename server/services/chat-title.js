@@ -1,8 +1,12 @@
 const { logger } = require('../logger');
 const {
     buildChatCompletionsUrl,
-    buildModelHeaders
+    buildResponsesUrl,
+    buildModelHeaders,
+    convertChatMessagesToResponsesInput,
+    shouldUseResponsesApi
 } = require('./model-adapter');
+const { extractModelText } = require('./chat-route-helpers');
 const { countVisibleConversationMessages } = require('./chat-messages');
 const { forwardChatCompletion } = require('./model-forwarder');
 const { buildThinkingControlPayload } = require('./models');
@@ -71,7 +75,10 @@ function buildInitialAutoTitles(userMsg) {
 function shouldReplaceAutoTitle(currentTitle, userMsg) {
     const normalized = normalizeTitleText(currentTitle);
     if (!normalized) return true;
-    return buildInitialAutoTitles(userMsg).has(normalized);
+    if (buildInitialAutoTitles(userMsg).has(normalized)) return true;
+    // 兼容纯附件首轮以文件名命名的默认标题，以及首轮截断带省略号的自动标题。
+    if (/\.(?:pdf|docx?|xlsx?|pptx?|png|jpe?g|webp|gif|txt|md|csv)$/i.test(normalized)) return true;
+    return false;
 }
 
 async function generateTitle(sessionId, userId, userMsg, aiMsg, modelCfg, user = null, options = {}) {
@@ -80,35 +87,63 @@ async function generateTitle(sessionId, userId, userMsg, aiMsg, modelCfg, user =
 
     try {
         logger.info({ sessionId }, '正在生成会话标题');
-        const targetUrl = buildChatCompletionsUrl(modelCfg.url, { appendV1ForLocal: false });
-        const response = await forwardChatCompletion({
-            modelCfg,
-            user,
-            url: targetUrl,
-            headers: buildModelHeaders(modelCfg),
-            data: {
-                model: modelCfg.model_name,
-                messages: [
-                    {
-                        role: 'user',
-                        content: [
-                            'Generate a short, natural Chinese title for the dialogue below.',
-                            'Requirements: 4-12 Chinese characters, no quotes, no explanation, and no generic titles like new chat or chat log.',
-                            '',
-                            `User: ${stripTitleSourceText(userMsg).slice(0, 600)}`,
-                            `Assistant: ${stripTitleSourceText(aiMsg).slice(0, 600)}`
-                        ].join('\n')
-                    }
-                ],
-                max_tokens: 32,
-                temperature: 0.2,
-                // 标题只留 32 tokens 的输出预算，思考模式会把它整段吃掉导致标题为空或变成思维碎片。
-                ...buildThinkingControlPayload(modelCfg)
-            },
-            timeout: 60000,
-            signal: options.signal || null
-        });
-        newTitle = sanitizeGeneratedTitle(response?.data?.choices?.[0]?.message?.content, fallbackTitle);
+        const promptMessages = [
+            {
+                role: 'user',
+                content: [
+                    'Generate a short, natural Chinese title for the dialogue below.',
+                    'Requirements: 4-12 Chinese characters, no quotes, no explanation, and no generic titles like new chat or chat log.',
+                    '',
+                    `User: ${stripTitleSourceText(userMsg).slice(0, 600)}`,
+                    `Assistant: ${stripTitleSourceText(aiMsg).slice(0, 600)}`
+                ].join('\n')
+            }
+        ];
+        let rawTitleText = '';
+        if (shouldUseResponsesApi(modelCfg.model_name, modelCfg)) {
+            try {
+                const responsesUrl = buildResponsesUrl(modelCfg.url, { appendV1ForLocal: false });
+                const responsesRes = await forwardChatCompletion({
+                    modelCfg,
+                    user,
+                    url: responsesUrl,
+                    headers: buildModelHeaders(modelCfg, { acceptJson: true }),
+                    data: {
+                        model: modelCfg.model_name,
+                        input: convertChatMessagesToResponsesInput(promptMessages),
+                        stream: false,
+                        store: false,
+                        max_output_tokens: 32
+                    },
+                    timeout: 12000,
+                    signal: options.signal || null
+                });
+                rawTitleText = extractModelText(responsesRes?.data);
+            } catch (responsesErr) {
+                if (![404, 405, 502, 503].includes(responsesErr.response?.status)) throw responsesErr;
+            }
+        }
+        if (!rawTitleText) {
+            const targetUrl = buildChatCompletionsUrl(modelCfg.url, { appendV1ForLocal: false });
+            const response = await forwardChatCompletion({
+                modelCfg,
+                user,
+                url: targetUrl,
+                headers: buildModelHeaders(modelCfg),
+                data: {
+                    model: modelCfg.model_name,
+                    messages: promptMessages,
+                    max_tokens: 32,
+                    temperature: 0.2,
+                    // 标题只留 32 tokens 的输出预算，思考模式会把它整段吃掉导致标题为空或变成思维碎片。
+                    ...buildThinkingControlPayload(modelCfg)
+                },
+                timeout: 12000,
+                signal: options.signal || null
+            });
+            rawTitleText = extractModelText(response?.data) || response?.data?.choices?.[0]?.message?.content;
+        }
+        newTitle = sanitizeGeneratedTitle(rawTitleText, fallbackTitle);
     } catch (e) {
         logger.warn({ sessionId, err: e.message, fallbackTitle }, '会话标题生成失败，已使用本地兜底标题');
     }
@@ -128,7 +163,7 @@ async function generateTitle(sessionId, userId, userMsg, aiMsg, modelCfg, user =
 
 async function maybeGenerateTitle(sessionId, userId, userMsg, assistantContent, modelCfg, user = null) {
     const msgCount = await countVisibleConversationMessages(sessionId, userId);
-    if (msgCount <= 2) {
+    if (msgCount <= 4) {
         return await generateTitle(sessionId, userId, userMsg, assistantContent, modelCfg, user);
     }
     return null;

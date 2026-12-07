@@ -373,6 +373,14 @@
         return true;
     };
     const setAvailable = value => { available = value !== false; syncState(); };
+    const resetAccountCache = () => {
+        tools = [];
+        wikiSpaces = [];
+        toolsLoading = null;
+        wikiSpacesLoading = null;
+        clearOverrides();
+        closeMentionMenu();
+    };
 
     input()?.addEventListener('input', () => {
         if (mentionQuery(input()?.value || '') === null) {
@@ -409,6 +417,7 @@
         getRagPreference,
         isAvailable: () => available,
         queueRagRetrievalForNextMessage,
+        resetAccountCache,
         setAutoRouteEnabled,
         setAvailable,
         setRagPreference,

@@ -315,25 +315,29 @@ async function handleAssistantTraceAction(event) {
     if (target === 'mcp') window.Pivot.moduleApi('workspaces.navigation').openMcpWorkbench?.();
     if (target === 'mcp-consent') {
         const messageId = Number.parseInt(action.dataset.chatTraceUserMessageId, 10);
+        const targetSessionId = String(currentSessionId || '');
         let routeOverrides = null;
         try { routeOverrides = JSON.parse(action.dataset.chatTraceRouteOverrides || 'null'); } catch (_) {}
         if (!Number.isSafeInteger(messageId) || messageId <= 0) {
             showToast('未找到可继续处理的原始消息。', 'error');
             return;
         }
+        const cardMsg = action.closest('.message');
         action.disabled = true;
         action.textContent = '正在授权…';
         try {
             const enabled = await window.Pivot.moduleApi('chat.inputMenu').enableMcpFromRouteTrace?.();
-            if (!enabled) {
+            if (!enabled || String(currentSessionId || '') !== targetSessionId) {
                 action.disabled = false;
                 action.textContent = '允许并继续';
                 return;
             }
             action.textContent = '正在继续…';
-            action.closest('.message')?.remove();
+            cardMsg?.classList.add('hidden');
             await window.Pivot.moduleApi('chat.execution')?.continueMcpRouteMessage?.(messageId, routeOverrides, 'mcp_authorized');
+            cardMsg?.remove();
         } catch (error) {
+            cardMsg?.classList.remove('hidden');
             action.disabled = false;
             action.textContent = '允许并继续';
             showToast(error.message || '开启工具库后继续处理失败', 'error');
@@ -341,21 +345,30 @@ async function handleAssistantTraceAction(event) {
     }
     if (target === 'mcp-skip') {
         const messageId = Number.parseInt(action.dataset.chatTraceUserMessageId, 10);
+        const targetSessionId = String(currentSessionId || '');
         let routeOverrides = {};
         try { routeOverrides = JSON.parse(action.dataset.chatTraceRouteOverrides || '{}') || {}; } catch (_) {}
         if (!Number.isSafeInteger(messageId) || messageId <= 0) {
             showToast('未找到可继续处理的原始消息。', 'error');
             return;
         }
+        const cardMsg = action.closest('.message');
         action.disabled = true;
         action.textContent = '正在继续…';
         try {
-            action.closest('.message')?.remove();
+            if (String(currentSessionId || '') !== targetSessionId) {
+                action.disabled = false;
+                action.textContent = '直接回答';
+                return;
+            }
+            cardMsg?.classList.add('hidden');
             await window.Pivot.moduleApi('chat.execution')?.continueMcpRouteMessage?.(messageId, {
                 ...routeOverrides,
                 excludeTools: true
             }, 'mcp_skipped');
+            cardMsg?.remove();
         } catch (error) {
+            cardMsg?.classList.remove('hidden');
             action.disabled = false;
             action.textContent = '直接回答';
             showToast(error.message || '继续普通回答失败', 'error');
@@ -501,27 +514,172 @@ function rememberPlainStreamingText(textBody, content) {
         && node?.nodeType === 3 && node.data === content) plainStreamingNodes.set(textBody, { content, node });
 }
 
+const thoughtTimingByBody = new WeakMap();
+
+function updateThoughtElapsedLabel(root, elapsedSec) {
+    if (!root || !Number.isFinite(elapsedSec) || elapsedSec <= 0) return;
+    const closedThought = root.querySelector('.thought-block:not(.thinking) .thought-summary');
+    if (closedThought && closedThought.textContent === '模型思考内容') {
+        closedThought.textContent = `模型思考内容（用时 ${elapsedSec.toFixed(1)}s）`;
+    }
+}
+
+function trackStreamingThoughtTiming(textBody, content) {
+    if (!textBody) return null;
+    const raw = String(content || '');
+    const openMatch = raw.match(/<(thought|think|thinking)\b[^>]*>/i);
+    if (!openMatch) return thoughtTimingByBody.get(textBody)?.elapsedSec ?? null;
+    const closeRe = new RegExp(`</${openMatch[1]}>`, 'i');
+    const isClosed = closeRe.test(raw);
+    let record = thoughtTimingByBody.get(textBody);
+    if (!record) {
+        record = { startedAt: Date.now(), elapsedSec: null };
+        thoughtTimingByBody.set(textBody, record);
+    }
+    if (isClosed && record.elapsedSec === null) {
+        record.elapsedSec = Math.max(0.1, (Date.now() - record.startedAt) / 1000);
+    }
+    return record.elapsedSec;
+}
+
+function getInteractiveCardPreservationKey(card) {
+    if (!card || !card.dataset) return '';
+    const source = card.querySelector('code')?.textContent || '';
+    if (!source) return '';
+    if (card.hasAttribute('data-mermaid-card')) {
+        if (card.dataset.mermaidPending === 'true') return '';
+        return `mermaid\0${card.dataset.codeLanguage || 'mermaid'}\0${card.dataset.mermaidSourceOnly || 'false'}\0${source}`;
+    }
+    if (card.hasAttribute('data-code-preview')) {
+        if (card.dataset.codePending === 'true') return '';
+        return `preview\0${card.dataset.codeLanguage || 'html'}\0${source}`;
+    }
+    return '';
+}
+
+// 顶层块级增量 DOM 差分：保持已闭合前序段落、表格、思考块与 Mermaid/HTML 卡片原位不销毁。
+function patchTopLevelBlocks(textBody, html) {
+    if (!textBody || typeof document === 'undefined' || !document.createElement) {
+        PivotSafeHtml.setHtml(textBody, html);
+        return;
+    }
+    const nextHost = document.createElement('div');
+    PivotSafeHtml.setHtml(nextHost, html);
+    const nextChildren = Array.from(nextHost.children);
+    const existingChildren = Array.from(textBody.children);
+
+    // 若结果含顶层纯文本节点（极少见），回退整块替换并保活已完成卡片。
+    const hasTopLevelText = Array.from(nextHost.childNodes).some(node => node.nodeType === 3 && String(node.nodeValue || '').trim());
+    if (hasTopLevelText) {
+        const preserved = collectCompletedInteractiveCards(textBody);
+        PivotSafeHtml.setHtml(textBody, html);
+        restoreCompletedInteractiveCards(textBody, preserved);
+        return;
+    }
+
+    const preservedCards = collectCompletedInteractiveCards(textBody);
+    const minLen = Math.min(existingChildren.length, nextChildren.length);
+    for (let i = 0; i < minLen; i += 1) {
+        const oldNode = existingChildren[i];
+        const newNode = nextChildren[i];
+        const newCardKey = getInteractiveCardPreservationKey(newNode);
+        const oldCardKey = getInteractiveCardPreservationKey(oldNode);
+        if (newCardKey && oldCardKey === newCardKey) {
+            const queue = preservedCards.get(newCardKey);
+            const idx = queue ? queue.indexOf(oldNode) : -1;
+            if (idx >= 0) queue.splice(idx, 1);
+            continue;
+        }
+        if (oldNode.classList?.contains('thought-block') && newNode.classList?.contains('thought-block')
+            && !oldNode.classList.contains('thinking') && !newNode.classList.contains('thinking')) {
+            const oldText = oldNode.querySelector('.thought-content')?.textContent || '';
+            const newText = newNode.querySelector('.thought-content')?.textContent || '';
+            if (oldText === newText) continue;
+        }
+        const newSig = newNode.outerHTML;
+        if (oldNode.dataset && oldNode.dataset.pivotBlockSig === newSig) {
+            continue;
+        }
+        if (newNode.dataset) newNode.dataset.pivotBlockSig = newSig;
+        restoreCompletedInteractiveCards(newNode, preservedCards);
+        window.Pivot.legacy.teardownPivotCharts?.(oldNode);
+        oldNode.replaceWith(newNode);
+    }
+
+    if (nextChildren.length > existingChildren.length) {
+        for (let i = existingChildren.length; i < nextChildren.length; i += 1) {
+            const newNode = nextChildren[i];
+            const sig = newNode.outerHTML;
+            if (newNode.dataset) newNode.dataset.pivotBlockSig = sig;
+            restoreCompletedInteractiveCards(newNode, preservedCards);
+            textBody.appendChild(newNode);
+        }
+    } else if (existingChildren.length > nextChildren.length) {
+        for (let i = nextChildren.length; i < existingChildren.length; i += 1) {
+            window.Pivot.legacy.teardownPivotCharts?.(existingChildren[i]);
+            existingChildren[i].remove();
+        }
+    }
+}
+
+// 在流式/终态重渲染前保留已完成的 Mermaid/SVG/HTML 预览卡片，避免重复销毁 iframe 或释放 Blob 导致闪烁。
+function collectCompletedInteractiveCards(root) {
+    const preserved = new Map();
+    if (!root?.querySelectorAll) return preserved;
+    root.querySelectorAll('[data-mermaid-card][data-mermaid-pending="false"], [data-code-preview][data-code-pending="false"]').forEach(card => {
+        const key = getInteractiveCardPreservationKey(card);
+        if (!key) return;
+        const queue = preserved.get(key) || [];
+        queue.push(card);
+        preserved.set(key, queue);
+    });
+    return preserved;
+}
+
+function restoreCompletedInteractiveCards(root, preserved) {
+    if (!root?.querySelectorAll || !preserved || preserved.size === 0) return;
+    const candidates = [...root.querySelectorAll('[data-mermaid-card][data-mermaid-pending="false"], [data-code-preview][data-code-pending="false"]')];
+    if (root.matches?.('[data-mermaid-card][data-mermaid-pending="false"], [data-code-preview][data-code-pending="false"]')) {
+        candidates.unshift(root);
+    }
+    candidates.forEach(nextCard => {
+        const key = getInteractiveCardPreservationKey(nextCard);
+        if (!key) return;
+        const queue = preserved.get(key);
+        if (!queue || queue.length === 0) return;
+        const existingCard = queue.shift();
+        if (existingCard && existingCard !== nextCard) {
+            nextCard.replaceWith(existingCard);
+        }
+    });
+}
+
 function renderStreamingAssistantContent(textBody, statsEl, content, tokenCount, startTime) {
     if (!textBody) return;
     const messageContent = textBody.closest('.message-content') || textBody.parentElement;
     if (messageContent) messageContent._rawMessageContent = content;
-    const openThoughtMatch = content.match(/^<(thought|think|thinking)>/i);
+    const thoughtElapsed = trackStreamingThoughtTiming(textBody, content);
+    const openThoughtMatch = content.match(/^\s*<(thought|think|thinking)>/i);
     const hasOpenThought = Boolean(openThoughtMatch) && !new RegExp(`</${openThoughtMatch[1]}>`, 'i').test(content);
     const existingThoughtContent = textBody.querySelector('.thought-block.thinking .thought-content');
 
     if (hasOpenThought && existingThoughtContent) {
         plainStreamingNodes.delete(textBody);
-        PivotSafeHtml.setHtml(existingThoughtContent, renderMarkdown(content.replace(/^<(thought|think|thinking)>/i, ''), { deferPivotCharts: true }));
-        if (existingThoughtContent.closest('.thought-block')?.classList.contains('is-open')) {
-            const inner = existingThoughtContent.closest('.thought-content-inner');
+        const inner = existingThoughtContent.closest('.thought-content-inner');
+        const wasThoughtNearBottom = inner
+            ? (inner.scrollHeight - inner.scrollTop - inner.clientHeight < 40)
+            : false;
+        PivotSafeHtml.setHtml(existingThoughtContent, renderMarkdown(content.replace(/^\s*<(thought|think|thinking)>/i, ''), { deferPivotCharts: true, streaming: true }));
+        if (inner && wasThoughtNearBottom && existingThoughtContent.closest('.thought-block')?.classList.contains('is-open')) {
             inner.scrollTop = inner.scrollHeight;
         }
     } else if (!appendPlainStreamingText(textBody, content)) {
         const thoughtState = rememberThoughtStateBeforeRender(textBody);
-        PivotSafeHtml.setHtml(textBody, renderAiMessage(content, true, thoughtState.openStates));
+        patchTopLevelBlocks(textBody, renderAiMessage(content, true, thoughtState.openStates));
         restoreThoughtStateAfterRender(textBody, thoughtState);
         rememberPlainStreamingText(textBody, content);
     }
+    updateThoughtElapsedLabel(textBody, thoughtElapsed);
 
     const elapsed = Math.max((Date.now() - startTime) / 1000, 0.001);
     // 速率按完整请求窗口计算，分子使用包含思考在内的总 token 数，避免只按可见答案导致虚高。
@@ -606,15 +764,35 @@ function keepLatestCodeBlockPinned(root, wasNearBottom) {
     if (latest) latest.scrollTop = latest.scrollHeight;
 }
 
+function applyAssistantMessageHtml(textBody, html, { preserveThought = true } = {}) {
+    if (!textBody) return;
+    const thoughtState = preserveThought && typeof rememberThoughtStateBeforeRender === 'function'
+        ? rememberThoughtStateBeforeRender(textBody)
+        : null;
+    const elapsedSec = thoughtTimingByBody.get(textBody)?.elapsedSec ?? null;
+    patchTopLevelBlocks(textBody, html);
+    if (thoughtState && typeof restoreThoughtStateAfterRender === 'function') {
+        restoreThoughtStateAfterRender(textBody, thoughtState);
+    }
+    updateThoughtElapsedLabel(textBody, elapsedSec);
+    window.Pivot.legacy.renderPivotCharts?.(textBody);
+}
+
 function isMessageContentInDocument(messageContent) {
     return Boolean(messageContent && document.body.contains(messageContent));
 }
 
+let contextUsageRefreshSeq = 0;
+
 async function refreshCurrentContextUsage(sessionId = currentSessionId) {
-    if (!sessionId || !window.Pivot.legacy.updateContextUsage) return null;
+    const targetSessionId = String(sessionId || '');
+    if (!targetSessionId || !window.Pivot.legacy.updateContextUsage) return null;
+    if (String(currentSessionId || '') !== targetSessionId) return null;
+    const seq = ++contextUsageRefreshSeq;
     try {
-        const res = await apiFetch(`${API_BASE}/sessions/${encodeURIComponent(sessionId)}/context`);
+        const res = await apiFetch(`${API_BASE}/sessions/${encodeURIComponent(targetSessionId)}/context`);
         const data = await res.json().catch(() => ({}));
+        if (seq !== contextUsageRefreshSeq || String(currentSessionId || '') !== targetSessionId) return null;
         if (res.ok) {
             window.Pivot.legacy.updateContextUsage(data.contextMeta || null);
             return data.contextMeta || null;
@@ -642,6 +820,33 @@ async function readChatErrorMessage(response) {
 }
 
 
+function renderRetryableChatError(textBody, message, { sessionId = '', regenerateMessageId = null, retryable = true } = {}) {
+    if (!textBody) return;
+    const safeMsg = escapeChatStatusHtml(message || '生成失败');
+    const retryBtn = retryable
+        ? `<div class="chat-error-actions"><button type="button" class="btn-secondary btn-sm" data-chat-retry-session-id="${escapeAttrValue(String(sessionId || ''))}" data-chat-retry-message-id="${escapeAttrValue(String(regenerateMessageId || ''))}">重新尝试</button></div>`
+        : '';
+    PivotSafeHtml.setHtml(textBody, `<div class="error-detail">${safeMsg}${retryBtn}</div>`);
+}
+
+if (typeof document !== 'undefined') {
+    document.addEventListener('click', (event) => {
+        const retryBtn = event.target?.closest?.('[data-chat-retry-session-id]');
+        if (!retryBtn || retryBtn.disabled) return;
+        const targetSessionId = String(retryBtn.dataset.chatRetrySessionId || '');
+        if (targetSessionId && String(window.Pivot?.legacy?.currentSessionId || currentSessionId || '') !== targetSessionId) {
+            return;
+        }
+        const rawMsgId = Number.parseInt(retryBtn.dataset.chatRetryMessageId || '', 10);
+        retryBtn.disabled = true;
+        retryBtn.closest?.('.message.assistant')?.remove();
+        void window.Pivot?.legacy?.sendMessage?.({
+            regenerate: true,
+            ...(Number.isSafeInteger(rawMsgId) && rawMsgId > 0 ? { regenerateMessageId: rawMsgId } : {})
+        });
+    });
+}
+
 window.Pivot.exposeModule('chat.streaming', {
     renderAssistantRouteMetadata,
     renderAssistantTraceEvent,
@@ -656,6 +861,8 @@ window.Pivot.exposeModule('chat.streaming', {
     isMessageContainerNearBottom,
     keepMessageContainerPinnedToBottom,
     keepLatestCodeBlockPinned,
+    applyAssistantMessageHtml,
+    renderRetryableChatError,
     isMessageContentInDocument,
     refreshCurrentContextUsage,
     readChatErrorMessage

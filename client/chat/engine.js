@@ -1,5 +1,5 @@
 // --- 数据引擎模块 Engine ---
-/* global syncChatLocalMcpBridgeBeforeSend, getChatLocalMcpBridgeDebugSnapshot, estimateStreamingTokenUnits, cancelChatAgentRun */
+/* global syncChatLocalMcpBridgeBeforeSend, getChatLocalMcpBridgeDebugSnapshot, estimateStreamingTokenUnits, cancelChatAgentRun, applyAssistantMessageHtml */
 let currentAbortController = null;
 // 任务草案创建也必须串行化，避免快速双击在创建会话期间生成两个草案。
 let activeTaskDraftCreation = null;
@@ -386,9 +386,11 @@ async function runSendMessage(shouldRegenerate, regenerateMessageId = null, resu
             : (window.Pivot.legacy.pendingAttachments.find(item => item?.file)?.name || '新对话'));
         const data = await createSession(draftTitle);
         if (data && data.id) {
-            if (String(currentSessionId || '') !== generation.sessionId || generation.superseded) return;
+            if (String(currentSessionId || '') !== generation.sessionId || generation.superseded || generation.stopped || generation.controller?.signal.aborted) return;
             currentSessionId = data.id;
             generation.sessionId = String(data.id);
+            window.Pivot.legacy.persistActiveChatSession?.(data.id);
+            window.Pivot.legacy.markActiveSessionInList?.(data.id);
             if (window.Pivot.legacy.loadSessions) window.Pivot.legacy.loadSessions();
             document.getElementById('current-title').innerText = data.title;
         } else return;
@@ -397,10 +399,11 @@ async function runSendMessage(shouldRegenerate, regenerateMessageId = null, resu
     if (window.Pivot.legacy.pendingAttachments.length > 0) {
         const uploadSessionId = String(currentSessionId || '').trim() || null;
         try {
-            const uploadResult = await window.Pivot.legacy.preparePendingAttachmentsForSend?.(uploadSessionId);
-            if (uploadResult?.aborted) return;
+            const uploadResult = await window.Pivot.legacy.preparePendingAttachmentsForSend?.(uploadSessionId, { signal: generation.controller?.signal });
+            if (uploadResult?.aborted || generation.stopped || generation.controller?.signal.aborted) return;
             if (uploadResult?.skippedCount > 0) showToast(`有 ${uploadResult.skippedCount} 个附件超出数量上限，已跳过`, 'warning');
         } catch (e) {
+            if (generation.stopped || generation.controller?.signal.aborted) return;
             showToast(e.message || '附件上传失败', 'error');
             return;
         }
@@ -419,8 +422,7 @@ async function runSendMessage(shouldRegenerate, regenerateMessageId = null, resu
     const autoRouteEnabled = chatInputMenu?.isAutoRouteAvailable?.() !== false
         && chatInputMenu?.getAutoRouteEnabled?.() !== false;
     const ragPreference = chatInputMenu?.getRagPreference?.() || 'auto';
-    const manualRagEnabled = isChatToolEnabled('chat-rag-enabled', 'pivot_chat_rag_enabled');
-    const ragEnabled = ragPreference === 'disabled' ? false : (ragPreference === 'enabled' || autoRouteEnabled || manualRagEnabled);
+    const ragEnabled = ragPreference === 'disabled' ? false : (ragPreference === 'enabled' || autoRouteEnabled);
     const routeOverrides = ephemeralVoice ? {} : (resumeRouteOverrides || chatInputMenu?.getRouteOverrides?.(userVisibleContent) || {});
     const chatMode = ephemeralVoice ? 'normal' : requestedChatMode;
     const shouldOfferTaskPromotion = !shouldRegenerate && !ephemeralVoice && chatMode === 'normal';
@@ -438,8 +440,9 @@ async function runSendMessage(shouldRegenerate, regenerateMessageId = null, resu
         localMcpBridgeDebug = getChatLocalMcpBridgeDebugSnapshot();
     }
 
-    if (!generations.owned(generation) || generation.superseded || String(currentSessionId || '') !== generation.sessionId) return;
+    if (!generations.owned(generation) || generation.superseded || generation.stopped || generation.controller?.signal.aborted || String(currentSessionId || '') !== generation.sessionId) return;
     document.getElementById('user-input').value = '';
+    window.Pivot.moduleApi('chat.sessions')?.clearSessionDraft?.(currentSessionId);
     window.Pivot?.moduleApi?.('chat.inputApp')?.clear?.();
     if (window.Pivot.legacy.resizeUserInput) window.Pivot.legacy.resizeUserInput();
     clearPendingAttachments();
@@ -496,10 +499,17 @@ async function runSendMessage(shouldRegenerate, regenerateMessageId = null, resu
         return safeCount > 0 && elapsed > 0 ? safeCount / elapsed : 0;
     };
 
-    const myController = new AbortController();
+    let terminalError = '';
+    const myController = generation.controller || new AbortController();
     myController.pivotVoiceRequestId = ephemeralVoice ? voiceSessionId : '';
-    generations.bind(generation, { sessionId: requestSessionId, controller: myController, user: userMsgEl, assistant: aiMsgEl, ephemeralVoice, regenerate: shouldRegenerate,
-        restore() { if (fullAiContent && !agentRunId) { PivotSafeHtml.setHtml(textBody, renderAiMessage(fullAiContent, !generation.finished)); window.Pivot.legacy.renderPivotCharts?.(textBody); } } });
+    generations.bind(generation, {
+        sessionId: requestSessionId, controller: myController, user: userMsgEl, userText: displayContent, assistant: aiMsgEl, ephemeralVoice, regenerate: shouldRegenerate,
+        restore() {
+            if (agentRunId) return;
+            if (fullAiContent) applyAssistantMessageHtml(textBody, renderAiMessage(fullAiContent, !generation.finished));
+            else if (terminalError) updateAssistantStatus(terminalError, 'error');
+        }
+    });
 
     try {
         const response = await apiFetch(API_BASE + '/chat', {
@@ -564,21 +574,23 @@ async function runSendMessage(shouldRegenerate, regenerateMessageId = null, resu
         const scheduleStreamRender = () => {
             if (renderPending) return;
             renderPending = true;
-            const wasNearBottom = isViewingRequestSession() && isMessageContainerNearBottom();
             const interval = resolveStreamInterval((fullAiContent || '').length);
             renderTimer = setTimeout(() => {
                 renderPending = false;
                 renderTimer = null;
+                if (!isRequestMessageVisible()) return;
+                const wasNearBottom = isMessageContainerNearBottom();
                 renderStreamingAssistantContent(textBody, statsEl, fullAiContent, tokenCount, startTime);
                 keepLatestCodeBlockPinned(textBody, wasNearBottom);
                 keepMessageContainerPinnedToBottom(wasNearBottom);
             }, interval);
         };
         const flushStreamRender = () => {
-            const wasNearBottom = isViewingRequestSession() && isMessageContainerNearBottom(260);
             if (renderTimer) clearTimeout(renderTimer);
             renderPending = false;
             renderTimer = null;
+            if (!isRequestMessageVisible()) return;
+            const wasNearBottom = isMessageContainerNearBottom(260);
             renderStreamingAssistantContent(textBody, statsEl, fullAiContent, tokenCount, startTime);
             keepLatestCodeBlockPinned(textBody, wasNearBottom);
             keepMessageContainerPinnedToBottom(wasNearBottom);
@@ -651,10 +663,11 @@ async function runSendMessage(shouldRegenerate, regenerateMessageId = null, resu
             hasRenderedPersistedAssistantContent = true;
             if (ephemeralVoice) window.Pivot?.moduleApi?.('chat.realtimeVoice')?.flushAssistantSpeech?.(content, voiceSessionId);
             if (textBody && isRequestMessageVisible()) {
-                // 替换 DOM 前释放节点下的 ECharts 实例和监听器。
-                window.Pivot.legacy.teardownPivotCharts?.(textBody);
-                PivotSafeHtml.setHtml(textBody, renderAiMessage(fullAiContent, false));
-                window.Pivot.legacy.renderPivotCharts?.(textBody);
+                applyAssistantMessageHtml(textBody, renderAiMessage(fullAiContent, false));
+                const renderedSource = fullAiContent;
+                window.Pivot.moduleApi('chat.markdownVendors')?.ensureOptionalMarkdownVendors?.(renderedSource)?.then(loaded => {
+                    if (loaded && fullAiContent === renderedSource && isRequestMessageVisible()) applyAssistantMessageHtml(textBody, renderAiMessage(fullAiContent, false));
+                });
             }
         };
         const trackChatAgentRun = async (runId) => {
@@ -824,7 +837,7 @@ async function runSendMessage(shouldRegenerate, regenerateMessageId = null, resu
                                 const titleEl = document.getElementById('current-title');
                                 if (titleEl) titleEl.innerText = data.sessionTitle;
                             }
-                            const sessionItem = document.querySelector(`.session-item[data-id="${requestSessionId}"] .session-title, .session-item[data-session-id="${requestSessionId}"] .session-title`);
+                            const sessionItem = document.querySelector(`.session-item[data-id="${requestSessionId}"] .session-title-content, .session-item[data-session-id="${requestSessionId}"] .session-title-content`);
                             if (sessionItem) {
                                 sessionItem.innerText = data.sessionTitle;
                                 sessionItem.title = data.sessionTitle;
@@ -854,9 +867,8 @@ async function runSendMessage(shouldRegenerate, regenerateMessageId = null, resu
                     });
                     if (data.messageId) {
                         apiFetch(API_BASE + '/chat/stats', {
-                            method: 'POST',
-                            headers: { 'Content-Type': 'application/json' },
-                            body: JSON.stringify({ sessionId: requestSessionId, costTime: elapsed, tps: finalTps })
+                            method: 'POST', headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({ sessionId: requestSessionId, messageId: data.messageId, costTime: elapsed, tps: finalTps })
                         }).catch(() => {});
                     }
                     const err = new Error(data.detail || data.error);
@@ -895,7 +907,7 @@ async function runSendMessage(shouldRegenerate, regenerateMessageId = null, resu
         if (awaitingMcpConsent) return;
         if (!hasRenderedPersistedAssistantContent) flushStreamRender();
         if (ephemeralVoice) window.Pivot?.moduleApi?.('chat.realtimeVoice')?.flushAssistantSpeech?.(fullAiContent, voiceSessionId);
-        if (isViewingRequestSession()) window.Pivot.legacy.scrollMessagesToBottom?.();
+        if (isViewingRequestSession() && isMessageContainerNearBottom(160)) window.Pivot.legacy.scrollMessagesToBottom?.();
 
         const finalElapsed = getElapsedSeconds();
         const finalTps = getAverageTps();
@@ -903,15 +915,12 @@ async function runSendMessage(shouldRegenerate, regenerateMessageId = null, resu
         try {
             if (!ephemeralVoice && !hasServerFinalStats) {
                 await apiFetch(API_BASE + '/chat/stats', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ sessionId: requestSessionId, costTime: finalElapsed, tps: finalTps })
+                    method: 'POST', headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ sessionId: requestSessionId, messageId: savedAssistantMessageId, costTime: finalElapsed, tps: finalTps })
                 });
             }
             if (!ephemeralVoice) await window.Pivot.legacy.refreshCurrentContextUsage?.(requestSessionId);
-        } catch (statsError) {
-            console.warn('更新会话统计失败', statsError);
-        }
+        } catch (statsError) { console.warn('更新会话统计失败', statsError); }
 
         const shouldRestoreVirtualizer = resumeVirtualizerAfterReply && savedAssistantMessageId && !ephemeralVoice && document.body?.dataset.activeWorkspace === 'chat' && isMessageContainerNearBottom(260);
         if (isViewingRequestSession() && (shouldRestoreVirtualizer || !isMessageContentInDocument(aiMsgEl) || (!shouldRegenerate && !isMessageContentInDocument(userMsgEl)))) {
@@ -941,19 +950,27 @@ async function runSendMessage(shouldRegenerate, regenerateMessageId = null, resu
             }
             // 被新消息打断时不追加提示文字，干净截断即可
             if (!myController.pivotSupersededBySend) {
+                const unclosedThought = fullAiContent.match(/<(thought|think|thinking)\b[^>]*>(?![\s\S]*<\/\1>)/i);
+                if (unclosedThought) fullAiContent += `</${unclosedThought[1]}>`;
                 fullAiContent += '\n\n[生成已中止，以上为未完成回复]';
             }
-            if (textBody && isRequestMessageVisible()) PivotSafeHtml.setHtml(textBody, renderAiMessage(fullAiContent, true));
-            if (isViewingRequestSession()) window.Pivot.legacy.scrollMessagesToBottom?.();
+            if (textBody && isRequestMessageVisible()) applyAssistantMessageHtml(textBody, renderAiMessage(fullAiContent, false));
+            if (isViewingRequestSession() && isMessageContainerNearBottom(160)) window.Pivot.legacy.scrollMessagesToBottom?.();
         } else {
             if (e.messageId) window.Pivot.legacy.setMessageActionId?.(aiMsgEl, e.messageId);
             if (e.persistedContent) {
                 fullAiContent = e.persistedContent;
-                if (textBody && isRequestMessageVisible()) PivotSafeHtml.setHtml(textBody, renderAiMessage(fullAiContent, false));
-            } else if (isRequestMessageVisible()) {
-                updateAssistantStatus(e.message, 'error');
+                if (textBody && isRequestMessageVisible()) applyAssistantMessageHtml(textBody, renderAiMessage(fullAiContent, false));
+            } else {
+                terminalError = e.message || '生成失败';
+                const retryable = !ephemeralVoice && e.retryable !== false && !['FORBIDDEN', 'INVALID_API_KEY', 'CONTENT_FILTERED'].includes(e.code);
+                const retryFn = retryable && textBody && window.Pivot.moduleApi('chat.streaming')?.renderRetryableChatError;
+                if (isRequestMessageVisible()) {
+                    if (retryFn) retryFn(textBody, terminalError, { sessionId: requestSessionId, regenerateMessageId: Number(userMsgEl?.dataset?.messageId || options.regenerateMessageId || 0) || null, retryable: true });
+                    else updateAssistantStatus(terminalError, 'error');
+                }
             }
-            if (isViewingRequestSession()) window.Pivot.legacy.scrollMessagesToBottom?.();
+            if (isViewingRequestSession() && isMessageContainerNearBottom(160)) window.Pivot.legacy.scrollMessagesToBottom?.();
             if (generations.owned(generation)) showToast(e.message, 'error');
         }
     } finally {

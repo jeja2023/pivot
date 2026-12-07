@@ -54,11 +54,10 @@ function buildChatRequestData(modelCfg, modelName) {
         frequency_penalty: runtimeSampling.frequencyPenalty
     };
     if (modelCfg.max_tokens !== null && modelCfg.max_tokens !== undefined) {
-        requestData.max_completion_tokens = modelCfg.max_tokens;
-        requestData.max_tokens = modelCfg.max_tokens;
-    }
-    if (modelCfg.max_input_tokens !== null && modelCfg.max_input_tokens !== undefined) {
-        requestData.max_input_tokens = modelCfg.max_input_tokens;
+        const numericMaxTokens = Number(modelCfg.max_tokens);
+        if (Number.isFinite(numericMaxTokens) && numericMaxTokens > 0) {
+            requestData.max_tokens = numericMaxTokens;
+        }
     }
     // 只有管理员显式开启"对话思考"时才保留思维链。未开启时（含未勾选"支持推理"的
     // 遗漏配置）在模型端直接关闭，否则 Qwen3 会先在思考里写完答案再正式输出一遍，
@@ -108,8 +107,15 @@ async function openChatModelStream({ modelCfg, user, visionHistory, log, session
         }));
         log.info({ inputSummary }, '请求体结构');
         try {
-            requestData = { model: modelName, stream: true, store: false, input: responsesHistory,
-                ...(Number(modelCfg.max_tokens) > 0 ? { max_output_tokens: Number(modelCfg.max_tokens) } : {}) };
+            const responsesTemp = Number.isFinite(Number(modelCfg.temperature)) ? Number(modelCfg.temperature) : null;
+            requestData = {
+                model: modelName,
+                stream: true,
+                store: false,
+                input: responsesHistory,
+                ...(responsesTemp !== null ? { temperature: responsesTemp } : {}),
+                ...(Number(modelCfg.max_tokens) > 0 ? { max_output_tokens: Number(modelCfg.max_tokens) } : {})
+            };
             if (promptCache) Object.assign(requestData, promptCache);
             const response = await forwardChatCompletion({
                 modelCfg, user, url: targetUrl, headers,
@@ -124,6 +130,7 @@ async function openChatModelStream({ modelCfg, user, visionHistory, log, session
             if (status === 400 && promptCache && err.response?.data && typeof err.response.data.on === 'function') {
                 try {
                     streamDetail = await readStreamErrorDetail(err.response.data);
+                    if (streamDetail) err.streamErrorDetail = streamDetail;
                 } catch (_) {}
             }
             if (promptCache && isPromptCacheUnsupported(err, streamDetail)) {

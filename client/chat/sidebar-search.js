@@ -8,6 +8,7 @@ let sessionSearchArchived = false;
 let globalSearchType = 'sessions';
 let globalSearchScope = 'sessions';
 let globalSearchRequestId = 0;
+let globalSearchAbortController = null;
 // 搜索框输入防抖计时器由 sidebar.search 模块内部管理。
 let sessionSearchTimer = null;
 let lastSearchFocusElement = null;
@@ -129,12 +130,18 @@ function renderSessionSearchResults(sessions) {
 async function loadSessionOnlySearchResults() {
     const { input, activeTab, archiveTab, results } = getSessionSearchEls();
     if (!results) return;
+    if (globalSearchAbortController) {
+        try { globalSearchAbortController.abort(); } catch (_) {}
+    }
+    const controller = typeof AbortController === 'function' ? new AbortController() : null;
+    globalSearchAbortController = controller;
     const requestId = ++globalSearchRequestId;
     const { keyword, tag } = parseSessionSearchValue(input?.value || '');
     activeTab?.classList.toggle('active', !sessionSearchArchived);
     archiveTab?.classList.toggle('active', sessionSearchArchived);
     activeTab?.setAttribute('aria-selected', sessionSearchArchived ? 'false' : 'true');
     archiveTab?.setAttribute('aria-selected', sessionSearchArchived ? 'true' : 'false');
+    setSearchBusy(true);
     setSessionSearchStatus('正在搜索...');
     try {
         const params = new URLSearchParams({
@@ -144,17 +151,19 @@ async function loadSessionOnlySearchResults() {
             archived: String(sessionSearchArchived),
             page: '1'
         });
-        const listReq = apiFetch(`${API_BASE}/sessions?${params.toString()}`).then(async res => {
+        const fetchOpts = controller ? { signal: controller.signal } : {};
+        const listReq = apiFetch(`${API_BASE}/sessions?${params.toString()}`, fetchOpts).then(async res => {
             const data = await res.json().catch(() => ({}));
             if (!res.ok) throw new Error(data.error || '会话搜索失败');
             return data;
         });
         const contentReq = keyword
-            ? apiFetch(`${API_BASE}/sessions/search/content?keyword=${encodeURIComponent(keyword)}`).then(async res => {
+            ? apiFetch(`${API_BASE}/sessions/search/content?keyword=${encodeURIComponent(keyword)}`, fetchOpts).then(async res => {
                 const data = await res.json().catch(() => ({}));
                 if (!res.ok) throw new Error(data.error || '消息内容搜索失败');
                 return data;
             }).catch(error => {
+                if (error?.name === 'AbortError') throw error;
                 console.warn('消息内容搜索不可用，将仅展示标题匹配:', error);
                 return { data: [], contentSearchFailed: true };
             })
@@ -179,11 +188,12 @@ async function loadSessionOnlySearchResults() {
             ? `共找到 ${total}${total > sessions.length ? `，当前展示 ${sessions.length} 条` : ''} 个会话${partialLabel}`
             : `未找到匹配的会话${partialLabel}`);
     } catch (error) {
-        if (requestId !== globalSearchRequestId || globalSearchType !== 'sessions') return;
+        if (error?.name === 'AbortError' || requestId !== globalSearchRequestId || globalSearchType !== 'sessions') return;
         console.error('搜索会话失败:', error);
         renderSearchState('搜索失败，请检查网络后重试', { retry: true });
         setSessionSearchStatus('搜索未完成');
     } finally {
+        if (globalSearchAbortController === controller) globalSearchAbortController = null;
         if (requestId === globalSearchRequestId) setSearchBusy(false);
     }
 }

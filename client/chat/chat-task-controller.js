@@ -24,7 +24,7 @@
         if (handled && !failed && id) {
             recentChannelIds.delete(id);
             recentChannelIds.set(id, now);
-            if (recentChannelIds.size > 512) recentChannelIds.delete(recentChannelIds.values().next().value);
+            if (recentChannelIds.size > 512) recentChannelIds.delete(recentChannelIds.keys().next().value);
         }
         return strict ? handled && !failed : handled;
     }
@@ -107,7 +107,7 @@
             listeners.forEach(listener => listener('realtime.resync', event));
             for (const entry of entries.values()) if (current(entry)) schedule(entry, 50);
         });
-        for (const type of ['agent.event', 'agent.run', 'agent.notification', 'agent.streaming', 'agent.channel',
+        for (const type of ['agent.event', 'agent.run', 'agent.notification', 'agent.streaming', 'agent.channel', 'chat.session_title',
             'presentation.updated', 'presentation.comments', 'presentation.collaborators', 'presentation.access_revoked']) {
             realtime.addEventListener(type, event => {
                 if (source !== realtime) return;

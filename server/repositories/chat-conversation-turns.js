@@ -33,7 +33,7 @@ function decisionAudit(value = {}) {
     return Object.fromEntries(keys.filter(key => value[key] !== undefined).map(key => [key, value[key]]));
 }
 
-async function claimTurn({ userId, sessionId, requestKey, inputHash, content, modelId }) {
+async function claimTurn({ userId, sessionId, requestKey, inputHash, content, modelId, existingUserMessageId = null }) {
     return transaction(async trx => {
         // 会话锁使消息落库与幂等认领原子化；服务进程重启后仍只保留一条用户消息。
         const session = await trx.queryOne('SELECT id FROM sessions WHERE id = ? AND user_id = ? AND deleted_at IS NULL FOR UPDATE', [sessionId, userId]);
@@ -46,7 +46,7 @@ async function claimTurn({ userId, sessionId, requestKey, inputHash, content, mo
         if (row.input_hash !== inputHash) throw Object.assign(new Error('同一请求标识不能用于不同内容，请重新发送。'), { code: 'CHAT_REQUEST_CONFLICT' });
         if (row.run_id || row.assistant_message_id || row.persisted_assistant_id) return { ...row, assistant_message_id: row.assistant_message_id || row.persisted_assistant_id, replay: true };
         if (row.lease_until && Date.parse(row.lease_until) > Date.now()) return { ...row, busy: true };
-        let messageId = row.user_message_id;
+        let messageId = row.user_message_id || (Number.isSafeInteger(Number(existingUserMessageId)) && Number(existingUserMessageId) > 0 ? Number(existingUserMessageId) : null);
         if (!messageId) {
             const tokenCount = estimateTokens(content);
             const contextTokenCount = getStoredMessageContextTokens({ role: 'user', content, token_count: tokenCount });

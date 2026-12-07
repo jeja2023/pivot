@@ -16,7 +16,9 @@ const {
     parsePlannerJson
 } = require('./chat-route-helpers');
 const { forwardChatCompletion } = require('./model-forwarder');
-const { buildThinkingControlPayload } = require('./models');
+const { buildThinkingControlPayload, recordModelTokenUsage } = require('./models');
+const { aiSemaphore } = require('./concurrency');
+const { ensureModelQuota } = require('./model-daily-quota');
 const { defaultToolPolicyEngine } = require('./tool-policy-engine');
 const { createMcpIntentHelpers } = require('./chat-mcp-intent');
 
@@ -359,50 +361,74 @@ function buildChatMcpPlannerMessages(_history, userPrompt, tools, taskState = nu
 }
 
 async function callChatMcpPlanner(modelCfg, messages, user = null, options = {}) {
+    const signal = options.signal || null;
+    if (signal?.aborted) {
+        throw Object.assign(new Error('工具规划已取消'), { name: 'AbortError', code: 'ABORT_ERR' });
+    }
     const modelName = modelCfg.model_name || modelCfg.name || 'default';
     const headers = buildModelHeaders(modelCfg, { acceptJson: true });
-    if (shouldUseResponsesApi(modelName, modelCfg)) {
-        try {
-            const targetUrl = buildResponsesUrl(modelCfg.url, { appendV1ForLocal: false });
-            const response = await forwardChatCompletion({
-                modelCfg,
-                user,
-                url: targetUrl,
-                headers,
-                data: {
-                    model: modelName,
-                    input: convertChatMessagesToResponsesInput(messages),
-                    stream: false,
-                    store: false,
-                    max_output_tokens: 600
-                },
-                timeout: 120000,
-                signal: options.signal || null
-            });
-            return extractModelText(response.data);
-        } catch (e) {
-            if (![404, 405, 502, 503].includes(e.response?.status)) throw e;
+    let releaseQuota = () => {};
+    let semaphoreAcquired = false;
+    try {
+        if (user?.id && modelCfg?.id && Number(modelCfg.daily_token_limit || 0) > 0) {
+            releaseQuota = await ensureModelQuota(user, modelCfg, messages, 600, { signal });
         }
+        await aiSemaphore.acquire({ signal, timeoutMs: 20000 });
+        semaphoreAcquired = true;
+        const recordPlannerTokens = (data) => {
+            if (!user?.id || !modelCfg?.id || Number(modelCfg.daily_token_limit || 0) <= 0) return;
+            const totalTokens = Number(data?.usage?.total_tokens || 0)
+                || (Number(data?.usage?.prompt_tokens || data?.usage?.input_tokens || 0) + Number(data?.usage?.completion_tokens || data?.usage?.output_tokens || 0));
+            if (totalTokens > 0) recordModelTokenUsage(user.id, modelCfg.id, totalTokens);
+        };
+        if (shouldUseResponsesApi(modelName, modelCfg)) {
+            try {
+                const targetUrl = buildResponsesUrl(modelCfg.url, { appendV1ForLocal: false });
+                const response = await forwardChatCompletion({
+                    modelCfg,
+                    user,
+                    url: targetUrl,
+                    headers,
+                    data: {
+                        model: modelName,
+                        input: convertChatMessagesToResponsesInput(messages),
+                        stream: false,
+                        store: false,
+                        max_output_tokens: 600
+                    },
+                    timeout: 30000,
+                    signal
+                });
+                recordPlannerTokens(response.data);
+                return extractModelText(response.data);
+            } catch (e) {
+                if (![404, 405, 502, 503].includes(e.response?.status)) throw e;
+            }
+        }
+        const targetUrl = buildChatCompletionsUrl(modelCfg.url, { appendV1ForLocal: false });
+        const response = await forwardChatCompletion({
+            modelCfg,
+            user,
+            url: targetUrl,
+            headers,
+            data: {
+                model: modelName,
+                messages,
+                stream: false,
+                temperature: 0,
+                max_tokens: 600,
+                // 工具调用决策要的是结构化判断，600 tokens 预算容不下思维链。
+                ...buildThinkingControlPayload(modelCfg)
+            },
+            timeout: 30000,
+            signal
+        });
+        recordPlannerTokens(response.data);
+        return extractModelText(response.data);
+    } finally {
+        if (semaphoreAcquired) aiSemaphore.release();
+        releaseQuota();
     }
-    const targetUrl = buildChatCompletionsUrl(modelCfg.url, { appendV1ForLocal: false });
-    const response = await forwardChatCompletion({
-        modelCfg,
-        user,
-        url: targetUrl,
-        headers,
-        data: {
-            model: modelName,
-            messages,
-            stream: false,
-            temperature: 0,
-            max_tokens: 600,
-            // 工具调用决策要的是结构化判断，600 tokens 预算容不下思维链。
-            ...buildThinkingControlPayload(modelCfg)
-        },
-        timeout: 120000,
-        signal: options.signal || null
-    });
-    return extractModelText(response.data);
 }
 
 function buildMcpMissingToolHint(tools, reason = '') {
@@ -446,8 +472,8 @@ function buildMcpToolResultContext(lines = []) {
         'PIVOT_MCP_TOOL_RESULT_END'
     ].join('\n');
 }
-async function executeDeterministicMcpFallback({ fallback, intentTools, userPrompt, user, writeSse, log, logLabel = '回退工具调用失败', requireResult = false, executionScope = null }) {
-    if (!fallback?.tool) return null;
+async function executeDeterministicMcpFallback({ fallback, intentTools, userPrompt, user, writeSse, log, logLabel = '回退工具调用失败', requireResult = false, executionScope = null, signal = null }) {
+    if (!fallback?.tool || signal?.aborted) return null;
     const selectedTool = fallback.tool;
     const fallbackInput = fallback.input || {};
     const trace = buildMcpTracePayload(selectedTool);
@@ -458,7 +484,7 @@ async function executeDeterministicMcpFallback({ fallback, intentTools, userProm
         message: buildMcpTraceMessage(trace.actionName, trace.serverName, '工具服务', '已自动选择工具库工具')
     }));
     try {
-        const execution = await executeChatMcpTool(selectedTool, fallbackInput, user, { source: 'chat_fallback', executionScope, allowLocalBrowser: isLocalBrowserMcpTool(selectedTool) && detectBrowserVisitIntent(userPrompt) });
+        const execution = await executeChatMcpTool(selectedTool, fallbackInput, user, { source: 'chat_fallback', executionScope, signal, allowLocalBrowser: isLocalBrowserMcpTool(selectedTool) && detectBrowserVisitIntent(userPrompt) });
         const result = execution.result;
         let resultText = compactText(extractMcpResultText(result, writeSse), 18000);
         const chartText = await maybeBuildChartAfterDataTool({ selected: selectedTool, result, intentTools, userPrompt, user, writeSse, executionScope });
@@ -562,7 +588,8 @@ async function maybeBuildMcpChatContext({ modelCfg, history, userPrompt, tools, 
             const context = await executeDeterministicMcpFallback({
                 fallback: earlyBrowserFallback,
                 executionScope,
-                    intentTools,
+                signal,
+                intentTools,
                 userPrompt,
                 user,
                 writeSse,
@@ -579,7 +606,8 @@ async function maybeBuildMcpChatContext({ modelCfg, history, userPrompt, tools, 
             const context = await executeDeterministicMcpFallback({
                 fallback: earlyReportFallback,
                 executionScope,
-                    intentTools,
+                signal,
+                intentTools,
                 userPrompt,
                 user,
                 writeSse,
@@ -601,6 +629,7 @@ async function maybeBuildMcpChatContext({ modelCfg, history, userPrompt, tools, 
                 const context = await executeDeterministicMcpFallback({
                     fallback: reportFallback,
                     executionScope,
+                    signal,
                     intentTools,
                     userPrompt,
                     user,
@@ -617,6 +646,7 @@ async function maybeBuildMcpChatContext({ modelCfg, history, userPrompt, tools, 
                     const context = await executeDeterministicMcpFallback({
                         fallback: dataFallback,
                         executionScope,
+                        signal,
                         intentTools,
                         userPrompt,
                         user,
@@ -643,7 +673,8 @@ async function maybeBuildMcpChatContext({ modelCfg, history, userPrompt, tools, 
             message: buildMcpTraceMessage(trace.actionName, trace.serverName)
         }));
         mcpStage = 'execution';
-        const execution = await executeChatMcpTool(selected, plan.input || {}, user, { source: 'chat', executionScope, allowLocalBrowser: isLocalBrowserMcpTool(selected) && detectBrowserVisitIntent(userPrompt) });
+        if (signal?.aborted) return '';
+        const execution = await executeChatMcpTool(selected, plan.input || {}, user, { source: 'chat', executionScope, signal, allowLocalBrowser: isLocalBrowserMcpTool(selected) && detectBrowserVisitIntent(userPrompt) });
         const result = execution.result;
         let resultText = compactText(extractMcpResultText(result, writeSse), 18000);
         const chartText = await maybeBuildChartAfterDataTool({ selected, result, intentTools, userPrompt, user, writeSse, executionScope });

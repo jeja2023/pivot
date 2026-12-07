@@ -5,13 +5,29 @@ const repository = require('../repositories/chat-conversation-turns');
 const { resolveChatProject } = require('./chat-preference-context');
 
 async function beginChatTurn({ req, res, state, modelCfg, writeSse }) {
-    if (state.regenerate || state.ephemeralVoice) return null;
+    if (state.ephemeralVoice) return null;
+    // 重新生成请求仅在显式携带 clientRequestId 且存在原用户消息时接入幂等租约，兼容无 key 的旧调用方。
+    if (state.regenerate && (!req.body?.clientRequestId || !state.regenerationUserMessageId)) return null;
     state.projectId = (await resolveChatProject(req.user, state.sessionId, state.ragScope)).projectId;
     const requestKey = String(req.body.clientRequestId || crypto.randomUUID());
     if (!/^[A-Za-z0-9_-]{8,128}$/.test(requestKey)) throw Object.assign(new Error('请求标识无效，请重新发送。'), { code: 'CHAT_REQUEST_INVALID' });
-    const inputHash = crypto.createHash('sha256').update(JSON.stringify({ content: state.modelContent, modelId: modelCfg.id, mode: state.chatMode, ragScope: state.ragScope, routeOverrides: state.routeOverrides, mcpToolAllowlist: state.mcpToolAllowlist, ragEnabled: state.ragEnabled, mcpEnabled: state.mcpEnabled })).digest('hex');
-    const turn = await repository.claimTurn({ userId: state.userId, sessionId: state.sessionId, requestKey, inputHash, content: state.modelContent, modelId: modelCfg.id });
-    writeSse(JSON.stringify({ type: 'message_saved', role: 'user', messageId: Number(turn.user_message_id), requestId: requestKey }));
+    const inputHash = crypto.createHash('sha256').update(JSON.stringify({
+        regenerate: Boolean(state.regenerate),
+        regenerationUserMessageId: state.regenerate ? Number(state.regenerationUserMessageId || 0) : null,
+        content: state.modelContent, modelId: modelCfg.id, mode: state.chatMode, ragScope: state.ragScope, routeOverrides: state.routeOverrides, mcpToolAllowlist: state.mcpToolAllowlist, ragEnabled: state.ragEnabled, mcpEnabled: state.mcpEnabled
+    })).digest('hex');
+    const turn = await repository.claimTurn({
+        userId: state.userId,
+        sessionId: state.sessionId,
+        requestKey,
+        inputHash,
+        content: state.modelContent,
+        modelId: modelCfg.id,
+        existingUserMessageId: state.regenerate ? state.regenerationUserMessageId : null
+    });
+    if (!state.regenerate) {
+        writeSse(JSON.stringify({ type: 'message_saved', role: 'user', messageId: Number(turn.user_message_id), requestId: requestKey }));
+    }
     if (turn.replay || turn.busy) {
         if (turn.assistant_message_id) {
             const message = await repository.replayTurn(turn);
@@ -30,11 +46,37 @@ async function beginChatTurn({ req, res, state, modelCfg, writeSse }) {
     timer.unref?.();
     res.once('close', () => {
         clearInterval(timer);
-        // 断开连接时不能释放尚在建立任务的认领，避免重试读到半初始化 Run。
-        // 已交接/完成可立即释放；中途崩溃由两分钟租约到期恢复。
-        if (['completed','handed_off'].includes(turn.status)) repository.releaseTurn(turn).catch(error => req.log.warn({ code: error.code }, '聊天请求租约释放失败'));
+        // 已交接/完成/失败/释放的回合立即释放租约，避免中途报错把原 clientRequestId 锁死 2 分钟。
+        if (['completed', 'handed_off', 'failed', 'released'].includes(turn.status)) {
+            repository.releaseTurn(turn).catch(error => req.log.warn({ code: error.code }, '聊天请求租约释放失败'));
+        }
     });
     return turn;
 }
 
-module.exports = { beginChatTurn };
+async function releaseChatTurn(turn, log = null, outcome = null) {
+    if (!turn || turn.handled) return;
+    try {
+        if (outcome) await repository.updateTurn(turn, { status: 'failed', outcome });
+        else turn.status = 'released';
+        await repository.releaseTurn(turn);
+    } catch (error) {
+        log?.warn?.({ code: error?.code, turnId: turn.id }, '释放聊天回合租约失败');
+    }
+}
+
+async function settleChatTurnError(turn, { saved = null, code = '', log = null } = {}) {
+    if (!turn || turn.handled) return;
+    try {
+        await repository.updateTurn(turn, {
+            ...(saved?.messageId ? { assistant_message_id: saved.messageId } : {}),
+            status: saved?.messageId ? 'completed' : 'failed',
+            outcome: { status: 'error', code: code || 'CHAT_ERROR' }
+        });
+        await repository.releaseTurn(turn);
+    } catch (error) {
+        log?.warn?.({ code: error?.code, turnId: turn.id }, '结清聊天失败回合租约失败');
+    }
+}
+
+module.exports = { beginChatTurn, releaseChatTurn, settleChatTurnError };

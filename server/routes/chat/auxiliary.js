@@ -48,8 +48,19 @@ function registerChatAuxiliaryRoutes(router, {
     }));
 
     router.post('/chat/stats', authMiddleware, asyncHandler(async (req, res) => {
-        const { sessionId, costTime, tps } = req.body || {};
-        await updateLastAssistantStats({ sessionId, userId: req.user?.id, costTime, tps });
+        const { sessionId, messageId, costTime, tps } = req.body || {};
+        const safeCostTime = Number(costTime);
+        const safeTps = Number(tps);
+        if (!sessionId || !Number.isFinite(safeCostTime) || safeCostTime < 0 || safeCostTime > 86400
+            || !Number.isFinite(safeTps) || safeTps < 0 || safeTps > 100000) {
+            return res.status(400).json({ error: '统计参数无效' });
+        }
+        const numericMessageId = Number(messageId || 0);
+        if (Number.isSafeInteger(numericMessageId) && numericMessageId > 0) {
+            const owned = await require('../../repositories/sessions').updateOwnedMessageStats?.(numericMessageId, req.user?.id, safeCostTime, safeTps);
+            if (owned) return res.json({ success: true });
+        }
+        await updateLastAssistantStats({ sessionId, userId: req.user?.id, costTime: safeCostTime, tps: safeTps });
         res.json({ success: true });
     }));
     router.get('/chat/execution-metrics', authMiddleware, asyncHandler(async (req, res) => {

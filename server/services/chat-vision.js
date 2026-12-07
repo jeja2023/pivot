@@ -73,20 +73,29 @@ async function buildVisionHistory(history, origin, userId, sessionId, { requireC
 
 function limitVisionImages(history) {
     const maxImagesPerMessage = getMaxImagesPerMessage();
-    let usedImages = 0;
-    return history.map(message => {
-        if (!Array.isArray(message.content)) return message;
-        const content = [];
-        for (const part of message.content) {
-            if (part?.type === 'image_url') {
-                if (usedImages >= maxImagesPerMessage) {
-                    content.push({ type: 'text', text: `[图片已跳过：当前单次最多解析 ${maxImagesPerMessage} 张图片]` });
-                    continue;
-                }
-                usedImages += 1;
+    // 倒序统计配额，优先保留最新消息上传的图片，避免历史旧图把本轮新图挤出上下文。
+    const keepMask = history.map(message => (Array.isArray(message.content) ? new Array(message.content.length).fill(true) : null));
+    let remaining = maxImagesPerMessage;
+    for (let i = history.length - 1; i >= 0; i -= 1) {
+        const parts = history[i]?.content;
+        if (!Array.isArray(parts)) continue;
+        for (let j = parts.length - 1; j >= 0; j -= 1) {
+            if (parts[j]?.type !== 'image_url') continue;
+            if (remaining > 0) {
+                remaining -= 1;
+            } else {
+                keepMask[i][j] = false;
             }
-            content.push(part);
         }
+    }
+    return history.map((message, i) => {
+        if (!Array.isArray(message.content)) return message;
+        const content = message.content.map((part, j) => {
+            if (part?.type === 'image_url' && !keepMask[i][j]) {
+                return { type: 'text', text: `[图片已跳过：当前单次最多解析 ${maxImagesPerMessage} 张图片]` };
+            }
+            return part;
+        });
         return { ...message, content };
     });
 }

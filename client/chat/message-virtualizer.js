@@ -24,9 +24,17 @@
     }
 
     function estimateRecordHeight(record) {
-        const contentLength = String(record?.content || '').length;
-        const lines = Math.max(1, Math.ceil(contentLength / (record?.role === 'assistant' ? 72 : 90)));
-        return Math.min(520, 82 + lines * 22) + MESSAGE_GAP_PX;
+        const raw = String(record?.content || '');
+        // 默认折叠的思考块高度极小，估算时按占位高度计入避免虚高
+        const visibleText = raw.replace(/<(thought|think|thinking)>[\s\S]*?(?:<\/\1>|$)/gi, '');
+        const hasThought = visibleText.length < raw.length;
+        const explicitLines = visibleText ? visibleText.split('\n').length : 1;
+        const wrappedLines = Math.max(explicitLines, Math.ceil(visibleText.length / (record?.role === 'assistant' ? 68 : 88)));
+        const fenceCount = (visibleText.match(/```/g) || []).length;
+        const codeBonus = Math.floor(fenceCount / 2) * 140;
+        const previewBonus = /```(?:html|mermaid|mmd|svg|pivot-echart)\b/i.test(visibleText) ? 260 : 0;
+        const thoughtBonus = hasThought ? 48 : 0;
+        return Math.min(2000, 82 + wrappedLines * 22 + codeBonus + previewBonus + thoughtBonus) + MESSAGE_GAP_PX;
     }
 
     function getRecordHeight(record) {
@@ -56,7 +64,9 @@
             const key = message.dataset.virtualMessageKey;
             state.uiStates.set(key, {
                 thoughts: Array.from(message.querySelectorAll('.thought-block')).map(block => block.classList.contains('is-open')),
-                thoughtScroll: Array.from(message.querySelectorAll('.thought-content-inner')).map(inner => inner.scrollTop)
+                thoughtScroll: Array.from(message.querySelectorAll('.thought-content-inner')).map(inner => inner.scrollTop),
+                mermaidSourceTabs: Array.from(message.querySelectorAll('[data-mermaid-card]')).map(card => !card.querySelector('.mermaid-source')?.classList.contains('hidden')),
+                previewSourceTabs: Array.from(message.querySelectorAll('[data-code-preview]')).map(card => !card.querySelector('.code-preview-source')?.classList.contains('hidden'))
             });
         });
     }
@@ -65,10 +75,28 @@
         const ui = state.uiStates.get(recordKey(record));
         if (!ui) return;
         Array.from(message.querySelectorAll('.thought-block')).forEach((block, index) => {
-            block.classList.toggle('is-open', Boolean(ui.thoughts?.[index]));
+            const open = Boolean(ui.thoughts?.[index]);
+            block.classList.toggle('is-open', open);
+            block.querySelector('.thought-summary')?.setAttribute('aria-expanded', String(open));
         });
         Array.from(message.querySelectorAll('.thought-content-inner')).forEach((inner, index) => {
             inner.scrollTop = Number(ui.thoughtScroll?.[index] || 0);
+        });
+        Array.from(message.querySelectorAll('[data-mermaid-card]')).forEach((card, index) => {
+            if (!ui.mermaidSourceTabs?.[index]) return;
+            card.querySelector('.mermaid-preview')?.classList.add('hidden');
+            card.querySelector('.mermaid-source')?.classList.remove('hidden');
+            card.querySelectorAll('[role="tab"]').forEach(btn => {
+                btn.setAttribute('aria-selected', String(btn.dataset.mermaidAction === 'source'));
+            });
+        });
+        Array.from(message.querySelectorAll('[data-code-preview]')).forEach((card, index) => {
+            if (!ui.previewSourceTabs?.[index]) return;
+            card.querySelector('.code-preview-panel')?.classList.add('hidden');
+            card.querySelector('.code-preview-source')?.classList.remove('hidden');
+            card.querySelectorAll('[data-code-view]').forEach(btn => {
+                btn.setAttribute('aria-pressed', String(btn.dataset.codeView === 'source'));
+            });
         });
     }
 
@@ -126,16 +154,22 @@
         state.resizeObserver?.disconnect();
         if (typeof ResizeObserver === 'undefined') return;
         const activeState = state;
+        const recordMap = new Map(activeState.records.map(record => [recordKey(record), record]));
         state.resizeObserver = new ResizeObserver(entries => {
             if (state !== activeState || !activeState.active) return;
             let changed = false;
             let scrollAdjustment = 0;
+            const containerTop = activeState.container.getBoundingClientRect().top;
             entries.forEach(entry => {
                 const key = entry.target.dataset.virtualMessageKey;
                 const height = Math.ceil(entry.contentRect.height) + MESSAGE_GAP_PX;
-                const previousHeight = activeState.heights.get(key) || 0;
+                const record = recordMap.get(key);
+                const previousHeight = activeState.heights.has(key)
+                    ? activeState.heights.get(key)
+                    : (record ? estimateRecordHeight(record) : 0);
                 if (!key || height <= 0 || Math.abs(previousHeight - height) < 2) return;
-                if (previousHeight > 0 && entry.target.offsetTop < activeState.container.scrollTop) {
+                // 首次测量同样需要锚定上方已滚过消息的真实高度差，避免向上翻阅长消息时视口跳动
+                if (previousHeight > 0 && entry.target.getBoundingClientRect().top < containerTop) {
                     scrollAdjustment += height - previousHeight;
                 }
                 activeState.heights.set(key, height);
@@ -361,6 +395,68 @@
         }
     }
 
+    function appendRecord(record) {
+        if (!state?.active || !record) return null;
+        const normalized = {
+            ...record,
+            id: record.id ?? `live_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`
+        };
+        const existingIndex = state.records.findIndex(item => String(item.id) === String(normalized.id));
+        if (existingIndex >= 0) {
+            state.records[existingIndex] = { ...state.records[existingIndex], ...normalized };
+        } else {
+            state.records.push(normalized);
+        }
+        state.pinBottom = true;
+        renderWindow(true);
+        const key = recordKey(normalized);
+        const mounted = state.container.querySelector(`.message[data-virtual-message-key="${key}"]`);
+        return mounted?.querySelector('.message-content') || null;
+    }
+
+    function updateRecord(messageId, patch = {}) {
+        if (!state?.active || messageId == null) return false;
+        const index = state.records.findIndex(item => String(item.id) === String(messageId));
+        if (index === -1) return false;
+        const prevKey = recordKey(state.records[index]);
+        const updated = { ...state.records[index], ...patch };
+        state.records[index] = updated;
+        const nextKey = recordKey(updated);
+        state.heights.delete(prevKey);
+        if (nextKey !== prevKey) {
+            const ui = state.uiStates.get(prevKey);
+            if (ui) {
+                state.uiStates.set(nextKey, ui);
+                state.uiStates.delete(prevKey);
+            }
+            const mounted = state.container.querySelector(`.message[data-virtual-message-key="${prevKey}"]`);
+            if (mounted) {
+                mounted.dataset.virtualMessageKey = nextKey;
+                mounted.dataset.messageId = String(updated.id);
+            }
+        }
+        updateSpacerHeights();
+        return true;
+    }
+
+    function removeRecord(messageId) {
+        if (!state?.active || !messageId) return false;
+        const targetId = Number(messageId);
+        const index = state.records.findIndex(r => Number(r.id) === targetId);
+        if (index === -1) return false;
+        const [removed] = state.records.splice(index, 1);
+        const key = recordKey(removed);
+        state.heights.delete(key);
+        state.uiStates.delete(key);
+        const mounted = state.container.querySelector(`.message[data-virtual-message-key="${key}"]`);
+        if (mounted) {
+            window.Pivot.legacy.teardownPivotCharts?.(mounted);
+            mounted.remove();
+        }
+        renderWindow(true);
+        return true;
+    }
+
     function scrollToMessage(messageId) {
         if (!state?.active || !messageId) return;
         const targetId = Number(messageId);
@@ -373,9 +469,11 @@
         setProgrammaticScrollTop(state.container, targetTop);
         renderWindow(true);
         requestAnimationFrame(() => {
+            if (!state?.active) return;
             const key = `message:${targetId}`;
-            const targetEl = state.container.querySelector(`.message[data-virtual-message-key="${key}"], .message[data-id="${targetId}"]`);
+            const targetEl = state.container.querySelector(`.message[data-virtual-message-key="${key}"], .message[data-message-id="${targetId}"]`);
             if (targetEl) {
+                targetEl.scrollIntoView({ block: 'center' });
                 targetEl.classList.add('message-search-highlight');
                 setTimeout(() => targetEl.classList.remove('message-search-highlight'), 3000);
             }
@@ -413,11 +511,14 @@
 
     window.Pivot.exposeModule('chat.messageVirtualizer', {
         isActive: () => Boolean(state?.active),
+        appendRecord,
         loadOlderMessages,
         forgetTaskContent,
         prepareForLiveAppend,
+        removeRecord,
         scrollToMessage,
         start,
-        stop
+        stop,
+        updateRecord
     });
 })();

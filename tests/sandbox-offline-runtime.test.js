@@ -110,6 +110,19 @@ test('buildOfflineSandboxDocument 注入离线 CSP、重写 CDN 并拦截未内�
     assert.ok(built.unmappedExternalUrls.includes('https://fonts.googleapis.com/css2?family=Inter'));
 });
 
+test('离线沙箱只重写文档标签，保留脚本、注释与属性里的 HTML 文本', () => {
+    const source = `<!-- 片段中的 <head> -->
+<textarea><link rel=stylesheet href="https://example.com/textarea.css"></textarea>
+<div title="<link rel=stylesheet href='https://example.com/attribute.css'>">示例</div>
+<script>const example = "<head><base href='/example'><link rel='stylesheet' href='https://example.com/example.css'>";</script>
+<link rel="stylesheet" href="https://example.com/real.css">`;
+    const built = buildOfflineSandboxDocument(source, { token: 'tok-2' });
+    assert.deepEqual(analyzeHtmlForPreview(source).unmappedExternalUrls, ['https://example.com/real.css']);
+    assert.deepEqual(built.unmappedExternalUrls, ['https://example.com/real.css']);
+    assert.match(built.html, /<head>\s*<meta charset="utf-8">\s*<meta http-equiv="Content-Security-Policy"/);
+    assert.ok(built.html.includes(source.slice(0, source.lastIndexOf('<link'))));
+});
+
 test('buildStandaloneOfflineHtml 可内联经典脚本与 ES Module data URI，脱离服务端独立离线打开', async () => {
     const allowed = buildAllowedAssetMap();
     const fetchLocal = async (assetUrl) => {

@@ -535,7 +535,7 @@ body.dark-mode .chat-task-suggestion-dismiss:hover,
     .chat-task-suggestion-plan { flex: 1; text-align: center; }
 }
 
-.message-content img {
+.message-content img:not(.mermaid-image) {
     max-width: 200px;
     max-height: 140px;
     border-radius: 6px;
@@ -589,6 +589,37 @@ body.dark-mode .chat-task-suggestion-dismiss:hover,
 }
 .action-btn:hover { background: var(--bg-side); color: var(--text-main); transform: scale(1.1); }
 .action-btn:active { transform: scale(0.95); }
+.message-actions .action-btn {
+    padding: 4px;
+    border-radius: 4px;
+    font-size: 0;
+    border: 1px solid var(--border);
+    background: var(--surface);
+    color: var(--text-muted);
+}
+.message-inline-editor {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    min-width: min(360px, 70vw);
+}
+.message-edit-textarea {
+    width: 100%;
+    min-height: 64px;
+    padding: 8px 10px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    background: var(--surface);
+    color: var(--text-main);
+    font: inherit;
+    line-height: 1.5;
+    resize: vertical;
+}
+.message-inline-editor-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
+}
 
 .message-content { 
     max-width: min(92%, 860px);

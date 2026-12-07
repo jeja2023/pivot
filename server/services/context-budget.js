@@ -168,14 +168,16 @@ function isRagMessage(message) {
 
 function isMcpMessage(message) {
     const text = contentText(message.content);
-    if (text.includes('PIVOT_MCP_CONTEXT_BEGIN')
+    return text.includes('PIVOT_MCP_CONTEXT_BEGIN')
         || text.includes('PIVOT_MCP_CONTEXT_END')
         || text.includes('PIVOT_MCP_TOOL_RESULT_BEGIN')
-        || text.includes('PIVOT_MCP_TOOL_RESULT_END')) {
-        return true;
-    }
+        || text.includes('PIVOT_MCP_TOOL_RESULT_END');
+}
+
+function isSummarySystemMessage(message) {
     if (message?.role !== 'system') return false;
-    return text.includes('MCP') || text.includes('工具:');
+    const text = contentText(message.content);
+    return text.includes('【短期会话记忆摘要】') || text.includes('【历史对话摘要】');
 }
 
 function isLongTermMemoryMessage(message) {
@@ -346,9 +348,18 @@ function fitMessagesToContextBudget(messages = [], modelCfg = {}, options = {}) 
         total = estimateMessagesTokens(working);
     }
 
+    const coreSystemOrigins = new Set();
+    for (const msg of working) {
+        if (msg.role !== 'system') break;
+        if (!isRagMessage(msg) && !isMcpMessage(msg) && !isLongTermMemoryMessage(msg)) {
+            coreSystemOrigins.add(msg.__originIndex);
+        }
+    }
     const toolGroups = toolMessageGroups(working);
     const isPinned = message => message.__originIndex === lastUserOriginIndex
         || message.__originIndex === firstSystemOriginIndex
+        || coreSystemOrigins.has(message.__originIndex)
+        || isSummarySystemMessage(message)
         || isRagMessage(message)
         || isLongTermMemoryMessage(message)
         || isTaskWorkingMemoryMessage(message)
@@ -383,7 +394,10 @@ function fitMessagesToContextBudget(messages = [], modelCfg = {}, options = {}) 
     }
 
     for (let i = 0; i < working.length && total > budget.inputBudget;) {
-        if (!isMcpMessage(working[i]) || toolGroups.has(working[i].__originIndex)) {
+        if (!isMcpMessage(working[i])
+            || working[i].__originIndex === firstSystemOriginIndex
+            || coreSystemOrigins.has(working[i].__originIndex)
+            || toolGroups.has(working[i].__originIndex)) {
             i += 1;
             continue;
         }

@@ -61,10 +61,16 @@ async function loadAuthConfig() {
 // 显式定义界面显示控制逻辑
 window.Pivot.legacy.showAuth = () => {
     window.Pivot.ArtifactViewer?.close?.();
+    window.Pivot.moduleApi('chat.generations')?.clear?.();
+    window.Pivot.moduleApi('chat.sessions')?.clearActiveChatSession?.();
     window.Pivot.moduleApi('chat.tasks')?.detachAll?.();
     window.Pivot.moduleApi('chat.taskActions')?.closeResultPreview?.();
+    window.Pivot.moduleApi('chat.mcpTools')?.clearChatMcpConsent?.();
+    window.Pivot.moduleApi('chat.autoRoute')?.resetAccountCache?.();
     window.Pivot.moduleApi('agent.workflowExperience')?.closeStart?.({ restoreFocus: false });
     window.Pivot?.moduleApi?.('apps.policyReview')?.reset?.();
+    const input = document.getElementById('user-input');
+    if (input) input.value = '';
     const authContainer = document.getElementById('auth-container');
     authContainer?.classList.remove('hidden');
     syncAuthModeClass();
@@ -119,11 +125,11 @@ window.Pivot.legacy.showApp = (options = {}) => {
         tag.setAttribute('aria-label', label);
     }
 
-    if (isAdminRole) {
-        document.querySelectorAll('.admin-only:not(.admin-tab-content)').forEach(el => el.classList.remove('hidden'));
-        const btn = document.getElementById('admin-panel-btn');
-        if (btn) btn.classList.remove('hidden');
-    }
+    document.querySelectorAll('.admin-only:not(.admin-tab-content)').forEach(el => {
+        el.classList.toggle('hidden', !isAdminRole);
+    });
+    const adminPanelBtn = document.getElementById('admin-panel-btn');
+    if (adminPanelBtn) adminPanelBtn.classList.toggle('hidden', !isAdminRole);
     document.querySelectorAll('.admin-root-only').forEach(el => {
         el.classList.toggle('hidden', !isSuperAdmin);
     });
@@ -222,8 +228,14 @@ document.getElementById('auth-submit')?.addEventListener('click', async (e) => {
 
 window.Pivot.legacy.logout = async () => {
     window.Pivot.ArtifactViewer?.close?.();
+    window.Pivot.moduleApi('chat.realtimeVoice')?.stopRealtimeVoice?.();
+    window.Pivot.moduleApi('chat.memoryActions')?.stopChatVoiceInput?.();
+    window.Pivot.moduleApi('chat.serverVoiceSynthesis')?.cancel?.();
+    window.Pivot.moduleApi('chat.sessions')?.clearActiveChatSession?.();
     window.Pivot.moduleApi('chat.tasks')?.detachAll?.();
     window.Pivot.moduleApi('chat.taskActions')?.closeResultPreview?.();
+    window.Pivot.moduleApi('chat.mcpTools')?.clearChatMcpConsent?.();
+    window.Pivot.moduleApi('chat.autoRoute')?.resetAccountCache?.();
     window.Pivot.moduleApi('agent.projects')?.reset?.();
     window.Pivot.moduleApi('chat.generations').clear?.();
     await window.Pivot?.moduleApi?.('apps.officialWriting')?.flush?.();

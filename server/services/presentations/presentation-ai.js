@@ -62,8 +62,12 @@ function preferredTemplateLayoutId(template, role, fallback = 'title-content') {
     return found?.id || fallback;
 }
 
+function outlinePageCount(body = {}) {
+    return Math.max(body.guidedOutline === true ? 1 : 3, Math.min(Number.parseInt(body.pageCount, 10) || 8, 30));
+}
+
 function buildOutlineMessages(body = {}) {
-    const pages = Math.max(body.guidedOutline === true ? 1 : 3, Math.min(Number.parseInt(body.pageCount, 10) || 8, 30));
+    const pages = outlinePageCount(body);
     const template = templateForAi(body);
     const coverLayoutId = preferredTemplateLayoutId(template, 'cover');
     const summaryLayoutId = preferredTemplateLayoutId(template, 'summary', coverLayoutId);
@@ -735,4 +739,4 @@ async function compileRewriteProposal(content, options) {
     return { proposal, changeImpact: buildSlideChangeImpact(slide, merged) };
 }
 
-module.exports = { buildOutlineMessages, buildSlidesMessages, buildContinueMessages, buildRewriteMessages, buildValidationMessages, buildLayoutVariantsMessages, filterOutlineSourceRefs, parseAiJsonObject, parsePresentationProposal, compilePresentationProposal, compileRewriteProposal, parseValidationProposal, parseLayoutVariantsProposal, repairAiPresentationProposal };
+module.exports = { outlinePageCount, buildOutlineMessages, buildSlidesMessages, buildContinueMessages, buildRewriteMessages, buildValidationMessages, buildLayoutVariantsMessages, filterOutlineSourceRefs, parseAiJsonObject, parsePresentationProposal, compilePresentationProposal, compileRewriteProposal, parseValidationProposal, parseLayoutVariantsProposal, repairAiPresentationProposal };

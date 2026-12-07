@@ -12,7 +12,7 @@
     const MIN_FIT_SCALE = 0.45;
     const HEIGHT_SAFETY_BUFFER = 24;
     const PREVIEW_BASE_STYLE = '<style>:where(html,body){box-sizing:border-box;}:where(img,svg){max-width:100%;height:auto;}</style>';
-    const STATIC_STATUS_TEXT = '静态预览：脚本和外部资源未加载；下载或保存的是原始源码。';
+    const STATIC_STATUS_TEXT = '静态预览，脚本和外部资源未加载。';
 
     const user = () => String(window.Pivot.legacy?.currentUser?.id || 'current-page');
     const safeHtml = () => window.Pivot.legacy.PivotSafeHtml;
@@ -302,7 +302,7 @@
             const names = [...new Set(state.mappedLibraries.map(item => item.name))];
             const mappedEl = document.createElement('div');
             mappedEl.className = 'code-preview-banner-line';
-            mappedEl.textContent = `已自动切换为内网离线库：${names.join('、')}`;
+            mappedEl.textContent = `内网离线库映射：${names.join('、')}`;
             parts.push(mappedEl);
         }
         if (state.unmappedExternalUrls?.length) {
@@ -332,7 +332,9 @@
         if (!runtime || !state.analysis?.hasScript) return;
 
         if (state.mode === 'static') {
-            actions.appendChild(createActionButton('run', '离线沙箱运行', 'code-preview-btn-primary'));
+            if (!state.analysis.isScriptDrivenEmpty) {
+                actions.appendChild(createActionButton('run', '离线沙箱运行', 'code-preview-btn-primary'));
+            }
             if (state.analysis.detectedLibraries?.length) {
                 actions.appendChild(createActionButton('download-offline', '下载离线版'));
             }
@@ -362,7 +364,7 @@
         const libs = analysis.detectedLibraries?.length
             ? `已识别内网内置库：${analysis.detectedLibraries.join('、')}。`
             : '';
-        desc.textContent = `${libs}静态预览默认不执行脚本以保障安全；点击下方按钮可在无同源权限、禁止外联的离线沙箱中运行。`;
+        desc.textContent = `${libs}可在隔离的离线沙箱中运行脚本。`;
 
         const actionRow = document.createElement('div');
         actionRow.className = 'code-preview-script-notice-actions';
@@ -637,7 +639,7 @@
                     html: state.sandboxHtml || ''
                 }, '*');
                 const status = card.querySelector('.code-preview-status');
-                if (status) status.textContent = '离线沙箱运行中：已隔绝主页面权限并禁止外网请求；下载或保存的是原始源码。';
+                if (status) status.textContent = '离线沙箱运行中，已隔离主页面权限并禁止外网请求。';
                 scheduleLayout(card, state, true);
                 break;
             }
@@ -649,7 +651,13 @@
             if (!state.frame || event.source !== state.frame.contentWindow) continue;
             if (!current(card, state)) continue;
             if (data.kind === 'error') {
-                const msg = String(data.message || '脚本执行失败').slice(0, 240);
+                const rawMessage = String(data.message || '脚本执行失败');
+                const syntaxError = data.syntaxError === true || /^Uncaught SyntaxError:/.test(rawMessage);
+                const detail = rawMessage
+                    .replace(/^Uncaught SyntaxError:\s*/, '')
+                    .replace(/^Failed to execute 'write' on 'Document':\s*/, '')
+                    .slice(0, 240);
+                const msg = syntaxError ? `HTML 脚本语法错误（${detail}）。请查看源码。` : detail;
                 if (state.sandboxError !== msg) {
                     state.sandboxError = msg;
                     updateBanner(card, state);

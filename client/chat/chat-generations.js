@@ -22,10 +22,16 @@
         entries.delete(entry);
     }
 
+    function createAbortController() {
+        if (typeof window !== 'undefined' && typeof window.AbortController === 'function') return new window.AbortController();
+        if (typeof AbortController === 'function') return new AbortController();
+        return null;
+    }
+
     async function run(operation) {
         for (const entry of entries) if (!owned(entry)) discard(entry);
         const prior = active(session());
-        const entry = { userId: owner(), sessionId: session(), finished: false, superseded: false };
+        const entry = { userId: owner(), sessionId: session(), finished: false, superseded: false, stopped: false, controller: createAbortController() };
         if (prior) {
             prior.superseded = true;
             if (prior.controller) { prior.controller.pivotSupersededBySend = true; prior.controller.abort(); }
@@ -77,8 +83,17 @@
                 const message = content.closest('.message');
                 if (!message) continue;
                 const id = content.dataset.messageId || message.dataset.messageId;
-                if (id) for (const duplicate of container.querySelectorAll('.message')) {
-                    if (duplicate !== message && String(duplicate.dataset.messageId || '') === id) duplicate.remove();
+                if (id) {
+                    for (const duplicate of container.querySelectorAll('.message')) {
+                        if (duplicate !== message && String(duplicate.dataset.messageId || '') === id) duplicate.remove();
+                    }
+                } else if (content === entry.user && entry.userText) {
+                    // message_saved(user) 尚未到达前按末尾用户消息文本兜底去重，防止双份用户气泡。
+                    const userNodes = container.querySelectorAll('.message.user');
+                    const tailUser = userNodes[userNodes.length - 1];
+                    if (tailUser && tailUser !== message && (tailUser.querySelector('.text-body')?.textContent || '').trim() === entry.userText.trim()) {
+                        continue;
+                    }
                 }
                 container.appendChild(message);
             }
