@@ -34,9 +34,10 @@ for (const width of [1366, 390]) {
         await expect(workbench.getByRole('button', { name: '全部应用' })).toBeVisible();
         await expect(workbench.getByRole('button', { name: /请核对周报结果/ })).toContainText('待提交');
         await expect(workbench.getByRole('button', { name: /查看每周经营周报上次运行/ })).toHaveText('上次：已完成');
-        await expect(workbench.locator('.personal-card-assistant')).not.toHaveAttribute('open', '');
-        await workbench.getByText('偏好与记忆', { exact: true }).click();
-        await expect(workbench.getByRole('button', { name: /我的记忆/ })).toBeVisible();
+        await expect(workbench.locator('.personal-card-assistant')).toHaveCount(0);
+        await expect(workbench.locator('.personal-automation-footer')).toHaveCount(0);
+        await expect(workbench.getByRole('button', { name: '查看工作流', exact: true })).toHaveCount(1);
+        await expect(workbench.getByRole('button', { name: '运行记录', exact: true })).toHaveCount(1);
         const hasOverflow = await workbench.locator('.personal-workbench-scroll').evaluate(node => node.scrollWidth > node.clientWidth + 1);
         expect(hasOverflow).toBe(false);
 

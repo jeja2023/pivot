@@ -412,15 +412,6 @@
     opacity: 0.85;
 }
 
-.personal-card-link .link-arrow {
-    display: inline-block;
-    transition: transform 0.16s ease;
-}
-
-.personal-card-link:hover .link-arrow {
-    transform: translateX(2px);
-}
-
 /* 列表与行项 */
 .personal-list {
     min-height: 0;
@@ -1169,6 +1160,7 @@ body.dark-mode .personal-shortcut-icon-workflows,
 }
 
 .personal-hero {
+    flex: 0 0 auto;
     display: grid;
     grid-template-columns: minmax(260px, .72fr) minmax(520px, 1.28fr);
     align-items: center;
@@ -1313,11 +1305,6 @@ body.dark-mode .personal-shortcut-icon-workflows,
     white-space: nowrap;
 }
 
-.personal-command-submit span {
-    margin-left: 4px;
-    font-size: 0.95rem;
-}
-
 .personal-command-footer {
     margin-top: 8px;
 }
@@ -1344,14 +1331,15 @@ body.dark-mode .personal-shortcut-icon-workflows,
 }
 
 .personal-workbench-grid {
+    flex: 1 0 auto;
     display: grid;
     grid-template-areas:
         'shortcuts shortcuts shortcuts'
-        'attention recent automation'
-        'assistant assistant assistant';
+        'attention recent automation';
     grid-template-columns: minmax(0, 0.92fr) minmax(0, 1.14fr) minmax(0, 0.94fr);
+    grid-template-rows: auto minmax(0, 1fr);
     align-items: stretch;
-    gap: 14px;
+    gap: 16px;
     margin: 0;
 }
 
@@ -1378,12 +1366,10 @@ body.dark-mode .personal-shortcut-icon-workflows,
 
 .personal-card-attention { grid-area: attention; }
 .personal-card-automation { grid-area: automation; }
-.personal-card-assistant { grid-area: assistant; display: block; }
 .personal-card-recent { grid-area: recent; }
 .personal-card-shortcuts { grid-area: shortcuts; }
 .personal-card-attention::before { background: var(--warning, #f59e0b); }
 .personal-card-automation::before { background: var(--purple-accent, #8b5cf6); }
-.personal-card-assistant::before { background: var(--primary); }
 .personal-card-recent::before { background: var(--sky-accent, #0ea5e9); }
 .personal-card-shortcuts::before { background: var(--indigo-accent, #6366f1); }
 
@@ -1463,25 +1449,6 @@ body.dark-mode .personal-shortcut-icon-workflows,
     box-shadow: var(--shadow-sm);
 }
 
-.personal-automation-footer {
-    margin-top: auto;
-    display: flex;
-    flex-wrap: wrap;
-    gap: 8px;
-    padding: 10px 16px 12px;
-    border-top: 1px solid var(--border);
-    background: color-mix(in srgb, var(--bg-side) 55%, transparent);
-}
-
-.personal-automation-action {
-    flex: 1 1 110px;
-    min-height: 30px;
-    padding: 4px 10px;
-    border-radius: 8px;
-    font-size: 0.74rem;
-    justify-content: center;
-}
-
 .personal-automation-run-row {
     min-height: 46px;
     padding-block: 6px;
@@ -1504,13 +1471,6 @@ body.dark-mode .personal-recent-tab.is-active,
     flex-wrap: wrap;
     justify-content: flex-end;
     gap: 4px 8px;
-}
-
-.personal-card-assistant > summary {
-    display: list-item;
-    cursor: pointer;
-    min-height: 0;
-    font-weight: 600;
 }
 
 .personal-automation-group + .personal-automation-group {
@@ -1635,29 +1595,29 @@ body.dark-mode .personal-recent-tab.is-active,
 
 .personal-shortcuts {
     grid-template-columns: repeat(var(--shortcut-cols, 6), minmax(0, 1fr));
-    gap: 8px;
-    padding: 10px 14px 12px;
+    gap: 12px;
+    padding: 14px 16px 16px;
     align-content: stretch;
 }
 
 .personal-shortcut {
-    min-height: 56px;
-    padding: 7px 10px;
-    border-radius: 10px;
-    box-shadow: none;
+    min-height: 104px;
+    padding: 14px 16px;
+    border-radius: 12px;
+    box-shadow: var(--shadow-sm);
     display: flex;
-    flex-direction: row;
-    align-items: center;
-    justify-content: flex-start;
-    gap: 8px;
+    flex-direction: column;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 10px;
 }
 
-.personal-shortcut:hover { box-shadow: var(--shortcut-hover-shadow, 0 8px 16px rgba(15, 23, 42, 0.07)); }
-.personal-shortcut-icon { flex: 0 0 26px; width: 26px; height: 26px; border-radius: 8px; }
-.personal-shortcut-icon svg { width: 15px; height: 15px; }
-.personal-shortcut-info { gap: 2px; margin-top: 0; }
-.personal-shortcut-title { font-size: 0.76rem; }
-.personal-shortcut-hint { font-size: 0.62rem; line-height: 1.25; }
+.personal-shortcut:hover { box-shadow: var(--shadow-md); }
+.personal-shortcut-icon { flex: 0 0 38px; width: 38px; height: 38px; border-radius: 10px; }
+.personal-shortcut-icon svg { width: 20px; height: 20px; }
+.personal-shortcut-info { gap: 4px; margin-top: 0; }
+.personal-shortcut-title { font-size: 0.88rem; }
+.personal-shortcut-hint { font-size: 0.73rem; line-height: 1.35; }
 
 @media (max-width: 1180px) {
     .personal-hero { grid-template-columns: minmax(230px, .7fr) minmax(450px, 1.3fr); gap: 22px; }
@@ -1665,8 +1625,9 @@ body.dark-mode .personal-recent-tab.is-active,
         grid-template-areas:
             'shortcuts shortcuts'
             'attention recent'
-            'automation assistant';
+            'automation automation';
         grid-template-columns: repeat(2, minmax(0, 1fr));
+        grid-template-rows: auto;
     }
     .personal-shortcuts {
         grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -1692,10 +1653,9 @@ body.dark-mode .personal-recent-tab.is-active,
             'shortcuts'
             'attention'
             'recent'
-            'automation'
-            'assistant';
+            'automation';
         grid-template-columns: 1fr;
     }
     .personal-shortcuts { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; padding: 12px; }
-    .personal-shortcut { min-height: 72px; }
+    .personal-shortcut { min-height: 88px; padding: 12px; }
 }

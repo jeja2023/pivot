@@ -1546,14 +1546,14 @@ test.describe('Pivot browser smoke', () => {
         expect(requests).toHaveLength(4);
     });
 
-    test('个人助手无需首次配置，工作台按需管理偏好且刷新后不弹向导', async ({ page }) => {
+    test('个人工作台无需首次配置，移除首页偏好与记忆区块且刷新后不弹向导', async ({ page }) => {
         await ensureBrowserSession(page);
         for (const width of [1280, 390]) {
             await page.setViewportSize({ width, height: 844 });
             await page.evaluate(() => window.Pivot.moduleApi('workspaces.navigation').showMainWorkspace('personal'));
-            await expect(page.locator('#personal-assistant-list')).toContainText('无需预先配置即可使用');
+            await expect(page.locator('#personal-workbench-modal')).toBeVisible();
             await expect(page.locator('#personal-agent-onboarding')).toHaveCount(0);
-            await expect(page.locator('#personal-assistant-list')).not.toContainText('待设置');
+            await expect(page.locator('#personal-assistant-list')).toHaveCount(0);
         }
         await page.reload({ waitUntil: 'domcontentloaded' });
         await expect(page.locator('#personal-agent-onboarding')).toHaveCount(0);

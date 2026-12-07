@@ -257,16 +257,16 @@
             container.appendChild(section);
         }
 
+        const runSection = document.createElement('section');
+        runSection.className = 'personal-automation-group';
+        const runHeading = document.createElement('header');
+        runHeading.className = 'personal-automation-heading';
+        appendText(runHeading, 'h4', '', '最近运行记录');
+        const runsLink = appendText(runHeading, 'button', 'btn-secondary personal-card-link', '运行记录');
+        runsLink.type = 'button';
+        runsLink.dataset.personalAction = 'open-runs';
+        runSection.appendChild(runHeading);
         if (Array.isArray(recentRuns) && recentRuns.length) {
-            const runSection = document.createElement('section');
-            runSection.className = 'personal-automation-group';
-            const runHeading = document.createElement('header');
-            runHeading.className = 'personal-automation-heading';
-            appendText(runHeading, 'h4', '', '最近运行记录');
-            const runsLink = appendText(runHeading, 'button', 'btn-secondary personal-card-link', '运行记录');
-            runsLink.type = 'button';
-            runsLink.dataset.personalAction = 'open-runs';
-            runSection.appendChild(runHeading);
             for (const run of recentRuns.slice(0, 3)) {
                 const button = document.createElement('button');
                 button.type = 'button';
@@ -285,74 +285,10 @@
                 pill.setAttribute('aria-label', pill.textContent);
                 runSection.appendChild(button);
             }
-            container.appendChild(runSection);
+        } else {
+            appendText(runSection, 'p', 'personal-automation-empty', '暂无近期运行记录。');
         }
-
-        const footer = document.createElement('div');
-        footer.className = 'personal-automation-footer';
-        const newWorkflowBtn = appendText(footer, 'button', 'btn-secondary personal-automation-action', '管理工作流');
-        newWorkflowBtn.type = 'button';
-        newWorkflowBtn.dataset.personalAction = 'open-automation';
-        const runsBtn = appendText(footer, 'button', 'btn-secondary personal-automation-action', '运行记录');
-        runsBtn.type = 'button';
-        runsBtn.dataset.personalAction = 'open-runs';
-        container.appendChild(footer);
-    }
-
-    function openAssistantSection(section = 'profile') {
-        const open = window.Pivot.moduleApi('workspaces.navigation').openAgentWorkbench?.({ tab: 'workbench', subview: 'governance' });
-        return Promise.resolve(open).then(() => {
-            document.querySelector(`[data-agent-harness-nav="${CSS.escape(section)}"]`)?.click();
-        });
-    }
-
-    function renderAssistant(assistant = {}) {
-        const container = document.getElementById('personal-assistant-list');
-        if (!container) return;
-        clear(container);
-        const items = [
-            {
-                action: 'open-assistant-profile',
-                title: assistant.displayName ? `个人偏好：${assistant.displayName}` : '个人偏好',
-                meta: '无需预先配置即可使用；可随时修改称呼、表达偏好和常见任务',
-                icon: ICONS.sparkle,
-                status: '按需管理',
-                statusClass: 'status-active'
-            },
-            {
-                action: 'open-assistant-memory',
-                title: assistant.memoryEnabled === false ? '我的记忆已暂停' : `我的记忆：${Number(assistant.activeMemories || 0)} 条活跃`,
-                meta: assistant.memoryEnabled === false ? '不会自动提取、检索或注入新的长期记忆，可随时恢复' : (Number(assistant.disabledMemories || 0) ? `${Number(assistant.disabledMemories)} 条已暂停；可查看来源、暂停或删除` : '只在相关且符合你的策略时注入任务上下文'),
-                icon: ICONS.knowledge,
-                status: assistant.memoryEnabled === false ? '已暂停' : '管理记忆',
-                statusClass: assistant.memoryEnabled === false ? 'status-warning' : 'status-active'
-            },
-            {
-                action: 'open-assistant-learning',
-                title: `我的经验：${Number(assistant.experiences || 0)} 项已验证`,
-                meta: Number(assistant.pendingExperiences || 0) ? `${Number(assistant.pendingExperiences)} 项待确认改进` : (assistant.autoLearning ? '完成重复任务后会在低风险范围内沉淀经验' : '自动学习已暂停，可随时恢复'),
-                icon: ICONS.workflows,
-                status: Number(assistant.pendingExperiences || 0) ? '待确认' : '查看经验',
-                statusClass: Number(assistant.pendingExperiences || 0) ? 'status-warning' : 'status-active'
-            }
-        ];
-        items.forEach(item => {
-            const row = document.createElement('button');
-            row.type = 'button';
-            row.className = 'personal-row personal-assistant-row';
-            row.dataset.personalAction = item.action;
-            const icon = document.createElement('span');
-            icon.className = 'personal-row-icon-box icon-box-green';
-            PivotSafeHtml.setHtml(icon, item.icon);
-            icon.setAttribute('aria-hidden', 'true');
-            const copy = document.createElement('span');
-            copy.className = 'personal-row-copy';
-            appendText(copy, 'strong', 'personal-row-title', item.title);
-            appendText(copy, 'span', 'personal-row-meta', item.meta);
-            appendText(row, 'span', `personal-status-text ${item.statusClass}`, item.status);
-            row.prepend(icon, copy);
-            container.appendChild(row);
-        });
+        container.appendChild(runSection);
     }
 
     function syncRecentFilterTabs() {
@@ -490,7 +426,6 @@
 
         renderAttention(dashboard.inbox, dashboard.inboxUnavailable);
         renderAutomation(dashboard.automation);
-        renderAssistant(dashboard.assistant);
         renderRecentWork(dashboard.recentWork);
         renderShortcuts(dashboard.shortcuts);
     }
@@ -528,7 +463,7 @@
         closeShortcutEditor({ restoreFocus: false });
         closeUserProfileModal();
         for (const id of ['personal-attention-list', 'personal-automation-list', 'personal-recent-list',
-            'personal-shortcuts-list', 'personal-assistant-list', 'personal-workbench-state']) {
+            'personal-shortcuts-list', 'personal-workbench-state']) {
             clear(document.getElementById(id));
         }
         const countBadge = document.getElementById('personal-attention-count');
@@ -818,9 +753,6 @@
             if (action === 'open-workflow') {
                 return window.Pivot.moduleApi('workspaces.navigation').openAgentDagWorkbench?.({ workflowId: actionButton.dataset.personalAutomationId });
             }
-            if (action === 'open-assistant-profile') return openAssistantSection('profile');
-            if (action === 'open-assistant-memory') return openAssistantSection('memory');
-            if (action === 'open-assistant-learning') return openAssistantSection('learning');
             if (action === 'open-completed-tasks') return window.Pivot.moduleApi('workspaces.navigation').openAgentWorkbench?.({ tab: 'tasks', status: 'completed' });
             if (action === 'open-tools') return window.Pivot.moduleApi('workspaces.navigation').openMcpWorkbench?.();
             if (action === 'open-manual') return (window.Pivot?.moduleApi?.('workspaces.navigation')?.openManualWorkbench || window.Pivot?.legacy?.openManualWorkbench)?.();

@@ -76,12 +76,12 @@
                     <form id="personal-quick-task-form" class="personal-command-form" aria-label="快速开始对话">
                         <div class="personal-command-row">
                             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m12 3-1.9 5.8a2 2 0 0 1-1.3 1.3L3 12l5.8 1.9a2 2 0 0 1 1.3 1.3L12 21l1.9-5.8a2 2 0 0 1 1.3-1.3L21 12l-5.8-1.9a2 2 0 0 1-1.3-1.3Z"/></svg>
-                            <input id="personal-quick-task" class="form-input" type="text" maxlength="2000" placeholder="输入想问的问题或想处理的资料，例如：帮我梳理今天的工作重点" aria-label="输入想问的问题或想处理的资料">
-                            <button class="btn-primary personal-command-submit" type="submit">开始对话 <span aria-hidden="true">→</span></button>
+                            <input id="personal-quick-task" class="form-input" type="text" maxlength="2000" placeholder="输入想问的问题或想处理的文字，例如：帮我润色一段工作汇报" aria-label="输入想问的问题或想处理的文字">
+                            <button class="btn-primary personal-command-submit" type="submit">开始对话</button>
                         </div>
                         <div class="personal-command-footer">
                             <div class="personal-hero-examples" aria-label="示例提问">
-                                <button type="button" class="btn-secondary" data-personal-example="帮我梳理今天的工作待办，并按优先级给出推进顺序。">整理今日重点</button>
+                                <button type="button" class="btn-secondary" data-personal-example="请帮我把这段工作汇报润色得更简明、专业、有条理：">润色工作表达</button>
                                 <button type="button" class="btn-secondary" data-personal-example="请按背景、核心结论和待确认项三部分提炼这份材料的要点。">提炼材料要点</button>
                                 <button type="button" class="btn-secondary" data-personal-example="请帮我起草一份季度工作复盘汇报提纲。">起草方案提纲</button>
                             </div>
@@ -94,7 +94,7 @@
                             <h3 id="personal-shortcuts-title">常用入口</h3>
                             <div class="personal-shortcut-actions">
                                 <button class="btn-secondary personal-card-link" type="button" data-personal-action="edit-shortcuts">自定义</button>
-                                <button class="btn-secondary personal-card-link" type="button" data-personal-action="open-app-catalog">全部应用 <span class="link-arrow">→</span></button>
+                                <button class="btn-secondary personal-card-link" type="button" data-personal-action="open-app-catalog">全部应用</button>
                             </div>
                         </header>
                         <div id="personal-shortcuts-list" class="personal-shortcuts"></div>
@@ -105,7 +105,7 @@
                                 <h3 id="personal-attention-title">需要我处理</h3>
                                 <span id="personal-attention-count" class="personal-header-count hidden" aria-live="polite"></span>
                             </div>
-                            <button class="btn-secondary personal-card-link" type="button" data-personal-action="open-inbox">查看全部 <span class="link-arrow">→</span></button>
+                            <button class="btn-secondary personal-card-link" type="button" data-personal-action="open-inbox">查看全部</button>
                         </header>
                         <div id="personal-attention-list" class="personal-list"></div>
                     </section>
@@ -118,7 +118,7 @@
                                     <button type="button" class="btn-secondary personal-recent-tab" role="tab" aria-selected="false" data-personal-recent-filter="session">对话</button>
                                     <button type="button" class="btn-secondary personal-recent-tab" role="tab" aria-selected="false" data-personal-recent-filter="artifact">文稿</button>
                                 </div>
-                                <button class="btn-secondary personal-card-link" type="button" data-personal-action="open-search">搜索历史 <span class="link-arrow">→</span></button>
+                                <button class="btn-secondary personal-card-link" type="button" data-personal-action="open-search">搜索历史</button>
                             </div>
                         </header>
                         <div id="personal-recent-list" class="personal-list"></div>
@@ -126,14 +126,10 @@
                     <section class="personal-card personal-card-automation" aria-labelledby="personal-automation-title">
                         <header class="personal-card-header">
                             <h3 id="personal-automation-title">我的自动化</h3>
-                            <button class="btn-secondary personal-card-link" type="button" data-personal-action="open-automation">查看工作流 <span class="link-arrow">→</span></button>
+                            <button class="btn-secondary personal-card-link" type="button" data-personal-action="open-automation">查看工作流</button>
                         </header>
                         <div id="personal-automation-list" class="personal-list"></div>
                     </section>
-                    <details class="personal-card personal-card-assistant">
-                        <summary class="personal-card-header">偏好与记忆</summary>
-                        <div id="personal-assistant-list" class="personal-list"></div>
-                    </details>
                 </div>
             </div>
         </div>

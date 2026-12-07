@@ -66,13 +66,16 @@ test('个人工作台使用不重复的行动优先 Hero 和内容自适应卡�
     assert.match(template, /id="personal-search-shortcut"/);
     assert.match(client, /function getSearchShortcutLabel\(\)/);
     assert.match(client, /Mac\|iPhone\|iPad\|iPod/);
-    assert.match(template, /type="submit">开始对话/);
+    assert.match(template, /type="submit">开始对话<\/button>/);
     assert.match(client, /startConversation\(\)[\s\S]*?await openShortcut\('chat'\)/);
     assert.doesNotMatch(template, /personal-hero-pulse|personal-workbench-stats/);
     assert.doesNotMatch(styles, /\.personal-top-icon/);
     assert.doesNotMatch(client, /function renderStats|function renderHeroPulse|personal-stat-attention/);
     assert.match(styles, /grid-template-areas:\s*'shortcuts shortcuts shortcuts'\s*'attention recent automation'/);
-    assert.match(template, /<details class="personal-card personal-card-assistant">/);
+    assert.doesNotMatch(template, /personal-card-assistant|personal-assistant-list|偏好与记忆/);
+    assert.doesNotMatch(template, /→|link-arrow/);
+    assert.doesNotMatch(template, /梳理今天的工作重点|整理今日重点/);
+    assert.doesNotMatch(client, /personal-automation-footer|管理工作流/);
     assert.match(styles, /\.personal-workbench-scroll\s*\{[\s\S]*?overflow-y:\s*auto;/);
     assert.doesNotMatch(styles, /@media \(min-height: 650px\)[\s\S]*?overflow-y:\s*hidden/);
     assert.match(styles, /\.personal-command-row svg\s*\{[\s\S]*?display:\s*block;/);
