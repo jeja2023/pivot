@@ -149,7 +149,11 @@ async function registerUploadedFile({ user, file, sourceModule = 'document_proce
     const userId = user.id;
     const now = getBeijingTimestamp();
     const originalName = normalizeOriginalName(file.originalname || file.filename || 'upload');
-    const ext = safeExtension(originalName);
+    const originalExt = safeExtension(originalName);
+    const detectedKind = detectDocumentKind({ ext: originalExt, mimeType: file.mimetype });
+    const detectedImageMeta = detectedKind === 'image' ? await readImageMetadata(file.path) : {};
+    const formatExtMap = { jpeg: '.jpg', jpg: '.jpg', png: '.png', webp: '.webp', gif: '.gif', bmp: '.bmp', tiff: '.tiff' };
+    const ext = (detectedKind === 'image' && detectedImageMeta.format && formatExtMap[String(detectedImageMeta.format).toLowerCase()]) || originalExt;
     const kind = detectDocumentKind({ ext, mimeType: file.mimetype });
     const initialSize = Number(file.size || 0) || (await fs.promises.stat(file.path)).size;
     const row = await queryOne(`
@@ -166,7 +170,7 @@ async function registerUploadedFile({ user, file, sourceModule = 'document_proce
         await moveUploadedFile(file.path, targetPath);
         const stat = await fs.promises.stat(targetPath);
         const digest = await sha256File(targetPath);
-        const imageMetadata = kind === 'image' ? await readImageMetadata(targetPath) : {};
+        const imageMetadata = kind === 'image' ? (Object.keys(detectedImageMeta).length ? detectedImageMeta : await readImageMetadata(targetPath)) : {};
         const nextMetadata = { ...metadata, mimeType: file.mimetype || '', ...imageMetadata };
         await execute(`
             UPDATE document_files

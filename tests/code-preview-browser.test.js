@@ -188,3 +188,77 @@ test('代码保存输入弹窗支持取消、多个授权目录和账号变化�
     assert.match(await page.locator('#notice').textContent(), /手机或浏览器.*下载/);
     assert.equal(calls.length, before);
 }));
+
+test('HTML 静态预览按实际内容自适应宽高并缩放宽幅页面，避免多余滚动条且不触发网络请求', { timeout: 60000 }, async () => fixture(async ({ page }) => {
+    const outbound = [];
+    const errors = [];
+    page.on('request', request => {
+        if (!request.url().startsWith(new URL(page.url()).origin) && !request.url().startsWith('blob:')) outbound.push(request.url());
+    });
+    page.on('pageerror', error => errors.push(error.message));
+
+    // 1. 较长多区块 HTML（约 900px 高）应自动撑开预览框，iframe 内无纵向与横向滚动条，且样式中的外部 URL 不产生请求
+    const tallHtml = `<!doctype html><html><head><style>
+        @import url("https://example.com/should-not-load.css");
+        body { margin: 0; padding: 24px; background: #f8fafc; background-image: url("https://example.com/bg-leak.png"); font-family: sans-serif; }
+        .card { height: 240px; margin-bottom: 20px; padding: 20px; background: #fff; border: 1px solid #cbd5e1; border-radius: 12px; }
+    </style></head><body>
+        <h1>年度经营汇报</h1>
+        <div class="card">区块一：核心指标总览</div>
+        <div class="card">区块二：重点项目进度</div>
+        <div class="card">区块三：下阶段行动计划</div>
+    </body></html>`;
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await show(page, 'html', tallHtml);
+    await page.waitForFunction(() => document.querySelector('.code-preview-status')?.textContent.includes('脚本和外部资源未加载'));
+
+    const frame = page.locator('.code-preview-frame');
+    assert.equal(await frame.getAttribute('sandbox'), '');
+    assert.equal(await frame.evaluate(el => el.contentDocument), null);
+    assert.equal(await page.locator('#answer h1').count(), 0);
+
+    const tallFrameHeight = await frame.evaluate(el => Math.round(el.getBoundingClientRect().height));
+    assert.ok(tallFrameHeight >= 800, `较长 HTML 应突破旧 400px/60vh 限制自动撑高，实际高度=${tallFrameHeight}`);
+    const tallScroll = await page.frameLocator('.code-preview-frame').locator('html').evaluate(el => ({
+        scrollHeight: el.scrollHeight, clientHeight: el.clientHeight,
+        scrollWidth: el.scrollWidth, clientWidth: el.clientWidth
+    }));
+    assert.ok(tallScroll.scrollHeight <= tallScroll.clientHeight + 2, `纵向不应出现滚动条: ${JSON.stringify(tallScroll)}`);
+    assert.ok(tallScroll.scrollWidth <= tallScroll.clientWidth + 2, `横向不应出现滚动条: ${JSON.stringify(tallScroll)}`);
+
+    // 2. 固定宽幅 HTML（1200px 宽）在 900px 视口中自动等比缩放适配，内外均无横向/纵向滚动条
+    const wideHtml = `<!doctype html><html><head><style>
+        body { margin: 0; padding: 16px; background: #ffffff; }
+        .poster { width: 1200px; height: 640px; background: #e0f2fe; border: 2px solid #0284c7; padding: 24px; box-sizing: border-box; }
+    </style></head><body><div class="poster"><h1>宽幅仪表盘</h1><p>固定 1200px 宽度海报示例</p></div></body></html>`;
+    await page.setViewportSize({ width: 900, height: 800 });
+    await show(page, 'html', wideHtml);
+    await page.waitForFunction(() => document.querySelector('.code-preview-status')?.textContent.includes('脚本和外部资源未加载'));
+
+    const wideMetrics = await page.evaluate(() => {
+        const block = document.querySelector('.code-block');
+        const f = document.querySelector('.code-preview-frame');
+        return {
+            blockClientW: block.clientWidth,
+            blockScrollW: block.scrollWidth,
+            transform: getComputedStyle(f).transform
+        };
+    });
+    assert.ok(wideMetrics.blockScrollW <= wideMetrics.blockClientW + 2, `外层代码块不应横向溢出: ${JSON.stringify(wideMetrics)}`);
+    assert.notEqual(wideMetrics.transform, 'none', '固定宽幅 HTML 超出容器宽度时应自动缩放适配');
+    const wideScroll = await page.frameLocator('.code-preview-frame').locator('html').evaluate(el => ({
+        scrollHeight: el.scrollHeight, clientHeight: el.clientHeight,
+        scrollWidth: el.scrollWidth, clientWidth: el.clientWidth
+    }));
+    assert.ok(wideScroll.scrollHeight <= wideScroll.clientHeight + 2, `宽幅缩放后纵向不应出现滚动条: ${JSON.stringify(wideScroll)}`);
+    assert.ok(wideScroll.scrollWidth <= wideScroll.clientWidth + 2, `宽幅缩放后横向不应出现滚动条: ${JSON.stringify(wideScroll)}`);
+
+    // 3. 切换源码再切回预览仍保持自适应高度，且无测量残留节点和外部请求
+    await page.locator('[data-code-view="source"]').click();
+    await page.locator('[data-code-view="preview"]').click();
+    const afterToggleHeight = await page.locator('.code-preview-stage').evaluate(el => Math.round(el.getBoundingClientRect().height));
+    assert.ok(afterToggleHeight >= 300, `切回预览后应保持完整高度，实际=${afterToggleHeight}`);
+    assert.equal(await page.evaluate(() => document.documentElement.querySelectorAll(':scope > div[aria-hidden="true"]').length), 0);
+    assert.deepEqual(outbound, []);
+    assert.deepEqual(errors, []);
+}));

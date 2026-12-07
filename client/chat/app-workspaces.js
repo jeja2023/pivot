@@ -5,15 +5,23 @@ const CHAT_MCP_TOOL_ALLOWLIST_KEY = 'pivot_chat_mcp_tool_allowlist';
 const CHAT_MCP_TOOL_MODE_KEY = 'pivot_chat_mcp_tool_mode';
 let chatMcpToolsCache = [];
 let chatAgentExecutionEnabled = true;
+let chatApplicationsEnabled = { presentations: true, mindmaps: true, 'official-writing': true, ocr: true, 'pdf-tools': true };
+const CHAT_APP_COMMAND_MAP = Object.freeze({ ppt: 'presentations', mindmap: 'mindmaps', ocr: 'ocr', pdf: 'pdf-tools', official: 'official-writing' });
 
 function getChatMode() {
     return 'normal';
 }
 
 function applyChatAgentExecutionState() {
-    document.querySelectorAll('[data-chat-app-command]').forEach(choice => { choice.disabled = !chatAgentExecutionEnabled; });
+    document.querySelectorAll('[data-chat-app-command]').forEach(choice => {
+        const cmd = String(choice.dataset.chatAppCommand || '').trim().toLowerCase();
+        const appId = CHAT_APP_COMMAND_MAP[cmd];
+        const appEnabled = !appId || chatApplicationsEnabled[appId] !== false;
+        choice.disabled = !chatAgentExecutionEnabled || !appEnabled;
+        if (!appEnabled) choice.title = '该应用已关闭，请联系系统管理员';
+    });
     document.dispatchEvent(new window.CustomEvent('pivot:chat-agent-execution-state', {
-        detail: { enabled: chatAgentExecutionEnabled }
+        detail: { enabled: chatAgentExecutionEnabled, applications: { ...chatApplicationsEnabled } }
     }));
     return chatAgentExecutionEnabled;
 }
@@ -24,6 +32,9 @@ async function loadChatModeCapabilities() {
         const data = await response.json().catch(() => ({}));
         if (!response.ok) throw new Error(data.error || '聊天模式状态读取失败');
         chatAgentExecutionEnabled = data.agentExecutionEnabled !== false;
+        if (data.applications && typeof data.applications === 'object') {
+            chatApplicationsEnabled = { ...chatApplicationsEnabled, ...data.applications };
+        }
         window.Pivot.moduleApi('chat.autoRoute').setAvailable?.(data.autoRoute?.enabled !== false);
     } catch (_error) { chatAgentExecutionEnabled = true; }
     applyChatAgentExecutionState();

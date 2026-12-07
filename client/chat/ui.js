@@ -298,12 +298,15 @@ function selectDropdownModel(id, shouldClose = true) {
         }
     }
 
+    const selectedApp = String(window.Pivot?.moduleApi?.('chat.inputApp')?.getCommand?.() || '').trim().toLowerCase();
+    const documentAppSelected = ['ocr', 'pdf'].includes(selectedApp)
+        || /^\s*\/(?:ocr|pdf)(?:\s|$)/i.test(document.getElementById('user-input')?.value || '');
     const hasPendingImages = (window.Pivot.legacy.pendingAttachments || []).some(file =>
         typeof window.Pivot.legacy.isChatImageAttachment === 'function'
             ? window.Pivot.legacy.isChatImageAttachment(file)
             : String(file.type || '').startsWith('image/')
     );
-    if (hasPendingImages && !hasVision) {
+    if (hasPendingImages && !hasVision && !documentAppSelected) {
         showToast('警告：当前模型不支持图片视觉分析，图片附件发送将受限', 'warning');
     }
 

@@ -54,6 +54,8 @@
         if (oldSnapshot && !history) return false;
         [...(feed.legacySteps || []), ...(feed.events || [])].forEach(record => mergeRecord(state, record));
         if (!oldSnapshot && !history) {
+            const prevStatus = state.run?.status;
+            const prevHighWater = state.highWater;
             state.run = { ...feed.run };
             state.progress = feed.progress || null;
             state.highWater = highWater;
@@ -66,6 +68,9 @@
             state.warnings = Array.isArray(feed.warnings) ? feed.warnings : [];
             state.connection = 'connected';
             state.streaming = null;
+            if (state.actionFeedback && (highWater > prevHighWater || feed.run.status !== prevStatus)) {
+                state.actionFeedback = '';
+            }
         }
         if (history || state.older === null) state.older = feed.older || { hasMore: false };
         return true;

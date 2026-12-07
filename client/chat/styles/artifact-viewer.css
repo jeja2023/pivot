@@ -60,7 +60,7 @@ body.pivot-desktop-runtime .chat-result-preview,
 .chat-result-preview-title {
     font-size: 0.95rem;
     font-weight: 650;
-    color: var(--text-heading, var(--text-primary, #0f172a));
+    color: var(--text-main);
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -189,6 +189,33 @@ body.dark-mode .chat-result-preview {
 body.dark-mode .chat-result-preview-header {
     background: var(--surface, #1e293b);
     border-bottom-color: var(--border, rgba(51, 65, 85, 0.7));
+}
+
+body.dark-mode .chat-result-preview-title {
+    color: var(--text-main);
+}
+
+@media (prefers-color-scheme: dark) {
+    .chat-result-preview {
+        background: var(--surface);
+        border-left-color: var(--border);
+        box-shadow: var(--shadow-md);
+    }
+    .chat-result-preview-header {
+        background: var(--surface);
+        border-bottom-color: var(--border);
+    }
+    .chat-result-preview-title {
+        color: var(--text-main);
+    }
+    .chat-result-preview-body {
+        background: var(--bg-secondary);
+    }
+    .chat-result-preview-meta-badge {
+        background: var(--bg-tertiary);
+        border-color: var(--border-subtle);
+        color: var(--text-muted);
+    }
 }
 
 body.dark-mode .chat-result-preview-body {

@@ -59,11 +59,16 @@
         }
     }
 
+    function currentUserKey() {
+        return String(window.Pivot?.legacy?.currentUser?.id || '');
+    }
+
     function createResultPreview(artifact, trigger, runId) {
         closeResultPreview();
         const sequence = previewSequence;
         const panel = document.createElement('aside');
         panel.className = 'chat-result-preview';
+        panel.dataset.previewOwner = currentUserKey();
         panel.setAttribute('role', 'region');
         panel.setAttribute('aria-label', `${artifact.title || '结果文件'}预览`);
 
@@ -187,12 +192,20 @@
         }
         const file = job.files.find(item => item.id === button.dataset.taskOutput);
         if (!file || !/^\d+$/.test(file.id)) throw new Error('结果文件已失效，请刷新后重试。');
+        const response = await apiFetch(`${API_BASE}/apps/${job.application}/outputs/${file.id}/download`);
+        if (!response.ok) {
+            const payload = await response.json().catch(() => ({}));
+            throw new Error(payload.error || '下载处理结果失败，请稍后重试。');
+        }
+        const blob = await response.blob();
+        const url = URL.createObjectURL(blob);
         const link = document.createElement('a');
-        link.href = `${API_BASE}/apps/${job.application}/outputs/${file.id}/download`;
-        link.download = file.title;
+        link.href = url;
+        link.download = file.title || '处理结果';
         document.body.appendChild(link);
         link.click();
         link.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
     }
 
     async function previewDocumentRendition(artifact, trigger, runId) {
@@ -327,11 +340,15 @@
                 await artifactAction(entry, action, button);
                 return await tasks.refresh(entry);
             }
-            if (action === 'create-schedule') {
-                return (window.Pivot?.moduleApi?.('agent.runActions')?.createScheduleFromAgentRun || window.Pivot?.legacy?.createScheduleFromAgentRun)?.(entry.runId, entry.state.run);
-            }
-            if (action === 'save-template') {
-                return (window.Pivot?.moduleApi?.('agent.runActions')?.saveTemplateFromAgentRun || window.Pivot?.legacy?.saveTemplateFromAgentRun)?.(entry.runId, entry.state.run);
+            if (action === 'create-schedule' || action === 'save-template') {
+                await window.Pivot?.legacy?.ensureWorkspaceStyles?.('agent');
+                await window.Pivot?.legacy?.ensureWorkspaceScripts?.('agent');
+                const runActions = window.Pivot?.moduleApi?.('agent.runActions');
+                const fn = action === 'create-schedule'
+                    ? (runActions?.createScheduleFromAgentRun || window.Pivot?.legacy?.createScheduleFromAgentRun)
+                    : (runActions?.saveTemplateFromAgentRun || window.Pivot?.legacy?.saveTemplateFromAgentRun);
+                if (typeof fn !== 'function') throw new Error(action === 'create-schedule' ? '计划任务模块尚未就绪，请刷新页面后重试。' : '模板保存模块尚未就绪，请刷新页面后重试。');
+                return await fn(entry.runId, entry.state.run);
             }
             if (action === 'steer') {
                 await window.Pivot.legacy.steerChatAgentRun?.(entry.runId);
@@ -357,8 +374,11 @@
                 tasks.applyControlResult?.(entry, result, feedback);
                 showToast(feedback, 'info');
             } else return;
-            if (!['pause', 'resume', 'cancel'].includes(action)) tasks.applyControlResult?.(entry, result, '操作决定已保存。');
-            void tasks.refresh(entry, { reset: true });
+            if (!['pause', 'resume', 'cancel'].includes(action)) {
+                const approvalFeedback = action === 'renew-approval' ? '已重新发起授权请求。' : '操作决定已保存。';
+                tasks.applyControlResult?.(entry, result, approvalFeedback);
+            }
+            await tasks.refresh(entry, { reset: true });
         } catch (error) {
             if (entry.disposed || entry.state.connection === 'forbidden') return;
             showToast(error.message || '任务操作未完成，请刷新状态后重试。', 'error');
@@ -372,5 +392,9 @@
         }
     }
 
-    window.Pivot.exposeModule('chat.taskActions', { perform, request, closeRunPreview });
+    window.addEventListener('pagehide', closeResultPreview);
+    document.addEventListener('pivot:app-shown', () => {
+        if (activePreview && activePreview.panel?.dataset?.previewOwner !== currentUserKey()) closeResultPreview();
+    });
+    window.Pivot.exposeModule('chat.taskActions', { perform, request, closeRunPreview, closeResultPreview });
 })();

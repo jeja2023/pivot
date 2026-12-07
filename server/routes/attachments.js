@@ -224,12 +224,13 @@ function createAttachmentsRouter({
                                 INSERT INTO attachments (user_id, session_id, file_name, file_path, file_type, file_size, access_token, expires_at, created_at)
                                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                             `, [userId, sessionId, `${originalName} 第 ${page.page} 页`, pageRelativePath, page.mimeType, page.data.length, pageToken, expiresAt, now]);
+                            const safeVisionAlt = String(`${originalName} 第 ${page.page} 页`).replace(/([\\[\]])/g, '\\$1');
                             visionAttachments.push({
                                 name: `${originalName} 第 ${page.page} 页`,
                                 url: pageUrl,
                                 type: page.mimeType,
                                 sessionId,
-                                markdown: `![${originalName} 第 ${page.page} 页](${pageUrl})`
+                                markdown: `![${safeVisionAlt}](${pageUrl})`
                             });
                         }
                     } catch (ocrErr) {

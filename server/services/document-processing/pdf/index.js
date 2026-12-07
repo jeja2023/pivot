@@ -622,10 +622,11 @@ function bboxToRect(bbox, { sourceWidth, sourceHeight, pdfWidth, pdfHeight }) {
 }
 
 async function embedImage(pdf, imagePath) {
-    const ext = path.extname(imagePath).toLowerCase();
     const raw = await fs.promises.readFile(imagePath);
-    if (ext === '.jpg' || ext === '.jpeg') return pdf.embedJpg(raw);
-    if (ext === '.png') return pdf.embedPng(raw);
+    // 按真实文件头魔数判断图像编码，避免扩展名与实际字节（如转码后的 JPEG）不一致时崩溃。
+    if (raw.length >= 3 && raw[0] === 0xff && raw[1] === 0xd8 && raw[2] === 0xff) return pdf.embedJpg(raw);
+    if (raw.length >= 8 && raw[0] === 0x89 && raw[1] === 0x50 && raw[2] === 0x4e && raw[3] === 0x47
+        && raw[4] === 0x0d && raw[5] === 0x0a && raw[6] === 0x1a && raw[7] === 0x0a) return pdf.embedPng(raw);
     return pdf.embedPng(await sharp(raw).png().toBuffer());
 }
 

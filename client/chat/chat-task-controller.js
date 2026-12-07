@@ -140,6 +140,8 @@
     function schedule(entry, milliseconds) {
         clearTimeout(entry.timer);
         entry.timer = null;
+        clearTimeout(entry.approvalTimer);
+        entry.approvalTimer = null;
         if (!current(entry) || document.hidden || entry.state.connection === 'forbidden') return;
         entry.timer = setTimeout(() => { void refresh(entry); }, milliseconds);
     }
@@ -151,13 +153,15 @@
             clearUnavailableAnswer(element);
             return;
         }
-        if (state.highWater < 0 && entry.historical && !state.actionFeedback) return;
+        if (state.highWater < 0 && entry.historical) return;
         const run = state.run;
         const body = element.querySelector('.text-body');
         const showAnswer = model().isTerminal(run.status) || model().isWaiting(run.status);
+        const suppressDuplicateError = ['error', 'failed'].includes(run.status) && !String(run.final_answer || '').trim() && Boolean(String(run.error_message || '').trim());
         const answer = showAnswer
-            ? (run.status === 'cancelled' || (model().isWaiting(run.status) && run.status !== 'needs_input') ? run.final_answer || ''
-                : window.Pivot.legacy.chatAgentResultText?.(run) || run.final_answer || '') : '';
+            ? (suppressDuplicateError ? ''
+                : run.status === 'cancelled' || (model().isWaiting(run.status) && run.status !== 'needs_input') ? run.final_answer || ''
+                    : window.Pivot.legacy.chatAgentResultText?.(run) || run.final_answer || '') : '';
         const diagramResultFiles = state.artifacts.some(artifact => artifact.rendition?.ready && String(artifact.rendition.format).toLowerCase() === 'svg');
         if (body && (entry.renderedAnswer !== answer || entry.renderedDiagramFiles !== diagramResultFiles)) {
             window.Pivot.legacy.teardownPivotCharts?.(body);
@@ -205,6 +209,8 @@
         entry.controlRevision = (entry.controlRevision || 0) + 1;
         clearTimeout(entry.timer);
         entry.timer = null;
+        clearTimeout(entry.approvalTimer);
+        entry.approvalTimer = null;
         entry.refreshAgain = false;
         entry.pendingReset = false;
         entry.fetchController?.abort();
@@ -219,8 +225,24 @@
         syncSource();
     }
 
+    function syncApprovalExpiryTimer(entry) {
+        clearTimeout(entry.approvalTimer);
+        entry.approvalTimer = null;
+        if (!current(entry) || entry.state.connection === 'forbidden') return;
+        const expiresAt = entry.state.approval?.expiresAt;
+        if (!expiresAt) return;
+        const remaining = model().timestamp(expiresAt) - Date.now();
+        if (remaining > 0 && remaining <= 24 * 60 * 60 * 1000) {
+            entry.approvalTimer = setTimeout(() => {
+                entry.approvalTimer = null;
+                if (current(entry)) render(entry);
+            }, remaining + 200);
+        }
+    }
+
     function render(entry) {
         if (!current(entry) || (document.hidden && entry.state.connection !== 'forbidden')) return;
+        syncApprovalExpiryTimer(entry);
         if (entry.element?.isConnected) {
             const container = document.getElementById('message-container');
             const pinBottom = container && container.scrollHeight - container.scrollTop - container.clientHeight < 80;
@@ -239,6 +261,8 @@
         }
         clearTimeout(entry.timer);
         entry.timer = null;
+        clearTimeout(entry.approvalTimer);
+        entry.approvalTimer = null;
         const controlRevision = entry.controlRevision || 0;
         const isFreshRequest = () => current(entry) && entry.state.connection !== 'forbidden' && controlRevision === (entry.controlRevision || 0);
         const fetchController = new AbortController();
@@ -287,7 +311,7 @@
                 entry.state.connection = 'unavailable';
                 entry.failures = (entry.failures || 0) + 1;
                 render(entry);
-                if (!model().isTerminal(entry.state.run.status) || hasPendingApplicationJob(entry)) nextDelay = Math.min(1500 * 2 ** Math.min(entry.failures, 5), 30000);
+                if (!model().isTerminal(entry.state.run.status) || hasPendingApplicationJob(entry) || hasPendingDelivery(entry)) nextDelay = Math.min(1500 * 2 ** Math.min(entry.failures, 5), 30000);
             } finally {
                 clearTimeout(requestTimeout);
                 if (entry.fetchController === fetchController) entry.fetchController = null;
@@ -312,11 +336,14 @@
         entry.fetchController?.abort();
         clearTimeout(entry.timer);
         entry.timer = null;
+        clearTimeout(entry.approvalTimer);
+        entry.approvalTimer = null;
         const run = result.run;
         const status = String(run.status || '');
         if (!model().labels[status]) return false;
         entry.state.run = { ...entry.state.run, status, statusText: model().labels[status],
             title: run.title || entry.state.run.title, final_answer: run.final_answer || entry.state.run.final_answer || '',
+            error_message: run.error_message ?? '',
             updated_at: run.updated_at || entry.state.run.updated_at,
             completed_at: run.completed_at || null, terminal: model().isTerminal(status), waiting: model().isWaiting(status) };
         if (status !== 'approval_required') entry.state.approval = null;
@@ -406,14 +433,23 @@
     function replaceRun(entry, nextRunId) {
         entries.delete(entry.runId);
         clearTimeout(entry.timer);
+        clearTimeout(entry.approvalTimer);
+        entry.approvalTimer = null;
         entry.historyController?.abort();
         const previous = entry.state;
         entry.runId = String(nextRunId);
         entry.state = model().create(entry.runId, previous.sessionId);
-        entry.state.records = new Map([...previous.records].map(([key, record]) => [key, { ...record, firstSeq: 0 }]));
+        // 隔离上一轮运行的记录键并归零序号，避免子任务复用相同 operationId 且序号较小时被 mergeRecord 静默丢弃。
+        entry.state.records = new Map([...previous.records].map(([key, record]) => [
+            `previous:${previous.runId}:${key}`,
+            { ...record, seq: 0, firstSeq: 0 }
+        ]));
         entry.state.expanded = previous.expanded;
         entry.renderedHtml = null;
+        entry.renderedArtifactsHtml = '';
+        entry.renderedAnswer = undefined;
         entry.finishedStatus = null;
+        entry.terminalReadCount = 0;
         entry.element.dataset.chatAgentRunId = entry.runId;
         entries.set(entry.runId, entry);
         cachedStates.set(entry.runId, entry.state);
@@ -424,11 +460,13 @@
         for (const entry of entries.values()) {
             entry.disposed = true;
             clearTimeout(entry.timer);
+            clearTimeout(entry.approvalTimer);
             entry.fetchController?.abort();
             entry.historyController?.abort();
         }
         entries.clear();
         cachedStates.clear();
+        window.Pivot.moduleApi('chat.taskActions')?.closeResultPreview?.();
         syncSource();
     }
 

@@ -128,12 +128,13 @@ async function finishJob(job, renditionId, message = '') {
 }
 async function registerRendition(job, tenantId, metadata, contentObject, irObject, mimeType, byteSize, digest) {
     return transaction(async db => {
-        await owned(db, job.user_id, job.artifact_id, true);
+        const artifact = await owned(db, job.user_id, job.artifact_id, true);
         const currentJob = await db.queryOne("SELECT id FROM mindmap_exports WHERE id=? AND lease_token=? AND status='processing' AND lease_until>NOW() FOR UPDATE", [job.id, job.lease_token]);
         if (!currentJob) throw error('导出任务已被其他处理器接管，请等待最新结果。', 'MINDMAP_EXPORT_LEASE_EXPIRED', 409);
         const existing = await db.queryOne('SELECT * FROM agent_artifact_renditions WHERE tenant_id=? AND artifact_id=? AND ir_digest=? AND format=? AND renderer_version=?', [tenantId, job.artifact_id, metadata.digest, job.format, RENDERER_VERSION]);
         if (existing) return { row: existing, reused: true };
-        const row = await db.queryOne(`INSERT INTO agent_artifact_renditions(tenant_id,artifact_id,run_id,tool_call_id,created_by,ir_ref,ir_digest,format,renderer_version,content_digest,mime_type,byte_size,storage_ref,status,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,'ready',NOW()) RETURNING *`, [tenantId, job.artifact_id, `standalone-artifact:${job.artifact_id}`, `mindmap-export:${job.id}`, job.user_id, irObject, metadata.digest, job.format, RENDERER_VERSION, digest, mimeType, byteSize, contentObject]);
+        const renditionRunId = artifact.run_id || `standalone-artifact:${job.artifact_id}`;
+        const row = await db.queryOne(`INSERT INTO agent_artifact_renditions(tenant_id,artifact_id,run_id,tool_call_id,created_by,ir_ref,ir_digest,format,renderer_version,content_digest,mime_type,byte_size,storage_ref,status,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,'ready',NOW()) RETURNING *`, [tenantId, job.artifact_id, renditionRunId, `mindmap-export:${job.id}`, job.user_id, irObject, metadata.digest, job.format, RENDERER_VERSION, digest, mimeType, byteSize, contentObject]);
         // 引用计数和交付登记同事务提交，进程中断不会留下零引用的有效交付。
         for (const objectId of metadata.objectIds) {
             const updated = await db.queryOne('UPDATE agent_artifact_objects SET ref_count=ref_count+1 WHERE id=? AND tenant_id=? RETURNING id', [objectId, tenantId]);

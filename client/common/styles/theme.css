@@ -10,6 +10,14 @@
     --text-muted: #6b7280;
     --border: #e5e7eb;
     --surface: #ffffff;
+    --bg-secondary: var(--bg-side);
+    --bg-tertiary: color-mix(in srgb, var(--border) 45%, var(--surface));
+    --bg-card: var(--surface);
+    --bg-hover: color-mix(in srgb, var(--text-main) 6%, transparent);
+    --text-heading: var(--text-main);
+    --text-primary: var(--text-main);
+    --text-secondary: var(--text-muted);
+    --border-subtle: color-mix(in srgb, var(--border) 70%, transparent);
     --danger: #ef4444;
     --success: #10b981;
     --warning: #f59e0b;
@@ -57,6 +65,14 @@
         --surface: #2d2d2e;
         --msg-user: #343541;
         --msg-ai: #444654;
+        --bg-secondary: var(--bg-side);
+        --bg-tertiary: color-mix(in srgb, var(--border) 42%, var(--surface));
+        --bg-card: var(--surface);
+        --bg-hover: color-mix(in srgb, var(--text-main) 8%, transparent);
+        --text-heading: var(--text-main);
+        --text-primary: var(--text-main);
+        --text-secondary: var(--text-muted);
+        --border-subtle: color-mix(in srgb, var(--border) 65%, transparent);
         --pwa-update-bg: var(--surface, #2d2d2e);
         --pwa-update-text: var(--text-main, #ececf1);
         --pwa-update-border: var(--border, #4d4d4f);
@@ -69,6 +85,14 @@
 }
 
 body.dark-mode {
+    --bg-secondary: var(--bg-side);
+    --bg-tertiary: color-mix(in srgb, var(--border) 42%, var(--surface));
+    --bg-card: var(--surface);
+    --bg-hover: color-mix(in srgb, var(--text-main) 8%, transparent);
+    --text-heading: var(--text-main);
+    --text-primary: var(--text-main);
+    --text-secondary: var(--text-muted);
+    --border-subtle: color-mix(in srgb, var(--border) 65%, transparent);
     --scrollbar-track: var(--ui-scrollbar-track, transparent);
     --scrollbar-thumb: var(--ui-scrollbar-thumb, rgba(148, 163, 184, 0.35));
     --scrollbar-thumb-hover: var(--ui-scrollbar-thumb-hover, rgba(203, 213, 225, 0.65));
@@ -127,8 +151,8 @@ input, textarea, select, button { font-family: inherit; }
 .btn-red-outline,
 .btn-danger-outline {
     background: transparent;
-    border: 1px solid var(--danger, #ef4444) !important;
-    color: var(--danger, #ef4444) !important;
+    border: 1px solid var(--danger, #ef4444);
+    color: var(--danger, #ef4444);
 }
 .btn-red-outline:hover,
 .btn-danger-outline:hover {

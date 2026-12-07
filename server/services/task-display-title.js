@@ -25,7 +25,9 @@ function requestedDeliveryFormats(value = '') {
     const formats = candidates.filter(format => {
         const name = new RegExp('\\b' + format + '\\b', 'iu');
         const excluded = new RegExp('(?:不要|不用|无需|禁止|不需要|不必|不|without\\s+|no\\s+)(?:(?:生成|输出|导出|交付|下载|制作|提供|使用|\\s)){0,3}' + format + '\\b', 'iu');
-        return clauses.some(clause => name.test(clause) && !/(?:参考|依据|基于|读取|使用|附件|原文|来源)\s*\b(?:pdf|docx|xlsx|csv|svg|png|html)\b/iu.test(clause)) && !excluded.test(text);
+        const inputBefore = new RegExp('(?:参考|依据|基于|读取|使用|附件|原文|来源)\\s*\\b' + format + '\\b', 'iu');
+        const inputAfter = new RegExp('\\b' + format + '\\s*(?:附件|文件|文档|材料|原文|扫描件|截图|原图|原件)', 'iu');
+        return clauses.some(clause => name.test(clause) && !inputBefore.test(clause) && !inputAfter.test(clause)) && !excluded.test(text);
     });
     return [...requestedPresentationFormats(text), ...formats];
 }

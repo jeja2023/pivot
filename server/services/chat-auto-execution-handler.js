@@ -132,7 +132,14 @@ async function handleAutomaticTaskControl(options = {}, deps = {}) {
                 if (!result.previousRun) content = '没有找到可继续的当前任务，请说明需要处理的目标。';
                 else {
                     const prior = typeof result.previousRun.metadata === 'string' ? JSON.parse(result.previousRun.metadata) : result.previousRun.metadata || {};
-                    return { handled: false, decision: { ...decision, action: 'agent_run', conversationTaskId: prior.conversationTaskId || result.previousRun.id,
+                    const priorApp = String(prior?.chatBridge?.application || '');
+                    const priorMessageIds = Array.isArray(prior?.conversationMessageIds)
+                        ? prior.conversationMessageIds.map(id => Number(id)).filter(id => Number.isInteger(id) && id > 0)
+                        : [];
+                    return { handled: false, decision: { ...decision, action: 'agent_run',
+                        ...(priorApp ? { application: priorApp } : {}),
+                        ...(priorMessageIds.length ? { inheritedMessageIds: priorMessageIds } : {}),
+                        conversationTaskId: prior.conversationTaskId || result.previousRun.id,
                         completedWork: { runId: result.previousRun.id, goal: result.previousRun.goal, answer: String(result.previousRun.final_answer || '').slice(0, 8000), workingState: prior.workingState || null }, reasonCode: 'completed_task_followup' } };
                 }
             }

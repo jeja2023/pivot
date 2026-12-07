@@ -504,15 +504,9 @@ function createChatRouter({
             } catch (error) {
                 req.log.error({ sessionId, userId, err: error.message }, '普通聊天 Agent 接管失败');
                 await writeChatErrorSse({
-                    writeSse,
-                    sessionId,
-                    userId,
-                    modelId: modelCfg.id,
-                    error: '连续 Agent 启动失败',
-                    detail: error.message,
-                    code: error.code || 'AGENT_HANDOFF_FAILED',
-                    persist: userMessagePersisted || regenerate,
-                    log: req.log
+                    writeSse, sessionId, userId, modelId: modelCfg.id, error: '连续 Agent 启动失败', detail: error.message,
+                    code: error.code || 'AGENT_HANDOFF_FAILED', persist: userMessagePersisted || regenerate, log: req.log,
+                    onPersisted: saved => conversationTurns.updateTurn(conversationTurn, { assistant_message_id: saved.messageId, status: 'completed', outcome: { status: 'error', code: error.code || 'AGENT_HANDOFF_FAILED' } })
                 });
                 finishChatTrace('error', { mode: 'agent_handoff', error: error.message });
                 return res.end();

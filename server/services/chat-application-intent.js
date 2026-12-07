@@ -17,7 +17,7 @@ const APPLICATIONS = Object.freeze({
 function inferChatApplication(prompt) {
     const text = currentRequestText(prompt);
     if (requestedPresentationFormats(text).length) return '';
-    if (isPlanOnlyRequest(prompt) || /怎么|如何|教程|示例|是什么|只.{0,8}(?:方案|步骤|大纲)|(?:不要|不用|无需|别|暂不|不必|不需要).{0,700}(?:导图|脑图|公文|识别|OCR|PDF|起草|合并|拆分|处理|输出)/iu.test(text)) return '';
+    if (isPlanOnlyRequest(prompt) || /怎么|如何|教程|示例|是什么|只.{0,8}(?:方案|步骤|大纲)|(?:不要|不用|无需|别|暂不|不必|不需要)[^，,。！？；;\n]{0,16}(?:导图|脑图|公文|识别|OCR|PDF|起草|合并|拆分|处理|输出)/iu.test(text)) return '';
     if (/(?:制作|生成|创建|整理成|画|做).{0,36}(?:思维导图|脑图|导图)/u.test(text)) return 'mindmaps';
     if (/(?:起草|撰写|写|生成|制作).{0,32}(?:公文|会议通知|发文通知|请示|通报|会议纪要|复函)(?:\s|[，。！!]|$)/u.test(text)) return 'official-writing';
     const attachmentHeader = String(prompt).split(/\n---\s*\n【参考文档/)[0];

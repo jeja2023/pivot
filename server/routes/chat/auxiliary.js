@@ -16,14 +16,27 @@ function registerChatAuxiliaryRoutes(router, {
 }) {
     require('./voice-recognition').registerVoiceRecognitionRoutes(router, { authMiddleware });
 
-    router.get('/chat/capabilities', authMiddleware, (_req, res) => {
+    router.get('/chat/capabilities', authMiddleware, asyncHandler(async (_req, res) => {
         const enabled = typeof readAgentExecutionEnabled === 'function' ? readAgentExecutionEnabled() : false;
         const autoRoute = getChatAutoRouteConfig();
+        let applications = { presentations: true, mindmaps: true, 'official-writing': true, ocr: true, 'pdf-tools': true };
+        try {
+            const apps = await require('../../services/app-availability').getAppAvailability();
+            const map = Object.fromEntries(apps.map(app => [app.id, app.enabled !== false]));
+            applications = {
+                presentations: map.presentations !== false,
+                mindmaps: map.mindmaps !== false,
+                'official-writing': map['official-writing'] !== false,
+                ocr: map.ocr !== false,
+                'pdf-tools': map['pdf-tools'] !== false
+            };
+        } catch (_) { /* 数据库尚未就绪时保持默认可见，由执行时强校验兜底 */ }
         res.json({
             success: true,
             defaultMode: 'normal',
             modes: enabled ? ['normal', 'agent'] : ['normal'],
             agentExecutionEnabled: enabled,
+            applications,
             autoRoute: {
                 enabled: autoRoute.enabled,
                 rag: autoRoute.autoRagEnabled,
@@ -32,7 +45,7 @@ function registerChatAuxiliaryRoutes(router, {
                 shadow: autoRoute.shadowMode
             }
         });
-    });
+    }));
 
     router.post('/chat/stats', authMiddleware, asyncHandler(async (req, res) => {
         const { sessionId, costTime, tps } = req.body || {};

@@ -105,6 +105,14 @@
             entry.busyAction === action ? ({ cancel: '正在停止…', pause: '正在暂停…', resume: '正在继续…' })[action] || '处理中…' : label,
             title, className, '', entry.actionInFlight);
         if (status === 'deleted') return '';
+        const pendingHistorical = entry.historical && state.highWater < 0;
+        if (pendingHistorical) {
+            const safeButtons = quick
+                ? [state.connection === 'unavailable' && button('refresh', '刷新记录', '重新获取任务最新状态')]
+                : [button('details', '任务详情', '查看完整执行记录与诊断')];
+            const safeMarkup = safeButtons.filter(Boolean).join('');
+            return safeMarkup ? `<div class="chat-task-actions${quick ? ' chat-task-quick-actions' : ''}">${safeMarkup}</div>` : '';
+        }
         const reusable = terminal && (status === 'completed' || state.run.final_answer);
         const buttons = quick ? [
             state.connection === 'unavailable' && button('refresh', terminal ? '刷新记录' : '重新连接', '重新获取任务最新状态'),
@@ -206,16 +214,19 @@
         const terminalNote = state.run.error_message && (hasError || ['partial', 'cancelled'].includes(state.run.status))
             ? state.run.error_message : lastIssue?.detail || lastIssue?.title;
         const processTitle = attr(state.run.title || '查看执行记录');
-        const detailMarkup = expanded ? `
+        const olderButton = state.older?.hasMore
+            ? button('older', entry.busyAction === 'older' ? '正在加载更早记录…' : '加载更早记录', '加载更早的执行记录', 'btn-secondary', '', entry.busyAction === 'older')
+            : '';
+        const detailMarkup = expanded ? `<div class="chat-task-detail">
                 ${state.run.title ? `<div class="chat-task-heading">${escape(state.run.title)}</div>` : ''}
                 ${state.progress?.totalRoundLimit && state.run.run_mode !== 'dag' ? `<small>本段 ${Number(state.progress.segmentRoundCount || 0)}/${Number(state.progress.segmentRoundLimit)} 轮 · 累计 ${Number(state.progress.totalRoundCount || 0)}/${Number(state.progress.totalRoundLimit)} 轮</small>` : ''}
+                ${olderButton ? `<div class="chat-task-older-bar">${olderButton}</div>` : ''}
                 ${rows.length ? `<ol class="chat-task-records">${rows.map(row => recordMarkup(row, state)).join('')}</ol>` : `<p class="chat-task-empty">${escape(emptyText)}</p>`}
-                ${state.older?.hasMore ? button('older', '加载更早记录', '加载更早的执行记录') : ''}
                 ${showVerificationInline ? '' : verificationMarkup}
-                ${controlsMarkup(entry)}` : '';
+                ${controlsMarkup(entry)}</div>` : '';
         const html = `<div class="chat-task-header"><details class="chat-task-process"${expanded ? ' open' : ''}>
-                <summary title="${processTitle}"><span class="chat-task-process-label">执行记录</span><span class="chat-task-status-summary" role="status">${escape(statusLabel)}</span>${processMeta ? `<span class="chat-task-process-meta">${escape(processMeta)}</span>` : ''}</summary>${detailMarkup}
-            </details>${controlsMarkup(entry, true)}</div>
+                <summary title="${processTitle}"><span class="chat-task-process-label">执行记录</span><span class="chat-task-status-summary" role="status">${escape(statusLabel)}</span>${processMeta ? `<span class="chat-task-process-meta">${escape(processMeta)}</span>` : ''}</summary>
+            </details>${controlsMarkup(entry, true)}</div>${detailMarkup}
             ${recent.length ? `<ol class="chat-task-recent" aria-label="最近操作">${recent.map(row => recordMarkup(row, state, true)).join('')}</ol>` : ''}
             ${!expanded && !terminal && !recent.length && state.run.title ? `<p class="chat-task-current-title" title="${attr(state.run.title)}">${escape(state.run.title)}</p>` : ''}
             ${summary ? `<p class="chat-task-current-action" role="status">${escape(summary)}${connectionProblem && state.highWater >= 0 ? ` · 上次状态 ${escape(state.run.statusText || model().labels[state.run.status] || '')}` : ''}</p>` : ''}
@@ -243,7 +254,7 @@
         const rememberInput = panel.querySelector('[data-task-approval-remember]');
         if (remember && rememberInput) rememberInput.checked = true;
         const process = panel.querySelector('.chat-task-process');
-        const recordList = process?.querySelector('.chat-task-records');
+        const recordList = panel.querySelector('.chat-task-records');
         if (recordList && entry.busyAction !== 'older') recordList.scrollTop = followLatest ? recordList.scrollHeight : previousScroll;
         process?.addEventListener('toggle', () => {
             if (!process.isConnected || process.open === expanded) return;

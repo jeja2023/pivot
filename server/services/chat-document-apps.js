@@ -9,7 +9,6 @@ const { getActiveAttachmentByFilePath } = require('../repositories/attachments')
 const { readTaskSource } = require('../repositories/chat-conversation-turns');
 const jobs = require('../repositories/chat-document-jobs');
 const { isImageExtension, isPdfExtension } = require('./document-processing/constants');
-const { parsePageSelection } = require('./document-processing/pdf/validation');
 const { safeTaskText } = require('./chat-task-presentation');
 
 const PDF_OPERATIONS = ['merge', 'split', 'rotate', 'extract_text', 'searchable_pdf'];
@@ -64,7 +63,7 @@ async function execute(name, input, user, context) {
     if (files.some(file => !isPdfExtension(path.extname(file.name)) && !(allowImage && isImageExtension(path.extname(file.name))))) throw invalid('当前操作不支持所选附件类型。');
     const pages = String(input.pages || '').trim();
     if (operation === 'merge' && pages) throw invalid('合并操作使用整份附件，请先拆分所需页面。');
-    const selectedPages = pages ? parsePageSelection(pages, 300, { defaultAll: false }) : [];
+    const selectedPages = pages ? parseChatPageSelection(pages) : [];
     const rotateDegrees = operation === 'rotate' ? input.rotateDegrees : undefined;
     const fileIds = files.map(file => file.id);
     // 每次上传都有独立附件标识，合并按原顺序计入同一份请求。
@@ -97,13 +96,39 @@ async function execute(name, input, user, context) {
     return { jobId: String(job.id), status: job.status, text: '处理作业已提交，对话会继续显示实际进度和可下载的结果。' };
 }
 
-async function listChatDocumentJobs(runId, userId) {
-    return (await jobs.list(userId, runId)).map(row => ({ id: String(row.id), application: row.source_module === 'ocr_app' ? 'ocr' : 'pdf-tools',
-        operation: row.operation || '', failedPages: Number(row.failed_page_count) || 0,
-        omittedPages: require('./document-processing/files').parseJson(row.omitted_pages_json, []).length,
-        title: safeTaskText(row.original_name, 120), status: row.status, progress: Math.max(0, Math.min(100, Number(row.progress) || 0)),
-        sourcePages: Number(row.source_page_count) || 0, processedPages: Number(row.processed_page_count) || 0,
-        error: safeTaskText(row.error_message, 200), files: row.files.map(file => ({ id: String(file.id), title: safeTaskText(file.file_name, 160) })) }));
+function parseChatPageSelection(value) {
+    const tokens = String(value || '').trim().split(/[，,;；\s]+/).filter(Boolean);
+    if (!tokens.length) throw invalid('请填写页面范围。');
+    const indexes = new Set();
+    for (const token of tokens) {
+        const match = /^(\d+)(?:-(\d+))?$/.exec(token);
+        if (!match) throw invalid('页码范围格式无效，请使用如 1-3,5 的格式。');
+        const start = Number.parseInt(match[1], 10);
+        const end = match[2] ? Number.parseInt(match[2], 10) : start;
+        if (start < 1 || end < start || end > 10000) throw invalid('页码范围超出有效区间。');
+        for (let page = start; page <= end; page += 1) {
+            indexes.add(page - 1);
+            if (indexes.size > 300) throw invalid('单次最多选择 300 页，请分批处理。');
+        }
+    }
+    return Array.from(indexes).sort((a, b) => a - b);
 }
 
-module.exports = { definitions, execute, listChatDocumentJobs };
+async function listChatDocumentJobs(runId, userId) {
+    return (await jobs.list(userId, runId)).map(row => {
+        const rawError = safeTaskText(row.error_message, 200);
+        const error = rawError && /(?:密码|加密|password|encrypted)/i.test(rawError) && !rawError.includes('打开处理任务')
+            ? `${rawError} 可点击“打开处理任务”在工作台中输入密码并重试。`
+            : rawError;
+        return {
+            id: String(row.id), application: row.source_module === 'ocr_app' ? 'ocr' : 'pdf-tools',
+            operation: row.operation || '', failedPages: Number(row.failed_page_count) || 0,
+            omittedPages: require('./document-processing/files').parseJson(row.omitted_pages_json, []).length,
+            title: safeTaskText(row.original_name, 120), status: row.status, progress: Math.max(0, Math.min(100, Number(row.progress) || 0)),
+            sourcePages: Number(row.source_page_count) || 0, processedPages: Number(row.processed_page_count) || 0,
+            error, files: row.files.map(file => ({ id: String(file.id), title: safeTaskText(file.file_name, 160) }))
+        };
+    });
+}
+
+module.exports = { definitions, execute, listChatDocumentJobs, parseChatPageSelection };

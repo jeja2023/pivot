@@ -100,7 +100,7 @@ function chatAgentResultText(run = {}) {
     const answer = String(run.final_answer || '').trim();
     const error = String(run.error_message || '').trim();
     if (String(run.status).toLowerCase() === 'needs_input') {
-        return [answer, `任务等待补充：${error || '请通过“调整方向”补充资料或要求后继续。'}`].filter(Boolean).join('\n\n');
+        return [answer, `任务等待补充：${error || '请通过“补充要求”补充资料或要求后继续。'}`].filter(Boolean).join('\n\n');
     }
     return answer || (error ? `任务执行失败：${error}` : '任务未生成可用结果。');
 }
@@ -259,7 +259,10 @@ window.Pivot.legacy.sendMessage = async function(options = false) {
     const applicationRequest = appMode ? rawAppText
         || (window.Pivot.legacy.pendingAttachments.length ? attachmentDefaults[appMode] || '' : '') : null;
     if (applicationRequest === '') {
-        showToast('请输入应用处理要求，或添加参考资料。', 'info');
+        const msg = appMode === 'pdf-tools' && window.Pivot.legacy.pendingAttachments.length
+            ? '请说明 PDF 处理方式（如：合并、拆分第1-3页、旋转90度、提取文字或生成可搜索 PDF）。'
+            : '请输入应用处理要求，或添加参考资料。';
+        showToast(msg, 'info');
         return;
     }
     const chatMode = appMode || (sendOptions.chatMode === 'agent' ? 'agent' : 'normal');

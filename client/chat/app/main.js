@@ -526,8 +526,11 @@ bind('chat-selected-app-pill-clear', () => {
     setSelectedChatAppCommand('', { focus: true });
 });
 
+const CHAT_APP_COMMAND_IDS = Object.freeze({ ppt: 'presentations', mindmap: 'mindmaps', ocr: 'ocr', pdf: 'pdf-tools', official: 'official-writing' });
 document.addEventListener('pivot:chat-agent-execution-state', event => {
-    if (event?.detail?.enabled === false && selectedChatAppCommand) {
+    const apps = event?.detail?.applications;
+    const currentAppId = CHAT_APP_COMMAND_IDS[selectedChatAppCommand];
+    if (selectedChatAppCommand && (event?.detail?.enabled === false || (apps && currentAppId && apps[currentAppId] === false))) {
         setSelectedChatAppCommand('');
     }
 });

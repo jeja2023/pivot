@@ -82,6 +82,7 @@
             pending: '排队中',
             processing: '处理中',
             succeeded: '已完成',
+            partial_success: '部分完成',
             failed: '失败',
             cancelled: '已取消',
             needs_review: '待复核'
@@ -92,7 +93,7 @@
     function statusTone(status) {
         if (status === 'succeeded') return 'is-success';
         if (status === 'failed') return 'is-danger';
-        if (status === 'needs_review') return 'is-warning';
+        if (status === 'needs_review' || status === 'partial_success') return 'is-warning';
         if (status === 'processing' || status === 'queued' || status === 'pending') return 'is-info';
         return '';
     }
@@ -230,6 +231,7 @@
                                         <option value="queued">排队中</option>
                                         <option value="processing">处理中</option>
                                         <option value="needs_review">待复核</option>
+                                        <option value="partial_success">部分完成</option>
                                         <option value="succeeded">已完成</option>
                                         <option value="failed">失败</option>
                                         <option value="cancelled">已取消</option>
@@ -964,6 +966,8 @@
         document.getElementById('data-analysis-view')?.classList.add('hidden');
         document.getElementById('regulations-view')?.classList.add('hidden');
         document.getElementById('pdf-tools-view')?.classList.add('hidden');
+        document.getElementById('presentations-view')?.classList.add('hidden');
+        document.getElementById('mindmaps-view')?.classList.add('hidden');
         view.classList.remove('hidden');
         document.getElementById('apps-back-btn')?.classList.remove('hidden');
         if (typeof setAppsTitle === 'function') setAppsTitle('文字识别', '上传图片或 PDF，复核识别结果并导出文本、Markdown、JSON 或可检索 PDF。');

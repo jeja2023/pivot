@@ -60,6 +60,9 @@ async function loadAuthConfig() {
 
 // 显式定义界面显示控制逻辑
 window.Pivot.legacy.showAuth = () => {
+    window.Pivot.ArtifactViewer?.close?.();
+    window.Pivot.moduleApi('chat.tasks')?.detachAll?.();
+    window.Pivot.moduleApi('chat.taskActions')?.closeResultPreview?.();
     window.Pivot.moduleApi('agent.workflowExperience')?.closeStart?.({ restoreFocus: false });
     window.Pivot?.moduleApi?.('apps.policyReview')?.reset?.();
     const authContainer = document.getElementById('auth-container');
@@ -218,7 +221,9 @@ document.getElementById('auth-submit')?.addEventListener('click', async (e) => {
 });
 
 window.Pivot.legacy.logout = async () => {
-    window.Pivot.ArtifactViewer?.close();
+    window.Pivot.ArtifactViewer?.close?.();
+    window.Pivot.moduleApi('chat.tasks')?.detachAll?.();
+    window.Pivot.moduleApi('chat.taskActions')?.closeResultPreview?.();
     window.Pivot.moduleApi('agent.projects')?.reset?.();
     window.Pivot.moduleApi('chat.generations').clear?.();
     await window.Pivot?.moduleApi?.('apps.officialWriting')?.flush?.();

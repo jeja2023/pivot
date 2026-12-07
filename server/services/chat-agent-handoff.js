@@ -50,9 +50,14 @@ async function createChatAgentHandoff({
     if (application) await assertChatApplicationEnabled(automaticExecution.application);
     const requiredFormats = requestedDeliveryFormats(modelContent);
     if (application?.fileJob) requiredFormats.length = 0;
-    if (application?.format && !requiredFormats.includes(application.format)) requiredFormats.unshift(application.format);
+    else if (application?.format) {
+        // 单格式专用应用（思维导图 SVG、公文 DOCX）工具白名单仅支持自身导出格式，避免正文提及参考附件格式导致核验冲突。
+        requiredFormats.length = 0;
+        requiredFormats.push(application.format);
+    }
     if (selectedPresentation && !requiredFormats.includes('pptx')) requiredFormats.unshift('pptx');
     const presentationDelivery = automatic && requiredFormats.includes('pptx');
+    if (selectedPresentation || presentationDelivery) await assertChatApplicationEnabled('presentations');
     const goal = normalizeAgentGoal(automatic ? automaticExecution.objective || currentUserText(modelContent) : modelContent, { maxLength: MAX_CHAT_AGENT_GOAL_LENGTH });
     const requiresSourceRead = automatic && (presentationDelivery || Boolean(application?.format) || (!application?.fileJob && modelContent.length > MAX_CHAT_AGENT_GOAL_LENGTH));
     if (requiresSourceRead && !(Number(userMessageId) > 0)) throw Object.assign(new Error('原始资料尚未保存，请重新发送后重试。'), { code: 'CHAT_SOURCE_REQUIRED' });
@@ -113,7 +118,7 @@ async function createChatAgentHandoff({
         executionPolicy: taskBudget.policy,
         conversationTaskId,
         projectId: project.projectId,
-        conversationMessageIds: [userMessageId].filter(Boolean),
+        conversationMessageIds: [...new Set([userMessageId, ...(Array.isArray(automaticExecution?.inheritedMessageIds) ? automaticExecution.inheritedMessageIds : [])].filter(id => Number(id) > 0))],
         requiredSourceMessages: requiresSourceRead ? [userMessageId] : [],
         capabilityConstraints: { excludeKnowledge: requestScope.excludeKnowledge, excludeWeb: requestScope.excludeWeb, excludeData: requestScope.excludeData === true, sourceOnly: requestScope.sourceOnly },
         ...(automatic ? {

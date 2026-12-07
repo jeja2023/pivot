@@ -354,6 +354,7 @@ async function saveTemplateFromAgentRun(runId, runData = null) {
     }
     if (!run || !run.goal) return showToast('未能读取当前任务配置', 'error');
 
+    const suggestedName = String(run.title || run.goal || '智能体模板').trim().slice(0, 60);
     const promptFn = window.Pivot?.legacy?.showInputPrompt;
     if (typeof promptFn !== 'function') {
         showToast('输入窗口尚未加载，请刷新页面后重试。', 'error');

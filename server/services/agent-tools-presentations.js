@@ -59,6 +59,7 @@ function presentationToolDefinitions() {
 }
 
 async function executePresentationTool(name, input, user, context = {}) {
+    await require('./chat-application-intent').assertChatApplicationEnabled('presentations');
     if (name === 'presentation.master') {
         const tasks = require('./presentations/master/tasks'), action = input.action || 'start';
         if (action !== 'start' && !input.taskId) throw new Error('请提供完整制作任务的taskId。');

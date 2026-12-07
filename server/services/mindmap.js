@@ -205,16 +205,31 @@ function mindmapSvg(input, themeName = 'indigo') {
 }
 
 async function saveMindmap(user, input, context = {}) {
-    if (require('./agent-validators').parseJsonObject(context.run?.metadata)?.chatBridge?.application === 'mindmaps') {
-        await require('./chat-application-intent').assertChatApplicationEnabled('mindmaps');
-    }
+    await require('./chat-application-intent').assertChatApplicationEnabled('mindmaps');
     const tree = normalizeMindmap(input.tree);
     const documents = require('./mindmaps/documents');
     if (input.artifactId) await documents.get(user, input.artifactId);
     const requestKey = `agent:${require('crypto').createHash('sha256').update(`${context.run?.id || user.id}:${context.stepId || context.toolCallId || require('crypto').randomUUID()}`).digest('hex')}`;
     const artifact = await documents.save(user, { ...input, tree, requestKey: input.requestKey || requestKey }, { legacy: true, runId: context.run?.id });
     if (require('../../client/common/mindmap-document').count(artifact.document) > 120) {
-        const job = await require('./mindmaps/exports').create(user, artifact.id, { versionId: artifact.versionId, format: 'svg' });
+        const exportsService = require('./mindmaps/exports');
+        const job = await exportsService.create(user, artifact.id, { versionId: artifact.versionId, format: 'svg' });
+        if (context.run?.id) {
+            // 对话任务中的大图导图等待本轮矢量导出完成，保证任务核验与对话结果卡立即可下载，同时不回传整树大包。
+            await exportsService.drain().catch(() => {});
+            const settled = await exportsService.get(user, job.id).catch(() => job);
+            return {
+                artifactId: artifact.id,
+                mindmapArtifactId: artifact.id,
+                versionId: artifact.versionId,
+                exportJobId: settled.id,
+                exportStatus: settled.status,
+                ...(settled.renditionId ? { renditionId: settled.renditionId, format: 'svg' } : {}),
+                text: settled.status === 'ready'
+                    ? '大图导图与完整矢量图已生成，可在对话中下载或在思维导图应用中继续编辑。'
+                    : '大图正文已保存，完整矢量图正在后台生成。可在思维导图应用中继续编辑和导出。'
+            };
+        }
         return { artifactId: artifact.id, mindmapArtifactId: artifact.id, versionId: artifact.versionId, exportJobId: job.id, exportStatus: job.status, text: '大图正文已保存，完整矢量图正在后台生成。可在思维导图应用中继续编辑和导出。' };
     }
     const { materializeToolArtifact } = require('./tool-result-artifacts');

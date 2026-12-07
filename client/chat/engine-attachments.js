@@ -189,7 +189,9 @@ async function preparePendingAttachmentsForSend(uploadSessionId) {
         pendingAttachments[index] = result.uploadedItem;
         uploadedCount += 1;
 
-        if (result.extraItems.length > 0) {
+        const selectedDocApp = ['ocr', 'pdf'].includes(String(window.Pivot?.moduleApi?.('chat.inputApp')?.getCommand?.() || '').trim().toLowerCase())
+            || /^\s*\/(?:ocr|pdf)(?:\s|$)/i.test(document.getElementById('user-input')?.value || '');
+        if (!selectedDocApp && result.extraItems.length > 0) {
             const slotsLeft = Math.max(0, maxAttachments - pendingAttachments.length);
             const extras = result.extraItems.slice(0, slotsLeft);
             skippedCount += result.extraItems.length - extras.length;
@@ -292,7 +294,9 @@ function createUploadProgress(label) {
 async function queueChatAttachmentFiles(inputFiles, { emptyMessage = '没有支持的文件' } = {}) {
     const modelId = document.getElementById('model-selector').value;
     const model = (window.Pivot.legacy._cachedModels || []).find(m => String(m.id) === String(modelId));
-    const documentApplication = /^\s*\/(?:ocr|pdf)(?:\s|$)/i.test(document.getElementById('user-input')?.value || '');
+    const selectedApp = String(window.Pivot?.moduleApi?.('chat.inputApp')?.getCommand?.() || '').trim().toLowerCase();
+    const documentApplication = ['ocr', 'pdf'].includes(selectedApp)
+        || /^\s*\/(?:ocr|pdf)(?:\s|$)/i.test(document.getElementById('user-input')?.value || '');
     const hasVision = documentApplication || Number(model?.supports_vision || 0) === 1;
 
     const selectedFiles = Array.from(inputFiles || []).map(item => {

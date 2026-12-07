@@ -838,7 +838,7 @@
         const view = ensureView();
         window.Pivot.legacy.PivotDataAnalysis?.resetAiWorkspace?.();
         window.Pivot.legacy.setAppsSessionValue?.('pivot_apps_active_app', 'pdf-tools');
-        ['apps-home-view', 'official-writing-view', 'data-analysis-view', 'regulations-view', 'ocr-view'].forEach(id => document.getElementById(id)?.classList.add('hidden'));
+        Array.from(view.parentElement?.children || []).forEach(n => { if (n !== view && n.id?.endsWith('-view')) n.classList.add('hidden'); });
         view.classList.remove('hidden');
         document.getElementById('apps-back-btn')?.classList.remove('hidden');
         if (typeof setAppsTitle === 'function') setAppsTitle('PDF 工具', '在受控工作区中整理页面、数字化扫描件、生成交付文件并追溯每次处理。');

@@ -189,6 +189,7 @@ async function rerunAgentRun(runId, user, { requestKey = '' } = {}) {
     const formats = metadata.taskContract?.acceptance?.requiredFormats;
     const presentationTask = isChatAgentRun(run) && Array.isArray(formats) && formats.includes('pptx');
     if (presentationTask) {
+        await require('../chat-application-intent').assertChatApplicationEnabled('presentations');
         const source = await require('../../repositories/chat-conversation-turns').readTaskSource(run.id, user.id);
         if (!source) throw Object.assign(new Error('原始资料已不可用，请重新上传并发起 PPT 制作。'), { code: 'CHAT_SOURCE_REVOKED', status: 409 });
         await require('../chat-presentation-materials').assertChatPresentationMaterials(source.content, user.id, run.session_id);

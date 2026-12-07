@@ -126,7 +126,8 @@ function presentTaskEvent(row) {
 function presentLegacyStep(step) {
     const type = String(step.type || '');
     const output = parseObject(step.output);
-    const chain = output.code ? require('./tool-chain-status').failureStage({ code: output.code }) : null;
+    const code = String(step.output_code || output.code || '').trim();
+    const chain = code ? require('./tool-chain-status').failureStage({ code }) : null;
     return { id: `step:${step.id}`, seq: 0, legacyStepId: Number(step.id), kind: type === 'tool' ? 'tool' : 'phase',
         operationId: `legacy:${step.id}`, title: type === 'tool' ? toolLabel(step.tool_name)
             : type === 'plan' ? '已生成执行安排' : type === 'approval' ? '操作授权记录' : '任务处理记录',

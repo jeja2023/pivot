@@ -60,6 +60,7 @@ function createOcrJobProcessor(deps) {
         const recognizedPages = [];
         const allBlocks = [];
         const failedPages = [];
+        let firstFailureMessage = '';
         let needsReview = false;
         for (let index = 0; index < pages.length; index += 1) {
             if (await isCancelled(job.id)) throw new Error('任务已取消');
@@ -84,6 +85,7 @@ function createOcrJobProcessor(deps) {
             } catch (error) {
                 failedPages.push(Number(page.page_number));
                 const errorMessage = sanitizeErrorMessage(error);
+                if (!firstFailureMessage && errorMessage) firstFailureMessage = errorMessage;
                 logger.warn({
                     jobId: job.id,
                     pageNumber: page.page_number,
@@ -104,14 +106,16 @@ function createOcrJobProcessor(deps) {
             processedPages: pageNumbers(allPages.filter(page => page.processing_state === JOB_STATUSES.SUCCEEDED)),
             failedPages: pageNumbers(allPages.filter(page => page.processing_state === JOB_STATUSES.FAILED))
         });
-        return { pages: recognizedPages, blocks: allBlocks, needsReview, failedPages, coverage, truncated: false };
+        return { pages: recognizedPages, blocks: allBlocks, needsReview, failedPages, firstFailureMessage, coverage, truncated: false };
     }
 
     async function processImageOcr({ job, file, filePath, config }) {
         const pages = await preparePagesForJob({ job, file, filePath, config });
         const recognized = await recognizePages({ job, file, pages, config });
-        if (config.ocrMode === OCR_MODES.VL && !recognized.coverage.processedPageCount) {
-            return { status: JOB_STATUSES.FAILED, progress: 100, errorMessage: '所有页面解析失败，请查看页面错误后重试。', result: { failedPages: recognized.failedPages, coverage: recognized.coverage } };
+        if (!recognized.coverage.processedPageCount) {
+            const firstErr = String(recognized.firstFailureMessage || '').trim();
+            const errorMessage = firstErr ? `所有页面解析失败：${firstErr.slice(0, 180)}` : '所有页面解析失败，请查看页面错误后重试。';
+            return { status: JOB_STATUSES.FAILED, progress: 100, errorMessage, result: { failedPages: recognized.failedPages, coverage: recognized.coverage } };
         }
         const [finalPages, blocks, currentJob] = await Promise.all([getPages(job.id), getBlocks(job.id), getJobRow(job.id)]);
         const outputs = await createTextOutputs({ userId: job.user_id, file, job: currentJob, pages: finalPages, blocks });

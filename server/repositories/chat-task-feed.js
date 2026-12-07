@@ -77,7 +77,8 @@ async function listActiveTaskOperations(runId, userId, highWater) {
 
 async function listLegacySteps(runId, { beforeStep = 0, limit = 40 } = {}) {
     return query(`
-        SELECT id, step_index, type, title, tool_name, status, duration_ms, completed_at, created_at
+        SELECT id, step_index, type, title, tool_name, status, duration_ms, completed_at, created_at,
+               substring(COALESCE(output::text, '') FROM '"code"\\s*:\\s*"([^"]{1,80})"') AS output_code
         FROM agent_steps WHERE run_id = ? AND (? = 0 OR id < ?)
         ORDER BY id DESC LIMIT ?
     `, [runId, beforeStep, beforeStep, limit + 1]);

@@ -575,12 +575,15 @@ async function openAppsWorkbench(options = {}) {
     const loaded = await availability.refresh();
     if (navigationSequence !== appsWorkbenchNavigationSequence) return;
     if (!loaded || (targetApp && !availability.isEnabled(targetApp))) {
+        if (loaded && targetApp && !availability.isEnabled(targetApp)) {
+            showToast('该应用已关闭，请联系系统管理员。', 'warning');
+        }
         showAppsHome();
         return;
     }
     if (targetApp !== 'official-writing') void window.Pivot.moduleApi('apps.officialWriting')?.suspend?.();
     window.Pivot.moduleApi('apps.mindmaps')?.suspend?.();
-    document.getElementById('mindmaps-view')?.classList.add('hidden');
+    ['mindmaps-view', 'presentations-view', 'official-writing-view', 'ocr-view', 'pdf-tools-view'].forEach(id => document.getElementById(id)?.classList.add('hidden'));
     if (targetApp === 'mindmaps') {
         window.Pivot.moduleApi('workspaces.apps').showMindmapsAppFromRegistry(options).catch(error => { showToast(error.message, 'error'); showAppsHome(); });
     } else if (targetApp === 'presentations') {
@@ -590,11 +593,14 @@ async function openAppsWorkbench(options = {}) {
             if (navigationSequence === appsWorkbenchNavigationSequence) showAppsHome();
         }
     } else if (targetApp === 'official-writing') {
-        showOfficialWritingApp().then(() => {
-            if (options?.docId && typeof switchOfficialWritingDoc === 'function') {
+        try {
+            await showOfficialWritingApp();
+            if (options?.docId && navigationSequence === appsWorkbenchNavigationSequence && typeof switchOfficialWritingDoc === 'function') {
                 switchOfficialWritingDoc(options.docId, { openEditor: true });
             }
-        }).catch(() => showAppsHome());
+        } catch (_) {
+            if (navigationSequence === appsWorkbenchNavigationSequence) showAppsHome();
+        }
     } else if (targetApp === 'data-analysis') {
         showDataAnalysisAppFromRegistry().catch(() => showAppsHome());
     } else if (targetApp === 'data-modeling') {
