@@ -27,6 +27,12 @@
         return true;
     }
 
+    function setHarnessContext(section) {
+        const context = getHarnessContext(section);
+        document.querySelector('.agent-harness-nav-tabs')?.classList.toggle('hidden', context === 'skills');
+        return context;
+    }
+
     function updateHeading(subview, harnessSection) {
         const contextual = subview === 'governance' && contextHeadings[getHarnessContext(harnessSection)];
         const [heading, description] = contextual || headings[subview];
@@ -52,6 +58,7 @@
 
     window.Pivot.exposeModule('workspaces.automationNavigation', {
         getHarnessContext,
+        setHarnessContext,
         isHarnessSectionInContext,
         normalizeSubview: subview => Object.hasOwn(headings, subview) ? subview : 'inbox',
         updateHeading

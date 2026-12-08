@@ -29,8 +29,7 @@ test('技能目录按授权发现并在暂停发布后拒绝旧契约', async ({
     const release = (await published.json()).release;
     await page.evaluate(() => window.Pivot.moduleApi('workspaces.navigation').openAgentWorkbench());
     await expect(page.locator('#agent-workbench-modal')).toBeVisible();
-    await page.locator('#task-create-open-btn').click();
-    await page.locator('[data-automation-jump="skills"]').click();
+    await page.locator('#agent-workbench-modal [data-automation-jump="skills"]').click();
     await page.locator('#agent-open-capability-catalog-btn').click();
     await page.locator('#agent-skill-discovery-query').fill(name);
     await page.locator('#agent-skill-discovery-domain').fill('财务');
