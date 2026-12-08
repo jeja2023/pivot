@@ -431,23 +431,19 @@
     }
 
     async function loadPersonalWorkbench({ silent = false } = {}) {
-        const stateNode = document.getElementById('personal-workbench-state');
         const userId = getCurrentUser()?.id;
         if (!userId || state.loading) return;
         const requestId = ++state.requestId;
         const isCurrent = () => requestId === state.requestId && getCurrentUser()?.id === userId;
         state.loading = true;
-        if (stateNode && !silent) stateNode.textContent = '正在加载个人工作台…';
         try {
             const response = await apiFetch(`${API_BASE}/user/workbench-summary`);
             const data = await response.json().catch(() => ({}));
             if (!response.ok) throw new Error(data.error || '个人工作台数据加载失败');
             if (!isCurrent()) return;
             renderDashboard(data.dashboard || {});
-            if (stateNode) stateNode.textContent = '';
         } catch (error) {
             if (!isCurrent()) return;
-            if (stateNode) stateNode.textContent = error.message || '个人工作台暂时无法加载';
             if (!silent) window.Pivot.legacy.showToast?.(error.message || '个人工作台暂时无法加载', 'error');
         } finally {
             if (requestId === state.requestId) state.loading = false;
@@ -463,7 +459,7 @@
         closeShortcutEditor({ restoreFocus: false });
         closeUserProfileModal();
         for (const id of ['personal-attention-list', 'personal-automation-list', 'personal-recent-list',
-            'personal-shortcuts-list', 'personal-workbench-state']) {
+            'personal-shortcuts-list']) {
             clear(document.getElementById(id));
         }
         const countBadge = document.getElementById('personal-attention-count');

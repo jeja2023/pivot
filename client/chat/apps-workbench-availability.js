@@ -57,19 +57,21 @@
             const switchTitle = enabled ? '点击关闭应用' : '点击开启应用';
             const switchClass = enabled ? 'is-enabled' : 'is-disabled';
             const switchState = busy ? '保存中…' : switchAction;
+            const statusLabel = !enabled ? '已关闭' : (app.status === 'available' ? '' : '规划中');
+            const statusBadge = statusLabel
+                ? `<span class="app-card-badges"><em class="app-card-status ${enabled ? '' : 'is-disabled'}">${statusLabel}</em></span>`
+                : '';
             return `<article class="app-card ${catalog.canManage ? 'has-management' : ''} ${switchClass}">
                 ${catalog.canManage ? `<div class="app-card-management">
                     <button class="btn-secondary app-card-switch ${switchClass}" type="button" role="switch" aria-checked="${enabled}" data-app-toggle="${escapeAppsHtml(app.id)}" aria-label="${switchAria}" ${busy ? 'disabled aria-busy="true"' : ''} title="${switchTitle}">
                         <span class="app-card-switch-track" aria-hidden="true"><span class="app-card-switch-thumb"></span></span>
-                        <span class="app-card-switch-label">${switchState}</span>
+                        <span class="app-card-switch-label sr-only">${switchState}</span>
                     </button>
                 </div>` : ''}
                 <button class="btn-secondary app-card-open" type="button" data-app-id="${escapeAppsHtml(app.id)}" aria-label="打开${escapeAppsHtml(app.name)}" ${enabled ? '' : 'disabled'}>
                     <span class="app-card-head">
                         <span class="app-card-icon app-card-icon-${escapeAppsHtml(app.id)}">${getAppIconSvg(app.icon)}</span>
-                        <span class="app-card-badges">
-                            <em class="app-card-status">${enabled ? (app.status === 'available' ? '可用' : '规划中') : '已关闭'}</em>
-                        </span>
+                        ${statusBadge}
                     </span>
                     <span class="app-card-main">
                         <strong class="app-card-title">${escapeAppsHtml(app.name)}</strong>
@@ -86,7 +88,7 @@
             groups.get(category).push(app);
         }
         PivotSafeHtml.setHtml(grid, Array.from(groups, ([category, items]) => `
-            <section class="apps-category" aria-label="${escapeAppsHtml(category)}">
+            <section class="apps-category" data-app-count="${Math.min(items.length, 4)}" aria-label="${escapeAppsHtml(category)}">
                 <h3>${escapeAppsHtml(category)}</h3>
                 <div class="apps-grid">${items.map(renderCard).join('')}</div>
             </section>

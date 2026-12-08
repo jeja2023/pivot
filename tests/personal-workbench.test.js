@@ -74,6 +74,8 @@ test('个人工作台使用不重复的行动优先 Hero 和内容自适应卡�
     assert.doesNotMatch(client, /function renderStats|function renderHeroPulse|personal-stat-attention/);
     assert.match(styles, /grid-template-areas:\s*'shortcuts shortcuts shortcuts'\s*'attention recent automation'/);
     assert.doesNotMatch(template, /personal-card-assistant|personal-assistant-list|偏好与记忆/);
+    assert.doesNotMatch(template, /personal-workbench-state/);
+    assert.doesNotMatch(client, /personal-workbench-state/);
     assert.doesNotMatch(template, /→|link-arrow/);
     assert.doesNotMatch(template, /梳理今天的工作重点|整理今日重点/);
     assert.doesNotMatch(client, /personal-automation-footer|管理工作流/);

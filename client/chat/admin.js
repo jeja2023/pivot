@@ -421,7 +421,9 @@ window.Pivot.legacy.switchTab = async (tab, options = {}) => {
     });
     document.querySelector('.settings-workspace-view .admin-content')?.classList.remove('is-monitor-tab-active');
 
-    document.getElementById(`tab-${tab}`)?.classList.add('active');
+    const activeTabBtn = document.getElementById(`tab-${tab}`);
+    activeTabBtn?.classList.add('active');
+    activeTabBtn?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
     document.getElementById(`tab-content-${tab}`)?.classList.remove('hidden');
     window.Pivot.legacy.persistSettingsTab?.(tab);
     if (tab === 'usage') {

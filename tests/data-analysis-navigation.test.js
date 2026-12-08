@@ -146,10 +146,12 @@ test('数据分析入口未指定页签时使用已保存的页签', () => {
 
 test('数据分析侧边菜单统一采用导航样式，不混入通用操作按钮样式', () => {
     const view = read('client/chat/data-analysis/view.js');
+    const navMeta = read('client/chat/data-analysis/navigation-metadata.js');
 
+    assert.match(view, /\$\{app\.analysisNavigationMarkup\}/);
     for (const tab of ['governance', 'assets', 'dashboards']) {
-        assert.match(view, new RegExp(`<button class="data-analysis-tab" type="button" data-data-analysis-tab="${tab}"`));
-        assert.doesNotMatch(view, new RegExp(`<button class="[^\"]*btn-secondary[^\"]*" type="button" data-data-analysis-tab="${tab}"`));
+        assert.match(navMeta, new RegExp(`<button class="data-analysis-tab" type="button" data-data-analysis-tab="${tab}"`));
+        assert.doesNotMatch(navMeta, new RegExp(`<button class="[^\"]*btn-secondary[^\"]*" type="button" data-data-analysis-tab="${tab}"`));
     }
 });
 

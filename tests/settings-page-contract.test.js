@@ -305,3 +305,17 @@ test('非管理员与非个人配置模型查看模型配置时向量生成与OC
     assert.match(adminSettingsJs, /function openRetrievalModelConfigSection\(section\) \{\s*if \(!isSuperAdminUser\(\)\)/);
 });
 
+test('设置页侧栏导航分组标题左对齐、具备图标与键盘焦点样式，且窄屏横向展平不抖动', () => {
+    const styles = read('client/chat/styles/admin/admin-layout.css');
+    const adminJs = read('client/chat/admin.js');
+
+    assert.match(styles, /\.admin-nav-group-label\s*\{[^}]*text-align:\s*left;/);
+    assert.match(styles, /\.admin-nav-group:not\(\.admin-only\)\s*\+\s*\.admin-nav-group\.admin-only/);
+    assert.match(styles, /\.admin-tab::before\s*\{[^}]*mask-image:/);
+    assert.match(styles, /\.admin-tab:focus-visible\s*\{[^}]*outline:/);
+    assert.doesNotMatch(styles, /\.admin-tab:hover\s*\{[^}]*padding-left:\s*15px/);
+    assert.match(styles, /@media\s*\(max-width:\s*760px\)[\s\S]*?\.settings-workspace-view\s+\.admin-nav-group\s*\{[^}]*flex-direction:\s*row;/);
+    assert.match(adminJs, /activeTabBtn\?\.scrollIntoView\?\./);
+});
+
+

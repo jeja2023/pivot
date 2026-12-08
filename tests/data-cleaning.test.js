@@ -165,10 +165,11 @@ test('数据清洗路由包含质量、预览、应用、记录和重放接口',
 
 test('数据清洗客户端提供页签、规则预览、派生数据集和规则回放操作', () => {
     const view = fs.readFileSync(path.join(__dirname, '..', 'client', 'chat', 'data-analysis', 'view.js'), 'utf8');
+    const navMeta = fs.readFileSync(path.join(__dirname, '..', 'client', 'chat', 'data-analysis', 'navigation-metadata.js'), 'utf8');
     const client = fs.readFileSync(path.join(__dirname, '..', 'client', 'chat', 'data-analysis', 'cleaning.js'), 'utf8');
     const loader = fs.readFileSync(path.join(__dirname, '..', 'client', 'chat', 'apps-workbench-data-analysis.js'), 'utf8');
 
-    assert.match(view, /data-data-analysis-tab="cleaning"/);
+    assert.match(navMeta, /data-data-analysis-tab="cleaning"/);
     assert.match(view, /data-analysis-cleaning-panel/);
     assert.match(loader, /data-analysis\/cleaning\.js/);
     assert.match(client, /cleaning\/preview/);

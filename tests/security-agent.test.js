@@ -860,7 +860,7 @@ test('automation center unifies task runs workflows and schedules without duplic
     assert.match(chatPartial, /data-global-search-type="tasks"/);
     assert.match(chatPartial, /data-global-search-type="workflows"/);
     assert.match(sidebarCss, /@media \(max-width: 720px\)/);
-    assert.match(agentPartial, /<h3>(?:自动化|任务|运行记录)<\/h3>/);
+    assert.match(agentPartial, /<h3[^>]*>(?:自动化|任务|运行记录)<\/h3>/);
     assert.match(agentPartial, /data-automation-section="workflows"[\s\S]*?data-automation-section="schedules"[\s\S]*?data-automation-section="tasks"/);
     assert.match(agentPartial, /id="task-create-open-btn"/);
     assert.match(agentPartial, /id="agent-task-editor-modal" class="modal-overlay hidden"/);
