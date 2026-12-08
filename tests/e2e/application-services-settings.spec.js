@@ -92,12 +92,23 @@ test('应用服务页保持管理员可见和系统admin配置边界，普通账
             await member.goto('/chat', { waitUntil: 'domcontentloaded' }); await member.waitForFunction(() => Boolean(window.Pivot?.moduleApi('workspaces.navigation')?.openAdminPanel));
             await member.evaluate(() => window.Pivot.moduleApi('workspaces.navigation').openAdminPanel({ tab: 'app-services' }));
             if (role === 'admin') {
+                await expect(member.locator('.admin-sidebar [aria-label="服务与策略"]')).toBeVisible();
+                await expect(member.locator('.admin-sidebar [aria-label="监控与审计"]')).toBeVisible();
                 await expect(member.locator('#tab-content-app-services')).toBeVisible(); await expect(member.locator('#application-services-body [data-application-service]')).toHaveCount(3);
                 await expect(member.locator('#application-services-body [data-ppt-service-config-open]')).toHaveCount(0);
                 await expect(member.locator('#application-services-body [data-speech-config-open]')).toHaveCount(0);
                 await expect(member.locator('#application-services-body [data-retrieval-model-config-open="ocr"]')).toHaveCount(0);
             } else {
+                await expect(member.locator('.admin-sidebar [aria-label="服务与策略"]')).toBeHidden();
+                await expect(member.locator('.admin-sidebar [aria-label="监控与审计"]')).toBeHidden();
                 await expect(member.locator('#tab-app-services')).toBeHidden(); await expect(member.locator('#tab-content-app-services')).toBeHidden(); await expect(member.locator('#tab-content-models')).toBeVisible();
+                await member.locator('#tab-memories').click();
+                await member.locator('[data-automation-jump="profile"]').click();
+                await expect(member.locator('#agent-workspace-title')).toHaveText('个人偏好与记忆');
+                await expect(member.locator('[data-agent-harness-nav="skills"]')).toBeHidden();
+                await expect(member.locator('[data-agent-harness-nav="delegation-policies"]')).toBeHidden();
+                await member.locator('#agent-modal-close').click();
+                await expect(member.locator('#tab-content-memories')).toBeVisible();
             }
             expect((await member.request.get('/api/settings/ppt-master')).status()).toBe(403);
         } finally { await context.close(); }

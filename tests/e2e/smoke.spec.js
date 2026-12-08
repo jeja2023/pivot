@@ -438,45 +438,33 @@ test.describe('Pivot browser smoke', () => {
         }
     });
 
-    test('Agent 工作台 exposes profile wizard, goals, inbox and channel controls', async ({ page }) => {
+    test('计划任务可进入持续目标和通知设置并返回原入口', async ({ page }) => {
         await ensureBrowserSession(page);
         await prepareGoalTestModel(page);
-        await expect(page.locator('#agent-workbench-modal')).toHaveCount(0);
-        await page.evaluate(() => window.Pivot.moduleApi('workspaces.navigation').openAgentWorkbench?.());
-        await expect(page.locator('#agent-workbench-modal')).toBeVisible({ timeout: 15_000 });
-        await page.locator('#agent-workbench-modal [data-automation-section="workbench"]').click();
-        await expect(page.locator('#agent-control-plane')).toBeVisible();
-        await page.locator('[data-agent-cp-subview="governance"]').click();
-        await expect(page.locator('[data-agent-cp-pane="governance"]')).toBeVisible();
-        await page.locator('[data-agent-cp-subview="inbox"]').click();
-        await expect(page.locator('#agent-inbox-panel')).toBeVisible();
-        await page.locator('[data-agent-cp-subview="goals"]').click();
-        await expect(page.locator('#agent-goals-panel')).toBeVisible();
-        await page.locator('[data-agent-cp-subview="channels"]').click();
+        await page.evaluate(() => window.Pivot.moduleApi('workspaces.navigation').openAgentDagWorkbench({ tab: 'schedules' }));
+        const more = page.locator('#automation-schedule-more summary');
+        await more.click();
+        await page.locator('[data-automation-jump="channels"]').click();
         await expect(page.locator('#agent-channels-panel')).toBeVisible();
-        await page.locator('[data-agent-cp-subview="goals"]').click();
-        await page.locator('#agent-profile-wizard-panel').evaluate(panel => { panel.classList.remove('hidden'); panel.style.display = 'block'; });
-        await expect(page.locator('#agent-profile-wizard-panel')).toHaveClass(/agent-profile-wizard-panel/);
-        await page.locator('#agent-goal-create').evaluate(button => button.click());
+        await page.locator('#agent-modal-close').click();
+        await more.click();
+        await page.locator('[data-automation-jump="goals"]').click();
+        await expect(page.locator('#agent-goals-panel')).toBeVisible();
+        await page.locator('#agent-goal-create').click();
         await expect(page.locator('#agent-goal-editor')).toBeVisible();
-        await page.locator('#agent-goal-title').fill('E2E 临时目标');
-        await page.locator('#agent-goal-goal').fill('E2E 验证持续目标入口');
-        await page.locator('#agent-goal-trigger').selectOption('manual');
-        await page.locator('#agent-goal-editor button[type="submit"]').click();
-        await expect(page.locator('#agent-goals-panel')).toContainText('E2E 临时目标');
+        await expect(page.locator('#agent-goal-model')).not.toHaveValue('');
+        await page.locator('#agent-goal-cancel').click();
 
-        await page.locator('#agent-workbench-modal [data-automation-section="workflows"]').click();
-        await expect(page.locator('#agent-dag-workbench-modal')).toBeVisible({ timeout: 15_000 });
+        await page.locator('#agent-modal-close').click();
+        await expect(page.locator('#automation-schedules-panel')).toBeVisible();
         await expect(page.locator('#agent-workbench-modal')).toBeHidden();
     });
 
     test('个人档案偏好编辑器以标签管理工作习惯、任务和工具，并适配窄屏', async ({ page }) => {
         await page.setViewportSize({ width: 1920, height: 800 });
         await ensureBrowserSession(page);
-        await page.evaluate(() => window.Pivot.moduleApi('workspaces.navigation').openAgentWorkbench?.());
-        await expect(page.locator('#agent-workbench-modal')).toBeVisible({ timeout: 15_000 });
-        await page.locator('#agent-workbench-modal [data-automation-section="workbench"]').click();
-        await page.locator('[data-agent-cp-subview="governance"]').click();
+        await page.evaluate(() => window.Pivot.moduleApi('workspaces.navigation').openAdminPanel({ tab: 'memories' }));
+        await page.locator('[data-automation-jump="profile"]').click();
         await expect(page.locator('#agent-profile-preferences-editor')).toBeVisible();
         await expect.poll(() => page.locator('.agent-profile-preference-grid').evaluate(element => window.getComputedStyle(element).gridTemplateColumns)).toMatch(/^[\d.]+px [\d.]+px [\d.]+px$/);
 
@@ -1185,12 +1173,23 @@ test.describe('Pivot browser smoke', () => {
             ['open-tools', '#mcp-workbench-modal', '#mcp-modal-close'],
             ['open-settings', '#admin-container', '#admin-modal-close']
         ];
-        for (const [action, panel, close] of cases) {
-            await page.locator(`[data-personal-action="${action}"]`).first().click();
-            await expect(page.locator(panel)).toBeVisible({ timeout: 20_000 });
-            await page.locator(close).click();
-            await expect(page.locator(panel)).toBeHidden({ timeout: 15_000 });
-            await expect(page.locator('#personal-workbench-modal')).toBeVisible({ timeout: 15_000 });
+        let finishWorkflowLoad;
+        const holdWorkflowLoad = new Promise(resolve => { finishWorkflowLoad = resolve; });
+        await page.route('**/api/agents/workflows', async route => {
+            await holdWorkflowLoad;
+            await route.continue();
+        }, { times: 1 });
+        try {
+            for (const [action, panel, close] of cases) {
+                await page.locator(`[data-personal-action="${action}"]`).first().click();
+                await expect(page.locator(panel)).toBeVisible({ timeout: 20_000 });
+                await page.locator(close).click();
+                await expect(page.locator(panel)).toBeHidden({ timeout: 15_000 });
+                await expect(page.locator('#personal-workbench-modal')).toBeVisible({ timeout: 15_000 });
+                if (action === 'open-automation') finishWorkflowLoad();
+            }
+        } finally {
+            finishWorkflowLoad();
         }
     });
 

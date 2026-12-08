@@ -151,18 +151,11 @@
         const qualityPanel = document.getElementById('agent-quality-panel');
         const channelsPanel = document.getElementById('agent-channels-panel');
         const unreadCount = state.inbox.filter(item => item.unread).length;
-        const activeGoalsCount = state.goals.filter(g => g.status === 'active').length;
         const count = document.getElementById('agent-inbox-count');
         if (count) count.textContent = String(unreadCount);
         const shortcutBadge = document.getElementById('agent-inbox-shortcut-badge');
         if (shortcutBadge) { shortcutBadge.textContent = String(unreadCount); shortcutBadge.classList.toggle('hidden', unreadCount === 0); }
-        const badgeInbox = document.getElementById('agent-cp-inbox-badge');
-        if (badgeInbox) { badgeInbox.textContent = String(unreadCount); badgeInbox.classList.toggle('hidden', unreadCount === 0); }
-        const badgeGoals = document.getElementById('agent-cp-goals-badge');
-        if (badgeGoals) badgeGoals.textContent = `${activeGoalsCount}/${state.goals.length}`;
-        const badgeChannels = document.getElementById('agent-cp-channels-badge');
-        if (badgeChannels) badgeChannels.textContent = String(state.channels.length);
-        if (goalsPanel) {
+        if (goalsPanel && activeSubview === 'goals') {
             const page = Math.max(1, Number(state.goalsPage || 1));
             const limit = Math.max(1, Number(state.goalsLimit || 8));
             const total = state.goals.length;
@@ -223,7 +216,7 @@
                 }
             }
         }
-        if (inboxPanel) {
+        if (inboxPanel && activeSubview === 'inbox') {
             const currentFilter = state.inboxFilter || 'all';
             const allItems = state.inbox;
             const approvalItems = allItems.filter(i => i.sourceType === 'approval');
@@ -276,7 +269,7 @@
                 }
             }
         }
-        if (channelsPanel) {
+        if (channelsPanel && activeSubview === 'channels') {
             const chStatusBadge = (s) => {
                 if (s === 'active') return '<span class="agent-inbox-type-badge badge-run">● 活跃</span>';
                 if (s === 'error') return '<span class="agent-inbox-type-badge badge-approval">✕ 异常</span>';
@@ -305,7 +298,7 @@
                 : '<div class="agent-harness-empty-card">暂无活跃外部通知渠道</div>';
             setMarkup(channelsPanel, `<div class="agent-channel-editor-form"><div class="agent-channel-form-row"><label class="modal-form-field"><span>渠道类型</span><select id="agent-channel-type" class="form-input"><option value="webhook">外部推送</option><option value="im">企业 IM（企微/钉钉/飞书）</option><option value="email">邮件通知</option><option value="web">Web 弹窗</option></select></label><label class="modal-form-field"><span>平台</span><select id="agent-channel-platform" class="form-input"><option value="wecom">企业微信</option><option value="feishu">飞书</option><option value="dingtalk">钉钉</option></select></label><label class="modal-form-field"><span>目标地址 / 用户标识</span><input id="agent-channel-key" class="form-input" placeholder="受控 Endpoint 或接收人标识"></label><label class="modal-form-field"><span>签名凭据引用</span><input id="agent-channel-credential" class="form-input" placeholder="双向 Gateway 必填"></label><label class="modal-form-field"><span>网关 Endpoint（可选）</span><input id="agent-channel-endpoint" class="form-input" placeholder="受控 HTTPS Endpoint"></label><label class="agent-channel-gateway-switch"><input id="agent-channel-gateway-enabled" type="checkbox"><span><strong>启用双向会话 Gateway</strong><small>外部消息需签名并完成一次性配对。</small></span></label></div><div class="agent-channel-form-actions"><span class="agent-channel-form-hint">双向模式只接受已配对身份；运行结果按持久队列回投，失败不会重复执行任务。</span><button type="button" class="btn-primary btn-xs" data-agent-channel-create>+ 添加渠道</button></div></div>${chListHtml}${deliveryMarkup}`);
         }
-        if (reliabilityPanel) {
+        if (reliabilityPanel && activeSubview === 'quality') {
             const limit = Math.max(1, Number(state.reliabilityLimit || 15)), total = state.reliability.length;
             const totalPages = Math.max(1, Math.ceil(total / limit)), currentPage = Math.min(Math.max(1, Number(state.reliabilityPage || 1)), totalPages);
             state.reliabilityPage = currentPage;
@@ -329,7 +322,7 @@
                 }
             }
         }
-        if (qualityPanel) {
+        if (qualityPanel && activeSubview === 'quality') {
             const q = state.quality || {};
             const acceptance = Array.isArray(state.acceptanceEvidence) ? state.acceptanceEvidence : [], readyDomains = acceptance.filter(item => item.readiness === 'ready_for_committee_score').length;
             const pendingAcceptanceReviews = acceptance.flatMap(item => Array.isArray(item.evidence) ? item.evidence : []).filter(item => item.status === 'submitted');
@@ -358,45 +351,56 @@
             });
         }
     }
+    let activeSubview = 'inbox';
+    let harnessContext = 'all';
+    const navigation = window.Pivot.moduleApi('workspaces.automationNavigation');
+
+    function fetchChannelBindings(options) {
+        return apiJson(`${API_BASE}/agents/channels?status=active`, options)
+            .then(result => Array.isArray(result.data) ? result.data : []);
+    }
+
+    window.Pivot.modules ||= {};
+    window.Pivot.modules.agentChannelBindings = () => state.channels.slice();
+
     async function loadControlPlane() {
+        const subview = activeSubview;
+        if (subview === 'governance') return false;
         const sequence = ++controlPlaneLoadSequence;
         controlPlaneLoadController?.abort();
-        const controller = typeof AbortController === 'function' ? new AbortController() : null;
+        const controller = new AbortController();
         controlPlaneLoadController = controller;
-        const requestOptions = { cache: 'no-store', ...(controller ? { signal: controller.signal } : {}) };
+        const requestOptions = { cache: 'no-store', signal: controller.signal };
+        const read = (path, field = 'data') => apiJson(`${API_BASE}/agents/${path}`, requestOptions).then(result => result[field]);
+        const asList = value => Array.isArray(value) ? value : [];
+        const userId = getCurrentUser()?.id;
         try {
-            const [inbox, goals, reliability, quality, channels, deliveries, acceptanceEvidence, committee] = await Promise.all([
-                apiJson(`${API_BASE}/agents/inbox?limit=100`, requestOptions),
-                apiJson(`${API_BASE}/agents/goals?limit=50`, requestOptions),
-                apiJson(`${API_BASE}/agents/tools/reliability?days=30`, requestOptions),
-                apiJson(`${API_BASE}/agents/quality?days=30`, requestOptions).catch(() => ({ dashboard: null })),
-                apiJson(`${API_BASE}/agents/channels?status=active`, requestOptions).catch(() => ({ data: [] })),
-                apiJson(`${API_BASE}/agents/channels/deliveries?limit=20`, requestOptions).catch(() => ({ data: [] })),
-                apiJson(`${API_BASE}/agents/acceptance-evidence`, requestOptions).catch(() => ({ data: [] })),
-                apiJson(`${API_BASE}/agents/acceptance-evidence/committee-members`, requestOptions).catch(() => ({ data: [], eligibleAdmins: [] }))
-            ]);
-            if (sequence !== controlPlaneLoadSequence) return false;
-            state.inbox = Array.isArray(inbox.data) ? inbox.data : [];
-            state.goals = Array.isArray(goals.data) ? goals.data : [];
-            state.reliability = Array.isArray(reliability.signals) ? reliability.signals : [];
-            state.quality = quality.dashboard || null;
-            state.acceptanceEvidence = Array.isArray(acceptanceEvidence.data) ? acceptanceEvidence.data : [];
-            state.committeeMembers = Array.isArray(committee.data) ? committee.data : []; state.committeeEligibleAdmins = Array.isArray(committee.eligibleAdmins) ? committee.eligibleAdmins : [];
-            state.channels = Array.isArray(channels.data) ? channels.data : [];
-            state.deliveries = Array.isArray(deliveries.data) ? deliveries.data : [];
-            window.Pivot.modules = window.Pivot.modules || {};
-            window.Pivot.modules.agentChannelBindings = () => state.channels.slice();
-            renderAgentControlPlane();
-            let currentSub = 'inbox';
-            try { currentSub = sessionStorage.getItem('pivot.agent.cp_subview') || 'inbox'; } catch (_) {}
-            if (currentSub === 'quality') {
-                loadFeedback().catch(() => {});
-                window.Pivot?.moduleApi?.('agent.evaluations')?.bind?.();
-                window.Pivot?.moduleApi?.('agent.evaluations')?.loadSuites?.({ silent: true })?.catch(() => {});
+            let data;
+            if (subview === 'inbox') {
+                data = { inbox: asList(await read('inbox?limit=100')) };
+            } else if (subview === 'goals' || subview === 'channels') {
+                const forGoals = subview === 'goals';
+                const [channels, rows] = await Promise.all([
+                    fetchChannelBindings(requestOptions).catch(() => []),
+                    read(forGoals ? 'goals?limit=50' : 'channels/deliveries?limit=20')
+                ]);
+                data = { channels, [forGoals ? 'goals' : 'deliveries']: asList(rows) };
+            } else if (subview === 'quality') {
+                const [reliability, quality, acceptanceEvidence, committee] = await Promise.all([
+                    read('tools/reliability?days=30', 'signals'),
+                    read('quality?days=30', 'dashboard').catch(() => null),
+                    read('acceptance-evidence').catch(() => []),
+                    apiJson(`${API_BASE}/agents/acceptance-evidence/committee-members`, requestOptions).catch(() => ({}))
+                ]);
+                data = { reliability: asList(reliability), quality, acceptanceEvidence: asList(acceptanceEvidence),
+                    committeeMembers: asList(committee.data), committeeEligibleAdmins: asList(committee.eligibleAdmins) };
             }
+            if (sequence !== controlPlaneLoadSequence || subview !== activeSubview || userId !== getCurrentUser()?.id) return false;
+            Object.assign(state, data);
+            renderAgentControlPlane();
             return true;
         } catch (error) {
-            if (controller?.signal.aborted || sequence !== controlPlaneLoadSequence) return false;
+            if (controller.signal.aborted || sequence !== controlPlaneLoadSequence) return false;
             throw error;
         } finally {
             if (controlPlaneLoadController === controller) controlPlaneLoadController = null;
@@ -811,63 +815,49 @@
         try { await apiJson(`${API_BASE}/agents/evolution/proposals/${encodeURIComponent(id)}/publish`, { method: 'POST' }); setNotice('新版本已发布。', 'success'); await loadProposals(); } catch (error) { setNotice(error.message || '提议发布失败。', 'error'); }
     }
 
-    async function loadHarnessManagement() {
+    async function loadHarnessManagement(section = '') {
         const packs = window.Pivot?.moduleApi?.('agent.runtimePacks');
-        const packsAvailable = await packs?.refreshStatus?.() || false;
-        document.querySelectorAll('#agent-harness-residency-scope').forEach(el => el.classList.toggle('hidden', !isSuperAdminUser()));
-        document.querySelectorAll('[data-agent-harness-nav="evolution"]').forEach(el => { el.classList.toggle('hidden', !canReviewOrganizationExperience()); el.hidden = !canReviewOrganizationExperience(); });
-        document.querySelectorAll('[data-agent-harness-nav="delegation-policies"]').forEach(el => { el.classList.toggle('hidden', !canReviewOrganizationExperience()); el.hidden = !canReviewOrganizationExperience(); });
-        try {
-            const learning = await loadLearningModule().catch(() => null);
-            await Promise.all([loadSkills(), loadLifecycleHooks(), ...(canReviewOrganizationExperience() ? [delegationRolePolicies.loadDelegationRolePolicies()] : []), ...(packsAvailable ? [packs?.load?.()] : []), loadProfile(), loadMemoryPolicy(), loadFeedback(), loadControlPlane(), learning?.load?.()]);
-        } catch (error) {
-            setNotice(error.message || '底座数据加载失败。', 'error');
-        }
-    }
-
-    function updateCpHeaderMeta(subview) {
-        const panel = document.getElementById('agent-workbench-modal');
-        if (!panel) return;
-        const title = panel.querySelector('.agent-modal-header h3');
-        const subtitle = panel.querySelector('.agent-modal-header p');
-        if (!title || !subtitle) return;
-        title.textContent = '智能体管理';
-        if (subview === 'inbox') {
-            subtitle.textContent = '集中处理审批请求、异常告警与运行通知，确保业务流程畅通。';
-        } else if (subview === 'goals') {
-            subtitle.textContent = '管理常驻自主 Agent 目标、定时调度计划与事件触发自动化。';
-        } else if (subview === 'governance') {
-            subtitle.textContent = '管理智能体技能库、系统预设助手、自进化提案与记忆策略。';
-        } else if (subview === 'channels') {
-            subtitle.textContent = '配置向企业微信、钉钉、飞书、邮件或 Webhook 推送任务提醒与审批。';
-        } else if (subview === 'quality') {
-            subtitle.textContent = '近 30 天自主任务完成率、人工审批中位数耗时与工具可靠性。';
-        } else {
-            subtitle.textContent = '集中管理智能体技能与助手、待办审批、自动目标与通知运行质量。';
-        }
-    }
-
-    function switchAgentCpSubview(subview = 'inbox') {
-        try { sessionStorage.setItem('pivot.agent.cp_subview', subview); } catch (_) { }
-        updateCpHeaderMeta(subview);
-        document.querySelectorAll('[data-agent-cp-subview]').forEach(t => {
-            const active = t.dataset.agentCpSubview === subview;
-            t.classList.toggle('active', active);
-            t.setAttribute('aria-selected', active ? 'true' : 'false');
+        document.getElementById('agent-harness-residency-scope')?.classList.toggle('hidden', !isSuperAdminUser());
+        if (section) harnessContext = navigation.getHarnessContext(section);
+        const allowed = [...document.querySelectorAll('[data-agent-harness-nav]')].filter(button => {
+            const target = button.dataset.agentHarnessNav;
+            const visible = navigation.isHarnessSectionInContext(harnessContext, target);
+            button.classList.toggle('agent-harness-context-hidden', !visible);
+            if (target === 'evolution' || target === 'delegation-policies') {
+                button.hidden = !canReviewOrganizationExperience();
+                button.classList.toggle('hidden', button.hidden);
+            }
+            return visible;
         });
+        const available = allowed.filter(button => !button.hidden && !button.classList.contains('hidden'));
+        const selected = available.find(button => button.dataset.agentHarnessNav === section)
+            || available.find(button => button.classList.contains('active')) || available[0];
+        if (harnessContext === 'all' || harnessContext === 'execution') await packs?.refreshStatus?.();
+        selected?.click();
+    }
+
+    async function switchAgentCpSubview(subview = 'inbox', { inboxFilter, harnessSection, preserveHeading } = {}) {
+        subview = navigation.normalizeSubview(subview);
+        if (subview !== activeSubview) controlPlaneLoadController?.abort();
+        activeSubview = subview;
+        try { sessionStorage.setItem('pivot.agent.cp_subview', subview); } catch (_) { }
+        if (!preserveHeading) navigation.updateHeading(subview, harnessSection);
         document.querySelectorAll('[data-agent-cp-pane]').forEach(p => p.classList.toggle('hidden', p.dataset.agentCpPane !== subview));
-        if (subview === 'quality') {
-            loadFeedback().catch(() => {});
-            window.Pivot?.moduleApi?.('agent.evaluations')?.bind?.();
-            window.Pivot?.moduleApi?.('agent.evaluations')?.loadSuites?.({ silent: true })?.catch(() => {});
-        } else if (subview === 'governance') {
-            loadProfile().catch(() => {});
-            loadSkills().catch(() => {});
-            loadLearningModule().then(learning => learning?.load?.()).catch(() => {});
-            const packs = window.Pivot?.moduleApi?.('agent.runtimePacks');
-            packs?.refreshStatus?.().then(enabled => { if (enabled) return packs.load(); return null; }).catch(() => {});
-            loadMemoryPolicy().catch(() => {});
-            loadLifecycleHooks().catch(() => {});
+        if (['all', 'approval', 'evolution', 'notification'].includes(inboxFilter)) {
+            state.inboxFilter = inboxFilter;
+            state.inboxPage = 1;
+        }
+        try {
+            if (subview === 'governance') return await loadHarnessManagement(harnessSection);
+            if (subview === 'quality') {
+                loadFeedback().catch(() => {});
+                const evaluations = window.Pivot.moduleApi('agent.evaluations');
+                evaluations?.bind?.();
+                evaluations?.loadSuites?.({ silent: true })?.catch(() => {});
+            }
+            return await loadControlPlane();
+        } catch (error) {
+            setNotice(error.message || '加载失败，请刷新重试。', 'error');
         }
     }
 
@@ -888,6 +878,7 @@
                     sec.classList.toggle('hidden', !active);
                     if (sec.dataset.agentHarnessSection === 'packs') sec.hidden = !active;
                 });
+                if (target === 'packs') window.Pivot.moduleApi('agent.runtimePacks')?.load?.();
                 if (target === 'learning') loadLearningModule().then(l => l?.load?.()).catch(() => {});
                 if (target === 'skills') loadSkills().catch(() => {});
                 if (target === 'memory') { loadMemoryPolicy().catch(() => {}); loadLearningModule().then(l => l?.loadMemories?.()).catch(() => {}); }
@@ -962,14 +953,8 @@
             const publish = event.target.closest('[data-agent-evolution-publish]');
             if (publish) publishProposal(publish.dataset.agentEvolutionPublish);
         });
-        document.querySelectorAll('[data-agent-cp-subview]').forEach(tab => {
-            tab.addEventListener('click', () => switchAgentCpSubview(tab.dataset.agentCpSubview));
-        });
-        let savedSubview = null;
-        try { savedSubview = sessionStorage.getItem('pivot.agent.cp_subview'); } catch (_) { }
-        if (savedSubview) switchAgentCpSubview(savedSubview);
         document.querySelectorAll('#agent-inbox-refresh').forEach(btn => btn.addEventListener('click', () => loadControlPlane().catch(error => setNotice(error.message, 'error'))));
-        document.querySelectorAll('#agent-goal-create, #agent-goal-create-top-btn, [data-agent-goal-create]').forEach(el => el.addEventListener('click', () => openGoalModal()));
+        document.querySelectorAll('#agent-goal-create, [data-agent-goal-create]').forEach(el => el.addEventListener('click', () => openGoalModal()));
         document.getElementById('agent-goal-cancel')?.addEventListener('click', closeGoalModal);
         document.getElementById('agent-goal-modal-close')?.addEventListener('click', closeGoalModal);
         document.getElementById('agent-goal-modal')?.addEventListener('click', event => { if (event.target.id === 'agent-goal-modal') closeGoalModal(); });
@@ -1081,7 +1066,6 @@
             const retry = event.target.closest('[data-agent-channel-delivery-retry]');
             if (retry) apiJson(`${API_BASE}/agents/channels/deliveries/${encodeURIComponent(retry.dataset.agentChannelDeliveryRetry)}/retry`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }).then(() => { setNotice('渠道投递已重新入队。', 'success'); return loadControlPlane(); }).catch(error => setNotice(error.message, 'error'));
         });
-        loadControlPlane().catch(() => { });
     }
 
     window.Pivot.legacy.openGoalModal = openGoalModal;
@@ -1096,6 +1080,11 @@
             return skill ? { releaseId: String(skill.releaseId), version: skill.version, digest: skill.digest } : null;
         },
         switchAgentCpSubview,
+        async loadWorkflowChannelBindings() {
+            const owner = getCurrentUser()?.id;
+            const channels = await fetchChannelBindings({ cache: 'no-store' });
+            if (owner === getCurrentUser()?.id) state.channels = channels;
+        },
         openGoalModal
     }, ['loadAgentHarnessManagement', 'loadAgentControlPlane', 'bindAgentRunHarnessDiagnostics', 'renderAgentHarnessDiagnosticMarkup', 'loadAgentHarnessSkills', 'getAgentHarnessSkillId', 'getAgentHarnessSkillReference', 'switchAgentCpSubview', 'openGoalModal']);
 

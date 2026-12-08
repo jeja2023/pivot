@@ -206,7 +206,7 @@ async function validateSkillVersion(id, user, options = {}) {
     const declarative = runDeclarativeSkillChecks(checked);
     let sandbox = { passed: false, mode: 'not-run', sideEffects: true, packageScriptsExecuted: false };
     if (checked.valid && signatureAccepted && supplyChain.passed) {
-        sandbox = await sandboxValidateSkill({ version, packageRoot: version.package_path, user, options });
+        sandbox = await sandboxValidateSkill({ version, manifest: checked.manifest, packageRoot: version.package_path, user, options });
     }
     const evaluation = options.evaluationRunId ? await getAgentEvalRun(options.evaluationRunId, user) : null;
     const evaluationResult = options.evaluationRunId

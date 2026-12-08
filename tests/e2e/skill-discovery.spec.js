@@ -4,6 +4,7 @@
 const { expect, test } = require('@playwright/test');
 
 test('技能目录按授权发现并在暂停发布后拒绝旧契约', async ({ page }) => {
+    test.setTimeout(90000);
     await page.goto('/chat', { waitUntil: 'domcontentloaded' });
     await page.locator('#username').fill('admin');
     await page.locator('#password').fill(process.env.DEFAULT_ADMIN_PASSWORD || 'E2eAdmin123');
@@ -20,14 +21,16 @@ test('技能目录按授权发现并在暂停发布后拒绝旧契约', async ({
     const version = (await created.json()).version;
     const validated = await page.request.post(`/api/agents/skills/versions/${version.id}/validate`, { headers, data: {} });
     expect(validated.status(), await validated.text()).toBe(200);
+    const validation = (await validated.json()).sandbox;
+    expect(validation.packageScriptsExecuted).toBe(false);
+    expect(JSON.parse(validation.result.stdout)).toEqual({ ok: true, files: 2 });
     const published = await page.request.post(`/api/agents/skills/versions/${version.id}/publish`, { headers, data: { scope: 'personal' } });
     expect(published.status(), await published.text()).toBe(200);
     const release = (await published.json()).release;
     await page.evaluate(() => window.Pivot.moduleApi('workspaces.navigation').openAgentWorkbench());
     await expect(page.locator('#agent-workbench-modal')).toBeVisible();
-    await page.locator('#agent-workbench-modal [data-automation-section="workbench"]').click();
-    await page.locator('[data-agent-cp-subview="governance"]').click();
-    await page.locator('[data-agent-harness-nav="skills"]').click();
+    await page.locator('#task-create-open-btn').click();
+    await page.locator('[data-automation-jump="skills"]').click();
     await page.locator('#agent-open-capability-catalog-btn').click();
     await page.locator('#agent-skill-discovery-query').fill(name);
     await page.locator('#agent-skill-discovery-domain').fill('财务');

@@ -11,9 +11,9 @@ async function openGoals(page) {
     await prepareGoalTestModel(page);
     await page.goto('/chat', { waitUntil: 'domcontentloaded' });
     await expect(page.locator('#app')).toBeVisible({ timeout: 15000 });
-    await page.evaluate(() => window.Pivot.moduleApi('workspaces.navigation').openAgentWorkbench());
-    await page.locator('#agent-workbench-modal [data-automation-section="workbench"]').click();
-    await page.locator('[data-agent-cp-subview="goals"]').click();
+    await page.evaluate(() => window.Pivot.moduleApi('workspaces.navigation').openAgentDagWorkbench({ tab: 'schedules' }));
+    await page.locator('#automation-schedule-more summary').click();
+    await page.locator('[data-automation-jump="goals"]').click();
     await expect(page.locator('#agent-goals-panel')).toBeVisible();
 }
 

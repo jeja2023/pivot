@@ -20,11 +20,11 @@
                     <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="3" width="6" height="6" rx="1.5"/><path d="M12 9v3"/><path d="M6 16v-2a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v2"/><rect x="3" y="16" width="6" height="6" rx="1.5"/><rect x="15" y="16" width="6" height="6" rx="1.5"/></svg>
                     <small>自动化</small>
                 </button>
-                <button class="btn-secondary personal-rail-item" type="button" data-personal-action="open-knowledge" aria-label="知识库" title="知识库">
-                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1-2.5-2.5Z"/><path d="M6 6h10"/><path d="M6 10h10"/></svg>
+                <button class="btn-secondary personal-rail-item" type="button" data-personal-action="open-knowledge">
+                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1-2.5-2.5Z"/><path d="M6 6h10M6 10h10"/></svg>
                     <small>知识库</small>
                 </button>
-                <button class="btn-secondary personal-rail-item" type="button" data-personal-action="open-tools" aria-label="工具库">
+                <button class="btn-secondary personal-rail-item" type="button" data-personal-action="open-tools">
                     <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/></svg>
                     <small>工具库</small>
                 </button>
@@ -54,18 +54,31 @@
                     <span id="personal-workbench-date">今天</span>
                 </div>
                 <div class="personal-workbench-header-actions">
+                    <details class="workspace-disclosure workspace-disclosure--popover personal-mobile-nav">
+                        <summary class="btn-secondary btn-xs">更多入口</summary>
+                        <div class="workspace-disclosure-items">
+                            <button class="btn-secondary btn-xs" type="button" data-personal-action="open-apps">应用</button>
+                            <button class="btn-secondary btn-xs" type="button" data-personal-action="open-automation">自动化</button>
+                            <button class="btn-secondary btn-xs" type="button" data-personal-action="open-manual">帮助</button>
+                            <button class="btn-secondary btn-xs" type="button" data-personal-action="open-settings">设置</button>
+                        </div>
+                    </details>
                     <button class="btn-secondary personal-top-announcement" id="personal-announcement-btn" type="button" data-personal-action="open-announcements" title="公告中心" aria-label="公告中心">
                         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"></path><path d="M13.73 21a2 2 0 0 1-3.46 0"></path></svg>
                         <span>公告</span>
                         <span class="announcement-bell-dot hidden" id="personal-announcement-dot"></span>
                     </button>
-                    <button class="btn-secondary personal-top-search" type="button" data-personal-action="open-search" aria-label="搜索会话、任务和资料">
+                    <button class="btn-secondary personal-top-search" type="button" data-personal-action="open-search" aria-label="搜索会话、运行记录和工作流">
                         <svg class="personal-search-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
-                        <span>搜索会话、任务和资料</span>
+                        <span>搜索会话、运行记录和工作流</span>
                         <kbd id="personal-search-shortcut"></kbd>
                     </button>
                 </div>
             </header>
+            <nav class="personal-mobile-resources" aria-label="知识库和工具库入口">
+                <button class="btn-secondary" type="button" data-personal-action="open-knowledge">知识库</button>
+                <button class="btn-secondary" type="button" data-personal-action="open-tools">工具库</button>
+            </nav>
             <div id="personal-workbench-state" class="personal-workbench-state" role="status" aria-live="polite"></div>
             <div class="personal-workbench-scroll">
                 <section class="personal-hero" aria-label="今日工作入口">

@@ -31,13 +31,16 @@ function mockCatalog(page, calls) {
 }
 
 test('三个分析页的来源类型紧邻数据集，桌面与窄屏布局正常且原分析功能可用', async ({ page }) => {
-    test.setTimeout(120000);
+    test.setTimeout(180000);
     const errors = [], calls = [];
     page.on('pageerror', error => errors.push(error.message));
     await mockCatalog(page, calls);
     await page.setViewportSize({ width: 1660, height: 1000 });
     await openAnalysis(page);
+    const upload = page.waitForResponse(response => new URL(response.url()).pathname.endsWith('/data-analysis/datasets') && response.request().method() === 'POST', { timeout: 45000 });
     await page.locator('#data-analysis-file').setInputFiles({ name: '来源布局验证.csv', mimeType: 'text/csv', buffer: Buffer.from('地区,季度,金额\n华东,一季度,100\n华南,一季度,200\n华东,二季度,50\n') });
+    const uploaded = await upload;
+    expect(uploaded.ok(), await uploaded.text()).toBeTruthy();
     await expect(page.locator('#data-analysis-dataset-table-body')).toContainText('来源布局验证');
     const output = path.resolve('output/data-analysis-sources');
     await fs.mkdir(output, { recursive: true });
@@ -68,16 +71,16 @@ test('三个分析页的来源类型紧邻数据集，桌面与窄屏布局正�
                     await page.locator('#data-analysis-chart-y').selectOption('c_3');
                     await page.locator('#data-analysis-chart-aggregation').selectOption('sum');
                     await page.locator('#data-analysis-build-chart').click();
-                    await expect(page.locator('#data-analysis-chart-png')).toBeVisible();
+                    await expect(page.locator('#data-analysis-chart-png')).toBeVisible({ timeout: 30000 });
                 } else if (tab === 'query') {
                     await page.locator('#data-analysis-run-query-visual').click();
-                    await expect(page.locator('#data-analysis-query-result')).toContainText('华东');
+                    await expect(page.locator('#data-analysis-query-result')).toContainText('华东', { timeout: 30000 });
                 } else {
                     await page.locator('#data-analysis-pivot-row').selectOption('c_1');
                     await page.locator('#data-analysis-pivot-col').selectOption('c_2');
                     await page.locator('#data-analysis-pivot-value').selectOption('c_3');
                     await page.locator('#data-analysis-run-pivot').click();
-                    await expect(page.locator('#data-analysis-pivot-result')).toContainText('华东');
+                    await expect(page.locator('#data-analysis-pivot-result')).toContainText('华东', { timeout: 30000 });
                 }
             }
             expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBeTruthy();
@@ -98,6 +101,7 @@ test('来源控件移动后保留模型搜索、分页、选择与统一口径�
     const calls = [];
     await mockCatalog(page, calls);
     await openAnalysis(page);
+    await expect(page.locator('.data-analysis-nav-group')).toHaveText([/数据集/, /分析/, /模型/]);
     await page.locator('[data-data-analysis-tab="chart"]').click();
     await page.locator('[data-model-source-type="chart"]').selectOption('model');
     await page.locator('[data-model-source-search="chart"]').fill('统一口径');

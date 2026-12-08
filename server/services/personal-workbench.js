@@ -125,10 +125,26 @@ function selectAttention(items) {
     }));
 }
 
-async function getPersonalWorkbench(user) {
-    const [inbox, goals, artifacts, sessions, runPage, completedArtifactCount, shortcutSetting, profile, memorySummary, learning, workflows, plans] = await Promise.all([
-        safe(() => listAgentInbox(user, { limit: 20, actionableOnly: true }), null),
+async function loadLegacyWorkbench(user) {
+    const [goals, completedArtifactCount, profile, memorySummary, learning] = await Promise.all([
         safe(() => listAgentGoals(user, { status: 'active', limit: 5 }), []),
+        safe(async () => {
+            const [artifactRow, runResult] = await Promise.all([
+                queryOne("SELECT COUNT(*) AS count FROM agent_artifacts WHERE user_id = ? AND (type <> 'mindmap' OR status <> 'deleted')", [user.id]),
+                listRuns(user, { status: 'completed', limit: 1 })
+            ]);
+            return Math.max(Number(artifactRow?.count || 0), Number(runResult?.total || 0));
+        }, 0),
+        safe(() => getAgentProfile(user.id), null),
+        safe(() => getMemorySummary(user.id, isLongTermMemoryEnabled), {}),
+        safe(() => getAgentLearningOverview(user), { experiences: [], proposals: [], settings: {} })
+    ]);
+    return { goals, completedArtifactCount, profile, memorySummary, learning };
+}
+
+async function getPersonalWorkbench(user, { includeLegacy = true } = {}) {
+    const [inbox, artifacts, sessions, runPage, shortcutSetting, workflows, plans, legacy] = await Promise.all([
+        safe(() => listAgentInbox(user, { limit: 20, actionableOnly: true }), null),
         safe(() => listAgentArtifacts(user, 5), []),
         safe(() => query(`
             SELECT s.id, s.title, s.is_pinned, s.created_at, s.updated_at,
@@ -139,21 +155,10 @@ async function getPersonalWorkbench(user) {
             LIMIT 5
         `, [user.id]), []),
         safe(() => listRuns(user, { limit: 5, recentActivity: true }), { data: [] }),
-        safe(async () => {
-            const [artifactRow, runResult] = await Promise.all([
-                queryOne("SELECT COUNT(*) AS count FROM agent_artifacts WHERE user_id = ? AND (type <> 'mindmap' OR status <> 'deleted')", [user.id]),
-                listRuns(user, { status: 'completed', limit: 1 })
-            ]);
-            const a = Number(artifactRow?.count || 0);
-            const r = Number(runResult?.total || 0);
-            return Math.max(a, r);
-        }, 0),
         safe(() => getUserSettingValueAsync(user.id, SHORTCUT_SETTING_KEY), ''),
-        safe(() => getAgentProfile(user.id), null),
-        safe(() => getMemorySummary(user.id, isLongTermMemoryEnabled), {}),
-        safe(() => getAgentLearningOverview(user), { experiences: [], proposals: [], settings: {} }),
         safe(() => listPublishedOwnedWorkflowSummaries(user.id), null),
-        safe(() => listAgentSchedules(user, { upcomingLimit: 3 }), null)
+        safe(() => listAgentSchedules(user, { upcomingLimit: 3 }), null),
+        includeLegacy ? loadLegacyWorkbench(user) : null
     ]);
     const actionableInbox = selectAttention((inbox?.data || []).filter(Boolean));
 
@@ -191,17 +196,10 @@ async function getPersonalWorkbench(user) {
         statusText: formatAgentStatus(record.status),
         updatedAt: record.updated_at || record.created_at || null
     }));
-    return {
+    const dashboard = {
         generatedAt: getBeijingTimestamp(),
-        stats: {
-            attention: actionableInbox.length,
-            automations: goals.length,
-            artifactsThisWeek: completedArtifactCount,
-            completedArtifacts: completedArtifactCount
-        },
         inbox: actionableInbox,
         inboxUnavailable: inbox === null,
-        goals: goals.slice(0, 5),
         automation: {
             workflows: workflows?.map(row => ({ id: row.id, name: row.name, version: Number(row.published_version) })) ?? null,
             plans: plans?.map(row => ({
@@ -214,7 +212,19 @@ async function getPersonalWorkbench(user) {
             recentRuns
         },
         recentWork,
-        shortcuts: normalizeShortcuts(shortcutSetting),
+        shortcuts: normalizeShortcuts(shortcutSetting)
+    };
+    if (!legacy) return dashboard;
+    const { goals, completedArtifactCount, profile, memorySummary, learning } = legacy;
+    return {
+        ...dashboard,
+        goals: goals.slice(0, 5),
+        stats: {
+            attention: actionableInbox.length,
+            automations: goals.length,
+            artifactsThisWeek: completedArtifactCount,
+            completedArtifacts: completedArtifactCount
+        },
         assistant: {
             displayName: profile?.displayName || '',
             profileVersion: Number(profile?.version || 0),

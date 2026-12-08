@@ -76,13 +76,10 @@ document.addEventListener('click', async (event) => {
         document.querySelectorAll('[data-agent-run-id]').forEach(row => row.classList.remove('active'));
         if (activeAgentRunReturnContext && activeAgentRunReturnContext.tab) {
             const targetTab = activeAgentRunReturnContext.tab;
-            const targetSubview = activeAgentRunReturnContext.subview;
+            const { subview: targetSubview, origin } = activeAgentRunReturnContext;
             activeAgentRunReturnContext = null;
             const openWorkbench = window.Pivot?.moduleApi?.('workspaces.navigation')?.openAgentWorkbench;
-            if (typeof openWorkbench === 'function') openWorkbench({ tab: targetTab });
-            if (targetTab === 'workbench' && targetSubview) {
-                window.Pivot?.moduleApi?.('agent.harness')?.switchAgentCpSubview?.(targetSubview);
-            }
+            if (typeof openWorkbench === 'function') openWorkbench({ tab: targetTab, subview: targetSubview, returnTo: origin });
         }
         return;
     }
@@ -155,7 +152,7 @@ document.addEventListener('keydown', event => {
 });
 
 
-function closeAgentRunDetailModal() {
+function closeAgentRunDetailModal({ restoreReturn = true } = {}) {
     agentRunDetailRequestId++; window.Pivot.moduleApi('agent.detailLoader')?.cancel();
     const modal = document.getElementById('agent-run-detail-modal');
     const detail = document.getElementById('agent-run-detail');
@@ -171,13 +168,10 @@ function closeAgentRunDetailModal() {
     activeAgentRunId = '';
     if (activeAgentRunReturnContext && activeAgentRunReturnContext.tab) {
         const targetTab = activeAgentRunReturnContext.tab;
-        const targetSubview = activeAgentRunReturnContext.subview;
+        const { subview: targetSubview, origin } = activeAgentRunReturnContext;
         activeAgentRunReturnContext = null;
         const openWorkbench = window.Pivot?.moduleApi?.('workspaces.navigation')?.openAgentWorkbench;
-        if (typeof openWorkbench === 'function') openWorkbench({ tab: targetTab });
-        if (targetTab === 'workbench' && targetSubview) {
-            window.Pivot?.moduleApi?.('agent.harness')?.switchAgentCpSubview?.(targetSubview);
-        }
+        if (restoreReturn && typeof openWorkbench === 'function') openWorkbench({ tab: targetTab, subview: targetSubview, returnTo: origin });
     }
 }
 
@@ -536,6 +530,7 @@ window.Pivot.legacy.openAgentRun = async function (runId, options = {}) {
         activeAgentRunReturnContext = {
             tab: options.returnTab || options.returnTo,
             subview: options.returnSubview || 'inbox',
+            origin: document.body?.dataset.activeWorkspace === 'agent' ? document.getElementById('agent-workbench-modal')?.dataset.advancedReturn : '',
             label: options.returnLabel || '统一收件箱'
         };
     } else if (options.clearReturnContext || (!options.silent && !options.returnTab && !options.returnTo)) {

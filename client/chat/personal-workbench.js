@@ -721,6 +721,7 @@
         const actionButton = event.target.closest('[data-personal-action]');
         const action = actionButton?.dataset.personalAction;
         if (action) {
+            actionButton.closest('details')?.removeAttribute('open');
             if (action === 'refresh') return loadPersonalWorkbench();
             if (action === 'open-chat') {
                 window.Pivot.legacy.setChatSidebarDrawerOpen?.(true);
@@ -745,7 +746,7 @@
                 return window.Pivot.moduleApi('workspaces.navigation').openAgentDagWorkbench?.({ tab: 'workflows' });
             }
             if (action === 'open-runs') {
-                return window.Pivot.moduleApi('workspaces.navigation').openAgentDagWorkbench?.({ tab: 'tasks' });
+                return window.Pivot.moduleApi('workspaces.navigation').openAgentWorkbench?.({ tab: 'tasks' });
             }
             if (action === 'open-schedules') {
                 return window.Pivot.moduleApi('workspaces.navigation').openAgentDagWorkbench?.({ tab: 'schedules', scheduleId: actionButton.dataset.personalAutomationId });
@@ -799,9 +800,9 @@
                 void markAttentionItemRead(attention, sourceType, sourceId);
             }
 
-            if (runId) return window.Pivot.moduleApi('agent.detailLoader')?.openFromChat?.(runId);
+            if (runId) return window.Pivot.moduleApi('agent.detailLoader')?.openFromChat?.(runId, { returnTab: 'workbench', returnSubview: 'inbox', returnLabel: '待办中心' });
             if (sourceType === 'approval' || sourceType === 'evolution') {
-                return window.Pivot.moduleApi('workspaces.navigation').openAgentWorkbench?.({ tab: 'inbox', subview: sourceType === 'approval' ? 'approvals' : 'proposals' });
+                return window.Pivot.moduleApi('workspaces.navigation').openAgentWorkbench?.({ tab: 'inbox', inboxFilter: sourceType });
             }
             return window.Pivot.moduleApi('workspaces.navigation').openAgentWorkbench?.({ tab: 'inbox', subview: 'inbox' });
         }

@@ -3,7 +3,7 @@
     <div class="agent-modal">
         <div class="agent-modal-header">
             <div>
-                <h3>运行记录</h3>
+                <h3 id="agent-workspace-title" tabindex="-1">运行记录</h3>
                 <p id="agent-workspace-subtitle">集中查看工作流、计划执行与历史任务记录；需要由模型自主推进的少数任务可在此显式新建。</p>
             </div>
             <div class="agent-modal-header-actions">
@@ -18,8 +18,6 @@
                 aria-controls="automation-schedules-panel" aria-selected="false" tabindex="-1">计划任务</button>
             <button class="automation-primary-tab active" type="button" data-automation-section="tasks" role="tab"
                 aria-controls="agent-workbench-modal" aria-selected="true" tabindex="0">运行记录</button>
-            <button class="automation-primary-tab" type="button" data-automation-section="workbench" role="tab"
-                aria-controls="agent-control-plane" aria-selected="false" tabindex="-1">智能体管理</button>
         </div>
         <div id="agent-goal-modal" class="modal-overlay hidden" style="z-index: 1860;" role="dialog" aria-modal="true"
             aria-labelledby="agent-goal-modal-title" aria-hidden="true">
@@ -251,6 +249,7 @@
                                         <option value="">不指定技能</option>
                                     </select>
                                 </label>
+                                <button class="btn-secondary btn-xs" type="button" data-automation-jump="skills" data-automation-return="task-editor">管理技能</button>
                                 <label class="agent-token-budget-field">
                                     <span>单次任务 Token 上限</span>
                                     <input id="agent-token-budget" class="form-input" type="number" min="0" step="1000"
@@ -303,7 +302,14 @@
                     </div>
                     <div class="agent-history-head-actions">
                         <button id="task-create-open-btn" class="btn-primary btn-xs" type="button" aria-haspopup="dialog"
-                            aria-controls="agent-task-editor-modal" aria-expanded="false">新建任务</button>
+                            aria-controls="agent-task-editor-modal" aria-expanded="false">新建自主任务</button>
+                        <details class="workspace-disclosure workspace-disclosure--popover">
+                            <summary class="btn-secondary btn-xs">更多</summary>
+                            <div class="workspace-disclosure-items">
+                                <button class="btn-secondary btn-xs" type="button" data-automation-jump="quality" data-automation-return="runs">运行质量与评测</button>
+                                <button class="btn-secondary btn-xs" type="button" data-automation-jump="hooks" data-automation-return="runs">执行设置</button>
+                            </div>
+                        </details>
                         <button id="agent-audit-btn" class="btn-secondary btn-xs admin-root-only hidden">删除审计</button>
                     </div>
                 </div>
@@ -422,39 +428,7 @@
                 </div>
             </div>
         </div>
-        <!-- 视图 2：Agent 控制台 (独立 Tab 页面，模块化架构) -->
-        <div id="agent-control-plane" class="agent-control-plane-view hidden" aria-label="Agent 控制台">
-            <!-- 顶部子导航栏：清晰五大领域分类 -->
-            <div class="agent-cp-subnav-bar">
-                <div class="agent-cp-subnav-tabs" role="tablist" aria-label="Agent 控制台导航">
-                    <button class="agent-cp-subnav-tab active" type="button" data-agent-cp-subview="governance" role="tab"
-                        aria-selected="true">
-                        <span>技能与助手</span>
-                    </button>
-                    <button class="agent-cp-subnav-tab" type="button" data-agent-cp-subview="inbox" role="tab"
-                        aria-selected="false">
-                        <span>待办中心</span>
-                        <span id="agent-cp-inbox-badge" class="agent-cp-subnav-badge">0</span>
-                    </button>
-                    <button class="agent-cp-subnav-tab" type="button" data-agent-cp-subview="goals" role="tab"
-                        aria-selected="false">
-                        <span>自动目标</span>
-                        <span id="agent-cp-goals-badge"
-                            class="agent-cp-subnav-badge agent-cp-subnav-badge--muted">0</span>
-                    </button>
-                    <button class="agent-cp-subnav-tab" type="button" data-agent-cp-subview="channels" role="tab"
-                        aria-selected="false">
-                        <span>通知设置</span>
-                        <span id="agent-cp-channels-badge"
-                            class="agent-cp-subnav-badge agent-cp-subnav-badge--muted">0</span>
-                    </button>
-                    <button class="agent-cp-subnav-tab" type="button" data-agent-cp-subview="quality" role="tab"
-                        aria-selected="false">
-                        <span>运行质量</span>
-                    </button>
-                </div>
-            </div>
-
+        <div id="agent-control-plane" class="agent-control-plane-view hidden" aria-labelledby="agent-workspace-title">
             <!-- 子视图 1：待办中心 -->
             <div class="agent-cp-subview-pane hidden" data-agent-cp-pane="inbox">
                 <section class="agent-cp-card" aria-labelledby="agent-inbox-card-title">

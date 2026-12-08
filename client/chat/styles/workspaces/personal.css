@@ -102,6 +102,9 @@
     transition: transform 0.2s ease;
 }
 
+.personal-mobile-nav,
+.personal-mobile-resources { display: none; }
+
 .personal-rail-item small {
     font: inherit;
     font-weight: 500;
@@ -1113,9 +1116,19 @@ body.dark-mode .personal-shortcut-icon-workflows,
     .personal-rail {
         display: none;
     }
+    .personal-mobile-nav { display: block; }
     .personal-workbench-header {
         min-height: 60px;
         padding: 0 16px;
+        border-bottom: 0;
+    }
+    .personal-mobile-resources {
+        display: flex;
+        flex: 0 0 auto;
+        gap: 8px;
+        padding: 0 16px 8px;
+        border-bottom: 1px solid var(--border);
+        background: var(--surface);
     }
     .personal-workbench-scroll {
         padding: 14px;

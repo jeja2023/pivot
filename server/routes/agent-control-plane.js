@@ -201,7 +201,9 @@ function createAgentControlPlaneRouter({ authMiddleware, logAction, automationLi
     const sendWorkbenchSummary = async (req, res) => {
         res.json({ success: true, dashboard: await getPersonalWorkbench(req.user) });
     };
-    router.get('/user/workbench-summary', authMiddleware, asyncHandler(sendWorkbenchSummary));
+    router.get('/user/workbench-summary', authMiddleware, asyncHandler(async (req, res) => {
+        res.json({ success: true, dashboard: await getPersonalWorkbench(req.user, { includeLegacy: false }) });
+    }));
     // 兼容已接入的旧工作台路径，后续前端统一使用 user/workbench-summary。
     router.get('/agents/workbench', authMiddleware, asyncHandler(sendWorkbenchSummary));
     router.put('/agents/workbench/shortcuts', authMiddleware, asyncHandler(async (req, res) => {

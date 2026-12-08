@@ -1,4 +1,4 @@
-/* global window -- 浏览器回调在页面上下文运行。 */
+/* global document, window -- 浏览器回调在页面上下文运行。 */
 'use strict';
 
 const { test, expect } = require('@playwright/test');
@@ -30,6 +30,8 @@ for (const width of [1366, 390]) {
         await openHome(page);
 
         const workbench = page.locator('#personal-workbench-modal');
+        await expect(workbench.getByRole('button', { name: '知识库', exact: true })).toBeVisible();
+        await expect(workbench.getByRole('button', { name: '工具库', exact: true })).toBeVisible();
         await expect(workbench.locator('[data-personal-shortcut]')).toHaveCount(6);
         await expect(workbench.getByRole('button', { name: '全部应用' })).toBeVisible();
         await expect(workbench.getByRole('button', { name: /请核对周报结果/ })).toContainText('待提交');
@@ -76,4 +78,57 @@ test('首页快捷入口直达 PDF 应用，工作流、计划和待办打开对
     await workbench.getByRole('button', { name: /请核对周报结果/ }).click();
     await detailRequest;
     await expect(workbench.getByRole('button', { name: /请核对周报结果/ })).toBeAttached();
+});
+
+test('工作台的待办独立加载，自动化入口收为三个标签', async ({ page }) => {
+    await page.route('**/api/agents/inbox?limit=100', route => route.fulfill({ json: { data: [] } }));
+    await openHome(page);
+    const requests = [];
+    page.on('request', request => requests.push(new URL(request.url()).pathname));
+    const workbench = page.locator('#personal-workbench-modal');
+    await workbench.locator('[data-personal-action="open-inbox"]').click();
+    const agent = page.locator('#agent-workbench-modal');
+    await expect(agent.locator('#agent-workspace-title')).toHaveText('待办中心');
+    await expect(agent.locator('[data-agent-inbox-filter="all"]')).toBeVisible();
+    await expect(agent.locator('.automation-primary-tabs')).toBeHidden();
+    expect(requests).toContain('/api/agents/inbox');
+    for (const path of ['/api/agents/goals', '/api/agents/quality', '/api/agents/channels', '/api/agents/tools/reliability']) {
+        expect(requests).not.toContain(path);
+    }
+    await agent.locator('#agent-modal-close').click();
+    await expect(workbench).toBeVisible();
+    await workbench.locator('.personal-rail-nav [data-personal-action="open-automation"]').click();
+    const automation = page.locator('#agent-dag-workbench-modal');
+    await expect(automation.getByRole('tab')).toHaveText(['工作流', '计划任务', '运行记录']);
+});
+
+test('窄屏工作台直达工具库和知识库，所选专题可带入下一条对话', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 900 });
+    await openHome(page);
+    const workbench = page.locator('#personal-workbench-modal');
+    await workbench.getByRole('button', { name: '工具库', exact: true }).click();
+    await expect(page.locator('#mcp-workbench-modal')).toBeVisible();
+    await page.locator('#mcp-modal-close').click();
+    await expect(workbench).toBeVisible();
+    await workbench.getByRole('button', { name: '知识库', exact: true }).click();
+    await expect(page.locator('#knowledge-workbench-modal')).toBeVisible();
+    await page.evaluate(() => {
+        const scope = document.getElementById('rag-collection-filter');
+        const selected = document.createElement('option');
+        selected.value = '78';
+        selected.textContent = '验收专题';
+        scope.append(selected);
+        scope.value = '78';
+    });
+    const handoff = await page.evaluate(() => {
+        const chat = window.Pivot.moduleApi('chat.autoRoute');
+        const queue = chat.queueRagRetrievalForNextMessage;
+        let scope;
+        chat.queueRagRetrievalForNextMessage = value => { scope = value; queue(value); };
+        document.getElementById('rag-docs-chat-btn').click();
+        chat.queueRagRetrievalForNextMessage = queue;
+        return scope;
+    });
+    expect(handoff).toEqual({ collectionId: 78 });
+    await expect(page.locator('#user-input')).toBeFocused();
 });

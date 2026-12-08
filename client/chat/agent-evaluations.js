@@ -648,10 +648,9 @@ function bindAgentEvaluationCenter() {
 }
 
 async function openAgentEvaluationForRun(run) {
-    window.Pivot.legacy.closeAgentRunDetailModal();
+    window.Pivot.legacy.closeAgentRunDetailModal({ restoreReturn: false });
     const openWorkbench = window.Pivot?.moduleApi?.('workspaces.navigation')?.openAgentWorkbench;
-    if (typeof openWorkbench === 'function') await openWorkbench({ tab: 'workbench' });
-    window.Pivot?.moduleApi?.('agent.harness')?.switchAgentCpSubview?.('quality');
+    if (typeof openWorkbench === 'function') await openWorkbench({ tab: 'workbench', subview: 'quality' });
     bindAgentEvaluationCenter();
     if (!agentEvalSuitesCache.length) {
         await loadAgentEvaluationSuites({ silent: true });

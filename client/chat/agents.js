@@ -148,7 +148,6 @@ window.Pivot.legacy.bindUnifiedAutomationTabs = function() {
                     if (!confirmed) return;
                 }
                 if (section === 'tasks') return window.Pivot.moduleApi('workspaces.navigation').openAgentWorkbench?.({ tab: 'tasks' });
-                if (section === 'workbench') return window.Pivot.moduleApi('workspaces.navigation').openAgentWorkbench?.({ tab: 'workbench' });
                 if (document.body?.dataset.activeWorkspace === 'agent-dag' && !isWorkflowEditorOpen && typeof setAutomationTab === 'function') {
                     return setAutomationTab(section);
                 }
@@ -160,21 +159,21 @@ window.Pivot.legacy.bindUnifiedAutomationTabs = function() {
     });
 };
 
-window.Pivot.legacy.bindAgentWorkbenchShortcuts = function() {
-    if (typeof document?.querySelectorAll !== 'function') return;
-    document.querySelectorAll('[data-automation-jump="workbench"]').forEach(btn => {
-        if (btn.dataset.boundAutomationJump === '1') return;
-        btn.dataset.boundAutomationJump = '1';
-        btn.addEventListener('click', () => {
-            window.Pivot.moduleApi('workspaces.navigation').openAgentWorkbench?.({ tab: 'workbench' });
-        });
-    });
-};
+let agentAdvancedReturn = '';
+let agentActiveSubview = '';
+
+window.Pivot.legacy.refreshAgentWorkspace = () => agentActiveSubview
+    ? window.Pivot.moduleApi('agent.harness').switchAgentCpSubview(agentActiveSubview, { preserveHeading: true })
+    : window.Pivot.legacy.loadAgentWorkbench();
 
 async function openAgentWorkbench(options = {}) {
     const navigation = window.Pivot.moduleApi('workspaces.navigation');
     (navigation.showWorkspaceWithStyleGate || navigation.showMainWorkspace)?.('agent');
+    agentAdvancedReturn = options.returnTo || '';
     let tab = options.tab || 'tasks';
+    if (options.restore && !options.tab) {
+        try { tab = sessionStorage.getItem('pivot.agent.active_tab') || 'tasks'; } catch (_) {}
+    }
     let subview = options.subview || '';
     if (tab === 'inbox') {
         tab = 'workbench';
@@ -185,6 +184,7 @@ async function openAgentWorkbench(options = {}) {
     } else if (tab === 'workbench' && !subview) {
         try { subview = sessionStorage.getItem('pivot.agent.cp_subview') || 'inbox'; } catch (_) { subview = 'inbox'; }
     }
+    if (tab === 'workbench') subview = window.Pivot.moduleApi('workspaces.automationNavigation').normalizeSubview(subview);
 
     try { sessionStorage.setItem('pivot.agent.active_tab', tab); } catch (_) {}
     if (subview) {
@@ -193,55 +193,36 @@ async function openAgentWorkbench(options = {}) {
     window.Pivot.legacy.syncAutomationPrimaryTabs(tab);
     const panel = document.getElementById('agent-workbench-modal');
     if (!panel) return;
+    panel.dataset.advancedReturn = agentAdvancedReturn;
 
     const tasksView = document.getElementById('agent-tasks-view');
     const controlPlaneView = document.getElementById('agent-control-plane');
     const newTaskBtn = document.getElementById('task-create-open-btn');
-    const newGoalTopBtn = document.getElementById('agent-goal-create-top-btn');
     const title = panel.querySelector('.agent-modal-header h3');
     const subtitle = panel.querySelector('.agent-modal-header p');
+    const isAdvanced = tab === 'workbench';
+    agentActiveSubview = isAdvanced ? subview : '';
+    panel.querySelector('.automation-primary-tabs')?.classList.toggle('hidden', isAdvanced);
+    tasksView?.classList.toggle('hidden', isAdvanced);
+    controlPlaneView?.classList.toggle('hidden', !isAdvanced);
+    newTaskBtn?.classList.toggle('hidden', isAdvanced);
+    panel.querySelector('#agent-refresh-btn')?.classList.toggle('hidden', isAdvanced && subview === 'inbox');
+    const closeBtn = panel.querySelector('#agent-modal-close');
+    if (closeBtn) closeBtn.textContent = agentAdvancedReturn ? '返回' : '关闭';
 
-    if (tab === 'workbench') {
-        if (tasksView) tasksView.classList.add('hidden');
-        if (controlPlaneView) controlPlaneView.classList.remove('hidden');
-        if (newTaskBtn) newTaskBtn.classList.add('hidden');
-        if (newGoalTopBtn) newGoalTopBtn.classList.remove('hidden');
-
-        if (title) title.textContent = '智能体管理';
-        if (subview === 'inbox') {
-            if (subtitle) subtitle.textContent = '集中处理审批请求、异常告警与运行通知，确保业务流程畅通。';
-        } else if (subview === 'goals') {
-            if (subtitle) subtitle.textContent = '管理常驻自主 Agent 目标、定时调度计划与事件触发自动化。';
-        } else if (subview === 'governance') {
-            if (subtitle) subtitle.textContent = '管理智能体技能库、系统预设助手、自进化提案与记忆策略。';
-        } else if (subview === 'channels') {
-            if (subtitle) subtitle.textContent = '配置向企业微信、钉钉、飞书、邮件或 Webhook 推送任务提醒与审批。';
-        } else if (subview === 'quality') {
-            if (subtitle) subtitle.textContent = '近 30 天自主任务完成率、人工审批中位数耗时与工具可靠性。';
-        } else {
-            if (subtitle) subtitle.textContent = '集中管理智能体技能与助手、待办审批、自动目标与通知运行质量。';
-        }
-
+    if (isAdvanced) {
+        window.Pivot.legacy.setTaskComposerOpen(false);
         const harnessApi = window.Pivot?.moduleApi?.('agent.harness');
-        if (subview) {
-            harnessApi?.switchAgentCpSubview?.(subview) || window.Pivot.legacy?.switchAgentCpSubview?.(subview);
-            panel.querySelector(`[data-agent-cp-subview="${subview}"]`)?.click();
-        }
-        await (harnessApi?.loadAgentControlPlane?.() || window.Pivot.legacy?.loadAgentControlPlane?.());
-        if (subview === 'governance') {
-            await (harnessApi?.loadAgentHarnessManagement?.() || window.Pivot.legacy?.loadAgentHarnessManagement?.());
-        }
+        const loading = harnessApi?.switchAgentCpSubview?.(subview, { ...options, harnessSection: options.harnessSection || 'all' });
+        title?.focus({ preventScroll: true });
+        await loading;
         if (options.create && subview === 'goals') {
             setTimeout(() => {
-                harnessApi?.openGoalModal?.() || window.Pivot.legacy?.openGoalModal?.() || document.getElementById('agent-goal-create-top-btn')?.click();
+                harnessApi?.openGoalModal?.();
             }, 80);
         }
     } else {
-        if (tasksView) tasksView.classList.remove('hidden');
-        if (controlPlaneView) controlPlaneView.classList.add('hidden');
-        if (newTaskBtn) newTaskBtn.classList.remove('hidden');
-        if (newGoalTopBtn) newGoalTopBtn.classList.add('hidden');
-        if (title) title.textContent = options.status === 'completed' ? '已完成成果' : '任务';
+        if (title) title.textContent = options.status === 'completed' ? '已完成成果' : '运行记录';
         if (subtitle) subtitle.textContent = options.status === 'completed'
             ? '查看已成功完成的智能体任务、产出成果与执行日志归档。'
             : '集中创建、运行与审计一次性后台任务、工作流任务与计划执行。';
@@ -250,7 +231,7 @@ async function openAgentWorkbench(options = {}) {
     const queryInput = document.getElementById('agent-filter-query');
     const runTypeInput = document.getElementById('agent-filter-run-type');
     const statusInput = document.getElementById('agent-filter-status');
-    agentScheduleFilterId = Object.hasOwn(options, 'scheduleId') ? String(options.scheduleId || '') : '';
+    if (tab === 'tasks') agentScheduleFilterId = String(options.scheduleId || '');
     if (statusInput && Object.hasOwn(options, 'status')) statusInput.value = String(options.status || '');
     if (queryInput && Object.hasOwn(options, 'query')) queryInput.value = String(options.query || '');
     if (runTypeInput && Object.hasOwn(options, 'runType')) runTypeInput.value = String(options.runType || '');
@@ -266,7 +247,6 @@ async function openAgentWorkbench(options = {}) {
     window.Pivot.legacy.bindAgentEnterpriseControls?.();
     window.Pivot.legacy.bindAgentConfigModal?.();
     window.Pivot.legacy.bindUnifiedAutomationTabs?.();
-    window.Pivot.legacy.bindAgentWorkbenchShortcuts?.();
     // 智能体脚本按需加载；登录时如果尚未进入工作区，实时脚本不会参与初始化。
     // 在脚本就绪后补建 SSE，确保新任务的状态和执行步骤无需手动刷新即可显示。
     window.Pivot.legacy.initAgentRealtime?.();
@@ -283,9 +263,16 @@ window.Pivot.exposeModule('workspaces.implementations', { openAgentWorkbench });
 
 window.Pivot.legacy.closeAgentWorkbench = function() {
     closeAgentConfigModal();
-    window.Pivot.legacy.closeAgentRunDetailModal();
+    window.Pivot.legacy.closeAgentRunDetailModal({ restoreReturn: false });
     window.Pivot.legacy.setTaskComposerOpen(false);
-    window.Pivot.moduleApi('workspaces.navigation').returnFromWorkspace?.('personal');
+    const navigation = window.Pivot.moduleApi('workspaces.navigation');
+    const target = agentAdvancedReturn;
+    agentAdvancedReturn = '';
+    if (target === 'schedules') return navigation.openAgentDagWorkbench({ tab: 'schedules' });
+    if (target === 'runs') return navigation.openAgentWorkbench({ tab: 'tasks', scheduleId: agentScheduleFilterId });
+    if (target === 'task-editor') return navigation.openAgentWorkbench({ tab: 'tasks', scheduleId: agentScheduleFilterId, create: true, skipAutoOpen: true });
+    if (['memories', 'monitor'].includes(target)) return navigation.openAdminPanel({ tab: target });
+    navigation.returnFromWorkspace?.('personal');
     updateAgentAutoRefresh();
 };
 
@@ -389,17 +376,11 @@ function closeAgentConfigModal() {
 
 function openAgentConfigSection(sectionKey) {
     if (sectionKey === 'evaluations') {
-        openAgentWorkbench({ tab: 'workbench' });
-        window.Pivot?.moduleApi?.('agent.harness')?.switchAgentCpSubview?.('quality');
-        const evaluations = agentEvaluationsApi();
-        evaluations.bind?.();
-        evaluations.loadSuites?.().catch(error => showToast(error.message || '评测中心加载失败', 'error'));
+        openAgentWorkbench({ tab: 'workbench', subview: 'quality' });
         return;
     }
     if (sectionKey === 'harness') {
-        openAgentWorkbench({ tab: 'workbench' });
-        window.Pivot?.moduleApi?.('agent.harness')?.switchAgentCpSubview?.('governance');
-        window.Pivot.legacy.loadAgentHarnessManagement?.();
+        openAgentWorkbench({ tab: 'workbench', subview: 'governance' });
         return;
     }
     if (sectionKey === 'templates') {
@@ -462,4 +443,3 @@ window.Pivot.legacy.bindAgentConfigModal = function() {
 };
 
 window.Pivot.legacy.bindUnifiedAutomationTabs?.();
-window.Pivot.legacy.bindAgentWorkbenchShortcuts?.();

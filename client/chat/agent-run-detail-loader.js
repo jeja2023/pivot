@@ -24,7 +24,7 @@
         dialog.append(header, body); overlay.append(dialog); document.body.append(overlay); shell = overlay; close.focus();
     }
 
-    async function openFromChat(runId) {
+    async function openFromChat(runId, options) {
         const ticket = ++sequence;
         loadingShell('正在准备任务详情，请稍候…');
         let timer;
@@ -36,9 +36,9 @@
             if (ticket !== sequence) return null;
             if (typeof window.Pivot.legacy.openAgentRun !== 'function') throw new Error('任务详情模块未就绪，请重试。');
             shell?.remove();
-            return await window.Pivot.legacy.openAgentRun(runId);
+            return await window.Pivot.legacy.openAgentRun(runId, options);
         } catch (error) {
-            if (ticket === sequence) loadingShell(error.message || '任务详情加载失败，请重试。', () => openFromChat(runId));
+            if (ticket === sequence) loadingShell(error.message || '任务详情加载失败，请重试。', () => openFromChat(runId, options));
             return null;
         } finally { clearTimeout(timer); }
     }

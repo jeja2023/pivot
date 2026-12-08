@@ -573,7 +573,7 @@ bind('logout-btn', () => window.Pivot.legacy.logout());
 function bindMountedWorkspaceControls(name) {
     if (name === 'agent') {
         bind('agent-modal-close', () => window.Pivot.legacy.closeAgentWorkbench?.());
-        bind('agent-refresh-btn', () => window.Pivot.legacy.loadAgentWorkbench?.());
+        bind('agent-refresh-btn', () => window.Pivot.legacy.refreshAgentWorkspace?.());
         bind('task-create-open-btn', () => window.Pivot.legacy.setTaskComposerOpen?.(true));
         bind('task-create-close-btn', () => window.Pivot.legacy.setTaskComposerOpen?.(false));
         bind('task-create-cancel-btn', () => window.Pivot.legacy.setTaskComposerOpen?.(false));

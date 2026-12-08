@@ -295,6 +295,8 @@ window.Pivot.legacy.ensureAdminFeatureScripts = async () => {
 
 async function openAdminPanel(options = {}) {
     const openSequence = ++settingsPanelOpenSequence;
+    if (!currentUser) await checkLogin();
+    if (!currentUser || openSequence !== settingsPanelOpenSequence) return;
     try {
         await withSettingsTimeout(() => window.Pivot.legacy.ensureAdminFeatureScripts());
     } catch (error) {

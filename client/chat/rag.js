@@ -221,26 +221,30 @@ document.addEventListener('click', async (event) => {
     }
 
     const debugChatBtn = event.target.closest('[data-rag-debug-chat]');
-    if (debugChatBtn) {
-        const query = debugChatBtn.dataset.ragDebugChat || document.getElementById('rag-debug-query')?.value || '';
-        const debugModal = document.getElementById('rag-debug-modal');
-        window.Pivot.legacy.setKnowledgeModalVisibility?.(debugModal, false);
+    const docsChatBtn = event.target.closest('#rag-docs-chat-btn');
+    if (debugChatBtn || docsChatBtn) {
+        const query = debugChatBtn
+            ? debugChatBtn.dataset.ragDebugChat || document.getElementById('rag-debug-query')?.value || ''
+            : '';
+        if (debugChatBtn) window.Pivot.legacy.setKnowledgeModalVisibility?.(document.getElementById('rag-debug-modal'), false);
         window.Pivot.moduleApi('workspaces.navigation').showMainWorkspace?.('chat');
         // 这是用户从召回测试主动进入聊天，不应再交给意图识别决定是否检索。
         // 智能路由仍可优化排序与范围，但下一条消息必须使用知识库。
         window.Pivot.moduleApi('chat.autoRoute').queueRagRetrievalForNextMessage?.(
-            window.Pivot.legacy.getRagScopeSelection?.('debug') || {}
+            window.Pivot.legacy.getRagScopeSelection?.(debugChatBtn ? 'debug' : 'docs') || {}
         );
         // 调试页的专题库/标签通过一次性 routeOverrides 随下一条消息发送。
         // 不写入聊天区持久范围或开关，避免“带着资料去聊天”意外影响后续对话。
         window.Pivot.legacy.syncChatToolToggles?.();
         const input = document.getElementById('user-input');
-        if (input && query) {
-            input.value = query;
-            window.Pivot.legacy.resizeUserInput?.();
+        if (input) {
+            if (query) {
+                input.value = query;
+                window.Pivot.legacy.resizeUserInput?.();
+            }
             input.focus();
         }
-        showToast('已带着这个问题回到聊天，并打开知识库', 'success');
+        showToast('下一条消息将使用当前选中的知识库范围', 'success');
         return;
     }
 

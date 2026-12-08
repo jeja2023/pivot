@@ -217,7 +217,7 @@ function isAutomationWorkspaceTrigger(target) {
         || trigger.dataset.personalAction === 'open-inbox'
         || trigger.dataset.workspaceView === 'automation'
         || Boolean(trigger.dataset.automationSection)
-        || trigger.dataset.automationJump === 'workbench';
+        || Boolean(trigger.dataset.automationJump);
 }
 
 if (typeof document !== 'undefined') {

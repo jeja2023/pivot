@@ -47,7 +47,7 @@ async function refreshAgentVisibleState(payload = {}) {
             agentControlPlaneLastRefreshAt = Date.now();
             window.Pivot.moduleApi('agent.controlPlaneRecovery')?.schedule?.();
         }
-        const agentVisible = isAgentElementVisible('agent-workbench-modal')
+        const agentVisible = isAgentElementVisible('agent-tasks-view')
             || (typeof isAgentRunDetailModalOpen === 'function' && isAgentRunDetailModalOpen());
         const dagVisible = isAgentElementVisible('agent-dag-workbench-modal');
         const configSection = document.getElementById('agent-config-modal')?.dataset.agentConfigSection || '';

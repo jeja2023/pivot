@@ -401,9 +401,10 @@ test('环境模板唯一声明且 dotenv 解析为 false，首页主输入进对
     assert.match(personalJs, /action === 'open-automation'[\s\S]*?openAgentDagWorkbench\?\.\(\{\s*tab:\s*'workflows'\s*\}\)/);
     assert.match(mainJs, /bind\('automation-workbench-btn',[\s\S]*?openAgentDagWorkbench\?\.\(\{\s*tab:\s*'workflows'\s*\}\)/);
 
-    const tabOrder = /data-automation-section="workflows"[\s\S]*?data-automation-section="schedules"[\s\S]*?data-automation-section="tasks"[\s\S]*?data-automation-section="workbench"/;
+    const tabOrder = /data-automation-section="workflows"[\s\S]*?data-automation-section="schedules"[\s\S]*?data-automation-section="tasks"/;
     assert.match(dagHtml, tabOrder);
     assert.match(agentHtml, tabOrder);
+    assert.doesNotMatch(dagHtml + agentHtml, /data-automation-section="workbench"/);
 });
 
 test('第一步与清理收口：对话「＋」仅保留文件、文件夹与打开应用，清理斜杠指令与历史聊天任务卡', () => {

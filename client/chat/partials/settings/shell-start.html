@@ -10,31 +10,39 @@
             <div id="settings-load-state" class="settings-state" role="status" aria-live="polite" hidden></div>
             <div class="admin-layout">
                 <nav class="admin-sidebar" aria-label="设置分区" role="tablist" aria-orientation="vertical">
-
-                    <!-- 一、监控与合规治理 -->
-                    <button id="tab-ops" type="button" role="tab" aria-controls="tab-content-ops" aria-selected="false" tabindex="-1" class="admin-tab admin-only hidden">数据概览</button>
-                    <button id="tab-monitor" type="button" role="tab" aria-controls="tab-content-monitor" aria-selected="false" tabindex="-1" class="admin-tab admin-only hidden">系统监控</button>
-                    <button id="tab-usage" type="button" role="tab" aria-controls="tab-content-usage" aria-selected="false" tabindex="-1" class="admin-tab">用量审计</button>
-                    <button id="tab-logs" type="button" role="tab" aria-controls="tab-content-logs" aria-selected="false" tabindex="-1" class="admin-tab admin-only hidden">审计日志</button>
-
-                    <!-- 二、AI 引擎与模型配置 -->
-                    <button id="tab-models" type="button" role="tab" aria-controls="tab-content-models" aria-selected="false" tabindex="-1" class="admin-tab">模型配置</button>
-                    <button id="tab-app-services" type="button" role="tab" aria-controls="tab-content-app-services" aria-selected="false" tabindex="-1" class="admin-tab admin-only hidden">应用服务</button>
-                    <button id="tab-evaluation-review" type="button" role="tab" aria-controls="tab-content-evaluation-review" aria-selected="false" tabindex="-1" class="admin-tab admin-only hidden">评测审核</button>
-                    <button id="tab-tool-policy" type="button" role="tab" aria-controls="tab-content-tool-policy" aria-selected="false" tabindex="-1" class="admin-tab super-admin-only hidden">工具策略</button>
-                    <button id="tab-global-params" type="button" role="tab" aria-controls="tab-content-global-params" aria-selected="false" tabindex="-1" class="admin-tab admin-only hidden">全局参数</button>
-
-                    <!-- 三、组织与协同资产 -->
-                    <button id="tab-users" type="button" role="tab" aria-controls="tab-content-users" aria-selected="false" tabindex="-1" class="admin-tab admin-only hidden">用户管理</button>
-                    <button id="tab-announcements" type="button" role="tab" aria-controls="tab-content-announcements" aria-selected="false" tabindex="-1" class="admin-tab admin-only hidden">公告管理</button>
-                    <button id="tab-memories" type="button" role="tab" aria-controls="tab-content-memories" aria-selected="false" tabindex="-1" class="admin-tab">长期记忆</button>
-                    <button id="tab-attachments" type="button" role="tab" aria-controls="tab-content-attachments" aria-selected="false" tabindex="-1" class="admin-tab">附件库</button>
-
-                    <!-- 四、开放接入与个人账号 -->
-                    <button id="tab-keys" type="button" role="tab" aria-controls="tab-content-keys" aria-selected="false" tabindex="-1" class="admin-tab">API 接入</button>
-                    <button id="tab-account" type="button" role="tab" aria-controls="tab-content-account" aria-selected="false" tabindex="-1" class="admin-tab">账号安全</button>
-                    <div style="flex: 1;"></div>
-
+                    <div class="admin-nav-group" role="group" aria-label="账号与接入">
+                        <span class="admin-nav-group-label" aria-hidden="true">账号与接入</span>
+                        <button id="tab-account" type="button" role="tab" aria-controls="tab-content-account" aria-selected="false" tabindex="-1" class="admin-tab">账号安全</button>
+                        <button id="tab-keys" type="button" role="tab" aria-controls="tab-content-keys" aria-selected="false" tabindex="-1" class="admin-tab">API 接入</button>
+                    </div>
+                    <div class="admin-nav-group" role="group" aria-label="模型与用量">
+                        <span class="admin-nav-group-label" aria-hidden="true">模型与用量</span>
+                        <button id="tab-models" type="button" role="tab" aria-controls="tab-content-models" aria-selected="false" tabindex="-1" class="admin-tab">模型配置</button>
+                        <button id="tab-usage" type="button" role="tab" aria-controls="tab-content-usage" aria-selected="false" tabindex="-1" class="admin-tab">用量审计</button>
+                    </div>
+                    <div class="admin-nav-group" role="group" aria-label="资料与记忆">
+                        <span class="admin-nav-group-label" aria-hidden="true">资料与记忆</span>
+                        <button id="tab-attachments" type="button" role="tab" aria-controls="tab-content-attachments" aria-selected="false" tabindex="-1" class="admin-tab">附件库</button>
+                        <button id="tab-memories" type="button" role="tab" aria-controls="tab-content-memories" aria-selected="false" tabindex="-1" class="admin-tab">长期记忆</button>
+                    </div>
+                    <div class="admin-nav-group admin-only hidden" role="group" aria-label="用户与公告">
+                        <span class="admin-nav-group-label" aria-hidden="true">用户与公告</span>
+                        <button id="tab-users" type="button" role="tab" aria-controls="tab-content-users" aria-selected="false" tabindex="-1" class="admin-tab admin-only hidden">用户管理</button>
+                        <button id="tab-announcements" type="button" role="tab" aria-controls="tab-content-announcements" aria-selected="false" tabindex="-1" class="admin-tab admin-only hidden">公告管理</button>
+                    </div>
+                    <div class="admin-nav-group admin-only hidden" role="group" aria-label="服务与策略">
+                        <span class="admin-nav-group-label" aria-hidden="true">服务与策略</span>
+                        <button id="tab-app-services" type="button" role="tab" aria-controls="tab-content-app-services" aria-selected="false" tabindex="-1" class="admin-tab admin-only hidden">应用服务</button>
+                        <button id="tab-tool-policy" type="button" role="tab" aria-controls="tab-content-tool-policy" aria-selected="false" tabindex="-1" class="admin-tab super-admin-only hidden">工具策略</button>
+                        <button id="tab-global-params" type="button" role="tab" aria-controls="tab-content-global-params" aria-selected="false" tabindex="-1" class="admin-tab admin-only hidden">全局参数</button>
+                    </div>
+                    <div class="admin-nav-group admin-only hidden" role="group" aria-label="监控与审计">
+                        <span class="admin-nav-group-label" aria-hidden="true">监控与审计</span>
+                        <button id="tab-monitor" type="button" role="tab" aria-controls="tab-content-monitor" aria-selected="false" tabindex="-1" class="admin-tab admin-only hidden">系统监控</button>
+                        <button id="tab-ops" type="button" role="tab" aria-controls="tab-content-ops" aria-selected="false" tabindex="-1" class="admin-tab admin-only hidden">数据概览</button>
+                        <button id="tab-logs" type="button" role="tab" aria-controls="tab-content-logs" aria-selected="false" tabindex="-1" class="admin-tab admin-only hidden">审计日志</button>
+                        <button id="tab-evaluation-review" type="button" role="tab" aria-controls="tab-content-evaluation-review" aria-selected="false" tabindex="-1" class="admin-tab admin-only hidden">评测审核</button>
+                    </div>
                 </nav>
 
                 <main class="admin-content" aria-live="polite">

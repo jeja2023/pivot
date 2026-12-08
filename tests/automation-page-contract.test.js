@@ -357,8 +357,7 @@ test('Agent统一收件箱和评测中心查看详情支持返回原页面原选
     assert.match(detailJs, /activeAgentRunReturnContext/);
     assert.match(detailJs, /window\.Pivot\?\.moduleApi\?\.\('workspaces\.navigation'\)\?\.openAgentWorkbench/);
     assert.match(harnessJs, /window\.Pivot\?\.legacy\?\.openAgentRun/);
-    assert.match(detailJs, /openWorkbench\(\{ tab: targetTab \}\)/);
-    assert.match(detailJs, /switchAgentCpSubview.*targetSubview/);
+    assert.match(detailJs, /openWorkbench\(\{ tab: targetTab, subview: targetSubview, returnTo: origin \}\)/);
     assert.match(detailJs, /openWorkbench\(\{ tab: 'tasks', skipAutoOpen: true \}\)/);
     assert.match(agentsJs, /loadAgentRuns\(undefined, \{ skipAutoOpen: options\.skipAutoOpen === true \}\)/);
     assert.match(detailJs, /bindAgentRunDetailDomEvents\(workbenchDetailContainer, run, isPreview, approval\)/);
@@ -463,9 +462,9 @@ test('知识库首页以资料列表为主，使用与治理按需在独立工�
     const panels = read('client/chat/rag-documents-panels.js');
     const css = read('client/chat/styles/workspaces/knowledge.css');
 
-    assert.match(knowledge, /id="knowledge-product-open"[^>]*data-knowledge-product-open[^>]*>知识使用与治理<\/button>/);
+    assert.match(knowledge, /id="knowledge-product-open"[^>]*data-knowledge-product-open[^>]*>检索与治理<\/button>/);
     assert.match(knowledge, /<\/section>\s*<div id="knowledge-product-modal"[^>]*data-knowledge-modal="1"/);
-    assert.match(knowledge, /role="tablist"[^>]*知识使用与治理功能/);
+    assert.match(knowledge, /role="tablist"[^>]*检索与治理功能/);
     assert.match(knowledge, /role="tabpanel"[^>]*data-knowledge-product-panel="search"/);
     assert.doesNotMatch(knowledge, /knowledge-product-shell/);
     assert.match(product, /function openKnowledgeProduct\(tab = 'search'\)/);

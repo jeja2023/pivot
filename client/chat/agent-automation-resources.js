@@ -100,9 +100,7 @@ async function loadAgentAutomationResources(options = {}) {
         errors.push(credentialsResult.reason);
     }
     renderAgentAutomationResourceList();
-    if (document.getElementById('mcp-security-credentials')) {
-        window.Pivot?.moduleApi?.('mcp.credentials')?.load?.();
-    }
+    window.Pivot?.moduleApi?.('mcp.credentials')?.load?.();
     if (errors.length) throw new Error(errors[0]?.message || '自动化资源加载失败');
     return true;
 }

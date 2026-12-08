@@ -21,9 +21,8 @@ test('代码审查模板明确只读边界，缺少连接器时提示授权并�
     await page.goto('/chat', { waitUntil: 'domcontentloaded' });
     await page.waitForFunction(() => Boolean(window.Pivot?.moduleApi('workspaces.navigation')));
     await page.evaluate(() => window.Pivot.moduleApi('workspaces.navigation').openAgentWorkbench());
-    await page.locator('#agent-workbench-modal [data-automation-section="workbench"]').click();
-    await page.locator('[data-agent-cp-subview="governance"]').click();
-    await page.locator('[data-agent-harness-nav="skills"]').click();
+    await page.locator('#task-create-open-btn').click();
+    await page.locator('[data-automation-jump="skills"]').click();
     const templates = page.locator('#agent-skill-import-template');
     await expect(templates.locator('option')).toHaveCount(3, { timeout: 15000 });
     await templates.selectOption('code-review');
@@ -82,9 +81,8 @@ test('技能文件可预览并经原有验证和个人发布流程添加', async
     await expect(page.locator('#app')).toBeVisible({ timeout: 15000 });
     await page.evaluate(() => window.Pivot.moduleApi('workspaces.navigation').openAgentWorkbench());
     await expect(page.locator('#agent-workbench-modal')).toBeVisible();
-    await page.locator('#agent-workbench-modal [data-automation-section="workbench"]').click();
-    await page.locator('[data-agent-cp-subview="governance"]').click();
-    await page.locator('[data-agent-harness-nav="skills"]').click();
+    await page.locator('#task-create-open-btn').click();
+    await page.locator('[data-automation-jump="skills"]').click();
     const selector = page.locator('#agent-skill-import-tools');
     await expect(selector.locator('option[value="rag.search"]')).toHaveCount(1, { timeout: 15000 });
     for (const width of [1280, 390]) {
@@ -148,9 +146,8 @@ test('结构化技能自动识别并保留元数据，宿主扩展与配套文�
     await page.goto('/chat', { waitUntil: 'domcontentloaded' });
     await page.waitForFunction(() => Boolean(window.Pivot?.moduleApi('workspaces.navigation')));
     await page.evaluate(() => window.Pivot.moduleApi('workspaces.navigation').openAgentWorkbench());
-    await page.locator('#agent-workbench-modal [data-automation-section="workbench"]').click();
-    await page.locator('[data-agent-cp-subview="governance"]').click();
-    await page.locator('[data-agent-harness-nav="skills"]').click();
+    await page.locator('#task-create-open-btn').click();
+    await page.locator('[data-automation-jump="skills"]').click();
     const selector = page.locator('#agent-skill-import-tools');
     await expect(selector.locator('option[value="rag.search"]')).toHaveCount(1, { timeout: 15000 });
     const source = { manifest: { name: 'json-report', description: '资料报告指引', context: 'fork', metadata: { author: '示例作者', version: '2.4', license: 'MIT', custom: { category: '报告' } } },
@@ -196,9 +193,8 @@ test('资源技能在治理界面保存新版本、验证发布并按精确发�
     const repeated = await requestInPage(page, `/api/agents/skills/versions/${original.id}/publish`, { scope: 'personal' });
     expect(repeated.status).toBe(200);
     await page.evaluate(() => window.Pivot.moduleApi('workspaces.navigation').openAgentWorkbench());
-    await page.locator('#agent-workbench-modal [data-automation-section="workbench"]').click();
-    await page.locator('[data-agent-cp-subview="governance"]').click();
-    await page.locator('[data-agent-harness-nav="skills"]').click();
+    await page.locator('#task-create-open-btn').click();
+    await page.locator('[data-automation-jump="skills"]').click();
     const permissions = page.waitForResponse(response => response.url().endsWith(`/api/agents/skills/releases/${published.data.release.id}/permissions`));
     await page.locator(`[data-agent-skill-manage="${original.id}"][data-agent-skill-release="${published.data.release.id}"]`).click();
     expect((await permissions).status()).toBe(200);

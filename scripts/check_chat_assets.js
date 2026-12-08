@@ -41,6 +41,7 @@ if (html.includes('@include')) fail('unresolved include directive remains after 
     'src="/chat/workspace-style-loader.js?v=__APP_VERSION__"',
     'src="/chat/workspace-settings-scale.js?v=__APP_VERSION__"',
     'src="/chat/app-workspaces.js?v=__APP_VERSION__"',
+    'src="/chat/automation-navigation.js?v=__APP_VERSION__"',
     'src="/chat/app.js?v=__APP_VERSION__"'
 ].forEach(needle => {
     if (!html.includes(needle)) fail(`assembled chat template is missing ${needle}`);

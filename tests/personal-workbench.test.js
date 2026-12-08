@@ -39,7 +39,8 @@ test('个人工作台接入主模板、当前用户聚合接口与持久化快�
     assert.match(template, /data-personal-action="open-automation"/);
     assert.match(template, /data-personal-action="open-manual"/);
     assert.doesNotMatch(template, /personal-top-icon/);
-    assert.doesNotMatch(template, /class="personal-workbench-header-actions"[\s\S]*?data-personal-action="open-manual"/);
+    assert.match(template, /class="personal-rail-bottom"[\s\S]*?data-personal-action="open-manual"/);
+    assert.match(template, /class="[^"]*personal-mobile-nav"[\s\S]*?data-personal-action="open-manual"[\s\S]*?<\/details>/);
     assert.match(client, /openUserProfileModal/);
     assert.match(client, /action === 'open-automation'/);
     assert.match(client, /action === 'open-manual'/);
@@ -165,7 +166,13 @@ test('首页使用本人发布的工作流、下一次计划时间和运行回�
     await execute(`INSERT INTO agent_schedules (user_id,name,goal,status,next_run_at)
         VALUES (?,'暂停的计划','整理工作情况','paused',NOW()),(?,'他人计划','整理工作情况','active',NOW())`, [owner.id, other.id]);
     await updatePersonalWorkbenchShortcuts(owner, ['ocr', 'regulations', 'presentations']);
-    const result = await getPersonalWorkbench(owner);
+    const result = await getPersonalWorkbench(owner, { includeLegacy: false });
+    const { stats, goals, assistant, generatedAt: legacyTime, ...legacyVisible } = await getPersonalWorkbench(owner);
+    const { generatedAt, ...visible } = result;
+    assert.deepEqual(visible, legacyVisible);
+    assert.ok(legacyTime && generatedAt);
+    assert.ok(stats && goals && assistant);
+    assert.equal('assistant' in result, false);
     assert.deepEqual(result.shortcuts, ['ocr', 'regulations', 'presentations']);
     assert.deepEqual(result.automation.workflows.map(item => [item.name, item.version]), [['周报', 1]]);
     assert.deepEqual(result.automation.plans.map(item => [item.name, item.lastRunId, item.lastRunStatus]), [['周报计划', completedId, '已完成']]);

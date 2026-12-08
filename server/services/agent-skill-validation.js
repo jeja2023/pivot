@@ -43,10 +43,19 @@ function runDeclarativeSkillChecks(checked) {
     return { passed: errors.length === 0, mode: 'platform-declarative', scriptsExecuted: false, skipReason: '隔离执行环境未启用，包内脚本一律不执行（落地方案 v1.2 阶段 0.9）。', toolAssertions, errors };
 }
 
-async function sandboxValidateSkill({ version, packageRoot = '', user, options = {} }) {
-    const root = packageRoot && fs.existsSync(packageRoot) ? packageRoot : path.dirname(__filename);
+async function sandboxValidateSkill({ version, manifest, packageRoot = '', user, options = {} }) {
+    const hasPackage = packageRoot && fs.existsSync(packageRoot);
     const jail = createWorkspaceJail(options.workspaceRoot || path.join(process.env.DATA_DIR || path.join(__dirname, '../../data'), 'agent-release-sandbox'), `skill-${version.id}`);
-    const staged = jail.resolve('package'); fs.mkdirSync(staged, { recursive: true, mode: 0o700 }); fs.cpSync(root, staged, { recursive: true, force: false, errorOnExist: false });
+    const staged = jail.resolve(hasPackage ? 'package' : 'declaration');
+    await fs.promises.mkdir(staged, { recursive: true, mode: 0o700 });
+    if (hasPackage) {
+        await fs.promises.cp(packageRoot, staged, { recursive: true, force: false, errorOnExist: false });
+    } else {
+        await Promise.all([
+            fs.promises.writeFile(path.join(staged, 'manifest.json'), JSON.stringify(manifest), { mode: 0o600 }),
+            fs.promises.writeFile(path.join(staged, 'SKILL.md'), String(version.instructions_md || ''), { mode: 0o600 })
+        ]);
+    }
     const staticScript = ['const fs=require("fs");', 'const p=process.argv[1];', 'if(!fs.existsSync(p)) process.exit(2);', 'const s=fs.statSync(p);', 'if(!s.isDirectory()) process.exit(3);', 'process.stdout.write(JSON.stringify({ok:true,files:fs.readdirSync(p).length}));'].join('');
     const result = await runSandboxedProcess(process.execPath, ['-e', staticScript, staged], { jail, strictIsolation: options.strictIsolation ?? (process.env.PIVOT_AGENT_STRICT_ISOLATION === '1' || process.env.PIVOT_AGENT_STRICT_ISOLATION === 'true'), networkDisabled: true, timeoutMs: Math.min(Math.max(Number(options.timeoutMs) || 30000, 1000), 120000), inheritEnv: false, user });
     return { passed: result.code === 0, mode: 'isolated-static-sandbox', sideEffects: false, packageScriptsExecuted: false, result: { code: result.code, stdout: result.stdout.slice(0, 4000), stderr: result.stderr.slice(0, 4000), isolation: result.isolation } };

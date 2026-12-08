@@ -12,13 +12,15 @@ test('Agent 控制台提供档案、记忆、经验和技能日常入口，默�
     const profilePreferences = read('client/chat/agent-profile-preferences.js');
     const learning = read('client/chat/agent-learning.js');
     const runtimePacks = read('client/chat/agent-runtime-packs-console.js');
-    assert.match(partial, /data-agent-cp-subview="governance"/);
-    assert.match(partial, /Agent 控制台/);
-    assert.match(partial, /data-agent-cp-subview="governance"[\s\S]*?aria-selected="true"/);
-    assert.match(partial, /data-agent-cp-subview="inbox"[\s\S]*?>待办中心<\/span>/);
-    assert.match(partial, /data-agent-cp-subview="goals"[\s\S]*?>自动目标<\/span>/);
-    assert.match(partial, /data-agent-cp-subview="channels"[\s\S]*?>通知设置<\/span>/);
-    assert.match(partial, /data-agent-cp-subview="quality"[\s\S]*?>运行质量<\/span>/);
+    const settings = read('client/chat/partials/settings/memories.html');
+    const schedules = read('client/chat/partials/workspaces/agent-dag.html');
+    assert.doesNotMatch(partial, /data-agent-cp-subview|智能体管理/);
+    for (const pane of ['governance', 'inbox', 'goals', 'channels', 'quality']) {
+        assert.ok(partial.includes('data-agent-cp-pane="' + pane + '"'));
+    }
+    assert.match(partial, /data-automation-jump="skills" data-automation-return="task-editor"/);
+    assert.match(settings, /data-automation-jump="profile"[\s\S]+data-automation-jump="learning"/);
+    assert.match(schedules, /data-automation-jump="goals"[\s\S]+data-automation-jump="channels"/);
     assert.match(partial, /data-agent-harness-nav="profile"[\s\S]*?>个人档案<\/button>/);
     assert.match(partial, /data-agent-harness-nav="memory"[\s\S]*?>记忆与隐私<\/button>/);
     assert.match(partial, /data-agent-harness-nav="learning"[\s\S]*?>经验沉淀<\/button>/);

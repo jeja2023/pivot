@@ -15,7 +15,7 @@ const PIVOT_APP_REGISTRY = [
     {
         id: 'official-writing',
         name: '公文写作',
-        category: '办公写作',
+        category: '办公创作',
         description: '辅助起草、润色、局部修改和审校公文内容，支持发文要素与红头版记规范排版。',
         icon: 'file-text',
         tags: ['规范起草', '红头版头', '合规审校'],
@@ -25,7 +25,7 @@ const PIVOT_APP_REGISTRY = [
     {
         id: 'data-analysis',
         name: '数据分析',
-        category: '数据工具',
+        category: '数据',
         description: '上传表格数据，完成字段画像、数据比对、统计分析、图表生成和 AI 辅助洞察。',
         icon: 'bar-chart',
         tags: ['字段画像', '数据透视', 'AI 图表洞察'],
@@ -35,20 +35,10 @@ const PIVOT_APP_REGISTRY = [
     {
         id: 'data-modeling',
         name: '数据建模',
-        category: '数据工具',
+        category: '数据',
         description: '通过可视化画布拖拽关联多表，统一定义事实粒度、分析维度与业务指标口径。',
         icon: 'data-modeling',
         tags: ['拖拽画布', '多表关联', '统一指标'],
-        status: 'available',
-        openMode: 'inline'
-    },
-    {
-        id: 'regulations',
-        name: '法规查询',
-        category: '法规检索',
-        description: '查询法规制度文档，按条文分级检索、查看历史版本，并基于命中条文进行智能问答。',
-        icon: 'book-open',
-        tags: ['条文检索', '版本追溯', '依据问答'],
         status: 'available',
         openMode: 'inline'
     },
@@ -69,6 +59,16 @@ const PIVOT_APP_REGISTRY = [
         description: '合并、拆分、旋转、删除、重排 PDF 页面，并支持高精度批量导出图片或文本。',
         icon: 'file-cog',
         tags: ['页面重排', '快速拆合', '图文提取'],
+        status: 'available',
+        openMode: 'inline'
+    },
+    {
+        id: 'regulations',
+        name: '法规查询',
+        category: '法规与合规',
+        description: '查询法规制度文档，按条文分级检索、查看历史版本，并基于命中条文进行智能问答。',
+        icon: 'book-open',
+        tags: ['条文检索', '版本追溯', '依据问答'],
         status: 'available',
         openMode: 'inline'
     }

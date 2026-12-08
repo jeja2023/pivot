@@ -49,7 +49,7 @@
                 : catalog ? '暂无已开启的应用，请联系系统 admin。' : '正在加载应用…');
             return;
         }
-        PivotSafeHtml.setHtml(grid, visible.map(app => {
+        const renderCard = app => {
             const enabled = isEnabled(app.id);
             const busy = saving.has(app.id);
             const switchAction = enabled ? '关闭' : '开启';
@@ -68,7 +68,6 @@
                     <span class="app-card-head">
                         <span class="app-card-icon app-card-icon-${escapeAppsHtml(app.id)}">${getAppIconSvg(app.icon)}</span>
                         <span class="app-card-badges">
-                            <span class="app-card-category">${escapeAppsHtml(app.category)}</span>
                             <em class="app-card-status">${enabled ? (app.status === 'available' ? '可用' : '规划中') : '已关闭'}</em>
                         </span>
                     </span>
@@ -79,7 +78,19 @@
                     </span>
                 </button>
             </article>`;
-        }).join(''));
+        };
+        const groups = new Map();
+        for (const app of visible) {
+            const category = app.category || '其他应用';
+            if (!groups.has(category)) groups.set(category, []);
+            groups.get(category).push(app);
+        }
+        PivotSafeHtml.setHtml(grid, Array.from(groups, ([category, items]) => `
+            <section class="apps-category" aria-label="${escapeAppsHtml(category)}">
+                <h3>${escapeAppsHtml(category)}</h3>
+                <div class="apps-grid">${items.map(renderCard).join('')}</div>
+            </section>
+        `).join(''));
         if (focusId) {
             const replacement = Array.from(grid.querySelectorAll('button')).find(button => button.dataset[focusAttribute] === focusId && !button.disabled);
             replacement?.focus();

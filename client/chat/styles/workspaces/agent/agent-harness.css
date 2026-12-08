@@ -867,6 +867,8 @@ body.dark-mode .agent-skill-discovery-form .form-input:focus,
     background: rgba(255, 255, 255, 0.7);
 }
 
+.agent-harness-nav-tab.agent-harness-context-hidden { display: none; }
+
 .agent-harness-nav-tab.active {
     background: var(--bg-main, #fff);
     color: var(--primary, #10a37f);
@@ -3643,85 +3645,6 @@ body.dark-mode .agent-assistant-memory-panel .agent-memory-chip:has(input:checke
     display: none !important;
 }
 
-/* 子导航选项卡栏 (Subnav Bar) */
-.agent-cp-subnav-bar {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 10px;
-    flex: 0 0 auto;
-    padding: 4px;
-    background: #ffffff;
-    border: 1px solid rgba(148, 163, 184, 0.2);
-    border-radius: 7px;
-    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.02);
-}
-
-.agent-cp-subnav-tabs {
-    display: flex;
-    align-items: center;
-    gap: 4px;
-    flex-wrap: wrap;
-}
-
-.agent-cp-subnav-tab {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    padding: 6px 13px;
-    border: 1px solid transparent;
-    border-radius: 5px;
-    background: transparent;
-    color: var(--text-secondary, #64748b);
-    font-size: 0.78rem;
-    font-weight: 650;
-    cursor: pointer;
-    transition: all 0.14s ease;
-    user-select: none;
-}
-
-.agent-cp-subnav-tab:hover {
-    background: #f1f5f9;
-    color: var(--text-main, #1e293b);
-}
-
-.agent-cp-subnav-tab.active {
-    background: #ffffff;
-    color: var(--primary, #10a37f);
-    border-color: rgba(16, 163, 127, 0.25);
-    box-shadow: 0 1px 3px rgba(16, 163, 127, 0.08);
-    font-weight: 750;
-}
-
-.agent-cp-subnav-icon {
-    font-size: 0.85rem;
-    line-height: 1;
-}
-
-.agent-cp-subnav-badge {
-    display: inline-flex;
-    min-width: 18px;
-    height: 18px;
-    align-items: center;
-    justify-content: center;
-    padding: 0 5px;
-    border-radius: 9px;
-    background: #dbeafe;
-    color: #1d4ed8;
-    font-size: 11px;
-    font-weight: 750;
-    line-height: 1;
-}
-
-.agent-cp-subnav-badge.agent-cp-subnav-badge--muted {
-    background: #f1f5f9;
-    color: #64748b;
-}
-
-.agent-cp-subnav-badge.hidden {
-    display: none !important;
-}
-
 /* 子视图容器 */
 .agent-cp-subview-pane {
     flex: 1 1 auto;
@@ -5646,16 +5569,6 @@ body.dark-mode .agent-assistant-memory-panel .agent-memory-chip:has(input:checke
 }
 
 @media (max-width: 640px) {
-    .agent-cp-subnav-tabs {
-        width: 100%;
-    }
-
-    .agent-cp-subnav-tab {
-        flex: 1 1 auto;
-        justify-content: center;
-        padding: 5px 8px;
-    }
-
     .agent-channel-form-row {
         grid-template-columns: 1fr 1fr;
     }

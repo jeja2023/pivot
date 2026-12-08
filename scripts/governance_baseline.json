@@ -6,7 +6,7 @@
     "client/chat/rag-documents.js": 1573,
     "client/chat/mcp-workbench-main.js": 1398,
     "client/chat/dag-inspector.js": 1139,
-    "client/chat/agent-harness.js": 1106,
+    "client/chat/agent-harness.js": 1094,
     "server/services/agent-tools.js": 1052,
     "server/services/rag-documents.js": 1045,
     "client/chat/agents-dag-editor.js": 1011
@@ -15,7 +15,7 @@
   "byteFiles": {
     "server/services/knowledge-wiki.js": 63926,
     "client/chat/agent-automation-resources.js": 62883,
-    "client/chat/agent-harness.js": 99193,
+    "client/chat/agent-harness.js": 96126,
     "client/chat/agent-run-detail.js": 65289,
     "client/chat/apps-workbench-pdf-tools.js": 71373,
     "client/chat/apps-workbench-presentations.js": 93668,

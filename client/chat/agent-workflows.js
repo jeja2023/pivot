@@ -69,6 +69,9 @@ function setAutomationTab(tab = 'workflows') {
     schedulesPanel?.setAttribute('aria-hidden', activeAutomationTab === 'schedules' ? 'false' : 'true');
     document.getElementById('automation-new-workflow-btn')?.classList.toggle('hidden', activeAutomationTab !== 'workflows');
     document.getElementById('automation-new-schedule-btn')?.classList.toggle('hidden', activeAutomationTab !== 'schedules');
+    const scheduleMore = document.getElementById('automation-schedule-more');
+    scheduleMore?.classList.toggle('hidden', activeAutomationTab !== 'schedules');
+    if (scheduleMore) scheduleMore.open = false;
     const input = document.getElementById('automation-assets-search-input');
     if (input) input.placeholder = activeAutomationTab === 'workflows' ? '搜索工作流' : '搜索计划任务';
     const title = document.getElementById('automation-workspace-title');
@@ -363,12 +366,16 @@ function showAutomationWorkflowEditor(workflowId = '', options = {}) {
     if (workflowId) selectAutomationWorkflow(workflowId);
     else if (!options.keepDraft) newAgentWorkflow({ showToast: false, clearSnapshots: true, remount: false });
     mountAgentDagEditor();
+    window.Pivot.moduleApi('agent.harness')?.loadWorkflowChannelBindings?.().catch(() => {});
     window.Pivot.legacy.refreshAgentDagEditor?.();
     updateAgentWorkflowRunUi();
     window.Pivot.moduleApi('agent.workflowExperience')?.opened?.();
 }
 
+let automationOpenSequence = 0;
+
 async function openAgentDagWorkbench(options = {}) {
+    const openSequence = ++automationOpenSequence;
     window.Pivot.legacy.closeAgentConfigModal();
     const navigation = window.Pivot.moduleApi('workspaces.navigation');
     (navigation.showWorkspaceWithStyleGate || navigation.showMainWorkspace)?.('agent-dag');
@@ -376,6 +383,8 @@ async function openAgentDagWorkbench(options = {}) {
     const requestedWorkflowId = options.workflowId || '';
     const incomingDraft = options.draft || pendingAgentWorkflowDraft || null;
     window.Pivot.legacy.bindUnifiedAutomationTabs?.();
+    window.Pivot.legacy.bindAgentDagWorkbench?.();
+    if (!incomingDraft && !requestedWorkflowId && !options.editor) showAutomationAssetCenter({ tab: options.tab });
     try {
         await Promise.all([
             loadAgentModels(),
@@ -384,9 +393,10 @@ async function openAgentDagWorkbench(options = {}) {
             loadAgentSchedules()
         ]);
     } catch (error) {
-        showToast(error.message || '自动化资产加载失败', 'error');
+        if (openSequence === automationOpenSequence) showToast(error.message || '自动化资产加载失败', 'error');
         return false;
     }
+    if (openSequence !== automationOpenSequence || document.body?.dataset.activeWorkspace !== 'agent-dag') return;
     if (incomingDraft) {
         pendingAgentWorkflowDraft = null;
         newAgentWorkflow({
@@ -409,21 +419,20 @@ async function openAgentDagWorkbench(options = {}) {
         }
     } else if (options.editor) {
         showAutomationWorkflowEditor();
-    } else {
-        showAutomationAssetCenter({ tab: options.tab });
+    } else if (activeAutomationTab === 'schedules') {
         if (options.scheduleDraft) {
             window.Pivot.moduleApi('agent.schedules').openEditor?.('', { draft: options.scheduleDraft });
         } else if (options.scheduleId && agentSchedulesCache.some(schedule => String(schedule.id) === String(options.scheduleId))) {
             window.Pivot.moduleApi('agent.schedules').openEditor?.(options.scheduleId);
         }
     }
-    window.Pivot.legacy.bindAgentDagWorkbench?.();
     window.Pivot.legacy.updateAgentAutoRefresh?.();
 }
 
 window.Pivot.legacy.closeAgentDagWorkbench = async function() {
     const confirmed = await confirmAgentWorkflowDiscard('关闭工作流编排会放弃当前画布中尚未保存的修改，确定继续吗？');
     if (!confirmed) return;
+    ++automationOpenSequence;
     window.Pivot.moduleApi('agent.workflowExperience')?.closed?.();
     closeAgentDagJsonModal();
     closeAgentDagNodeDrawer();

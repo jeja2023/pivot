@@ -19,20 +19,7 @@
         PivotSafeHtml.setHtml(view, `
             <div class="workspace-panel data-analysis-panel">
                 <aside class="data-analysis-sidebar">
-                    <nav class="data-analysis-tabs" role="tablist" aria-label="数据分析视图" aria-orientation="vertical">
-                        <button class="data-analysis-tab active" type="button" data-data-analysis-tab="overview">数据总览</button>
-                        <button class="data-analysis-tab" type="button" data-data-analysis-tab="governance">字段治理</button>
-                        <button class="data-analysis-tab" type="button" data-data-analysis-tab="modeling">数据建模</button>
-                        <button class="data-analysis-tab" type="button" data-data-analysis-tab="cleaning">数据清洗</button>
-                        <button class="data-analysis-tab" type="button" data-data-analysis-tab="chart">图表生成</button>
-                        <button class="data-analysis-tab" type="button" data-data-analysis-tab="compare">数据比对</button>
-                        <button class="data-analysis-tab" type="button" data-data-analysis-tab="query">数据查询</button>
-                        <button class="data-analysis-tab" type="button" data-data-analysis-tab="pivot">数据透视</button>
-                        <button class="data-analysis-tab" type="button" data-data-analysis-tab="ai">智能分析</button>
-                        <button class="data-analysis-tab" type="button" data-data-analysis-tab="assets">分析资产</button>
-                        <button class="data-analysis-tab" type="button" data-data-analysis-tab="dashboards">仪表盘</button>
-                        <button class="data-analysis-tab" type="button" data-data-analysis-tab="history">历史记录</button>
-                    </nav>
+                    ${app.analysisNavigationMarkup}
                 </aside>
                 <main class="data-analysis-main">
                     <div class="data-analysis-toolbar">
