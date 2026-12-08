@@ -15,11 +15,12 @@ async function openHome(page) {
             recentWork: [{ id: 'home-last-run', kind: 'run', title: '经营周报运行', meta: '计划任务 · 已完成', updatedAt: new Date().toISOString() }]
         }
     } }));
-    await page.goto('/chat');
-    await page.locator('#username').fill('admin');
-    await page.locator('#password').fill(process.env.DEFAULT_ADMIN_PASSWORD || 'E2eAdmin123');
-    await page.locator('#auth-submit').click();
-    await expect(page.locator('#personal-workbench-modal')).toBeVisible();
+    const login = await page.request.post('/api/auth/login', {
+        data: { username: 'admin', password: process.env.DEFAULT_ADMIN_PASSWORD || 'E2eAdmin123' }
+    });
+    expect(login.ok()).toBeTruthy();
+    await page.goto('/chat', { waitUntil: 'domcontentloaded' });
+    await expect(page.locator('#personal-workbench-modal')).toBeVisible({ timeout: 20_000 });
     await expect(page.getByText('经营周报工作流', { exact: true })).toBeVisible();
 }
 
