@@ -97,7 +97,7 @@ window.Pivot.legacy.addModel = async () => {
             headers: authHeaders({ 'Content-Type': 'application/json' }),
             body: JSON.stringify(payload)
         });
-        if (res.ok) { window.Pivot.legacy.loadModels(); window.Pivot.legacy.closeModelModal(); showToast(id ? '更新成功' : '添加成功'); }
+        if (res.ok) { window.Pivot.legacy.loadModels(id ? (pageState.models || 1) : 1); window.Pivot.legacy.closeModelModal(); showToast(id ? '更新成功' : '添加成功'); }
         else { const err = await res.json(); showToast(err.error || '操作失败', 'error'); }
     } catch (e) { showToast('请求失败', 'error'); }
     finally { btn.disabled = false; btn.innerText = oldText; }

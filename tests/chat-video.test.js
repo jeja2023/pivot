@@ -53,3 +53,12 @@ test('视频只允许从聊天的会话附件进入已验证的 Chat Completions
     assert.deepEqual(normalizeProviderRequestData({ messages }, { allowVideo: true }).messages[1].content.at(-1),
         { type: 'video_url', video_url: video.video_url });
 });
+
+test('CI 工作流准备 ffmpeg 且模型管理列表按默认优先与最新倒序排布', async () => {
+    const ciYml = await fs.readFile(path.join(__dirname, '..', '.github', 'workflows', 'ci.yml'), 'utf8');
+    const modelsRoute = await fs.readFile(path.join(__dirname, '..', 'server', 'routes', 'models.js'), 'utf8');
+    const modelsActions = await fs.readFile(path.join(__dirname, '..', 'client', 'chat', 'models-actions.js'), 'utf8');
+    assert.equal((ciYml.match(/apt-get install -y --no-install-recommends ffmpeg/g) || []).length, 2);
+    assert.match(modelsRoute, /ORDER BY \$\{sortDefaultExpr\} DESC, m\.id DESC/);
+    assert.match(modelsActions, /loadModels\(id \? \(pageState\.models \|\| 1\) : 1\)/);
+});

@@ -371,7 +371,7 @@ function createModelsRouter({ authMiddleware, logAction, normalizePage, normaliz
             FROM models m
             LEFT JOIN users u ON m.user_id = u.id
             ${where} 
-            ORDER BY ${sortDefaultExpr} DESC, m.id ASC 
+            ORDER BY ${sortDefaultExpr} DESC, m.id DESC 
             LIMIT ? OFFSET ?
         `;
         const models = (await query(sql, [isSA, req.user.id, ...filterParams, limit, offset]))

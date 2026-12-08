@@ -134,6 +134,7 @@ function renderRetrievalModelServices(settings = {}) {
 window.Pivot?.exposeModule?.('models.retrieval', { renderRetrievalModelServices });
 
 window.Pivot.legacy.loadModels = async function(page = 1) {
+    pageState.models = page;
     const [modelRes, settingsRes] = await Promise.all([
         apiFetch(`${API_BASE}/models?page=${page}&limit=${pageState.limit}`, { headers: authHeaders() }),
         apiFetch(`${API_BASE}/settings`, { headers: authHeaders() })
