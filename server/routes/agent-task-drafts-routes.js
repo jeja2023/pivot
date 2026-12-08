@@ -11,19 +11,14 @@ const {
     startTaskDraft
 } = require('../services/agent-task-drafts');
 
-const { getChatAgentRuntimeConfig } = require('../services/runtime-settings');
-
-function defaultChatGenericTaskEnabled() {
-    const config = getChatAgentRuntimeConfig();
-    return Boolean(config.agentExecutionEnabled && config.autoExecutionEnabled);
-}
+const { getChatExecutionPolicy } = require('../services/chat-route-config');
 
 function registerAgentTaskDraftRoutes(router, {
     authMiddleware,
     automationGuard,
     logAction,
     createAgentRun,
-    isChatGenericTaskEnabled = defaultChatGenericTaskEnabled
+    isChatGenericTaskEnabled = () => getChatExecutionPolicy().chatGenericAgentEnabled
 }) {
     const ensureChatGenericTaskEnabled = (_req, res, next) => {
         const allowed = typeof isChatGenericTaskEnabled === 'function'

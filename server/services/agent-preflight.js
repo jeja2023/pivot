@@ -73,16 +73,19 @@ async function preflightAgentRun(user, body = {}) {
     let contractReport = null;
     let dependencyReport = null;
     let dependencyBinding = null;
+    let workflowVersionId = null;
     if (mcpTools.length > 0 && Number(mcpHealth.error || 0) > 0) warnings.push('工具库存在异常服务，本次任务可能遇到工具调用失败。');
     if (mcpTools.length > 0 && Number(mcpHealth.unchecked || 0) > 0) warnings.push('工具库存在未刷新工具列表的服务，建议先刷新工具缓存。');
     if (runMode === 'dag') {
         const workflowId = body.workflowId || body.workflow_id;
         if (workflowId) {
             try {
-                const resolved = await resolveAgentWorkflowVersion(workflowId, user, body.workflowVersion || body.workflow_version || 'current');
+                const version = body.workflowVersion || body.workflow_version || (body.schedule === true ? 'published' : 'current');
+                const resolved = await resolveAgentWorkflowVersion(workflowId, user, version === 'pin' && body.schedule === true ? 'published' : version, { publishedOnly: body.schedule === true });
                 if (resolved) {
                     if (body.metadata?.workflowExpectedVersionId && Number(resolved.version_id) !== Number(body.metadata.workflowExpectedVersionId)) throw new Error('发布版本已变化，请重新载入参数并预检。');
                     const bound = await resolveAgentWorkflowDependencyBindings(resolved, user, { enforce: false });
+                    workflowVersionId = resolved.version_id;
                     dag = bound.dagSpec;
                     dependencyBinding = bound.dependency_binding;
                     blockers.push(...(dependencyBinding?.blockers || []));
@@ -140,6 +143,7 @@ async function preflightAgentRun(user, body = {}) {
         summary: {
             model: modelCfg ? { id: modelCfg.id, name: modelCfg.name, model_name: modelCfg.model_name } : null,
             runMode,
+            workflowVersionId,
             approvalPolicy,
             maxSteps,
             maxStepsAutomatic: requestedMaxSteps === 0,

@@ -110,6 +110,13 @@ async function getRunForUser(runId, userId, { includeDeleted = false } = {}) {
     return row;
 }
 
+function getRunByDedupeKey(userId, dedupeKey, { includeDeleted = false } = {}, db = { queryOne }) {
+    return db.queryOne(`
+        SELECT * FROM agent_runs WHERE user_id = ? AND dedupe_key = ? AND (?::boolean OR deleted_at IS NULL)
+        ORDER BY deleted_at NULLS FIRST, created_at DESC LIMIT 1
+    `, [userId, dedupeKey, includeDeleted]);
+}
+
 async function listRuns(userId, options = {}) {
     const safeLimit = Math.min(Math.max(Number.parseInt(options.limit, 10) || 15, 1), 100);
     const safePage = Math.max(Number.parseInt(options.page, 10) || 1, 1);
@@ -317,6 +324,7 @@ async function updateAgentRunTitleAndGoal(runId, userId, { title, goal } = {}) {
 module.exports = {
     getRunById,
     getRunForUser,
+    getRunByDedupeKey,
     updateAgentRunTitleAndGoal,
     listRuns,
     listDeletedRunsForAdmin,

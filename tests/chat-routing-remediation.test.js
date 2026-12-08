@@ -64,7 +64,7 @@ test('聊天按名称控制任务并查询全部活动记录，模型停用和�
         assert.equal(await currentStatus(duplicate), 'cancelled');
         await execute("UPDATE models SET status = 'active', daily_token_limit = 1 WHERE id = ?", [fixture.modelId]);
         await recordModelTokenUsage(fixture.userId, fixture.modelId, 2, 'chat');
-        const paused = await send('暂停当前任务');
+        const paused = await send(`暂停当前任务\n[附件: 合成视频.mp4](/uploads/${fixture.userId}/${fixture.sessionId}/not-needed.mp4)`);
         assert.ok(paused.events.some(event => event.content?.includes('已暂停')));
         assert.equal(await currentStatus(other), 'needs_input');
     } finally { await server.close(); fixture.cleanup(); }

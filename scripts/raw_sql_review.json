@@ -14,9 +14,24 @@
     },
     {
       "file": "server/repositories/agent-workflows.js",
+      "count": 14,
+      "rationale": "个人工作台按账号读取发布工作流摘要。计划版本解析按工作流、发布状态、账号和租户查询候选，旧版本指针回退前核对发布记录与撤回状态。",
+      "verification": "tests/personal-workbench.test.js 覆盖工作台数据隔离，tests/security-agent.test.js 覆盖发布版计划和未发布版本拒绝。",
+      "reviewedAt": "2026-12-08"
+    },
+    {
+      "file": "server/repositories/agent-runs.js",
       "count": 12,
-      "rationale": "个人工作台只读取本人未删除且已发布的工作流摘要。发布版本与工作流共同校验，返回字段和数量均有边界，不读取流程节点或凭据。",
-      "verification": "tests/personal-workbench.test.js 覆盖发布状态、工作流归属和计划摘要隔离。"
+      "rationale": "运行提交以账号及幂等键读回原记录。匹配软删除记录时由服务返回已删除状态，新任务不会因重放再次入队。",
+      "verification": "tests/agent-run-submission.test.js 覆盖并发重放、内容冲突和删除后重放。",
+      "reviewedAt": "2026-12-08"
+    },
+    {
+      "file": "server/repositories/agent-schedule-occurrences.js",
+      "count": 3,
+      "rationale": "到期扫描限制批量数；条件领取复核账号状态、原定时间和重试时间；周期推进复核租约和领取时间，和运行记录共用事务。",
+      "verification": "tests/security-agent.test.js 使用 PostgreSQL 验证扫描后改期、领取后暂停、并发领取和手动运行。",
+      "reviewedAt": "2026-12-08"
     },
     {
       "file": "server/repositories/web-local-helper.js",
@@ -444,8 +459,10 @@
     },
     {
       "file": "server/services/agent-runtime/run-creation.js",
-      "count": 7,
-      "rationale": "运行创建和租户/用户归属写入属于运行事务入口，已由运行生命周期回归覆盖。"
+      "count": 5,
+      "rationale": "运行创建和租户、用户归属写入属于运行事务入口。幂等读取已迁到运行仓储，计划周期推进使用同一个事务。",
+      "verification": "tests/agent-run-submission.test.js 和 tests/security-agent.test.js 验证并发运行接纳。",
+      "reviewedAt": "2026-12-08"
     },
     {
       "file": "server/services/agent-runtime/run-execution.js",

@@ -1,6 +1,5 @@
 const { randomUUID } = require('crypto');
 const { query, queryOne, execute } = require('../db/client');
-const { nowExpr } = require('../db/dialect');
 const { logger } = require('../logger');
 const { getBeijingTimestamp } = require('../time');
 const { getRunnableModelForUserAsync } = require('./models');
@@ -9,6 +8,10 @@ const { resolveAgentWorkflowDependencyBindings } = require('./agent-workflow-dep
 const { assertTemplateAccess } = require('./agent-templates');
 const { computeNextCronDate } = require('./cron-expression');
 const { enqueueAuditLog } = require('./db-write-queue');
+const { getAgentSkillExecutionContext } = require('./agent-skills');
+const { normalizeStrategy } = require('./model-router');
+const { normalizeNetworkPolicy, validateNetworkPolicyUrl } = require('./agent-network-policy');
+const { listDueScheduleOccurrences, claimScheduleOccurrence, finishScheduleOccurrence } = require('../repositories/agent-schedule-occurrences');
 const {
     MAX_GOAL_LENGTH,
     parseJsonObject,
@@ -19,13 +22,16 @@ const {
     normalizePositiveInt,
     SCHEDULE_FREQUENCIES,
     normalizeNewRunContextConfig,
-    normalizeDagSpec,
     normalizeToolAllowlist
 } = require('./agent-validators');
 
 const MAX_AGENT_SCHEDULES_PER_USER = 100;
-const SCHEDULE_CLAIM_LEASE_MS = 5 * 60 * 1000;
 const MAX_DISPATCH_FAILURES = 5;
+const DISPATCH_PAUSE_CODES = new Set([
+    'SCHEDULE_WORKFLOW_RELEASE_REQUIRED', 'WORKFLOW_ROLLOUT_NOT_ASSIGNED', 'WORKFLOW_TOOL_RELEASE_STALE',
+    'SKILL_REFERENCE_STALE', 'SKILL_RESOURCE_UNAVAILABLE', 'AGENT_SKILL_ROLLOUT_EXCLUDED',
+    'AGENT_SKILL_SOURCE_REVOKED', 'AGENT_SKILL_FORBIDDEN'
+]);
 const MIN_SCHEDULE_INTERVAL_MINUTES = 5;
 const MAX_SCHEDULE_INTERVAL_MINUTES = 24 * 60;
 
@@ -115,6 +121,63 @@ function invalid(message, status = 400) {
     return err;
 }
 
+function scheduleReleaseRequired() {
+    return Object.assign(invalid('请为计划选择已发布的工作流及其版本。', 409), { code: 'SCHEDULE_WORKFLOW_RELEASE_REQUIRED' });
+}
+
+function normalizeScheduleNetworkPolicy(value) {
+    if (value == null) return {};
+    if (typeof value !== 'object' || Array.isArray(value)) throw invalid('计划任务的网络策略无效。');
+    const { allowed_origins, allowed_ports, allowed_redirect_origins, max_download_size_bytes, max_upload_size_bytes } = normalizeNetworkPolicy(value);
+    if (value.block_private_ranges === false || value.block_loopback === false || value.block_link_local === false
+        || (value.allow_redirect === true && !allowed_redirect_origins.length)) {
+        throw invalid('计划任务必须保留网络防护。启用跨来源跳转时，请指定跳转白名单。');
+    }
+    const policy = {
+        allowed_origins, allowed_ports, allowed_redirect_origins,
+        allow_redirect: value.allow_redirect === true && allowed_redirect_origins.length > 0,
+        block_private_ranges: true, block_loopback: true, block_link_local: true,
+        max_download_size_bytes: normalizePositiveInt(max_download_size_bytes, 52428800, 1, 52428800),
+        max_upload_size_bytes
+    };
+    try {
+        if (allowed_origins.length > 12 || allowed_redirect_origins.length > 12 || allowed_ports.length > 24) throw new Error();
+        for (const origin of [...allowed_origins, ...allowed_redirect_origins]) {
+            if (origin.length > 255) throw new Error();
+            const url = new URL(origin);
+            if (url.username || url.password || url.pathname !== '/' || url.search || url.hash) throw new Error();
+            validateNetworkPolicyUrl(url.href, { ...policy, allowed_origins: [url.origin] }, { requireAllowlist: true });
+        }
+    } catch (_) {
+        throw invalid('计划网络白名单必须使用允许端口的 HTTP 或 HTTPS Origin，请检查地址和端口。');
+    }
+    return policy;
+}
+
+async function validateScheduleRunConfig(cfg, user, expectedVersionId) {
+    if (cfg.runMode === 'dag') {
+        if (!cfg.workflowId) throw scheduleReleaseRequired();
+        const version = cfg.workflowVersion || 'published';
+        const resolved = await resolveAgentWorkflowVersion(cfg.workflowId, user, version === 'pin' ? 'published' : version, { publishedOnly: true });
+        if (!resolved) throw scheduleReleaseRequired();
+        if (expectedVersionId && Number(expectedVersionId) !== Number(resolved.version_id)) {
+            throw Object.assign(invalid('发布版本已变化，请重新预检后保存计划。', 409), { code: 'WORKFLOW_RUN_VERSION_CHANGED' });
+        }
+        await resolveAgentWorkflowDependencyBindings(resolved, user);
+        cfg.workflowVersion = version === 'pin' ? String(resolved.version) : version;
+    }
+    if (cfg.skillId) {
+        const expected = cfg.skillReference;
+        const skill = await getAgentSkillExecutionContext(user, cfg.skillId, expected?.digest ? expected : null);
+        if (expected && (String(skill.releaseId) !== String(expected.releaseId) || skill.skillVersion !== expected.version)) {
+            throw Object.assign(invalid('技能发布版本已变化，请重新选择后保存计划。', 409), { code: 'SKILL_REFERENCE_STALE' });
+        }
+        cfg.skillReference = { releaseId: String(skill.releaseId), version: skill.skillVersion, digest: skill.skillDigest };
+    } else if (cfg.skillReference) {
+        throw invalid('请同时选择计划任务要使用的技能。');
+    }
+}
+
 function normalizeSchedulePayload(body = {}) {
     const name = String(body.name || '').trim().slice(0, 80);
     const goal = String(body.goal || '').trim();
@@ -184,7 +247,10 @@ function normalizeSchedulePayload(body = {}) {
             retryLimit: normalizePositiveInt(body.retryLimit || body.retry_limit, 1, 0, 5),
             maxTokenBudget: normalizePositiveInt(body.maxTokenBudget || body.max_token_budget, 0, 0, 10000000),
             contextConfig: normalizeNewRunContextConfig(body.contextConfig || body.context_config),
-            dagSpec: runMode === 'dag' ? normalizeDagSpec(body.dagSpec || body.dag_spec || {}) : { nodes: [] },
+            modelRouter: normalizeStrategy(body.modelRouter || body.model_router),
+            networkPolicy: normalizeScheduleNetworkPolicy(body.networkPolicy ?? body.network_policy),
+            skillId: String(body.skillId || body.skill_id || body.skillName || body.skill_name || '').trim().slice(0, 128),
+            skillReference: body.skillReference ?? body.skill_reference ?? null,
             dagInputs: runMode === 'dag' ? normalizeDagInputsPayload(body.dagInputs || body.dag_inputs || {}) : {},
             workflowId,
             workflowVersion: String(body.workflowVersion ?? body.workflow_version ?? '').trim() || null
@@ -223,11 +289,7 @@ async function createAgentSchedule(user, body = {}) {
     await assertScheduleTemplateAccess(data.templateId, user);
     const modelCfg = await getRunnableModelForUserAsync(data.modelId, user);
     if (!modelCfg && data.runConfig.runMode !== 'dag') throw invalid('请选择当前账号可用的模型后再创建计划。');
-    if (data.runConfig.runMode === 'dag' && data.runConfig.workflowId) {
-        const resolved = await resolveAgentWorkflowVersion(data.runConfig.workflowId, user, data.runConfig.workflowVersion || 'current');
-        if (!resolved) throw invalid('请选择当前账号可用且已发布的工作流。', 404);
-        await resolveAgentWorkflowDependencyBindings(resolved, user);
-    }
+    await validateScheduleRunConfig(data.runConfig, user, body.workflowExpectedVersionId);
     const now = getBeijingTimestamp();
     const row = await queryOne(`
         INSERT INTO agent_schedules (
@@ -247,46 +309,49 @@ async function createAgentSchedule(user, body = {}) {
 }
 
 async function updateAgentSchedule(scheduleId, user, body = {}) {
+    if (body.status === 'paused' && Object.keys(body).length === 1) {
+        return await queryOne(`
+            UPDATE agent_schedules
+            SET status = 'paused', next_run_at = NULL, dispatch_retry_at = NULL,
+                claim_token = NULL, claim_expires_at = NULL, updated_at = ?
+            WHERE id = ? AND user_id = ? AND deleted_at IS NULL
+            RETURNING *
+        `, [getBeijingTimestamp(), scheduleId, user.id]);
+    }
     const schedule = await queryOne('SELECT * FROM agent_schedules WHERE id = ? AND user_id = ? AND deleted_at IS NULL', [scheduleId, user.id]);
     if (!schedule) return null;
     const data = normalizeSchedulePayload(body);
     await assertScheduleTemplateAccess(data.templateId, user);
     const modelCfg = await getRunnableModelForUserAsync(data.modelId, user);
     if (!modelCfg && data.runConfig.runMode !== 'dag') throw invalid('请选择当前账号可用的模型后再更新计划。');
-    if (data.runConfig.runMode === 'dag' && data.runConfig.workflowId) {
-        const resolved = await resolveAgentWorkflowVersion(data.runConfig.workflowId, user, data.runConfig.workflowVersion || 'current');
-        if (!resolved) throw invalid('请选择当前账号可用且已发布的工作流。', 404);
-        await resolveAgentWorkflowDependencyBindings(resolved, user);
-    }
+    await validateScheduleRunConfig(data.runConfig, user, body.workflowExpectedVersionId);
     const now = getBeijingTimestamp();
-    await execute(`
+    return await queryOne(`
         UPDATE agent_schedules
         SET template_id = ?, model_id = ?, name = ?, goal = ?, frequency = ?, time_of_day = ?,
             day_of_week = ?, interval_minutes = ?, cron_expression = ?, status = ?, run_config = ?, next_run_at = ?,
             dispatch_retry_at = NULL, dispatch_failures = 0, last_error = NULL,
             claim_token = NULL, claim_expires_at = NULL, updated_at = ?
-        WHERE id = ?
+        WHERE id = ? AND user_id = ? AND deleted_at IS NULL
+        RETURNING *
     `, [
         data.templateId, modelCfg?.id || null, data.name, data.goal, data.frequency, data.timeOfDay,
         data.dayOfWeek, data.intervalMinutes, data.cronExpression, data.status, JSON.stringify(data.runConfig),
         data.status === 'active'
             ? computeNextScheduleRun(data.frequency, data.timeOfDay, data.dayOfWeek, now, data.cronExpression, data.intervalMinutes)
             : null,
-        now, scheduleId
+        now, scheduleId, user.id
     ]);
-    return await queryOne('SELECT * FROM agent_schedules WHERE id = ?', [scheduleId]);
 }
 
 async function deleteAgentSchedule(scheduleId, user) {
-    const schedule = await queryOne('SELECT * FROM agent_schedules WHERE id = ? AND user_id = ? AND deleted_at IS NULL', [scheduleId, user.id]);
-    if (!schedule) return null;
     const now = getBeijingTimestamp();
-    await execute(`
+    return await queryOne(`
         UPDATE agent_schedules
         SET deleted_at = ?, next_run_at = NULL, claim_token = NULL, claim_expires_at = NULL, updated_at = ?
-        WHERE id = ?
-    `, [now, now, scheduleId]);
-    return schedule;
+        WHERE id = ? AND user_id = ? AND deleted_at IS NULL
+        RETURNING *
+    `, [now, now, scheduleId, user.id]);
 }
 
 function ensureCreateAgentRun() {
@@ -294,19 +359,15 @@ function ensureCreateAgentRun() {
     return createAgentRunCallback;
 }
 
-async function runAgentScheduleNow(scheduleId, user, options = {}) {
-    const schedule = await queryOne('SELECT * FROM agent_schedules WHERE id = ? AND user_id = ? AND deleted_at IS NULL', [scheduleId, user.id]);
-    if (!schedule) return null;
-    const account = await queryOne("SELECT id FROM users WHERE id = ? AND COALESCE(status, 'active') != 'disabled' AND deleted_at IS NULL", [user.id]);
-    if (!account) return null;
+async function dispatchScheduleRun(schedule, user, { scheduledFor, idempotencyKey, commitScheduledOccurrence } = {}) {
     const cfg = parseJsonObject(schedule.run_config) || {};
+    const isWorkflow = cfg.runMode === 'dag';
+    if (isWorkflow && (!cfg.workflowId || cfg.workflowVersion === 'pin')) throw scheduleReleaseRequired();
     const createAgentRun = ensureCreateAgentRun();
-    const scheduledFor = options.scheduledFor ? String(options.scheduledFor).slice(0, 32) : '';
-    const idempotencyKey = String(options.idempotencyKey || '').trim().slice(0, 180);
     const dedupeKey = scheduledFor
         ? `schedule:${schedule.id}:${scheduledFor}`
         : (idempotencyKey ? `manual:${schedule.id}:${idempotencyKey}` : null);
-    const run = await createAgentRun({
+    return await createAgentRun({
         user,
         goal: schedule.goal,
         modelId: schedule.model_id,
@@ -321,129 +382,94 @@ async function runAgentScheduleNow(scheduleId, user, options = {}) {
         templateId: schedule.template_id,
         scheduleId: schedule.id,
         contextConfig: cfg.contextConfig,
-        dagSpec: cfg.dagSpec,
         dagInputs: cfg.dagInputs,
-        workflowId: cfg.workflowId,
-        workflowVersion: cfg.workflowVersion,
+        workflowId: isWorkflow ? cfg.workflowId : null,
+        workflowVersion: isWorkflow ? (cfg.workflowVersion || 'published') : null,
+        skillId: cfg.skillId,
+        skillReference: cfg.skillReference,
+        modelRouter: cfg.modelRouter,
+        networkPolicy: cfg.networkPolicy,
         priority: 0,
         dedupeKey,
+        commitScheduledOccurrence,
         metadata: scheduledFor ? { scheduledFor } : {}
     });
+}
+
+async function runAgentScheduleNow(scheduleId, user, options = {}) {
+    const schedule = await queryOne(`
+        SELECT s.* FROM agent_schedules s JOIN users u ON u.id = s.user_id
+        WHERE s.id = ? AND s.user_id = ? AND s.deleted_at IS NULL
+          AND COALESCE(u.status, 'active') != 'disabled' AND u.deleted_at IS NULL
+    `, [scheduleId, user.id]);
+    if (!schedule) return null;
+    const run = await dispatchScheduleRun(schedule, user, {
+        idempotencyKey: String(options.idempotencyKey || '').trim().slice(0, 180)
+    });
     const now = getBeijingTimestamp();
-    const shouldAdvanceDueSchedule = !scheduledFor
-        && schedule.status === 'active'
-        && schedule.next_run_at
-        && String(schedule.next_run_at) <= now;
-    const nextRunAt = shouldAdvanceDueSchedule
-        ? computeNextScheduleRun(
-            schedule.frequency,
-            schedule.time_of_day,
-            schedule.day_of_week,
-            now,
-            schedule.cron_expression,
-            schedule.interval_minutes
-        )
-        : schedule.next_run_at;
-    await execute('UPDATE agent_schedules SET last_run_at = ?, last_run_id = ?, next_run_at = ?, updated_at = ? WHERE id = ?', [
-        now, run.id, nextRunAt, now, schedule.id
-    ]);
+    await execute(`
+        UPDATE agent_schedules SET last_run_at = ?, last_run_id = ?
+        WHERE id = ? AND user_id = ? AND deleted_at IS NULL AND (last_run_at IS NULL OR last_run_at <= ?)
+    `, [run.created_at || now, run.id, schedule.id, user.id, run.created_at || now]);
     return run;
 }
 
+async function completeScheduledOccurrence(schedule, runId = null, db) {
+    const now = getBeijingTimestamp();
+    const nextRunAt = computeNextScheduleRun(schedule.frequency, schedule.time_of_day, schedule.day_of_week, now, schedule.cron_expression, schedule.interval_minutes);
+    return await finishScheduleOccurrence(schedule, { nextRunAt, runId, now }, db);
+}
+
 async function runDueAgentSchedules(limit = 20) {
-    const currTime = nowExpr();
-    const due = await query(`
-        SELECT s.*, COALESCE(NULLIF(u.deleted_username, ''), u.username) AS username,
-               u.nickname, u.unit, u.role
-        FROM agent_schedules s
-        JOIN users u ON u.id = s.user_id
-        WHERE s.status = 'active'
-          AND COALESCE(u.status, 'active') != 'disabled'
-          AND u.deleted_at IS NULL
-          AND s.deleted_at IS NULL
-          AND s.next_run_at IS NOT NULL
-          AND COALESCE(s.dispatch_retry_at, s.next_run_at) <= ${currTime}
-          AND (s.claim_token IS NULL OR s.claim_expires_at IS NULL OR s.claim_expires_at <= ${currTime})
-        ORDER BY COALESCE(s.dispatch_retry_at, s.next_run_at) ASC
-        LIMIT ?
-    `, [normalizePositiveInt(limit, 20, 1, 100)]);
+    const due = await listDueScheduleOccurrences(normalizePositiveInt(limit, 20, 1, 100));
     const created = [];
     const JITTER_STEP_MS = 250;
     let scheduleIndex = 0;
-    for (const schedule of due) {
+    for (const candidate of due) {
         if (scheduleIndex > 0) {
             await new Promise(r => setTimeout(r, Math.min(scheduleIndex * JITTER_STEP_MS, 2000)));
         }
         scheduleIndex += 1;
-        const user = { id: schedule.user_id, username: schedule.username, nickname: schedule.nickname, unit: schedule.unit, role: schedule.role };
         const claimToken = randomUUID();
+        let schedule;
+        let user;
         try {
-            const changes = await execute(`
-                UPDATE agent_schedules
-                SET claim_token = ?, claim_expires_at = ?, updated_at = ?
-                WHERE id = ? AND status = 'active' AND deleted_at IS NULL
-                  AND (claim_token IS NULL OR claim_expires_at IS NULL OR claim_expires_at <= ${currTime})
-            `, [
-                claimToken,
-                toBeijingTimestamp(new Date(Date.now() + SCHEDULE_CLAIM_LEASE_MS)),
-                getBeijingTimestamp(),
-                schedule.id
-            ]);
-            if (changes === 0) continue;
+            schedule = await claimScheduleOccurrence(candidate, claimToken);
+            if (!schedule) continue;
+            user = { id: schedule.user_id, username: schedule.username, nickname: schedule.nickname, unit: schedule.unit, role: schedule.role };
 
             const cfg = parseJsonObject(schedule.run_config) || {};
-            const scheduledForDate = schedule.next_run_at ? new Date(String(schedule.next_run_at).replace(' ', 'T')) : null;
-            const isSeverelyOverdue = scheduledForDate && !Number.isNaN(scheduledForDate.getTime()) && (Date.now() - scheduledForDate.getTime() > 15 * 60 * 1000);
+            const scheduledForDate = new Date(schedule.occurrence);
+            const isSeverelyOverdue = Date.now() - scheduledForDate.getTime() > 15 * 60 * 1000;
 
-            const isSkippedMissed = cfg.missedRunPolicy === 'skip_missed' && isSeverelyOverdue;
-            let run = null;
-            if (isSkippedMissed) {
-                await enqueueAuditLog({
-                    userId: user.id,
-                    action: '计划任务错失跳过',
-                    details: `计划ID: ${schedule.id}，名称: ${schedule.name}，原计划时间: ${schedule.next_run_at}，已按策略跳过并对齐未来周期`,
-                    ipAddress: '127.0.0.1',
-                    timestamp: getBeijingTimestamp()
-                });
-            } else {
-                run = await runAgentScheduleNow(schedule.id, user, { scheduledFor: schedule.next_run_at });
-                if (!run) throw new Error('计划所属账号已被禁用或删除。');
+            if (cfg.missedRunPolicy === 'skip_missed' && isSeverelyOverdue) {
+                if (await completeScheduledOccurrence(schedule)) {
+                    await enqueueAuditLog({
+                        userId: user.id,
+                        action: '计划任务错失跳过',
+                        details: `计划ID: ${schedule.id}，名称: ${schedule.name}，原计划时间: ${schedule.next_run_at}，已按策略跳过并对齐未来周期`,
+                        ipAddress: '127.0.0.1',
+                        timestamp: getBeijingTimestamp()
+                    });
+                }
+                continue;
             }
 
-            const nextRunAt = computeNextScheduleRun(
-                schedule.frequency,
-                schedule.time_of_day,
-                schedule.day_of_week,
-                getBeijingTimestamp(),
-                schedule.cron_expression,
-                schedule.interval_minutes
-            );
-            const updateSql = isSkippedMissed
-                ? `
-                    UPDATE agent_schedules
-                    SET next_run_at = ?, claim_token = NULL, claim_expires_at = NULL, updated_at = ?
-                    WHERE id = ? AND claim_token = ?
-                `
-                : `
-                    UPDATE agent_schedules
-                    SET next_run_at = ?, last_run_id = ?, last_run_at = ?, dispatch_retry_at = NULL,
-                        dispatch_failures = 0, last_error = NULL, claim_token = NULL,
-                        claim_expires_at = NULL, updated_at = ?
-                    WHERE id = ? AND claim_token = ?
-                `;
-            const updateParams = isSkippedMissed
-                ? [nextRunAt, getBeijingTimestamp(), schedule.id, claimToken]
-                : [nextRunAt, run.id, getBeijingTimestamp(), getBeijingTimestamp(), schedule.id, claimToken];
-            await execute(updateSql, updateParams);
-
-            if (isSkippedMissed) continue;
+            const run = await dispatchScheduleRun(schedule, user, {
+                scheduledFor: schedule.next_run_at,
+                commitScheduledOccurrence: async (trx, runId) => {
+                    if (!await completeScheduledOccurrence(schedule, runId, trx)) {
+                        // 与运行写入共用事务。计划改期、停用或租约失效时回滚接纳。
+                        throw Object.assign(new Error('计划执行周期已经变化。'), { code: 'SCHEDULE_OCCURRENCE_CHANGED' });
+                    }
+                }
+            });
             try {
                 await createAgentNotificationCallback(user.id, run.id, 'schedule', '计划任务已入队', schedule.name);
             } catch (notificationError) {
                 logger.warn({ err: notificationError.message, scheduleId: schedule.id }, '计划通知写入失败');
             }
             try {
-                const cfg = parseJsonObject(schedule.run_config) || {};
                 const isWorkflow = cfg.runMode === 'dag' || Boolean(cfg.workflowId);
                 await enqueueAuditLog({
                     userId: user.id,
@@ -457,23 +483,24 @@ async function runDueAgentSchedules(limit = 20) {
             }
             created.push(run);
         } catch (e) {
-            logger.error({ err: e.message, scheduleId: schedule.id }, '智能体计划调度失败');
-            const current = await queryOne('SELECT dispatch_failures FROM agent_schedules WHERE id = ? AND claim_token = ?', [schedule.id, claimToken]);
-            if (!current) continue;
-            const failures = Number(current.dispatch_failures || 0) + 1;
-            const paused = failures >= MAX_DISPATCH_FAILURES;
+            if (e.code === 'SCHEDULE_OCCURRENCE_CHANGED') continue;
+            logger.error({ err: e.message, scheduleId: candidate.id }, '智能体计划调度失败');
+            if (!schedule) continue;
+            const failures = Number(schedule.dispatch_failures || 0) + 1;
+            const paused = failures >= MAX_DISPATCH_FAILURES || DISPATCH_PAUSE_CODES.has(e.code);
             const retryDelay = Math.min(60 * 60 * 1000, 5 * 60 * 1000 * (2 ** Math.min(failures - 1, 4)));
-            await execute(`
+            const updated = await execute(`
                 UPDATE agent_schedules
                 SET status = ?, dispatch_failures = ?, last_error = ?, dispatch_retry_at = ?,
                     claim_token = NULL, claim_expires_at = NULL,
                     next_run_at = CASE WHEN ? = 1 THEN NULL ELSE next_run_at END, updated_at = ?
-                WHERE id = ? AND claim_token = ?
+                WHERE id = ? AND claim_token = ? AND claim_expires_at > clock_timestamp()
             `, [
                 paused ? 'paused' : 'active', failures, String(e.message || '计划调度失败').slice(0, 1000),
-                paused ? null : toBeijingTimestamp(new Date(Date.now() + retryDelay)), paused ? 1 : 0,
+                paused ? null : getBeijingTimestamp(new Date(Date.now() + retryDelay)), paused ? 1 : 0,
                 getBeijingTimestamp(), schedule.id, claimToken
             ]);
+            if (!updated) continue;
             try {
                 await createAgentNotificationCallback(user.id, null, paused ? 'error' : 'warning', paused ? '计划任务已暂停' : '计划任务将自动重试', `${schedule.name}: ${e.message}`);
             } catch (notificationError) {

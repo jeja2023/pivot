@@ -107,6 +107,46 @@ test('PostgreSQL Skill release path enforces signature, sandbox regression and r
     }
 });
 
+test('计划保留个人技能版本、模型路由与网络白名单，并在技能撤回后拒绝入队', async () => {
+    const { getPgPool } = require('../server/db/pg-connection');
+    const { schedules, runs } = require('../server/services/agent-runtime');
+    const { createSkillVersionFromMarkdown } = require('../server/services/agent-skill-authoring');
+    const { buildSkillSourceMarkdown } = require('../server/services/agent-skill-source');
+    const { pauseSkillRelease } = require('../server/services/agent-releases');
+    const pool = getPgPool();
+    const user = await ensureTestUser(pool, 'integration_schedule_skill');
+    const name = `schedule-skill-${Date.now()}`;
+    const markdown = buildSkillSourceMarkdown({
+        schemaVersion: 1, id: name, name, title: 'Plan skill', description: 'Schedule configuration verification',
+        version: '1.0.0', capabilities: ['knowledge.search'], tools: ['rag.search'], inputs: {}, outputs: {}
+    }, 'Inspect authorized reference material and summarize it.');
+    const { version } = await createSkillVersionFromMarkdown(user, { markdown });
+    let schedule;
+    let run;
+    try {
+        assert.equal((await validateSkillVersion(version.id, user)).passed, true);
+        await publishSkillVersion(version.id, user, { scope: 'personal' });
+        const resolved = await resolvePublishedSkill(name, user);
+        const model = (await pool.query("INSERT INTO models (user_id, name, url, model_name, status) VALUES ($1,'Schedule Fixture','https://example.com','fixture','active') RETURNING id", [user.id])).rows[0];
+        const payload = {
+            name: 'Scheduled skill', goal: 'Check scheduled skill settings', frequency: 'manual', modelId: model.id,
+            skillId: name, skillReference: { releaseId: String(resolved.id), version: resolved.version, digest: resolved.digest },
+            modelRouter: 'auto-cost', networkPolicy: { allowed_origins: ['https://example.com'], allowed_ports: [443] }
+        };
+        await assert.rejects(schedules.createAgentSchedule(user, { ...payload, skillReference: { ...payload.skillReference, version: '0.0.0' } }), { code: 'SKILL_REFERENCE_STALE' });
+        schedule = await schedules.createAgentSchedule(user, payload);
+        run = await schedules.runAgentScheduleNow(schedule.id, user);
+        assert.equal(run.model_router, 'auto-cost');
+        assert.deepEqual(run.network_policy.allowed_origins, ['https://example.com']);
+        assert.equal(String(run.metadata.skillReleaseId), payload.skillReference.releaseId);
+        assert.ok(await pauseSkillRelease(resolved.id, user));
+        await assert.rejects(schedules.runAgentScheduleNow(schedule.id, user), { code: 'AGENT_SKILL_FORBIDDEN' });
+    } finally {
+        if (run) await runs.cancelAgentRun(run.id, user);
+        if (schedule) await schedules.deleteAgentSchedule(schedule.id, user);
+    }
+});
+
 test('Webhook Channel Adapter performs bounded chunked delivery over a real local HTTP server', async () => {
     const http = require('node:http');
     const received = [];

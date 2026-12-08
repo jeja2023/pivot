@@ -69,8 +69,26 @@ function syncAgentScheduleEditorUi() {
     document.getElementById('agent-schedule-editor-weekday-field')?.classList.toggle('hidden', frequency !== 'weekly');
     document.getElementById('agent-schedule-editor-interval-field')?.classList.toggle('hidden', frequency !== 'interval');
     document.getElementById('agent-schedule-editor-cron-field')?.classList.toggle('hidden', frequency !== 'cron');
+    document.getElementById('agent-schedule-editor-version-field')?.classList.toggle('hidden', source !== 'workflow');
+    document.getElementById('agent-schedule-editor-skill-field')?.classList.toggle('hidden', source !== 'free');
     const hint = document.getElementById('agent-schedule-editor-source-hint');
-    if (hint) hint.textContent = source === 'workflow' ? '按工作流发布版运行' : '由 AI 根据目标自主规划执行';
+    const config = activeAgentScheduleEditorConfig;
+    if (hint) hint.textContent = source === 'workflow'
+        ? (config.sessionId ? '按工作流发布版运行，使用工作流的执行配置。' : '按工作流发布版运行')
+        : '由 AI 根据目标自主规划执行';
+    const summary = document.getElementById('agent-schedule-editor-run-config');
+    if (summary) {
+        const modelRouter = config.modelRouter || config.model_router || 'fixed';
+        const routerLabel = Array.from(document.getElementById('agent-model-router')?.options || []).find(option => option.value === modelRouter)?.textContent || modelRouter;
+        const origins = (config.networkPolicy || config.network_policy)?.allowed_origins || [];
+        const details = [
+            `模型路由 ${routerLabel}`,
+            origins.length ? `网络白名单 ${origins.join('、')}` : '未设置网络白名单'
+        ];
+        if (config.sessionId) details.push('周期运行使用计划自身的执行上下文。');
+        summary.textContent = source === 'free' ? details.join(' · ') : '';
+        summary.classList.toggle('hidden', source !== 'free');
+    }
 }
 
 function setAgentScheduleEditorVisibility(isOpen) {
@@ -131,6 +149,15 @@ function ensureAgentScheduleEditorModal() {
                         <span>工作流</span>
                         <select id="agent-schedule-editor-workflow" class="form-input"></select>
                     </label>
+                    <label id="agent-schedule-editor-version-field" class="modal-form-field modal-form-field--wide hidden">
+                        <span>发布版本</span>
+                        <select id="agent-schedule-editor-version" class="form-input"></select>
+                    </label>
+                    <label id="agent-schedule-editor-skill-field" class="modal-form-field modal-form-field--wide">
+                        <span>执行技能</span>
+                        <select id="agent-schedule-editor-skill" class="form-input"></select>
+                    </label>
+                    <p id="agent-schedule-editor-run-config" class="modal-form-field--wide"></p>
                     <label class="modal-form-field">
                         <span>执行周期</span>
                         <select id="agent-schedule-editor-frequency" class="form-input">
@@ -189,6 +216,9 @@ function ensureAgentScheduleEditorModal() {
         if (event.target.closest('#agent-schedule-editor-close, #agent-schedule-editor-cancel')) close();
     });
     modal.querySelector('#agent-schedule-editor-source')?.addEventListener('change', syncAgentScheduleEditorUi);
+    modal.querySelector('#agent-schedule-editor-workflow')?.addEventListener('change', () => {
+        setAgentScheduleWorkflowVersions();
+    });
     modal.querySelector('#agent-schedule-editor-frequency')?.addEventListener('change', syncAgentScheduleEditorUi);
     modal.querySelector('#agent-schedule-editor-form')?.addEventListener('submit', event => {
         event.preventDefault();
@@ -197,15 +227,65 @@ function ensureAgentScheduleEditorModal() {
     return modal;
 }
 
+async function loadScheduleSkillOptions(config) {
+    const select = document.getElementById('agent-schedule-editor-skill');
+    const skillId = config.skillId || config.skill_id || config.skillName || config.skill_name;
+    const reference = config.skillReference || config.skill_reference;
+    const options = [new Option('按账号设置匹配', '')];
+    if (skillId) {
+        const selected = new Option(`${skillId}${reference?.version ? ` · v${reference.version}` : ''}（已选）`, 'saved');
+        selected.dataset.skillId = skillId;
+        selected.dataset.reference = JSON.stringify(reference || null);
+        options.push(selected);
+    }
+    select.replaceChildren(...options);
+    select.value = skillId ? 'saved' : '';
+    const owner = window.Pivot.legacy.currentUser?.id;
+    try {
+        const res = await apiFetch(`${API_BASE}/agents/skills`, { cache: 'no-store' });
+        if (!res.ok) throw new Error('技能目录暂不可用');
+        const body = await res.json();
+        if (activeAgentScheduleEditorConfig !== config || window.Pivot.legacy.currentUser?.id !== owner) return;
+        for (const skill of body.data || []) {
+            if (skill.status !== 'enabled' || !skill.releaseId || String(skill.releaseId) === String(reference?.releaseId)) continue;
+            const option = new Option(`${skill.title || skill.name} · v${skill.version}`, String(skill.releaseId));
+            option.dataset.skillId = skill.name;
+            option.dataset.reference = JSON.stringify({ releaseId: String(skill.releaseId), version: skill.version, digest: skill.digest });
+            select.add(option);
+        }
+    } catch (_) {
+        if (activeAgentScheduleEditorConfig === config && window.Pivot.legacy.currentUser?.id === owner) {
+            const unavailable = new Option('暂时无法加载其他技能', 'unavailable');
+            unavailable.disabled = true;
+            select.add(unavailable);
+        }
+    }
+}
+
+function setAgentScheduleWorkflowVersions() {
+    const select = document.getElementById('agent-schedule-editor-version');
+    const workflowId = document.getElementById('agent-schedule-editor-workflow').value;
+    const config = activeAgentScheduleEditorConfig;
+    const saved = String(config.workflowVersion || config.workflow_version || '');
+    const canKeep = String(config.workflowId || config.workflow_id || '') === workflowId && /^[1-9]\d*$/.test(saved);
+    const options = [new Option('跟随可用发布版', 'published'), new Option('固定当前可用发布版', 'pin')];
+    if (canKeep) options.push(new Option(`保留固定版本 ${saved}`, saved));
+    select.replaceChildren(...options);
+    select.value = canKeep ? saved : 'published';
+}
+
 function openAgentScheduleEditor(scheduleId = '', options = {}) {
     const schedule = agentSchedulesCache.find(item => String(item.id) === String(scheduleId)) || null;
     const draft = options.draft && typeof options.draft === 'object' ? { ...options.draft } : {};
     const config = schedule ? parseAgentScheduleConfig(schedule) : draft;
     const workflowId = config.workflowId || config.workflow_id || options.workflowId || '';
-    const source = workflowId ? 'workflow' : 'free';
+    const source = workflowId || config.runMode === 'dag' ? 'workflow' : 'free';
     const modal = ensureAgentScheduleEditorModal();
     activeAgentScheduleEditorId = schedule ? String(schedule.id) : '';
-    activeAgentScheduleEditorConfig = { ...config };
+    activeAgentScheduleEditorConfig = schedule
+        ? { ...config, goal: schedule.goal, templateId: schedule.template_id }
+        : { ...config };
+    void loadScheduleSkillOptions(activeAgentScheduleEditorConfig);
 
     replaceAgentScheduleOptions(
         document.getElementById('agent-schedule-editor-model'),
@@ -232,13 +312,14 @@ function openAgentScheduleEditor(scheduleId = '', options = {}) {
     document.getElementById('agent-schedule-editor-goal').value = goal;
     document.getElementById('agent-schedule-editor-model').value = String(schedule?.model_id || draft.modelId || draft.model_id || '');
     document.getElementById('agent-schedule-editor-workflow').value = String(workflowId || '');
+    setAgentScheduleWorkflowVersions();
     document.getElementById('agent-schedule-editor-frequency').value = schedule?.frequency || options.frequency || 'daily';
     document.getElementById('agent-schedule-editor-time').value = schedule?.time_of_day || options.timeOfDay || '09:00';
     document.getElementById('agent-schedule-editor-weekday').value = String(schedule?.day_of_week ?? options.dayOfWeek ?? 1);
     setAgentScheduleIntervalControls('agent-schedule-editor', schedule?.interval_minutes ?? options.intervalMinutes ?? 60);
     document.getElementById('agent-schedule-editor-cron').value = schedule?.cron_expression || options.cronExpression || '';
     document.getElementById('agent-schedule-editor-active').checked = schedule?.status !== 'paused';
-    setAgentScheduleEditorStatus();
+    setAgentScheduleEditorStatus(schedule?.last_error || '', schedule?.last_error ? 'error' : '');
     syncAgentScheduleEditorUi();
     if (!modal.contains(document.activeElement)) agentScheduleEditorOpener = document.activeElement;
     setAgentScheduleEditorVisibility(true);
@@ -249,11 +330,24 @@ function agentScheduleEditorPayload() {
     const workflowId = document.getElementById('agent-schedule-editor-workflow')?.value || '';
     const workflow = agentWorkflowsCache.find(item => String(item.id) === String(workflowId));
     const base = { ...activeAgentScheduleEditorConfig };
+    const workflowChanged = source === 'workflow' && String(base.workflowId || base.workflow_id || '') !== String(workflowId);
+    const fromAutonomousTask = source === 'workflow' && !base.workflowId && !base.workflow_id;
+    const executionConfig = fromAutonomousTask ? {} : { ...base };
+    delete executionConfig.sessionId;
+    if (source === 'free') {
+        const selected = document.getElementById('agent-schedule-editor-skill')?.selectedOptions[0];
+        executionConfig.skillId = selected?.dataset.skillId || '';
+        executionConfig.skillReference = JSON.parse(selected?.dataset.reference || 'null');
+        delete executionConfig.skill_id;
+        delete executionConfig.skill_reference;
+        delete executionConfig.skillName;
+        delete executionConfig.skill_name;
+    }
     const payload = {
-        ...base,
+        ...executionConfig,
         name: document.getElementById('agent-schedule-editor-name')?.value.trim() || '',
         goal: source === 'workflow'
-            ? String(base.goal || `执行工作流：${workflow?.name || ''}`).trim()
+            ? String((workflowChanged ? '' : base.goal) || `执行工作流：${workflow?.name || ''}`).trim()
             : document.getElementById('agent-schedule-editor-goal')?.value.trim() || '',
         modelId: source === 'workflow' ? null : (document.getElementById('agent-schedule-editor-model')?.value || ''),
         frequency: document.getElementById('agent-schedule-editor-frequency')?.value || 'daily',
@@ -262,17 +356,17 @@ function agentScheduleEditorPayload() {
         intervalMinutes: agentScheduleIntervalMinutes('agent-schedule-editor'),
         cronExpression: document.getElementById('agent-schedule-editor-cron')?.value.trim() || '',
         status: document.getElementById('agent-schedule-editor-active')?.checked === false ? 'paused' : 'active',
-        maxSteps: base.maxSteps ?? base.max_steps ?? (source === 'workflow' ? 20 : 0),
+        maxSteps: executionConfig.maxSteps ?? executionConfig.max_steps ?? (source === 'workflow' ? 20 : 0),
         runMode: source === 'workflow' ? 'dag' : (['standard', 'deep', 'audit'].includes(base.runMode) ? base.runMode : 'standard'),
-        toolPolicy: base.toolPolicy || base.tool_policy || 'all',
-        toolAllowlist: base.toolAllowlist || base.tool_allowlist || [],
-        approvalPolicy: base.approvalPolicy || base.approval_policy || 'safe_mcp_auto',
-        retryLimit: base.retryLimit ?? base.retry_limit ?? 1,
-        maxTokenBudget: base.maxTokenBudget ?? base.max_token_budget ?? 0,
-        contextConfig: base.contextConfig || base.context_config || { mode: 'auto', notes: '' },
+        toolPolicy: executionConfig.toolPolicy || executionConfig.tool_policy || 'all',
+        toolAllowlist: executionConfig.toolAllowlist || executionConfig.tool_allowlist || [],
+        approvalPolicy: executionConfig.approvalPolicy || executionConfig.approval_policy || 'safe_mcp_auto',
+        retryLimit: executionConfig.retryLimit ?? executionConfig.retry_limit ?? 1,
+        maxTokenBudget: executionConfig.maxTokenBudget ?? executionConfig.max_token_budget ?? 0,
+        contextConfig: executionConfig.contextConfig || executionConfig.context_config || { mode: 'auto', notes: '' },
         workflowId: source === 'workflow' ? workflowId : null,
-        workflowVersion: source === 'workflow' ? 'published' : null,
-        dagInputs: source === 'workflow' ? (base.dagInputs || base.dag_inputs || {}) : {}
+        workflowVersion: source === 'workflow' ? document.getElementById('agent-schedule-editor-version')?.value : null,
+        dagInputs: source === 'workflow' && !workflowChanged ? (base.dagInputs || base.dag_inputs || {}) : {}
     };
     return { payload, source, workflow };
 }
@@ -290,15 +384,15 @@ async function saveAgentScheduleEditor() {
     submit?.setAttribute('disabled', 'disabled');
     setAgentScheduleEditorStatus('正在校验...', 'running');
     try {
-        const preflight = await preflightAgentPayload(payload);
-        if (preflight.status === 'blocked') throw new Error('计划预检未通过，请检查任务或工作流配置');
+        const preflight = await preflightAgentPayload({ ...payload, schedule: true });
+        if (preflight.status === 'blocked') throw new Error(preflight.blockers?.[0] || '计划预检未通过，请检查任务或工作流配置');
         const url = activeAgentScheduleEditorId
             ? `${API_BASE}/agents/schedules/${encodeURIComponent(activeAgentScheduleEditorId)}`
             : `${API_BASE}/agents/schedules`;
         const res = await apiFetch(url, {
             method: activeAgentScheduleEditorId ? 'PUT' : 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(payload)
+            body: JSON.stringify({ ...payload, workflowExpectedVersionId: preflight.summary?.workflowVersionId })
         });
         const data = await res.json().catch(() => ({}));
         if (!res.ok) throw new Error(data.error || '计划保存失败');
@@ -377,7 +471,7 @@ async function toggleAgentSchedule(scheduleId) {
     const res = await apiFetch(`${API_BASE}/agents/schedules/${encodeURIComponent(scheduleId)}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
+        body: JSON.stringify(status === 'paused' ? { status } : {
             ...config,
             name: schedule.name,
             goal: schedule.goal,

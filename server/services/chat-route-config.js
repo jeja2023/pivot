@@ -34,6 +34,12 @@ function getChatIntentConfig(overrides = {}) {
     };
 }
 
+function getChatExecutionPolicy(runtime = require('./runtime-settings').getChatAgentRuntimeConfig(), route = getChatAutoRouteConfig()) {
+    const agentExecutionEnabled = runtime.agentExecutionEnabled === true;
+    const autoExecutionEnabled = route.enabled && !route.shadowMode && runtime.autoExecutionEnabled === true;
+    return { agentExecutionEnabled, autoExecutionEnabled, chatGenericAgentEnabled: agentExecutionEnabled && autoExecutionEnabled };
+}
+
 function chatIntentApplies(config, userId, sessionId) {
     if (config.mode !== 'active') return false;
     const key = `${userId}:${sessionId}`;
@@ -41,4 +47,4 @@ function chatIntentApplies(config, userId, sessionId) {
     return bucket < config.rolloutPercent;
 }
 
-module.exports = { getChatAutoRouteConfig, getChatIntentConfig, chatIntentApplies };
+module.exports = { getChatAutoRouteConfig, getChatExecutionPolicy, getChatIntentConfig, chatIntentApplies };

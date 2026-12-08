@@ -3,6 +3,7 @@
 // Agent 运行载荷组装与变更操作。
 /* eslint-disable no-undef */
 const agentRunActionLocks = new Set();
+let pendingAgentRunSubmission = null;
 
 function createAgentIdempotencyKey() {
     return globalThis.crypto?.randomUUID?.()
@@ -120,31 +121,46 @@ window.Pivot.legacy.createAgentRun = async function() {
         if (runBtn.disabled) return;
         runBtn.disabled = true;
     }
+    const owner = window.Pivot.legacy.currentUser?.id;
+    const body = JSON.stringify(payload);
+    let run;
     try {
-        const preflight = await preflightAgentPayload(payload);
-        if (preflight?.status === 'blocked') {
-            const blockerMsg = preflight.blockers?.length ? `任务预检未通过：${preflight.blockers[0]}` : '任务预检未通过，请先处理阻断项';
-            return showToast(blockerMsg, 'error');
+        if (pendingAgentRunSubmission?.owner !== owner || pendingAgentRunSubmission?.body !== body) {
+            const preflight = await preflightAgentPayload(payload);
+            if (preflight?.status === 'blocked') {
+                const blockerMsg = preflight.blockers?.length ? `任务预检未通过：${preflight.blockers[0]}` : '任务预检未通过，请先处理阻断项';
+                return showToast(blockerMsg, 'error');
+            }
+            if (owner !== window.Pivot.legacy.currentUser?.id) return;
+            pendingAgentRunSubmission = { owner, body, key: createAgentIdempotencyKey() };
         }
         const res = await apiFetch(`${API_BASE}/agents/runs`, {
             method: 'POST',
             headers: {
                 'Content-Type': 'application/json',
-                'Idempotency-Key': createAgentIdempotencyKey()
+                'Idempotency-Key': pendingAgentRunSubmission.key
             },
-            body: JSON.stringify(payload)
+            body
         });
         const data = await res.json();
-        if (!res.ok) return showToast(data.error || '任务创建失败', 'error');
+        if (owner !== window.Pivot.legacy.currentUser?.id) return;
+        if (!res.ok) {
+            if (data.code === 'AGENT_RUN_IDEMPOTENCY_CONFLICT') pendingAgentRunSubmission = null;
+            return showToast(data.error || '任务创建失败', 'error');
+        }
+        if (!data.run?.id) throw new Error('暂未确认任务是否入队。再次提交会沿用本次提交标识。');
+        pendingAgentRunSubmission = null;
+        run = data.run;
         showToast('自主任务已入队', 'success');
         document.getElementById('agent-goal-input').value = '';
         const titleInput = document.getElementById('agent-title-input');
         if (titleInput) titleInput.value = '';
-        await Promise.all([loadAgentRuns(1), loadAgentNotifications()]);
         window.Pivot.legacy.setTaskComposerOpen?.(false);
-        await window.Pivot.legacy.openAgentRun(data.run.id);
+        await Promise.all([loadAgentRuns(1), loadAgentNotifications(), window.Pivot.legacy.openAgentRun(run.id)]);
     } catch (e) {
-        showToast(e.message || '任务创建失败', 'error');
+        if (owner === window.Pivot.legacy.currentUser?.id) {
+            showToast(run ? '任务已入队，运行记录暂未刷新。' : (e.message || '任务创建失败'), 'error');
+        }
     } finally {
         if (runBtn) runBtn.disabled = false;
     }
@@ -331,9 +347,18 @@ async function createScheduleFromAgentRun(runId, runData = null) {
         toolAllowlist: run.tool_allowlist,
         approvalPolicy: run.approval_policy,
         contextConfig: run.context_config,
-        dagSpec: meta.dagSpec || meta.dag || null,
+        maxSteps: run.max_steps,
+        maxTokenBudget: run.max_token_budget,
+        retryLimit: run.retry_limit,
+        templateId: run.template_id,
+        modelRouter: run.model_router,
+        networkPolicy: run.network_policy,
+        skillId: meta.skillName || meta.skillId,
+        skillReference: meta.skillReleaseId && meta.skillVersion
+            ? { releaseId: String(meta.skillReleaseId), version: meta.skillVersion, digest: meta.skillDigest } : null,
         workflowId: meta.workflowId || null,
-        workflowVersion: meta.workflowVersion || null
+        workflowVersion: ['published', 'published_pinned'].includes(meta.workflowVersionMode) ? meta.workflowVersion : null,
+        dagInputs: meta.dagInputs || {}
     };
 
     window.Pivot.moduleApi('agent.schedules')?.openEditor?.('', {

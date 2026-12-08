@@ -11,12 +11,14 @@ const {
     resolveAgentWorkflowVersion
 } = require('../agent-workflows');
 const { getRunForUser } = require('../agent-runs');
+const { getRunByDedupeKey } = require('../../repositories/agent-runs');
 const {
     assertAgentWorkflowDependencies,
     resolveAgentWorkflowDependencyBindings
 } = require('../agent-workflow-dependencies');
 const {
     MAX_CHAT_AGENT_GOAL_LENGTH,
+    parseJsonObject,
     normalizeMaxSteps,
     resolveMaxSteps,
     normalizePriority,
@@ -49,7 +51,7 @@ const SKILL_METADATA_KEYS = Object.freeze([
     'matchedSkillReference',
     'skillConstraints', 'skillPermissions', 'skillCapabilities', 'skillTools',
     'skillContextPresent', 'skillLegacyUnrestricted', 'skillLegacyUnrestrictedUntil',
-    'skillResourceEvidence', 'skillReleaseId', 'skillVersionId', 'skillVersion', 'skillInstructions', 'skillTitle', 'learnedSkillAuto',
+    'skillResourceEvidence', 'skillReleaseId', 'skillVersionId', 'skillVersion', 'skillDigest', 'skillInstructions', 'skillTitle', 'learnedSkillAuto',
     'skillMatchReason', 'skillMatchScore', 'skillMatchTerms'
 ]);
 const { normalizeModelTaskBudget } = require('../agent-token-policy');
@@ -65,6 +67,16 @@ const { getAgentFeedbackSignals } = require('../agent-feedback');
 const { resolveAgentContextPack } = require('../agent-context-packs');
 const { normalizeTaskContract } = require('../agent-verification');
 const { createTaskWorkingState } = require('../agent-working-state');
+
+function assertSameRunRequest(existing, requestDigest) {
+    const previousDigest = parseJsonObject(existing.metadata)?.manualRequestDigest;
+    if (requestDigest && previousDigest && previousDigest !== requestDigest) {
+        throw Object.assign(new Error('此提交标识已用于另一份任务配置，请重新提交。'), { status: 409, code: 'AGENT_RUN_IDEMPOTENCY_CONFLICT' });
+    }
+    if (requestDigest && existing.deleted_at) {
+        throw Object.assign(new Error('此提交对应的任务已删除。'), { status: 410, code: 'AGENT_RUN_IDEMPOTENCY_DELETED' });
+    }
+}
 
 function createAgentRunFactory(deps = {}) {
     const {
@@ -105,6 +117,8 @@ function createAgentRunFactory(deps = {}) {
         workflowVersion = null,
         modelRouter = 'fixed',
         dedupeKey = null,
+        requestDigest = null,
+        commitScheduledOccurrence = null,
         skillId = null,
         skillName = null,
         skillReference: selectedSkillReference = null,
@@ -142,14 +156,20 @@ function createAgentRunFactory(deps = {}) {
             }
         }
         const normalizedDedupeKey = dedupeKey ? String(dedupeKey).trim().slice(0, 240) : null;
-        if (normalizedDedupeKey) {
-            const existing = await queryOne('SELECT * FROM agent_runs WHERE user_id = ? AND dedupe_key = ? AND deleted_at IS NULL', [user.id, normalizedDedupeKey]);
-            if (existing) return existing;
+        const dedupeOptions = { includeDeleted: Boolean(requestDigest) };
+        if (normalizedDedupeKey && !commitScheduledOccurrence) {
+            const existing = await getRunByDedupeKey(user.id, normalizedDedupeKey, dedupeOptions);
+            if (existing) {
+                assertSameRunRequest(existing, requestDigest);
+                return existing;
+            }
         }
         const normalizedToolPolicy = normalizeToolPolicy(toolPolicy);
         const normalizedRunMode = normalizeRunMode(runMode);
         const normalizedRouter = normalizeRouterStrategy(modelRouter);
         const runMetadata = metadata && typeof metadata === 'object' ? { ...metadata } : {};
+        delete runMetadata.manualRequestDigest;
+        if (requestDigest) runMetadata.manualRequestDigest = requestDigest;
         // 新运行不继承或接受调用方自报的审批。审批只能由参数绑定的服务端决定写入。
         for (const key of ['approvalGrants', 'approvedTools', 'approvedApprovalKeys', 'pendingApproval', 'revokedApproval']) delete runMetadata[key];
         if (runMetadata.resumeContext) {
@@ -205,6 +225,7 @@ function createAgentRunFactory(deps = {}) {
             runMetadata.skillId = skillContext.skillId;
             runMetadata.skillName = skillContext.skillName;
             runMetadata.skillVersion = skillContext.skillVersion;
+            runMetadata.skillDigest = skillContext.skillDigest;
             runMetadata.skillPermissions = skillContext.skillPermissions;
             runMetadata.skillCapabilities = skillContext.skillCapabilities;
             runMetadata.skillTools = skillContext.skillTools;
@@ -243,14 +264,18 @@ function createAgentRunFactory(deps = {}) {
         if (normalizedRunMode === 'dag') {
             const requestedWorkflowId = workflowId || runMetadata.workflowId || runMetadata.workflow_id || null;
             const requestedWorkflowVersion = workflowVersion || runMetadata.workflowVersion || runMetadata.workflow_version || null;
+            if (normalizedScheduleId !== null && (!requestedWorkflowId || !requestedWorkflowVersion)) {
+                throw Object.assign(new Error('请为计划重新选择已发布的工作流。'), { status: 409, code: 'SCHEDULE_WORKFLOW_RELEASE_REQUIRED' });
+            }
             if (requestedWorkflowId && requestedWorkflowVersion) {
-                const sourceWorkflow = await resolveAgentWorkflowVersion(requestedWorkflowId, user, requestedWorkflowVersion || 'current');
+                const sourceWorkflow = await resolveAgentWorkflowVersion(requestedWorkflowId, user, requestedWorkflowVersion, { publishedOnly: normalizedScheduleId !== null });
                 if (sourceWorkflow && runMetadata.workflowExpectedVersionId && Number(sourceWorkflow.version_id) !== Number(runMetadata.workflowExpectedVersionId)) {
                     throw Object.assign(new Error('发布版本已变化，请重新载入参数并预检。'), { status: 409, code: 'WORKFLOW_RUN_VERSION_CHANGED' });
                 }
                 if (!sourceWorkflow) {
                     const err = new Error('工作流版本不可用。');
                     err.status = 404;
+                    if (normalizedScheduleId !== null) err.code = 'SCHEDULE_WORKFLOW_RELEASE_REQUIRED';
                     throw err;
                 }
                 const resolvedWorkflow = await resolveAgentWorkflowDependencyBindings(sourceWorkflow, user);
@@ -277,8 +302,12 @@ function createAgentRunFactory(deps = {}) {
         const admitted = await transaction(async trx => {
             if (normalizedDedupeKey) {
                 await trx.queryOne('SELECT pg_advisory_xact_lock(hashtextextended(?, 0))', ['agent-admission:' + user.id + ':' + normalizedDedupeKey]);
-                const existing = await trx.queryOne('SELECT * FROM agent_runs WHERE user_id = ? AND dedupe_key = ? AND deleted_at IS NULL', [user.id, normalizedDedupeKey]);
-                if (existing) return existing;
+                const existing = await getRunByDedupeKey(user.id, normalizedDedupeKey, dedupeOptions, trx);
+                if (existing) {
+                    assertSameRunRequest(existing, requestDigest);
+                    await commitScheduledOccurrence?.(trx, existing.id);
+                    return existing;
+                }
             }
             if (parentRunId) {
                 const inherited = await reserveChildRunResources({
@@ -385,6 +414,7 @@ function createAgentRunFactory(deps = {}) {
                     await upsertDagNode(runId, node, { status: 'pending' }, trx);
                 }
             }
+            await commitScheduledOccurrence?.(trx, runId);
             return null;
         });
         if (admitted) return admitted;

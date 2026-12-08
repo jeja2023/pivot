@@ -118,6 +118,26 @@ async function getWorkflowVersionContext(workflowId) {
     return row || null;
 }
 
+function listRunnableWorkflowReleases({ workflowId, userId, tenantId, ownerId, includeOwnerPublications }) {
+    return query(`
+        SELECT id, workflow_version_id, rollout_percent, target_user_ids, target_units, status, published_by,
+               previous_release_id, tool_dependency_stale, tool_dependency_stale_reason
+        FROM agent_workflow_releases
+        WHERE workflow_id = ? AND status = 'published'
+          AND ((rollout_scope = 'personal' AND published_by = ?)
+            OR (rollout_scope IN ('team', 'organization') AND tenant_id = ?)
+            OR (?::boolean AND rollout_scope = 'personal' AND tenant_id IS NULL AND published_by = ?))
+        ORDER BY published_at DESC, id DESC
+    `, [workflowId, userId, tenantId, includeOwnerPublications, ownerId]);
+}
+
+function getWorkflowReleaseProjection(workflowId, versionId) {
+    return queryOne(`
+        SELECT status, rollout_scope, tenant_id, published_by, tool_dependency_stale
+        FROM agent_workflow_releases WHERE workflow_id = ? AND workflow_version_id = ?
+    `, [workflowId, versionId]);
+}
+
 async function getWorkflowVersionById(workflowId, versionId) {
     const normalizedWorkflowId = normalizeWorkflowId(workflowId);
     const normalizedVersionId = Number.parseInt(versionId, 10);
@@ -194,6 +214,8 @@ module.exports = {
     listWorkflowsForUser,
     listPublishedOwnedWorkflowSummaries,
     getWorkflowVersionContext,
+    listRunnableWorkflowReleases,
+    getWorkflowReleaseProjection,
     getWorkflowVersionById,
     getWorkflowVersionByNumber,
     listWorkflowVersions,

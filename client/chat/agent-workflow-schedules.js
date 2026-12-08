@@ -17,8 +17,7 @@ function parseAgentWorkflowScheduleConfig(schedule) {
 
 function agentWorkflowScheduleMatches(schedule, workflowId) {
     const config = parseAgentWorkflowScheduleConfig(schedule);
-    return String(config.workflowId || config.workflow_id || '') === String(workflowId || '')
-        && String(config.workflowVersion || config.workflow_version || '') === 'published';
+    return String(config.workflowId || config.workflow_id || '') === String(workflowId || '');
 }
 
 function agentWorkflowScheduleFrequencyText(schedule) {
@@ -100,6 +99,13 @@ function ensureAgentWorkflowScheduleModal() {
                         <span>Cron 表达式</span>
                         <input id="agent-workflow-schedule-cron" class="form-input" maxlength="120" placeholder="例如 */30 * * * *">
                     </label>
+                    <label class="agent-workflow-create-field">
+                        <span>发布版本</span>
+                        <select id="agent-workflow-schedule-version" class="form-input">
+                            <option value="published">跟随可用发布版</option>
+                            <option value="pin">固定当前可用发布版</option>
+                        </select>
+                    </label>
                     <div class="agent-workflow-schedule-form-meta">
                         <span id="agent-workflow-schedule-input-summary">使用发布版运行</span>
                         <strong id="agent-workflow-schedule-form-status" aria-live="polite"></strong>
@@ -166,6 +172,8 @@ function renderAgentWorkflowSchedules() {
     }
     PivotSafeHtml.setHtml(list, agentWorkflowSchedulesCache.map(schedule => {
         const config = parseAgentWorkflowScheduleConfig(schedule);
+        const version = String(config.workflowVersion || config.workflow_version || 'published');
+        const versionLabel = version === 'published' ? '跟随发布版' : (/^[1-9]\d*$/.test(version) ? `固定发布版本 ${version}` : '须重新选择发布版');
         const inputCount = Object.keys(config.dagInputs || config.dag_inputs || {}).length;
         const paused = schedule.status === 'paused';
         return `
@@ -173,7 +181,8 @@ function renderAgentWorkflowSchedules() {
                 <div class="agent-workflow-schedule-item-main">
                     <strong>${agentEscape(schedule.name || '未命名计划')}</strong>
                     <span>${agentEscape(agentWorkflowScheduleFrequencyText(schedule))} · ${paused ? '已暂停' : `下次 ${schedule.next_run_at || '-'}`}</span>
-                    <small>发布版 · ${inputCount ? `${inputCount} 个输入变量` : '无额外输入'}${schedule.last_run_at ? ` · 上次 ${schedule.last_run_at}` : ''}</small>
+                    <small>${versionLabel} · ${inputCount ? `${inputCount} 个输入变量` : '无额外输入'}${schedule.last_run_at ? ` · 上次 ${schedule.last_run_at}` : ''}</small>
+                    ${schedule.last_error ? `<small>${agentEscape(schedule.last_error)}</small>` : ''}
                 </div>
                 <div class="agent-workflow-schedule-item-actions">
                     <button class="btn-secondary" type="button" data-agent-workflow-schedule-run="${agentEscapeAttr(schedule.id)}">立即运行</button>
@@ -226,6 +235,7 @@ async function openAgentWorkflowSchedules() {
     setAgentScheduleIntervalControls('agent-workflow-schedule', 60);
     const frequency = document.getElementById('agent-workflow-schedule-frequency');
     if (frequency) frequency.value = 'daily';
+    document.getElementById('agent-workflow-schedule-version').value = 'published';
     const cron = document.getElementById('agent-workflow-schedule-cron');
     if (cron) cron.value = '';
     if (inputSummary) inputSummary.textContent = Object.keys(inputs).length
@@ -258,9 +268,10 @@ async function createAgentWorkflowSchedule() {
     submit?.setAttribute('disabled', 'disabled');
     setAgentWorkflowScheduleFormStatus('正在检查发布版...', 'running');
     try {
-        const preflight = await preflightAgentPayload(payload);
+        const workflowVersion = document.getElementById('agent-workflow-schedule-version')?.value || 'published';
+        const preflight = await preflightAgentPayload({ ...payload, workflowVersion, schedule: true });
         if (preflight.status === 'blocked') {
-            setAgentWorkflowScheduleFormStatus('发布版预检未通过，请先处理阻断项', 'error');
+            setAgentWorkflowScheduleFormStatus(preflight.blockers?.[0] || '发布版预检未通过，请先处理阻断项', 'error');
             return;
         }
         const res = await apiFetch(`${API_BASE}/agents/schedules`, {
@@ -274,7 +285,8 @@ async function createAgentWorkflowSchedule() {
                 dayOfWeek: document.getElementById('agent-workflow-schedule-weekday')?.value || 1,
                 intervalMinutes,
                 cronExpression: document.getElementById('agent-workflow-schedule-cron')?.value.trim() || '',
-                workflowVersion: 'published'
+                workflowVersion,
+                workflowExpectedVersionId: preflight.summary?.workflowVersionId
             })
         });
         const data = await res.json().catch(() => ({}));
@@ -291,6 +303,7 @@ async function createAgentWorkflowSchedule() {
 }
 
 function agentWorkflowScheduleUpdatePayload(schedule, status) {
+    if (status === 'paused') return { status };
     const config = parseAgentWorkflowScheduleConfig(schedule);
     return {
         name: schedule.name,
@@ -303,8 +316,7 @@ function agentWorkflowScheduleUpdatePayload(schedule, status) {
         intervalMinutes: schedule.interval_minutes,
         cronExpression: schedule.cron_expression,
         status,
-        ...config,
-        workflowVersion: 'published'
+        ...config
     };
 }
 

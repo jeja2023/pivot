@@ -67,7 +67,7 @@ const conversationTurns = require('../../repositories/chat-conversation-turns');
 const { decideAutomaticChatExecution, handleAutomaticTaskControl, applyAutomaticExecutionDecision } = require('../../services/chat-auto-execution-handler');
 const { MAX_CHAT_AGENT_GOAL_LENGTH } = require('../../services/agent-validators');
 const { detectChatTaskControl } = require('../../services/chat-auto-execution');
-const { getChatAutoRouteConfig } = require('../../services/chat-route-config');
+const { getChatAutoRouteConfig, getChatExecutionPolicy } = require('../../services/chat-route-config');
 const sessionsRepository = require('../../repositories/sessions');
 const {
     assertActiveAgentVoiceSession
@@ -105,18 +105,15 @@ function createChatRouter({
         if (agentExecutionEnabled !== undefined && agentExecutionEnabled !== null) return agentExecutionEnabled === true;
         return typeof autoAgent === 'function' ? autoAgent() === true : autoAgent === true;
     };
-    const readAutoExecutionEnabled = (routeConfig = getChatAutoRouteConfig()) => {
-        if (!routeConfig.enabled || routeConfig.shadowMode) return false;
-        if (typeof autoExecutionEnabled === 'function') return autoExecutionEnabled() === true;
-        if (autoExecutionEnabled !== undefined && autoExecutionEnabled !== null) return autoExecutionEnabled === true;
-        return getChatAutoRouteConfig().autoExecutionEnabled === true;
-    };
+    const readChatExecutionPolicy = routeConfig => getChatExecutionPolicy({
+        agentExecutionEnabled: readAgentExecutionEnabled(),
+        autoExecutionEnabled: typeof autoExecutionEnabled === 'function' ? autoExecutionEnabled() : (autoExecutionEnabled ?? routeConfig.autoExecutionEnabled)
+    }, routeConfig);
 
     registerChatAuxiliaryRoutes(router, {
         authMiddleware,
         logAction,
-        readAgentExecutionEnabled,
-        readAutoExecutionEnabled
+        readChatExecutionPolicy
     });
 
     router.post('/chat', authMiddleware, chatLimiter, asyncHandler(async (req, res) => {
@@ -142,9 +139,12 @@ function createChatRouter({
             chatMode = 'normal';
             chatState.chatMode = 'normal';
         }
-        const agentExecutionAllowed = readAgentExecutionEnabled();
         const routeConfig = getChatAutoRouteConfig();
-        const autoExecutionAllowed = readAutoExecutionEnabled(routeConfig);
+        const {
+            agentExecutionEnabled: agentExecutionAllowed,
+            autoExecutionEnabled: autoExecutionAllowed,
+            chatGenericAgentEnabled
+        } = readChatExecutionPolicy(routeConfig);
         let regenerationMessages = null;
         let regenerationUserMessageId = null;
         let userMessagePersisted = false;
@@ -254,7 +254,7 @@ function createChatRouter({
 
         sse.writeComment('stream-ready');
 
-        if (chatMode === 'agent' && (!agentExecutionAllowed || !autoExecutionAllowed)) {
+        if (chatMode === 'agent' && !chatGenericAgentEnabled) {
             writeSse(JSON.stringify({
                 error: '聊天内通用任务入口已收口，请直接发送普通问答，或通过「＋ → 打开应用」与「自动化」工作台处理。',
                 code: 'AGENT_EXECUTION_DISABLED',
@@ -279,7 +279,7 @@ function createChatRouter({
 
         // --- 业务逻辑检查 ---
         const hasVideo = hasChatVideoAttachment(modelContent);
-        const taskControl = !hasVideo && !regenerate && !ephemeralVoice && chatMode !== 'agent' ? detectChatTaskControl(modelContent) : null;
+        const taskControl = !regenerate && !ephemeralVoice && chatMode !== 'agent' ? detectChatTaskControl(modelContent) : null;
         const preflight = await validateChatPreflight({
             state: chatState,
             taskControl: Boolean(taskControl),
@@ -297,7 +297,7 @@ function createChatRouter({
         }
         const { modelCfg } = preflight;
         let chatVideo = null;
-        if (hasVideo) {
+        if (hasVideo && !taskControl) {
             if (ephemeralVoice || chatMode !== 'normal') {
                 writeSse(JSON.stringify({ error: '视频附件请在普通对话中发送。', code: 'CHAT_VIDEO_MODE_UNSUPPORTED' }));
                 return res.end();

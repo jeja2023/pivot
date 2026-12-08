@@ -6,21 +6,18 @@ const { controlVoiceSessionAgentRun } = require('./voice-task-control');
 const { getExecutionMetrics } = require('../../repositories/chat-conversation-turns');
 const { isSuperAdmin } = require('../../permissions');
 const { updateLastAssistantStats } = require('../../services/chat-messages');
-const { getChatAutoRouteConfig } = require('../../services/chat-route-config');
+const { getChatAutoRouteConfig, getChatExecutionPolicy } = require('../../services/chat-route-config');
 
 function registerChatAuxiliaryRoutes(router, {
     authMiddleware,
     logAction,
-    readAgentExecutionEnabled = () => false,
-    readAutoExecutionEnabled = () => false
+    readChatExecutionPolicy = () => getChatExecutionPolicy()
 }) {
     require('./voice-recognition').registerVoiceRecognitionRoutes(router, { authMiddleware });
 
     router.get('/chat/capabilities', authMiddleware, asyncHandler(async (_req, res) => {
-        const enabled = typeof readAgentExecutionEnabled === 'function' ? readAgentExecutionEnabled() : false;
-        const autoExecution = typeof readAutoExecutionEnabled === 'function' ? readAutoExecutionEnabled() : false;
-        const chatGenericAgentEnabled = enabled && autoExecution;
         const autoRoute = getChatAutoRouteConfig();
+        const { agentExecutionEnabled, autoExecutionEnabled, chatGenericAgentEnabled } = readChatExecutionPolicy(autoRoute);
         let applications = { presentations: true, mindmaps: true, 'official-writing': true, ocr: true, 'pdf-tools': true };
         try {
             const apps = await require('../../services/app-availability').getAppAvailability();
@@ -37,14 +34,14 @@ function registerChatAuxiliaryRoutes(router, {
             success: true,
             defaultMode: 'normal',
             modes: chatGenericAgentEnabled ? ['normal', 'agent'] : ['normal'],
-            agentExecutionEnabled: enabled,
+            agentExecutionEnabled,
             chatGenericAgentEnabled,
             applications,
             autoRoute: {
                 enabled: autoRoute.enabled,
                 rag: autoRoute.autoRagEnabled,
                 toolDiscovery: autoRoute.autoToolDiscoveryEnabled,
-                execution: autoExecution,
+                execution: autoExecutionEnabled,
                 shadow: autoRoute.shadowMode
             }
         });
@@ -67,8 +64,11 @@ function registerChatAuxiliaryRoutes(router, {
         res.json({ success: true });
     }));
     router.get('/chat/execution-metrics', authMiddleware, asyncHandler(async (req, res) => {
-        const rows = await getExecutionMetrics(req.user.id, { admin: req.query.scope === 'organization' && isSuperAdmin(req.user), days: req.query.days });
-        res.json({ success: true, metrics: rows, verification: '独立核验与用户纠正分别统计，自动启动或沉默不作为成功。' });
+        const admin = req.query.scope === 'organization' && isSuperAdmin(req.user);
+        const scope = admin ? 'organization' : 'self';
+        const days = Math.max(1, Math.min(Math.trunc(Number(req.query.days) || 30), 90));
+        const rows = await getExecutionMetrics(req.user.id, { admin, days });
+        res.json({ success: true, scope, days, metrics: rows, verification: '独立核验与用户纠正分别统计，自动启动或沉默不作为成功。' });
     }));
     router.get('/chat/voice-sessions', authMiddleware, asyncHandler(async (req, res) => {
         res.json({ success: true, sessions: await listAgentVoiceSessions(req.user, { limit: req.query.limit }) });

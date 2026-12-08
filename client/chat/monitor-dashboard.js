@@ -202,12 +202,18 @@
         executionController = controller;
         const element = document.getElementById('monitor-chat-execution');
         if (!element) return;
+        const scopeBadge = document.getElementById('monitor-chat-execution-scope');
+        scopeBadge?.classList.add('hidden');
         element.textContent = '正在加载对话执行统计…';
         try {
             const response = await apiFetch(`${API_BASE}/chat/execution-metrics?scope=organization`, { signal: controller.signal, timeoutMs: 30000 });
             if (!response.ok) throw new Error('执行统计暂时不可用');
             const body = await response.json();
             if (controller.signal.aborted) return;
+            if (scopeBadge && ['organization', 'self'].includes(body.scope) && Number.isInteger(body.days)) {
+                scopeBadge.textContent = `${body.scope === 'organization' ? '全局' : '本人'} · 最近 ${body.days} 天`;
+                scopeBadge.classList.remove('hidden');
+            }
             const metrics = Array.isArray(body.metrics) ? body.metrics : [];
             const sum = key => metrics.reduce((total, item) => total + Number(item[key] || 0), 0);
             const tasks = metrics.filter(row => ['agent_run', 'continue_run'].includes(row.action)).reduce((total, row) => total + Number(row.count || 0), 0);

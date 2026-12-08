@@ -263,12 +263,16 @@ async function resolveAgentWorkflowVersion(workflowId, user, version = 'current'
     if (!assertWorkflowAccess(workflow, user, false) && !tenantOverride) return null;
     const isOwner = Number(workflow.user_id) === Number(user.id);
     let requested = String(version || 'current').trim().toLowerCase();
+    const pinnedPublished = options.publishedOnly === true && /^[1-9]\d*$/.test(requested) && Number.isSafeInteger(Number(requested));
+    if (options.publishedOnly === true && requested !== 'published' && !pinnedPublished) {
+        throw Object.assign(new Error('计划任务只允许使用已发布的工作流版本。'), { status: 409, code: 'SCHEDULE_WORKFLOW_RELEASE_REQUIRED' });
+    }
     // 共享使用者只能运行发布版：默认的 current 自动落到 published，
     // 显式指定历史版本则拒绝，草稿和版本历史仍归创建人掌握
     if (!isOwner) {
         if (requested === 'current' || !requested) {
             requested = 'published';
-        } else if (requested !== 'published' && options.allowPinnedVersion !== true) {
+        } else if (requested !== 'published' && !pinnedPublished && options.allowPinnedVersion !== true) {
             const err = new Error('共享工作流只能运行已发布版本。');
             err.status = 403;
             throw err;
@@ -277,37 +281,54 @@ async function resolveAgentWorkflowVersion(workflowId, user, version = 'current'
     let versionRow = null;
     let mode = requested || 'current';
     let resolvedRelease = null;
-    if (requested === 'published') {
+    if (requested === 'published' || pinnedPublished) {
         if (!workflow.published_version_id) {
             const err = new Error('工作流尚未发布，不能以发布版运行。');
             err.status = 400;
+            if (options.publishedOnly === true) err.code = 'SCHEDULE_WORKFLOW_RELEASE_REQUIRED';
             throw err;
         }
         const tenantId = user.tenant_id || await getPrimaryTenantId(user.id);
-        const releaseRows = await query(`SELECT id, workflow_version_id, rollout_percent, target_user_ids, target_units, status, published_by, previous_release_id, tool_dependency_stale, tool_dependency_stale_reason FROM agent_workflow_releases WHERE workflow_id = ? AND status = 'published' AND ((rollout_scope = 'personal' AND published_by = ?) OR (rollout_scope IN ('team', 'organization') AND tenant_id = ?)) ORDER BY published_at DESC`, [workflow.id, user.id, tenantId]);
+        const releaseRows = await workflowRepository.listRunnableWorkflowReleases({
+            workflowId: workflow.id, userId: user.id, tenantId, ownerId: workflow.user_id, includeOwnerPublications: pinnedPublished
+        });
         // 灰度分桶复用 agent-skill-rollout 的实现（每候选独立分桶 + 租户级 HMAC），
         // 避免同一套灰度语义在技能与工作流两处各写一份（落地方案 v1.2 §6.3）。
         const { computeRolloutBucket } = require('./agent-skill-rollout');
         const userId = Number(user?.id || 0);
         const userUnit = String(user?.unit || '').trim();
-        const selectedRelease = releaseRows.find(release => {
+        const isReleaseAvailable = release => {
             if (isOwner && Number(release.published_by) === userId) return true;
             const ids = parseJsonObject(release.target_user_ids) || [];
             const units = parseJsonObject(release.target_units) || [];
             const bucket = computeRolloutBucket({ tenantId, releaseId: release.id, userId });
             return (!ids.length || ids.includes(userId)) && (!units.length || units.includes(userUnit)) && bucket < Number(release.rollout_percent || 100);
-        });
+        };
+        const pinnedVersion = pinnedPublished
+            ? await workflowRepository.getWorkflowVersionByNumber(workflow.id, Number(requested)) : null;
+        const pinnedVersionId = pinnedVersion?.id;
+        const selectedRelease = releaseRows.find(release => isReleaseAvailable(release)
+            && (!pinnedPublished || Number(release.workflow_version_id) === Number(pinnedVersionId)));
         const fallbackRelease = releaseRows.find(release => release.id !== selectedRelease?.id && Number(release.rollout_percent || 0) >= 100);
         // 兼容早期已写入 published_version_id、但尚未建立 release 投影记录的历史工作流。
-        const legacyPublishedVersionId = releaseRows.length === 0 ? workflow.published_version_id : null;
-        const fallbackVersionId = selectedRelease?.workflow_version_id || fallbackRelease?.workflow_version_id || legacyPublishedVersionId;
+        let legacyPublishedVersionId = releaseRows.length === 0 ? workflow.published_version_id : null;
+        if (legacyPublishedVersionId && options.publishedOnly === true) {
+            const projection = await workflowRepository.getWorkflowReleaseProjection(workflow.id, legacyPublishedVersionId);
+            // 普通发布会留下个人发布投影，共享访问仍以工作流 ACL 为准。
+            if (projection && !(projection.status === 'published' && projection.rollout_scope === 'personal'
+                && projection.tenant_id == null && Number(projection.published_by) === Number(workflow.user_id)
+                && !projection.tool_dependency_stale)) legacyPublishedVersionId = null;
+        }
+        const fallbackVersionId = pinnedPublished
+            ? selectedRelease?.workflow_version_id || (Number(pinnedVersionId) === Number(legacyPublishedVersionId) ? legacyPublishedVersionId : null)
+            : selectedRelease?.workflow_version_id || fallbackRelease?.workflow_version_id || legacyPublishedVersionId;
         if (!fallbackVersionId) {
-            const error = new Error('当前账号尚未进入该工作流灰度范围，且没有可用的稳定版本。');
+            const error = new Error(pinnedPublished ? '固定的工作流版本尚未发布、已撤回或当前账号无权使用。' : '当前账号尚未进入该工作流灰度范围，且没有可用的稳定版本。');
             error.status = 409;
-            error.code = 'WORKFLOW_ROLLOUT_NOT_ASSIGNED';
+            error.code = pinnedPublished ? 'SCHEDULE_WORKFLOW_RELEASE_REQUIRED' : 'WORKFLOW_ROLLOUT_NOT_ASSIGNED';
             throw error;
         }
-        const effectiveRelease = selectedRelease || fallbackRelease || null;
+        const effectiveRelease = selectedRelease || (!pinnedPublished && fallbackRelease) || null;
         if (effectiveRelease?.tool_dependency_stale === true && options.allowStaleToolRelease !== true) {
             const error = new Error(effectiveRelease.tool_dependency_stale_reason || '工作流依赖的工具目录版本已变化，请所有者重新确认并发布工作流。');
             error.status = 409;
@@ -316,6 +337,7 @@ async function resolveAgentWorkflowVersion(workflowId, user, version = 'current'
         }
         versionRow = await workflowRepository.getWorkflowVersionById(workflow.id, fallbackVersionId);
         resolvedRelease = effectiveRelease;
+        if (pinnedPublished) mode = 'published_pinned';
     } else if (requested === 'current') {
         versionRow = await workflowRepository.getWorkflowVersionById(workflow.id, workflow.current_version_id);
     } else {

@@ -499,6 +499,26 @@ test.describe('Pivot browser smoke', () => {
         await expect(nav.getByRole('tab', { name: '个人档案' })).toBeVisible();
     });
 
+    test('计划编辑器保留技能版本和网络配置，并展示工作流发布策略', async ({ page }) => {
+        await page.route('**/api/agents/schedules', route => route.fulfill({ json: { data: [{
+            id: 9101, name: '资料复核计划', goal: '复核合成资料', status: 'paused', model_id: null, frequency: 'daily',
+            run_config: { skillId: 'fixture-skill', skillReference: { releaseId: '88', version: '1.0.1', digest: 'fixture' },
+                modelRouter: 'auto-cost', networkPolicy: { allowed_origins: ['https://example.com'] } }
+        }] } }));
+        await ensureBrowserSession(page);
+        await page.evaluate(() => window.Pivot.moduleApi('workspaces.navigation').openAgentDagWorkbench({ tab: 'schedules' }));
+        await page.locator('[data-automation-schedule-edit="9101"]').click();
+        const editor = page.locator('#agent-schedule-editor-modal');
+        await expect(editor.locator('#agent-schedule-editor-skill option:checked')).toHaveText('fixture-skill · v1.0.1（已选）');
+        await expect(editor.locator('#agent-schedule-editor-run-config')).toContainText('https://example.com');
+        await expect(editor.locator('#agent-schedule-editor-run-config')).toContainText('成本优先');
+        await editor.locator('#agent-schedule-editor-cancel').click();
+        await page.locator('#automation-new-schedule-btn').click();
+        await editor.locator('#agent-schedule-editor-source').selectOption('workflow');
+        await expect(editor.locator('#agent-schedule-editor-version')).toBeVisible();
+        await expect(editor.locator('#agent-schedule-editor-version option')).toHaveText(['跟随可用发布版', '固定当前可用发布版']);
+    });
+
     test('个人档案偏好编辑器以标签管理工作习惯、任务和工具，并适配窄屏', async ({ page }) => {
         await page.setViewportSize({ width: 1920, height: 800 });
         await ensureBrowserSession(page);
@@ -1059,6 +1079,7 @@ test.describe('Pivot browser smoke', () => {
         await page.evaluate(() => window.Pivot.moduleApi('workspaces.navigation').openAdminPanel?.({ restore: false }));
         await page.locator('#tab-monitor').click();
         await page.locator('#monitor-quality-tab').click();
+        await expect(page.locator('#monitor-chat-execution-scope')).toHaveText('全局 · 最近 30 天');
         await expect(page.locator('#monitor-routing-quality')).toContainText('路由平均耗时');
         expect(detailCalls).toBe(0);
         expect(trainingReportCalls).toBe(0);

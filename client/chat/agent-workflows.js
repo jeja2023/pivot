@@ -241,9 +241,9 @@ function renderAutomationAssetCenter() {
         return `
                     <tr>
                         <td><strong>${agentEscape(schedule.name || '未命名计划')}</strong><small>${agentEscape(schedule.goal || '暂无说明')}</small></td>
-                        <td>${workflow ? `<button type="button" class="automation-link-button" data-automation-workflow-edit="${agentEscapeAttr(workflow.id)}">${agentEscape(workflow.name)}</button>` : '自主任务'}</td>
+                        <td>${workflow ? `<button type="button" class="btn-secondary automation-link-button" data-automation-workflow-edit="${agentEscapeAttr(workflow.id)}">${agentEscape(workflow.name)}</button>` : (config.runMode === 'dag' ? '工作流' : '自主任务')}</td>
                         <td>${agentEscape(automationFrequencyText(schedule))}</td>
-                        <td><span class="automation-status ${paused ? 'paused' : 'published'}">${paused ? '已暂停' : '已启用'}</span></td>
+                        <td><span class="automation-status ${paused ? 'paused' : 'published'}">${paused ? '已暂停' : '已启用'}</span>${schedule.last_error ? `<small>${agentEscape(schedule.last_error)}</small>` : ''}</td>
                         <td>${agentEscape(paused ? '-' : (schedule.next_run_at || '-'))}</td>
                         <td><div class="automation-row-actions">
                             <button class="btn-secondary" type="button" data-automation-schedule-edit="${agentEscapeAttr(schedule.id)}">编辑</button>

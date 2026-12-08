@@ -165,7 +165,19 @@ test('跳过意图模型后，常见企业制度与假期报销问法仍命中�
     assert.equal(buildStructuredTaskState({ prompt: '公司团建预算是多少，不检索知识库' }).evidenceNeeds.includes('knowledge_base'), false);
 });
 
-test('服务端收口聊天通用任务入口：能力接口、chatMode=agent 与任务草案创建/启动均受约束', async () => {
+test('关闭路由或开启观察模式时，聊天能力、显式任务与旧草案接口使用同一准入策略', async t => {
+    const { setAppSettingAsync, getAppSettingRowAsync, deleteAppSettingAsync } = require('../server/services/app-settings');
+    const { getChatAgentRuntimeConfig } = require('../server/services/runtime-settings');
+    const keys = [RUNTIME_SETTING_KEYS.chatAgentExecutionEnabled, RUNTIME_SETTING_KEYS.chatAutoExecutionEnabled];
+    const original = await Promise.all(keys.map(key => getAppSettingRowAsync(key)));
+    for (const key of keys) await setAppSettingAsync(key, '1');
+    t.after(async () => {
+        for (const [index, key] of keys.entries()) {
+            const row = original[index];
+            if (row) await setAppSettingAsync(key, row.value, { updatedAt: row.updated_at, updatedBy: row.updated_by });
+            else await deleteAppSettingAsync(key);
+        }
+    });
     const app = express();
     app.use(express.json());
     const authMiddleware = (req, _res, next) => {
@@ -179,47 +191,83 @@ test('服务端收口聊天通用任务入口：能力接口、chatMode=agent �
         authMiddleware,
         chatLimiter: (_req, _res, next) => next(),
         logAction: () => {},
-        agentExecutionEnabled: () => true,
-        autoExecutionEnabled: () => false
+        agentExecutionEnabled: () => getChatAgentRuntimeConfig().agentExecutionEnabled,
+        autoExecutionEnabled: () => getChatAgentRuntimeConfig().autoExecutionEnabled
     }));
     const draftRouter = express.Router();
     registerAgentTaskDraftRoutes(draftRouter, {
         authMiddleware,
         automationGuard,
         logAction: () => {},
-        createAgentRun: async () => { throw new Error('不应创建通用任务'); },
-        isChatGenericTaskEnabled: () => false
+        createAgentRun: async () => { throw new Error('不应创建通用任务'); }
     });
     app.use('/api', draftRouter);
 
     const server = await listen(app);
+    const envKeys = ['PIVOT_CHAT_AUTO_ROUTE_ENABLED', 'PIVOT_CHAT_ROUTE_SHADOW_MODE'];
+    const originalEnv = envKeys.map(key => process.env[key]);
     try {
-        const cap = await requestJson(server.port, 'GET', '/api/chat/capabilities');
-        assert.equal(cap.status, 200);
-        assert.equal(cap.body.agentExecutionEnabled, true);
-        assert.equal(cap.body.chatGenericAgentEnabled, false);
-        assert.deepEqual(cap.body.modes, ['normal']);
+        assert.equal(getChatAgentRuntimeConfig().autoExecutionEnabled, true);
+        for (const [routeEnabled, shadow] of [['false', 'false'], ['true', 'true']]) {
+            process.env[envKeys[0]] = routeEnabled;
+            process.env[envKeys[1]] = shadow;
+            const cap = await requestJson(server.port, 'GET', '/api/chat/capabilities');
+            assert.equal(cap.status, 200);
+            assert.equal(cap.body.agentExecutionEnabled, true);
+            assert.equal(cap.body.chatGenericAgentEnabled, false);
+            assert.deepEqual(cap.body.modes, ['normal']);
 
-        const agentChat = await requestJson(server.port, 'POST', '/api/chat', {
-            sessionId: 's1',
-            modelId: 1,
-            content: '帮我自动执行一个多步骤任务',
-            chatMode: 'agent'
-        });
-        assert.equal(agentChat.status, 200);
-        assert.match(agentChat.raw, /AGENT_EXECUTION_DISABLED/);
-        assert.match(agentChat.raw, /聊天内通用任务入口已收口/);
+            const agentChat = await requestJson(server.port, 'POST', '/api/chat', {
+                sessionId: 's1',
+                modelId: 1,
+                content: '帮我自动执行一个多步骤任务',
+                chatMode: 'agent'
+            });
+            assert.equal(agentChat.status, 200);
+            assert.match(agentChat.raw, /AGENT_EXECUTION_DISABLED/);
+            assert.match(agentChat.raw, /聊天内通用任务入口已收口/);
 
-        for (const [method, endpoint] of [
-            ['POST', '/api/agents/task-drafts'],
-            ['PATCH', '/api/agents/task-drafts/draft-1'],
-            ['POST', '/api/agents/task-drafts/draft-1/approve'],
-            ['POST', '/api/agents/task-drafts/draft-1/start']
-        ]) {
-            const resp = await requestJson(server.port, method, endpoint, { sessionId: 's1', goal: '整理材料并发送' });
-            assert.equal(resp.status, 403, `${method} ${endpoint}`);
-            assert.equal(resp.body?.code, 'CHAT_GENERIC_AGENT_DISABLED', `${method} ${endpoint}`);
+            for (const [method, endpoint] of [
+                ['POST', '/api/agents/task-drafts'],
+                ['PATCH', '/api/agents/task-drafts/draft-1'],
+                ['POST', '/api/agents/task-drafts/draft-1/approve'],
+                ['POST', '/api/agents/task-drafts/draft-1/start']
+            ]) {
+                const resp = await requestJson(server.port, method, endpoint, { sessionId: 's1', goal: '整理材料并发送' });
+                assert.equal(resp.status, 403, `${method} ${endpoint}`);
+                assert.equal(resp.body?.code, 'CHAT_GENERIC_AGENT_DISABLED', `${method} ${endpoint}`);
+            }
         }
+    } finally {
+        envKeys.forEach((key, index) => {
+            if (originalEnv[index] === undefined) delete process.env[key];
+            else process.env[key] = originalEnv[index];
+        });
+        await server.close();
+    }
+});
+
+test('对话指标返回接口实际采用的统计范围和天数', async () => {
+    const { registerChatAuxiliaryRoutes } = require('../server/routes/chat/auxiliary');
+    const router = express.Router();
+    const app = express();
+    registerChatAuxiliaryRoutes(router, {
+        authMiddleware: (req, _res, next) => {
+            req.user = { id: 7, role: 'admin', username: req.query.testSuper === 'yes' ? 'admin' : 'manager' };
+            next();
+        }
+    });
+    app.use('/api', router);
+    const server = await listen(app);
+    try {
+        const manager = await requestJson(server.port, 'GET', '/api/chat/execution-metrics?scope=organization');
+        assert.equal(manager.status, 200);
+        assert.equal(manager.body.scope, 'self');
+        assert.equal(manager.body.days, 30);
+        const admin = await requestJson(server.port, 'GET', '/api/chat/execution-metrics?scope=organization&testSuper=yes&days=200');
+        assert.equal(admin.status, 200);
+        assert.equal(admin.body.scope, 'organization');
+        assert.equal(admin.body.days, 90);
     } finally {
         await server.close();
     }

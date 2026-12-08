@@ -1,4 +1,6 @@
 const express = require('express');
+const { createHash } = require('node:crypto');
+const { canonicalJson } = require('../services/canonical-json');
 const { asyncHandler, normalizeLimit } = require('../http');
 const { queryOne } = require('../db/client');
 const { createAgentControlPlaneRouter } = require('./agent-control-plane');
@@ -720,6 +722,7 @@ function createAgentsRouter({ authMiddleware, logAction, automationLimiter, devi
     }));
 
     router.post('/agents/runs', authMiddleware, automationGuard, asyncHandler(async (req, res) => {
+        const idempotencyKey = String(req.get('Idempotency-Key') || '').trim().slice(0, 180);
         const run = await createAgentRun({
             user: req.user,
             goal: req.body?.goal,
@@ -740,7 +743,8 @@ function createAgentsRouter({ authMiddleware, logAction, automationLimiter, devi
             networkPolicy: req.body?.networkPolicy || req.body?.network_policy,
             templateId: req.body?.templateId,
             scheduleId: null,
-            dedupeKey: req.get('Idempotency-Key') ? `manual:${String(req.get('Idempotency-Key')).trim().slice(0, 180)}` : null,
+            dedupeKey: idempotencyKey ? `manual:${idempotencyKey}` : null,
+            requestDigest: idempotencyKey ? createHash('sha256').update(canonicalJson(req.body || {})).digest('hex') : null,
             contextConfig: req.body?.contextConfig,
             taskContract: req.body?.taskContract || req.body?.task_contract,
             metadata: req.body?.metadata,

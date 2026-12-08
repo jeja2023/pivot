@@ -795,7 +795,8 @@ test('agent workflow workbench exposes preview and published-version run control
     assert.match(source, /function agentDagNodeReadableOutputMarkup/);
     assert.match(source, /window\.Pivot\.legacy\.publishAndRunAgentWorkflow = publishAndRunAgentWorkflow/);
     assert.match(source, /async function openAgentWorkflowSchedules/);
-    assert.match(source, /workflowVersion: 'published'/);
+    assert.match(source, /<option value="published">跟随可用发布版<\/option>/);
+    assert.match(source, /<option value="pin">固定当前可用发布版<\/option>/);
     assert.match(source, /<option value="interval">按间隔<\/option>/);
     assert.match(source, /intervalMinutes: agentScheduleIntervalMinutes/);
     assert.match(source, /Cron（高级）/);
@@ -2115,15 +2116,27 @@ test('due automation schedule dispatch records audit log for workflow and agent 
     });
     await publishAgentWorkflowVersion(workflow.id, user, 1);
 
-    const { createAgentSchedule } = require('../server/services/agent-schedules');
-    const schedule = await createAgentSchedule(user, {
+    const { updateAgentSchedule } = require('../server/services/agent-schedules');
+    const scheduleInput = {
         name: `Workflow Schedule ${suffix}`,
         goal: '每日工作流执行任务',
         frequency: 'daily',
         timeOfDay: '09:00',
         runMode: 'dag',
-        dagSpec: { nodes: [{ id: 'models', title: '列出模型', tool: 'models.list', input: {} }] }
+        workflowId: workflow.id
+    };
+    const schedule = await createAgentSchedule(user, scheduleInput);
+    assert.equal(JSON.parse(schedule.run_config).workflowVersion, 'published');
+    const changed = await require('../server/services/agent-workflows').updateAgentWorkflow(workflow.id, user, {
+        dagSpec: { nodes: [{ id: 'draft', tool: 'models.list', input: {} }] }
     });
+    await assert.rejects(createAgentSchedule(user, { ...scheduleInput, workflowVersion: 'current' }), { code: 'SCHEDULE_WORKFLOW_RELEASE_REQUIRED' });
+    await assert.rejects(updateAgentSchedule(schedule.id, user, { ...scheduleInput, workflowVersion: String(changed.current_version) }), { code: 'SCHEDULE_WORKFLOW_RELEASE_REQUIRED' });
+    const pinned = await createAgentSchedule(user, { ...scheduleInput, workflowVersion: 'pin', frequency: 'manual' });
+    assert.equal(JSON.parse(pinned.run_config).workflowVersion, '1');
+    const pinnedRun = await runAgentScheduleNow(pinned.id, user);
+    assert.equal(parseJsonObject(pinnedRun.metadata).workflowVersion, 1);
+    assert.equal(parseJsonObject(pinnedRun.metadata).workflowVersionMode, 'published_pinned');
     const scheduleId = schedule.id;
     sql("UPDATE agent_schedules SET next_run_at = datetime('now', '+8 hours', '-1 hour') WHERE id = ?").run(scheduleId);
 
@@ -2133,6 +2146,61 @@ test('due automation schedule dispatch records audit log for workflow and agent 
     const auditRow = sql('SELECT * FROM audit_logs WHERE user_id = ? AND action = ?').get(userId, '工作流计划执行');
     assert.ok(auditRow);
     assert.match(auditRow.details, new RegExp(`计划ID: ${scheduleId}`));
+    assert.equal(parseJsonObject(dispatched.find(run => run.schedule_id === scheduleId).metadata).workflowVersion, 1);
+    await publishAgentWorkflowVersion(workflow.id, user, changed.current_version);
+    const laterPinned = await runAgentScheduleNow(pinned.id, user);
+    const laterFollowing = await runAgentScheduleNow(schedule.id, user);
+    assert.equal(parseJsonObject(laterPinned.metadata).workflowVersion, 1);
+    assert.equal(parseJsonObject(laterFollowing.metadata).workflowVersion, changed.current_version);
+});
+
+test('editing a claimed schedule rolls back admission and prevents a stale scan from dispatching a moved schedule', async () => {
+    const { execute, queryOne } = require('../server/db/client');
+    const { configureAgentSchedules, updateAgentSchedule } = require('../server/services/agent-schedules');
+    const { createAgentRunFactory } = require('../server/services/agent-runtime/run-creation');
+    const { createChatFixture } = require('./security-chat/chat-route-harness');
+    const fixture = createChatFixture({ prefix: 'schedule_interleave' });
+    const user = { id: fixture.userId, role: 'user' };
+    const payload = { name: 'Schedule', goal: 'Verify schedule transaction', modelId: fixture.modelId, frequency: 'interval', intervalMinutes: 60 };
+    const first = await createAgentSchedule(user, payload);
+    const second = await createAgentSchedule(user, payload);
+    await execute("UPDATE agent_schedules SET next_run_at=NOW() - INTERVAL '2 hours' WHERE id=?", [first.id]);
+    await execute("UPDATE agent_schedules SET next_run_at=NOW() - INTERVAL '1 hour' WHERE id=?", [second.id]);
+    let signalClaimed;
+    let proceed;
+    const claimed = new Promise(resolve => { signalClaimed = resolve; });
+    const unblock = new Promise(resolve => { proceed = resolve; });
+    const admitWithoutWorker = createAgentRunFactory();
+    configureAgentSchedules({ createAgentRun: async request => {
+        if (request.scheduleId === first.id) {
+            signalClaimed();
+            await unblock;
+        }
+        return await admitWithoutWorker(request);
+    } });
+    const dispatch = runDueAgentSchedules(2);
+    try {
+        await Promise.race([claimed, dispatch.then(() => { throw new Error('调度器没有领取预期计划'); })]);
+        await updateAgentSchedule(first.id, user, { status: 'paused' });
+        const rescheduled = await updateAgentSchedule(second.id, user, { ...payload, intervalMinutes: 120 });
+        proceed();
+        assert.deepEqual(await dispatch, []);
+        assert.equal((await queryOne('SELECT COUNT(*) AS count FROM agent_runs WHERE schedule_id IN (?, ?)', [first.id, second.id])).count, 0);
+        assert.equal((await queryOne('SELECT next_run_at FROM agent_schedules WHERE id = ?', [second.id])).next_run_at, rescheduled.next_run_at);
+        await execute("UPDATE agent_schedules SET next_run_at=NOW() - INTERVAL '1 minute' WHERE id=?", [second.id]);
+        const results = await Promise.all([runDueAgentSchedules(1), runDueAgentSchedules(1)]);
+        assert.equal(results.flat().length, 1);
+        assert.equal((await queryOne('SELECT COUNT(*) AS count FROM agent_runs WHERE schedule_id = ?', [second.id])).count, 1);
+        const previous = await queryOne('SELECT next_run_at FROM agent_schedules WHERE id = ?', [second.id]);
+        await runAgentScheduleNow(second.id, user, { idempotencyKey: 'manual-test' });
+        assert.equal((await queryOne('SELECT next_run_at FROM agent_schedules WHERE id = ?', [second.id])).next_run_at, previous.next_run_at);
+    } finally {
+        proceed();
+        await dispatch;
+        configureAgentSchedules({ createAgentRun });
+        await execute('UPDATE agent_schedules SET deleted_at=NOW(), next_run_at=NULL WHERE id IN (?, ?)', [first.id, second.id]);
+        fixture.cleanup();
+    }
 });
 
 test('listRuns enriches model_name for standard, DAG node models, and pure tool workflows', async () => {
