@@ -697,7 +697,7 @@ function renderMarkdown(content, options = {}) {
         .replace(/PIVOT_(WORLD_STATE|MCP_TOOL_RESULT|AGENT_CONTROL)_BEGIN[\s\S]*?PIVOT_\1_END/gi, '\n')
         .replace(/PIVOT_(?:WORLD_STATE|MCP_TOOL_RESULT|AGENT_CONTROL)_BEGIN[\s\S]*$/gi, '')
         .replace(/^\s*PIVOT_(?:WORLD_STATE|MCP_TOOL_RESULT|AGENT_CONTROL)_(?:BEGIN|END)\s*$/gim, '');
-    const normalizedContent = normalizeMarkdown(unwrapSingleMarkdownFence(safeContent));
+    const normalizedContent = normalizeMarkdown(options.fragment ? safeContent : unwrapSingleMarkdownFence(safeContent));
     const previousStreaming = markdownIsStreaming;
     const previousDiagramFiles = markdownHasDiagramFiles;
     markdownIsStreaming = Boolean(options.streaming);

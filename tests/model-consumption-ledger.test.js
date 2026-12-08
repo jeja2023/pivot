@@ -27,8 +27,15 @@ test('日消费在软删除、物理清理及幂等重放后保持，失败事�
         for(let i=0;i<2;i++) await execute('INSERT INTO model_usage_events(user_id,model_id,token_count,delivery_id) VALUES (?,?,50,?) ON CONFLICT(delivery_id) DO NOTHING',[user.id,model.id,suffix]);
         assert.equal(await getModelDailyUsageAsync(user.id,model.id),1000);
         const migration=require('../server/db/migrations/model-consumption-ledger')[0];
-        await transaction(trx=>migration.upPg({query:trx.query}));
+        const chatUsageMigration=require('../server/db/migrations/chat-stream-usage')[0];
+        await transaction(async trx => {
+            await migration.upPg({ query: trx.query });
+            await chatUsageMigration.upPg({ query: trx.query });
+        });
         assert.equal(await getModelDailyUsageAsync(user.id,model.id),1000,'重跑迁移不能重复回填消费');
+        await execute("INSERT INTO messages(session_id,user_id,role,content,model_id,token_count,usage_recorded_separately) VALUES (?,?,'assistant','显示用量',?,250,true)",
+            [session, user.id, model.id]);
+        assert.equal(await getModelDailyUsageAsync(user.id, model.id), 1000);
         const day=getBeijingTimestamp().slice(0,10);
         await execute("INSERT INTO model_usage_events(user_id,model_id,token_count,created_at) VALUES (?,?,400,?::timestamptz - interval '1 second')",[user.id,model.id,day+'T00:00:00+08:00']);
         assert.equal(await getModelDailyUsageAsync(user.id,model.id),1000);

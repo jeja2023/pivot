@@ -936,7 +936,7 @@ test('聊天回答速度按完整输出 token 与总耗时计算', () => {
     assert.equal(stats.tokensPerSec, 2);
 });
 
-test('聊天回答速度会用内容估算补足流式图表 token', () => {
+test('聊天回答速度优先采用提供方输出 token，图表展示不会改写用量', () => {
     const stats = buildAssistantSpeedStats({
         assistantContent: '最终答案',
         streamedChartSpecs: [{ type: 'bar', data: [1, 2, 3], title: '示例图表' }],
@@ -945,7 +945,7 @@ test('聊天回答速度会用内容估算补足流式图表 token', () => {
         endedAt: 11_000
     });
 
-    assert.equal(stats.assistantTokens, estimateTokens(stats.assistantContent));
+    assert.equal(stats.assistantTokens, 1);
     assert.equal(stats.answerTokens > 0, true);
     assert.equal(stats.costTime, 10);
     assert.equal(stats.tokensPerSec, stats.assistantTokens / 10);

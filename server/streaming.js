@@ -91,8 +91,8 @@ function classifyProviderStreamEvent(json = {}) {
     return { type: 'unknown', protocol: 'unknown' };
 }
 
-function createProviderEventStateMachine({ onEvent, maxRecentEvents = 256 } = {}) {
-    const textReconciler = createStreamTextReconciler();
+function createProviderEventStateMachine({ onEvent, maxRecentEvents = 256, captureText = true } = {}) {
+    const textReconciler = captureText ? createStreamTextReconciler() : null;
     const state = {
         status: 'idle',
         protocol: 'unknown',
@@ -124,21 +124,14 @@ function createProviderEventStateMachine({ onEvent, maxRecentEvents = 256 } = {}
         const response = frame.response || frame;
         if (response.id && !state.responseId) state.responseId = String(response.id);
         if (frame.id && !state.responseId) state.responseId = String(frame.id);
-        const rawExtracted = extractStreamPayload(frame);
         let deltaLength = 0;
-        if (Array.isArray(rawExtracted.segments) && rawExtracted.segments.length) {
-            for (const segment of rawExtracted.segments) {
+        if (textReconciler) {
+            const rawExtracted = extractStreamPayload(frame);
+            const segments = rawExtracted.segments?.length ? rawExtracted.segments : [textReconciler.ingest(frame, rawExtracted)];
+            for (const segment of segments) {
                 const text = String(segment.delta || '');
                 deltaLength += text.length;
                 if (segment.isThought) state.reasoningText += text;
-                else state.outputText += text;
-            }
-        } else {
-            const extracted = textReconciler.ingest(frame, rawExtracted);
-            if (extracted.delta) {
-                const text = String(extracted.delta);
-                deltaLength = text.length;
-                if (extracted.isThought) state.reasoningText += text;
                 else state.outputText += text;
             }
         }
@@ -189,8 +182,10 @@ function createProviderEventStateMachine({ onEvent, maxRecentEvents = 256 } = {}
             finishReason: state.finishReason,
             toolCallCount: state.toolCalls.size
         };
-        state.recentEvents.push(event);
-        if (state.recentEvents.length > maxRecentEvents) state.recentEvents.splice(0, state.recentEvents.length - maxRecentEvents);
+        if (maxRecentEvents > 0) {
+            state.recentEvents.push(event);
+            if (state.recentEvents.length > maxRecentEvents) state.recentEvents.splice(0, state.recentEvents.length - maxRecentEvents);
+        }
         try { onEvent?.(event); } catch (_) {}
         return event;
     }
@@ -226,7 +221,7 @@ function splitStreamTextForDisplay(text, { targetLength = 120, maxLength = 360 }
 
     const chunks = [];
     let current = '';
-    for (const char of Array.from(value)) {
+    for (const char of value) {
         current += char;
         const softBreak = current.length >= targetLength && /[\s,.;:!?，。；：！？、）)\]\n]/u.test(char);
         const hardBreak = current.length >= maxLength;
@@ -292,7 +287,7 @@ function createSseEventParser({ onData, onDone } = {}) {
     };
 }
 
-function createStreamAccumulator({ includeThoughtTags = false, includeThoughtContent = true, onContent } = {}) {
+function createStreamAccumulator({ includeThoughtTags = false, includeThoughtContent = true, onContent, onSegment } = {}) {
     const textReconciler = createStreamTextReconciler();
     let content = '';
     let usage = null;
@@ -300,6 +295,7 @@ function createStreamAccumulator({ includeThoughtTags = false, includeThoughtCon
 
     const emitSegment = (delta, isThought, extractedUsage) => {
         if (!delta) return '';
+        onSegment?.(delta, isThought);
         if (isThought && !includeThoughtContent) return '';
 
         let sendContent = '';

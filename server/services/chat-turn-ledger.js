@@ -23,6 +23,7 @@ async function beginChatTurn({ req, res, state, modelCfg, writeSse }) {
         inputHash,
         content: state.modelContent,
         modelId: modelCfg.id,
+        usageRecordedSeparately: true,
         existingUserMessageId: state.regenerate ? state.regenerationUserMessageId : null
     });
     if (!state.regenerate) {
@@ -30,7 +31,7 @@ async function beginChatTurn({ req, res, state, modelCfg, writeSse }) {
     }
     if (turn.replay || turn.busy) {
         if (turn.assistant_message_id) {
-            const message = await repository.replayTurn(turn);
+            const message = await repository.replayTurn(turn, req.user);
             const outcome = typeof turn.outcome === 'string' ? JSON.parse(turn.outcome) : turn.outcome || {};
             if (outcome.status === 'error' && outcome.code === 'MODEL_EMPTY_RESPONSE' && message) {
                 writeSse(JSON.stringify({ type: 'assistant_error', error: '模型返回空回复', code: outcome.code, retryable: true, messageId: message.id, content: message.content }));

@@ -79,36 +79,34 @@ async function createPersistedChatStepContext({
     });
     const now = getBeijingTimestamp();
     return await transaction(async trx => {
-        const previousRow = await trx.queryOne(`
-            SELECT snapshot_id, window_id, snapshot_version, state, state_hash
-            FROM chat_context_snapshots
-            WHERE session_id = ? AND user_id = ?
-            ORDER BY snapshot_version DESC
-            LIMIT 1
-            FOR UPDATE
+        const owner = await trx.queryOne(`
+            SELECT id FROM sessions WHERE id = ? AND user_id = ? AND deleted_at IS NULL FOR UPDATE
         `, [safeSessionId, userId]);
+        if (!owner) return draft;
+        const previousRow = await trx.queryOne(`
+            SELECT snap.snapshot_version, snap.state, snap.window_id AS previous_window_id,
+                   win.window_id, win.window_version, win.parent_window_id, win.status
+            FROM (SELECT 1) root
+            LEFT JOIN LATERAL (
+                SELECT snapshot_version, state, window_id FROM chat_context_snapshots
+                WHERE session_id = ? AND user_id = ? ORDER BY snapshot_version DESC LIMIT 1
+            ) snap ON true
+            LEFT JOIN LATERAL (
+                SELECT window_id, window_version, parent_window_id, status FROM chat_context_windows
+                WHERE session_id = ? AND user_id = ? ORDER BY window_version DESC LIMIT 1
+            ) win ON true
+        `, [safeSessionId, userId, safeSessionId, userId]);
         const previousState = parseJson(previousRow?.state, null);
         const reason = resolveRefreshReason(previousState, draft.worldState, { contextCompacted, contextConfig, forceWorldStateFull });
-        let window = await trx.queryOne(`
-            SELECT window_id, window_version, parent_window_id
-            FROM chat_context_windows
-            WHERE session_id = ? AND user_id = ? AND status = 'active'
-            ORDER BY window_version DESC
-            LIMIT 1
-            FOR UPDATE
-        `, [safeSessionId, userId]);
-        if (!window || (previousRow && shouldRotate(reason))) {
+        let window = previousRow?.status === 'active' ? previousRow : null;
+        if (!window || shouldRotate(reason)) {
             if (window) {
                 await trx.execute(`UPDATE chat_context_windows SET status = 'superseded', closed_at = ? WHERE window_id = ? AND status = 'active'`, [now, window.window_id]);
             }
-            const version = await trx.queryOne(`
-                SELECT COALESCE(MAX(window_version), 0) + 1 AS next_version
-                FROM chat_context_windows WHERE session_id = ? AND user_id = ?
-            `, [safeSessionId, userId]);
             window = {
                 window_id: newId('chatctxw'),
-                window_version: Number(version?.next_version || 1),
-                parent_window_id: window?.window_id || previousRow?.window_id || null
+                window_version: Number(previousRow?.window_version || 0) + 1,
+                parent_window_id: previousRow?.window_id || previousRow?.previous_window_id || null
             };
             await trx.execute(`
                 INSERT INTO chat_context_windows (
@@ -117,10 +115,7 @@ async function createPersistedChatStepContext({
                 ) VALUES (?, ?, ?, ?, ?, 'active', ?, ?, ?)
             `, [window.window_id, safeSessionId, userId, window.window_version, window.parent_window_id, reason || 'initial', draft.worldStateHash, now]);
         }
-        const version = await trx.queryOne(`
-            SELECT COALESCE(MAX(snapshot_version), 0) + 1 AS next_version
-            FROM chat_context_snapshots WHERE session_id = ? AND user_id = ?
-        `, [safeSessionId, userId]);
+        const snapshotVersion = Number(previousRow?.snapshot_version || 0) + 1;
         const snapshotId = newId('chatctxs');
         const forceFull = Boolean(reason || forceWorldStateFull);
         const captured = createAgentStepContext({
@@ -140,7 +135,7 @@ async function createPersistedChatStepContext({
                 windowVersion: Number(window.window_version),
                 parentWindowId: window.parent_window_id || '',
                 snapshotId,
-                snapshotVersion: Number(version?.next_version || 1),
+                snapshotVersion,
                 fullRefreshReason: reason
             }
         });
@@ -156,7 +151,7 @@ async function createPersistedChatStepContext({
             safeSessionId,
             userId,
             window.window_id,
-            Number(version?.next_version || 1),
+            snapshotVersion,
             captured.turnId,
             captured.contextHash,
             captured.worldStateHash,

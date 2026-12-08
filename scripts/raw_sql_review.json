@@ -132,9 +132,10 @@
     },
     {
       "file": "server/repositories/sessions.js",
-      "count": 28,
+      "count": 31,
       "rationale": "在会话仓储边界内新增参数化查询：消息来源元数据单会话与批量 ANY($1) 只读查询（消除侧边栏 N+1）、搜索定位 aroundMessageId 补拉及更早页判断、分叉会话克隆附件权限与新令牌（?::jsonb）、按归属更新单条助手消息统计、编辑重发事务级软删截断（从 routes/sessions.js 下沉 2 条并扩展 cascadeAfter），均绑定 userId/sessionId 参数且不在路由层新增 SQL。",
-      "verification": "knowledge-lineage-access、knowledge-graph-workflow-postgres 与 chat-deep-hardening 验证会话批量血缘校验、定位、分叉附件隔离、编辑重发截断与消息统计归属校验。"
+      "verification": "新增定点重答来源和有限列上下文查询，继续按用户、会话、删除状态和消息截点过滤。tests/chat-pipeline-optimization.test.js 与 chat-deep-hardening 验证重答与附件隔离。",
+      "reviewedAt": "2026-12-08"
     },
     {
       "file": "server/repositories/knowledge-run-evidence.js",
@@ -228,9 +229,9 @@
     },
     {
       "file": "server/repositories/attachments.js",
-      "count": 3,
-      "rationale": "按主键和项目相对路径查询未删除附件，供 ONLYOFFICE 在线预览及回源使用；聊天按归属用户和会话读取附件类型及有效期。",
-      "verification": "tests/attachment-office-preview-integration.test.js、tests/onlyoffice-preview.test.js 和 tests/e2e/chat-video.spec.js 覆盖附件权限隔离。",
+      "count": 4,
+      "rationale": "按主键和项目相对路径查询未删除附件供在线预览使用。聊天上下文批量核对候选附件所属用户、会话、删除及过期状态，再读取缓存。",
+      "verification": "tests/chat-pipeline-optimization.test.js、tests/onlyoffice-preview.test.js 和 tests/e2e/chat-video.spec.js 覆盖附件权限隔离。",
       "reviewedAt": "2026-12-08"
     },
     {

@@ -2,7 +2,7 @@ const { estimateTokens, getStoredMessageContextTokens } = require('../llm');
 const { getBeijingTimestamp } = require('../time');
 const sessionsRepository = require('../repositories/sessions');
 
-async function insertMessage({ sessionId, userId, role, content, tokenCount, modelId, agentRunId = null, routeMetadata = null, conversationTurnId = null, createdAt }) {
+async function insertMessage({ sessionId, userId, role, content, tokenCount, modelId, agentRunId = null, routeMetadata = null, conversationTurnId = null, createdAt, usageRecordedSeparately = false, costTime, tps }) {
     const finalTokenCount = Number.isFinite(Number(tokenCount)) ? Number(tokenCount) : estimateTokens(content);
     const contextTokenCount = getStoredMessageContextTokens({ role, content, token_count: finalTokenCount });
     const finalCreatedAt = createdAt || getBeijingTimestamp();
@@ -17,7 +17,10 @@ async function insertMessage({ sessionId, userId, role, content, tokenCount, mod
         agentRunId,
         routeMetadata,
         conversationTurnId,
-        createdAt: finalCreatedAt
+        createdAt: finalCreatedAt,
+        usageRecordedSeparately,
+        costTime,
+        tps
     });
 }
 
@@ -31,7 +34,7 @@ async function saveUserMessage({ sessionId, userId, content, modelId }) {
     });
 }
 
-async function saveAssistantMessage({ sessionId, userId, content, modelId, tokenCount, agentRunId = null, routeMetadata = null, conversationTurnId = null }) {
+async function saveAssistantMessage({ sessionId, userId, content, modelId, tokenCount, agentRunId = null, routeMetadata = null, conversationTurnId = null, usageRecordedSeparately = false, costTime, tps }) {
     return await insertMessage({
         sessionId,
         userId,
@@ -41,7 +44,10 @@ async function saveAssistantMessage({ sessionId, userId, content, modelId, token
         tokenCount,
         agentRunId,
         routeMetadata,
-        conversationTurnId
+        conversationTurnId,
+        usageRecordedSeparately,
+        costTime,
+        tps
     });
 }
 

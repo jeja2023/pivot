@@ -43,6 +43,7 @@ function createSseResponseWriter(res, options = {}) {
     let timer = null;
     let pendingBytes = 0;
     const pendingChunks = [];
+    let pendingHead = 0;
     let draining = false;
     const drainWaiters = new Set();
 
@@ -53,6 +54,7 @@ function createSseResponseWriter(res, options = {}) {
         if (timer) clearInterval(timer);
         timer = null;
         pendingChunks.length = 0;
+        pendingHead = 0;
         pendingBytes = 0;
         res.removeListener?.('drain', flushPending);
         res.removeListener?.('finish', cleanup);
@@ -74,15 +76,22 @@ function createSseResponseWriter(res, options = {}) {
         if (draining || !isWritable() || res.writableNeedDrain) return;
         draining = true;
         try {
-            while (pendingChunks.length && isWritable()) {
-                const value = pendingChunks.shift();
+            while (pendingHead < pendingChunks.length && isWritable()) {
+                const value = pendingChunks[pendingHead];
+                pendingChunks[pendingHead++] = undefined;
                 pendingBytes -= value.length;
-                if (!res.write(value)) break;
+                const writable = res.write(value);
+                lastActivityAt = Date.now();
+                if (!writable) break;
             }
         } catch (error) {
             cleanup();
             options.onError?.(error);
         } finally {
+            if (pendingHead === pendingChunks.length || (pendingHead >= 1024 && pendingHead * 2 >= pendingChunks.length)) {
+                pendingChunks.splice(0, pendingHead);
+                pendingHead = 0;
+            }
             draining = false;
         }
     };
@@ -93,7 +102,7 @@ function createSseResponseWriter(res, options = {}) {
         }
         try {
             const value = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk));
-            if (pendingChunks.length || res.writableNeedDrain) {
+            if (pendingBytes || res.writableNeedDrain) {
                 const accepted = enqueue(value);
                 flushPending();
                 return accepted;
@@ -112,7 +121,7 @@ function createSseResponseWriter(res, options = {}) {
     const writeData = (payload, event = '') => writeRaw(encodeSseData(payload, event));
     const waitForDrain = (timeoutMs = 30000) => {
         if (!isWritable()) return Promise.resolve(false);
-        if (!pendingChunks.length && !res.writableNeedDrain) return Promise.resolve(true);
+        if (!pendingBytes && !res.writableNeedDrain) return Promise.resolve(true);
         return new Promise(resolve => {
             const timeout = setTimeout(() => {
                 cleanupWait();
@@ -131,7 +140,7 @@ function createSseResponseWriter(res, options = {}) {
             const closedWait = () => { cleanupWait(); resolve(false); };
             const check = () => {
                 if (!isWritable()) return closedWait();
-                if (!pendingChunks.length && !res.writableNeedDrain) { cleanupWait(); resolve(true); }
+                if (!pendingBytes && !res.writableNeedDrain) { cleanupWait(); resolve(true); }
             };
             drainWaiters.add(closedWait);
             res.on?.('drain', check);

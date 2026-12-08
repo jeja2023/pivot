@@ -1,4 +1,5 @@
 const { estimateMessagesTokens } = require('./context-budget');
+const { createHash } = require('node:crypto');
 const { getGlobalSamplingRuntimeConfig } = require('./runtime-settings');
 const {
     buildModelHeaders,
@@ -13,6 +14,9 @@ const { resolveEffectiveThinkingState, buildThinkingControlPayload, buildThinkin
 const { coalesceSystemMessages, requiresSingleLeadingSystemMessage } = require('./model-response');
 const { getChatAutoRouteConfig } = require('./chat-route-config');
 const { readStreamErrorDetail } = require('./chat-errors');
+
+const unsupportedUsageEndpoints = new Map();
+const USAGE_RECHECK_MS = 5 * 60 * 1000;
 
 function buildChatPromptCache(modelCfg, { sessionId, userId, env = process.env } = {}) {
     const config = getChatAutoRouteConfig(env);
@@ -48,6 +52,7 @@ function buildChatRequestData(modelCfg, modelName, { thinkingEffort = '' } = {})
     const requestData = {
         model: modelName,
         stream: true,
+        stream_options: { include_usage: true },
         temperature: modelCfg.temperature ?? runtimeSampling.temperature,
         top_p: runtimeSampling.topP,
         presence_penalty: runtimeSampling.presencePenalty,
@@ -72,6 +77,36 @@ function buildChatRequestData(modelCfg, modelName, { thinkingEffort = '' } = {})
 
 function normalizeChatStreamMessages(messages = [], modelCfg = {}) {
     return requiresSingleLeadingSystemMessage(modelCfg) ? coalesceSystemMessages(messages) : messages;
+}
+
+async function openChatCompletionsStream(options, log) {
+    const { modelCfg, url, data } = options;
+    const key = createHash('sha256').update(JSON.stringify([modelCfg.id, url, data.model, modelCfg.api_key])).digest('hex');
+    if (unsupportedUsageEndpoints.get(key) > Date.now()) {
+        delete data.stream_options;
+    } else {
+        unsupportedUsageEndpoints.delete(key);
+    }
+    try {
+        return await forwardChatCompletion(options);
+    } catch (error) {
+        const status = Number(error.response?.status);
+        if (![400, 422].includes(status) || !options.data.stream_options || options.signal?.aborted) throw error;
+        const body = error.response?.data;
+        const streamBody = body && typeof body.on === 'function';
+        const detail = streamBody ? await readStreamErrorDetail(body) : (typeof body === 'string' ? body : JSON.stringify(body || ''));
+        if (streamBody && detail) error.streamErrorDetail = detail;
+        const unsupported = '(?:unknown|unrecognized|extra|unexpected|unsupported|not (?:allowed|supported|permitted)|additional properties|invalid|不支持|未知|多余)';
+        const field = '(?:stream_options|include_usage)';
+        const explicitlyUnsupported = new RegExp(`${unsupported}[^\\n]{0,60}${field}|${field}[^\\n]{0,60}${unsupported}`, 'i').test(detail);
+        if (!explicitlyUnsupported || options.signal?.aborted) throw error;
+        delete options.data.stream_options;
+        log.warn({ status, modelId: options.modelCfg.id }, '模型端点不支持返回流式用量，已兼容重试');
+        const response = await forwardChatCompletion(options);
+        if (unsupportedUsageEndpoints.size >= 256) unsupportedUsageEndpoints.delete(unsupportedUsageEndpoints.keys().next().value);
+        unsupportedUsageEndpoints.set(key, Date.now() + USAGE_RECHECK_MS);
+        return response;
+    }
 }
 
 async function openChatModelStream({ modelCfg, user, visionHistory, log, sessionId, userId, signal = null, thinkingEffort = '' }) {
@@ -155,11 +190,11 @@ async function openChatModelStream({ modelCfg, user, visionHistory, log, session
             targetUrl = buildChatCompletionsUrl(baseUrl, { appendV1ForLocal: false });
             requestData = buildChatRequestData(modelCfg, modelName, { thinkingEffort });
             requestData.messages = orderedVisionHistory;
-            const response = await forwardChatCompletion({
+            const response = await openChatCompletionsStream({
                 modelCfg, user, url: targetUrl, headers,
                 data: requestData, stream: true, timeout: 300000,
                 signal
-            });
+            }, log);
             log.info('降级连接成功 (Chat Completions)');
             return { response, modelName, targetUrl, mode: 'chat_completions_fallback', requestData };
         }
@@ -167,13 +202,13 @@ async function openChatModelStream({ modelCfg, user, visionHistory, log, session
 
     log.info('正在建立连接 (Chat Completions API, 流式)');
     requestData.messages = orderedVisionHistory;
-    const response = await forwardChatCompletion({
+    const response = await openChatCompletionsStream({
         modelCfg, user, url: targetUrl, headers,
         data: requestData, stream: true, timeout: 300000,
         allowVideo: Number(modelCfg.supports_video) === 1 && orderedVisionHistory.some(message =>
             Array.isArray(message.content) && message.content.some(part => part?.type === 'video_url')),
         signal
-    });
+    }, log);
     log.info('连接成功');
     return { response, modelName, targetUrl, mode: 'chat_completions', requestData };
 }

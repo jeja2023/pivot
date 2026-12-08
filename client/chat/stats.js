@@ -16,6 +16,10 @@ function formatEstimatedCost(value, currency = '人民币') {
 const USAGE_ROLE_LABELS = {
     user: '提问',
     assistant: '回答',
+    chat_provider: '对话 · 端点报告',
+    chat_estimated: '对话 · 估算',
+    chat_mixed: '对话 · 部分估算',
+    chat_video_input: '视频输入 · 历史记录',
     system: '系统',
     tool: '工具',
     deleted_session: '已删会话',

@@ -37,8 +37,7 @@ const {
     buildLongTermMemoryContextMessage,
     compareMemoryRetrievalShadow,
     injectLongTermMemoryBeforeLatestUser,
-    recordMemoryUsage,
-    retrieveLongTermMemories
+    recordMemoryUsage
 } = require('./long-term-memory');
 const { buildStructuredTaskState } = require('./structured-task-state');
 const {
@@ -130,14 +129,34 @@ async function assembleChatContext({
     writeChatErrorSse,
     persistOnError = false,
     maxMessageId = null,
+    session = null,
     chatVideo = null,
+    trace = null,
     signal = null
 }) {
     require('./chat-intent-fallback').restrictIntentFallbackState(state);
     let { sessionId, userId, modelId, modelContent, ragEnabled, ragScope, mcpEnabled, mcpToolAllowlist } = state;
     const requestPrompt = currentUserText(modelContent);
-    let history = await getContext(sessionId, userId, modelCfg, { user: req.user, signal, ...(maxMessageId ? { maxMessageId } : {}) });
-    const requestScope = resolveChatRequestScope(modelContent, { ...state, ...(state.requestScope || {}), history });
+    const catalogQuestion = isKnowledgeCatalogQuestion(requestPrompt);
+    const overviewQuestion = isKnowledgeOverviewQuestion(requestPrompt);
+    const { getAgentProfile, buildAgentProfileContext } = require('./agent-profile');
+    const loadProfile = () => getAgentProfile(userId).catch(() => null);
+    const profilePromise = state.ephemeralVoice || catalogQuestion || overviewQuestion ? null : loadProfile();
+    let contextCompacted = false;
+    let priorSourceLength;
+    let historyKnowledgeEvidence = null;
+    let historyMetrics = {};
+    const historyStartedAt = Date.now();
+    let history = await getContext(sessionId, userId, modelCfg, { user: req.user, signal, maxMessageId, session,
+        onCompacted() { contextCompacted = true; },
+        onHistoryWindow({ priorSourceLength: sourceLength, knowledgeEvidence, ...metrics }) {
+            priorSourceLength = sourceLength;
+            historyKnowledgeEvidence = knowledgeEvidence;
+            historyMetrics = metrics;
+        }
+    });
+    trace?.addSpan('history', historyMetrics, Date.now() - historyStartedAt);
+    const requestScope = resolveChatRequestScope(modelContent, { ...state, ...(state.requestScope || {}), history, priorSourceLength });
     if (requestScope.excludeKnowledge) {
         ragEnabled = false;
         state = { ...state, ragEnabled, routeOverrides: { ...state.routeOverrides, excludeRag: true, forceRag: false } };
@@ -145,8 +164,6 @@ async function assembleChatContext({
     if (state.intentDecision) state = { ...state, intentDecision: constrainChatDecision(state.intentDecision, requestScope) };
     // 临时语音的本轮文本未落库，必须显式加入请求；也不能进入持久任务上下文和路由审计正文。
     if (state.ephemeralVoice) return require('./chat-voice-context').buildEphemeralVoiceContext(state, history, modelCfg);
-    const catalogQuestion = isKnowledgeCatalogQuestion(requestPrompt);
-    const overviewQuestion = isKnowledgeOverviewQuestion(requestPrompt);
     const hasKnowledgeReference = /知识库|专题库|专题|资料库/u.test(requestPrompt) || /^\s*@/u.test(requestPrompt)
         || hasRagScopeFilter(ragScope) || Boolean(state.routeOverrides?.collections?.length);
     if (ragEnabled && state.routeOverrides?.excludeRag !== true && (hasKnowledgeReference || catalogQuestion || overviewQuestion)) {
@@ -170,15 +187,8 @@ async function assembleChatContext({
             if (catalogQuestion || overviewQuestion || /^\s*@/u.test(modelContent)) return { catalogAnswer: '知识库专题或文档目录暂时无法读取，请稍后重试。', routePlan: null };
         }
     }
-    let agentProfile = null;
-    try {
-        const { getAgentProfile, buildAgentProfileContext } = require('./agent-profile');
-        const profile = await getAgentProfile(userId);
-        agentProfile = profile;
-        history = [{ role: 'system', content: buildAgentProfileContext(profile) }, ...history];
-    } catch (_) {
-        // 档案不可用时继续当前请求；不会把默认偏好写成用户已选择的偏好。
-    }
+    const agentProfile = await (profilePromise || loadProfile());
+    if (agentProfile) history = [{ role: 'system', content: buildAgentProfileContext(agentProfile) }, ...history];
     if (state.intentDecision?.action === 'plan_only') {
         history = [{ role: 'system', content: '本轮用户只要求计划。请交付目标、步骤、依赖、验收方法和阻断信息，不调用工具、不宣称已经执行；不要要求用户选择普通或智能体模式。' }, ...history];
     }
@@ -219,6 +229,10 @@ async function assembleChatContext({
     const retrievalPlan = buildKnowledgeRetrievalPlan({ question: baseRetrievalQuery, history });
     const retrievalQuery = retrievalPlan.rewrittenQuery || baseRetrievalQuery;
     const memoryQuery = retrievalQuery;
+    // 词法查询可预取。向量请求仍等待路由，避免澄清或工具授权分支额外调用模型。
+    const memoryLookup = memoryQuery ? require('./long-term-memory/memory-retrieval-query')
+        .prepareChatMemoryLookup(userId, memoryQuery, { user: req.user, sessionId, projectId: state.projectId, signal,
+            embeddingTimeoutMs: require('./chat-route-config').getChatAutoRouteConfig().embeddingTimeoutMs }) : null;
 
 
     // 工具目录的可见性、治理与白名单在路由前完成；路由器只能缩小该集合，
@@ -252,6 +266,8 @@ async function assembleChatContext({
     }
 
     let routePlan;
+    let routeEmbedding = null;
+    const routeStartedAt = Date.now();
     try {
         routePlan = await resolveRoutePlan({
             prompt: retrievalQuery,
@@ -259,7 +275,9 @@ async function assembleChatContext({
             user: req.user,
             modelCfg,
             state,
+            requestScope,
             availableMcpTools: accessibleMcpTools,
+            onQueryEmbedding(result) { routeEmbedding = result; },
             signal
         });
         writeSse(JSON.stringify(buildRouteSseEvent(routePlan)));
@@ -285,6 +303,8 @@ async function assembleChatContext({
             timing: { routeDurationMs: 0, embeddingDurationMs: 0 }
         };
         writeSse(JSON.stringify(buildRouteSseEvent(routePlan)));
+    } finally {
+        trace?.addSpan('context_route', {}, Date.now() - routeStartedAt);
     }
 
     // 工具库首次使用需要用户在前端确认。此处在完成路由后立即暂停，
@@ -320,9 +340,8 @@ async function assembleChatContext({
 
     const effectiveRagScope = routePlan.execution?.rag?.scope || ragScope || {};
     const wikiSpaceId = Number(routePlan?.overrides?.wikiSpaces?.[0] || 0) || null;
-    const routeQueryVector = Array.isArray(routePlan.execution?.rag?.queryVector)
-        ? routePlan.execution.rag.queryVector
-        : null;
+    const matchingEmbedding = routeEmbedding?.text === String(retrievalQuery || '').trim() ? routeEmbedding : null;
+    const routeQueryVector = matchingEmbedding && !routePlan.shadow ? matchingEmbedding.vector : null;
 
     const shouldRetrieveRag = ragEnabled && !requestScope.excludeKnowledge && Boolean(routePlan.execution?.rag?.shouldRetrieve)
         && typeof retrieveContext === 'function'
@@ -350,7 +369,7 @@ async function assembleChatContext({
         return await retrieveWikiContext({ user: req.user, queryText: retrievalQuery, spaceId: wikiSpaceId, limit: 3 });
     })();
     const [memoryResult, ragResult, wikiResult] = await Promise.allSettled([
-        !shouldClarify && memoryQuery ? retrieveLongTermMemories(userId, memoryQuery, { user: req.user, sessionId, projectId: state.projectId }) : Promise.resolve([]),
+        !shouldClarify && memoryLookup ? memoryLookup(matchingEmbedding) : Promise.resolve([]),
         ragPromise,
         wikiPromise
     ]);
@@ -586,7 +605,7 @@ async function assembleChatContext({
             },
             environment: { entrypoint: 'chat', userAgent: req.get?.('user-agent') || '' },
             memory: { enabled: true, hasSummary: history.some(message => message?.is_summary === 1 || message?.context_archived === 1) },
-            contextCompacted: history.some(message => message?.is_summary === 1 || message?.context_archived === 1),
+            contextCompacted,
             taskState
         });
         visionHistory = [
@@ -678,6 +697,7 @@ async function assembleChatContext({
     const finalRagContext = shouldRetrieveRag && ragResult?.status === 'fulfilled' ? ragResult.value || '' : '';
     return {
         visionHistory,
+        historyKnowledgeEvidence,
         effectiveUserPrompt,
         retrievalQuery,
         retrievalPlan,

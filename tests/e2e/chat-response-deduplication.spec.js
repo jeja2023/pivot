@@ -36,6 +36,46 @@ test('Responses 结束快照不重复正文，流式完成和刷新历史均只�
             .map(event => event.content).join('');
         expect(streamed).toBe(expected);
         await expect(page.locator('#message-container .message.assistant .text-body')).toHaveText(expected);
+        const updatedBlocks = await page.evaluate(() => {
+            const render = window.Pivot.moduleApi('chat.streaming').applyAssistantMessageHtml;
+            const target = document.createElement('div');
+            render(target, '<p>已经完成</p><p><a href="https://example.test/first">打开资料</a></p>');
+            const unchanged = target.firstElementChild;
+            render(target, '<p>已经完成</p><p><a href="https://example.test/second">打开资料</a></p>');
+            return { reused: unchanged === target.firstElementChild, href: target.querySelector('a')?.getAttribute('href') };
+        });
+        expect(updatedBlocks).toEqual({ reused: true, href: 'https://example.test/second' });
+        const markdownCheck = await page.evaluate(() => {
+            const { renderStreamingAssistantContent } = window.Pivot.moduleApi('chat.streaming');
+            const root = document.createElement('div');
+            const stats = document.createElement('div');
+            const prefix = Array.from({ length: 75 }, (_, i) => `## 第 ${i + 1} 节\n\n已完成的段落包含 **强调样式**。\n\n`).join('');
+            const tail = '待补充内容\n下一行';
+            const parse = window.marked.parse;
+            let parsedChars = 0;
+            window.marked.parse = function(source, ...args) {
+                parsedChars += source.length;
+                return parse.call(this, source, ...args);
+            };
+            try {
+                renderStreamingAssistantContent(root, stats, prefix + tail, 100, Date.now());
+                const heading = root.firstElementChild;
+                parsedChars = 0;
+                renderStreamingAssistantContent(root, stats, prefix + tail + '继续增长。', 105, Date.now());
+                const retainedChars = parsedChars;
+                const stable = root.firstElementChild === heading;
+                const withReference = prefix + tail + '\n\n[引用][later]\n\n[later]: https://example.test/defined';
+                renderStreamingAssistantContent(root, stats, withReference, 120, Date.now());
+                const href = root.querySelector('a')?.getAttribute('href');
+                const withFence = prefix + '完成的最后一行\n\n```markdown\n## 源码标题\n```\n';
+                renderStreamingAssistantContent(root, stats, withFence, 120, Date.now());
+                return { retainedChars, fullLength: prefix.length, stable, href, code: root.querySelector('pre code')?.textContent.trim() };
+            } finally { window.marked.parse = parse; }
+        });
+        expect(markdownCheck.stable).toBe(true);
+        expect(markdownCheck.retainedChars).toBeLessThan(markdownCheck.fullLength / 10);
+        expect(markdownCheck.href).toBe('https://example.test/defined');
+        expect(markdownCheck.code).toBe('## 源码标题');
         const history = await (await page.request.get(`/api/sessions/${session.id}`)).json();
         const answers = history.messages.filter(message => message.role === 'assistant');
         expect(answers).toHaveLength(1);

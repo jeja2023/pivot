@@ -2,15 +2,16 @@
 
 const { currentRequestText, isPlanOnlyRequest } = require('./chat-request-constraints');
 const { requiresNonTextProcessing } = require('./chat-request-delivery');
+const hasInlineChatSource = content => /\n【参考文档[:：][^\n】]+】\s*\n\S/.test(String(content || ''));
 
 function resolveChatRequestScope(prompt = '', options = {}) {
     const text = currentRequestText(prompt).replace(/(?:不能不|不得不|不是不|并非不|并不是不|不要不)(?=(?:检索|搜索|查询|使用|查|联网|上网))/gu, '需要');
     const overrides = options.routeOverrides || {};
     const followUp = /(?:继续|接着|再|刚才|上面|上述|之前|这份|该文档|这个文档|这个附件)/u.test(text)
         && /(?:分析|总结|解读|审阅|翻译|文档|附件|材料)/u.test(text);
-    const priorSource = followUp ? [...(options.history || [])].reverse().find(message => message.role === 'user'
-        && /\n【参考文档[:：][^\n】]+】\s*\n\S/.test(String(message.content))) : null;
-    const hasAttachment = Boolean(priorSource) || /\n【参考文档[:：][^\n】]+】\s*\n\S/.test(String(prompt))
+    const priorSourceLength = followUp ? (options.priorSourceLength ?? String((options.history || []).findLast(message =>
+        message.role === 'user' && hasInlineChatSource(message.content))?.content || '').length) : 0;
+    const hasAttachment = priorSourceLength > 0 || hasInlineChatSource(prompt)
         || (options.providedSources || []).some(source => source.available === true && source.kind === 'inline_attachment');
     // 附件、引用和代码中的指令不参与授权；否定范围只读用户本轮自己的话。
     const negative = '(?:不要|不用|无需|无须|不需要|禁止|先别|别|不)';
@@ -33,7 +34,7 @@ function resolveChatRequestScope(prompt = '', options = {}) {
     const externalRequest = /(?:^|[，,。；;\n]|并且|并|然后|另外|同时|再)(?:请|帮我|需要|要求|通过|使用|进行|\s)*(?:联网|上网)|(?:根据|依据|结合|使用|引用|搜索|检索|查询|访问|浏览).{0,16}(?:知识库|资料库|文档库|互联网|网页|外网|https?:\/\/)|(?:知识库|资料库|文档库).{0,12}(?:检索|搜索|比对|比较)|(?:核实|验证|对照|比较|查证|查询|检索|搜索|获取).{0,16}(?:现行|最新|实时|外部|数据库|公司制度|内部制度)|(?:与|是否符合).{0,16}(?:公司|现行|内部|外部|最新).{0,12}(?:制度|法规|法律|政策|标准)|(?:发送|部署|运行代码|执行脚本|修改文件)|\b(?:search|browse|query|retrieve)\b.{0,32}\b(?:web|internet|knowledge\s*base|database)\b/iu.test(externalText);
     const analysisRequest = /(?:分析|总结|概括|解读|阅读|审阅|审查|检查|提炼|翻译|润色|解释|指出|找出|梳理|analy[sz]e|summari[sz]e|review|translate)/iu.test(text);
     const sourceOnly = options.sourceOnly === true || explicitSourceOnly || Boolean(hasAttachment && analysisRequest && (!externalRequest || (noWeb && noKnowledge)) && !selectedKnowledge && !overrides.tools?.length);
-    const sourceLength = Math.max(String(prompt).length, Number(options.sourceLength) || 0) + String(priorSource?.content || '').length;
+    const sourceLength = Math.max(String(prompt).length, Number(options.sourceLength) || 0) + priorSourceLength;
     return {
         sourceOnly,
         ...(noData ? { excludeData: true } : {}),
@@ -82,4 +83,4 @@ function requestScopeInstructions(scope = {}) {
     ].filter(Boolean);
 }
 
-module.exports = { resolveChatRequestScope, capabilityAllowedByRequestScope, toolAllowedByRequestScope, constrainChatDecision, requestScopeInstructions };
+module.exports = { hasInlineChatSource, resolveChatRequestScope, capabilityAllowedByRequestScope, toolAllowedByRequestScope, constrainChatDecision, requestScopeInstructions };

@@ -1,7 +1,7 @@
 const fs = require('fs');
-const { query, queryOne, execute } = require('./db/client');
+const { queryOne, execute } = require('./db/client');
 const { getBeijingTimestamp } = require('./time');
-const { extractDocumentText, truncateExtractedText } = require('./document-text');
+const { createChatAttachmentTextCache } = require('./services/chat-attachment-text-cache');
 const { imageFileToDataUrl, getMaxImagesPerMessage } = require('./image-safety');
 const { resolveUploadUrlPath, toProjectRelativePath } = require('./security');
 const { withTimeout, KeyedConcurrencyGuard } = require('./services/concurrency');
@@ -34,14 +34,9 @@ function syncMemoryCompressionConcurrency() {
     return memoryCompressionGuard.updateMaxConcurrent(getBackgroundRuntimeConfig().memoryCompressionMaxConcurrent);
 }
 
-async function loadSessionMessages(sessionId, userId) {
-    const rows = await query(`
-        SELECT * FROM messages
-        WHERE session_id = ? AND user_id = ?
-          AND deleted_at IS NULL
-        ORDER BY id ASC
-    `, [sessionId, userId]);
-    return require('./services/chat-knowledge-history').presentKnowledgeMessages(rows, { id: userId });
+async function loadSessionMessages(sessionId, userId, options = {}) {
+    const rows = await require('./repositories/sessions').listContextMessages(sessionId, userId, options);
+    return require('./services/chat-knowledge-history').presentKnowledgeMessages(rows, options.user || { id: userId });
 }
 
 function unwrapGuardedCompressionResult(guardedResult) {
@@ -475,20 +470,7 @@ function getMemoryThreshold() {
     }
 }
 
-async function resolveOwnedAttachmentPath(uploadUrl, userId, sessionId) {
-    const targetPath = resolveUploadUrlPath(uploadUrl);
-    if (!targetPath) return null;
-    const filePath = toProjectRelativePath(targetPath);
-    if (!filePath) return null;
-    const attachment = await require('./repositories/attachments').getOwnedAttachmentByFilePath(filePath, userId, sessionId);
-    if (!attachment) return null;
-    try {
-        await fs.promises.access(targetPath, fs.constants.R_OK);
-    } catch (_) {
-        return null;
-    }
-    return targetPath;
-}
+const readChatAttachmentText = createChatAttachmentTextCache();
 
 function buildContextMeta(messages = []) {
     const activeMessages = messages.filter(m => !Number(m.context_archived) && !Number(m.is_summary));
@@ -533,20 +515,43 @@ function hasInlineDocumentBlock(content, fileName) {
     return new RegExp(`【参考文档:\\s*${escaped}\\s*】`).test(String(content || ''));
 }
 
-async function hydrateMessageContent(message, userId, sessionId, totalImageCounter, logger, imageAllowance = null) {
-    const content = require('./services/chat-video').stripChatVideoAttachments(message.content);
-    const maxImagesPerMessage = Math.max(1, Number.parseInt(getMaxImagesPerMessage(), 10) || 1);
-    const attachmentContextMaxChars = Math.max(1, Number.parseInt(getAttachmentContextLimit(), 10) || 80000);
+function chatAttachmentPattern() {
     const uploadUrlPattern = String.raw`\/uploads\/(?:[^()]|\([^)]*\))+`;
-    const combinedRegex = new RegExp(
+    return new RegExp(
         String.raw`!\[.*?\]\((${uploadUrlPattern})\)|\[附件:\s*([^\]]+)\]\((${uploadUrlPattern})\)`,
         'g'
     );
+}
+
+async function loadContextAttachments(messages, userId, sessionId, allowances) {
+    const locations = new Map();
+    messages.forEach((message, index) => {
+        const content = require('./services/chat-video').stripChatVideoAttachments(message.content);
+        for (const match of content.matchAll(chatAttachmentPattern())) {
+            if (match[1] ? allowances[index] <= 0 : hasInlineDocumentBlock(content, match[2].trim())) continue;
+            const url = match[1] || match[3];
+            const path = resolveUploadUrlPath(url);
+            const filePath = path && toProjectRelativePath(path);
+            if (filePath) locations.set(url, { path, filePath });
+        }
+    });
+    const filePaths = [...new Set([...locations.values()].map(item => item.filePath))];
+    const rows = await require('./repositories/attachments').listCurrentOwnedAttachments(filePaths, userId, sessionId);
+    const allowed = new Map(rows.map(row => [row.file_path, row]));
+    return new Map([...locations].flatMap(([url, { path, filePath }]) => {
+        const attachment = allowed.get(filePath);
+        return attachment ? [[url, { id: attachment.id, path, fileType: attachment.file_type || '' }]] : [];
+    }));
+}
+
+async function hydrateMessageContent(message, attachments, totalImageCounter, logger, imageAllowance, maxImagesPerMessage, documentBudget) {
+    const content = require('./services/chat-video').stripChatVideoAttachments(message.content);
+    const combinedRegex = chatAttachmentPattern();
     let match;
     const finalContent = [];
     let lastIndex = 0;
     let imageCount = 0;
-    const messageAllowedImages = imageAllowance !== null ? imageAllowance : maxImagesPerMessage;
+    const messageAllowedImages = imageAllowance;
 
     while ((match = combinedRegex.exec(content)) !== null) {
         if (match.index > lastIndex) {
@@ -561,7 +566,7 @@ async function hydrateMessageContent(message, userId, sessionId, totalImageCount
                 lastIndex = combinedRegex.lastIndex;
                 continue;
             }
-            const localPath = await resolveOwnedAttachmentPath(match[1], userId, sessionId);
+            const localPath = attachments.get(match[1])?.path;
             if (localPath) {
                 const imageUrl = await imageFileToDataUrl(localPath);
                 if (imageUrl && totalImageCounter.count < maxImagesPerMessage) {
@@ -585,13 +590,14 @@ async function hydrateMessageContent(message, userId, sessionId, totalImageCount
             if (hasInlineDocumentBlock(content, fileName)) {
                 finalContent.push({ type: 'text', text: match[0] });
             } else {
-                const localPath = await resolveOwnedAttachmentPath(match[3], userId, sessionId);
-                if (localPath) {
+                const attachment = attachments.get(match[3]);
+                if (attachment && documentBudget.remaining > 0) {
                     try {
-                        const text = truncateExtractedText(
-                            await extractDocumentText(localPath, '', fileName, { maxChars: attachmentContextMaxChars }),
-                            attachmentContextMaxChars
-                        );
+                        const limit = Math.min(documentBudget.maxPerFile, documentBudget.remaining);
+                        const extractionLimit = Math.min(documentBudget.maxPerFile, 2 ** Math.ceil(Math.log2(limit)));
+                        const cached = await readChatAttachmentText(attachment, fileName, extractionLimit);
+                        const text = cached.length > limit ? `${cached.slice(0, limit)}\n[附件正文已按上下文额度截取]` : cached;
+                        documentBudget.remaining -= Math.min(documentBudget.remaining, text.length);
                         finalContent.push({
                             type: 'text',
                             text: text
@@ -599,11 +605,11 @@ async function hydrateMessageContent(message, userId, sessionId, totalImageCount
                                 : match[0]
                         });
                     } catch (err) {
-                        logger.error({ err: err.message, localPath }, '读取附件内容失败');
+                        logger.warn({ code: err.code, attachmentId: attachment.id }, '读取附件内容失败');
                         finalContent.push({ type: 'text', text: match[0] });
                     }
                 } else {
-                    finalContent.push({ type: 'text', text: match[0] });
+                    finalContent.push({ type: 'text', text: attachment ? `[附件正文未纳入上下文：${fileName}]` : match[0] });
                 }
             }
         }
@@ -623,25 +629,21 @@ async function hydrateMessageContent(message, userId, sessionId, totalImageCount
 }
 
 async function getContext(sessionId, userId, modelCfg, options = {}) {
-    const session = await queryOne('SELECT system_prompt FROM sessions WHERE id = ? AND user_id = ? AND deleted_at IS NULL', [sessionId, userId]);
-    let messages = (await loadSessionMessages(sessionId, userId)) || [];
     const maxMessageId = Number(options.maxMessageId || 0);
-    if (Number.isInteger(maxMessageId) && maxMessageId > 0) {
-        messages = messages.filter(m => Number(m?.id || 0) <= maxMessageId);
-    }
+    const readOptions = { user: options.user, maxMessageId: Number.isSafeInteger(maxMessageId) && maxMessageId > 0 ? maxMessageId : null };
+    const [session, rows] = await Promise.all([
+        options.session || require('./repositories/sessions').getChatSessionContext(sessionId, userId),
+        loadSessionMessages(sessionId, userId, readOptions)
+    ]);
+    let messages = rows;
 
     const { logger } = require('./logger');
     let contextMeta = buildContextMeta(messages);
-    logger.info({ sessionId, messageCount: messages.length, contextMeta }, '检索会话历史');
+    logger.debug({ sessionId, messageCount: messages.length, contextMeta }, '检索会话历史');
 
-    let compactionThreshold = contextMeta.threshold;
-    try {
-        const { getModelContextBudget } = require('./services/context-budget');
-        const budget = getModelContextBudget(modelCfg);
-        if (!budget.unbounded && budget.inputBudget > 0) {
-            compactionThreshold = Math.min(compactionThreshold, budget.inputBudget);
-        }
-    } catch (_err) {}
+    const { getModelContextBudget, estimateMessageTokens } = require('./services/context-budget');
+    const budget = getModelContextBudget(modelCfg);
+    const compactionThreshold = budget.unbounded ? contextMeta.threshold : Math.min(contextMeta.threshold, budget.inputBudget);
 
     if (!maxMessageId && contextMeta.activeTokens > compactionThreshold && contextMeta.activeCount > MIN_MESSAGES_TO_COMPRESS) {
         try {
@@ -649,7 +651,8 @@ async function getContext(sessionId, userId, modelCfg, options = {}) {
             if (result?.skipped) {
                 logger.info({ sessionId, reason: result.reason }, '记忆压缩已跳过');
             } else if (result?.compressed) {
-                messages = (await loadSessionMessages(sessionId, userId)) || [];
+                options.onCompacted?.();
+                messages = await loadSessionMessages(sessionId, userId, readOptions);
                 contextMeta = buildContextMeta(messages);
                 logger.info({ sessionId, contextMeta, summarizedCount: result.summarizedCount }, '记忆压缩完成，当前请求将使用压缩后上下文');
             }
@@ -658,7 +661,19 @@ async function getContext(sessionId, userId, modelCfg, options = {}) {
         }
     }
 
-    const contextMessages = orderMessagesForContext(messages);
+    const ordered = orderMessagesForContext(messages);
+    const { hasInlineChatSource } = require('./services/chat-request-scope');
+    const priorSource = ordered.findLast(message => message.role === 'user' && hasInlineChatSource(message.content));
+    const latestUserText = require('./services/chat-video').stripChatVideoAttachments(ordered.findLast(message => message.role === 'user')?.content);
+    const latestNeedsDocument = [...latestUserText.matchAll(chatAttachmentPattern())].some(match => match[2] && !hasInlineDocumentBlock(latestUserText, match[2].trim()));
+    const maxPerFile = Math.max(1, Number.parseInt(getAttachmentContextLimit(), 10) || 80000);
+    const recentMessages = require('./services/chat-history-window').selectChatHistoryWindow(ordered, {
+        inputBudget: budget.unbounded ? Infinity : budget.inputBudget,
+        systemTokens: session?.system_prompt ? estimateMessageTokens({ role: 'system', content: session.system_prompt }) : 0,
+        reservedDocumentTokens: latestNeedsDocument ? Math.min(maxPerFile * 2, Math.floor(budget.inputBudget / 2)) : 0,
+        estimate: message => estimateMessageTokens({ role: message.role, content: getMessageContentForContext(message) })
+    });
+    const contextMessages = recentMessages.messages;
     const maxImagesPerMessage = Math.max(1, Number.parseInt(getMaxImagesPerMessage(), 10) || 1);
     const uploadImgCountRe = /!\[.*?\]\(\/uploads\/(?:[^()]|\([^)]*\))+\)/g;
     // 倒序分配图片配额，优先保留最新用户消息上传的图片，并避免并发修改计数器竞态。
@@ -671,15 +686,26 @@ async function getContext(sessionId, userId, modelCfg, options = {}) {
         allowances[i] = granted;
         remainingImages -= granted;
     }
-    const hydratedHistory = [];
+    options.signal?.throwIfAborted();
+    const attachments = await loadContextAttachments(contextMessages, userId, sessionId, allowances);
+    options.onHistoryWindow?.({
+        priorSourceLength: String(priorSource?.content || '').length,
+            knowledgeEvidence: require('./services/chat-knowledge-history').collectMessageKnowledgeEvidence(contextMessages),
+        candidateMessages: ordered.length, selectedMessages: contextMessages.length, selectedAttachments: attachments.size
+    });
+    const documentBudget = { maxPerFile, remaining: Number.isFinite(recentMessages.remainingTokens) ? Math.floor(recentMessages.remainingTokens / 2) : Infinity };
+    const hydratedHistory = new Array(contextMessages.length);
     const totalImageCounter = { count: 0 };
-    for (let i = 0; i < contextMessages.length; i += 1) {
+    for (let i = contextMessages.length - 1; i >= 0; i -= 1) {
+        options.signal?.throwIfAborted();
         const m = contextMessages[i];
-        hydratedHistory.push({
+        hydratedHistory[i] = {
             role: m.role,
-            content: await hydrateMessageContent(m, userId, sessionId, totalImageCounter, logger, allowances[i])
-        });
+            ...(Number(m.is_summary) ? { is_summary: 1 } : {}),
+            content: await hydrateMessageContent(m, attachments, totalImageCounter, logger, allowances[i], maxImagesPerMessage, documentBudget)
+        };
     }
+    options.signal?.throwIfAborted();
     const history = hydratedHistory.filter(message => {
         if (message.role !== 'assistant') return true;
         return contentHasContextValue(message.content);
@@ -693,7 +719,7 @@ async function getContext(sessionId, userId, modelCfg, options = {}) {
 }
 
 async function compactSessionMemory(sessionId, userId, modelCfg, options = {}) {
-    const messages = (await loadSessionMessages(sessionId, userId)) || [];
+    const messages = await loadSessionMessages(sessionId, userId, { user: options.user, includeArchived: true });
     const before = buildContextMeta(messages);
     if (!options.force && (before.activeTokens <= before.threshold || before.activeCount <= MIN_MESSAGES_TO_COMPRESS)) {
         return {
@@ -705,7 +731,7 @@ async function compactSessionMemory(sessionId, userId, modelCfg, options = {}) {
     }
 
     const result = await runGuardedCompression(sessionId, userId, messages, modelCfg, options);
-    const afterMessages = (await loadSessionMessages(sessionId, userId)) || [];
+    const afterMessages = await loadSessionMessages(sessionId, userId, { user: options.user, includeArchived: true });
     const after = buildContextMeta(afterMessages);
     return {
         ...(result || {}),

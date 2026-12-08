@@ -1,6 +1,6 @@
 'use strict';
 
-const { queryOne } = require('../db/client');
+const { query, queryOne } = require('../db/client');
 
 async function getActiveAttachmentById(id) {
     const safeId = Number(id);
@@ -22,9 +22,19 @@ function getOwnedAttachmentByFilePath(filePath, userId, sessionId) {
     `, [userId, sessionId, filePath]);
 }
 
+function listCurrentOwnedAttachments(filePaths, userId, sessionId) {
+    if (!filePaths.length) return Promise.resolve([]);
+    return query(`
+        SELECT id, file_path, file_type FROM attachments
+        WHERE user_id = ? AND session_id = ? AND file_path = ANY(?::text[]) AND deleted_at IS NULL
+          AND (expires_at IS NULL OR expires_at > NOW())
+    `, [userId, sessionId, filePaths]);
+}
+
 module.exports = {
     getActiveAttachmentById,
     getActiveAttachmentByFilePath,
-    getOwnedAttachmentByFilePath
+    getOwnedAttachmentByFilePath,
+    listCurrentOwnedAttachments
 };
 

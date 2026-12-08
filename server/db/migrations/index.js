@@ -211,7 +211,9 @@ const migrationModules = [
     require('./agent-project-space-retirement'),
     require('./model-thinking-effort'),
     require('./model-video-input'),
-    require('./decision-learning-retirement')
+    require('./decision-learning-retirement'),
+    require('./chat-stream-usage'),
+    require('./chat-knowledge-history-index')
 ];
 
 module.exports = migrationModules

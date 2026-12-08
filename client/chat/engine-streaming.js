@@ -557,8 +557,40 @@ function getInteractiveCardPreservationKey(card) {
     return '';
 }
 
+const streamedBlockMarkup = new WeakMap();
+const streamedMarkdownPrefix = new WeakMap();
+const STABLE_MARKDOWN_BLOCKS = new Set(['paragraph', 'heading', 'list', 'blockquote', 'table', 'hr', 'code', 'thought']);
+
+function findStableMarkdownPrefix(text, previousOffset) {
+    if (typeof marked === 'undefined' || typeof marked.lexer !== 'function' || !/\r?\n[ \t]*\r?\n/.test(text)) return { boundary: 0, thoughts: 0 };
+    const tokens = marked.lexer(text, { gfm: true, breaks: true });
+    let offset = 0, boundary = 0, thoughts = 0, closedThoughts = 0;
+    for (const token of tokens) {
+        if (!token.raw || !text.startsWith(token.raw, offset)) break;
+        if (token.type !== 'space') {
+            if (!STABLE_MARKDOWN_BLOCKS.has(token.type)) break;
+            if (token.type === 'code') {
+                if (!previousOffset && !offset) break;
+                const fence = token.raw.match(/^ {0,3}(`{3,}|~{3,})/);
+                if (!fence || !new RegExp(`\\n {0,3}${fence[1][0]}{${fence[1].length},}[ \\t]*(?:\\r?\\n)*$`).test(token.raw)) break;
+            } else if (token.type === 'thought') {
+                if (!token.isClosed || /<(?:thought|think|thinking)>|PIVOT_/i.test(token.text)) break;
+                if (token.text) closedThoughts++;
+            } else if (/[\[\]<>]|PIVOT_/i.test(token.raw)) break;
+        }
+        offset += token.raw.length;
+        const prefixEnd = text.slice(Math.max(0, offset - 128), offset);
+        // 下一行已完整时，才确认列表、表格和段落不会被下一帧延续。
+        if (/\r?\n[ \t]*\r?\n$/.test(prefixEnd) && /^[^\r\n]+\r?\n/.test(text.slice(offset))) {
+            boundary = offset;
+            thoughts = closedThoughts;
+        }
+    }
+    return { boundary, thoughts };
+}
+
 // 顶层块级增量 DOM 差分：保持已闭合前序段落、表格、思考块与 Mermaid/HTML 卡片原位不销毁。
-function patchTopLevelBlocks(textBody, html) {
+function patchTopLevelBlocks(textBody, html, startAt = 0) {
     if (!textBody || typeof document === 'undefined' || !document.createElement) {
         PivotSafeHtml.setHtml(textBody, html);
         return;
@@ -566,15 +598,16 @@ function patchTopLevelBlocks(textBody, html) {
     const nextHost = document.createElement('div');
     PivotSafeHtml.setHtml(nextHost, html);
     const nextChildren = Array.from(nextHost.children);
-    const existingChildren = Array.from(textBody.children);
+    const existingChildren = Array.from(textBody.children).slice(startAt);
 
     // 若结果含顶层纯文本节点（极少见），回退整块替换并保活已完成卡片。
     const hasTopLevelText = Array.from(nextHost.childNodes).some(node => node.nodeType === 3 && String(node.nodeValue || '').trim());
     if (hasTopLevelText) {
+        if (startAt) return false;
         const preserved = collectCompletedInteractiveCards(textBody);
         PivotSafeHtml.setHtml(textBody, html);
         restoreCompletedInteractiveCards(textBody, preserved);
-        return;
+        return false;
     }
 
     const preservedCards = collectCompletedInteractiveCards(textBody);
@@ -596,11 +629,10 @@ function patchTopLevelBlocks(textBody, html) {
             const newText = newNode.querySelector('.thought-content')?.textContent || '';
             if (oldText === newText) continue;
         }
-        const newSig = newNode.outerHTML;
-        if (oldNode.dataset && oldNode.dataset.pivotBlockSig === newSig) {
-            continue;
-        }
-        if (newNode.dataset) newNode.dataset.pivotBlockSig = newSig;
+        if (oldNode.isEqualNode(newNode)) continue;
+        const newMarkup = newNode.outerHTML;
+        if (streamedBlockMarkup.get(oldNode) === newMarkup) continue;
+        streamedBlockMarkup.set(newNode, newMarkup);
         restoreCompletedInteractiveCards(newNode, preservedCards);
         window.Pivot.legacy.teardownPivotCharts?.(oldNode);
         oldNode.replaceWith(newNode);
@@ -609,8 +641,7 @@ function patchTopLevelBlocks(textBody, html) {
     if (nextChildren.length > existingChildren.length) {
         for (let i = existingChildren.length; i < nextChildren.length; i += 1) {
             const newNode = nextChildren[i];
-            const sig = newNode.outerHTML;
-            if (newNode.dataset) newNode.dataset.pivotBlockSig = sig;
+            streamedBlockMarkup.set(newNode, newNode.outerHTML);
             restoreCompletedInteractiveCards(newNode, preservedCards);
             textBody.appendChild(newNode);
         }
@@ -620,6 +651,7 @@ function patchTopLevelBlocks(textBody, html) {
             existingChildren[i].remove();
         }
     }
+    return true;
 }
 
 // 在流式/终态重渲染前保留已完成的 Mermaid/SVG/HTML 预览卡片，避免重复销毁 iframe 或释放 Blob 导致闪烁。
@@ -669,13 +701,15 @@ function renderStreamingAssistantContent(textBody, statsEl, content, tokenCount,
         const wasThoughtNearBottom = inner
             ? (inner.scrollHeight - inner.scrollTop - inner.clientHeight < 40)
             : false;
-        PivotSafeHtml.setHtml(existingThoughtContent, renderMarkdown(content.replace(/^\s*<(thought|think|thinking)>/i, ''), { deferPivotCharts: true, streaming: true }));
+        renderStreamingMarkdown(existingThoughtContent, content.slice(openThoughtMatch[0].length),
+            (source, fragment) => renderMarkdown(source, { deferPivotCharts: true, streaming: true, fragment }));
         if (inner && wasThoughtNearBottom && existingThoughtContent.closest('.thought-block')?.classList.contains('is-open')) {
             inner.scrollTop = inner.scrollHeight;
         }
     } else if (!appendPlainStreamingText(textBody, content)) {
         const thoughtState = rememberThoughtStateBeforeRender(textBody);
-        patchTopLevelBlocks(textBody, renderAiMessage(content, true, thoughtState.openStates));
+        renderStreamingMarkdown(textBody, content, (source, fragment, thoughtOffset) =>
+            renderAiMessage(source, true, thoughtState.openStates, { fragment, thoughtOffset }));
         restoreThoughtStateAfterRender(textBody, thoughtState);
         rememberPlainStreamingText(textBody, content);
     }
@@ -695,6 +729,35 @@ function renderStreamingAssistantContent(textBody, statsEl, content, tokenCount,
         <span class="stat-item">${ICONS.token}${tokenCount} Tokens</span>
         <span class="stat-item">${ICONS.speed}${tps} t/s</span>
     `);
+}
+
+function renderStreamingMarkdown(root, content, render) {
+    const previous = streamedMarkdownPrefix.get(root);
+    const canReuse = previous && content.startsWith(previous.content)
+        && root.children[previous.count - 1] === previous.last;
+    if (canReuse && content === previous.content) return;
+    const offset = canReuse ? previous.offset : 0;
+    let count = canReuse ? previous.count : 0;
+    const thoughtOffset = canReuse ? previous.thoughts : 0;
+    const tail = content.slice(offset);
+    let { boundary, thoughts } = findStableMarkdownPrefix(tail, offset);
+    const prefix = boundary ? render(tail.slice(0, boundary), offset > 0, thoughtOffset) : '';
+    let added = 0;
+    if (prefix) {
+        const preview = document.createElement('div');
+        PivotSafeHtml.setHtml(preview, prefix);
+        added = preview.children.length;
+    }
+    const html = prefix + render(tail.slice(boundary), offset + boundary > 0, thoughtOffset + thoughts);
+    if (!patchTopLevelBlocks(root, html, count)) {
+        if (count) patchTopLevelBlocks(root, render(content));
+        count = 0;
+        boundary = 0;
+        added = 0;
+    }
+    count += added;
+    if (count) streamedMarkdownPrefix.set(root, { content, offset: offset + boundary, count, thoughts: thoughtOffset + thoughts, last: root.children[count - 1] });
+    else streamedMarkdownPrefix.delete(root);
 }
 
 function renderFinalAssistantStats(statsEl, { modelName = '', costTime = 0, tokenCount = 0, tps = 0 } = {}) {
@@ -766,6 +829,7 @@ function keepLatestCodeBlockPinned(root, wasNearBottom) {
 
 function applyAssistantMessageHtml(textBody, html, { preserveThought = true } = {}) {
     if (!textBody) return;
+    streamedMarkdownPrefix.delete(textBody);
     const thoughtState = preserveThought && typeof rememberThoughtStateBeforeRender === 'function'
         ? rememberThoughtStateBeforeRender(textBody)
         : null;

@@ -9,8 +9,7 @@ const {
 } = require('../../llm');
 const {
     modelSupportsVision,
-    contentContainsVisionInput,
-    recordModelTokenUsage
+    contentContainsVisionInput
 } = require('../../services/models');
 const { aiSemaphore } = require('../../services/concurrency');
 const {
@@ -22,6 +21,7 @@ const { createProviderEventStateMachine, createSseEventParser, createStreamAccum
 const { createSseResponseWriter } = require('../../services/sse-response');
 const { createStreamIdleWatchdog } = require('../../services/stream-idle-watchdog');
 const { openChatModelStream } = require('../../services/model-stream-service');
+const { createChatStreamUsage } = require('../../services/chat-stream-usage');
 const {
     extractModelTextFromRawResponse,
     normalizeRegenerateFlag,
@@ -145,7 +145,6 @@ function createChatRouter({
             autoExecutionEnabled: autoExecutionAllowed,
             chatGenericAgentEnabled
         } = readChatExecutionPolicy(routeConfig);
-        let regenerationMessages = null;
         let regenerationUserMessageId = null;
         let userMessagePersisted = false;
         const chatTrace = createObservabilityTrace({
@@ -167,16 +166,21 @@ function createChatRouter({
         };
         let conversationTurn = null;
         let retainPreserveThought = false;
+        let readCurrentModelUsage = () => null;
+        let historyKnowledgeEvidence = null;
         let activeResponseStream = null;
         let activeWatchdog = null;
         let releaseActiveSlots = () => {};
         const persistAssistantResponse = createRetainedChatResponse({ res, enabled: !ephemeralVoice, preserveThought: () => retainPreserveThought, log: req.log,
-            options: () => ({ sessionId, userId, userMessageId, modelCfg, user: req.user, visibleContent }), persist: async options => {
+            options: () => ({ sessionId, userId, userMessageId, modelCfg, user: req.user, visibleContent, modelUsage: readCurrentModelUsage() }), persist: async options => {
             if (ephemeralVoice) return { assistantMessageResult: null, assistantMessageId: null };
             const intent = chatState.intentDecision;
-            const routeMetadata = intent?.decisionId ? { ...(options.routeMetadata || {}), decisions: [...(options.routeMetadata?.decisions || []), { decisionId: intent.decisionId, scenario: 'chat.execution', selectedActionId: intent.action, allowedActionIds: ['direct_answer','plan_only','agent_run','continue_run','clarify'] }] } : options.routeMetadata;
-            const result = await persistAssistantTurn({ ...options, projectId: chatState.projectId || '', routeMetadata, conversationTurnId: conversationTurn?.id || null });
-            await conversationTurns.updateTurn(conversationTurn, { assistant_message_id: result.assistantMessageId, status: 'completed', outcome: { ...(options.interrupted ? { status: 'interrupted', partial: true } : {}), durationMs: Date.now() - chatState.timing.startedAt, firstContentMs: chatState.timing.firstContentMs, routerModelCalls: intent?.modelCalls || 0, totalTokens: options.providerUsage?.total_tokens || null } });
+            const routeMetadata = { ...(options.routeMetadata || {}), ...(options.modelUsage ? { modelUsage: options.modelUsage } : {}) };
+            if (intent?.decisionId) routeMetadata.decisions = [...(routeMetadata.decisions || []), { decisionId: intent.decisionId, scenario: 'chat.execution', selectedActionId: intent.action, allowedActionIds: ['direct_answer','plan_only','agent_run','continue_run','clarify'] }];
+            const result = await persistAssistantTurn({ ...options, projectId: chatState.projectId || '', routeMetadata,
+                historyKnowledgeEvidence,
+                conversationTurnId: conversationTurn?.id || null, usageRecordedSeparately: true });
+            await conversationTurns.updateTurn(conversationTurn, { assistant_message_id: result.assistantMessageId, status: 'completed', outcome: { ...(options.interrupted ? { status: 'interrupted', partial: true } : {}), durationMs: Date.now() - chatState.timing.startedAt, firstContentMs: chatState.timing.firstContentMs, routerModelCalls: intent?.modelCalls || 0, totalTokens: options.modelUsage?.totalTokens ?? null } });
             return result;
         } });
         const abortController = new AbortController();
@@ -201,19 +205,22 @@ function createChatRouter({
         const streamedChartSpecs = chartSseCapture.streamedChartSpecs;
         const writeSse = (payload) => {
             if (res.writableEnded) return;
-            persistAssistantResponse.capture(payload);
-            if (chatState.timing.firstContentMs === null && typeof payload === 'string' && payload.startsWith('{"content":')) chatState.timing.firstContentMs = Date.now() - chatState.timing.startedAt;
-            chartSseCapture.writeSse(payload);
+            let event = payload;
+            if (typeof payload === 'string') {
+                try { event = payload[0] === '{' ? JSON.parse(payload) : null; } catch (_) { event = null; }
+            }
+            if (!chartSseCapture.writeSse(payload, event)) return;
+            persistAssistantResponse.capture(payload, event);
+            if (chatState.timing.firstContentMs === null && !event?.type && !event?.error && event?.content) {
+                chatState.timing.firstContentMs = Date.now() - chatState.timing.startedAt;
+            }
         };
 
         // 重新生成请求不会再次提交 user content。先从当前用户自己的会话
         // 中解析最近一条用户消息，使它与普通发送拥有相同的 Agent 上下文。
         if (regenerate && sessionId) {
             try {
-                regenerationMessages = await sessionsRepository.listMessages(sessionId, userId);
-                const sourceMessage = regenerateMessageId
-                    ? regenerationMessages.find(message => Number(message?.id) === regenerateMessageId && message?.role === 'user')
-                    : [...regenerationMessages].reverse().find(message => message?.role === 'user');
+                const sourceMessage = await sessionsRepository.getRegenerationSource(sessionId, userId, regenerateMessageId);
                 if (sourceMessage) {
                     regenerationUserMessageId = Number(sourceMessage.id || 0) || null;
                     chatState.regenerationUserMessageId = regenerationUserMessageId;
@@ -280,13 +287,13 @@ function createChatRouter({
         // --- 业务逻辑检查 ---
         const hasVideo = hasChatVideoAttachment(modelContent);
         const taskControl = !regenerate && !ephemeralVoice && chatMode !== 'agent' ? detectChatTaskControl(modelContent) : null;
-        const preflight = await validateChatPreflight({
+        const preflight = await withObservabilitySpan(chatTrace, 'preflight', () => validateChatPreflight({
             state: chatState,
             taskControl: Boolean(taskControl),
             user: req.user,
             req,
             logAction
-        });
+        }), { modelId });
         if (preflight.error) {
             writeSse(JSON.stringify(preflight.error));
             return res.end();
@@ -375,7 +382,7 @@ function createChatRouter({
         automaticExecution.projectId = chatState.projectId;
         automaticExecution.modelId = modelCfg.id;
         if (knowledgeSelection) automaticExecution.knowledgeScope = knowledgeSelection.scope;
-        await conversationTurns.updateTurn(conversationTurn, { decision: automaticExecution });
+        await conversationTurns.updateTurnDecision(conversationTurn, automaticExecution);
         ({ mcpEnabled, ragEnabled } = applyAutomaticExecutionDecision(chatState, automaticExecution, routeConfig));
         if (automaticExecution.action === 'agent_run') {
             writeSse(JSON.stringify({
@@ -411,7 +418,7 @@ function createChatRouter({
         automaticExecution = controlResult.decision || automaticExecution;
         if (controlResult.handled) return res.end();
         chatState.intentDecision = automaticExecution;
-        await conversationTurns.updateTurn(conversationTurn, { decision: automaticExecution });
+        await conversationTurns.updateTurnDecision(conversationTurn, automaticExecution);
         if (automaticExecution.action === 'plan_only') {
             chatState.mcpEnabled = mcpEnabled = false;
             chatState.ragEnabled = ragEnabled = false;
@@ -425,8 +432,6 @@ function createChatRouter({
                     ? { action: '任务失败转普通问答重试', detail: `任务失败后改用普通问答重试会话: ${sessionId}` }
                     : { action: regenerate ? '重新生成回答' : '发送消息', detail: `${regenerate ? '重新生成' : '发送消息到'}会话: ${sessionId}` };
         logAction(req, audit.action, audit.detail);
-
-        chatTrace.addSpan('preflight', { modelId: modelCfg.id });
 
         const useChatAgent = chatMode === 'agent' || automaticExecution.action === 'agent_run';
         if (useChatAgent && (['presentations', 'mindmaps', 'official-writing'].includes(automaticExecution.application) || requestedPresentationFormats(modelContent).length)) {
@@ -472,7 +477,10 @@ function createChatRouter({
         // 服务端高置信度决策可直接接入同一治理运行时，无需手动模式选择或指令。
         if (useChatAgent) {
             try {
-                const sessionMessages = regenerationMessages || await sessionsRepository.listMessages(sessionId, userId);
+                const sessionMessages = regenerate
+                    ? await sessionsRepository.listContextMessages(sessionId, userId, { maxMessageId: regenerationUserMessageId })
+                        .then(rows => require('../../services/chat-knowledge-history').presentKnowledgeMessages(rows, req.user))
+                    : await sessionsRepository.listMessages(sessionId, userId);
                 const handoff = await createChatAgentHandoff({
                     userId,
                     user: req.user,
@@ -482,7 +490,7 @@ function createChatRouter({
                     modelContent,
                     visibleContent,
                     sessionMessages,
-                    sessionSystemPrompt: preflight.session?.system_prompt || '',
+                    sessionSystemPrompt: sessionMessages.some(message => message.knowledge_access?.current === false) ? '' : preflight.session?.system_prompt || '',
                     mcpEnabled,
                     mcpToolAllowlist,
                     routeOverrides: chatState.routeOverrides,
@@ -569,6 +577,8 @@ function createChatRouter({
             state: chatState,
             modelCfg,
             chatVideo,
+            trace: chatTrace,
+            session: preflight.session,
             retrieveContext,
             isRagEnabled,
             publicUrl,
@@ -580,6 +590,7 @@ function createChatRouter({
             signal: abortController.signal
         }), { ragEnabled, mcpEnabled });
         if (contextResult.errorEnded) { await releaseChatTurn(conversationTurn, req.log); return res.end(); }
+        historyKnowledgeEvidence = contextResult.historyKnowledgeEvidence || null;
         let { visionHistory, disableChatThinking, routePlan } = contextResult;
         if (typeof contextResult.catalogAnswer === 'string') {
             try {
@@ -679,25 +690,44 @@ function createChatRouter({
         try {
             retainPreserveThought = !disableChatThinking;
             const streamModel = modelCfg.daily_token_limit > 0 && !(Number(modelCfg.max_tokens) > 0) ? { ...modelCfg, max_tokens: 1200 } : modelCfg;
-            const releaseQuota = await require('../../services/model-daily-quota').ensureModelQuota(req.user, streamModel, visionHistory, streamModel.max_tokens || 1200, { signal: abortController.signal, inputEstimate: contextResult.budget?.inputTokensAfter });
-            const settleQuota = () => { void persistAssistantResponse.settled().then(releaseQuota, releaseQuota); };
+            const inputEstimate = contextResult.budget?.inputTokensAfter ?? require('../../services/context-budget').estimateMessagesTokens(visionHistory);
+            const releaseQuota = await require('../../services/model-daily-quota').ensureModelQuota(req.user, streamModel, visionHistory, streamModel.max_tokens || 1200, { signal: abortController.signal, inputEstimate });
+            const usage = createChatStreamUsage({ userId, modelId: modelCfg.id, inputEstimate, log: req.log });
+            readCurrentModelUsage = usage.snapshot;
+            let opening;
+            const settleQuota = () => {
+                const settlement = Promise.resolve(opening).catch(() => {}).then(() => usage.settle());
+                void Promise.allSettled([settlement, persistAssistantResponse.settled()]).then(releaseQuota);
+            };
             res.once('finish', settleQuota);
             res.once('close', settleQuota);
             if (res.destroyed || res.writableEnded) { settleQuota(); releaseSemaphore(); await releaseChatTurn(conversationTurn, req.log); return; }
             const streamStartedAt = Date.now();
-            const { response } = await withObservabilitySpan(chatTrace, 'model_stream_open', () => openChatModelStream({
+            opening = withObservabilitySpan(chatTrace, 'model_stream_open', () => openChatModelStream({
                 modelCfg: streamModel, user: req.user, visionHistory, log: req.log, sessionId, userId, signal: abortController.signal, thinkingEffort: chatState.thinkingEffort
-            }), { modelId: modelCfg.id, messageCount: visionHistory.length });
+            }), { modelId: modelCfg.id, messageCount: visionHistory.length }).then(result => {
+                usage.accept();
+                return result;
+            });
+            const { response } = await opening;
             activeResponseStream = response.data;
+            if (abortController.signal.aborted || res.destroyed || res.writableEnded) {
+                activeResponseStream.destroy?.();
+                settleQuota();
+                releaseSemaphore();
+                await releaseChatTurn(conversationTurn, req.log);
+                return;
+            }
 
             const ragResponse = createChatRagResponseFlow({ contextResult, routePlan, modelCfg, user: req.user, userId, sessionId, question: modelContent, signal: abortController.signal, releaseSemaphore, writeSse, splitStreamTextForDisplay, log: req.log });
             const writeContentSse = ragResponse.writeContent;
             const visibleReasoningFilter = disableChatThinking ? createVisibleReasoningStreamFilter() : null;
             const internalScaffoldFilter = createInternalAgentScaffoldStreamFilter();
-            const providerState = createProviderEventStateMachine({ maxRecentEvents: 128 });
+            const providerState = createProviderEventStateMachine({ captureText: false, maxRecentEvents: 0 });
             const accumulator = createStreamAccumulator({
                 includeThoughtTags: !disableChatThinking,
                 includeThoughtContent: !disableChatThinking,
+                onSegment: usage.count,
                 onContent(sendContent, _meta = {}) {
                     const filteredInternal = internalScaffoldFilter.push(sendContent);
                     if (!filteredInternal) return;
@@ -716,6 +746,8 @@ function createChatRouter({
                         sawSsePayload = true;
                         providerState.ingest(frame);
                         accumulator.pushJson(frame);
+                        usage.observe(accumulator.getUsage());
+                        rawStreamText = '';
                     } catch (_) {}
                 },
                 onDone() {}
@@ -791,10 +823,13 @@ function createChatRouter({
                         if (fallback.content) {
                             assistantContent = sanitizeUserVisibleText(fallback.content, { preserveThought: !disableChatThinking });
                             apiUsage = fallback.usage || apiUsage;
+                            usage.count(fallback.content);
                             if (!disableChatThinking) writeContentSse(assistantContent);
                             req.log.warn({ sessionId, rawStreamCaptureTruncated }, '上游未按 SSE 流式返回，已按完整 JSON 内容回放');
                         }
                     }
+                    usage.observe(apiUsage);
+                    const modelUsage = await usage.settle();
                     // 过滤器已消费整个流，只补发尾片段，避免重复正文。
                     const internalTail = internalScaffoldFilter.finish();
                     if (internalTail) {
@@ -820,13 +855,9 @@ function createChatRouter({
                     const { assistantMessageResult, assistantMessageId, sessionTitle } = await persistFinalChatResponse({
                         persistAssistantResponse, sessionId, userId, userMessageId, user: req.user, modelCfg,
                         visibleContent, assistantContent, assistantTokens, costTime, tokensPerSec, routePlan,
-                        providerUsage: apiUsage || providerSnapshot.usage?.raw || null,
+                        providerUsage: apiUsage || providerSnapshot.usage?.raw || null, modelUsage,
                         asyncTitle: !ephemeralVoice
                     });
-                    if (ephemeralVoice && modelCfg.daily_token_limit > 0) {
-                        const voiceTokens = Math.max(0, Number(contextResult.budget?.inputTokensAfter || 0) + Number(assistantTokens || 0));
-                        if (voiceTokens > 0) require('../../services/models').recordModelTokenUsage(userId, modelCfg.id, voiceTokens);
-                    }
 
                     await ragResponse.audit(assistantContent, ragGrounding, apiUsage || providerSnapshot.usage?.raw || {});
 
@@ -841,10 +872,11 @@ function createChatRouter({
                         messageId: assistantMessageId || assistantMessageResult?.lastInsertRowid,
                         modelName: modelCfg.name || modelCfg.model_name || '',
                         tokenCount: assistantTokens, costTime, tps: tokensPerSec, content: assistantContent,
-                        routeMetadata: routePlan ? buildRouteMetadata(routePlan) : null,
+                        routeMetadata: { ...(routePlan ? buildRouteMetadata(routePlan) : {}), ...(modelUsage ? { modelUsage } : {}) },
                         ragGrounding: ragGrounding?.grounding || null, sessionTitle: sessionTitle || null
                     }));
                     writeSse('[DONE]');
+                    await sse.waitForDrain();
                     res.end();
                     releaseSemaphore();
                 } catch (e) {
@@ -882,18 +914,13 @@ function createChatRouter({
                 streamIdleWatchdog.stop();
                 releaseSemaphore();
             });
-            if (chatVideo) {
-                // 原消息仅存附件链接。单独登记媒体用量，推理开始后即使取消也计入额度。
-                const tokens = chatVideo.videoInputTokens;
-                void recordModelTokenUsage(userId, modelCfg.id, tokens, 'chat_video_input', tokens)?.catch(error => {
-                    req.log.warn({ modelId: modelCfg.id, code: error.code }, '记录聊天视频输入用量失败');
-                });
-            }
         } catch (e) {
-            if (['INSUFFICIENT_QUOTA', 'MODEL_USAGE_RECOVERING', 'MODEL_USAGE_SNAPSHOT_BUSY'].includes(e.code)) {
+            if (['INSUFFICIENT_QUOTA', 'MODEL_USAGE_RECOVERING', 'MODEL_USAGE_SNAPSHOT_BUSY', 'AI_QUEUE_FULL', 'AI_QUEUE_TIMEOUT'].includes(e.code)) {
+                const quotaQueueBusy = e.code === 'AI_QUEUE_FULL' || e.code === 'AI_QUEUE_TIMEOUT';
                 finishChatTrace('error', { phase: 'quota', code: e.code });
                 await writeChatErrorSse({ writeSse, sessionId, userId, modelId: modelCfg.id, conversationTurnId: conversationTurn?.id || null,
-                    error: e.message, code: e.code, statusCode: e.statusCode || e.status, persist: false, log: req.log });
+                    error: e.message, code: e.code, statusCode: quotaQueueBusy ? 503 : e.statusCode || e.status,
+                    ...(quotaQueueBusy ? { retryable: true } : {}), persist: false, log: req.log });
                 await releaseChatTurn(conversationTurn, req.log, { status: 'error', code: e.code });
                 releaseSemaphore();
                 return res.end();

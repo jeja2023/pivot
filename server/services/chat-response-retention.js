@@ -18,11 +18,12 @@ function createRetainedChatResponse({ res, enabled = true, preserveThought = fal
         if (!persistence) { chunks = []; persistence = Promise.resolve().then(() => persist(input)); }
         return persistence;
     };
-    const capture = payload => {
-        if (!enabled || closed || persistence || typeof payload !== 'string' || !payload.startsWith('{')) return;
+    const capture = (payload, parsedEvent) => {
+        if (!enabled || closed || persistence) return;
         try {
-            const event = JSON.parse(payload);
-            if (!event.type && !event.error && typeof event.content === 'string') chunks.push(event.content);
+            const event = parsedEvent !== undefined ? parsedEvent
+                : (typeof payload === 'string' && payload.startsWith('{') ? JSON.parse(payload) : null);
+            if (event && !event.type && !event.error && typeof event.content === 'string') chunks.push(event.content);
         } catch (_) { /* 非正文协议帧不参与部分回复恢复。 */ }
     };
     const readBufferedContent = () => {

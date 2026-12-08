@@ -44,3 +44,40 @@ test('gte-Qwen2-Instruct 查询使用指令模板，法规正文模型不受影�
         'Instruct: Retrieve relevant passages.\nQuery: 普通检索'
     );
 });
+
+test('取消同一查询的一个等待者，其他等待者仍得到同一个向量结果', async t => {
+    const config = { url: 'https://embedding.example.test/v1/embeddings', model: 'embedding-fixture' };
+    let requestCount = 0;
+    let requestStarted;
+    let finishRequest;
+    const started = new Promise(resolve => { requestStarted = resolve; });
+    const responseReady = new Promise(resolve => { finishRequest = resolve; });
+    const request = t.mock.method(require('../server/services/safe-http-client'), 'safeJsonPost', async () => {
+        requestCount++;
+        requestStarted();
+        await responseReady;
+        return { status: 200, data: { data: [{ embedding: [1, 2, 3] }] } };
+    });
+    t.mock.method(require('../server/services/rag-config'), 'getEmbeddingConfigAsync', async () => ({ mode: 'http', http: config }));
+    const fn = require.resolve('../server/services/rag-index/embedding-client');
+    const original = require.cache[fn];
+    delete require.cache[fn];
+    t.after(() => {
+        finishRequest();
+        require.cache[fn] = original;
+    });
+    const { generateEmbedding } = require(fn);
+    const controller = new AbortController();
+    const invoke = (text, signal) => generateEmbedding(text, 'http', config, 1, { timeoutMs: 4000, user: { role: 'admin' }, signal });
+    const first = invoke('需要检索的正向查询', controller.signal);
+    const cancelled = assert.rejects(first, error => error.name === 'AbortError');
+    await Promise.race([started, cancelled]);
+    const second = invoke('需要检索的正向查询');
+    controller.abort();
+    await cancelled;
+    finishRequest();
+    assert.deepEqual(await second, [1, 2, 3]);
+    assert.deepEqual(await invoke('不要检索的独立查询'), [1, 2, 3]);
+    assert.equal(requestCount, 2);
+    assert.equal(request.mock.callCount(), 2);
+});

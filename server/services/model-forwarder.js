@@ -17,20 +17,7 @@ async function readErrorBodyForRetry(error) {
     if (!raw) return '';
     if (typeof raw === 'string') return raw;
     if (typeof raw.on === 'function') {
-        const text = await new Promise(resolve => {
-            const chunks = [];
-            let size = 0;
-            const finish = () => resolve(Buffer.concat(chunks).toString('utf8'));
-            raw.on('data', chunk => {
-                const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk || ''));
-                if (size < MAX_ERROR_STREAM_BYTES) {
-                    chunks.push(buf.subarray(0, MAX_ERROR_STREAM_BYTES - size));
-                    size += buf.length;
-                }
-            });
-            raw.once('end', finish);
-            raw.once('error', finish);
-        });
+        const text = await require('./chat-errors').readStreamErrorDetail(raw, { maxLength: MAX_ERROR_STREAM_BYTES });
         // 回填解析后的错误体，避免下游错误处理器再次读取已排空的响应流。
         try {
             error.response.data = JSON.parse(text);

@@ -12,6 +12,28 @@ function response() {
     return res;
 }
 
+test('大量挂起小帧按原顺序排空，消费过的帧不会二次发送', async () => {
+    const res = response();
+    res.writableNeedDrain = true;
+    const frames = [];
+    res.write = value => {
+        frames.push(Number(String(value)));
+        if (frames.length % 1300 === 0) { res.writableNeedDrain = true; return false; }
+        return true;
+    };
+    const writer = createSseResponseWriter(res, { setHeaders: false, heartbeatMs: 0 });
+    const expected = Array.from({ length: 3200 }, (_, index) => index);
+    expected.forEach(value => writer.writeRaw(String(value)));
+    const drained = writer.waitForDrain();
+    while (res.writableNeedDrain) {
+        res.writableNeedDrain = false;
+        res.emit('drain');
+    }
+    assert.equal(await drained, true);
+    assert.deepEqual(frames, expected);
+    res.emit('close');
+});
+
 test('反复发生背压时不重复注册 drain 监听，结束后释放待处理资源', () => {
     const res = response(); const writer = createSseResponseWriter(res, { setHeaders: false, heartbeatMs: 0 });
     for (let index = 0; index < 50; index += 1) {

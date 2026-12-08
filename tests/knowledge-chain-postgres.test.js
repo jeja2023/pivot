@@ -35,6 +35,22 @@ test('统一知识结果使用当前 ACL 和版本，变更、停用和跨用户
         });
         assert.equal(result.sources.length, 1);
         assert.equal(await revalidateKnowledgeToolEvidence([{ output: result }], user), true);
+        const { getContext } = require('../server/llm');
+        const { persistAssistantTurn } = require('../server/services/chat-persistence');
+        const { listMessages, listMessageKnowledgeMetadata } = require('../server/repositories/sessions');
+        const oldReply = await queryOne(`
+            INSERT INTO messages(session_id,user_id,role,content,route_metadata)
+            VALUES (?,?,'assistant','原知识回复',?) RETURNING id
+        `, [sessionId, user.id, JSON.stringify({ knowledgeEvidence: { knowledgeSourceVersion: 1, sources: result.sources } })]);
+        assert.deepEqual((await listMessageKnowledgeMetadata(sessionId, user.id)).map(row => row.id), [oldReply.id]);
+        const historyEvidenceAt = async maxMessageId => {
+            let evidence;
+            await getContext(sessionId, user.id, {}, { user, maxMessageId, onHistoryWindow: window => { evidence = window.knowledgeEvidence; } });
+            return evidence;
+        };
+        assert.equal(await historyEvidenceAt(Number(turn.user_message_id)), null);
+        const usedEvidence = await historyEvidenceAt(oldReply.id);
+        assert.equal(usedEvidence.sources[0].chunkId, chunk.id);
         const batch = { type: 'tools_batch_read', count: 1, results: [{ toolName: 'rag.search', output: result }] };
         const observation = { tool: 'tools.batch_read', output: batch };
         const boundary = require('../server/services/agent-knowledge-boundary').assertAgentKnowledgeCurrent;
@@ -59,6 +75,16 @@ test('统一知识结果使用当前 ACL 和版本，变更、停用和跨用户
         assert.equal(verification.verifiedArtifacts[0].id, delivery.renditionId);
         assert.equal(require('../server/services/agent-verification').verifyTaskOutcome({ taskContract: contract, answer: '已生成制度报告', observations: [{ output: result }], semanticVerification: verification }).outcomeStatus, 'verified');
         await execute('UPDATE knowledge_chunks SET content = ? WHERE id = ?', ['新内容', chunk.id]);
+        const saved = await persistAssistantTurn({
+            sessionId, userId: user.id, user, modelCfg: { id: null }, assistantContent: '从历史来源推导的回复',
+            historyKnowledgeEvidence: usedEvidence, skipTitleGeneration: true, skipMemoryExtraction: true
+        });
+        await turns.updateTurn(turn, { assistant_message_id: saved.assistantMessageId, status: 'completed' });
+        const history = await listMessages(sessionId, user.id);
+        const derived = history.find(message => Number(message.id) === saved.assistantMessageId);
+        assert.equal(derived.knowledge_access.current, false, '生成过程中撤权，已读证据仍随衍生回复持久化');
+        assert.doesNotMatch(derived.content, /从历史来源推导的回复/);
+        assert.equal((await turns.replayTurn(turn, user)).knowledge_access.current, false);
         assert.equal(await revalidateKnowledgeToolEvidence([{ output: result }], user), false);
         assert.equal(await revalidateKnowledgeToolEvidence([observation], user), false);
         await assert.rejects(boundary({ run: {}, user, observations: [observation] }), error => error.code === 'KNOWLEDGE_SOURCE_UNAVAILABLE');

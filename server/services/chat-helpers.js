@@ -71,10 +71,10 @@ function buildAssistantSpeedStats({
 } = {}) {
     const finalContent = appendStreamedChartsToAssistantContent(assistantContent, streamedChartSpecs);
     const estimatedAssistantTokens = estimateTokens(finalContent);
-    const apiCompletionTokens = Number(apiUsage?.completion_tokens ?? apiUsage?.output_tokens ?? 0);
-    const assistantTokens = apiCompletionTokens > 0
-        ? Math.max(apiCompletionTokens, estimatedAssistantTokens)
-        : estimatedAssistantTokens;
+    const rawOutputTokens = apiUsage?.completion_tokens ?? apiUsage?.output_tokens;
+    const apiCompletionTokens = Number(rawOutputTokens);
+    const assistantTokens = rawOutputTokens != null && rawOutputTokens !== ''
+        && Number.isSafeInteger(apiCompletionTokens) && apiCompletionTokens >= 0 ? apiCompletionTokens : estimatedAssistantTokens;
     const costTime = Math.max((endedAt - requestStartedAt) / 1000, 0.001);
     const answerTokens = estimateVisibleAnswerTokensForSpeed(finalContent);
     // t/s 使用完整输出 token 与完整请求耗时，避免把思考 token 或思考耗时排除后造成速率虚高。
@@ -92,12 +92,14 @@ function createChartSseCapture(writeRaw) {
     const streamedChartSpecs = [];
     const streamedChartSpecKeys = new Set();
 
-    const writeSse = (payload) => {
-        let data = null;
-        try {
-            data = typeof payload === 'string' ? JSON.parse(payload) : payload;
-        } catch (_err) {
-            data = null;
+    const writeSse = (payload, parsedEvent) => {
+        let data = parsedEvent;
+        if (data === undefined) {
+            try {
+                data = typeof payload === 'string' ? JSON.parse(payload) : payload;
+            } catch (_err) {
+                data = null;
+            }
         }
 
         if (data && data.type === 'chart') {
@@ -109,8 +111,7 @@ function createChartSseCapture(writeRaw) {
             return false;
         }
 
-        if (typeof writeRaw === 'function') writeRaw(payload);
-        return true;
+        return writeRaw?.(payload) !== false;
     };
 
     return { streamedChartSpecs, writeSse };

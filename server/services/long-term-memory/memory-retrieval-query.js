@@ -124,46 +124,58 @@ async function selectDenseMemoryCandidates(userId, queryVector, now, scopeFilter
     }
 }
 
-async function retrieveLongTermMemories(userId, queryText, options = {}) {
-    if (!(await isLongTermMemoryEnabled(userId))) return [];
+async function prepareMemoryCandidates(userId, queryText, options) {
     const normalizedQuery = String(queryText || '').trim();
-    if (!normalizedQuery) return [];
+    if (!normalizedQuery || options.signal?.aborted || !(await isLongTermMemoryEnabled(userId)) || options.signal?.aborted) return null;
     const now = getBeijingTimestamp();
     const limit = Math.max(1, Math.min(Number.parseInt(options.limit, 10) || DEFAULT_MAX_INJECTED_MEMORIES, 20));
     const scopeFilter = buildMemoryScopeFilter(options);
     const candidateLimit = memoryCandidateLimit(limit);
-    let hasEmbeddings = false;
-    try {
-        hasEmbeddings = Boolean(await queryOne(`
+    const hasEmbeddings = queryOne(`
             SELECT 1 AS found FROM memories
             WHERE user_id = ? AND status = ? AND embedding IS NOT NULL
               AND (expires_at IS NULL OR expires_at > ?) AND (valid_from IS NULL OR valid_from <= ?)
               AND ${scopeFilter.scopeSql}
             LIMIT 1
-        `, [Number(userId), MEMORY_STATUS.active, now, now, ...scopeFilter.scopeParams]));
-    } catch (error) {
+        `, [Number(userId), MEMORY_STATUS.active, now, now, ...scopeFilter.scopeParams]).catch(error => {
         logger.warn({ userId, err: error.message }, '长期记忆向量候选可用性检查失败，按词法候选继续');
-    }
-    let queryVector = null;
-    if (hasEmbeddings) {
-        try {
-            queryVector = await generateEmbedding(normalizedQuery, null, null, userId, {
-                user: options.user || null,
-                source: 'memory_embedding'
-            });
-        } catch (err) {
-            logger.warn({ userId, err: err.message }, '长期记忆查询向量生成失败，已回退关键词排序');
-        }
-    }
-
-    const [lexicalRows, denseRows, defaultRows] = await Promise.all([
+        return false;
+    });
+    const lexical = Promise.all([
         selectLexicalMemoryCandidates(userId, normalizedQuery, now, scopeFilter, candidateLimit),
-        queryVector ? selectDenseMemoryCandidates(userId, queryVector, now, scopeFilter, candidateLimit) : Promise.resolve([]),
-        // 回答语言、篇幅和格式适用于普通问题，无需用户每次在问题中重复偏好关键词。
+        // 语言、篇幅和格式偏好适用于普通问题，即使问题未重复偏好关键词。
         selectLexicalMemoryCandidates(userId, '回答 回复 输出 中文 英文 语言 简洁 简短 详细 要点 列表 表格 结论 response answer concise verbose', now, scopeFilter, 24)
             .then(rows => rows.filter(isGeneralResponsePreference)
                 .map(row => ({ ...row, __lexical: keywordScore(row, normalizedQuery), __defaultPreference: true })))
+    ]).then(value => ({ value }), error => ({ error }));
+    return { normalizedQuery, now, limit, scopeFilter, candidateLimit, hasEmbeddings, lexical };
+}
+
+async function rankPreparedMemoryCandidates(userId, prepared, options) {
+    if (!prepared || options.signal?.aborted) return [];
+    const { normalizedQuery, now, limit, scopeFilter, candidateLimit, hasEmbeddings, lexical } = prepared;
+    let queryVector = null;
+    if (await hasEmbeddings && !options.signal?.aborted && await isLongTermMemoryEnabled(userId)) {
+        try {
+            queryVector = options.routeEmbedding?.text === normalizedQuery
+                ? options.routeEmbedding.vector
+                : await generateEmbedding(normalizedQuery, null, null, userId, {
+                    user: options.user || null,
+                    source: 'memory_embedding',
+                    timeoutMs: options.embeddingTimeoutMs,
+                    signal: options.signal
+                });
+        } catch (err) {
+            if (!options.signal?.aborted) logger.warn({ userId, err: err.message }, '长期记忆查询向量生成失败，已回退关键词排序');
+        }
+    }
+
+    if (options.signal?.aborted) return [];
+    const [candidates, denseRows] = await Promise.all([
+        lexical, queryVector ? selectDenseMemoryCandidates(userId, queryVector, now, scopeFilter, candidateLimit) : []
     ]);
+    if (candidates.error) throw candidates.error;
+    const [lexicalRows, defaultRows] = candidates.value;
     const merged = new Map();
     for (const row of [...defaultRows, ...lexicalRows, ...denseRows]) {
         const id = Number(row?.id);
@@ -180,7 +192,7 @@ async function retrieveLongTermMemories(userId, queryText, options = {}) {
         return true;
     });
     const rows = await filterMemoriesForRetrieval(userId, unique);
-    if (!rows.length || !(await isLongTermMemoryEnabled(userId))) return [];
+    if (!rows.length || options.signal?.aborted || !(await isLongTermMemoryEnabled(userId))) return [];
     const ranked = rankIndependentMemoryCandidates(rows, normalizedQuery, queryVector, {
         limit,
         candidateLimit,
@@ -198,6 +210,20 @@ async function retrieveLongTermMemories(userId, queryText, options = {}) {
     }));
 }
 
+async function retrieveLongTermMemories(userId, queryText, options = {}) {
+    return await rankPreparedMemoryCandidates(userId, await prepareMemoryCandidates(userId, queryText, options), options);
+}
+
+function prepareChatMemoryLookup(userId, queryText, options) {
+    const pending = prepareMemoryCandidates(userId, queryText, options).then(value => ({ value }), error => ({ error }));
+    return async routeEmbedding => {
+        const prepared = await pending;
+        if (prepared.error) throw prepared.error;
+        return await rankPreparedMemoryCandidates(userId, prepared.value, { ...options, routeEmbedding });
+    };
+}
+
 module.exports = {
-    retrieveLongTermMemories
+    retrieveLongTermMemories,
+    prepareChatMemoryLookup
 };

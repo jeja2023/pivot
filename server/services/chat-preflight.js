@@ -75,7 +75,7 @@ function buildChatRequestState(req) {
 
 async function validateChatPreflight({ state, user, req, logAction, taskControl = false }) {
     const { sessionId, userId, modelId, modelContent } = state;
-    const session = await sessionsRepository.getSessionById(sessionId, userId);
+    const session = await sessionsRepository.getChatSessionContext(sessionId, userId);
     if (!session) {
         return { error: { error: '无权访问或会话不存在', code: 'FORBIDDEN' } };
     }

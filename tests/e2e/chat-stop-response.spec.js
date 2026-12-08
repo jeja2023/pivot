@@ -34,6 +34,11 @@ test('停止流式生成后输入恢复可用并可切换模型继续对话', as
         await page.locator('#user-input').fill('请再次说明。');
         await page.locator('#send-btn').click();
         await expect(page.locator('#message-container')).toContainText('真实 E2E 流式回答', { timeout: 20_000 });
+        await expect.poll(async () => {
+            const params = new URLSearchParams({ model: `${name}-slow` });
+            const data = await (await page.request.get(`/api/stats/details?${params}`)).json();
+            return (data.data || []).map(record => record.role);
+        }).toEqual(['chat_estimated']);
     } finally {
         if (previous?.id) await page.request.put('/api/settings/default-model', { headers, data: { default_model_id: previous.id } }).catch(() => {});
     }

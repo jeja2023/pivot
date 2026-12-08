@@ -71,7 +71,7 @@ test('getContext 返回模型上下文前会压缩超过阈值的历史', async 
         const rows = db.prepare('SELECT * FROM messages WHERE session_id = ? AND user_id = ? ORDER BY id ASC').all(sessionId, userId);
         const meta = buildContextMeta(rows);
         const summaryIndex = history.findIndex(message => String(message.content || '').includes('短期会话记忆摘要'));
-        const recentIndex = history.findIndex(message => String(message.content || '').includes('第2条重要上下文'));
+        const recentIndex = history.findIndex(message => String(message.content || '').includes('第4条重要上下文'));
 
         assert.equal(summaryRequests.length, 1);
         assert.match(summaryRequests[0].url, /\/chat\/completions$/);
@@ -79,6 +79,7 @@ test('getContext 返回模型上下文前会压缩超过阈值的历史', async 
         assert.equal(meta.summaryCount, 1);
         assert.ok(summaryIndex >= 0);
         assert.ok(recentIndex > summaryIndex);
+        assert.equal(history.some(message => String(message.content || '').includes('第2条重要上下文')), false);
         assert.match(history[summaryIndex].content, /保留早期决策 A/);
         assert.equal(history.some(message => String(message.content || '').includes('第0条重要上下文')), false);
         assert.equal(history.some(message => String(message.content || '').includes('第7条重要上下文')), true);
@@ -394,7 +395,7 @@ test('聊天路由会把非流式上游 JSON 重放为聊天 SSE 内容', async 
 
         assert.ok(assistant);
         assert.equal(assistant.content, 'fallback streamed answer');
-        const expectedTokenCount = Math.max(4, estimateTokens(assistant.content));
+        const expectedTokenCount = 4;
         assert.equal(assistant.token_count, expectedTokenCount);
         assert.ok(assistant.cost_time > 0);
         assert.ok(assistant.tokens_per_sec > 0);

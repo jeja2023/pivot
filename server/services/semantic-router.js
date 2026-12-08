@@ -424,9 +424,9 @@ function createSemanticRouter(deps = {}) {
     const toolIndex = deps.mcpToolCatalogIndex || mcpToolCatalogIndex;
     const recordMetric = deps.recordChatRouteMetric || recordChatRouteMetric;
 
-    async function resolveRoutePlan({ prompt, taskState = null, user, modelCfg = null, state = {}, availableMcpTools = [], signal = null, env = process.env } = {}) {
+    async function resolveRoutePlan({ prompt, taskState = null, user, modelCfg = null, state = {}, requestScope: assembledScope = null, availableMcpTools = [], signal = null, onQueryEmbedding, env = process.env } = {}) {
         const startedAt = Date.now();
-        const requestScope = resolveChatRequestScope(state.modelContent || prompt, { ...state, ...(state.requestScope || {}) });
+        const requestScope = assembledScope || resolveChatRequestScope(state.modelContent || prompt, { ...state, ...(state.requestScope || {}) });
         if (requestScope.excludeKnowledge) state = { ...state, ragEnabled: false, routeOverrides: { ...state.routeOverrides, excludeRag: true, forceRag: false } };
         if (state.intentDecision) state = { ...state, intentDecision: constrainChatDecision(state.intentDecision, requestScope) };
         availableMcpTools = availableMcpTools.filter(tool => toolAllowedByRequestScope(tool, requestScope));
@@ -502,6 +502,7 @@ function createSemanticRouter(deps = {}) {
                     logger.warn({ err: error.message, userId: user?.id }, '对话自适应路由 Embedding 不可用，已安全降级');
                 } finally {
                     embeddingDurationMs = Date.now() - embeddingStartedAt;
+                    onQueryEmbedding?.({ text: cleanPrompt, vector: queryVector });
                 }
             } else {
                 embeddingError = 'embedding_not_configured';

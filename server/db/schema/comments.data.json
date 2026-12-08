@@ -171,6 +171,7 @@
       "role": "角色标识（user/assistant/system/tool 等）",
       "content": "正文内容",
       "token_count": "Token 数量统计",
+      "usage_recorded_separately": "模型消耗已由调用用量记录承担；本消息的 Token 只用于展示及历史上下文",
       "is_summary": "是否为摘要消息（1:是, 0:否）",
       "context_archived": "是否已在上下文中归档裁剪（1:是, 0:否）",
       "compressed_at": "上下文压缩时间",

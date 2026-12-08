@@ -1,7 +1,8 @@
-const { saveAssistantMessage, updateAssistantStats, updateLastAssistantStats } = require('./chat-messages');
+const { saveAssistantMessage } = require('./chat-messages');
 const { maybeGenerateTitle } = require('./chat-title');
 const { scheduleMemoryExtraction } = require('./long-term-memory');
 const { logger } = require('../logger');
+const { mergeKnowledgeEvidence } = require('./knowledge-evidence-lineage');
 
 async function persistAssistantTurn({
     sessionId,
@@ -19,31 +20,26 @@ async function persistAssistantTurn({
     skipMemoryExtraction = false,
     skipTitleGeneration = false,
     asyncTitle = false,
+    historyKnowledgeEvidence = null,
+    usageRecordedSeparately = false,
     conversationTurnId = null
 }) {
-    // 仅读取来源元数据而非整会话正文，避免单轮保存时重复全量扫描消息内容。
-    const knowledgeHistory = require('./chat-knowledge-history');
-    const previousMeta = await require('../repositories/sessions').listMessageKnowledgeMetadata(sessionId, userId);
-    const previous = previousMeta.length ? await knowledgeHistory.presentKnowledgeMessages(previousMeta, user || { id: userId }) : [];
-    const evidence = knowledgeHistory.collectMessageKnowledgeEvidence(previous);
-    if (evidence) routeMetadata = { ...(routeMetadata || {}), knowledgeEvidence: require('./knowledge-evidence-lineage').mergeKnowledgeEvidence(evidence, routeMetadata?.rag?.knowledgeEvidence) };
+    // 继承本轮实际读取的历史证据。即使生成期间撤权，也保留引用，后续读取才能遮蔽旧正文。
+    const evidence = mergeKnowledgeEvidence(historyKnowledgeEvidence, routeMetadata?.knowledgeEvidence, routeMetadata?.rag?.knowledgeEvidence);
+    if (evidence) routeMetadata = { ...(routeMetadata || {}), knowledgeEvidence: evidence, knowledgeEvidenceVersion: 1 };
     const assistantMessageResult = await saveAssistantMessage({
         sessionId,
         userId,
         content: assistantContent,
         tokenCount: assistantTokens,
         modelId: modelCfg.id,
+        usageRecordedSeparately,
+        costTime,
+        tps,
         routeMetadata: routeMetadata ? JSON.stringify(routeMetadata) : null,
         conversationTurnId
     });
     const assistantMessageId = Number(assistantMessageResult?.lastInsertRowid || 0) || null;
-    if (costTime !== null || tps !== null) {
-        if (assistantMessageId) {
-            await updateAssistantStats({ messageId: assistantMessageId, costTime, tps });
-        } else {
-            await updateLastAssistantStats({ sessionId, userId, costTime, tps });
-        }
-    }
     if (!skipMemoryExtraction) await scheduleMemoryExtraction({
         userId,
         sessionId,

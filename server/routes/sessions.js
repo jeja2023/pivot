@@ -498,8 +498,8 @@ function createSessionsRouter({
                 await trx.execute(`
                     INSERT INTO messages (
                         session_id, user_id, role, content, token_count, context_token_count, is_summary, context_archived,
-                        compressed_at, model_id, created_at, route_metadata, agent_run_id
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        compressed_at, model_id, created_at, route_metadata, agent_run_id, usage_recorded_separately
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, TRUE)
                 `, [
                     newSessionId,
                     req.user.id,

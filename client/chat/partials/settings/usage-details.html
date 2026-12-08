@@ -9,9 +9,12 @@
             <input type="text" id="details-filter-model" class="form-input" placeholder="模型名称">
         </div>
         <div class="filter-item filter-inline">
-            <label for="details-filter-role">角色</label>
+            <label for="details-filter-role">来源</label>
             <select id="details-filter-role" class="form-input">
-                <option value="">全部角色</option>
+                <option value="">全部来源</option>
+                <option value="chat_provider">对话 · 端点报告</option>
+                <option value="chat_estimated">对话 · 估算</option>
+                <option value="chat_mixed">对话 · 部分估算</option>
                 <option value="user">提问 (user)</option>
                 <option value="assistant">回答 (assistant)</option>
                 <option value="system">系统 (system)</option>
@@ -55,7 +58,7 @@
                     <th>用户名</th>
                     <th>显示名</th>
                     <th>模型</th>
-                    <th class="text-center">角色</th>
+                    <th class="text-center">来源</th>
                     <th class="text-center">输入 Token</th>
                     <th class="text-center">输出 Token</th>
                     <th class="text-center">总 Token</th>

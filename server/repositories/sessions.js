@@ -17,15 +17,47 @@ async function getSessionById(sessionId, userId) {
     return (await require('../services/chat-knowledge-history').presentKnowledgeSessions([session], { id: userId }))[0];
 }
 
+const knowledgeMessageCandidate = `(
+    agent_run_id IS NOT NULL OR route_metadata LIKE '%"knowledgeEvidence"%'
+    OR (route_metadata LIKE '%"grounding"%' AND route_metadata LIKE '%"accepted"%')
+)`;
+
 function listMessageKnowledgeMetadata(sessionId, userId) {
-    return query('SELECT id,role,is_summary,route_metadata,agent_run_id FROM messages WHERE session_id = ? AND user_id = ? AND deleted_at IS NULL ORDER BY id', [sessionId, userId]);
+    return query(`
+        SELECT id, role, is_summary, route_metadata, agent_run_id FROM messages
+        WHERE session_id = ? AND user_id = ? AND deleted_at IS NULL AND ${knowledgeMessageCandidate}
+        ORDER BY id
+    `, [sessionId, userId]);
+}
+
+function getRegenerationSource(sessionId, userId, messageId = null) {
+    return queryOne(`
+        SELECT id, content FROM messages
+        WHERE session_id = ? AND user_id = ? AND deleted_at IS NULL AND role = 'user'
+          AND (?::bigint IS NULL OR id = ?)
+        ORDER BY id DESC LIMIT 1
+    `, [sessionId, userId, messageId || null, messageId || null]);
+}
+
+function listContextMessages(sessionId, userId, { maxMessageId = null, includeArchived = false } = {}) {
+    return query(`
+        SELECT id, role,
+               CASE WHEN ?::boolean OR COALESCE(context_archived, 0) = 0 THEN content ELSE NULL END AS content,
+               token_count, context_token_count, is_summary, context_archived, agent_run_id,
+               CASE WHEN ${knowledgeMessageCandidate} THEN route_metadata ELSE NULL END AS route_metadata
+        FROM messages
+        WHERE session_id = ? AND user_id = ? AND deleted_at IS NULL
+          AND (?::bigint IS NULL OR id <= ?)
+          AND (?::boolean OR COALESCE(context_archived, 0) = 0 OR ${knowledgeMessageCandidate})
+        ORDER BY id
+    `, [includeArchived, sessionId, userId, maxMessageId, maxMessageId, includeArchived]);
 }
 
 function listMessageKnowledgeMetadataBatch(sessionIds, userId) {
     const ids = Array.isArray(sessionIds) ? [...new Set(sessionIds.map(id => String(id || '').trim()).filter(Boolean))] : [];
     if (!ids.length) return Promise.resolve([]);
     return query(
-        'SELECT session_id,id,role,is_summary,route_metadata,agent_run_id FROM messages WHERE session_id = ANY(?::text[]) AND user_id = ? AND deleted_at IS NULL ORDER BY session_id, id',
+        `SELECT session_id,id,role,is_summary,route_metadata,agent_run_id FROM messages WHERE session_id = ANY(?::text[]) AND user_id = ? AND deleted_at IS NULL AND ${knowledgeMessageCandidate} ORDER BY session_id, id`,
         [ids, userId]
     );
 }
@@ -165,6 +197,10 @@ function getSessionIdForUser(sessionId, userId) {
     );
 }
 
+function getChatSessionContext(sessionId, userId) {
+    return queryOne('SELECT id, system_prompt FROM sessions WHERE id = ? AND user_id = ? AND deleted_at IS NULL', [sessionId, userId]);
+}
+
 function listSessionTagValues(userId) {
     return query(
         "SELECT tags FROM sessions WHERE user_id = ? AND deleted_at IS NULL AND tags IS NOT NULL AND tags != ''",
@@ -186,16 +222,16 @@ function updateSessionTitle(sessionId, userId, title) {
     );
 }
 
-async function insertMessage({ sessionId, userId, role, content, tokenCount, contextTokenCount = null, modelId, agentRunId = null, routeMetadata = null, conversationTurnId = null, createdAt }) {
+async function insertMessage({ sessionId, userId, role, content, tokenCount, contextTokenCount = null, modelId, agentRunId = null, routeMetadata = null, conversationTurnId = null, createdAt, usageRecordedSeparately = false, costTime = null, tps = null }) {
     const activeSession = await getSessionIdForUser(sessionId, userId);
     if (!activeSession) return { changes: 0, lastInsertRowid: null };
     const row = await queryOne(`
-        INSERT INTO messages (session_id, user_id, role, content, token_count, context_token_count, model_id, agent_run_id, route_metadata, conversation_turn_id, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO messages (session_id, user_id, role, content, token_count, context_token_count, model_id, agent_run_id, route_metadata, conversation_turn_id, created_at, usage_recorded_separately, cost_time, tokens_per_sec)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT (conversation_turn_id) WHERE conversation_turn_id IS NOT NULL AND role = 'assistant'
         DO UPDATE SET conversation_turn_id = EXCLUDED.conversation_turn_id
         RETURNING id
-    `, [sessionId, userId, role, content, tokenCount, contextTokenCount, modelId || null, agentRunId || null, routeMetadata || '{}', conversationTurnId, createdAt]);
+    `, [sessionId, userId, role, content, tokenCount, contextTokenCount, modelId || null, agentRunId || null, routeMetadata || '{}', conversationTurnId, createdAt, usageRecordedSeparately, costTime, tps]);
     return { changes: row ? 1 : 0, lastInsertRowid: row ? row.id : null };
 }
 
@@ -291,6 +327,8 @@ async function countVisibleConversationMessages(sessionId, userId) {
 }
 
 module.exports = {
+    getRegenerationSource,
+    listContextMessages,
     listMessageKnowledgeMetadata,
     listMessageKnowledgeMetadataBatch,
     getSessionById,
@@ -300,6 +338,7 @@ module.exports = {
     listAttachmentTokens,
     createSession,
     getSessionIdForUser,
+    getChatSessionContext,
     listSessionTagValues,
     getSessionTitle,
     updateSessionTitle,

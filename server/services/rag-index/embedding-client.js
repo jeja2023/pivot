@@ -24,13 +24,15 @@ const QUERY_EMBEDDING_CACHE_TTL_MS = 30 * 1000;
 const QUERY_EMBEDDING_CACHE_MAX = 256;
 const DEFAULT_GTE_QWEN_LEGAL_QUERY_INSTRUCTION = 'Given a Chinese legal query, retrieve relevant legal provisions that directly answer the query.';
 
-function queryEmbeddingCacheKey(text, userId, config, httpConfig) {
+function queryEmbeddingCacheKey(text, userId, config, httpConfig, user) {
     return crypto.createHash('sha256').update(JSON.stringify({
         text: String(text || ''),
         userId: Number(userId || 0),
         url: httpConfig?.url || '',
         model: httpConfig?.model || '',
-        key: config?.http?.apiKey || ''
+        key: httpConfig?.apiKey || '',
+        instruction: process.env.RAG_EMBEDDING_QUERY_INSTRUCTION || '',
+        guardRole: getEmbeddingRuntimeGuardUser(config, user).role || ''
     })).digest('hex');
 }
 
@@ -87,14 +89,24 @@ function drainEmbeddingRequestWaiters() {
     const maxConcurrent = getEmbeddingMaxConcurrency();
     while (activeEmbeddingRequests < maxConcurrent && embeddingRequestWaiters.length) {
         activeEmbeddingRequests += 1;
-        const resolve = embeddingRequestWaiters.shift();
-        resolve();
+        const waiter = embeddingRequestWaiters.shift();
+        waiter.grant();
     }
 }
 
-async function acquireEmbeddingRequestSlot() {
+async function acquireEmbeddingRequestSlot(signal) {
+    signal?.throwIfAborted();
     if (activeEmbeddingRequests >= getEmbeddingMaxConcurrency()) {
-        await new Promise(resolve => embeddingRequestWaiters.push(resolve));
+        await new Promise((resolve, reject) => {
+            const abort = () => {
+                const index = embeddingRequestWaiters.indexOf(waiter);
+                if (index >= 0) embeddingRequestWaiters.splice(index, 1);
+                reject(signal.reason);
+            };
+            const waiter = { grant() { signal?.removeEventListener('abort', abort); resolve(); } };
+            embeddingRequestWaiters.push(waiter);
+            signal?.addEventListener('abort', abort, { once: true });
+        });
     } else {
         activeEmbeddingRequests += 1;
     }
@@ -107,13 +119,29 @@ async function acquireEmbeddingRequestSlot() {
     };
 }
 
-async function withEmbeddingRequestSlot(operation) {
-    const releaseSlot = await acquireEmbeddingRequestSlot();
+async function withEmbeddingRequestSlot(operation, signal) {
+    const releaseSlot = await acquireEmbeddingRequestSlot(signal);
     try {
+        signal?.throwIfAborted();
         return await operation();
     } finally {
         releaseSlot();
     }
+}
+
+function waitForQueryEmbedding(request, options) {
+    const timeout = options.timeoutMs == null ? null : AbortSignal.timeout(getEmbeddingRequestTimeoutMs(options.timeoutMs));
+    const signal = options.signal && timeout ? AbortSignal.any([options.signal, timeout]) : options.signal || timeout;
+    if (!signal) return request.then(vector => vector.slice());
+    return new Promise((resolve, reject) => {
+        const abort = () => {
+            signal.removeEventListener('abort', abort);
+            reject(wrapEmbeddingRequestError(signal.reason, getEmbeddingRequestTimeoutMs(options.timeoutMs)));
+        };
+        signal.addEventListener('abort', abort, { once: true });
+        request.then(vector => resolve(vector.slice()), reject).finally(() => signal.removeEventListener('abort', abort));
+        if (signal.aborted) abort();
+    });
 }
 
 function getEmbeddingBatchConfig(overrides = {}) {
@@ -352,7 +380,7 @@ async function requestEmbedding(text, httpConfig, options = {}) {
             },
             timeout: timeoutMs,
             signal: options.signal || null
-        }));
+        }), options.signal);
         return normalizeEmbeddingVector(assertEmbeddingResponseOk(res).data);
     } catch (e) {
         throw wrapEmbeddingRequestError(e, timeoutMs);
@@ -434,21 +462,24 @@ async function recordEmbeddingUsage({ userId, config, httpConfig, inputs, source
 }
 
 async function generateEmbedding(text, mode = null, embeddingConfig = null, userId = null, options = {}) {
+    options.signal?.throwIfAborted();
     const config = await getEmbeddingConfigAsync(userId);
+    options.signal?.throwIfAborted();
     const targetMode = normalizeEmbeddingMode(mode || config.mode);
 
     if (targetMode === EMBEDDING_MODES.http) {
         const targetHttpConfig = embeddingConfig || config.http || config.cloud;
-        const cacheKey = queryEmbeddingCacheKey(text, userId, config, targetHttpConfig);
+        const cacheKey = queryEmbeddingCacheKey(text, userId, config, targetHttpConfig, options.user);
         const cached = readCachedQueryEmbedding(cacheKey);
         if (cached) return cached;
         const inFlight = queryEmbeddingInFlight.get(cacheKey);
-        if (inFlight) return (await inFlight).slice();
+        if (inFlight) return await waitForQueryEmbedding(inFlight, options);
         const request = (async () => {
             const startedAt = Date.now();
             try {
                 const vector = await requestEmbedding(text, targetHttpConfig, {
                     timeoutMs: options.timeoutMs,
+                    signal: AbortSignal.timeout(getEmbeddingRequestTimeoutMs(options.timeoutMs)),
                     user: getEmbeddingRuntimeGuardUser(config, options.user)
                 });
                 writeCachedQueryEmbedding(cacheKey, vector);
@@ -479,7 +510,7 @@ async function generateEmbedding(text, mode = null, embeddingConfig = null, user
             }
         })();
         queryEmbeddingInFlight.set(cacheKey, request);
-        return (await request).slice();
+        return await waitForQueryEmbedding(request, options);
     }
 
     throw new Error(`不支持的 Embedding 模式: ${targetMode}`);

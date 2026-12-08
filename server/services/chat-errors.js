@@ -41,6 +41,9 @@ function formatTokens(num) {
 }
 
 function normalizeChatError({ error, detail, statusCode, code } = {}) {
+    if (['AI_QUEUE_FULL', 'AI_QUEUE_TIMEOUT'].includes(code)) {
+        return { title: '模型服务繁忙，请稍后重试。', detailText: '', statusCode: statusCode || 503, code, retryable: true };
+    }
     let title = String(error || '模型响应异常').trim();
     let detailText = '';
     if (typeof detail === 'string') {
@@ -240,6 +243,7 @@ async function persistAssistantErrorMessage({ sessionId, userId, modelId, conver
             content,
             tokenCount,
             modelId,
+            usageRecordedSeparately: true,
             conversationTurnId
         });
         await touchSession(sessionId);

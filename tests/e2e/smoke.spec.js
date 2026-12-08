@@ -1862,6 +1862,11 @@ test.describe('Pivot browser smoke', () => {
 
     test('usage audit workspace switches between statistics, details and report', async ({ page }) => {
         await ensureBrowserSession(page);
+        await page.route('**/api/stats/details?*', route => route.fulfill({ json: { total: 3, data: [
+            { role: 'chat_provider', token_count: 24 },
+            { role: 'chat_estimated', token_count: 15 },
+            { role: 'chat_mixed', token_count: 18 }
+        ] } }));
 
         await page.evaluate(() => window.Pivot.moduleApi('workspaces.navigation').openAdminPanel?.({ restore: true }));
         await expect(page.locator('#admin-container')).toBeVisible();
@@ -1877,6 +1882,9 @@ test.describe('Pivot browser smoke', () => {
         await expect(page.locator('#usage-title')).toHaveText('用量明细');
         await expect(page.locator('#tab-content-stats')).toBeHidden();
         await expect(page.locator('#tab-content-details')).toBeVisible();
+        for (const source of ['对话 · 端点报告', '对话 · 估算', '对话 · 部分估算']) {
+            await expect(page.locator('#details-list-body').getByRole('cell', { name: source, exact: true })).toBeVisible();
+        }
 
         await page.locator('#usage-subtab-report').click();
         await expect(page.locator('#usage-subtab-report')).toHaveAttribute('aria-selected', 'true');

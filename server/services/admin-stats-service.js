@@ -138,7 +138,7 @@ function tokenUsageSubquery(innerWhere = '') {
                CASE WHEN role = 'user' THEN token_count ELSE 0 END AS input_tokens,
                CASE WHEN role != 'user' THEN token_count ELSE 0 END AS output_tokens,
                created_at, 'message' AS usage_source
-        FROM messages ${whereClause}
+        FROM messages WHERE NOT usage_recorded_separately ${innerWhere ? `AND (${innerWhere})` : ''}
         UNION ALL
         SELECT id, user_id, model_id, COALESCE(source, 'api') AS role, token_count,
                COALESCE(input_tokens, 0) AS input_tokens, COALESCE(output_tokens, 0) AS output_tokens,

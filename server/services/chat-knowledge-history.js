@@ -21,6 +21,27 @@ async function captureChatKnowledgeEvidence(sources, user, deps = {}) {
 
 async function presentKnowledgeMessages(rows, user, deps = {}) {
     const runs = new Map();
+    const confirmedCitations = new Set();
+    const checkedChunks = new Map();
+    const knowledge = require('../repositories/knowledge');
+    const revalidate = deps.revalidate || ((observations, actor) => revalidateKnowledgeToolEvidence(observations, actor, {
+        async readSourceChunks(ids) {
+            const missing = ids.filter(id => !checkedChunks.has(String(id)));
+            if (missing.length) {
+                const rows = await knowledge.readSourceChunks(missing, actor);
+                const byId = new Map(rows.map(row => [String(row.chunk_id), row]));
+                for (const id of missing) checkedChunks.set(String(id), byId.get(String(id)) || null);
+            }
+            return ids.map(id => checkedChunks.get(String(id))).filter(Boolean);
+        },
+        async validateCitationKeys(keys) {
+            const missing = keys.filter(key => !confirmedCitations.has(key));
+            if (!missing.length) return true;
+            if (!await knowledge.validateCitationKeys(missing, actor)) return false;
+            missing.forEach(key => confirmedCitations.add(key));
+            return true;
+        }
+    }));
     let sourceBlocked = false;
     const presented = [];
     for (const message of rows) {
@@ -30,9 +51,12 @@ async function presentKnowledgeMessages(rows, user, deps = {}) {
         if (message.agent_run_id) {
             if (!runs.has(message.agent_run_id)) runs.set(message.agent_run_id, await (deps.inspectRun || require('./knowledge-run-access').inspectRunKnowledgeAccess)(message.agent_run_id, user));
             const access = runs.get(message.agent_run_id); current = access.current; evidence = access.knowledgeEvidence;
+        } else if (!metadata.rag?.knowledgeEvidence && metadata.rag?.grounding?.accepted && metadata.rag.grounding.sourceCount > 0
+            && (!manifest || metadata.knowledgeEvidenceVersion === 1)) {
+            current = false;
         } else if (manifest) {
-            try { current = await (deps.revalidate || revalidateKnowledgeToolEvidence)([{ knowledgeEvidence: manifest }], user); } catch (_) { current = false; }
-        } else if (metadata.rag?.grounding?.accepted && metadata.rag.grounding.sourceCount > 0) current = false;
+            try { current = await revalidate([{ knowledgeEvidence: manifest }], user); } catch (_) { current = false; }
+        }
         if (!current && (message.role === 'assistant' || Number(message.is_summary))) {
             sourceBlocked = true;
             presented.push({ ...message, content: '资料来源已变化或无法确认，请重新检索。', route_metadata: '{}', knowledge_evidence: null, knowledge_access: { current: false } });

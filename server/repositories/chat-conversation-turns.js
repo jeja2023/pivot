@@ -4,6 +4,7 @@ const crypto = require('crypto');
 const { transaction, query, queryOne, execute } = require('../db/client');
 const { estimateTokens, getStoredMessageContextTokens } = require('../llm');
 const { ACTIVE_STATUSES } = require('../services/agent-validators');
+const { canonicalJson } = require('../services/canonical-json');
 
 function safeJsonParse(value, fallback) {
     if (typeof value !== 'string') return value || fallback;
@@ -33,7 +34,7 @@ function decisionAudit(value = {}) {
     return Object.fromEntries(keys.filter(key => value[key] !== undefined).map(key => [key, value[key]]));
 }
 
-async function claimTurn({ userId, sessionId, requestKey, inputHash, content, modelId, existingUserMessageId = null }) {
+async function claimTurn({ userId, sessionId, requestKey, inputHash, content, modelId, existingUserMessageId = null, usageRecordedSeparately = false }) {
     return transaction(async trx => {
         // 会话锁使消息落库与幂等认领原子化；服务进程重启后仍只保留一条用户消息。
         const session = await trx.queryOne('SELECT id FROM sessions WHERE id = ? AND user_id = ? AND deleted_at IS NULL FOR UPDATE', [sessionId, userId]);
@@ -50,7 +51,7 @@ async function claimTurn({ userId, sessionId, requestKey, inputHash, content, mo
         if (!messageId) {
             const tokenCount = estimateTokens(content);
             const contextTokenCount = getStoredMessageContextTokens({ role: 'user', content, token_count: tokenCount });
-            const message = await trx.queryOne(`INSERT INTO messages (session_id,user_id,role,content,token_count,context_token_count,model_id,created_at) VALUES (?,?,'user',?,?,?,?,NOW()) RETURNING id`, [sessionId, userId, content, tokenCount, contextTokenCount, modelId]);
+            const message = await trx.queryOne(`INSERT INTO messages (session_id,user_id,role,content,token_count,context_token_count,model_id,usage_recorded_separately,created_at) VALUES (?,?,'user',?,?,?,?,?,NOW()) RETURNING id`, [sessionId, userId, content, tokenCount, contextTokenCount, modelId, usageRecordedSeparately]);
             messageId = message.id;
         }
         await trx.execute(`UPDATE chat_conversation_turns SET user_message_id = ?, status = 'processing', lease_token = ?, lease_until = NOW() + INTERVAL '2 minutes', updated_at = NOW() WHERE id = ?`, [messageId, token, row.id]);
@@ -69,6 +70,14 @@ async function updateTurn(turn, patch = {}) {
     return changed;
 }
 
+function updateTurnDecision(turn, decision) {
+    if (!turn?.lease_token) return Promise.resolve(0);
+    const next = decisionAudit(decision);
+    const previous = decisionAudit(turn.decision || {});
+    if (canonicalJson(next) === canonicalJson(previous)) return Promise.resolve(0);
+    return updateTurn(turn, { decision });
+}
+
 async function releaseTurn(turn) {
     if (!turn?.lease_token) return;
     return execute(`UPDATE chat_conversation_turns SET lease_until = NOW(), lease_token = NULL, status = CASE WHEN status = 'processing' THEN 'interrupted' ELSE status END WHERE id = ? AND user_id = ? AND lease_token = ?`, [turn.id, turn.user_id, turn.lease_token]);
@@ -78,8 +87,14 @@ async function renewTurn(turn) {
     return execute(`UPDATE chat_conversation_turns SET lease_until = NOW() + INTERVAL '2 minutes' WHERE id = ? AND user_id = ? AND lease_token = ?`, [turn.id, turn.user_id, turn.lease_token]);
 }
 
-async function replayTurn(turn) {
-    return turn.assistant_message_id ? queryOne('SELECT id,content FROM messages WHERE id = ? AND user_id = ? AND deleted_at IS NULL', [turn.assistant_message_id, turn.user_id]) : null;
+async function replayTurn(turn, user = { id: turn.user_id }) {
+    if (!turn.assistant_message_id) return null;
+    const row = await queryOne(`
+        SELECT id, role, content, is_summary, route_metadata, agent_run_id FROM messages
+        WHERE id = ? AND user_id = ? AND session_id = ? AND deleted_at IS NULL
+    `, [turn.assistant_message_id, turn.user_id, turn.session_id]);
+    if (!row) return null;
+    return (await require('../services/chat-knowledge-history').presentKnowledgeMessages([row], user))[0];
 }
 
 async function listSessionTasks(sessionId, userId, { activeOnly = false } = {}) {
@@ -171,4 +186,4 @@ async function getExecutionMetrics(userId, { admin = false, days = 30 } = {}) {
         GROUP BY 1,2,3 ORDER BY 1,2,3`, [admin, userId, Math.max(1, Math.min(Number(days) || 30, 90))]);
 }
 
-module.exports = { latestKnowledgeScope, claimTurn, updateTurn, releaseTurn, renewTurn, replayTurn, listSessionTasks, findTaskContinuation, requeueWaitingTask, recordRunOutcome, readyRunArtifacts, currentExecutionScope, readTaskSource, getExecutionMetrics };
+module.exports = { latestKnowledgeScope, claimTurn, updateTurn, updateTurnDecision, releaseTurn, renewTurn, replayTurn, listSessionTasks, findTaskContinuation, requeueWaitingTask, recordRunOutcome, readyRunArtifacts, currentExecutionScope, readTaskSource, getExecutionMetrics };

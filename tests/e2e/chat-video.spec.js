@@ -99,10 +99,11 @@ test('通过验证的模型可接收聊天 MP4，视频可在历史消息中播�
     try {
         await expect.poll(async () => {
             const { rows } = await db.query(`
-                SELECT input_tokens FROM "${schema}".model_usage_events WHERE model_id = $1 AND source = 'chat_video_input'
+                SELECT source, input_tokens, output_tokens, token_count FROM "${schema}".model_usage_events
+                WHERE model_id = $1 AND source IN ('chat_provider', 'chat_estimated', 'chat_mixed', 'chat_video_input') ORDER BY id
             `, [model.id]);
-            return rows.map(row => Number(row.input_tokens));
-        }).toEqual([128]);
+            return rows.map(row => [row.source, Number(row.input_tokens), Number(row.output_tokens), Number(row.token_count)]);
+        }).toEqual([['chat_provider', 5, 5, 10]]);
     } finally {
         await db.end();
     }
