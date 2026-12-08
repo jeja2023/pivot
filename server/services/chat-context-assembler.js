@@ -17,6 +17,7 @@ const {
 } = require('./chat-rag-context');
 const { saveUserMessage } = require('./chat-messages');
 const { buildVisionHistory, limitVisionImages } = require('./chat-vision');
+const { appendChatVideo } = require('./chat-video');
 const { listCachedMcpTools } = require('./mcp-client');
 const { filterMcpToolsByCapability } = require('./capability-market');
 const { getCapabilityDecision } = require('./chat-capability-decision');
@@ -129,6 +130,7 @@ async function assembleChatContext({
     writeChatErrorSse,
     persistOnError = false,
     maxMessageId = null,
+    chatVideo = null,
     signal = null
 }) {
     require('./chat-intent-fallback').restrictIntentFallbackState(state);
@@ -602,6 +604,7 @@ async function assembleChatContext({
     }
 
     // 仅 Qwen3.8 严格要求唯一首条 system；其他模型保留原来的 system 分段。
+    if (chatVideo) visionHistory = appendChatVideo(visionHistory, chatVideo);
     if (requiresSingleLeadingSystemMessage(modelCfg)) visionHistory = coalesceSystemMessages(visionHistory);
     visionHistory = applyChatNoThinkSoftSwitch(visionHistory, modelCfg, { disableChatThinking });
 

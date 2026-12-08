@@ -67,6 +67,7 @@ const describeSelectorModel = (model, simple = false) => {
     const parts = [model.name];
     if (model.user_id) parts.push('个人');
     if (Number(model.supports_vision || 0) === 1) parts.push('视觉输入');
+    if (Number(model.supports_video || 0) === 1) parts.push('视频输入');
     if (Number(model.supports_reasoning || 0) === 1) parts.push('思考模型');
     if (model.model_name && model.model_name !== model.name) parts.push(model.model_name);
     const limit = Number(model.daily_token_limit || 0);
@@ -203,6 +204,15 @@ async function loadSelectableModels() {
     return { models, defaultModelId, settings };
 };
 
+function setModelTriggerFallbackText(text) {
+    const nameEl = document.getElementById('selected-model-name');
+    if (nameEl) {
+        nameEl.textContent = text;
+    }
+    window.Pivot.legacy.syncChatVideoFilePickers?.(false);
+    syncThinkingEffortForModel(null);
+}
+
 async function refreshModelSelector() {
     const hiddenInput = document.getElementById('model-selector');
     const triggerBtn = document.getElementById('model-selector-btn');
@@ -213,11 +223,12 @@ async function refreshModelSelector() {
         const { models, defaultModelId } = await loadSelectableModels();
 
         if (models.length === 0) {
-            PivotSafeHtml.setHtml(triggerBtn, '<span id="selected-model-name">暂无可用模型</span>');
+            setModelTriggerFallbackText('暂无可用模型');
             triggerBtn.disabled = true;
             hiddenInput.value = '';
             return;
         }
+        triggerBtn.disabled = false;
 
         PivotSafeHtml.setHtml(dropdownList, models.map(model => {
             const hasVision = Number(model.supports_vision || 0) === 1;
@@ -262,7 +273,7 @@ async function refreshModelSelector() {
         
     } catch (e) {
         console.error('刷新模型列表失败:', e);
-        PivotSafeHtml.setHtml(triggerBtn, '<span id="selected-model-name">列表加载失败</span>');
+        setModelTriggerFallbackText('列表加载失败');
     }
 };
 
@@ -271,10 +282,12 @@ function setModelDropdownOpen(open) {
     const trigger = document.getElementById('model-selector-btn');
     const dropdown = document.getElementById('model-dropdown-list');
     if (!container || !trigger || !dropdown) return;
-    container.classList.toggle('is-open', open);
-    dropdown.classList.toggle('hidden', !open);
-    trigger.setAttribute('aria-expanded', open ? 'true' : 'false');
-    if (open) {
+    const nextOpen = Boolean(open);
+    if (nextOpen) setThinkingEffortMenuOpen(false);
+    container.classList.toggle('is-open', nextOpen);
+    dropdown.classList.toggle('hidden', !nextOpen);
+    trigger.setAttribute('aria-expanded', (nextOpen || container.classList.contains('is-thinking-open')) ? 'true' : 'false');
+    if (nextOpen) {
         const active = dropdown.querySelector('.model-item.active') || dropdown.querySelector('.model-item');
         active?.classList.add('is-keyboard-active');
         active?.scrollIntoView({ block: 'nearest' });
@@ -312,12 +325,16 @@ function selectDropdownModel(id, shouldClose = true) {
     });
 
     // 更新上传按钮状态
+    const hasVideo = Number(model.supports_video || 0) === 1;
+    window.Pivot.legacy.syncChatVideoFilePickers?.(hasVideo);
     const uploadBtn = document.getElementById('chat-tools-menu-btn');
     if (uploadBtn) {
         uploadBtn.disabled = false;
         uploadBtn.style.opacity = '1';
         uploadBtn.style.cursor = 'pointer';
-        if (hasVision) {
+        if (hasVideo) {
+            uploadBtn.title = '添加附件或打开应用。MP4 视频最长 60 秒，仅分析画面。';
+        } else if (hasVision) {
             uploadBtn.title = '添加文件、图片或打开应用';
         } else {
             uploadBtn.title = '添加文件或打开应用（纯文本模型下图片可直接交给文字识别 OCR）';
@@ -355,20 +372,29 @@ function selectDropdownModel(id, shouldClose = true) {
 };
 
 const THINKING_EFFORT_STORAGE_PREFIX = 'pivot_chat_thinking_effort:';
+const THINKING_EFFORT_STOPS = ['off', 'low', 'high', 'xhigh'];
 const THINKING_EFFORT_LABELS = {
-    '': '思考',
-    off: '思考: 关',
-    low: '思考: 低',
-    high: '思考: 高',
-    xhigh: '思考: 超高'
+    '': '默认',
+    off: '无',
+    low: '低',
+    high: '高',
+    xhigh: '极高'
 };
+let activeThinkingModel = null;
 let activeThinkingModelId = '';
+
+function getModelDefaultThinkingEffort(model) {
+    const defaultEnabled = Number(model?.chat_thinking_enabled || 0) === 1;
+    if (!defaultEnabled) return 'off';
+    const defaultEffort = String(model?.thinking_effort || '').trim().toLowerCase();
+    return ['low', 'high', 'xhigh'].includes(defaultEffort) ? defaultEffort : '';
+}
 
 function readStoredThinkingEffort(modelId) {
     if (!modelId) return null;
     try {
         const value = sessionStorage.getItem(`${THINKING_EFFORT_STORAGE_PREFIX}${modelId}`);
-        return ['off', 'low', 'high', 'xhigh'].includes(value) ? value : null;
+        return THINKING_EFFORT_STOPS.includes(value) ? value : null;
     } catch (_) {
         return null;
     }
@@ -377,7 +403,7 @@ function readStoredThinkingEffort(modelId) {
 function writeStoredThinkingEffort(modelId, value) {
     if (!modelId) return;
     try {
-        if (['off', 'low', 'high', 'xhigh'].includes(value)) {
+        if (THINKING_EFFORT_STOPS.includes(value)) {
             sessionStorage.setItem(`${THINKING_EFFORT_STORAGE_PREFIX}${modelId}`, value);
         } else {
             sessionStorage.removeItem(`${THINKING_EFFORT_STORAGE_PREFIX}${modelId}`);
@@ -388,31 +414,54 @@ function writeStoredThinkingEffort(modelId, value) {
 }
 
 function setThinkingEffortMenuOpen(open) {
-    const container = document.getElementById('thinking-effort-container');
-    const trigger = document.getElementById('thinking-effort-btn');
+    const container = document.getElementById('model-selector-container');
+    const trigger = document.getElementById('model-selector-btn');
     const menu = document.getElementById('thinking-effort-menu');
     if (!container || !trigger || !menu) return;
     const nextOpen = Boolean(open);
-    container.classList.toggle('is-open', nextOpen);
+    if (nextOpen) setModelDropdownOpen(false);
+    container.classList.toggle('is-thinking-open', nextOpen);
     menu.classList.toggle('hidden', !nextOpen);
-    trigger.setAttribute('aria-expanded', nextOpen ? 'true' : 'false');
+    trigger.setAttribute('aria-expanded', (nextOpen || container.classList.contains('is-open')) ? 'true' : 'false');
 }
 
 function applyThinkingEffortSelection(value, { persist = false } = {}) {
-    const normalized = ['off', 'low', 'high', 'xhigh'].includes(value) ? value : '';
+    const normalized = THINKING_EFFORT_STOPS.includes(value) ? value : '';
     const hiddenInput = document.getElementById('thinking-effort-selector');
-    const trigger = document.getElementById('thinking-effort-btn');
+    const trigger = document.getElementById('model-selector-btn');
     const label = document.getElementById('thinking-effort-label');
+    const popoverTitle = document.getElementById('thinking-effort-popover-title');
+    const slider = document.getElementById('thinking-effort-slider');
+    const tierText = THINKING_EFFORT_LABELS[normalized] || THINKING_EFFORT_LABELS[''];
+    const visualIndex = normalized ? THINKING_EFFORT_STOPS.indexOf(normalized) : 2;
+    const progress = visualIndex / (THINKING_EFFORT_STOPS.length - 1);
+
     if (hiddenInput) hiddenInput.value = normalized;
-    if (label) label.textContent = THINKING_EFFORT_LABELS[normalized] || THINKING_EFFORT_LABELS[''];
-    if (trigger) {
-        trigger.classList.toggle('is-active', normalized !== 'off');
-        trigger.title = normalized === 'off' ? '思考已关闭，点击切换档位' : `当前思考档位：${THINKING_EFFORT_LABELS[normalized] || '默认'}`;
+    if (label) label.textContent = normalized ? tierText : THINKING_EFFORT_LABELS[''];
+    if (popoverTitle) {
+        popoverTitle.textContent = normalized ? tierText : '模型默认';
+        popoverTitle.classList.toggle('is-off', normalized === 'off');
     }
-    document.querySelectorAll('.thinking-effort-option').forEach(option => {
+    if (slider) {
+        slider.style.setProperty('--effort-progress', String(progress));
+        slider.classList.toggle('is-off', normalized === 'off');
+    }
+    if (trigger) {
+        if (activeThinkingModel) {
+            trigger.title = `当前思考档位：${tierText}，点击调节档位或切换模型`;
+        } else {
+            trigger.title = '切换模型';
+        }
+    }
+    document.querySelectorAll('.thinking-effort-stop').forEach(option => {
+        const stopIndex = Number(option.dataset.effortIndex || 0);
         const selected = option.dataset.thinkingEffort === normalized;
-        option.classList.toggle('active', selected);
-        option.setAttribute('aria-selected', selected ? 'true' : 'false');
+        option.classList.toggle('active', selected || (!normalized && stopIndex === visualIndex));
+        option.classList.toggle('is-filled', normalized !== 'off' && stopIndex < visualIndex);
+        option.setAttribute('aria-checked', selected ? 'true' : 'false');
+    });
+    document.querySelectorAll('[data-effort-scale]').forEach(el => {
+        el.classList.toggle('active', el.dataset.effortScale === normalized);
     });
     if (persist && activeThinkingModelId) {
         writeStoredThinkingEffort(activeThinkingModelId, normalized);
@@ -420,12 +469,16 @@ function applyThinkingEffortSelection(value, { persist = false } = {}) {
 }
 
 function syncThinkingEffortForModel(model) {
-    const container = document.getElementById('thinking-effort-container');
-    if (!container) return;
+    const label = document.getElementById('thinking-effort-label');
+    const trigger = document.getElementById('model-selector-btn');
     setThinkingEffortMenuOpen(false);
     const supportsReasoning = Number(model?.supports_reasoning || 0) === 1;
+    activeThinkingModel = supportsReasoning ? model : null;
     activeThinkingModelId = supportsReasoning ? String(model?.id || '') : '';
-    container.classList.toggle('hidden', !supportsReasoning);
+    if (label) label.classList.toggle('hidden', !supportsReasoning);
+    if (trigger) trigger.setAttribute('aria-haspopup', supportsReasoning ? 'dialog' : 'listbox');
+    const modelNameEl = document.getElementById('thinking-effort-model-name');
+    if (modelNameEl) modelNameEl.textContent = model?.name || '当前模型';
     if (!supportsReasoning) {
         applyThinkingEffortSelection('', { persist: false });
         return;
@@ -435,19 +488,13 @@ function syncThinkingEffortForModel(model) {
         applyThinkingEffortSelection(stored, { persist: false });
         return;
     }
-    const defaultEnabled = Number(model?.chat_thinking_enabled || 0) === 1;
-    const defaultEffort = String(model?.thinking_effort || '').trim().toLowerCase();
-    const initialValue = !defaultEnabled
-        ? 'off'
-        : (['low', 'high', 'xhigh'].includes(defaultEffort) ? defaultEffort : '');
-    applyThinkingEffortSelection(initialValue, { persist: false });
+    applyThinkingEffortSelection(getModelDefaultThinkingEffort(model), { persist: false });
 }
 
 function getSelectedThinkingEffort() {
-    const container = document.getElementById('thinking-effort-container');
-    if (!container || container.classList.contains('hidden')) return '';
+    if (!activeThinkingModel) return '';
     const value = String(document.getElementById('thinking-effort-selector')?.value || '').trim().toLowerCase();
-    return ['off', 'low', 'high', 'xhigh'].includes(value) ? value : '';
+    return THINKING_EFFORT_STOPS.includes(value) ? value : '';
 }
 
 // --- 初始化 ---
@@ -460,16 +507,33 @@ document.addEventListener('DOMContentLoaded', () => {
     const container = document.getElementById('model-selector-container');
     const trigger = document.getElementById('model-selector-btn');
     const dropdown = document.getElementById('model-dropdown-list');
+    const thinkingMenu = document.getElementById('thinking-effort-menu');
+    const thinkingSlider = document.getElementById('thinking-effort-slider');
+    const thinkingResetBtn = document.getElementById('thinking-effort-reset-btn');
+    const thinkingModelLink = document.getElementById('thinking-effort-model-link');
     
-    if (trigger && dropdown) {
+    if (container && trigger && dropdown) {
         trigger.setAttribute('aria-haspopup', 'listbox');
         trigger.setAttribute('aria-expanded', 'false');
         trigger.addEventListener('click', (e) => {
             e.stopPropagation();
-            setModelDropdownOpen(!container.classList.contains('is-open'));
+            if (container.classList.contains('is-open')) {
+                setModelDropdownOpen(false);
+                return;
+            }
+            if (container.classList.contains('is-thinking-open')) {
+                setThinkingEffortMenuOpen(false);
+                return;
+            }
+            if (activeThinkingModel && thinkingMenu) {
+                setThinkingEffortMenuOpen(true);
+                return;
+            }
+            setModelDropdownOpen(true);
         });
         trigger.addEventListener('keydown', (e) => {
-            const isOpen = container.classList.contains('is-open');
+            const isModelOpen = container.classList.contains('is-open');
+            const isThinkingOpen = container.classList.contains('is-thinking-open');
             if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
                 e.preventDefault();
                 setModelDropdownOpen(true);
@@ -478,54 +542,99 @@ document.addEventListener('DOMContentLoaded', () => {
             }
             if (e.key === 'Enter' || e.key === ' ') {
                 e.preventDefault();
-                if (!isOpen) {
-                    setModelDropdownOpen(true);
+                if (isModelOpen) {
+                    const active = dropdown.querySelector('.model-item.is-keyboard-active') || dropdown.querySelector('.model-item.active');
+                    if (active) selectDropdownModel(active.dataset.id);
                     return;
                 }
-                const active = dropdown.querySelector('.model-item.is-keyboard-active') || dropdown.querySelector('.model-item.active');
-                if (active) selectDropdownModel(active.dataset.id);
+                if (isThinkingOpen) {
+                    setThinkingEffortMenuOpen(false);
+                    return;
+                }
+                if (activeThinkingModel && thinkingMenu) {
+                    setThinkingEffortMenuOpen(true);
+                    thinkingSlider?.querySelector('.thinking-effort-stop.active')?.focus();
+                    return;
+                }
+                setModelDropdownOpen(true);
                 return;
             }
             if (e.key === 'Escape') {
                 e.preventDefault();
                 setModelDropdownOpen(false);
+                setThinkingEffortMenuOpen(false);
             }
         });
         
         document.addEventListener('click', (e) => {
             if (!container.contains(e.target)) {
                 setModelDropdownOpen(false);
+                setThinkingEffortMenuOpen(false);
             }
         });
     }
 
-    const thinkingContainer = document.getElementById('thinking-effort-container');
-    const thinkingBtn = document.getElementById('thinking-effort-btn');
-    const thinkingMenu = document.getElementById('thinking-effort-menu');
-    if (thinkingContainer && thinkingBtn && thinkingMenu) {
-        thinkingBtn.addEventListener('click', (e) => {
-            e.stopPropagation();
-            setModelDropdownOpen(false);
-            setThinkingEffortMenuOpen(thinkingMenu.classList.contains('hidden'));
-        });
-        thinkingBtn.addEventListener('keydown', (e) => {
-            if (e.key === 'Escape') {
-                e.preventDefault();
-                setThinkingEffortMenuOpen(false);
-            }
-        });
+    if (thinkingMenu) {
+        const pickEffortFromClientX = (clientX) => {
+            if (!thinkingSlider) return;
+            const rect = thinkingSlider.getBoundingClientRect();
+            const usableWidth = Math.max(1, rect.width - 28);
+            const ratio = Math.max(0, Math.min(1, (clientX - rect.left - 14) / usableWidth));
+            const index = Math.round(ratio * (THINKING_EFFORT_STOPS.length - 1));
+            applyThinkingEffortSelection(THINKING_EFFORT_STOPS[index], { persist: true });
+        };
         thinkingMenu.addEventListener('click', (e) => {
-            const option = e.target.closest('.thinking-effort-option');
+            const option = e.target.closest('.thinking-effort-stop');
             if (!option) return;
             e.stopPropagation();
             applyThinkingEffortSelection(option.dataset.thinkingEffort || '', { persist: true });
-            setThinkingEffortMenuOpen(false);
-            thinkingBtn.focus();
         });
-        document.addEventListener('click', (e) => {
-            if (!thinkingContainer.contains(e.target)) {
+        thinkingSlider?.addEventListener('pointerdown', (e) => {
+            if (e.button !== 0) return;
+            e.stopPropagation();
+            thinkingSlider.classList.add('is-dragging');
+            thinkingSlider.setPointerCapture?.(e.pointerId);
+            pickEffortFromClientX(e.clientX);
+        });
+        thinkingSlider?.addEventListener('pointermove', (e) => {
+            if (!thinkingSlider.classList.contains('is-dragging')) return;
+            pickEffortFromClientX(e.clientX);
+        });
+        const stopSliderDrag = (e) => {
+            if (!thinkingSlider?.classList.contains('is-dragging')) return;
+            thinkingSlider.classList.remove('is-dragging');
+            if (e?.pointerId !== undefined) thinkingSlider.releasePointerCapture?.(e.pointerId);
+        };
+        thinkingSlider?.addEventListener('pointerup', stopSliderDrag);
+        thinkingSlider?.addEventListener('pointercancel', stopSliderDrag);
+        thinkingSlider?.addEventListener('keydown', (e) => {
+            const current = getSelectedThinkingEffort();
+            const curIndex = Math.max(0, THINKING_EFFORT_STOPS.indexOf(current || 'high'));
+            let nextIndex = curIndex;
+            if (e.key === 'ArrowRight' || e.key === 'ArrowUp') nextIndex = Math.min(THINKING_EFFORT_STOPS.length - 1, curIndex + 1);
+            else if (e.key === 'ArrowLeft' || e.key === 'ArrowDown') nextIndex = Math.max(0, curIndex - 1);
+            else if (e.key === 'Home') nextIndex = 0;
+            else if (e.key === 'End') nextIndex = THINKING_EFFORT_STOPS.length - 1;
+            else if (e.key === 'Escape') {
+                e.preventDefault();
                 setThinkingEffortMenuOpen(false);
-            }
+                trigger?.focus();
+                return;
+            } else return;
+            e.preventDefault();
+            const nextVal = THINKING_EFFORT_STOPS[nextIndex];
+            applyThinkingEffortSelection(nextVal, { persist: true });
+            thinkingSlider.querySelector(`[data-thinking-effort="${nextVal}"]`)?.focus();
+        });
+        thinkingResetBtn?.addEventListener('click', (e) => {
+            e.stopPropagation();
+            if (activeThinkingModelId) writeStoredThinkingEffort(activeThinkingModelId, '');
+            applyThinkingEffortSelection(getModelDefaultThinkingEffort(activeThinkingModel), { persist: false });
+        });
+        thinkingModelLink?.addEventListener('click', (e) => {
+            e.stopPropagation();
+            setThinkingEffortMenuOpen(false);
+            setModelDropdownOpen(true);
         });
     }
 });
@@ -571,13 +680,13 @@ window.Pivot.exposeModule('chat.ui', {
     updateContextUsage: 'updateContextUsage'
 });
 
-// 使用事件委托，监听聊天区域内所有的图片点击（排除自带全屏查看器的 Mermaid/SVG 图形卡片）
+// 使用事件委托，监听聊天区域内所有的图片点击（排除自带全屏查看器的 Mermaid/SVG 图形卡片与附件预览卡片）
 document.addEventListener('DOMContentLoaded', () => {
     const msgContainer = document.getElementById('message-container');
     if (msgContainer) {
         msgContainer.addEventListener('click', (e) => {
             if (e.target.tagName !== 'IMG') return;
-            if (e.target.closest('[data-mermaid-card]')) return;
+            if (e.target.closest('[data-mermaid-card], [data-attachment-preview]')) return;
             const viewer = document.getElementById('image-viewer-modal');
             const viewerImg = document.getElementById('viewer-img');
             if (!viewer || !viewerImg) return;

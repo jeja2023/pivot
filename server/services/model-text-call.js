@@ -9,7 +9,7 @@ const {
 const { buildChatCompletionsUrl, buildModelHeaders } = require('./model-adapter');
 const { forwardChatCompletion } = require('./model-forwarder');
 const { extractCompletionContent, shouldDisableThinking, applyNoThinkSoftSwitch, buildThinkingControlPayload, coalesceSystemMessages, requiresSingleLeadingSystemMessage } = require('./model-response');
-const { fitMessagesToContextBudget } = require('./context-budget');
+const { estimateMessagesTokens, fitMessagesToContextBudget } = require('./context-budget');
 const { recordSlowModelResponse } = require('./observability');
 const { ensureModelQuota } = require('./model-daily-quota');
 
@@ -32,7 +32,7 @@ function rejectsJsonObject(error) {
  * 确保上下文预算、并发槽位、模型端点和用量记录保持一致。
  */
 async function callModelTextWithBudget({ modelCfg, user, messages, source = 'ai', maxTokens = null, maxOutputTokensCap = 0,
-    temperature = 0.2, signal = null, timeout = 180000, jsonObject = false }) {
+    temperature = 0.2, signal = null, timeout = 180000, jsonObject = false, allowVideo = false }) {
     if (!modelCfg || modelCfg.secret_error) {
         throw new Error(modelCfg?.secret_error || '未找到可用模型。');
     }
@@ -57,7 +57,7 @@ async function callModelTextWithBudget({ modelCfg, user, messages, source = 'ai'
         const request = {
             modelCfg,
             user,
-            url: buildChatCompletionsUrl(modelCfg.url, { appendV1ForLocal: true }),
+            url: buildChatCompletionsUrl(modelCfg.url, { appendV1ForLocal: !allowVideo }),
             data: {
                 model: modelCfg.model_name,
                 messages: payloadMessages,
@@ -68,6 +68,7 @@ async function callModelTextWithBudget({ modelCfg, user, messages, source = 'ai'
             },
             headers: buildModelHeaders(modelCfg),
             stream: false,
+            allowVideo,
             signal,
             timeout
         };
@@ -88,7 +89,8 @@ async function callModelTextWithBudget({ modelCfg, user, messages, source = 'ai'
         }
         const content = extractCompletionContent(response.data);
         recordSlowModelResponse(modelCfg, Date.now() - startedAt, { source });
-        const inputTokens = response.data?.usage?.prompt_tokens || estimateTokens(JSON.stringify(fitted.messages));
+        const inputTokens = response.data?.usage?.prompt_tokens
+            || (allowVideo ? estimateMessagesTokens(fitted.messages) : estimateTokens(JSON.stringify(fitted.messages)));
         const outputUsed = response.data?.usage?.completion_tokens || estimateTokens(content);
         const usage = {
             inputTokens,
@@ -100,7 +102,9 @@ async function callModelTextWithBudget({ modelCfg, user, messages, source = 'ai'
         const finishReason = String(response.data?.choices?.[0]?.finish_reason || '');
         return { content, usage, contextBudget: fitted.metadata, finishReason, truncated: finishReason === 'length', jsonObjectAccepted };
     } catch (err) {
-        if (endpointRelease) recordModelFailure(modelCfg, err, { signal });
+        if (endpointRelease) recordModelFailure(modelCfg,
+            allowVideo && err.response ? { code: err.code, response: { status: err.response.status }, message: '模型视频验证请求失败' } : err,
+            { signal });
         throw err;
     } finally {
         releaseQuota();

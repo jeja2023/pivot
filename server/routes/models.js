@@ -24,6 +24,8 @@ const {
     getUserRunnableModelsAsync
 } = require('../services/models');
 const { getModelForStatusManagement, updateModelStatus } = require('../repositories/model-status');
+const { getModelVideoEndpoint, updateModelVideoInput } = require('../repositories/model-video-input');
+const { verifyModelVideoInput } = require('../services/model-video-probe');
 const { getEmbeddingConfigAsync } = require('../services/rag-config');
 const { getBeijingTimestamp } = require('../time');
 const { isAdmin, isSuperAdmin } = require('../permissions');
@@ -126,6 +128,7 @@ function createModelsRouter({ authMiddleware, logAction, normalizePage, normaliz
             daily_token_limit: model.daily_token_limit,
             allowed_units: model.allowed_units,
             supports_vision: model.supports_vision,
+            supports_video: Number(model.supports_video) === 1 ? 1 : 0,
             supports_reasoning: model.supports_reasoning,
             chat_thinking_enabled: isChatThinkingEnabled(model) ? 1 : 0,
             thinking_control_mode: normalizeThinkingControlMode(model.thinking_control_mode),
@@ -361,7 +364,7 @@ function createModelsRouter({ authMiddleware, logAction, normalizePage, normaliz
                 END) as url,
                 m.model_name, m.is_default, COALESCE(m.status, 'active') as status, 
                 m.daily_token_limit, m.allowed_units, m.created_at,
-                m.temperature, m.max_input_tokens, m.max_tokens, m.context_window_tokens, m.monitor_url, m.max_concurrent, m.supports_vision, m.supports_reasoning, m.chat_thinking_enabled, m.thinking_control_mode, m.thinking_effort, m.supports_tool_calls, m.tool_call_mode, m.tool_call_probe_status, m.tool_call_probe_protocol, m.tool_call_probe_error, m.tool_call_probed_at,
+                m.temperature, m.max_input_tokens, m.max_tokens, m.context_window_tokens, m.monitor_url, m.max_concurrent, m.supports_vision, m.supports_video, m.supports_reasoning, m.chat_thinking_enabled, m.thinking_control_mode, m.thinking_effort, m.supports_tool_calls, m.tool_call_mode, m.tool_call_probe_status, m.tool_call_probe_protocol, m.tool_call_probe_error, m.tool_call_probed_at,
                 m.input_price_per_million, m.output_price_per_million, m.price_currency,
                 (CASE WHEN m.api_key IS NOT NULL AND length(m.api_key) > 0 THEN '********' ELSE '' END) AS api_key,
                 COALESCE(NULLIF(u.deleted_username, ''), u.username) as owner_name, u.nickname as owner_nickname, u.role as owner_role
@@ -475,8 +478,8 @@ function createModelsRouter({ authMiddleware, logAction, normalizePage, normaliz
         if (isSuperAdmin(req.user)) {
             changed = await transaction(async trx => {
                 const updated = await trx.execute(
-                    'UPDATE models SET user_id = ?, is_default = CASE WHEN ? = \'personal\' OR ? = \'disabled\' THEN 0 ELSE is_default END, status = ?, name = ?, url = ?, api_key = ?, model_name = ?, daily_token_limit = ?, allowed_units = ?, temperature = ?, max_input_tokens = ?, max_tokens = ?, context_window_tokens = ?, monitor_url = ?, max_concurrent = ?, supports_vision = ?, supports_reasoning = ?, chat_thinking_enabled = ?, thinking_control_mode = ?, thinking_effort = ?, tool_call_mode = ?, tool_call_probe_status = CASE WHEN tool_call_mode = ? THEN tool_call_probe_status ELSE \'unknown\' END, tool_call_probe_error = CASE WHEN tool_call_mode = ? THEN tool_call_probe_error ELSE \'\' END, input_price_per_million = ?, output_price_per_million = ?, price_currency = ? WHERE id = ? AND user_id IS NOT DISTINCT FROM ?',
-                    [nextUserId, nextScope, requestedStatus, requestedStatus, name, url, nextApiKey, model_name, dailyLimit, allowedUnits, temp, maxInputTokens, maxTokens, contextWindowTokens, monitor_url || '', maxConcurrent, supportsVision, supportsReasoning, chatThinkingEnabled, thinkingControlMode, thinkingEffort, toolCallMode, toolCallMode, toolCallMode, inputPricePerMillion, outputPricePerMillion, priceCurrency, req.params.id, existing.user_id]
+                    'UPDATE models SET user_id = ?, is_default = CASE WHEN ? = \'personal\' OR ? = \'disabled\' THEN 0 ELSE is_default END, status = ?, name = ?, supports_video = CASE WHEN url IS NOT DISTINCT FROM ? AND api_key IS NOT DISTINCT FROM ? AND model_name IS NOT DISTINCT FROM ? AND user_id IS NOT DISTINCT FROM ? THEN supports_video ELSE 0 END, url = ?, api_key = ?, model_name = ?, daily_token_limit = ?, allowed_units = ?, temperature = ?, max_input_tokens = ?, max_tokens = ?, context_window_tokens = ?, monitor_url = ?, max_concurrent = ?, supports_vision = ?, supports_reasoning = ?, chat_thinking_enabled = ?, thinking_control_mode = ?, thinking_effort = ?, tool_call_mode = ?, tool_call_probe_status = CASE WHEN tool_call_mode = ? THEN tool_call_probe_status ELSE \'unknown\' END, tool_call_probe_error = CASE WHEN tool_call_mode = ? THEN tool_call_probe_error ELSE \'\' END, input_price_per_million = ?, output_price_per_million = ?, price_currency = ? WHERE id = ? AND user_id IS NOT DISTINCT FROM ?',
+                    [nextUserId, nextScope, requestedStatus, requestedStatus, name, url, nextApiKey, model_name, nextUserId, url, nextApiKey, model_name, dailyLimit, allowedUnits, temp, maxInputTokens, maxTokens, contextWindowTokens, monitor_url || '', maxConcurrent, supportsVision, supportsReasoning, chatThinkingEnabled, thinkingControlMode, thinkingEffort, toolCallMode, toolCallMode, toolCallMode, inputPricePerMillion, outputPricePerMillion, priceCurrency, req.params.id, existing.user_id]
                 );
                 if (!updated) return 0;
                 if ((nextScope === 'personal' || requestedStatus === 'disabled') && currentScope === 'global') {
@@ -490,8 +493,8 @@ function createModelsRouter({ authMiddleware, logAction, normalizePage, normaliz
             if (changed && (nextScope === 'personal' || requestedStatus === 'disabled') && currentScope === 'global') await require('../services/app-settings').refreshAppSettingsCache().catch(() => {});
         } else {
             changed = await execute(
-                'UPDATE models SET status = ?, is_default = CASE WHEN ? = \'disabled\' THEN 0 ELSE is_default END, name = ?, url = ?, api_key = ?, model_name = ?, daily_token_limit = ?, temperature = ?, max_input_tokens = ?, max_tokens = ?, context_window_tokens = ?, monitor_url = ?, max_concurrent = ?, supports_vision = ?, supports_reasoning = ?, chat_thinking_enabled = ?, thinking_control_mode = ?, thinking_effort = ?, tool_call_mode = ?, tool_call_probe_status = CASE WHEN tool_call_mode = ? THEN tool_call_probe_status ELSE \'unknown\' END, tool_call_probe_error = CASE WHEN tool_call_mode = ? THEN tool_call_probe_error ELSE \'\' END, input_price_per_million = ?, output_price_per_million = ?, price_currency = ? WHERE id = ? AND user_id = ?',
-                [requestedStatus, requestedStatus, name, url, nextApiKey, model_name, dailyLimit, temp, maxInputTokens, maxTokens, contextWindowTokens, monitor_url || '', maxConcurrent, supportsVision, supportsReasoning, chatThinkingEnabled, thinkingControlMode, thinkingEffort, toolCallMode, toolCallMode, toolCallMode, inputPricePerMillion, outputPricePerMillion, priceCurrency, req.params.id, req.user.id]
+                'UPDATE models SET status = ?, is_default = CASE WHEN ? = \'disabled\' THEN 0 ELSE is_default END, name = ?, supports_video = CASE WHEN url IS NOT DISTINCT FROM ? AND api_key IS NOT DISTINCT FROM ? AND model_name IS NOT DISTINCT FROM ? THEN supports_video ELSE 0 END, url = ?, api_key = ?, model_name = ?, daily_token_limit = ?, temperature = ?, max_input_tokens = ?, max_tokens = ?, context_window_tokens = ?, monitor_url = ?, max_concurrent = ?, supports_vision = ?, supports_reasoning = ?, chat_thinking_enabled = ?, thinking_control_mode = ?, thinking_effort = ?, tool_call_mode = ?, tool_call_probe_status = CASE WHEN tool_call_mode = ? THEN tool_call_probe_status ELSE \'unknown\' END, tool_call_probe_error = CASE WHEN tool_call_mode = ? THEN tool_call_probe_error ELSE \'\' END, input_price_per_million = ?, output_price_per_million = ?, price_currency = ? WHERE id = ? AND user_id = ?',
+                [requestedStatus, requestedStatus, name, url, nextApiKey, model_name, url, nextApiKey, model_name, dailyLimit, temp, maxInputTokens, maxTokens, contextWindowTokens, monitor_url || '', maxConcurrent, supportsVision, supportsReasoning, chatThinkingEnabled, thinkingControlMode, thinkingEffort, toolCallMode, toolCallMode, toolCallMode, inputPricePerMillion, outputPricePerMillion, priceCurrency, req.params.id, req.user.id]
             );
         }
 
@@ -506,6 +509,39 @@ function createModelsRouter({ authMiddleware, logAction, normalizePage, normaliz
         } else {
             res.status(403).json({ error: '无权修改或模型不存在' });
         }
+    }));
+
+    router.patch('/models/:id/video-input', authMiddleware, probeLimiter, asyncHandler(async (req, res) => {
+        const id = Number(req.params.id);
+        if (!Number.isSafeInteger(id) || id <= 0 || typeof req.body?.enabled !== 'boolean') {
+            return res.status(400).json({ error: '视频验证参数无效。' });
+        }
+        const model = await getModelVideoEndpoint(id);
+        if (!canManageModel(model, req.user) || !['active', 'disabled'].includes(model.status)) {
+            return res.status(403).json({ error: '无权修改或模型不存在。' });
+        }
+        const enabled = req.body.enabled;
+        let result;
+        if (enabled) {
+            try {
+                result = await verifyModelVideoInput(model, req.user);
+            } catch (error) {
+                req.log.warn({ modelId: id, code: error.code, status: error.response?.status }, '模型视频能力验证失败');
+                const expected = error.code?.startsWith('CHAT_VIDEO_');
+                return res.status(expected ? error.statusCode : 422).json({
+                    error: expected ? error.message : '视频请求未成功，请检查端点是否接受 MP4 视频输入、推理预算和模型状态。'
+                });
+            }
+        }
+        const verified = enabled && result.verified;
+        if (!await updateModelVideoInput(model, verified)) {
+            return res.status(409).json({ error: '验证期间模型配置已变化，请刷新后重试。' });
+        }
+        logAction(req, verified ? '启用模型视频输入' : '停用模型视频输入', `模型: ${id}`);
+        if (enabled && !verified) {
+            return res.status(422).json({ error: '模型未正确识别测试视频的画面顺序。' });
+        }
+        res.json({ success: true, supports_video: verified ? 1 : 0, usage: result?.usage });
     }));
 
     router.patch('/models/:id/status', authMiddleware, asyncHandler(async (req, res) => {

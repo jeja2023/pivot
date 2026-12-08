@@ -160,6 +160,30 @@ test('聊天文档附件卡片保持边界约束并在超长时省略截断且�
     assert.match(render, /class="doc-name"\s+title="\$\{safeDocTitle\}"/);
 });
 
+test('用户附件消息卡片不发生纵向拉伸、图片直接展示预览且不常驻工具按钮', () => {
+    const renderMessages = fs.readFileSync(path.resolve(__dirname, '..', '..', 'client', 'chat', 'render-messages.js'), 'utf8');
+    const attachmentPreview = fs.readFileSync(path.resolve(__dirname, '..', '..', 'client', 'chat', 'attachment-preview.js'), 'utf8');
+    const preAppModals = fs.readFileSync(path.resolve(__dirname, '..', '..', 'client', 'chat', 'partials', 'pre-app-modals.html'), 'utf8');
+    const attachmentsCss = fs.readFileSync(path.resolve(__dirname, '..', '..', 'client', 'chat', 'styles', 'base', 'attachments.css'), 'utf8');
+    const chatShellCss = fs.readFileSync(path.resolve(__dirname, '..', '..', 'client', 'chat', 'styles', 'base', 'chat-shell.css'), 'utf8');
+
+    // .doc-card-wrap 纵向排列时，内部 .doc-card-link 必须使用 flex: 0 0 auto，避免被 200px flex-basis 拉高出大块留白
+    assert.match(attachmentsCss, /\.doc-card-wrap\s+\.doc-card-link[\s\S]*?flex:\s*0\s+0\s+auto/);
+    assert.doesNotMatch(attachmentsCss, /\.message-attachments-files\s+\.doc-card-link\s*\{[^}]*flex:\s*0\s+0\s+200px/);
+    assert.match(renderMessages, /class="message-user-text"/);
+    assert.match(renderMessages, /class="message-image-tile is-loading"/);
+    assert.match(renderMessages, /data-doc-thumb-img/);
+    assert.match(renderMessages, /bindMessageAttachmentThumbnails/);
+    assert.doesNotMatch(renderMessages, /doc-card-handoff-actions/);
+    assert.match(preAppModals, /id="attachment-preview-handoff-ocr"/);
+    assert.match(preAppModals, /id="attachment-preview-handoff-pdf"/);
+    assert.match(attachmentPreview, /btn\.dataset\.handoffUrl/);
+    const uiJs = fs.readFileSync(path.resolve(__dirname, '..', '..', 'client', 'chat', 'ui.js'), 'utf8');
+    assert.match(uiJs, /closest\('\[data-mermaid-card\],\s*\[data-attachment-preview\]'\)/);
+    assert.match(chatShellCss, /\.message\.user\s+\.message-content:has\(\.message-user-body\)/);
+    assert.match(chatShellCss, /\.message\.user\s+\.message-content\s*\{[^}]*border-radius:\s*16px\s+4px\s+16px\s+16px/);
+});
+
 test('知识库和工具库工作台入口保持可点击', () => {
     const ragPanels = fs.readFileSync(path.resolve(__dirname, '..', '..', 'client', 'chat', 'rag-documents-panels.js'), 'utf8');
     const ragDocs = fs.readFileSync(path.resolve(__dirname, '..', '..', 'client', 'chat', 'rag-documents.js'), 'utf8');

@@ -94,7 +94,7 @@ COPY docker/analysis-controller/docker-cli-LICENSE.txt /app/licenses/DOCKER-CLI-
 # 运行镜像安装运行期组件、文档工具、受控终端 Git/ripgrep 和 Agent Browser 所需 Chromium，
 # 不携带编译器及开发头文件。
 RUN apt-get update && apt-get install -y --no-install-recommends \
-  tzdata postgresql-common ca-certificates default-jre-headless chromium qpdf \
+  tzdata postgresql-common ca-certificates default-jre-headless chromium qpdf ffmpeg \
   && yes "" | /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh \
   && apt-get update && apt-get install -y --no-install-recommends postgresql-client-16 \
   && rm -rf /var/lib/apt/lists/*

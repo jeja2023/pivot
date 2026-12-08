@@ -480,11 +480,7 @@ async function resolveOwnedAttachmentPath(uploadUrl, userId, sessionId) {
     if (!targetPath) return null;
     const filePath = toProjectRelativePath(targetPath);
     if (!filePath) return null;
-    const attachment = await queryOne(`
-        SELECT id FROM attachments
-        WHERE user_id = ? AND session_id = ? AND file_path = ?
-          AND deleted_at IS NULL
-    `, [userId, sessionId, filePath]);
+    const attachment = await require('./repositories/attachments').getOwnedAttachmentByFilePath(filePath, userId, sessionId);
     if (!attachment) return null;
     try {
         await fs.promises.access(targetPath, fs.constants.R_OK);
@@ -538,7 +534,7 @@ function hasInlineDocumentBlock(content, fileName) {
 }
 
 async function hydrateMessageContent(message, userId, sessionId, totalImageCounter, logger, imageAllowance = null) {
-    const content = String(message.content || '');
+    const content = require('./services/chat-video').stripChatVideoAttachments(message.content);
     const maxImagesPerMessage = Math.max(1, Number.parseInt(getMaxImagesPerMessage(), 10) || 1);
     const attachmentContextMaxChars = Math.max(1, Number.parseInt(getAttachmentContextLimit(), 10) || 80000);
     const uploadUrlPattern = String.raw`\/uploads\/(?:[^()]|\([^)]*\))+`;

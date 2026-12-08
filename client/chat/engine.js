@@ -340,6 +340,11 @@ async function runSendMessage(shouldRegenerate, regenerateMessageId = null, resu
             showToast('当前模型不支持图片视觉分析，请点击图片上的「文字识别」在 OCR 应用中处理，或移除图片 / 切换视觉模型', 'error');
             return;
         }
+        if (window.Pivot.legacy.pendingAttachments.some(file => window.Pivot.legacy.isChatVideoAttachment?.(file))
+            && Number(model?.supports_video) !== 1) {
+            showToast('当前模型未启用视频输入，请切换到支持视频的模型或移除附件。', 'warning');
+            return;
+        }
     }
     
     if (!content && (ignorePendingAttachments || window.Pivot.legacy.pendingAttachments.length === 0) && !shouldRegenerate) return;
@@ -746,7 +751,9 @@ async function runSendMessage(shouldRegenerate, regenerateMessageId = null, resu
                 if (data.type === 'route') {
                     if (data.status === 'plan_only') serverPlanOnly = true;
                     window.Pivot.legacy.renderAssistantTraceEvent?.(aiMsgEl, data);
-                    if (data.status !== 'shadow') updateAssistantStatus(['automatic_execution','understanding'].includes(data.status) ? data.message || '正在安排处理' : '正在准备回答');
+                    if (['automatic_execution', 'understanding'].includes(data.status)) {
+                        updateAssistantStatus(data.message || '正在安排处理');
+                    }
                     return;
                 }
                 if (data.type === 'mcp_consent_required') {

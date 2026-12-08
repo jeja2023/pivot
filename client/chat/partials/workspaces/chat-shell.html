@@ -200,24 +200,45 @@
                         <button type="button" id="context-usage-pill" class="context-usage-btn has-tooltip is-empty" data-tooltip="上下文用量: -" aria-label="当前会话上下文用量，点击手动压缩">
                             <div class="context-mini-ring" id="context-usage-ring" style="--progress: 0;"></div>
                         </button>
-                        <div id="thinking-effort-container" class="thinking-effort-container hidden">
-                            <input type="hidden" id="thinking-effort-selector" value="">
-                            <button id="thinking-effort-btn" class="btn-secondary thinking-effort-trigger" type="button" aria-haspopup="listbox" aria-expanded="false" aria-controls="thinking-effort-menu" title="切换思考档位">
-                                <svg class="thinking-effort-icon" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m12 3-1.9 5.8a2 2 0 0 1-1.3 1.3L3 12l5.8 1.9a2 2 0 0 1 1.3 1.3L12 21l1.9-5.8a2 2 0 0 1 1.3-1.3L21 12l-5.8-1.9a2 2 0 0 1-1.3-1.3Z"/></svg>
-                                <span id="thinking-effort-label">思考</span>
-                            </button>
-                            <div id="thinking-effort-menu" class="thinking-effort-menu hidden" role="listbox" aria-label="选择思考档位">
-                                <button type="button" class="btn-secondary thinking-effort-option" role="option" aria-selected="false" data-thinking-effort="off"><strong>关闭</strong><small>直接作答，不输出思考过程</small></button>
-                                <button type="button" class="btn-secondary thinking-effort-option" role="option" aria-selected="false" data-thinking-effort="low"><strong>低 (low)</strong><small>轻量思考，兼顾速度与质量</small></button>
-                                <button type="button" class="btn-secondary thinking-effort-option" role="option" aria-selected="false" data-thinking-effort="high"><strong>高 (high)</strong><small>标准深度思考，适合复杂问题</small></button>
-                                <button type="button" class="btn-secondary thinking-effort-option" role="option" aria-selected="false" data-thinking-effort="xhigh"><strong>超高 (xhigh)</strong><small>最大推理深度，适合攻坚与代码推理</small></button>
-                            </div>
-                        </div>
                         <div id="model-selector-container" class="model-dropdown-container input-model-selector">
                             <input type="hidden" id="model-selector">
+                            <input type="hidden" id="thinking-effort-selector" value="">
                             <button id="model-selector-btn" class="model-selector-trigger" type="button" title="切换模型">
                                 <span id="selected-model-name">正在加载...</span>
+                                <span id="thinking-effort-label" class="thinking-effort-inline hidden"></span>
                             </button>
+                            <div id="thinking-effort-menu" class="thinking-effort-menu hidden" role="dialog" aria-label="选择思考档位">
+                                <div class="thinking-effort-popover-head">
+                                    <div class="thinking-effort-popover-titles">
+                                        <strong id="thinking-effort-popover-title" class="thinking-effort-popover-title">默认</strong>
+                                        <button type="button" id="thinking-effort-model-link" class="btn-secondary thinking-effort-model-link" title="切换对话模型">
+                                            <span id="thinking-effort-model-name">当前模型</span>
+                                            <span aria-hidden="true">›</span>
+                                        </button>
+                                    </div>
+                                    <button type="button" id="thinking-effort-reset-btn" class="btn-secondary thinking-effort-reset-btn" title="恢复模型默认档位" aria-label="恢复模型默认档位">
+                                        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg>
+                                    </button>
+                                </div>
+                                <div id="thinking-effort-slider" class="thinking-effort-slider" role="radiogroup" aria-label="思考档位滑块">
+                                    <div class="thinking-effort-track" aria-hidden="true">
+                                        <div class="thinking-effort-fill"></div>
+                                    </div>
+                                    <div class="thinking-effort-stops">
+                                        <button type="button" class="btn-secondary thinking-effort-option thinking-effort-stop" role="radio" aria-checked="false" data-thinking-effort="off" data-effort-index="0" title="无思考" aria-label="无思考"><span class="thinking-effort-dot" aria-hidden="true"></span></button>
+                                        <button type="button" class="btn-secondary thinking-effort-option thinking-effort-stop" role="radio" aria-checked="false" data-thinking-effort="low" data-effort-index="1" title="低档思考" aria-label="低档思考"><span class="thinking-effort-dot" aria-hidden="true"></span></button>
+                                        <button type="button" class="btn-secondary thinking-effort-option thinking-effort-stop" role="radio" aria-checked="false" data-thinking-effort="high" data-effort-index="2" title="高档思考" aria-label="高档思考"><span class="thinking-effort-dot" aria-hidden="true"></span></button>
+                                        <button type="button" class="btn-secondary thinking-effort-option thinking-effort-stop" role="radio" aria-checked="false" data-thinking-effort="xhigh" data-effort-index="3" title="极高思考" aria-label="极高思考"><span class="thinking-effort-dot" aria-hidden="true"></span></button>
+                                    </div>
+                                    <span class="thinking-effort-thumb" aria-hidden="true"></span>
+                                </div>
+                                <div class="thinking-effort-scale" aria-hidden="true">
+                                    <span data-effort-scale="off">无</span>
+                                    <span data-effort-scale="low">低</span>
+                                    <span data-effort-scale="high">高</span>
+                                    <span data-effort-scale="xhigh">极高</span>
+                                </div>
+                            </div>
                             <div id="model-dropdown-list" class="model-dropdown-list hidden">
                                 <!-- 动态填充模型列表 -->
                             </div>

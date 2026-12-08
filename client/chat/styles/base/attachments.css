@@ -298,26 +298,179 @@
     font-weight: 500;
 }
 
-.doc-card-wrap {
-    display: inline-flex;
-    flex-direction: column;
-    gap: 4px;
-    max-width: 100%;
-}
-
-.doc-card-handoff-actions {
+.message-attachments-group.message-attachments-images {
     display: flex;
     flex-wrap: wrap;
-    gap: 4px;
-    padding-left: 2px;
+    gap: 8px;
+    max-width: 100%;
+    min-width: 0;
 }
 
-.doc-card-handoff-btn {
-    padding: 1px 6px;
-    font-size: 0.68rem;
-    line-height: 1.35;
-    border-radius: 6px;
-    min-height: 20px;
+.message.user .message-attachments-group.message-attachments-images {
+    justify-content: flex-end;
+}
+
+.message-image-tile,
+.message.user .message-content .message-image-tile {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    max-width: min(260px, 100%);
+    min-width: 96px;
+    min-height: 72px;
+    border-radius: 14px;
+    overflow: hidden;
+    border: 1px solid var(--border);
+    background: var(--surface);
+    color: var(--text-main);
+    box-shadow: var(--shadow-sm);
+    text-decoration: none;
+    border-bottom: 1px solid var(--border);
+    cursor: zoom-in;
+    transition: border-color 0.16s ease, box-shadow 0.16s ease, transform 0.16s ease;
+}
+
+.message-image-tile:hover,
+.message.user .message-content .message-image-tile:hover {
+    border-color: color-mix(in srgb, var(--primary) 45%, var(--border));
+    box-shadow: var(--shadow-md);
+    transform: translateY(-1px);
+    color: var(--text-main);
+}
+
+.message-content .message-image-tile-img {
+    display: block;
+    width: auto;
+    height: auto;
+    max-width: min(260px, 100%);
+    max-height: 220px;
+    margin-top: 0;
+    border: 0;
+    border-radius: 0;
+    box-shadow: none;
+    object-fit: cover;
+    opacity: 0;
+    transition: opacity 0.18s ease;
+    cursor: zoom-in;
+}
+
+.message-content .message-image-tile-img:hover {
+    transform: none;
+    box-shadow: none;
+}
+
+.message-image-tile.is-ready .message-image-tile-img {
+    opacity: 1;
+}
+
+.message-image-tile.is-error {
+    min-height: 40px;
+    padding: 0 12px;
+    border-radius: 10px;
+    cursor: pointer;
+}
+
+.message-image-tile.is-error .message-image-tile-img {
+    display: none;
+}
+
+.message-image-tile-fallback {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 7px;
+    padding: 0 10px;
+    background: var(--bg-side);
+    color: var(--text-main);
+    min-width: 0;
+}
+
+.message-image-tile.is-error .message-image-tile-fallback {
+    position: static;
+    padding: 0;
+    background: transparent;
+}
+
+.message-image-tile.is-ready .message-image-tile-fallback {
+    display: none;
+}
+
+.message-attachments-images:not([data-image-count="1"]) .message-image-tile {
+    width: 132px;
+    height: 112px;
+    min-width: 0;
+    min-height: 0;
+    border-radius: 12px;
+}
+
+.message-attachments-images:not([data-image-count="1"]) .message-image-tile.is-error {
+    width: auto;
+    height: 40px;
+    max-width: 220px;
+}
+
+.message-attachments-images:not([data-image-count="1"]) .message-image-tile-img {
+    width: 100%;
+    height: 100%;
+    max-width: none;
+    max-height: none;
+}
+
+.doc-card-wrap {
+    display: flex;
+    flex-direction: column;
+    flex: 0 1 232px;
+    min-width: min(180px, 100%);
+    max-width: 100%;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    box-shadow: var(--shadow-sm);
+    overflow: hidden;
+    transition: border-color 0.16s ease, box-shadow 0.16s ease, transform 0.16s ease;
+}
+
+.doc-card-wrap:hover {
+    border-color: color-mix(in srgb, var(--primary) 42%, var(--border));
+    box-shadow: var(--shadow-md);
+    transform: translateY(-1px);
+}
+
+.doc-card-wrap .doc-card-link,
+.message.user .message-content .doc-card-wrap .doc-card-link {
+    display: block;
+    flex: 0 0 auto;
+    width: 100%;
+    max-width: 100%;
+    height: auto;
+    margin: 0;
+    color: var(--text-main);
+    border-bottom: none;
+}
+
+.doc-card-wrap .doc-card,
+.message.user .doc-card-wrap .doc-card {
+    height: auto;
+    min-height: 40px;
+    padding: 7px 11px;
+    gap: 8px;
+    background: transparent;
+    border: 0;
+    border-radius: 0;
+    color: var(--text-main);
+    box-shadow: none;
+    transform: none;
+}
+
+.doc-card-wrap .doc-card:hover,
+.message.user .doc-card-wrap .doc-card:hover {
+    background: color-mix(in srgb, var(--primary) 4%, transparent);
+    border-color: transparent;
+    box-shadow: none;
+    transform: none;
 }
 
 .chat-message-handoff-popover {
@@ -525,15 +678,19 @@
 .message-attachments-group.message-attachments-files {
     display: flex;
     flex-wrap: wrap;
-    gap: 6px;
-    width: 100%;
-    max-width: 416px;
+    gap: 8px;
+    width: auto;
+    max-width: 100%;
     min-width: 0;
     box-sizing: border-box;
-    margin: 2px 0 4px;
+    margin: 0;
 }
 
-.message-attachments-files .doc-card-link {
+.message.user .message-attachments-group.message-attachments-files {
+    justify-content: flex-end;
+}
+
+.message-attachments-files > .doc-card-link {
     width: 200px;
     max-width: 100%;
     height: 36px;
@@ -551,10 +708,17 @@
 }
 
 @media (max-width: 480px) {
+    .doc-card-wrap {
+        flex: 1 1 100%;
+        width: 100%;
+    }
     .doc-card-link,
-    .message-attachments-files .doc-card-link {
+    .message-attachments-files > .doc-card-link {
         width: 100%;
         flex: 1 1 100%;
+    }
+    .doc-card-wrap .doc-card-link {
+        flex: 0 0 auto;
     }
 }
 
@@ -696,83 +860,28 @@ body.dark-mode .doc-format-tag.doc-format-other {
     color: #94a3b8;
 }
 
-/* 用户气泡内的标签 */
-.message.user .doc-format-tag {
-    background: rgba(255, 255, 255, 0.22);
-    border-color: rgba(255, 255, 255, 0.38);
-    color: #ffffff;
-}
-
-.message.user .doc-format-tag.doc-format-doc {
-    background: rgba(59, 130, 246, 0.38);
-    border-color: rgba(147, 197, 253, 0.55);
-    color: #ffffff;
-}
-
-.message.user .doc-format-tag.doc-format-pdf {
-    background: rgba(239, 68, 68, 0.38);
-    border-color: rgba(252, 165, 165, 0.55);
-    color: #ffffff;
-}
-
-.message.user .doc-format-tag.doc-format-excel {
-    background: rgba(16, 185, 129, 0.38);
-    border-color: rgba(167, 243, 208, 0.55);
-    color: #ffffff;
-}
-
-.message.user .doc-format-tag.doc-format-ppt {
-    background: rgba(245, 158, 11, 0.38);
-    border-color: rgba(253, 230, 138, 0.55);
-    color: #ffffff;
-}
-
-.message.user .doc-format-tag.doc-format-text {
-    background: rgba(255, 255, 255, 0.2);
-    border-color: rgba(255, 255, 255, 0.35);
-    color: #ffffff;
-}
-
-.message.user .doc-format-tag.doc-format-md {
-    background: rgba(6, 182, 212, 0.38);
-    border-color: rgba(165, 243, 252, 0.55);
-    color: #ffffff;
-}
-
-.message.user .doc-format-tag.doc-format-zip {
-    background: rgba(139, 92, 246, 0.38);
-    border-color: rgba(196, 181, 253, 0.55);
-    color: #ffffff;
-}
-
-.message.user .doc-format-tag.doc-format-code {
-    background: rgba(20, 184, 166, 0.38);
-    border-color: rgba(153, 246, 228, 0.55);
-    color: #ffffff;
-}
-
-.message.user .doc-format-tag.doc-format-image {
-    background: rgba(236, 72, 153, 0.38);
-    border-color: rgba(244, 114, 182, 0.55);
-    color: #ffffff;
-}
-
-.message.user .doc-format-tag.doc-format-other {
-    background: rgba(255, 255, 255, 0.2);
-    border-color: rgba(255, 255, 255, 0.35);
-    color: #ffffff;
+/* 用户纯文本气泡内的独立格式标签（附件卡片 .doc-card-wrap 沿用浅/深主题原生配色） */
+.message.user .message-user-text .doc-format-tag {
+    background: color-mix(in srgb, var(--pwa-update-action-text) 22%, transparent);
+    border-color: color-mix(in srgb, var(--pwa-update-action-text) 38%, transparent);
+    color: var(--pwa-update-action-text);
 }
 
 body.dark-mode .doc-card {
-    background: var(--bg-side, #1e293b);
+    background: var(--bg-side);
     border-color: var(--border);
     color: var(--text-main);
 }
 
-body.dark-mode .message.user .doc-card {
-    background: var(--user-card-bg, rgba(255, 255, 255, 0.12));
-    border-color: var(--user-card-border, rgba(255, 255, 255, 0.24));
-    color: #ffffff;
+body.dark-mode .message.user .doc-card-wrap {
+    background: var(--surface);
+    border-color: var(--border);
+}
+
+body.dark-mode .message.user .doc-card-wrap .doc-card {
+    background: transparent;
+    border-color: transparent;
+    color: var(--text-main);
 }
 
 /* 附件全屏预览弹窗 */

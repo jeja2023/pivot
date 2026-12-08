@@ -14,8 +14,17 @@ async function getActiveAttachmentByFilePath(filePath) {
     return await queryOne('SELECT * FROM attachments WHERE file_path = ? AND deleted_at IS NULL', [safePath]);
 }
 
+function getOwnedAttachmentByFilePath(filePath, userId, sessionId) {
+    return queryOne(`
+        SELECT id, file_type, expires_at
+        FROM attachments
+        WHERE user_id = ? AND session_id = ? AND file_path = ? AND deleted_at IS NULL
+    `, [userId, sessionId, filePath]);
+}
+
 module.exports = {
     getActiveAttachmentById,
-    getActiveAttachmentByFilePath
+    getActiveAttachmentByFilePath,
+    getOwnedAttachmentByFilePath
 };
 

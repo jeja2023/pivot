@@ -97,6 +97,8 @@ test('硬指标验收：普通发送不创建通用任务且零意图模型调�
     assert.equal(intentModelCalls, 0, '普通发送调用任务意图模型数必须为 0');
     assert.equal(historyReads, 0, '普通发送不应在意图前置阶段重复读取历史');
     assert.equal(sseEvents.some(item => String(item).includes('正在理解任务并安排处理')), false);
+    const chatEngine = fs.readFileSync(path.join(__dirname, '..', 'client', 'chat', 'engine.js'), 'utf8');
+    assert.doesNotMatch(chatEngine, /正在准备回答/);
 
     // 已退役的聊天内应用模式（presentation/mindmaps/official-writing/ocr/pdf-tools）均收敛为普通直答且零意图调用
     for (const legacyMode of ['presentation', 'mindmaps', 'official-writing', 'ocr', 'pdf-tools']) {
@@ -728,9 +730,11 @@ test('第二步闭环补全：批量交接、历史附件安全校验与带回�
 
     // 5. 验证 PPT / 思维导图 / 公文写作预填承接与不自动提交
     const renderMessagesJs = readClient('client/chat/render-messages.js');
+    const attachmentPreviewJs = readClient('client/chat/attachment-preview.js');
     assert.match(renderMessagesJs, /data-handoff-batch-app="ocr"/);
     assert.match(renderMessagesJs, /data-handoff-batch-app="pdf-tools"/);
-    assert.match(renderMessagesJs, /data-handoff-url=/);
+    assert.match(renderMessagesJs, /\[data-handoff-url\]\[data-handoff-app\]/);
+    assert.match(attachmentPreviewJs, /btn\.dataset\.handoffUrl/);
     assert.match(renderMessagesJs, /data-message-action="handoff-apps"/);
 
     const pptCreationJs = readClient('client/chat/apps-workbench-presentation-creation.js');

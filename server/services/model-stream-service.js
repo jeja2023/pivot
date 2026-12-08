@@ -170,6 +170,8 @@ async function openChatModelStream({ modelCfg, user, visionHistory, log, session
     const response = await forwardChatCompletion({
         modelCfg, user, url: targetUrl, headers,
         data: requestData, stream: true, timeout: 300000,
+        allowVideo: Number(modelCfg.supports_video) === 1 && orderedVisionHistory.some(message =>
+            Array.isArray(message.content) && message.content.some(part => part?.type === 'video_url')),
         signal
     });
     log.info('连接成功');

@@ -259,6 +259,21 @@ function isChatImageAttachment(item = {}) {
     return type.startsWith('image/') || /\.(png|jpe?g|gif|webp|bmp|avif)$/i.test(nameOrUrl);
 }
 
+function isChatVideoAttachment(item = {}) {
+    return String(item.type || '').toLowerCase() === 'video/mp4'
+        || /\.mp4$/i.test(String(item.name || item.url || '').split(/[?#]/)[0]);
+}
+
+function syncChatVideoFilePickers(enabled) {
+    for (const id of ['file-input', 'folder-input']) {
+        const input = document.getElementById(id);
+        if (!input) continue;
+        const types = input.accept.split(',').filter(type => type !== '.mp4');
+        if (enabled) types.push('.mp4');
+        input.accept = types.join(',');
+    }
+}
+
 function escapeAttachmentMarkdownLabel(value) {
     return String(value || '附件').replace(/\s+/g, ' ').replace(/[\\[\]]/g, '\\$&').trim() || '附件';
 }
@@ -338,7 +353,7 @@ async function queueChatAttachmentFiles(inputFiles, { emptyMessage = '没有支�
         return { file: item, relativePath: String(item?.webkitRelativePath || '') };
     }).filter(item => item.file);
     if (selectedFiles.length === 0) return { acceptedCount: 0 };
-    const supportedExtension = /\.(png|jpe?g|gif|webp|bmp|pdf|txt|md|csv|docx?|xlsx?)$/i;
+    const supportedExtension = /\.(png|jpe?g|gif|webp|bmp|pdf|txt|md|csv|docx?|xlsx?|mp4)$/i;
     let files = selectedFiles.filter(item => supportedExtension.test(String(item.file.name || '')));
     const unsupportedCount = selectedFiles.length - files.length;
     const TOAST_WARN = 'warning';
@@ -348,6 +363,22 @@ async function queueChatAttachmentFiles(inputFiles, { emptyMessage = '没有支�
         showToast(emptyMessage, TOAST_WARN);
         return { acceptedCount: 0, unsupportedCount };
     }
+
+    let hasVideo = pendingAttachments.some(isChatVideoAttachment);
+    let videoWarning = '';
+    files = files.filter(({ file }) => {
+        if (!isChatVideoAttachment(file)) return true;
+        if (Number(model?.supports_video) !== 1) videoWarning = '当前模型未启用视频输入，请切换到支持视频的模型。';
+        else if (hasVideo) videoWarning = '每轮对话最多添加一个视频。';
+        else if (file.size > 20 * 1024 * 1024) videoWarning = '视频最大 20 MB，请压缩后上传。';
+        else {
+            hasVideo = true;
+            return true;
+        }
+        return false;
+    });
+    if (videoWarning) showToast(videoWarning, TOAST_WARN);
+    if (files.length === 0) return { acceptedCount: 0, unsupportedCount };
 
     let skippedImageCount = 0;
     let ocrOnlyImageCount = 0;
@@ -715,6 +746,8 @@ window.Pivot.exposeModule('chat.attachments', {
     handoffPendingAttachmentToApp,
     handoffUrlAttachmentToApp,
     isChatImageAttachment,
+    isChatVideoAttachment,
+    syncChatVideoFilePickers,
     queueChatAttachmentFiles,
     preparePendingAttachmentsForSend,
     removeAttachment,
@@ -730,6 +763,8 @@ window.Pivot.exposeModule('chat.attachments', {
     handoffPendingAttachmentToApp: 'handoffPendingAttachmentToApp',
     handoffUrlAttachmentToApp: 'handoffUrlAttachmentToApp',
     isChatImageAttachment: 'isChatImageAttachment',
+    isChatVideoAttachment: 'isChatVideoAttachment',
+    syncChatVideoFilePickers: 'syncChatVideoFilePickers',
     queueChatAttachmentFiles: 'queueChatAttachmentFiles',
     preparePendingAttachmentsForSend: 'preparePendingAttachmentsForSend',
     removeAttachment: 'removeAttachment',

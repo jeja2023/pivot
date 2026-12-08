@@ -206,7 +206,7 @@ async function cloneSessionAttachmentsForFork(trx, { sourceSessionId, targetSess
         WHERE user_id = ? AND session_id = ? AND deleted_at IS NULL
     `, [userId, sourceSessionId]);
     for (const item of rows || []) {
-        const accessToken = crypto.randomBytes(24).toString('hex');
+        const accessToken = item.file_type === 'video/mp4' ? null : crypto.randomBytes(24).toString('hex');
         await trx.execute(`
             INSERT INTO attachments (user_id, session_id, file_name, file_path, file_type, file_size, access_token, expires_at, created_at, pdf_text_coverage)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb)

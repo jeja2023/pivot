@@ -42,9 +42,14 @@ const server = http.createServer((req, res) => {
             return;
         }
         const semanticDelayMs = JSON.stringify(payload).includes('E2E_SEMANTIC_DELAY') || ['ppt-e2e-vision-slow', 'ppt-storyline-e2e-slow'].includes(payload.model) ? 1_500 : 0;
+        const videoFixture = payload.model === 'chat-video-e2e' && payload.messages?.some(message =>
+            Array.isArray(message.content) && message.content.some(part => part?.type === 'video_url'
+                && part.video_url?.url?.startsWith('data:video/mp4;base64,')
+                && Buffer.from(part.video_url.url.split(',')[1], 'base64').subarray(4, 8).toString() === 'ftyp'));
         const respond = () => {
         if (payload.stream === false) {
             let content = '真实 E2E 回答';
+            if (videoFixture) content = 'BLUE, RED';
             if (payload.model === 'policy-review-e2e') content = JSON.stringify(require('./test_support/policy_review_model').response(payload.messages || []));
             if (payload.model === 'ppt-master-e2e') content = JSON.stringify(require('./test_support/ppt_master_model').pptMasterModelTurn(payload.messages || []));
             if (['ppt-master-recovery-e2e', 'ppt-master-recovery-finish-e2e'].includes(payload.model)) {
@@ -52,7 +57,7 @@ const server = http.createServer((req, res) => {
             }
             if (payload.model === 'ppt-master-citations-e2e') content = JSON.stringify(recoveryModel.master(payload.messages || [], false, true));
             if (payload.model?.startsWith('ppt-master-automatic-e2e-')) content = JSON.stringify(recoveryModel.master(payload.messages || [], false, false, true));
-            if (payload.messages?.[0]?.content?.startsWith('按用户要求改写当前页现有文本对象')) {
+            if (typeof payload.messages?.[0]?.content === 'string' && payload.messages[0].content.startsWith('按用户要求改写当前页现有文本对象')) {
                 const { objects } = JSON.parse(payload.messages[1].content);
                 const { objectId, runs: [run] } = objects[0];
                 content = JSON.stringify({ edits: [{ objectId, paragraph: run.paragraph, run: run.run, text: '复核后的页面标题' }] });
@@ -90,7 +95,9 @@ const server = http.createServer((req, res) => {
         log(`streaming ${Buffer.concat(chunks).length} bytes`);
         const knowledgeFixture = payload.messages?.some(message => String(message.content || '').includes('E2E_KNOWLEDGE_刑事案件'));
         const attachmentFixture = JSON.stringify(payload.messages || []).includes('E2E_ATTACHMENT_独立样本文本');
-        const streamContent = knowledgeFixture ? '刑事案件应依照法律规定办理。[引用 1]' : (attachmentFixture ? '已收到附件中的独立样本文本。' : '真实 E2E 流式回答');
+        const streamContent = videoFixture ? '收到视频画面。'
+            : knowledgeFixture ? '刑事案件应依照法律规定办理。[引用 1]'
+                : attachmentFixture ? '已收到附件中的独立样本文本。' : '真实 E2E 流式回答';
         res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8', connection: 'keep-alive' });
         if (payload.model === 'pivot-e2e-empty-response') { res.end('data: [DONE]\n\n'); return; }
         if (payload.model === 'pivot-e2e-slow-response') {

@@ -6,7 +6,7 @@ const MESSAGE_KEYS = new Set([
     'output', 'status', 'summary', 'encrypted_content'
 ]);
 
-function sanitizeContentPart(part) {
+function sanitizeContentPart(part, allowVideo) {
     if (!part || typeof part !== 'object') return part;
     const result = {};
     if (part.type !== undefined) result.type = part.type;
@@ -25,6 +25,10 @@ function sanitizeContentPart(part) {
             format: part.input_audio.format
         };
     }
+    if (allowVideo && part.type === 'video_url' && typeof part.video_url?.url === 'string'
+        && part.video_url.url.startsWith('data:video/mp4;base64,')) {
+        result.video_url = { url: part.video_url.url };
+    }
     return result;
 }
 
@@ -42,13 +46,16 @@ function sanitizeToolCall(call) {
     return result;
 }
 
-function sanitizeProviderMessage(message) {
+function sanitizeProviderMessage(message, { allowVideo = false } = {}) {
     const item = message?.item && typeof message.item === 'object' ? message.item : message;
     if (!item || typeof item !== 'object') return item;
     const result = {};
     for (const key of MESSAGE_KEYS) {
         if (item[key] === undefined) continue;
-        if (key === 'content' && Array.isArray(item.content)) result.content = item.content.map(sanitizeContentPart);
+        if (key === 'content' && Array.isArray(item.content)) {
+            result.content = item.content.filter(part => part?.type !== 'video_url' || allowVideo)
+                .map(part => sanitizeContentPart(part, allowVideo));
+        }
         else if (key === 'tool_calls' && Array.isArray(item.tool_calls)) result.tool_calls = item.tool_calls.map(sanitizeToolCall);
         else if (key === 'function_call' && item.function_call && typeof item.function_call === 'object') {
             result.function_call = {
@@ -60,8 +67,8 @@ function sanitizeProviderMessage(message) {
     return result;
 }
 
-function toProviderInput(items = []) {
-    return (Array.isArray(items) ? items : []).map(sanitizeProviderMessage);
+function toProviderInput(items = [], options) {
+    return (Array.isArray(items) ? items : []).map(item => sanitizeProviderMessage(item, options));
 }
 
 function sanitizeProviderTool(tool) {
@@ -83,10 +90,10 @@ function sanitizeProviderTool(tool) {
     return result;
 }
 
-function normalizeProviderRequestData(data = {}) {
+function normalizeProviderRequestData(data = {}, { allowVideo = false } = {}) {
     if (!data || typeof data !== 'object' || Array.isArray(data)) return data;
     const normalized = { ...data };
-    if (Array.isArray(data.messages)) normalized.messages = toProviderInput(data.messages);
+    if (Array.isArray(data.messages)) normalized.messages = toProviderInput(data.messages, { allowVideo });
     if (Array.isArray(data.input)) normalized.input = toProviderInput(data.input);
     if (Array.isArray(data.tools)) normalized.tools = data.tools.map(sanitizeProviderTool);
     return normalized;

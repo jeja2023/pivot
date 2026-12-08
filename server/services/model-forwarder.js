@@ -79,12 +79,13 @@ async function forwardChatCompletion({
     stream = false,
     timeout = DEFAULT_FORWARD_TIMEOUT_MS,
     signal = null,
+    allowVideo = false,
     beforeProviderRequest
 } = {}) {
     if (!modelCfg) throw new Error('模型转发失败：缺少必需的 modelCfg 配置');
     if (!url) throw new Error('模型转发失败：缺少必需的 url 地址');
     await assertSafeModelRuntimeUrl(modelCfg, url, user);
-    const providerData = normalizeProviderRequestData(data);
+    const providerData = normalizeProviderRequestData(data, { allowVideo });
     // 最终转发兜底仅对 Qwen3.8 生效；Responses API 使用 input，不受该字段改写影响。
     if (requiresSingleLeadingSystemMessage(modelCfg) && Array.isArray(providerData?.messages)) {
         providerData.messages = coalesceSystemMessages(providerData.messages);
@@ -98,6 +99,7 @@ async function forwardChatCompletion({
         responseType: stream ? 'stream' : 'json',
         timeout,
         proxy: false,
+        ...(allowVideo ? { maxRedirects: 0 } : {}),
         signal,
         ...agents
     });

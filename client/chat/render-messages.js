@@ -50,26 +50,43 @@ function renderMessageAttachmentTiles(attachments = []) {
     const resolveBadge = window.Pivot?.legacy?.getAttachmentFormatBadge
         || (() => ({ text: 'FILE', type: 'other' }));
 
-    return `
-        <div class="message-attachments-group message-attachments-files" data-attachment-count="${attachments.length}">
-            ${attachments.map(file => {
+    const imageItems = [];
+    const docItems = [];
+    attachments.forEach(file => {
+        const isImage = typeof window.Pivot.legacy.isChatImageAttachment === 'function'
+            ? window.Pivot.legacy.isChatImageAttachment(file)
+            : String(file.type || '').startsWith('image/') || /\.(png|jpe?g|gif|webp|bmp|avif)(?:[?#].*)?$/i.test(file.url);
+        if (isImage && hasAttachmentUrl(file.url)) imageItems.push(file);
+        else docItems.push({ file, isImage });
+    });
+
+    const imageGroupHtml = imageItems.length ? `
+        <div class="message-attachments-group message-attachments-images" data-image-count="${imageItems.length}">
+            ${imageItems.map(file => {
                 const safeName = escapeCodeHtml(file.name);
                 const safeAttrName = escapeAttrValue(file.name);
                 const safeUrl = escapeAttrValue(file.url);
-                const isImage = typeof window.Pivot.legacy.isChatImageAttachment === 'function'
-                    ? window.Pivot.legacy.isChatImageAttachment(file)
-                    : String(file.type || '').startsWith('image/') || /\.(png|jpe?g|gif|webp|bmp|avif)(?:[?#].*)?$/i.test(file.url);
-                const isPdf = isPdfAttachmentMeta(file);
+                const badge = resolveBadge(file.name, 'image');
+                return `
+                    <a href="${safeUrl}" target="_blank" rel="noopener noreferrer" class="message-image-tile is-loading" data-doc-thumb-wrap title="${safeAttrName}" data-attachment-preview data-attachment-url="${safeUrl}" data-attachment-name="${safeAttrName}" data-attachment-type="image">
+                        <img class="message-image-tile-img" src="${safeUrl}" alt="${safeAttrName}" loading="lazy" decoding="async" data-doc-thumb-img>
+                        <span class="message-image-tile-fallback">
+                            <span class="doc-format-tag doc-format-${escapeAttrValue(badge.type)}">${escapeCodeHtml(badge.text)}</span>
+                            <span class="doc-name" title="${safeAttrName}">${safeName}</span>
+                        </span>
+                    </a>
+                `;
+            }).join('')}
+        </div>
+    ` : '';
+
+    const docGroupHtml = docItems.length ? `
+        <div class="message-attachments-group message-attachments-files" data-attachment-count="${docItems.length}">
+            ${docItems.map(({ file, isImage }) => {
+                const safeName = escapeCodeHtml(file.name);
+                const safeAttrName = escapeAttrValue(file.name);
+                const safeUrl = escapeAttrValue(file.url);
                 const badge = resolveBadge(file.name, isImage ? 'image' : file.type);
-                const handoffBtns = [];
-                if ((isImage || isPdf) && hasAttachmentUrl(file.url)) {
-                    if (isStandaloneAppEnabledForHandoff('ocr')) {
-                        handoffBtns.push(`<button type="button" class="btn-secondary btn-xs doc-card-handoff-btn" data-handoff-app="ocr" data-handoff-url="${safeUrl}" data-handoff-name="${safeAttrName}" data-handoff-type="${escapeAttrValue(isImage ? 'image' : (file.type || ''))}" title="带入文字识别（OCR）应用处理">文字识别</button>`);
-                    }
-                    if (isStandaloneAppEnabledForHandoff('pdf-tools')) {
-                        handoffBtns.push(`<button type="button" class="btn-secondary btn-xs doc-card-handoff-btn" data-handoff-app="pdf-tools" data-handoff-url="${safeUrl}" data-handoff-name="${safeAttrName}" data-handoff-type="${escapeAttrValue(isImage ? 'image' : (file.type || ''))}" title="带入 PDF 工具应用处理">PDF 工具</button>`);
-                    }
-                }
                 return `
                     <div class="doc-card-wrap">
                         <a href="${safeUrl}" target="_blank" rel="noopener noreferrer" class="doc-card-link" title="${safeAttrName}" data-attachment-preview data-attachment-url="${safeUrl}" data-attachment-name="${safeAttrName}" data-attachment-type="${escapeAttrValue(isImage ? 'image' : (file.type || ''))}">
@@ -78,18 +95,19 @@ function renderMessageAttachmentTiles(attachments = []) {
                                 <div class="doc-info"><div class="doc-name" title="${safeAttrName}">${safeName}</div></div>
                             </div>
                         </a>
-                        ${handoffBtns.length ? `<div class="doc-card-handoff-actions">${handoffBtns.join('')}</div>` : ''}
                     </div>
                 `;
             }).join('')}
         </div>
-    `;
+    ` : '';
+
+    return `${imageGroupHtml}${docGroupHtml}`;
 }
 
 function extractAttachmentsFromMarkdown(content = '') {
     const raw = String(content || '');
     const attachments = [];
-    const ATTACHMENT_LINK_RE = /(?:!\[([^\]]*)\]\(([^)]+)\)|\[(?:附件:\s*|文件:\s*)?([^\]]+)\]\(([^)]+)\))/g;
+    const ATTACHMENT_LINK_RE = /(?:!\[([^\]]*)\]\(([^)]+)\)|\[(?:附件:\s*|文件:\s*)?((?:\\.|[^\]\\])+?)\]\(([^)]+)\))/g;
     let match;
     while ((match = ATTACHMENT_LINK_RE.exec(raw)) !== null) {
         const full = match[0];
@@ -106,7 +124,7 @@ function extractAttachmentsFromMarkdown(content = '') {
             attachments.push({
                 name: cleanName || (isImage ? '图片' : '附件'),
                 url: cleanUrl,
-                type: isImage ? 'image' : '',
+                type: isImage ? 'image' : (/\.mp4$/i.test(cleanUrl.split(/[?#]/)[0]) ? 'video/mp4' : ''),
                 markdown: full
             });
         }
@@ -152,13 +170,35 @@ function buildUserMessageHtml(content, stats = null) {
     if (attachments.length === 0) return renderMarkdown(content);
 
     const textContent = stripSnapshotAttachmentMarkdown(userContent, attachments);
-    const textHtml = textContent ? renderMarkdown(textContent) : '';
+    const textHtml = textContent ? `<div class="message-user-text">${renderMarkdown(textContent)}</div>` : '';
     const attachmentsHtml = renderMessageAttachmentTiles(attachments);
     return `<div class="message-user-body">${attachmentsHtml}${textHtml}</div>`;
 }
 
+function bindMessageAttachmentThumbnails(root) {
+    root?.querySelectorAll?.('[data-doc-thumb-img]').forEach(img => {
+        const wrap = img.closest('[data-doc-thumb-wrap]');
+        if (!wrap || img.dataset.thumbBound === '1') return;
+        img.dataset.thumbBound = '1';
+        const markReady = () => {
+            wrap.classList.remove('is-loading', 'is-error');
+            wrap.classList.add('is-ready');
+        };
+        const markError = () => {
+            wrap.classList.remove('is-loading', 'is-ready');
+            wrap.classList.add('is-error');
+        };
+        img.addEventListener('load', markReady, { once: true });
+        img.addEventListener('error', markError, { once: true });
+        if (img.complete) {
+            if (Number(img.naturalWidth || 0) > 0) markReady();
+            else markError();
+        }
+    });
+}
+
 function attachMessageImageLoadPinning(root) {
-    root?.querySelectorAll?.('img.message-image').forEach(img => {
+    root?.querySelectorAll?.('img.message-image, img.message-image-tile-img').forEach(img => {
         img.addEventListener('load', () => {
             const container = document.getElementById('message-container');
             if (!container) return;
@@ -231,6 +271,7 @@ function appendMessage(role, content, id = null, stats = null, mountOptions = nu
         </div>
     `);
     target.appendChild(div);
+    bindMessageAttachmentThumbnails(div);
     if (!mountOptions?.disableImagePinning) attachMessageImageLoadPinning(div);
     if (role === 'assistant') bindThoughtStateTracking(div.querySelector('.text-body'));
     if (role === 'assistant' && stats?.routeMetadata) {
@@ -251,6 +292,7 @@ function appendMessage(role, content, id = null, stats = null, mountOptions = nu
             ? renderAiMessage(displayContent, false, thoughtState?.openStates || [])
             : buildUserMessageHtml(displayContent, stats);
         PivotSafeHtml.setHtml(body, html);
+        bindMessageAttachmentThumbnails(body);
         if (thoughtState) restoreThoughtStateAfterRender(body, thoughtState);
         if (!mountOptions?.disableImagePinning) attachMessageImageLoadPinning(body);
         if (role === 'assistant') window.Pivot.legacy.renderPivotCharts?.(body);
@@ -498,7 +540,8 @@ function renderAttachmentPreviews() {
         const icon = `<div class="file-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg></div>`;
         const name = String(file?.name || '附件');
         const stateBadge = resolveBadgeText(file, isLocal);
-        return `<div class="preview-card file-card preview-card-local${file?.status === 'error' ? ' is-error' : ''}" title="${escapeAttrValue(file?.errorMessage || name)}">${icon}<div class="file-main"><div class="file-name">${escapeCodeHtml(name)}</div>${(isLocal || file?.status === 'error' || file?.status === 'uploading') ? `<span class="preview-state-badge">${stateBadge}</span>` : ''}${retryButton(file, index)}${handoffButtons(file, index, false)}</div>${removeButton(index)}</div>`;
+        const videoNote = window.Pivot.legacy.isChatVideoAttachment?.(file) ? '<span class="preview-state-badge">仅分析画面</span>' : '';
+        return `<div class="preview-card file-card preview-card-local${file?.status === 'error' ? ' is-error' : ''}" title="${escapeAttrValue(file?.errorMessage || name)}">${icon}<div class="file-main"><div class="file-name">${escapeCodeHtml(name)}</div>${videoNote}${(isLocal || file?.status === 'error' || file?.status === 'uploading') ? `<span class="preview-state-badge">${stateBadge}</span>` : ''}${retryButton(file, index)}${handoffButtons(file, index, false)}</div>${removeButton(index)}</div>`;
     };
 
     const compatibleBatchItems = window.Pivot.legacy.pendingAttachments.filter(file => {
@@ -650,6 +693,7 @@ document.addEventListener('click', (event) => {
         const name = urlHandoffButton.dataset.handoffName || '附件';
         const type = urlHandoffButton.dataset.handoffType || '';
         if (appId && url) {
+            window.Pivot.moduleApi('attachmentPreview')?.closeAttachmentPreview?.();
             void window.Pivot.moduleApi('chat.attachments')?.handoffUrlAttachmentToApp?.({ url, name, type, appId });
         }
         return;

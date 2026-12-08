@@ -9,7 +9,8 @@ const {
 } = require('../../llm');
 const {
     modelSupportsVision,
-    contentContainsVisionInput
+    contentContainsVisionInput,
+    recordModelTokenUsage
 } = require('../../services/models');
 const { aiSemaphore } = require('../../services/concurrency');
 const {
@@ -51,6 +52,7 @@ const {
 } = require('../../services/chat-mcp-context');
 const { createObservabilityTrace, withObservabilitySpan } = require('../../services/observability');
 const { buildChatRequestState, validateChatPreflight } = require('../../services/chat-preflight');
+const { hasChatVideoAttachment, resolveChatVideo } = require('../../services/chat-video');
 const { assembleChatContext } = require('../../services/chat-context-assembler');
 const { buildRouteMetadata } = require('../../services/semantic-router');
 const { persistFinalChatResponse } = require('../../services/chat-decision-outcomes');
@@ -276,7 +278,8 @@ function createChatRouter({
         }
 
         // --- 业务逻辑检查 ---
-        const taskControl = !regenerate && !ephemeralVoice && chatMode !== 'agent' ? detectChatTaskControl(modelContent) : null;
+        const hasVideo = hasChatVideoAttachment(modelContent);
+        const taskControl = !hasVideo && !regenerate && !ephemeralVoice && chatMode !== 'agent' ? detectChatTaskControl(modelContent) : null;
         const preflight = await validateChatPreflight({
             state: chatState,
             taskControl: Boolean(taskControl),
@@ -293,6 +296,25 @@ function createChatRouter({
             return res.end();
         }
         const { modelCfg } = preflight;
+        let chatVideo = null;
+        if (hasVideo) {
+            if (ephemeralVoice || chatMode !== 'normal') {
+                writeSse(JSON.stringify({ error: '视频附件请在普通对话中发送。', code: 'CHAT_VIDEO_MODE_UNSUPPORTED' }));
+                return res.end();
+            }
+            try {
+                chatVideo = await resolveChatVideo({ content: modelContent, model: modelCfg, userId, sessionId, signal: abortController.signal });
+            } catch (error) {
+                if (abortController.signal.aborted) return res.end();
+                const expected = error.code?.startsWith('CHAT_VIDEO_') || error.code?.startsWith('AI_QUEUE_');
+                if (!expected) req.log.warn({ code: error.code, modelId: modelCfg.id }, '读取视频附件失败');
+                writeSse(JSON.stringify({
+                    error: expected ? error.message : '暂时无法读取视频附件，请稍后重试。',
+                    code: expected ? error.code : 'CHAT_VIDEO_UNAVAILABLE'
+                }));
+                return res.end();
+            }
+        }
         if (chatMode === 'agent' && (modelContent.length < 4 || modelContent.length > MAX_CHAT_AGENT_GOAL_LENGTH)) {
             writeSse(JSON.stringify({
                 error: modelContent.length > MAX_CHAT_AGENT_GOAL_LENGTH
@@ -342,14 +364,14 @@ function createChatRouter({
         let decisionTenant;
         chatState.getDecisionTenantId = () => decisionTenant ??= Promise.resolve(req.user.tenant_id || require('../../services/enterprise-access').getPrimaryTenantId(userId));
         const observeOnly = !routeConfig.enabled || routeConfig.shadowMode || !chatState.autoRouteEnabled;
-        let automaticExecution = taskControl || await decideAutomaticChatExecution({
+        let automaticExecution = taskControl || (chatVideo ? { action: 'direct_answer', reasonCode: 'video_attachment' } : await decideAutomaticChatExecution({
             routeOverrides: chatState.routeOverrides, mcpToolAllowlist, requestScope: chatState.requestScope, getDecisionTenantId: chatState.getDecisionTenantId,
             regenerate, ephemeralVoice, chatMode, agentExecutionAllowed,
             autoExecutionEnabled: chatState.autoRouteEnabled && autoExecutionAllowed, observeOnly, modelContent,
             maxGoalLength: MAX_CHAT_AGENT_GOAL_LENGTH, sessionId, userId,
             user: req.user, userMessageId, modelCfg, signal: abortController.signal,
             projectId: chatState.projectId, writeSse, sessionsRepository, log: req.log
-        });
+        }));
         automaticExecution.projectId = chatState.projectId;
         automaticExecution.modelId = modelCfg.id;
         if (knowledgeSelection) automaticExecution.knowledgeScope = knowledgeSelection.scope;
@@ -546,6 +568,7 @@ function createChatRouter({
             req,
             state: chatState,
             modelCfg,
+            chatVideo,
             retrieveContext,
             isRagEnabled,
             publicUrl,
@@ -553,7 +576,7 @@ function createChatRouter({
             releaseSemaphore,
             writeChatErrorSse,
             persistOnError: userMessagePersisted || regenerate,
-            maxMessageId: regenerate ? regenerationUserMessageId : null,
+            maxMessageId: regenerate ? regenerationUserMessageId : chatVideo ? userMessageId : null,
             signal: abortController.signal
         }), { ragEnabled, mcpEnabled });
         if (contextResult.errorEnded) { await releaseChatTurn(conversationTurn, req.log); return res.end(); }
@@ -859,6 +882,13 @@ function createChatRouter({
                 streamIdleWatchdog.stop();
                 releaseSemaphore();
             });
+            if (chatVideo) {
+                // 原消息仅存附件链接。单独登记媒体用量，推理开始后即使取消也计入额度。
+                const tokens = chatVideo.videoInputTokens;
+                void recordModelTokenUsage(userId, modelCfg.id, tokens, 'chat_video_input', tokens)?.catch(error => {
+                    req.log.warn({ modelId: modelCfg.id, code: error.code }, '记录聊天视频输入用量失败');
+                });
+            }
         } catch (e) {
             if (['INSUFFICIENT_QUOTA', 'MODEL_USAGE_RECOVERING', 'MODEL_USAGE_SNAPSHOT_BUSY'].includes(e.code)) {
                 finishChatTrace('error', { phase: 'quota', code: e.code });
@@ -876,23 +906,25 @@ function createChatRouter({
                 if (!res.writableEnded) res.end();
                 return;
             }
-            const errorData = e.response?.data;
+            if (chatVideo) e.response?.data?.destroy?.();
+            const errorData = chatVideo ? null : e.response?.data;
             const statusCode = e.response?.status;
-            recordModelFailure(modelCfg, e);
-            req.log.error({ statusCode, err: e.message }, '模型响应错误');
-            let streamErrorDetail = e.streamErrorDetail || '';
+            const requestError = chatVideo ? '视频模型请求失败' : e.message;
+            recordModelFailure(modelCfg, chatVideo && e.response ? { code: e.code, response: { status: statusCode }, message: requestError } : e);
+            req.log.error({ statusCode, err: requestError }, '模型响应错误');
+            let streamErrorDetail = chatVideo ? '' : e.streamErrorDetail || '';
             if (!streamErrorDetail && errorData && typeof errorData.on === 'function') {
                 streamErrorDetail = await readStreamErrorDetail(errorData);
                 if (streamErrorDetail) req.log.error({ streamError: streamErrorDetail }, '模型流式报错详情');
             }
-            let safeDetail = e.message;
+            let safeDetail = requestError;
             if (streamErrorDetail) safeDetail = streamErrorDetail;
             else if (errorData) {
                 if (typeof errorData === 'string') safeDetail = errorData;
                 else if (typeof errorData.on === 'function') safeDetail = '上游服务返回了流式错误，请检查 API 配置或余额';
                 else { try { safeDetail = JSON.stringify(errorData); } catch (_) { safeDetail = '无法解析的错误对象'; } }
             }
-            finishChatTrace('error', { phase: 'model_request', error: e.message, statusCode });
+            finishChatTrace('error', { phase: 'model_request', error: requestError, statusCode });
             await writeChatErrorSse({
                 writeSse, sessionId, userId, modelId: modelCfg.id, conversationTurnId: conversationTurn?.id || null,
                 error: '模型响应异常', detail: safeDetail, statusCode, persist: userMessagePersisted || regenerate, log: req.log,

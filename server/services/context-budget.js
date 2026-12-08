@@ -103,6 +103,7 @@ function estimateContentTokens(content) {
             if (part.type === 'image_url' || part.type === 'input_image' || part.image_url) {
                 return sum + IMAGE_INPUT_TOKEN_ESTIMATE;
             }
+            if (part.type === 'video_url') return sum + (Number(part.videoInputTokens) || 128);
             return sum + estimateContentTokens(part.text ?? part.content ?? '');
         }, 0);
     }

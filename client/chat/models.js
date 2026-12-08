@@ -316,6 +316,48 @@ window.Pivot.legacy.openModelModal = () => {
 };
 window.Pivot.legacy.closeModelModal = () => document.getElementById('model-modal-container').classList.add('hidden');
 
+function syncModelVideoControl(model = {}) {
+    const button = document.getElementById('modal-model-video');
+    const status = document.getElementById('modal-model-video-status');
+    if (!button || !status) return;
+    const enabled = Number(model.supports_video) === 1;
+    button.dataset.modelId = model.id || '';
+    button.dataset.enabled = enabled ? 'true' : 'false';
+    button.disabled = !model.id || (!enabled && model.status === 'disabled');
+    button.textContent = enabled ? '停用视频输入' : '验证并启用';
+    status.textContent = enabled ? '端点已通过视频验证。' : '以已保存的配置向端点发送测试视频。';
+    if (!model.id) status.textContent = '保存模型后可用测试视频验证。';
+    else if (!enabled && model.status === 'disabled') status.textContent = '启用模型后可以验证视频能力。';
+}
+
+document.getElementById('modal-model-video')?.addEventListener('click', async event => {
+    const button = event.currentTarget;
+    const { modelId, enabled } = button.dataset;
+    if (!modelId || button.disabled) return;
+    const status = document.getElementById('modal-model-video-status');
+    button.disabled = true;
+    status.textContent = enabled === 'true' ? '正在停用视频输入…' : '正在验证已保存的模型端点…';
+    try {
+        const res = await apiFetch(`${API_BASE}/models/${encodeURIComponent(modelId)}/video-input`, {
+            method: 'PATCH',
+            headers: authHeaders({ 'Content-Type': 'application/json' }),
+            body: JSON.stringify({ enabled: enabled !== 'true' })
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || '视频配置更新失败');
+        if (button.dataset.modelId === modelId) syncModelVideoControl({ id: modelId, supports_video: data.supports_video });
+        if (data.usage?.inputTokens && button.dataset.modelId === modelId) {
+            status.textContent += `测试输入 ${data.usage.inputTokens.toLocaleString()} Tokens。`;
+        }
+        window.Pivot.legacy.loadModels?.(pageState.models || 1);
+        window.Pivot.legacy.refreshModelSelector?.();
+    } catch (error) {
+        if (button.dataset.modelId === modelId) status.textContent = error.message || '视频配置更新失败';
+    } finally {
+        if (button.dataset.modelId === modelId) button.disabled = false;
+    }
+});
+
 window.Pivot.legacy.prepareEditModel = (model) => {
     ensureModelCostFields();
     document.getElementById('m-id').value = model.id;
@@ -355,6 +397,7 @@ window.Pivot.legacy.prepareEditModel = (model) => {
     }
     const supportsVisionEl = document.getElementById('m-supports-vision');
     if (supportsVisionEl) supportsVisionEl.checked = Number(model.supports_vision || 0) === 1;
+    syncModelVideoControl(model);
     const supportsReasoningEl = document.getElementById('m-supports-reasoning');
     if (supportsReasoningEl) supportsReasoningEl.checked = Number(model.supports_reasoning || 0) === 1;
     const chatThinkingEnabledEl = document.getElementById('m-chat-thinking-enabled');
@@ -451,6 +494,7 @@ window.Pivot.legacy.resetModelForm = () => {
     if (scopeEl) scopeEl.value = 'personal';
     const supportsVisionEl = document.getElementById('m-supports-vision');
     if (supportsVisionEl) supportsVisionEl.checked = false;
+    syncModelVideoControl();
     const supportsReasoningEl = document.getElementById('m-supports-reasoning');
     if (supportsReasoningEl) supportsReasoningEl.checked = false;
     const chatThinkingEnabledEl = document.getElementById('m-chat-thinking-enabled');

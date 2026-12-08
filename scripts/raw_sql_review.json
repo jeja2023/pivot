@@ -6,6 +6,13 @@
   "verification": "npm run test:all",
   "entries": [
     {
+      "file": "server/repositories/model-video-input.js",
+      "count": 2,
+      "rationale": "读取模型端点快照并条件更新能力状态，按模型归属、地址、凭据与状态校验并发改动。",
+      "verification": "tests/e2e/chat-video.spec.js 验证端点启用和配置变更。",
+      "reviewedAt": "2026-12-08"
+    },
+    {
       "file": "server/repositories/agent-workflows.js",
       "count": 12,
       "rationale": "个人工作台只读取本人未删除且已发布的工作流摘要。发布版本与工作流共同校验，返回字段和数量均有边界，不读取流程节点或凭据。",
@@ -206,9 +213,10 @@
     },
     {
       "file": "server/repositories/attachments.js",
-      "count": 2,
-      "rationale": "附件数据访问层独立仓储：按主键 ID 与项目相对路径参数化只读查询未删除附件，供 ONLYOFFICE 在线预览及回源拉取使用，保持路由层无直接 SQL 规范。",
-      "verification": "tests/attachment-office-preview-integration.test.js 与 tests/onlyoffice-preview.test.js 覆盖票据签名鉴权、所有权隔离与文档安全拉取。"
+      "count": 3,
+      "rationale": "按主键和项目相对路径查询未删除附件，供 ONLYOFFICE 在线预览及回源使用；聊天按归属用户和会话读取附件类型及有效期。",
+      "verification": "tests/attachment-office-preview-integration.test.js、tests/onlyoffice-preview.test.js 和 tests/e2e/chat-video.spec.js 覆盖附件权限隔离。",
+      "reviewedAt": "2026-12-08"
     },
     {
       "file": "server/repositories/capability-governance.js",

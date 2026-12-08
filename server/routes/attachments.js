@@ -18,6 +18,7 @@ const {
 } = require('../repositories/attachments');
 const { readChatAttachmentText } = require('../services/chat-presentation-materials');
 const { clearDirSizeCache } = require('../services/dir-size-cache');
+const { MAX_CHAT_VIDEO_BYTES, inspectChatVideo, videoError } = require('../services/chat-video-media');
 
 const projectRoot = path.resolve(__dirname, '../..');
 const uploadRoot = process.env.PIVOT_UPLOAD_DIR || process.env.UPLOAD_DIR
@@ -117,11 +118,14 @@ function createAttachmentsRouter({
         }
 
         const expectedPath = `uploads/${requestedUserId}/${sessionId}/${filename}`;
-        const attachment = await queryOne('SELECT id, file_name, deleted_at FROM attachments WHERE user_id = ? AND session_id = ? AND file_path = ?', [
+        const attachment = await queryOne('SELECT id, file_name, file_type, deleted_at, expires_at FROM attachments WHERE user_id = ? AND session_id = ? AND file_path = ?', [
             requestedUserId, sessionId, expectedPath
         ]);
         if (!attachment || (attachment.deleted_at && !isSuperAdmin(req.user))) {
             return res.status(403).json({ error: '附件归属校验失败' });
+        }
+        if (attachment.file_type === 'video/mp4' && attachment.expires_at && new Date(attachment.expires_at).getTime() <= Date.now()) {
+            return res.status(404).json({ error: '视频附件已过期，请重新上传。' });
         }
 
         const { target } = getSafeUploadPath(req.params.userId, req.params.sessionId, req.params.filename);
@@ -155,7 +159,8 @@ function createAttachmentsRouter({
 
         const uploadedName = normalizeUploadedOriginalName(req.file.originalname);
         const originalName = normalizeAttachmentRelativePath(req.body?.relativePath, uploadedName);
-        const mimeType = req.file.mimetype;
+        const isVideo = /\.mp4$/i.test(uploadedName);
+        const mimeType = isVideo ? 'video/mp4' : req.file.mimetype;
         const password = String(req.body?.password || '').trim() || undefined;
 
         const session = await queryOne('SELECT id FROM sessions WHERE id = ? AND user_id = ? AND deleted_at IS NULL', [sessionId, userId]);
@@ -167,8 +172,10 @@ function createAttachmentsRouter({
         const targetDir = path.join(uploadRoot, userId.toString(), sessionId);
         await fs.promises.mkdir(targetDir, { recursive: true });
 
-        const safeOriginalName = path.basename(originalName).replace(/[<>:"/\\|?*\x00-\x1F]/g, '_').slice(0, 160);
-        const imageOutput = isLikelyImageMime(mimeType) || isImagePath(originalName);
+        const safeBaseName = path.basename(isVideo ? uploadedName.slice(0, -4) : originalName)
+            .replace(/[<>:"/\\|?*\x00-\x1F]/g, '_').slice(0, isVideo ? 156 : 160);
+        const safeOriginalName = isVideo ? `${safeBaseName || 'video'}.mp4` : safeBaseName;
+        const imageOutput = !isVideo && (isLikelyImageMime(mimeType) || isImagePath(originalName));
         const outputOriginalName = imageOutput
             ? safeOriginalName.replace(/\.[^.]*$/, '') + '.jpg'
             : safeOriginalName;
@@ -176,7 +183,7 @@ function createAttachmentsRouter({
         const finalPath = path.join(targetDir, finalFileName);
         const relativePath = toProjectRelativePath(finalPath);
         const publicUrl = encodeAttachmentUrl(relativePath);
-        const accessToken = crypto.randomBytes(24).toString('base64url');
+        const accessToken = isVideo ? null : crypto.randomBytes(24).toString('base64url');
         const now = getBeijingTimestamp();
         const expiresAt = getBeijingTimestamp(Date.now() + 7 * 24 * 60 * 60 * 1000);
         let extractedText = null;
@@ -184,7 +191,16 @@ function createAttachmentsRouter({
         const visionAttachments = [];
 
         try {
-            if (imageOutput) {
+            if (isVideo) {
+                if (!['video/mp4', 'application/octet-stream'].includes(String(req.file.mimetype).toLowerCase())) {
+                    throw videoError('请上传 MP4 视频文件。');
+                }
+                if (req.file.size > MAX_CHAT_VIDEO_BYTES) {
+                    throw videoError('每个视频最大 20 MB，请压缩后上传。', 'CHAT_VIDEO_TOO_LARGE', 413);
+                }
+                await inspectChatVideo(req.file.path);
+                await fs.promises.rename(req.file.path, finalPath);
+            } else if (imageOutput) {
                 await normalizeUploadedImage(req.file.path, finalPath);
                 await removeLocalFile(req.file.path);
             } else {
@@ -246,10 +262,13 @@ function createAttachmentsRouter({
 
             logAction(req, '上传附件', `上传附件: ${originalName} (会话: ${sessionId})`);
             clearDirSizeCache();
-            res.json({ url: `${publicUrl}?token=${accessToken}`, name: originalName, type: imageOutput ? 'image/jpeg' : mimeType, sessionId, extractedText, visionAttachments });
+            res.json({ url: isVideo ? publicUrl : `${publicUrl}?token=${accessToken}`, name: originalName, type: imageOutput ? 'image/jpeg' : mimeType, sessionId, extractedText, visionAttachments });
         } catch (e) {
             await removeLocalFile(req.file.path);
             await removeLocalFile(finalPath);
+            if (isVideo && (e.code?.startsWith('CHAT_VIDEO_') || e.code?.startsWith('AI_QUEUE_'))) {
+                return res.status(e.statusCode || 422).json({ error: e.message, code: e.code });
+            }
             throw e; // 转发给全局错误处理器
         }
     }));

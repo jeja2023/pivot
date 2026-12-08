@@ -18,6 +18,7 @@ function guessAttachmentKind(url = '', mimeType = '', filename = '') {
     const lowerName = String(filename || '').toLowerCase().split('?')[0];
     const target = lowerName || lowerUrl;
 
+    if (lowerMime === 'video/mp4' || /\.mp4$/i.test(target) || /\.mp4$/i.test(lowerUrl)) return 'video';
     if (lowerMime.startsWith('image/') || /\.(png|jpe?g|gif|webp|bmp|avif)$/i.test(target) || /\.(png|jpe?g|gif|webp|bmp|avif)$/i.test(lowerUrl)) return 'image';
     if (lowerMime === 'application/pdf' || lowerMime.includes('pdf') || /\.pdf$/i.test(target) || /\.pdf$/i.test(lowerUrl)) return 'pdf';
     if (/\.(docx?|rtf)$/i.test(target) || /\.docx?$/i.test(lowerUrl) || lowerMime.includes('word') || lowerMime === 'application/msword' || lowerMime.includes('officedocument.wordprocessingml')) return 'word';
@@ -27,15 +28,24 @@ function guessAttachmentKind(url = '', mimeType = '', filename = '') {
     return 'other';
 }
 
+function isPreviewHandoffAppEnabled(appId) {
+    const menuApi = window.Pivot?.moduleApi?.('chat.inputMenu');
+    if (typeof menuApi?.isStandaloneApplicationEnabled === 'function') return menuApi.isStandaloneApplicationEnabled(appId) !== false;
+    return menuApi?.isChatApplicationEnabled?.(appId) !== false;
+}
+
 function setAttachmentPreviewMeta(modal, title, url, kind, mimeType) {
     currentAttachmentUrl = url || '';
     currentAttachmentName = title || '';
     const titleEl = modal.querySelector('#attachment-preview-title');
     const metaEl = modal.querySelector('#attachment-preview-meta');
     const downloadBtn = modal.querySelector('#attachment-preview-download') || modal.querySelector('#attachment-preview-open');
+    const ocrBtn = modal.querySelector('#attachment-preview-handoff-ocr');
+    const pdfBtn = modal.querySelector('#attachment-preview-handoff-pdf');
     if (titleEl) titleEl.textContent = title || '附件预览';
     if (metaEl) {
         const kindLabel = kind === 'image' ? '图片'
+            : kind === 'video' ? '视频'
             : kind === 'pdf' ? 'PDF'
             : kind === 'word' ? 'Word 文档'
             : kind === 'excel' ? 'Excel 电子表格'
@@ -48,6 +58,23 @@ function setAttachmentPreviewMeta(modal, title, url, kind, mimeType) {
         downloadBtn.title = `下载附件：${title || '文件'}`;
         downloadBtn.classList.toggle('hidden', !url);
     }
+    const canHandoff = (kind === 'image' || kind === 'pdf') && /^\/uploads\//.test(String(url || '').trim());
+    const syncHandoffBtn = (btn, appId) => {
+        if (!btn) return;
+        const visible = canHandoff && isPreviewHandoffAppEnabled(appId);
+        btn.classList.toggle('hidden', !visible);
+        if (visible) {
+            btn.dataset.handoffUrl = String(url || '').trim();
+            btn.dataset.handoffName = title || '附件';
+            btn.dataset.handoffType = kind === 'image' ? 'image' : (mimeType || '');
+        } else {
+            delete btn.dataset.handoffUrl;
+            delete btn.dataset.handoffName;
+            delete btn.dataset.handoffType;
+        }
+    };
+    syncHandoffBtn(ocrBtn, 'ocr');
+    syncHandoffBtn(pdfBtn, 'pdf-tools');
 }
 
 async function downloadCurrentAttachment() {
@@ -277,6 +304,16 @@ async function renderAttachmentTextPreview(content, url, name = '', { seq, signa
 }
 
 async function renderAttachmentPreview(content, url, kind, title = '', options = {}) {
+    if (kind === 'video' && /^\/uploads\//.test(url)) {
+        const player = document.createElement('video');
+        player.className = 'attachment-preview-image';
+        player.controls = true;
+        player.preload = 'metadata';
+        player.setAttribute('aria-label', title || '视频预览');
+        player.src = url;
+        content.replaceChildren(player);
+        return;
+    }
     if (kind === 'image') {
         PivotSafeHtml.setHtml(content, `<img class="attachment-preview-image" src="${escapePreviewHtml(url)}" alt="Attachment preview">`);
         return;

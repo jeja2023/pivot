@@ -459,6 +459,14 @@ function createOpenAIRouter({ authMiddleware, logAction, embeddingLimiter = (_re
         if (messages.length === 0) {
             return res.status(400).json({ error: { message: 'messages must be a non-empty array.', type: 'invalid_request_error' } });
         }
+        if (messages.some(message => Array.isArray(message?.content) && message.content.some(part =>
+            part?.type === 'video_url' || part?.type === 'input_video'))) {
+            return res.status(400).json({ error: {
+                message: 'Video is available through Pivot conversation attachments.',
+                type: 'invalid_request_error',
+                code: 'video_attachment_required'
+            } });
+        }
 
         if (model === 'pivot-tools' || tool_choice?.type === 'function') {
             const toolName = model === 'pivot-tools'

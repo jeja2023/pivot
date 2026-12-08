@@ -209,7 +209,8 @@ const migrationModules = [
     require('./model-thinking-control-mode'),
     require('./chat-auto-execution-default-off'),
     require('./agent-project-space-retirement'),
-    require('./model-thinking-effort')
+    require('./model-thinking-effort'),
+    require('./model-video-input')
 ];
 
 module.exports = migrationModules
