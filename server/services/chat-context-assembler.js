@@ -1,6 +1,6 @@
 const { getContext } = require('../llm');
 const { readTypedEnv } = require('../config/env-registry');
-const { shouldDisableChatThinking } = require('./models');
+const { resolveEffectiveThinkingState } = require('./models');
 const { coalesceSystemMessages, requiresSingleLeadingSystemMessage } = require('./model-response');
 const {
     ContextLengthExceededError,
@@ -195,7 +195,8 @@ async function assembleChatContext({
     if (scopeInstructions.length) history = [{ role: 'system', content: scopeInstructions.join('\n') + '\n未提供或未经核实的外部事实须说明不确定，不得虚构检索或分析结果。' }, ...history];
     const capabilityDecision = getCapabilityDecision(state);
     let pendingMemoryUsage = null;
-    const disableChatThinking = shouldDisableChatThinking(modelCfg);
+    const effectiveThinking = resolveEffectiveThinkingState(modelCfg, state.thinkingEffort);
+    const disableChatThinking = effectiveThinking.disableChatThinking;
     // 检索只使用本轮结构化任务状态中的 currentQuestion/retrievalQuery，
     // 不把完整聊天记录直接作为知识库或工具路由查询。完整 history 仅用于最终回答上下文。
     const effectiveUserPrompt = resolveRagQueryContent(state.intentDecision?.correction?.retrievalQuery || capabilityDecision?.retrievalQuery || requestPrompt, history);
@@ -602,7 +603,7 @@ async function assembleChatContext({
 
     // 仅 Qwen3.8 严格要求唯一首条 system；其他模型保留原来的 system 分段。
     if (requiresSingleLeadingSystemMessage(modelCfg)) visionHistory = coalesceSystemMessages(visionHistory);
-    visionHistory = applyChatNoThinkSoftSwitch(visionHistory, modelCfg);
+    visionHistory = applyChatNoThinkSoftSwitch(visionHistory, modelCfg, { disableChatThinking });
 
     try {
         const budgetResult = fitMessagesToContextBudget(visionHistory, modelCfg);

@@ -9,7 +9,7 @@ const {
     shouldUseResponsesApi
 } = require('./model-adapter');
 const { forwardChatCompletion } = require('./model-forwarder');
-const { isChatThinkingEnabled, buildThinkingControlPayload } = require('./models');
+const { resolveEffectiveThinkingState, buildThinkingControlPayload, buildThinkingEffortPayload } = require('./models');
 const { coalesceSystemMessages, requiresSingleLeadingSystemMessage } = require('./model-response');
 const { getChatAutoRouteConfig } = require('./chat-route-config');
 const { readStreamErrorDetail } = require('./chat-errors');
@@ -43,7 +43,7 @@ function isPromptCacheUnsupported(error, textDetail = '') {
     return /prompt_cache|cache[_ ]?(?:key|option|retention)|unknown.*cache|unsupported.*cache/.test(detail);
 }
 
-function buildChatRequestData(modelCfg, modelName) {
+function buildChatRequestData(modelCfg, modelName, { thinkingEffort = '' } = {}) {
     const runtimeSampling = getGlobalSamplingRuntimeConfig();
     const requestData = {
         model: modelName,
@@ -59,11 +59,13 @@ function buildChatRequestData(modelCfg, modelName) {
             requestData.max_tokens = numericMaxTokens;
         }
     }
-    // 只有管理员显式开启"对话思考"时才保留思维链。未开启时（含未勾选"支持推理"的
-    // 遗漏配置）在模型端直接关闭，否则 Qwen3 会先在思考里写完答案再正式输出一遍，
-    // 用户看到重复内容，输出 token 和首字延迟都翻倍。
-    if (!isChatThinkingEnabled(modelCfg)) {
+    // 只有管理员或本轮对话显式开启"思考"时才保留思维链，并按需附加思考档位（low / high / xhigh）；
+    // 未开启时在模型端直接关闭，否则思考模型会重复输出并拖慢首字延迟。
+    const effectiveThinking = resolveEffectiveThinkingState(modelCfg, thinkingEffort);
+    if (!effectiveThinking.enabled) {
         Object.assign(requestData, buildThinkingControlPayload(modelCfg));
+    } else if (effectiveThinking.effort) {
+        Object.assign(requestData, buildThinkingEffortPayload(modelCfg, effectiveThinking.effort));
     }
     return requestData;
 }
@@ -72,7 +74,7 @@ function normalizeChatStreamMessages(messages = [], modelCfg = {}) {
     return requiresSingleLeadingSystemMessage(modelCfg) ? coalesceSystemMessages(messages) : messages;
 }
 
-async function openChatModelStream({ modelCfg, user, visionHistory, log, sessionId, userId, signal = null }) {
+async function openChatModelStream({ modelCfg, user, visionHistory, log, sessionId, userId, signal = null, thinkingEffort = '' }) {
     const orderedVisionHistory = normalizeChatStreamMessages(visionHistory, modelCfg);
     const baseUrl = normalizeModelBaseUrl(modelCfg.url, { appendV1ForLocal: false });
     const modelName = modelCfg.model_name || 'default';
@@ -81,7 +83,8 @@ async function openChatModelStream({ modelCfg, user, visionHistory, log, session
         ? buildResponsesUrl(modelCfg.url, { appendV1ForLocal: false })
         : buildChatCompletionsUrl(modelCfg.url, { appendV1ForLocal: false });
     const headers = buildModelHeaders(modelCfg, { acceptJson: true });
-    let requestData = buildChatRequestData(modelCfg, modelName);
+    let requestData = buildChatRequestData(modelCfg, modelName, { thinkingEffort });
+    const effectiveThinking = resolveEffectiveThinkingState(modelCfg, thinkingEffort);
     const promptCache = isResponsesApi ? buildChatPromptCache(modelCfg, { sessionId, userId }) : null;
 
     log.info({
@@ -116,6 +119,9 @@ async function openChatModelStream({ modelCfg, user, visionHistory, log, session
                 ...(responsesTemp !== null ? { temperature: responsesTemp } : {}),
                 ...(Number(modelCfg.max_tokens) > 0 ? { max_output_tokens: Number(modelCfg.max_tokens) } : {})
             };
+            if (effectiveThinking.enabled && effectiveThinking.effort) {
+                Object.assign(requestData, buildThinkingEffortPayload(modelCfg, effectiveThinking.effort, { api: 'responses' }));
+            }
             if (promptCache) Object.assign(requestData, promptCache);
             const response = await forwardChatCompletion({
                 modelCfg, user, url: targetUrl, headers,
@@ -147,7 +153,7 @@ async function openChatModelStream({ modelCfg, user, visionHistory, log, session
             if (![404, 405, 502, 503].includes(status)) throw err;
             log.warn({ status }, 'Responses API 暂不可用，正在自动回退到常规接口');
             targetUrl = buildChatCompletionsUrl(baseUrl, { appendV1ForLocal: false });
-            requestData = buildChatRequestData(modelCfg, modelName);
+            requestData = buildChatRequestData(modelCfg, modelName, { thinkingEffort });
             requestData.messages = orderedVisionHistory;
             const response = await forwardChatCompletion({
                 modelCfg, user, url: targetUrl, headers,

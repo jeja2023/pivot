@@ -163,9 +163,12 @@ function appendNoThinkToContent(content) {
     return nextContent;
 }
 
-function applyChatNoThinkSoftSwitch(history = [], modelCfg = {}) {
+function applyChatNoThinkSoftSwitch(history = [], modelCfg = {}, options = {}) {
     const messages = Array.isArray(history) ? history : [];
-    if (!shouldDisableChatThinking(modelCfg) || !shouldAppendNoThinkDirective(modelCfg)) return messages;
+    const disableThinking = typeof options.disableChatThinking === 'boolean'
+        ? options.disableChatThinking
+        : shouldDisableChatThinking(modelCfg);
+    if (!disableThinking || !shouldAppendNoThinkDirective(modelCfg)) return messages;
 
     let lastUserIndex = -1;
     for (let i = messages.length - 1; i >= 0; i -= 1) {

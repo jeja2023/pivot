@@ -51,8 +51,14 @@ function detectRejectedThinkingField(providerData, status, errorText) {
     const text = String(errorText || '');
     const isFieldRejection = /unknown|unrecognized|extra[_ ]?forbidden|extra inputs|unexpected|unsupported|not (?:allowed|supported|permitted)|additional properties|invalid|不支持|未知|多余/i.test(text);
     if (!isFieldRejection) return '';
-    if (Object.hasOwn(providerData, 'chat_template_kwargs') && /chat_template_kwargs|enable_thinking/i.test(text)) {
+    if (Object.hasOwn(providerData, 'chat_template_kwargs') && /chat_template_kwargs|enable_thinking|reasoning_effort/i.test(text)) {
         return 'chat_template_kwargs';
+    }
+    if (Object.hasOwn(providerData, 'reasoning_effort') && /reasoning_effort|\breasoning\b/i.test(text)) {
+        return 'reasoning_effort';
+    }
+    if (Object.hasOwn(providerData, 'reasoning') && /\breasoning\b/i.test(text)) {
+        return 'reasoning';
     }
     if (Object.hasOwn(providerData, 'thinking') && /\bthinking\b/i.test(text)) {
         return 'thinking';
@@ -96,7 +102,10 @@ async function forwardChatCompletion({
         ...agents
     });
     const hasThinkingField = providerData && typeof providerData === 'object'
-        && (Object.hasOwn(providerData, 'chat_template_kwargs') || Object.hasOwn(providerData, 'thinking'));
+        && (Object.hasOwn(providerData, 'chat_template_kwargs')
+            || Object.hasOwn(providerData, 'thinking')
+            || Object.hasOwn(providerData, 'reasoning_effort')
+            || Object.hasOwn(providerData, 'reasoning'));
     try {
         return await send(providerData);
     } catch (error) {

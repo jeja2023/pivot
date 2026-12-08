@@ -403,15 +403,26 @@
                     </div>
                     <div class="model-form-row" id="m-thinking-control-row">
                         <div class="form-item">
-                            <label for="m-thinking-control-mode">关闭思考控制方式</label>
+                            <label for="m-thinking-effort">默认思考档位</label>
+                            <select id="m-thinking-effort" class="form-input">
+                                <option value="">模型默认（不指定）</option>
+                                <option value="low">低（low · 快速思考）</option>
+                                <option value="high">高（high · 深度思考）</option>
+                                <option value="xhigh">超高（xhigh · 极致推理）</option>
+                            </select>
+                            <small>开启思考时按此档位下发推理强度（适用于 Qwen4-35B 等支持 low / high / xhigh 的模型）；对话输入框可随时临时切换。</small>
+                        </div>
+                        <div class="form-item">
+                            <label for="m-thinking-control-mode">思考参数控制方式</label>
                             <select id="m-thinking-control-mode" class="form-input">
                                 <option value="auto">自动适配（推荐）</option>
-                                <option value="chat_template_kwargs">vLLM / SGLang 模板（enable_thinking: false）</option>
+                                <option value="chat_template_kwargs">vLLM / SGLang 模板（chat_template_kwargs）</option>
+                                <option value="reasoning_effort">标准 reasoning_effort 参数（OpenAI 兼容）</option>
                                 <option value="thinking_disabled">标准 thinking 参数（thinking.type = disabled）</option>
                                 <option value="soft_switch">仅软开关（/no_think + 隐藏思考输出）</option>
                                 <option value="none">不发送控制参数（仅隐藏思考输出）</option>
                             </select>
-                            <small>用于关闭思考或运行 PPT/公文等结构化任务时抑制思维链；更换新模型或自定义别名可直接选择，无需改代码。</small>
+                            <small>控制关闭思考及下发思考档位的上游协议；更换新模型或自定义别名可直接选择，无需改代码。</small>
                         </div>
                     </div>
                     <div class="model-form-row">

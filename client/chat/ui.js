@@ -347,11 +347,108 @@ function selectDropdownModel(id, shouldClose = true) {
     if (shouldClose) {
         setModelDropdownOpen(false);
     }
+    syncThinkingEffortForModel(model);
     if (_lastContextUsageMeta) {
         updateContextUsage(_lastContextUsageMeta);
     }
     hiddenInput.dispatchEvent(new Event('change'));
 };
+
+const THINKING_EFFORT_STORAGE_PREFIX = 'pivot_chat_thinking_effort:';
+const THINKING_EFFORT_LABELS = {
+    '': '思考',
+    off: '思考: 关',
+    low: '思考: 低',
+    high: '思考: 高',
+    xhigh: '思考: 超高'
+};
+let activeThinkingModelId = '';
+
+function readStoredThinkingEffort(modelId) {
+    if (!modelId) return null;
+    try {
+        const value = sessionStorage.getItem(`${THINKING_EFFORT_STORAGE_PREFIX}${modelId}`);
+        return ['off', 'low', 'high', 'xhigh'].includes(value) ? value : null;
+    } catch (_) {
+        return null;
+    }
+}
+
+function writeStoredThinkingEffort(modelId, value) {
+    if (!modelId) return;
+    try {
+        if (['off', 'low', 'high', 'xhigh'].includes(value)) {
+            sessionStorage.setItem(`${THINKING_EFFORT_STORAGE_PREFIX}${modelId}`, value);
+        } else {
+            sessionStorage.removeItem(`${THINKING_EFFORT_STORAGE_PREFIX}${modelId}`);
+        }
+    } catch (_) {
+        // 浏览器禁用 sessionStorage 时仅保留当前内存态。
+    }
+}
+
+function setThinkingEffortMenuOpen(open) {
+    const container = document.getElementById('thinking-effort-container');
+    const trigger = document.getElementById('thinking-effort-btn');
+    const menu = document.getElementById('thinking-effort-menu');
+    if (!container || !trigger || !menu) return;
+    const nextOpen = Boolean(open);
+    container.classList.toggle('is-open', nextOpen);
+    menu.classList.toggle('hidden', !nextOpen);
+    trigger.setAttribute('aria-expanded', nextOpen ? 'true' : 'false');
+}
+
+function applyThinkingEffortSelection(value, { persist = false } = {}) {
+    const normalized = ['off', 'low', 'high', 'xhigh'].includes(value) ? value : '';
+    const hiddenInput = document.getElementById('thinking-effort-selector');
+    const trigger = document.getElementById('thinking-effort-btn');
+    const label = document.getElementById('thinking-effort-label');
+    if (hiddenInput) hiddenInput.value = normalized;
+    if (label) label.textContent = THINKING_EFFORT_LABELS[normalized] || THINKING_EFFORT_LABELS[''];
+    if (trigger) {
+        trigger.classList.toggle('is-active', normalized !== 'off');
+        trigger.title = normalized === 'off' ? '思考已关闭，点击切换档位' : `当前思考档位：${THINKING_EFFORT_LABELS[normalized] || '默认'}`;
+    }
+    document.querySelectorAll('.thinking-effort-option').forEach(option => {
+        const selected = option.dataset.thinkingEffort === normalized;
+        option.classList.toggle('active', selected);
+        option.setAttribute('aria-selected', selected ? 'true' : 'false');
+    });
+    if (persist && activeThinkingModelId) {
+        writeStoredThinkingEffort(activeThinkingModelId, normalized);
+    }
+}
+
+function syncThinkingEffortForModel(model) {
+    const container = document.getElementById('thinking-effort-container');
+    if (!container) return;
+    setThinkingEffortMenuOpen(false);
+    const supportsReasoning = Number(model?.supports_reasoning || 0) === 1;
+    activeThinkingModelId = supportsReasoning ? String(model?.id || '') : '';
+    container.classList.toggle('hidden', !supportsReasoning);
+    if (!supportsReasoning) {
+        applyThinkingEffortSelection('', { persist: false });
+        return;
+    }
+    const stored = readStoredThinkingEffort(activeThinkingModelId);
+    if (stored) {
+        applyThinkingEffortSelection(stored, { persist: false });
+        return;
+    }
+    const defaultEnabled = Number(model?.chat_thinking_enabled || 0) === 1;
+    const defaultEffort = String(model?.thinking_effort || '').trim().toLowerCase();
+    const initialValue = !defaultEnabled
+        ? 'off'
+        : (['low', 'high', 'xhigh'].includes(defaultEffort) ? defaultEffort : '');
+    applyThinkingEffortSelection(initialValue, { persist: false });
+}
+
+function getSelectedThinkingEffort() {
+    const container = document.getElementById('thinking-effort-container');
+    if (!container || container.classList.contains('hidden')) return '';
+    const value = String(document.getElementById('thinking-effort-selector')?.value || '').trim().toLowerCase();
+    return ['off', 'low', 'high', 'xhigh'].includes(value) ? value : '';
+}
 
 // --- 初始化 ---
 document.addEventListener('DOMContentLoaded', () => {
@@ -401,6 +498,36 @@ document.addEventListener('DOMContentLoaded', () => {
             }
         });
     }
+
+    const thinkingContainer = document.getElementById('thinking-effort-container');
+    const thinkingBtn = document.getElementById('thinking-effort-btn');
+    const thinkingMenu = document.getElementById('thinking-effort-menu');
+    if (thinkingContainer && thinkingBtn && thinkingMenu) {
+        thinkingBtn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            setModelDropdownOpen(false);
+            setThinkingEffortMenuOpen(thinkingMenu.classList.contains('hidden'));
+        });
+        thinkingBtn.addEventListener('keydown', (e) => {
+            if (e.key === 'Escape') {
+                e.preventDefault();
+                setThinkingEffortMenuOpen(false);
+            }
+        });
+        thinkingMenu.addEventListener('click', (e) => {
+            const option = e.target.closest('.thinking-effort-option');
+            if (!option) return;
+            e.stopPropagation();
+            applyThinkingEffortSelection(option.dataset.thinkingEffort || '', { persist: true });
+            setThinkingEffortMenuOpen(false);
+            thinkingBtn.focus();
+        });
+        document.addEventListener('click', (e) => {
+            if (!thinkingContainer.contains(e.target)) {
+                setThinkingEffortMenuOpen(false);
+            }
+        });
+    }
 });
 
 function renderCopyright() {
@@ -414,6 +541,11 @@ function closeImageViewer() {
     document.getElementById('image-viewer-modal').classList.add('hidden');
     document.getElementById('viewer-img').src = '';
 }
+
+window.Pivot.exposeModule('chat.thinkingEffort', {
+    getSelected: getSelectedThinkingEffort,
+    syncForModel: syncThinkingEffortForModel
+});
 
 window.Pivot.exposeModule('chat.ui', {
     applyUploadRuntimeLimits,

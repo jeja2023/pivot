@@ -362,7 +362,12 @@ window.Pivot.legacy.prepareEditModel = (model) => {
     const thinkingControlModeEl = document.getElementById('m-thinking-control-mode');
     if (thinkingControlModeEl) {
         const mode = String(model.thinking_control_mode || 'auto').trim();
-        thinkingControlModeEl.value = ['auto', 'chat_template_kwargs', 'thinking_disabled', 'soft_switch', 'none'].includes(mode) ? mode : 'auto';
+        thinkingControlModeEl.value = ['auto', 'chat_template_kwargs', 'reasoning_effort', 'thinking_disabled', 'soft_switch', 'none'].includes(mode) ? mode : 'auto';
+    }
+    const thinkingEffortEl = document.getElementById('m-thinking-effort');
+    if (thinkingEffortEl) {
+        const effort = String(model.thinking_effort || '').trim().toLowerCase();
+        thinkingEffortEl.value = ['low', 'high', 'xhigh'].includes(effort) ? effort : '';
     }
     const inputPriceEl = document.getElementById('m-input-price');
     if (inputPriceEl) inputPriceEl.value = model.input_price_per_million || '';
@@ -452,6 +457,8 @@ window.Pivot.legacy.resetModelForm = () => {
     if (chatThinkingEnabledEl) chatThinkingEnabledEl.checked = false;
     const thinkingControlModeEl = document.getElementById('m-thinking-control-mode');
     if (thinkingControlModeEl) thinkingControlModeEl.value = 'auto';
+    const thinkingEffortEl = document.getElementById('m-thinking-effort');
+    if (thinkingEffortEl) thinkingEffortEl.value = '';
     const statusEnabledEl = document.getElementById('m-status-enabled');
     if (statusEnabledEl) statusEnabledEl.checked = true;
     const keyInput = document.getElementById('m-key');

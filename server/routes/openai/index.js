@@ -449,7 +449,8 @@ function createOpenAIRouter({ authMiddleware, logAction, embeddingLimiter = (_re
             stream_options,
             logit_bias,
             user,
-            chat_template_kwargs
+            chat_template_kwargs,
+            reasoning_effort
         } = req.body;
         const messages = normalizeChatCompletionMessages(req.body);
         const userId = req.user.id;
@@ -652,6 +653,7 @@ function createOpenAIRouter({ authMiddleware, logAction, embeddingLimiter = (_re
         if (logit_bias !== undefined) payload.logit_bias = logit_bias;
         if (user !== undefined) payload.user = user;
         if (chat_template_kwargs !== undefined) payload.chat_template_kwargs = chat_template_kwargs;
+        if (reasoning_effort !== undefined && !isPromptStyleCompletion) payload.reasoning_effort = reasoning_effort;
         if (isPromptStyleCompletion) {
             payload = applyCompletionThinkingControls(payload, modelCfg);
             req[COMPLETION_HARD_THINKING_DISABLED] = payload.chat_template_kwargs?.enable_thinking === false;

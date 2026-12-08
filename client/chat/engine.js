@@ -494,6 +494,7 @@ async function runSendMessage(shouldRegenerate, regenerateMessageId = null, resu
                 content,
                 displayContent: stripInternalReferenceText(displayContent || content),
                 modelId,
+                thinkingEffort: window.Pivot?.moduleApi?.('chat.thinkingEffort')?.getSelected?.() || undefined,
                 chatMode,
                 ephemeralVoice,
                 voiceSessionId: ephemeralVoice ? voiceSessionId : undefined,

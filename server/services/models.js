@@ -11,7 +11,7 @@ const {
     readModelUsageSnapshot
 } = require('./db-write-queue');
 
-const modelListFields = "id, user_id, name, url, model_name, is_default, status, daily_token_limit, allowed_units, monitor_url, max_input_tokens, max_tokens, max_concurrent, supports_vision, supports_reasoning, chat_thinking_enabled, thinking_control_mode, supports_tool_calls, tool_call_mode, tool_call_probe_status, tool_call_probe_protocol, tool_call_probe_error, tool_call_probed_at, input_price_per_million, output_price_per_million, price_currency, created_at, (CASE WHEN api_key IS NOT NULL AND length(api_key) > 0 THEN '********' ELSE '' END) AS api_key";
+const modelListFields = "id, user_id, name, url, model_name, is_default, status, daily_token_limit, allowed_units, monitor_url, max_input_tokens, max_tokens, max_concurrent, supports_vision, supports_reasoning, chat_thinking_enabled, thinking_control_mode, thinking_effort, supports_tool_calls, tool_call_mode, tool_call_probe_status, tool_call_probe_protocol, tool_call_probe_error, tool_call_probed_at, input_price_per_million, output_price_per_million, price_currency, created_at, (CASE WHEN api_key IS NOT NULL AND length(api_key) > 0 THEN '********' ELSE '' END) AS api_key";
 
 const normalizeTags = (value) => String(value || '')
     .split(',')
@@ -84,7 +84,9 @@ function isChatThinkingEnabled(model) {
     return modelSupportsReasoning(model) && !shouldDisableChatThinking(model);
 }
 
-const THINKING_CONTROL_MODE_SET = new Set(['auto', 'chat_template_kwargs', 'thinking_disabled', 'soft_switch', 'none']);
+const THINKING_CONTROL_MODE_SET = new Set(['auto', 'chat_template_kwargs', 'reasoning_effort', 'thinking_disabled', 'soft_switch', 'none']);
+const THINKING_EFFORT_SET = new Set(['', 'low', 'medium', 'high', 'xhigh']);
+const THINKING_EFFORT_OVERRIDE_SET = new Set(['off', 'low', 'medium', 'high', 'xhigh']);
 const STRICT_PUBLIC_VENDOR_HOSTS = new Set([
     'api.openai.com',
     'api.anthropic.com',
@@ -101,6 +103,35 @@ const unsupportedThinkingFields = new Map();
 function normalizeThinkingControlMode(value) {
     const raw = String(value || '').trim().toLowerCase();
     return THINKING_CONTROL_MODE_SET.has(raw) ? raw : 'auto';
+}
+
+function normalizeThinkingEffort(value) {
+    const raw = String(value || '').trim().toLowerCase();
+    return THINKING_EFFORT_SET.has(raw) ? raw : '';
+}
+
+function normalizeThinkingEffortOverride(value) {
+    const raw = String(value || '').trim().toLowerCase();
+    return THINKING_EFFORT_OVERRIDE_SET.has(raw) ? raw : '';
+}
+
+function resolveEffectiveThinkingState(model, requestedEffort = '') {
+    if (!modelSupportsReasoning(model)) {
+        return { enabled: false, effort: '', disableChatThinking: false };
+    }
+    const override = normalizeThinkingEffortOverride(requestedEffort);
+    if (override === 'off') {
+        return { enabled: false, effort: '', disableChatThinking: true };
+    }
+    if (override) {
+        return { enabled: true, effort: override, disableChatThinking: false };
+    }
+    const enabled = isChatThinkingEnabled(model);
+    return {
+        enabled,
+        effort: enabled ? normalizeThinkingEffort(model?.thinking_effort) : '',
+        disableChatThinking: !enabled
+    };
 }
 
 function shouldAppendNoThinkDirective(model) {
@@ -137,6 +168,8 @@ function clearThinkingControlCache(model = null) {
     }
     unsupportedThinkingFields.delete(thinkingEndpointKey(model, 'chat_template_kwargs'));
     unsupportedThinkingFields.delete(thinkingEndpointKey(model, 'thinking'));
+    unsupportedThinkingFields.delete(thinkingEndpointKey(model, 'reasoning_effort'));
+    unsupportedThinkingFields.delete(thinkingEndpointKey(model, 'reasoning'));
 }
 
 function parseModelHostname(url) {
@@ -184,6 +217,50 @@ function buildThinkingControlPayload(model) {
         return { chat_template_kwargs: { enable_thinking: false } };
     }
     return {};
+}
+
+// 思考档位（low / high / xhigh 等）参数构造：
+// - 响应接口（Responses API）：下发 { reasoning: { effort } }；
+// - 对话补全接口（Chat Completions）：
+//   - reasoning_effort 模式：显式下发顶层 { reasoning_effort }（OpenAI 兼容）；
+//   - chat_template_kwargs 模式：显式下发 { chat_template_kwargs: { reasoning_effort } }（vLLM / SGLang / Qwen4 等）；
+//   - auto 模式：Qwen3/Qwen4/QwQ 与私有化思考端点优先使用 chat_template_kwargs.reasoning_effort（遇不支持则回退顶层 reasoning_effort），
+//     公网标准 OpenAI 兼容厂商直接使用顶层 reasoning_effort。
+function buildThinkingEffortPayload(model, effort, { api = 'chat_completions' } = {}) {
+    const level = normalizeThinkingEffort(effort);
+    if (!level) return {};
+    if (api === 'responses') {
+        if (isThinkingControlUnsupported(model, 'reasoning')) return {};
+        return { reasoning: { effort: level } };
+    }
+    const mode = normalizeThinkingControlMode(model?.thinking_control_mode);
+    if (mode === 'none' || mode === 'soft_switch') return {};
+    if (mode === 'reasoning_effort') {
+        if (isThinkingControlUnsupported(model, 'reasoning_effort')) return {};
+        return { reasoning_effort: level };
+    }
+    if (mode === 'chat_template_kwargs') {
+        if (isThinkingControlUnsupported(model, 'chat_template_kwargs')) return {};
+        return { chat_template_kwargs: { reasoning_effort: level } };
+    }
+
+    const host = parseModelHostname(model?.url);
+    const name = `${model?.model_name || ''} ${model?.name || ''}`;
+    const modelName = String(model?.model_name || '').trim();
+    const isStrictVendorModel = /^(?:gpt-|o[134](?:[-.]|$)|claude-|gemini-)/i.test(modelName);
+    const preferTemplateKwargs = /qwen-?[34]|qwq/i.test(name)
+        || (modelSupportsReasoning(model) && host && !STRICT_PUBLIC_VENDOR_HOSTS.has(host) && !isStrictVendorModel);
+    if (preferTemplateKwargs) {
+        if (!isThinkingControlUnsupported(model, 'chat_template_kwargs')) {
+            return { chat_template_kwargs: { reasoning_effort: level } };
+        }
+        if (!isThinkingControlUnsupported(model, 'reasoning_effort')) {
+            return { reasoning_effort: level };
+        }
+        return {};
+    }
+    if (isThinkingControlUnsupported(model, 'reasoning_effort')) return {};
+    return { reasoning_effort: level };
 }
 
 function contentContainsVisionInput(content) {
@@ -478,10 +555,14 @@ module.exports = {
     shouldDisableChatThinking,
     isChatThinkingEnabled,
     normalizeThinkingControlMode,
+    normalizeThinkingEffort,
+    normalizeThinkingEffortOverride,
+    resolveEffectiveThinkingState,
     shouldAppendNoThinkDirective,
     markThinkingControlUnsupported,
     clearThinkingControlCache,
     buildThinkingControlPayload,
+    buildThinkingEffortPayload,
     contentContainsVisionInput,
     messagesContainVisionInput,
     getAccessibleModel,

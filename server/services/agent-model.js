@@ -1,7 +1,7 @@
 const responsesProtocol = require('./agent-responses-protocol');
 const { queryOne, execute } = require('../db/client');
 const { getBeijingTimestamp } = require('../time');
-const { recordModelTokenUsage, buildThinkingControlPayload, isChatThinkingEnabled } = require('./models');
+const { recordModelTokenUsage, buildThinkingControlPayload, buildThinkingEffortPayload, isChatThinkingEnabled, normalizeThinkingEffort } = require('./models');
 const { normalizeTaskBudget } = require('./agent-budget');
 const {
     buildChatCompletionsUrl,
@@ -141,7 +141,11 @@ async function forwardStreamingWithFirstResponseDeadline(request, options = {}) 
 }
 
 function applyAgentThinkingControls(data, modelCfg, options = {}) {
-    if (agentThinkingKept(modelCfg, options)) return data;
+    if (agentThinkingKept(modelCfg, options)) {
+        const effort = normalizeThinkingEffort(options.thinkingEffort ?? modelCfg?.thinking_effort);
+        if (effort) Object.assign(data, buildThinkingEffortPayload(modelCfg, effort));
+        return data;
+    }
     const control = buildThinkingControlPayload(modelCfg);
     if (Object.keys(control).length > 0) return Object.assign(data, control);
     if (options.enableThinking === false && isDeepSeekApi(modelCfg.url)) return Object.assign(data, { thinking: { type: 'disabled' } });

@@ -1,4 +1,4 @@
-const { getAccessibleModelAsync, getModelDailyUsageAsync } = require('./models');
+const { getAccessibleModelAsync, getModelDailyUsageAsync, normalizeThinkingEffortOverride } = require('./models');
 const {
     ContextLengthExceededError,
     buildContextLengthExceededPayload,
@@ -66,6 +66,7 @@ function buildChatRequestState(req) {
         ragScope: body.ragScope && typeof body.ragScope === 'object' ? body.ragScope : {},
         sessionId: String(body.sessionId || '').trim(),
         modelId: body.modelId ? parseInt(body.modelId, 10) : null,
+        thinkingEffort: normalizeThinkingEffortOverride(body.thinkingEffort ?? body.thinking_effort ?? body.reasoning_effort),
         userId: req.user.id,
         modelContent,
         visibleContent: String(displayContent || modelContent).trim()

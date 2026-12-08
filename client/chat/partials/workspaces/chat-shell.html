@@ -200,6 +200,19 @@
                         <button type="button" id="context-usage-pill" class="context-usage-btn has-tooltip is-empty" data-tooltip="上下文用量: -" aria-label="当前会话上下文用量，点击手动压缩">
                             <div class="context-mini-ring" id="context-usage-ring" style="--progress: 0;"></div>
                         </button>
+                        <div id="thinking-effort-container" class="thinking-effort-container hidden">
+                            <input type="hidden" id="thinking-effort-selector" value="">
+                            <button id="thinking-effort-btn" class="btn-secondary thinking-effort-trigger" type="button" aria-haspopup="listbox" aria-expanded="false" aria-controls="thinking-effort-menu" title="切换思考档位">
+                                <svg class="thinking-effort-icon" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m12 3-1.9 5.8a2 2 0 0 1-1.3 1.3L3 12l5.8 1.9a2 2 0 0 1 1.3 1.3L12 21l1.9-5.8a2 2 0 0 1 1.3-1.3L21 12l-5.8-1.9a2 2 0 0 1-1.3-1.3Z"/></svg>
+                                <span id="thinking-effort-label">思考</span>
+                            </button>
+                            <div id="thinking-effort-menu" class="thinking-effort-menu hidden" role="listbox" aria-label="选择思考档位">
+                                <button type="button" class="btn-secondary thinking-effort-option" role="option" aria-selected="false" data-thinking-effort="off"><strong>关闭</strong><small>直接作答，不输出思考过程</small></button>
+                                <button type="button" class="btn-secondary thinking-effort-option" role="option" aria-selected="false" data-thinking-effort="low"><strong>低 (low)</strong><small>轻量思考，兼顾速度与质量</small></button>
+                                <button type="button" class="btn-secondary thinking-effort-option" role="option" aria-selected="false" data-thinking-effort="high"><strong>高 (high)</strong><small>标准深度思考，适合复杂问题</small></button>
+                                <button type="button" class="btn-secondary thinking-effort-option" role="option" aria-selected="false" data-thinking-effort="xhigh"><strong>超高 (xhigh)</strong><small>最大推理深度，适合攻坚与代码推理</small></button>
+                            </div>
+                        </div>
                         <div id="model-selector-container" class="model-dropdown-container input-model-selector">
                             <input type="hidden" id="model-selector">
                             <button id="model-selector-btn" class="model-selector-trigger" type="button" title="切换模型">

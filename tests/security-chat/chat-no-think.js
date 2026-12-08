@@ -10,8 +10,14 @@ const {
 } = require('../security-helpers');
 const { limitVisionImages } = require('../../server/services/chat-vision');
 const { buildThinkingControlPayload } = require('../../server/routes/apps/helpers');
+const fs = require('node:fs');
+const path = require('node:path');
 const {
     normalizeThinkingControlMode,
+    normalizeThinkingEffort,
+    normalizeThinkingEffortOverride,
+    resolveEffectiveThinkingState,
+    buildThinkingEffortPayload,
     markThinkingControlUnsupported,
     clearThinkingControlCache
 } = require('../../server/services/models');
@@ -299,4 +305,140 @@ test('forwardChatCompletion 遇上游 400/422 拒绝思考控制字段时自动�
         if (originalForwarder) require.cache[forwarderPath] = originalForwarder;
         else delete require.cache[forwarderPath];
     }
+});
+
+test('思考档位（low / high / xhigh）支持 Qwen4-35B 模板参数、标准 reasoning_effort 与 Responses API', () => {
+    clearThinkingControlCache();
+    assert.equal(normalizeThinkingEffort('LOW'), 'low');
+    assert.equal(normalizeThinkingEffort('high'), 'high');
+    assert.equal(normalizeThinkingEffort('xhigh'), 'xhigh');
+    assert.equal(normalizeThinkingEffort('off'), '');
+    assert.equal(normalizeThinkingEffort('invalid'), '');
+    assert.equal(normalizeThinkingEffortOverride('off'), 'off');
+    assert.equal(normalizeThinkingEffortOverride('xhigh'), 'xhigh');
+    assert.equal(normalizeThinkingEffortOverride('invalid'), '');
+
+    const qwen4 = {
+        name: 'Qwen4-35B',
+        model_name: 'qwen4-35B-A3B',
+        url: 'http://10.0.0.10:8000/v1',
+        supports_reasoning: 1,
+        chat_thinking_enabled: 1,
+        thinking_control_mode: 'auto',
+        thinking_effort: 'high'
+    };
+    assert.deepEqual(resolveEffectiveThinkingState(qwen4), { enabled: true, effort: 'high', disableChatThinking: false });
+    assert.deepEqual(resolveEffectiveThinkingState(qwen4, 'xhigh'), { enabled: true, effort: 'xhigh', disableChatThinking: false });
+    assert.deepEqual(resolveEffectiveThinkingState(qwen4, 'off'), { enabled: false, effort: '', disableChatThinking: true });
+    assert.deepEqual(resolveEffectiveThinkingState({ ...qwen4, chat_thinking_enabled: 0 }, 'low'), { enabled: true, effort: 'low', disableChatThinking: false });
+    assert.deepEqual(resolveEffectiveThinkingState({ model_name: 'qwen2.5-72b', supports_reasoning: 0 }, 'high'), { enabled: false, effort: '', disableChatThinking: false });
+
+    // Qwen4-35B 默认走 chat_template_kwargs.reasoning_effort
+    assert.deepEqual(buildThinkingEffortPayload(qwen4, 'low'), { chat_template_kwargs: { reasoning_effort: 'low' } });
+    assert.deepEqual(buildThinkingEffortPayload(qwen4, 'high'), { chat_template_kwargs: { reasoning_effort: 'high' } });
+    assert.deepEqual(buildThinkingEffortPayload(qwen4, 'xhigh'), { chat_template_kwargs: { reasoning_effort: 'xhigh' } });
+
+    // 显式 reasoning_effort 模式与公网 OpenAI 兼容模型走顶层 reasoning_effort
+    assert.deepEqual(
+        buildThinkingEffortPayload({ ...qwen4, thinking_control_mode: 'reasoning_effort' }, 'xhigh'),
+        { reasoning_effort: 'xhigh' }
+    );
+    assert.deepEqual(
+        buildThinkingEffortPayload({ model_name: 'o3-mini', url: 'https://api.openai.com/v1', supports_reasoning: 1, thinking_control_mode: 'auto' }, 'high'),
+        { reasoning_effort: 'high' }
+    );
+    assert.deepEqual(
+        buildThinkingEffortPayload(qwen4, 'high', { api: 'responses' }),
+        { reasoning: { effort: 'high' } }
+    );
+
+    // 模板参数被上游标记不支持时，auto 模式自动回退顶层 reasoning_effort
+    markThinkingControlUnsupported(qwen4, 'chat_template_kwargs');
+    assert.deepEqual(buildThinkingEffortPayload(qwen4, 'high'), { reasoning_effort: 'high' });
+    clearThinkingControlCache(qwen4);
+    assert.deepEqual(buildThinkingEffortPayload(qwen4, 'high'), { chat_template_kwargs: { reasoning_effort: 'high' } });
+
+    // buildChatRequestData 支持默认档位与单轮覆盖，以及软开关联动
+    assert.deepEqual(buildChatRequestData(qwen4, 'qwen4-35B-A3B').chat_template_kwargs, { reasoning_effort: 'high' });
+    assert.deepEqual(buildChatRequestData(qwen4, 'qwen4-35B-A3B', { thinkingEffort: 'xhigh' }).chat_template_kwargs, { reasoning_effort: 'xhigh' });
+    assert.deepEqual(buildChatRequestData(qwen4, 'qwen4-35B-A3B', { thinkingEffort: 'off' }).chat_template_kwargs, { enable_thinking: false });
+    assert.deepEqual(
+        buildChatRequestData({ ...qwen4, chat_thinking_enabled: 0 }, 'qwen4-35B-A3B', { thinkingEffort: 'low' }).chat_template_kwargs,
+        { reasoning_effort: 'low' }
+    );
+    const msgs = [{ role: 'user', content: '解释量子纠缠' }];
+    assert.deepEqual(applyChatNoThinkSoftSwitch(msgs, { ...qwen4, chat_thinking_enabled: 0 }, { disableChatThinking: false }), msgs);
+    assert.match(applyChatNoThinkSoftSwitch(msgs, qwen4, { disableChatThinking: true })[0].content, /\/no_think/);
+});
+
+test('forwardChatCompletion 遇上游 400/422 拒绝 reasoning_effort 时自动剥离重试并缓存降级', async () => {
+    clearThinkingControlCache();
+    const axios = require('axios');
+    const adapterPath = require.resolve('../../server/services/model-adapter');
+    const forwarderPath = require.resolve('../../server/services/model-forwarder');
+    const originalPost = axios.post;
+    const originalAdapter = require.cache[adapterPath];
+    const originalForwarder = require.cache[forwarderPath];
+
+    const sentPayloads = [];
+    try {
+        require.cache[adapterPath] = {
+            id: adapterPath,
+            filename: adapterPath,
+            loaded: true,
+            exports: {
+                ...originalAdapter.exports,
+                assertSafeModelRuntimeUrl: async () => ({ hostname: 'api.openai.com' }),
+                createSafeModelHttpAgents: () => ({})
+            }
+        };
+        axios.post = async (_url, payload) => {
+            sentPayloads.push(payload);
+            if (payload.reasoning_effort) {
+                throw Object.assign(new Error('Request failed with status code 400'), {
+                    response: { status: 400, data: { error: { message: 'Unsupported parameter: reasoning_effort' } } }
+                });
+            }
+            return { data: { choices: [{ message: { content: 'ok' } }] } };
+        };
+        delete require.cache[forwarderPath];
+        const { forwardChatCompletion } = require('../../server/services/model-forwarder');
+        const modelCfg = { name: '网关模型', model_name: 'gpt-5-preview', url: 'https://api.openai.com/v1', supports_reasoning: 1, thinking_control_mode: 'reasoning_effort' };
+        const res = await forwardChatCompletion({
+            modelCfg,
+            url: 'https://api.openai.com/v1/chat/completions',
+            headers: {},
+            data: { model: 'gpt-5-preview', messages: [{ role: 'user', content: 'hi' }], ...buildThinkingEffortPayload(modelCfg, 'xhigh') }
+        });
+        assert.equal(res.data.choices[0].message.content, 'ok');
+        assert.equal(sentPayloads.length, 2);
+        assert.equal(sentPayloads[0].reasoning_effort, 'xhigh');
+        assert.equal(sentPayloads[1].reasoning_effort, undefined);
+        assert.deepEqual(buildThinkingEffortPayload(modelCfg, 'xhigh'), {});
+    } finally {
+        axios.post = originalPost;
+        clearThinkingControlCache();
+        if (originalAdapter) require.cache[adapterPath] = originalAdapter;
+        if (originalForwarder) require.cache[forwarderPath] = originalForwarder;
+        else delete require.cache[forwarderPath];
+    }
+});
+
+test('思考档位配置与对话输入栏快捷切换前后端契约完整', () => {
+    const read = rel => fs.readFileSync(path.join(__dirname, '..', '..', rel), 'utf8');
+    const preAppModals = read('client/chat/partials/pre-app-modals.html');
+    const chatShell = read('client/chat/partials/workspaces/chat-shell.html');
+    const uiJs = read('client/chat/ui.js');
+    const engineJs = read('client/chat/engine.js');
+    const modelsRoute = read('server/routes/models.js');
+    const migrationsIndex = read('server/db/migrations/index.js');
+
+    assert.match(preAppModals, /id="m-thinking-effort"/);
+    assert.match(preAppModals, /value="low"[\s\S]*value="high"[\s\S]*value="xhigh"/);
+    assert.match(chatShell, /id="thinking-effort-container"/);
+    assert.match(chatShell, /data-thinking-effort="low"[\s\S]*data-thinking-effort="high"[\s\S]*data-thinking-effort="xhigh"/);
+    assert.match(uiJs, /exposeModule\('chat\.thinkingEffort'/);
+    assert.match(engineJs, /moduleApi\?\.\('chat\.thinkingEffort'\)\?\.getSelected\?\.\(\)/);
+    assert.match(modelsRoute, /thinking_effort/);
+    assert.match(migrationsIndex, /model-thinking-effort/);
 });

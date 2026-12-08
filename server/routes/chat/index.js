@@ -663,7 +663,7 @@ function createChatRouter({
             if (res.destroyed || res.writableEnded) { settleQuota(); releaseSemaphore(); await releaseChatTurn(conversationTurn, req.log); return; }
             const streamStartedAt = Date.now();
             const { response } = await withObservabilitySpan(chatTrace, 'model_stream_open', () => openChatModelStream({
-                modelCfg: streamModel, user: req.user, visionHistory, log: req.log, sessionId, userId, signal: abortController.signal
+                modelCfg: streamModel, user: req.user, visionHistory, log: req.log, sessionId, userId, signal: abortController.signal, thinkingEffort: chatState.thinkingEffort
             }), { modelId: modelCfg.id, messageCount: visionHistory.length });
             activeResponseStream = response.data;
 

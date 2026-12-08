@@ -72,6 +72,7 @@ window.Pivot.legacy.addModel = async () => {
         supports_reasoning: document.getElementById('m-supports-reasoning')?.checked ? 1 : 0,
         chat_thinking_enabled: document.getElementById('m-chat-thinking-enabled')?.checked ? 1 : 0,
         thinking_control_mode: document.getElementById('m-thinking-control-mode')?.value || 'auto',
+        thinking_effort: document.getElementById('m-thinking-effort')?.value || '',
         tool_call_mode: document.getElementById('m-tool-call-mode')?.value || 'auto',
         input_price_per_million: Number(document.getElementById('m-input-price')?.value || 0),
         output_price_per_million: Number(document.getElementById('m-output-price')?.value || 0),
