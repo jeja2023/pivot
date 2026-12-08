@@ -460,6 +460,45 @@ test.describe('Pivot browser smoke', () => {
         await expect(page.locator('#agent-workbench-modal')).toBeHidden();
     });
 
+    test('自动化页头直达技能管理并返回原页面，自主任务表单可选用技能', async ({ page }) => {
+        await ensureBrowserSession(page);
+        await page.evaluate(() => window.Pivot.moduleApi('workspaces.navigation').openAgentDagWorkbench({ tab: 'workflows' }));
+        const assets = page.locator('#agent-dag-workbench-modal');
+        const runs = page.locator('#agent-workbench-modal');
+        const nav = page.locator('.agent-harness-nav-tabs');
+        const skills = page.locator('[data-agent-harness-section="skills"]');
+        for (const { section, shell, heading } of [
+            { section: 'workflows', shell: assets, heading: '工作流' },
+            { section: 'schedules', shell: assets, heading: '计划任务' },
+            { section: 'tasks', shell: runs, heading: '运行记录' }
+        ]) {
+            if (section !== 'workflows') await assets.getByRole('tab', { name: heading, exact: true }).click();
+            await shell.getByRole('button', { name: '技能管理', exact: true }).click();
+            await expect(page.locator('#agent-workspace-title')).toHaveText('技能管理');
+            await expect(skills).toBeVisible();
+            await expect(nav).toBeHidden();
+            await expect(runs.getByRole('button', { name: '技能管理', exact: true })).toHaveCount(0);
+            if (section === 'workflows') {
+                await page.locator('#agent-refresh-btn').click();
+                await expect(skills).toBeVisible();
+                await expect(nav).toBeHidden();
+            }
+            await runs.getByRole('button', { name: '返回', exact: true }).click();
+            await expect(shell.getByRole('tab', { name: heading, exact: true })).toHaveAttribute('aria-selected', 'true');
+            await expect(shell.getByRole('button', { name: '技能管理', exact: true })).toBeVisible();
+        }
+
+        await page.locator('#task-create-open-btn').click();
+        const composer = page.locator('#agent-task-editor-modal');
+        await expect(composer).toBeVisible();
+        await expect(composer.locator('#agent-skill-select')).toBeVisible();
+        await expect(composer.getByRole('button', { name: /管理技能|技能管理/ })).toHaveCount(0);
+        await page.evaluate(() => window.Pivot.moduleApi('workspaces.navigation').openAgentWorkbench({
+            tab: 'workbench', subview: 'governance', harnessSection: 'profile'
+        }));
+        await expect(nav.getByRole('tab', { name: '个人档案' })).toBeVisible();
+    });
+
     test('个人档案偏好编辑器以标签管理工作习惯、任务和工具，并适配窄屏', async ({ page }) => {
         await page.setViewportSize({ width: 1920, height: 800 });
         await ensureBrowserSession(page);

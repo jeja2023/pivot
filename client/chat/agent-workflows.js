@@ -59,6 +59,8 @@ function selectAutomationWorkflow(workflowId) {
 
 function setAutomationTab(tab = 'workflows') {
     activeAutomationTab = tab === 'schedules' ? 'schedules' : 'workflows';
+    const skillsButton = document.getElementById('automation-skills-btn');
+    if (skillsButton) skillsButton.dataset.automationReturn = activeAutomationTab;
     if (activeAutomationTab !== 'workflows') window.Pivot.moduleApi('agent.workflowExperience')?.closeStart?.({ restoreFocus: false });
     window.Pivot.legacy.syncAutomationPrimaryTabs?.(activeAutomationTab);
     const workflowsPanel = document.getElementById('automation-workflows-panel');
@@ -322,6 +324,7 @@ function showAutomationAssetCenter(options = {}) {
     window.Pivot.moduleApi('agent.workflowExperience')?.closed?.();
     document.getElementById('automation-new-workflow-btn')?.classList.toggle('hidden', activeAutomationTab !== 'workflows');
     document.getElementById('automation-refresh-btn')?.classList.remove('hidden');
+    document.getElementById('automation-skills-btn')?.classList.remove('hidden');
     document.getElementById('agent-dag-save-btn')?.classList.add('hidden');
     document.getElementById('agent-workflow-dependency-btn')?.classList.add('hidden');
     document.getElementById('agent-workflow-triggers-btn')?.classList.add('hidden');
@@ -349,6 +352,7 @@ function showAutomationWorkflowEditor(workflowId = '', options = {}) {
     }
     document.getElementById('automation-new-workflow-btn')?.classList.add('hidden');
     document.getElementById('automation-refresh-btn')?.classList.add('hidden');
+    document.getElementById('automation-skills-btn')?.classList.add('hidden');
     document.getElementById('agent-dag-save-btn')?.classList.toggle('hidden', agentWorkflowReadOnly);
     document.getElementById('agent-workflow-dependency-btn')?.classList.toggle('hidden', !agentWorkflowReadOnly);
     document.getElementById('agent-workflow-triggers-btn')?.classList.toggle('hidden', agentWorkflowReadOnly || !workflowId);

@@ -7,6 +7,7 @@
                 <p id="agent-workspace-subtitle">集中查看工作流、计划执行与历史任务记录；需要由模型自主推进的少数任务可在此显式新建。</p>
             </div>
             <div class="agent-modal-header-actions">
+                <button class="btn-secondary" type="button" data-automation-jump="skills" data-automation-return="runs">技能管理</button>
                 <button id="agent-refresh-btn" class="btn-secondary" type="button">刷新</button>
                 <button id="agent-modal-close" class="btn-secondary agent-modal-close">关闭</button>
             </div>
@@ -249,7 +250,6 @@
                                         <option value="">不指定技能</option>
                                     </select>
                                 </label>
-                                <button class="btn-secondary btn-xs" type="button" data-automation-jump="skills" data-automation-return="task-editor">管理技能</button>
                                 <label class="agent-token-budget-field">
                                     <span>单次任务 Token 上限</span>
                                     <input id="agent-token-budget" class="form-input" type="number" min="0" step="1000"

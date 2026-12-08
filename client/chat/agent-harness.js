@@ -819,6 +819,7 @@
         const packs = window.Pivot?.moduleApi?.('agent.runtimePacks');
         document.getElementById('agent-harness-residency-scope')?.classList.toggle('hidden', !isSuperAdminUser());
         if (section) harnessContext = navigation.getHarnessContext(section);
+        document.querySelector('.agent-harness-nav-tabs')?.classList.toggle('hidden', harnessContext === 'skills');
         const allowed = [...document.querySelectorAll('[data-agent-harness-nav]')].filter(button => {
             const target = button.dataset.agentHarnessNav;
             const visible = navigation.isHarnessSectionInContext(harnessContext, target);

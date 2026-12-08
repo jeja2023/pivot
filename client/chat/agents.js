@@ -206,6 +206,7 @@ async function openAgentWorkbench(options = {}) {
     tasksView?.classList.toggle('hidden', isAdvanced);
     controlPlaneView?.classList.toggle('hidden', !isAdvanced);
     newTaskBtn?.classList.toggle('hidden', isAdvanced);
+    panel.querySelector('[data-automation-jump="skills"]')?.classList.toggle('hidden', isAdvanced);
     panel.querySelector('#agent-refresh-btn')?.classList.toggle('hidden', isAdvanced && subview === 'inbox');
     const closeBtn = panel.querySelector('#agent-modal-close');
     if (closeBtn) closeBtn.textContent = agentAdvancedReturn ? '返回' : '关闭';
@@ -268,9 +269,8 @@ window.Pivot.legacy.closeAgentWorkbench = function() {
     const navigation = window.Pivot.moduleApi('workspaces.navigation');
     const target = agentAdvancedReturn;
     agentAdvancedReturn = '';
-    if (target === 'schedules') return navigation.openAgentDagWorkbench({ tab: 'schedules' });
+    if (target === 'workflows' || target === 'schedules') return navigation.openAgentDagWorkbench({ tab: target });
     if (target === 'runs') return navigation.openAgentWorkbench({ tab: 'tasks', scheduleId: agentScheduleFilterId });
-    if (target === 'task-editor') return navigation.openAgentWorkbench({ tab: 'tasks', scheduleId: agentScheduleFilterId, create: true, skipAutoOpen: true });
     if (['memories', 'monitor'].includes(target)) return navigation.openAdminPanel({ tab: target });
     navigation.returnFromWorkspace?.('personal');
     updateAgentAutoRefresh();
