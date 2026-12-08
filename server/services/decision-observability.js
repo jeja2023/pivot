@@ -47,7 +47,7 @@ function serializeProviderOutputs(outputs = []) {
             model: safeText(output?.metadata?.model, 128),
             configurationVersion: safeText(output?.metadata?.configurationVersion, 128),
             failureStage: safeText(output?.metadata?.failureStage, 40),
-            timing: Object.fromEntries(['modelMs', 'queueMs', 'providerMs', 'usageMs', 'learningMs', 'historyMs', 'tasksMs'].filter(key => Number.isFinite(output?.metadata?.timing?.[key]))
+            timing: Object.fromEntries(['modelMs', 'queueMs', 'providerMs', 'usageMs', 'preferenceMs', 'learningMs', 'historyMs', 'tasksMs'].filter(key => Number.isFinite(output?.metadata?.timing?.[key]))
                 .map(key => [key, Math.max(0, Math.round(output.metadata.timing[key]))]))
         }
     }));
@@ -424,30 +424,6 @@ async function flushPendingDecisionObservability(deps = {}) {
     }
 }
 
-async function listVerifiedDecisionSamples({ scenario = '', tenantId = null, limit = 1000 } = {}, deps = {}) {
-    const queryFn = deps.query || query;
-    const safeLimit = Math.max(1, Math.min(Number.parseInt(limit, 10) || 1000, 10000));
-    const params = [];
-    const filters = ['o.is_verified = TRUE', "o.source IN ('admin', 'system')"];
-    if (safeText(scenario, 80)) {
-        filters.push('d.scenario = ?');
-        params.push(safeText(scenario, 80));
-    }
-    const safeTenantId = Number.parseInt(tenantId, 10);
-    if (Number.isSafeInteger(safeTenantId) && safeTenantId > 0) {
-        filters.push('d.tenant_id = ?');
-        params.push(safeTenantId);
-    }
-    params.push(safeLimit);
-    return await queryFn([
-        'SELECT d.decision_id, d.scenario, d.request_state, d.candidate_actions, d.provider_outputs, d.policy_outcome, d.selected_action_id, d.created_at,',
-        'o.verified_action_id, o.status AS outcome_status, o.source AS verification_source, o.occurred_at AS verified_at',
-        'FROM decision_records d JOIN decision_outcomes o ON o.decision_id = d.decision_id LEFT JOIN users u ON u.id = d.user_id',
-        'WHERE ' + filters.join(' AND ') + " AND d.user_id IS NOT NULL AND u.deleted_at IS NULL AND COALESCE(u.status, 'active') <> 'disabled'",
-        'ORDER BY o.occurred_at ASC, o.id ASC LIMIT ?'
-    ].join(' '), params);
-}
-
 const DECISION_OPERATIONAL_SUMMARY_SQL = [
     "SELECT scenario, COUNT(*) AS decisions,",
     "COUNT(*) FILTER (WHERE policy_outcome->>'mode' = 'shadow') AS shadow_decisions,",
@@ -488,7 +464,6 @@ async function getDecisionOperationalMetrics({ minutes = 1440 } = {}, deps = {})
 module.exports = {
     flushPendingDecisionObservability,
     getDecisionOperationalMetrics,
-    listVerifiedDecisionSamples,
     listUserDecisionFeedback,
     listUserDecisionFeedbackStatuses,
     recordDecision,

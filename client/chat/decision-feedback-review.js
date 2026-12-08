@@ -1,4 +1,4 @@
-/* 管理员路由复核队列。用户建议与可训练标签保持分离。 */
+/* 管理员路由复核队列。用户建议与核验结论分别记录。 */
 (function installDecisionFeedbackReviewQueue() {
     const SCENARIO_LABELS = {
         'chat.rag': '知识库检索',
@@ -370,7 +370,7 @@
             ` : `
                 <div class="route-feedback-detail-section">
                     <div class="route-feedback-detail-label">复核记录</div>
-                    <div class="route-feedback-note-card">${item.review_status === 'not_required' ? '常规纠正已自动归档，尚未转为训练标签' : item.reviewed_at ? `已于 ${escapeHtml(formatTime(item.reviewed_at))} 完成复核` : '已复核'}${item.review_note ? ` · 备注：${escapeHtml(item.review_note)}` : ''}</div>
+                    <div class="route-feedback-note-card">${item.review_status === 'not_required' ? '常规纠正已自动归档' : item.reviewed_at ? `已于 ${escapeHtml(formatTime(item.reviewed_at))} 完成复核` : '已复核'}${item.review_note ? ` · 备注：${escapeHtml(item.review_note)}` : ''}</div>
                 </div>
             `}
             ${evidenceText ? `<div class="route-feedback-detail-section"><div class="route-feedback-detail-label">纠正来源、即时约束及执行证据</div><pre class="route-feedback-note-card">${escapeHtml(evidenceText)}</pre></div>` : ''}

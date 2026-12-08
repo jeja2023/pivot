@@ -264,16 +264,6 @@ function isChatVideoAttachment(item = {}) {
         || /\.mp4$/i.test(String(item.name || item.url || '').split(/[?#]/)[0]);
 }
 
-function syncChatVideoFilePickers(enabled) {
-    for (const id of ['file-input', 'folder-input']) {
-        const input = document.getElementById(id);
-        if (!input) continue;
-        const types = input.accept.split(',').filter(type => type !== '.mp4');
-        if (enabled) types.push('.mp4');
-        input.accept = types.join(',');
-    }
-}
-
 function escapeAttachmentMarkdownLabel(value) {
     return String(value || '附件').replace(/\s+/g, ' ').replace(/[\\[\]]/g, '\\$&').trim() || '附件';
 }
@@ -368,8 +358,7 @@ async function queueChatAttachmentFiles(inputFiles, { emptyMessage = '没有支�
     let videoWarning = '';
     files = files.filter(({ file }) => {
         if (!isChatVideoAttachment(file)) return true;
-        if (Number(model?.supports_video) !== 1) videoWarning = '当前模型未启用视频输入，请切换到支持视频的模型。';
-        else if (hasVideo) videoWarning = '每轮对话最多添加一个视频。';
+        if (hasVideo) videoWarning = '每轮对话最多添加一个视频。';
         else if (file.size > 20 * 1024 * 1024) videoWarning = '视频最大 20 MB，请压缩后上传。';
         else {
             hasVideo = true;
@@ -416,6 +405,9 @@ async function queueChatAttachmentFiles(inputFiles, { emptyMessage = '没有支�
     });
     syncPendingAttachmentsGlobal();
     renderAttachmentPreviews();
+    if (Number(model?.supports_video) !== 1 && acceptedFiles.some(({ file }) => isChatVideoAttachment(file))) {
+        showToast('视频已加入待发送附件，请切换到支持视频的模型后发送。', TOAST_WARN);
+    }
     if (ocrOnlyImageCount > 0) {
         showToast('当前模型不支持图片视觉分析，已暂存图片——点击图片上的「文字识别」可直接带入 OCR 应用处理，或切换视觉模型', TOAST_INFO);
     }
@@ -472,8 +464,13 @@ async function collectDroppedFiles(dataTransfer) {
     return Array.from(dataTransfer?.files || []);
 }
 
-document.getElementById('file-input')?.addEventListener('change', handleChatAttachmentInput);
-document.getElementById('folder-input')?.addEventListener('change', handleChatAttachmentInput);
+for (const id of ['file-input', 'folder-input']) {
+    const input = document.getElementById(id);
+    if (!input) continue;
+    // 已运行的服务可能仍使用启动时加载的对话模板。
+    input.accept = [...new Set([...input.accept.split(','), '.mp4', 'video/mp4'])].join(',');
+    input.addEventListener('change', handleChatAttachmentInput);
+}
 
 const chatInputWrapper = document.querySelector('.input-wrapper');
 let chatFileDragDepth = 0;
@@ -747,7 +744,6 @@ window.Pivot.exposeModule('chat.attachments', {
     handoffUrlAttachmentToApp,
     isChatImageAttachment,
     isChatVideoAttachment,
-    syncChatVideoFilePickers,
     queueChatAttachmentFiles,
     preparePendingAttachmentsForSend,
     removeAttachment,
@@ -764,7 +760,6 @@ window.Pivot.exposeModule('chat.attachments', {
     handoffUrlAttachmentToApp: 'handoffUrlAttachmentToApp',
     isChatImageAttachment: 'isChatImageAttachment',
     isChatVideoAttachment: 'isChatVideoAttachment',
-    syncChatVideoFilePickers: 'syncChatVideoFilePickers',
     queueChatAttachmentFiles: 'queueChatAttachmentFiles',
     preparePendingAttachmentsForSend: 'preparePendingAttachmentsForSend',
     removeAttachment: 'removeAttachment',

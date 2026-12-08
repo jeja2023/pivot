@@ -157,3 +157,22 @@ test('学习偏好不能跳过语义澄清，降级为计划时同步关闭工�
     assert.equal(planned.routing.knowledge, 'none');
     assert.equal(planned.delegated, false);
 });
+
+test('规则偏好收紧任务后只记录一份意图审计，保留当时允许的候选', async () => {
+    const recorded = [];
+    const { resolveRoutingDecision } = require('../server/services/decision-routing');
+    const planned = await resolveChatIntent(input, {
+        ...deps({ ...raw, action: 'agent_run', routing: { tools: 'task', knowledge: 'required' } }),
+        recordDecision: decision => recorded.push(decision),
+        resolveBusinessDecision: (request, options) => resolveRoutingDecision({ ...request, env: {} }, {
+            ...options,
+            getDecisionPreference: async () => ({ id: 'saved-plan', actionId: 'plan_only' }),
+            recordDecision: decision => recorded.push(decision)
+        })
+    });
+    assert.equal(planned.action, 'plan_only');
+    assert.equal(recorded.length, 1);
+    assert.equal(recorded[0].decisionId, planned.decisionId);
+    assert.deepEqual(recorded[0].context.candidates.filter(candidate => candidate.allowed).map(candidate => candidate.id).sort(),
+        ['agent_run', 'direct_answer', 'plan_only']);
+});

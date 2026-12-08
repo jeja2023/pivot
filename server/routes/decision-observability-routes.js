@@ -6,32 +6,20 @@ function registerDecisionObservabilityRoutes(router, dependencies = {}) {
     const {
         authMiddleware, adminMiddleware, logAction,
         getDecisionOperationalMetrics, recordVerifiedDecisionOutcome, listUserDecisionFeedback, reviewUserDecisionFeedback,
-        buildVerifiedDecisionDatasetFromStore, evaluateDecisionSamples,
-        activateDecisionModelArtifact, listDecisionModelArtifacts, rollbackDecisionModelArtifact,
-        listDecisionPreferences, saveDecisionPreference, registerDecisionPolicyArtifact,
-        getDecisionDeploymentReadiness, getDecisionMaintenanceReport,
-        importFrozenDecisionEvaluationSet, listDecisionEvaluationCases, reviewDecisionEvaluationCase
+        listDecisionPreferences, saveDecisionPreference
     } = dependencies;
 
-    router.post('/observability/decision-evaluation-sets/import', authMiddleware, adminMiddleware, asyncHandler(async (req, res) => {
-        const imported = await importFrozenDecisionEvaluationSet({ userId: req.user.id });
-        logAction(req, '导入冻结决策评测集', '版本: ' + imported.version + '，新增用例: ' + imported.inserted);
-        res.status(201).json({ success: true, imported });
-    }));
-
-    router.get('/observability/decision-evaluation-sets/:version/cases', authMiddleware, adminMiddleware, asyncHandler(async (req, res) => {
-        res.json({ data: await listDecisionEvaluationCases({ version: req.params.version, limit: req.query?.limit }) });
-    }));
-
-    router.post('/observability/decision-evaluation-sets/:version/cases/:caseId/review', authMiddleware, adminMiddleware, asyncHandler(async (req, res) => {
-        const review = await reviewDecisionEvaluationCase({
-            version: req.params.version, caseId: req.params.caseId, expectedActionId: req.body?.expectedActionId,
-            reviewNote: req.body?.reviewNote, reviewerId: req.user.id
-        });
-        if (!review) return res.status(404).json({ error: '冻结评测案例不存在。' });
-        logAction(req, '审核冻结决策评测案例', '版本: ' + review.version + '，案例: ' + review.caseId + '，状态: ' + review.reviewStatus + '，审核人数: ' + review.distinctReviewerCount);
-        res.json({ success: true, review });
-    }));
+    const retired = (_req, res) => res.status(410).json({
+        code: 'DECISION_LEARNING_RETIRED',
+        error: '决策学习管理已退役。历史冻结评测和制品信息由管理员从归档查询。'
+    });
+    for (const path of ['decision-readiness', 'decision-maintenance', 'decision-learning', 'decision-models', 'decision-evaluation-sets/:version/cases']) {
+        router.get('/observability/' + path, authMiddleware, adminMiddleware, retired);
+    }
+    for (const path of ['decision-evaluation-sets/import', 'decision-evaluation-sets/:version/cases/:caseId/review',
+        'decision-policy-artifacts', 'decision-models/:id/activate', 'decision-models/:id/rollback']) {
+        router.post('/observability/' + path, authMiddleware, adminMiddleware, retired);
+    }
 
     router.get('/observability/decision-preferences', authMiddleware, adminMiddleware, asyncHandler(async (req, res) => {
         const scope = String(req.query?.scope || 'tenant').toLowerCase() === 'user' ? 'user' : 'tenant';
@@ -48,25 +36,11 @@ function registerDecisionObservabilityRoutes(router, dependencies = {}) {
         res.json({ success: true, preference });
     }));
 
-    router.get('/observability/decision-readiness', authMiddleware, adminMiddleware, asyncHandler(async (_req, res) => {
-        res.json(await getDecisionDeploymentReadiness());
-    }));
-
-    router.get('/observability/decision-maintenance', authMiddleware, adminMiddleware, asyncHandler(async (req, res) => {
-        res.json(await getDecisionMaintenanceReport({ lookbackDays: req.query?.lookbackDays, minimumVerifiedSamples: req.query?.minimumVerifiedSamples }));
-    }));
-
     router.get('/observability/decision-metrics', authMiddleware, adminMiddleware, asyncHandler(async (req, res) => {
         res.json(await getDecisionOperationalMetrics({ minutes: req.query?.minutes }));
     }));
     router.get('/observability/decision-failures', authMiddleware, adminMiddleware, asyncHandler(async (req, res) => {
         res.json(await require('../services/decision-failure-details').getDecisionFailureDetails({ kind: req.query?.kind, limit: req.query?.limit, offset: req.query?.offset }));
-    }));
-
-    router.get('/observability/decision-learning', authMiddleware, adminMiddleware, asyncHandler(async (req, res) => {
-        const dataset = await buildVerifiedDecisionDatasetFromStore({ scenario: req.query?.scenario, tenantId: req.query?.tenantId, limit: req.query?.limit });
-        const metrics = evaluateDecisionSamples(dataset.samples);
-        res.json({ dataVersion: dataset.version, sampleCount: dataset.sampleCount, generatedAt: dataset.generatedAt, splitPolicy: 'time_ordered_no_random_shuffle', metrics });
     }));
 
     router.get('/observability/decision-feedback', authMiddleware, adminMiddleware, asyncHandler(async (req, res) => {
@@ -95,32 +69,6 @@ function registerDecisionObservabilityRoutes(router, dependencies = {}) {
         res.status(202).json({ success: true, outcome });
     }));
 
-    router.post('/observability/decision-policy-artifacts', authMiddleware, adminMiddleware, asyncHandler(async (req, res) => {
-        const artifact = await registerDecisionPolicyArtifact({
-            version: req.body?.version, dataVersion: req.body?.dataVersion, codeVersion: req.body?.codeVersion,
-            policyConfig: req.body?.policyConfig, evaluationReport: req.body?.evaluationReport, createdBy: req.user.id
-        });
-        logAction(req, '登记业务决策策略制品', '策略版本: ' + String(req.body?.version || '').slice(0, 128));
-        res.status(201).json({ success: true, artifact });
-    }));
-
-    router.get('/observability/decision-models', authMiddleware, adminMiddleware, asyncHandler(async (req, res) => {
-        res.json({ data: await listDecisionModelArtifacts({ providerId: req.query?.providerId, limit: req.query?.limit }) });
-    }));
-
-    router.post('/observability/decision-models/:id/activate', authMiddleware, adminMiddleware, asyncHandler(async (req, res) => {
-        const artifact = await activateDecisionModelArtifact(req.params.id);
-        if (!artifact) return res.status(409).json({ error: '模型不存在、已退役，或尚未通过独立评测发布门槛。' });
-        logAction(req, '激活业务决策模型', '模型制品: ' + artifact.id + '，提供器: ' + artifact.provider_id + '，版本: ' + artifact.model_version);
-        res.json({ success: true, artifact });
-    }));
-
-    router.post('/observability/decision-models/:id/rollback', authMiddleware, adminMiddleware, asyncHandler(async (req, res) => {
-        const artifact = await rollbackDecisionModelArtifact(req.params.id);
-        if (!artifact) return res.status(409).json({ error: '只有当前 active 的模型制品可以回滚。' });
-        logAction(req, '回滚业务决策模型', '模型制品: ' + artifact.id + '，提供器: ' + artifact.provider_id);
-        res.json({ success: true, artifact });
-    }));
 }
 
 module.exports = { registerDecisionObservabilityRoutes };

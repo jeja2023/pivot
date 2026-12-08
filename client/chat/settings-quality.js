@@ -1,4 +1,4 @@
-/* 对话质量与评测审核导航：复用现有审核组件，兼容旧设置入口。 */
+/* 监控分区导航与旧设置入口兼容。 */
 (function installSettingsQualityNavigation() {
     const groups = {
         monitor: { key: 'pivot_settings_monitor_section', fallback: 'overview', sections: ['overview', 'services', 'quality'] }
@@ -17,21 +17,15 @@
         return normalize(tab, active?.dataset.qualitySection || read(group.key, group.fallback));
     }
     function resolveTab(requested, subtab) {
-        let section = '';
-        let tab = requested;
-        if (requested === 'route-feedback') { tab = 'monitor'; section = 'quality'; }
-        if (requested === 'decision-gold-review') tab = 'evaluation-review';
-        if (requested === 'decision-review') {
-            const gold = read('pivot_settings_decision_review_subtab', 'feedback') === 'gold';
-            tab = gold ? 'evaluation-review' : 'monitor'; section = gold ? '' : 'quality';
+        if (['route-feedback', 'decision-review', 'decision-gold-review', 'evaluation-review'].includes(requested)) {
+            if (!admin()) return 'models';
+            write(groups.monitor.key, 'quality');
+            return 'monitor';
         }
         if (requested === 'models' && (subtab === 'evaluation' || subtab !== 'configuration' && read('pivot_settings_models_section', '') === 'evaluation')) {
             write('pivot_settings_models_section', 'configuration');
-            tab = 'evaluation-review';
         }
-        if (tab === 'evaluation-review' && !admin()) tab = 'models';
-        if (section && admin()) write(groups[tab].key, section);
-        return tab;
+        return requested;
     }
     function prepare(tab, requested) {
         const group = groups[tab];
@@ -67,10 +61,8 @@
         if (tab === 'monitor' && section === 'quality' && admin()) return Promise.all([
             window.Pivot.moduleApi('decision.feedbackReview').loadRouteFeedbackReviewQueue(page),
             window.Pivot.moduleApi('settings.monitorDashboard')?.loadQuality?.(),
-            window.Pivot.moduleApi('settings.monitorDashboard')?.loadDecisionFailures?.(),
             window.Pivot.legacy.loadMonitorSummary?.({ propagateErrors: true })
         ]);
-        if (tab === 'evaluation-review' && admin()) return window.Pivot.moduleApi('decision.goldReview').loadDecisionGoldReviewQueue();
         if (tab === 'monitor' && admin()) return window.Pivot.legacy.loadMonitorSummary?.({ propagateErrors: true });
         if (tab === 'models') return window.Pivot.legacy.loadModels?.(page);
     }
@@ -88,7 +80,4 @@
         event.preventDefault(); items[next]?.focus(); items[next]?.click();
     });
     window.Pivot.exposeModule('settings.quality', { resolveTab, prepare, load, getSection });
-    window.Pivot.exposeModule('settings.decisionReview', {
-        switchSubtab: subtab => window.Pivot.legacy.switchTab(subtab === 'gold' ? 'decision-gold-review' : 'route-feedback')
-    });
 }());

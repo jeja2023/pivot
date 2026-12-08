@@ -7,7 +7,7 @@ const { readTypedEnv } = require('../config/env-registry');
 const { createChatIntentAudit } = require('./chat-intent-audit');
 const { getChatIntentConfig, chatIntentApplies } = require('./chat-route-config');
 const { buildDecisionActionCandidate } = require('./decision-action-catalog');
-const { resolveBusinessDecision } = require('./decision-runtime');
+const { resolveRoutingDecision } = require('./decision-routing');
 const { isDirectConversation } = require('./chat-capability-decision');
 const { ACTIONS, normalizeIntent } = require('./chat-intent-contract');
 const { buildChatIntentMessages } = require('./chat-intent-prompt');
@@ -62,7 +62,7 @@ async function resolveChatIntent(input, deps = {}) {
         const stage = snapshot.stage || (stats.activeUsageRef ? 'model' : '');
         return { failureStage: stage === 'model' ? active.admittingQuota ? 'quota' : active.recordingUsage ? 'usage' : active.providerStartedAt ? 'model_provider' : active.queueStartedAt ? 'model_queue' : 'model' : stage,
             timing: { modelMs: snapshot.timings.model || 0, queueMs: queueMs === null && stats.queueMs === undefined ? null : (stats.queueMs || 0) + (queueMs || 0),
-                providerMs: providerMs === null && stats.providerMs === undefined ? null : (stats.providerMs || 0) + (providerMs || 0), usageMs: stats.usageMs || 0, learningMs: snapshot.timings.learning || 0 },
+                providerMs: providerMs === null && stats.providerMs === undefined ? null : (stats.providerMs || 0) + (providerMs || 0), usageMs: stats.usageMs || 0, preferenceMs: snapshot.timings.preference || 0 },
             intentModelId: routingModel?.id || null, routingModelSource };
     };
     if (input.intentDiagnostics) input.intentDiagnostics.snapshot = timingSnapshot;
@@ -146,22 +146,22 @@ async function resolveChatIntent(input, deps = {}) {
             constraints: [...(selected.constraints || []), '当前任务自动执行未开放，本轮只提供说明，不执行操作。'],
             routing: { ...selected.routing, tools: 'none', allowAutomaticRead: false }, reasonCode: 'execution_not_enabled' };
         const tenantId = config.mode !== 'disabled' && !budget.signal.aborted ? await budget.run('tenant', () => audit.resolveTenant(), { optional: true, fallback: null, timeoutMs: Math.min(100, budget.remainingMs() / 6) }) : null;
-        let learningDecisionId = null;
-        let learningApplied = false;
+        let preferenceCandidates = null;
         if (applied && !failure && executionAllowed && (!deps.recordDecision || deps.resolveBusinessDecision)) {
-            // 已发布的路由经验只能在语义允许的集合内调整处理方式，不能凭偏好创建
-            // 一个语义判断未授权的运行；模型型决策提供器不参与此处的二次推理。
+            // 路由偏好可在语义允许的范围内保留原动作或收紧为直接回答与计划。
             const candidates = ACTIONS.map(action => buildDecisionActionCandidate('chat.execution', action, { allowed: action === resolved.action || (resolved.delegated && ['direct_answer', 'plan_only'].includes(action)) }));
-            const learned = await budget.run('learning', learningSignal => (deps.resolveBusinessDecision || resolveBusinessDecision)({ scenario: 'chat.execution', user, userId: user.id, tenantId, sessionId,
+            const resolveDecision = deps.resolveBusinessDecision || resolveRoutingDecision;
+            const adjustment = await budget.run('preference', preferenceSignal => resolveDecision({
+                scenario: 'chat.execution', user, userId: user.id, tenantId, sessionId,
                 taskState: { hash: crypto.createHash('sha256').update(prompt).digest('hex'), constraints: resolved.constraints, toolIntent: { requestedCapabilities: resolved.requiredCapabilities } },
-                candidates, fallbackActionId: resolved.action, actionScores: { [resolved.action]: 1 }, baselineVersion: INTENT_POLICY_VERSION, signal: learningSignal }), { optional: true, fallback: null, timeoutMs: Math.min(1000, budget.remainingMs()) }).catch(error => { if (signal?.aborted) throw error; return null; });
-            learningDecisionId = learned?.decisionId || null;
-            if (learned?.policy?.applied && learned.selectedActionId !== selected.action && candidates.some(candidate => candidate.id === learned.selectedActionId && candidate.allowed)) {
-                selected = { ...selected, action: learned.selectedActionId, nextAction: learned.selectedActionId, delegated: false, continuation: false, continuationOf: null,
-                    routing: { ...selected.routing, ...(learned.selectedActionId === 'plan_only' ? { knowledge: 'none', requireEvidence: false } : {}), tools: 'none', allowAutomaticRead: false } };
+                candidates, fallbackActionId: resolved.action, actionScores: { [resolved.action]: 1 }, baselineVersion: INTENT_POLICY_VERSION, signal: preferenceSignal
+            }, { auditBaseline: false }), { optional: true, fallback: null, timeoutMs: Math.min(1000, budget.remainingMs()) })
+                .catch(error => { if (signal?.aborted) throw error; return null; });
+            if (adjustment?.policy?.reasonCode === 'explicit_preference') preferenceCandidates = candidates;
+            if (adjustment?.policy?.applied && adjustment.selectedActionId !== selected.action && candidates.some(candidate => candidate.id === adjustment.selectedActionId && candidate.allowed)) {
+                selected = { ...selected, action: adjustment.selectedActionId, nextAction: adjustment.selectedActionId, delegated: false, continuation: false, continuationOf: null,
+                    routing: { ...selected.routing, ...(adjustment.selectedActionId === 'plan_only' ? { knowledge: 'none', requireEvidence: false } : {}), tools: 'none', allowAutomaticRead: false } };
             }
-            learningApplied = Boolean(learned?.decisionId) && learned?.policy?.applied === true && learned.selectedActionId === selected.action
-                && candidates.some(candidate => candidate.id === selected.action && candidate.allowed);
         }
         if (signal?.aborted) throw signal.reason || new Error('意图判断已取消');
         if (budget.signal.aborted) {
@@ -172,8 +172,8 @@ async function resolveChatIntent(input, deps = {}) {
         audit.record({ selected, suggested: resolved, applied: applied && !failure, mode: config.mode === 'disabled' ? 'disabled' : applied ? 'active' : 'shadow',
             failure, failureStage: stats.failureStage, durationMs: Date.now() - started, timing: timingSnapshot().timing, routingModelId: routingModel?.id,
             policyVersion: INTENT_POLICY_VERSION, taskState: { hash: crypto.createHash('sha256').update(prompt).digest('hex'), constraints: resolved.constraints, toolIntent: { requestedCapabilities: resolved.requiredCapabilities } },
-            candidates: ACTIONS.map(action => buildDecisionActionCandidate('chat.execution', action)) });
-        return { ...constrainChatDecision(selected, requestScope), decisionId: learningApplied && !failure ? learningDecisionId : decisionId, intentDecisionId: decisionId, learningDecisionId, learningApplied: learningApplied && !failure, modelCalls: stats.modelCalls, structuredOutput: stats.structuredOutput, contractFailureReason: stats.contractFailureReason || '', durationMs: Date.now() - started,
+            candidates: preferenceCandidates || ACTIONS.map(action => buildDecisionActionCandidate('chat.execution', action)) });
+        return { ...constrainChatDecision(selected, requestScope), decisionId, intentDecisionId: decisionId, modelCalls: stats.modelCalls, structuredOutput: stats.structuredOutput, contractFailureReason: stats.contractFailureReason || '', durationMs: Date.now() - started,
             providerAction: stats.providerAction || '', contractAdjustments: stats.contractAdjustments || [], providerRetries: stats.providerRetries || 0, contractRetries: stats.contractRetries || 0,
             usage: { inputTokens: stats.inputTokens ?? null, outputTokens: stats.outputTokens ?? null },
             timing: timingSnapshot().timing, failureStage: stats.failureStage || '', intentModelId: routingModel?.id || null, routingModelSource,

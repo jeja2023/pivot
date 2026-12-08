@@ -33,12 +33,13 @@ function resolveChatRequestScope(prompt = '', options = {}) {
     const externalRequest = /(?:^|[，,。；;\n]|并且|并|然后|另外|同时|再)(?:请|帮我|需要|要求|通过|使用|进行|\s)*(?:联网|上网)|(?:根据|依据|结合|使用|引用|搜索|检索|查询|访问|浏览).{0,16}(?:知识库|资料库|文档库|互联网|网页|外网|https?:\/\/)|(?:知识库|资料库|文档库).{0,12}(?:检索|搜索|比对|比较)|(?:核实|验证|对照|比较|查证|查询|检索|搜索|获取).{0,16}(?:现行|最新|实时|外部|数据库|公司制度|内部制度)|(?:与|是否符合).{0,16}(?:公司|现行|内部|外部|最新).{0,12}(?:制度|法规|法律|政策|标准)|(?:发送|部署|运行代码|执行脚本|修改文件)|\b(?:search|browse|query|retrieve)\b.{0,32}\b(?:web|internet|knowledge\s*base|database)\b/iu.test(externalText);
     const analysisRequest = /(?:分析|总结|概括|解读|阅读|审阅|审查|检查|提炼|翻译|润色|解释|指出|找出|梳理|analy[sz]e|summari[sz]e|review|translate)/iu.test(text);
     const sourceOnly = options.sourceOnly === true || explicitSourceOnly || Boolean(hasAttachment && analysisRequest && (!externalRequest || (noWeb && noKnowledge)) && !selectedKnowledge && !overrides.tools?.length);
+    const sourceLength = Math.max(String(prompt).length, Number(options.sourceLength) || 0) + String(priorSource?.content || '').length;
     return {
         sourceOnly,
         ...(noData ? { excludeData: true } : {}),
         excludeKnowledge: sourceOnly || noKnowledge || options.excludeKnowledge === true || options.ragEnabled === false || options.ragPreference === 'disabled' || overrides.excludeRag === true,
         excludeWeb: sourceOnly || noWeb || options.excludeWeb === true || overrides.excludeWeb === true,
-        directSourceAnswer: Boolean(hasAttachment && sourceOnly && analysisRequest && Number(options.sourceLength || (String(prompt).length + String(priorSource?.content || '').length)) <= 12000
+        directSourceAnswer: Boolean(hasAttachment && sourceOnly && analysisRequest && sourceLength <= 12000
             && !isPlanOnlyRequest(text) && !requiresNonTextProcessing(prompt))
     };
 }

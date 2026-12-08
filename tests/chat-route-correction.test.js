@@ -4,7 +4,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { detectChatRouteCorrection, recordChatRouteCorrection, applyAutomaticExecutionDecision, correctionRetrievalQuery } = require('../server/services/chat-route-correction');
 const { decideAutomaticChatExecution } = require('../server/services/chat-auto-execution-handler');
-const { recordUserDecisionFeedback, serializeOutcome, listVerifiedDecisionSamples } = require('../server/services/decision-observability');
+const { recordUserDecisionFeedback, serializeOutcome } = require('../server/services/decision-observability');
 
 const user = { id: 9 };
 const base = { modelContent: '我只是问一下，不需要执行', user, userId: 9, sessionId: 'owned-session', userMessageId: 12,
@@ -135,9 +135,6 @@ test('自然纠正仍校验用户、会话和动作候选；用户来源不能�
     const denied = await recordUserDecisionFeedback({ ...feedback, userId: 8 }, { persist: false, queryOne: async () => row, query: async () => { throw Error('越权请求不得读取证据'); } });
     assert.equal(denied, null);
     assert.equal(serializeOutcome({ decisionId: 'd', source: 'user', eventType: 'verification', verifiedActionId: 'skip' }).isVerified, false);
-    let sql = '';
-    await listVerifiedDecisionSamples({}, { query: async statement => { sql = statement; return []; } });
-    assert.match(sql, /o.source IN \('admin', 'system'\)/);
 });
 
 test('续接纠正采用语义决策并记录原任务关联，不额外创建运行', async () => {
@@ -154,28 +151,7 @@ test('续接纠正采用语义决策并记录原任务关联，不额外创建�
     assert.equal(captured.correction.action, 'continue_run');
 });
 
-test('任务执行学习策略必须通过覆盖五种动作的独立冻结评测，缺失时仅影子运行', async () => {
-    const { hasApprovedFrozenEvaluation } = require('../server/services/decision-model-registry');
-    const digest = 'sha256:' + 'f'.repeat(64);
-    const artifact = { evaluation_report: { frozenEvaluation: { version: 'v3', sourceDigest: digest, caseCount: 27 } } };
-    const governance = { total: 27, verified: 27, pending: 0, sourceDigest: digest, executionActions: ['direct_answer', 'plan_only', 'agent_run', 'continue_run', 'clarify'] };
-    assert.equal(await hasApprovedFrozenEvaluation(artifact, { requiredScenario: 'chat.execution', getDecisionEvaluationSetGovernance: async () => governance }), true);
-    assert.equal(await hasApprovedFrozenEvaluation(artifact, { requiredScenario: 'chat.execution', getDecisionEvaluationSetGovernance: async () => ({ ...governance, executionActions: [] }) }), false);
-    const { resolveBusinessDecision } = require('../server/services/decision-runtime');
-    const outcome = await resolveBusinessDecision({ scenario: 'chat.execution', userId: 9, sessionId: 's', fallbackActionId: 'direct_answer',
-        actionScores: { direct_answer: 1 }, candidates: [{ id: 'direct_answer', allowed: true }, { id: 'agent_run', allowed: true }] }, {
-        getDecisionRuntimeConfig: () => ({ mode: 'active', version: 'v', rolloutPercent: 100, useActivePolicyArtifact: true, artifactTimeoutMs: 1000 }),
-        getActiveDecisionPolicyArtifact: async () => ({ id: 'old-artifact', policyConfig: { version: 'old-v2' } }),
-        hasApprovedFrozenEvaluation: async () => false, recordDecision() {}
-    });
-    assert.equal(outcome.policy.mode, 'shadow');
-    assert.equal(outcome.policy.policyArtifactStatus, 'execution_evaluation_required');
-    const source = require('../docs/decision-evaluation-set.v3.json');
-    assert.equal(source.cases.filter(item => item.scenario === 'chat.execution').length, 12);
-    assert.ok(source.cases.every(item => item.reviewStatus === 'pending_human_review' && !item.expectedActionId));
-});
-
-test('PostgreSQL 保存自然纠正幂等证据，常规归档与异常复核分流，采纳前没有训练标签', async () => {
+test('PostgreSQL 保存自然纠正幂等证据，常规归档与异常复核分流，人工采纳单独留下核验记录', async () => {
     const { query, queryOne, execute } = require('../server/db/client');
     const { recordDecision, flushPendingDecisionObservability, reviewUserDecisionFeedback } = require('../server/services/decision-observability');
     const owner = await queryOne('SELECT id FROM users ORDER BY id LIMIT 1');
@@ -202,12 +178,10 @@ test('PostgreSQL 保存自然纠正幂等证据，常规归档与异常复核分
     assert.equal(rows.filter(item => item.event_type === 'feedback').length, 2);
     assert.equal(rows.filter(item => item.reason_code === 'natural_user_correction').length, 3);
     assert.ok(rows.every(item => !item.is_verified));
-    const trainedBefore = await listVerifiedDecisionSamples({ scenario: 'chat.execution' });
-    assert.ok(!trainedBefore.some(item => item.decision_id === executionId));
     const reviewed = await reviewUserDecisionFeedback({ feedbackId: incident.id, reviewerId: owner.id, reviewStatus: 'accepted', reviewNote: '隔离工程回归中的独立复核操作' });
     assert.equal(reviewed.verification.source, 'admin');
     assert.equal(reviewed.verification.isVerified, true);
     assert.equal(await reviewUserDecisionFeedback({ feedbackId: incident.id, reviewerId: owner.id, reviewStatus: 'accepted' }), null);
-    const trainedAfter = await listVerifiedDecisionSamples({ scenario: 'chat.execution' });
-    assert.ok(trainedAfter.some(item => item.decision_id === executionId && item.verification_source === 'admin'));
+    const verified = await query('SELECT source, is_verified FROM decision_outcomes WHERE decision_id = ? AND event_type = ?', [executionId, 'verification']);
+    assert.deepEqual(verified.map(row => ({ source: row.source, isVerified: row.is_verified })), [{ source: 'admin', isVerified: true }]);
 });

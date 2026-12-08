@@ -2,8 +2,6 @@
 (function installMonitorDashboard() {
     const api = window.Pivot;
     const unknown = '暂无数据';
-    const failureStages = { history: '读取历史', tasks: '读取任务', correctionTasks: '读取待调整任务', semantic: '语义判断', model: '模型调用', model_queue: '模型排队',
-        model_provider: '上游响应', quota: '额度接纳', usage: '记账', learning: '经验读取', routing_model: '选择路由模型', tenant: '读取组织范围', total: '路由总时限' };
     const number = value => value == null || !Number.isFinite(Number(value)) ? unknown : formatMetricNumber(value);
     const ms = value => value == null || !Number.isFinite(Number(value)) ? unknown : `${formatMetricNumber(value, 1)} ms`;
     const rows = items => items.map(([label, value, warning = false]) => `<div class="monitor-row${warning ? ' is-warning' : ''}"><span>${escapeHtml(label)}</span><strong>${escapeHtml(String(value))}</strong></div>`).join('');
@@ -61,24 +59,16 @@
             duration: sum.duration + Number(row.total_route_duration_ms || 0),
             knowledge: sum.knowledge + Number(row.total_rag_candidates || 0), tools: sum.tools + Number(row.total_tool_candidates || 0)
         }), { requests: 0, errors: 0, duration: 0, knowledge: 0, tools: 0 });
-        const decisions = (Array.isArray(data.decisionRouting?.providers) ? data.decisionRouting.providers : []).reduce((sum, row) => ({
-            calls: sum.calls + Number(row.calls || 0), errors: sum.errors + Number(row.errors || 0),
-            p95: Math.max(sum.p95, Number(row.p95_duration_ms || 0))
-        }), { calls: 0, errors: 0, p95: 0 });
         const available = !routingData.unavailable;
         set('monitor-routing-quality', rows([
             ['智能路由请求', available ? number(routing.requests) : unknown],
             ['路由错误', available ? number(routing.errors) : unknown, routing.errors > 0],
             ['路由平均耗时', available && routing.requests ? ms(routing.duration / routing.requests) : unknown],
-            ['平均候选（知识 / 工具）', available && routing.requests ? `${formatMetricNumber(routing.knowledge / routing.requests, 1)} / ${formatMetricNumber(routing.tools / routing.requests, 1)}` : unknown],
-            ['决策服务调用 / 错误', data.decisionRouting?.unavailable ? unknown : `${number(decisions.calls)} / ${number(decisions.errors)}`, decisions.errors > 0],
-            ['决策服务最高 P95', !data.decisionRouting?.unavailable && decisions.calls ? ms(decisions.p95) : unknown]
-        ]) + (decisions.errors > 0 ? '<button type="button" class="btn-secondary" data-monitor-failure-kind="provider">查看24小时决策错误明细</button>' : ''));
+            ['平均候选（知识 / 工具）', available && routing.requests ? `${formatMetricNumber(routing.knowledge / routing.requests, 1)} / ${formatMetricNumber(routing.tools / routing.requests, 1)}` : unknown]
+        ]));
     }
     let executionController = null;
-    let decisionController = null;
     let detailsController = null;
-    let detailKind = 'delivery';
     let detailOffset = 0;
     function closeFailureDetailsModal() {
         detailsController?.abort();
@@ -92,64 +82,13 @@
     }
     function cancelQualityLoad() {
         executionController?.abort(); executionController = null;
-        decisionController?.abort(); decisionController = null;
         detailsController?.abort(); detailsController = null;
         closeFailureDetailsModal();
     }
-    function failureReasonLabel(code) {
-        const labels = {
-            delivery_not_verified: '任务交付未通过核验',
-            unspecified: '未记录具体原因'
-        };
-        return Object.hasOwn(labels, code) ? labels[code] : '其他未识别原因';
-    }
-    async function loadDecisionFailures() {
-        decisionController?.abort();
-        const controller = new AbortController();
-        decisionController = controller;
-        const element = document.getElementById('monitor-decision-failures');
-        if (!element) { decisionController = null; return; }
-        const openBtn = document.getElementById('btn-monitor-open-failure-modal');
-        if (openBtn) openBtn.classList?.add?.('hidden');
-        set('monitor-decision-failures', '<tr><td colspan="3" class="text-center">正在加载失败原因…</td></tr>');
-        try {
-            const response = await apiFetch(`${API_BASE}/stats/observability/decision-maintenance?lookbackDays=30`, { signal: controller.signal, timeoutMs: 30000 });
-            if (!response.ok) throw new Error('失败原因暂时不可用');
-            const body = await response.json();
-            if (controller.signal.aborted) return;
-            if (body.unavailable || !Array.isArray(body.errorBreakdown)) throw new Error('失败原因暂时不可用');
-            const counts = new Map();
-            for (const item of body.errorBreakdown) {
-                if (item.scenario !== 'chat.execution' || item.eventType !== 'execution' || item.status !== 'failure') continue;
-                const code = String(item.reasonCode || 'unspecified');
-                counts.set(code, (counts.get(code) || 0) + (Number(item.count) || 0));
-            }
-            const sorted = [...counts].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
-            const emptyMessage = body.errorBreakdown.length >= 500
-                ? '返回的结果中没有对话任务执行失败；由于结果达到上限，可能存在未显示的记录。'
-                : '最近 30 天没有记录对话任务执行失败。';
-            const content = sorted.length
-                ? sorted.map(([code, count], index) => `<tr><td class="text-center">${index + 1}</td><td title="${escapeHtml(code)}">${escapeHtml(failureReasonLabel(code))}</td><td class="text-center">${escapeHtml(number(count))} 条</td></tr>`).join('')
-                : `<tr><td colspan="3" class="text-center">${escapeHtml(emptyMessage)}</td></tr>`;
-            set('monitor-decision-failures', content);
-            if (openBtn) {
-                const show = Boolean(body.detailsAvailable && sorted.length);
-                if (show) openBtn.classList?.remove?.('hidden');
-                else openBtn.classList?.add?.('hidden');
-            }
-        } catch (error) {
-            if (!controller.signal.aborted) set('monitor-decision-failures', '<tr><td colspan="3" class="text-center">失败原因暂时不可用，请点击“刷新指标”重试。</td></tr>');
-            if (openBtn) openBtn.classList?.add?.('hidden');
-        } finally {
-            if (decisionController === controller) decisionController = null;
-            api.legacy.scheduleSettingsWorkspaceScale?.();
-        }
-    }
-    async function loadFailureDetails(kind = 'delivery', offset = 0) {
+    async function loadFailureDetails(offset = 0) {
         detailsController?.abort();
         const controller = new AbortController();
         detailsController = controller;
-        detailKind = kind === 'provider' ? 'provider' : 'delivery';
         detailOffset = Math.max(0, Number(offset) || 0);
 
         const modal = document.getElementById('monitor-failure-modal');
@@ -165,14 +104,13 @@
         if (!target) return;
         target.classList?.remove?.('hidden');
 
-        const provider = detailKind === 'provider';
-        const titleText = provider ? '决策组件错误明细 · 最近24小时' : '任务核验失败明细 · 最近30天';
-        const descText = provider ? '调用与错误按组件调用记录计数，单次对话可能产生多个组件记录，不等于失败任务数。时间为决策记录时间（北京时间）。' : '按失败事件统计，重试可能产生多条记录。任务发起时间为任务创建时间，失败记录时间为任务结果登记失败事件的时间，均为北京时间。新事件保留失败快照，历史事件尽量读取已有报告，未保存的细节不能还原。';
+        const titleText = '任务核验失败明细 · 最近 30 天';
+        const descText = '按失败事件统计，重试可能产生多条记录。任务发起时间和失败记录时间均为北京时间。';
 
         set('monitor-failure-details', `<div class="rag-detail-header monitor-failure-modal-header"><div class="monitor-failure-modal-title-wrap"><h3 id="monitor-failure-title">${escapeHtml(titleText)}</h3><p class="model-modal-desc">${escapeHtml(descText)}</p></div><button type="button" class="btn-danger-outline monitor-failure-close-btn" data-monitor-failure-close aria-label="关闭明细弹窗">关闭</button></div><div class="monitor-failure-modal-body"><p class="monitor-empty">正在读取失败明细…</p></div><div class="monitor-failure-modal-footer"></div>`);
 
         try {
-            const response = await apiFetch(`${API_BASE}/stats/observability/decision-failures?kind=${detailKind}&limit=20&offset=${detailOffset}`, { signal: controller.signal, timeoutMs: 30000 });
+            const response = await apiFetch(`${API_BASE}/stats/observability/decision-failures?kind=delivery&limit=20&offset=${detailOffset}`, { signal: controller.signal, timeoutMs: 30000 });
             if (!response.ok) throw new Error('明细读取失败');
             const body = await response.json();
             if (controller.signal.aborted) return;
@@ -185,17 +123,13 @@
             const content = body.items.map((item, index) => {
                 const username = item.nickname && item.nickname !== item.username ? item.nickname + (item.username ? `（${item.username}）` : '') : item.username;
                 const initiator = username || (item.userId ? `用户 ${item.userId}` : '未关联用户');
-                const refs = provider ? `${item.providerId || '未知组件'} / ${item.providerVersion || '未记录版本'} · ${item.decisionId || ''}` : `任务 ${item.runId || '未关联'} · 决策 ${item.decisionId || ''}`;
-                const details = provider ? [item.reasonCode || '', ms(item.durationMs), failureStages[item.failureStage],
-                    Number.isFinite(item.timing?.historyMs) ? `历史读取 ${ms(item.timing.historyMs)}` : '',
-                    Number.isFinite(item.timing?.tasksMs) ? `任务读取 ${ms(item.timing.tasksMs)}` : '',
-                    Number.isFinite(item.timing?.queueMs) ? `模型排队 ${ms(item.timing.queueMs)}` : '',
-                    Number.isFinite(item.timing?.providerMs) ? `上游 ${ms(item.timing.providerMs)}` : ''].filter(Boolean).join(' · ')
-                    : [...(item.missing || []), ...(item.ruleFailures || []).map(rule => rule.label + (rule.detail ? `：${rule.detail}` : '')), item.executionReason || ''].filter(Boolean).join('；') || '未记录缺失项';
-                const source = !provider && item.detailSource === 'current_report' ? '（历史事件无快照，以下来自当前核验报告）' : '';
+                const refs = `任务 ${item.runId || '未关联'} · 决策 ${item.decisionId || ''}`;
+                const details = [...(item.missing || []), ...(item.ruleFailures || []).map(rule => rule.label + (rule.detail ? `：${rule.detail}` : '')),
+                    item.executionReason || ''].filter(Boolean).join('；') || '未记录缺失项';
+                const source = item.detailSource === 'current_report' ? '（历史事件无快照，以下来自当前核验报告）' : '';
                 const reasonCode = escapeHtml(item.reasonCode || '未记录代码');
                 const serial = detailOffset + index + 1;
-                return `<tr><td class="text-center col-index">${serial}</td><td>${escapeHtml(time(item.occurredAt))}</td><td>${escapeHtml(initiator)}</td>${provider ? '' : `<td>${escapeHtml(time(item.runCreatedAt))}</td>`}<td>${escapeHtml(refs)}</td><td title="${reasonCode}">${escapeHtml((item.label || '未记录具体原因') + source)}</td><td>${escapeHtml(details)}</td></tr>`;
+                return `<tr><td class="text-center col-index">${serial}</td><td>${escapeHtml(time(item.occurredAt))}</td><td>${escapeHtml(initiator)}</td><td>${escapeHtml(time(item.runCreatedAt))}</td><td>${escapeHtml(refs)}</td><td title="${reasonCode}">${escapeHtml((item.label || '未记录具体原因') + source)}</td><td>${escapeHtml(details)}</td></tr>`;
             }).join('');
 
             const total = Math.max(Number(body.total) || 0, 0);
@@ -212,7 +146,7 @@
                 createBtn('末页', totalPages, page >= totalPages)
             ].join('');
 
-            set('monitor-failure-details', `<div class="rag-detail-header monitor-failure-modal-header"><div class="monitor-failure-modal-title-wrap"><h3 id="monitor-failure-title">${escapeHtml(titleText)}</h3><p class="model-modal-desc">${escapeHtml(descText)} 共 ${escapeHtml(number(body.total))} 条。</p></div><button type="button" class="btn-danger-outline monitor-failure-close-btn" data-monitor-failure-close aria-label="关闭明细弹窗">关闭</button></div><div class="monitor-failure-modal-body"><div class="table-container monitor-failure-table-wrap"><table class="data-table compact-table monitor-decision-details-table${provider ? '' : ' monitor-decision-details-table--delivery'}" aria-label="${escapeHtml(titleText)}"><colgroup><col class="col-index"><col class="col-time"><col class="col-user">${provider ? '' : '<col class="col-time">'}<col class="col-reference"><col class="col-reason"><col></colgroup><thead><tr><th scope="col" class="text-center col-index">序号</th><th scope="col">${provider ? '决策记录时间' : '失败记录时间'}</th><th scope="col">发起用户</th>${provider ? '' : '<th scope="col">任务发起时间</th>'}<th scope="col">关联记录</th><th scope="col">具体原因</th><th scope="col">${provider ? '错误代码与耗时' : '缺失项与规则'}</th></tr></thead><tbody>${content || `<tr><td colspan="${provider ? 6 : 7}" class="text-center">所选时间范围内没有对应记录。</td></tr>`}</tbody></table></div></div><div class="monitor-failure-modal-footer"><div id="monitor-failure-pagination" class="pagination workspace-pagination">${paginationHtml}</div></div>`);
+            set('monitor-failure-details', `<div class="rag-detail-header monitor-failure-modal-header"><div class="monitor-failure-modal-title-wrap"><h3 id="monitor-failure-title">${escapeHtml(titleText)}</h3><p class="model-modal-desc">${escapeHtml(descText)} 共 ${escapeHtml(number(body.total))} 条。</p></div><button type="button" class="btn-danger-outline monitor-failure-close-btn" data-monitor-failure-close aria-label="关闭明细弹窗">关闭</button></div><div class="monitor-failure-modal-body"><div class="table-container monitor-failure-table-wrap"><table class="data-table compact-table monitor-decision-details-table monitor-decision-details-table--delivery" aria-label="${escapeHtml(titleText)}"><colgroup><col class="col-index"><col class="col-time"><col class="col-user"><col class="col-time"><col class="col-reference"><col class="col-reason"><col></colgroup><thead><tr><th scope="col" class="text-center col-index">序号</th><th scope="col">失败记录时间</th><th scope="col">发起用户</th><th scope="col">任务发起时间</th><th scope="col">关联记录</th><th scope="col">具体原因</th><th scope="col">缺失项与规则</th></tr></thead><tbody>${content || `<tr><td colspan="7" class="text-center">所选时间范围内没有对应记录。</td></tr>`}</tbody></table></div></div><div class="monitor-failure-modal-footer"><div id="monitor-failure-pagination" class="pagination workspace-pagination">${paginationHtml}</div></div>`);
 
             const pagerEl = document.getElementById('monitor-failure-pagination');
             const renderFn = typeof window !== 'undefined' && (window.Pivot?.legacy?.renderWorkspacePagination || window.Pivot?.moduleApi?.('chat.ui', {})?.renderWorkspacePagination);
@@ -222,7 +156,7 @@
                     limit,
                     page,
                     alwaysShow: true,
-                    onPageChange: targetPage => void loadFailureDetails(detailKind, (targetPage - 1) * limit)
+                    onPageChange: targetPage => void loadFailureDetails((targetPage - 1) * limit)
                 });
             }
 
@@ -242,15 +176,15 @@
             closeFailureDetailsModal();
             return;
         }
-        const choice = event.target?.closest?.('[data-monitor-failure-kind]');
+        const choice = event.target?.closest?.('#btn-monitor-open-failure-modal');
         // 通用分页由组件回调处理；这里只代理弹窗内的备用分页，避免跨页误触和重复请求。
         const page = event.target?.closest?.('#monitor-failure-modal [data-monitor-failure-page]');
         if (choice) {
-            void loadFailureDetails(choice.dataset.monitorFailureKind);
+            void loadFailureDetails();
         } else if (page && !page.disabled) {
             const targetPage = Number(page.dataset.monitorFailurePage);
             if (Number.isFinite(targetPage)) {
-                void loadFailureDetails(detailKind, (targetPage - 1) * 20);
+                void loadFailureDetails((targetPage - 1) * 20);
             }
         }
     });
@@ -290,5 +224,5 @@
             api.legacy.scheduleSettingsWorkspaceScale?.();
         }
     }
-    api.exposeModule('settings.monitorDashboard', { render, loadQuality, loadDecisionFailures, loadFailureDetails, closeFailureDetailsModal, cancelQualityLoad });
+    api.exposeModule('settings.monitorDashboard', { render, loadQuality, loadFailureDetails, closeFailureDetailsModal, cancelQualityLoad });
 }());

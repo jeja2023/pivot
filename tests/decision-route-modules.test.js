@@ -14,17 +14,13 @@ function createRouterRecorder() {
     };
 }
 
-test('智能决策管理路由完整注册审核、观测、模型和回滚端点', () => {
+test('学习管理端点在认证和管理权限校验后返回 410，在线诊断与纠偏接口保留', () => {
     const router = createRouterRecorder();
     const noop = async () => ({});
     registerDecisionObservabilityRoutes(router, {
         authMiddleware: (_req, _res, next) => next(), adminMiddleware: (_req, _res, next) => next(), logAction() {},
         getDecisionOperationalMetrics: noop, recordVerifiedDecisionOutcome: noop, listUserDecisionFeedback: noop, reviewUserDecisionFeedback: noop,
-        buildVerifiedDecisionDatasetFromStore: noop, evaluateDecisionSamples: () => ({}),
-        activateDecisionModelArtifact: noop, listDecisionModelArtifacts: noop, rollbackDecisionModelArtifact: noop,
-        listDecisionPreferences: noop, saveDecisionPreference: noop, registerDecisionPolicyArtifact: noop,
-        getDecisionDeploymentReadiness: noop, getDecisionMaintenanceReport: noop,
-        importFrozenDecisionEvaluationSet: noop, listDecisionEvaluationCases: noop, reviewDecisionEvaluationCase: noop
+        listDecisionPreferences: noop, saveDecisionPreference: noop
     });
     const endpoints = new Set(router.routes.map(route => route.method + ' ' + route.path));
     assert.equal(endpoints.has('post /observability/decision-evaluation-sets/import'), true);
@@ -37,6 +33,13 @@ test('智能决策管理路由完整注册审核、观测、模型和回滚端�
     assert.equal(endpoints.has('post /observability/decision-feedback/:id/review'), true);
     assert.equal(endpoints.has('post /observability/decision-models/:id/activate'), true);
     assert.equal(endpoints.has('post /observability/decision-models/:id/rollback'), true);
+    for (const route of router.routes.filter(route => /decision-(?:evaluation|models|policy-artifacts|readiness|maintenance|learning)/.test(route.path))) {
+        assert.equal(route.handlers.length, 3);
+        const response = { statusCode: 0, status(code) { this.statusCode = code; return this; }, json(body) { this.body = body; } };
+        route.handlers[2]({}, response);
+        assert.equal(response.statusCode, 410, route.path);
+        assert.equal(response.body.code, 'DECISION_LEARNING_RETIRED');
+    }
 });
 
 test('Agent 路由模块保留受控工具目录与工作流推荐端点', () => {

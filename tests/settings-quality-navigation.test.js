@@ -36,25 +36,26 @@ function fixture({ admin = true, storageDisabled = false } = {}) {
         loadMonitorSummary: async () => loads.push('overview'), loadModels: async () => loads.push('configuration'),
         switchTab: (tab, options) => loads.push({ tab, options }) };
     modules['decision.feedbackReview'] = { loadRouteFeedbackReviewQueue: async () => loads.push('quality') };
-    modules['decision.goldReview'] = { loadDecisionGoldReviewQueue: async () => loads.push('evaluation') };
     vm.runInNewContext(source, { document, isAdminUser: () => admin,
         sessionStorage: { getItem: key => { if (storageDisabled) throw Error('禁用存储'); return storage.get(key); }, setItem: (key, value) => { if (storageDisabled) throw Error('禁用存储'); storage.set(key, value); } },
         window: { Pivot: { legacy, moduleApi: name => modules[name], exposeModule: (name, value) => { modules[name] = value; } } } });
     return { api: modules['settings.quality'], modules, buttons, panels, content, monitor, loads, storage, listeners, cancelled };
 }
 
-test('旧路由入口和已保存金标页签迁移到正确分区', () => {
+test('旧审核入口迁移到对话诊断，模型页恢复模型配置', () => {
     const env = fixture();
     assert.equal(env.api.resolveTab('route-feedback'), 'monitor');
     env.api.prepare('monitor');
     assert.equal(env.api.getSection('monitor'), 'quality');
     env.storage.set('pivot_settings_decision_review_subtab', 'gold');
-    assert.equal(env.api.resolveTab('decision-review'), 'evaluation-review');
-    assert.equal(env.api.resolveTab('decision-gold-review'), 'evaluation-review');
+    assert.equal(env.api.resolveTab('decision-review'), 'monitor');
+    assert.equal(env.api.resolveTab('decision-gold-review'), 'monitor');
+    assert.equal(env.api.resolveTab('evaluation-review'), 'monitor');
     env.storage.set('pivot_settings_models_section', 'evaluation');
-    assert.equal(env.api.resolveTab('models'), 'evaluation-review');
+    assert.equal(env.api.resolveTab('models'), 'models');
+    assert.equal(env.storage.get('pivot_settings_models_section'), 'configuration');
     assert.equal(env.api.resolveTab('models'), 'models', '旧模型子页签状态只迁移一次');
-    assert.equal(env.api.resolveTab('models', 'evaluation'), 'evaluation-review');
+    assert.equal(env.api.resolveTab('models', 'evaluation'), 'models');
 });
 
 test('对话质量停止自动刷新，并加载路由指标与审核队列', async () => {
@@ -66,11 +67,11 @@ test('对话质量停止自动刷新，并加载路由指标与审核队列', as
     await env.api.load('monitor');
     assert.deepEqual(env.loads, ['quality','overview']);
     await env.api.load('evaluation-review');
-    assert.deepEqual(env.loads, ['quality','overview','evaluation']);
+    assert.deepEqual(env.loads, ['quality','overview']);
     env.api.prepare('monitor', 'overview');
     await env.api.load('monitor');
     assert.equal(env.content.classList.contains('is-monitor-tab-active'), false);
-    assert.deepEqual(env.loads, ['quality','overview','evaluation','overview']);
+    assert.deepEqual(env.loads, ['quality','overview','overview']);
 });
 
 test('普通用户不能通过保存状态或直接方法进入管理员评测', async () => {

@@ -209,7 +209,6 @@ function setModelTriggerFallbackText(text) {
     if (nameEl) {
         nameEl.textContent = text;
     }
-    window.Pivot.legacy.syncChatVideoFilePickers?.(false);
     syncThinkingEffortForModel(null);
 }
 
@@ -326,7 +325,6 @@ function selectDropdownModel(id, shouldClose = true) {
 
     // 更新上传按钮状态
     const hasVideo = Number(model.supports_video || 0) === 1;
-    window.Pivot.legacy.syncChatVideoFilePickers?.(hasVideo);
     const uploadBtn = document.getElementById('chat-tools-menu-btn');
     if (uploadBtn) {
         uploadBtn.disabled = false;

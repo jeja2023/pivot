@@ -101,7 +101,7 @@ async function decideWithinIntentBudget({
     const history = (await deps.budget.run('history', () => sessionsRepository.listMessages(sessionId, userId))).filter(item => Number(item.id) !== Number(userMessageId));
     requestScope = resolveChatRequestScope(modelContent, { ...(suppliedScope || {}), providedSources, routeOverrides, history });
     if (requestScope.directSourceAnswer) return (deps.resolveChatIntent || resolveChatIntent)({ prompt: intentPrompt, history, providedSources, requestScope,
-        user, modelCfg, sessionId, userMessageId, signal });
+        sourceLength: modelContent.length, user, modelCfg, sessionId, userMessageId, signal });
     const [tasks, memories, availability] = await Promise.all([
         deps.budget.run('tasks', () => (deps.getConversationTasks || getConversationTasks)(sessionId, userId)),
         deps.budget.run('memories', stageSignal => (deps.retrieveLongTermMemories || retrieveLongTermMemories)(userId, intentPrompt.slice(0, maxGoalLength), { user, sessionId, projectId, limit: 4, signal: stageSignal }),

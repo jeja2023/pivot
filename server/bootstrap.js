@@ -24,8 +24,7 @@ const { createWorkflowReleaseBreakerRunner } = require('./services/agent-workflo
 const { startRuntimeDiagnostics } = require('./services/runtime-diagnostics');
 const { startLongTermMemoryMaintenanceRunner } = require('./services/long-term-memory');
 const { createMemoryOutcomeMetricsRunner } = require('./services/long-term-memory/memory-outcome-metrics');
-const { startDecisionLearningMaintenanceRunner } = require('./services/decision-maintenance');
-const { createDecisionArtifactBreakerRunner } = require('./services/decision-artifact-breaker');
+const { startDecisionRetentionRunner } = require('./services/decision-maintenance');
 const { startAnalysisRefreshRunner, startAsyncQueryRunner } = require('./services/data-analysis');
 const { startRegulationImportWorker, startRegulationIndexRecoveryRunner } = require('./services/regulations');
 
@@ -153,8 +152,7 @@ function startBackgroundServices({
         startWorkflowReleaseBreakerRunner: () => startManagedRunner(() => createWorkflowReleaseBreakerRunner()),
         startLongTermMemoryMaintenanceRunner,
         startMemoryOutcomeMetricsRunner: () => startManagedRunner(() => createMemoryOutcomeMetricsRunner({ logger })),
-        startDecisionLearningMaintenanceRunner,
-        startDecisionArtifactBreakerRunner: () => startManagedRunner(() => createDecisionArtifactBreakerRunner()),
+        startDecisionRetentionRunner,
         startAnalysisRefreshRunner,
         startAsyncQueryRunner,
         startLegacyStreamingRunner: () => require('./services/agent-runtime/streaming-service').startHeartbeat(),
@@ -235,8 +233,7 @@ function startBackgroundServices({
         if (typeof dependencies.startMemoryOutcomeMetricsRunner === 'function') {
             startManaged(dependencies.startMemoryOutcomeMetricsRunner, '长期记忆效用周期指标刷新失败');
         }
-        startManaged(dependencies.startDecisionLearningMaintenanceRunner, '智能决策学习维护巡检器启动失败');
-        startManaged(dependencies.startDecisionArtifactBreakerRunner, '智能决策模型制品熔断巡检器启动失败');
+        startManaged(dependencies.startDecisionRetentionRunner, '决策记录维护服务启动失败');
         startManaged(dependencies.startAnalysisRefreshRunner, '数据分析刷新与告警调度器启动失败');
         startManaged(dependencies.startAsyncQueryRunner, '数据分析异步查询 Worker 启动失败');
     });

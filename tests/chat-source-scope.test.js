@@ -89,12 +89,24 @@ test('短附件分析直接进入回答，不依赖意图模型、工具目录�
     assert.equal(result.capabilityDecisionUnavailable, undefined);
     const followUp = await decideAutomaticChatExecution({ user, userId: user.id, agentExecutionAllowed: true, autoExecutionEnabled: true, modelContent: '继续分析刚才的附件，不检索知识库', sessionId: 'scope',
         sessionsRepository: { listMessages: async () => [{ id: 1, role: 'user', content: attachment('分析附件') }] } }, {
+        getConversationTasks: async () => [],
         getChatCapabilityAvailability: async () => { throw new Error('附件追问不应加载工具目录'); },
         resolveChatIntent: input => resolveChatIntent(input, { callModelJson: async () => { throw new Error('附件追问不应调用意图模型'); } })
     });
     assert.equal(followUp.action, 'direct_answer');
     assert.equal(followUp.modelCalls, 0);
     assert.equal(followUp.requestScope.excludeWeb, true);
+});
+
+test('附件追问按历史正文和本轮请求合计判断是否可短路直答', () => {
+    const prompt = '继续分析刚才的附件，不检索知识库';
+    const scope = resolveChatRequestScope(prompt, {
+        history: [{ role: 'user', content: attachment('分析附件', '完整正文'.repeat(3100)) }],
+        sourceLength: prompt.length
+    });
+    assert.equal(scope.directSourceAnswer, false);
+    assert.equal(scope.excludeKnowledge, true);
+    assert.equal(scope.excludeWeb, true);
 });
 
 test('文档和资料字样不构成知识库证据要求，真实内部制度请求保留检索需求', () => {

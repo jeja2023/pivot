@@ -64,6 +64,20 @@ async function listDecisionPreferences({ scope = 'user', userId = null, tenantId
     return await (deps.query || query)(LIST_PREFERENCES_SQL, [key]);
 }
 
+async function getDecisionPreferenceWithinBudget(scope, timeoutMs, lookup = getDecisionPreference) {
+    let timeout;
+    try {
+        return await Promise.race([
+            Promise.resolve().then(() => lookup(scope)),
+            new Promise(resolve => { timeout = setTimeout(resolve, timeoutMs, null); })
+        ]);
+    } catch (_) {
+        return null;
+    } finally {
+        clearTimeout(timeout);
+    }
+}
+
 async function saveDecisionPreference({ scope = 'user', userId = null, tenantId = null, scenario = '', actionId = '', enabled = true, actorId = null } = {}, deps = {}) {
     const safeScope = normalizeScope(scope);
     const safeUserId = normalizePositiveId(userId);
@@ -82,6 +96,7 @@ async function saveDecisionPreference({ scope = 'user', userId = null, tenantId 
 
 module.exports = {
     getDecisionPreference,
+    getDecisionPreferenceWithinBudget,
     listDecisionPreferences,
     saveDecisionPreference
 };

@@ -12,7 +12,6 @@ const { createKnowledgeGraphMaintenanceRunner } = require('../server/services/kn
 const { createKnowledgeWikiCompileWorker } = require('../server/services/knowledge-wiki');
 const { createSkillReleaseBreakerRunner } = require('../server/services/agent-skill-breaker');
 const { createWorkflowReleaseBreakerRunner } = require('../server/services/agent-workflow-breaker');
-const { createDecisionArtifactBreakerRunner } = require('../server/services/decision-artifact-breaker');
 const { createMemoryOutcomeMetricsRunner } = require('../server/services/long-term-memory/memory-outcome-metrics');
 
 for (const [name, createRunner] of [['异步查询', startAsyncQueryRunner], ['数据刷新', startAnalysisRefreshRunner]]) {
@@ -75,7 +74,6 @@ for (const [name, makeRunner] of [
 for (const [name, makeRunner, method] of [
     ['技能熔断', block => createSkillReleaseBreakerRunner({ sweep: block }), 'tick'],
     ['工作流熔断', block => createWorkflowReleaseBreakerRunner({ read: block }), 'tick'],
-    ['决策模型熔断', block => createDecisionArtifactBreakerRunner({ enabled: true, query: block }), 'tick'],
     ['记忆效用指标', block => createMemoryOutcomeMetricsRunner({ deps: { query: block }, logger: { warn() {} } }), 'runOnce']
 ]) {
     test(`${name}巡检停止会等待在途工作并合并并发调用`, async () => {

@@ -12,7 +12,7 @@ const {
     detectStrongDataQueryIntent
 } = require('./chat-mcp-context');
 const { logger } = require('../logger');
-const { resolveBusinessDecision } = require('./decision-runtime');
+const { resolveRoutingDecision } = require('./decision-routing');
 const { buildDecisionActionCandidate } = require('./decision-action-catalog');
 const { getPrimaryTenantId } = require('./enterprise-access');
 const { getCapabilityDecision } = require('./chat-capability-decision');
@@ -376,7 +376,7 @@ function buildRouteSseEvent(plan = {}) {
 }
 
 function createSemanticRouter(deps = {}) {
-    const resolveDecision = deps.resolveBusinessDecision || resolveBusinessDecision;
+    const resolveDecision = deps.resolveBusinessDecision || resolveRoutingDecision;
 
     async function resolveRouteDecisions({ taskState, user, modelCfg = null, state, rag, tools, routeEnabled, hasExplicitRagRequest, overrides, evaluateRag = false, evaluateTools = false, env, signal }) {
         const ragFallback = rag.action === 'retrieve' ? 'retrieve' : 'skip';

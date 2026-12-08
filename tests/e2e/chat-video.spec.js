@@ -22,9 +22,41 @@ test('通过验证的模型可接收聊天 MP4，视频可在历史消息中播�
     const session = await (await page.request.post('/api/sessions', { headers, data: { title: '视频问答' } })).json();
     const secondSession = await (await page.request.post('/api/sessions', { headers, data: { title: '其他会话' } })).json();
 
+    // 模拟服务更新静态脚本后仍在使用启动时加载的旧模板。
+    await page.route('**/chat', async route => {
+        const response = await route.fetch();
+        await route.fulfill({ response, body: (await response.text()).replaceAll(',.mp4,video/mp4', '') });
+    }, { times: 1 });
     await page.goto('/chat', { waitUntil: 'domcontentloaded' });
     await expect(page.locator('#app')).toBeVisible();
-    await expect(page.locator('#file-input')).not.toHaveAttribute('accept', /\.mp4/);
+    await page.waitForFunction(id => window.Pivot?.legacy?._cachedModels?.some(item => String(item.id) === String(id)), model.id);
+    await page.evaluate(async ({ modelId, sessionId }) => {
+        await window.Pivot.legacy.selectSession(sessionId);
+        window.Pivot.legacy.selectDropdownModel(modelId);
+    }, { modelId: model.id, sessionId: session.id });
+    await expect(page.locator('#folder-input')).toHaveAttribute('accept', /\.mp4/);
+    await page.locator('#chat-tools-menu-btn').click();
+    const [chooser] = await Promise.all([
+        page.waitForEvent('filechooser'),
+        page.getByRole('menuitem', { name: '选择文件', exact: true }).click()
+    ]);
+    expect(await chooser.element().getAttribute('accept')).toContain('.mp4');
+    await chooser.setFiles([
+        { name: '录屏[样本].mp4', mimeType: 'video/mp4', buffer },
+        { name: '重复.mp4', mimeType: 'video/mp4', buffer }
+    ]);
+    await expect(page.locator('#attachment-preview')).toContainText('仅分析画面');
+    await expect(page.locator('#attachment-preview')).not.toContainText('重复.mp4');
+    await page.locator('#user-input').fill('这段录屏先后显示了什么？');
+    const uploadRequests = [];
+    page.on('request', request => {
+        if (new URL(request.url()).pathname === '/api/upload' && request.method() === 'POST') uploadRequests.push(request);
+    });
+    await page.locator('#send-btn').click();
+    await expect(page.locator('#toast-container')).toContainText('当前模型未启用视频输入，请切换到支持视频的模型或移除附件。');
+    await expect(page.locator('#attachment-preview')).toContainText('录屏[样本].mp4');
+    expect(uploadRequests).toHaveLength(0);
+
     await page.evaluate(() => window.Pivot.moduleApi('workspaces.navigation').openAdminPanel({ restore: false }));
     await page.locator('#tab-models').click();
     await page.locator(`#model-row-${model.id} [data-model-action="edit"]`).click();
@@ -33,21 +65,11 @@ test('通过验证的模型可接收聊天 MP4，视频可在历史消息中播�
     expect(await (await verification).json()).toMatchObject({ success: true, supports_video: 1, usage: { inputTokens: 5 } });
     await expect(page.locator('#modal-model-video-status')).toContainText('端点已通过视频验证');
     expect((await available()).supports_video).toBe(1);
-    await page.reload({ waitUntil: 'domcontentloaded' });
     await page.waitForFunction(id => window.Pivot?.legacy?._cachedModels?.some(item => String(item.id) === String(id) && item.supports_video === 1), model.id);
-    await page.evaluate(async ({ modelId, sessionId }) => {
-        await window.Pivot.legacy.selectSession(sessionId);
-        window.Pivot.legacy.selectDropdownModel(modelId);
-    }, { modelId: model.id, sessionId: session.id });
-    await expect(page.locator('#file-input')).toHaveAttribute('accept', /\.mp4/);
-    await page.locator('#file-input').setInputFiles([
-        { name: '录屏[样本].mp4', mimeType: 'video/mp4', buffer },
-        { name: '重复.mp4', mimeType: 'video/mp4', buffer }
-    ]);
-    await expect(page.locator('#attachment-preview')).toContainText('仅分析画面');
-    await expect(page.locator('#attachment-preview')).not.toContainText('重复.mp4');
+    await page.getByRole('button', { name: '取消', exact: true }).click();
+    await page.evaluate(() => window.Pivot.moduleApi('workspaces.navigation').showMainWorkspace('chat'));
+    await expect(page.locator('#attachment-preview')).toContainText('录屏[样本].mp4');
     const upload = page.waitForResponse(response => response.url().includes('/api/upload?') && response.request().method() === 'POST');
-    await page.locator('#user-input').fill('这段录屏先后显示了什么？');
     await page.locator('#send-btn').click();
     const uploaded = await (await upload).json();
     expect(uploaded.type).toBe('video/mp4');

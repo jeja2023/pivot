@@ -17,10 +17,10 @@ test('普通用户通过对话纠正，不再渲染路由建议表单或提交�
     assert.match(reviewQueueSource, /'chat.execution': '任务执行与续接'/);
 });
 
-test('异常复核并入系统监控的对话质量，不再设置独立侧边栏入口', () => {
+test('异常复核归入系统监控的对话诊断', () => {
     assert.doesNotMatch(settingsShell, /id="tab-decision-review"/);
     assert.doesNotMatch(settingsShell, /id="tab-route-feedback"/);
-    assert.match(monitorHtml, /data-quality-section="quality">对话质量<\/button>/);
+    assert.match(monitorHtml, /data-quality-section="quality">对话诊断<\/button>/);
     assert.match(monitorHtml, /partials\/settings\/route-feedback.html/);
     assert.match(reviewQueueSource, /decision-review-feedback-panel/);
 });

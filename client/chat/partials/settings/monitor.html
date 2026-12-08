@@ -8,7 +8,7 @@
             <div class="settings-subnav" role="tablist" aria-label="系统监控分区">
                 <button id="monitor-overview-tab" type="button" class="settings-subtab active" role="tab" aria-controls="monitor-overview-panel" aria-selected="true" tabindex="0" data-quality-tab="monitor" data-quality-section="overview">运行概览</button>
                 <button id="monitor-services-tab" type="button" class="settings-subtab" role="tab" aria-controls="monitor-services-panel" aria-selected="false" tabindex="-1" data-quality-tab="monitor" data-quality-section="services">服务与资源</button>
-                <button id="monitor-quality-tab" type="button" class="settings-subtab" role="tab" aria-controls="decision-review-feedback-panel" aria-selected="false" tabindex="-1" data-quality-tab="monitor" data-quality-section="quality">对话质量</button>
+                <button id="monitor-quality-tab" type="button" class="settings-subtab" role="tab" aria-controls="decision-review-feedback-panel" aria-selected="false" tabindex="-1" data-quality-tab="monitor" data-quality-section="quality">对话诊断</button>
             </div>
             <div class="monitor-head-meta">
                 <button class="btn-secondary btn-xs" type="button" data-automation-jump="quality" data-automation-return="monitor">自动化运行质量</button>
@@ -154,7 +154,7 @@
         <div class="monitor-panels">
             <div class="stat-card monitor-panel-card">
                 <div class="monitor-panel-head">
-                    <h4>自然对话与自动任务</h4>
+                    <h4>对话执行</h4>
                     <span class="monitor-badge-subtle">全局 30 天</span>
                 </div>
                 <p class="monitor-panel-description">全局 · 最近 30 天</p>
@@ -165,29 +165,20 @@
                     <h4>检索与工具路由</h4>
                     <span class="monitor-badge-subtle">全局 24 小时</span>
                 </div>
-                <p class="monitor-panel-description">全局 · 最近 24 小时；P95 为各决策服务中的最高值</p>
                 <div id="monitor-routing-quality" class="monitor-list"></div>
             </div>
         </div>
         <div class="stat-card monitor-panel-card">
             <div class="monitor-panel-head">
-                <h4>对话任务失败原因</h4>
+                <h4>历史对话任务核验</h4>
                 <div class="monitor-panel-head-actions">
-                    <button type="button" class="btn-secondary monitor-failure-open-btn hidden" id="btn-monitor-open-failure-modal" data-monitor-failure-kind="delivery">查看任务核验失败明细</button>
+                    <button type="button" class="btn-secondary monitor-failure-open-btn" id="btn-monitor-open-failure-modal">查看任务核验失败明细</button>
                     <span class="monitor-badge-subtle">全局 · 最近 30 天</span>
                 </div>
             </div>
-            <p class="monitor-panel-description">按执行失败发生时间统计；统计口径与决策学习巡检中的失败数可能不同。</p>
-            <div class="table-container">
-                <table class="data-table compact-table monitor-decision-failures-table" aria-label="对话任务失败原因">
-                    <colgroup><col class="col-index"><col><col class="col-count"></colgroup>
-                    <thead><tr><th scope="col" class="text-center">序号</th><th scope="col">失败原因</th><th scope="col" class="text-center">数量</th></tr></thead>
-                    <tbody id="monitor-decision-failures" aria-live="polite"><tr><td colspan="3" class="text-center">等待加载</td></tr></tbody>
-                </table>
-            </div>
-            <p class="monitor-panel-description">报告最多返回 500 组结果；超过上限时汇总可能不完整。</p>
+            <p class="monitor-panel-description">查阅由对话创建的任务的核验失败记录。工作流和计划任务的运行情况可在「自动化运行质量」查看。</p>
         </div>
-        <!-- 对话质量：任务核验与决策失败明细弹窗 -->
+        <!-- 历史任务核验失败明细 -->
         <div id="monitor-failure-modal" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-hidden="true" aria-labelledby="monitor-failure-title" style="z-index: 5200;">
             <div class="modal model-modal monitor-failure-modal" role="document">
                 <div id="monitor-failure-details" class="monitor-failure-details-panel" aria-live="polite"></div>
@@ -195,8 +186,8 @@
         </div>
         <div class="settings-page-head quality-feedback-head">
             <div>
-                <h4>对话质量异常处理</h4>
-                <p>集中处理执行范围、反复误判及证据冲突；常规纠正自动归档。复核不改变当前任务，不直接发布全局策略。</p>
+                <h4>对话纠偏复核</h4>
+                <p>复核执行范围、误路由和证据冲突，保存有据可查的处理记录。</p>
             </div>
         </div>
         <!-- @include partials/settings/route-feedback.html -->

@@ -2,7 +2,7 @@
 
 const { buildDecisionActionCandidate } = require('./decision-action-catalog');
 const { getPrimaryTenantId } = require('./enterprise-access');
-const { resolveBusinessDecision } = require('./decision-runtime');
+const { resolveRoutingDecision } = require('./decision-routing');
 const { buildStructuredTaskState } = require('./structured-task-state');
 const { listAgentWorkflows } = require('./agent-workflows');
 
@@ -23,9 +23,13 @@ function overlapScore(query = '', candidate = '') {
     return common / Math.max(1, Math.min(left.size, right.size));
 }
 
+function normalizeCandidateLimit(value) {
+    return Math.max(1, Math.min(Number.parseInt(value, 10) || 8, 24));
+}
+
 function publishedWorkflowCandidates(workflows = [], taskState = {}, maxCandidates = 8) {
     const query = [taskState.retrievalQuery, taskState.currentQuestion, taskState.goal].filter(Boolean).join(' ');
-    const max = Math.max(1, Math.min(Number.parseInt(maxCandidates, 10) || 8, 24));
+    const max = normalizeCandidateLimit(maxCandidates);
     return (Array.isArray(workflows) ? workflows : [])
         .filter(workflow => workflow?.is_published === true && Number.isSafeInteger(Number(workflow.id)))
         .map(workflow => {
@@ -52,7 +56,9 @@ async function recommendPublishedWorkflow({ user, prompt = '', taskState = null,
         ? taskState
         : buildStructuredTaskState({ prompt });
     const workflows = await (deps.listAgentWorkflows || listAgentWorkflows)(user, {});
-    const workflowCandidates = publishedWorkflowCandidates(workflows, structured, maxCandidates);
+    const limit = normalizeCandidateLimit(maxCandidates);
+    const ranked = publishedWorkflowCandidates(workflows, structured, Math.max(2, limit));
+    const workflowCandidates = ranked.slice(0, limit);
     const candidates = [
         buildDecisionActionCandidate('chat.next_step', 'direct_answer', { allowed: true }),
         buildDecisionActionCandidate('chat.next_step', 'clarify', { allowed: true }),
@@ -62,8 +68,10 @@ async function recommendPublishedWorkflow({ user, prompt = '', taskState = null,
     if (!tenantId) {
         try { tenantId = await (deps.getPrimaryTenantId || getPrimaryTenantId)(user.id); } catch (_) {}
     }
-    const actionScores = Object.fromEntries(candidates.map(candidate => [candidate.id, candidate.id === 'direct_answer' ? 0.7 : candidate.id === 'clarify' ? 0.2 : Math.min(0.65, 0.15 + candidate.score)]));
-    const decision = await (deps.resolveBusinessDecision || resolveBusinessDecision)({
+    const [best, next] = ranked;
+    const actionScores = { direct_answer: 0.7, clarify: 0.2 };
+    if (best && best.score >= 0.5 && best.score > (next?.score || 0)) actionScores[best.id] = 0.7 + 0.3 * best.score;
+    const decision = await (deps.resolveBusinessDecision || resolveRoutingDecision)({
         scenario: 'agent.workflow',
         taskState: structured,
         tenantId,
@@ -77,13 +85,13 @@ async function recommendPublishedWorkflow({ user, prompt = '', taskState = null,
         env,
         signal
     }, { user, ...deps });
-    const recommendationActionId = decision.policy?.mode === 'shadow'
+    const recommendationActionId = decision.policy?.mode === 'rules'
         ? decision.policy?.suggestedActionId || decision.selectedActionId
         : decision.selectedActionId;
     const selectedWorkflow = workflowCandidates.find(candidate => candidate.id === recommendationActionId) || null;
     return {
         decision,
-        executionActionId: decision.selectedActionId,
+        executionActionId: 'direct_answer',
         recommendationActionId,
         selectedWorkflow: selectedWorkflow ? { id: selectedWorkflow.workflowId, name: selectedWorkflow.workflowName } : null,
         candidates: workflowCandidates.map(({ score: _score, ...candidate }) => candidate),
@@ -91,7 +99,4 @@ async function recommendPublishedWorkflow({ user, prompt = '', taskState = null,
     };
 }
 
-module.exports = {
-    publishedWorkflowCandidates,
-    recommendPublishedWorkflow
-};
+module.exports = { recommendPublishedWorkflow };

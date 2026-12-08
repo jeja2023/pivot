@@ -166,8 +166,6 @@ async function createChatAgentHandoff({
                 source: 'chat_auto_execution',
                 decisionId: automaticExecution.decisionId || null,
                 intentDecisionId: automaticExecution.intentDecisionId || null,
-                learningDecisionId: automaticExecution.learningDecisionId || null,
-                learningApplied: automaticExecution.learningApplied === true,
                 intentDecision: {
                     version: Number(automaticExecution.version || 1),
                     intent: String(automaticExecution.intent || ''),
