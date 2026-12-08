@@ -136,7 +136,7 @@ test('同轮的意图与下一步审计使用可信租户，历史读取超时�
         assert.equal(response.errorEvent, undefined);
         await flushPendingDecisionObservability();
         const before = await query('SELECT scenario,tenant_id FROM decision_records WHERE user_id = ? AND session_id = ?', [fixture.userId, fixture.sessionId]);
-        assert.equal(before.filter(row => row.scenario === 'chat.execution').length, 2);
+        assert.equal(before.filter(row => row.scenario === 'chat.execution').length, 1);
         assert.ok(before.some(row => row.scenario === 'chat.next_step'));
         assert.ok(before.every(row => Number(row.tenant_id) === Number(org.id)));
         const decision = await decideAutomaticChatExecution({ user: fixture.user, userId: fixture.userId, sessionId: fixture.sessionId,

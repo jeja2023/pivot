@@ -1,7 +1,6 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const { spawnSync } = require('node:child_process');
 const test = require('node:test');
 const { assertRegistryArtifacts, readTypedEnv } = require('../server/config/env-registry');
 
@@ -27,14 +26,9 @@ test('审计保全开关缺省允许常规清理，配置异常时暂停删除',
     for (const value of ['false', '0', 'off', 'no', '']) {
         assert.equal(readTypedEnv('AUDIT_LOG_CLEANUP_PAUSED', { AUDIT_LOG_CLEANUP_PAUSED: value }), false);
     }
-    assert.equal(readTypedEnv('PIVOT_DECISION_ALLOW_GLOBAL_TRAINING', { PIVOT_DECISION_ALLOW_GLOBAL_TRAINING: 'invalid' }), false);
+    assert.equal(readTypedEnv('PIVOT_CHAT_AUTO_EXECUTION_ENABLED', { PIVOT_CHAT_AUTO_EXECUTION_ENABLED: 'invalid' }), false);
 });
 
-test('跨租户训练默认必须同时具备命令行意图与数据治理批准', () => {
-    assert.equal(readTypedEnv('PIVOT_DECISION_ALLOW_GLOBAL_TRAINING', {}), false);
-    assert.equal(readTypedEnv('PIVOT_DECISION_ALLOW_GLOBAL_TRAINING', { PIVOT_DECISION_ALLOW_GLOBAL_TRAINING: 'true' }), true);
-    const root = path.resolve(__dirname, '..');
-    const denied = spawnSync(process.execPath, ['scripts/train_decision_light_model.js', '--allow-global'], { cwd: root, encoding: 'utf8' });
-    assert.equal(denied.status, 1);
-    assert.match(denied.stderr, /跨租户训练尚未获得数据治理批准/);
+test('已退役的跨租户决策训练配置不再登记于类型化注册表', () => {
+    assert.throws(() => readTypedEnv('PIVOT_DECISION_ALLOW_GLOBAL_TRAINING', {}), /未登记的类型化环境变量/);
 });
