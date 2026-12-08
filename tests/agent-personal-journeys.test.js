@@ -17,8 +17,8 @@ test('个人助手直接可用，档案可选管理，不自动弹出首次设�
     assert.doesNotMatch(partial, /data-personal-action="quick-chat"/);
     assert.doesNotMatch(client, /action === 'quick-chat'/);
     assert.equal((client.match(/personal-quick-task-form[^\n]*addEventListener\('submit'/g) || []).length, 0);
-    assert.doesNotMatch(client, /agentOnboarding|resume-onboarding|完成 3 分钟/);
-    assert.match(client, /无需预先配置即可使用/);
+    assert.doesNotMatch(partial, /personal-card-assistant|personal-assistant-list/);
+    assert.doesNotMatch(client, /agentOnboarding|resume-onboarding|完成 3 分钟|renderAssistant|openAssistantSection/);
     assert.match(routes, /\/agents\/experience\/events/);
     assert.match(service, /SAFE_METADATA_KEYS/);
     assert.doesNotMatch(service, /metadata\.(prompt|content|attachment)/i);
