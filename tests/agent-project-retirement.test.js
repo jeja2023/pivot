@@ -1,6 +1,8 @@
 'use strict';
 
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
 const test = require('node:test');
 const express = require('express');
 const { queryOne, execute } = require('../server/db/client');
@@ -58,6 +60,15 @@ test('旧项目管理 API 已下线', async t => {
     }
 });
 
+test('项目空间退役迁移统一通过 pivot_json_extract(::text) 读取 JSON 字段，兼容存量库 TEXT 与 JSONB 列类型', () => {
+    const source = fs.readFileSync(path.join(__dirname, '..', 'server/db/migrations/agent-project-space-retirement.js'), 'utf8');
+    assert.doesNotMatch(source, /->>|#>/);
+    assert.match(source, /pivot_json_extract\(context_config::text,\s*'\{projectId\}'\)/);
+    assert.match(source, /pivot_json_extract\(metadata::text,\s*'\{projectContextPack,project\}'\)/);
+    assert.match(source, /pivot_json_extract\(authorization_spec::text,\s*'\{projectId\}'\)/);
+    assert.match(source, /pivot_json_extract\(run_config::text,\s*'\{contextConfig,projectId\}'\)/);
+});
+
 test('数据库升级拒绝意外旧绑定，并仅删除项目空间表及专用索引', async () => {
     const client = await getPgPool().connect();
     try {
@@ -98,6 +109,14 @@ test('数据库升级拒绝意外旧绑定，并仅删除项目空间表及专�
         await retirementMigration.upPg(client);
         assert.deepEqual(await retiredObjects(), { table_name: null, index_name: null });
         assert.deepEqual((await client.query("SELECT context_config FROM agent_runs WHERE id = 'ordinary-run'")).rows[0].context_config, contextConfig);
+        await client.query('SAVEPOINT legacy_text_column');
+        await client.query('ALTER TABLE agent_runs ALTER COLUMN context_config TYPE TEXT USING context_config::text');
+        await retirementMigration.upPg(client);
+        await client.query("INSERT INTO agent_runs (id, user_id, goal, context_config) VALUES ('legacy-text-run', $1, '存量文本列任务', $2)",
+            [admin.id, JSON.stringify({ project_id: retiredId })]);
+        await assert.rejects(retirementMigration.upPg(client), { message: '仍有任务绑定独立项目空间，请先确认并处理绑定，再执行迁移。' });
+        await client.query('ROLLBACK TO SAVEPOINT legacy_text_column');
+        await client.query('RELEASE SAVEPOINT legacy_text_column');
     } finally {
         await client.query('ROLLBACK');
         client.release();
