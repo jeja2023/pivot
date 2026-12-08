@@ -59,8 +59,8 @@ for (const width of [1280, 390]) {
             return route.fulfill({ json: { items: [], total: 60 } });
         });
         await openSettings(page);
-        for (const kind of ['delivery', 'provider']) {
-            await page.evaluate(kind => window.Pivot.moduleApi('settings.monitorDashboard').loadFailureDetails(kind), kind);
+        for (const closeBy of ['button', 'escape']) {
+            await page.evaluate(() => window.Pivot.moduleApi('settings.monitorDashboard').loadFailureDetails(0));
             const modal = page.locator('#monitor-failure-modal');
             const pager = modal.locator('#monitor-failure-pagination');
             await expect(modal).toBeVisible();
@@ -68,9 +68,9 @@ for (const width of [1280, 390]) {
                 const calls = requests.length;
                 await pager.getByRole('button', { name: label, exact: true }).click();
                 await expect(pager).toContainText(`第 ${target} / 3 页`);
-                expect(requests.slice(calls)).toEqual([{ kind, offset: (target - 1) * 20 }]);
+                expect(requests.slice(calls)).toEqual([{ kind: 'delivery', offset: (target - 1) * 20 }]);
             }
-            if (kind === 'provider') await page.keyboard.press('Escape');
+            if (closeBy === 'escape') await page.keyboard.press('Escape');
             else await modal.getByRole('button', { name: '关闭明细弹窗' }).click();
             await expect(modal).toHaveClass(/hidden/);
         }
@@ -97,14 +97,14 @@ test('备用分页仅响应监控弹窗内的按钮', async ({ page }) => {
     expect(requests).toEqual([]);
     const modal = page.locator('#monitor-failure-modal');
     await expect(modal).toHaveClass(/hidden/);
-    await page.evaluate(() => window.Pivot.moduleApi('settings.monitorDashboard').loadFailureDetails('provider'));
+    await page.evaluate(() => window.Pivot.moduleApi('settings.monitorDashboard').loadFailureDetails(0));
     const pager = modal.locator('#monitor-failure-pagination');
     await expect(pager.locator('[data-monitor-failure-page]')).toHaveCount(4);
     for (const [label, target] of [['下一页', 2], ['末页', 3], ['上一页', 2], ['首页', 1]]) {
         const calls = requests.length;
         await pager.getByRole('button', { name: label, exact: true }).click();
         await expect(pager).toContainText(`第 ${target} / 3 页`);
-        expect(requests.slice(calls)).toEqual([{ kind: 'provider', offset: (target - 1) * 20 }]);
+        expect(requests.slice(calls)).toEqual([{ kind: 'delivery', offset: (target - 1) * 20 }]);
     }
     await modal.getByRole('button', { name: '关闭明细弹窗' }).click();
     await expect(modal).toHaveClass(/hidden/);
