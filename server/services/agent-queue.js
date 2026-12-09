@@ -304,8 +304,12 @@ function createAgentQueue({
                 }
                 if (!user) {
                     const row = await dbRunner.queryOne('SELECT status FROM agent_runs WHERE id = ?', [runId]);
-                    if (!['cancelled', 'deleted', 'error', 'completed', 'completed_with_errors', 'partial'].includes(row?.status)) {
-                        await markRunError(runId, 'Agent run user no longer exists.');
+                    if (!['cancelled', 'deleted', 'error', 'failed', 'completed', 'completed_with_errors', 'partial'].includes(row?.status)) {
+                        try {
+                            await markRunError(runId, 'Agent run user no longer exists.');
+                        } catch (markErr) {
+                            logger.warn({ err: markErr.message, code: markErr?.code, runId }, '记录缺失用户运行失败状态时发生异常');
+                        }
                     }
                     await releaseRun(runId);
                     if (persistentLeaseAcquired) await releasePersistentUserLease(runId, claimed.user_id);
@@ -320,7 +324,11 @@ function createAgentQueue({
                 runAgent(runId, user, { leaseOwner: instanceId, leaseEpoch: claimed.realtime_lease_epoch }).catch(async err => {
                     logger.error({ err: err.message, runId }, '智能体运行在运行时锁保护下发生异常');
                     if (!['AGENT_RUN_CANCELLED', 'AGENT_RUN_LEASE_LOST'].includes(err?.code)) {
-                        await markRunError(runId, err.message);
+                        try {
+                            await markRunError(runId, err.message);
+                        } catch (markErr) {
+                            logger.warn({ err: markErr.message, code: markErr?.code, runId }, '记录智能体运行失败状态时发生异常');
+                        }
                     }
                 }).finally(async () => {
                     activeRunIds.delete(runId);

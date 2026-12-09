@@ -314,13 +314,29 @@ async function assertRunUserActive(user) {
 }
 
 async function markRunError(runId, message) {
-    await updateRun(runId, {
-        status: 'error',
-        error_message: message,
-        completed_at: getBeijingTimestamp(),
-        last_heartbeat_at: getBeijingTimestamp(),
-        updated_at: getBeijingTimestamp()
-    });
+    const currentStatus = await getRunStatus(runId);
+    if (!currentStatus || TERMINAL_STATUSES?.has(currentStatus)) {
+        return 0;
+    }
+    const now = getBeijingTimestamp();
+    try {
+        return await updateRun(runId, {
+            status: 'error',
+            error_message: message,
+            completed_at: now,
+            last_heartbeat_at: now,
+            updated_at: now
+        });
+    } catch (error) {
+        if (['AGENT_INVALID_STATUS_TRANSITION', 'AGENT_STATUS_CONFLICT'].includes(error?.code)) {
+            const latestStatus = await getRunStatus(runId);
+            if (!latestStatus || TERMINAL_STATUSES?.has(latestStatus)) {
+                logger?.info?.({ runId, status: latestStatus || '<missing>' }, '任务已处于终态，跳过错误状态覆盖');
+                return 0;
+            }
+        }
+        throw error;
+    }
 }
 
     async function updateRunMetadataWithRetry(runId, transform, maxAttempts = 4) {

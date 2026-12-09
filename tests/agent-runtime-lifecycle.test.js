@@ -311,3 +311,89 @@ test('任务认领后读取用户遇到瞬时数据库异常时会延迟回队�
     assert.ok(requeueUpdate.params[0], '回队必须设置 retry_after，避免热循环');
     assert.equal(warnings.length, 1);
 });
+
+test('markRunError 在任务已取消或并发切入终态时跳过覆盖，不抛出非法状态转换', async () => {
+    const { assertAgentRunStatusTransition } = require('../server/services/agent-runtime/state-machine');
+    const writes = [];
+    let statusReads = 0;
+    const statuses = ['running', 'cancelled', 'cancelled'];
+    const state = createRunState({
+        crypto: require('node:crypto'),
+        queryOne: async () => ({ status: statuses[Math.min(statusReads++, statuses.length - 1)], run_mode: 'standard' }),
+        execute: async (...args) => { writes.push(args); return 0; },
+        logger: { info() {}, warn() {}, error() {} },
+        getBeijingTimestamp: () => '2026-12-09 10:55:00',
+        getAgentRunTitle: () => '',
+        getRunMetadata: () => ({}),
+        assertAgentRunStatusTransition,
+        canTransitionAgentRunStatus,
+        TERMINAL_STATUSES,
+        releaseChildRunReservation: async () => {},
+        persistAgentRunChatResult: async () => {},
+        recordCollaboratorCompletion: async () => {},
+        recordAgentRunOutcome: async () => {},
+        recordAgentEvent: async () => {},
+        publishUserEvent: async () => 0,
+        parseJsonObject: () => ({})
+    });
+
+    // 第一次：先读到 running，进入 updateRun 前并发变为 cancelled，应吞掉终态冲突并返回 0。
+    assert.equal(await state.markRunError('run-race-cancel', 'network failed'), 0);
+    assert.equal(writes.length, 0);
+
+    // 第二次：直接读到 cancelled，不发起更新并返回 0。
+    assert.equal(await state.markRunError('run-already-cancelled', 'network failed'), 0);
+    assert.equal(writes.length, 0);
+});
+
+test('队列后台执行失败且 markRunError 抛错时只记录告警并释放槽位，不泄漏未处理拒绝', async () => {
+    const warnings = [];
+    let claimed = false;
+    let released = false;
+    let resolveDone;
+    const done = new Promise(resolve => { resolveDone = resolve; });
+    const unhandled = [];
+    const onUnhandled = reason => unhandled.push(reason);
+    process.on('unhandledRejection', onUnhandled);
+    try {
+        const queue = createAgentQueue({
+            logger: { info() {}, error() {}, warn: entry => warnings.push(entry) },
+            instanceId: 'queue-mark-error-guard',
+            maxConcurrent: 1,
+            getRunUser: async () => ({ id: 9, username: 'tester' }),
+            runAgent: async () => { throw new Error('上游模型连接失败'); },
+            markRunError: async () => {
+                throw Object.assign(new Error('任务状态变更无效：cancelled -> error'), {
+                    code: 'AGENT_INVALID_STATUS_TRANSITION'
+                });
+            },
+            getTimestamp: () => '2026-12-09 10:55:00',
+            dbRunner: {
+                async query(sql) {
+                    if (sql.includes("WHERE status = 'queued'") && !claimed) {
+                        claimed = true;
+                        return [{ id: 'run-mark-err', user_id: 9 }];
+                    }
+                    return [];
+                },
+                async queryOne() { return null; },
+                async execute(sql) {
+                    if (sql.includes('SET locked_by = NULL')) {
+                        released = true;
+                        resolveDone();
+                    }
+                    return 1;
+                }
+            }
+        });
+        await queue.processQueue();
+        await waitFor(done, 'queue did not release run after markRunError failure');
+        await new Promise(resolve => setImmediate(resolve));
+        assert.equal(released, true);
+        assert.equal(queue.getStatus().active, 0);
+        assert.equal(unhandled.length, 0);
+        assert.equal(warnings.some(entry => entry?.code === 'AGENT_INVALID_STATUS_TRANSITION'), true);
+    } finally {
+        process.off('unhandledRejection', onUnhandled);
+    }
+});
