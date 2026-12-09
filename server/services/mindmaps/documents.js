@@ -34,7 +34,7 @@ async function save(user, input = {}, options = {}) {
     if (collaborationUpdate !== undefined && (typeof collaborationUpdate !== 'string' || collaborationUpdate.length > 4 * 1024 * 1024 || !/^[A-Za-z0-9+/]+={0,2}$/.test(collaborationUpdate) || typeof input.collaborationEpoch !== 'string')) throw schema.error('协作更新格式无效或过大，请另存副本。');
     if (note.length > 500) throw schema.error('版本说明不能超过 500 字符。');
     const inputHash = crypto.createHash('sha256').update(JSON.stringify({ artifactId, expectedVersionId, document, note, runId: options.runId || null, legacy: options.legacy === true, collaborationUpdate, collaborationEpoch: input.collaborationEpoch })).digest('hex');
-    const row = await repository.save({ userId: user.id, id: artifactId, expectedVersionId, requestKey, inputHash, document, note, runId: options.runId || null, merge: options.legacy ? schema.mergeLegacy : null, collaborationUpdate, collaborationEpoch: input.collaborationEpoch });
+    const row = await repository.save({ userId: user.id, id: artifactId, expectedVersionId, requestKey, inputHash, document, note, runId: options.runId || null, merge: options.legacy ? schema.mergeLegacy : null, collaborationUpdate, collaborationEpoch: input.collaborationEpoch, onCreated: options.onCreated });
     require('./events').changed(row.id);
     return { ...publicDocument(row), unchanged: row.unchanged === true, replay: row.replay === true };
 }

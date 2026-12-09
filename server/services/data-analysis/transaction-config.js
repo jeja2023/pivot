@@ -1,9 +1,17 @@
 'use strict';
 const money = require('./transaction-money');
-const invalid = message => Object.assign(new Error(message), { status: 422, expose: true, code: 'TRANSACTION_CONFIG_INVALID' });
+const invalid = (message, status = 422) => Object.assign(new Error(message), {
+    status, expose: true, code: ({ 403: 'TRANSACTION_FORBIDDEN', 409: 'TRANSACTION_CONFLICT', 503: 'TRANSACTION_BUSY' })[status] || 'TRANSACTION_CONFIG_INVALID'
+});
 const FIELDS = Object.freeze(['account', 'counterpartyAccount', 'counterpartyName', 'time', 'amount', 'direction', 'currency', 'balance', 'memo', 'transactionId', 'status']);
 function normalize(input = {}) {
     if (!input || typeof input !== 'object' || !input.mapping || typeof input.mapping !== 'object') throw invalid('请确认交易字段映射。');
+    // 历史分析的流水追溯沿用当时的解析规则，避免重读数据时补进原先的无效记录。
+    const version = input.version ?? 4;
+    if (![1, 2, 3, 4].includes(version)) throw invalid('资金分析配置版本无效。');
+    const accountFormat = input.accountFormat ?? 'original';
+    const reversalMode = input.reversalMode ?? (version >= 4 ? 'as-recorded' : 'reverse-status');
+    if (!['original', 'numeric'].includes(accountFormat) || !['as-recorded', 'reverse-status'].includes(reversalMode)) throw invalid('账号或冲正处理方式无效。');
     const mapping = {};
     for (const key of FIELDS) { const value = input.mapping[key]; if (value !== undefined && value !== '') { if (typeof value !== 'string' || value.length > 96) throw invalid('字段映射无效。'); mapping[key] = value; } }
     if (!mapping.account || !mapping.time || !mapping.amount) throw invalid('本方账户、交易时间和金额为必选字段。');
@@ -31,6 +39,6 @@ function normalize(input = {}) {
     if (typeof corrections !== 'object' || Array.isArray(corrections) || Object.keys(corrections).length > 1000 || Object.entries(corrections).some(([key, value]) => !/^\d{1,9}$/.test(key) || typeof value !== 'string' || !value.trim() || value.length > 40)) throw invalid('分类修正应按来源行号填写，最多 1000 项。');
     const retentionDays = input.retentionDays ?? 30;
     if (!Number.isInteger(retentionDays) || retentionDays < 1 || retentionDays > 365) throw invalid('分析保留期应为 1–365 天。');
-    return { version: 1, mapping, amountMode, incomeValues, expenseValues, reversalValues: values(input.reversalValues, ['冲正', '撤销入账']), cancelledValues: values(input.cancelledValues, ['已取消', '未入账']), timezoneOffsetMinutes, defaultCurrency, accounts, internalTransfer, duplicatePolicy, rules: { thresholds, roundAmount: positive(rules.roundAmount, '1000'), quickMinimum: positive(rules.quickMinimum, '1000'), windowMinutes, frequency }, categories, corrections: { ...corrections }, retentionDays };
+    return { version, ...(version >= 4 ? { accountFormat, reversalMode } : {}), mapping, amountMode, incomeValues, expenseValues, reversalValues: values(input.reversalValues, ['冲正', '撤销入账']), cancelledValues: values(input.cancelledValues, ['已取消', '未入账']), timezoneOffsetMinutes, defaultCurrency, accounts, internalTransfer, duplicatePolicy, rules: { thresholds, roundAmount: positive(rules.roundAmount, '1000'), quickMinimum: positive(rules.quickMinimum, '1000'), windowMinutes, frequency }, categories, corrections: { ...corrections }, retentionDays };
 }
 module.exports = { normalize, FIELDS, invalid };

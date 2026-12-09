@@ -24,7 +24,7 @@
                         </div>
                     </nav>`;
     app.analysisTabHeaders = {
-            transactions: { title: '资金分析', desc: '确认交易映射与收支口径，按币种精确核算借贷与对手方，发掘可穿透追溯的异常资金流向。' },
+            transactions: { title: '资金分析', desc: '按币种核算收支，选择重点账户追溯资金往来，并按来源行复核异动线索。' },
             overview: {
                 title: '\u6570\u636e\u603b\u89c8',
                 desc: '\u4e0a\u4f20\u8868\u683c\u6570\u636e\uff0c\u5bfc\u5165\u6570\u636e\u96c6\uff0c\u5e76\u5bf9\u6570\u636e\u96c6\u8fdb\u884c\u9884\u89c8\u548c\u7ba1\u7406\u3002'

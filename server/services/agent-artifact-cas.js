@@ -144,6 +144,7 @@ function normalizePutInput(params) {
         mimeType: normalizeMimeType(params.mimeType),
         kind: normalizeKind(params.kind),
         expiresAt: computeExpiresAt(params.retentionDays),
+        orphanExpiresAt: params.staged === true ? computeExpiresAt(1) : null,
         limit: normalizeLimit(params.maxBytes)
     };
 }
@@ -311,10 +312,10 @@ async function reuseExistingObject(existing, context) {
     logger.warn({ objectId: existing.id, kind: existing.kind }, '[产物CAS] 元数据行存在但内容缺失，已按同摘要内容重新落盘');
     const restored = await queryOne(`
         UPDATE agent_artifact_objects
-        SET storage_key = ?, kind = ?, byte_size = ?, expires_at = ?
+        SET storage_key = ?, kind = ?, byte_size = ?, expires_at = ?, orphan_expires_at = CASE WHEN ref_count=0 THEN CAST(? AS TIMESTAMPTZ) ELSE NULL END
         WHERE id = ?
         RETURNING *
-    `, [storageKey, input.kind, byteSize, laterExpiry(existing.expires_at, input.expiresAt), existing.id]);
+    `, [storageKey, input.kind, byteSize, laterExpiry(existing.expires_at, input.expiresAt), input.orphanExpiresAt, existing.id]);
     return putResult(restored || existing, false);
 }
 
@@ -333,13 +334,13 @@ async function commitObject(input, digest, byteSize, source) {
     await materialize(source, storageKey);
     const inserted = await queryOne(`
         INSERT INTO agent_artifact_objects
-            (id, tenant_id, owner_user_id, content_digest, mime_type, byte_size, storage_key, kind, ref_count, expires_at, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
+            (id, tenant_id, owner_user_id, content_digest, mime_type, byte_size, storage_key, kind, ref_count, expires_at, orphan_expires_at, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)
         ON CONFLICT DO NOTHING
         RETURNING *
     `, [
         objectId, input.tenantId, input.ownerUserId, digest, input.mimeType,
-        byteSize, storageKey, input.kind, input.expiresAt, getBeijingTimestamp()
+        byteSize, storageKey, input.kind, input.expiresAt, input.orphanExpiresAt, getBeijingTimestamp()
     ]);
     if (inserted) return putResult(inserted, false);
     // 并发写入同一摘要：另一路已经建好行，按复用返回，不再重复登记。
@@ -403,12 +404,15 @@ async function incrementRefCount(objectId, delta, options = {}) {
         throw casError('引用计数增量必须是非零整数。', 400, 'ARTIFACT_CAS_REFCOUNT_INVALID');
     }
     const client = options.executor || { queryOne };
+    const renew = options.renewExpired === true && step > 0;
     const row = await client.queryOne(`
         UPDATE agent_artifact_objects
-        SET ref_count = GREATEST(0, ref_count + CAST(? AS BIGINT))
-        WHERE id = ?
+        SET ref_count = GREATEST(0, ref_count + CAST(? AS BIGINT)),
+            orphan_expires_at = CASE WHEN ref_count + CAST(? AS BIGINT) > 0 THEN NULL ELSE orphan_expires_at END,
+            expires_at = CASE WHEN ? AND ref_count=0 AND expires_at<=NOW() THEN NULL ELSE expires_at END
+        WHERE id = ? AND (NOT ? OR (kind<>'expired' AND storage_key<>''))
         RETURNING ref_count
-    `, [step, id]);
+    `, [step, step, renew, id, renew]);
     if (!row) throw casError('产物对象不存在，无法调整引用计数。', 404, 'ARTIFACT_CAS_NOT_FOUND');
     return Number(row.ref_count);
 }
@@ -446,17 +450,17 @@ async function expireOverdueObjects(options = {}) {
     const candidates = await query(`
         SELECT id, storage_key
         FROM agent_artifact_objects
-        WHERE expires_at IS NOT NULL AND expires_at <= ? AND ref_count <= 0 AND kind <> ? AND storage_key <> ''
-        ORDER BY expires_at ASC
+        WHERE (expires_at <= ? OR orphan_expires_at <= ?) AND ref_count <= 0 AND kind <> ? AND storage_key <> ''
+        ORDER BY LEAST(expires_at,orphan_expires_at) ASC
         LIMIT ?
-    `, [now, KIND_EXPIRED, limit]);
+    `, [now, now, KIND_EXPIRED, limit]);
     let expired = 0;
     for (const candidate of candidates) {
         const updated = await execute(`
             UPDATE agent_artifact_objects
             SET storage_key = '', kind = ?
-            WHERE id = ? AND ref_count <= 0 AND kind <> ?
-        `, [KIND_EXPIRED, candidate.id, KIND_EXPIRED]);
+            WHERE id = ? AND ref_count <= 0 AND kind <> ? AND (expires_at <= ? OR orphan_expires_at <= ?)
+        `, [KIND_EXPIRED, candidate.id, KIND_EXPIRED, now, now]);
         if (!updated) continue;
         expired += 1;
         try {

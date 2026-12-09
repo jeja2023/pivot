@@ -11,7 +11,7 @@
  * 4. tool_call_id 缺失即渲染失败而非静默（R10）。
  */
 const crypto = require('crypto');
-const { query, queryOne, execute } = require('../db/client');
+const { query, queryOne, execute, transaction } = require('../db/client');
 const { getBeijingTimestamp } = require('../time');
 const { assertTenantContext } = require('./agent-tenant-context');
 const { normalizeAgentStepId } = require('./agent-tool-call-identity');
@@ -83,15 +83,6 @@ async function createRendition(params = {}) {
     `, [tenant.tenantId, artifactId, irDigest, renderer.format, renderer.version]);
     if (existing && existing.status === 'ready') return { rendition: existing, reused: true };
 
-    // IR 始终持久化，且必须可按授权读取（禁止只保存内联摘要）。
-    const irObject = await putBuffer({
-        buffer: Buffer.from(JSON.stringify(canonicalIr), 'utf8'),
-        mimeType: 'application/json; charset=utf-8',
-        tenantId: tenant.tenantId,
-        ownerUserId: user.id,
-        kind: 'document_ir'
-    });
-
     // 图片资产必须是当前租户内已授权的 CAS 对象，禁止跨 run 裸引用。
     const assetRefs = collectIrAssetRefs(canonicalIr);
     const resolvedAssets = new Map();
@@ -111,44 +102,64 @@ async function createRendition(params = {}) {
     if (rendered.buffer.length > maxRenditionBytes()) {
         throw renditionError('渲染产物超过单文件大小上限。', 'ARTIFACT_RENDITION_TOO_LARGE', 413);
     }
+    // IR 始终持久化，且必须可按授权读取（禁止只保存内联摘要）。
+    const irObject = await putBuffer({
+        buffer: Buffer.from(JSON.stringify(canonicalIr), 'utf8'),
+        mimeType: 'application/json; charset=utf-8',
+        tenantId: tenant.tenantId,
+        ownerUserId: user.id,
+        kind: 'document_ir',
+        staged: Boolean(artifact.finance_analysis_id)
+    });
+
     const contentDigest = crypto.createHash('sha256').update(rendered.buffer).digest('hex');
     const contentObject = await putBuffer({
         buffer: rendered.buffer,
         mimeType: rendered.mimeType,
         tenantId: tenant.tenantId,
         ownerUserId: user.id,
-        kind: `rendition_${rendered.format}`
+        kind: `rendition_${rendered.format}`,
+        staged: Boolean(artifact.finance_analysis_id)
     });
-    const now = getBeijingTimestamp();
-    const row = await queryOne(`
-        INSERT INTO agent_artifact_renditions
-            (tenant_id, artifact_id, run_id, tool_call_id, created_by, ir_ref, ir_digest, format, renderer_version,
-             content_digest, mime_type, byte_size, storage_ref, status, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ready', ?)
-        ON CONFLICT (tenant_id, artifact_id, ir_digest, format, renderer_version) DO UPDATE SET
-            status = 'ready', failure_reason = NULL
-        RETURNING *
-    `, [
-        tenant.tenantId, artifactId, runId, toolCallId, user.id,
-        buildCasRef(irObject.objectId), irDigest, rendered.format, rendered.rendererVersion,
-        contentDigest, rendered.mimeType, rendered.buffer.length, buildCasRef(contentObject.objectId), now
-    ]);
-    // 引用计数按「新增的 rendition 行」计一次：即使 CAS 对象是复用的，
-    // 这条 rendition 也是一个新的引用者，否则删除其中一条会误删仍被引用的对象。
-    await incrementRefCount(irObject.objectId, 1);
-    await incrementRefCount(contentObject.objectId, 1);
-    const { recordDeliveryEvent } = require('./agent-artifact-delivery');
-    await recordDeliveryEvent({
-        tenantId: tenant.tenantId,
-        renditionId: row.id,
-        runId,
-        toolCallId,
-        actorType: 'system',
-        actorId: String(user.id),
-        eventType: 'render',
-        contentDigest
-    });
-    return { rendition: row, reused: false, durationMs: rendered.durationMs };
+    const register = async executor => {
+        if (artifact.finance_analysis_id) {
+            await params.beforeRegister?.(executor);
+            const current = await executor.queryOne("SELECT id FROM agent_artifacts WHERE id=? AND user_id=? AND status<>'deleted' FOR UPDATE", [artifactId, user.id]);
+            if (!current) throw renditionError('资金分析已删除，无法登记渲染产物。', 'ARTIFACT_NOT_FOUND', 404);
+        }
+        const now = getBeijingTimestamp();
+        const row = await executor.queryOne(`
+            INSERT INTO agent_artifact_renditions
+                (tenant_id, artifact_id, run_id, tool_call_id, created_by, ir_ref, ir_digest, format, renderer_version,
+                 content_digest, mime_type, byte_size, storage_ref, status, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ready', ?)
+            ON CONFLICT (tenant_id, artifact_id, ir_digest, format, renderer_version) DO UPDATE SET
+                status='ready', failure_reason=NULL, ir_ref=EXCLUDED.ir_ref, storage_ref=EXCLUDED.storage_ref,
+                content_digest=EXCLUDED.content_digest, mime_type=EXCLUDED.mime_type, byte_size=EXCLUDED.byte_size
+            WHERE agent_artifact_renditions.status='expired'
+            RETURNING *
+        `, [
+            tenant.tenantId, artifactId, runId, toolCallId, user.id,
+            buildCasRef(irObject.objectId), irDigest, rendered.format, rendered.rendererVersion,
+            contentDigest, rendered.mimeType, rendered.buffer.length, buildCasRef(contentObject.objectId), now
+        ]);
+        if (!row) {
+            const ready = await executor.queryOne(`SELECT * FROM agent_artifact_renditions
+                WHERE tenant_id=? AND artifact_id=? AND ir_digest=? AND format=? AND renderer_version=? AND status='ready'`,
+            [tenant.tenantId, artifactId, irDigest, renderer.format, renderer.version]);
+            if (!ready) throw renditionError('渲染记录状态已变化，请稍后重试。', 'ARTIFACT_RENDITION_NOT_READY', 409);
+            return { rendition: ready, reused: true };
+        }
+        // 渲染登记、引用计数和审计必须在同一事务内提交。
+        await incrementRefCount(irObject.objectId, 1, { executor, renewExpired: Boolean(artifact.finance_analysis_id) });
+        await incrementRefCount(contentObject.objectId, 1, { executor, renewExpired: Boolean(artifact.finance_analysis_id) });
+        await require('./agent-artifact-delivery').recordDeliveryEvent({
+            tenantId: tenant.tenantId, renditionId: row.id, runId, toolCallId, actorType: 'system',
+            actorId: String(user.id), eventType: 'render', contentDigest
+        }, { executor });
+        return { rendition: row, reused: false, durationMs: rendered.durationMs };
+    };
+    return transaction(register);
 }
 
 /** 读取 rendition 并校验归属：租户必须匹配，且 Artifact 必须属于当前用户。 */

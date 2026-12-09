@@ -547,15 +547,21 @@
     },
     {
       "file": "server/repositories/analysis-transaction-outputs.js",
-      "count": 6,
+      "count": 12,
+      "rationale": "产物创建、租约校验及来源标识写入共用事务。按主键读取仍在保留期的分析配置，交给统一数据集和字段权限复核。所有输入使用参数绑定。",
+      "verification": "tests/analysis-transactions.test.js 覆盖真实 PostgreSQL 交付、共享权限收紧、下载令牌复核和过期清理。"
+    },
+    {
+      "file": "server/repositories/analysis-transaction-retention.js",
+      "count": 12,
       "rationale": "资金交易任务与交付持久化边界，全部参数绑定；按用户隔离，任务配额与幂等在事务内验证，领取采用行锁和租约，提交使用租约条件；保留期清理仅处理已关联的产物并解除CAS引用，清理不会记录交易明细。",
       "verification": "tests/analysis-transactions.test.js 覆盖精确金额、真实 PostgreSQL 幂等任务、权限、源数据删除及交付保留期；浏览器和HTTP用例验证同一授权链。"
     },
     {
-      "file": "server/repositories/analysis-transaction-retention.js",
-      "count": 11,
-      "rationale": "资金交易任务与交付持久化边界，全部参数绑定；按用户隔离，任务配额与幂等在事务内验证，领取采用行锁和租约，提交使用租约条件；保留期清理仅处理已关联的产物并解除CAS引用，清理不会记录交易明细。",
-      "verification": "tests/analysis-transactions.test.js 覆盖精确金额、真实 PostgreSQL 幂等任务、权限、源数据删除及交付保留期；浏览器和HTTP用例验证同一授权链。"
+      "file": "server/services/agent-artifact-renditions.js",
+      "count": 8,
+      "rationale": "事务内锁定仍可用的资金制品，渲染登记、引用更新和相关审计统一提交。唯一键冲突时查询既有制品。所有输入使用参数绑定。",
+      "verification": "tests/analysis-transactions.test.js 验证渲染重试、过期和共享权限。"
     },
     {
       "file": "server/repositories/mindmap-themes.js",

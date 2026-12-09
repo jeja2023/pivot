@@ -11,6 +11,7 @@ function sharedTenantPredicate() {
 async function owned(db, userId, id, lock = false) {
     const row = await db.queryOne(`SELECT a.*,v.version AS current_version,w.enabled AS collaboration_enabled,w.revision AS sharing_revision,w.epoch AS collaboration_epoch,w.y_state,CASE WHEN a.user_id=? THEN 'owner' ELSE m.role END AS access_role FROM agent_artifacts a LEFT JOIN agent_artifact_versions v ON v.id=a.current_version_id LEFT JOIN mindmap_workspaces w ON w.artifact_id=a.id LEFT JOIN mindmap_members m ON m.artifact_id=a.id AND m.user_id=? AND EXISTS(SELECT 1 FROM users u WHERE u.id=m.user_id AND u.deleted_at IS NULL AND COALESCE(u.status,'active')='active') WHERE a.id=? AND (a.user_id=? OR (w.enabled=TRUE AND m.role IN ('viewer','editor') AND ${sharedTenantPredicate()})) AND a.type='mindmap' AND a.status<>'deleted' AND EXISTS(SELECT 1 FROM users u WHERE u.id=a.user_id AND u.deleted_at IS NULL AND COALESCE(u.status,'active')='active') ${lock ? 'FOR UPDATE OF a' : ''}`, [userId, userId, id, userId]);
     if (!row) throw missing();
+    await require('../services/data-analysis/transaction-artifact-access').assertAccess(row, { id: userId }, db);
     return row;
 }
 const database = { queryOne };
@@ -21,8 +22,14 @@ async function list(userId, { page, limit, search, favorite = false, tag = '', s
     if (scope === 'trash') params.splice(params.length - 1, 0, userId);
     const from = `FROM agent_artifacts a LEFT JOIN agent_artifact_versions v ON v.id=a.current_version_id LEFT JOIN mindmap_workspaces w ON w.artifact_id=a.id LEFT JOIN mindmap_members m ON m.artifact_id=a.id AND m.user_id=? LEFT JOIN mindmap_user_settings s ON s.artifact_id=a.id AND s.user_id=? WHERE (a.user_id=? OR (w.enabled=TRUE AND m.role IN ('viewer','editor') AND ${sharedTenantPredicate()})) AND EXISTS(SELECT 1 FROM users u WHERE u.id=? AND u.deleted_at IS NULL AND COALESCE(u.status,'active')='active') AND EXISTS(SELECT 1 FROM users u WHERE u.id=a.user_id AND u.deleted_at IS NULL AND COALESCE(u.status,'active')='active') AND (?<>'owned' OR a.user_id=?) AND (?<>'shared' OR a.user_id<>?) AND (?=FALSE OR s.favorite=TRUE) AND (?='' OR s.tags @> jsonb_build_array(CAST(? AS TEXT))) AND a.type='mindmap' AND ${statusPredicate} AND a.title ILIKE ?`;
     const total = await queryOne(`SELECT COUNT(*) AS count ${from}`, params);
-    const rows = await query(`SELECT a.id,a.user_id,a.status,a.title,a.run_id,a.updated_at,a.created_at,a.current_version_id,v.version AS current_version,COALESCE(s.favorite,FALSE) AS favorite,COALESCE(s.tags,'[]') AS tags,w.enabled AS collaboration_enabled,CASE WHEN a.user_id=? THEN 'owner' ELSE m.role END AS access_role ${from} ORDER BY a.updated_at DESC,a.id DESC LIMIT ? OFFSET ?`, [userId, ...params, limit, (page - 1) * limit]);
-    return { rows, total: Number(total.count), page, limit };
+    const rows = await query(`SELECT a.id,a.user_id,a.status,a.title,a.run_id,a.finance_analysis_id,a.updated_at,a.created_at,a.current_version_id,v.version AS current_version,COALESCE(s.favorite,FALSE) AS favorite,COALESCE(s.tags,'[]') AS tags,w.enabled AS collaboration_enabled,CASE WHEN a.user_id=? THEN 'owner' ELSE m.role END AS access_role ${from} ORDER BY a.updated_at DESC,a.id DESC LIMIT ? OFFSET ?`, [userId, ...params, limit, (page - 1) * limit]);
+    const visible = [];
+    for (const row of rows) {
+        try { await require('../services/data-analysis/transaction-artifact-access').assertAccess(row, { id: userId }); }
+        catch (failure) { if ([403, 404].includes(failure.status)) continue; throw failure; }
+        visible.push(row);
+    }
+    return { rows: visible, total: Number(total.count), page, limit };
 }
 async function version(userId, id, versionId) {
     await get(userId, id);
@@ -36,7 +43,7 @@ async function versions(userId, id, page, limit) {
     const rows = await query('SELECT id,version,note,created_at FROM agent_artifact_versions WHERE artifact_id=? ORDER BY version DESC LIMIT ? OFFSET ?', [id, limit, (page - 1) * limit]);
     return { artifact, rows, total: Number(total.count), page, limit };
 }
-async function save({ userId, id, expectedVersionId, requestKey, inputHash, document, note, runId = null, merge, collaborationUpdate, collaborationEpoch }) {
+async function save({ userId, id, expectedVersionId, requestKey, inputHash, document, note, runId = null, merge, collaborationUpdate, collaborationEpoch, onCreated }) {
     return transaction(async db => {
         // 同一用户的请求锁覆盖新建和重试；行锁覆盖所有版本写入。
         await db.queryOne('SELECT pg_advisory_xact_lock(hashtext(?))', [`mindmaps:${userId}`]);
@@ -75,6 +82,7 @@ async function save({ userId, id, expectedVersionId, requestKey, inputHash, docu
                 if (!run) throw missing();
             }
             row = await db.queryOne("INSERT INTO agent_artifacts(user_id,run_id,type,title,content,note,status,created_at,updated_at) VALUES(?,?,'mindmap',?,?,?,'active',NOW(),NOW()) RETURNING *", [userId, runId, normalized.tree.text, content, note]);
+            await onCreated?.(db, row.id);
         }
         const next = await db.queryOne('SELECT COALESCE(MAX(version),0)+1 AS version FROM agent_artifact_versions WHERE artifact_id=?', [row.id]);
         if (Number(next.version) > 1000) throw error('该导图已达 1000 个历史版本，请另存副本继续编辑。', 'MINDMAP_VERSION_QUOTA', 409);

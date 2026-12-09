@@ -13,16 +13,36 @@ async function execute(output) {
     const job = await require('./transactions').get(user, output.analysis_id);
     const report = require('./transaction-report'); let artifactId = output.artifact_id;
     if (!artifactId) {
-        if (output.format === 'mindmap') artifactId = (await require('../mindmaps/documents').save(user, { document: report.tree(job), requestKey: `finance-map:${job.id}`, note: `资金分析 ${job.id} 生成，保留期随分析任务。` })).id;
-        else artifactId = (await require('../agent-artifacts').createStandaloneArtifact(user, { type: 'document', title: '资金交易分析报告', content: JSON.stringify(report.ir(job)), note: `资金分析 ${job.id} 生成，保留期随分析任务。` })).id;
-        if (!await repository.attach(output, artifactId)) { await require('../../repositories/analysis-transaction-retention').discardArtifact(artifactId); throw invalid('交付任务已取消或过期。', 409); }
+        const note = `资金分析 ${job.id} 生成，保留期随分析任务。`;
+        const attach = async (db, id) => {
+            if (!await repository.attach(output, id, db)) throw invalid('交付任务已取消或过期。', 409);
+        };
+        if (output.format === 'mindmap') {
+            artifactId = (await require('../mindmaps/documents').save(user, {
+                document: report.tree(job), requestKey: `finance-map:${output.id}:${output.lease}`, note
+            }, { onCreated: attach })).id;
+        } else {
+            artifactId = await require('../../db/client').transaction(async db => {
+                const document = await require('../agent-artifacts').createStandaloneArtifact(user, {
+                    type: 'document', title: '资金交易分析报告', content: JSON.stringify(report.ir(job)), note
+                }, { executor: db });
+                await attach(db, document.id);
+                return document.id;
+            });
+        }
     }
     let renditionId;
     if (output.format !== 'mindmap') {
-        const rendered = await require('../agent-artifact-renditions').createRendition({ user, artifactId, ir: report.ir(job), format: output.format, toolCallId: `finance:${output.id}` }); renditionId = rendered.rendition.id;
+        const rendered = await require('../agent-artifact-renditions').createRendition({
+            user, artifactId, ir: report.ir(job), format: output.format, toolCallId: `finance:${output.id}`,
+            beforeRegister: async db => {
+                if (!await repository.withLease(output, db)) throw invalid('交付任务已取消或过期。', 409);
+            }
+        });
+        renditionId = rendered.rendition.id;
     }
-    try { await require('./transactions').get(user, job.id); if (!await repository.finish(output, renditionId)) throw invalid('交付任务已取消或过期。', 409); }
-    catch (error) { await require('../../repositories/analysis-transaction-retention').discardArtifact(artifactId); throw error; }
+    await require('./transactions').get(user, job.id);
+    if (!await repository.finish(output, renditionId)) throw invalid('交付任务已取消或过期。', 409);
 }
 async function drain() {
     for (let index = 0; index < 5; index++) {

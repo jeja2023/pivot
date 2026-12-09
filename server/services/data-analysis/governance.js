@@ -153,8 +153,8 @@ async function listFieldGovernance(user, datasetId) {
     }));
 }
 
-async function fieldGovernanceMap(datasetId) {
-    const rows = await query(`
+async function fieldGovernanceMap(datasetId, executor = { query }) {
+    const rows = await executor.query(`
         SELECT field_key, display_name, sensitivity, logical_type, unit, date_format,
                business_definition, is_dimension, is_metric, status, revision
         FROM analysis_field_governance
@@ -181,21 +181,21 @@ async function getFieldGovernanceForDatasets(datasetIds) {
     return result;
 }
 
-async function getAccessibleDatasetColumns(user, dataset) {
-    const actor = await resolveAnalysisUser(user);
+async function getAccessibleDatasetColumns(user, dataset, executor) {
+    const actor = executor ? user : await resolveAnalysisUser(user);
     const columns = parseJson(dataset?.columns_json, []);
     if (!actor || Number(actor.id) === Number(dataset?.user_id)) return columns;
-    const governance = await fieldGovernanceMap(dataset.id);
+    const governance = await fieldGovernanceMap(dataset.id, executor);
     return columns.filter(column => {
         const sensitivity = governance.get(column.key)?.sensitivity || 'internal';
         return !['confidential', 'restricted'].includes(sensitivity);
     });
 }
 
-async function assertDatasetFieldsAccessible(user, dataset, fieldKeys = []) {
+async function assertDatasetFieldsAccessible(user, dataset, fieldKeys = [], executor) {
     const requested = [...new Set((Array.isArray(fieldKeys) ? fieldKeys : [fieldKeys]).map(value => String(value || '').trim()).filter(Boolean))];
     if (!requested.length) return;
-    const allowed = new Set((await getAccessibleDatasetColumns(user, dataset)).map(column => column.key));
+    const allowed = new Set((await getAccessibleDatasetColumns(user, dataset, executor)).map(column => column.key));
     const blocked = requested.find(key => !allowed.has(key));
     if (blocked) throw invalid(`字段“${blocked}”包含受限数据，当前共享权限不能访问或导出。`, 403, 'ANALYSIS_FIELD_ACCESS_DENIED');
 }

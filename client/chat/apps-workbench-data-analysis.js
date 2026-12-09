@@ -21,6 +21,8 @@
         '/chat/data-analysis/dashboards.js',
         '/chat/data-analysis/scalability.js',
         '/chat/data-analysis/extensions.js',
+        '/chat/data-analysis/transaction-setup.js',
+        '/chat/data-analysis/transaction-flows.js',
         '/chat/data-analysis/transactions.js',
         '/chat/data-analysis/modeling-state.js',
         '/chat/data-analysis/modeling-view.js',

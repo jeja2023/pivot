@@ -10,4 +10,22 @@ module.exports = [{
         await client.query('CREATE INDEX IF NOT EXISTS idx_analysis_transaction_outputs_queue ON analysis_transaction_outputs(status,lease_expires_at)');
     },
     async downPg(client) { await client.query('DROP TABLE IF EXISTS analysis_transaction_outputs'); await client.query('DROP TABLE IF EXISTS analysis_transaction_runs'); }
+}, {
+    id: '202612090001_finance_artifact_source', description: '资金分析报告和导图绑定来源，保留权限复核标识。',
+    async upPg(client) {
+        await client.query('ALTER TABLE agent_artifacts ADD COLUMN IF NOT EXISTS finance_analysis_id TEXT');
+        await client.query(`UPDATE agent_artifacts a SET finance_analysis_id = o.analysis_id
+            FROM analysis_transaction_outputs o WHERE o.artifact_id = a.id AND a.finance_analysis_id IS NULL`);
+    },
+    async downPg(client) { await client.query('ALTER TABLE agent_artifacts DROP COLUMN IF EXISTS finance_analysis_id'); }
+}, {
+    id: '202612090002_finance_execution_lifecycle', description: '记录资金任务失败类型，追踪待回收的临时制品对象。',
+    async upPg(client) {
+        await client.query("ALTER TABLE analysis_transaction_runs ADD COLUMN IF NOT EXISTS error_code TEXT NOT NULL DEFAULT '', ADD COLUMN IF NOT EXISTS error_status INTEGER");
+        await client.query('ALTER TABLE agent_artifact_objects ADD COLUMN IF NOT EXISTS orphan_expires_at TIMESTAMPTZ');
+    },
+    async downPg(client) {
+        await client.query('ALTER TABLE agent_artifact_objects DROP COLUMN IF EXISTS orphan_expires_at');
+        await client.query('ALTER TABLE analysis_transaction_runs DROP COLUMN IF EXISTS error_code, DROP COLUMN IF EXISTS error_status');
+    }
 }];

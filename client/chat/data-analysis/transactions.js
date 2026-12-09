@@ -3,19 +3,6 @@
     const app = window.Pivot.legacy.PivotDataAnalysis;
     const { esc } = app;
     const $ = id => document.getElementById(id);
-    const fields = {
-        account: '本方账户（必选）',
-        counterpartyAccount: '对手账户',
-        counterpartyName: '对手户名',
-        time: '交易时间（必选）',
-        amount: '金额（必选）',
-        direction: '借贷或收支方向',
-        currency: '币种',
-        balance: '余额',
-        memo: '摘要',
-        transactionId: '交易编号',
-        status: '交易状态'
-    };
     const ruleLabels = {
         largeAmount: '大额交易',
         roundAmount: '整数金额',
@@ -24,28 +11,56 @@
         quickInOut: '短时进出匹配',
         balanceMismatch: '余额连续性差异'
     };
-    let timer;
+    let listTimer;
+    let dialogTimer;
+    let listSequence = 0;
+    let outputSequence = 0;
+    let viewSequence = 0;
     let sequence = 0;
     let datasetId;
+    let datasetOwner;
     let job;
     let dialog;
     const api = '/api/apps/data-analysis/transactions';
     const request = (path, options) => app.fetchJson(api + path, options);
     const json = body => ({ method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
     const html = (node, value) => PivotSafeHtml.setHtml(node, value);
+    const messageFor = error => error?.message || '操作失败，请重试。';
+    const showError = error => app.toast(messageFor(error), 'error');
 
-    const table = (header, rows) => {
-        const head = header.map(text => `<th>${esc(text)}</th>`).join('');
-        const body = rows.map(row => {
-            const cells = row.map(text => `<td>${esc(text ?? '')}</td>`).join('');
+    const formatLocalTime = (value, offsetMinutes = 480) => {
+        const ms = Date.parse(value);
+        if (!Number.isFinite(ms)) return String(value ?? '-');
+        const offset = Number.isFinite(Number(offsetMinutes)) ? Number(offsetMinutes) : 480;
+        return new Date(ms + offset * 60000).toISOString().slice(0, 19).replace('T', ' ');
+    };
+
+    const summarizeIssues = (issues = []) => {
+        const grouped = new Map();
+        for (const item of issues) {
+            const reason = String(item?.reason || '未知原因').trim();
+            if (!grouped.has(reason)) grouped.set(reason, []);
+            grouped.get(reason).push(item.row);
+        }
+        return [...grouped.entries()].map(([reason, rows]) => [reason, `${rows.length} 行`, rows.join('、')]);
+    };
+
+    const table = (header, rows, options = {}) => {
+        const { className = '', numbered = false } = typeof options === 'string' ? { className: options } : options;
+        const headers = numbered ? ['序号', ...header] : header;
+        const head = headers.map((text, idx) => `<th${numbered && idx === 0 ? ' class="finance-col-index"' : ''}>${esc(text)}</th>`).join('');
+        const body = rows.map((row, rowIdx) => {
+            const cells = (numbered ? [rowIdx + 1, ...row] : row)
+                .map((text, idx) => `<td${numbered && idx === 0 ? ' class="finance-col-index"' : ''}>${esc(text ?? '')}</td>`)
+                .join('');
             return `<tr>${cells}</tr>`;
         }).join('');
-        const empty = `<tr><td colspan="${header.length}">暂无数据</td></tr>`;
-        return `<div class="table-container"><table class="data-table compact-table"><thead><tr>${head}</tr></thead><tbody>${body || empty}</tbody></table></div>`;
+        const empty = `<tr><td colspan="${headers.length}">暂无数据</td></tr>`;
+        return `<div class="table-container"><table class="data-table compact-table${className ? ` ${className}` : ''}"><thead><tr>${head}</tr></thead><tbody>${body || empty}</tbody></table></div>`;
     };
 
     function close() {
-        clearTimeout(timer);
+        clearTimeout(dialogTimer);
         sequence++;
         dialog?.remove();
         dialog = null;
@@ -60,200 +75,32 @@
         dialog.setAttribute('role', 'dialog');
         dialog.setAttribute('aria-modal', 'true');
         dialog.setAttribute('aria-label', title);
-        const closeBtn = options.hideClose ? '' : '<button class="btn-secondary" type="button" data-finance="close">关闭</button>';
-        html(dialog, `<div class="workspace-modal finance-modal-dialog"><div class="workspace-modal-header"><h3>${esc(title)}</h3>${closeBtn}</div><div class="workspace-modal-body workspace-scroll-content">${body}<p id="finance-dialog-status" role="status"></p></div></div>`);
+        const closeBtn = options.setup ? '' : '<button class="btn-secondary workspace-modal-close" type="button" data-finance="close">关闭</button>';
+        html(dialog, `<div class="workspace-modal finance-modal-dialog${options.setup ? ' finance-setup-dialog' : ''}"><div class="workspace-modal-header"><h3>${esc(title)}</h3>${closeBtn}</div><div class="workspace-modal-body workspace-scroll-content">${body}<p id="finance-dialog-status" role="status"></p></div></div>`);
         $('data-analysis-view').appendChild(dialog);
         dialog.querySelector('input,select,button')?.focus();
+        dialog.addEventListener('keydown', event => {
+            if (event.key !== 'Escape') return;
+            event.stopPropagation();
+            dialog.querySelector('[data-finance="close"]')?.click();
+        });
     }
 
-    function configForm(config = {}) {
+    function configForm(config = null) {
         const dataset = app.state.datasets.find(row => row.id === datasetId);
         if (!dataset) throw new Error('请先选择数据集。');
-        const options = '<option value="">不使用</option>' + dataset.columns.map(column => `<option value="${esc(column.key)}">${esc(column.name)}</option>`).join('');
-
-        const mappingFields = Object.entries(fields).map(([key, label]) =>
-            `<div class="finance-form-field"><label for="finance-field-${key}">${esc(label)}</label><select class="form-input" id="finance-field-${key}">${options}</select></div>`
-        ).join('');
-
-        const content = `
-        <div class="finance-section-card">
-            <div class="finance-section-title">
-                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 7h16M4 12h16M4 17h10"/></svg>
-                <span>数据字段映射（账户需以文本保存以维系前导零，金额禁止货币符号）</span>
-            </div>
-            <div class="finance-grid-3col">${mappingFields}</div>
-        </div>
-
-        <div class="finance-section-card">
-            <div class="finance-section-title">
-                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/></svg>
-                <span>收支口径与计算基准</span>
-            </div>
-            <div class="finance-grid-3col">
-                <div class="finance-form-field">
-                    <label for="finance-mode">金额识别口径</label>
-                    <select class="form-input" id="finance-mode">
-                        <option value="signed">正数为收入，负数为支出</option>
-                        <option value="direction">按收支方向映射，负数冲正</option>
-                    </select>
-                </div>
-                <div class="finance-form-field">
-                    <label for="finance-income">收入标识词（逗号分隔）</label>
-                    <input class="form-input" id="finance-income" value="${esc((config.incomeValues || ['收入', '入', '贷']).join(','))}">
-                </div>
-                <div class="finance-form-field">
-                    <label for="finance-expense">支出标识词（逗号分隔）</label>
-                    <input class="form-input" id="finance-expense" value="${esc((config.expenseValues || ['支出', '出', '借']).join(','))}">
-                </div>
-                <div class="finance-form-field">
-                    <label for="finance-currency">默认币种代码</label>
-                    <input class="form-input" maxlength="3" id="finance-currency" value="${esc(config.defaultCurrency || 'CNY')}">
-                </div>
-                <div class="finance-form-field">
-                    <label for="finance-zone">时区偏移（分钟，东八区填 480）</label>
-                    <input class="form-input" type="number" min="-840" max="840" id="finance-zone" value="${config.timezoneOffsetMinutes ?? 480}">
-                </div>
-                <div class="finance-form-field">
-                    <label for="finance-retention">分析保留天数（到期自动清理）</label>
-                    <input class="form-input" type="number" min="1" max="365" id="finance-retention" value="${config.retentionDays || 30}">
-                </div>
-            </div>
-        </div>
-
-        <div class="finance-section-card">
-            <div class="finance-section-title">
-                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
-                <span>账户范围与去重策略</span>
-            </div>
-            <div class="finance-grid-2col">
-                <div class="finance-form-field">
-                    <label for="finance-accounts">本方账户白名单（逗号分隔，留空纳入全部）</label>
-                    <textarea class="form-input" id="finance-accounts" rows="2">${esc((config.accounts || []).join(','))}</textarea>
-                </div>
-                <div class="finance-form-field">
-                    <label for="finance-internal">内部转账处理规则</label>
-                    <select class="form-input" id="finance-internal">
-                        <option value="include">包含全部内部交易</option>
-                        <option value="exclude-both-in-scope">排除双方均在本方账户范围的对调交易</option>
-                    </select>
-                    <label for="finance-duplicate">重复交易排除模式</label>
-                    <select class="form-input" id="finance-duplicate">
-                        <option value="exclude-id">按账户、币种与交易编号去重</option>
-                        <option value="exclude-exact">按各字段完全相同去重</option>
-                        <option value="include">全部保留</option>
-                    </select>
-                </div>
-            </div>
-        </div>
-
-        <div class="finance-section-card">
-            <div class="finance-section-title">
-                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
-                <span>异动线索审计规则</span>
-            </div>
-            <div class="finance-grid-3col">
-                <div class="finance-form-field">
-                    <label for="finance-thresholds">大额阈值（每行 币种=金额）</label>
-                    <textarea class="form-input" id="finance-thresholds" rows="2">${esc(Object.entries(config.rules?.thresholds || { CNY: '10000' }).map(([curr, amt]) => `${curr}=${amt}`).join('\n'))}</textarea>
-                </div>
-                <div class="finance-form-field">
-                    <label for="finance-round">整数金额基数</label>
-                    <input class="form-input" id="finance-round" value="${esc(config.rules?.roundAmount || '1000')}">
-                    <label for="finance-minimum">快进快出最低门槛</label>
-                    <input class="form-input" id="finance-minimum" value="${esc(config.rules?.quickMinimum || '1000')}">
-                </div>
-                <div class="finance-form-field">
-                    <label for="finance-window">滑动时间窗（分钟）</label>
-                    <input class="form-input" type="number" min="1" max="1440" id="finance-window" value="${config.rules?.windowMinutes || 60}">
-                    <label for="finance-frequency">短时频次阈值（笔）</label>
-                    <input class="form-input" type="number" min="2" max="1000" id="finance-frequency" value="${config.rules?.frequency || 20}">
-                </div>
-            </div>
-        </div>
-
-        <div class="finance-section-card">
-            <div class="finance-section-title">
-                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/></svg>
-                <span>摘要智能分类与人工修正</span>
-            </div>
-            <div class="finance-grid-2col">
-                <div class="finance-form-field">
-                    <label for="finance-categories">摘要分类规则（每行 关键词=分类名，按顺序优先匹配）</label>
-                    <textarea class="form-input" id="finance-categories" rows="3">${esc((config.categories || []).map(r => `${r.value}=${r.label}`).join('\n'))}</textarea>
-                </div>
-                <div class="finance-form-field">
-                    <label for="finance-corrections">人工分类强制修正（每行 原始行号=分类名）</label>
-                    <textarea class="form-input" id="finance-corrections" rows="3">${esc(Object.entries(config.corrections || {}).map(([r, label]) => `${r}=${label}`).join('\n'))}</textarea>
-                </div>
-            </div>
-        </div>
-
-        <div class="finance-modal-actions">
-            <button class="btn-secondary" type="button" data-finance="close">取消</button>
-            <button class="btn-primary finance-btn-new" type="button" data-finance="create" aria-label="确认并运行分析">确认并运行分析</button>
-        </div>`;
-
-        modal('确认资金分析映射与审计规则', content, { hideClose: true });
-        for (const [key, value] of Object.entries(config.mapping || {})) {
-            if ($(`finance-field-${key}`)) $(`finance-field-${key}`).value = value;
-        }
-        $('finance-mode').value = config.amountMode || 'signed';
-        $('finance-internal').value = config.internalTransfer || 'include';
-        $('finance-duplicate').value = config.duplicatePolicy || 'exclude-id';
-    }
-
-    const pairs = value => Object.fromEntries(
-        value.split('\n')
-            .map(line => line.trim())
-            .filter(Boolean)
-            .map(line => {
-                const index = line.indexOf('=');
-                if (index < 1) throw new Error('配置项每行需要使用“名称=值”的格式。');
-                return [line.slice(0, index).trim(), line.slice(index + 1).trim()];
-            })
-    );
-
-    function inputConfig() {
-        const values = id => $(id).value.split(/[,，]/).map(text => text.trim()).filter(Boolean);
-        return {
-            datasetId,
-            mapping: Object.fromEntries(Object.keys(fields).map(key => [key, $(`finance-field-${key}`).value]).filter(([, value]) => value)),
-            amountMode: $('finance-mode').value,
-            incomeValues: values('finance-income'),
-            expenseValues: values('finance-expense'),
-            defaultCurrency: $('finance-currency').value,
-            timezoneOffsetMinutes: Number($('finance-zone').value),
-            accounts: values('finance-accounts'),
-            internalTransfer: $('finance-internal').value,
-            duplicatePolicy: $('finance-duplicate').value,
-            rules: {
-                thresholds: pairs($('finance-thresholds').value),
-                roundAmount: $('finance-round').value,
-                quickMinimum: $('finance-minimum').value,
-                windowMinutes: Number($('finance-window').value),
-                frequency: Number($('finance-frequency').value)
-            },
-            categories: Object.entries(pairs($('finance-categories').value)).map(([value, label], index) => ({
-                id: `category-${index + 1}`,
-                field: 'memo',
-                operator: 'contains',
-                value,
-                label
-            })),
-            corrections: pairs($('finance-corrections').value),
-            retentionDays: Number($('finance-retention').value),
-            requestKey: `finance:${window.crypto.randomUUID()}`
-        };
+        modal('开始资金分析', app.transactionSetup.markup(dataset, config), { setup: true });
+        app.transactionSetup.bind(dialog, dataset, config);
     }
 
     async function refresh() {
-        const version = ++sequence;
-        clearTimeout(timer);
+        const version = ++listSequence;
+        clearTimeout(listTimer);
         datasetId = $('finance-dataset')?.value;
         if (!datasetId) {
             html($('finance-runs'), `
                 <tr>
-                    <td colspan="5">
+                    <td colspan="6">
                         <div class="finance-empty-card">
                             <div class="finance-empty-icon">
                                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><circle cx="11.5" cy="14.5" r="2.5"/><path d="M13.25 16.25L16 19"/></svg>
@@ -268,7 +115,7 @@
             return;
         }
         const result = await request(`?datasetId=${encodeURIComponent(datasetId)}`);
-        if (version !== sequence) return;
+        if (version !== listSequence) return;
 
         if ($('finance-runs-count')) {
             $('finance-runs-count').textContent = `${result.rows.length} 项记录`;
@@ -283,7 +130,7 @@
 
         const emptyState = `
             <tr>
-                <td colspan="5">
+                <td colspan="6">
                     <div class="finance-empty-card">
                         <div class="finance-empty-icon">
                             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><circle cx="11.5" cy="14.5" r="2.5"/><path d="M13.25 16.25L16 19"/></svg>
@@ -304,11 +151,12 @@
             return;
         }
 
-        const rowsHtml = result.rows.map(row => {
+        const rowsHtml = result.rows.map((row, index) => {
             const statusBadge = statusMap[row.status] || `<span class="finance-status-pill">${esc(row.status)}</span>`;
             const errorText = row.error ? esc(row.error) : '正常无异常';
             return `
                 <tr>
+                    <td class="finance-col-index">${index + 1}</td>
                     <td><span class="finance-id-pill">${esc(row.id.slice(0, 8))}</span></td>
                     <td>${statusBadge}</td>
                     <td>${esc(new Date(row.created_at).toLocaleString())}</td>
@@ -324,83 +172,199 @@
         }).join('');
 
         html($('finance-runs'), rowsHtml);
-        if (!dialog && result.rows.some(row => ['queued', 'running'].includes(row.status))) {
-            timer = setTimeout(() => { void refresh().catch(app.toast); }, 3000);
+        if (result.rows.some(row => ['queued', 'running'].includes(row.status))) {
+            listTimer = setTimeout(() => { void refresh().catch(showError); }, 3000);
         }
     }
 
     function detail(value) {
         const result = value.result;
+        const pending = ['queued', 'running'].includes(value.status);
         let body;
         if (result) {
+            const invalidTone = result.counts.invalid > 0 ? ' is-warning' : ' is-muted';
+            const duplicateTone = result.counts.duplicates > 0 ? ' is-warning' : ' is-muted';
+            const tzOffset = result.window?.timezoneOffsetMinutes ?? value.config?.timezoneOffsetMinutes ?? 480;
+            const groupedIssues = summarizeIssues(result.issues);
             body = `
-                <div class="finance-summary-stats">
-                    <div class="finance-stat-box"><small>纳入计算</small><strong>${result.counts.accepted}</strong> / ${result.counts.source} 行</div>
-                    <div class="finance-stat-box"><small>无效记录</small><strong>${result.counts.invalid}</strong> 行</div>
-                    <div class="finance-stat-box"><small>重复排除</small><strong>${result.counts.duplicates}</strong> 行</div>
-                    <div class="finance-stat-box"><small>规则版本</small><span class="finance-id-pill">${esc(result.ruleVersion.slice(0, 12))}</span></div>
-                </div>
-
-                <div class="finance-result-section-title">收支概览</div>
-                ${table(['币种', '收入', '支出', '净流量', '笔数'], result.currencies.map(row => [row.currency, row.income, row.expense, row.net, row.count]))}
-
-                <div class="finance-result-section-title">月度收支走势</div>
-                ${table(['币种', '月份', '收入', '支出', '净流量'], result.monthly.slice(0, 100).map(row => [row.currency, row.month, row.income, row.expense, row.net]))}
-
-                <div class="finance-result-section-title">周度收支节奏（周一开始）</div>
-                ${table(['币种', '周起始日', '收入', '支出'], result.weekly.slice(0, 100).map(row => [row.currency, row.week, row.income, row.expense]))}
-
-                <div class="finance-result-section-title">对手方深度汇总</div>
-                ${table(['币种', '脱敏账户', '收入', '支出', '笔数', '窗口内首见', '来源行'], result.counterparties.map(row => [row.currency, row.account, row.income, row.expense, row.count, row.firstSeen, row.evidenceRows.join('、')]))}
-
-                <div class="finance-result-section-title">分类汇总</div>
-                ${table(['币种', '分类', '收入', '支出'], result.categories.map(row => [row.currency, row.category, row.income, row.expense]))}
-
-                <div class="finance-result-section-title">待核验异动线索</div>
-                ${table(['规则', '币种', '金额', '来源行'], result.evidence.map(row => [ruleLabels[row.rule], row.currency, row.amount, row.rows.join('、')]))}
-
-                <div class="finance-result-section-title">无效记录异常原因（最多展示一百项）</div>
-                ${table(['来源行', '原因'], result.issues.map(row => [row.row, row.reason]))}
-
-                <div class="finance-section-card finance-caveats-box">
-                    <div class="finance-section-title">
-                        <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>
-                        <span>审计与合规提示</span>
+                <div class="finance-result-hero">
+                    <div class="finance-result-hero-copy">
+                        <span class="finance-result-hero-hint">按账户穿透查看对手方往来与逐笔原始流水</span>
                     </div>
-                    <p class="finance-runs-card-hint">${result.caveats.map(esc).join('<br>')}</p>
+                    <button id="finance-flows-toggle" type="button" class="btn-primary finance-flows-toggle-btn" aria-expanded="false" aria-controls="finance-flows-panel">账户往来与流水追溯</button>
+                </div>
+                <section id="finance-flows-panel" class="finance-flows-panel" aria-label="账户往来与流水追溯" hidden>
+                    ${value.config.mapping.counterpartyAccount ? '' : '<p class="finance-flow-notice">补选对手账号后，可展开下一层账户往来。</p>'}
+                    ${result.source?.truncated ? '<p class="finance-flow-notice">来源数据集标记为已截断，追溯仅覆盖已纳入分析的流水。</p>' : ''}
+                    <p class="finance-flow-status" role="status"></p>
+                    <div class="finance-flows-content"></div>
+                </section>
+
+                <div class="finance-summary-stats">
+                    <div class="finance-stat-box is-accepted"><small>纳入计算</small><div class="finance-stat-value"><strong>${result.counts.accepted}</strong><span>/ ${result.counts.source} 行</span></div></div>
+                    <div class="finance-stat-box${invalidTone}"><small>无效记录</small><div class="finance-stat-value"><strong>${result.counts.invalid}</strong><span>行</span></div></div>
+                    <div class="finance-stat-box${duplicateTone}"><small>重复排除</small><div class="finance-stat-value"><strong>${result.counts.duplicates}</strong><span>行</span></div></div>
                 </div>
 
-                <div class="finance-toolbar-row mindmap-toolbar">
-                    <button class="btn-secondary" type="button" data-finance="rerun">修正映射重算</button>
-                    <button class="btn-secondary" type="button" data-finance="docx" aria-label="生成 Word">生成 Word</button>
-                    <button class="btn-secondary" type="button" data-finance="pdf" aria-label="生成 PDF">生成 PDF</button>
-                    <button class="btn-secondary" type="button" data-finance="mindmap" aria-label="生成导图">生成导图</button>
-                    <button class="btn-secondary" type="button" data-finance="ai" aria-label="AI 解读">AI 解读</button>
+                <div class="finance-result-block">
+                    ${result.counts.conflictRows ? `<p class="finance-flow-notice">${result.counts.conflictRows} 行交易编号冲突，整组暂未计入收支。</p>` : ''}
+                    ${result.counts.dateOnly ? `<p class="finance-flow-note">${result.counts.dateOnly} 行只有日期，未用于依赖具体时刻的线索。</p>` : ''}
+                    <div class="finance-result-section-title">收支概览</div>
+                    ${table(['币种', '收入', '支出', '净流量', '笔数'], result.currencies.map(row => [row.currency, row.income, row.expense, row.net, row.count]))}
                 </div>
-                <div id="finance-outputs"></div>
-                <div id="finance-ai" role="status"></div>
+
+                ${result.counts.invalid ? `<details class="finance-section-card finance-disclosure"><summary>无效记录异常原因（${result.counts.invalid} 行）</summary>
+                    <div class="finance-disclosure-body">
+                        ${result.counts.invalid > result.issues.length ? `<p class="finance-flow-note">显示前 ${result.issues.length} 行异常记录汇总，请核对原始流水。</p>` : ''}
+                        ${table(['异常原因', '行数', '来源行'], groupedIssues, { className: 'finance-issues-table', numbered: true })}
+                    </div>
+                </details>` : ''}
+
+                ${result.counts.balanceWarnings ? `<details class="finance-section-card finance-disclosure"><summary>余额待核对（${result.counts.balanceWarnings} 行）</summary>
+                    <p class="finance-flow-note">金额正常的交易仍参与收支计算。最多显示前 100 行。</p>
+                    ${table(['来源行', '原因'], (result.warnings || []).map(row => [row.row, row.reason]))}
+                </details>` : ''}
+
+                <details class="finance-section-card finance-disclosure">
+                    <summary>待核验线索${result.evidence.length ? `（${Object.values(result.hitCounts).reduce((sum, count) => sum + count, 0)} 项）` : ''}</summary>
+                    <div class="finance-disclosure-body">
+                        ${result.evidence.length ? `<label for="finance-evidence-rule">线索类型</label>
+                            <select class="form-input" id="finance-evidence-rule">
+                                <option value="">各类线索样例</option>
+                                ${Object.entries(result.hitCounts).map(([rule, count]) => `<option value="${esc(rule)}">${esc(ruleLabels[rule])}（${esc(count)} 项）</option>`).join('')}
+                            </select>
+                            <p role="status" id="finance-evidence-status"></p>` : ''}
+                        <div id="finance-evidence-rows">${evidenceTable(result.evidence)}</div>
+                        <div id="finance-evidence-pages" class="workspace-pagination"></div>
+                    </div>
+                </details>
+
+                <details class="finance-section-card finance-disclosure">
+                    <summary>更多统计和说明</summary>
+                    <div class="finance-disclosure-body">
+                        <div class="finance-result-section-title">月度收支</div>
+                        ${table(['币种', '月份', '收入', '支出', '净流量'], result.monthly.slice(0, 100).map(row => [row.currency, row.month, row.income, row.expense, row.net]), { numbered: true })}
+                        <div class="finance-result-section-title">周度收支（周一开始）</div>
+                        ${table(['币种', '周起始日', '收入', '支出'], result.weekly.slice(0, 100).map(row => [row.currency, row.week, row.income, row.expense]), { numbered: true })}
+                        <div class="finance-result-section-title">对手方汇总</div>
+                        ${table(['币种', '脱敏账户', '收入', '支出', '笔数', '窗口内首见', '来源行'], result.counterparties.map(row => [row.currency, row.account, row.income, row.expense, row.count, formatLocalTime(row.firstSeen, tzOffset), row.evidenceRows.join('、')]), { className: 'finance-counterparties-table', numbered: true })}
+                        <div class="finance-result-section-title">分类汇总</div>
+                        ${table(['币种', '分类', '收入', '支出'], result.categories.map(row => [row.currency, row.category, row.income, row.expense]), { numbered: true })}
+                        <div class="finance-result-section-title">统计说明</div>
+                        <p class="finance-flow-note">${result.caveats.map(esc).join('<br>')}</p>
+                        <p class="finance-flow-note">规则版本 ${esc(result.ruleVersion.slice(0, 12))}</p>
+                    </div>
+                </details>
+
+                <div class="finance-toolbar-row finance-result-actions mindmap-toolbar">
+                    <div class="finance-result-actions-main">
+                        <button class="btn-secondary" type="button" data-finance="rerun">修正映射重算</button>
+                        <button class="btn-secondary" type="button" data-finance="docx" aria-label="生成 Word">生成 Word</button>
+                        <button class="btn-secondary" type="button" data-finance="pdf" aria-label="生成 PDF">生成 PDF</button>
+                        <button class="btn-secondary" type="button" data-finance="mindmap" aria-label="生成导图">生成导图</button>
+                    </div>
+                    <div class="finance-result-ai-group">
+                        <label class="finance-ai-model-label" for="finance-ai-model">解读模型</label>
+                        <select id="finance-ai-model" class="form-input finance-ai-model-select" data-pivot-app-model="finance" disabled><option value="">加载模型…</option></select>
+                        <button class="btn-secondary finance-ai-run-btn" type="button" data-finance="ai" aria-label="AI 解读">AI 解读</button>
+                    </div>
+                </div>
+                <div id="finance-outputs" class="finance-outputs-list"></div>
+                <div id="finance-ai" class="finance-ai-box" role="status"></div>
             `;
+        } else if (pending) {
+            body = `<div class="finance-pending-state"><p id="finance-progress" role="status">${progressText(value)}</p>
+                <button class="btn-secondary" type="button" data-finance="view" data-id="${esc(value.id)}" id="finance-progress-retry" hidden>重新查看进度</button></div>`;
         } else {
             body = `
-                <p>${esc(value.status === 'failed' ? value.error : '任务正在排队或后台计算中，请稍后刷新查看。')}</p>
-                <button class="btn-secondary" type="button" data-finance="rerun">重新配置分析</button>
+                <div class="finance-pending-state">
+                    <p>${esc(value.error || '分析尚未生成结果。')}</p>
+                    <button class="btn-secondary" type="button" data-finance="rerun">重新配置分析</button>
+                </div>
             `;
         }
         modal('资金分析结果', body);
         job = value;
-        if (result) void outputs().catch(app.toast);
+        if (result) {
+            const modelSelect = $('finance-ai-model');
+            void window.Pivot.legacy.PivotAppModels?.refresh('finance', modelSelect, { isCurrent: () => modelSelect.isConnected });
+            app.mountTransactionFlows(dialog, value, request);
+            bindEvidence(dialog, value);
+            void outputs().catch(showError);
+        } else if (pending) {
+            pollResult(value.id);
+        }
+    }
+
+    const evidenceTable = rows => table(['规则', '币种', '金额', '来源行'],
+        rows.map(row => [ruleLabels[row.rule], row.currency, row.amount, row.rows.join('、')]));
+
+    function bindEvidence(root, value) {
+        const picker = root.querySelector('#finance-evidence-rule');
+        if (!picker) return;
+        const status = root.querySelector('#finance-evidence-status');
+        const content = root.querySelector('#finance-evidence-rows');
+        const pages = root.querySelector('#finance-evidence-pages');
+        let requestId = 0;
+        async function load(page = 1) {
+            const current = ++requestId;
+            pages.replaceChildren();
+            const rule = picker.value;
+            if (!rule) {
+                status.textContent = '';
+                html(content, evidenceTable(value.result.evidence));
+                return;
+            }
+            content.replaceChildren();
+            status.textContent = '正在读取线索…';
+            try {
+                const data = await request(`/${value.id}/evidence`, json({ rule, page }));
+                if (!root.isConnected || current !== requestId) return;
+                html(content, evidenceTable(data.rows));
+                status.textContent = `共 ${data.total} 项。`;
+                if (data.total > data.limit) window.Pivot.legacy.renderWorkspacePagination(pages, {
+                    total: data.total, page, limit: data.limit, onPageChange: next => { void load(next); }
+                });
+            } catch (error) {
+                if (root.isConnected && current === requestId) status.textContent = error.message;
+            }
+        }
+        picker.addEventListener('change', () => { void load(); });
+    }
+
+    const progressText = value => value.status === 'queued' ? '正在排队，完成后会自动显示结果。' : '正在分析流水，完成后会自动显示结果。';
+
+    function pollResult(id) {
+        const version = sequence;
+        dialogTimer = setTimeout(async () => {
+            try {
+                const { job: next } = await request(`/${id}`);
+                if (version !== sequence || job?.id !== id) return;
+                if (!['queued', 'running'].includes(next.status) || next.result) return detail(next);
+                $('finance-progress').textContent = progressText(next);
+                pollResult(id);
+            } catch (error) {
+                if (version !== sequence || job?.id !== id) return;
+                $('finance-progress').textContent = error.message;
+                $('finance-progress-retry').hidden = false;
+            }
+        }, 2000);
     }
 
     async function outputs() {
         const current = sequence;
+        const requestId = ++outputSequence;
         const id = job.id;
-        clearTimeout(timer);
+        clearTimeout(dialogTimer);
         const result = await request(`/${id}/outputs`);
-        if (current !== sequence || job?.id !== id || !$('finance-outputs')) return;
+        if (current !== sequence || requestId !== outputSequence || job?.id !== id || !$('finance-outputs')) return;
         $('finance-outputs').replaceChildren();
         for (const output of result.rows) {
             const row = document.createElement('p');
-            row.textContent = `${output.format.toUpperCase()}：${({ queued: '排队中', running: '生成中', succeeded: '已生成', failed: output.error })[output.status] || output.status} `;
+            row.className = 'finance-output-item';
+            const label = document.createElement('span');
+            label.textContent = `${output.format.toUpperCase()}：${({ queued: '排队中', running: '生成中', succeeded: '已生成', failed: output.error })[output.status] || output.status}`;
+            row.appendChild(label);
             if (output.status === 'succeeded') {
                 const button = document.createElement('button');
                 button.className = 'btn-secondary';
@@ -414,7 +378,7 @@
             $('finance-outputs').appendChild(row);
         }
         if (result.rows.some(row => ['queued', 'running'].includes(row.status))) {
-            timer = setTimeout(() => { void outputs().catch(app.toast); }, 2000);
+            dialogTimer = setTimeout(() => { void outputs().catch(showError); }, 2000);
         }
     }
 
@@ -425,17 +389,17 @@
         if (name === 'refresh') return refresh();
         if (name === 'create') {
             const version = sequence;
-            const response = await request('', json(inputConfig()));
+            const response = await request('', json(app.transactionSetup.read(dialog, datasetId)));
             if (version !== sequence) return;
-            close();
-            await refresh();
             detail(response.job);
+            void refresh().catch(showError);
             return;
         }
         if (name === 'view') {
             const version = sequence;
+            const selection = ++viewSequence;
             const response = await request(`/${button.dataset.id}`);
-            if (version === sequence) detail(response.job);
+            if (version === sequence && selection === viewSequence) detail(response.job);
             return;
         }
         if (name === 'delete') {
@@ -454,16 +418,22 @@
             return;
         }
         if (name === 'ai') {
+            const selector = $('finance-ai-model');
+            if (!selector?.value || selector.disabled) throw new Error('请选择可用的解读模型。');
             const version = sequence;
             $('finance-ai').textContent = '正在生成基于已计算事实的解读…';
             let response;
             try {
-                response = await request(`/${job.id}/ai`, json({ model: $('data-analysis-ai-model')?.value || '' }));
+                response = await request(`/${job.id}/ai`, json({ model: selector.value }));
             } catch (error) {
                 if (version === sequence && $('finance-ai')) $('finance-ai').textContent = `解读失败：${error.message}`;
                 throw error;
             }
-            if (version === sequence && $('finance-ai')) $('finance-ai').textContent = response.content || response.text || '未返回解读。';
+            if (version === sequence && $('finance-ai')) {
+                const cards = (Array.isArray(response.observations) ? response.observations : []).map(item =>
+                    `<article class="finance-section-card"><h4>事实依据</h4><p>${esc(item.fact?.text)}</p><h4>复核建议</h4><p>${esc(item.comment)}</p></article>`);
+                html($('finance-ai'), cards.join('') || '<p>当前结果没有可解读的事实。</p>');
+            }
             return;
         }
         if (name === 'open-map') {
@@ -516,7 +486,7 @@
                                 高精度金额与溯源审计
                             </span>
                         </div>
-                        <p>确认字段映射与借贷口径后，按币种精确计算收支净额；分类与异常异动均精准保留原始行号追溯证据。</p>
+                        <p>按币种计算收支，查找重点账户、逐层查看资金往来，并回查原始流水。</p>
                     </div>
                 </div>
                 <div class="finance-header-actions">
@@ -556,8 +526,8 @@
                         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
                     </div>
                     <div class="finance-feature-content">
-                        <strong>对手方深度穿透透视</strong>
-                        <p>自动汇总本对手方交易频率与首次出现时间，脱敏输出核心往来资金体量。</p>
+                        <strong>账户往来与流水追溯</strong>
+                        <p>选择账户，按收付方向逐层展开对手账户，核对交易时间、金额和来源行。</p>
                     </div>
                 </div>
                 <div class="finance-feature-card">
@@ -585,6 +555,7 @@
                     <table class="data-table compact-table finance-runs-table">
                         <thead>
                             <tr>
+                                <th class="finance-col-index">序号</th>
                                 <th class="finance-col-id">分析编号</th>
                                 <th class="finance-col-status">任务状态</th>
                                 <th class="finance-col-time">创建时间</th>
@@ -604,8 +575,12 @@
             if (target) {
                 target.disabled = true;
                 void action(target).catch(error => {
-                    if ($('finance-dialog-status')) $('finance-dialog-status').textContent = error.message;
-                    app.toast(error.message, 'error');
+                    const status = $('finance-dialog-status');
+                    if (status && dialog?.contains(target)) {
+                        status.textContent = messageFor(error);
+                        status.scrollIntoView({ block: 'nearest' });
+                    }
+                    showError(error);
                 }).finally(() => {
                     if (target.isConnected) target.disabled = false;
                 });
@@ -622,7 +597,7 @@
         $('finance-dataset').addEventListener('change', () => {
             updateDatasetTitle();
             close();
-            void refresh().catch(app.toast);
+            void refresh().catch(showError);
         });
     }
 
@@ -636,9 +611,15 @@
     const onTab = app.onDataAnalysisTabActivated;
     app.onDataAnalysisTabActivated = function (tab) {
         onTab?.(tab);
+        const owner = String(window.Pivot.legacy.currentUser?.id || '');
+        if (owner !== datasetOwner) {
+            datasetOwner = owner;
+            datasetId = '';
+        }
         if (tab !== 'transactions') {
             close();
-            datasetId = '';
+            clearTimeout(listTimer);
+            listSequence++;
             return;
         }
         mount();
@@ -657,7 +638,7 @@
             const text = selectEl.options[selectEl.selectedIndex]?.text || '';
             selectEl.title = text && selectEl.value ? `当前分析数据集：${text}` : '请选择数据集';
         }
-        void refresh().catch(app.toast);
+        void refresh().catch(showError);
     };
 
     const resetAi = app.resetAiWorkspace;
@@ -666,5 +647,10 @@
         return resetAi?.(...args);
     };
 
-    app.transactionReset = close;
+    app.transactionReset = () => {
+        close();
+        clearTimeout(listTimer);
+        listSequence++;
+        datasetId = '';
+    };
 })();

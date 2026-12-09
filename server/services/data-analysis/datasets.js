@@ -93,8 +93,39 @@ function sanitizeRows(rows) {
     };
 }
 
+function normalizeSpreadsheetCells(sheet, date1904) {
+    const calendarFormats = new Map();
+    for (const address of Object.keys(sheet)) {
+        if (address.startsWith('!')) continue;
+        const cell = sheet[address];
+        if (cell.t !== 'n' || !cell.z) continue;
+        if (!calendarFormats.has(cell.z)) {
+            // 去掉格式字面量，时长及纯时间格式仍按原显示值导入。
+            const tokens = cell.z.replace(/"[^"]*"|\[[^\]]*\]|[\\_*]./g, '');
+            calendarFormats.set(cell.z, /[yd]/i.test(tokens) && XLSX.SSF.is_date(cell.z));
+        }
+        if (calendarFormats.get(cell.z)) {
+            const tokens = cell.z.replace(/"[^"]*"|\[[^\]]*\]|[\\_*]./g, '');
+            const dateFormat = cell.v % 1 || /[hs]/i.test(tokens) ? 'yyyy-mm-dd hh:mm:ss.000' : 'yyyy-mm-dd';
+            cell.w = XLSX.SSF.format(dateFormat, cell.v, { date1904 });
+            continue;
+        }
+        // 账号补零、百分比及科学计数外观继续由表格格式决定。
+        const display = cell.w || '';
+        const displayedNumber = /^[^\d.]*([0-9][0-9,]*(?:\.\d+)?)[^\d.%]*$/.exec(display);
+        if (displayedNumber && !/^0\d/.test(displayedNumber[1])
+            && (Number(displayedNumber[1].replace(/,/g, '')) !== Math.abs(cell.v) || cell.v < 0)) {
+            const exact = Math.abs(cell.v).toLocaleString('en-US', {
+                useGrouping: displayedNumber[1].includes(','), maximumFractionDigits: 20
+            });
+            const keepsSign = /^\s*\(.*\)\s*$/.test(display) || /[-−]/.test(display);
+            cell.w = (cell.v < 0 && !keepsSign ? '-' : '') + display.replace(displayedNumber[1], exact);
+        }
+    }
+}
+
 async function readSpreadsheet(filePath, originalName) {
-    const workbook = XLSX.read(await fs.promises.readFile(filePath), { type: 'buffer', cellDates: true });
+    const workbook = XLSX.read(await fs.promises.readFile(filePath), { type: 'buffer', cellNF: true });
     const sheetName = workbook.SheetNames[0];
     if (!sheetName) {
         const err = new Error('工作簿中没有可读取的工作表。');
@@ -102,6 +133,7 @@ async function readSpreadsheet(filePath, originalName) {
         throw err;
     }
     const sheet = workbook.Sheets[sheetName];
+    normalizeSpreadsheetCells(sheet, Boolean(workbook.Workbook?.WBProps?.date1904));
     const rows = XLSX.utils.sheet_to_json(sheet, { header: 1, defval: '', raw: false, blankrows: false });
     return { ...sanitizeRows(rows), sheetName, sourceType: path.extname(originalName || filePath).toLowerCase().replace(/^\./, '') || 'xlsx' };
 }

@@ -261,11 +261,11 @@ async function resolveAnalysisUser(userOrId, { maintenance = false } = {}) {
     `, [userId]);
 }
 
-async function getDatasetForUser(userOrId, datasetId, { write = false } = {}) {
+async function getDatasetForUser(userOrId, datasetId, { write = false, executor } = {}) {
     const security = require('./bi/security-journal');
     const userId = Number(userOrId?.id || userOrId);
     if (!Number.isSafeInteger(userId) || userId <= 0) throw Object.assign(new Error('数据集不存在或无权访问。'), { status: 404 });
-    return require('../../db/client').transaction(async trx => {
+    const load = async trx => {
         const authorization = require('../../repositories/analysis-authorization');
         await authorization.lockPrincipals(trx, [String(userId)]);
         await authorization.lockReadResources(trx, { modelIds: [], datasetIds: [datasetId] });
@@ -274,7 +274,8 @@ async function getDatasetForUser(userOrId, datasetId, { write = false } = {}) {
         if (!user || user.deleted_at || user.status !== 'active' || !row || !canAccessSharedResource(row, user, write)) throw Object.assign(new Error('数据集不存在或无权访问。'), { status: 404 });
         await security.assertResources(trx, [{ kind: 'principal', id: String(userId) }, { kind: 'dataset', id: datasetId }]);
         return row;
-    });
+    };
+    return executor ? load(executor) : require('../../db/client').transaction(load);
 }
 
 function getDatasetPaths(row) {

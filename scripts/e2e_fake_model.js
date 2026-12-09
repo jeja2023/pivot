@@ -70,7 +70,7 @@ const server = http.createServer((req, res) => {
             if (JSON.stringify(payload.messages || []).includes('E2E_KNOWLEDGE_刑事案件') && payload.messages?.some(message => String(message.content || '').includes('知识库证据蕴含核验器'))) {
                 content = JSON.stringify({ claims: [{ index: 1, supported: true, sourceIds: [1] }] });
             }
-            if (payload.messages?.some(message => message.role === 'system' && String(message.content || '').includes('你只解释已计算的资金交易统计'))) content = JSON.stringify({ observations: [{ factId: 'total-0', comment: '请核对原始交易记录并确认统计范围。' }] });
+            if (payload.messages?.some(message => message.role === 'system' && String(message.content || '').includes('你只解释已计算的资金交易统计'))) content = JSON.stringify({ observations: [{ factId: 'total-0' }] });
             if (payload.messages?.some(message => message.role === 'system' && String(message.content || '').includes('总结提供的思维导图分支'))) content = JSON.stringify({ summary: 'AI 分支总结验收' });
             if (payload.messages?.some(message => message.role === 'system' && String(message.content || '').includes('现有分支展开新的子分支'))) content = JSON.stringify({ id: 'root', text: '展开主题', children: [{ id: 'new-branch', text: 'AI 新增分支', children: [] }] });
             if (payload.messages?.some(message => message.role === 'system' && String(message.content || '').includes('生成中文思维导图'))) {

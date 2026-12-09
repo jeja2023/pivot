@@ -15,7 +15,7 @@ async function executeOfflineOffice(name, input, user, context) {
     if (name === 'finance.transactionSummary') {
         const service = require('./data-analysis/transactions');
         if (input.analysisId) { const job = await service.get(user, input.analysisId); return { analysisId: job.id, status: job.status, result: job.result, text: job.result ? JSON.stringify(job.result) : '资金交易分析正在处理，请稍后使用分析编号读取结果。' }; }
-        if (!input.datasetId || !input.mapping) throw require('./data-analysis/transaction-config').invalid('请先确认数据集及交易字段映射。');
+        if (!input.datasetId || !input.mapping || !input.amountMode) throw require('./data-analysis/transaction-config').invalid('请先确认数据集、交易字段映射和收支方式。');
         const job = await service.create(user, input.datasetId, { ...input, requestKey: `finance:${context.toolCallId || context.stepId || require('crypto').randomUUID()}` });
         return { analysisId: job.id, status: job.status, text: '交易分析已进入任务队列，请使用 analysisId 读取已校验的汇总与证据。' };
     }
