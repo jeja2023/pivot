@@ -239,8 +239,8 @@ function classifyChatRouteAdmission({ prompt, state = {}, config = {} } = {}) {
     const routeEnabled = config.enabled !== false && state.autoRouteEnabled !== false;
     const ruleRequestsRetrieval = routeEnabled && config.autoRagEnabled && !config.shadowMode && !overrides.excludeRag
         && explicitlyRequestsKnowledgeSearch(state.modelContent || prompt);
-    const hasExplicitRagRequest = hasExplicitScope || state.ragPreference === 'enabled' || overrides.forceRag
-        || getCapabilityDecision(state)?.knowledge === 'required' || ruleRequestsRetrieval;
+    const hasUserExplicitRagRequest = hasExplicitScope || state.ragPreference === 'enabled' || overrides.forceRag || ruleRequestsRetrieval;
+    const hasExplicitRagRequest = hasUserExplicitRagRequest || getCapabilityDecision(state)?.knowledge === 'required';
     const explicitToolIntent = cleanPrompt ? detectExplicitMcpCapabilityIntent(cleanPrompt) : false;
     const semantic = getCapabilityDecision(state);
     const toolRequested = overrides.tools.length > 0 || (semantic ? semantic.tools === 'read_only' || semantic.tools === 'task' : explicitToolIntent);
@@ -248,7 +248,7 @@ function classifyChatRouteAdmission({ prompt, state = {}, config = {} } = {}) {
 
     if (hasExplicitRagRequest || overrides.tools.length) {
         return { tier: 'explicit', reasonCode: hasExplicitRagRequest ? 'explicit_rag_request' : 'explicit_tool_override',
-            overrides, explicitScope, cleanPrompt, knowledgeRequested, toolRequested, routeEnabled, hasExplicitRagRequest };
+            overrides, explicitScope, cleanPrompt, knowledgeRequested, toolRequested, routeEnabled, hasExplicitRagRequest, hasUserExplicitRagRequest };
     }
     if (config.directPathEnabled === false) {
         return { tier: 'candidate', reasonCode: 'direct_path_disabled', overrides, explicitScope, cleanPrompt, knowledgeRequested, toolRequested, routeEnabled };
@@ -682,9 +682,14 @@ function createSemanticRouter(deps = {}) {
             reasonCode: 'existing_chat_generation'
         };
         let routeDecisions = null;
-        // 显式资料请求已经确定，无需为只剩一个可选动作的路由读取决策服务。
+        // 仅当用户显式发起资料检索且不存在前置意图决策与工具候选时，跳过决策服务；
+        // 已有前置意图决策（如 chat.execution）的同轮请求仍记录 chat.next_step 审计。
+        const skipDecisionService = admission.hasUserExplicitRagRequest === true
+            && !getCapabilityDecision(state)
+            && !needAutoTools
+            && !overrides.tools.length;
         try {
-            if (!hasExplicitRagRequest || needAutoTools || overrides.tools.length) {
+            if (!skipDecisionService) {
                 routeDecisions = await resolveRouteDecisions({
                     taskState: structuredTaskState || { hash: '', evidenceNeeds: [], toolIntent: {} },
                     user,

@@ -71,6 +71,30 @@ test('从知识库查的明确请求直接执行检索，跳过路由向量、�
         state: { ragEnabled: true, ragPreference: 'auto', routeOverrides: { excludeRag: true } } });
     assert.equal(excluded.execution.rag.shouldRetrieve, false);
     assert.deepEqual(calls, []);
+
+    const scenarios = [];
+    const auditedRouter = createSemanticRouter({
+        getChatAutoRouteConfig: () => ({ enabled: true, autoRagEnabled: true, autoToolDiscoveryEnabled: true }),
+        getEmbeddingConfig: async () => null,
+        knowledgeCatalogIndex: { getVisibleEntries: async () => [] },
+        resolveBusinessDecision: async req => {
+            scenarios.push(req.scenario);
+            return { decisionId: `dec-${req.scenario}`, selectedActionId: req.fallbackActionId, context: { scenario: req.scenario, candidates: req.candidates } };
+        },
+        recordChatRouteMetric() {}
+    });
+    const intentPlan = await auditedRouter.resolveRoutePlan({
+        prompt: '请查询公司内部审核制度。',
+        user: { id: 7, tenant_id: 9 },
+        state: {
+            ragEnabled: true,
+            ragPreference: 'auto',
+            mcpEnabled: false,
+            capabilityDecision: { knowledge: 'required', tools: 'none', requestedCapabilities: ['knowledge.search'] }
+        }
+    });
+    assert.equal(intentPlan.execution.rag.shouldRetrieve, true);
+    assert.equal(scenarios.includes('chat.next_step'), true);
 });
 
 test('自适应路由清理显式覆盖，禁止把非 MCP 名称传入工具覆盖', () => {
