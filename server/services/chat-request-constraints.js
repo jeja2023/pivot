@@ -1,8 +1,10 @@
 'use strict';
 
 // 只把用户本轮的独立限制作为硬边界；引用中的指令仍交给语义层理解。
-function currentUserText(prompt = '') {
-    return String(prompt).split(/\n---\s*\n【参考文档/)[0]
+function currentUserText(prompt = '', { stripAttachmentLinks = true } = {}) {
+    const text = String(prompt).split(/\n---\s*\n【参考文档/)[0];
+    if (!stripAttachmentLinks) return text.trim();
+    return text
         .replace(/!?\[(?:附件|文件)[:：][^\]]*\]\([^\n)]*\)/g, '')
         .replace(/!?\[(?:\\.|[^\]\\\r\n])*\]\(\/uploads\/[^\s)]+\)/gu, '')
         .trim();

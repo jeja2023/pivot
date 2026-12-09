@@ -446,6 +446,10 @@ customRenderer.link = function (href, title, text) {
         text = href.text; title = href.title; href = href.href;
     }
     const safeText = text || ''; const safeHref = escapeAttrValue(href || '#'); const safeTitle = escapeAttrValue(title || '');
+    const svgDownload = /^\/api\/agents\/renditions\/([1-9]\d{0,18})\/download$/u.exec(href || '');
+    if (svgDownload && safeText === '下载 SVG') {
+        return `<button type="button" class="btn-secondary btn-sm" data-chat-svg-download="${svgDownload[1]}">下载 SVG</button>`;
+    }
     const isDoc = safeText.includes('附件:') || safeText.includes('文件:') || /\.(pdf|docx?|xlsx?|xls|csv|pptx?|ppt|txt|log|md|markdown|zip|rar|7z|tar|gz|json|ya?ml|py|js|ts|sh|sql|png|jpe?g|gif|webp|bmp|avif)$/i.test(safeText) || /\.(pdf|docx?|xlsx?|xls|csv|pptx?|ppt|txt|log|md|markdown|zip|rar|7z|tar|gz|json|ya?ml|py|js|ts|sh|sql|png|jpe?g|gif|webp|bmp|avif)$/i.test(safeHref);
     if (isDoc) {
         const rawDocName = safeText.replace('附件:', '').replace('文件:', '').trim();

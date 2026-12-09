@@ -46,6 +46,33 @@ function routerForTests({ collections = [], vectors = null, config = {} } = {}) 
     };
 }
 
+test('从知识库查的明确请求直接执行检索，跳过路由向量、目录评分和决策服务', async () => {
+    const calls = [];
+    const track = name => () => { calls.push(name); throw new Error(name); };
+    const router = createSemanticRouter({
+        getChatAutoRouteConfig: () => ({ enabled: true, autoRagEnabled: true, autoToolDiscoveryEnabled: true }),
+        getEmbeddingConfig: track('向量配置'),
+        knowledgeCatalogIndex: { getVisibleEntries: track('目录评分') },
+        resolveBusinessDecision: track('决策服务'),
+        recordChatRouteMetric() {}
+    });
+    const prompt = '请从知识库查一下报销流程';
+    const scope = { collectionIds: [12], tagNames: ['财务'] };
+    for (const state of [{}, { routeOverrides: { collections: [12], tagNames: ['财务'] } }]) {
+        const plan = await router.resolveRoutePlan({ prompt, user: { id: 7 }, state: { ...state, ragEnabled: true, ragPreference: 'auto', mcpEnabled: false } });
+        assert.equal(plan.execution.rag.shouldRetrieve, true);
+        assert.equal(plan.execution.tools.shouldPlan, false);
+        assert.equal(plan.timing.embeddingDurationMs, 0);
+        assert.deepEqual(plan.execution.rag.scope.collectionIds, state.routeOverrides ? scope.collectionIds : []);
+        assert.deepEqual(plan.execution.rag.scope.tagNames, state.routeOverrides ? scope.tagNames : []);
+        assert.equal(plan.decisions, null);
+    }
+    const excluded = await router.resolveRoutePlan({ prompt, user: { id: 7 },
+        state: { ragEnabled: true, ragPreference: 'auto', routeOverrides: { excludeRag: true } } });
+    assert.equal(excluded.execution.rag.shouldRetrieve, false);
+    assert.deepEqual(calls, []);
+});
+
 test('自适应路由清理显式覆盖，禁止把非 MCP 名称传入工具覆盖', () => {
     assert.deepEqual(normalizeRouteOverrides({
         collections: ['12', 'x', -1, 12],

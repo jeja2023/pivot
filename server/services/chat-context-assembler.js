@@ -24,7 +24,7 @@ const { getCapabilityDecision } = require('./chat-capability-decision');
 const { isAutomaticReadTool } = require('./chat-capability-scope');
 const { resolveResponsePreferences } = require('./agent-response-preferences');
 const { detectExplicitMcpCapabilityIntent, maybeBuildMcpChatContext } = require('./chat-mcp-context');
-const { resolveRoutePlan, buildRouteMetadata, buildRouteSseEvent, requiresKnowledgeRetrieval, filterChatToolOverrides, normalizeRouteOverrides } = require('./semantic-router');
+const { resolveRoutePlan, buildRouteMetadata, buildRouteSseEvent, explicitlyRequestsKnowledgeSearch, requiresKnowledgeRetrieval, filterChatToolOverrides, normalizeRouteOverrides } = require('./semantic-router');
 const { retrieveWikiContext } = require('./knowledge-wiki');
 const { buildKnowledgeRetrievalPlan } = require('./knowledge-query-planner');
 const { buildKnowledgeCatalogAnswer, buildKnowledgeOverviewContext, isKnowledgeCatalogQuestion, isKnowledgeOverviewQuestion, resolveConversationKnowledgeScope } = require('./chat-knowledge-catalog');
@@ -218,6 +218,9 @@ async function assembleChatContext({
         scope: state.ragScope || {},
         routeOverrides: state.routeOverrides || {}
     });
+    if (explicitlyRequestsKnowledgeSearch(requestPrompt) && !taskState.evidenceNeeds.includes('knowledge_base')) {
+        taskState.evidenceNeeds.push('knowledge_base');
+    }
     const baseRetrievalQuery = taskState.retrievalQuery || effectiveUserPrompt || modelContent;
     if (capabilityDecision) {
         taskState.toolIntent = { ...taskState.toolIntent, requiresTool: capabilityDecision.tools !== 'none', requestedCapabilities: capabilityDecision.requestedCapabilities,
@@ -348,6 +351,9 @@ async function assembleChatContext({
         && typeof isRagEnabled === 'function'
         && isRagEnabled()
         && Boolean(retrievalQuery);
+    if (!shouldClarify && shouldRetrieveRag) {
+        writeSse(JSON.stringify({ type: 'rag', status: 'searching', message: '正在检索知识库资料。' }));
+    }
     const ragPromise = (async () => {
         if (!shouldRetrieveRag) return null;
         if (overviewQuestion && hasRagScopeFilter(effectiveRagScope)) {
@@ -361,6 +367,8 @@ async function assembleChatContext({
             userId,
             user: req.user,
             scope: effectiveRagScope,
+            signal,
+            embeddingTimeoutMs: (state.routeConfig || require('./chat-route-config').getChatAutoRouteConfig()).embeddingTimeoutMs,
             maxCitations: Math.max(8, (getModelContextBudget(modelCfg).inputBudget > 0 ? 12 : 8))
         });
     })();
@@ -373,6 +381,7 @@ async function assembleChatContext({
         ragPromise,
         wikiPromise
     ]);
+    signal?.throwIfAborted();
 
     try {
         const ragDecision = routePlan.decisions?.rag;

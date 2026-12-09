@@ -30,13 +30,14 @@ function listMessageKnowledgeMetadata(sessionId, userId) {
     `, [sessionId, userId]);
 }
 
-function getRegenerationSource(sessionId, userId, messageId = null) {
+function getRegenerationSource(sessionId, userId, messageId = null, { beforeMessageId = null } = {}) {
     return queryOne(`
         SELECT id, content FROM messages
         WHERE session_id = ? AND user_id = ? AND deleted_at IS NULL AND role = 'user'
           AND (?::bigint IS NULL OR id = ?)
+          AND (?::bigint IS NULL OR id < ?)
         ORDER BY id DESC LIMIT 1
-    `, [sessionId, userId, messageId || null, messageId || null]);
+    `, [sessionId, userId, messageId || null, messageId || null, beforeMessageId, beforeMessageId]);
 }
 
 function listContextMessages(sessionId, userId, { maxMessageId = null, includeArchived = false } = {}) {

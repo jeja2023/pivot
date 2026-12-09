@@ -903,6 +903,12 @@ async function executeMcpTool(fullName, input, user, options = {}) {
     }
     const server = await getAccessibleMcpServer(Number(match[1]), user);
     if (!server || server.status !== 'active') throw new Error('MCP 服务当前不可用。');
+    if (options.managedEndpoint && (server.user_id !== null || server.base_url !== options.managedEndpoint)) {
+        throw Object.assign(new Error('登记的全局工具端点已变化，请重新选择绘图工具。'), { code: 'MCP_NETWORK_POLICY_DENIED', status: 403 });
+    }
+    if (options.expectedServerType && mcpServerType(server) !== options.expectedServerType) {
+        throw Object.assign(new Error('工具服务类型已变化，请重新选择工具。'), { code: 'TOOL_NOT_AVAILABLE', status: 403 });
+    }
     if (!isSharedMcpToolAllowed(server, match[2])) {
         const err = new Error('共享工具仅允许执行只读数据库能力。');
         err.status = 403;

@@ -118,6 +118,7 @@ function createChatRouter({
 
     router.post('/chat', authMiddleware, chatLimiter, asyncHandler(async (req, res) => {
         const chatState = buildChatRequestState(req);
+        const mcpAuthorized = chatState.mcpEnabled;
         let {
             regenerate,
             mcpEnabled,
@@ -572,7 +573,10 @@ function createChatRouter({
         releaseActiveSlots = releaseSemaphore;
 
 
-        const contextResult = await withObservabilitySpan(chatTrace, 'context_assembly', () => assembleChatContext({
+        const toolTurn = await require('../../services/chat-direct-tools').resolveDirectToolTurn({
+            state: chatState, user: req.user, userMessageId, mcpAuthorized, signal: abortController.signal, writeSse, log: req.log
+        });
+        const contextResult = toolTurn || await withObservabilitySpan(chatTrace, 'context_assembly', () => assembleChatContext({
             req,
             state: chatState,
             modelCfg,
@@ -592,24 +596,28 @@ function createChatRouter({
         if (contextResult.errorEnded) { await releaseChatTurn(conversationTurn, req.log); return res.end(); }
         historyKnowledgeEvidence = contextResult.historyKnowledgeEvidence || null;
         let { visionHistory, disableChatThinking, routePlan } = contextResult;
-        if (typeof contextResult.catalogAnswer === 'string') {
+        const directAnswer = toolTurn?.answer ?? contextResult.catalogAnswer;
+        if (typeof directAnswer === 'string') {
+            const mode = toolTurn ? 'direct_tool' : 'knowledge_catalog';
             try {
-                const assistantContent = contextResult.catalogAnswer;
+                const assistantContent = directAnswer;
                 const { assistantMessageResult, assistantMessageId, sessionTitle } = await persistFinalChatResponse({
                     persistAssistantResponse, sessionId, userId, userMessageId, user: req.user, modelCfg,
-                    visibleContent, assistantContent, assistantTokens: 0, costTime: 0, tokensPerSec: 0, routePlan, providerUsage: null
+                    visibleContent, assistantContent, assistantTokens: 0, costTime: 0, tokensPerSec: 0, routePlan,
+                    providerUsage: null, asyncTitle: Boolean(toolTurn)
                 });
                 writeSse(JSON.stringify({ content: assistantContent }));
                 writeSse(JSON.stringify({ type: 'message_saved', role: 'assistant', ephemeral: false,
                     messageId: assistantMessageId || assistantMessageResult?.lastInsertRowid, modelName: '', tokenCount: 0,
                     costTime: 0, tps: 0, content: assistantContent, routeMetadata: routePlan ? buildRouteMetadata(routePlan) : null, sessionTitle: sessionTitle || null }));
-                finishChatTrace('completed', { mode: 'knowledge_catalog' });
+                finishChatTrace('completed', { mode });
                 writeSse('[DONE]');
                 return res.end();
             } catch (error) {
-                finishChatTrace('error', { phase: 'knowledge_catalog', error: error.message });
+                finishChatTrace('error', { phase: mode, error: error.message });
                 await writeChatErrorSse({ writeSse, sessionId, userId, modelId: modelCfg.id,
-                    error: '保存知识库目录回复失败', detail: error.message, persist: userMessagePersisted || regenerate, log: req.log });
+                    error: toolTurn ? '保存工具结果回复失败' : '保存知识库目录回复失败',
+                    detail: error.message, persist: userMessagePersisted || regenerate, log: req.log });
                 return res.end();
             } finally {
                 releaseSemaphore();

@@ -833,6 +833,22 @@ if (typeof document !== 'undefined') {
 
 // --- 代码块与表格复制功能实现 ---
 document.addEventListener('click', async (e) => {
+    const diagramDownload = e.target.closest('[data-chat-svg-download]');
+    if (diagramDownload) {
+        const userId = window.Pivot.legacy.currentUser?.id;
+        const current = () => diagramDownload.isConnected && window.Pivot.legacy.currentUser?.id === userId;
+        diagramDownload.disabled = true;
+        try {
+            await window.Pivot.moduleApi('chat.codeDelivery').downloadRendition({
+                id: diagramDownload.dataset.chatSvgDownload, format: 'svg'
+            }, '流程图.svg', current);
+        } catch (error) {
+            if (current()) showToast(error.message || '流程图下载失败，请稍后重试。', 'error');
+        } finally {
+            diagramDownload.disabled = false;
+        }
+        return;
+    }
     const tableCopyBtn = e.target.closest('.table-copy-btn');
     if (tableCopyBtn) {
         const table = tableCopyBtn.closest('.table-wrapper')?.querySelector('table');

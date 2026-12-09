@@ -20,6 +20,14 @@ function createRenderer() {
     return context;
 }
 
+test('普通对话中已登记的 SVG 使用图片预览和受控下载按钮', () => {
+    const renderer = createRenderer();
+    const html = renderer.renderAiMessage('![流程图](/api/agents/renditions/81/image-preview)\n\n[下载 SVG](/api/agents/renditions/81/download)');
+    assert.match(html, /<img[^>]*src="\/api\/agents\/renditions\/81\/image-preview"[^>]*alt="流程图"/u);
+    assert.match(html, /<button[^>]*data-chat-svg-download="81">下载 SVG<\/button>/u);
+    assert.doesNotMatch(renderer.renderAiMessage('[下载 SVG](https://example.test/api/agents/renditions/81/download)'), /data-chat-svg-download/u);
+});
+
 test('截图中的中文法规目录和引号加粗完整渲染且无星号残留', () => {
     const renderer = createRenderer();
     const source = [

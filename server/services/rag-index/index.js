@@ -80,14 +80,14 @@ async function applyExternalRerank(candidates, query, source) {
     return (await rerankCandidates(query, candidates, { source })).candidates;
 }
 
-async function generateKnowledgeQueryEmbedding(query, userId, user = null) {
+async function generateKnowledgeQueryEmbedding(query, userId, user = null, { signal, timeoutMs } = {}) {
     const embeddingConfig = getSystemEmbeddingConfig();
     return await generateEmbedding(
         formatEmbeddingQuery(query, embeddingConfig),
         embeddingConfig.mode,
         embeddingConfig.http,
         null,
-        { user, source: 'knowledge_search' }
+        { user, signal, timeoutMs, source: 'knowledge_search' }
     );
 }
 
@@ -679,6 +679,8 @@ async function retrieveContext(userId, query, topK = null, options = {}) {
     const startedAt = Date.now();
     const normalizedQuery = normalizeCacheQuery(query);
     if (!normalizedQuery) return '';
+    const { signal, embeddingTimeoutMs } = options;
+    signal?.throwIfAborted();
     const baseConfig = await getRagConfigAsync({ topK }, userId);
     const config = {
         ...baseConfig,
@@ -731,7 +733,7 @@ async function retrieveContext(userId, query, topK = null, options = {}) {
         let chunks = lexicalCandidates;
         try {
             const [queryVector, graphCandidates, feedbackSignals] = await Promise.all([
-                Array.isArray(options.queryVector) ? Promise.resolve(options.queryVector) : generateKnowledgeQueryEmbedding(normalizedQuery, userId, options.user || null),
+                Array.isArray(options.queryVector) ? Promise.resolve(options.queryVector) : generateKnowledgeQueryEmbedding(normalizedQuery, userId, options.user || null, { signal, timeoutMs: embeddingTimeoutMs }),
                 selectChunksByIds(userId, graphContext.chunkIds, config.candidateLimit, retrievalScope, options.user || null),
                 loadRagFeedbackSignals(userId, normalizedQuery)
             ]);
@@ -758,6 +760,7 @@ async function retrieveContext(userId, query, topK = null, options = {}) {
             confidenceRejected = confidenceGate.rejected;
             topChunks = applyMMR(confidenceGate.accepted, config.topK, hybrid.mmrLambda);
         } catch (e) {
+            signal?.throwIfAborted();
             usedKeywordFallback = true;
             logger.warn({ err: e.message }, 'RAG 查询向量生成失败，已回退到关键词检索');
             const [graphCandidates, feedbackSignals] = await Promise.all([
@@ -779,8 +782,10 @@ async function retrieveContext(userId, query, topK = null, options = {}) {
             topScore = topChunks.length > 0 ? topChunks[0].denseScore || topChunks[0].score : 0;
         }
 
+        signal?.throwIfAborted();
+        const cacheable = !(embeddingTimeoutMs && usedKeywordFallback);
         if (topChunks.length === 0 && !graphContext.context) {
-            setToCache(userId, normalizedQuery, config.topK, '', cacheScope);
+            if (cacheable) setToCache(userId, normalizedQuery, config.topK, '', cacheScope);
             recordRetrieval({
                 status: confidenceRejected ? 'confidence_rejected' : 'no_match',
                 durationMs: Date.now() - startedAt,
@@ -796,7 +801,7 @@ async function retrieveContext(userId, query, topK = null, options = {}) {
 
         topChunks = await attachCitationKeys(topChunks);
         const injectedContext = formatInjectedContext(topChunks, config.scoreThreshold) + (graphContext.context || '');
-        setToCache(userId, normalizedQuery, config.topK, injectedContext, cacheScope);
+        if (cacheable) setToCache(userId, normalizedQuery, config.topK, injectedContext, cacheScope);
         recordRetrieval({
             status: usedKeywordFallback ? 'keyword_fallback_hit' : 'hit',
             durationMs: Date.now() - startedAt,
@@ -807,6 +812,7 @@ async function retrieveContext(userId, query, topK = null, options = {}) {
         });
         return injectedContext;
     } catch (e) {
+        signal?.throwIfAborted();
         logger.error({ err: e.message }, 'RAG 检索失败');
         recordRetrieval({ status: 'error', durationMs: Date.now() - startedAt });
         return '';

@@ -199,6 +199,11 @@ function ensureAssistantTracePanel(messageContent, placement = 'prompt') {
 }
 
 function renderAssistantTraceEvent(messageContent, event = {}) {
+    if ((event.type === 'rag' && ['hit', 'empty'].includes(event.status)) || (event.type === 'mcp' && event.status === 'done')) {
+        const pendingPanel = messageContent?.querySelector('.chat-answer-trace');
+        pendingPanel?.querySelector(`[data-chat-trace-item="${event.type}"]`)?.remove();
+        if (pendingPanel && !pendingPanel.childElementCount) pendingPanel.remove();
+    }
     const copy = getAssistantTraceEventCopy(event);
     if (!copy) return;
 

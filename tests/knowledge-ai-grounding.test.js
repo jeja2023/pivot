@@ -43,7 +43,9 @@ test('知识库短追问会结合上一轮问题生成完整检索式', () => {
 
 test('子查询只复用与其对应的向量，一路失败不会丢失其他来源', async () => {
     const calls = [];
+    const signal = new AbortController().signal;
     const result = await retrieveChatKnowledgeQueries({ queries: ['原问题', '核心词', '补充'], vectorQuery: '原问题', queryVector: [1, 2], userId: 1,
+        signal, embeddingTimeoutMs: 2500,
         retrieve: async (_userId, query, _topK, options) => {
             calls.push({ query, options });
             if (query === '补充') throw new Error('临时故障');
@@ -51,8 +53,19 @@ test('子查询只复用与其对应的向量，一路失败不会丢失其他�
         } });
     assert.deepEqual(calls[0].options.queryVector, [1, 2]);
     assert.equal(calls[1].options.queryVector, undefined);
+    assert.ok(calls.every(call => call.options.signal === signal && call.options.embeddingTimeoutMs === 2500));
     assert.match(result, /原问题/);
     assert.match(result, /核心词/);
+});
+
+test('已取消的聊天检索不启动查询，也不返回取消前的部分结果', async () => {
+    const controller = new AbortController();
+    const options = { queries: ['差旅报销流程'], signal: controller.signal, async retrieve() {
+        controller.abort();
+        return '[引用 1 | 来源: 差旅制度]: 资料正文';
+    } };
+    await assert.rejects(retrieveChatKnowledgeQueries(options), { name: 'AbortError' });
+    await assert.rejects(retrieveChatKnowledgeQueries({ ...options, retrieve() { assert.fail('取消后不应再次发起检索'); } }), { name: 'AbortError' });
 });
 
 test('知识库复合问题会拆出有限数量的子查询，避免单一长句压低召回率', () => {

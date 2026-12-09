@@ -17,6 +17,7 @@ const { buildDecisionActionCandidate } = require('./decision-action-catalog');
 const { getPrimaryTenantId } = require('./enterprise-access');
 const { getCapabilityDecision } = require('./chat-capability-decision');
 const { resolveChatRequestScope, constrainChatDecision, toolAllowedByRequestScope } = require('./chat-request-scope');
+const { currentRequestText } = require('./chat-request-constraints');
 
 const MAX_ROUTE_OVERRIDE_COLLECTIONS = 50;
 const MAX_ROUTE_OVERRIDE_TOOLS = 100;
@@ -111,6 +112,12 @@ function isConversationOnlyPrompt(prompt = '') {
         && !/(?:制度|流程|规定|政策|手册|资料库|知识库|数据库|数据表|文件|报表|工具|mcp)/iu.test(text);
 }
 
+function explicitlyRequestsKnowledgeSearch(prompt = '') {
+    if (!/(?:知识库|资料库|文档库|knowledge\s*base)/iu.test(prompt)) return false;
+    const text = currentRequestText(prompt);
+    return /^(?:(?:请|帮我|麻烦|先)\s*)*(?:(?:从|在|到|根据|依据|参照|用|使用)\s*(?:本单位|本公司|公司|内部)?(?:的)?(?:知识库|资料库|文档库)(?:中|里)?\s*(?:查|搜索|检索|找|回答|解释|说明|核对|引用|[，,:：])|(?:查|查询|查阅|查找|搜索|检索)\s*(?:一下)?(?:本单位|本公司|公司|内部)?(?:的)?(?:知识库|资料库|文档库))|^(?:please\s+)?(?:search|query|look\s+up|retrieve\s+from|answer\s+from)\s+(?:the\s+|our\s+)?knowledge\s*base\b/iu.test(text);
+}
+
 function requiresKnowledgeRetrieval(prompt = '') {
     const text = normalizeRoutePrompt(prompt);
     if (!text || isConversationOnlyPrompt(text)) return false;
@@ -125,7 +132,7 @@ function requiresKnowledgeRetrieval(prompt = '') {
         // 差旅报销、发票合规、审批、假期考勤等是典型的组织受控流程；它们是实际需要
         // 内部依据的业务问答，但不把一般性“写报告/分析数据”纳入其中。
         || /(?:差旅|出差|报销|发票|审批|采购|合同|请假|考勤|婚假|年假|产假|陪产假|育儿假|病假|调休).{0,24}(?:如何|怎样|怎么|几天|多少|哪些|需要|流程|规定|政策|标准|审批|报销|办理|适用)/iu.test(text);
-    return explicitKnowledgeRequest || explicitEnglishKnowledgeRequest || controlledKnowledgeQuestion;
+    return explicitKnowledgeRequest || explicitEnglishKnowledgeRequest || controlledKnowledgeQuestion || explicitlyRequestsKnowledgeSearch(text);
 }
 
 function toolText(tool = {}) {
@@ -229,15 +236,19 @@ function classifyChatRouteAdmission({ prompt, state = {}, config = {} } = {}) {
         ...(overrides.tagNames.length ? { tagNames: overrides.tagNames } : {})
     });
     const hasExplicitScope = Boolean(explicitScope.collectionIds.length || explicitScope.tagNames.length);
-    const hasExplicitRagRequest = hasExplicitScope || state.ragPreference === 'enabled' || overrides.forceRag || getCapabilityDecision(state)?.knowledge === 'required';
+    const routeEnabled = config.enabled !== false && state.autoRouteEnabled !== false;
+    const ruleRequestsRetrieval = routeEnabled && config.autoRagEnabled && !config.shadowMode && !overrides.excludeRag
+        && explicitlyRequestsKnowledgeSearch(state.modelContent || prompt);
+    const hasExplicitRagRequest = hasExplicitScope || state.ragPreference === 'enabled' || overrides.forceRag
+        || getCapabilityDecision(state)?.knowledge === 'required' || ruleRequestsRetrieval;
     const explicitToolIntent = cleanPrompt ? detectExplicitMcpCapabilityIntent(cleanPrompt) : false;
     const semantic = getCapabilityDecision(state);
     const toolRequested = overrides.tools.length > 0 || (semantic ? semantic.tools === 'read_only' || semantic.tools === 'task' : explicitToolIntent);
     const knowledgeRequested = semantic && semantic.knowledge !== 'auto' ? semantic.knowledge === 'required' : requiresKnowledgeRetrieval(cleanPrompt);
-    const routeEnabled = config.enabled !== false && state.autoRouteEnabled !== false;
 
     if (hasExplicitRagRequest || overrides.tools.length) {
-        return { tier: 'explicit', reasonCode: hasExplicitRagRequest ? 'explicit_rag_request' : 'explicit_tool_override', overrides, explicitScope, cleanPrompt, knowledgeRequested, toolRequested, routeEnabled };
+        return { tier: 'explicit', reasonCode: hasExplicitRagRequest ? 'explicit_rag_request' : 'explicit_tool_override',
+            overrides, explicitScope, cleanPrompt, knowledgeRequested, toolRequested, routeEnabled, hasExplicitRagRequest };
     }
     if (config.directPathEnabled === false) {
         return { tier: 'candidate', reasonCode: 'direct_path_disabled', overrides, explicitScope, cleanPrompt, knowledgeRequested, toolRequested, routeEnabled };
@@ -463,7 +474,7 @@ function createSemanticRouter(deps = {}) {
         const hasExplicitScope = Boolean(explicitScope.collectionIds.length || explicitScope.tagNames.length);
         // “带着问题去聊天”和手动开启知识库都代表用户的明确检索意图。
         // 此时智能路由只能优化排序与范围，不能把该轮请求误判为无需检索。
-        const hasExplicitRagRequest = hasExplicitScope || state.ragPreference === 'enabled' || overrides.forceRag || getCapabilityDecision(state)?.knowledge === 'required';
+        const hasExplicitRagRequest = admission.hasExplicitRagRequest === true;
         const legacyRagRequested = Boolean(state.ragEnabled) && (
             hasExplicitRagRequest
             // 没有 ragPreference 是旧客户端的请求；保留它的显式 ragEnabled
@@ -671,23 +682,26 @@ function createSemanticRouter(deps = {}) {
             reasonCode: 'existing_chat_generation'
         };
         let routeDecisions = null;
+        // 显式资料请求已经确定，无需为只剩一个可选动作的路由读取决策服务。
         try {
-            routeDecisions = await resolveRouteDecisions({
-                taskState: structuredTaskState || { hash: '', evidenceNeeds: [], toolIntent: {} },
-                user,
-                modelCfg,
-                state,
-                rag,
-                tools,
-                routeEnabled,
-                shadow,
-                hasExplicitRagRequest,
-                overrides,
-                evaluateRag: needAutoRag,
-                evaluateTools: needAutoTools && (tools.action === 'propose' || tools.action === 'candidate_only'),
-                env,
-                signal
-            });
+            if (!hasExplicitRagRequest || needAutoTools || overrides.tools.length) {
+                routeDecisions = await resolveRouteDecisions({
+                    taskState: structuredTaskState || { hash: '', evidenceNeeds: [], toolIntent: {} },
+                    user,
+                    modelCfg,
+                    state,
+                    rag,
+                    tools,
+                    routeEnabled,
+                    shadow,
+                    hasExplicitRagRequest,
+                    overrides,
+                    evaluateRag: needAutoRag,
+                    evaluateTools: needAutoTools && (tools.action === 'propose' || tools.action === 'candidate_only'),
+                    env,
+                    signal
+                });
+            }
             const selectedRagAction = routeDecisions?.rag?.selectedActionId;
             const selectedToolAction = routeDecisions?.tools?.selectedActionId;
             const selectedNextStepAction = routeDecisions?.nextStep?.selectedActionId;
@@ -775,6 +789,7 @@ module.exports = {
     buildRouteMetadata,
     buildRouteSseEvent,
     createSemanticRouter,
+    explicitlyRequestsKnowledgeSearch,
     isConversationOnlyPrompt,
     requiresKnowledgeRetrieval,
     normalizeRouteOverrides,

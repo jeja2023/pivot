@@ -178,6 +178,25 @@ function createAgentDeliveryRouter({ authMiddleware, logAction, automationLimite
         res.json({ success: true, html: rendered.buffer.toString('utf8'), imagePlaceholders: ir.blocks.some(block => block.type === 'image') });
     }));
 
+    router.get('/agents/renditions/:id/image-preview', authMiddleware, asyncHandler(async (req, res) => {
+        if (!/^[1-9]\d{0,18}$/u.test(req.params.id)) return res.status(404).json({ error: '图形不存在或无权访问。' });
+        const rendition = await getRenditionForUser(req.params.id, req.user);
+        if (rendition?.format !== 'svg' || rendition.mime_type !== 'image/svg+xml') {
+            return res.status(404).json({ error: '图形不存在或无权访问。' });
+        }
+        if (rendition.status !== 'ready' || (rendition.expires_at && new Date(rendition.expires_at).getTime() <= Date.now())) {
+            return res.status(410).json({ error: '图形尚未就绪或已经过期。' });
+        }
+        const { stream } = await openRenditionContent(rendition, req.user);
+        require('../services/tool-chain-observation').trackArtifactResponse(res, rendition, req.user, 'preview');
+        res.setHeader('Content-Type', 'image/svg+xml');
+        res.setHeader('Content-Length', String(rendition.byte_size));
+        res.setHeader('Cache-Control', 'no-store');
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+        res.setHeader('Content-Security-Policy', "sandbox; default-src 'none'; style-src 'unsafe-inline'");
+        try { await require('node:stream/promises').pipeline(stream, res); } catch (_) { res.destroy(); }
+    }));
+
     router.post('/agents/renditions/:id/download-token', authMiddleware, automationGuard, asyncHandler(async (req, res) => {
         const issued = await issueDownloadToken(req.user, req.params.id, { deviceId: req.body?.deviceId || null });
         if (!issued) return res.status(404).json({ error: '渲染产物不存在或无权访问。' });
