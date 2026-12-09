@@ -154,7 +154,7 @@
     "js-yaml": "^5.4.1",
     "jsonwebtoken": "^9.0.2",
     "jszip": "^3.10.1",
-    "mongodb": "^7.6.0",
+    "mongodb": "^7.10.0",
     "mssql": "^12.7.1",
     "multer": "^2.5.0",
     "mysql2": "^3.24.4",
