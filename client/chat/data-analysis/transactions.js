@@ -489,7 +489,15 @@
         button.type = 'button';
         button.dataset.dataAnalysisTab = 'transactions';
         button.textContent = '资金分析';
-        root.querySelector('.data-analysis-tabs').appendChild(button);
+        const analysisGroup = root.querySelector('.data-analysis-nav-group[aria-label="分析"]');
+        const assetsTab = analysisGroup?.querySelector('[data-data-analysis-tab="assets"]');
+        if (analysisGroup && assetsTab) {
+            analysisGroup.insertBefore(button, assetsTab);
+        } else if (analysisGroup) {
+            analysisGroup.appendChild(button);
+        } else {
+            root.querySelector('.data-analysis-tabs')?.appendChild(button);
+        }
 
         const panel = document.createElement('section');
         panel.id = 'data-analysis-transactions-panel';

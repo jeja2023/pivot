@@ -153,6 +153,17 @@ test('数据分析侧边菜单统一采用导航样式，不混入通用操作�
         assert.match(navMeta, new RegExp(`<button class="data-analysis-tab" type="button" data-data-analysis-tab="${tab}"`));
         assert.doesNotMatch(navMeta, new RegExp(`<button class="[^\"]*btn-secondary[^\"]*" type="button" data-data-analysis-tab="${tab}"`));
     }
+
+    const overviewCss = read('client/chat/styles/workspaces/apps/data-analysis-overview.css');
+    const resultsCss = read('client/chat/styles/workspaces/apps/data-analysis-results.css');
+    const transactionsJs = read('client/chat/data-analysis/transactions.js');
+    assert.match(overviewCss, /grid-template-columns:\s*216px minmax\(0, 1fr\);/);
+    assert.match(overviewCss, /\.data-analysis-nav-group \+ \.data-analysis-nav-group\s*\{[\s\S]*?border-top:\s*1px dashed/);
+    for (const tab of ['overview', 'governance', 'cleaning', 'query', 'compare', 'pivot', 'chart', 'ai', 'transactions', 'assets', 'dashboards', 'history', 'modeling']) {
+        assert.match(overviewCss, new RegExp(`\\.data-analysis-tab\\[data-data-analysis-tab='${tab}'\\]::before`));
+    }
+    assert.match(resultsCss, /@media \(max-width: 820px\)[\s\S]*?\.data-analysis-tabs\s*\{[\s\S]*?flex-direction:\s*row;/);
+    assert.match(transactionsJs, /\.data-analysis-nav-group\[aria-label="分析"\]/);
 });
 
 test('字段治理、分析资产和仪表盘拥有独立的工作台标题与说明', () => {
