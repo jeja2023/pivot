@@ -16,6 +16,15 @@ const SHORTCUT_SETTING_KEY = 'personal_workbench.shortcuts';
 const DEFAULT_SHORTCUTS = ['presentations', 'official-writing', 'data-analysis', 'ocr', 'pdf-tools', 'workflows'];
 const ALLOWED_SHORTCUTS = new Set([...DEFAULT_SHORTCUTS, 'mindmaps', 'regulations']);
 const MAX_SHORTCUTS = 6;
+const WORKBENCH_LIMITS = Object.freeze({
+    inboxFetch: 30,
+    attention: 10,
+    recentSource: 10,
+    recentWork: 30,
+    plans: 5,
+    workflows: 5,
+    recentRuns: 6
+});
 const ACTION_REQUIRED = new Set(['waiting_approval', 'approval_required', 'awaiting_approval', 'awaiting_commit']);
 const ARTIFACT_TYPE_LABELS = Object.freeze({
     presentation: 'PPT 演示文稿',
@@ -118,7 +127,7 @@ function selectAttention(items) {
     return items.filter(item => {
         if (item.sourceType !== 'run') return item.sourceType === 'approval' || item.sourceType === 'evolution' || item.unread;
         return ACTION_REQUIRED.has(item.status) && (item.status === 'awaiting_commit' || !explicitApprovalRuns.has(item.runId));
-    }).slice(0, 5).map(item => ({
+    }).slice(0, WORKBENCH_LIMITS.attention).map(item => ({
         ...item,
         title: sanitizeWorkbenchText(item.title) || item.title || '待处理事项',
         body: sanitizeWorkbenchText(item.body)
@@ -144,20 +153,20 @@ async function loadLegacyWorkbench(user) {
 
 async function getPersonalWorkbench(user, { includeLegacy = true } = {}) {
     const [inbox, artifacts, sessions, runPage, shortcutSetting, workflows, plans, legacy] = await Promise.all([
-        safe(() => listAgentInbox(user, { limit: 20, actionableOnly: true }), null),
-        safe(() => listAgentArtifacts(user, 5), []),
+        safe(() => listAgentInbox(user, { limit: WORKBENCH_LIMITS.inboxFetch, actionableOnly: true }), null),
+        safe(() => listAgentArtifacts(user, WORKBENCH_LIMITS.recentSource), []),
         safe(() => query(`
             SELECT s.id, s.title, s.is_pinned, s.created_at, s.updated_at,
                    (SELECT COUNT(*) FROM messages m WHERE m.session_id = s.id AND m.deleted_at IS NULL) AS msg_count
             FROM sessions s
             WHERE s.user_id = ? AND s.deleted_at IS NULL AND COALESCE(s.is_archived, 0) = 0
             ORDER BY COALESCE(s.is_pinned, 0) DESC, COALESCE(s.updated_at, s.created_at) DESC, s.id DESC
-            LIMIT 5
-        `, [user.id]), []),
-        safe(() => listRuns(user, { limit: 5, recentActivity: true }), { data: [] }),
+            LIMIT ?
+        `, [user.id, WORKBENCH_LIMITS.recentSource]), []),
+        safe(() => listRuns(user, { limit: WORKBENCH_LIMITS.recentSource, recentActivity: true }), { data: [] }),
         safe(() => getUserSettingValueAsync(user.id, SHORTCUT_SETTING_KEY), ''),
-        safe(() => listPublishedOwnedWorkflowSummaries(user.id), null),
-        safe(() => listAgentSchedules(user, { upcomingLimit: 3 }), null),
+        safe(() => listPublishedOwnedWorkflowSummaries(user.id, WORKBENCH_LIMITS.workflows), null),
+        safe(() => listAgentSchedules(user, { upcomingLimit: WORKBENCH_LIMITS.plans }), null),
         includeLegacy ? loadLegacyWorkbench(user) : null
     ]);
     const actionableInbox = selectAttention((inbox?.data || []).filter(Boolean));
@@ -187,8 +196,8 @@ async function getPersonalWorkbench(user, { includeLegacy = true } = {}) {
         ...runPage.data.map(record => toRecentWork('run', record))
     ]
         .sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')))
-        .slice(0, 10);
-    const recentRuns = (runPage?.data || []).slice(0, 3).map(record => ({
+        .slice(0, WORKBENCH_LIMITS.recentWork);
+    const recentRuns = (runPage?.data || []).slice(0, WORKBENCH_LIMITS.recentRuns).map(record => ({
         id: record.id,
         title: sanitizeWorkbenchText(record.title || record.goal) || '未命名运行',
         kind: record.schedule_id ? '计划任务' : record.run_mode === 'dag' ? '工作流' : '自主任务',

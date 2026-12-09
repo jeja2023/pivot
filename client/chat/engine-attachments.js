@@ -259,9 +259,16 @@ function isChatImageAttachment(item = {}) {
     return type.startsWith('image/') || /\.(png|jpe?g|gif|webp|bmp|avif)$/i.test(nameOrUrl);
 }
 
+const CHAT_VIDEO_EXT_RE = /\.(mp4|mkv|webm|mov|m4v|avi)$/i;
+const CHAT_VIDEO_MIMES = new Set([
+    'video/mp4', 'video/x-matroska', 'video/matroska',
+    'video/webm', 'video/quicktime', 'video/x-m4v',
+    'video/x-msvideo', 'video/avi', 'video/msvideo'
+]);
+
 function isChatVideoAttachment(item = {}) {
-    return String(item.type || '').toLowerCase() === 'video/mp4'
-        || /\.mp4$/i.test(String(item.name || item.url || '').split(/[?#]/)[0]);
+    return CHAT_VIDEO_MIMES.has(String(item.type || '').toLowerCase())
+        || CHAT_VIDEO_EXT_RE.test(String(item.name || item.url || '').split(/[?#]/)[0]);
 }
 
 function escapeAttachmentMarkdownLabel(value) {
@@ -343,7 +350,7 @@ async function queueChatAttachmentFiles(inputFiles, { emptyMessage = '没有支�
         return { file: item, relativePath: String(item?.webkitRelativePath || '') };
     }).filter(item => item.file);
     if (selectedFiles.length === 0) return { acceptedCount: 0 };
-    const supportedExtension = /\.(png|jpe?g|gif|webp|bmp|pdf|txt|md|csv|docx?|xlsx?|mp4)$/i;
+    const supportedExtension = /\.(png|jpe?g|gif|webp|bmp|pdf|txt|md|csv|docx?|xlsx?|mp4|mkv|webm|mov|m4v|avi)$/i;
     let files = selectedFiles.filter(item => supportedExtension.test(String(item.file.name || '')));
     const unsupportedCount = selectedFiles.length - files.length;
     const TOAST_WARN = 'warning';
@@ -468,7 +475,11 @@ for (const id of ['file-input', 'folder-input']) {
     const input = document.getElementById(id);
     if (!input) continue;
     // 已运行的服务可能仍使用启动时加载的对话模板。
-    input.accept = [...new Set([...input.accept.split(','), '.mp4', 'video/mp4'])].join(',');
+    input.accept = [...new Set([
+        ...input.accept.split(','),
+        '.mp4', '.mkv', '.webm', '.mov', '.m4v', '.avi',
+        'video/mp4', 'video/x-matroska', 'video/webm', 'video/quicktime', 'video/x-m4v', 'video/x-msvideo'
+    ])].join(',');
     input.addEventListener('change', handleChatAttachmentInput);
 }
 

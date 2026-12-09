@@ -12,7 +12,7 @@ const uploadRoot = process.env.PIVOT_UPLOAD_DIR || process.env.UPLOAD_DIR
     ? path.resolve(process.env.PIVOT_UPLOAD_DIR || process.env.UPLOAD_DIR)
     : path.join(projectRoot, 'uploads');
 const knowledgeUploadRoot = path.join(uploadRoot, 'docs');
-const allowedExtensions = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp', '.txt', '.md', '.pdf', '.csv', '.json', '.html', '.htm', '.doc', '.docx', '.xls', '.xlsx', '.ofd', '.mp4']);
+const allowedExtensions = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp', '.txt', '.md', '.pdf', '.csv', '.json', '.html', '.htm', '.doc', '.docx', '.xls', '.xlsx', '.ofd', '.mp4', '.mkv', '.webm', '.mov', '.m4v', '.avi']);
 const knowledgeExtensions = new Set(['.txt', '.md', '.pdf', '.doc', '.docx', '.xls', '.xlsx', '.ofd', '.csv', '.json', '.html', '.htm', '.png', '.jpg', '.jpeg', '.webp', '.bmp']);
 
 const DEFAULT_MULTIPART_LIMITS = Object.freeze({
@@ -156,8 +156,10 @@ async function verifyUploadedMagic(file, { allowUtf16Csv = false } = {}) {
     if (ext === '.aac') return actualData.length >= 2 && actualData[0] === 0xff && (actualData[1] & 0xf6) === 0xf0;
     if (ext === '.mp3') return actualData.length >= 3 && (actualData.subarray(0, 3).toString('ascii') === 'ID3' || (actualData[0] === 0xff && (actualData[1] & 0xe0) === 0xe0));
     if (ext === '.ogg') return actualData.length >= 4 && actualData.subarray(0, 4).toString('ascii') === 'OggS';
-    if (ext === '.mp4' || ext === '.m4a' || ext === '.mov') return actualData.length >= 12 && actualData.subarray(4, 8).toString('ascii') === 'ftyp';
-    if (ext === '.webm') return actualData.length >= 4 && actualData[0] === 0x1a && actualData[1] === 0x45 && actualData[2] === 0xdf && actualData[3] === 0xa3;
+    if (ext === '.mp4' || ext === '.m4a' || ext === '.m4v') return actualData.length >= 12 && actualData.subarray(4, 8).toString('ascii') === 'ftyp';
+    if (ext === '.mov') return actualData.length >= 8 && ['ftyp', 'moov', 'mdat', 'wide', 'free', 'skip'].includes(actualData.subarray(4, 8).toString('ascii'));
+    if (ext === '.webm' || ext === '.mkv') return actualData.length >= 4 && actualData[0] === 0x1a && actualData[1] === 0x45 && actualData[2] === 0xdf && actualData[3] === 0xa3;
+    if (ext === '.avi') return actualData.length >= 12 && actualData.subarray(0, 4).toString('ascii') === 'RIFF' && actualData.subarray(8, 12).toString('ascii') === 'AVI ';
 
     if (ext === '.csv' && allowUtf16Csv) {
         const marker = actualData.length >= 2 ? actualData.readUInt16BE(0) : 0;

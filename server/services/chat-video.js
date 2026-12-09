@@ -4,9 +4,9 @@ const { stat } = require('node:fs/promises');
 const { getOwnedAttachmentByFilePath } = require('../repositories/attachments');
 const { resolveUploadUrlPath, toProjectRelativePath } = require('../security');
 const { shouldUseResponsesApi } = require('./model-adapter');
-const { inspectChatVideo, MAX_CHAT_VIDEO_BYTES, prepareModelVideo, videoError } = require('./chat-video-media');
+const { inspectChatVideo, isAllowedChatVideoMime, MAX_CHAT_VIDEO_BYTES, prepareModelVideo, videoError } = require('./chat-video-media');
 
-const videoLink = /\[附件:\s*(?:\\.|[^\]\\\r\n])+\]\((\/uploads\/[^\s)]+?\.mp4(?:[?#][^\s)]*)?)\)/gi;
+const videoLink = /\[附件:\s*(?:\\.|[^\]\\\r\n])+\]\((\/uploads\/[^\s)]+?\.(?:mp4|mkv|webm|mov|m4v|avi)(?:[?#][^\s)]*)?)\)/gi;
 
 function hasChatVideoAttachment(content) {
     return !String(content || '').matchAll(videoLink).next().done;
@@ -26,7 +26,7 @@ async function resolveChatVideo({ content, model, userId, sessionId, signal }) {
     const target = resolveUploadUrlPath(links[0][1]);
     const attachment = target ? await getOwnedAttachmentByFilePath(toProjectRelativePath(target), userId, sessionId) : null;
     const expiry = attachment?.expires_at ? new Date(attachment.expires_at).getTime() : Infinity;
-    if (!attachment || !(expiry > Date.now()) || attachment.file_type !== 'video/mp4') {
+    if (!attachment || !(expiry > Date.now()) || !isAllowedChatVideoMime(attachment.file_type)) {
         throw videoError('视频附件不可用，请在当前会话重新上传。', 'CHAT_VIDEO_UNAVAILABLE');
     }
     const file = await stat(target).catch(() => null);

@@ -440,6 +440,9 @@ test('思考档位配置与对话输入栏快捷切换前后端契约完整', ()
     assert.match(chatShell, /id="thinking-effort-slider"/);
     assert.match(chatShell, /id="thinking-effort-reset-btn"/);
     assert.match(chatShell, /data-thinking-effort="low"[\s\S]*data-thinking-effort="high"[\s\S]*data-thinking-effort="xhigh"/);
+    assert.match(chatShell, /id="thinking-effort-popover-title"[^>]*>高<\/strong>/);
+    assert.match(uiJs, /const displayTier = normalized \|\| 'high';/);
+    assert.doesNotMatch(uiJs, /'':\s*'默认'/);
     assert.match(uiJs, /exposeModule\('chat\.thinkingEffort'/);
     assert.match(engineJs, /moduleApi\?\.\('chat\.thinkingEffort'\)\?\.getSelected\?\.\(\)/);
     assert.match(modelsRoute, /thinking_effort/);

@@ -272,3 +272,20 @@ test('个人工作台净化附件裸路径、中文化 ppt_master 并自适应�
     assert.match(client, /recentRuns/);
     assert.match(styles, /repeat\(var\(--shortcut-cols,\s*6\)/);
 });
+
+test('个人工作台首页展示更多条数且按内容自适应高度，避免底部大面积留白', () => {
+    const server = read('server/services/personal-workbench.js');
+    const client = read('client/chat/personal-workbench.js');
+    const styles = read('client/chat/styles/workspaces/personal.css');
+
+    assert.match(server, /attention:\s*10/);
+    assert.match(server, /recentSource:\s*10/);
+    assert.match(server, /recentWork:\s*30/);
+    assert.match(server, /plans:\s*5/);
+    assert.match(server, /workflows:\s*5/);
+    assert.match(server, /recentRuns:\s*6/);
+    assert.match(client, /DISPLAY_LIMITS\s*=\s*\{\s*attention:\s*10,\s*recentWork:\s*10,\s*recentRuns:\s*6\s*\}/);
+    assert.match(client, /filtered\.slice\(0,\s*DISPLAY_LIMITS\.recentWork\)/);
+    assert.match(client, /recentRuns\.slice\(0,\s*DISPLAY_LIMITS\.recentRuns\)/);
+    assert.match(styles, /\.personal-workbench-grid\s*\{[\s\S]*?flex:\s*0 0 auto;[\s\S]*?grid-template-rows:\s*auto auto;/);
+});

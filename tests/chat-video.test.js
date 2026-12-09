@@ -7,8 +7,9 @@ const { execFile } = require('node:child_process');
 const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
-const { inspectChatVideo, prepareModelVideo } = require('../server/services/chat-video-media');
+const { inspectChatVideo, prepareModelVideo, resolveChatVideoMime, isAllowedChatVideoMime, isAllowedUploadVideoMime } = require('../server/services/chat-video-media');
 const { hasChatVideoAttachment, stripChatVideoAttachments, appendChatVideo, resolveChatVideo } = require('../server/services/chat-video');
+const { verifyUploadedMagic } = require('../server/upload');
 const { normalizeProviderRequestData } = require('../server/services/agent-provider-envelope');
 const run = promisify(execFile);
 
@@ -61,4 +62,36 @@ test('CI 工作流准备 ffmpeg 且模型管理列表按默认优先与最新倒
     assert.equal((ciYml.match(/apt-get install -y --no-install-recommends ffmpeg/g) || []).length, 2);
     assert.match(modelsRoute, /ORDER BY \$\{sortDefaultExpr\} DESC, m\.id DESC/);
     assert.match(modelsActions, /loadModels\(id \? \(pageState\.models \|\| 1\) : 1\)/);
+});
+
+test('常见录屏格式 MKV/WebM/MOV/M4V/AVI 支持魔数校验、元信息探测与转码发送', async t => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'pivot-chat-video-mkv-'));
+    const mkvFile = path.join(dir, 'recording.mkv');
+    const fakeMkv = path.join(dir, 'fake.mkv');
+    t.after(async () => {
+        await fs.rm(mkvFile, { force: true });
+        await fs.rm(fakeMkv, { force: true });
+        await fs.rmdir(dir);
+    });
+    await run('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'color=green:s=240x160:r=10:d=2', '-c:v', 'libx264', mkvFile]);
+    await fs.writeFile(fakeMkv, Buffer.from('not-a-matroska-video'));
+
+    assert.equal(await verifyUploadedMagic({ path: mkvFile, originalname: 'recording.mkv' }), true);
+    assert.equal(await verifyUploadedMagic({ path: fakeMkv, originalname: 'fake.mkv' }), false);
+    assert.equal(resolveChatVideoMime('screen.MKV'), 'video/x-matroska');
+    assert.equal(resolveChatVideoMime('clip.webm'), 'video/webm');
+    assert.equal(resolveChatVideoMime('demo.mov'), 'video/quicktime');
+    assert.equal(resolveChatVideoMime('legacy.avi'), 'video/x-msvideo');
+    assert.equal(isAllowedChatVideoMime('video/x-matroska'), true);
+    assert.equal(isAllowedUploadVideoMime(''), true);
+    assert.equal(isAllowedUploadVideoMime('application/octet-stream'), true);
+
+    assert.deepEqual(await inspectChatVideo(mkvFile), { duration: 2, width: 240, height: 160 });
+    const part = await prepareModelVideo(mkvFile);
+    assert.equal(part.type, 'video_url');
+    assert.match(part.video_url.url, /^data:video\/mp4;base64,/);
+
+    const mkvLink = '[附件: 录屏.mkv](/uploads/1/session/clip.mkv)';
+    assert.equal(hasChatVideoAttachment(mkvLink), true);
+    assert.equal(stripChatVideoAttachments(`看看问题\n${mkvLink}`), '看看问题\n[视频附件]');
 });

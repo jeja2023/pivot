@@ -43,6 +43,7 @@
     };
 
     const defaultShortcuts = ['presentations', 'official-writing', 'data-analysis', 'ocr', 'pdf-tools', 'workflows'];
+    const DISPLAY_LIMITS = { attention: 10, recentWork: 10, recentRuns: 6 };
     const state = { dashboard: null, loading: false, requestId: 0, recentFilter: 'all' };
 
     function sanitizeWorkbenchText(value) {
@@ -140,7 +141,7 @@
         if (!container) return;
         clear(container);
 
-        const list = Array.isArray(items) ? items : [];
+        const list = (Array.isArray(items) ? items : []).slice(0, DISPLAY_LIMITS.attention);
         const countBadge = document.getElementById('personal-attention-count');
         if (countBadge) {
             countBadge.textContent = list.length ? String(list.length) : '';
@@ -267,7 +268,7 @@
         runsLink.dataset.personalAction = 'open-runs';
         runSection.appendChild(runHeading);
         if (Array.isArray(recentRuns) && recentRuns.length) {
-            for (const run of recentRuns.slice(0, 3)) {
+            for (const run of recentRuns.slice(0, DISPLAY_LIMITS.recentRuns)) {
                 const button = document.createElement('button');
                 button.type = 'button';
                 button.className = 'personal-row personal-automation-run-row';
@@ -311,7 +312,7 @@
             : state.recentFilter === 'artifact'
                 ? allItems.filter(item => ['artifact', 'presentation'].includes(item.kind || ''))
                 : allItems;
-        const list = filtered.slice(0, 5);
+        const list = filtered.slice(0, DISPLAY_LIMITS.recentWork);
         if (!list.length) {
             const emptyMsg = state.recentFilter === 'session'
                 ? '暂无最近对话记录。'

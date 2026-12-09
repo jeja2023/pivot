@@ -18,7 +18,15 @@ const {
 } = require('../repositories/attachments');
 const { readChatAttachmentText } = require('../services/chat-presentation-materials');
 const { clearDirSizeCache } = require('../services/dir-size-cache');
-const { MAX_CHAT_VIDEO_BYTES, inspectChatVideo, videoError } = require('../services/chat-video-media');
+const {
+    MAX_CHAT_VIDEO_BYTES,
+    getChatVideoExtension,
+    resolveChatVideoMime,
+    isAllowedChatVideoMime,
+    isAllowedUploadVideoMime,
+    inspectChatVideo,
+    videoError
+} = require('../services/chat-video-media');
 
 const projectRoot = path.resolve(__dirname, '../..');
 const uploadRoot = process.env.PIVOT_UPLOAD_DIR || process.env.UPLOAD_DIR
@@ -124,7 +132,7 @@ function createAttachmentsRouter({
         if (!attachment || (attachment.deleted_at && !isSuperAdmin(req.user))) {
             return res.status(403).json({ error: '附件归属校验失败' });
         }
-        if (attachment.file_type === 'video/mp4' && attachment.expires_at && new Date(attachment.expires_at).getTime() <= Date.now()) {
+        if (isAllowedChatVideoMime(attachment.file_type) && attachment.expires_at && new Date(attachment.expires_at).getTime() <= Date.now()) {
             return res.status(404).json({ error: '视频附件已过期，请重新上传。' });
         }
 
@@ -137,12 +145,15 @@ function createAttachmentsRouter({
 
         res.setHeader('Cache-Control', 'private, no-store');
         res.setHeader('X-Content-Type-Options', 'nosniff');
-        if (['.html', '.htm'].includes(path.extname(target).toLowerCase())) {
+        const targetExt = path.extname(target).toLowerCase();
+        if (['.html', '.htm'].includes(targetExt)) {
             res.setHeader('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(filename)}`);
-        } else if (path.extname(target).toLowerCase() === '.pdf') {
+        } else if (targetExt === '.pdf') {
             const downloadName = path.basename(String(attachment?.file_name || filename || 'document.pdf'));
             res.setHeader('Content-Type', 'application/pdf');
             res.setHeader('Content-Disposition', `inline; filename*=UTF-8''${encodeURIComponent(downloadName)}`);
+        } else if (resolveChatVideoMime(targetExt)) {
+            res.setHeader('Content-Type', resolveChatVideoMime(targetExt));
         }
         res.sendFile(target, { dotfiles: 'allow' });
     }));
@@ -159,8 +170,9 @@ function createAttachmentsRouter({
 
         const uploadedName = normalizeUploadedOriginalName(req.file.originalname);
         const originalName = normalizeAttachmentRelativePath(req.body?.relativePath, uploadedName);
-        const isVideo = /\.mp4$/i.test(uploadedName);
-        const mimeType = isVideo ? 'video/mp4' : req.file.mimetype;
+        const videoExt = getChatVideoExtension(uploadedName);
+        const isVideo = Boolean(videoExt);
+        const mimeType = isVideo ? resolveChatVideoMime(videoExt) : req.file.mimetype;
         const password = String(req.body?.password || '').trim() || undefined;
 
         const session = await queryOne('SELECT id FROM sessions WHERE id = ? AND user_id = ? AND deleted_at IS NULL', [sessionId, userId]);
@@ -172,9 +184,9 @@ function createAttachmentsRouter({
         const targetDir = path.join(uploadRoot, userId.toString(), sessionId);
         await fs.promises.mkdir(targetDir, { recursive: true });
 
-        const safeBaseName = path.basename(isVideo ? uploadedName.slice(0, -4) : originalName)
-            .replace(/[<>:"/\\|?*\x00-\x1F]/g, '_').slice(0, isVideo ? 156 : 160);
-        const safeOriginalName = isVideo ? `${safeBaseName || 'video'}.mp4` : safeBaseName;
+        const safeBaseName = path.basename(isVideo ? path.basename(uploadedName, path.extname(uploadedName)) : originalName)
+            .replace(/[<>:"/\\|?*\x00-\x1F]/g, '_').slice(0, isVideo ? (160 - videoExt.length) : 160);
+        const safeOriginalName = isVideo ? `${safeBaseName || 'video'}${videoExt}` : safeBaseName;
         const imageOutput = !isVideo && (isLikelyImageMime(mimeType) || isImagePath(originalName));
         const outputOriginalName = imageOutput
             ? safeOriginalName.replace(/\.[^.]*$/, '') + '.jpg'
@@ -192,8 +204,8 @@ function createAttachmentsRouter({
 
         try {
             if (isVideo) {
-                if (!['video/mp4', 'application/octet-stream'].includes(String(req.file.mimetype).toLowerCase())) {
-                    throw videoError('请上传 MP4 视频文件。');
+                if (!isAllowedUploadVideoMime(req.file.mimetype)) {
+                    throw videoError('仅支持 MP4、MKV、WebM、MOV、M4V、AVI 视频文件。');
                 }
                 if (req.file.size > MAX_CHAT_VIDEO_BYTES) {
                     throw videoError('每个视频最大 20 MB，请压缩后上传。', 'CHAT_VIDEO_TOO_LARGE', 413);

@@ -372,7 +372,6 @@ function selectDropdownModel(id, shouldClose = true) {
 const THINKING_EFFORT_STORAGE_PREFIX = 'pivot_chat_thinking_effort:';
 const THINKING_EFFORT_STOPS = ['off', 'low', 'high', 'xhigh'];
 const THINKING_EFFORT_LABELS = {
-    '': '默认',
     off: '无',
     low: '低',
     high: '高',
@@ -425,24 +424,25 @@ function setThinkingEffortMenuOpen(open) {
 
 function applyThinkingEffortSelection(value, { persist = false } = {}) {
     const normalized = THINKING_EFFORT_STOPS.includes(value) ? value : '';
+    const displayTier = normalized || 'high';
     const hiddenInput = document.getElementById('thinking-effort-selector');
     const trigger = document.getElementById('model-selector-btn');
     const label = document.getElementById('thinking-effort-label');
     const popoverTitle = document.getElementById('thinking-effort-popover-title');
     const slider = document.getElementById('thinking-effort-slider');
-    const tierText = THINKING_EFFORT_LABELS[normalized] || THINKING_EFFORT_LABELS[''];
-    const visualIndex = normalized ? THINKING_EFFORT_STOPS.indexOf(normalized) : 2;
+    const tierText = THINKING_EFFORT_LABELS[displayTier] || THINKING_EFFORT_LABELS.high;
+    const visualIndex = THINKING_EFFORT_STOPS.indexOf(displayTier);
     const progress = visualIndex / (THINKING_EFFORT_STOPS.length - 1);
 
     if (hiddenInput) hiddenInput.value = normalized;
-    if (label) label.textContent = normalized ? tierText : THINKING_EFFORT_LABELS[''];
+    if (label) label.textContent = tierText;
     if (popoverTitle) {
-        popoverTitle.textContent = normalized ? tierText : '模型默认';
-        popoverTitle.classList.toggle('is-off', normalized === 'off');
+        popoverTitle.textContent = tierText;
+        popoverTitle.classList.toggle('is-off', displayTier === 'off');
     }
     if (slider) {
         slider.style.setProperty('--effort-progress', String(progress));
-        slider.classList.toggle('is-off', normalized === 'off');
+        slider.classList.toggle('is-off', displayTier === 'off');
     }
     if (trigger) {
         if (activeThinkingModel) {
@@ -453,13 +453,13 @@ function applyThinkingEffortSelection(value, { persist = false } = {}) {
     }
     document.querySelectorAll('.thinking-effort-stop').forEach(option => {
         const stopIndex = Number(option.dataset.effortIndex || 0);
-        const selected = option.dataset.thinkingEffort === normalized;
-        option.classList.toggle('active', selected || (!normalized && stopIndex === visualIndex));
-        option.classList.toggle('is-filled', normalized !== 'off' && stopIndex < visualIndex);
+        const selected = option.dataset.thinkingEffort === displayTier;
+        option.classList.toggle('active', selected);
+        option.classList.toggle('is-filled', displayTier !== 'off' && stopIndex < visualIndex);
         option.setAttribute('aria-checked', selected ? 'true' : 'false');
     });
     document.querySelectorAll('[data-effort-scale]').forEach(el => {
-        el.classList.toggle('active', el.dataset.effortScale === normalized);
+        el.classList.toggle('active', el.dataset.effortScale === displayTier);
     });
     if (persist && activeThinkingModelId) {
         writeStoredThinkingEffort(activeThinkingModelId, normalized);

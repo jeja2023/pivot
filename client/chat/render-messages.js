@@ -122,10 +122,13 @@ function extractAttachmentsFromMarkdown(content = '') {
             || full.includes('附件:') || full.includes('文件:');
         const isImage = isImg || String(name || '').startsWith('图片') || /\.(png|jpe?g|gif|webp|bmp|avif)$/i.test(cleanName) || /\.(png|jpe?g|gif|webp|bmp|avif)$/i.test(cleanUrl);
         if (cleanUrl && (isDoc || isImage)) {
+            const cleanPath = cleanUrl.split(/[?#]/)[0];
+            const videoExtMatch = cleanPath.match(/\.(mp4|mkv|webm|mov|m4v|avi)$/i);
+            const videoMimeMap = { mp4: 'video/mp4', mkv: 'video/x-matroska', webm: 'video/webm', mov: 'video/quicktime', m4v: 'video/x-m4v', avi: 'video/x-msvideo' };
             attachments.push({
                 name: cleanName || (isImage ? '图片' : '附件'),
                 url: cleanUrl,
-                type: isImage ? 'image' : (/\.mp4$/i.test(cleanUrl.split(/[?#]/)[0]) ? 'video/mp4' : ''),
+                type: isImage ? 'image' : (videoExtMatch ? videoMimeMap[videoExtMatch[1].toLowerCase()] : ''),
                 markdown: full
             });
         }

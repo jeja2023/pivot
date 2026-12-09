@@ -1330,13 +1330,13 @@ body.dark-mode .personal-shortcut-icon-workflows,
 }
 
 .personal-workbench-grid {
-    flex: 1 0 auto;
+    flex: 0 0 auto;
     display: grid;
     grid-template-areas:
         'shortcuts shortcuts shortcuts'
         'attention recent automation';
     grid-template-columns: minmax(0, 0.92fr) minmax(0, 1.14fr) minmax(0, 0.94fr);
-    grid-template-rows: auto minmax(0, 1fr);
+    grid-template-rows: auto auto;
     align-items: stretch;
     gap: 16px;
     margin: 0;

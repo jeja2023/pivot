@@ -18,7 +18,7 @@ function guessAttachmentKind(url = '', mimeType = '', filename = '') {
     const lowerName = String(filename || '').toLowerCase().split('?')[0];
     const target = lowerName || lowerUrl;
 
-    if (lowerMime === 'video/mp4' || /\.mp4$/i.test(target) || /\.mp4$/i.test(lowerUrl)) return 'video';
+    if (lowerMime.startsWith('video/') || /\.(mp4|mkv|webm|mov|m4v|avi)$/i.test(target) || /\.(mp4|mkv|webm|mov|m4v|avi)$/i.test(lowerUrl)) return 'video';
     if (lowerMime.startsWith('image/') || /\.(png|jpe?g|gif|webp|bmp|avif)$/i.test(target) || /\.(png|jpe?g|gif|webp|bmp|avif)$/i.test(lowerUrl)) return 'image';
     if (lowerMime === 'application/pdf' || lowerMime.includes('pdf') || /\.pdf$/i.test(target) || /\.pdf$/i.test(lowerUrl)) return 'pdf';
     if (/\.(docx?|rtf)$/i.test(target) || /\.docx?$/i.test(lowerUrl) || lowerMime.includes('word') || lowerMime === 'application/msword' || lowerMime.includes('officedocument.wordprocessingml')) return 'word';
@@ -310,6 +310,13 @@ async function renderAttachmentPreview(content, url, kind, title = '', options =
         player.controls = true;
         player.preload = 'metadata';
         player.setAttribute('aria-label', title || '视频预览');
+        player.addEventListener('error', () => {
+            PivotSafeHtml.setHtml(content, `
+                <div class="attachment-preview-empty">
+                    <div>当前浏览器暂不支持直接播放该视频编码或容器格式，可点击右上角「下载」查看原文件（不影响发送给模型分析）。</div>
+                </div>
+            `);
+        }, { once: true });
         player.src = url;
         content.replaceChildren(player);
         return;
