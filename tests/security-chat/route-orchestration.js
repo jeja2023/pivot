@@ -613,9 +613,9 @@ test('聊天路由在知识库命中时下发引用来源摘要', async () => {
             modelId: fixture.modelId
         });
 
-        const ragSearching = result.find(event => event.type === 'rag' && event.status === 'searching');
+        const ragSearching = result.findEvent(event => event.type === 'rag' && event.status === 'searching');
         assert.ok(ragSearching, '检索开始时应下发知识库检索中事件');
-        const ragEvent = result.find(event => event.type === 'rag' && event.status !== 'searching');
+        const ragEvent = result.findEvent(event => event.type === 'rag' && event.status !== 'searching');
         assert.ok(ragEvent, '应下发知识库检索结果事件');
         assert.equal(ragEvent.status, 'hit');
         assert.equal(ragEvent.citationCount, 3);
@@ -651,9 +651,9 @@ test('聊天路由在必要知识依据未命中时明确说明限制，不能�
             modelId: fixture.modelId
         });
 
-        const ragSearching = result.find(event => event.type === 'rag' && event.status === 'searching');
+        const ragSearching = result.findEvent(event => event.type === 'rag' && event.status === 'searching');
         assert.ok(ragSearching, '检索开始时应下发知识库检索中事件');
-        const ragEvent = result.find(event => event.type === 'rag' && event.status !== 'searching');
+        const ragEvent = result.findEvent(event => event.type === 'rag' && event.status !== 'searching');
         assert.ok(ragEvent);
         assert.equal(ragEvent.status, 'rejected');
         assert.match(ragEvent.message, /依据|检索|引用/);
