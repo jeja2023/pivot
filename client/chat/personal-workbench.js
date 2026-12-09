@@ -43,7 +43,7 @@
     };
 
     const defaultShortcuts = ['presentations', 'official-writing', 'data-analysis', 'ocr', 'pdf-tools', 'workflows'];
-    const DISPLAY_LIMITS = { attention: 10, recentWork: 10, recentRuns: 6 };
+    const DISPLAY_LIMITS = { attention: 8, recentWork: 8, recentRuns: 5 };
     const state = { dashboard: null, loading: false, requestId: 0, recentFilter: 'all' };
 
     function sanitizeWorkbenchText(value) {

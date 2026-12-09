@@ -1150,7 +1150,7 @@ body.dark-mode .personal-shortcut-icon-workflows,
 /* 工作台改版：以行动为先，内容按实际长度自然流动；桌面端也必须保留滚动能力。 */
 .personal-workbench-scroll {
     gap: 16px;
-    padding: 18px clamp(18px, 2vw, 34px) 30px;
+    padding: 18px clamp(18px, 2vw, 34px) 18px;
     overflow-y: auto;
     overflow-x: hidden;
     background:

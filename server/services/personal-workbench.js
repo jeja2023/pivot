@@ -17,13 +17,13 @@ const DEFAULT_SHORTCUTS = ['presentations', 'official-writing', 'data-analysis',
 const ALLOWED_SHORTCUTS = new Set([...DEFAULT_SHORTCUTS, 'mindmaps', 'regulations']);
 const MAX_SHORTCUTS = 6;
 const WORKBENCH_LIMITS = Object.freeze({
-    inboxFetch: 30,
-    attention: 10,
-    recentSource: 10,
-    recentWork: 30,
-    plans: 5,
-    workflows: 5,
-    recentRuns: 6
+    inboxFetch: 24,
+    attention: 8,
+    recentSource: 8,
+    recentWork: 24,
+    plans: 3,
+    workflows: 3,
+    recentRuns: 5
 });
 const ACTION_REQUIRED = new Set(['waiting_approval', 'approval_required', 'awaiting_approval', 'awaiting_commit']);
 const ARTIFACT_TYPE_LABELS = Object.freeze({
