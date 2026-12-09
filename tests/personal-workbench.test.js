@@ -281,11 +281,14 @@ test('个人工作台首页展示更多条数且按内容自适应高度，避�
     assert.match(server, /attention:\s*8/);
     assert.match(server, /recentSource:\s*8/);
     assert.match(server, /recentWork:\s*24/);
-    assert.match(server, /plans:\s*3/);
-    assert.match(server, /workflows:\s*3/);
+    assert.match(server, /plans:\s*2/);
+    assert.match(server, /workflows:\s*2/);
     assert.match(server, /recentRuns:\s*5/);
-    assert.match(client, /DISPLAY_LIMITS\s*=\s*\{\s*attention:\s*8,\s*recentWork:\s*8,\s*recentRuns:\s*5\s*\}/);
+    assert.match(client, /automationPlans:\s*2/);
+    assert.match(client, /automationWorkflows:\s*2/);
+    assert.match(client, /automationTotalRows:\s*6/);
     assert.match(client, /filtered\.slice\(0,\s*DISPLAY_LIMITS\.recentWork\)/);
-    assert.match(client, /recentRuns\.slice\(0,\s*DISPLAY_LIMITS\.recentRuns\)/);
+    assert.match(client, /recentRuns\.slice\(0,\s*maxRecentRuns\)/);
+    assert.match(styles, /\.personal-row\.personal-automation-run-row\s*\{[\s\S]*?min-height:\s*44px;/);
     assert.match(styles, /\.personal-workbench-grid\s*\{[\s\S]*?flex:\s*0 0 auto;[\s\S]*?grid-template-rows:\s*auto auto;/);
 });

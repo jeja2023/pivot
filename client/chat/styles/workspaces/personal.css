@@ -1448,9 +1448,9 @@ body.dark-mode .personal-shortcut-icon-workflows,
     box-shadow: var(--shadow-sm);
 }
 
-.personal-automation-run-row {
-    min-height: 46px;
-    padding-block: 6px;
+.personal-row.personal-automation-run-row {
+    min-height: 44px;
+    padding-block: 5px;
 }
 
 body.dark-mode .personal-header-count,
@@ -1481,8 +1481,8 @@ body.dark-mode .personal-recent-tab.is-active,
     align-items: center;
     justify-content: space-between;
     gap: 8px;
-    min-height: 38px;
-    padding: 4px 16px;
+    min-height: 34px;
+    padding: 3px 16px;
 }
 
 .personal-automation-heading h4 {

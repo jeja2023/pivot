@@ -43,7 +43,14 @@
     };
 
     const defaultShortcuts = ['presentations', 'official-writing', 'data-analysis', 'ocr', 'pdf-tools', 'workflows'];
-    const DISPLAY_LIMITS = { attention: 8, recentWork: 8, recentRuns: 5 };
+    const DISPLAY_LIMITS = {
+        attention: 8,
+        recentWork: 8,
+        automationPlans: 2,
+        automationWorkflows: 2,
+        automationRecentRuns: 5,
+        automationTotalRows: 6
+    };
     const state = { dashboard: null, loading: false, requestId: 0, recentFilter: 'all' };
 
     function sanitizeWorkbenchText(value) {
@@ -212,13 +219,22 @@
         if (!container) return;
         clear(container);
 
+        const visiblePlans = Array.isArray(plans) ? plans.slice(0, DISPLAY_LIMITS.automationPlans) : plans;
+        const visibleWorkflows = Array.isArray(workflows) ? workflows.slice(0, DISPLAY_LIMITS.automationWorkflows) : workflows;
+        const usedSlots = (Array.isArray(visiblePlans) ? visiblePlans.length : 0)
+            + (Array.isArray(visibleWorkflows) ? visibleWorkflows.length : 0);
+        const maxRecentRuns = Math.max(
+            2,
+            Math.min(DISPLAY_LIMITS.automationRecentRuns, DISPLAY_LIMITS.automationTotalRows - usedSlots)
+        );
+
         const groups = [
             {
-                title: '即将运行的计划', items: plans, empty: '暂无待执行计划。', action: 'open-schedules',
+                title: '即将运行的计划', items: visiblePlans, empty: '暂无待执行计划。', action: 'open-schedules',
                 description: item => formatScheduledTime(item.nextRunAt)
             },
             {
-                title: '我发布的工作流', items: workflows, empty: '暂无已发布工作流。', action: 'open-workflow',
+                title: '我发布的工作流', items: visibleWorkflows, empty: '暂无已发布工作流。', action: 'open-workflow',
                 description: item => `已发布版本 ${item.version}`
             }
         ];
@@ -268,7 +284,7 @@
         runsLink.dataset.personalAction = 'open-runs';
         runSection.appendChild(runHeading);
         if (Array.isArray(recentRuns) && recentRuns.length) {
-            for (const run of recentRuns.slice(0, DISPLAY_LIMITS.recentRuns)) {
+            for (const run of recentRuns.slice(0, maxRecentRuns)) {
                 const button = document.createElement('button');
                 button.type = 'button';
                 button.className = 'personal-row personal-automation-run-row';

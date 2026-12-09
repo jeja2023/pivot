@@ -21,8 +21,8 @@ const WORKBENCH_LIMITS = Object.freeze({
     attention: 8,
     recentSource: 8,
     recentWork: 24,
-    plans: 3,
-    workflows: 3,
+    plans: 2,
+    workflows: 2,
     recentRuns: 5
 });
 const ACTION_REQUIRED = new Set(['waiting_approval', 'approval_required', 'awaiting_approval', 'awaiting_commit']);
