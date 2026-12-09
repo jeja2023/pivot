@@ -94,4 +94,14 @@ test('常见录屏格式 MKV/WebM/MOV/M4V/AVI 支持魔数校验、元信息探�
     const mkvLink = '[附件: 录屏.mkv](/uploads/1/session/clip.mkv)';
     assert.equal(hasChatVideoAttachment(mkvLink), true);
     assert.equal(stripChatVideoAttachments(`看看问题\n${mkvLink}`), '看看问题\n[视频附件]');
+
+    // 传入纯扩展名与完整文件名时均应正确解析 MIME（避免 path.extname('.mp4') 返回空串）
+    assert.equal(resolveChatVideoMime('.mp4'), 'video/mp4');
+    assert.equal(resolveChatVideoMime('.MKV'), 'video/x-matroska');
+    assert.equal(resolveChatVideoMime('.webm'), 'video/webm');
+    assert.equal(resolveChatVideoMime('.mov'), 'video/quicktime');
+    assert.equal(resolveChatVideoMime('.m4v'), 'video/x-m4v');
+    assert.equal(resolveChatVideoMime('.avi'), 'video/x-msvideo');
+    assert.equal(resolveChatVideoMime('录屏[样本].mp4'), 'video/mp4');
+    assert.equal(resolveChatVideoMime('.txt'), '');
 });

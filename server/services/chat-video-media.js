@@ -28,8 +28,11 @@ const MOV_FAMILY_EXTS = new Set(['.mp4', '.mov', '.m4v']);
 const videoInputBase = ['-protocol_whitelist', 'file', '-format_whitelist', 'mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,avi'];
 
 function getChatVideoExtension(name = '') {
-    const clean = String(name || '').split(/[?#]/)[0];
-    const ext = path.extname(clean).toLowerCase();
+    const clean = String(name || '').trim().split(/[?#]/)[0];
+    if (!clean) return '';
+    const lower = clean.toLowerCase();
+    if (Object.hasOwn(CHAT_VIDEO_MIME_BY_EXT, lower)) return lower;
+    const ext = path.extname(lower);
     return Object.hasOwn(CHAT_VIDEO_MIME_BY_EXT, ext) ? ext : '';
 }
 
