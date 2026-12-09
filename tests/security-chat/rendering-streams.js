@@ -24,8 +24,7 @@ const {
     splitStreamTextForDisplay,
     subscribeUserEvents,
     test,
-    vm,
-    estimateTokens
+    vm
 } = require('../security-helpers');
 
 test('DOMPurify 不可用时安全 HTML 兜底会转义输入', () => {

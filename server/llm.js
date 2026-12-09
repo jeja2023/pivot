@@ -1,4 +1,3 @@
-const fs = require('fs');
 const { queryOne, execute } = require('./db/client');
 const { getBeijingTimestamp } = require('./time');
 const { createChatAttachmentTextCache } = require('./services/chat-attachment-text-cache');

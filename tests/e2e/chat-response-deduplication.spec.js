@@ -1,4 +1,4 @@
-/* global window -- 浏览器执行上下文 */
+/* global window, document -- 浏览器执行上下文 */
 const { test, expect } = require('@playwright/test');
 
 test('Responses 结束快照不重复正文，流式完成和刷新历史均只显示一次', async ({ page }) => {

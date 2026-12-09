@@ -181,7 +181,7 @@ test('本地长会话压测区分首字和完成耗时，并校验不同会话�
                     regenerateMessageId: id, clientRequestId: `capacity_${round}_${index}` })
             });
             const reader = response.body.getReader();
-            const decoder = new TextDecoder();
+            const decoder = new globalThis.TextDecoder();
             let raw = '', firstContentMs = null;
             while (true) {
                 const { value, done } = await reader.read();
