@@ -46,9 +46,10 @@
                 </div>
                 <form id="transcription-upload" class="doc-tool-form transcription-upload-form" aria-label="创建转写任务">
                     <div class="doc-tool-field doc-tool-field-wide">
-                        <span>音频或视频</span>
+                        <span id="transcription-file-label">音频或视频</span>
                         <label id="transcription-dropzone" class="transcription-dropzone">
                             <input id="transcription-file-input" class="transcription-file-input" type="file" name="file" required
+                                aria-labelledby="transcription-file-label"
                                 accept=".wav,.mp3,.m4a,.aac,.ogg,.flac,.mp4,.mov,.m4v,.webm,.mkv,.avi">
                             <span class="transcription-dropzone-icon" aria-hidden="true">
                                 <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">

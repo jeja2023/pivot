@@ -46,7 +46,7 @@ test('仅 admin 可在椭圆按钮开关全局应用，覆盖其他管理员、�
             expect((await api(member, '/api/apps/ocr/availability', 'PUT', { enabled: false })).status).toBe(403);
             members.push(member);
         }
-        await expect(page.locator('[data-app-toggle]')).toHaveCount(8);
+        await expect(page.locator('[data-app-toggle]')).toHaveCount(9);
         await page.locator('[data-app-id="mindmaps"]').focus();
         await page.evaluate(() => window.Pivot.moduleApi('apps.availability').refresh());
         await expect(page.locator('[data-app-id="mindmaps"]')).toBeFocused();
@@ -97,7 +97,7 @@ test('仅 admin 可在椭圆按钮开关全局应用，覆盖其他管理员、�
         await expect(page.locator('#apps-empty')).toContainText('加载失败');
         await page.unroute('**/api/apps/catalog');
         await page.locator('[data-app-catalog-retry]').click();
-        await expect(page.locator('[data-app-toggle]')).toHaveCount(8);
+        await expect(page.locator('[data-app-toggle]')).toHaveCount(9);
         expect(errors).toEqual([]);
     } finally {
         await page.unroute('**/api/apps/catalog');

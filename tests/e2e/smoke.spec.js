@@ -367,10 +367,11 @@ test.describe('Pivot browser smoke', () => {
         await expect.poll(() => renderedStats.evaluate(element => {
             const style = window.getComputedStyle(element);
             const model = window.getComputedStyle(element.querySelector('.stat-model'));
-            return style.borderRadius === '999px'
-                && style.gap === '8px'
-                && style.backgroundColor.includes('15, 23, 42')
-                && ['flex', 'inline-flex'].includes(style.display)
+            return ['flex', 'inline-flex'].includes(style.display)
+                && style.flexWrap === 'wrap'
+                && model.borderRadius === '6px'
+                && model.height === '20px'
+                && model.backgroundColor !== 'rgba(0, 0, 0, 0)'
                 && model.maxWidth === '180px';
         })).toBe(true);
     });

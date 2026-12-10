@@ -275,6 +275,8 @@ test('音视频转写工作台全高布局、控件对齐、三视图切换、�
         const centers = listMetrics.filterControls.map(item => item.centerY);
         assert.ok(Math.max(...heights) - Math.min(...heights) <= 2, `筛选控件高度应保持一致，实际：${JSON.stringify(listMetrics.filterControls)}`);
         assert.ok(Math.max(...centers) - Math.min(...centers) <= 2, `筛选控件垂直中心应对齐，实际：${JSON.stringify(listMetrics.filterControls)}`);
+        assert.equal(await page.locator('#transcription-view').getByLabel('音频或视频').getAttribute('id'), 'transcription-file-input', '音视频上传控件应与“音频或视频”标签关联');
+        assert.equal(await page.locator('#transcription-view').getByRole('button', { name: '管理纠错词表', exact: true }).count(), 1, '侧边栏应展示“管理纠错词表”入口按钮');
 
         if (shotDir) {
             fs.mkdirSync(shotDir, { recursive: true });
@@ -465,6 +467,7 @@ test('生产环境缓存旧版转写模板时自动自愈升级为新版双栏�
         assert.equal(upgraded.twoColumns, true, '旧版缓存模板应被自动升级为左右双栏布局');
         assert.equal(upgraded.filterAligned, true, '筛选输入框不应被撑满 100% 宽度且需与按钮等高');
         assert.equal(upgraded.emptyTitle, '暂无匹配任务');
+        assert.equal(await page.locator('#transcription-view').getByLabel('音频或视频').getAttribute('id'), 'transcription-file-input', '自愈升级后的音视频上传控件也应与“音频或视频”标签关联');
 
         if (shotDir) {
             fs.mkdirSync(shotDir, { recursive: true });

@@ -71,7 +71,7 @@ test('应用中心可实际上传、回听、修订和导出，在窄屏提交�
     await page.setViewportSize({ width: 390, height: 844 });
     await expect(panel.getByRole('button', { name: '返回任务' })).toBeVisible();
     await panel.getByRole('button', { name: '返回任务' }).click();
-    await panel.getByRole('button', { name: '纠错词表', exact: true }).click();
+    await panel.getByRole('button', { name: '管理纠错词表', exact: true }).click();
     await expect(panel.getByRole('table', { name: '纠错词条' })).toContainText('龙泉驿区');
     await panel.getByRole('button', { name: '返回任务' }).click();
     await submit('新录音.wav');
