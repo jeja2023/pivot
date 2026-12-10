@@ -216,7 +216,8 @@ const migrationModules = [
     require('./chat-knowledge-history-index'),
     require('./transcription-workbench'),
     require('./presentation-task-boundaries'),
-    require('./chat-reply-versions')
+    require('./chat-reply-versions'),
+    require('./common-recovery-transcription-tables')
 ];
 
 module.exports = migrationModules

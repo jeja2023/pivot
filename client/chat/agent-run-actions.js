@@ -108,7 +108,7 @@ function getAgentRunPayload(goalOverride = '') {
         skillReference: window.Pivot.legacy.getAgentHarnessSkillReference?.() || null,
         sessionId: window.Pivot.legacy.currentSessionId || null
     };
-    try { payload.skillInputs = window.Pivot.moduleApi('agent.skillParameters')?.read?.(document.getElementById('agent-skill-parameters')); }
+    try { payload.skillInputs = window.Pivot?.moduleApi?.('agent.skillParameters')?.read?.(document.getElementById('agent-skill-parameters')); }
     catch (error) { payload._invalid = true; showToast(error.message, 'warning'); }
     return payload;
 }

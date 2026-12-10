@@ -45,7 +45,8 @@ test('应用全局开关持久保存，仅系统 admin 可修改，普通管理�
             const result = await call('/apps/catalog', actor);
             assert.equal(result.status, 200);
             assert.equal(result.body.canManage, actor === 'admin');
-            assert.equal(result.body.apps.length, 8);
+            assert.equal(result.body.apps.length, 9);
+            assert.equal(result.body.apps.some(item => item.id === 'transcription'), true);
         }
     });
     await t.test('普通管理员、伪造系统权限标识和用户均不能修改', async () => {

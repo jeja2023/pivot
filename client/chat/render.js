@@ -466,10 +466,12 @@ window.Pivot?.exposeModule?.('chat.scroll', {
     isAutoFollowPaused: () => scrollAutoFollowPaused
 });
 
-if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', () => bindScrollUserInterrupt(document.getElementById('message-container')));
-} else {
-    bindScrollUserInterrupt(document.getElementById('message-container'));
+if (typeof document !== 'undefined' && typeof document.getElementById === 'function') {
+    if (document.readyState === 'loading') {
+        document.addEventListener?.('DOMContentLoaded', () => bindScrollUserInterrupt(document.getElementById('message-container')));
+    } else {
+        bindScrollUserInterrupt(document.getElementById('message-container'));
+    }
 }
 function pivotChartMarkup(raw) {
     return `<div class="pivot-echart-block" data-pivot-echart="${escapeAttrValue(raw)}"><div class="pivot-echart-title">图表</div><div class="pivot-echart-canvas"></div><canvas height="300"></canvas><pre class="pivot-echart-error-text"></pre></div>`;

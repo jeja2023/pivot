@@ -193,19 +193,24 @@ function showAboutDialog() {
     }
     const env = runtimeConfig && runtimeConfig.environmentName ? runtimeConfig.environmentName : '默认环境';
     const mode = desktopModeLabel(runtimeConfig && runtimeConfig.mode ? runtimeConfig.mode : '');
+    // 预留透明投影边距（上 14 / 左右 16 / 下 20），确保四个圆角与底部投影完整呈现不被裁切
+    const aboutWidth = 502;
+    const aboutHeight = 328;
     aboutWindow = new BrowserWindow({
-        width: 500,
-        height: 360,
+        width: aboutWidth,
+        height: aboutHeight,
         resizable: false,
         maximizable: false,
         minimizable: false,
         fullscreenable: false,
         show: false,
         frame: false,
+        transparent: true,
+        hasShadow: false,
         modal: Boolean(mainWindow),
         parent: mainWindow || undefined,
         title: '关于 Pivot',
-        backgroundColor: '#ffffff',
+        backgroundColor: '#00000000',
         autoHideMenuBar: true,
         webPreferences: {
             contextIsolation: true,
@@ -214,8 +219,63 @@ function showAboutDialog() {
             preload: path.join(__dirname, 'about-preload.js')
         }
     });
-    aboutWindow.once('ready-to-show', () => aboutWindow && aboutWindow.show());
+    let shown = false;
+    let readyToShow = false;
+    let layoutReady = false;
+    let fallbackRevealTimer = null;
+    const revealAboutWindow = () => {
+        if (shown || !readyToShow || !layoutReady || !aboutWindow || aboutWindow.isDestroyed()) return;
+        shown = true;
+        if (fallbackRevealTimer) {
+            clearTimeout(fallbackRevealTimer);
+            fallbackRevealTimer = null;
+        }
+        aboutWindow.show();
+    };
+    fallbackRevealTimer = setTimeout(() => {
+        readyToShow = true;
+        layoutReady = true;
+        revealAboutWindow();
+    }, 800);
+    aboutWindow.webContents.once('did-finish-load', async () => {
+        if (!aboutWindow || aboutWindow.isDestroyed()) return;
+        try {
+            // 按实际排版高度微调窗口，避免不同 DPI 或字体下出现底部大块留白或文字裁切
+            const measuredHeight = await aboutWindow.webContents.executeJavaScript(`(() => {
+                const bodyStyles = window.getComputedStyle(document.body);
+                const bodyPadY = parseFloat(bodyStyles.paddingTop || '0') + parseFloat(bodyStyles.paddingBottom || '0');
+                const bar = document.querySelector('.titlebar');
+                const content = document.querySelector('.content');
+                if (!bar || !content) return 0;
+                const styles = window.getComputedStyle(content);
+                const padY = parseFloat(styles.paddingTop || '0') + parseFloat(styles.paddingBottom || '0');
+                const gap = parseFloat(styles.rowGap || styles.gap || '0');
+                const children = Array.from(content.children);
+                const childrenHeight = children.reduce((sum, el) => sum + el.getBoundingClientRect().height, 0);
+                const totalGap = Math.max(0, children.length - 1) * gap;
+                return Math.ceil(bodyPadY + bar.getBoundingClientRect().height + padY + childrenHeight + totalGap + 2);
+            })()`);
+            if (Number.isFinite(measuredHeight) && measuredHeight >= 260 && measuredHeight <= 440) {
+                const targetHeight = Math.round(measuredHeight);
+                if (Math.abs(targetHeight - aboutHeight) > 2) {
+                    aboutWindow.setResizable(true);
+                    aboutWindow.setContentSize(aboutWidth, targetHeight);
+                    aboutWindow.setResizable(false);
+                }
+            }
+        } catch (_) {}
+        layoutReady = true;
+        revealAboutWindow();
+    });
+    aboutWindow.once('ready-to-show', () => {
+        readyToShow = true;
+        revealAboutWindow();
+    });
     aboutWindow.on('closed', () => {
+        if (fallbackRevealTimer) {
+            clearTimeout(fallbackRevealTimer);
+            fallbackRevealTimer = null;
+        }
         aboutWindow = null;
     });
     aboutWindow.loadFile(path.join(__dirname, 'about.html'), {

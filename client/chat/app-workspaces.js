@@ -932,8 +932,8 @@ async function openAgentArtifact(artifactId) {
 
 window.Pivot?.exposeModule?.('workspaces.navigation', {
     showMainWorkspace,
-    getChatMessageLink,
     returnFromWorkspace,
+    getChatMessageLink,
     openPersonalWorkbench: openPersonalWorkbenchEntrypoint,
     openAppsWorkbench: openAppsWorkbenchEntrypoint,
     openAgentWorkbench: openAgentWorkbenchEntrypoint,
