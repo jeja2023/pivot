@@ -10,9 +10,16 @@ test('Responses 结束快照不重复正文，流式完成和刷新历史均只�
     const createdModel = await page.request.post('/api/models', { headers, data: { name, url: process.env.E2E_MODEL_URL,
         model_name: 'gpt-5.6-e2e-stream-snapshot', supports_reasoning: 1, chat_thinking_enabled: 0 } });
     expect(createdModel.ok()).toBeTruthy();
+    const alternateName = `${name} 备选模型`;
+    const createdAlternate = await page.request.post('/api/models', { headers, data: {
+        name: alternateName, url: process.env.E2E_MODEL_URL, model_name: 'e2e-reply-model-switch'
+    } });
+    expect(createdAlternate.ok()).toBeTruthy();
     const list = await (await page.request.get('/api/models?limit=100')).json();
     const model = list.data.find(item => item.name === name);
+    const alternate = list.data.find(item => item.name === alternateName);
     expect(model).toBeTruthy();
+    expect(alternate).toBeTruthy();
     const originalDefault = list.data.find(item => Number(item.is_default) === 1);
     try {
         expect((await page.request.put('/api/settings/default-model', { headers, data: { default_model_id: model.id } })).ok()).toBeTruthy();
@@ -36,6 +43,17 @@ test('Responses 结束快照不重复正文，流式完成和刷新历史均只�
             .map(event => event.content).join('');
         expect(streamed).toBe(expected);
         await expect(page.locator('#message-container .message.assistant .text-body')).toHaveText(expected);
+        await page.evaluate(() => {
+            window.Pivot.legacy._spokenReply = '';
+            Object.defineProperty(window, 'SpeechSynthesisUtterance', { value: function Utterance(text) { this.text = text; } });
+            Object.defineProperty(window, 'speechSynthesis', { value: {
+                getVoices: () => [{ lang: 'zh-CN', localService: true }],
+                speak(utterance) { window.Pivot.legacy._spokenReply += utterance.text; utterance.onend(); },
+                cancel() {}
+            } });
+        });
+        await page.locator('#message-container').getByRole('button', { name: '朗读回复' }).click();
+        await expect.poll(() => page.evaluate(() => window.Pivot.legacy._spokenReply)).toBe(expected);
         const updatedBlocks = await page.evaluate(() => {
             const render = window.Pivot.moduleApi('chat.streaming').applyAssistantMessageHtml;
             const target = document.createElement('div');
@@ -98,6 +116,22 @@ test('Responses 结束快照不重复正文，流式完成和刷新历史均只�
         const historyDialog = page.getByRole('dialog', { name: '回答版本' });
         await historyDialog.getByLabel('选择对比版本').selectOption('0');
         await expect(historyDialog.locator('.chat-reply-version-panel')).toHaveCount(2);
+        await historyDialog.getByRole('button', { name: '关闭' }).click();
+
+        await originalReply.getByRole('button', { name: '更多回复操作' }).click();
+        await page.getByRole('menuitem', { name: '换模型重新回答' }).click();
+        const choices = page.getByRole('menu', { name: '选择模型重新回答' });
+        const replacementRequest = page.waitForResponse(result => new URL(result.url()).pathname === '/api/chat');
+        await choices.getByRole('menuitem', { name: alternateName }).click();
+        const replacement = await replacementRequest;
+        expect(replacement.ok()).toBeTruthy();
+        const payload = replacement.request().postDataJSON();
+        expect(Number(payload.modelId)).toBe(Number(alternate.id));
+        expect(Number(payload.replaceReplyId)).toBe(Number(answers[0].id));
+        await expect(originalReply.locator('.message-stats')).toHaveAttribute('data-model-name', alternateName);
+        await expect(page.locator('#model-selector')).toHaveValue(String(model.id));
+        const versions = await (await page.request.get(`/api/sessions/${session.id}/messages/${answers[0].id}/versions`)).json();
+        expect(versions.versions.map(version => version.modelName)).toEqual([name, name, alternateName]);
     } finally {
         if (originalDefault?.id) {
             await page.request.put('/api/settings/default-model', { headers, data: { default_model_id: originalDefault.id } }).catch(() => {});

@@ -2,6 +2,8 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('pivotDesktop', {
+    speakReply({ id, text, language } = {}) { return ipcRenderer.invoke('pivot-voice:speak-reply', { id, text, language }); },
+    stopReplySpeech(id) { return ipcRenderer.invoke('pivot-voice:stop-reply', id); },
     getVoiceRecognitionStatus() { return ipcRenderer.invoke('pivot-voice:capabilities'); },
     startVoiceRecognition(options = {}) {
         return ipcRenderer.invoke('pivot-voice:start', { id: String(options.id || ''), language: String(options.language || '') });

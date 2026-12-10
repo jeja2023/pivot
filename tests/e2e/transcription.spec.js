@@ -40,8 +40,12 @@ test('应用中心可实际上传、回听、修订和导出，在窄屏提交�
     async function submit(name) {
         await panel.getByLabel('音频或视频').setInputFiles({ name, mimeType: 'audio/wav', buffer: wave() });
         await panel.getByLabel('项目词表', { exact: true }).fill('试点项目');
+        const created = page.waitForResponse(res => res.url().endsWith('/api/apps/transcription/jobs') && res.request().method() === 'POST');
         await panel.getByRole('button', { name: '开始转写' }).click();
-        await panel.getByRole('row').filter({ hasText: name }).getByRole('button', { name: '查看', exact: true }).click();
+        const response = await created;
+        expect(response.ok()).toBeTruthy();
+        const { job } = await response.json();
+        await panel.locator(`button[data-transcription-action="open"][data-value="${job.id}"]`).click();
         await expect(panel.locator('#transcription-job-status')).toContainText('已完成', { timeout: 35_000 });
     }
 

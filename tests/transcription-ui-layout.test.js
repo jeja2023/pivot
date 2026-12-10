@@ -354,13 +354,18 @@ test('音视频转写工作台全高布局、控件对齐、三视图切换、�
         const mobileMetrics = await page.evaluate(() => {
             const asideRect = document.querySelector('.transcription-sidebar').getBoundingClientRect();
             const mainRect = document.querySelector('.transcription-main').getBoundingClientRect();
+            const dictBtnRect = document.querySelector('button[data-transcription-action="dictionary"]').getBoundingClientRect();
             return {
                 stacked: mainRect.top >= asideRect.bottom - 2,
+                buttonInsideSidebar: dictBtnRect.bottom <= asideRect.bottom + 1 && dictBtnRect.bottom <= mainRect.top + 1,
                 overflow: document.documentElement.scrollWidth > window.innerWidth
             };
         });
         assert.equal(mobileMetrics.stacked, true, '窄屏下侧边表单与任务列表应改为纵向堆叠');
+        assert.equal(mobileMetrics.buttonInsideSidebar, true, '窄屏下侧边栏底部“管理纠错词表”按钮不得溢出并被任务列表遮挡');
         assert.equal(mobileMetrics.overflow, false, '窄屏下页面不应出现视口级横向溢出');
+        await page.locator('#transcription-view').getByRole('button', { name: '管理纠错词表', exact: true }).click();
+        await page.waitForSelector('#transcription-dictionary:not(.hidden)');
     } finally {
         await browser.close();
     }

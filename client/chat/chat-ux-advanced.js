@@ -5,7 +5,6 @@
     let searchMatches = [];
     let searchCursor = -1;
     let outlineFilter = 'all';
-    let speakingMessageEl = null;
     let activeActionPopover = null;
     const memoryStarredSets = new Map();
 
@@ -322,11 +321,13 @@ function readStarredSet() {
         } else if (restoreFocus && btn?.isConnected) btn.focus({ preventScroll: true });
     }
 
-function closeActionPopover() {
-        if (activeActionPopover) {
-            activeActionPopover.remove();
-            activeActionPopover = null;
-        }
+    function closeActionPopover({ restoreFocus = false } = {}) {
+        if (!activeActionPopover) return;
+        const { pop, trigger } = activeActionPopover;
+        activeActionPopover = null;
+        pop.remove();
+        trigger.setAttribute('aria-expanded', 'false');
+        if (restoreFocus && trigger.isConnected) trigger.focus({ preventScroll: true });
     }
 
     function openPositionedPopover(trigger, titleText, items) {
@@ -354,8 +355,10 @@ function closeActionPopover() {
                 right.textContent = item.hint;
                 btn.appendChild(right);
             }
-            btn.addEventListener('click', () => {
-                closeActionPopover();
+            btn.addEventListener('click', event => {
+                // 切换菜单时阻止这次点击继续冒泡，避免外部点击处理器关闭刚打开的子菜单。
+                event.stopPropagation();
+                closeActionPopover({ restoreFocus: true });
                 item.onClick?.();
             });
             pop.appendChild(btn);
@@ -369,7 +372,9 @@ function closeActionPopover() {
         const top = above >= 12 ? above : Math.min(window.innerHeight - popRect.height - 12, triggerRect.bottom + 6);
         pop.style.left = `${Math.round(left)}px`;
         pop.style.top = `${Math.round(top)}px`;
-        activeActionPopover = pop;
+        activeActionPopover = { pop, trigger };
+        trigger.setAttribute('aria-expanded', 'true');
+        pop.querySelector('button')?.focus({ preventScroll: true });
     }
 
     async function copyMessageAsRichText(messageContent) {
@@ -446,41 +451,6 @@ function closeActionPopover() {
         }
     }
 
-    function toggleReadAloud(messageEl, btn) {
-        const tts = window.Pivot?.moduleApi?.('chat.serverVoiceSynthesis');
-        if (!tts?.speak) {
-            window.Pivot?.legacy?.showToast?.('语音朗读服务尚未就绪', 'warning');
-            return;
-        }
-        if (speakingMessageEl === messageEl) {
-            tts.cancel?.();
-            btn.classList.remove('is-speaking');
-            speakingMessageEl = null;
-            return;
-        }
-        document.querySelectorAll('.message-actions .action-btn.is-speaking').forEach(node => node.classList.remove('is-speaking'));
-        const contentEl = messageEl.querySelector('.message-content');
-        const text = window.Pivot?.moduleApi?.('chat.sessionActions')?.extractMessageTextForClipboard?.(contentEl)
-            || String(contentEl?.querySelector('.text-body')?.innerText || '').trim();
-        if (!text) {
-            window.Pivot?.legacy?.showToast?.('没有可朗读的文本内容', 'warning');
-            return;
-        }
-        speakingMessageEl = messageEl;
-        btn.classList.add('is-speaking');
-        tts.speak(text.slice(0, 3000), {
-            onend: () => {
-                btn.classList.remove('is-speaking');
-                if (speakingMessageEl === messageEl) speakingMessageEl = null;
-            },
-            onerror: () => {
-                btn.classList.remove('is-speaking');
-                if (speakingMessageEl === messageEl) speakingMessageEl = null;
-                window.Pivot?.legacy?.showToast?.('朗读播放失败，请检查语音合成服务配置', 'warning');
-            }
-        });
-    }
-
     function openModelRegeneratePopover(trigger, messageId) {
         const models = (window.Pivot?.legacy?._cachedModels || []).filter(model =>
             window.Pivot?.moduleApi?.('chat.ui')?.isSelectableModelForCurrentUser?.(model) !== false
@@ -514,8 +484,9 @@ function closeActionPopover() {
             ttsBtn.type = 'button';
             ttsBtn.className = 'action-btn btn-secondary';
             ttsBtn.dataset.uxAdvAction = 'tts';
-            ttsBtn.title = '朗读或停止朗读这条回复';
+            ttsBtn.title = '朗读这条回复';
             ttsBtn.setAttribute('aria-label', '朗读回复');
+            ttsBtn.setAttribute('aria-pressed', 'false');
             window.Pivot?.legacy?.PivotSafeHtml?.setHtml?.(
                 ttsBtn,
                 '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon><path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path><path d="M19.07 4.93a10 10 0 0 1 0 14.14"></path></svg>'
@@ -527,6 +498,8 @@ function closeActionPopover() {
             moreBtn.dataset.uxAdvAction = 'more';
             moreBtn.title = '更多回复操作（换模型重答 / 富文本复制 / 收藏 / 存知识库）';
             moreBtn.setAttribute('aria-label', '更多回复操作');
+            moreBtn.setAttribute('aria-haspopup', 'menu');
+            moreBtn.setAttribute('aria-expanded', 'false');
             window.Pivot?.legacy?.PivotSafeHtml?.setHtml?.(
                 moreBtn,
                 '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="5" r="1.4"></circle><circle cx="12" cy="12" r="1.4"></circle><circle cx="12" cy="19" r="1.4"></circle></svg>'
@@ -565,7 +538,10 @@ function closeActionPopover() {
             finally { button.disabled = false; renderOutlineList(); }
         });
         document.addEventListener('pivot:chat-history-loaded', renderOutlineList);
-        document.addEventListener('pivot:chat-session-changing', () => setOutlineOpen(false, { restoreFocus: false }));
+        document.addEventListener('pivot:chat-session-changing', () => {
+            closeActionPopover();
+            setOutlineOpen(false, { restoreFocus: false });
+        });
         document.querySelectorAll('[data-outline-filter]').forEach(btn => {
             btn.addEventListener('click', () => {
                 outlineFilter = btn.dataset.outlineFilter === 'starred' ? 'starred' : 'all';
@@ -585,13 +561,15 @@ function closeActionPopover() {
                     setInSessionSearchOpen(true);
                 }
             } else if (event.key === 'Escape') {
-                closeActionPopover();
-                setOutlineOpen(false);
+                if (activeActionPopover) {
+                    event.preventDefault();
+                    closeActionPopover({ restoreFocus: true });
+                } else setOutlineOpen(false);
             }
         });
 
         document.addEventListener('click', event => {
-            if (activeActionPopover && !activeActionPopover.contains(event.target) && !event.target.closest?.('[data-ux-adv-action="more"]')) {
+            if (activeActionPopover && !activeActionPopover.pop.contains(event.target) && !event.target.closest?.('[data-ux-adv-action="more"]')) {
                 closeActionPopover();
             }
             const advBtn = event.target.closest?.('[data-ux-adv-action]');
@@ -601,7 +579,7 @@ function closeActionPopover() {
             if (!msgEl || !contentEl) return;
 
             if (advBtn.dataset.uxAdvAction === 'tts') {
-                toggleReadAloud(msgEl, advBtn);
+                void window.Pivot.moduleApi('chat.replyReadAloud').toggle?.(msgEl, advBtn);
                 return;
             }
             if (advBtn.dataset.uxAdvAction === 'more') {

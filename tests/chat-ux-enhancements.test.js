@@ -47,6 +47,9 @@ async function createChatHarness(width = 1440, colorScheme = 'light') {
         'client/chat/render-charts.js',
         'client/chat/chat-chart-viewer.js',
         'client/chat/render-messages.js',
+        'client/chat/server-voice-synthesis.js',
+        'client/chat/voice-text.js',
+        'client/chat/reply-read-aloud.js',
         'client/chat/engine-streaming.js',
         'client/chat/chat-auto-route.js',
         'client/chat/chat-ux-layout.js',
@@ -433,6 +436,163 @@ test('P1 交互：过程时间轴、引用右侧非模态抽屉、划词引用�
     } finally {
         await page.close();
     }
+});
+
+test('朗读优先使用设备端，支持切换、停止和切换会话时取消', async () => {
+    const page = await createChatHarness();
+    try {
+        await page.evaluate(() => {
+            const localVoice = { lang: 'zh-CN', localService: true };
+            window._voiceCalls = [];
+            window._voiceStops = 0;
+            Object.defineProperty(window, 'SpeechSynthesisUtterance', { value: function Utterance(text) { this.text = text; } });
+            Object.defineProperty(window, 'speechSynthesis', { value: {
+                getVoices: () => [{ lang: 'zh-CN', localService: false }, localVoice],
+                speak(utterance) { window._voiceCalls.push(utterance); utterance.onstart(); },
+                cancel() { window._voiceStops += 1; }
+            } });
+            window.apiFetch = async () => { throw new Error('已有本地声音时无需请求服务器'); };
+            window.appendMessage('assistant', '<thought>仅供内部参考</thought>\n\n第一条正式回复。', 201);
+            window.appendMessage('assistant', '第二条正式回复。', 202);
+        });
+        const first = page.locator('.message[data-message-id="201"]').getByRole('button', { name: '朗读回复' });
+        const second = page.locator('.message[data-message-id="202"]').getByRole('button', { name: '朗读回复' });
+        await first.click();
+        await page.waitForFunction(() => window._voiceCalls.length === 1);
+        assert.deepEqual(await page.evaluate(() => [window._voiceCalls[0].text, window._voiceCalls[0].voice.localService]), ['第一条正式回复。', true]);
+        assert.equal(await first.getAttribute('aria-pressed'), 'true');
+        await second.click();
+        await page.waitForFunction(() => window._voiceCalls.length === 2);
+        assert.equal(await first.getAttribute('aria-pressed'), 'false');
+        assert.equal(await second.getAttribute('aria-pressed'), 'true');
+        await second.click();
+        assert.equal(await second.getAttribute('aria-pressed'), 'false');
+        await first.click();
+        await page.waitForFunction(() => window._voiceCalls.length === 3);
+        await page.evaluate(() => document.dispatchEvent(new window.CustomEvent('pivot:chat-session-changing')));
+        assert.equal(await first.getAttribute('aria-pressed'), 'false');
+        assert.equal(await page.evaluate(() => window._voiceStops), 3);
+    } finally { await page.close(); }
+});
+
+test('客户端内置浏览器没有声音时，优先使用 Windows 原生朗读并可取消', async () => {
+    const page = await createChatHarness();
+    try {
+        const text = '客户端直接朗读当前回复。'.repeat(50) + '这是结尾。';
+        await page.evaluate(text => {
+            Object.defineProperty(window, 'speechSynthesis', { value: { getVoices: () => [] } });
+            window.apiFetch = async () => { throw new Error('原生朗读不可发送到服务端'); };
+            window._nativeSpeech = [];
+            window._stopNativeSpeech = [];
+            window.pivotDesktop = {
+                async speakReply(input) {
+                    window._nativeSpeech.push(input);
+                    if (window._nativeSpeech.length === 1) return { success: true };
+                    return await new Promise(resolve => { window._completeNativeSpeech = resolve; });
+                },
+                async stopReplySpeech(id) {
+                    window._stopNativeSpeech.push(id);
+                    window._completeNativeSpeech?.({ success: false, code: 'cancelled', error: '已停止朗读。' });
+                }
+            };
+            window.appendMessage('assistant', text, 210);
+        }, text);
+        const button = page.getByRole('button', { name: '朗读回复' });
+        await button.click();
+        await page.waitForFunction(() => window._nativeSpeech.length === 2);
+        assert.equal(await button.getAttribute('aria-pressed'), 'true');
+        const calls = await page.evaluate(() => window._nativeSpeech);
+        assert.ok(calls.every(call => call.language === 'zh-CN' && call.text.length <= 360));
+        assert.equal(calls.map(call => call.text).join(''), text);
+        assert.notEqual(calls[0].id, calls[1].id);
+        await button.click();
+        assert.deepEqual(await page.evaluate(() => window._stopNativeSpeech), [calls[1].id]);
+        assert.equal(await button.getAttribute('aria-pressed'), 'false');
+    } finally { await page.close(); }
+});
+
+test('内网朗读按服务上限分段播放完整回复，缺少服务时提示可用条件', async () => {
+    const page = await createChatHarness();
+    try {
+        // 用浏览器实际解码可播放的合成静音样本，验证各段的结束事件会衔接下一段。
+        const samples = 1600;
+        const wave = Buffer.alloc(44 + samples * 2);
+        wave.write('RIFF', 0); wave.writeUInt32LE(wave.length - 8, 4); wave.write('WAVEfmt ', 8);
+        wave.writeUInt32LE(16, 16); wave.writeUInt16LE(1, 20); wave.writeUInt16LE(1, 22);
+        wave.writeUInt32LE(16000, 24); wave.writeUInt32LE(32000, 28); wave.writeUInt16LE(2, 32);
+        wave.writeUInt16LE(16, 34); wave.write('data', 36); wave.writeUInt32LE(samples * 2, 40);
+        const text = `${'这是需要完整朗读的回复。'.repeat(300)}末段结束。`;
+        await page.evaluate(({ audio, text }) => {
+            Object.defineProperty(window, 'speechSynthesis', { value: { getVoices: () => [{ lang: 'zh-CN', localService: false }] } });
+            window.pivotDesktop = {
+                async speakReply() { return { success: false, code: 'unsupported', error: '当前系统不支持客户端原生朗读。' }; },
+                async stopReplySpeech() {}
+            };
+            window.API_BASE = '/api';
+            window._ttsRequests = [];
+            window._ttsAvailable = true;
+            window.apiFetch = async (_url, options) => {
+                if (options?.method === 'POST') {
+                    window._ttsRequests.push(JSON.parse(options.body).text);
+                    if (window._holdSynthesis) {
+                        return new Promise((_, reject) => {
+                            options.signal.addEventListener('abort', () => {
+                                window._synthesisCancelled = true;
+                                reject(options.signal.reason);
+                            }, { once: true });
+                        });
+                    }
+                    return new window.Response(Uint8Array.from(window.atob(audio), char => char.charCodeAt(0)), { headers: { 'Content-Type': 'audio/wav' } });
+                }
+                return new window.Response(JSON.stringify({ available: window._ttsAvailable }));
+            };
+            window.appendMessage('assistant', text, 203);
+        }, { audio: wave.toString('base64'), text });
+        const button = page.locator('.message[data-message-id="203"]').getByRole('button', { name: '朗读回复' });
+        await button.click();
+        await page.waitForFunction(() => window._ttsRequests.join('').endsWith('末段结束。') && document.querySelector('[data-ux-adv-action="tts"]').getAttribute('aria-pressed') === 'false');
+        const requests = await page.evaluate(() => window._ttsRequests);
+        assert.ok(requests.length > 1);
+        assert.ok(requests.every(segment => segment.length <= 2000));
+        assert.equal(requests.join(''), text);
+        await page.evaluate(() => { window._holdSynthesis = true; });
+        await button.click();
+        await page.waitForFunction(count => window._ttsRequests.length === count + 1, requests.length);
+        await button.click();
+        await page.waitForFunction(() => window._synthesisCancelled === true);
+        assert.equal(await button.getAttribute('aria-pressed'), 'false');
+        await page.evaluate(() => { window._ttsAvailable = false; });
+        await button.click();
+        await page.waitForFunction(() => /没有可用的朗读声音/.test(window.Pivot.legacy._lastToast || ''));
+        assert.equal(await button.getAttribute('aria-pressed'), 'false');
+    } finally { await page.close(); }
+});
+
+test('点击换模型后保留选择菜单，选中的模型用于原回复重答', async () => {
+    const page = await createChatHarness();
+    try {
+        await page.evaluate(() => {
+            window.Pivot.exposeModule('chat.sessionActions', {
+                regenerateMsg(id, _button, options) { window.Pivot.legacy._regenerateRequest = { id, ...options }; }
+            });
+            window.appendMessage('assistant', '旧回复仍可查看。', 206, { modelName: 'Qwen-Max' });
+        });
+        const more = page.getByRole('button', { name: '更多回复操作' });
+        const modelMenu = page.getByRole('menu', { name: '选择模型重新回答' });
+        await more.click();
+        await page.getByRole('menuitem', { name: '换模型重新回答' }).click();
+        assert.equal(await modelMenu.isVisible(), true);
+        await modelMenu.getByRole('menuitem', { name: 'DeepSeek-V3' }).click();
+        assert.deepEqual(await page.evaluate(() => window.Pivot.legacy._regenerateRequest), { id: 206, overrideModelId: 2 });
+        assert.equal(await modelMenu.isVisible(), false);
+
+        await more.press('Enter');
+        await page.keyboard.press('Enter');
+        assert.equal(await modelMenu.isVisible(), true);
+        await page.keyboard.press('Escape');
+        assert.equal(await modelMenu.isVisible(), false);
+        assert.equal(await more.evaluate(button => button === document.activeElement), true);
+    } finally { await page.close(); }
 });
 
 test('手动压缩先预览，旧会话的任务完成后不刷新当前会话', async () => {

@@ -538,6 +538,7 @@ async function runSendMessage(shouldRegenerate, regenerateMessageId = null, resu
             const data = await response.json();
             if (replaceReplyId) throw new Error(data.error || '未收到已保存的新回复，仍可查看原回复。');
             fullAiContent = data.content || data.error || '';
+            aiMsgEl._rawMessageContent = fullAiContent;
             if (textBody && isRequestMessageVisible()) PivotSafeHtml.setHtml(textBody, renderAiMessage(fullAiContent, false));
             if (isViewingRequestSession()) window.Pivot.moduleApi('chat.scroll')?.followBottomIfPinned?.(80);
             if (window.Pivot.legacy.loadSessions) window.Pivot.legacy.loadSessions();
@@ -647,6 +648,7 @@ async function runSendMessage(shouldRegenerate, regenerateMessageId = null, resu
             localReplayTimer = null;
             renderTimer = null;
             fullAiContent = content;
+            aiMsgEl._rawMessageContent = content;
             tokenUnits = estimateStreamingTokenUnits(fullAiContent);
             tokenCount = Math.ceil(tokenUnits / 2);
             hasRenderedPersistedAssistantContent = true;

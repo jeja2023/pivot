@@ -434,6 +434,7 @@
         }
         const model = document.getElementById('model-selector');
         if (model && !model.value) { showToast('请先配置或选择可用模型，再启动实时语音。', 'warning'); return null; }
+        window.Pivot.moduleApi('chat.replyReadAloud')?.stop?.();
         window.Pivot.moduleApi('chat.memoryActions')?.stopChatVoiceInput?.();
         const start = { id: '', cancelled: false, terminalEventSent: false, promise: null };
         voiceStart = start;
