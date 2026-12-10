@@ -406,7 +406,7 @@ test('共享权限收紧后，已生成报告和导图以及已热缓存的账�
         [`finance_share_${crypto.randomUUID()}`, 'test-hash']);
     const owner = await createUser();
     const viewer = await createUser();
-    let dataset;
+    let dataset, reportRun;
     try {
         dataset = await datasets.createDatasetFromRows({ user: owner, name: '共享交易流水', rows: [
             { account: '000123', peer: '000456', time: '2026-10-01 11:00:00', amount: '12300.00' }
@@ -425,6 +425,14 @@ test('共享权限收紧后，已生成报告和导图以及已热缓存的账�
         assert.ok(outputs.length === 2 && outputs.every(output => output.status === 'succeeded'), JSON.stringify(outputs));
         const report = outputs.find(output => output.format === 'docx');
         const map = outputs.find(output => output.format === 'mindmap');
+        const { createAgentRunFactory } = require('../server/services/agent-runtime/run-creation');
+        reportRun = await createAgentRunFactory()({ user: viewer, runMode: 'dag', goal: '从正式资金分析生成来源受控报告',
+            dagSpec: { nodes: [{ id: 'report', tool: 'analysis.financeReport', input: { analysisId: job.id, format: 'docx' } }] } });
+        const generated = await require('../server/services/agent-tool-runtime').executeToolByName('analysis.financeReport', { analysisId: job.id, format: 'docx' },
+            viewer, await require('../server/services/agent-tool-catalog').formatToolList(viewer), { run: reportRun, stepId: 'finance-report' });
+        const generatedFile = await renditions.getRenditionForUser(generated.renditionId, viewer);
+        const ir = await renditions.readRenditionIr(generatedFile, viewer);
+        assert.ok(ir.blocks.some(block => block.type === 'table' && block.rows.some(row => row.includes('12300.00'))));
         const download = await renditions.issueDownloadToken(viewer, report.rendition_id);
         const opened = await documents.get(viewer, map.artifact_id);
         assert.equal(opened.title, '资金交易分析');
@@ -434,6 +442,7 @@ test('共享权限收紧后，已生成报告和导图以及已热缓存的账�
         await assert.rejects(transactions.getFlows(viewer, job.id, {}), error => error.status === 403);
         await assert.rejects(transactions.getEvidence(viewer, job.id, { rule: 'largeAmount' }), error => error.status === 403);
         await assert.rejects(renditions.issueDownloadToken(viewer, report.rendition_id), error => error.status === 403);
+        assert.equal(await renditions.issueDownloadToken(viewer, generated.renditionId), null);
         await assert.rejects(renditions.consumeDownloadToken(viewer, download.token), error => error.status === 403);
         await assert.rejects(documents.get(viewer, map.artifact_id), error => error.status === 403);
         await assert.rejects(documents.snapshot(viewer, map.artifact_id, opened.versionId), error => error.status === 403);
@@ -441,6 +450,11 @@ test('共享权限收紧后，已生成报告和导图以及已热缓存的账�
         await datasets.updateDataset(owner, dataset.id, { scope: 'personal' });
         await assert.rejects(renditions.issueDownloadToken(viewer, report.rendition_id), error => error.status === 404);
     } finally {
+        if (reportRun) {
+            await execute('DELETE FROM agent_artifact_delivery_events WHERE run_id=?', [reportRun.id]);
+            await execute('DELETE FROM agent_artifacts WHERE run_id=?', [reportRun.id]);
+            await execute('DELETE FROM agent_runs WHERE id=?', [reportRun.id]);
+        }
         if (dataset) await datasets.softDeleteDataset(owner, dataset.id).catch(() => {});
         await execute('DELETE FROM users WHERE id IN (?,?)', [owner.id, viewer.id]).catch(() => {});
     }

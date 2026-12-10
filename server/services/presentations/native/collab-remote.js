@@ -2,8 +2,10 @@
 
 /** 原生 PPTX 原稿协作者管理、评论批注、在线状态与远程投屏服务。 */
 const crypto = require('node:crypto');
-const { query, queryOne, execute } = require('../../../db/client');
+const { query, queryOne, execute, transaction } = require('../../../db/client');
 const { assertTenantContext } = require('../../agent-tenant-context');
+const { candidates, activeOrganizationMember } = require('../../../repositories/presentation-collaboration-directory');
+const { isEnterpriseAccessEnabled } = require('../../enterprise-access');
 const cas = require('../../agent-artifact-cas');
 const { isAdmin } = require('../../../permissions');
 const documents = require('./documents');
@@ -106,7 +108,8 @@ async function createComment(user, documentId, body = {}) {
 async function resolveComment(user, documentId, commentId) {
     const doc = await documents.get(user, documentId);
     documents.assertEditor(user, doc);
-    const id = Number.parseInt(commentId, 10);
+    const id = Number(commentId);
+    if (!Number.isSafeInteger(id) || id < 1) throw error('评论标识无效。');
     const comment = await queryOne('SELECT * FROM presentation_native_comments WHERE id = ? AND document_id = ? AND deleted_at IS NULL', [id, doc.id]);
     if (!comment) throw error('评论不存在。', 'PRESENTATION_COMMENT_NOT_FOUND', 404);
     const nextStatus = comment.status === 'open' ? 'resolved' : 'open';
@@ -121,7 +124,8 @@ async function resolveComment(user, documentId, commentId) {
 
 async function deleteComment(user, documentId, commentId) {
     const doc = await documents.get(user, documentId);
-    const id = Number.parseInt(commentId, 10);
+    const id = Number(commentId);
+    if (!Number.isSafeInteger(id) || id < 1) throw error('评论标识无效。');
     const comment = await queryOne('SELECT * FROM presentation_native_comments WHERE id = ? AND document_id = ? AND deleted_at IS NULL', [id, doc.id]);
     if (!comment) throw error('评论不存在。', 'PRESENTATION_COMMENT_NOT_FOUND', 404);
     if (Number(comment.user_id) !== Number(user.id) && Number(doc.owner_user_id) !== Number(user.id) && !isAdmin(user)) {
@@ -161,20 +165,8 @@ async function listCollaborators(user, documentId) {
     };
 }
 
-async function listCollaboratorCandidates(user, documentId) {
-    await documents.get(user, documentId);
-    const rows = await query(`
-        SELECT id, username, nickname, COALESCE(NULLIF(unit, ''), '通用单位') AS unit
-        FROM users
-        WHERE deleted_at IS NULL AND (status IS NULL OR status = 'active')
-        ORDER BY unit ASC, COALESCE(NULLIF(nickname, ''), username) ASC
-    `);
-    const unitMap = new Map();
-    for (const r of rows) unitMap.set(r.unit, (unitMap.get(r.unit) || 0) + 1);
-    return {
-        units: Array.from(unitMap.entries()).map(([name, count]) => ({ name, count })),
-        users: rows.map(r => ({ id: Number(r.id), username: r.username, nickname: r.nickname || r.username, unit: r.unit }))
-    };
+async function listCollaboratorCandidates(user, documentId, options) {
+    return candidates(user, await documents.get(user, documentId), options);
 }
 
 async function addCollaborator(user, documentId, body = {}) {
@@ -185,12 +177,7 @@ async function addCollaborator(user, documentId, body = {}) {
         ? body.units.map(u => String(u || '').trim()).filter(Boolean)
         : (body.unit ? [String(body.unit).trim()].filter(Boolean) : []);
     if (targetUnits.length > 0) {
-        const placeholders = targetUnits.map(() => '?').join(',');
-        const members = await query(`
-            SELECT id, username, nickname, unit FROM users
-            WHERE COALESCE(NULLIF(unit, ''), '通用单位') IN (${placeholders})
-              AND deleted_at IS NULL AND (status IS NULL OR status = 'active')
-        `, targetUnits);
+        const members = await candidates(user, doc, { units: targetUnits });
         let addedCount = 0;
         for (const member of members) {
             if (Number(member.id) === Number(doc.owner_user_id)) continue;
@@ -203,11 +190,7 @@ async function addCollaborator(user, documentId, body = {}) {
         }
         return { batch: true, units: targetUnits, addedCount, role, username: targetUnits.join('、') };
     }
-    const username = String(body.username || '').trim();
-    const userId = body.userId ? Number.parseInt(body.userId, 10) : null;
-    const target = userId
-        ? await queryOne('SELECT id, username, nickname, unit FROM users WHERE id = ? AND deleted_at IS NULL', [userId])
-        : await queryOne('SELECT id, username, nickname, unit FROM users WHERE username = ? AND deleted_at IS NULL', [username]);
+    const [target] = await candidates(user, doc, { target: body.username || body.userId || '' });
     if (!target) throw error('未找到指定用户，请确认用户名是否正确。', 'PRESENTATION_COLLABORATOR_USER_NOT_FOUND', 404);
     if (Number(target.id) === Number(doc.owner_user_id)) throw error('原稿所有者已拥有最高权限，无需重复添加。', 'PRESENTATION_COLLABORATOR_OWNER', 400);
     await execute(`
@@ -226,12 +209,16 @@ async function addCollaborator(user, documentId, body = {}) {
 
 async function removeCollaborator(user, documentId, targetUserId) {
     const doc = await documents.get(user, documentId);
-    const id = Number.parseInt(targetUserId, 10);
+    const id = Number(targetUserId);
+    if (!Number.isSafeInteger(id) || id < 1) throw error('协作者标识无效。');
     if (Number(doc.owner_user_id) !== Number(user.id) && !isAdmin(user) && Number(user.id) !== id) {
         throw error('无权移除该协作者。', 'PRESENTATION_COLLABORATOR_FORBIDDEN', 403);
     }
-    await execute('DELETE FROM presentation_native_collaborators WHERE document_id = ? AND user_id = ?', [doc.id, id]);
-    await execute('DELETE FROM presentation_native_presence WHERE document_id = ? AND user_id = ?', [doc.id, id]);
+    await transaction(async trx => {
+        await trx.execute('DELETE FROM presentation_native_collaborators WHERE document_id=? AND user_id=?', [doc.id, id]);
+        await trx.execute('DELETE FROM presentation_native_presence WHERE document_id=? AND user_id=?', [doc.id, id]);
+        await trx.execute("UPDATE presentation_native_remote_sessions SET status='closed',closed_at=NOW(),updated_at=NOW() WHERE document_id=? AND owner_user_id=? AND status='active'", [doc.id, id]);
+    });
     return { success: true, userId: id };
 }
 
@@ -276,7 +263,7 @@ async function leavePresence(user, documentId) {
 
 async function createRemoteSession(user, documentId, options = {}) {
     const doc = await documents.get(user, documentId, options.version ? Number(options.version) : null);
-    documents.assertEditor(user, doc);
+    assertOwnerOrAdmin(user, doc, '只有原稿所有者或管理员可以创建远程演示。');
     const tenant = await assertTenantContext(user);
     const token = crypto.randomBytes(32).toString('base64url');
     const id = 'nremote_' + crypto.randomUUID().replace(/-/g, '');
@@ -290,15 +277,24 @@ async function createRemoteSession(user, documentId, options = {}) {
     return { id: row.id, token, expiresAt: row.expires_at, currentSlideIndex: Number(row.current_slide_index || 0), documentId: doc.id, version: Number(doc.version) };
 }
 
+const eligibleHost = `(d.owner_user_id=rs.owner_user_id OR (host.role='admin' AND EXISTS (
+    SELECT 1 FROM presentation_native_collaborators pc WHERE pc.document_id=d.id AND pc.user_id=host.id
+))) AND (NOT ?::boolean OR ${activeOrganizationMember('host.id', 'rs.tenant_id')})`;
+const activeHost = "JOIN users host ON host.id=rs.owner_user_id AND host.deleted_at IS NULL AND COALESCE(host.status,'active')='active'";
+
 async function setRemoteSlide(user, sessionId, slideIndex) {
     const tenant = await assertTenantContext(user);
     const index = Math.max(0, Math.min(Number.parseInt(slideIndex, 10) || 0, 199));
     const row = await queryOne(`
-        UPDATE presentation_native_remote_sessions
+        UPDATE presentation_native_remote_sessions rs
         SET current_slide_index = ?, updated_at = NOW()
-        WHERE id = ? AND tenant_id = ? AND status = 'active' AND expires_at > NOW() AND (owner_user_id = ? OR ? = true)
-        RETURNING *
-    `, [index, sessionId, tenant.tenantId, user.id, isAdmin(user)]);
+        FROM presentation_native_documents d, users host
+        WHERE rs.id=? AND rs.tenant_id=? AND rs.status='active' AND rs.expires_at>NOW()
+          AND d.id=rs.document_id AND d.tenant_id=rs.tenant_id AND d.deleted_at IS NULL
+          AND host.id=rs.owner_user_id AND host.deleted_at IS NULL AND COALESCE(host.status,'active')='active'
+          AND (rs.owner_user_id=? OR d.owner_user_id=? OR ?::boolean) AND ${eligibleHost}
+        RETURNING rs.*
+    `, [index, sessionId, tenant.tenantId, user.id, user.id, isAdmin(user), tenant.enterpriseAccess]);
     if (!row) throw error('远程演示会话不存在、已过期或无权控制。', 'PRESENTATION_REMOTE_SESSION_NOT_FOUND', 404);
     return { id: row.id, currentSlideIndex: Number(row.current_slide_index || 0) };
 }
@@ -306,10 +302,11 @@ async function setRemoteSlide(user, sessionId, slideIndex) {
 async function closeRemoteSession(user, sessionId) {
     const tenant = await assertTenantContext(user);
     const row = await queryOne(`
-        UPDATE presentation_native_remote_sessions
-        SET status = 'closed', closed_at = NOW(), updated_at = NOW()
-        WHERE id = ? AND tenant_id = ? AND status = 'active' AND (owner_user_id = ? OR ? = true)
-        RETURNING *
+        UPDATE presentation_native_remote_sessions rs
+        SET status='closed', closed_at=NOW(), updated_at=NOW()
+        FROM presentation_native_documents d WHERE d.id=rs.document_id AND d.tenant_id=rs.tenant_id
+          AND rs.id=? AND rs.tenant_id=? AND rs.status='active' AND (d.owner_user_id=? OR ?::boolean)
+        RETURNING rs.*
     `, [sessionId, tenant.tenantId, user.id, isAdmin(user)]);
     if (!row) throw error('远程演示会话不存在或无权关闭。', 'PRESENTATION_REMOTE_SESSION_NOT_FOUND', 404);
     return { id: row.id, status: 'closed' };
@@ -320,11 +317,12 @@ async function getRemoteState(token) {
     const row = await queryOne(`
         SELECT rs.*, d.title, v.manifest_json
         FROM presentation_native_remote_sessions rs
-        JOIN presentation_native_documents d ON d.id = rs.document_id AND d.deleted_at IS NULL
+        JOIN presentation_native_documents d ON d.id=rs.document_id AND d.tenant_id=rs.tenant_id AND d.deleted_at IS NULL
+        ${activeHost}
         JOIN presentation_native_versions v ON v.document_id = d.id AND v.version = rs.version
-        WHERE rs.token_hash = ? AND rs.status = 'active' AND rs.expires_at > NOW()
+        WHERE rs.token_hash = ? AND rs.status = 'active' AND rs.expires_at > NOW() AND ${eligibleHost}
         LIMIT 1
-    `, [hash]);
+    `, [hash, isEnterpriseAccessEnabled()]);
     if (!row) return null;
     const manifest = typeof row.manifest_json === 'string' ? JSON.parse(row.manifest_json || '{}') : (row.manifest_json || {});
     const slides = Array.isArray(manifest.slides) ? manifest.slides : [];
@@ -348,11 +346,12 @@ async function getRemoteSlideImage(token, slideIndex) {
     const row = await queryOne(`
         SELECT rs.tenant_id, v.manifest_json
         FROM presentation_native_remote_sessions rs
-        JOIN presentation_native_documents d ON d.id = rs.document_id AND d.deleted_at IS NULL
+        JOIN presentation_native_documents d ON d.id=rs.document_id AND d.tenant_id=rs.tenant_id AND d.deleted_at IS NULL
+        ${activeHost}
         JOIN presentation_native_versions v ON v.document_id = d.id AND v.version = rs.version
-        WHERE rs.token_hash = ? AND rs.status = 'active' AND rs.expires_at > NOW()
+        WHERE rs.token_hash = ? AND rs.status = 'active' AND rs.expires_at > NOW() AND ${eligibleHost}
         LIMIT 1
-    `, [hash]);
+    `, [hash, isEnterpriseAccessEnabled()]);
     if (!row) return null;
     const manifest = typeof row.manifest_json === 'string' ? JSON.parse(row.manifest_json || '{}') : (row.manifest_json || {});
     const index = Number.parseInt(slideIndex, 10);

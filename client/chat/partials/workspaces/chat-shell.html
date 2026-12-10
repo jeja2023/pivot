@@ -143,8 +143,8 @@
         <main class="chat-container">
             <section id="chat-workspace-view" class="main-workspace-view chat-workspace-view">
             <header class="chat-header">
-                <div class="header-left" style="display: flex; align-items: center; gap: 12px;">
-                    <button id="sidebar-toggle-btn" class="icon-btn" title="切换侧边栏">
+                <div class="header-left">
+                    <button id="sidebar-toggle-btn" class="btn-secondary icon-btn" type="button" title="切换侧边栏" aria-label="切换侧边栏">
                         <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor"
                             stroke-width="2">
                             <line x1="3" y1="12" x2="21" y2="12" />
@@ -152,13 +152,90 @@
                             <line x1="3" y1="18" x2="21" y2="18" />
                         </svg>
                     </button>
-                    <h3 id="current-title">请选择或新建对话</h3>
+                    <h3 id="current-title" title="点击重命名当前会话">请选择或新建对话</h3>
+                    <button id="chat-header-prompt-badge" class="btn-secondary chat-header-prompt-badge hidden" type="button" title="当前会话已配置专属系统提示词，点击查看或修改">已设提示词</button>
+                </div>
+                <div id="chat-header-actions" class="chat-header-actions" role="toolbar" aria-label="当前会话操作">
+                    <div class="chat-header-tool-group">
+                        <button id="chat-in-session-search-btn" class="btn-secondary chat-header-action-btn chat-header-requires-messages" type="button" title="当前对话内查找 (Alt+F)" aria-label="当前对话内查找">
+                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>
+                            <span class="chat-header-action-label">页内查找</span>
+                        </button>
+                        <button id="chat-outline-toggle-btn" class="btn-secondary chat-header-action-btn chat-header-requires-messages" type="button" title="打开或收起对话目录" aria-label="对话目录" aria-pressed="false">
+                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="8" y1="6" x2="21" y2="6"></line><line x1="8" y1="12" x2="21" y2="12"></line><line x1="8" y1="18" x2="21" y2="18"></line><line x1="3" y1="6" x2="3.01" y2="6"></line><line x1="3" y1="12" x2="3.01" y2="12"></line><line x1="3" y1="18" x2="3.01" y2="18"></line></svg>
+                            <span class="chat-header-action-label">目录</span>
+                        </button>
+                        <button id="chat-layout-width-btn" class="btn-secondary chat-header-action-btn" type="button" title="切换标准阅读宽度与宽屏模式" aria-label="切换阅读宽度" aria-pressed="false">
+                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="15 3 21 3 21 9"></polyline><polyline points="9 21 3 21 3 15"></polyline><line x1="21" y1="3" x2="14" y2="10"></line><line x1="3" y1="21" x2="10" y2="14"></line></svg>
+                            <span class="chat-header-action-label">宽屏</span>
+                        </button>
+                    </div>
+                    <button id="chat-save-knowledge-btn" class="btn-secondary chat-header-action-btn chat-header-knowledge-btn chat-header-requires-messages" type="button" data-chat-header-action="save-knowledge" title="将当前对话沉淀至知识库" aria-label="沉淀至知识库">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"></path><path d="M4 4.5A2.5 2.5 0 0 1 6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5z"></path><path d="M12 7v6"></path><path d="M9 10h6"></path></svg>
+                        <span class="chat-header-action-label">沉淀知识库</span>
+                    </button>
                 </div>
             </header>
+            <div id="chat-in-session-search" class="chat-in-session-search" role="search" aria-label="会话内查找" hidden>
+                <span class="chat-in-session-search-icon" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>
+                </span>
+                <input type="search" id="chat-in-session-search-input" class="form-input chat-in-session-search-input" placeholder="查找当前对话关键词…" autocomplete="off" spellcheck="false">
+                <span id="chat-in-session-search-count" class="chat-in-session-search-count">0 / 0</span>
+                <span class="chat-in-session-search-divider" aria-hidden="true"></span>
+                <div class="chat-in-session-search-nav">
+                    <button type="button" id="chat-in-session-search-prev" class="btn-secondary chat-in-session-search-icon-btn" title="上一处匹配 (Shift+Enter)" aria-label="上一处匹配">
+                        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="18 15 12 9 6 15"></polyline></svg>
+                    </button>
+                    <button type="button" id="chat-in-session-search-next" class="btn-secondary chat-in-session-search-icon-btn" title="下一处匹配 (Enter)" aria-label="下一处匹配">
+                        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"></polyline></svg>
+                    </button>
+                </div>
+                <button type="button" id="chat-in-session-search-close" class="btn-secondary btn-danger-outline chat-in-session-search-close-btn" title="关闭查找 (Esc)" aria-label="关闭查找">
+                    <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+                </button>
+            </div>
             <div id="message-container" class="message-container"></div>
+            <div id="chat-empty-hero" class="chat-empty-hero" aria-label="新对话引导">
+                <span class="chat-empty-hero-badge">Pivot 智能对话</span>
+                <h2 class="chat-empty-hero-title">今天想一起处理什么工作？</h2>
+                <p class="chat-empty-hero-subtitle">支持上传文档、图片与短视频；输入 @ 引用知识库与工具，输入 / 使用快捷提示词模板。</p>
+                <div id="chat-empty-prompts" class="chat-empty-prompts"></div>
+            </div>
+            <button type="button" id="chat-scroll-bottom-btn" class="btn-secondary chat-scroll-bottom-btn" title="回到最新回复" aria-label="回到最新回复" hidden>
+                <span class="chat-scroll-bottom-dot" aria-hidden="true"></span>
+                <span id="chat-scroll-bottom-label">回到最新</span>
+                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"></line><polyline points="19 12 12 19 5 12"></polyline></svg>
+            </button>
+            <aside id="chat-outline-drawer" class="chat-outline-drawer" role="complementary" aria-label="对话目录" hidden>
+                <div class="chat-outline-head">
+                    <div class="chat-outline-head-title">
+                        <strong>对话目录</strong>
+                        <span id="chat-outline-count" class="chat-outline-count">0 轮</span>
+                    </div>
+                    <button type="button" id="chat-outline-close-btn" class="btn-secondary btn-danger-outline btn-xs" aria-label="关闭对话目录">关闭</button>
+                </div>
+                <div class="chat-outline-filter-bar">
+                    <div class="chat-outline-filters" role="tablist" aria-label="目录筛选">
+                        <button type="button" class="btn-secondary is-active" data-outline-filter="all" role="tab" aria-selected="true">全部轮次</button>
+                        <button type="button" class="btn-secondary" data-outline-filter="starred" role="tab" aria-selected="false">仅看收藏</button>
+                    </div>
+                </div>
+                <div id="chat-outline-list" class="chat-outline-list"></div>
+                <button type="button" id="chat-outline-load-older" class="btn-secondary" hidden>加载更早轮次</button>
+            </aside>
             <div class="input-area">
                 <p id="chat-voice-status" class="chat-voice-status" role="status" aria-live="polite" hidden></p>
                 <div class="input-wrapper">
+                    <div id="chat-composer-bars" class="chat-composer-bars" hidden>
+                        <div id="chat-quote-bar" class="chat-quote-bar" hidden>
+                            <span id="chat-quote-bar-text" class="chat-quote-bar-text"></span>
+                            <a id="chat-quote-source-link" target="_blank" rel="noopener noreferrer" hidden>原回复</a>
+                            <button type="button" id="chat-quote-bar-clear" class="btn-secondary btn-xs" aria-label="取消引用">取消引用</button>
+                        </div>
+                        <div id="chat-mention-chips" class="chat-mention-chips" aria-label="本轮已选引用" hidden></div>
+                        <div id="chat-send-queue-bar" class="chat-send-queue-bar" aria-label="待发送队列" hidden></div>
+                    </div>
                     <!-- 附件预览区域 -->
                     <div id="attachment-preview" class="attachment-preview hidden"></div>
                     <input type="file" id="file-input" class="hidden" multiple
@@ -167,6 +244,8 @@
                         accept=".png,.jpg,.jpeg,.gif,.webp,.bmp,.pdf,.txt,.md,.csv,.doc,.docx,.xls,.xlsx,.mp4,.mkv,.webm,.mov,.m4v,.avi,video/mp4,video/x-matroska,video/webm,video/quicktime,video/x-m4v,video/x-msvideo">
                     <textarea id="user-input" class="form-input" placeholder="输入消息… 需要指定资料或工具时可输入 @"></textarea>
                     <div id="chat-route-mention-menu" class="chat-route-mention-menu" role="listbox" aria-label="选择知识库或工具" hidden></div>
+                    <div id="chat-slash-menu" class="chat-slash-menu" role="listbox" aria-label="快捷提示词模板" hidden></div>
+                    <div id="chat-context-popover" class="chat-context-popover" role="dialog" aria-label="上下文用量详情" hidden></div>
                     <div class="input-actions left">
                         <div id="chat-tools-menu" class="chat-tools-menu">
                         <button type="button" id="chat-tools-menu-btn" class="btn-secondary chat-tools-menu-trigger" aria-label="添加文件或打开应用" aria-expanded="false" aria-controls="chat-tools-menu-panel" title="添加文件或打开应用">

@@ -1,5 +1,6 @@
 (function () {
     'use strict';
+    const requests = new WeakMap();
     function renderSlideList(state, helpers) {
         const list = document.getElementById('presentation-slide-list');
         if (!list) return;
@@ -18,15 +19,28 @@
         });
     }
     async function renderImage(element, node, state, request) {
-        node.dataset.presentationImageRef = element.assetRef;
-        const cached = state.imageUrls.get(element.assetRef);
+        const ref = element.assetRef, id = state.active?.id, epoch = state.activeEpoch;
+        const current = () => state.active?.id === id && state.activeEpoch === epoch;
+        node.dataset.presentationImageRef = ref;
+        const cached = state.imageUrls.get(ref);
         if (cached) { node.style.backgroundImage = `url("${cached}")`; return; }
         try {
-            const res = await request(`/api/apps/presentations/assets/content/by-ref?ref=${encodeURIComponent(element.assetRef)}&presentationId=${encodeURIComponent(state.active?.id || '')}`);
-            if (!res.ok) return;
-            const url = URL.createObjectURL(await res.blob());
-            state.imageUrls.set(element.assetRef, url);
-            if (node.isConnected && node.dataset.presentationImageRef === element.assetRef) node.style.backgroundImage = `url("${url}")`;
+            if (!requests.has(state)) requests.set(state, new Map());
+            const pending = requests.get(state), key = [id, epoch, ref].join(':');
+            if (!pending.has(key)) {
+                const task = (async () => {
+                    const res = await request(`/api/apps/presentations/assets/content/by-ref?ref=${encodeURIComponent(ref)}&presentationId=${encodeURIComponent(id || '')}`);
+                    if (!res.ok) return '';
+                    const blob = await res.blob();
+                    if (!current()) return '';
+                    const url = URL.createObjectURL(blob);
+                    state.imageUrls.set(ref, url);
+                    return url;
+                })().finally(() => pending.delete(key));
+                pending.set(key, task);
+            }
+            const url = await pending.get(key);
+            if (url && current() && node.isConnected && node.dataset.presentationImageRef === ref) node.style.backgroundImage = `url("${url}")`;
         } catch (_) {}
     }
     async function ensureThemeFonts(state, request, renderStage) {

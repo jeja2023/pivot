@@ -577,6 +577,15 @@ async function runPresentationNativeCleanup() {
     catch (error) { logger.warn({ err: error.message }, '原稿离线任务临时文件清理失败'); }
 }
 
+async function runPresentationMasterCleanup() {
+    const repository = require('../repositories/presentation-master-workspace-cleanup');
+    const { cleanupLocalWorkspace } = require('./presentations/master/runtime');
+    for (const row of await repository.candidates()) {
+        await repository.cleanOne(row.id, row.user_id, cleanupLocalWorkspace).catch(error =>
+            logger.warn({ taskId: row.id, code: error.code }, 'PPT 制作任务工作区清理失败'));
+    }
+}
+
 async function sweepAgentResidency() {
     try {
         const changes = await agentResidencyStore.sweepResidents();
@@ -590,6 +599,8 @@ async function sweepAgentResidency() {
 
 function startMaintenanceTasks() {
     const tasks = createMaintenanceTaskController();
+    const { createTranscriptionWorker, cleanupTranscriptions } = require('./transcription/worker');
+    const transcriptionWorker = createTranscriptionWorker();
     const retentionDays = getAuditLogRetentionDays();
     const apiCallLogRetentionDays = getApiCallLogRetentionDays();
     const storageGcRetentionDays = getStorageGcRetentionDays();
@@ -609,8 +620,8 @@ function startMaintenanceTasks() {
     const dailyJobs = [
         () => cleanupOldLogs(retentionDays), () => cleanupApiCallLogs(apiCallLogRetentionDays),
         cleanupExpiredRefreshTokens, cleanupRateLimitCounters, () => cleanupSoftDeletedStorageJob(storageGcRetentionDays),
-        () => reconcileUploadStorageJob(storageGcRetentionDays), runAnalysisWorkspaceCleanup, runDocumentProcessingCleanup, runPresentationNativeCleanup,
-        () => backupDatabase({ backupDir, retentionDays: backupRetentionDays, maxVersions: backupMaxVersions }), optimizeDatabase
+        () => reconcileUploadStorageJob(storageGcRetentionDays), runAnalysisWorkspaceCleanup, runDocumentProcessingCleanup, runPresentationNativeCleanup, runPresentationMasterCleanup,
+        cleanupTranscriptions, () => backupDatabase({ backupDir, retentionDays: backupRetentionDays, maxVersions: backupMaxVersions }), optimizeDatabase
     ];
     // 重型清理、备份与统计维护顺序执行，避免同时争抢磁盘和数据库连接。
     const runDaily = () => tasks.series(dailyJobs,
@@ -622,12 +633,15 @@ function startMaintenanceTasks() {
     tasks.every(DOCUMENT_JOB_RECOVERY_INTERVAL_MS, recoverDocumentProcessingJobs,
         err => logger.warn({ err: err.message }, '文档处理任务恢复轮询失败'),
         { immediate: true, initialOnError: err => logger.warn({ err: err.message }, '文档处理任务恢复失败') });
+    tasks.every(60 * 60 * 1000, () => require('../repositories/presentation-outline-jobs').cleanup(),
+        error => logger.warn({ code: error.code }, '过期 PPT 大纲任务清理失败'), { immediate: true });
     tasks.every(5 * 60 * 1000, () => require('./data-analysis/bi/integrity').reconcileAnalysisObjects(),
         err => logger.warn({ err: err.message }, '数据建模完整性巡检失败'), { immediate: true });
     tasks.every(1000, () => require('./data-analysis/bi/runner').dispatchModelJobs(), undefined, { immediate: true });
     tasks.every(1000, () => require('./data-analysis/bi/security-journal').flush(), err => logger.warn({ err: err.message }, '独立安全记录持久确认失败'), { immediate: true });
     tasks.every(15000, () => require('./data-analysis/bi/operations').tick(), err => logger.warn({ err: err.message }, '数据建模合成监控与告警检查失败'), { immediate: true });
     tasks.every(DAY_MS, runDaily, undefined, { immediate: true });
+    tasks.every(2500, transcriptionWorker.tick, error => logger.warn({ code: error.code }, '音视频转写队列处理失败'), { immediate: true });
 
     logger.info({
         retentionDays,
@@ -637,7 +651,7 @@ function startMaintenanceTasks() {
         backupMaxVersions,
         backupDir
     }, '后台维护服务已启动');
-    return tasks.stop;
+    return async () => { await Promise.all([transcriptionWorker.stop(), tasks.stop()]); };
 }
 
 module.exports = {

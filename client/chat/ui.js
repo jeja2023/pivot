@@ -78,18 +78,6 @@ const describeSelectorModel = (model, simple = false) => {
 
 let _lastContextUsageMeta = null;
 
-function resolveSelectedModelContextWindow() {
-    const selectedId = document.getElementById('model-selector')?.value;
-    const models = window.Pivot?.legacy?._cachedModels || [];
-    const model = models.find(m => String(m.id) === String(selectedId));
-    if (!model) return 0;
-    const maxInput = Number(model.max_input_tokens || 0);
-    const contextWindow = Number(model.context_window_tokens || 0);
-    if (Number.isFinite(maxInput) && maxInput > 0) return maxInput;
-    if (Number.isFinite(contextWindow) && contextWindow > 0) return contextWindow;
-    return 0;
-}
-
 function updateContextUsage(meta = null) {
     _lastContextUsageMeta = meta ? { ...meta } : null;
     const pill = document.getElementById('context-usage-pill');
@@ -107,22 +95,13 @@ function updateContextUsage(meta = null) {
         return;
     }
 
-    const activeTokens = Math.max(0, Number(meta.activeTokens || 0));
-    const baseThreshold = Math.max(0, Number(meta.threshold || 0));
-    const modelWindow = resolveSelectedModelContextWindow();
-    const effectiveThreshold = modelWindow > 0 && (baseThreshold <= 0 || modelWindow < baseThreshold)
-        ? modelWindow
-        : baseThreshold;
-    const percent = effectiveThreshold > 0
-        ? Math.min(100, Math.max(0, Math.round((activeTokens / effectiveThreshold) * 100)))
-        : Math.min(100, Math.max(0, Number(meta.percent || 0)));
+    const effectiveThreshold = Math.max(0, Number(meta.effectiveThreshold ?? meta.threshold ?? 0));
+    const percent = Math.min(100, Math.max(0, Number(meta.percent || 0)));
     const archived = Number(meta.archivedCount || 0);
     const summaryCount = Number(meta.summaryCount || 0);
-    const active = activeTokens.toLocaleString();
+    const active = Number(meta.totalTokens ?? meta.activeTokens ?? 0).toLocaleString();
     const limit = effectiveThreshold.toLocaleString();
-    const status = effectiveThreshold > 0
-        ? (percent >= 90 ? 'critical' : (percent >= 75 ? 'warn' : 'ok'))
-        : String(meta.status || 'ok');
+    const status = String(meta.status || 'ok');
 
     ring.style.setProperty('--progress', percent);
     const tooltipParts = [`上下文用量: ${percent}% (已用 ${active}, 阈值 ${limit})`];
@@ -140,35 +119,9 @@ function updateContextUsage(meta = null) {
     else if (status === 'warn') pill.classList.add('is-warn');
 };
 
-async function compactCurrentSessionContext() {
-    const pill = document.getElementById('context-usage-pill');
-    if (!currentSessionId) return showToast('请先选择一个会话', 'warning');
-    if (pill?.classList.contains('is-busy')) return;
-    const modelId = document.getElementById('model-selector')?.value || null;
-    try {
-        pill?.classList.add('is-busy');
-        if (pill) {
-            pill.disabled = true;
-            pill.dataset.tooltip = '正在压缩上下文...';
-        }
-        const res = await apiFetch(`${API_BASE}/sessions/${encodeURIComponent(currentSessionId)}/compact`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ modelId })
-        });
-        const data = await res.json().catch(() => ({}));
-        if (!res.ok) throw new Error(data.error || '上下文压缩失败');
-        updateContextUsage(data.contextMeta || null);
-        showToast(data.message || (data.compressed ? '上下文已压缩' : '当前没有可压缩内容'), data.compressed ? 'success' : (data.inProgress ? 'warning' : 'info'));
-        if (data.compressed && currentSessionId) await window.Pivot.legacy.selectSession?.(currentSessionId);
-    } catch (e) {
-        showToast(e.message || '上下文压缩失败', 'error');
-        await window.Pivot.legacy.refreshCurrentContextUsage?.();
-    } finally {
-        pill?.classList.remove('is-busy');
-        if (pill) pill.disabled = false;
-    }
-};
+function compactCurrentSessionContext() {
+    return window.Pivot.moduleApi('chat.contextCompaction').run?.();
+}
 
 function isSelectableModelForCurrentUser(model) {
     if ((model?.status || 'active') === 'disabled') return false;
@@ -363,8 +316,9 @@ function selectDropdownModel(id, shouldClose = true) {
         setModelDropdownOpen(false);
     }
     syncThinkingEffortForModel(model);
-    if (_lastContextUsageMeta) {
-        updateContextUsage(_lastContextUsageMeta);
+    if (currentSessionId && String(_lastContextUsageMeta?.modelId || '') !== String(model.id)) {
+        updateContextUsage(null);
+        void window.Pivot.legacy.refreshCurrentContextUsage?.();
     }
     hiddenInput.dispatchEvent(new Event('change'));
 };
@@ -659,6 +613,7 @@ window.Pivot.exposeModule('chat.ui', {
     closeImageViewer,
     compactCurrentSessionContext,
     describeSelectorModel,
+    getContextUsageMeta: () => (_lastContextUsageMeta ? { ..._lastContextUsageMeta } : null),
     isSelectableModelForCurrentUser,
     loadSelectableModels,
     refreshModelSelector,

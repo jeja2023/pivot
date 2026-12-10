@@ -20,6 +20,13 @@ function pruneStale(userMap) {
     }
 }
 
+setInterval(() => {
+    for (const [id, map] of presenceStore) {
+        pruneStale(map);
+        if (!map.size) presenceStore.delete(id);
+    }
+}, PRESENCE_TTL_MS).unref?.();
+
 function recordPresence({ presentationId, user, slideId = '', selectedElementId = '', isEditing = false } = {}) {
     const pId = String(presentationId || '').trim();
     const uId = Number(user?.id);
@@ -87,8 +94,9 @@ function leavePresence({ presentationId, user } = {}) {
     return listActivePresence(pId);
 }
 
-function resetAllPresence() {
-    presenceStore.clear();
+function resetAllPresence(presentationId) {
+    if (presentationId !== undefined) presenceStore.delete(String(presentationId));
+    else presenceStore.clear();
 }
 
 module.exports = {

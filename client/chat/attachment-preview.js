@@ -35,14 +35,18 @@ function isPreviewHandoffAppEnabled(appId) {
 }
 
 function setAttachmentPreviewMeta(modal, title, url, kind, mimeType) {
+    const cleanTitle = window.Pivot?.moduleApi?.('chat.text')?.extractAttachmentBasename?.(title) || String(title || '').trim();
     currentAttachmentUrl = url || '';
-    currentAttachmentName = title || '';
+    currentAttachmentName = cleanTitle || '';
     const titleEl = modal.querySelector('#attachment-preview-title');
     const metaEl = modal.querySelector('#attachment-preview-meta');
     const downloadBtn = modal.querySelector('#attachment-preview-download') || modal.querySelector('#attachment-preview-open');
     const ocrBtn = modal.querySelector('#attachment-preview-handoff-ocr');
     const pdfBtn = modal.querySelector('#attachment-preview-handoff-pdf');
-    if (titleEl) titleEl.textContent = title || '附件预览';
+    if (titleEl) {
+        titleEl.textContent = cleanTitle || '附件预览';
+        titleEl.title = String(title || cleanTitle || '附件预览');
+    }
     if (metaEl) {
         const kindLabel = kind === 'image' ? '图片'
             : kind === 'video' ? '视频'

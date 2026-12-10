@@ -4,6 +4,8 @@ const crypto = require('crypto');
 const { queryOne, execute } = require('../db/client');
 const { getBeijingTimestamp } = require('../time');
 const { digest } = require('./tool-catalog-releases');
+const { TOOL: PRESENTATION_OUTLINE_TOOL } = require('../repositories/presentation-outline-jobs');
+const { TOOL: PRESENTATION_OUTLINE_PLAN } = require('../repositories/presentation-outline-plans');
 
 function newTaskId() {
     return `tooltask_${crypto.randomBytes(24).toString('base64url')}`;
@@ -42,6 +44,11 @@ function createToolTaskStore(deps = {}) {
     const controllers = new Map();
 
     async function readable(row, user) {
+        if ([PRESENTATION_OUTLINE_TOOL, PRESENTATION_OUTLINE_PLAN].includes(row?.tool_name)) return null;
+        if (row?.tool_name === 'presentation.master') {
+            const { tenantId, enterpriseAccess } = await require('./agent-tenant-context').assertTenantContext(user);
+            if (row.tenant_id == null ? enterpriseAccess : Number(row.tenant_id) !== Number(tenantId)) return null;
+        }
         if (row?.tool_name === 'policy.review_report') {
             if (parseJson(row.result_json).withdrawn) throw Object.assign(new Error('审查报告已撤回。'), { status: 403, code: 'POLICY_REVIEW_SOURCE_UNAVAILABLE' });
             await require('./policy-review/sources').assertRequest(parseJson(row.input_request), user);
@@ -83,9 +90,12 @@ function createToolTaskStore(deps = {}) {
         return row ? publicTask(row) : null;
     }
 
-    async function requestCancel(id, user) {
+    async function requestCancel(id, user, { outlineTenantId } = {}) {
         const current = await readOne('SELECT * FROM tool_tasks WHERE id = ? AND user_id = ?', [id, user?.id || 0]);
         if (!current) return null;
+        if (current.tool_name === PRESENTATION_OUTLINE_PLAN
+            || (current.tool_name === PRESENTATION_OUTLINE_TOOL && (!outlineTenantId || Number(current.tenant_id) !== Number(outlineTenantId)))) return null;
+        if (current.tool_name === 'presentation.master' && !await readable(current, user)) return null;
         if (current.tool_name === 'policy.review_report') return require('./policy-review/runtime').cancel(user, id);
         if (current.tool_name === 'presentation.storyline') return require('./presentations/storyline/tasks').cancel(user, parseJson(current.input_request).presentationId, id);
         const task = await expireIfNeeded(current);
@@ -123,10 +133,11 @@ function createToolTaskStore(deps = {}) {
         if (!['working', 'input_required'].includes(task.status)) return publicTask(task);
         const failed = options.failed === true;
         const status = failed ? 'failed' : 'completed';
-        const recorded = task.tool_name === 'presentation.master' ? {
-            ...result,
-            ...Object.fromEntries(Object.entries(parseJson(task.result_json)).filter(([key]) => ['savedReviewPages', 'progressSnapshots'].includes(key)))
-        } : result ?? {};
+        const retained = task.tool_name === 'presentation.master'
+            ? Object.fromEntries(Object.entries(parseJson(task.result_json)).filter(([key]) =>
+                ['savedReviewPages', 'progressSnapshots', 'library'].includes(key) || (key === 'state' && !result?.state)))
+            : {};
+        const recorded = { ...result, ...retained };
         await write(`
             UPDATE tool_tasks
             SET status = ?, result_json = ?::jsonb, result_digest = ?, invocation_event_id = COALESCE(?, invocation_event_id), error_code = ?, error_message = ?, updated_at = ?

@@ -51,7 +51,7 @@
             local_timeout: '模型请求达到 Pivot 的等待时限', upstream_timeout: '上游模型网关返回 HTTP 504',
             transport_timeout: '模型请求在连接或传输过程中超时'
         };
-        const reason = Object.hasOwn(MODEL_ERROR_REASONS, code) ? MODEL_ERROR_REASONS[code] : '模型调用未完成';
+        const reason = Object.prototype.hasOwnProperty.call(MODEL_ERROR_REASONS, code) ? MODEL_ERROR_REASONS[code] : '模型调用未完成';
         return (detail[kind] || reason) + '。';
     }
 

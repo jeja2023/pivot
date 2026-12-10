@@ -63,10 +63,19 @@ function spatialMatchedSlot(element, candidates, groups) {
 }
 
 function reflowDesignElements(elements, layout, presentation = {}) {
+    const usedIds = new Set(elements.map(element => element.id));
     if (layout.editorial) elements = elements.flatMap(element => {
         if (element.locked || element.type !== 'text' || !['body', 'evidence', 'left', 'right'].includes(element.id)) return [element];
         const paragraphs = String(element.content?.text || '').split('\n\n');
-        return paragraphs.map((text, index) => ({ ...element, id: index ? `${element.id}_${index + 1}` : element.id, content: { ...element.content, text } }));
+        let suffix = 2;
+        return paragraphs.map((text, index) => {
+            let id = element.id;
+            if (index) {
+                do { id = `${element.id}_${suffix++}`; } while (usedIds.has(id));
+                usedIds.add(id);
+            }
+            return { ...element, id, content: { ...element.content, text } };
+        });
     });
     const movable = elements.filter(element => !element.locked && element.visible !== false);
     const scale = Number(presentation.width || (presentation.aspectRatio === '4:3' ? 960 : 1280)) / 1280;
@@ -90,15 +99,16 @@ function reflowDesignElements(elements, layout, presentation = {}) {
     for (const slot of slots) {
         const items = groups.get(slot.id);
         if (!items.length) continue;
-        const gap = items.length > 2 ? 12 : 18;
-        const avail = Math.max(48, slot.height - (items.length - 1) * gap);
+        const gap = Math.min(items.length > 2 ? 12 : 18, Math.floor(slot.height / (items.length * 2)));
+        const avail = slot.height - (items.length - 1) * gap;
+        const minimum = Math.min(36, Math.floor(avail / items.length));
         const slotFont = Number(slot.style?.fontSize || 24);
         const weights = items.map(item => estimatedTextWeight(item, slot.width, slotFont));
         const totalWeight = weights.reduce((sum, w) => sum + w, 0) || items.length;
         let cursorY = slot.y;
         items.forEach((element, index) => {
-            const proportional = items.length === 1 ? slot.height : Math.max(36, Math.floor(avail * weights[index] / totalWeight));
-            const height = index === items.length - 1 ? Math.max(36, slot.y + slot.height - cursorY) : proportional;
+            const proportional = minimum + Math.floor((avail - minimum * items.length) * weights[index] / totalWeight);
+            const height = index === items.length - 1 ? slot.y + slot.height - cursorY : proportional;
             Object.assign(element, { x: slot.x, y: cursorY, width: slot.width, height, rotation: 0 });
             if (element.type === 'text') {
                 element.style = { ...element.style, ...slot.style, fontFamily: slot.style?.fontFamily || element.style.fontFamily };

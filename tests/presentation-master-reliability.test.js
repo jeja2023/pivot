@@ -242,12 +242,12 @@ test('独立服务打包核对模板恢复与输入快照能力，支持已有�
 test('已有视频素材的模板请求在模型探测和任务创建前校验执行器上限', async t => {
     const { start } = require('../server/services/presentations/master/tasks');
     t.mock.method(runtime, 'availability', async () => ({ enabled: true }));
-    const query = t.mock.method(require('../server/services/presentations/presentation-service'), 'getPresentationAsset', async () =>
-        ({ asset: { filename: '访谈.mp4', byteSize: 54 * 1024 * 1024, mimeType: 'video/mp4' } }));
+    const query = t.mock.method(require('../server/services/presentations/presentation-service'), 'accessiblePresentationAssets', async () =>
+        new Map([['12', { filename: '访谈.mp4', byteSize: 54 * 1024 * 1024, mimeType: 'video/mp4' }]]));
     await assert.rejects(start(user, { title: '汇报', instruction: '用视频制作演示。', modelId: '1', template: { type: 'runtime', id: catalog[0].id },
         assetIds: ['12'] }), { status: 413, code: 'PPT_MASTER_INPUT_TOO_LARGE', message: /访谈\.mp4.*50 MiB/ });
     assert.equal(query.mock.callCount(), 1);
-    assert.deepEqual(query.mock.calls[0].arguments[2], { metadataOnly: true });
+    assert.deepEqual(query.mock.calls[0].arguments[1], ['12']);
 });
 
 test('直接执行器并发登记同一快照只接受相同内容，校验单文件边界', async t => {

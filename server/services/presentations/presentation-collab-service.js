@@ -2,6 +2,7 @@
 
 /** 演示文稿评论批注与协作者管理业务服务。 */
 const { query, queryOne, execute } = require('../../db/client');
+const { candidates } = require('../../repositories/presentation-collaboration-directory');
 const { assertTenantContext } = require('../agent-tenant-context');
 const { isAdmin } = require('../../permissions');
 const { publishPresentationRealtime } = require('./presentation-realtime');
@@ -136,7 +137,8 @@ function createCollabService(deps) {
         const current = await getPresentationRow(user, clientId, { includeContent: false });
         if (!current) throw publicError('演示文稿不存在或无权访问。', 404, 'PRESENTATION_NOT_FOUND');
         assertPresentationEditor(user, current);
-        const id = Number.parseInt(commentId, 10);
+        const id = Number(commentId);
+        if (!Number.isSafeInteger(id) || id < 1) throw publicError('评论标识无效。');
         const comment = await queryOne('SELECT * FROM presentation_comments WHERE id = ? AND presentation_id = ? AND deleted_at IS NULL', [id, current.id]);
         if (!comment) throw publicError('评论不存在。', 404, 'PRESENTATION_COMMENT_NOT_FOUND');
 
@@ -162,7 +164,8 @@ function createCollabService(deps) {
     async function deletePresentationComment(user, clientId, commentId) {
         const current = await getPresentationRow(user, clientId, { includeContent: false });
         if (!current) throw publicError('演示文稿不存在或无权访问。', 404, 'PRESENTATION_NOT_FOUND');
-        const id = Number.parseInt(commentId, 10);
+        const id = Number(commentId);
+        if (!Number.isSafeInteger(id) || id < 1) throw publicError('评论标识无效。');
         const comment = await queryOne('SELECT * FROM presentation_comments WHERE id = ? AND presentation_id = ? AND deleted_at IS NULL', [id, current.id]);
         if (!comment) throw publicError('评论不存在。', 404, 'PRESENTATION_COMMENT_NOT_FOUND');
         if (Number(comment.user_id) !== Number(user.id) && Number(current.owner_user_id) !== Number(user.id) && !isAdmin(user)) {
@@ -205,30 +208,10 @@ function createCollabService(deps) {
         };
     }
 
-    async function listCollaboratorCandidates(user, clientId) {
+    async function listCollaboratorCandidates(user, clientId, options) {
         const current = await getPresentationRow(user, clientId, { includeContent: false });
         if (!current) throw publicError('演示文稿不存在或无权访问。', 404, 'PRESENTATION_NOT_FOUND');
-        const rows = await query(`
-            SELECT id, username, nickname, COALESCE(NULLIF(unit, ''), '通用单位') AS unit
-            FROM users
-            WHERE deleted_at IS NULL AND (status IS NULL OR status = 'active')
-            ORDER BY unit ASC, COALESCE(NULLIF(nickname, ''), username) ASC
-        `);
-        const unitMap = new Map();
-        rows.forEach(r => {
-            const count = unitMap.get(r.unit) || 0;
-            unitMap.set(r.unit, count + 1);
-        });
-        const units = Array.from(unitMap.entries()).map(([name, count]) => ({ name, count }));
-        return {
-            units,
-            users: rows.map(r => ({
-                id: Number(r.id),
-                username: r.username,
-                nickname: r.nickname || r.username,
-                unit: r.unit
-            }))
-        };
+        return candidates(user, current, options);
     }
 
     async function addPresentationCollaborator(user, clientId, body = {}) {
@@ -245,15 +228,7 @@ function createCollabService(deps) {
             : (body.unit ? [String(body.unit).trim()].filter(Boolean) : []);
 
         if (targetUnits.length > 0) {
-            const placeholders = targetUnits.map(() => '?').join(',');
-            const members = await query(`
-                SELECT id, username, nickname, unit FROM users
-                WHERE unit IN (${placeholders})
-                  AND deleted_at IS NULL
-                  AND (status IS NULL OR status = 'active')
-            `, targetUnits);
-
-            const validMembers = members.filter(m => Number(m.id) !== Number(current.owner_user_id));
+            const validMembers = await candidates(user, current, { units: targetUnits });
             if (!validMembers.length) {
                 throw publicError(`所选单位（${targetUnits.join('、')}）下暂无可添加的其他成员。`, 400, 'UNIT_MEMBERS_EMPTY');
             }
@@ -278,10 +253,7 @@ function createCollabService(deps) {
         const usernameOrId = String(body.username || body.userId || '').trim();
         if (!usernameOrId) throw publicError('必须指定协作者用户名、用户 ID 或选择授权单位。', 400, 'PRESENTATION_COLLABORATOR_REQUIRED');
 
-        const targetUser = await queryOne(`
-            SELECT id, username, nickname, COALESCE(NULLIF(unit, ''), '未分配单位') AS unit FROM users
-            WHERE username = ? OR id = ?
-        `, [usernameOrId, /^\d+$/.test(usernameOrId) ? Number(usernameOrId) : -1]);
+        const [targetUser] = await candidates(user, current, { target: usernameOrId });
         if (!targetUser) throw publicError('用户不存在。', 404, 'USER_NOT_FOUND');
         if (Number(targetUser.id) === Number(current.owner_user_id)) {
             throw publicError('文稿所有者无需作为协作者添加。', 400, 'PRESENTATION_COLLABORATOR_IS_OWNER');
@@ -310,10 +282,12 @@ function createCollabService(deps) {
         const current = await getPresentationRow(user, clientId, { includeContent: false });
         if (!current) throw publicError('演示文稿不存在或无权访问。', 404, 'PRESENTATION_NOT_FOUND');
         const targetUserId = Number(collaboratorUserId);
+        if (!Number.isSafeInteger(targetUserId) || targetUserId < 1) throw publicError('协作者标识无效。');
         if (Number(current.owner_user_id) !== Number(user.id) && Number(user.id) !== targetUserId && !isAdmin(user)) {
             throw publicError('无权移除该协作者。', 403, 'PRESENTATION_COLLABORATOR_FORBIDDEN');
         }
         await execute('DELETE FROM presentation_collaborators WHERE presentation_id = ? AND user_id = ?', [current.id, targetUserId]);
+        require('./presentation-presence').leavePresence({ presentationId: current.id, user: { id: targetUserId } });
         publishUserEvent(targetUserId, 'presentation.access_revoked', { presentationId: current.client_id, changedBy: user.id });
         publishPresentationRealtime(current.id, 'presentation.collaborators', { presentationId: current.client_id, changedBy: user.id }).catch(() => {});
         return { success: true, userId: targetUserId };

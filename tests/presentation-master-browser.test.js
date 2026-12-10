@@ -838,7 +838,7 @@ test('关闭后迟到的旧原稿详情不能覆盖重开后已选择的新原�
         const page = await context.browser.newPage();
         await page.setContent('<style>.hidden{display:none!important}</style><button id="native-entry" data-presentation-native-open>原稿编辑</button>');
         await page.evaluate(() => {
-            const modules = { 'apps.presentations.nativeProperties': { render: () => null }, 'apps.presentations.nativeGeometry': { scene: () => new Map() } };
+            const modules = { 'apps.presentations.nativeProperties': { render: () => null, svgIcon: () => window.document.createElementNS('http://www.w3.org/2000/svg', 'svg') }, 'apps.presentations.nativeGeometry': { scene: () => new Map() } };
             window.Pivot = { legacy: {}, exposeModule: (key, value) => { modules[key] = value; }, moduleApi: key => modules[key] };
             const earlier = new Promise(resolve => { window.finishEarlier = resolve; });
             window.nativeFixture = async url => {

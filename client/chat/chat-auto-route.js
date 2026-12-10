@@ -58,7 +58,26 @@
         }
         return overrides;
     };
-    const clearOverrides = () => { selections = []; pendingRagOverride = null; };
+    const clearOverrides = () => {
+        selections = [];
+        pendingRagOverride = null;
+        window.Pivot?.moduleApi?.('chat.uxInteractions')?.syncMentionChips?.();
+    };
+    const getSelections = prompt => {
+        const current = String(prompt ?? input()?.value ?? '');
+        return selections.filter(selection => current.includes(selection.token)).map(selection => ({ ...selection }));
+    };
+    const removeSelection = token => {
+        const target = String(token || '').trim();
+        if (!target) return;
+        selections = selections.filter(item => item.token !== target);
+        const field = input();
+        if (field && field.value.includes(target)) {
+            field.value = field.value.replace(target, '').replace(/[ \t]{2,}/g, ' ').trimStart();
+            field.dispatchEvent(new Event('input', { bubbles: true }));
+            window.Pivot?.legacy?.resizeUserInput?.();
+        }
+    };
     const queueRagRetrievalForNextMessage = (scope = {}) => {
         const rawCollections = Array.isArray(scope.collectionIds)
             ? scope.collectionIds
@@ -143,6 +162,7 @@
         // 长期偏好而让后续普通对话继续带着该范围检索。
         field.focus();
         window.Pivot.legacy.resizeUserInput?.();
+        window.Pivot?.moduleApi?.('chat.uxInteractions')?.syncMentionChips?.();
         closeMentionMenu();
     };
     const appendMentionCandidate = (menu, candidate, index) => {
@@ -415,8 +435,10 @@
         getAutoRouteEnabled,
         getOverrides,
         getRagPreference,
+        getSelections,
         isAvailable: () => available,
         queueRagRetrievalForNextMessage,
+        removeSelection,
         resetAccountCache,
         setAutoRouteEnabled,
         setAvailable,

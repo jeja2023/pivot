@@ -130,7 +130,21 @@ function extractRowsFromMcpResult(result) {
     return candidates.find(rows => Array.isArray(rows) && rows.length && rows.every(row => row && typeof row === 'object')) || [];
 }
 
+function buildChatQueueNotice(scope, info = {}) {
+    const queueAhead = Math.max(0, Number(info.queueAhead || 0));
+    const label = scope === 'endpoint' ? '模型端点' : '模型服务';
+    const activeText = Number.isFinite(Number(info.active)) && Number.isFinite(Number(info.max))
+        ? `已有 ${info.active}/${info.max} 个请求正在生成`
+        : '正在等待可用生成通道';
+    const timeoutSeconds = info.queueTimeoutMs ? `，最长等待约 ${Math.round(info.queueTimeoutMs / 1000)} 秒` : '';
+    const message = info.status === 'ready'
+        ? `${label}排队结束，正在连接模型。`
+        : `正在排队，前面${queueAhead === 0 ? '没有等待请求' : `还有 ${queueAhead} 个等待请求`}，${activeText}${timeoutSeconds}。`;
+    return { type: 'queue', scope, status: info.status || 'waiting', message, ...info };
+}
+
 module.exports = {
+    buildChatQueueNotice,
     cleanCapabilityDisplayName,
     extractModelText,
     extractModelTextFromRawResponse,

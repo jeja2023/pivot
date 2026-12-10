@@ -165,30 +165,9 @@ async function driveOutline(user, id, state, hooks, deps = {}) {
     const project = state.managedProject;
     const renderer = await (deps.createPageRenderer || createPageRenderer)(production.design);
     const activeWindow = production.aiWindow ? AI_WINDOW_ATTEMPTS : ATTEMPTS_PER_RUN;
-    let aiSuccessCount = production.pages.filter(item => item.status === 'passed' && item.renderMode === 'ai').length;
     let aiDisabledForRun = false, aiDisableReason = '';
-    let prefetchDisabled = false, consecutiveTransientFailures = 0;
-    const AI_PREFETCH_AHEAD = 1;
-    const prefetchMap = new Map();
-    const schedulePrefetch = fromIndex => {
-        if (!useAi || aiDisabledForRun || prefetchDisabled || aiSuccessCount < 1) return;
-        let scheduled = 0;
-        for (let idx = fromIndex + 1; idx < production.pages.length && scheduled < AI_PREFETCH_AHEAD; idx++) {
-            const candidate = production.pages[idx];
-            if (!candidate || candidate.status === 'passed') continue;
-            const candidateData = outline.pages[candidate.contract.page - 1];
-            if (!candidateData || candidateData.chart || candidate.qualityFeedback) continue;
-            const candStart = Math.max(0, candidate.retryUntil - activeWindow);
-            if (candidate.attempts >= candidate.retryUntil || candidate.attempts - candStart >= activeWindow - 1) continue;
-            scheduled++;
-            if (prefetchMap.has(candidate.contract.page)) continue;
-            const promise = Promise.resolve().then(() => authorPage({
-                user, state, outline, page: candidateData, contract: candidate.contract, design: production.design,
-                visualSystem: production.visualSystem, templateSpec: state.templateSpec, retryFeedback: null, hooks, deps, modelCache
-            })).then(svg => ({ ok: true, svg }), err => ({ ok: false, err }));
-            prefetchMap.set(candidate.contract.page, promise);
-        }
-    };
+    let aiSuccessCount = production.pages.filter(item => item.status === 'passed' && item.renderMode === 'ai').length;
+    let consecutiveTransientFailures = 0;
     for (let pageIdx = 0; pageIdx < production.pages.length; pageIdx++) {
         const page = production.pages[pageIdx];
         if (page.status === 'passed') continue;
@@ -213,24 +192,15 @@ async function driveOutline(user, id, state, hooks, deps = {}) {
                 : (useAi ? `第 ${contract.page} / ${production.pages.length} 页切换保底版式并检查。`
                     : `正在制作和检查第 ${contract.page} / ${production.pages.length} 页。`);
             await report('authoring', progressText);
-            if (tryingAi && attemptInWindow === 0) schedulePrefetch(pageIdx);
             let diff = null, actual = null;
             delete page.candidateDigest;
             try {
                 let svg;
                 if (tryingAi) {
-                    const prefetched = attemptInWindow === 0 && !retryFeedback ? prefetchMap.get(contract.page) : null;
-                    if (prefetched) {
-                        prefetchMap.delete(contract.page);
-                        const settled = await prefetched;
-                        if (!settled.ok) throw settled.err;
-                        svg = settled.svg;
-                    } else {
-                        svg = await authorPage({
-                            user, state, outline, page: pageData, contract, design: production.design,
-                            visualSystem: production.visualSystem, templateSpec: state.templateSpec, retryFeedback, hooks, deps, modelCache
-                        });
-                    }
+                    svg = await authorPage({
+                        user, state, outline, page: pageData, contract, design: production.design,
+                        visualSystem: production.visualSystem, templateSpec: state.templateSpec, retryFeedback, hooks, deps, modelCache
+                    });
                 } else {
                     svg = renderer(pageData, variant);
                 }
@@ -359,9 +329,7 @@ async function driveOutline(user, id, state, hooks, deps = {}) {
                             aiDisabledForRun = true;
                             aiDisableReason = lastAiFailure;
                         } else if (TRANSIENT_MODEL_ERRORS.has(failure.code)) {
-                            // 瞬态超时或限流先关闭预取改为串行，仅连续两页受阻时才暂停剩余页 AI 精排。
-                            prefetchDisabled = true;
-                            prefetchMap.clear();
+                            // 连续两页受阻后暂停本轮剩余页面的 AI 精排。
                             consecutiveTransientFailures++;
                             if (consecutiveTransientFailures >= 2) {
                                 aiDisabledForRun = true;

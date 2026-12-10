@@ -6,9 +6,7 @@ const { asyncHandler } = require('../http');
 const { revokeMemoriesForSourceMessages, revokeMemoriesForSourceSession, cancelMemoryExtractionJobs } = require('../services/long-term-memory');
 const { getBeijingTimestamp } = require('../time');
 const { buildFtsQuery } = require('../search');
-const { compactSessionMemory, getSessionContextMeta } = require('../llm');
-const { getAccessibleModelAsync } = require('../services/models');
-const { TimeoutError } = require('../services/concurrency');
+const { contextForSessionRequest, registerChatSessionContextRoutes } = require('./chat-session-context');
 const { encodeAttachmentUrl } = require('../security');
 const sessionsRepository = require('../repositories/sessions');
 const {
@@ -324,7 +322,24 @@ function createSessionsRouter({
         const ftsQuery = buildFtsQuery(keyword);
         if (!ftsQuery) return res.json({ data: [] });
 
-        // 内容搜索使用 PostgreSQL 文本检索，关联匹配的消息ID与摘要片段。
+        // 内容搜索使用 PostgreSQL 文本检索，关联匹配的消息ID与摘要片段（清洗附件路径，仅保留纯文件名）。
+        const sanitizeSearchSnippet = value => String(value || '')
+            .split(/\n---\s*\n【参考文档/)[0]
+            .replace(/<(thought|think|thinking)\b[^>]*>[\s\S]*?(?:<\/\1>|$)/gi, ' ')
+            .replace(/!\[([^\]]*)\]\((?:\/uploads\/|\/api\/attachments\/)[^)\s]*\)?/g, (_, alt) => {
+                const name = String(alt || '').split(/[\\/]+/).filter(Boolean).pop() || '';
+                return name ? `图片：${name}` : '图片';
+            })
+            .replace(/\[(?:附件|文件)\s*[:：]\s*((?:\\.|[^\]])+)\]\((?:\/uploads\/|\/api\/attachments\/)[^)\s]*\)?/g, (_, name) => (
+                String(name || '').replace(/\\([\\[\]])/g, '$1').split(/[\\/]+/).filter(Boolean).pop() || '附件'
+            ))
+            .replace(/\[((?:\\.|[^\]])+)\]\((?:\/uploads\/|\/api\/attachments\/)[^)\s]*\)?/g, (_, label) => (
+                String(label || '').replace(/\\([\\[\]])/g, '$1').split(/[\\/]+/).filter(Boolean).pop() || ''
+            ))
+            .replace(/(?:\/uploads\/|\/api\/attachments\/)[^\s)\]]+/g, '')
+            .replace(/\s+/g, ' ')
+            .trim()
+            .slice(0, 140);
         const sessions = await query(`
             SELECT s.*,
             (SELECT COUNT(*) FROM messages m2 WHERE m2.session_id = s.id AND m2.deleted_at IS NULL) as msg_count,
@@ -334,7 +349,7 @@ function createSessionsRouter({
                 SELECT DISTINCT ON (m_inner.session_id)
                     m_inner.session_id,
                     m_inner.id AS matched_message_id,
-                    substr(m_inner.content, 1, 150) AS snippet
+                    substr(m_inner.content, 1, 280) AS snippet
                 FROM messages m_inner
                 WHERE m_inner.user_id = ? AND m_inner.deleted_at IS NULL AND m_inner.content ILIKE ?
                 ORDER BY m_inner.session_id, m_inner.id DESC
@@ -344,6 +359,9 @@ function createSessionsRouter({
             ORDER BY s.updated_at DESC
             LIMIT 50
         `, [req.user.id, `%${keyword}%`, req.user.id]);
+        sessions.forEach(item => {
+            if (item && item.snippet) item.snippet = sanitizeSearchSnippet(item.snippet);
+        });
 
         res.json({ data: await require('../services/chat-knowledge-history').presentKnowledgeSessions(sessions, req.user, { hideUnavailable: true }) });
     }));
@@ -361,19 +379,27 @@ function createSessionsRouter({
             const messages = await appendAttachmentTokens(pageResult.messages, req.user.id, req.params.id);
             const contextMeta = req.query.beforeMessageId
                 ? null
-                : await getSessionContextMeta(req.params.id, req.user.id);
+                : await contextForSessionRequest(req);
             return res.json({ session, messages, page: pageResult.page, contextMeta });
         }
         const rawMessages = await sessionsRepository.listMessages(req.params.id, req.user.id);
         const messages = await appendAttachmentTokens(rawMessages, req.user.id, req.params.id);
-        res.json({ session, messages, contextMeta: await getSessionContextMeta(req.params.id, req.user.id) });
+        res.json({ session, messages, contextMeta: await contextForSessionRequest(req) });
     }));
 
-    router.get('/sessions/:id/context', authMiddleware, asyncHandler(async (req, res) => {
-        const session = await sessionsRepository.getSessionById(req.params.id, req.user.id);
-        if (!session) return res.status(404).json({ error: '会话不存在' });
-        res.json({ contextMeta: await getSessionContextMeta(req.params.id, req.user.id) });
+    router.get('/sessions/:id/messages/:messageId/versions', authMiddleware, asyncHandler(async (req, res) => {
+        const messageId = Number(req.params.messageId);
+        if (!Number.isSafeInteger(messageId) || messageId <= 0) return res.status(400).json({ error: '消息编号无效' });
+        const beforeRevision = req.query.beforeRevision == null ? null : Number(req.query.beforeRevision);
+        if (beforeRevision != null && (!Number.isSafeInteger(beforeRevision) || beforeRevision <= 0)) return res.status(400).json({ error: '回复版本编号无效' });
+        const page = await require('../repositories/chat-reply-versions').listReplyVersions({
+            sessionId: req.params.id, userId: req.user.id, messageId, beforeRevision
+        }, req.user);
+        if (!page) return res.status(404).json({ error: '回复不存在或无法查看' });
+        res.json(page);
     }));
+
+    registerChatSessionContextRoutes(router, authMiddleware, logAction);
 
     router.get('/sessions/:id/context-windows', authMiddleware, asyncHandler(async (req, res) => {
         const session = await sessionsRepository.getSessionById(req.params.id, req.user.id);
@@ -391,46 +417,6 @@ function createSessionsRouter({
             windowId: req.query.windowId || req.query.window_id || ''
         });
         res.json({ data: snapshots });
-    }));
-
-    router.post('/sessions/:id/compact', authMiddleware, asyncHandler(async (req, res) => {
-        const session = await sessionsRepository.getSessionById(req.params.id, req.user.id);
-        if (!session) return res.status(404).json({ error: '会话不存在' });
-
-        const modelId = req.body?.modelId ? parseInt(req.body.modelId, 10) : null;
-        const modelCfg = (await getAccessibleModelAsync(modelId, req.user)) || (await getAccessibleModelAsync(null, req.user));
-        if (!modelCfg) return res.status(400).json({ error: '没有可用于压缩的模型配置' });
-        if (modelCfg.secret_error) return res.status(400).json({ error: `${modelCfg.secret_error}，请重新保存该模型的 API Key` });
-
-        let result;
-        try {
-            result = await compactSessionMemory(req.params.id, req.user.id, modelCfg, { force: true, user: req.user });
-        } catch (err) {
-            if (err instanceof TimeoutError || err.code === 'OPERATION_TIMEOUT') {
-                return res.status(504).json({
-                    error: `${err.message}。可调高 MEMORY_COMPRESSION_TIMEOUT_MS 或换用响应更快的模型后重试。`,
-                    code: 'MEMORY_COMPRESSION_TIMEOUT'
-                });
-            }
-            throw err;
-        }
-        const message = result.compressed
-            ? `已压缩 ${Number(result.summarizedCount || 0)} 条较早上下文`
-            : result.reason === 'duplicate'
-                ? '上下文压缩正在进行中，请稍后查看用量变化'
-                : result.reason === 'too_many'
-                    ? '当前压缩任务较多，请稍后重试'
-                    : '当前会话暂时没有可压缩的早期上下文';
-        logAction(req, '手动压缩上下文', `会话ID: ${req.params.id}，结果: ${result.compressed ? '已压缩' : '已跳过'}`);
-        res.json({
-            success: true,
-            compressed: Boolean(result.compressed),
-            skipped: Boolean(result.skipped),
-            inProgress: result.reason === 'duplicate',
-            reason: result.reason || '',
-            message,
-            contextMeta: result.after || result.before || await getSessionContextMeta(req.params.id, req.user.id)
-        });
     }));
 
     router.post('/sessions/:id/fork', authMiddleware, asyncHandler(async (req, res) => {
@@ -464,12 +450,13 @@ function createSessionsRouter({
         const title = (baseTitle.startsWith('分支：') ? baseTitle : `分支：${baseTitle}`).slice(0, 80);
         const forkNote = String(req.body?.note || '').trim().slice(0, 500);
         const rootSessionId = source.fork_root_session_id || source.parent_session_id || source.id;
-        const copiedMessages = await query(`
+        const history = await query(`
             SELECT role, content, token_count, context_token_count, is_summary, context_archived, compressed_at, model_id, created_at, route_metadata, agent_run_id
             FROM messages
             WHERE session_id = ? AND user_id = ? AND deleted_at IS NULL AND id <= ?
             ORDER BY id ASC
         `, [source.id, req.user.id, forkedFromMessageId]);
+        const copiedMessages = history.filter(message => !Number(message.is_summary) || !Number(message.context_archived));
 
         await transaction(async trx => {
             await trx.execute(`

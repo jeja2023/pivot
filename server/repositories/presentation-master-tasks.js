@@ -2,6 +2,12 @@
 
 const { query, queryOne, execute, transaction } = require('../db/client');
 const TOOL = 'presentation.master';
+const { assertTenantContext } = require('../services/agent-tenant-context');
+const tenantScope = '(tenant_id=? OR (?::boolean AND tenant_id IS NULL))';
+async function scope(user) {
+    const tenant = await assertTenantContext(user);
+    return [tenant.tenantId, !tenant.enterpriseAccess];
+}
 const json = value => value && typeof value === 'object' ? value : JSON.parse(value || '{}');
 // 单次连续执行最多八小时。人工确认或续跑开始新的执行段。
 const activeRunDeadline = "COALESCE((result_json->>'_runDeadline')::numeric,extract(epoch from NOW()+INTERVAL '8 hours'))";
@@ -9,24 +15,25 @@ const extendActiveExpiry = `LEAST(CASE WHEN expires_at < NOW()+INTERVAL '30 minu
     ELSE expires_at END, to_timestamp(${activeRunDeadline}::double precision))`;
 
 async function read(user, id) {
-    const row = await queryOne('SELECT *, updated_at::text AS review_revision FROM tool_tasks WHERE id=? AND user_id=? AND tool_name=?', [id, user.id, TOOL]);
+    const row = await queryOne(`SELECT *, updated_at::text AS review_revision FROM tool_tasks WHERE id=? AND user_id=? AND tool_name=? AND ${tenantScope}`, [id, user.id, TOOL, ...await scope(user)]);
     return row ? { ...row, input_request: json(row.input_request), result_json: json(row.result_json) } : null;
 }
 async function latest(user, presentationId = '') {
-    return queryOne("SELECT id FROM tool_tasks WHERE user_id=? AND tool_name=? AND COALESCE(result_json->'state'->'request'->>'presentationId',input_request->>'presentationId','')=? ORDER BY created_at DESC LIMIT 1", [user.id, TOOL, presentationId]);
+    return queryOne(`SELECT id FROM tool_tasks WHERE user_id=? AND tool_name=? AND ${tenantScope} AND COALESCE(result_json->'state'->'request'->>'presentationId',input_request->>'presentationId','')=? ORDER BY created_at DESC LIMIT 1`, [user.id, TOOL, ...await scope(user), presentationId]);
 }
 async function recent(user) {
+    const access = await scope(user);
     return query(`WITH latest AS (
-        SELECT id FROM tool_tasks WHERE user_id=? AND tool_name=? ORDER BY created_at DESC, id DESC LIMIT 20
+        SELECT id FROM tool_tasks WHERE user_id=? AND tool_name=? AND ${tenantScope} ORDER BY created_at DESC, id DESC LIMIT 20
     )
         SELECT id, status, created_at, (result_json->'savedReviewPages' IS NOT NULL AND result_json->'savedReviewPages'->>'renditionDigest' IS NULL) AS has_saved_review_pages,
         (result_json->'progressSnapshots' IS NOT NULL) AS has_progress_snapshot,
         COALESCE(result_json->'state'->'request',input_request)-'materials'-'instruction' AS request
-        FROM tool_tasks WHERE user_id=? AND tool_name=?
+        FROM tool_tasks WHERE user_id=? AND tool_name=? AND ${tenantScope}
           AND (id IN (SELECT id FROM latest) OR (result_json->'savedReviewPages' IS NOT NULL AND result_json->'savedReviewPages'->>'renditionDigest' IS NULL)
             OR result_json->'progressSnapshots' IS NOT NULL)
         ORDER BY ((result_json->'savedReviewPages' IS NOT NULL AND result_json->'savedReviewPages'->>'renditionDigest' IS NULL)
-            OR result_json->'progressSnapshots' IS NOT NULL) DESC, created_at DESC, id DESC`, [user.id, TOOL, user.id, TOOL]);
+            OR result_json->'progressSnapshots' IS NOT NULL) DESC, created_at DESC, id DESC`, [user.id, TOOL, ...access, user.id, TOOL, ...access]);
 }
 async function draftCandidates(user, tenantId, filters) {
     const { search, templateId, createdBy, updatedFrom, updatedTo, limit, tag = '', favorite = false } = filters;
@@ -50,9 +57,9 @@ async function draftCandidates(user, tenantId, filters) {
             AND (?::text='' OR u.username ILIKE ? OR COALESCE(u.nickname,'') ILIKE ?)
             AND (NULLIF(?::text,'') IS NULL OR t.updated_at>=NULLIF(?::text,'')::date)
             AND (NULLIF(?::text,'') IS NULL OR t.updated_at<NULLIF(?::text,'')::date+INTERVAL '1 day')
-        ORDER BY COALESCE(t.result_json->'library'->>'favorite','false') DESC,t.updated_at DESC,t.id DESC LIMIT ?`,
+        ORDER BY COALESCE(t.result_json->'library'->>'favorite','false') DESC,t.updated_at DESC,t.id DESC,r.id DESC LIMIT ? OFFSET ?`,
     [tenantId, user.id, TOOL, favorite, tag, tag, search, search, search, templateId, templateId, createdBy, createdBy, createdBy,
-        updatedFrom, updatedFrom, updatedTo, updatedTo, limit]);
+        updatedFrom, updatedFrom, updatedTo, updatedTo, limit, filters.offset || 0]);
 }
 async function updateDraftLibrary(user, tenantId, id, changes) {
     return queryOne(`UPDATE tool_tasks SET result_json=jsonb_set(result_json,'{library}',COALESCE(result_json->'library','{}'::jsonb)||?::jsonb)
@@ -73,7 +80,12 @@ async function saveReviewPages(user, id, revision, snapshot, commit) {
     });
 }
 async function findActive(user) {
-    return queryOne("SELECT id FROM tool_tasks WHERE user_id=? AND tool_name=? AND status IN ('working','input_required') AND expires_at>NOW() ORDER BY created_at DESC LIMIT 1", [user.id, TOOL]);
+    return queryOne(`SELECT id FROM tool_tasks WHERE user_id=? AND tool_name=? AND ${tenantScope} AND status IN ('working','input_required') AND expires_at>NOW() ORDER BY created_at DESC LIMIT 1`, [user.id, TOOL, ...await scope(user)]);
+}
+async function executionStatus(user, id) {
+    return queryOne(`SELECT CASE WHEN expires_at>NOW() THEN status ELSE 'expired' END AS status,
+        result_json->>'_lease' AS lease,(result_json->>'_leaseUntil')::numeric AS "leaseUntil"
+        FROM tool_tasks WHERE id=? AND user_id=? AND tool_name=? AND ${tenantScope}`, [id, user.id, TOOL, ...await scope(user)]);
 }
 async function withExecution(user, id, lease, commit) {
     return transaction(async client => {
@@ -99,8 +111,8 @@ async function claim(user, id, leaseId) {
     return queryOne(`UPDATE tool_tasks SET result_json=COALESCE(result_json,'{}'::jsonb)||jsonb_build_object(
         '_lease',?::text, '_leaseUntil', extract(epoch from NOW())+180,
         '_runDeadline', ${activeRunDeadline}),updated_at=NOW()
-        WHERE id=? AND user_id=? AND tool_name=? AND status='working' AND expires_at>NOW()
-          AND (COALESCE((result_json->>'_leaseUntil')::numeric,0)<extract(epoch from NOW()) OR result_json->>'_lease'=?) RETURNING id`, [leaseId, id, user.id, TOOL, leaseId]);
+        WHERE id=? AND user_id=? AND tool_name=? AND ${tenantScope} AND status='working' AND expires_at>NOW()
+          AND (COALESCE((result_json->>'_leaseUntil')::numeric,0)<extract(epoch from NOW()) OR result_json->>'_lease'=?) RETURNING id`, [leaseId, id, user.id, TOOL, ...await scope(user), leaseId]);
 }
 async function save(user, id, leaseId, state, progress) {
     return queryOne(`UPDATE tool_tasks SET result_json=COALESCE(result_json,'{}'::jsonb)||?::jsonb||jsonb_build_object(
@@ -128,12 +140,14 @@ async function parentActive(runId, user) {
 async function acceptResponse(user, id, state) {
     return queryOne(`UPDATE tool_tasks SET status='working',error_code='',error_message='',expires_at=NOW()+INTERVAL '1 hour',result_json=(COALESCE(result_json,'{}'::jsonb)-'_lease'-'_leaseUntil'-'_runDeadline')||jsonb_build_object('state',?::jsonb),updated_at=NOW()
         WHERE id=? AND user_id=? AND tool_name=? AND result_json->'state'->>'steps' IS NOT DISTINCT FROM ?::text AND COALESCE(result_json->'state'->>'response','')=''
+          AND NOT jsonb_exists(result_json,'workspaceCleanedAt')
           AND (status='input_required' AND expires_at>NOW() OR status IN ('expired','failed') AND result_json->'state'->>'pendingKind' IN ('confirmation','clarification')) RETURNING id`, [JSON.stringify(state), id, user.id, TOOL, state.steps == null ? null : String(state.steps)]);
 }
 async function resume(user, id, state, expectedDraft = null, allowCompleted = false) {
     return queryOne(`UPDATE tool_tasks SET status='working',error_code='',error_message='',expires_at=NOW()+INTERVAL '1 hour',
         result_json=(COALESCE(result_json,'{}'::jsonb)-'_lease'-'_leaseUntil'-'_runDeadline')||jsonb_build_object('state',?::jsonb),updated_at=NOW()
         WHERE id=? AND user_id=? AND tool_name=? AND (?::text IS NULL OR (status IN ('failed','expired') AND result_json->'state'->'reviewDraft'->>'sha256'=?))
+          AND NOT jsonb_exists(result_json,'workspaceCleanedAt')
           AND (COALESCE(result_json->'state'->>'pendingKind','')='' OR COALESCE(result_json->'state'->>'response','')<>'')
           AND (status IN ('failed','expired') OR (?::boolean AND status='completed') OR (status='working' AND COALESCE((result_json->>'_leaseUntil')::numeric,0)<extract(epoch from NOW()))) RETURNING id`,
     [JSON.stringify(state), id, user.id, TOOL, expectedDraft, expectedDraft, Boolean(allowCompleted)]);
@@ -153,4 +167,4 @@ async function admit(user, create, excludedTaskId = '', outlineKey = '') {
     });
 }
 
-module.exports = { TOOL, read, latest, recent, draftCandidates, updateDraftLibrary, saveReviewPages, findActive, withExecution, saveProgressSnapshot, updateProgressRetention, claim, save, renew, release, parentActive, acceptResponse, resume, admit };
+module.exports = { TOOL, read, latest, recent, draftCandidates, updateDraftLibrary, saveReviewPages, findActive, executionStatus, withExecution, saveProgressSnapshot, updateProgressRetention, claim, save, renew, release, parentActive, acceptResponse, resume, admit };

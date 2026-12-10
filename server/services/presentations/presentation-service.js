@@ -228,27 +228,44 @@ async function listPresentations(user, options = {}) {
     if (updatedFrom) { conditions.push('d.updated_at >= ?::date'); params.push(updatedFrom); }
     if (updatedTo) { conditions.push("d.updated_at < (?::date + INTERVAL '1 day')"); params.push(updatedTo); }
     if (favoriteOnly) conditions.push('pf.presentation_id IS NOT NULL');
-    const rows = await query(`
-        SELECT d.*, owner.username AS owner_username, owner.nickname AS owner_nickname, pc.role AS collaborator_role, (d.owner_user_id = ?) AS is_owner,
-               CASE WHEN pf.presentation_id IS NULL THEN false ELSE true END AS favorite
+    const source = `
         FROM presentation_documents d
         LEFT JOIN users owner ON owner.id = d.owner_user_id
         LEFT JOIN presentation_versions pv ON pv.presentation_id = d.id AND pv.version = d.current_version
         LEFT JOIN presentation_collaborators pc ON pc.presentation_id = d.id AND pc.user_id = ?
         LEFT JOIN presentation_document_favorites pf ON pf.presentation_id = d.id AND pf.tenant_id = d.tenant_id AND pf.user_id = ?
-        WHERE ${conditions.join(' AND ')}
-        ORDER BY CASE WHEN pf.presentation_id IS NULL THEN 1 ELSE 0 END, d.updated_at DESC, d.id DESC
-        LIMIT ?
-    `, [user.id, user.id, user.id, ...params, limit]);
+        WHERE ${conditions.join(' AND ')}`;
+    const sourceParams = [user.id, user.id, ...params];
+    const filters = { search, templateId, status, tag, createdBy, updatedFrom, updatedTo, favorite: favoriteOnly, limit };
+    if (options.page !== undefined) {
+        const native = require('./native/documents');
+        const includeRelated = options.includeMasterDrafts === true;
+        const drafts = includeRelated ? await require('./master/tasks').listDrafts(user, { ...filters, all: true }) : [];
+        const draftsById = new Map(drafts.map(draft => [draft.id, draft]));
+        const nativeSource = includeRelated && native.includesNativeLibrary(filters)
+            ? require('../../repositories/presentation-native').nativeLibrarySource(user, tenant.tenantId, filters) : null;
+        const page = Number(options.page);
+        const rows = await require('../../repositories/presentation-library').readPage(
+            { sql: source, params: sourceParams, userId: user.id }, nativeSource, drafts,
+            Number.isSafeInteger(page) && page > 0 ? page : 1, limit
+        );
+        return { page: rows[0].page, total: rows[0].total, limit, presentations: rows.flatMap(row => {
+            if (row.kind === 'standard') return [toPublicPresentation(row.row)];
+            if (row.kind === 'native') return [native.publicLibraryDocument(row.row)];
+            return row.kind === 'master' ? [draftsById.get(row.id)] : [];
+        }) };
+    }
+    const rows = await query(`
+        SELECT d.*, owner.username AS owner_username, owner.nickname AS owner_nickname, pc.role AS collaborator_role, (d.owner_user_id = ?) AS is_owner,
+               (pf.presentation_id IS NOT NULL) AS favorite
+        ${source}
+        ORDER BY favorite DESC, d.updated_at DESC, d.id DESC LIMIT ?
+    `, [user.id, ...sourceParams, limit]);
     const presentations = rows.map(row => toPublicPresentation(row));
     if (options.includeMasterDrafts !== true) return presentations;
     const [drafts, sharedNative] = await Promise.all([
-        require('./master/tasks').listDrafts(user, {
-            search, templateId, status, tag, createdBy, updatedFrom, updatedTo, favorite: favoriteOnly, limit
-        }),
-        require('./native/documents').listSharedForLibrary(user, {
-            search, templateId, status, tag, createdBy, updatedFrom, updatedTo, favorite: favoriteOnly, limit
-        })
+        require('./master/tasks').listDrafts(user, filters),
+        require('./native/documents').listSharedForLibrary(user, filters)
     ]);
     return [...presentations, ...drafts, ...sharedNative].sort((a, b) => Number(b.favorite || false) - Number(a.favorite || false)
         || Date.parse(b.updatedAt) - Date.parse(a.updatedAt)).slice(0, limit);
@@ -276,7 +293,7 @@ async function getPresentationRow(user, clientId, { includeContent = false } = {
     const isArtifactId = /^\d+$/.test(idStr);
     const row = await queryOne(`
         SELECT d.*,
-               COALESCE(d.content_json, v.content_json) AS content_json,
+               COALESCE(d.content_json, v.content_json) AS content_json,d.content_json IS NULL AS content_from_version,
                COALESCE(d.validation_json, v.validation_json) AS validation_json,
                (d.owner_user_id = ?) AS is_owner,
                COALESCE((SELECT pc.role FROM presentation_collaborators pc WHERE pc.presentation_id = d.id AND pc.user_id = ? LIMIT 1), '') AS collaborator_role
@@ -288,7 +305,8 @@ async function getPresentationRow(user, clientId, { includeContent = false } = {
               SELECT 1 FROM presentation_collaborators pc WHERE pc.presentation_id = d.id AND pc.user_id = ?
           ))
           AND d.deleted_at IS NULL
-    `, [user.id, user.id, tenant.tenantId, idStr, isArtifactId ? Number(idStr) : -1, isArtifactId, user.id, user.id]);
+        ORDER BY (d.owner_user_id=?) DESC,d.id DESC LIMIT 1
+    `, [user.id, user.id, tenant.tenantId, idStr, isArtifactId && Number.isSafeInteger(Number(idStr)) ? Number(idStr) : -1, isArtifactId, user.id, user.id, user.id]);
     if (row && includeContent) await require('./presentation-analysis-sources').assertAnalysisSources(parseJson(row.content_json, {}), user, { ownerId: row.owner_user_id });
     return includeContent ? row : row && { ...row, content_json: undefined, validation_json: undefined };
 }
@@ -356,7 +374,7 @@ async function createPresentationFromArtifact(user, artifactId, body = {}) {
     return await createPresentation(user, { title, templateId: template.id, templateVersion: template.version, content, tags: normalizeTags(body.tags || ['Agent产物']) });
 }
 
-async function createPresentation(user, body = {}, { generation = null } = {}) {
+async function createPresentation(user, body = {}, { generation = null, signal } = {}) {
     const tenant = await assertTenantContext(user);
     const clientId = body.id ? normalizeClientId(body.id) : newClientId();
     const title = normalizeTitle(body.title);
@@ -367,7 +385,7 @@ async function createPresentation(user, body = {}, { generation = null } = {}) {
     const template = requestedTemplateVersion ? await resolveTemplateVersionForUser(user, requestedTemplateId, requestedTemplateVersion) : await resolveTemplateForUser(user, requestedTemplateId);
     if (!template) throw publicError('所选模板不存在或无权使用。', 404, 'PRESENTATION_TEMPLATE_NOT_FOUND');
     const blankCanvas = creationMode === 'blank_canvas' && !body.content;
-    let content = body.content ? normalizePresentation({ ...withoutPlanApproval(body.content), presentationId: clientId, title, template: { id: template.id, version: template.version, snapshotDigest: template.snapshotDigest }, theme: body.content.theme || template.definition.theme })
+    let content = body.content ? normalizePresentation({ ...withoutPlanApproval(body.content), presentationId: clientId, title, template: { id: template.id, version: template.version, snapshotDigest: template.snapshotDigest }, theme: body.content.theme || template.definition.theme }, { strictChartCategories: true })
         : blankCanvas ? blankCanvasPresentation({ presentationId: clientId, title, template, aspectRatio: body.aspectRatio || template.aspectRatio })
             : defaultPresentation({ presentationId: clientId, title, template, aspectRatio: body.aspectRatio || template.aspectRatio });
     if (!blankCanvas) {
@@ -382,6 +400,7 @@ async function createPresentation(user, body = {}, { generation = null } = {}) {
     await assertPresentationAssetOwnership(user, content);
     const validation = runPresentationValidation(content);
     await transaction(async trx => {
+        signal?.throwIfAborted();
         if (generation) {
             await trx.queryOne('SELECT pg_advisory_xact_lock(hashtext(?))', ['presentation-generation:' + tenant.tenantId + ':' + clientId]);
             const existing = await trx.queryOne('SELECT id FROM presentation_documents WHERE tenant_id=? AND client_id=?', [tenant.tenantId, clientId]);
@@ -398,8 +417,10 @@ async function createPresentation(user, body = {}, { generation = null } = {}) {
             INSERT INTO presentation_documents
                 (tenant_id, owner_user_id, client_id, artifact_id, title, status, aspect_ratio, template_id, template_version, template_digest, tags_json, cover_asset_ref, content_json, validation_json, current_version, generation_json, created_at, updated_at)
             VALUES (?, ?, ?, ?, ?, 'draft', ?, ?, ?, ?, ?, ?, ?, ?, 1, ?::jsonb, NOW(), NOW())
+            ON CONFLICT (tenant_id,owner_user_id,client_id) DO NOTHING
             RETURNING *
         `, [tenant.tenantId, user.id, clientId, artifact?.id || null, title, content.aspectRatio, template.id, template.version, template.snapshotDigest, serializeJson(normalizeTags(body.tags)), String(content.metadata?.coverAssetRef || ''), serializeJson(content), serializeJson(validation), generation && serializeJson(generation)]);
+        if (!row) throw publicError('演示文稿标识已存在，请打开已有文稿。', 409, 'PRESENTATION_DOCUMENT_EXISTS');
         await trx.execute(`
             INSERT INTO presentation_versions (presentation_id, version, artifact_version_id, content_json, content_digest, validation_json, note, created_by, created_at)
             VALUES (?, 1, ?, ?, ?, ?, ?, ?, NOW())
@@ -415,6 +436,9 @@ async function savePresentationContent(user, clientId, body = {}, options = {}) 
     const baseVersion = Number.parseInt(body.baseVersion, 10);
     if (!Number.isSafeInteger(baseVersion) || baseVersion !== Number(current.current_version)) {
         throw publicError('文稿已被新版本更新，请刷新后合并修改。', 409, 'PRESENTATION_VERSION_CONFLICT');
+    }
+    if (options.requireBaseDigest && (typeof body.baseDigest !== 'string' || !/^[a-f0-9]{64}$/u.test(body.baseDigest))) {
+        throw publicError('保存需要当前文稿的内容摘要，请先保留本地修改，再重新打开工作台。', 428, 'PRESENTATION_SAVE_DIGEST_REQUIRED');
     }
     const title = body.title === undefined ? current.title : normalizeTitle(body.title);
     let templateId = current.template_id;
@@ -437,12 +461,15 @@ async function savePresentationContent(user, clientId, body = {}, options = {}) 
     const activeTemplate = await resolveTemplateVersionForUser(user, templateId, templateVersion, { historical: true }) || await resolveTemplateForUser(user, templateId);
     if (!activeTemplate) throw publicError('所选模板不存在或无权使用。', 404, 'PRESENTATION_TEMPLATE_NOT_FOUND');
     const previousContent = parseJson(current.content_json, {});
-    const expectedContent = options.expectedContentDigest ? serializeJson(previousContent) : null;
+    const expectedContent = current.content_from_version ? null : serializeJson(previousContent);
     if (options.expectedContentDigest && computePresentationDigest(previousContent) !== options.expectedContentDigest) throw publicError('文稿或制作目标已变化，请重新生成方案。', 409, 'PRESENTATION_STORY_STALE');
+    if (body.baseDigest !== undefined && body.baseDigest !== computePresentationDigest(previousContent)) {
+        throw publicError('服务器上的文稿已有修改，请保留本地内容并同步后合并。', 409, 'PRESENTATION_VERSION_CONFLICT');
+    }
     const submittedMetadata = { ...((body.content && body.content.metadata) || {}), planApproval: previousContent.metadata?.planApproval || null };
     const reviewSafeContent = preserveSlideReviews(previousContent, body.content || {}, { allowReviewMutation: options.allowReviewMutation === true });
     const sourceSafeContent = require('./presentation-analysis-sources').preserveAnalysisSources(previousContent, reviewSafeContent);
-    let content = normalizePresentation({ ...sourceSafeContent, metadata: submittedMetadata, presentationId: current.client_id, title, template: { id: templateId, version: templateVersion, snapshotDigest: templateDigest } });
+    let content = normalizePresentation({ ...sourceSafeContent, metadata: submittedMetadata, presentationId: current.client_id, title, template: { id: templateId, version: templateVersion, snapshotDigest: templateDigest } }, { strictChartCategories: true });
     await require('./presentation-analysis-sources').assertAnalysisSources(content, user, { ownerId: current.owner_user_id });
     const templateApplyMode = body.templateApplyMode || body.template_apply_mode || '';
     const templateChanged = templateId !== current.template_id || Number(templateVersion) !== Number(current.template_version);
@@ -467,12 +494,30 @@ async function savePresentationContent(user, clientId, body = {}, options = {}) 
             return previous ? { ...previous, index } : slide;
         }) });
     }
+    const slidesById = new Map(content.slides.map(slide => [slide.id, slide]));
+    for (const previous of previousContent.slides || []) {
+        if (previous.review?.status !== 'approved') continue;
+        const next = slidesById.get(previous.id);
+        const comparable = slide => require('../canonical-json').canonicalJson({ ...slide, index: 0, review: null });
+        if (!next || comparable(previous) !== comparable(next)) {
+            throw publicError('文稿包含已批准的页面，请先解除批准后再修改或删除。', 409, 'PRESENTATION_SLIDE_APPROVED');
+        }
+    }
     const trustedAssetRefs = collectPresentationAssetRefs(parseJson(current.content_json, {}));
     await assertPresentationAssetOwnership(user, content, { trustedRefs: trustedAssetRefs });
     const validation = runPresentationValidation(content);
     const contentJson = serializeJson(content);
     const existingJson = String(current.content_json || '');
-    if (!options.generation && existingJson === contentJson && title === current.title) return toPublicPresentation(current, { includeContent: true });
+    function withViewerAccess(row) {
+        const output = toPublicPresentation({ ...row, is_owner: current.is_owner, collaborator_role: current.collaborator_role }, { includeContent: true });
+        if (activeTemplate?.definition) {
+            output.templateDefinition = activeTemplate.definition;
+            output.templateSourceFormat = activeTemplate.sourceFormat || activeTemplate.definition?.importMetadata?.sourceFormat || 'pivot';
+            output.templateImportReport = activeTemplate.importReport || [];
+        }
+        return output;
+    }
+    if (!options.generation && existingJson === contentJson && title === current.title) return withViewerAccess(current);
     // 判断是否为自动保存草稿（只更新草稿，不自增版本号，不生成冗余历史版本快照）
     const isAutoSave = Boolean(body.autoSave ?? body.isAutoSave ?? (body.note === '自动保存' && !body.isMilestone && !options.isMilestone));
     if (isAutoSave) {
@@ -481,21 +526,16 @@ async function savePresentationContent(user, clientId, body = {}, options = {}) 
                 UPDATE presentation_documents
                 SET title = ?, content_json = ?, validation_json = ?, cover_asset_ref = ?, status = ?,
                     template_id = ?, template_version = ?, template_digest = ?, aspect_ratio = ?, updated_at = NOW()
-                WHERE id = ? AND current_version = ? AND deleted_at IS NULL AND (?::jsonb IS NULL OR content_json::jsonb=?::jsonb)
+                WHERE id = ? AND current_version = ? AND deleted_at IS NULL AND content_json::jsonb IS NOT DISTINCT FROM ?::jsonb
                 RETURNING *
-            `, [title, contentJson, serializeJson(validation), String(content.metadata?.coverAssetRef || ''), validation.status === 'blocked' ? 'needs_attention' : 'draft', templateId, templateVersion, templateDigest, content.aspectRatio, current.id, baseVersion, expectedContent, expectedContent]);
+            `, [title, contentJson, serializeJson(validation), String(content.metadata?.coverAssetRef || ''), validation.status === 'blocked' ? 'needs_attention' : 'draft', templateId, templateVersion, templateDigest, content.aspectRatio, current.id, baseVersion, expectedContent]);
             if (!document) throw publicError('文稿已被新版本更新，请刷新后合并修改。', 409, 'PRESENTATION_VERSION_CONFLICT');
+            if (current.artifact_id) {
+                await trx.execute('UPDATE agent_artifacts SET content = ?, updated_at = NOW() WHERE id = ?', [contentJson, current.artifact_id]);
+            }
             return document;
         });
-        if (current.artifact_id) {
-            await execute('UPDATE agent_artifacts SET content = ?, updated_at = NOW() WHERE id = ?', [contentJson, current.artifact_id]).catch(() => {});
-        }
-        const output = { ...toPublicPresentation(updated, { includeContent: true }), autoSave: true };
-        if (activeTemplate?.definition) {
-            output.templateDefinition = activeTemplate.definition;
-            output.templateSourceFormat = activeTemplate.sourceFormat || activeTemplate.definition?.importMetadata?.sourceFormat || 'pivot';
-            output.templateImportReport = activeTemplate.importReport || [];
-        }
+        const output = { ...withViewerAccess(updated), autoSave: true };
         publishPresentationRealtime(current.id, 'presentation.updated', { presentationId: current.client_id, version: output.version, autoSave: true, changedBy: user.id }).catch(() => {});
         return output;
     }
@@ -510,9 +550,9 @@ async function savePresentationContent(user, clientId, body = {}, options = {}) 
         const document = await trx.queryOne(`
             UPDATE presentation_documents
             SET title = ?, content_json = ?, validation_json = ?, cover_asset_ref = ?, current_version = ?, status = ?, template_id = ?, template_version = ?, template_digest = ?, aspect_ratio = ?, generation_json=COALESCE(?::jsonb,generation_json), updated_at = NOW()
-            WHERE id = ? AND current_version = ? AND deleted_at IS NULL AND (?::jsonb IS NULL OR content_json::jsonb=?::jsonb)
+            WHERE id = ? AND current_version = ? AND deleted_at IS NULL AND content_json::jsonb IS NOT DISTINCT FROM ?::jsonb
             RETURNING *
-        `, [title, contentJson, serializeJson(validation), String(content.metadata?.coverAssetRef || ''), nextVersion, validation.status === 'blocked' ? 'needs_attention' : 'draft', templateId, templateVersion, templateDigest, content.aspectRatio, options.generation ? serializeJson(options.generation) : null, current.id, baseVersion, expectedContent, expectedContent]);
+        `, [title, contentJson, serializeJson(validation), String(content.metadata?.coverAssetRef || ''), nextVersion, validation.status === 'blocked' ? 'needs_attention' : 'draft', templateId, templateVersion, templateDigest, content.aspectRatio, options.generation ? serializeJson(options.generation) : null, current.id, baseVersion, expectedContent]);
         if (!document) throw publicError('文稿已被新版本更新，请刷新后合并修改。', 409, 'PRESENTATION_VERSION_CONFLICT');
         let artifact = current.artifact_id ? await createStandaloneArtifact(artifactOwner, {
             artifactId: current.artifact_id,
@@ -540,12 +580,7 @@ async function savePresentationContent(user, clientId, body = {}, options = {}) 
         `, [current.id, nextVersion, artifact?.current_version_id || null, contentJson, computePresentationDigest(content), serializeJson(validation), String(body.note || '保存演示文稿').trim().slice(0, 500), user.id]);
         return document;
     });
-    const output = toPublicPresentation(updated, { includeContent: true });
-    if (activeTemplate?.definition) {
-        output.templateDefinition = activeTemplate.definition;
-        output.templateSourceFormat = activeTemplate.sourceFormat || activeTemplate.definition?.importMetadata?.sourceFormat || 'pivot';
-        output.templateImportReport = activeTemplate.importReport || [];
-    }
+    const output = withViewerAccess(updated);
     publishPresentationRealtime(current.id, 'presentation.updated', { presentationId: current.client_id, version: output.version, changedBy: user.id }).catch(() => {});
     return output;
 }
@@ -578,15 +613,17 @@ async function updatePresentationMetadata(user, clientId, body = {}) {
 
 async function deletePresentation(user, clientId) {
     const tenant = await assertTenantContext(user);
-    return (await execute(`
-        UPDATE presentation_documents SET deleted_at = NOW(), updated_at = NOW(), status = 'archived'
-        WHERE tenant_id = ? AND owner_user_id = ? AND client_id = ? AND deleted_at IS NULL
-    `, [tenant.tenantId, user.id, normalizeClientId(clientId)])) > 0;
+    const doc = await require('../../repositories/presentation-document-lifecycle').remove(
+        tenant.tenantId, user.id, normalizeClientId(clientId));
+    if (doc) require('./presentation-presence').resetAllPresence(doc.id);
+    return Boolean(doc);
 }
 
 async function duplicatePresentation(user, clientId, options = {}) {
-    const current = await getPresentation(user, clientId);
-    if (!current) throw publicError('演示文稿不存在或无权访问。', 404, 'PRESENTATION_NOT_FOUND');
+    const row = await getPresentationRow(user, clientId, { includeContent: true });
+    if (!row) throw publicError('演示文稿不存在或无权访问。', 404, 'PRESENTATION_NOT_FOUND');
+    assertPresentationOwnerOrAdmin(user, row);
+    const current = toPublicPresentation(row, { includeContent: true });
     return await createPresentation(user, {
         title: normalizeTitle(options.title || `${current.title}（副本）`),
         templateId: current.template.id,
@@ -616,14 +653,14 @@ async function getPresentationVersion(user, clientId, version) {
     return { version: Number(row.version), content, validation: parseJson(row.validation_json, {}), note: row.note || '', createdAt: row.created_at };
 }
 
-async function rollbackPresentation(user, clientId, version, note = '') {
+async function rollbackPresentation(user, clientId, version, note = '', base = {}) {
     const target = await getPresentationVersion(user, clientId, version);
     if (!target?.content) throw publicError('目标版本不存在。', 404, 'PRESENTATION_VERSION_NOT_FOUND');
     const current = await getPresentation(user, clientId);
-    return await savePresentationContent(user, clientId, { baseVersion: current.version, title: current.title, content: target.content, note: String(note || `恢复版本 ${target.version}`).slice(0, 500) });
+    return await savePresentationContent(user, clientId, { baseVersion: base.baseVersion ?? current.version, baseDigest: base.baseDigest ?? current.contentDigest, title: current.title, content: target.content, note: String(note || `恢复版本 ${target.version}`).slice(0, 500) });
 }
 
-async function reviewPresentationSlide(user, clientId, slideId, approved = true) {
+async function reviewPresentationSlide(user, clientId, slideId, approved = true, base = {}) {
     const current = await getPresentation(user, clientId);
     if (!current?.content) throw publicError('演示文稿不存在或无权访问。', 404, 'PRESENTATION_NOT_FOUND');
     const editable = await getPresentationRow(user, clientId, { includeContent: false });
@@ -635,7 +672,8 @@ async function reviewPresentationSlide(user, clientId, slideId, approved = true)
         ? { status: 'approved', approvedAt: new Date().toISOString(), approvedBy: String(user.id) }
         : { status: 'draft', approvedAt: '', approvedBy: '' };
     return await savePresentationContent(user, clientId, {
-        baseVersion: current.version,
+        baseVersion: base.baseVersion ?? current.version,
+        baseDigest: base.baseDigest ?? current.contentDigest,
         title: current.title,
         content,
         note: approved ? `批准页面 ${slide.index + 1}` : `解除页面 ${slide.index + 1} 的批准`
@@ -713,6 +751,8 @@ const {
 } = exportService;
 
 module.exports = {
+    assertPresentationOwnerOrAdmin,
+    accessiblePresentationAssets: assetService.accessiblePresentationAssets,
     addPresentationCollaborator,
     applyTemplateBrandControls,
     createPresentation,

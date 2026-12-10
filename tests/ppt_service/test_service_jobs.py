@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[2]
 if os.name != 'posix':
     raise unittest.SkipTest('PPT独立服务在Linux容器运行')
 sys.path.insert(0, str(ROOT / 'docker' / 'ppt-master'))
-from service_jobs import Jobs, ServiceError
+from service_jobs import Jobs, ServiceError, WORKSPACE_RETENTION_SECONDS
 
 
 class JobsTests(unittest.TestCase):
@@ -45,6 +45,29 @@ class JobsTests(unittest.TestCase):
         with self.assertRaisesRegex(ServiceError, '不能混用旧检查点'):
             changed.open(self.key)
         changed.delete(self.key)
+
+    def test_workspace_retained_seven_days_and_status_read_does_not_extend_it(self):
+        root = self.jobs.directory(self.key)
+        now = 2_000_000_000
+        os.utime(root, (now - 6 * 86400, now - 6 * 86400))
+        with patch('service_jobs.time.time', return_value=now):
+            self.jobs.cleanup()
+            self.assertEqual(self.jobs.status(self.key), {"runtimeId": self.jobs.runtime_id})
+            self.assertEqual(root.stat().st_mtime, now - 6 * 86400)
+            os.utime(root, (now - WORKSPACE_RETENTION_SECONDS, now - WORKSPACE_RETENTION_SECONDS))
+            self.jobs.cleanup()
+        self.assertFalse(root.exists())
+        with self.assertRaisesRegex(ServiceError, '不存在'):
+            self.jobs.status(self.key)
+        self.assertFalse(root.exists())
+
+    def test_cleanup_rechecks_activity_after_taking_job_lock(self):
+        root = self.jobs.directory(self.key)
+        with self.jobs.locked(self.key):
+            with self.assertRaisesRegex(ServiceError, '仍在执行'):
+                self.jobs.delete(self.key, inactive_before=root.stat().st_mtime + 1)
+        self.assertEqual(self.jobs.delete(self.key, inactive_before=root.stat().st_mtime - 1), {"deleted": False})
+        self.assertTrue(root.exists())
 
     def test_interrupted_input_can_retry_without_overwriting_committed_snapshot(self):
         root = self.jobs.directory(self.key)

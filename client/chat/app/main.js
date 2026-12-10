@@ -286,33 +286,16 @@ const deleteSession = (id) => {
 };
 
 const regeneratingSessions = new Set();
-const regenerateMsg = async (id, btn = null) => {
+const regenerateMsg = async (id, btn = null, options = {}) => {
     const targetSessionId = String(currentSessionId || '');
-    if (!targetSessionId || regeneratingSessions.has(targetSessionId)) return;
+    const replaceReplyId = Number(id);
+    if (!targetSessionId || !Number.isSafeInteger(replaceReplyId) || replaceReplyId <= 0 || regeneratingSessions.has(targetSessionId)) return;
+    if (window.Pivot.moduleApi('chat.generations')?.busy?.()) return showToast('请等待当前回答完成，或先停止生成。', 'info');
     regeneratingSessions.add(targetSessionId);
     if (btn) btn.disabled = true;
     try {
-        // 定位该助手消息对应的上一条用户消息，避免中间轮次重答被后端误判为末轮。
-        let sourceUserMessageId = null;
-        const msgEl = btn?.closest?.('.message') || document.querySelector(`.message.assistant[data-message-id="${id}"]`);
-        let cursor = msgEl?.previousElementSibling;
-        while (cursor) {
-            if (cursor.classList?.contains('user') && cursor.dataset?.messageId) {
-                sourceUserMessageId = Number(cursor.dataset.messageId) || null;
-                break;
-            }
-            cursor = cursor.previousElementSibling;
-        }
-        const res = await apiFetch(`${API_BASE}/messages/${id}`, { method: 'DELETE' });
-        if (!res.ok) {
-            showToast('请求失败，请稍后重试', 'error');
-            return;
-        }
-        if (String(currentSessionId || '') !== targetSessionId) return;
-        window.Pivot.moduleApi('chat.messageVirtualizer')?.removeRecord?.(id);
-        await selectSession(targetSessionId);
-        if (String(currentSessionId || '') !== targetSessionId) return;
-        window.Pivot.legacy.sendMessage(sourceUserMessageId ? { regenerate: true, regenerateMessageId: sourceUserMessageId } : true);
+        showToast('正在重新回答，当前回复可继续查看。', 'info');
+        await window.Pivot.legacy.sendMessage({ regenerate: true, replaceReplyId, overrideModelId: options.overrideModelId || '' });
     } catch (_e) {
         showToast('重新生成失败，请稍后重试', 'error');
     } finally {
@@ -434,6 +417,11 @@ const setSessionSystemPrompt = async (id, title) => {
         });
         if (res.ok) {
             showToast(prompt ? '会话系统提示词已更新' : '已清除会话系统提示词');
+            if (String(currentSessionId || '') === String(id) && typeof window.CustomEvent === 'function' && typeof document?.dispatchEvent === 'function') {
+                document.dispatchEvent(new window.CustomEvent('pivot:chat-session-updated', {
+                    detail: { sessionId: String(id), title: title || '', systemPrompt: String(prompt || '') }
+                }));
+            }
         } else {
             const err = await res.json().catch(() => ({}));
             showToast(err.error || '设置系统提示词失败', 'error');
@@ -530,7 +518,10 @@ bind('open-apps-choice', () => {
     window.Pivot.modules['chat.inputMenu']?.setOpen?.(false);
     window.Pivot.moduleApi('workspaces.navigation').openAppsWorkbench?.({ home: true });
 });
-bind('context-usage-pill', () => window.Pivot.legacy.compactCurrentSessionContext?.());
+bind('context-usage-pill', () => {
+    const toggled = window.Pivot?.moduleApi?.('chat.uxInteractions')?.toggleContextPopover?.();
+    if (!toggled) window.Pivot.legacy.compactCurrentSessionContext?.();
+});
 bind('sidebar-toggle-btn', () => window.Pivot.legacy.toggleSidebar());
 bind('sidebar-mobile-close-btn', () => document.querySelector('.sidebar')?.classList.add('collapsed'));
 bind('session-active-filter', () => window.Pivot.legacy.setArchiveFilter(false));

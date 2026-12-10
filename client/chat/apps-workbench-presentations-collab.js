@@ -12,11 +12,16 @@
         filterSlideId: 'presentation-comments-filter-slide',
         filterAllId: 'presentation-comments-filter-all'
     };
+    let modalOwner = null;
+
+    function createCollaboration(targets = DEFAULT_TARGETS) {
     const state = {
         presenceTimer: null,
         activePresentationId: '',
+        lastBoundId: '',
         activeSlideIdProvider: null,
-        targets: { ...DEFAULT_TARGETS },
+        targets: { ...DEFAULT_TARGETS, ...targets },
+        generation: 0,
         presences: [],
         comments: [],
         commentsFilter: 'slide',
@@ -27,9 +32,10 @@
         candidates: { units: [], users: [] }
     };
     const apiBase = () => state.targets.apiBase || DEFAULT_API;
-    function configureTarget(options = {}) {
-        state.targets = { ...DEFAULT_TARGETS, ...(options || {}) };
-    }
+    const currentBinding = () => {
+        const generation = state.generation;
+        return () => state.generation === generation && Boolean(state.activePresentationId);
+    };
 
     const byId = id => document.getElementById(id);
 
@@ -61,10 +67,14 @@
     // ==========================================
     // 1. Presence (在线状态与心跳)
     // ==========================================
-    function startPresenceHeartbeat(presentationId, slideIdProvider, options = null) {
+    function startPresenceHeartbeat(presentationId, slideIdProvider) {
         stopPresenceHeartbeat();
-        configureTarget(options || DEFAULT_TARGETS);
         state.activePresentationId = String(presentationId || '').trim();
+        if (state.lastBoundId !== state.activePresentationId) {
+            const input = byId(state.targets.commentInputId);
+            if (input) input.value = '';
+            state.lastBoundId = state.activePresentationId;
+        }
         state.activeSlideIdProvider = typeof slideIdProvider === 'function' ? slideIdProvider : () => '';
         if (!state.activePresentationId) return;
 
@@ -78,12 +88,14 @@
         if (!state.activePresentationId) return;
         const realtime = window.Pivot?.moduleApi?.('apps.presentations.realtime');
         if (realtime?.isVisible && !realtime.isVisible()) return;
+        const current = currentBinding();
         try {
             const currentSlideId = state.activeSlideIdProvider ? state.activeSlideIdProvider() : '';
             const data = await requestJson(`${apiBase()}/${encodeURIComponent(state.activePresentationId)}/presence`, jsonOptions({
                 activeSlideId: currentSlideId || '',
                 slideId: currentSlideId || ''
             }));
+            if (!current()) return;
             const list = Array.isArray(data.presences) ? data.presences : (Array.isArray(data.activeCollaborators) ? data.activeCollaborators : []);
             state.presences = list;
             renderPresenceBar();
@@ -91,6 +103,7 @@
     }
 
     function stopPresenceHeartbeat() {
+        state.generation++;
         if (state.presenceTimer) {
             clearInterval(state.presenceTimer);
             state.presenceTimer = null;
@@ -100,8 +113,18 @@
             state.activePresentationId = '';
         }
         state.presences = [];
+        if (state.candidateTimer) window.clearTimeout(state.candidateTimer);
+        state.candidateRequest = (state.candidateRequest || 0) + 1;
+        state.candidates = { users: [], units: [] };
+        if (modalOwner === modalActions) closeCollaboratorsModal();
+        state.comments = [];
+        state.activeReplyId = null;
+        state.commentsFilter = 'slide';
+        state.collaborators = [];
+        state.owner = null;
         renderPresenceBar();
-        configureTarget(DEFAULT_TARGETS);
+        updateCommentsBadge();
+        byId(state.targets.commentsListId)?.replaceChildren();
     }
 
     function renderPresenceBar() {
@@ -136,11 +159,12 @@
     // ==========================================
     async function loadComments(presentationId) {
         const pId = presentationId || state.activePresentationId;
-        if (!pId) return;
+        if (!pId || pId !== state.activePresentationId) return;
+        const current = currentBinding();
         const request = state.commentsRequest = (state.commentsRequest || 0) + 1;
         try {
             const data = await requestJson(`${apiBase()}/${encodeURIComponent(pId)}/comments`);
-            if (String(state.activePresentationId) !== String(pId) || state.commentsRequest !== request) return;
+            if (!current() || state.commentsRequest !== request) return;
             state.comments = Array.isArray(data.comments) ? data.comments : [];
             updateCommentsBadge();
             renderComments();
@@ -307,12 +331,14 @@
 
     async function submitComment(content, parentId = null) {
         if (!state.activePresentationId || !content || !content.trim()) return;
+        const current = currentBinding();
         const currentSlideId = state.activeSlideIdProvider ? state.activeSlideIdProvider() : null;
         await requestJson(`${apiBase()}/${encodeURIComponent(state.activePresentationId)}/comments`, jsonOptions({
             slideId: currentSlideId || null,
             content: content.trim(),
             parentId: parentId ? Number(parentId) : null
         }));
+        if (!current()) return;
         state.activeReplyId = null;
         const input = byId(state.targets.commentInputId);
         if (input && !parentId) input.value = '';
@@ -322,18 +348,22 @@
 
     async function resolveComment(commentId) {
         if (!state.activePresentationId || !commentId) return;
+        const current = currentBinding();
         await requestJson(`${apiBase()}/${encodeURIComponent(state.activePresentationId)}/comments/${encodeURIComponent(commentId)}/resolve`, jsonOptions({}));
+        if (!current()) return;
         await loadComments();
         toast('评论状态已更新。');
     }
 
     async function deleteComment(commentId) {
         if (!state.activePresentationId || !commentId) return;
+        const current = currentBinding();
         const accepted = await window.Pivot?.legacy?.showConfirm?.('删除评论', '确定要删除这条评论吗？');
-        if (!accepted) return;
+        if (!accepted || !current()) return;
         await requestJson(`${apiBase()}/${encodeURIComponent(state.activePresentationId)}/comments/${encodeURIComponent(commentId)}`, {
             method: 'DELETE'
         });
+        if (!current()) return;
         await loadComments();
         toast('评论已删除。');
     }
@@ -344,17 +374,27 @@
     function openCollaboratorsModal() {
         if (!state.activePresentationId) return;
         const modal = byId('presentation-collaborators-modal');
-        modal?.classList.remove('hidden');
-        if (modal && !modal.dataset.collabBound) {
+        if (!modal) return;
+        modalOwner?.close();
+        modalOwner = modalActions;
+        modal.classList.remove('hidden');
+        if (!modal.dataset.collabBound) {
             modal.dataset.collabBound = 'true';
-            modal.addEventListener('change', handleCollabChange);
+            for (const type of ['click', 'submit', 'change', 'input']) modal.addEventListener(type, event => {
+                if (modalOwner?.[type](event)) event.stopPropagation();
+            });
         }
         switchCollabTab('unit-user');
+        renderCollaborators();
         loadCollaboratorCandidates().catch(() => {});
         loadCollaborators().catch(err => toast(err.message, 'error'));
     }
 
     function closeCollaboratorsModal() {
+        if (modalOwner !== modalActions) return;
+        modalOwner = null;
+        if (state.candidateTimer) window.clearTimeout(state.candidateTimer);
+        state.candidateRequest = (state.candidateRequest || 0) + 1;
         try {
             const usernameInput = byId('presentation-collab-username');
             if (usernameInput) usernameInput.value = '';
@@ -374,6 +414,7 @@
             closeCollaboratorsModal();
             return;
         }
+        const current = currentBinding();
         try {
             if (state.activeTab === 'unit-user') {
                 const username = byId('presentation-collab-unit-user-select')?.value;
@@ -403,8 +444,15 @@
         } catch (err) {
             toast(err?.message || '保存协作设置失败，请重试。', 'error');
         } finally {
-            closeCollaboratorsModal();
+            if (current()) closeCollaboratorsModal();
         }
+    }
+
+    function handleCandidateInput(event) {
+        if (event.target?.id !== 'presentation-collab-username') return;
+        if (state.candidateTimer) window.clearTimeout(state.candidateTimer);
+        const search = event.target.value;
+        state.candidateTimer = window.setTimeout(() => { void loadCollaboratorCandidates({ search }); }, 200);
     }
 
     function switchCollabTab(tab) {
@@ -420,19 +468,30 @@
 
     function handleCollabChange(event) {
         if (event.target?.id === 'presentation-collab-unit-filter') {
-            updateUserSelectOptions();
+            void loadCollaboratorCandidates({ unit: event.target.value });
         }
     }
 
-    async function loadCollaboratorCandidates() {
+    async function loadCollaboratorCandidates(query = {}) {
         if (!state.activePresentationId) return;
+        const id = state.activePresentationId, base = apiBase();
+        const stamp = state.candidateRequest = (state.candidateRequest || 0) + 1;
         try {
-            const data = await requestJson(`${apiBase()}/${encodeURIComponent(state.activePresentationId)}/collaborator-candidates`);
+            const options = new URLSearchParams(query);
+            const suffix = options.toString();
+            const data = await requestJson(`${base}/${encodeURIComponent(id)}/collaborator-candidates${suffix ? '?' + suffix : ''}`);
+            if (stamp !== state.candidateRequest || id !== state.activePresentationId || base !== apiBase()) return;
             state.candidates = {
                 units: Array.isArray(data.units) ? data.units : [],
-                users: Array.isArray(data.users) ? data.users : []
+                users: Array.isArray(data.users) ? data.users : [], total: Number(data.total || 0)
             };
             renderCandidateControls();
+            const pager = byId('presentation-collab-candidate-pagination');
+            const paginate = window.Pivot.legacy.renderWorkspacePagination || window.Pivot.moduleApi('chat.ui')?.renderWorkspacePagination;
+            if (pager && paginate && !query.search) {
+                paginate(pager, { total: state.candidates.total, limit: 200, page: Math.floor(Number(query.offset || 0) / 200) + 1,
+                    onPageChange: page => { void loadCollaboratorCandidates({ ...query, offset: (page - 1) * 200 }); } });
+            }
         } catch (_) {}
     }
 
@@ -474,7 +533,7 @@
             unitFilter.replaceChildren();
             const allOpt = document.createElement('option');
             allOpt.value = '';
-            allOpt.textContent = `全部单位 (${state.candidates.users.length} 人)`;
+            allOpt.textContent = '全部单位';
             unitFilter.appendChild(allOpt);
             state.candidates.units.forEach(u => {
                 const opt = document.createElement('option');
@@ -568,11 +627,13 @@
         }
         const role = byId('presentation-collab-batch-role')?.value || 'editor';
         const roleNames = { editor: '编辑者', commenter: '评论者', viewer: '查看者' };
+        const current = currentBinding();
         try {
             const data = await requestJson(`${apiBase()}/${encodeURIComponent(state.activePresentationId)}/collaborators`, jsonOptions({
                 units,
                 role
             }));
+            if (!current() || modalOwner !== modalActions) return;
             if (state.selectedBatchUnits instanceof Set) state.selectedBatchUnits.clear();
             renderCandidateControls();
             await loadCollaborators();
@@ -584,10 +645,12 @@
 
     async function loadCollaborators() {
         if (!state.activePresentationId) return;
+        const current = currentBinding();
         const data = await requestJson(`${apiBase()}/${encodeURIComponent(state.activePresentationId)}/collaborators`);
+        if (!current()) return;
         state.owner = data.owner || null;
         state.collaborators = Array.isArray(data.collaborators) ? data.collaborators : [];
-        renderCollaborators();
+        if (modalOwner === modalActions) renderCollaborators();
     }
 
     function renderCollaborators() {
@@ -695,10 +758,12 @@
 
     async function addCollaborator(username, role) {
         if (!state.activePresentationId || !username || !username.trim()) return;
+        const current = currentBinding();
         await requestJson(`${apiBase()}/${encodeURIComponent(state.activePresentationId)}/collaborators`, jsonOptions({
             username: username.trim(),
             role: role || 'editor'
         }));
+        if (!current() || modalOwner !== modalActions) return;
         const input = byId('presentation-collab-username');
         if (input) input.value = '';
         await loadCollaborators();
@@ -707,9 +772,11 @@
 
     async function removeCollaborator(userId) {
         if (!state.activePresentationId || !userId) return;
+        const current = currentBinding();
         await requestJson(`${apiBase()}/${encodeURIComponent(state.activePresentationId)}/collaborators/${encodeURIComponent(userId)}`, {
             method: 'DELETE'
         });
+        if (!current()) return;
         await loadCollaborators();
         toast('已移除协作者。');
     }
@@ -795,9 +862,9 @@
         return false;
     }
 
-    window.addEventListener('beforeunload', () => stopPresenceHeartbeat());
 
-    window.Pivot?.exposeModule?.('apps.presentations.collab', {
+    const modalActions = { click: handleCollabClick, submit: handleCollabSubmit, change: handleCollabChange, input: handleCandidateInput, close: closeCollaboratorsModal };
+    return {
         ready: true,
         startPresenceHeartbeat,
         stopPresenceHeartbeat,
@@ -816,5 +883,21 @@
         removeCollaborator,
         handleCollabClick,
         handleCollabSubmit
-    });
+    };
+    }
+
+    function createNativeCollaboration() {
+        return createCollaboration({
+            apiBase: DEFAULT_API + '/native/documents',
+            presenceBarId: 'presentation-native-presence-bar',
+            commentsListId: 'presentation-native-comments-list',
+            commentsBadgeId: 'presentation-native-comments-badge',
+            commentInputId: 'presentation-native-comment-input',
+            commentFormId: 'presentation-native-comment-form',
+            filterSlideId: 'presentation-native-comments-filter-slide',
+            filterAllId: 'presentation-native-comments-filter-all'
+        });
+    }
+
+    window.Pivot?.exposeModule?.('apps.presentations.collab', { ...createCollaboration(), createNative: createNativeCollaboration });
 })();

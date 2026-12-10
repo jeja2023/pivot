@@ -479,12 +479,16 @@
         const template = selectedTemplate;
         const decorativeImages = byId('presentation-master-image-purpose')?.value === 'decorative';
         const profile = byId('presentation-master-profile').value;
-        let title, instruction, modelId, tokenBudget, files, primaryFile, form, snapshot;
+        let title, instruction, modelId, tokenBudget, files, primaryFile, form, snapshot, pageCount, maxSteps;
         try {
             title = byId('presentation-master-title').value.trim();
             instruction = byId('presentation-master-instruction').value.trim();
             modelId = byId('presentation-master-model').value;
             if (!title || !instruction || !modelId) throw new Error('请填写名称和制作要求，并选择模型。');
+            pageCount = Number(byId('presentation-master-pages').value);
+            maxSteps = Number(byId('presentation-master-steps').value);
+            if (!Number.isInteger(pageCount) || pageCount < 1 || pageCount > 40) throw new Error('单次制作请指定 1 至 40 页。');
+            if (!Number.isInteger(maxSteps) || maxSteps < 5 || maxSteps > 160) throw new Error('执行步骤须为 5 至 160。');
             tokenBudget = readTokenBudget();
             files = [...(byId('presentation-master-source').files || [])];
             const maxInputBytes = engineInfo?.maxInputFileBytes || 50 * 1024 * 1024;
@@ -509,8 +513,7 @@
             const currentMaterial = active?.content ? { title: active.title || '当前文稿', text: JSON.stringify(active.content) } : null;
             const request = { title, instruction, modelId, operation: byId('presentation-master-operation').value,
                 productionProfile: window.Pivot.moduleApi('apps.presentations.goals').read('presentation-master', active?.content?.metadata?.productionProfile || {}),
-                profile, pageCount: Number(byId('presentation-master-pages').value), tokenBudget, decorativeImages,
-                maxSteps: Number(byId('presentation-master-steps').value), presentationId: active?.id || '',
+                profile, pageCount, tokenBudget, decorativeImages, maxSteps, presentationId: active?.id || '',
                 ...(template ? { template: { type: template.type, id: template.id, ...(template.version ? { version: template.version } : {}) } } : {}) };
             button.textContent = '正在预检模型…';
             await helpers.requestJson(API + '/model-preflight', { ...modelPost({ ...request,
@@ -770,6 +773,11 @@
             }
             resume.addEventListener('click', async () => { const sequence = ++epoch; resume.disabled = true; feedback.textContent = ''; try {
                 const tokenBudget = readTokenBudget(resumeBudget);
+                const requestedSteps = Number(resumeSteps.value);
+                const previousSteps = Number(value.request?.maxSteps || 5);
+                if (!Number.isInteger(requestedSteps) || requestedSteps < previousSteps || requestedSteps > 160) {
+                    throw new Error(`续跑执行步骤须为 ${previousSteps} 至 160。`);
+                }
                 if (currentBudget === 0 && tokenBudget > 0) throw new Error('本任务累计模型预算为不限，请清空预算或填写 0 后继续。');
                 if (value.error?.code === 'PPT_MASTER_BUDGET_EXHAUSTED' && tokenBudget !== 0 && (tokenBudget ?? currentBudget) <= currentBudget) {
                     resumeBudget.focus();
@@ -777,7 +785,7 @@
                 }
                 await helpers.requestJson(API + '/tasks/' + encodeURIComponent(value.id) + '/resume', modelPost({
                     tokenBudget: tokenBudget > 0 ? Math.max(tokenBudget, currentBudget ?? 0) : tokenBudget,
-                    maxSteps: Math.max(Number(resumeSteps.value), Number(value.request?.maxSteps || 0)),
+                    maxSteps: requestedSteps,
                     modelId: resumeModel.value || formModel?.value || '',
                     ...(readRepair ? readRepair() : readNote())
                 }));

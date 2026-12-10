@@ -416,6 +416,16 @@ function recordDraftPlan(state, plan) {
     state.review.approvals.design = { basis: 'automatic', digest: draftPlanDigest(plan), plan };
 }
 
+function restoreDraftTemplateBinding(state) {
+    const approval = state.review?.approvals?.design;
+    if (state.request.template?.type !== 'runtime' || approval?.basis !== 'automatic'
+        || approval.plan?.templateUse || state.installedTemplateProject !== approval.plan?.project
+        || !approval.plan?.project || approval.digest !== draftPlanDigest(approval.plan)) return false;
+    approval.plan.templateUse = normalizeTemplateUse(state, approval.plan, approval.plan.pages);
+    approval.digest = draftPlanDigest(approval.plan);
+    return true;
+}
+
 function approvalIssue(state) {
     const plan = state.review?.approvals?.design?.plan;
     if (!plan) return '';
@@ -584,4 +594,4 @@ function resetCitationRepair(state, { allowRevision = false } = {}) {
     }
 }
 
-module.exports = { initializeReview, normalizeStage, normalizeCitationPatch, applyReviewDecision, recordDraftPlan, reopenReview, resetCitationRepair, approvalIssue, exportReview, verifyReceipt, pageReviewFor, pageRepairSources, repairActionAllowed, reviewGuidance, reviewRecoveryGuidance, labels };
+module.exports = { initializeReview, normalizeStage, normalizeCitationPatch, applyReviewDecision, recordDraftPlan, restoreDraftTemplateBinding, reopenReview, resetCitationRepair, approvalIssue, exportReview, verifyReceipt, pageReviewFor, pageRepairSources, repairActionAllowed, reviewGuidance, reviewRecoveryGuidance, labels };

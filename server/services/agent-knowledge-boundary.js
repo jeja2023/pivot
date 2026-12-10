@@ -51,7 +51,8 @@ async function assertAgentKnowledgeCurrent({ run = {}, user, observations = [] }
         // 恢复上下文和压缩观察不能让较早的来源退出后续边界检查。
         run.knowledgeBoundaryEvidence = merged;
     }
-    if (metadata.parentHistory?.sourceRunId || metadata.goalContinuation || metadata.resumeContext?.sourceRunId || metadata.chatBridge?.ragContext || observations.some(item => item.output?.knowledgeContextVersion === 1)) {
+    const usesModelResults = Array.isArray(metadata.skillTools) && metadata.skillTools.includes('analysis.modelResult');
+    if (usesModelResults || metadata.analysisReportSources?.length || metadata.parentHistory?.sourceRunId || metadata.goalContinuation || metadata.resumeContext?.sourceRunId || metadata.chatBridge?.ragContext || observations.some(item => item.output?.knowledgeContextVersion === 1 || item.tool === 'analysis.modelResult' || item.output?.analysisSource || item.output?.reportSource)) {
         const access = await (deps.inspectRunKnowledgeAccess || require('./knowledge-run-access').inspectRunKnowledgeAccess)(run.id, user, { knowledge: deps.knowledge || {} });
         if (!access.current) throw Object.assign(new Error('资料来源已变化或不可访问，请重新选择资料后继续。'), { code: 'KNOWLEDGE_SOURCE_UNAVAILABLE', status: 403, category: 'policy' });
     }

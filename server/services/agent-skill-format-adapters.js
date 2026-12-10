@@ -96,8 +96,9 @@ function inspectSkillImport(input = {}) {
     if (parsed.manifest.schemaVersion !== undefined && String(parsed.manifest.schemaVersion) !== '1') throw invalid('尚不支持该 Pivot 技能清单版本，请使用已支持的版本或转换为通用工作指引。', 'SKILL_IMPORT_VERSION_UNSUPPORTED');
     const adapter = ADAPTERS.find(item => item.accepts(parsed)), identity = sourceIdentity(parsed.manifest), fields = [], requirements = [];
     for (const key of Object.keys(parsed.manifest)) {
-        const handling = AUTHORITY_FIELDS.has(key) ? 'permission_review' : HOST_FIELDS.has(key) ? 'unsupported' : ['name', 'title', 'description', 'license'].includes(key) ? 'mapped' : 'preserved';
-        fields.push({ field: key, handling, message: handling === 'permission_review' ? '仅保留来源声明；工具和权限由当前账号重新选择并校验。' : handling === 'unsupported' ? '宿主专用行为保留为来源记录，Pivot 不会自动执行。' : handling === 'mapped' ? '用于填写草稿描述，不沿用原技能的身份或信任状态。' : '保留在来源记录中，不参与运行时权限判断。' });
+        const mapped = ['name', 'title', 'description', 'license'].includes(key) || (adapter.id === 'pivot-v1' && ['inputs', 'outputs'].includes(key));
+        const handling = AUTHORITY_FIELDS.has(key) ? 'permission_review' : HOST_FIELDS.has(key) ? 'unsupported' : mapped ? 'mapped' : 'preserved';
+        fields.push({ field: key, handling, message: handling === 'permission_review' ? '仅保留来源声明；工具和权限由当前账号重新选择并校验。' : handling === 'unsupported' ? '宿主专用行为保留为来源记录，Pivot 不会自动执行。' : handling === 'mapped' ? '转换为技能草稿字段，须经过本次预览校验。' : '保留在来源记录中，不参与运行时权限判断。' });
         if (HOST_FIELDS.has(key)) requirements.push({ kind: 'host_feature', name: key, status: 'not_supported' });
     }
     const resources = resourceReferences(parsed.body);

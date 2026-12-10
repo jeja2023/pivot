@@ -311,6 +311,13 @@ function polishEchartsLayoutOption(option, theme = readPivotChartTheme()) {
 
 const livePivotCharts = new Set();
 let pivotChartResizeBound = false;
+const pivotChartSizeObserver = typeof window.ResizeObserver === 'function' ? new window.ResizeObserver(entries => {
+    entries.forEach(({ target, contentRect }) => {
+        const chart = window.echarts?.getInstanceByDom?.(target);
+        if (!chart || !contentRect.width || !contentRect.height) return;
+        if (Math.abs(chart.getWidth() - contentRect.width) >= 1 || Math.abs(chart.getHeight() - contentRect.height) >= 1) chart.resize();
+    });
+}) : null;
 
 function bindPivotChartResize() {
     if (pivotChartResizeBound || typeof window === 'undefined') return;
@@ -351,20 +358,17 @@ function sanitizeEchartsOption(option) {
 
 function disposePivotEchart(block) {
     if (!block) return;
+    const mount = block.querySelector?.('.pivot-echart-canvas');
+    if (mount) pivotChartSizeObserver?.unobserve(mount);
     if (block._pivotEchart) {
         livePivotCharts.delete(block._pivotEchart);
         try { block._pivotEchart.dispose(); } catch (_error) { /* noop */ }
         block._pivotEchart = null;
     }
     // 兜底释放仍绑定在挂载节点上的 ECharts 实例。
-    if (window.echarts) {
-        const mount = block.querySelector?.('.pivot-echart-canvas');
-        if (mount) {
-            const existing = window.echarts.getInstanceByDom?.(mount);
-            if (existing) {
-                try { existing.dispose(); } catch (_error) { /* noop */ }
-            }
-        }
+    const existing = mount && window.echarts?.getInstanceByDom?.(mount);
+    if (existing) {
+        try { existing.dispose(); } catch (_error) { /* 实例可能刚被销毁 */ }
     }
 }
 
@@ -380,16 +384,21 @@ function renderEcharts(block, spec) {
     // 重新初始化前释放绑定到该块的旧实例和监听器。
     disposePivotEchart(block);
     mount.hidden = false;
-    mount.style.height = '340px';
     PivotSafeHtml.setHtml(mount, '');
     try {
         const chart = window.echarts.init(mount, null, { renderer: 'canvas' });
-        chart.setOption(buildEchartsOptionFromPivotSpec(spec, readPivotChartTheme(block)), true);
-        bindPivotChartResize();
-        livePivotCharts.add(chart);
+        const option = buildEchartsOptionFromPivotSpec(spec, readPivotChartTheme(block));
+        if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) option.animation = false;
+        chart.setOption(option, true);
         block._pivotEchart = chart;
+        if (pivotChartSizeObserver) pivotChartSizeObserver.observe(mount);
+        else {
+            bindPivotChartResize();
+            livePivotCharts.add(chart);
+        }
         return true;
     } catch (_error) {
+        disposePivotEchart(block);
         mount.hidden = true;
         PivotSafeHtml.setHtml(mount, '');
         return false;
@@ -412,15 +421,11 @@ function ensureEchartsLazyLoaded() {
 function drawPivotChart(canvas, spec) {
     const ctx = canvas?.getContext?.('2d');
     if (!ctx || !spec) return;
-    const rect = canvas.getBoundingClientRect();
-    const parentWidth = canvas.parentElement?.clientWidth || 0;
-    const width = Math.max(rect.width || parentWidth || 620, 320);
-    const height = Number(canvas.getAttribute('height')) || 300;
+    const width = canvas.clientWidth || canvas.parentElement?.clientWidth || 620;
+    const height = canvas.clientHeight || 300;
     const ratio = window.devicePixelRatio || 1;
     canvas.width = width * ratio;
     canvas.height = height * ratio;
-    canvas.style.width = `${width}px`;
-    canvas.style.height = `${height}px`;
     ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
     ctx.clearRect(0, 0, width, height);
     if (spec.numericContract === 'decimal_string') {
@@ -624,6 +629,7 @@ function renderPivotCharts(root = document) {
             return;
         }
         block.classList.remove('is-error');
+        window.Pivot?.moduleApi?.('chat.chartViewer')?.addZoomButton?.(block, spec.title);
         const rendered = renderEcharts(block, spec);
         canvas.hidden = rendered;
         if (title) {

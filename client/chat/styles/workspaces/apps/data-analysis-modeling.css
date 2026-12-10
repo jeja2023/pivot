@@ -2189,7 +2189,18 @@
 }
 
 .workspace-modal.modeling-dialog.is-wide {
-    width: min(760px, calc(100vw - 32px));
+    width: min(780px, calc(100vw - 32px));
+    max-height: min(860px, calc(100vh - 36px));
+}
+
+.workspace-modal.modeling-dialog.is-ingestion {
+    width: min(980px, calc(100vw - 32px));
+    max-height: min(920px, calc(100vh - 28px));
+}
+
+.workspace-modal.modeling-dialog.is-ingestion .workspace-modal-body.modeling-form {
+    gap: 10px 14px;
+    padding: 12px 18px 13px;
 }
 
 .modeling-dialog .workspace-modal-header {
@@ -2252,14 +2263,16 @@
 .modeling-dialog .form-input:not(textarea):not([multiple]) {
     height: 34px;
     min-height: 34px;
-    padding: 0 10px;
-    font-size: 0.83rem;
+    margin: 0;
+    padding: 0 11px;
+    font-size: 0.82rem;
     font-weight: 500;
     line-height: 1.4;
     border-radius: 7px;
-    background-color: var(--bg-main);
-    border-color: var(--border);
+    background-color: var(--surface);
+    border: 1px solid color-mix(in srgb, var(--border) 74%, var(--text-muted));
     color: var(--text-main);
+    box-sizing: border-box;
 }
 
 .modeling-dialog select.form-input:not([multiple]) {
@@ -2493,9 +2506,9 @@
     align-items: center;
     justify-content: flex-end;
     gap: 8px;
-    padding: 10px 16px;
+    padding: 12px 18px;
     border-top: 1px solid var(--border);
-    background: var(--surface);
+    background: color-mix(in srgb, var(--bg-side) 55%, var(--surface));
     flex-shrink: 0;
 }
 
@@ -2505,10 +2518,370 @@
 
 .modeling-dialog-footer .btn-primary,
 .modeling-dialog-footer .btn-secondary {
-    height: 32px;
-    padding: 0 14px;
-    font-size: 0.81rem;
-    border-radius: 7px;
+    height: 34px;
+    padding: 0 15px;
+    font-size: 0.82rem;
+    font-weight: 600;
+    border-radius: 8px;
+}
+
+.modeling-dialog-footer .btn-secondary {
+    border: 1px solid color-mix(in srgb, var(--border) 74%, var(--text-muted));
+    background: var(--surface);
+    color: var(--text-main);
+}
+
+.modeling-dialog-footer .btn-secondary:hover {
+    background: var(--bg-side);
+    border-color: color-mix(in srgb, var(--text-muted) 55%, var(--border));
+}
+
+/* 后台分批导入 CSV 弹窗专用分组与表格样式 */
+.modeling-form > section {
+    grid-column: 1 / -1;
+}
+
+.da-field-opt {
+    margin-left: 5px;
+    padding: 1px 6px;
+    border-radius: 999px;
+    font-size: 0.68rem;
+    font-weight: 500;
+    color: var(--text-muted);
+    background: color-mix(in srgb, var(--bg-side) 85%, var(--border));
+    vertical-align: middle;
+}
+
+.da-field-req {
+    margin-left: 3px;
+    color: var(--danger);
+    font-weight: 700;
+}
+
+.da-ingestion-banner {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    padding: 9px 12px;
+    border-radius: 9px;
+    border: 1px solid color-mix(in srgb, var(--primary) 26%, var(--border));
+    background: color-mix(in srgb, var(--primary) 7%, var(--surface));
+}
+
+.da-ingestion-specs {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+
+.da-ingestion-spec-chip {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px 8px;
+    border-radius: 999px;
+    font-size: 0.72rem;
+    font-weight: 600;
+    color: var(--primary);
+    background: color-mix(in srgb, var(--primary) 13%, var(--surface));
+    border: 1px solid color-mix(in srgb, var(--primary) 28%, transparent);
+    font-variant-numeric: tabular-nums;
+}
+
+.da-ingestion-banner-desc {
+    margin: 0;
+    font-size: 0.74rem;
+    line-height: 1.45;
+    color: var(--text-muted);
+}
+
+.modeling-form fieldset.da-ingestion-section {
+    gap: 8px 12px;
+    padding: 10px 13px 11px;
+    border-radius: 10px;
+    border: 1px solid var(--border);
+    background: color-mix(in srgb, var(--bg-side) 52%, var(--surface));
+}
+
+.modeling-form fieldset.da-ingestion-section > legend {
+    padding: 0 7px;
+    font-size: 0.77rem;
+    font-weight: 700;
+    color: var(--text-main);
+}
+
+.modeling-form fieldset.da-ingestion-section.da-ingestion-source-section {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+.da-ingestion-file-field {
+    grid-column: 1 / -1;
+}
+
+.da-ingestion-file-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 4px 12px;
+}
+
+.modeling-dialog .da-ingestion-file-input.form-input {
+    border-style: dashed;
+    border-color: color-mix(in srgb, var(--primary) 45%, var(--border));
+    background: var(--surface);
+    cursor: pointer;
+}
+
+.modeling-dialog .da-ingestion-file-input.form-input:hover {
+    border-color: var(--primary);
+    background: color-mix(in srgb, var(--primary) 4%, var(--surface));
+}
+
+.da-ingestion-file-meta {
+    font-size: 0.72rem;
+    font-weight: 400;
+    line-height: 1.35;
+    color: var(--text-muted);
+    overflow-wrap: anywhere;
+}
+
+.da-ingestion-basic-grid {
+    grid-column: 1 / -1;
+    display: grid;
+    grid-template-columns: minmax(0, 1.35fr) minmax(0, 0.9fr) minmax(0, 1fr);
+    gap: 8px 12px;
+}
+
+.da-ingestion-basic-grid > label {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    min-width: 0;
+}
+
+.da-ingestion-field-note {
+    grid-column: 1 / -1;
+    margin: 0;
+    padding-top: 6px;
+    border-top: 1px dashed var(--border);
+    font-size: 0.72rem;
+    line-height: 1.42;
+    color: var(--text-muted);
+}
+
+.modeling-form > p.da-ingestion-status {
+    margin: 0;
+    padding: 8px 11px;
+    border-radius: 8px;
+    border: 1px solid var(--border);
+    background: var(--bg-side);
+    font-size: 0.75rem;
+    line-height: 1.4;
+    color: var(--text-main);
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.modeling-form > p.da-ingestion-status::before {
+    content: "";
+    width: 7px;
+    height: 7px;
+    border-radius: 999px;
+    flex: 0 0 auto;
+    background: var(--text-muted);
+}
+
+.modeling-form > p.da-ingestion-status.is-active {
+    border-color: color-mix(in srgb, var(--primary) 34%, var(--border));
+    background: color-mix(in srgb, var(--primary) 9%, var(--surface));
+    color: var(--primary);
+}
+
+.modeling-form > p.da-ingestion-status.is-active::before {
+    background: var(--primary);
+}
+
+.modeling-form > p.da-ingestion-status.is-error {
+    border-color: color-mix(in srgb, var(--danger) 35%, var(--border));
+    background: color-mix(in srgb, var(--danger) 8%, var(--surface));
+    color: var(--danger);
+}
+
+.modeling-form > p.da-ingestion-status.is-error::before {
+    background: var(--danger);
+}
+
+.da-ingestion-tasks-section {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    min-width: 0;
+}
+
+.da-ingestion-tasks-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+}
+
+.da-ingestion-tasks-head h4 {
+    margin: 0;
+    font-size: 0.84rem;
+    font-weight: 700;
+    color: var(--text-main);
+}
+
+.da-ingestion-task-count {
+    padding: 2px 8px;
+    border-radius: 999px;
+    font-size: 0.71rem;
+    font-weight: 600;
+    color: var(--text-muted);
+    background: var(--bg-side);
+    border: 1px solid var(--border);
+    font-variant-numeric: tabular-nums;
+}
+
+.da-ingestion-table-wrap {
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    background: var(--surface);
+    overflow: hidden;
+}
+
+.da-ingestion-table-wrap .table-container {
+    margin: 0;
+    border: 0;
+    border-radius: 0;
+    max-height: 176px;
+    background: var(--surface);
+    overflow: auto;
+}
+
+.da-ingestion-table-wrap .data-table {
+    width: 100%;
+    border-collapse: collapse;
+    background: var(--surface);
+    color: var(--text-main);
+}
+
+.da-ingestion-table-wrap .data-table thead th {
+    background: var(--bg-side);
+    color: var(--text-muted);
+    font-size: 0.74rem;
+    font-weight: 700;
+    text-align: left;
+    border: 0;
+    border-bottom: 1px solid var(--border);
+    white-space: nowrap;
+}
+
+.da-ingestion-table-wrap .data-table tbody tr {
+    background: var(--surface);
+}
+
+.da-ingestion-table-wrap .data-table tbody tr:hover {
+    background: color-mix(in srgb, var(--bg-side) 70%, var(--surface));
+}
+
+.da-ingestion-table-wrap .data-table tbody td {
+    background: transparent;
+    color: var(--text-main);
+    border: 0;
+    border-bottom: 1px solid color-mix(in srgb, var(--border) 65%, transparent);
+    vertical-align: middle;
+}
+
+.da-ingestion-table-wrap .data-table tbody tr:last-child td {
+    border-bottom: 0;
+}
+
+.da-ingestion-table-wrap .data-table tbody td[colspan] {
+    padding: 20px 12px;
+    text-align: center;
+    color: var(--text-muted);
+    font-size: 0.78rem;
+}
+
+.da-ingestion-col-name {
+    max-width: 240px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-weight: 600;
+    color: var(--text-main);
+}
+
+.da-ingestion-col-pct {
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+    color: var(--text-muted);
+}
+
+.da-ingestion-col-status {
+    white-space: nowrap;
+}
+
+.da-ingestion-status-pill {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px 8px;
+    border-radius: 999px;
+    font-size: 0.71rem;
+    font-weight: 600;
+    line-height: 1.3;
+    border: 1px solid var(--border);
+    background: var(--bg-side);
+    color: var(--text-muted);
+}
+
+.da-ingestion-status-pill.is-success {
+    color: var(--primary);
+    background: color-mix(in srgb, var(--primary) 13%, transparent);
+    border-color: color-mix(in srgb, var(--primary) 30%, transparent);
+}
+
+.da-ingestion-status-pill.is-info {
+    color: var(--info, var(--primary));
+    background: color-mix(in srgb, var(--info, var(--primary)) 12%, transparent);
+    border-color: color-mix(in srgb, var(--info, var(--primary)) 26%, transparent);
+}
+
+.da-ingestion-status-pill.is-warning {
+    color: var(--warning);
+    background: color-mix(in srgb, var(--warning) 14%, transparent);
+    border-color: color-mix(in srgb, var(--warning) 30%, transparent);
+}
+
+.da-ingestion-status-pill.is-danger {
+    color: var(--danger);
+    background: color-mix(in srgb, var(--danger) 12%, transparent);
+    border-color: color-mix(in srgb, var(--danger) 28%, transparent);
+}
+
+.da-ingestion-error-hint {
+    margin-left: 4px;
+    font-size: 0.71rem;
+    color: var(--danger);
+}
+
+.da-ingestion-row-actions {
+    display: inline-flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+
+.da-ingestion-row-actions > button {
+    height: 26px;
+    min-height: 26px;
+    padding: 0 9px;
+    border-radius: 6px;
+    font-size: 0.73rem;
+    font-weight: 600;
+    white-space: nowrap;
 }
 
 #modeling-dialog-error {
@@ -2641,6 +3014,12 @@
     }
 }
 
+@media (max-width: 900px) {
+    .modeling-form fieldset.da-ingestion-section.da-ingestion-source-section {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+}
+
 @media (max-width: 720px) {
     #data-analysis-modeling-panel {
         padding: 8px 10px 16px;
@@ -2653,6 +3032,8 @@
     .modeling-select-col-row,
     .modeling-dialog .workspace-modal-body.modeling-form,
     .modeling-form fieldset,
+    .modeling-form fieldset.da-ingestion-section.da-ingestion-source-section,
+    .da-ingestion-basic-grid,
     .modeling-advanced-grid,
     .modeling-form .agent-workflow-share-tree-users {
         grid-template-columns: minmax(0, 1fr);
@@ -2670,7 +3051,8 @@
 
     .workspace-modal.modeling-dialog,
     .workspace-modal.modeling-dialog.is-compact,
-    .workspace-modal.modeling-dialog.is-wide {
+    .workspace-modal.modeling-dialog.is-wide,
+    .workspace-modal.modeling-dialog.is-ingestion {
         width: calc(100vw - 16px);
         max-height: calc(100vh - 24px);
     }

@@ -25,8 +25,7 @@ async function storageState({ batch = false, write = true, reserveBytes = 0 } = 
     return { usedPercent, freeBytes: free.toString(), totalBytes: total.toString(), reserveBytes: reserved.toString(), warning: usedPercent >= 70 };
 }
 
-async function probeAnalysisReadiness() {
-    const settings = runtime.settings();
+async function probeAnalysisReadiness(settings) {
     const schema = await repository.schemaContract();
     const storage = await storageState();
     const root = path.join(tempRoot, 'model-readiness', crypto.randomUUID());
@@ -61,13 +60,14 @@ async function probeAnalysisReadiness() {
 
 async function ensureReady({ force = false, batch = false } = {}) {
     if (!readTypedEnv('DATA_ANALYSIS_MODEL_ENABLED')) throw biError('ANALYSIS_MODEL_RUNTIME_UNREADY', '数据建模执行服务尚未启用，请联系维护者配置隔离执行器。草稿仍可保存。', 503);
+    const settings = runtime.settings();
     const security = await require('./security-journal').flush({ force });
     if (security.mode !== 'ready') throw biError('ANALYSIS_SECURITY_RECOVERY_REQUIRED', '当前安全高水位与恢复授权尚未核对，执行服务保持关闭。', 503);
-    const key = JSON.stringify(runtime.settings());
+    const key = JSON.stringify(settings);
     await storageState({ batch });
     if (pending && (pendingKey !== key || force && !pendingFull)) { await pending; return ensureReady({ force, batch }); }
     if (force || !cached || cached.key !== key) {
-        if (!pending) { pendingKey = key; pendingFull = true; pending = probeAnalysisReadiness().then(result => { cached = result; return result; }).catch(error => { cached = null; throw error; }).finally(() => { pending = null; pendingKey = ''; pendingFull = false; }); }
+        if (!pending) { pendingKey = key; pendingFull = true; pending = probeAnalysisReadiness(settings).then(result => { cached = result; return result; }).catch(error => { cached = null; throw error; }).finally(() => { pending = null; pendingKey = ''; pendingFull = false; }); }
         await pending;
     } else if (Date.now() - Date.parse(cached.checkedAt) > 60000) {
         // 不可变镜像及启动参数保持原预检结论，周期复核数据库保护；主动终止试验仅在启动、变更或强制检查时执行。

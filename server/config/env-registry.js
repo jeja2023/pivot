@@ -19,6 +19,8 @@ const ENV_CONFIG_REGISTRY = Object.freeze({
     PIVOT_EMBEDDED_VOICE_CPU_THREADS: { group: '语音识别', type: 'integer', defaultValue: 4, min: 1, max: 16, description: '内置 CPU 语音推理线程数，避免与聊天、检索和文档处理争抢全部 CPU。' },
     PIVOT_EMBEDDED_VOICE_STARTUP_MS: { group: '语音识别', type: 'integer', defaultValue: 180000, min: 1000, max: 300000, description: '内置模型首次加载超时；一个应用进程仅启动一个语音模型进程，失败进入短暂冷却。' },
     PIVOT_VOICE_ENDPOINT: { group: '语音识别', type: 'string', defaultValue: '', description: '管理员配置的完整转写 Endpoint；仅服务端读取，禁止客户端指定目标。gateway 示例 http://speech:8000/transcribe。' },
+    PIVOT_TRANSCRIPTION_GATEWAY_ENDPOINT: { group: '语音识别', type: 'string', defaultValue: '', docValidation: '内网 HTTP/HTTPS 转写地址', description: '音视频转写专用内网网关地址。留空复用现有语音配置。专用网关不接收聊天录音，文件入口禁止公网转发。' },
+    PIVOT_TRANSCRIPTION_GATEWAY_API_KEY: { group: '语音识别', type: 'string', defaultValue: '', docValidation: '专用地址启用时至少 24 字符', description: '专用网关的服务端密钥，仅由服务端读取。' },
     PIVOT_VOICE_STREAM_ENDPOINT: { group: '语音识别', type: 'string', defaultValue: '', description: '可选 gateway 双遍流式服务地址，例如 ws://speech:8000/stream；浏览器通过 Pivot 的短期单次票据代理，不直接访问模型服务。未配置时使用句级转写。' },
     PIVOT_VOICE_API_KEY: { group: '语音识别', type: 'string', defaultValue: '', description: '语音服务 Bearer 密钥，只保留在服务端。内网独立部署也应配置鉴权。' },
     PIVOT_VOICE_MODEL: { group: '语音识别', type: 'string', defaultValue: '', description: '兼容 API 的语音模型名称；gateway 使用其部署时固定加载的模型。' },
@@ -245,9 +247,9 @@ function renderRegistryDocumentation() {
     groups.forEach((entries, group) => {
         lines.push(`## ${group}`, '', '| 环境变量 | 类型 | 默认值 | 校验 | 说明 |', '| --- | --- | --- | --- | --- |');
         entries.forEach(([name, definition]) => {
-            const validation = ['integer', 'number'].includes(definition.type)
+            const validation = definition.docValidation || (['integer', 'number'].includes(definition.type)
                 ? `${definition.min}–${definition.max}`
-                : definition.type === 'enum' ? definition.values.join('、') : definition.type === 'boolean' ? 'true / false' : '逗号分隔的语言标记';
+                : definition.type === 'enum' ? definition.values.join('、') : definition.type === 'boolean' ? 'true / false' : '逗号分隔的语言标记');
             lines.push(`| \`${name}\` | ${definition.type} | \`${formatDefault(definition)}\` | ${validation} | ${definition.description} |`);
         });
         lines.push('');

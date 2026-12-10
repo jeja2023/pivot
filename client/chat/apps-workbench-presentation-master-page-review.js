@@ -295,7 +295,7 @@
             document.body.appendChild(link);
             link.click();
             link.remove();
-            URL.revokeObjectURL(url);
+            window.setTimeout(() => URL.revokeObjectURL(url), 1000);
         }));
         row.appendChild(draft);
         if (!importLabel) return;
@@ -754,7 +754,7 @@
         }
         if (value.imageCoverage?.total) panel.appendChild(node('p', 'presentation-master-task-summary', `已发送 ${value.imageCoverage.read} / ${value.imageCoverage.total} 张图片给模型。`));
         if (value.actionRetries) {
-            const reason = Object.hasOwn(ERROR_REASONS, value.lastActionCorrection) ? ERROR_REASONS[value.lastActionCorrection] : '';
+            const reason = Object.prototype.hasOwnProperty.call(ERROR_REASONS, value.lastActionCorrection) ? ERROR_REASONS[value.lastActionCorrection] : '';
             panel.appendChild(node('p', 'presentation-master-task-summary', `已请求模型修正动作 ${value.actionRetries} 次。${reason ? '最近原因：' + reason + '。' : ''}`));
         }
         const audit = value.result?.checks;

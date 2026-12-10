@@ -1,0 +1,676 @@
+/* global window, document, getComputedStyle -- 浏览器回归验证上下文 */
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const test = require('node:test');
+const { chromium } = require('playwright');
+
+async function launchBrowser() {
+    for (const options of [{ headless: true }, { headless: true, channel: 'chrome' }, { headless: true, channel: 'msedge' }]) {
+        try {
+            return await chromium.launch(options);
+        } catch (_) { /* 尝试下一个可用浏览器通道 */ }
+    }
+    return chromium.launch({ headless: true });
+}
+
+let browser;
+test.before(async () => {
+    browser = await launchBrowser();
+});
+test.after(async () => {
+    await browser?.close();
+});
+
+async function createChatHarness(width = 1440, colorScheme = 'light') {
+    const page = await browser.newPage({
+        viewport: { width, height: 900 },
+        colorScheme,
+        reducedMotion: 'reduce'
+    });
+    const shellHtml = fs.readFileSync(path.resolve(__dirname, '../client/chat/partials/workspaces/chat-shell.html'), 'utf8');
+    await page.setContent(`<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"></head><body data-active-workspace="chat">${shellHtml}</body></html>`);
+    for (const file of ['client/common/styles/theme.css', 'client/chat/chat.shell.css']) {
+        await page.addStyleTag({ path: path.resolve(__dirname, '..', file) });
+    }
+    await page.evaluate(() => {
+        document.getElementById('app')?.classList.remove('hidden');
+        document.body.classList.toggle('dark-mode', window.matchMedia('(prefers-color-scheme: dark)').matches);
+    });
+    for (const file of [
+        'client/common/vendor/marked.min.js',
+        'client/common/vendor/purify.min.js',
+        'client/chat/pivot-core.js',
+        'client/chat/safe-html.js',
+        'client/chat/render-markdown-emphasis.js',
+        'client/chat/render.js',
+        'client/chat/render-charts.js',
+        'client/chat/chat-chart-viewer.js',
+        'client/chat/render-messages.js',
+        'client/chat/engine-streaming.js',
+        'client/chat/chat-auto-route.js',
+        'client/chat/chat-ux-layout.js',
+        'client/chat/chat-ux-interactions.js',
+        'client/chat/chat-context-compaction.js',
+        'client/chat/chat-ux-composer.js',
+        'client/chat/chat-ux-advanced.js',
+        'client/chat/chat-reply-versions.js'
+    ]) {
+        await page.addScriptTag({ path: path.resolve(__dirname, '..', file) });
+    }
+    await page.evaluate(() => {
+        window.Pivot.legacy.currentUser = { id: 101, username: 'tester' };
+        window.Pivot.legacy.currentSessionId = 'sess_ux_test';
+        window.Pivot.legacy.API_BASE = '/api';
+        window.Pivot.legacy.authHeaders = () => ({});
+        window.Pivot.legacy.showToast = (msg) => { window.Pivot.legacy._lastToast = msg; };
+        window.Pivot.legacy.resizeUserInput = () => {};
+        window.Pivot.legacy._cachedModels = [
+            { id: 1, name: 'Qwen-Max', supports_reasoning: 1, status: 'active' },
+            { id: 2, name: 'DeepSeek-V3', supports_reasoning: 0, status: 'active' }
+        ];
+        window.Pivot.exposeModule('chat.ui', {
+            getContextUsageMeta: () => ({ activeTokens: 11800, totalTokens: 12000, threshold: 32000, effectiveThreshold: 16000, percent: 75, status: 'warn', archivedCount: 4, summaryCount: 1 }),
+            isSelectableModelForCurrentUser: () => true
+        });
+        window.Pivot.exposeModule('chat.generations', {
+            busy: () => Boolean(window.Pivot.legacy._mockBusy)
+        });
+        window.Pivot.legacy.sendMessage = (opts) => {
+            window.Pivot.legacy._sentCalls = window.Pivot.legacy._sentCalls || [];
+            window.Pivot.legacy._sentCalls.push({
+                input: document.getElementById('user-input')?.value || '',
+                opts: opts || null
+            });
+        };
+    });
+    return page;
+}
+
+test('P0 布局：空对话迎宾态、居中阅读轨道、宽屏切换、取消中文斜体与操作栏内收', async () => {
+    const page = await createChatHarness(1440, 'light');
+    try {
+        // 1. 初始无消息进入空对话迎宾态：输入框保持原有底部位置和大小，顶栏隐藏无意义操作且无重复更多菜单
+        const emptyCheck = await page.evaluate(() => {
+            const view = document.getElementById('chat-workspace-view');
+            const heroRect = document.getElementById('chat-empty-hero').getBoundingClientRect();
+            const composerRect = document.querySelector('.input-wrapper').getBoundingClientRect();
+            const viewportHeight = window.innerHeight;
+            return {
+                isEmpty: view.classList.contains('is-empty-chat'),
+                heroVisible: heroRect.height > 80,
+                composerTop: Math.round(composerRect.top),
+                composerBottom: Math.round(composerRect.bottom),
+                composerLeft: Math.round(composerRect.left),
+                composerWidth: Math.round(composerRect.width),
+                viewportHeight,
+                searchHidden: getComputedStyle(document.getElementById('chat-in-session-search-btn')).display === 'none',
+                outlineHidden: getComputedStyle(document.getElementById('chat-outline-toggle-btn')).display === 'none',
+                saveKnowledgeHidden: getComputedStyle(document.getElementById('chat-save-knowledge-btn')).display === 'none',
+                hasDuplicateMoreMenu: Boolean(document.getElementById('chat-header-more-menu'))
+            };
+        });
+        assert.equal(emptyCheck.isEmpty, true);
+        assert.equal(emptyCheck.heroVisible, true);
+        assert.ok(emptyCheck.composerWidth >= 780, `空对话输入框应保持原有宽度，实际 ${emptyCheck.composerWidth}px`);
+        assert.ok(emptyCheck.viewportHeight - emptyCheck.composerBottom <= 40, `空对话输入框应保持在底部原位，实际距底 ${emptyCheck.viewportHeight - emptyCheck.composerBottom}px`);
+        assert.equal(emptyCheck.searchHidden, true);
+        assert.equal(emptyCheck.outlineHidden, true);
+        assert.equal(emptyCheck.saveKnowledgeHidden, true);
+        assert.equal(emptyCheck.hasDuplicateMoreMenu, false);
+        if (process.env.CHAT_UX_SHOT_DIR) {
+            fs.mkdirSync(process.env.CHAT_UX_SHOT_DIR, { recursive: true });
+            await page.screenshot({ path: path.join(process.env.CHAT_UX_SHOT_DIR, 'chat-empty-bottom-composer.png') });
+        }
+        await page.locator('.chat-empty-prompt-card').first().click();
+        const filled = await page.locator('#user-input').inputValue();
+        assert.ok(filled.includes('核心结论'));
+
+        // 2. 追加用户与助手消息后自动退出空态，居中对齐且操作栏留在气泡内，思考块与引用取消斜体
+        await page.evaluate(() => {
+            window.appendMessage('user', '请总结一下重点', 10, { createdAt: '2026-09-23 20:42:00' });
+            window.appendMessage('assistant', '<thought>内部推理步骤</thought>\n\n> 这是一段中文引用\n\n## 第一节 重点结论\n\n```javascript\n' + Array.from({ length: 32 }, (_, i) => `const line${i} = ${i};`).join('\n') + '\n```\n\n| 指标 | 数值 |\n| --- | ---: |\n| 收入 | 100 |', 11, {
+                modelName: 'Qwen-Max', costTime: 2.3, tokenCount: 256, tps: 42.5
+            });
+            document.dispatchEvent(new window.CustomEvent('pivot:chat-session-updated', {
+                detail: { sessionId: 'sess_ux_test', title: '测试会话', systemPrompt: '你是资深分析师' }
+            }));
+        });
+
+        await page.waitForFunction(() => !document.getElementById('chat-workspace-view').classList.contains('is-empty-chat'));
+
+        const metrics = await page.evaluate(() => {
+            const msg = document.querySelector('.message.assistant');
+            const bubble = msg.querySelector('.message-content').getBoundingClientRect();
+            const actions = msg.querySelector('.message-actions');
+            const buttonsInside = Array.from(actions.querySelectorAll('button')).every(btn => {
+                const r = btn.getBoundingClientRect();
+                return r.left >= bubble.left - 1 && r.right <= bubble.right + 1;
+            });
+            const thoughtFontStyle = getComputedStyle(msg.querySelector('.thought-content')).fontStyle;
+            const quoteFontStyle = getComputedStyle(msg.querySelector('blockquote')).fontStyle;
+            const codeCollapsed = msg.querySelector('.code-block')?.classList.contains('is-collapsed');
+            const hasLineCount = Boolean(msg.querySelector('.code-line-count'));
+            const hasTableCsv = Boolean(msg.querySelector('[data-table-ux="csv"]'));
+            const hasPromptBadge = !document.getElementById('chat-header-prompt-badge').classList.contains('hidden');
+            const input = document.getElementById('user-input');
+            const composerRect = document.querySelector('.input-wrapper').getBoundingClientRect();
+            const userActions = document.querySelector('.message.user .message-actions');
+            const userActionButtons = Array.from(userActions.querySelectorAll('.action-btn'));
+            const userMeta = userActions.querySelector('.message-meta');
+            const lastUserActionBtn = userActionButtons[userActionButtons.length - 1];
+            const userTimeAfterActions = Boolean(
+                userMeta
+                && userActions.lastElementChild === userMeta
+                && lastUserActionBtn
+                && userMeta.getBoundingClientRect().left >= lastUserActionBtn.getBoundingClientRect().right - 1
+            );
+            // 模拟刚发送时无 id、服务端回传后再绑定 id 的场景，确认时间仍停留在最右侧
+            const pendingUserContent = window.appendMessage('user', '刚发送的消息', null, { createdAt: '2026-09-23 20:43:00' });
+            window.Pivot.legacy.setMessageActionId(pendingUserContent, 12);
+            const pendingActions = pendingUserContent.querySelector('.message-actions');
+            const pendingOrder = Array.from(pendingActions.children).map(el => el.dataset.messageAction || (el.classList.contains('message-meta') ? 'time' : 'other'));
+            pendingUserContent.closest('.message').remove();
+            return {
+                avatarCount: document.querySelectorAll('.message .avatar').length,
+                userTimeAfterActions,
+                pendingOrder,
+                msgWidth: msg.getBoundingClientRect().width,
+                composerLeft: composerRect.left,
+                composerRight: Math.round(composerRect.right),
+                composerWidth: Math.round(composerRect.width),
+                composerBottom: Math.round(composerRect.bottom),
+                inputTextLeft: input.getBoundingClientRect().left + parseFloat(getComputedStyle(input).paddingInlineStart),
+                replyBoxLeft: bubble.left,
+                replyBoxRight: Math.round(bubble.right),
+                replyTextLeft: msg.querySelector('.text-body').getBoundingClientRect().left,
+                bodyWidth: msg.querySelector('.text-body').getBoundingClientRect().width,
+                buttonsInside,
+                thoughtFontStyle,
+                quoteFontStyle,
+                codeCollapsed,
+                hasLineCount,
+                hasTableCsv,
+                hasPromptBadge
+            };
+        });
+
+        assert.equal(metrics.avatarCount, 0, '对话消息区不应渲染用户或大模型头像');
+        assert.equal(metrics.userTimeAfterActions, true, '用户消息时间应显示在操作按钮最右侧');
+        assert.deepEqual(metrics.pendingOrder, ['copy', 'edit', 'fork', 'delete', 'time'], '补绑消息 ID 后用户操作栏仍应保持按钮在前、时间在最右侧');
+        assert.ok(metrics.msgWidth <= 885, `标准阅读轨道不应超宽: ${metrics.msgWidth}`);
+        assert.ok(metrics.bodyWidth >= 820 && metrics.bodyWidth <= 860, `去掉头像后正文宽度应铺满标准阅读范围: ${metrics.bodyWidth}`);
+        assert.equal(metrics.composerLeft, metrics.replyBoxLeft);
+        assert.equal(metrics.composerRight, metrics.replyBoxRight, '输入框右边缘应与回复卡片右边缘对齐');
+        assert.equal(metrics.composerWidth, emptyCheck.composerWidth, '发送消息前后输入框宽度应完全一致');
+        assert.equal(metrics.composerBottom, emptyCheck.composerBottom, '发送消息前后输入框底部位置应完全一致');
+        assert.equal(metrics.inputTextLeft, metrics.replyTextLeft);
+        if (process.env.CHAT_UX_SHOT_DIR) {
+            fs.mkdirSync(process.env.CHAT_UX_SHOT_DIR, { recursive: true });
+            await page.screenshot({ path: path.join(process.env.CHAT_UX_SHOT_DIR, 'chat-no-avatars.png') });
+        }
+        assert.equal(metrics.buttonsInside, true);
+        assert.equal(metrics.thoughtFontStyle, 'normal');
+        assert.equal(metrics.quoteFontStyle, 'normal');
+        assert.equal(metrics.codeCollapsed, true);
+        assert.equal(metrics.hasLineCount, true);
+        assert.equal(metrics.hasTableCsv, true);
+        assert.equal(metrics.hasPromptBadge, true);
+
+        const toolbarParity = await page.evaluate(() => {
+            const codeHeights = Array.from(document.querySelectorAll('.code-toolbar-actions > button')).map(b => Math.round(b.getBoundingClientRect().height));
+            const tableHeights = Array.from(document.querySelectorAll('.table-toolbar > button')).map(b => Math.round(b.getBoundingClientRect().height));
+            return { codeHeights, tableHeights };
+        });
+        assert.ok(toolbarParity.codeHeights.length >= 2 && Math.max(...toolbarParity.codeHeights) - Math.min(...toolbarParity.codeHeights) <= 1,
+            `代码块工具栏按钮应等高，实际：${JSON.stringify(toolbarParity.codeHeights)}`);
+        assert.ok(toolbarParity.tableHeights.length >= 2 && Math.max(...toolbarParity.tableHeights) - Math.min(...toolbarParity.tableHeights) <= 1,
+            `表格工具栏按钮应等高，实际：${JSON.stringify(toolbarParity.tableHeights)}`);
+
+        const fallbackTpsText = await page.evaluate(() => {
+            const el = window.appendMessage('assistant', '历史消息速率自动推导校验', 12, {
+                modelName: 'gpt-6-sol', costTime: 459, tokenCount: 116, tps: 0
+            });
+            return el.querySelector('.message-stats')?.textContent || '';
+        });
+        assert.match(fallbackTpsText, /0\.3 t\/s/, `历史消息 tps 为 0 但有耗时和 token 时应自动补算显示速率，实际：${fallbackTpsText}`);
+
+        const codeToggle = page.locator('[data-code-ux="collapse"]').first();
+        await codeToggle.click();
+        assert.equal(await page.locator('.code-block').first().evaluate(block => block.classList.contains('is-collapsed')), false);
+        await codeToggle.click();
+        await page.locator('[data-table-ux="zoom"]').click();
+        const tableDialog = page.getByRole('dialog', { name: '放大查看表格' });
+        assert.match(await tableDialog.locator('table').textContent(), /收入/);
+        await tableDialog.getByRole('button', { name: '关闭' }).click();
+
+        // 3. 切换宽屏模式后阅读宽度显著扩大
+        await page.locator('#chat-layout-width-btn').click();
+        const wideWidth = await page.evaluate(() => document.querySelector('.message.assistant').getBoundingClientRect().width);
+        assert.ok(wideWidth > 950, `宽屏模式应拓宽阅读区域: ${wideWidth}`);
+
+        for (const width of [1440, 1024, 390, 320]) {
+            await page.setViewportSize({ width, height: 900 });
+            const layout = await page.evaluate(() => {
+                const input = document.getElementById('user-input');
+                const reply = document.querySelector('.message.assistant .text-body');
+                const history = document.getElementById('message-container');
+                const composer = document.querySelector('.input-wrapper');
+                return {
+                    textDelta: reply.getBoundingClientRect().left - input.getBoundingClientRect().left - parseFloat(getComputedStyle(input).paddingInlineStart),
+                    historyOverflow: history.scrollWidth - history.clientWidth,
+                    composerOverflow: composer.scrollWidth - composer.clientWidth
+                };
+            });
+            assert.ok(Math.abs(layout.textDelta) <= 1, `视口 ${width}px 左对齐偏差 ${layout.textDelta}px`);
+            assert.equal(layout.historyOverflow, 0);
+            assert.equal(layout.composerOverflow, 0);
+        }
+    } finally {
+        await page.close();
+    }
+});
+
+test('对话图表可单独放大，保留原图并在关闭时释放实例', async () => {
+    const page = await createChatHarness(1440, 'dark');
+    try {
+        const spec = { type: 'pivot_chart', chartType: 'bar', title: '月度支出', labels: ['一月', '二月'], series: [{ name: '支出', data: [100, 110] }] };
+        await page.evaluate(spec => window.appendMessage('assistant', ['```pivot-echart', JSON.stringify(spec), '```'].join('\n'), 41), spec);
+        const trigger = page.getByRole('button', { name: '放大图表 月度支出' });
+        const dialog = page.getByRole('dialog', { name: '放大图表 月度支出' });
+        await trigger.click();
+        assert.equal(await dialog.locator('.pivot-echart-block > canvas').isVisible(), true);
+        assert.equal(
+            await dialog.getByRole('button', { name: '关闭' }).evaluate(btn => btn.classList.contains('btn-danger-outline')),
+            true,
+            '图表放大预览关闭按钮应带红色描边红字语义类 btn-danger-outline'
+        );
+        const fallback = await dialog.locator('.pivot-echart-block > canvas').boundingBox();
+        assert.ok(fallback.width > 800);
+        await page.keyboard.press('Escape');
+        await dialog.waitFor({ state: 'detached' });
+        assert.equal(await trigger.evaluate(button => button === document.activeElement), true);
+
+        await page.addScriptTag({ path: path.resolve(__dirname, '../client/common/vendor/echarts.min.js') });
+        await trigger.click();
+        await dialog.locator('.pivot-echart-canvas canvas').first().waitFor();
+        await page.setViewportSize({ width: 390, height: 844 });
+        await page.waitForFunction(() => {
+            const mount = document.querySelector('.chat-chart-viewer .pivot-echart-canvas');
+            return mount && Math.abs(window.echarts.getInstanceByDom(mount).getWidth() - mount.clientWidth) < 2;
+        });
+        const liveChart = await dialog.evaluate(element => {
+            const slot = element.querySelector('.pivot-echart-canvas');
+            const chart = window.echarts.getInstanceByDom(slot);
+            const options = chart.getOption();
+            const bounds = element.getBoundingClientRect();
+            return {
+                title: options.title[0].text, animation: options.animation,
+                dialogWidth: bounds.width, height: bounds.height, center: bounds.left + bounds.width / 2,
+                overflow: slot.scrollWidth - slot.clientWidth
+            };
+        });
+        assert.equal(liveChart.title, '月度支出');
+        assert.equal(liveChart.animation, false);
+        assert.ok(liveChart.dialogWidth < 390);
+        assert.ok(liveChart.height < 720);
+        assert.ok(Math.abs(liveChart.center - 195) < 2);
+        assert.equal(liveChart.overflow, 0);
+        const chartMount = await dialog.locator('.pivot-echart-canvas').elementHandle();
+        await page.evaluate(() => document.dispatchEvent(new window.CustomEvent('pivot:chat-session-changing')));
+        await dialog.waitFor({ state: 'detached' });
+        assert.equal(await chartMount.evaluate(node => Boolean(window.echarts.getInstanceByDom(node))), false);
+        assert.equal(await trigger.isVisible(), true);
+    } finally {
+        await page.close();
+    }
+});
+
+test('P1 交互：过程时间轴、引用右侧非模态抽屉、划词引用消费与上下文详情浮层', async () => {
+    const page = await createChatHarness(1440, 'dark');
+    try {
+        await page.evaluate(() => {
+            window.Pivot.legacy.apiFetch = async (url) => {
+                if (String(url).includes('/knowledge/citations/cit_1')) {
+                    return {
+                        ok: true,
+                        json: async () => ({
+                            citation: {
+                                document: { title: '2026 年度经营分析手册.pdf', versionId: 9 },
+                                locator: { headingPath: '第三章 预算与成本', page: 12 },
+                                quotedText: '预算执行偏差应控制在 5% 以内。',
+                                sourceUrl: '/api/knowledge/documents/5/source'
+                            }
+                        })
+                    };
+                }
+                return { ok: true, json: async () => ([]) };
+            };
+
+            const contentEl = window.appendMessage('assistant', '<thought>先检索经营手册</thought>\n\n根据规定，预算偏差不得超过 5% [7]，数字标记 [1]。', 21, {
+                modelName: 'Qwen-Max', costTime: 1.5, tokenCount: 128, tps: 50
+            });
+            window.renderAssistantTraceEvent(contentEl, {
+                type: 'rag_grounding',
+                status: 'accepted',
+                accepted: true,
+                sourceCount: 1,
+                citations: [{ index: 7, key: 'cit_1' }]
+            });
+            window.Pivot.moduleApi('chat.uxInteractions').syncProcessTimelineForMessage(contentEl);
+        });
+
+        // 1. 过程时间轴与行内引用角标应自动生成
+        const hasTimeline = await page.locator('.chat-process-timeline').count();
+        assert.equal(hasTimeline, 1);
+        const inlineBadge = page.locator('.chat-inline-citation-badge').first();
+        assert.equal(await inlineBadge.count(), 1);
+        assert.equal(await inlineBadge.textContent(), '7');
+
+        // 2. 点击行内角标打开右侧非模态知识来源抽屉
+        await inlineBadge.click();
+        await page.waitForSelector('.chat-citation-quote-box');
+        const quoteText = await page.locator('.chat-citation-quote-box').textContent();
+        assert.ok(quoteText.includes('预算执行偏差应控制在 5% 以内'));
+        assert.match(await page.locator('.chat-citation-meta-card').textContent(), /文档版本 9/);
+        await page.setViewportSize({ width: 390, height: 844 });
+        const sheet = await page.locator('[data-citation-drawer]').boundingBox();
+        assert.ok(sheet.y > 300 && sheet.width <= 390);
+        await page.setViewportSize({ width: 1440, height: 900 });
+        await page.locator('.chat-result-preview-close').click();
+        assert.equal(await page.locator('[data-citation-drawer="1"]').count(), 0);
+
+        // 3. 引用追问条设置与消费
+        await page.evaluate(() => {
+            window.Pivot.moduleApi('chat.uxInteractions').setPendingQuote({
+                text: '预算执行偏差应控制在 5% 以内', href: '/chat?session=sess_ux_test&message=21'
+            });
+        });
+        assert.equal(await page.locator('#chat-quote-bar').isVisible(), true);
+        const consumed = await page.evaluate(() => window.Pivot.moduleApi('chat.uxInteractions').consumeQuotePrefix());
+        assert.ok(consumed.includes('预算执行偏差应控制在 5% 以内'));
+        assert.match(consumed, /\[引用的回复\]\(\/chat\?session=sess_ux_test&message=21\)/);
+        assert.equal(await page.locator('#chat-quote-bar').isVisible(), false);
+
+        // 4. 上下文用量详情浮层（防按钮被 .input-wrapper 发送按钮样式劫持溢出 + 关闭按钮红框红字）
+        await page.evaluate(() => {
+            window.Pivot.moduleApi('chat.uxInteractions').toggleContextPopover();
+        });
+        assert.equal(await page.locator('#chat-context-popover').isVisible(), true);
+        const ctxText = await page.locator('#chat-context-popover').textContent();
+        assert.ok(ctxText.includes('12,000') && ctxText.includes('16,000') && ctxText.includes('75%') && ctxText.includes('预览压缩范围'));
+        const ctxLayout = await page.evaluate(() => {
+            const pop = document.getElementById('chat-context-popover');
+            const closeBtn = pop.querySelector('.chat-context-popover-close');
+            const compactBtn = pop.querySelector('.chat-context-popover-compact');
+            const sendBtn = document.getElementById('send-btn');
+            const popRect = pop.getBoundingClientRect();
+            const closeRect = closeBtn.getBoundingClientRect();
+            const compactRect = compactBtn.getBoundingClientRect();
+            const sendRect = sendBtn.getBoundingClientRect();
+            return {
+                closeHasDangerOutline: closeBtn.classList.contains('btn-danger-outline'),
+                closeWidth: closeRect.width,
+                closeHeight: closeRect.height,
+                compactWidth: compactRect.width,
+                compactHeight: compactRect.height,
+                compactInsideBottom: compactRect.bottom <= popRect.bottom + 1,
+                compactInsideRight: compactRect.right <= popRect.right + 1,
+                compactTextWrapped: compactBtn.scrollHeight > compactBtn.clientHeight + 2,
+                heightDelta: Math.abs(closeRect.height - compactRect.height),
+                sendWidth: sendRect.width,
+                sendHeight: sendRect.height
+            };
+        });
+        assert.equal(ctxLayout.closeHasDangerOutline, true, '上下文弹窗关闭按钮应为红色描边红字样式');
+        assert.ok(ctxLayout.compactWidth >= 96, `立即压缩上下文按钮宽度异常过窄: ${ctxLayout.compactWidth}px`);
+        assert.ok(ctxLayout.compactHeight >= 26 && ctxLayout.compactHeight <= 34, `立即压缩上下文按钮高度异常: ${ctxLayout.compactHeight}px`);
+        assert.equal(ctxLayout.compactInsideBottom, true, '立即压缩上下文按钮不应溢出弹窗底部');
+        assert.equal(ctxLayout.compactInsideRight, true, '立即压缩上下文按钮不应溢出弹窗右侧');
+        assert.equal(ctxLayout.compactTextWrapped, false, '立即压缩上下文按钮文案不应折行溢出');
+        assert.ok(ctxLayout.heightDelta <= 1, `关闭与压缩按钮高度应一致，偏差 ${ctxLayout.heightDelta}px`);
+        assert.ok(Math.abs(ctxLayout.sendWidth - 34) <= 1 && Math.abs(ctxLayout.sendHeight - 34) <= 1, '发送按钮应保持 34x34 圆形尺寸');
+    } finally {
+        await page.close();
+    }
+});
+
+test('手动压缩先预览，旧会话的任务完成后不刷新当前会话', async () => {
+    const page = await createChatHarness();
+    try {
+        await page.evaluate(() => {
+            const legacy = window.Pivot.legacy;
+            const json = data => ({ ok: true, json: async () => data });
+            legacy._compactPosts = 0;
+            legacy._compactRefreshes = [];
+            legacy.refreshCurrentContextUsage = async session => { legacy._compactRefreshes.push(session); };
+            legacy.showConfirm = async (_title, message) => {
+                legacy._compactPreview = message;
+                return legacy._allowCompaction === true;
+            };
+            legacy.apiFetch = async (url, options) => {
+                if (options?.method === 'POST') {
+                    legacy._compactPosts += 1;
+                    legacy._compactRequest = JSON.parse(options.body);
+                    return json({ job: { id: 'job-test', status: 'running' } });
+                }
+                if (url.includes('jobId=')) {
+                    return await new Promise(resolve => {
+                        legacy._finishCompaction = () => resolve(json({ job: { id: 'job-test', status: 'completed', message: '已释放 900 Token' } }));
+                    });
+                }
+                return json({ modelId: 1, preview: { selectionId: 'a'.repeat(64), turnCount: 2, messageCount: 4, retainedTurns: 3, estimatedFreedTokens: 900 } });
+            };
+        });
+        await page.evaluate(() => window.Pivot.moduleApi('chat.contextCompaction').run());
+        assert.match(await page.evaluate(() => window.Pivot.legacy._compactPreview), /2 个较早的可压缩轮次.*900/s);
+        assert.equal(await page.evaluate(() => window.Pivot.legacy._compactPosts), 0);
+        await page.evaluate(() => {
+            window.Pivot.legacy._allowCompaction = true;
+            window.Pivot.legacy._compactionDone = window.Pivot.moduleApi('chat.contextCompaction').run();
+        });
+        await page.waitForFunction(() => Boolean(window.Pivot.legacy._finishCompaction));
+        const result = await page.evaluate(async () => {
+            const legacy = window.Pivot.legacy;
+            legacy.currentSessionId = 'another_session';
+            legacy._finishCompaction();
+            await legacy._compactionDone;
+            return { submitted: legacy._compactRequest, refreshed: legacy._compactRefreshes, toast: legacy._lastToast };
+        });
+        assert.deepEqual(result.submitted, { modelId: 1, selectionId: 'a'.repeat(64), async: true });
+        assert.deepEqual(result.refreshed, []);
+        assert.doesNotMatch(result.toast, /已释放/);
+    } finally { await page.close(); }
+});
+
+test('会话内搜索、目录历史加载、服务器版本对比、快捷模板与排队发送', async () => {
+    const page = await createChatHarness(1440, 'light');
+    try {
+        await page.evaluate(() => {
+            window.Pivot.legacy.apiFetch = async url => ({ ok: true, json: async () => String(url).endsWith('/102/versions') ? { versions: [
+                { revision: 0, modelName: 'Qwen-Max', content: '优先建立复合索引并覆盖高频查询。' },
+                { revision: 1, modelName: 'DeepSeek-V3', content: '使用部分索引与 BRIN 降低写入开销。' }
+            ] } : [] });
+            window.appendMessage('user', '第一轮问题：如何优化数据库索引？', 100);
+            window.appendMessage('assistant', '## 新版索引方案\n\n使用部分索引与 BRIN 降低写入开销。', 102, { modelName: 'DeepSeek-V3', replyRevision: 1 });
+        });
+
+        await page.getByRole('button', { name: '回答版本' }).click();
+        const dialog = page.getByRole('dialog', { name: '回答版本' });
+        await dialog.getByLabel('选择对比版本').selectOption('0');
+        assert.equal(await dialog.locator('.chat-reply-version-panel').count(), 2);
+        assert.match(await dialog.textContent(), /复合索引/);
+        assert.match(await dialog.textContent(), /DeepSeek-V3/);
+        await dialog.getByLabel('选择回答版本').selectOption('0');
+        assert.equal(await dialog.locator('.chat-reply-version-panel').count(), 1);
+        await dialog.getByRole('button', { name: '关闭' }).click();
+        assert.match(await page.locator('.message.assistant .text-body').textContent(), /BRIN/);
+
+        // 2. 会话内查找（右上角悬浮胶囊）
+        await page.locator('#chat-in-session-search-btn').click();
+        await page.locator('#chat-in-session-search-input').fill('索引');
+        assert.equal(await page.locator('#chat-in-session-search-count').textContent(), '1 / 2');
+        const searchBox = await page.locator('#chat-in-session-search').boundingBox();
+        assert.ok(searchBox.width <= 420 && searchBox.x > 600, `页内查找应悬浮在右上角胶囊位置，实际：${JSON.stringify(searchBox)}`);
+        if (process.env.CHAT_UX_SHOT_DIR) {
+            fs.mkdirSync(process.env.CHAT_UX_SHOT_DIR, { recursive: true });
+            await page.screenshot({ path: path.join(process.env.CHAT_UX_SHOT_DIR, 'chat-floating-search.png') });
+        }
+
+        // 3. 对话目录抽屉（含附件路径清洗与层级样式校验）
+        await page.evaluate(() => {
+            window.appendMessage('user', '[附件: 报告目录/7.docx](/uploads/1/c45c6aaf-8f95-4fb3-8af0-1234567890ab.docx)\n请帮我提炼这份文档的核心指标', 30);
+            window.appendMessage('user', '[附件: 8.pdf](/uploads/1/99999999-aaaa-bbbb-cccc.pdf)', 31);
+        });
+        await page.locator('#chat-in-session-search-input').fill('c45c6aaf');
+        assert.equal(await page.locator('#chat-in-session-search-count').textContent(), '0 / 0', '页内查找不应误命中隐藏的 /uploads/ 路径');
+        await page.locator('#chat-in-session-search-close').click();
+
+        await page.locator('#chat-outline-toggle-btn').click();
+        assert.equal(await page.locator('#chat-outline-drawer').isVisible(), true);
+        const drawer = await page.locator('#chat-outline-drawer').boundingBox();
+        const composer = await page.locator('.input-wrapper').boundingBox();
+        assert.ok(composer.x + composer.width <= drawer.x + 1);
+        const outlineText = await page.locator('#chat-outline-list').textContent();
+        assert.ok(outlineText.includes('如何优化数据库索引'));
+        assert.ok(outlineText.includes('7.docx'), '目录应展示纯文件名 7.docx');
+        assert.ok(outlineText.includes('8.pdf'), '纯附件轮次目录应展示纯文件名 8.pdf');
+        assert.ok(!outlineText.includes('/uploads/'), `目录中不应出现 /uploads/ 路径：${outlineText}`);
+        assert.ok(!outlineText.includes('c45c6aaf'), `目录中不应出现附件 UUID：${outlineText}`);
+        assert.ok(!outlineText.includes('报告目录/'), `目录中不应出现文件夹相对路径前缀：${outlineText}`);
+        assert.equal(await page.locator('#chat-outline-count').textContent(), '3 轮');
+        if (process.env.CHAT_UX_SHOT_DIR) {
+            fs.mkdirSync(process.env.CHAT_UX_SHOT_DIR, { recursive: true });
+            await page.screenshot({ path: path.join(process.env.CHAT_UX_SHOT_DIR, 'chat-outline-refined.png') });
+        }
+        await page.getByRole('button', { name: '新版索引方案', exact: true }).click();
+        assert.match(await page.locator('h2.message-search-highlight').textContent(), /新版索引方案/);
+        await page.evaluate(() => {
+            let hasOlder = true;
+            window.Pivot.exposeModule('chat.messageVirtualizer', {
+                hasOlder: () => hasOlder,
+                async loadOlderMessages() {
+                    const earlier = window.appendMessage('user', '较早的问题', 20);
+                    document.getElementById('message-container').prepend(earlier.closest('.message'));
+                    hasOlder = false;
+                }
+            });
+            document.dispatchEvent(new window.CustomEvent('pivot:chat-history-loaded'));
+        });
+        await page.getByRole('button', { name: '加载更早轮次' }).click();
+        assert.match(await page.locator('#chat-outline-list').textContent(), /较早的问题/);
+
+        // 4. / 斜杠快捷模板
+        await page.locator('#user-input').fill('/总结');
+        await page.waitForSelector('#chat-slash-menu:not([hidden]) .chat-slash-item');
+        await page.locator('#user-input').press('Enter');
+        assert.ok((await page.locator('#user-input').inputValue()).includes('核心结论'));
+
+        // 5. 生成中排队发送：busy=true 时按 Enter 进队列，busy=false 自动续发
+        await page.evaluate(() => {
+            window.Pivot.legacy._mockBusy = true;
+            window.Pivot.legacy._sentCalls = [];
+        });
+        await page.locator('#user-input').fill('下一条排队追问');
+        await page.locator('#user-input').press('Enter');
+        assert.equal(await page.locator('#chat-send-queue-bar').isVisible(), true);
+        assert.equal(await page.locator('#user-input').inputValue(), '');
+
+        await page.evaluate(() => {
+            window.Pivot.legacy._mockBusy = false;
+            document.dispatchEvent(new window.CustomEvent('pivot:chat-generation-state', {
+                detail: { busy: false, sessionId: 'sess_ux_test' }
+            }));
+        });
+        await page.waitForFunction(() => (window.Pivot.legacy._sentCalls || []).length === 1);
+        const sent = await page.evaluate(() => window.Pivot.legacy._sentCalls[0]);
+        assert.equal(sent.input, '下一条排队追问');
+    } finally {
+        await page.close();
+    }
+});
+
+test('流式生成期间用户向上滚动不被拉回底部，点击回到最新后恢复自动跟随', async () => {
+    const page = await createChatHarness(1440, 'light');
+    try {
+        await page.evaluate(() => {
+            for (let i = 1; i <= 8; i += 1) {
+                window.appendMessage('user', `第 ${i} 轮提问：请详细展开说明。`, 100 + i * 2);
+                window.appendMessage('assistant', `第 ${i} 轮回答：\n\n` + Array.from({ length: 6 }, (_, j) => `- 要点 ${i}.${j + 1}：用于撑开滚动高度以验证流式期间向上翻阅体验。`).join('\n'), 101 + i * 2);
+            }
+            window.Pivot.legacy._mockBusy = true;
+            window.Pivot.legacy.scrollMessagesToBottom({ duration: 0 });
+        });
+
+        const streamingBox = await page.evaluate(() => {
+            const container = document.getElementById('message-container');
+            const bodies = container.querySelectorAll('.message.assistant .text-body');
+            const latestBody = bodies[bodies.length - 1];
+            const statsEl = latestBody.closest('.message-content').querySelector('.message-stats') || document.createElement('div');
+            const initialBottom = container.scrollTop;
+
+            // 先模拟正常底部跟随
+            const wasNearBefore = window.isMessageContainerNearBottom();
+            window.renderStreamingAssistantContent(latestBody, statsEl, latestBody.textContent + '\n\n新增底部流式段落 1\n\n新增底部流式段落 2', 120, Date.now() - 1000);
+            window.keepMessageContainerPinnedToBottom(wasNearBefore);
+            window.Pivot.moduleApi('chat.scroll').followBottomIfPinned(48);
+            const followedTop = container.scrollTop;
+
+            // 模拟用户滚轮轻轻向上滚 90px（低于旧 120px/160px 阈值）
+            container.dispatchEvent(new window.WheelEvent('wheel', { deltaY: -100, bubbles: true }));
+            const targetUpTop = Math.max(0, container.scrollTop - 90);
+            container.scrollTop = targetUpTop;
+            container.dispatchEvent(new window.Event('scroll'));
+
+            // 再连续模拟 6 次流式输出分片与渲染
+            for (let step = 3; step <= 8; step += 1) {
+                const near = window.isMessageContainerNearBottom();
+                window.renderStreamingAssistantContent(latestBody, statsEl, latestBody.textContent + `\n\n持续流式追加段落 ${step}：验证向上查看历史内容时不会被强制拉回底部。`, 120 + step * 20, Date.now() - 1000);
+                window.keepMessageContainerPinnedToBottom(near);
+                window.Pivot.moduleApi('chat.scroll').followBottomIfPinned(48);
+            }
+
+            window.Pivot.moduleApi('chat.uxLayout').syncScrollBottomButton();
+            const btn = document.getElementById('chat-scroll-bottom-btn');
+            return {
+                initialBottom,
+                followedTop,
+                targetUpTop,
+                afterStreamingTop: container.scrollTop,
+                scrollHeight: container.scrollHeight,
+                clientHeight: container.clientHeight,
+                paused: window.Pivot.moduleApi('chat.scroll').isAutoFollowPaused(),
+                btnVisible: !btn.hidden,
+                btnLabel: document.getElementById('chat-scroll-bottom-label')?.textContent.trim()
+            };
+        });
+
+        assert.ok(streamingBox.followedTop >= streamingBox.initialBottom, '未手动上滚时流式输出应继续自动跟随底部');
+        assert.equal(streamingBox.paused, true, '向上滚动后应立即暂停自动跟随');
+        assert.ok(Math.abs(streamingBox.afterStreamingTop - streamingBox.targetUpTop) <= 2,
+            `流式持续输出期间不应把用户拉回底部：期望约 ${streamingBox.targetUpTop}，实际 ${streamingBox.afterStreamingTop}`);
+        assert.equal(streamingBox.btnVisible, true, '流式期间上滚后应显示悬浮回到最新按钮');
+        assert.equal(streamingBox.btnLabel, '正在生成 · 回到最新');
+
+        // 点击「回到最新」后恢复自动跟随
+        await page.locator('#chat-scroll-bottom-btn').click();
+        const resumed = await page.evaluate(() => {
+            const container = document.getElementById('message-container');
+            const bodies = container.querySelectorAll('.message.assistant .text-body');
+            const latestBody = bodies[bodies.length - 1];
+            const statsEl = latestBody.closest('.message-content').querySelector('.message-stats') || document.createElement('div');
+            const near = window.isMessageContainerNearBottom();
+            window.renderStreamingAssistantContent(latestBody, statsEl, latestBody.textContent + '\n\n恢复跟随后的最新流式段落。', 320, Date.now() - 1000);
+            window.keepMessageContainerPinnedToBottom(near);
+            window.Pivot.moduleApi('chat.scroll').followBottomIfPinned(48);
+            return {
+                paused: window.Pivot.moduleApi('chat.scroll').isAutoFollowPaused(),
+                distanceFromBottom: Math.round(container.scrollHeight - container.scrollTop - container.clientHeight)
+            };
+        });
+        assert.equal(resumed.paused, false, '点击回到最新后应恢复自动跟随');
+        assert.ok(resumed.distanceFromBottom <= 4, `恢复跟随后应贴紧底部，实际距底 ${resumed.distanceFromBottom}px`);
+    } finally {
+        await page.close();
+    }
+});

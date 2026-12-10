@@ -108,6 +108,8 @@ function getAgentRunPayload(goalOverride = '') {
         skillReference: window.Pivot.legacy.getAgentHarnessSkillReference?.() || null,
         sessionId: window.Pivot.legacy.currentSessionId || null
     };
+    try { payload.skillInputs = window.Pivot.moduleApi('agent.skillParameters')?.read?.(document.getElementById('agent-skill-parameters')); }
+    catch (error) { payload._invalid = true; showToast(error.message, 'warning'); }
     return payload;
 }
 
@@ -354,6 +356,7 @@ async function createScheduleFromAgentRun(runId, runData = null) {
         modelRouter: run.model_router,
         networkPolicy: run.network_policy,
         skillId: meta.skillName || meta.skillId,
+        skillInputs: meta.skillInputs,
         skillReference: meta.skillReleaseId && meta.skillVersion
             ? { releaseId: String(meta.skillReleaseId), version: meta.skillVersion, digest: meta.skillDigest } : null,
         workflowId: meta.workflowId || null,

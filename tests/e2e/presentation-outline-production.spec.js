@@ -24,13 +24,15 @@ test('智能制作通过统一工作台编辑八页 PPTX，重开继续最新版
     expect(created.ok(), await created.text()).toBeTruthy();
     const model = (await (await page.request.get('/api/models?limit=100')).json()).data.find(item => item.name === modelName);
     await page.goto('/chat', { waitUntil: 'domcontentloaded' });
+    await expect(page.locator('#app')).toBeVisible({ timeout: 20_000 });
     await page.waitForFunction(() => Boolean(window.Pivot?.moduleApi('workspaces.navigation')));
     await page.evaluate(() => window.Pivot.moduleApi('workspaces.navigation').openAppsWorkbench({ app: 'presentations' }));
+    await expect(page.locator('#presentations-view')).toBeVisible({ timeout: 20_000 });
     await page.getByRole('button', { name: '智能制作 PPT', exact: true }).click();
     await page.locator('#presentation-create-topic').fill('八页逐页制作验收');
     await page.locator('#presentation-create-pages').fill('8');
-    await page.getByLabel('配色明暗').selectOption('light');
-    await page.getByLabel('正文最小字号（pt）').fill('18');
+    await page.locator('#presentation-create-color-tone').selectOption('light');
+    await page.locator('#presentation-create-minimum-body-font').fill('18');
     await page.locator('#presentation-create-material').fill('第一周设备数80台\n第二周设备数96台\n第三周设备数110台');
     await page.locator('#presentation-create-model').selectOption(String(model.id));
     await page.locator('#presentation-create-submit-btn').click();

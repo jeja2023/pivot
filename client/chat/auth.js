@@ -91,7 +91,10 @@ window.Pivot.legacy.showApp = (options = {}) => {
     document.body?.classList.remove('auth-active');
     document.dispatchEvent(new window.CustomEvent('pivot:app-shown'));
     const restoreWorkspace = options.restoreWorkspace !== false;
-    if (restoreWorkspace && window.Pivot.legacy.restoreMainWorkspaceAfterLogin) {
+    const messageLink = window.Pivot.moduleApi('workspaces.navigation')?.getChatMessageLink?.();
+    if (messageLink && window.Pivot.legacy.selectSession) {
+        void window.Pivot.legacy.selectSession(messageLink.sessionId, undefined, { targetMessageId: messageLink.messageId });
+    } else if (restoreWorkspace && window.Pivot.legacy.restoreMainWorkspaceAfterLogin) {
         Promise.resolve(window.Pivot.legacy.restoreMainWorkspaceAfterLogin()).catch(err => {
             console.error('恢复主工作区失败:', err);
             window.Pivot.moduleApi('workspaces.navigation').showMainWorkspace?.('personal');
@@ -228,6 +231,7 @@ document.getElementById('auth-submit')?.addEventListener('click', async (e) => {
 });
 
 window.Pivot.legacy.logout = async () => {
+    if (await window.Pivot.moduleApi('apps.presentations')?.logout?.() === false) return;
     window.Pivot.ArtifactViewer?.close?.();
     window.Pivot.moduleApi('chat.realtimeVoice')?.stopRealtimeVoice?.();
     window.Pivot.moduleApi('chat.memoryActions')?.stopChatVoiceInput?.();

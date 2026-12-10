@@ -53,8 +53,8 @@
     },
     {
       "file": "server/repositories/presentation-analysis-reports.js",
-      "count": 2,
-      "rationale": "只按参数化图表ID与所有者读取个人分析快照；业务层另行复核当前数据集、字段权限、来源版本和摘要。创建使用包含用户、图表和请求标识的摘要锁，非阻塞尝试失败即释放连接，避免重试占满连接池；回调复用现有文稿创建服务，没有动态SQL或外部写入。",
+      "count": 1,
+      "rationale": "只按图表和所有者读取分析快照，后续复核来源权限。创建改用文稿的唯一键和事务写入。",
       "verification": "tests/presentation-analysis-report.test.js：隔离PostgreSQL验证快照至可编辑PPT及真实PPTX导出、同请求并发复用、跨账号拒绝、来源变化后正文和下载拒绝；analysis-presentation.spec.js验证真实浏览器创建、刷新和下载。"
     },
     {
@@ -102,8 +102,8 @@
     },
     {
       "file": "server/repositories/presentation-master-tasks.js",
-      "count": 22,
-      "rationale": "活动任务、审批和交付绑定账号与固定工具名称。快照在带租约的任务行锁内更新。文稿库仅返回已登记且当前授权的 PPTX，收藏、标签和归档按账号、租户、工具及任务状态限制，更新仅合并对应的资料字段。参数均绑定。",
+      "count": 23,
+      "rationale": "制作查询及执行租约额外校验租户。在线执行使用轻量租约查询，授权材料、制作产物和清理状态复核继续生效。",
       "verification": "tests/presentation-master-postgres.test.js 覆盖任务租约与交付权限。tests/e2e/presentation-outline-production.spec.js 检查文稿库打开及资料更新。"
     },
     {
@@ -113,9 +113,21 @@
       "verification": "tests/e2e/presentation-service-fallback.spec.js 覆盖确认大纲、幂等结果、更新页面后恢复同一版本和跨账号访问。"
     },
     {
+      "file": "server/repositories/presentation-library.js",
+      "count": 1,
+      "rationale": "按共同排序键合并标准文稿、共享原稿及已经过来源和交付授权检查的制作草稿，再从数据库读取当前页与总数。文稿和原稿候选复用原有参数化用户、租户和筛选查询，分页与草稿标识也通过参数绑定。",
+      "verification": "presentation-workbench-integration.test.js 覆盖 101 条文稿、末页和空筛选；presentation-master-postgres.test.js 覆盖有权访问的制作稿进入统一文稿库。"
+    },
+    {
+      "file": "server/repositories/presentation-outline-jobs.js",
+      "count": 6,
+      "rationale": "大纲后台任务复用 tool_tasks。按固定任务类型、所属用户和租户定位。接纳用事务锁，执行及进度写入检查活跃租约与到期时间，定期分批清理过期任务。任务内容、标识和检查点均绑定为参数。",
+      "verification": "presentation-standard-ai-http.test.js 覆盖任务接纳、重复提交、查询、停止与迟到结果；presentation-service-fallback.spec.js 验证真实工作台刷新后恢复大纲。"
+    },
+    {
       "file": "server/repositories/presentation-quality-tasks.js",
-      "count": 5,
-      "rationale": "PPT整稿检查复用tool_tasks。所有记录按当前user_id与固定tool_name过滤，查询最新任务还绑定presentationId；父任务状态按所属用户读取；进度只更新本人且仍为working的记录。参数全部绑定，不拼接输入；文稿可见性、编辑权限和内容摘要由服务层再次检查。",
+      "count": 9,
+      "rationale": "整稿复核在事务锁中去重并限制活动任务数量。更新进度需要任务所有者、任务类型与有效租约，保持检查已绑定的源稿摘要。",
       "verification": "presentation-quality-tasks-postgres.test.js验证真实PostgreSQL进度持久化、最近任务、跨账号拒绝和原稿变化；presentation-design-workflow.test.js验证取消、父任务停止、旧内容失效及优化仅生成建议；真实浏览器验证确认应用、停止与刷新后恢复查询。"
     },
     {
@@ -132,10 +144,24 @@
     },
     {
       "file": "server/repositories/sessions.js",
-      "count": 31,
+      "count": 32,
       "rationale": "在会话仓储边界内新增参数化查询：消息来源元数据单会话与批量 ANY($1) 只读查询（消除侧边栏 N+1）、搜索定位 aroundMessageId 补拉及更早页判断、分叉会话克隆附件权限与新令牌（?::jsonb）、按归属更新单条助手消息统计、编辑重发事务级软删截断（从 routes/sessions.js 下沉 2 条并扩展 cascadeAfter），均绑定 userId/sessionId 参数且不在路由层新增 SQL。",
-      "verification": "新增定点重答来源和有限列上下文查询，继续按用户、会话、删除状态和消息截点过滤。tests/chat-pipeline-optimization.test.js 与 chat-deep-hardening 验证重答与附件隔离。",
-      "reviewedAt": "2026-12-08"
+      "verification": "新增定点重答来源和有限列上下文查询，继续按用户、会话、删除状态和消息截点过滤。tests/chat-pipeline-optimization.test.js 与 chat-deep-hardening 验证重答与附件隔离；tests/chat-reply-versions-http.test.js 覆盖超过四百条记录的历史定位。",
+      "reviewedAt": "2026-12-09"
+    },
+    {
+      "file": "server/repositories/chat-context-compaction.js",
+      "count": 5,
+      "rationale": "按账号和会话读取压缩候选。提交时锁定会话并核对消息内容版本与当前摘要集合，摘要和原文归档使用同一事务。所有动态值由参数绑定。",
+      "verification": "tests/chat-context-compaction.test.js 覆盖分批、旧摘要合并、写入失败回滚和竞态。",
+      "reviewedAt": "2026-12-10"
+    },
+    {
+      "file": "server/repositories/chat-reply-versions.js",
+      "count": 10,
+      "rationale": "使用参数绑定查询会话归属、重答目标和原用户消息。在会话、回合与回复行锁内检查请求租约和旧版本号，原子保存历史并更新当前回复。历史版本通过当前会话归属和知识依据复核后读取。",
+      "verification": "tests/chat-reply-versions-http.test.js 覆盖成功写入、失败保留、幂等重放、跨账号拒绝和历史定位。",
+      "reviewedAt": "2026-12-09"
     },
     {
       "file": "server/repositories/knowledge-run-evidence.js",
@@ -523,8 +549,8 @@
     },
     {
       "file": "server/services/presentations/presentation-service.js",
-      "count": 17,
-      "rationale": "自动保存与里程碑版本继续按文稿版本及授权隔离。生成草稿在租户和文稿标识的事务锁下去重，初次文稿、产物、版本及生成进度在同一事务登记。补齐按原内容摘要进行条件写入，文稿版本与大纲进度同步提交。所有查询使用绑定参数。",
+      "count": 16,
+      "rationale": "保存按协作权限、里程碑版本和内容摘要核对，保护已批准页面。文稿创建、历史快照与产物在同一事务登记。",
       "verification": "tests/presentation-storyline-postgres.test.js 验证并发草稿冲突，tests/e2e/presentation-recovery.spec.js 验证逐批落库、跨账号拒绝、补齐和已有编辑保留。"
     },
     {
@@ -853,8 +879,8 @@
     },
     {
       "file": "server/services/presentations/native/collab-remote.js",
-      "count": 25,
-      "rationale": "原生 PPTX 协作者管理、评论批注、在线状态与远程投屏会话全部使用参数化 SQL；接口入口先经 documents.get 校验租户与访问权限，按角色校验 owner/admin（协作者授权与移除）、editor（评论解决与发起远程投屏）、commenter（发表评论），远程公开展示接口按 SHA-256 token_hash、active 状态与过期时间校验并受控读取 CAS 预览图。",
+      "count": 22,
+      "rationale": "保留原稿租户与文稿权限校验。撤权关闭投屏，对状态、图片和翻页复核会话创建者资格。",
       "verification": "tests/presentation-native-page-revision.test.js 覆盖协作者角色校验与 publicDocument 权限字段；tests/presentation-master-browser.test.js 验证原生评论面板加载、头部对齐与演示者模式交互。"
     },
     {
@@ -937,11 +963,61 @@
       "reviewedAt": "2026-11-20"
     },
     {
+      "file": "server/repositories/transcription-jobs.js",
+      "count": 29,
+      "rationale": "转写接纳限额和上传请求去重绑定所有者。后台提交使用租约、状态和有效账号作写入条件，复核与导出读取先限定任务所有者。",
+      "verification": "tests/transcription-workbench.test.js 使用隔离 PostgreSQL、真实 FFmpeg 与请求接口验证。",
+      "reviewedAt": "2026-12-09"
+    },
+    {
+      "file": "server/repositories/transcription-terms.js",
+      "count": 12,
+      "rationale": "修订和词条同一事务提交并校验预期版本，个人词条按账号与语言隔离，共享词条经系统管理员审核后按项目名称匹配。",
+      "verification": "tests/transcription-workbench.test.js 验证修订冲突、审核权限与后续任务词表作用域。",
+      "reviewedAt": "2026-12-09"
+    },
+    {
       "file": "server/services/agent-runtime/index.js",
       "count": 9,
       "rationale": "仅按同运行、同账号及已绑定事务查已提交回执，有限批量补齐等待提交的运行。",
       "verification": "tests/agent-execution-remediation.test.js 使用隔离 PostgreSQL 验证事务并发、暂停或断连恢复。",
       "reviewedAt": "2026-11-20"
+    },
+    {
+      "file": "server/repositories/presentation-collaboration-directory.js",
+      "count": 4,
+      "rationale": "协作候选与目标共用所有者权限、当前组织活跃成员及数量边界。组织条件与筛选参数绑定。",
+      "verification": "tests/presentation-hardening.test.js 与 PPT 隔离 PostgreSQL 专项回归。"
+    },
+    {
+      "file": "server/repositories/presentation-document-lifecycle.js",
+      "count": 4,
+      "rationale": "仅按当前租户和文稿所有者软删。在同一事务回收会话、在线记录并归档无其他文稿引用的独立产物。",
+      "verification": "tests/presentation-hardening.test.js 与 PPT 隔离 PostgreSQL 专项回归。"
+    },
+    {
+      "file": "server/repositories/presentation-master-workspace-cleanup.js",
+      "count": 3,
+      "rationale": "在过期且未占用的制作任务行锁内清理，仅按持久任务账号及标识定位本地目录。",
+      "verification": "tests/presentation-hardening.test.js 与 PPT 隔离 PostgreSQL 专项回归。"
+    },
+    {
+      "file": "server/services/presentations/presentation-asset-service.js",
+      "count": 10,
+      "rationale": "素材只按授权租户和账号定位。导入登记与 CAS 引用计数在同一事务维护，同一对象不会重复加计数。",
+      "verification": "tests/presentation-hardening.test.js 与 PPT 隔离 PostgreSQL 专项回归。"
+    },
+    {
+      "file": "server/services/presentations/presentation-export-service.js",
+      "count": 5,
+      "rationale": "导出按授权租户、产物及摘要登记。回执和引用在同一事务写入，并发复用成功产物。",
+      "verification": "tests/presentation-hardening.test.js 与 PPT 隔离 PostgreSQL 专项回归。"
+    },
+    {
+      "file": "server/services/presentations/presentation-template-service.js",
+      "count": 21,
+      "rationale": "模板源文件按当前租户和专用对象类型复核。模板、版本记录和 CAS 引用一起提交，重新解析须匹配原模板版本。",
+      "verification": "tests/presentation-workbench-integration.test.js 与 PPT 模板导入专项回归。"
     }
   ]
 }

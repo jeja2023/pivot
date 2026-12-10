@@ -5,6 +5,7 @@ const test = require('node:test');
 const skipWithoutDatabase = { skip: !process.env.DATABASE_URL };
 const {
     createPresentation,
+    addPresentationCollaborator,
     createPresentationExport,
     createPresentationTemplateImportJob,
     getPresentationTemplateImportJob,
@@ -12,11 +13,13 @@ const {
     cancelPresentationTemplateImportJob,
     deletePresentation,
     getPresentation,
+    listPresentations,
     listPresentationExports,
     listPresentationVersions,
     reviewPresentationSlide,
     savePresentationContent
 } = require('../server/services/presentations/presentation-service');
+const { readBuffer } = require('../server/services/agent-artifact-cas');
 
 function pool() {
     return require('../server/db/pg-connection').getPgPool();
@@ -70,10 +73,86 @@ test('真实导出路由使用当前内容摘要确认敏感内容，同版本�
         const stale = await send(approval);
         assert.equal(stale.status, 409);
         assert.equal((await stale.json()).code, 'PRESENTATION_SENSITIVE_EXPORT_VERSION_CHANGED');
+        const ordinary = await send({ baseVersion: sensitive.version, baseDigest: sensitive.contentDigest });
+        assert.equal(ordinary.status, 409);
+        assert.equal((await ordinary.json()).code, 'PRESENTATION_EXPORT_VERSION_CHANGED');
     } finally {
         await new Promise(resolve => { server.close(resolve); server.closeAllConnections(); });
         await deletePresentation(user, initial.id);
     }
+});
+
+test('同一里程碑上的两个编辑者自动保存时保留先提交的正文，冲突后可基于最新草稿合并', skipWithoutDatabase, async () => {
+    const { tenantId, user: owner } = await createTenantScopedUser();
+    const username = 'ppt_editor_' + crypto.randomBytes(6).toString('hex');
+    const member = await pool().query(
+        "INSERT INTO users (username, password_hash, nickname, unit, role, status) VALUES ($1, 'hash', $1, 'QA', 'user', 'active') RETURNING id",
+        [username]
+    );
+    const editor = { id: Number(member.rows[0].id), username, role: 'user', tenant_id: tenantId };
+    const original = await createPresentation(owner, { title: '共同编辑', templateId: 'executive-clean' });
+    await addPresentationCollaborator(owner, original.id, { username, role: 'editor' });
+    const shared = await getPresentation(editor, original.id);
+    assert.equal(shared.collaboratorRole, 'editor');
+    const ownerContent = JSON.parse(JSON.stringify(original.content)), editorContent = JSON.parse(JSON.stringify(shared.content));
+    ownerContent.slides[0].elements.find(element => element.type === 'text').content.text = '所有者编辑的正文';
+    editorContent.slides[0].speakerNotes = '编辑者补充的讲稿';
+    const baseline = { baseVersion: original.version, baseDigest: original.contentDigest, autoSave: true };
+    const first = await savePresentationContent(owner, original.id, { ...baseline, content: ownerContent });
+    assert.equal(first.version, original.version);
+    assert.notEqual(first.contentDigest, original.contentDigest);
+    await assert.rejects(savePresentationContent(editor, original.id, { ...baseline, content: editorContent }),
+        { status: 409, code: 'PRESENTATION_VERSION_CONFLICT' });
+    const latest = await getPresentation(editor, original.id);
+    latest.content.slides[0].speakerNotes = editorContent.slides[0].speakerNotes;
+    const merged = await savePresentationContent(editor, original.id, { ...baseline, baseDigest: latest.contentDigest, content: latest.content });
+    assert.equal(merged.content.slides[0].speakerNotes, '编辑者补充的讲稿');
+    assert.equal(merged.isOwner, false);
+    assert.equal(merged.collaboratorRole, 'editor');
+    assert.equal(merged.content.slides[0].elements.find(element => element.type === 'text').content.text, '所有者编辑的正文');
+    assert.equal((await listPresentationVersions(owner, original.id)).length, 1);
+});
+
+test('统一文稿库后端分页显示超过 100 条的记录并将超范围请求定位到末页', skipWithoutDatabase, async () => {
+    const { user } = await createTenantScopedUser();
+    const title = '分页验收样本';
+    const oldest = await createPresentation(user, { title: title + ' 001', templateId: 'executive-clean' });
+    for (let index = 2; index <= 101; index++) {
+        await createPresentation(user, { title: title + ' ' + index, templateId: 'executive-clean' });
+    }
+    const options = { limit: 100, search: title, includeMasterDrafts: true };
+    const first = await listPresentations(user, { ...options, page: 1 });
+    const last = await listPresentations(user, { ...options, page: '99' });
+    assert.equal(first.total, 101);
+    assert.equal(first.presentations.length, 100);
+    assert.equal(last.page, 2);
+    assert.deepEqual(last.presentations.map(item => item.id), [oldest.id]);
+    const empty = await listPresentations(user, { ...options, page: 3, search: '无匹配的标题' });
+    assert.deepEqual(empty, { page: 1, total: 0, limit: 100, presentations: [] });
+});
+
+test('历史里程碑仍可自动保存，单页导出按 ID 解析并拒绝删除的页面', skipWithoutDatabase, async () => {
+    const { user } = await createTenantScopedUser();
+    const original = await createPresentation(user, { title: '历史文稿恢复测试', templateId: 'executive-clean' });
+    await pool().query('UPDATE presentation_documents SET content_json=NULL WHERE client_id=$1', [original.id]);
+    const legacy = await getPresentation(user, original.id);
+    assert.equal(legacy.contentDigest, original.contentDigest);
+    const cover = legacy.content.slides[0];
+    const second = JSON.parse(JSON.stringify(cover));
+    second.id = 'second_page';
+    second.index = 0;
+    second.elements.find(element => element.type === 'text').content.text = '调整到第一页的演示内容';
+    cover.index = 1;
+    cover.elements.find(element => element.type === 'text').content.text = '按页面标识选中的封面';
+    legacy.content.slides = [second, cover];
+    const saved = await savePresentationContent(user, original.id, { baseVersion: legacy.version, baseDigest: legacy.contentDigest, content: legacy.content, autoSave: true });
+    assert.notEqual(saved.contentDigest, legacy.contentDigest);
+    const options = { baseVersion: saved.version, baseDigest: saved.contentDigest };
+    const { rendition } = await createPresentationExport(user, saved.id, 'svg', { ...options, slideIndex: 0, slideId: cover.id });
+    const { buffer } = await readBuffer({ ref: rendition.storage_ref, tenantId: rendition.tenant_id, userId: user.id, tenantScoped: true });
+    assert.match(buffer.toString('utf8'), /按页面标识选中的封面/);
+    await assert.rejects(createPresentationExport(user, saved.id, 'png', { ...options, slideId: 'removed_page' }),
+        { code: 'PRESENTATION_SLIDE_NOT_FOUND' });
 });
 
 test('PPT 文稿服务在 PostgreSQL 中保存版本、渲染受控产物并保持所有者隔离', skipWithoutDatabase, async () => {

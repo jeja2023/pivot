@@ -77,7 +77,7 @@ async function listMessages(sessionId, userId) {
 async function getMessageContextTokenState(sessionId, userId) {
     const totals = await queryOne(`
         SELECT
-            SUM(CASE WHEN COALESCE(context_archived, 0) <> 0 THEN 1 ELSE 0 END) AS archived_count,
+            SUM(CASE WHEN COALESCE(context_archived, 0) <> 0 AND COALESCE(is_summary, 0) = 0 THEN 1 ELSE 0 END) AS archived_count,
             SUM(CASE WHEN COALESCE(context_archived, 0) = 0 AND COALESCE(is_summary, 0) <> 0 THEN 1 ELSE 0 END) AS summary_count,
             SUM(CASE WHEN COALESCE(context_archived, 0) = 0 AND COALESCE(is_summary, 0) = 0 THEN 1 ELSE 0 END) AS active_count,
             SUM(CASE WHEN COALESCE(context_archived, 0) = 0 AND COALESCE(is_summary, 0) = 0
@@ -139,7 +139,7 @@ async function listMessagePage(sessionId, userId, { beforeId = null, aroundMessa
     let hasMore = rows.length > safeLimit;
     let messages = rows.slice(0, safeLimit).reverse();
 
-    // 当搜索跳转的目标消息早于最近一页时，补拉从目标消息附近到当前页之间的记录，确保前端可精确定位。
+    // 短距离跳转保留与最新页之间的记录，较早的目标使用有界窗口。
     if (hasAroundId && messages.length && Number(messages[0].id) > normalizedAroundId) {
         const aroundRows = await query(`
             SELECT m.*, COALESCE(md.name, md.model_name, '') AS model_name, md.model_name AS model_api_name
@@ -155,6 +155,14 @@ async function listMessagePage(sessionId, userId, { beforeId = null, aroundMessa
         `, [sessionId, userId, Math.max(1, normalizedAroundId - 5)]);
         if (aroundRows.length) {
             messages = aroundRows.reverse();
+            if (Number(messages[0].id) > normalizedAroundId) {
+                const target = await queryOne(`SELECT id FROM messages WHERE id = ? AND session_id = ? AND user_id = ?
+                    AND deleted_at IS NULL AND role IN ('user', 'assistant')`, [normalizedAroundId, sessionId, userId]);
+                if (target) {
+                    const window = await listMessagePage(sessionId, userId, { beforeId: normalizedAroundId + 1, limit: safeLimit });
+                    return { messages: window.messages, page: { ...window.page, hasNewer: true } };
+                }
+            }
             const olderCheck = await queryOne(`
                 SELECT 1 AS has_older
                 FROM messages

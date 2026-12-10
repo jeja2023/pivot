@@ -37,6 +37,7 @@ function validateSkillManifest(manifestValue, options = {}) {
         return { valid: false, errors: [`SKILL.yaml 解析失败：${error.message}`], manifest: {}, permissions: [], capabilities: [], tools: [], computedDigest: '' };
     }
     const errors = require('./agent-skill-resource-import').validateResourceManifest(manifest);
+    errors.push(...require('./agent-skill-contract').contractIssues(manifest));
     if (manifest.importSource !== undefined) {
         try { manifest.importSource = normalizeSkillImportProvenance(manifest.importSource); }
         catch (error) { errors.push(error.message); }
@@ -193,6 +194,8 @@ async function getAgentSkillExecutionContext(user, reference, expectedMatch = nu
             throw Object.assign(new Error('个人经验的来源已删除或撤销，当前不能复用。'), { code: 'AGENT_SKILL_SOURCE_REVOKED', status: 409 });
         }
         const context = buildSkillExecutionContext(release.manifest_yaml);
+        const manifest = parseSkillManifest(release.manifest_json || release.manifest_yaml);
+        const contract = require('./agent-skill-contract');
         const legacyUnrestricted = release.legacy_unrestricted === true || release.legacy_unrestricted === 1;
         return {
             ...context,
@@ -201,6 +204,8 @@ async function getAgentSkillExecutionContext(user, reference, expectedMatch = nu
             skillDigest: release.digest,
             skillTitle: release.title || context.skillId,
             skillInstructions: skillInstructionsFromRelease(release),
+            inputSchema: contract.parameterSchema(manifest),
+            requiredFormats: contract.requiredFormats(manifest),
             skillScope: release.rollout_scope,
             releaseId: release.id,
             skillVersionId: release.skill_version_id,
@@ -255,6 +260,7 @@ async function listAgentSkillsForUser(user, options = {}) {
             id: `skill:${sha256(`${release.skill_id || manifest.id || release.name}:${release.owner_key}`).slice(0, 56)}`,
             name: release.name, version: release.version, title: String(manifest.title || release.name),
             description: String(manifest.description || ''), publisher: String(manifest.publisher || ''), digest: release.digest,
+            inputSchema: require('./agent-skill-contract').parameterSchema(manifest),
             scope: toLegacyScope(release.rollout_scope), user_id: release.created_by, tenant_id: release.tenant_id,
             status: usableIds.has(String(release.id)) ? 'enabled' : 'disabled',
             releaseId: release.id, versionId: release.skill_version_id,
@@ -278,7 +284,8 @@ async function findBestPersonalSkill(user, goal, options = {}) {
         if (!checked.valid) return null;
         const manifest = checked.manifest;
         // 外部指引的显式调用标记只收紧自动匹配，不改变任何授权或发布状态。
-        if (manifest.importSource?.originalFields?.metadata?.activation === 'explicit') return null;
+        if (manifest.importSource?.originalFields?.metadata?.activation === 'explicit'
+            || require('./agent-skill-contract').parameterSchema(manifest)) return null;
         const haystack = [release.name, manifest.title, manifest.description, ...(Array.isArray(manifest.tags) ? manifest.tags : [])].join(' ').toLowerCase();
         const matched = terms.filter(term => haystack.includes(term));
         const bigramHits = [...new Set(chineseBigrams.filter(term => haystack.includes(term)))];

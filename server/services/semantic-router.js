@@ -316,6 +316,7 @@ function buildRouteMetadata(plan = {}) {
         } : null,
         rag: {
             ...(plan.rag?.knowledgeEvidence ? { knowledgeEvidence: plan.rag.knowledgeEvidence } : {}),
+            ...(plan.rag?.citations?.length ? { citations: plan.rag.citations.slice(0, 20) } : {}),
             action: String(plan.rag?.action || 'skip'),
             confidence: Number(plan.rag?.confidence || 0),
             reasonCode: String(plan.rag?.reasonCode || ''),

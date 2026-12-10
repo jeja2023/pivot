@@ -492,12 +492,7 @@
     }
 
     function populateSkillSelect() {
-        const select = document.getElementById('agent-skill-select');
-        if (!select) return;
-        const previous = select.value;
-        const options = ['<option value="">不指定技能</option>'].concat(state.skills.filter(skill => String(skill.status || 'enabled') === 'enabled' && skill.releaseId).map(skill => `<option value="${escapeAttr(skill.releaseId)}">${escape(skill.title || skill.name)} · v${escape(skill.version || '')}</option>`));
-        setMarkup(select, options.join(''));
-        if (previous && [...select.options].some(option => option.value === previous)) select.value = previous;
+        window.Pivot.moduleApi('agent.skillParameters')?.populateRunSelect?.(state.skills);
     }
 
     async function loadSkills() {

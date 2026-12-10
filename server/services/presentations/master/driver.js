@@ -17,7 +17,7 @@ const { requirePageSource, withFirstPageCheck, resumeFirstPageCheck, recordPageP
 const { pendingProjectValidation, requireValidatedProject, previousProjectFailure, recordProjectPreparation,
     isProjectValidation, projectPreparationGuidance, projectIssueKinds, projectIssueText, missingValidationRead, recoverProjectSpecs } = require('./project-preparation');
 const { loadTemplateSpec, installTemplate } = require('./template-application');
-const { applyReviewDecision, recordDraftPlan, reopenReview, resetCitationRepair, exportReview, verifyReceipt, pageReviewFor, pageRepairSources, reviewGuidance } = require('./review-plan');
+const { applyReviewDecision, recordDraftPlan, restoreDraftTemplateBinding, reopenReview, resetCitationRepair, exportReview, verifyReceipt, pageReviewFor, pageRepairSources, reviewGuidance } = require('./review-plan');
 const { pauseCitationReview, canUseCitationDraft, draftWithCitationPlaceholders, CITATION_REVIEW_REQUIRED } = require('./citation-repair');
 const { selectImagePage, imageCoverage } = require('./model-input');
 const { registerSupplement, getSupplement, readSupplement, supplementGuidance, prepareRevisionSources, recordRevisionRead } = require('./user-supplements');
@@ -313,6 +313,9 @@ async function drive(user, id, state, hooks, deps = {}) {
         await installTemplate(state, state.managedProject, action => execute(user, id, action, hooks));
         state.installedTemplateProject = state.managedProject;
         await hooks.checkpoint(state, { phase: 'authoring', message: '已安装并核对所选模板，正在准备最终页面清单。' });
+    }
+    if (restoreDraftTemplateBinding(state)) {
+        await hooks.checkpoint(state, { phase: 'authoring', message: '已补齐旧检查点的模板绑定，继续原制作任务。' });
     }
     prepareRevisionSources(state);
     const inspection = createInspectionProgress(state.messages, state.workflowPhaseFrom);

@@ -639,7 +639,7 @@ function getBuiltInToolDefinitions(user) {
             input_schema: asJsonSchema({}),
             admin: true
         },
-        ...getArtifactToolDefinitions(), ...require('./agent-tools-offline-office').offlineOfficeDefinitions(), ...require('./data-analysis/bi/tools').toolDefinitions()
+        ...getArtifactToolDefinitions(), ...require('./agent-tools-offline-office').offlineOfficeDefinitions(), ...require('./data-analysis/report-tools').analysisToolDefinitions()
     ].filter(tool => !tool.admin || adminOnly);
     // Docker 服务镜像只携带 Playwright 包，不携带 Chromium；在工具目录层
     // 隐藏不可用能力，避免模型规划后才触发审批再失败。
@@ -913,7 +913,7 @@ function executeAgentMerge(input = {}) {
 
 
 async function executeBuiltInTool(name, input = {}, user, context = {}) {
-    if (['analysis.modelCatalog', 'analysis.modelQuery', 'analysis.modelResult'].includes(name)) return require('./data-analysis/bi/tools').executeModelTool(name, input, user, context);
+    if (require('./data-analysis/report-tools').ANALYSIS_TOOLS.includes(name)) return require('./data-analysis/report-tools').executeAnalysisTool(name, input, user, context);
     if (['document.compare', 'viz.mindmap', 'finance.transactionSummary'].includes(name)) return await require('./agent-tools-offline-office').executeOfflineOffice(name, input, user, context);
     if (name === 'chat.read_source') return executeChatSource(input, user, context);
     assertDynamicCodeExecutionIsSandboxed(name, context);

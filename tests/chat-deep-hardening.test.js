@@ -566,7 +566,10 @@ test('浏览器验证 Mermaid 防裁切与防误触发灯箱、移动端侧栏�
                 { id: '1', name: '大窗模型', max_input_tokens: 100000 },
                 { id: '2', name: '小窗模型', max_input_tokens: 8000 }
             ];
-            window.Pivot.legacy.updateContextUsage({ activeTokens: 7600, threshold: 100000, percent: 8, status: 'ok' });
+            window.Pivot.legacy.updateContextUsage({ modelId: 1, activeTokens: 7600, totalTokens: 7600, effectiveThreshold: 100000, percent: 8, status: 'ok' });
+            window.Pivot.legacy.refreshCurrentContextUsage = async () => {
+                window.Pivot.legacy.updateContextUsage({ modelId: 2, activeTokens: 7600, totalTokens: 7600, effectiveThreshold: 8000, percent: 95, status: 'critical' });
+            };
             window.Pivot.legacy.selectDropdownModel('2', false);
             const pill = document.getElementById('context-usage-pill');
             const switchedCritical = pill.classList.contains('is-critical') && pill.dataset.tooltip.includes('95%');

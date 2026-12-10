@@ -7,11 +7,35 @@ const { isAdmin } = require('../../permissions');
 const { isVbaFilename, scanVbaSource } = require('./presentation-vba');
 
 const MAX_ASSET_BYTES = readTypedEnv('PIVOT_PRESENTATION_ASSET_MAX_BYTES');
-const IMAGE_MIME_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
-const FONT_MIME_TYPES = new Set(['font/ttf', 'font/otf', 'font/woff', 'font/woff2', 'application/font-sfnt', 'application/vnd.ms-fontobject']);
-const AUDIO_MIME_TYPES = new Set(['audio/mpeg', 'audio/wav', 'audio/x-wav', 'audio/ogg', 'audio/mp4', 'audio/aac']);
-const VIDEO_MIME_TYPES = new Set(['video/mp4', 'video/webm', 'video/quicktime']);
-const ATTACHMENT_MIME_TYPES = new Set(['application/vnd.openxmlformats-officedocument.presentationml.presentation', 'application/pdf', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'application/vnd.openxmlformats-officedocument.spreadsheetml.document', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'text/plain', 'text/markdown', 'application/vnd.ms-powerpoint.presentation.macroenabled.12', 'application/vnd.ms-powerpoint.slideshow.macroenabled.12']);
+const path = require('node:path');
+const { TextDecoder } = require('node:util');
+const unzipper = require('unzipper');
+const { transaction } = require('../../db/client');
+const { matchesUploadedMagic } = require('../../upload');
+
+const MIME_BY_TYPE = {
+    image: { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp' },
+    font: { '.ttf': 'font/ttf', '.otf': 'font/otf', '.woff': 'font/woff', '.woff2': 'font/woff2' },
+    audio: { '.mp3': 'audio/mpeg', '.wav': 'audio/wav', '.ogg': 'audio/ogg', '.aac': 'audio/aac', '.m4a': 'audio/mp4' },
+    video: { '.mp4': 'video/mp4', '.webm': 'video/webm', '.mov': 'video/quicktime' },
+    attachment: {
+        '.pptx': 'application/vnd.openxmlformats-officedocument.presentationml.presentation', '.pdf': 'application/pdf',
+        '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+        '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        '.txt': 'text/plain', '.md': 'text/markdown', '.json': 'application/json', '.bas': 'text/plain', '.vba': 'text/plain'
+    }
+};
+const imageMime = { png: 'image/png', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp' };
+const officeRoots = { '.pptx': 'ppt/presentation.xml', '.docx': 'word/document.xml', '.xlsx': 'xl/workbook.xml' };
+
+function identifyAsset(file) {
+    const extension = path.extname(String(file?.originalname || '')).toLowerCase();
+    if (!Buffer.isBuffer(file?.buffer) || !file.buffer.length) return null;
+    for (const [type, extensions] of Object.entries(MIME_BY_TYPE)) {
+        if (extensions[extension] && matchesUploadedMagic(file.buffer, extension)) return { type, extension, mimeType: extensions[extension] };
+    }
+    return null;
+}
 
 function createPresentationAssetService(deps) {
     const {
@@ -21,37 +45,39 @@ function createPresentationAssetService(deps) {
     } = deps;
 
     function inferPresentationAssetType(file) {
-        const mime = String(file?.mimetype || '').toLowerCase();
-        const name = String(file?.originalname || '').toLowerCase();
-        const buffer = Buffer.isBuffer(file?.buffer) ? file.buffer : Buffer.alloc(0);
-        const hasAscii = value => buffer.subarray(0, Buffer.byteLength(value)).toString('ascii') === value;
-        const hasFtyp = buffer.subarray(4, 8).toString('ascii') === 'ftyp';
-        const ttf = buffer.length >= 4 && buffer[0] === 0 && buffer[1] === 1 && buffer[2] === 0 && buffer[3] === 0;
-        const webm = buffer.length >= 4 && buffer[0] === 0x1A && buffer[1] === 0x45 && buffer[2] === 0xDF && buffer[3] === 0xA3;
-        if (IMAGE_MIME_TYPES.has(mime)) return 'image';
-        if (FONT_MIME_TYPES.has(mime) || (/\.(ttf|otf|woff2?)$/.test(name) && (hasAscii('wOFF') || hasAscii('wOF2') || hasAscii('OTTO') || ttf))) return 'font';
-        if (AUDIO_MIME_TYPES.has(mime) || (/\.(mp3|wav|ogg|aac|m4a)$/.test(name) && (hasAscii('RIFF') || hasAscii('ID3') || hasAscii('OggS') || hasFtyp))) return 'audio';
-        if (VIDEO_MIME_TYPES.has(mime) || (/\.(mp4|webm|mov)$/.test(name) && (webm || hasFtyp))) return 'video';
-        const safeMacroSource = /\.(bas|vba)$/.test(name) && buffer.length > 0 && !buffer.subarray(0, Math.min(buffer.length, 1024)).includes(0);
-        if (ATTACHMENT_MIME_TYPES.has(mime) || (/\.(pdf|docx|xlsx|txt|md|pptx|pptm|ppsm)$/.test(name) && (hasAscii('%PDF') || hasAscii('PK\x03\x04') || mime.startsWith('text/'))) || safeMacroSource) return 'attachment';
-        return '';
+        return identifyAsset(file)?.type || '';
     }
 
-    async function inspectPresentationImageMetadata(file, assetType) {
-        if (assetType !== 'image') return { pixelWidth: 0, pixelHeight: 0 };
+    async function inspectAssetContent(file, identity) {
         try {
-            const metadata = await sharp(file.buffer, { animated: false, limitInputPixels: 48_000_000 }).metadata();
-            return { pixelWidth: Math.max(0, Number(metadata.width) || 0), pixelHeight: Math.max(0, Number(metadata.height) || 0) };
-        } catch (_) {
+            if (identity.type === 'image') {
+                const metadata = await sharp(file.buffer, { animated: false, limitInputPixels: 48_000_000 }).metadata();
+                if (imageMime[metadata.format] !== identity.mimeType || !metadata.width || !metadata.height) throw new Error();
+                return { pixelWidth: metadata.width, pixelHeight: metadata.height };
+            }
+            if (officeRoots[identity.extension]) {
+                const archive = await unzipper.Open.buffer(file.buffer);
+                const files = archive.files.map(item => item.path.toLowerCase());
+                if (!files.includes('[content_types].xml') || !files.includes(officeRoots[identity.extension])
+                    || files.some(name => /vba(?:project|data)/iu.test(name) || name.includes('/activex/'))) throw new Error('包含不支持的 Office 对象。');
+            }
+            if (identity.mimeType.startsWith('text/') || identity.extension === '.json') {
+                const text = new TextDecoder('utf-8', { fatal: true }).decode(file.buffer);
+                if (text.includes(String.fromCharCode(0))) throw new Error();
+                if (identity.extension === '.json') JSON.parse(text);
+            }
             return { pixelWidth: 0, pixelHeight: 0 };
+        } catch {
+            throw publicError('素材实际内容与文件格式不符，或包含不支持的对象。', 400, 'PRESENTATION_ASSET_CONTENT_INVALID');
         }
     }
 
     async function uploadPresentationAsset(user, file, options = {}) {
         if (!file?.buffer || !Buffer.isBuffer(file.buffer)) throw publicError('请选择图片素材。', 400, 'PRESENTATION_ASSET_REQUIRED');
-        const mimeType = String(file.mimetype || '').toLowerCase();
+        const identity = identifyAsset(file);
+        const mimeType = identity?.mimeType;
         const requestedType = String(options.assetType || options.asset_type || '').toLowerCase();
-        const inferredType = inferPresentationAssetType(file);
+        const inferredType = identity?.type;
         const assetType = requestedType || inferredType;
         if (!assetType || assetType !== inferredType) throw publicError('素材类型或 MIME 不受支持。', 400, 'PRESENTATION_ASSET_TYPE_INVALID');
         if (isVbaFilename(file.originalname)) { const scan = scanVbaSource(file.buffer, file.originalname); if (!scan.allowed) throw publicError('宏/VBA 静态扫描未通过：' + scan.warnings.join('；'), 400, scan.code || 'VBA_RISK_DETECTED'); }
@@ -61,15 +87,24 @@ function createPresentationAssetService(deps) {
         const departmentName = scope === 'department' ? normalizeDepartmentName(options.departmentName || options.department_name || user.unit) : '';
         if (scope !== 'private' && !isAdmin(user)) throw publicError('只有管理员可以上传组织或部门品牌素材。', 403, 'PRESENTATION_ASSET_SCOPE_FORBIDDEN');
         if (scope === 'department' && !departmentName) throw publicError('部门品牌素材必须指定部门。', 400, 'PRESENTATION_ASSET_DEPARTMENT_REQUIRED');
-        const tenant = await assertTenantContext(user); const dimensions = await inspectPresentationImageMetadata(file, assetType);
-        const stored = await putBuffer({ buffer: file.buffer, mimeType, tenantId: tenant.tenantId, ownerUserId: user.id, kind: 'presentation_asset', retentionDays: 365 });
-        await incrementRefCount(stored.objectId, 1);
-        const row = await queryOne(`
-            INSERT INTO presentation_assets (tenant_id, owner_user_id, object_id, filename, mime_type, byte_size, content_digest, asset_type, scope, department_name, pixel_width, pixel_height, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())
-            ON CONFLICT (tenant_id, owner_user_id, object_id) DO UPDATE SET filename = EXCLUDED.filename, asset_type = EXCLUDED.asset_type, scope = EXCLUDED.scope, department_name = EXCLUDED.department_name, pixel_width = EXCLUDED.pixel_width, pixel_height = EXCLUDED.pixel_height
-            RETURNING *
-        `, [tenant.tenantId, user.id, stored.objectId, String(file.originalname || '图片素材').replace(/[\\/]/g, '_').slice(0, 240), mimeType, stored.byteSize, stored.contentDigest, assetType, scope, departmentName, dimensions.pixelWidth, dimensions.pixelHeight]);
+        const tenant = await assertTenantContext(user);
+        const dimensions = await inspectAssetContent(file, identity);
+        const stored = await putBuffer({ buffer: file.buffer, mimeType, tenantId: tenant.tenantId, ownerUserId: user.id, kind: 'presentation_asset', retentionDays: 365, staged: true });
+        const row = await transaction(async trx => {
+            const byObject = [tenant.tenantId, user.id, stored.objectId];
+            const filename = path.basename(String(file.originalname || '素材').replace(/\\/g, '/')).slice(0, 240);
+            const inserted = await trx.queryOne(`
+                INSERT INTO presentation_assets (tenant_id,owner_user_id,object_id,filename,mime_type,byte_size,content_digest,asset_type,scope,department_name,pixel_width,pixel_height,created_at)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,NOW()) ON CONFLICT (tenant_id,owner_user_id,object_id) DO NOTHING RETURNING *
+            `, [...byObject, filename, mimeType, stored.byteSize, stored.contentDigest, assetType, scope, departmentName, dimensions.pixelWidth, dimensions.pixelHeight]);
+            if (inserted) {
+                await incrementRefCount(stored.objectId, 1, { executor: trx });
+                return inserted;
+            }
+            return trx.queryOne(`UPDATE presentation_assets SET filename=?,mime_type=?,asset_type=?,scope=?,department_name=?,pixel_width=?,pixel_height=?
+                WHERE tenant_id=? AND owner_user_id=? AND object_id=? RETURNING *`,
+            [filename, mimeType, assetType, scope, departmentName, dimensions.pixelWidth, dimensions.pixelHeight, ...byObject]);
+        });
         return { id: Number(row.id), ref: buildCasRef(stored.objectId), filename: row.filename, mimeType: row.mime_type, byteSize: Number(row.byte_size), contentDigest: row.content_digest, assetType: row.asset_type || 'image', scope: row.scope, departmentName: row.department_name || '', pixelWidth: Number(row.pixel_width || 0), pixelHeight: Number(row.pixel_height || 0), createdAt: row.created_at };
     }
 
@@ -115,12 +150,21 @@ function createPresentationAssetService(deps) {
     }
 
     async function getPresentationAsset(user, assetId, options = {}) {
+        const id = Number(assetId);
+        if (!Number.isSafeInteger(id) || id < 1) return null;
         const tenant = await assertTenantContext(user); const access = assetAccessClause(user);
-        const row = await queryOne(`SELECT * FROM presentation_assets WHERE id = ? AND tenant_id = ? AND deleted_at IS NULL AND ${access.sql} LIMIT 1`, [Number.parseInt(assetId, 10), tenant.tenantId, ...access.params]);
+        const row = await queryOne(`SELECT * FROM presentation_assets WHERE id = ? AND tenant_id = ? AND deleted_at IS NULL AND ${access.sql} LIMIT 1`, [id, tenant.tenantId, ...access.params]);
         if (!row) return null;
         if (options.metadataOnly === true) return { asset: publicAsset(row) };
         const loaded = await readBuffer({ objectId: row.object_id, tenantId: tenant.tenantId, tenantScoped: true });
         return { asset: publicAsset(row), buffer: loaded.buffer };
+    }
+    async function accessiblePresentationAssets(user, ids) {
+        if (!ids.length) return new Map();
+        const tenant = await assertTenantContext(user), access = assetAccessClause(user);
+        const rows = await query(`SELECT * FROM presentation_assets WHERE id=ANY(?::bigint[]) AND tenant_id=? AND deleted_at IS NULL AND ${access.sql}`,
+            [ids, tenant.tenantId, ...access.params]);
+        return new Map(rows.map(row => [String(row.id), publicAsset(row)]));
     }
 
     async function getPresentationAssetByRef(user, ref, options = {}) {
@@ -161,7 +205,7 @@ function createPresentationAssetService(deps) {
         }
     }
 
-    return { inferPresentationAssetType, uploadPresentationAsset, findPresentationAssetForUser, publishPresentationAsset, findPresentationAssetForPresentation, listPresentationAssets, getPresentationAsset, getPresentationAssetByRef, resolvePresentationAssets, assertPresentationAssetOwnership };
+    return { inferPresentationAssetType, uploadPresentationAsset, findPresentationAssetForUser, publishPresentationAsset, findPresentationAssetForPresentation, listPresentationAssets, getPresentationAsset, getPresentationAssetByRef, resolvePresentationAssets, assertPresentationAssetOwnership, accessiblePresentationAssets };
 }
 
 module.exports = { createPresentationAssetService };

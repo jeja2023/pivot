@@ -114,7 +114,12 @@ async function runModelTurn(user, id, state, model, hooks, deps, progressGuidanc
         const usageRef = {};
         let output, releaseQuota = () => {};
         let startedAt, turnStartMs;
-        const beforeProviderRequest = () => recordWorkflowCall(state);
+        let counted = false;
+        const beforeProviderRequest = () => {
+            if (counted) return;
+            counted = true;
+            recordWorkflowCall(state);
+        };
         const finishTiming = () => ({ startedAt, durationMs: Math.round(performance.now() - turnStartMs) });
         try {
             if (!deps.callModel) releaseQuota = await ensureModelQuota(user, model, view.messages, plan.maxTokens, { signal: hooks.signal, inputEstimate: plan.inputEstimate });
@@ -136,7 +141,7 @@ async function runModelTurn(user, id, state, model, hooks, deps, progressGuidanc
                     const st = Number(firstErr?.response?.status || firstErr?.statusCode || firstErr?.status);
                     const diagnosed = modelFailure(firstErr, AGENT_MODEL_REQUEST_TIMEOUT_MS);
                     if (preferJsonFormat && (st === 400 || st === 422 || st === 500) && diagnosed.code !== 'PPT_MASTER_UPSTREAM_CONTEXT_LIMIT' && !hooks.signal?.aborted) {
-                        state.disableJsonResponseFormat = true;
+                        if (st !== 500) state.disableJsonResponseFormat = true;
                         return await (deps.callModel || callModelJson)(model, view.messages, buildCallOpts(false));
                     }
                     throw firstErr;

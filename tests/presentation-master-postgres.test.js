@@ -326,7 +326,7 @@ test('PPT 交付事务中断不留下产物，重试同一回执原子提交并�
     const receipt = { sha256: digest(pptx), projectSha256: digest(zip), packageCheck: { status: 'passed', slideCount: 1, currentExportSha256: digest(pptx) } };
     const deliveryContext = { engine: { runtimeId: 'sha256:' + 'a'.repeat(64), revision: 'synthetic-runtime' } };
     const artifacts = () => query('SELECT id FROM agent_artifacts WHERE user_id=? AND title=?', [user.id, request.title + '-初稿']);
-    const { listPresentations } = require('../server/services/presentations/presentation-service');
+    const { listPresentations, createPresentation } = require('../server/services/presentations/presentation-service');
     const listDrafts = filter => listPresentations(user, { includeMasterDrafts: true, status: 'draft', search: request.title, ...filter });
     let broken = true;
     t.mock.method(runtime, 'readOutput', async (_user, _id, file) => {
@@ -372,6 +372,12 @@ test('PPT 交付事务中断不留下产物，重试同一回执原子提交并�
         assert.deepEqual(await listDrafts({ favorite: true }), []);
         assert.deepEqual(await listDrafts({ search: request.title + '-缺失' }), []);
         assert.deepEqual(await listDrafts({ includeMasterDrafts: false }), []);
+        const standard = await createPresentation(user, { title: request.title + ' 标准稿', templateId: 'executive-clean' });
+        const pageOne = await listDrafts({ page: 1, limit: 1 });
+        const pageTwo = await listDrafts({ page: 2, limit: 1 });
+        assert.equal(pageOne.total, 2);
+        assert.equal(pageTwo.total, 2);
+        assert.deepEqual(new Set([...pageOne.presentations, ...pageTwo.presentations].map(item => item.id)), new Set([task.id, standard.id]));
         assert.match((await queryOne('SELECT renderer_version FROM agent_artifact_renditions WHERE id=?', [result.files[0].renditionId])).renderer_version, /^ppt-master-[a-f0-9]{20}$/);
         await assert.rejects(repository.withExecution(user, task.id, lease, () => assert.fail('成功任务不能再次登记')), { code: 'PPT_MASTER_LEASE_LOST' });
     } finally { await execute('DELETE FROM tool_tasks WHERE id=? AND user_id=?', [task.id, user.id]); }

@@ -49,8 +49,10 @@ async function member(page, browser, models, engine = false, modelLimits = {}) {
 }
 
 async function openWorkbench(page) {
+    await expect(page.locator('#app')).toBeVisible({ timeout: 20_000 });
     await page.waitForFunction(() => Boolean(window.Pivot?.moduleApi('workspaces.navigation')));
     await page.evaluate(() => window.Pivot.moduleApi('workspaces.navigation').openAppsWorkbench({ app: 'presentations' }));
+    await expect(page.locator('#presentations-view')).toBeVisible({ timeout: 20_000 });
 }
 
 for (const [name, style, title] of [['咨询决策', 'consulting-decision', '收入已核定，成本仍待复核'], ['学术研究', 'academic-research', '研究问题与经营复核方法']]) {
@@ -162,9 +164,10 @@ for (const [name, style, title] of [['咨询决策', 'consulting-decision', '收
         expect(repaired).not.toContain('全年核定成本90.25万元');
         if (style === 'consulting-decision') {
             await panel.getByRole('button', { name: '预览初稿', exact: true }).click();
-            await expect(panel.getByRole('img', { name: /第 1 页/ })).toBeVisible({ timeout: 30000 });
+            const preview = user.getByRole('dialog', { name: name + '经营复核', exact: true });
+            await expect(preview.getByRole('img', { name: /第 1 页/ })).toBeVisible({ timeout: 30000 });
             const nativeBegin = user.waitForResponse(response => response.url().endsWith('/native/jobs') && response.request().method() === 'POST');
-            await panel.getByRole('button', { name: '编辑已生成页面' }).click();
+            await preview.getByRole('button', { name: '编辑页面', exact: true }).click();
             const firstJob = (await (await nativeBegin).json()).task.id;
             const getJob = async job => (await (await user.request.get(API + '/native/jobs/' + job)).json()).task;
             await expect.poll(async () => (await getJob(firstJob)).status, { timeout: 60000 }).toBe('completed');
@@ -200,7 +203,7 @@ test('普通用户从文稿库回看标准制作的五页草稿，编辑后只�
     await user.locator('#presentation-create-topic').fill('标准制作断点验收');
     await user.locator('#presentation-create-pages').fill('7');
     await user.locator('#presentation-create-model').selectOption(ids[0]);
-    const outlined = user.waitForResponse(response => response.url().endsWith('/ai/outline') && response.request().method() === 'POST');
+    const outlined = user.waitForResponse(response => response.url().endsWith('/ai/outline/jobs') && response.request().method() === 'POST');
     await user.locator('#presentation-create-submit-btn').click();
     expect((await outlined).ok()).toBeTruthy();
     const failed = user.waitForResponse(response => response.url().endsWith('/ai/slides') && response.request().method() === 'POST');

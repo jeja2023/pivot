@@ -1,5 +1,7 @@
 'use strict';
 
+const { readTypedEnv } = require('../../config/env-registry');
+
 function configuredSpeechProvider(read) {
     return { kind: read('PIVOT_VOICE_PROVIDER'), endpoint: read('PIVOT_VOICE_ENDPOINT').trim(), apiKey: read('PIVOT_VOICE_API_KEY'),
         streamEndpoint: read('PIVOT_VOICE_STREAM_ENDPOINT').trim(), model: read('PIVOT_VOICE_MODEL').trim(),
@@ -12,4 +14,12 @@ async function resolveSpeechProvider(read, embedded, { signal } = {}) {
     return { ...config, ...await embedded.ensureReady({ signal }), kind: 'gateway', allowExternal: false };
 }
 
-module.exports = { configuredSpeechProvider, resolveSpeechProvider };
+function configuredFileSpeechProvider(config, read = readTypedEnv) {
+    const endpoint = read('PIVOT_TRANSCRIPTION_GATEWAY_ENDPOINT').trim();
+    if (!endpoint) return { ...config, allowExternal: false };
+    const apiKey = read('PIVOT_TRANSCRIPTION_GATEWAY_API_KEY').trim();
+    return { ...config, kind: 'gateway', allowExternal: false, streamEndpoint: '', model: '',
+        endpoint: apiKey.length >= 24 ? endpoint : '', apiKey };
+}
+
+module.exports = { configuredSpeechProvider, resolveSpeechProvider, configuredFileSpeechProvider };

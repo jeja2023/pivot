@@ -1,7 +1,7 @@
 'use strict';
 
 const { queryOne, query, transaction } = require('../db/client');
-const TOOL = 'presentation.outline';
+const TOOL = 'presentation.outline_plan';
 
 function read(user, tenantId, id) {
     return queryOne("SELECT id, result_json FROM tool_tasks WHERE id=? AND user_id=? AND tenant_id=? AND tool_name=? AND status='completed'",
@@ -23,4 +23,4 @@ function save(user, tenantId, digest, create) {
     });
 }
 
-module.exports = { read, recent, save };
+module.exports = { TOOL, read, recent, save };

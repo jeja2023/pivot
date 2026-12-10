@@ -171,6 +171,8 @@ async function createChildRunFromExisting(run, user, { dedupeKey = null, rereadS
         parentRunId: run.id,
         dedupeKey,
         metadata,
+        skillInputs: metadata.skillInputs,
+        skillReference: require('../agent-skill-contract').skillReleaseReference(metadata),
         chatAgent: isChatAgentRun(run),
         forkHistory: metadata.forkHistory || metadata.fork_history || 'none',
         dagSpec: metadata.dagSpec
@@ -328,6 +330,8 @@ async function rerunAgentDagFromNode(runId, user, nodeId = '') {
         scheduleId: run.schedule_id,
         contextConfig: parseJsonObject(run.context_config) || {},
         parentRunId: run.id,
+        skillInputs: metadata.skillInputs,
+        skillReference: require('../agent-skill-contract').skillReleaseReference(metadata),
         metadata: {
             ...metadata,
             dagSpec: resume.dagSpec,
@@ -400,6 +404,8 @@ async function resumeAgentRun(runId, user) {
         contextConfig: parseJsonObject(run.context_config) || {},
         resumeFromStep: lastStep,
         parentRunId: run.id,
+        skillInputs: previousMetadata.skillInputs,
+        skillReference: require('../agent-skill-contract').skillReleaseReference(previousMetadata),
         metadata: {
             ...previousMetadata,
             pendingApproval: null,

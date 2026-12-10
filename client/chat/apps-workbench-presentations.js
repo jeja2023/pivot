@@ -33,6 +33,8 @@
     function setStatus(message = '', type = '') { const element = byId('presentation-library-status-banner') || byId('presentation-library-status-message'); if (element) { element.textContent = message; element.dataset.type = type; element.classList.toggle('is-visible', Boolean(message)); } }
     function setSaveState(message = '已保存', mode = 'saved') { const element = byId('presentation-save-state'); if (element) { element.textContent = message; element.dataset.state = mode; } }
     function canEditActivePresentation() { return state.active?.isOwner !== false || state.active?.collaboratorRole === 'editor' || (typeof isAdminUser === 'function' && isAdminUser()); }
+    function canPresent() { return state.active?.isOwner !== false || (typeof isAdminUser === 'function' && isAdminUser()); }
+    function canMutateSlide() { return Boolean(state.active) && canEditActivePresentation() && !state.versionAction && activeSlide()?.review?.status !== 'approved'; }
     function activeContent() { return state.active?.content || null; } function activeSlide() { const content = activeContent(); return content?.slides?.find(slide => slide.id === state.selectedSlideId) || content?.slides?.[0] || null; }
     function selectedElement() { return activeSlide()?.elements?.find(element => element.id === state.selectedElementId) || null; }
     function resetHistory() { state.history = state.active?.content ? [deepClone(state.active.content)] : []; state.historyIndex = state.history.length - 1; updateUndoRedo(); }
@@ -45,27 +47,17 @@
     });
     const scheduleSave = () => persistence.scheduleSave();
     const saveActive = options => persistence.saveActive(options);
-    async function refreshRemotePresentation({ force = false } = {}) {
-        if (!state.active?.id || state.saving || (!force && !window.Pivot.moduleApi('apps.presentations.realtime').isVisible?.())) return false;
-        const revision = state.editRevision;
-        const data = await window.Pivot.moduleApi('apps.presentations.realtime').fetchCurrent({
-            active: state.active, getActive: () => state.active,
-            request: id => requestJson(API + '/' + encodeURIComponent(id), { cache: 'no-store' }), onRevoked: revokePresentationAccess,
-            onSourceUnavailable: error => setStatus(error.message, 'warning')
-        });
-        if (!data) return false;
-        const remote = data.presentation;
-        if (!remote || (!force && Number(remote.version || 0) <= Number(state.active.version || 0))) return false;
-        if (state.dirty && (!force || revision !== state.editRevision)) {
-            if (!state.remoteVersionAvailable) { state.remoteVersionAvailable = true; setSaveState('远端有更新', 'dirty'); toast('协作者已保存新版本。请先保存、恢复版本或点击“同步”后再继续编辑。', 'warning'); }
-            return true;
-        }
-        const keepSlideId = state.selectedSlideId; state.active = remote; state.selectedSlideId = remote.content?.slides?.some(slide => slide.id === keepSlideId) ? keepSlideId : remote.content?.slides?.[0]?.id || ''; state.selectedElementId = ''; state.remoteVersionAvailable = false; state.dirty = false; resetHistory(); renderEditor(); setSaveState('已同步远端版本', 'saved'); toast('已同步协作者的最新版本。'); return true;
-    }
+    const realtime = () => window.Pivot.moduleApi('apps.presentations.realtime');
+    const nativeEditor = () => window.Pivot.moduleApi('apps.presentations.native');
+    const refreshRemotePresentation = realtime().createRefresh(state, {
+        request: id => requestJson(API + '/' + encodeURIComponent(id), { cache: 'no-store' }),
+        onRevoked: revokePresentationAccess, onSourceUnavailable: error => setStatus(error.message, 'warning'),
+        setSaveState, toast, resetHistory, renderEditor
+    });
     function revokePresentationAccess(error) {
         if (!state.active?.id) return;
         persistence.invalidate();
-        closePresenterMode(); stopPresentationRealtime(); stopPresentationSync(); collab()?.stopPresenceHeartbeat();
+        closePresenterMode(); stopCollaboration();
         state.active = null; state.selectedSlideId = ''; state.selectedElementId = ''; state.history = []; state.historyIndex = -1; state.dirty = false;
         byId('presentation-editor')?.classList.add('hidden'); byId('presentation-library')?.classList.remove('hidden');
         toast(error?.code === 'PRESENTATION_ANALYSIS_UNAVAILABLE' ? '分析来源已不可访问，请重新选择有权使用的数据并生成汇报。' : '你已被移出该演示文稿，当前访问已撤销。', 'warning'); loadDocuments().catch(() => { });
@@ -74,7 +66,7 @@
     function startPresentationRealtime() {
         stopPresentationRealtime();
         if (!state.active?.id) return;
-        state.realtimeSource = window.Pivot.moduleApi('apps.presentations.realtime').subscribePresentation?.({
+        state.realtimeSource = realtime().subscribePresentation?.({
             getActiveId: () => state.active?.id, onRevoked: revokePresentationAccess,
             onUpdated: () => refreshRemotePresentation().catch(() => { }),
             onComments: () => collab()?.loadComments(state.active?.id),
@@ -84,11 +76,14 @@
     }
     function startPresentationSync() {
         clearInterval(state.syncTimer);
-        state.syncTimer = window.Pivot.moduleApi('apps.presentations.realtime').startPolling({
+        state.syncTimer = realtime().startPolling({
             getActiveId: () => state.active?.id, onRefresh: () => refreshRemotePresentation().catch(() => { }), onComments: id => collab()?.loadComments(id)
         });
     }
     function stopPresentationSync() { clearInterval(state.syncTimer); state.syncTimer = null; state.remoteVersionAvailable = false; }
+    function stopCollaboration() {
+        stopPresentationSync(); stopPresentationRealtime(); collab()?.stopPresenceHeartbeat();
+    }
     async function syncRemotePresentation() {
         if (!state.active?.id || state.syncing) return false;
         state.syncing = true;
@@ -153,11 +148,13 @@
         const filter = byId('presentation-library-template');
         if (filter) { const selected = state.libraryFilters.templateId; filter.replaceChildren(new Option('全部模板', '')); state.templates.forEach(template => filter.add(new Option(template.name, template.id))); filter.value = selected; }
     }
-    async function loadDocuments() {
+    async function loadDocuments(page = state.libraryPage) {
+        clearTimeout(state.libraryFilterTimer);
+        state.libraryFilterTimer = null;
         const seq = state.libraryLoadSequence = (state.libraryLoadSequence || 0) + 1;
         const owner = String(window.Pivot.legacy?.currentUser?.id || '');
         setStatus('正在加载演示文稿…');
-        const params = new URLSearchParams({ limit: '100', includeMasterDrafts: 'true' });
+        const params = new URLSearchParams({ page: String(page), limit: String(state.libraryLimit), includeMasterDrafts: 'true' });
         if (state.libraryFilters.search) params.set('search', state.libraryFilters.search);
         if (state.libraryFilters.tag) params.set('tag', state.libraryFilters.tag);
         if (state.libraryFilters.templateId) params.set('templateId', state.libraryFilters.templateId);
@@ -169,6 +166,8 @@
         const data = await requestJson(API + '?' + params.toString(), { cache: 'no-store' });
         if (seq !== state.libraryLoadSequence || owner !== String(window.Pivot.legacy?.currentUser?.id || '')) return;
         state.documents = Array.isArray(data.presentations) ? data.presentations : [];
+        state.libraryTotal = Number(data.total ?? state.documents.length);
+        state.libraryPage = Number(data.page ?? 1);
         setStatus(state.documents.length ? '' : '还没有匹配的演示文稿，可调整搜索或新建。');
         renderLibrary();
     }
@@ -176,6 +175,7 @@
         state.libraryFilters = { ...state.libraryFilters, search: byId('presentation-library-search')?.value.trim() || '', tag: byId('presentation-library-tag')?.value.trim() || '', templateId: byId('presentation-library-template')?.value || '', status: byId('presentation-library-status')?.value || '', createdBy: byId('presentation-library-created-by')?.value.trim() || '', updatedFrom: byId('presentation-library-updated-from')?.value || '', updatedTo: byId('presentation-library-updated-to')?.value || '' };
     }
     function scheduleLibraryFilter() {
+        state.libraryLoadSequence = (state.libraryLoadSequence || 0) + 1;
         state.libraryPage = 1;
         syncLibraryFilters(); clearTimeout(state.libraryFilterTimer);
         state.libraryFilterTimer = window.setTimeout(() => loadDocuments().catch(error => toast(error.message, 'error')), 250);
@@ -188,7 +188,9 @@
         loadDocuments().catch(error => toast(error.message, 'error'));
     }
     function renderTemplates(host, options = {}) { return templatePresenter()?.renderTemplates?.(state, host, options); }
-    function renderLibrary() { window.Pivot.moduleApi('apps.presentations.library').render(state, { templateById, apiFetch, API }); }
+    function renderLibrary() { window.Pivot.moduleApi('apps.presentations.library').render(state, {
+        templateById, apiFetch, API, onPageChange: page => loadDocuments(page).catch(error => toast(error.message, 'error'))
+    }); }
     const formatTime = value => window.Pivot.moduleApi('apps.presentations.library').formatTime(value);
     const collab = () => window.Pivot?.moduleApi?.('apps.presentations.collab');
     const presenter = () => window.Pivot?.moduleApi?.('apps.presentations.presenter');
@@ -196,13 +198,16 @@
     const templatePresenter = () => window.Pivot?.moduleApi?.('apps.presentations.templates');
     async function openPresentation(id) {
         const sequence = state.openSequence = (state.openSequence || 0) + 1;
-        if (await window.Pivot.moduleApi('apps.presentations.native')?.close?.({ restoreFocus: false }) === false) return;
+        if (await nativeEditor()?.close?.({ restoreFocus: false }) === false) return;
         if (!await persistence.flush() || sequence !== state.openSequence) return;
         setStatus('正在打开演示文稿…');
         const data = await requestJson(`${API}/${encodeURIComponent(id)}`);
         if (sequence !== state.openSequence) return;
         if (!await persistence.flush() || sequence !== state.openSequence) return;
-        if (state.active?.id === id && Number(state.active.version) > Number(data.presentation?.version)) data.presentation = state.active;
+        if (state.active?.id === id && (Number(state.active.version) > Number(data.presentation?.version)
+            || (state.active.contentDigest !== data.presentation?.contentDigest && Date.parse(state.active.updatedAt) > Date.parse(data.presentation?.updatedAt)))) {
+            data.presentation = state.active;
+        }
         freeLayout?.leave();
         persistence.invalidate();
         state.active = data.presentation;
@@ -227,9 +232,7 @@
         persistence.invalidate();
         closePresenterMode();
         if (state.remoteSession?.id) stopRemotePresentation().catch(() => { });
-        stopPresentationRealtime();
-        stopPresentationSync();
-        collab()?.stopPresenceHeartbeat();
+        stopCollaboration();
         state.active = null; state.selectedSlideId = ''; state.selectedElementId = ''; state.history = []; state.historyIndex = -1;
         state.dirty = false;
         state.imageUrls.forEach(url => URL.revokeObjectURL(url)); state.imageUrls.clear(); state.fontFaceUrls.forEach(url => URL.revokeObjectURL(url)); state.fontFaceUrls.clear(); if (state.coverUrls instanceof Map) { state.coverUrls.forEach(url => URL.revokeObjectURL(url)); state.coverUrls.clear(); }
@@ -237,7 +240,7 @@
         byId('presentation-library')?.classList.remove('hidden');
         loadDocuments().catch(error => toast(error.message, 'error'));
     }
-    async function startRemotePresentation() { return presenter()?.startRemotePresentation?.(state, { toast }); }
+    async function startRemotePresentation() { return presenter()?.startRemotePresentation?.(state, { toast, canPresent }); }
     async function syncRemoteSlide() { return presenter()?.syncRemoteSlide?.(state); }
     async function stopRemotePresentation() { return presenter()?.stopRemotePresentation?.(state, { toast }); }
     function renderEditor() {
@@ -254,7 +257,7 @@
         byId('presentation-title-input')?.toggleAttribute('readonly', !editable);
         byId('presentation-speaker-notes')?.toggleAttribute('disabled', !editable || slideApproved);
         ['presentation-add-slide-btn', 'presentation-duplicate-slide-btn', 'presentation-move-slide-up-btn', 'presentation-move-slide-down-btn', 'presentation-delete-slide-btn', 'presentation-undo-btn', 'presentation-redo-btn', 'presentation-layer-down-btn', 'presentation-layer-up-btn', 'presentation-delete-element-btn', 'presentation-copy-element-btn', 'presentation-paste-element-btn', 'presentation-group-elements-btn', 'presentation-ungroup-elements-btn', 'presentation-align-left-btn', 'presentation-align-center-btn', 'presentation-distribute-horizontal-btn', 'presentation-replace-image-btn', 'presentation-table-add-row-btn', 'presentation-table-remove-row-btn', 'presentation-table-add-column-btn', 'presentation-table-remove-column-btn', 'presentation-add-text-btn', 'presentation-add-shape-btn', 'presentation-add-table-btn', 'presentation-add-chart-btn', 'presentation-import-data-chart-btn', 'presentation-upload-image-btn', 'presentation-ai-rewrite-btn', 'presentation-ai-layout-variants-btn', 'presentation-ai-continue-btn'].forEach(id => byId(id)?.toggleAttribute('disabled', !editable || slideApproved));
-        const canExport = state.active?.isOwner !== false || (typeof isAdminUser === 'function' && isAdminUser());
+        const canExport = canPresent();
         ['presentation-export-pptx-btn', 'presentation-export-pdf-btn'].forEach(id => byId(id)?.toggleAttribute('disabled', !canExport || hasMissingPages));
         byId('presentation-export-png-btn')?.toggleAttribute('disabled', !canExport);
         byId('presentation-remote-start-btn')?.toggleAttribute('disabled', !canExport);
@@ -538,61 +541,17 @@
         await generateDraft({ topic, title: topic, model, instruction, templateId: template.id, templateVersion: template.version, aspectRatio: content.aspectRatio,
             productionProfile: content.metadata?.productionProfile, pageCount: content.slides.length, materials }, button, source);
     }
-    function nextPresentationElementId(prefix, index) {
-        return prefix + '_' + Date.now() + '_' + index + '_' + Math.random().toString(36).slice(2, 7);
-    }
-    async function continuePresentation() {
-        const content = activeContent(); const current = activeSlide();
-        if (!content || !current) return;
-        const model = requirePresentationAiModel(); if (!model) return;
-        const rawCount = await window.Pivot.legacy.showInputPrompt?.({ title: '继续生成页面', message: '新增页数（1–10）', value: '1', required: true, width: 420 });
-        if (!rawCount) return;
-        const additionalSlideCount = Math.max(1, Math.min(Number.parseInt(rawCount, 10) || 1, 10));
-        const instruction = byId('presentation-ai-instruction')?.value.trim() || '延续当前结构补充后续内容。';
-        const button = byId('presentation-ai-continue-btn'); const controller = beginAiRequest();
-        button?.setAttribute('disabled', ''); if (button) button.textContent = '正在生成…';
-        try {
-            const data = await requestJson(API + '/ai/continue', aiJsonOptions({ title: content.title, topic: content.title, templateId: content.template?.id, model, presentation: content, additionalSlideCount, instruction, materials: content.sources || [] }, controller));
-            const generated = data.proposal?.presentation?.slides || [];
-            if (generated.length !== additionalSlideCount) throw new Error('AI 未返回请求数量的新增页面。');
-            const accepted = await window.Pivot.legacy.showConfirm?.('插入 AI 新增页面', '将把 ' + generated.length + ' 页插入当前页之后；可通过“撤销”恢复。');
-            if (!accepted) return;
-            const insertionIndex = content.slides.findIndex(item => item.id === current.id) + 1;
-            const inserted = generated.map((slide, slideIndex) => ({ ...slide, id: nextPresentationElementId('slide', slideIndex), index: insertionIndex + slideIndex, elements: (slide.elements || []).map((element, elementIndex) => ({ ...element, id: nextPresentationElementId('element', slideIndex + '_' + elementIndex) })) }));
-            content.slides.splice(insertionIndex, 0, ...inserted); content.slides.forEach((slide, index) => { slide.index = index; });
-            state.selectedSlideId = inserted[0]?.id || state.selectedSlideId; state.selectedElementId = ''; recordHistory(); renderEditor(); toast('已插入 ' + inserted.length + ' 页 AI 内容。');
-        } catch (error) {
-            if (isAiAbort(error, controller)) { toast('AI 继续生成已取消。', 'warning'); return; }
-            throw error;
-        } finally { endAiRequest(controller); button?.removeAttribute('disabled'); if (button) button.textContent = '继续生成页面'; }
-    }
-    async function runAiContentValidation() {
-        const content = activeContent(); if (!content) return;
-        const model = requirePresentationAiModel(); if (!model) return;
-        const button = byId('presentation-ai-validate-btn'); const controller = beginAiRequest();
-        button?.setAttribute('disabled', ''); if (button) button.textContent = '正在检查…';
-        try {
-            if (state.dirty) await saveActive();
-            const data = await requestJson(API + '/ai/validate', aiJsonOptions({ model, presentation: content, materials: [] }, controller));
-            const deterministic = state.active?.validation?.issues || [];
-            const aiIssues = (data.validation?.issues || []).map(issue => ({ ...issue, level: issue.severity === 'blocking' ? 'blocking' : issue.severity === 'warning' ? 'warning' : 'info', message: 'AI 内容检查：' + (issue.message || '发现待核实问题') }));
-            const assumptions = (data.validation?.assumptions || []).map((text, index) => ({ level: 'warning', code: 'AI_ASSUMPTION_' + index, slideId: '', elementId: '', message: 'AI 待核实假设：' + text, suggestion: '补充来源或人工确认。' }));
-            const level = aiIssues.some(issue => issue.level === 'blocking') ? 'blocked' : aiIssues.some(issue => issue.level === 'warning') || assumptions.length ? 'warning' : (state.active.validation?.status || 'passed');
-            state.active.validation = { ...(state.active.validation || {}), status: level, issues: [...deterministic, ...aiIssues, ...assumptions], aiValidation: { status: data.validation?.status || 'passed', checkedAt: new Date().toISOString() } };
-            switchPanel('issues'); renderIssues(); toast(aiIssues.length || assumptions.length ? 'AI 内容检查发现 ' + (aiIssues.length + assumptions.length) + ' 项待处理事项。' : 'AI 内容检查未发现新增问题。', aiIssues.some(issue => issue.level === 'blocking') ? 'warning' : 'success');
-        } catch (error) {
-            if (isAiAbort(error, controller)) { toast('AI 内容检查已取消。', 'warning'); return; }
-            throw error;
-        } finally { endAiRequest(controller); button?.removeAttribute('disabled'); if (button) button.textContent = 'AI 内容检查'; }
-    }
     async function runCheck() {
         if (!state.active?.id) return; setSaveState('正在检查…', 'saving');
         const checkIssuesBtn = byId('presentation-check-issues-btn'); const checkBtn = byId('presentation-check-btn');
         if (checkIssuesBtn) { checkIssuesBtn.disabled = true; checkIssuesBtn.textContent = '体检中…'; }
         if (checkBtn) checkBtn.disabled = true;
         try {
-            if (state.dirty) await saveActive();
+            const current = editorTarget(false);
+            if (!await persistence.flush() || !current()) return;
+            const unchanged = editorTarget();
             const data = await requestJson(`${API}/${encodeURIComponent(state.active.id)}/render-quality`);
+            if (!unchanged()) return;
             state.active.validation = data.validation; switchPanel('issues'); renderIssues();
             const label = data.validation.status === 'passed' ? `已完成 ${data.validation.summary?.renderedSlides || 0} 页渲染检查` : `发现 ${data.validation.issues?.length || 0} 项检查结果`;
             toast(label, Number(data.validation.summary?.blocking || 0) > 0 ? 'warning' : 'success');
@@ -600,7 +559,8 @@
     }
     async function runVisualReview() { return window.Pivot?.moduleApi?.('apps.presentations.design')?.runVisualReview(state, { requirePresentationAiModel, beginAiRequest, endAiRequest, saveActive, activeContent, requestJson, aiJsonOptions, switchPanel, renderIssues, toast, isAiAbort }); }
     async function applyTemplate(templateId) {
-        if (!state.active?.id || !templateId) return;
+        if (!state.active?.id || !templateId || !canEditActivePresentation() || state.versionAction) return;
+        const current = editorTarget();
         const template = state.templates.find(item => item.id === templateId) || templateById(templateId); if (!template) return;
         const currentTemplateId = state.active.content?.template?.id || state.active.template?.id;
         const reapplying = String(templateId) === String(currentTemplateId || '') && Number(template.version) === Number(state.active.content?.template?.version);
@@ -614,13 +574,20 @@
             if (!accepted) return;
             reflow = await window.Pivot.legacy.showConfirm?.('重新套用布局', '确定后会按新模板的内容槽位重新排版；取消则只更换主题和品牌装饰。') === true;
         }
+        if (!current() || !canEditActivePresentation()) return;
+        if (state.active.content.slides.some(slide => slide.review?.status === 'approved')) {
+            toast('文稿包含已批准的页面，请先解除批准后再更换主题或重新排版。', 'warning');
+            return;
+        }
         state.active.content.template = { id: template.id, version: template.version, snapshotDigest: template.snapshotDigest };
         // 主题背景和文字配色由服务端使用同一模板快照处理，避免保存前先把白字写到浅色背景上。
         state.pendingTemplateApplyMode = reflow ? 'reflow' : 'theme'; recordHistory(); await saveActive({ force: true, templateApplyMode: state.pendingTemplateApplyMode }); renderEditor(); toast(reflow ? '模板已重新套版。' : '主题模板已应用。');
     }
     function startDrag(event, element) {
-        if (event.button !== 0 || element.locked) return;
-        event.preventDefault(); state.drag = { elementId: element.id, startX: event.clientX, startY: event.clientY, originX: element.x, originY: element.y };
+        if (event.button !== 0 || element.locked || !canMutateSlide()) return;
+        event.preventDefault();
+        state.drag = { element, node: event.target.closest('[data-presentation-element-id]'), current: editorTarget(),
+            slide: activeSlide(), pointerId: event.pointerId, startX: event.clientX, startY: event.clientY, originX: element.x, originY: element.y };
     }
     function moveSlide(direction) {
         const content = activeContent(); const slide = activeSlide(); if (!content || !slide) return;
@@ -632,14 +599,19 @@
     function duplicateSlide() {
         const content = activeContent(); const slide = activeSlide(); if (!content || !slide) return;
         const copy = deepClone(slide); copy.id = `slide_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`; copy.elements = copy.elements.map((element, index) => ({ ...element, id: `${element.id}_${Date.now()}_${index}` }));
-        const index = content.slides.findIndex(item => item.id === slide.id); content.slides.splice(index + 1, 0, copy); content.slides.forEach((item, itemIndex) => { item.index = itemIndex; }); state.selectedSlideId = copy.id; state.selectedElementId = ''; recordHistory(); renderEditor();
+        const index = content.slides.findIndex(item => item.id === slide.id); content.slides.splice(index + 1, 0, copy); content.slides.forEach((item, itemIndex) => { item.index = itemIndex; }); state.selectedSlideId = copy.id; state.selectedElementId = ''; state.selectedElementIds = []; recordHistory(); renderEditor();
     }
     function deleteSlide() {
         const content = activeContent(); const slide = activeSlide(); if (!content || content.slides.length <= 1 || !slide) { toast('演示文稿至少保留一页。', 'warning'); return; }
-        const index = content.slides.findIndex(item => item.id === slide.id); content.slides.splice(index, 1); content.slides.forEach((item, itemIndex) => { item.index = itemIndex; }); state.selectedSlideId = content.slides[Math.max(0, index - 1)]?.id || content.slides[0].id; state.selectedElementId = ''; recordHistory(); renderEditor();
+        const index = content.slides.findIndex(item => item.id === slide.id); content.slides.splice(index, 1); content.slides.forEach((item, itemIndex) => { item.index = itemIndex; }); state.selectedSlideId = content.slides[Math.max(0, index - 1)]?.id || content.slides[0].id; state.selectedElementId = ''; state.selectedElementIds = []; recordHistory(); renderEditor();
     }
-    function selectedElements() { const slide = activeSlide(); if (!slide) return []; const ids = state.selectedElementIds?.length ? state.selectedElementIds : state.selectedElementId ? [state.selectedElementId] : []; return slide.elements.filter(element => ids.includes(element.id)); }
-    function selectPresentationElement(id, { additive = false } = {}) { const current = new Set(state.selectedElementIds || []); if (additive) current.has(id) ? current.delete(id) : current.add(id); else { current.clear(); current.add(id); } state.selectedElementIds = [...current]; state.selectedElementId = state.selectedElementIds.at(-1) || ''; renderStage(); renderProperties(); }
+    function selectedElements() {
+        const slide = activeSlide(), primary = state.selectedElementId;
+        if (!slide || !primary) return [];
+        const ids = state.selectedElementIds?.includes(primary) ? state.selectedElementIds : [primary];
+        return slide.elements.filter(element => ids.includes(element.id));
+    }
+    function selectPresentationElement(id, { additive = false } = {}) { const current = new Set(selectedElements().map(element => element.id)); if (additive) current.has(id) ? current.delete(id) : current.add(id); else { current.clear(); current.add(id); } state.selectedElementIds = [...current]; state.selectedElementId = state.selectedElementIds.at(-1) || ''; renderStage(); renderProperties(); }
     function copySelectedElements() { const elements = selectedElements(); if (!elements.length) { toast('请先选择要复制的元素。', 'warning'); return; } state.elementClipboard = deepClone(elements); toast('已复制 ' + elements.length + ' 个元素。'); }
     function pasteSelectedElements() { const slide = activeSlide(); const copied = state.elementClipboard; if (!slide || !Array.isArray(copied) || !copied.length) { toast('剪贴板中没有可粘贴的元素。', 'warning'); return; } const created = copied.map((element, index) => ({ ...deepClone(element), id: element.id + '_copy_' + Date.now() + '_' + index, x: Math.min(state.active.content.width - element.width, Math.max(0, Number(element.x || 0) + 24)), y: Math.min(state.active.content.height - element.height, Math.max(0, Number(element.y || 0) + 24)), groupId: '' })); slide.elements.push(...created); state.selectedElementIds = created.map(element => element.id); state.selectedElementId = state.selectedElementIds.at(-1) || ''; recordHistory(); renderEditor(); toast('已粘贴 ' + created.length + ' 个元素。'); }
     function groupSelectedElements() {
@@ -683,16 +655,69 @@
         element.zIndex = Math.max(-1000, Math.min(1000, Number(element.zIndex || 0) + delta)); recordHistory(); renderEditor();
     }
     function moveDrag(event) {
-        if (!state.drag) return; const element = activeSlide()?.elements?.find(item => item.id === state.drag.elementId); if (!element) return;
-        const width = state.active.content.width; const height = state.active.content.height; element.x = Math.max(0, Math.min(width - element.width, Math.round(state.drag.originX + (event.clientX - state.drag.startX) / state.zoom))); element.y = Math.max(0, Math.min(height - element.height, Math.round(state.drag.originY + (event.clientY - state.drag.startY) / state.zoom))); renderStage(); renderProperties();
+        const drag = state.drag;
+        if (!drag || drag.pointerId !== event.pointerId || !drag.current() || drag.slide !== activeSlide() || !canMutateSlide()) return;
+        const { element, node } = drag, { width, height } = state.active.content;
+        element.x = Math.max(0, Math.min(width - element.width, Math.round(drag.originX + (event.clientX - drag.startX) / state.zoom)));
+        element.y = Math.max(0, Math.min(height - element.height, Math.round(drag.originY + (event.clientY - drag.startY) / state.zoom)));
+        if (node?.isConnected) { node.style.left = element.x * state.zoom + 'px'; node.style.top = element.y * state.zoom + 'px'; }
     }
-    function endDrag() { if (!state.drag) return; state.drag = null; recordHistory(); }
+    function endDrag(event) {
+        const drag = state.drag;
+        if (!drag || event?.pointerId !== undefined && event.pointerId !== drag.pointerId) return;
+        state.drag = null;
+        if (!drag.current()) return;
+        recordHistory();
+        renderStage();
+        renderProperties();
+    }
+    function editorTarget(checkRevision = true) {
+        const { active, activeEpoch, editRevision } = state;
+        return () => Boolean(state.active && state.active.id === active?.id && state.activeEpoch === activeEpoch
+            && (!checkRevision || state.editRevision === editRevision));
+    }
+    function suspendStandard() {
+        endDrag(); stopCollaboration();
+        closePresenterMode();
+        if (state.dirty) void persistence.flush().catch(() => {});
+    }
+    function suspend() {
+        suspendStandard();
+        nativeEditor()?.suspendPresence?.();
+    }
+    function resumePresence() {
+        if (!realtime().isVisible()) return;
+        if (nativeEditor()?.resumePresence?.() || !state.active?.id || state.syncTimer) return;
+        collab()?.startPresenceHeartbeat(state.active.id, () => state.selectedSlideId);
+        startPresentationSync(); startPresentationRealtime();
+        void collab()?.loadComments(state.active.id);
+        void refreshRemotePresentation().catch(() => {});
+    }
+    async function logout() {
+        if (nativeEditor()?.hasLocalChanges?.()
+            && !await window.Pivot.legacy.showConfirm?.('退出登录', '当前原稿还有未保存的修改，是否退出？')) return false;
+        try { if (!await persistence.flush()) return false; } catch (_) {
+            if (!await window.Pivot.legacy.showConfirm?.('退出登录', '当前文稿未能保存。请先保留本地修改，是否仍要退出？')) return false;
+        }
+        persistence.invalidate(); state.dirty = false; suspend(); abortAiRequest();
+        return true;
+    }
     function bindEvents(view) {
+        realtime().watchVisibility(view, resumePresence, suspend);
         if (!view.__dropdownGlobalBound && typeof document !== 'undefined') {
             view.__dropdownGlobalBound = true;
             document.addEventListener('pointerdown', e => { if (!e.target.closest('.presentation-dropdown')) document.querySelectorAll('.presentation-dropdown[open]').forEach(d => { d.open = false; }); });
         }
         view.addEventListener('click', event => {
+            const inspectorToggle = event.target.closest('#presentation-toggle-inspector-btn');
+            if (inspectorToggle) {
+                const layout = byId('presentation-inspector').parentElement;
+                const collapsed = layout.classList.toggle('is-inspector-collapsed');
+                inspectorToggle.setAttribute('aria-expanded', String(!collapsed));
+                inspectorToggle.textContent = collapsed ? '展开属性栏' : '收起属性栏';
+                renderStage();
+                return;
+            }
             if (event.target?.classList?.contains('modal-overlay')) { event.stopPropagation(); return; }
             const dropdownItem = event.target.closest('.presentation-dropdown-item');
             if (dropdownItem) dropdownItem.closest('details.presentation-dropdown')?.removeAttribute('open');
@@ -707,7 +732,7 @@
             const slideButton = event.target.closest('[data-presentation-slide-id]'); if (slideButton) { state.selectedSlideId = slideButton.dataset.presentationSlideId; state.selectedElementId = ''; state.selectedElementIds = []; renderEditor(); collab()?.sendPresenceHeartbeat?.(); syncRemoteSlide().catch(() => { }); return; }
             const elementNode = event.target.closest('[data-presentation-element-id]'); if (elementNode) { selectPresentationElement(elementNode.dataset.presentationElementId, { additive: event.shiftKey || event.ctrlKey || event.metaKey }); return; }
             const panel = event.target.closest('[data-presentation-panel]'); if (panel) { switchPanel(panel.dataset.presentationPanel); return; }
-            const issue = event.target.closest('[data-presentation-issue-slide]'); if (issue) { state.selectedSlideId = issue.dataset.presentationIssueSlide || state.selectedSlideId; const elementId = String(issue.dataset.presentationIssueElement || '').split(',')[0]; state.selectedElementId = elementId; renderEditor(); return; }
+            const issue = event.target.closest('[data-presentation-issue-slide]'); if (issue) { state.selectedSlideId = issue.dataset.presentationIssueSlide || state.selectedSlideId; const elementId = String(issue.dataset.presentationIssueElement || '').split(',')[0]; state.selectedElementId = elementId; state.selectedElementIds = elementId ? [elementId] : []; renderEditor(); return; }
             if (collab()?.handleCollabClick?.(event)) return;
             if (event.target.closest('#presentation-create-ai-btn')) { openCreationMode(); return; }
             if (event.target.closest('#presentation-create-standard-mode-btn')) { openCreateModal(); return; }
@@ -722,7 +747,11 @@
             if (event.target.closest('#presentation-back-to-library-btn')) { void closeEditor().catch(() => { }); return; }
             if (event.target.closest('#presentation-undo-btn')) { restoreHistory(state.historyIndex - 1); return; }
             if (event.target.closest('#presentation-redo-btn')) { restoreHistory(state.historyIndex + 1); return; }
-            if (event.target.closest('#presentation-add-slide-btn')) { const content = activeContent(); const slide = emptySlide(content.slides.length); content.slides.push(slide); state.selectedSlideId = slide.id; state.selectedElementId = ''; recordHistory(); renderEditor(); return; }
+            const editingButton = event.target.closest('button[id^="presentation-"]');
+            if (editingButton && (/^presentation-(?:undo|redo|add-slide|move-slide-|duplicate-slide|delete-slide)/u.test(editingButton.id)
+                ? !canEditActivePresentation() || state.versionAction
+                : /^presentation-(?:add-(?:text|image|shape|table|chart|diagram)|delete-element|duplicate-element|paste-element|group-|ungroup-|align-|distribute-|table-|replace-image|layer-)/u.test(editingButton.id) && !canMutateSlide())) return;
+            if (event.target.closest('#presentation-add-slide-btn')) { const content = activeContent(); const slide = emptySlide(content.slides.length); content.slides.push(slide); state.selectedSlideId = slide.id; state.selectedElementId = ''; state.selectedElementIds = []; recordHistory(); renderEditor(); return; }
             if (event.target.closest('#presentation-duplicate-slide-btn')) { duplicateSlide(); return; }
             if (event.target.closest('#presentation-move-slide-up-btn')) { moveSlide(-1); return; }
             if (event.target.closest('#presentation-move-slide-down-btn')) { moveSlide(1); return; }
@@ -743,7 +772,7 @@
             const aiChip = event.target.closest('.presentation-ai-chip[data-ai-instruction]'); if (aiChip) { const textarea = byId('presentation-ai-instruction'); if (textarea) textarea.value = aiChip.dataset.aiInstruction || ''; return; }
             const layoutVariant = event.target.closest('[data-presentation-layout-variant]'); if (layoutVariant) { presenter()?.applyLayoutVariant?.(layoutVariant.dataset.presentationLayoutVariant, state, { recordHistory, renderEditor, toast }); return; } const assetAction = event.target.closest('[data-presentation-asset-action]'); if (assetAction) { const asset = assetByRef(assetAction.dataset.presentationAssetRef); if (!asset) return; if (assetAction.dataset.presentationAssetAction === 'insert') insertAssetFromLibrary(asset); else if (assetAction.dataset.presentationAssetAction === 'font-heading') applyFontAsset(asset, 'heading'); else if (assetAction.dataset.presentationAssetAction === 'font-body') applyFontAsset(asset, 'body'); return; }
             if (event.target.closest('#presentation-set-cover-btn')) { setSelectedImageAsCover(); return; }
-            if (event.target.closest('#presentation-delete-element-btn')) { const slide = activeSlide(); const element = selectedElement(); if (element?.locked) { toast('该元素由组织品牌模板锁定，不能删除。', 'warning'); return; } if (slide && state.selectedElementId) { slide.elements = slide.elements.filter(item => item.id !== state.selectedElementId); state.selectedElementId = ''; recordHistory(); renderEditor(); } return; }
+            if (event.target.closest('#presentation-delete-element-btn')) { const slide = activeSlide(); const element = selectedElement(); if (element?.locked) { toast('该元素由组织品牌模板锁定，不能删除。', 'warning'); return; } if (slide && state.selectedElementId) { slide.elements = slide.elements.filter(item => item.id !== state.selectedElementId); state.selectedElementId = ''; state.selectedElementIds = []; recordHistory(); renderEditor(); } return; }
             if (event.target.closest('#presentation-copy-element-btn')) { copySelectedElements(); return; }
             if (event.target.closest('#presentation-paste-element-btn')) { pasteSelectedElements(); return; }
             if (event.target.closest('#presentation-group-elements-btn')) { groupSelectedElements(); return; }
@@ -758,7 +787,7 @@
             if (event.target.closest('#presentation-replace-image-btn')) { byId('presentation-replace-image-input')?.click(); return; }
             if (event.target.closest('#presentation-layer-up-btn')) { changeLayer(1); return; }
             if (event.target.closest('#presentation-layer-down-btn')) { changeLayer(-1); return; }
-            if (event.target.closest('#presentation-check-btn') || event.target.closest('#presentation-check-issues-btn')) { runCheck().catch(error => toast(error.message, 'error')); return; } if (event.target.closest('#presentation-toggle-slide-review-btn')) { presenter()?.reviewActiveSlide?.(state, activeSlide()?.review?.status !== 'approved', { renderEditor, resetHistory, toast }).catch(error => toast(error.message, 'error')); return; }
+            if (event.target.closest('#presentation-check-btn') || event.target.closest('#presentation-check-issues-btn')) { runCheck().catch(error => toast(error.message, 'error')); return; } if (event.target.closest('#presentation-toggle-slide-review-btn')) { if (canEditActivePresentation()) presenter()?.reviewActiveSlide?.(state, activeSlide()?.review?.status !== 'approved', { flush: persistence.flush, finishDrag: endDrag, renderEditor, resetHistory, toast }).catch(error => toast(error.message, 'error')); return; }
             if (event.target.closest('#presentation-presenter-btn') || event.target.closest('#presentation-notes-presenter-btn')) { openPresenterMode().catch(error => toast(error.message, 'error')); return; } if (event.target.closest('#presentation-delivery-guide-btn')) { presenter()?.loadDeliveryGuide?.(state, { toast }); return; }
             if (event.target.closest('#presentation-remote-start-btn')) { startRemotePresentation().catch(error => toast(error.message, 'error')); return; }
             if (event.target.closest('#presentation-remote-stop-btn')) { stopRemotePresentation().catch(error => toast(error.message, 'error')); return; }
@@ -769,13 +798,12 @@
             const reviseDeck = event.target.closest('#presentation-ai-revise-deck-btn');
             if (reviseDeck) { reviseDraft(reviseDeck).catch(error => toast(error.message, 'error')); return; }
             if (event.target.closest('#presentation-fill-missing-btn')) { generation.fillMissingPages().catch(error => toast(error.message, 'error')); return; }
-            if (event.target.closest('#presentation-ai-continue-btn')) { continuePresentation().catch(error => toast(error.message, 'error')); return; } if (event.target.closest('#presentation-ai-layout-variants-btn')) { presenter()?.generateLayoutVariants?.(state, { renderEditor, toast }); return; }
-            if (event.target.closest('#presentation-ai-validate-btn')) { runAiContentValidation().catch(error => toast(error.message, 'error')); return; }
+            if (event.target.closest('#presentation-ai-continue-btn')) { generation.continuePresentation().catch(error => toast(error.message, 'error')); return; } if (event.target.closest('#presentation-ai-layout-variants-btn')) { presenter()?.generateLayoutVariants?.(state, { renderEditor, toast }); return; }
+            if (event.target.closest('#presentation-ai-validate-btn')) { generation.runAiContentValidation().catch(error => toast(error.message, 'error')); return; }
             if (event.target.closest('#presentation-visual-review-btn')) { runVisualReview().catch(error => toast(error.message, 'error')); return; }
             if (event.target.closest('#presentation-deck-review-btn') || event.target.closest('#presentation-deck-layout-btn') || event.target.closest('#presentation-production-review-btn')) { void window.Pivot?.moduleApi?.('apps.presentations.design')?.startDeckTask(state, { requestJson, activeContent, renderIssues, switchPanel, toast, recordHistory, renderEditor, saveActive, requirePresentationAiModel }, event.target.closest('#presentation-production-review-btn') ? 'production' : event.target.closest('#presentation-deck-layout-btn') ? 'layout' : 'visual'); return; }
             if (event.target.closest('#presentation-ai-stop-btn')) { if (abortAiRequest()) toast('正在停止 AI 任务…', 'warning'); return; }
             if (creation?.handleClick(event)) return;
-            if (event.target.closest('#presentation-create-stop-btn')) { if (abortAiRequest()) toast('正在停止 AI 任务…', 'warning'); return; }
             if (event.target.closest('#presentation-data-chart-cancel-btn')) { byId('presentation-data-chart-modal')?.classList.add('hidden'); return; }
             if (event.target.closest('#presentation-create-version-btn') || event.target.closest('#presentation-create-version-panel-btn')) { createMilestoneVersion().catch(error => toast(error.message, 'error')); return; }
             if (event.target.closest('#presentation-refresh-versions-btn')) { loadVersions().catch(error => toast(error.message, 'error')); return; }
@@ -790,10 +818,11 @@
             if (event.target?.id === 'presentation-artifact-form') { event.preventDefault(); createFromArtifact().catch(error => toast(error.message, 'error')); }
             if (event.target?.id === 'presentation-data-chart-form') { event.preventDefault(); importDataChart().catch(error => toast(error.message, 'error')); }
         });
-        view.addEventListener('input', event => { if (['presentation-library-search', 'presentation-library-tag', 'presentation-library-created-by'].includes(event.target?.id)) { scheduleLibraryFilter(); return; } if (event.target?.id === 'presentation-title-input' && state.active?.content) { state.active.content.title = event.target.value.slice(0, 160); state.active.title = state.active.content.title; recordHistory(); } if (event.target?.id === 'presentation-speaker-notes') { const slide = activeSlide(); if (slide) { slide.speakerNotes = event.target.value.slice(0, 8000); scheduleSave(); } } if (event.target?.closest('#presentation-properties-form') && event.target?.id !== 'presentation-element-data') updateElementFromForm(); });
-        view.addEventListener('change', event => { if (['presentation-library-template', 'presentation-library-status', 'presentation-library-updated-from', 'presentation-library-updated-to'].includes(event.target?.id)) { scheduleLibraryFilter(); return; } if (event.target?.id === 'presentation-blank-create-template') { updateBlankCreateNote(); return; } if (event.target?.id === 'presentation-library-favorite-only') { state.libraryPage = 1; state.libraryFilters.favorite = Boolean(event.target.checked); loadDocuments().catch(error => toast(error.message, 'error')); return; } if (event.target?.id === 'presentation-speaker-notes') { recordHistory(); return; } if (event.target?.id === 'presentation-image-input') uploadImage(event.target.files?.[0]).catch(error => toast(error.message, 'error')); if (event.target?.id === 'presentation-replace-image-input') replaceSelectedImage(event.target.files?.[0]).catch(error => toast(error.message, 'error')); if (event.target?.id === 'presentation-template-package-input') importTemplatePackage(event.target.files?.[0]).catch(error => toast(error.message, 'error')); if (event.target?.id === 'presentation-rich-asset-input') uploadRichAsset(event.target.files?.[0]).catch(error => toast(error.message, 'error')); if (event.target?.id === 'presentation-layout-select') { const slide = activeSlide(); if (slide) { applyLayoutToSlide(event.target.value); recordHistory(); renderEditor(); } } if (event.target?.id === 'presentation-zoom-select') { state.zoomMode = event.target.value === 'fit' ? 'fit' : 'manual'; state.zoom = Number(event.target.value) || 1; renderStage(); } if (event.target?.id === 'presentation-chart-dataset') loadChartDatasetFields().catch(error => toast(error.message, 'error')); if (event.target?.id === 'presentation-element-data') { try { const parsed = JSON.parse(event.target.value); const element = selectedElement(); if (element?.type === 'table') { element.columns = parsed.columns; element.rows = parsed.rows; } if (element?.type === 'chart') { element.title = parsed.title || ''; element.chartType = parsed.chartType || 'bar'; element.data = parsed.data; element.options = parsed.options || element.options; } recordHistory(); renderEditor(); } catch (_) { toast('表格或图表数据必须是有效 JSON；当前修改尚未应用。', 'error'); } } });
+        view.addEventListener('input', event => { if (['presentation-library-search', 'presentation-library-tag', 'presentation-library-created-by'].includes(event.target?.id)) { scheduleLibraryFilter(); return; } if (event.target?.id === 'presentation-title-input' && state.active?.content && canEditActivePresentation() && !state.versionAction) { state.active.content.title = event.target.value.slice(0, 160); state.active.title = state.active.content.title; recordHistory(); } if (event.target?.id === 'presentation-speaker-notes') { const slide = activeSlide(); if (slide && canMutateSlide()) { slide.speakerNotes = event.target.value.slice(0, 8000); scheduleSave(); } } if (event.target?.closest('#presentation-properties-form') && event.target?.id !== 'presentation-element-data' && canMutateSlide()) updateElementFromForm(); });
+        view.addEventListener('change', event => { if (['presentation-library-template', 'presentation-library-status', 'presentation-library-updated-from', 'presentation-library-updated-to'].includes(event.target?.id)) { scheduleLibraryFilter(); return; } if (event.target?.id === 'presentation-blank-create-template') { updateBlankCreateNote(); return; } if (event.target?.id === 'presentation-library-favorite-only') { state.libraryPage = 1; state.libraryFilters.favorite = Boolean(event.target.checked); loadDocuments().catch(error => toast(error.message, 'error')); return; } if (event.target?.id === 'presentation-speaker-notes') { recordHistory(); return; } if (event.target?.id === 'presentation-image-input') uploadImage(event.target.files?.[0]).catch(error => toast(error.message, 'error')); if (event.target?.id === 'presentation-replace-image-input') replaceSelectedImage(event.target.files?.[0]).catch(error => toast(error.message, 'error')); if (event.target?.id === 'presentation-template-package-input') importTemplatePackage(event.target.files?.[0]).catch(error => toast(error.message, 'error')); if (event.target?.id === 'presentation-rich-asset-input') uploadRichAsset(event.target.files?.[0]).catch(error => toast(error.message, 'error')); if (event.target?.id === 'presentation-layout-select') { const slide = activeSlide(); if (slide && canMutateSlide()) { applyLayoutToSlide(event.target.value); recordHistory(); renderEditor(); } } if (event.target?.id === 'presentation-zoom-select') { state.zoomMode = event.target.value === 'fit' ? 'fit' : 'manual'; state.zoom = Number(event.target.value) || 1; renderStage(); } if (event.target?.id === 'presentation-chart-dataset') loadChartDatasetFields().catch(error => toast(error.message, 'error')); if (event.target?.id === 'presentation-element-data' && canMutateSlide()) { try { const parsed = JSON.parse(event.target.value); const element = selectedElement(); if (element?.type === 'table') { element.columns = parsed.columns; element.rows = parsed.rows; } if (element?.type === 'chart') { element.title = parsed.title || ''; element.chartType = parsed.chartType || 'bar'; element.data = parsed.data; element.options = parsed.options || element.options; } recordHistory(); renderEditor(); } catch (_) { toast('表格或图表数据必须是有效 JSON；当前修改尚未应用。', 'error'); } } });
         view.addEventListener('pointerdown', event => { const node = event.target.closest('[data-presentation-element-id]'); const element = selectedElement(); if (node && element && node.dataset.presentationElementId === element.id) startDrag(event, element); });
         window.addEventListener('pointermove', moveDrag); window.addEventListener('pointerup', endDrag);
+        window.addEventListener('pointercancel', endDrag); window.addEventListener('blur', endDrag);
         view.addEventListener('keydown', event => {
             const modal = byId('presentation-presenter-modal');
             if (!modal || modal.classList.contains('hidden')) return;
@@ -801,12 +830,6 @@
         });
         window.addEventListener('beforeunload', persistence.beforeUnload);
         window.addEventListener('online', () => { if (state.dirty && !state.remoteVersionAvailable) void persistence.flush().catch(() => { }); });
-        window.addEventListener('pagehide', () => { stopPresentationRealtime(); stopPresentationSync(); collab()?.stopPresenceHeartbeat?.(); closePresenterMode(); });
-        document.addEventListener('visibilitychange', () => {
-            if (document.hidden) { if (state.dirty) void persistence.flush().catch(() => { }); return; }
-            if (!state.active?.id || !window.Pivot.moduleApi('apps.presentations.realtime').isVisible?.()) return;
-            refreshRemotePresentation().catch(() => { }); collab()?.loadComments(state.active.id); collab()?.sendPresenceHeartbeat?.();
-        });
     }
     async function showPresentationsApp(options = {}) {
         const showSequence = state.showSequence = (state.showSequence || 0) + 1;
@@ -814,14 +837,14 @@
         await load(['apps-workbench-presentation-goals', 'presentation-colors', 'apps-workbench-presentation-canvas', 'presentation-template-preview', 'presentation-graphics', 'presentation-geometry']);
         await window.Pivot.presentationGeometry.loadDefaultCatalog();
         await load(['apps-workbench-presentation-storyline', 'apps-workbench-presentation-studio', 'apps-workbench-presentation-master', 'apps-workbench-presentations-generation',
-            'apps-workbench-presentation-outline-production', 'apps-workbench-presentation-creation', 'apps-workbench-presentation-free-layout', 'apps-workbench-presentations-library']);
+            'apps-workbench-presentation-outline-production', 'apps-workbench-presentation-outline-jobs', 'apps-workbench-presentation-creation', 'apps-workbench-presentation-free-layout', 'apps-workbench-presentations-library']);
         freeLayout ||= window.Pivot.moduleApi('apps.presentations.freeLayout').create(state, {
             requestJson, jsonOptions, switchPanel, canEdit: canEditActivePresentation, flush: persistence.flush, recordHistory, renderEditor, toast
         });
         generation ||= window.Pivot.moduleApi('apps.presentations.generation').create(state, {
             requestJson, beginAiRequest, endAiRequest, aiJsonOptions, isAiAbort, loadDocuments, openPresentation,
             flush: persistence.flush, requireModel: requirePresentationAiModel, toast, activeSlide, canEdit: canEditActivePresentation,
-            formatChangeImpact: impact => presenter()?.formatChangeImpact?.(impact), recordHistory, renderEditor,
+            formatChangeImpact: impact => presenter()?.formatChangeImpact?.(impact), recordHistory, renderEditor, editorTarget, switchPanel, renderIssues,
             startFreeLayout: options => void freeLayout.start(options)?.catch(error => toast(error.message, 'error'))
         });
         creation ||= window.Pivot.moduleApi('apps.presentations.creation').create(state, {
@@ -834,7 +857,7 @@
         window.Pivot.moduleApi('apps.presentations.master').bind(state, { requestJson, openCreateModal, loadDocuments, toast,
             openOutline: id => { openCreationMode(); return creation.reopenConfirmed(id); } });
         await load(['presentation-native-geometry', 'apps-workbench-presentation-native-properties', 'apps-workbench-presentation-native']);
-        window.Pivot.moduleApi('apps.presentations.native').bind(state, { requestJson, loadDocuments });
+        nativeEditor().bind(state, { requestJson, loadDocuments, resumePresence, suspend: suspendStandard });
         await load(['apps-workbench-presentation-catalog']);
         window.Pivot.moduleApi('apps.presentations.catalog').bind(state, { requestJson, openCreateModal, openCreationMode, createBlank, applyTemplate, importTemplate: importTemplatePackage, reloadTemplates: loadTemplates, flush: () => persistence.flush(), toast });
         if (showSequence !== state.showSequence) return;
@@ -860,5 +883,5 @@
         }
         else if (state.active) { await refreshRemotePresentation().catch(() => { }); collab()?.loadComments(state.active.id); collab()?.sendPresenceHeartbeat?.(); }
     }
-    window.Pivot?.exposeModule?.('apps.presentations', { ready: true, showPresentationsApp, loadDocuments, openPresentation, renderPresenterMode, syncRemotePresentation });
+    window.Pivot?.exposeModule?.('apps.presentations', { ready: true, showPresentationsApp, loadDocuments, openPresentation, renderPresenterMode, syncRemotePresentation, suspend, logout });
 })();

@@ -13,7 +13,7 @@ import threading
 import time
 from urllib.parse import urlsplit
 
-from service_jobs import Jobs, ServiceError
+from service_jobs import Jobs, ServiceError, WORKSPACE_RETENTION_SECONDS
 
 STARTUP_HEALTH_TIMEOUT = 300
 
@@ -113,6 +113,8 @@ class Handler(BaseHTTPRequestHandler):
         key, kind, name, cancel = match.groups()
         jobs = self.server.jobs
         if kind is None:
+            if method == "GET":
+                return jobs.status(key)
             if method == "POST":
                 request = self.body(4096, True)
                 if set(request) != {"runtimeId"} or request["runtimeId"] != jobs.runtime_id:
@@ -179,7 +181,8 @@ def main():
             raise RuntimeError("制作运行包启动检查失败，请检查镜像。")
         health = {**health["result"], "runtimeId": runtime, "serviceProtocol": 1, "atomicInputSnapshots": 1,
                   "startupHealthTimeoutSeconds": STARTUP_HEALTH_TIMEOUT, "version": json.loads(Path("/runner/engine-lock.json").read_text())["skillVersion"],
-                  "capabilities": ["files", "operations", "cancel", "native", "templates"], "network": "worker_network_denied"}
+                  "capabilities": ["files", "operations", "cancel", "native", "templates", "workspace-status"],
+                  "workspaceRetentionSeconds": WORKSPACE_RETENTION_SECONDS, "network": "worker_network_denied"}
     finally:
         jobs.delete(probe_key)
     # 完整包在只读镜像启动时已校验；任务健康查询复用同一运行身份的结果。

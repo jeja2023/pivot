@@ -27,6 +27,8 @@
 | `PIVOT_EMBEDDED_VOICE_CPU_THREADS` | integer | `4` | 1–16 | 内置 CPU 语音推理线程数，避免与聊天、检索和文档处理争抢全部 CPU。 |
 | `PIVOT_EMBEDDED_VOICE_STARTUP_MS` | integer | `180000` | 1000–300000 | 内置模型首次加载超时；一个应用进程仅启动一个语音模型进程，失败进入短暂冷却。 |
 | `PIVOT_VOICE_ENDPOINT` | string | `` | 逗号分隔的语言标记 | 管理员配置的完整转写 Endpoint；仅服务端读取，禁止客户端指定目标。gateway 示例 http://speech:8000/transcribe。 |
+| `PIVOT_TRANSCRIPTION_GATEWAY_ENDPOINT` | string | `` | 内网 HTTP/HTTPS 转写地址 | 音视频转写专用内网网关地址。留空复用现有语音配置。专用网关不接收聊天录音，文件入口禁止公网转发。 |
+| `PIVOT_TRANSCRIPTION_GATEWAY_API_KEY` | string | `` | 专用地址启用时至少 24 字符 | 专用网关的服务端密钥，仅由服务端读取。 |
 | `PIVOT_VOICE_STREAM_ENDPOINT` | string | `` | 逗号分隔的语言标记 | 可选 gateway 双遍流式服务地址，例如 ws://speech:8000/stream；浏览器通过 Pivot 的短期单次票据代理，不直接访问模型服务。未配置时使用句级转写。 |
 | `PIVOT_VOICE_API_KEY` | string | `` | 逗号分隔的语言标记 | 语音服务 Bearer 密钥，只保留在服务端。内网独立部署也应配置鉴权。 |
 | `PIVOT_VOICE_MODEL` | string | `` | 逗号分隔的语言标记 | 兼容 API 的语音模型名称；gateway 使用其部署时固定加载的模型。 |

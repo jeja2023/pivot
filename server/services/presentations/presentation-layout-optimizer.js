@@ -5,6 +5,7 @@ const { normalizePresentation } = require('./presentation-schema');
 const { applyTemplateLayoutLayers } = require('./presentation-template-reflow');
 const { fitDesignPresentation } = require('./presentation-text-metrics');
 const { runRenderedPresentationQuality } = require('./presentation-render-quality');
+const { adaptEditorialTemplateForTone } = require('./presentation-editorial-templates');
 
 function payload(slide) {
     return canonicalJson({ notes: slide.speakerNotes, refs: slide.sourceRefs, review: slide.review,
@@ -17,8 +18,9 @@ function score(report) {
     return report.issues.reduce((sum, issue) => sum + (issue.level === 'blocking' ? 100 : issue.code === 'ELEMENT_OVERLAP' || issue.code === 'TEXT_TOO_SMALL' ? 10 : 0), 0);
 }
 
-async function optimizeDesignLayout(input, template, options = {}) {
+async function optimizeDesignLayout(input, sourceTemplate, options = {}) {
     let content = normalizePresentation(input);
+    const template = adaptEditorialTemplateForTone(sourceTemplate, content.metadata?.productionProfile?.colorTone);
     const changedSlides = [], skippedSlides = [];
     const layouts = (template.definition || template).layouts || [];
     for (let index = 0; index < content.slides.length; index++) {

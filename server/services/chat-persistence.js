@@ -22,12 +22,14 @@ async function persistAssistantTurn({
     asyncTitle = false,
     historyKnowledgeEvidence = null,
     usageRecordedSeparately = false,
-    conversationTurnId = null
+    conversationTurnId = null,
+    replyReplacement = null,
+    scheduleContextCompaction = false
 }) {
     // 继承本轮实际读取的历史证据。即使生成期间撤权，也保留引用，后续读取才能遮蔽旧正文。
     const evidence = mergeKnowledgeEvidence(historyKnowledgeEvidence, routeMetadata?.knowledgeEvidence, routeMetadata?.rag?.knowledgeEvidence);
     if (evidence) routeMetadata = { ...(routeMetadata || {}), knowledgeEvidence: evidence, knowledgeEvidenceVersion: 1 };
-    const assistantMessageResult = await saveAssistantMessage({
+    const message = {
         sessionId,
         userId,
         content: assistantContent,
@@ -38,8 +40,17 @@ async function persistAssistantTurn({
         tps,
         routeMetadata: routeMetadata ? JSON.stringify(routeMetadata) : null,
         conversationTurnId
-    });
+    };
+    const assistantMessageResult = replyReplacement
+        ? await require('../repositories/chat-reply-versions').replaceReply({
+            ...message, ...replyReplacement, createdAt: require('../time').getBeijingTimestamp(),
+            contextTokenCount: require('../llm').getStoredMessageContextTokens({ role: 'assistant', content: assistantContent, token_count: assistantTokens })
+        })
+        : await saveAssistantMessage(message);
     const assistantMessageId = Number(assistantMessageResult?.lastInsertRowid || 0) || null;
+    if (scheduleContextCompaction && assistantMessageId && modelCfg.id) {
+        require('./chat-context-compaction').scheduleCompaction(sessionId, userId, modelCfg, user);
+    }
     if (!skipMemoryExtraction) await scheduleMemoryExtraction({
         userId,
         sessionId,

@@ -161,6 +161,7 @@ async function tryRunAgentStreaming({ run, user, modelCfg, toolList, plannerTool
             contextMessages.push({ role: 'user', content: `PIVOT_PREVIOUS_RESULT_BEGIN\n以下为上次执行结果和验收反馈，仅作续跑参考。结合本轮新指令修复缺口，不要重复已经完成的工作。\n${JSON.stringify({ answer: resumeContext.previousAnswer || '', error: resumeContext.previousError || '' })}\nPIVOT_PREVIOUS_RESULT_END` });
         }
         contextMessages.push(...require('./agent-goal-context').goalContextMessages(chatContext.goalContext));
+        if (chatContext.skillInputMessage) contextMessages.push(chatContext.skillInputMessage);
         const currentMessageParts = Array.isArray(chatAgent?.currentMessage?.content)
             ? chatAgent.currentMessage.content.filter(part => part && typeof part === 'object')
             : [];

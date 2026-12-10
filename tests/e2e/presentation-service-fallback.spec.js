@@ -4,6 +4,7 @@ const { test, expect } = require('@playwright/test');
 
 test('独立PPT服务停机时标准AI创建、编辑与PPTX导出继续工作', async ({ page, browser }) => {
     test.setTimeout(120000);
+    await page.addInitScript(() => { Reflect.deleteProperty(window.AbortSignal.prototype, 'throwIfAborted'); });
     expect((await page.request.post('/api/auth/login', { data: { username: 'admin', password: process.env.DEFAULT_ADMIN_PASSWORD || 'E2eAdmin123' } })).ok()).toBeTruthy();
     const csrf = async () => ({ 'x-csrf-token': (await page.context().cookies()).find(cookie => cookie.name === 'pivot_csrf_token')?.value });
     const { config } = await (await page.request.get('/api/settings/ppt-master')).json();
@@ -29,12 +30,33 @@ test('独立PPT服务停机时标准AI创建、编辑与PPTX导出继续工作',
     await expect(page.locator('#presentation-create-modal')).toBeVisible();
     await page.locator('#presentation-create-topic').fill('无独立引擎时继续制作'); await page.locator('#presentation-create-pages').fill('3');
     await page.locator('#presentation-create-model').selectOption(String(model.id));
-    const outlined = page.waitForResponse(response => response.url().endsWith('/api/apps/presentations/ai/outline') && response.request().method() === 'POST');
-    await page.locator('#presentation-create-submit-btn').click(); expect((await outlined).ok()).toBeTruthy();
+    const outlined = page.waitForResponse(response => response.url().endsWith('/api/apps/presentations/ai/outline/jobs') && response.request().method() === 'POST');
+    await page.locator('#presentation-create-submit-btn').click();
+    const background = await outlined;
+    expect(background.ok(), await background.text()).toBeTruthy();
+    const { task } = await background.json();
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await page.waitForFunction(() => Boolean(window.Pivot?.moduleApi('workspaces.navigation')));
+    await page.evaluate(() => window.Pivot.moduleApi('workspaces.navigation').openAppsWorkbench({ app: 'presentations' }));
+    await page.getByRole('button', { name: '智能制作 PPT', exact: true }).click();
+    await page.getByRole('button', { name: /查看最近.*大纲/ }).click();
     await expect(page.locator('#presentation-outline-evidence')).toBeVisible();
+    const intercepted = Promise.withResolvers(), allowConfirmation = Promise.withResolvers();
+    const confirmUrl = '**/api/apps/presentations/master/outlines';
+    await page.route(confirmUrl, async route => {
+        if (route.request().method() !== 'POST') return route.continue();
+        intercepted.resolve();
+        await allowConfirmation.promise;
+        return route.continue();
+    });
     const confirming = page.waitForResponse(response => response.url().endsWith('/api/apps/presentations/master/outlines') && response.request().method() === 'POST');
     await page.locator('#presentation-outline-confirm-btn').click();
+    try {
+        await intercepted.promise;
+        await expect(page.locator('#presentation-outline-review')).toHaveJSProperty('inert', true);
+    } finally { allowConfirmation.resolve(); }
     const confirmation = await confirming;
+    await page.unroute(confirmUrl);
     expect(confirmation.status(), await confirmation.text()).toBe(201);
     const { plan } = await confirmation.json();
     const stored = '/api/apps/presentations/master/outlines/' + plan.id;
@@ -51,6 +73,7 @@ test('独立PPT服务停机时标准AI创建、编辑与PPTX导出继续工作',
     try {
         expect((await member.request.post('/api/auth/login', { data: { username, password } })).ok()).toBeTruthy();
         expect((await member.request.get(stored)).status()).toBe(404);
+        expect((await member.request.get('/api/apps/presentations/ai/outline/jobs/' + task.id)).status()).toBe(404);
     } finally { await member.close(); }
     expect(saved.digest).toBe(plan.digest);
     await expect(page.locator('#presentation-outline-fallback-btn')).toBeVisible();

@@ -395,22 +395,29 @@
 
             if (layoutId === 'cover') {
                 const subSlot = placeholders.find(s => s.role === 'subtitle');
-                const subEl = remaining.find(el => /sub|message|desc/i.test(el.id)) || remaining.find(el => el.type === 'text');
-                if (subEl && subSlot) {
-                    placed.add(subEl); used.add(subSlot.id);
-                    subEl.x = subSlot.x; subEl.y = subSlot.y; subEl.width = subSlot.width; subEl.height = subSlot.height;
-                    if (subSlot.style) subEl.style = { ...subEl.style, ...subSlot.style };
-                    if (importedLayout.slotAnimations?.subtitle) subEl.animation = { ...importedLayout.slotAnimations.subtitle };
-
-                    const secondEl = remaining.find(el => el !== subEl && el.type === 'text' && !placed.has(el));
-                    if (secondEl) {
-                        placed.add(secondEl);
-                        secondEl.x = subSlot.x; secondEl.y = subSlot.y + 64; secondEl.width = subSlot.width; secondEl.height = 42;
-                        secondEl.style = { ...secondEl.style, fontSize: 18, fontWeight: 400, color: colors.text || 'var(--text-muted, #64748B)', align: 'left', lineHeight: 1.4 };
-                        if (importedLayout.slotAnimations?.subtitle) secondEl.animation = { ...importedLayout.slotAnimations.subtitle, delayMs: (importedLayout.slotAnimations.subtitle.delayMs || 220) + 100 };
+                if (subSlot) {
+                    used.add(subSlot.id);
+                    const subtitles = remaining.filter(el => el.type === 'text');
+                    if (subtitles.length === 1) {
+                        const el = subtitles[0]; placed.add(el);
+                        el.x = subSlot.x; el.y = subSlot.y; el.width = subSlot.width; el.height = subSlot.height;
+                        if (subSlot.style) el.style = { ...el.style, ...subSlot.style };
+                        if (importedLayout.slotAnimations?.subtitle) el.animation = { ...importedLayout.slotAnimations.subtitle };
+                    } else if (subtitles.length > 1) {
+                        const gap = 4;
+                        const height = Math.max(1, (subSlot.height - gap * (subtitles.length - 1)) / subtitles.length);
+                        subtitles.forEach((el, idx) => {
+                            placed.add(el);
+                            el.x = subSlot.x; el.y = Math.min(state.active.content.height - height, subSlot.y + idx * (height + gap)); el.width = subSlot.width; el.height = height;
+                            el.style = { ...el.style, ...subSlot.style, fontSize: idx ? 16 : 22, fontWeight: idx ? 400 : 600,
+                                color: (idx ? colors.text : colors.primary) || el.style.color };
+                            if (importedLayout.slotAnimations?.subtitle) {
+                                el.animation = { ...importedLayout.slotAnimations.subtitle, delayMs: (importedLayout.slotAnimations.subtitle.delayMs || 200) + idx * 100 };
+                            }
+                        });
                     }
                 }
-            } else if (layoutId === 'three-card') {
+                         } else if (layoutId === 'three-card') {
                 const cardSlots = [
                     placeholders.find(s => s.role === 'card1'),
                     placeholders.find(s => s.role === 'card2'),
@@ -592,35 +599,6 @@
                     if (importedLayout.slotAnimations?.attribution) attrEl.animation = { ...importedLayout.slotAnimations.attribution };
                 }
                 editable = editable.filter(el => el.id !== 'quote_mark');
-            } else if (layoutId === 'cover') {
-                const subSlot = placeholders.find(s => s.role === 'subtitle');
-                if (subSlot) {
-                    used.add(subSlot.id);
-                    const subtitles = remaining.filter(el => el.type === 'text');
-                    if (subtitles.length === 1) {
-                        const el = subtitles[0]; placed.add(el);
-                        el.x = subSlot.x; el.y = subSlot.y; el.width = subSlot.width; el.height = subSlot.height;
-                        if (subSlot.style) el.style = { ...el.style, ...subSlot.style };
-                        if (importedLayout.slotAnimations?.subtitle) el.animation = { ...importedLayout.slotAnimations.subtitle };
-                    } else if (subtitles.length > 1) {
-                        subtitles.forEach((el, idx) => {
-                            placed.add(el);
-                            if (idx === 0) {
-                                el.x = subSlot.x; el.y = subSlot.y; el.width = subSlot.width; el.height = 56;
-                                el.style = { ...el.style, fontSize: 22, fontWeight: 600, color: colors.primary || 'var(--primary, #1769AA)', align: subSlot.style?.align || 'left', lineHeight: 1.4 };
-                            } else if (idx === 1) {
-                                el.x = subSlot.x; el.y = subSlot.y + 60; el.width = subSlot.width; el.height = 44;
-                                el.style = { ...el.style, fontSize: 16, fontWeight: 400, color: colors.text || 'var(--text, #1F2937)', align: subSlot.style?.align || 'left', lineHeight: 1.4 };
-                            } else {
-                                el.x = subSlot.x; el.y = 560 + (idx - 2) * 32; el.width = subSlot.width; el.height = 30;
-                                el.style = { ...el.style, fontSize: 14, fontWeight: 400, color: 'var(--text-muted, #64748B)', align: subSlot.style?.align || 'left' };
-                            }
-                            if (importedLayout.slotAnimations?.subtitle) {
-                                el.animation = { ...importedLayout.slotAnimations.subtitle, delayMs: (importedLayout.slotAnimations.subtitle.delayMs || 200) + idx * 100 };
-                            }
-                        });
-                    }
-                }
             }
 
             remaining.forEach(el => {

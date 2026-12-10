@@ -63,6 +63,10 @@ v0.7.131起主入口默认为“AI自由设计”，单位模板、原稿保留�
 
 ## 5. 验收
 
+包含 `202612090003_presentation_task_boundaries` 的源码升级须同步发布主应用服务和前端资源。迁移保留已确认大纲的原 ID 与摘要，并将其从临时生成任务中分离。更新后检查既有大纲任务的恢复和重试、协作者撤权后投屏链接失效，以及较长文稿的整稿检查进度。
+
+升级至 v0.7.250 时同步更新 Pivot 前后端。完成部署后，用部署环境的模型和 PPT Master 服务复验协作保存冲突、后台大纲恢复、确认制作、导出版本以及原稿编辑与离线视频。接口兼容性和本地验证范围见 [v0.7.250 发布说明](../releases/v0.7.250-PPT制作可靠性与文稿库分页优化.md)。
+
 ```powershell
 node scripts/verify_ppt_master.js --image ppt-master:6.8.0
 node scripts/test_ppt_master_browser.js <上一步输出的证据目录>

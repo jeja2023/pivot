@@ -1,6 +1,7 @@
 'use strict';
 
 const express = require('express');
+const rateLimit = require('express-rate-limit');
 const crypto = require('crypto');
 const fs = require('fs/promises');
 const { asyncHandler, normalizeLimit } = require('../../http');
@@ -72,7 +73,7 @@ const {
 const { listSharedPresence, recordSharedPresence, leaveSharedPresence } = require('../../services/presentations/presentation-shared-presence');
 const { getDeploymentProfile } = require('../../services/deployment-profile');
 const { runPresentationValidation } = require('../../services/presentations/presentation-validation');
-const { outlinePageCount, buildOutlineMessages, buildSlidesMessages, buildContinueMessages, buildRewriteMessages, buildValidationMessages, filterOutlineSourceRefs, parsePresentationProposal, compileRewriteProposal, parseValidationProposal } = require('../../services/presentations/presentation-ai');
+const { buildSlidesMessages, buildContinueMessages, buildRewriteMessages, buildValidationMessages, filterOutlineSourceRefs, parsePresentationProposal, compileRewriteProposal, parseValidationProposal } = require('../../services/presentations/presentation-ai');
 const { resolveAppsModel, buildModelSecretErrorPayload } = require('./helpers');
 const { buildChart } = require('../../services/data-analysis');
 const { getPresentationMetricsSnapshot, recordPresentationOutcome } = require('../../services/presentations/presentation-metrics');
@@ -83,15 +84,15 @@ const { buildPresentationDeliveryGuide } = require('../../services/presentations
 const { runRenderedPresentationQuality } = require('../../services/presentations/presentation-render-quality');
 const { validateGenerationMaterials, prepareGenerationMaterials, materialNotice, confirmedRoster, generateRosterPages, largestPageBatch, requireCompleteModelReply } = require('../../services/presentations/presentation-generation-coverage');
 const generationDrafts = require('../../services/presentations/presentation-generation-drafts');
+const { generateOutline, outlineOutputTokens, isPresentationAiJsonError, buildAiJsonRepairMessages } = require('../../services/presentations/presentation-outline-generation');
 
 const MAX_MATERIAL_TEXT = MAX_MATERIAL_TEXT_CHARS;
 const SOURCE_FORMAT_PIVOT = 'pivot';
-const OUTLINE_MODEL_TIMEOUT_MS = 300_000;
 
-function contentDisposition(filename) {
+function contentDisposition(filename, mode = 'inline') {
     const safe = String(filename || 'presentation').replace(/[\\/\r\n"]/g, '_').slice(0, 180);
     const fallback = safe.replace(/[^\x20-\x7E]/g, '_');
-    return `inline; filename="${fallback}"; filename*=UTF-8''${encodeURIComponent(safe)}`;
+    return `${mode}; filename="${fallback}"; filename*=UTF-8''${encodeURIComponent(safe)}`;
 }
 
 async function removeUpload(file) {
@@ -154,15 +155,18 @@ async function callPresentationAi({ req, logAction, messages, source, auditActio
     }
 }
 
-function isPresentationAiJsonError(error) {
-    return ['PRESENTATION_AI_JSON_INVALID', 'PRESENTATION_AI_VALIDATION_INVALID'].includes(String(error?.code || ''));
-}
-
-function buildAiJsonRepairMessages(content) {
-    return [
-        { role: 'system', content: '你是 JSON 修复器。只能输出一个有效 JSON 对象，不要输出 Markdown、代码围栏、解释或思考过程。保留原回答中的事实和结构；不要添加未提供的数据、来源或外部链接。' },
-        { role: 'user', content: '下面是一次生成失败的 AI 原始回答。请只修复 JSON 语法并返回完整对象：\n' + String(content || '').slice(0, 60000) }
-    ];
+async function outlineBody(user, input) {
+    validateGenerationMaterials(input?.materials);
+    const body = await withResolvedAiTemplate(user, { ...(input || {}), materials: normalizeMaterials(input) });
+    const existingTitles = body.existingTitles;
+    if (!String(body.topic || '').trim()) {
+        throw Object.assign(new Error('请输入演示主题。'), { status: 400, code: 'PRESENTATION_TOPIC_REQUIRED' });
+    }
+    if (existingTitles !== undefined && (!Array.isArray(existingTitles) || existingTitles.length > 29
+        || existingTitles.some(title => typeof title !== 'string' || title.length > 180))) {
+        throw Object.assign(new Error('已生成的页面标题列表无效，请修订大纲后重试。'), { status: 400, code: 'PRESENTATION_OUTLINE_INVALID' });
+    }
+    return body;
 }
 
 function requestAbortSignal(req, res) {
@@ -189,7 +193,7 @@ function cachedAiResponse(row) {
     try { return row.response_json ? JSON.parse(row.response_json) : null; } catch (_) { return null; }
 }
 
-async function inspectAiIdempotencyRow(row, context) {
+async function inspectAiIdempotencyRow(row, context, allowReclaim = true) {
     if (!row) throw aiIdempotencyError('AI 请求状态未找到，请使用新的 Idempotency-Key 重试。', 'PRESENTATION_AI_REQUEST_MISSING');
     if (String(row.request_digest) !== context.digest) {
         throw aiIdempotencyError('同一 Idempotency-Key 不能用于不同的请求内容。', 'PRESENTATION_AI_IDEMPOTENCY_CONFLICT');
@@ -199,19 +203,18 @@ async function inspectAiIdempotencyRow(row, context) {
         if (cached) return { ...context, cached };
         throw aiIdempotencyError('已完成的 AI 请求结果损坏，请使用新的 Idempotency-Key 重试。', 'PRESENTATION_AI_RESULT_INVALID');
     }
-    const staleProcessing = row.status === 'processing' && row.updated_at && (Date.now() - new Date(row.updated_at).getTime() > 10 * 60 * 1000);
-    if (row.status === 'processing' && !staleProcessing) {
+    if (!allowReclaim) {
         throw aiIdempotencyError('相同 AI 请求正在处理中，请稍后重试。', 'PRESENTATION_AI_REQUEST_IN_PROGRESS');
     }
     const reclaimed = await queryOne(`
         UPDATE presentation_ai_requests
-        SET status = 'processing', response_json = '', error_code = '', updated_at = NOW()
+        SET status = 'processing', response_json = '', error_code = '', updated_at = clock_timestamp()
         WHERE tenant_id = ? AND user_id = ? AND idempotency_key = ? AND request_digest = ? AND (status = 'failed' OR (status = 'processing' AND updated_at < NOW() - INTERVAL '10 minutes'))
-        RETURNING id
+        RETURNING updated_at::text AS attempt
     `, [context.tenantId, context.userId, context.key, context.digest]);
-    if (reclaimed) return { ...context, cached: null };
+    if (reclaimed) return { ...context, cached: null, attempt: reclaimed.attempt };
     const latest = await queryOne('SELECT * FROM presentation_ai_requests WHERE tenant_id = ? AND user_id = ? AND idempotency_key = ?', [context.tenantId, context.userId, context.key]);
-    return inspectAiIdempotencyRow(latest, context);
+    return inspectAiIdempotencyRow(latest, context, false);
 }
 
 async function beginAiIdempotency(req, body) {
@@ -224,22 +227,27 @@ async function beginAiIdempotency(req, body) {
     const inserted = await queryOne(`
         INSERT INTO presentation_ai_requests
             (tenant_id, user_id, idempotency_key, request_digest, status, created_at, updated_at)
-        VALUES (?, ?, ?, ?, 'processing', NOW(), NOW())
+        VALUES (?, ?, ?, ?, 'processing', NOW(), clock_timestamp())
         ON CONFLICT (tenant_id, user_id, idempotency_key) DO NOTHING
-        RETURNING id
+        RETURNING updated_at::text AS attempt
     `, [context.tenantId, context.userId, context.key, context.digest]);
-    if (inserted) return context;
+    if (inserted) return { ...context, attempt: inserted.attempt };
     const contested = await queryOne('SELECT * FROM presentation_ai_requests WHERE tenant_id = ? AND user_id = ? AND idempotency_key = ?', [context.tenantId, context.userId, context.key]);
     return inspectAiIdempotencyRow(contested, context);
 }
 
 async function finishAiIdempotency(ctx, payload, errorCode = '') {
     if (!ctx?.key) return;
-    await execute('UPDATE presentation_ai_requests SET status = ?, response_json = ?, error_code = ?, updated_at = NOW() WHERE tenant_id = ? AND user_id = ? AND idempotency_key = ?', [errorCode ? 'failed' : 'completed', errorCode ? '' : JSON.stringify(payload || {}), errorCode, ctx.tenantId, ctx.userId, ctx.key]);
+    await execute(`UPDATE presentation_ai_requests SET status=?,response_json=?,error_code=?,updated_at=NOW()
+        WHERE tenant_id=? AND user_id=? AND idempotency_key=? AND status='processing' AND updated_at::text=?`,
+    [errorCode ? 'failed' : 'completed', errorCode ? '' : JSON.stringify(payload || {}), errorCode, ctx.tenantId, ctx.userId, ctx.key, ctx.attempt]);
 }
 
 function createPresentationsRouter({ authMiddleware, logAction, uploadLimiter, upload } = {}) {
     const router = express.Router();
+    const exportLimiter = rateLimit({ store: require('../../services/rate-limit-store').createRateLimitStore('presentation:export'),
+        windowMs: 60_000, limit: 24, keyGenerator: req => String(req.user.id), standardHeaders: true, legacyHeaders: false,
+        message: { error: '演示文稿导出过于频繁，请稍后再试。', code: 'PRESENTATION_EXPORT_RATE_LIMIT' } });
     const presentationUpload = createSafeUpload({ extensions: new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp', '.ttf', '.otf', '.woff', '.woff2', '.mp3', '.wav', '.ogg', '.aac', '.m4a', '.mp4', '.webm', '.mov', '.pdf', '.pptx', '.pptm', '.ppsm', '.bas', '.vba', '.docx', '.xlsx', '.txt', '.md', '.json']), fileSize: 100 * 1024 * 1024, maxFields: 12, errorMessage: 'PPT 素材仅支持图片、字体、音视频、PDF、DOCX、XLSX、TXT、Markdown 或模板 JSON' });
     const presentationFile = field => [presentationUpload.single(field), uploadSecurityMiddleware];
     const writeLog = typeof logAction === 'function' ? logAction : () => {};
@@ -357,11 +365,13 @@ function createPresentationsRouter({ authMiddleware, logAction, uploadLimiter, u
     }));
 
     router.get('/apps/presentations', authMiddleware, asyncHandler(async (req, res) => {
-        res.json({ presentations: await listPresentations(req.user, {
+        const result = await listPresentations(req.user, {
+            page: req.query.page,
             includeMasterDrafts: req.query.includeMasterDrafts === 'true',
             limit: normalizeLimit(req.query.limit, 50, 100), search: req.query.search, templateId: req.query.templateId, status: req.query.status, tag: req.query.tag, favorite: req.query.favorite,
             createdBy: req.query.createdBy || req.query.created_by, updatedFrom: req.query.updatedFrom || req.query.updated_from, updatedTo: req.query.updatedTo || req.query.updated_to
-        }) });
+        });
+        res.json(Array.isArray(result) ? { presentations: result } : result);
     }));
     router.post('/apps/presentations/from-artifact/:artifactId', authMiddleware, asyncHandler(async (req, res) => {
         const startedAt = Date.now(); const presentation = await createPresentationFromArtifact(req.user, req.params.artifactId, req.body || {});
@@ -413,16 +423,18 @@ function createPresentationsRouter({ authMiddleware, logAction, uploadLimiter, u
     router.get('/apps/presentations/assets/:assetId/content', authMiddleware, asyncHandler(async (req, res) => {
         const result = await getPresentationAsset(req.user, req.params.assetId);
         if (!result) return res.status(404).json({ error: '素材不存在或无权访问。' });
+        res.setHeader('X-Content-Type-Options', 'nosniff');
         res.setHeader('Content-Type', result.asset.mimeType);
-        res.setHeader('Content-Disposition', contentDisposition(result.asset.filename));
+        res.setHeader('Content-Disposition', contentDisposition(result.asset.filename, result.asset.assetType === 'attachment' ? 'attachment' : 'inline'));
         res.setHeader('Cache-Control', 'private, no-store');
         return res.send(result.buffer);
     }));
     router.get('/apps/presentations/assets/content/by-ref', authMiddleware, asyncHandler(async (req, res) => {
         const result = await getPresentationAssetByRef(req.user, req.query.ref, { presentationId: req.query.presentationId || req.query.presentation_id });
         if (!result) return res.status(404).json({ error: '素材不存在或无权访问。' });
+        res.setHeader('X-Content-Type-Options', 'nosniff');
         res.setHeader('Content-Type', result.asset.mimeType);
-        res.setHeader('Content-Disposition', contentDisposition(result.asset.filename));
+        res.setHeader('Content-Disposition', contentDisposition(result.asset.filename, result.asset.assetType === 'attachment' ? 'attachment' : 'inline'));
         res.setHeader('Cache-Control', 'private, no-store');
         return res.send(result.buffer);
     }));
@@ -488,42 +500,30 @@ function createPresentationsRouter({ authMiddleware, logAction, uploadLimiter, u
     }));
 
     router.post('/apps/presentations/ai/outline', authMiddleware, asyncHandler(async (req, res) => {
-        validateGenerationMaterials(req.body?.materials);
-        const body = await withResolvedAiTemplate(req.user, { ...(req.body || {}), materials: normalizeMaterials(req.body) });
-        if (!String(body.topic || '').trim()) return res.status(400).json({ error: '请输入演示主题。', code: 'PRESENTATION_TOPIC_REQUIRED' });
-        const existingTitles = body.existingTitles;
-        if (existingTitles !== undefined && (!Array.isArray(existingTitles) || existingTitles.length > 29
-            || existingTitles.some(title => typeof title !== 'string' || title.length > 180))) {
-            return res.status(400).json({ error: '已生成的页面标题列表无效，请修订大纲后重试。', code: 'PRESENTATION_OUTLINE_INVALID' });
-        }
-        const requestedPages = outlinePageCount(body);
-        const outlineTokens = body.guidedOutline === true ? 6500 : Math.min(8000, Math.max(3200, requestedPages * 300));
-        return runAiRequest(req, res, body, null, { source: 'presentation_outline', auditAction: 'PPT AI生成大纲', maxTokens: outlineTokens,
-            generate: async (model, call) => {
-                const build = materials => buildOutlineMessages({ ...body, materials });
-                const prepared = await prepareGenerationMaterials(body.materials, model, build, outlineTokens, call, body.topic);
-                let result = await call(build(prepared.materials), { timeoutMs: OUTLINE_MODEL_TIMEOUT_MS }), outline;
-                const parse = () => filterOutlineSourceRefs(parsePresentationProposal(requireCompleteModelReply(result).content, { title: body.topic, templateId: body.templateId,
-                    template: body.template, aspectRatio: body.aspectRatio, language: body.language }), body.materials);
-                try { outline = parse(); } catch (error) {
-                    if (!isPresentationAiJsonError(error) && error.code !== 'PRESENTATION_AI_OUTPUT_TRUNCATED') throw error;
-                    result = await call(
-                        error.code === 'PRESENTATION_AI_OUTPUT_TRUNCATED'
-                            ? [...build(prepared.materials), { role: 'user', content: '上一份大纲输出达到长度上限被截断。请精简每页要点表述并确保返回完整闭合的 JSON 对象。' }]
-                            : buildAiJsonRepairMessages(result.content),
-                        {
-                            sourceSuffix: error.code === 'PRESENTATION_AI_OUTPUT_TRUNCATED' ? '_truncate_retry' : '_json_repair',
-                            maxTokens: Math.min(8192, outlineTokens + 1500),
-                            timeoutMs: OUTLINE_MODEL_TIMEOUT_MS
-                        }
-                    );
-                    outline = parse();
-                }
-                confirmedRoster(outline);
-                outline.warnings = [...materialNotice(prepared.coverage), ...(Array.isArray(outline.warnings) ? outline.warnings : [])];
-                return { outline, materialCoverage: prepared.coverage };
-            }
-        });
+        const body = await outlineBody(req.user, req.body);
+        return runAiRequest(req, res, body, null, { source: 'presentation_outline', auditAction: 'PPT AI生成大纲',
+            maxTokens: outlineOutputTokens(body), generate: (model, call) => generateOutline(body, model, call) });
+    }));
+    const outlineJobs = require('../../services/presentations/presentation-outline-jobs').createOutlineJobs({
+        resolveTemplate: withResolvedAiTemplate, resolveModel: resolvePresentationAiModel, callModel: callPresentationAi
+    });
+    const outlineJobsPath = '/apps/presentations/ai/outline/jobs';
+    router.post(outlineJobsPath, authMiddleware, asyncHandler(async (req, res) => {
+        const body = await outlineBody(req.user, req.body);
+        const task = await outlineJobs.start(req.user, body, req.get('Idempotency-Key'));
+        writeLog(req, '提交 PPT 大纲生成任务', '任务: ' + task.id);
+        res.status(202).json({ task });
+    }));
+    router.get(outlineJobsPath + '/latest', authMiddleware, asyncHandler(async (req, res) =>
+        res.set('Cache-Control', 'no-store').json({ task: await outlineJobs.get(req.user, '',
+            ['true', 'false'].includes(req.query.guided) ? req.query.guided === 'true' : null) })));
+    router.get(outlineJobsPath + '/:id', authMiddleware, asyncHandler(async (req, res) => {
+        const task = await outlineJobs.get(req.user, req.params.id);
+        res.set('Cache-Control', 'no-store').status(task ? 200 : 404).json(task ? { task } : { error: '大纲任务不存在或无权访问。' });
+    }));
+    router.delete(outlineJobsPath + '/:id', authMiddleware, asyncHandler(async (req, res) => {
+        const task = await outlineJobs.cancel(req.user, req.params.id);
+        res.status(task ? 200 : 404).json(task ? { task } : { error: '大纲任务不存在或无权访问。' });
     }));
 
     router.post('/apps/presentations/ai/slides', authMiddleware, asyncHandler(async (req, res) => {
@@ -606,12 +606,17 @@ function createPresentationsRouter({ authMiddleware, logAction, uploadLimiter, u
 
     router.post('/apps/presentations/ai/rewrite', authMiddleware, asyncHandler(async (req, res) => {
         const input = { ...(req.body || {}), materials: normalizeMaterials(req.body) };
+        let sources = input.materials;
         if (!input.slide || typeof input.slide !== 'object') return res.status(400).json({ error: '请提供要改写的页面。', code: 'PRESENTATION_SLIDE_REQUIRED' });
         if (input.presentationId) {
             const current = await getPresentation(req.user, input.presentationId);
             const storedSlide = current?.content?.slides?.find(slide => slide.id === input.slide.id);
             if (!storedSlide) return res.status(404).json({ error: '待改写页面不存在或无权访问。', code: 'PRESENTATION_SLIDE_NOT_FOUND' });
             input.slide = storedSlide;
+            sources = current.content.sources || [];
+            const refs = new Set([...storedSlide.sourceRefs, ...storedSlide.elements.flatMap(element => element.sourceRefs || [])]);
+            input.materials = sources.filter(source => refs.has(source.id) && source.excerpt && !source.analysisBinding).slice(0, 20)
+                .map(source => ({ id: source.id, title: source.title, type: source.type, locator: source.locator, text: source.excerpt }));
             input.templateId = current.template.id;
             input.templateVersion = current.template.version;
             input.aspectRatio = current.content.aspectRatio;
@@ -622,7 +627,7 @@ function createPresentationsRouter({ authMiddleware, logAction, uploadLimiter, u
         const body = await withResolvedAiTemplate(req.user, input);
         return runAiRequest(req, res, body, buildRewriteMessages(body), { source: 'presentation_rewrite', auditAction: 'PPT AI页面改写', maxTokens: 3500, retryMalformedJson: true,
             parse: (result, signal) => compileRewriteProposal(result.content, { title: body.title, templateId: body.templateId, template: body.template,
-                slide: body.slide, aspectRatio: body.aspectRatio, language: body.language, sources: body.materials, signal,
+                slide: body.slide, aspectRatio: body.aspectRatio, language: body.language, sources, signal,
                 productionProfile: require('../../services/presentations/presentation-production-profile').fromRequest(body) }) });
     }));
 
@@ -681,14 +686,14 @@ function createPresentationsRouter({ authMiddleware, logAction, uploadLimiter, u
     router.put('/apps/presentations/:id/content', authMiddleware, asyncHandler(async (req, res) => {
         const startedAt = Date.now();
         try {
-            const presentation = await savePresentationContent(req.user, req.params.id, req.body || {});
+            const presentation = await savePresentationContent(req.user, req.params.id, req.body || {}, { requireBaseDigest: true });
             recordPresentationOutcome('save', { outcome: 'success', durationMs: Date.now() - startedAt });
             writeLog(req, '保存PPT演示文稿', `文稿: ${presentation.id}，版本: ${presentation.version}`);
             res.json({ success: true, presentation });
         } catch (error) { recordPresentationOutcome('save', { outcome: 'failed', durationMs: Date.now() - startedAt }); throw error; }
     }));
     router.put('/apps/presentations/:id/slides/:slideId/review', authMiddleware, asyncHandler(async (req, res) => {
-        const presentation = await reviewPresentationSlide(req.user, req.params.id, req.params.slideId, req.body?.approved !== false);
+        const presentation = await reviewPresentationSlide(req.user, req.params.id, req.params.slideId, req.body?.approved !== false, req.body || {});
         writeLog(req, req.body?.approved === false ? '解除PPT页面批准' : '批准PPT页面', `文稿: ${presentation.id}，页面: ${req.params.slideId}`);
         res.json({ success: true, presentation });
     }));
@@ -745,14 +750,15 @@ function createPresentationsRouter({ authMiddleware, logAction, uploadLimiter, u
         res.json({ version });
     }));
     router.post('/apps/presentations/:id/rollback', authMiddleware, asyncHandler(async (req, res) => {
-        const presentation = await rollbackPresentation(req.user, req.params.id, req.body?.version, req.body?.note);
+        const presentation = await rollbackPresentation(req.user, req.params.id, req.body?.version, req.body?.note, req.body || {});
         writeLog(req, '恢复PPT演示文稿版本', `文稿: ${presentation.id}，版本: ${presentation.version}`);
         res.json({ success: true, presentation });
     }));
-    router.post('/apps/presentations/:id/export', authMiddleware, asyncHandler(async (req, res) => {
+    router.post('/apps/presentations/:id/export', authMiddleware, exportLimiter, asyncHandler(async (req, res) => {
+        if (req.body?.format !== undefined && typeof req.body.format !== 'string') return res.status(400).json({ error: '导出格式无效。', code: 'PRESENTATION_EXPORT_FORMAT_INVALID' });
         const startedAt = Date.now(); const format = req.body?.format || '';
         try {
-            const result = await createPresentationExport(req.user, req.params.id, format, { slideIndex: req.body?.slideIndex, aspectRatio: req.body?.aspectRatio, includeNotes: req.body?.includeNotes, includePageNumbers: req.body?.includePageNumbers, showSourceRefs: req.body?.showSourceRefs, allowSensitiveExport: req.body?.allowSensitiveExport === true, baseVersion: req.body?.baseVersion, baseDigest: req.body?.baseDigest, imageQuality: req.body?.imageQuality, fontStrategy: req.body?.fontStrategy });
+            const result = await createPresentationExport(req.user, req.params.id, format, { slideIndex: req.body?.slideIndex, slideId: req.body?.slideId, aspectRatio: req.body?.aspectRatio, includeNotes: req.body?.includeNotes, includePageNumbers: req.body?.includePageNumbers, showSourceRefs: req.body?.showSourceRefs, allowSensitiveExport: req.body?.allowSensitiveExport === true, baseVersion: req.body?.baseVersion, baseDigest: req.body?.baseDigest, imageQuality: req.body?.imageQuality, fontStrategy: req.body?.fontStrategy });
             recordPresentationOutcome('export', { outcome: 'success', durationMs: Date.now() - startedAt, format });
             writeLog(req, '导出PPT演示文稿', `文稿: ${req.params.id}，格式: ${format}，复用: ${result.reused ? '是' : '否'}`);
             res.status(result.reused ? 200 : 201).json({ success: true, rendition: result.rendition, reused: result.reused, validation: result.validation, durationMs: result.durationMs || 0 });
@@ -794,7 +800,7 @@ function createPresentationsRouter({ authMiddleware, logAction, uploadLimiter, u
         const presentation = await getPresentationRow(req.user, req.params.id);
         if (!presentation) return res.status(404).json({ error: '演示文稿不存在或无权访问。' });
         const activeCollaborators = getDeploymentProfile().requestedMode === 'multi_node'
-            ? await listSharedPresence(presentation.id, req.user.id) : listActivePresence(presentation.client_id);
+            ? await listSharedPresence(presentation.id, req.user.id) : listActivePresence(presentation.id);
         res.json({ activeCollaborators, presences: activeCollaborators });
     }));
     router.post('/apps/presentations/:id/presence', authMiddleware, asyncHandler(async (req, res) => {
@@ -804,7 +810,7 @@ function createPresentationsRouter({ authMiddleware, logAction, uploadLimiter, u
             selectedElementId: req.body?.selectedElementId, isEditing: req.body?.isEditing };
         const activeCollaborators = getDeploymentProfile().requestedMode === 'multi_node'
             ? await recordSharedPresence({ presentationId: presentation.id, userId: req.user.id, ...input })
-            : recordPresence({ presentationId: presentation.client_id, user: req.user, ...input });
+            : recordPresence({ presentationId: presentation.id, user: req.user, ...input });
         res.json({ activeCollaborators, presences: activeCollaborators });
     }));
     router.delete('/apps/presentations/:id/presence', authMiddleware, asyncHandler(async (req, res) => {
@@ -812,7 +818,7 @@ function createPresentationsRouter({ authMiddleware, logAction, uploadLimiter, u
         if (!presentation) return res.status(404).json({ error: '演示文稿不存在或无权访问。' });
         const activeCollaborators = getDeploymentProfile().requestedMode === 'multi_node'
             ? await leaveSharedPresence({ presentationId: presentation.id, userId: req.user.id })
-            : leavePresence({ presentationId: presentation.client_id, user: req.user });
+            : leavePresence({ presentationId: presentation.id, user: req.user });
         res.json({ activeCollaborators, presences: activeCollaborators });
     }));
     router.get('/apps/presentations/:id/collaborators', authMiddleware, asyncHandler(async (req, res) => {
@@ -820,7 +826,7 @@ function createPresentationsRouter({ authMiddleware, logAction, uploadLimiter, u
         res.json(result);
     }));
     router.get('/apps/presentations/:id/collaborator-candidates', authMiddleware, asyncHandler(async (req, res) => {
-        const result = await listCollaboratorCandidates(req.user, req.params.id);
+        const result = await listCollaboratorCandidates(req.user, req.params.id, req.query);
         res.json(result);
     }));
     router.post('/apps/presentations/:id/collaborators', authMiddleware, asyncHandler(async (req, res) => {

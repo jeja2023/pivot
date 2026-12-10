@@ -273,8 +273,7 @@ function extractAiJsonObject(content) {
         .replace(/^\uFEFF/, '')
         .replace(/<think>[\s\S]*?<\/think>/giu, '')
         .trim();
-    const fenced = cleaned.match(/```(?:json)?\s*([\s\S]*?)```/iu);
-    const source = (fenced ? fenced[1] : cleaned.replace(/^```(?:json)?\s*/iu, '').replace(/\s*```$/iu, '')).trim();
+    const source = cleaned.replace(/^```(?:json)?\s*/iu, '').replace(/\s*```$/iu, '').trim();
     const objects = [];
     for (let cursor = 0; cursor < source.length; cursor += 1) {
         if (source[cursor] !== '{') continue;
@@ -380,8 +379,9 @@ function applyLayoutElementCoordinates(target, aiEl, width, height) {
     if (!target || target.locked) return;
     if (Number.isFinite(Number(aiEl.x))) target.x = Math.max(0, Math.min(width - 50, Math.round(Number(aiEl.x))));
     if (Number.isFinite(Number(aiEl.y))) target.y = Math.max(0, Math.min(height - 40, Math.round(Number(aiEl.y))));
-    if (Number.isFinite(Number(aiEl.width)) && Number(aiEl.width) > 20) target.width = Math.min(width, Math.round(Number(aiEl.width)));
-    if (Number.isFinite(Number(aiEl.height)) && Number(aiEl.height) > 20) target.height = Math.min(height, Math.round(Number(aiEl.height)));
+    const proposedWidth = Number(aiEl.width), proposedHeight = Number(aiEl.height);
+    target.width = Math.min(width - target.x, Number.isFinite(proposedWidth) && proposedWidth > 20 ? Math.round(proposedWidth) : target.width);
+    target.height = Math.min(height - target.y, Number.isFinite(proposedHeight) && proposedHeight > 20 ? Math.round(proposedHeight) : target.height);
     if (aiEl.style?.align && ['left', 'center', 'right', 'justify'].includes(aiEl.style.align)) {
         target.style = { ...(target.style || {}), align: aiEl.style.align };
     }
@@ -535,9 +535,13 @@ function normalizeAiChartElement(element) {
     if (columns.length < 2) return null;
     const rows = Array.isArray(element?.data?.rows) ? element.data.rows : [];
     const normalizedRows = rows.filter(row => Array.isArray(row) && row.length >= columns.length).map(row => {
-        const values = [String(row[0] ?? '').slice(0, 160)];
+        const label = String(row[0] ?? '').trim().slice(0, 160);
+        if (!label) return null;
+        const values = [label];
         for (let index = 1; index < columns.length; index += 1) {
-            const value = Number(row[index]);
+            const input = row[index];
+            if (typeof input !== 'number' && (typeof input !== 'string' || !input.trim())) return null;
+            const value = Number(input);
             if (!Number.isFinite(value)) return null;
             values.push(value);
         }

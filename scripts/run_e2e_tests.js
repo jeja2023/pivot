@@ -106,6 +106,9 @@ async function main() {
         PIVOT_MEMORY_SOURCE_FINGERPRINT_SECRET: crypto.randomBytes(32).toString('hex'),
         PIVOT_HOOK_AUDIT_FINGERPRINT_SECRET: crypto.randomBytes(32).toString('hex'),
         E2E_MODEL_URL: fakeModel.url,
+        PIVOT_SERVER_VOICE_ENABLED: 'true',
+        PIVOT_TRANSCRIPTION_GATEWAY_ENDPOINT: new URL('/speech/transcribe', fakeModel.url).href,
+        PIVOT_TRANSCRIPTION_GATEWAY_API_KEY: 'pivot-e2e-transcription-gateway-test',
         MAX_CONCURRENT_AI_REQUESTS: String(Math.max(Number(process.env.MAX_CONCURRENT_AI_REQUESTS) || 0, 4)),
         ...isolatedStorageEnvironment(testRoot, testSchema)
     };

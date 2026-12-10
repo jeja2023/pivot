@@ -3,9 +3,9 @@
 const MAX_AUDIO_BYTES = 640044;
 function speechError(message, code, statusCode = 400) { return Object.assign(new Error(message), { code, statusCode }); }
 
-function validateAudio(input = {}) {
+function validateAudio(input = {}, { allowAuto = false } = {}) {
     const language = String(input.language || 'zh-CN').trim();
-    if (!/^[a-z]{2,3}(?:-[a-z0-9]{2,8})*$/i.test(language)) throw speechError('语音语言标识无效。', 'VOICE_LANGUAGE_INVALID');
+    if (!(allowAuto && language === 'auto') && !/^[a-z]{2,3}(?:-[a-z0-9]{2,8})*$/i.test(language)) throw speechError('语音语言标识无效。', 'VOICE_LANGUAGE_INVALID');
     const encoded = input.audioBase64;
     if (typeof encoded !== 'string' || encoded.length > Math.ceil(MAX_AUDIO_BYTES / 3) * 4 || encoded.length % 4 || !/^[A-Za-z0-9+/]+={0,2}$/.test(encoded)) {
         throw speechError('录音格式或大小不符合要求，请分段重试。', 'VOICE_AUDIO_INVALID');

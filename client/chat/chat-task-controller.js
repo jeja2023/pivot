@@ -107,7 +107,7 @@
             listeners.forEach(listener => listener('realtime.resync', event));
             for (const entry of entries.values()) if (current(entry)) schedule(entry, 50);
         });
-        for (const type of ['agent.event', 'agent.run', 'agent.notification', 'agent.streaming', 'agent.channel', 'chat.session_title',
+        for (const type of ['agent.event', 'agent.run', 'agent.notification', 'agent.streaming', 'agent.channel', 'chat.session_title', 'chat.context_compacted',
             'presentation.updated', 'presentation.comments', 'presentation.collaborators', 'presentation.access_revoked']) {
             realtime.addEventListener(type, event => {
                 if (source !== realtime) return;

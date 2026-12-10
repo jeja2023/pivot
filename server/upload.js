@@ -136,8 +136,11 @@ async function verifyUploadedMagic(file, { allowUtf16Csv = false } = {}) {
         if (fd) await fd.close().catch(() => {});
     }
 
-    const actualData = buffer.subarray(0, bytesRead);
     const ext = path.extname(file.originalname || file.filename || '').toLowerCase();
+    return matchesUploadedMagic(buffer.subarray(0, bytesRead), ext, { allowUtf16Csv });
+}
+
+function matchesUploadedMagic(actualData, ext, { allowUtf16Csv = false } = {}) {
     if (ext === '.png') return actualData.length >= 8 && actualData.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
     if (ext === '.jpg' || ext === '.jpeg') return actualData.length >= 3 && actualData[0] === 0xff && actualData[1] === 0xd8 && actualData[2] === 0xff;
     if (ext === '.gif') return actualData.length >= 3 && actualData.subarray(0, 3).toString('ascii') === 'GIF';
@@ -156,6 +159,7 @@ async function verifyUploadedMagic(file, { allowUtf16Csv = false } = {}) {
     if (ext === '.aac') return actualData.length >= 2 && actualData[0] === 0xff && (actualData[1] & 0xf6) === 0xf0;
     if (ext === '.mp3') return actualData.length >= 3 && (actualData.subarray(0, 3).toString('ascii') === 'ID3' || (actualData[0] === 0xff && (actualData[1] & 0xe0) === 0xe0));
     if (ext === '.ogg') return actualData.length >= 4 && actualData.subarray(0, 4).toString('ascii') === 'OggS';
+    if (ext === '.flac') return actualData.length >= 4 && actualData.subarray(0, 4).toString('ascii') === 'fLaC';
     if (ext === '.mp4' || ext === '.m4a' || ext === '.m4v') return actualData.length >= 12 && actualData.subarray(4, 8).toString('ascii') === 'ftyp';
     if (ext === '.mov') return actualData.length >= 8 && ['ftyp', 'moov', 'mdat', 'wide', 'free', 'skip'].includes(actualData.subarray(4, 8).toString('ascii'));
     if (ext === '.webm' || ext === '.mkv') return actualData.length >= 4 && actualData[0] === 0x1a && actualData[1] === 0x45 && actualData[2] === 0xdf && actualData[3] === 0xa3;
@@ -173,7 +177,7 @@ async function verifyUploadedMagic(file, { allowUtf16Csv = false } = {}) {
             }
         }
     }
-    const checkLen = Math.min(bytesRead, 512);
+    const checkLen = Math.min(actualData.length, 512);
     return checkLen === 0 || !actualData.subarray(0, checkLen).includes(0);
 }
 
@@ -333,5 +337,6 @@ module.exports = {
     normalizeUploadedOriginalName,
     removeUploadedFile,
     verifyUploadedMagic,
+    matchesUploadedMagic,
     uploadSecurityMiddleware
 };

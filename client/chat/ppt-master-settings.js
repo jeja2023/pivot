@@ -38,7 +38,9 @@
         const abort = new AbortController(), timeout = setTimeout(() => abort.abort(), 12000); controller = abort;
         try {
             const response = await apiFetch(`${API_BASE}/settings/ppt-master${suffix}`, { ...options, signal: abort.signal, cache: 'no-store', headers: { 'Content-Type': 'application/json' } });
-            const data = await response.json(); if (!response.ok) throw new Error(data.error || 'PPT服务设置请求失败，请重试。'); return data;
+            const data = await response.json().catch(() => null);
+            if (!response.ok || !data) throw new Error(data?.error?.message || data?.error || `PPT 服务设置返回异常（HTTP ${response.status}），请重试。`);
+            return data;
         } catch (error) { if (error.name === 'AbortError') throw new Error('PPT服务设置请求已取消或超时。'); throw error; }
         finally { clearTimeout(timeout); if (controller === abort) controller = null; }
     }
@@ -67,7 +69,7 @@
             else { config = data.config; result = null; fill(); message('已保存并立即应用，无需重启Pivot。'); showToast('PPT Master服务配置已保存。', 'success'); }
             updateCard();
         } catch (error) { if (current(sequence, account)) message(error.message, true); }
-        finally { if (current(sequence, account)) { setBusy(false); saving = false; } }
+        finally { if (sequence === generation) saving = false; if (current(sequence, account)) setBusy(false); }
     }
     async function testCard() {
         if (!config?.canManage || saving) return;
@@ -81,7 +83,7 @@
     }
     document.addEventListener('click', event => {
         if (event.target.closest('[data-ppt-service-config-open]')) void open();
-        if (event.target.closest('[data-ppt-service-close]') || event.target === modal()) close();
+        if (event.target.closest('[data-ppt-service-close]')) close();
         if (event.target.closest('#ppt-master-config-save')) void act();
         if (event.target.closest('#ppt-master-config-test')) void act(true);
         if (event.target.closest('[data-ppt-service-test-card]')) void testCard();

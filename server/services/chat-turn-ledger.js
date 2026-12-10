@@ -14,6 +14,7 @@ async function beginChatTurn({ req, res, state, modelCfg, writeSse }) {
     const inputHash = crypto.createHash('sha256').update(JSON.stringify({
         regenerate: Boolean(state.regenerate),
         regenerationUserMessageId: state.regenerate ? Number(state.regenerationUserMessageId || 0) : null,
+        ...(state.replyTarget ? { replaceReplyId: Number(state.replyTarget.id) } : {}),
         content: state.modelContent, modelId: modelCfg.id, mode: state.chatMode, ragScope: state.ragScope, routeOverrides: state.routeOverrides, mcpToolAllowlist: state.mcpToolAllowlist, ragEnabled: state.ragEnabled, mcpEnabled: state.mcpEnabled
     })).digest('hex');
     const turn = await repository.claimTurn({

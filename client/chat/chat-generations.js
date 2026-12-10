@@ -14,6 +14,11 @@
         document.getElementById('stop-btn')?.classList.toggle('hidden', !entry);
         window.Pivot.moduleApi('chat.taskSuggestion').setSendBusy?.(Boolean(entry));
         window.Pivot.moduleApi('chat.execution').syncController?.();
+        if (typeof window.CustomEvent === 'function' && typeof document?.dispatchEvent === 'function') {
+            document.dispatchEvent(new window.CustomEvent('pivot:chat-generation-state', {
+                detail: { busy: Boolean(entry), sessionId: session() }
+            }));
+        }
     }
 
     function discard(entry) {

@@ -38,6 +38,7 @@ async function groundChatRagAnswer({
         timeout: 45000,
         callModel: callModelTextWithBudget
     });
+    let citations = [];
     if (signal?.aborted) return { assistantContent, ragGrounding: null };
     if (ragGrounding.grounding.accepted && ragGrounding.grounding.status !== 'insufficient_evidence') {
         const citedIndexes = ragGrounding.grounding.citedSourceIndexes || [];
@@ -48,7 +49,11 @@ async function groundChatRagAnswer({
             let current = false;
             try {
                 current = await validateCitationKeys(citationKeys, user);
-                if (current && routePlan?.rag) routePlan.rag.knowledgeEvidence = await captureKnowledgeEvidence(relevantSources, user);
+                if (current && routePlan?.rag) {
+                    routePlan.rag.knowledgeEvidence = await captureKnowledgeEvidence(relevantSources, user);
+                    citations = relevantSources.filter(source => source.citationKey).map(source => ({ index: source.index, key: source.citationKey }));
+                    routePlan.rag.citations = citations;
+                }
             } catch (_) { current = false; }
             if (!current) {
                 ragGrounding.answer = '知识库资料已变化或当前不可访问，请重新检索后再试。';
@@ -66,6 +71,7 @@ async function groundChatRagAnswer({
         accepted: ragGrounding.grounding.accepted,
         sourceCount: ragGrounding.grounding.sourceCount,
         citedSourceIndexes: ragGrounding.grounding.citedSourceIndexes,
+        citations,
         invalidSourceIndexes: ragGrounding.grounding.invalidSourceIndexes
     }));
     if (routePlan?.rag) routePlan.rag.grounding = ragGrounding.grounding;

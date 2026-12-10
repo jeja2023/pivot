@@ -320,7 +320,7 @@ body.dark-mode,
     padding: 4px 12px 10px;
 }
 
-.input-wrapper .btn-primary,
+.input-wrapper #send-btn,
 .input-wrapper #stop-btn {
     width: 34px;
     height: 34px;

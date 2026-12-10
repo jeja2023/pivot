@@ -4,7 +4,7 @@ const path = require('node:path');
 const { createHash } = require('node:crypto');
 const { extractDocumentText, extractPdfTextByPage, truncateExtractedText } = require('../document-text');
 const { resolveUploadUrlPath, toProjectRelativePath } = require('../security');
-const { getActiveAttachmentByFilePath } = require('../repositories/attachments');
+const { getOwnedAttachmentByFilePath } = require('../repositories/attachments');
 const { getAttachmentContextLimit } = require('./resource-limits');
 
 const textDigest = value => createHash('sha256').update(value).digest('hex');
@@ -33,15 +33,14 @@ function materialsError(message) {
 async function assertChatPresentationMaterials(content, userId, sessionId) {
     // 只检查本轮真实附件链接，附件正文中引用的链接不能扩展读取范围。
     const source = String(content || '');
-    const message = source.split(/\n---\s*\n【参考文档/)[0];
+    const message = source.split(/\r?\n---[ \t]*\r?\n【参考文档/)[0];
     const links = new Set([...message.matchAll(/\[附件\s*[:：]\s*(?:\\.|[^\]\\\r\n])*\]\((\/uploads\/[^\s)]+)\)/gu)].map(match => match[1]));
     for (const link of links) {
         const target = resolveUploadUrlPath(link);
         if (path.extname(target || link.split(/[?#]/)[0]).toLowerCase() !== '.pdf') continue;
         const relative = target && toProjectRelativePath(target);
-        const attachment = relative && await getActiveAttachmentByFilePath(relative);
-        if (!attachment || String(attachment.user_id) !== String(userId) || String(attachment.session_id) !== String(sessionId)
-            || (attachment.expires_at && !(new Date(attachment.expires_at).getTime() > Date.now()))) {
+        const attachment = relative && await getOwnedAttachmentByFilePath(relative, userId, sessionId);
+        if (!attachment || (attachment.expires_at && !(new Date(attachment.expires_at).getTime() > Date.now()))) {
             throw materialsError('PDF 附件已失效或不属于当前会话，请重新上传后继续。');
         }
         const title = String(attachment.file_name || 'PDF 附件').slice(0, 100);
@@ -58,7 +57,8 @@ async function assertChatPresentationMaterials(content, userId, sessionId) {
         }
         // 新上传的附件应以相同的全文进入任务，不能用一个文件名或截取片段充当已读的正文。
         if (attachment.pdf_text_coverage?.textDigest) {
-            const marker = `\n---\n【参考文档: ${attachment.file_name}】\n`;
+            const titlePattern = String(attachment.file_name).replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
+            const marker = new RegExp(`\\r?\\n---\\r?\\n【参考文档: ${titlePattern}】\\r?\\n`, 'u');
             const fragments = source.split(marker).slice(1);
             if (!fragments.some(fragment => textDigest(fragment.slice(0, coverage.textLength)) === coverage.textDigest)) {
                 throw materialsError(`「${title}」的完整正文未进入当前对话，请重新上传后继续。`);

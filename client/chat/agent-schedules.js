@@ -157,6 +157,7 @@ function ensureAgentScheduleEditorModal() {
                         <span>执行技能</span>
                         <select id="agent-schedule-editor-skill" class="form-input"></select>
                     </label>
+                    <div id="agent-schedule-skill-parameters" class="modal-form-field--wide hidden"></div>
                     <p id="agent-schedule-editor-run-config" class="modal-form-field--wide"></p>
                     <label class="modal-form-field">
                         <span>执行周期</span>
@@ -229,6 +230,8 @@ function ensureAgentScheduleEditorModal() {
 
 async function loadScheduleSkillOptions(config) {
     const select = document.getElementById('agent-schedule-editor-skill');
+    const host = document.getElementById('agent-schedule-skill-parameters');
+    const parameters = window.Pivot.moduleApi('agent.skillParameters');
     const skillId = config.skillId || config.skill_id || config.skillName || config.skill_name;
     const reference = config.skillReference || config.skill_reference;
     const options = [new Option('按账号设置匹配', '')];
@@ -240,6 +243,9 @@ async function loadScheduleSkillOptions(config) {
     }
     select.replaceChildren(...options);
     select.value = skillId ? 'saved' : '';
+    const render = () => parameters?.show?.(host, select.selectedOptions[0], select.value === 'saved' ? config.skillInputs : {});
+    select.onchange = render;
+    render();
     const owner = window.Pivot.legacy.currentUser?.id;
     try {
         const res = await apiFetch(`${API_BASE}/agents/skills`, { cache: 'no-store' });
@@ -247,12 +253,18 @@ async function loadScheduleSkillOptions(config) {
         const body = await res.json();
         if (activeAgentScheduleEditorConfig !== config || window.Pivot.legacy.currentUser?.id !== owner) return;
         for (const skill of body.data || []) {
-            if (skill.status !== 'enabled' || !skill.releaseId || String(skill.releaseId) === String(reference?.releaseId)) continue;
+            if (skill.status !== 'enabled' || !skill.releaseId) continue;
+            if (options[1] && String(skill.releaseId) === String(reference?.releaseId)) {
+                if (skill.inputSchema) options[1].dataset.inputSchema = JSON.stringify(skill.inputSchema);
+                continue;
+            }
             const option = new Option(`${skill.title || skill.name} · v${skill.version}`, String(skill.releaseId));
             option.dataset.skillId = skill.name;
             option.dataset.reference = JSON.stringify({ releaseId: String(skill.releaseId), version: skill.version, digest: skill.digest });
+            if (skill.inputSchema) option.dataset.inputSchema = JSON.stringify(skill.inputSchema);
             select.add(option);
         }
+        render();
     } catch (_) {
         if (activeAgentScheduleEditorConfig === config && window.Pivot.legacy.currentUser?.id === owner) {
             const unavailable = new Option('暂时无法加载其他技能', 'unavailable');
@@ -338,6 +350,9 @@ function agentScheduleEditorPayload() {
         const selected = document.getElementById('agent-schedule-editor-skill')?.selectedOptions[0];
         executionConfig.skillId = selected?.dataset.skillId || '';
         executionConfig.skillReference = JSON.parse(selected?.dataset.reference || 'null');
+        executionConfig.skillInputs = selected?.dataset.inputSchema
+            ? window.Pivot.moduleApi('agent.skillParameters')?.read?.(document.getElementById('agent-schedule-skill-parameters'))
+            : selected?.value === 'saved' ? base.skillInputs : undefined;
         delete executionConfig.skill_id;
         delete executionConfig.skill_reference;
         delete executionConfig.skillName;

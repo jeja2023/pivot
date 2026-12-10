@@ -13,7 +13,7 @@ function harness(requestJson) {
     vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../client/chat/apps-workbench-presentations-persistence.js'), 'utf8'), {
         clearTimeout: id => timers.delete(id), window: { setTimeout: callback => { timers.set(++next, callback); return next; }, Pivot: { exposeModule: (_name, value) => { module = value; } } }
     });
-    const state = { active: { id: 'one', version: 1, content: { title: '原稿' } }, documents: [{ id: 'one' }], editRevision: 0, dirty: false };
+    const state = { active: { id: 'one', version: 1, contentDigest: 'original', content: { title: '原稿' } }, documents: [{ id: 'one' }], editRevision: 0, dirty: false };
     const messages = [];
     const api = module.create(state, { requestJson, canEdit: () => true, setSaveState: text => messages.push(text), renderIssues() {}, toast: text => messages.push(text) });
     return { state, api, messages, timers };
@@ -32,9 +32,10 @@ test('离开前等待在途保存并继续保存其间的新修改，不把旧�
     let left = false;
     const leaving = h.api.flush().then(result => { left = result; });
     assert.equal(left, false);
-    pending.resolve({ presentation: { id: 'one', version: 2, content: { title: '第一稿' } } });
+    pending.resolve({ presentation: { id: 'one', version: 2, contentDigest: 'first', content: { title: '第一稿' } } });
     await first; await leaving;
     assert.deepEqual(writes.map(body => [body.baseVersion, body.content.title]), [[1, '第一稿'], [2, '第二稿']]);
+    assert.deepEqual(writes.map(body => body.baseDigest), ['original', 'first']);
     assert.equal(h.state.active.content.title, '第二稿');
     assert.equal(h.state.dirty, false);
     assert.equal(left, true);

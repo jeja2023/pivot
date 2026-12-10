@@ -6,6 +6,7 @@ const { createRegulationsRouter } = require('./regulations');
 const { createDocumentProcessingRouter } = require('./document-processing');
 const { createOcrRouter } = require('./ocr');
 const { createPdfToolsRouter } = require('./pdf-tools');
+const { createTranscriptionRouter } = require('./transcription');
 const { createPresentationsRouter } = require('./presentations');
 const { registerDataAnalysisProductRoutes } = require('./data-analysis-product-routes');
 const { asyncHandler, normalizeLimit } = require('../../http');
@@ -311,6 +312,7 @@ function createAppsRouter({ authMiddleware, logAction, uploadLimiter, upload }) 
     }));
 
     router.use('/apps/pdf-tools', createPdfToolsRouter({ authMiddleware, logAction, uploadLimiter, upload: securePdfToolsUpload }));
+    router.use('/apps/transcription', createTranscriptionRouter({ authMiddleware, logAction, uploadLimiter }));
 
     router.use(createPresentationsRouter({ authMiddleware, logAction, uploadLimiter, upload }));
 

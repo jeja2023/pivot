@@ -315,6 +315,16 @@
     color: #0284c7;
 }
 
+.app-card-icon-transcription {
+    background: linear-gradient(
+        135deg,
+        color-mix(in srgb, var(--danger) 15%, var(--surface)) 0%,
+        color-mix(in srgb, var(--warning) 8%, var(--surface)) 100%
+    );
+    border-color: color-mix(in srgb, var(--danger) 28%, var(--border));
+    color: color-mix(in srgb, var(--danger) 84%, var(--warning));
+}
+
 .app-card-icon-pdf-tools {
     background: linear-gradient(135deg, rgba(245, 158, 11, 0.14) 0%, rgba(245, 158, 11, 0.04) 100%);
     border-color: rgba(245, 158, 11, 0.25);

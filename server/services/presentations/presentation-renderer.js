@@ -13,7 +13,7 @@ const { contrast } = require('../../../client/chat/presentation-colors');
 const geometry = require('./presentation-geometry');
 const { normalizePresentation } = require('./presentation-schema');
 
-const PRESENTATION_RENDERER_VERSION = 'ppt-studio-2.0.0';
+const PRESENTATION_RENDERER_VERSION = 'ppt-studio-2.0.1';
 const PPTX_MIME = 'application/vnd.openxmlformats-officedocument.presentationml.presentation';
 const PDF_MIME = 'application/pdf';
 const PNG_MIME = 'image/png';
@@ -98,8 +98,10 @@ function transitionXml(transition) {
     if (!transition || transition.type === 'none') return '';
     const speed = transition.durationMs <= 400 ? 'fast' : transition.durationMs >= 1200 ? 'slow' : 'med';
     const directionMap = { left: 'l', right: 'r', up: 'u', down: 'd', in: 'in', out: 'out' };
-    const direction = directionMap[String(transition.direction || '').toLowerCase()] || '';
     const type = transition.type;
+    const requested = String(transition.direction || '').toLowerCase();
+    const allowed = type === 'split' ? ['in', 'out'] : ['left', 'right', 'up', 'down'];
+    const direction = allowed.includes(requested) ? directionMap[requested] : '';
     const inner = type === 'fade' ? '<p:fade/>' : type === 'split' ? '<p:split' + (direction ? ' dir="' + direction + '"' : '') + '/>' : '<p:' + type + (direction ? ' dir="' + direction + '"' : '') + '/>';
     return '<p:transition spd="' + speed + '" advClick="1">' + inner + '</p:transition>';
 }
@@ -327,6 +329,7 @@ async function renderPdf(presentation, options = {}) {
     const width = presentation.width * 0.75;
     const height = presentation.height * 0.75;
     for (const slide of presentation.slides) {
+        options.signal?.throwIfAborted();
         const page = pdf.addPage([width, height]);
         const bg = hexToRgb(slide.background.fill);
         page.drawRectangle({ x: 0, y: 0, width, height, color: rgb(bg.r, bg.g, bg.b) });
@@ -386,7 +389,16 @@ async function renderPdf(presentation, options = {}) {
                 const posterRef = element.type === 'media' ? element.posterAssetRef : '';
                 const asset = posterRef ? await options.assetResolver?.(posterRef) : null;
                 let poster = null;
-                if (asset?.buffer) { try { const data = /^image\/(?:png|jpe?g)$/i.test(asset.mimeType) ? asset.buffer : await sharp(asset.buffer).png().toBuffer(); poster = /^image\/png/i.test(asset.mimeType) ? await pdf.embedPng(data) : await pdf.embedJpg(data); } catch (_) {} }
+                if (asset?.buffer) {
+                    try {
+                        if (/^image\/jpe?g$/i.test(asset.mimeType)) poster = await pdf.embedJpg(asset.buffer);
+                        else {
+                            const data = /^image\/png$/i.test(asset.mimeType) ? asset.buffer
+                                : await sharp(asset.buffer, { animated: false, limitInputPixels: 48_000_000 }).png().toBuffer();
+                            poster = await pdf.embedPng(data);
+                        }
+                    } catch (_) { /* 封面无法解码时仍绘制媒体说明。 */ }
+                }
                 page.drawRectangle({ x: element.x * 0.75, y, width: element.width * 0.75, height: element.height * 0.75, color: rgb(0.06, 0.09, 0.16), borderColor: rgb(0.4, 0.45, 0.52), borderWidth: 1 });
                 if (poster) page.drawImage(poster, { x: element.x * 0.75, y, width: element.width * 0.75, height: element.height * 0.75, opacity: 0.8 });
                 const label = element.type === 'attachment' ? '附件：' + element.filename : (element.mediaType === 'audio' ? '音频媒体' : '视频媒体');
@@ -443,6 +455,7 @@ async function renderPptx(presentation, options = {}) {
         lang: presentation.metadata.language || 'zh-CN'
     };
     for (const slideData of presentation.slides) {
+        options.signal?.throwIfAborted();
         const slide = pptx.addSlide();
         slide.background = { color: pptColor(slideData.background.fill) };
         if (slideData.background.imageAssetRef) {
@@ -454,7 +467,7 @@ async function renderPptx(presentation, options = {}) {
             if (element.type === 'text') {
                 const controlledText = presentation.template.version >= 2 && slideData.layoutId.startsWith('design-');
                 slide.addText(controlledText ? metrics.lines(element).join('\n') : element.content.text, {
-                    ...pos, margin: element.style.padding / 72, fontFace: element.style.fontFamily, fontSize: element.style.fontSize * 0.75,
+                    ...pos, margin: element.style.padding * 0.75, fontFace: element.style.fontFamily, fontSize: element.style.fontSize * 0.75,
                     bold: element.style.fontWeight >= 600, italic: element.style.italic, underline: element.style.underline,
                     color: pptColor(element.style.color), align: element.style.align, valign: element.style.verticalAlign,
                     breakLine: false, fit: controlledText ? 'none' : 'shrink', wrap: !controlledText,
@@ -532,7 +545,8 @@ async function renderPptx(presentation, options = {}) {
 }
 
 async function renderPresentation(input, format, options = {}) {
-    const presentation = normalizePresentation(input);
+    options.signal?.throwIfAborted();
+    const presentation = normalizePresentation(input, { strictChartCategories: true });
     const normalizedFormat = String(format || '').trim().toLowerCase();
     const startedAt = Date.now();
     let buffer;

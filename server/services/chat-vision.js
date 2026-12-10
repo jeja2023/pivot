@@ -105,8 +105,28 @@ function buildVisionUnsupportedMessage(modelCfg) {
     return `${name} 未配置视觉输入能力，不能处理图片或扫描件内容。请切换到已开启视觉输入的模型，或联系管理员在模型配置中启用该能力。`;
 }
 
+async function handleUnsupportedChatVision({ state, modelCfg, application, user, userMessageId, turn, persist, writeSse, log, audit }) {
+    const { modelSupportsVision, contentContainsVisionInput } = require('./models');
+    if (['ocr', 'pdf-tools'].includes(application) || !contentContainsVisionInput(state.modelContent) || modelSupportsVision(modelCfg)) return false;
+    const assistantContent = buildVisionUnsupportedMessage(modelCfg);
+    if (state.replyTarget) {
+        const code = 'CHAT_VISION_UNSUPPORTED';
+        await require('./chat-turn-ledger').releaseChatTurn(turn, log, { status: 'error', code });
+        writeSse(JSON.stringify({ error: assistantContent, code }));
+        return true;
+    }
+    const { sessionId, userId, visibleContent } = state;
+    const assistantTokens = require('../llm').estimateTokens(assistantContent);
+    const saved = await persist({ sessionId, userId, userMessageId, user, modelCfg, visibleContent, assistantContent, assistantTokens });
+    await audit('模型多模态能力拦截', `模型: ${modelCfg.name}, 会话: ${sessionId}`);
+    writeSse(JSON.stringify({ unsupportedCapability: 'vision_input', content: assistantContent,
+        messageId: saved.assistantMessageId || saved.assistantMessageResult?.lastInsertRowid }));
+    writeSse('[DONE]');
+    return true;
+}
+
 module.exports = {
     buildVisionHistory,
-    buildVisionUnsupportedMessage,
+    handleUnsupportedChatVision,
     limitVisionImages
 };

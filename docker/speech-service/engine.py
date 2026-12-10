@@ -52,7 +52,11 @@ class SpeechEngine:
     def streaming(self):
         return self.online is not None
 
-    def transcribe(self, samples, hotwords):
+    @property
+    def file_languages(self):
+        return ["auto", "yue-HK"] if self.backend == "qwen" else []
+
+    def transcribe(self, samples, hotwords, language="zh-CN"):
         spans = self.timestamps(self.torch.from_numpy(samples.copy()), self.vad, sampling_rate=16000,
                                 min_speech_duration_ms=160, min_silence_duration_ms=200, speech_pad_ms=160)
         if not spans:
@@ -67,7 +71,8 @@ class SpeechEngine:
                     punctuated = self.punctuation.generate(input=text)
                     text = punctuated[0].get("text", text) if punctuated else text
             else:
-                result = self.model.transcribe(audio=(speech, 16000), language="Chinese", context="、".join(hotwords))
+                selected_language = {"zh-CN": "Chinese", "yue-HK": "Cantonese", "auto": None}[language]
+                result = self.model.transcribe(audio=(speech, 16000), language=selected_language, context="、".join(hotwords))
                 text = result[0].text if result else ""
             clipped = float(np.mean(np.abs(samples) >= 0.985)) > 0.02
             return {"text": str(text).strip(), "noSpeech": False, "confidence": None,

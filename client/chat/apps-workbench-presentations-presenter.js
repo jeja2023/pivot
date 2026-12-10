@@ -57,8 +57,8 @@
     // ==========================================
     // 1. 远程演示与全屏展示会话
     // ==========================================
-    async function startRemotePresentation(state, { toast } = {}) {
-        if (!state.active?.id || state.active?.isOwner === false) {
+    async function startRemotePresentation(state, { toast, canPresent = () => state.active?.isOwner !== false } = {}) {
+        if (!state.active?.id || !canPresent()) {
             toast?.('只有文稿所有者或管理员可以发起远程投屏。', 'warning');
             return;
         }
@@ -176,6 +176,7 @@
             const transitionType = slide.transition?.type && slide.transition.type !== 'none' ? slide.transition.type : 'fade';
             canvas.className = `presentation-presenter-canvas presentation-transition-${transitionType}`;
             canvas.style.background = slide.background?.fill || '#FFFFFF';
+            canvas.style.aspectRatio = (content.width || 1280) + ' / ' + (content.height || 720);
             preview.appendChild(canvas);
             const canvasW = Number(content.width || 1280);
             const measuredW = canvas.clientWidth || Math.max(0, (preview.clientWidth || 0) - 44);
@@ -561,24 +562,39 @@
 
     async function loadVersions(state, { formatTime } = {}) {
         if (!state.active?.id) return;
-        const data = await requestJson(`${API}/${encodeURIComponent(state.active.id)}/versions`);
+        const id = state.active.id, epoch = state.activeEpoch;
+        const data = await requestJson(`${API}/${encodeURIComponent(id)}/versions`);
+        if (state.active?.id !== id || state.activeEpoch !== epoch) return;
         state.versions = Array.isArray(data.versions) ? data.versions : [];
         renderVersions(state, { formatTime });
     }
 
     async function restoreVersion(version, state, { saveActive, resetHistory, renderEditor, formatTime, toast } = {}) {
         if (!state.active?.id) return;
+        const id = state.active.id, epoch = state.activeEpoch;
+        const current = () => state.active?.id === id && state.activeEpoch === epoch;
         const accepted = await window.Pivot.legacy.showConfirm?.('恢复演示文稿版本', `将以历史版本 ${version} 创建一个新的当前版本，当前内容仍会保留在版本历史中。`);
-        if (!accepted) return;
-        if (state.dirty) await saveActive?.({ force: true, note: '恢复前自动保存' });
-        const data = await requestJson(`${API}/${encodeURIComponent(state.active.id)}/rollback`, jsonOptions({ version, note: `用户恢复版本 ${version}` }));
-        state.active = data.presentation;
-        state.selectedSlideId = state.active.content?.slides?.[0]?.id || '';
-        state.selectedElementId = '';
-        resetHistory?.();
-        renderEditor?.();
-        await loadVersions(state, { formatTime });
-        toast?.(`已恢复版本 ${version}。`);
+        if (!accepted || !current() || state.versionAction) return;
+        const ticket = state.versionAction = {};
+        const editor = byId('presentation-editor');
+        if (editor) editor.inert = true;
+        try {
+            if (state.dirty && await saveActive?.({ force: true, note: '恢复前自动保存' }) === false || !current()) return;
+            const revision = state.editRevision;
+            const data = await requestJson(`${API}/${encodeURIComponent(id)}/rollback`, jsonOptions({ version, baseVersion: state.active.version, baseDigest: state.active.contentDigest, note: `用户恢复版本 ${version}` }));
+            if (!current() || revision !== state.editRevision) return;
+            state.active = data.presentation;
+            state.selectedSlideId = state.active.content?.slides?.[0]?.id || '';
+            state.selectedElementId = '';
+            state.selectedElementIds = [];
+            resetHistory?.();
+            renderEditor?.();
+            await loadVersions(state, { formatTime });
+            if (current()) toast?.(`已恢复版本 ${version}。`);
+        } finally {
+            if (editor) editor.inert = false;
+            if (state.versionAction === ticket) state.versionAction = null;
+        }
     }
 
     // ==========================================
@@ -593,18 +609,20 @@
         exportButtons.forEach(button => button.setAttribute('disabled', ''));
         let exported = false;
         const id = state.active.id, epoch = state.activeEpoch, edit = state.editRevision, approval = state.sensitiveExportApproval;
+        const slideId = format === 'png' ? activeSlide?.()?.id : undefined;
         const confirmed = window.Pivot.moduleApi('apps.presentations.persistence').exportApproved(state);
         const options = { ...state.exportOptions };
         state.sensitiveExportApproval = null;
         const current = () => state.active?.id === id && state.activeEpoch === epoch;
         setSaveState?.(`正在导出 ${format.toUpperCase()}…`, 'saving');
         try {
-            if (state.dirty && await saveActive?.() === false) return;
+            if (await saveActive?.() === false) return;
             if (!current()) return;
+            if (format === 'png' && !slideId) throw new Error('请先选择要导出的页面。');
             const title = state.active.content.title;
             const created = await requestJson(`${API}/${encodeURIComponent(id)}/export`, jsonOptions({
-                format, baseVersion: state.active.version, baseDigest: approval?.digest, aspectRatio: options.aspectRatio || state.active.content?.aspectRatio || '16:9', includeNotes: options.includeNotes !== false, includePageNumbers: options.includePageNumbers !== false, showSourceRefs: options.showSourceRefs !== false, allowSensitiveExport: Boolean(confirmed && state.editRevision === edit && approval.digest === state.active.contentDigest), imageQuality: options.imageQuality || 'standard', fontStrategy: options.fontStrategy || 'embed',
-                ...(format === 'png' ? { slideIndex: activeSlide?.()?.index || 0 } : {})
+                format, baseVersion: state.active.version, baseDigest: state.active.contentDigest, aspectRatio: options.aspectRatio || state.active.content?.aspectRatio || '16:9', includeNotes: options.includeNotes !== false, includePageNumbers: options.includePageNumbers !== false, showSourceRefs: options.showSourceRefs !== false, allowSensitiveExport: Boolean(confirmed && state.editRevision === edit && approval.digest === state.active.contentDigest), imageQuality: options.imageQuality || 'standard', fontStrategy: options.fontStrategy || 'embed',
+                ...(slideId ? { slideId } : {})
             }));
             const rendition = created.rendition;
             if (!rendition?.id) throw new Error('导出服务未返回可下载的文件。');
@@ -623,7 +641,7 @@
                 if (disabledBeforeExport.has(button)) button.setAttribute('disabled', '');
                 else button.removeAttribute('disabled');
             });
-            if (current()) setSaveState?.(exported ? '已保存' : '导出失败', exported ? 'saved' : 'error');
+            if (current() && !state.saving && !state.dirty) setSaveState?.(exported ? '已保存' : '导出失败', exported ? 'saved' : 'error');
         }
     }
 
@@ -758,21 +776,35 @@
         return `${impact.summary || `当前页将新增 ${counts.added || 0} 项、修改 ${counts.updated || 0} 项、移除 ${counts.removed || 0} 项。`}${details.length ? ` 变更明细：${details.join('；')}。` : ''}`;
     }
 
-    async function reviewActiveSlide(state, approved, { renderEditor, resetHistory, toast } = {}) {
+    async function reviewActiveSlide(state, approved, { flush, finishDrag, renderEditor, resetHistory, toast } = {}) {
         const presentationId = state.active?.id;
         const slideId = state.selectedSlideId || state.active?.content?.slides?.[0]?.id;
-        if (!presentationId || !slideId) return;
-        const data = await requestJson(`${API}/${encodeURIComponent(presentationId)}/slides/${encodeURIComponent(slideId)}/review`, {
-            method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ approved })
-        });
-        state.active = data.presentation;
-        state.selectedSlideId = slideId;
-        state.selectedElementId = '';
-        state.selectedElementIds = [];
-        state.dirty = false;
-        resetHistory?.();
-        renderEditor?.();
-        toast?.(approved ? '当前页面已批准并锁定编辑。' : '当前页面已解除批准，可继续编辑。');
+        if (!presentationId || !slideId || state.versionAction) return;
+        const epoch = state.activeEpoch;
+        const current = () => state.active?.id === presentationId && state.activeEpoch === epoch;
+        finishDrag?.();
+        const ticket = state.versionAction = {};
+        const editor = byId('presentation-editor');
+        if (editor) editor.inert = true;
+        try {
+            if (await flush?.() === false || !current() || state.selectedSlideId !== slideId) return;
+            const revision = state.editRevision;
+            const data = await requestJson(`${API}/${encodeURIComponent(presentationId)}/slides/${encodeURIComponent(slideId)}/review`, {
+                method: 'PUT', headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ approved, baseVersion: state.active.version, baseDigest: state.active.contentDigest })
+            });
+            if (!current() || revision !== state.editRevision) return;
+            state.active = data.presentation;
+            state.selectedElementId = '';
+            state.selectedElementIds = [];
+            state.dirty = false;
+            resetHistory?.();
+            renderEditor?.();
+            toast?.(approved ? '页面已批准并锁定编辑。' : '页面已解除批准，可继续编辑。');
+        } finally {
+            if (editor) editor.inert = false;
+            if (state.versionAction === ticket) state.versionAction = null;
+        }
     }
 
     async function loadDeliveryGuide(state, { toast } = {}) {

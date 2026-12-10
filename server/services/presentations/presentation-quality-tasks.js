@@ -8,6 +8,8 @@ const { computePresentationDigest, presentationError } = require('./presentation
 const { optimizeDesignLayout } = require('./presentation-layout-optimizer');
 const { reviewPresentationSlide } = require('./presentation-design-review');
 const { TOOL } = repository;
+const { randomUUID } = require('node:crypto');
+const { assertTenantContext } = require('../agent-tenant-context');
 
 function taskJson(value) { try { return typeof value === 'string' ? JSON.parse(value || '{}') : value || {}; } catch (_) { return {}; } }
 async function accessible(user, id, editing = false) {
@@ -18,8 +20,20 @@ async function accessible(user, id, editing = false) {
 }
 
 async function runQualityTask(id, user, input, deps = {}) {
-    const store = deps.store || taskStore, getDocument = deps.getDocument || accessible, publish = deps.publish || repository.writeProgress;
+    const store = deps.store || taskStore, getDocument = deps.getDocument || accessible;
+    const lease = deps.store ? null : randomUUID();
+    if (lease && !await repository.claim(id, user, lease)) return;
     const controller = store.beginExecution(id), signal = controller.signal;
+    const heartbeat = lease && setInterval(() => repository.renew(id, user, lease).then(held => {
+        if (!held) controller.abort();
+    }).catch(error => controller.abort(error)), 10_000);
+    heartbeat?.unref?.();
+    const publish = deps.publish || ((taskId, owner, value) => {
+        const { proposal, ...progress } = value;
+        return repository.writeProgress(taskId, owner, { ...progress,
+            ...(proposal ? { proposal: { sourceDigest: proposal.sourceDigest, baseVersion: proposal.baseVersion } } : {})
+        }, lease);
+    });
     const result = { mode: input.mode, contentDigest: input.contentDigest, progress: { completed: 0, total: 0, phase: 'preparing' }, reviews: [], changedSlides: [], visualStatus: 'not_requested' };
     const ensureCurrent = async () => {
         signal.throwIfAborted();
@@ -92,13 +106,20 @@ async function runQualityTask(id, user, input, deps = {}) {
             : input.mode === 'layout' ? `已提出 ${result.changedSlides.length} 页排版优化建议，确认后应用；未执行视觉模型复核。`
             : result.visualStatus === 'unavailable' ? '视觉模型不可用，整稿尚未通过视觉复核。'
                 : `已复核 ${result.progress.completed} 页，${result.visualStatus === 'passed' ? '未发现新增视觉问题' : '请处理检查列出的问题'}。`;
-        await store.complete(id, user, result);
+        await store.complete(id, user, result, { expectedLease: lease });
     } catch (error) {
         result.message = error.code === 'PRESENTATION_CHECK_STALE' ? error.message : signal.aborted ? '检查已取消，已保存的排版修改和检查结果保留。' : '检查未完成，请查看错误后重试。';
         result.visualStatus = 'incomplete';
         await publish(id, user, result).catch(() => {});
-        await store.complete(id, user, result, { failed: true, errorCode: error.code || 'PRESENTATION_CHECK_FAILED', errorMessage: String(error.message || '检查未完成').slice(0, 500) });
-    } finally { store.endExecution(id, controller); }
+        await store.complete(id, user, result, { expectedLease: lease, failed: true, errorCode: error.code || 'PRESENTATION_CHECK_FAILED', errorMessage: String(error.message || '检查未完成').slice(0, 500) });
+    } finally { if (heartbeat) clearInterval(heartbeat); store.endExecution(id, controller); }
+}
+
+function scheduleQualityTask(id, user, payload, budget) {
+    setImmediate(() => {
+        runQualityTask(id, user, payload, { budget }).catch(error => require('../../logger').logger.warn(
+            { taskId: id, code: error.code || 'PRESENTATION_CHECK_FAILED' }, '整稿检查任务未能保存结果'));
+    });
 }
 
 async function createQualityTask(user, input, context = {}) {
@@ -107,10 +128,11 @@ async function createQualityTask(user, input, context = {}) {
     const document = await accessible(user, input.presentationId, !['visual', 'production'].includes(mode));
     context.signal?.throwIfAborted();
     const payload = { presentationId: document.id, contentDigest: computePresentationDigest(document.content), mode, modelId: String(input.modelId || ''), runId: String(context.run?.id || '') };
-    const existing = await repository.findWorking(user, payload);
-    if (existing) return getQualityTask(user, document.id, existing.id);
-    const task = await taskStore.create({ user, toolName: TOOL, inputRequest: payload, ttlMs: 15 * 60 * 1000 });
-    setImmediate(() => { runQualityTask(task.id, user, payload, { budget: context.budget }).catch(error => require('../../logger').logger.warn({ taskId: task.id, code: error.code || 'PRESENTATION_CHECK_FAILED' }, '整稿检查任务未能保存结果')); });
+    const { tenantId } = await assertTenantContext(user);
+    const task = await repository.admit(user, payload, executor => taskStore.createToolTaskStore(executor)
+        .create({ user, tenantId, toolName: TOOL, inputRequest: payload, ttlMs: 15 * 60 * 1000 }));
+    if (task.reused) return getQualityTask(user, document.id, task.id);
+    scheduleQualityTask(task.id, user, payload, context.budget);
     return { ...task, mode, progress: { completed: 0, total: document.content.slides.length, phase: 'preparing' }, sourceDigest: payload.contentDigest };
 }
 
@@ -120,6 +142,10 @@ async function getQualityTask(user, presentationId, taskId) {
     if (!row || taskJson(row.input_request).presentationId !== document.id) return null;
     const task = await taskStore.getForUser(row.id, user), result = taskJson(row.result_json);
     if (!task) return null;
+    if (task.status === 'working' && Number(result._leaseUntil || 0) <= Date.now() / 1000 && !taskJson(row.input_request).runId) {
+        scheduleQualityTask(task.id, user, taskJson(row.input_request));
+    }
+    delete result._lease; delete result._leaseUntil; delete result._deadline;
     return { ...task, mode: taskJson(row.input_request).mode, result, progress: result.progress || { completed: 0, total: document.content.slides.length, phase: 'preparing' },
         sourceDigest: result.contentDigest || taskJson(row.input_request).contentDigest,
         stale: (result.contentDigest || taskJson(row.input_request).contentDigest) !== computePresentationDigest(document.content) };

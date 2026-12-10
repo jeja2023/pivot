@@ -24,6 +24,7 @@ async function availability() {
             if (!health) return { enabled: false, transport: 'service', message: '完整制作服务已停用，标准PPT功能继续可用。' };
             const generationReady = health.deliveryChecklist === 1 && health.currentExport === 1;
             return { enabled: true, transport: 'service', version: health.version, revision: health.revision, runtimeId: health.runtimeId,
+                ...(Number.isSafeInteger(health.workspaceRetentionSeconds) ? { workspaceRetentionSeconds: health.workspaceRetentionSeconds } : {}),
                 checklistReady: health.deliveryChecklist === 1, currentExportReady: health.currentExport === 1, pageRepairReady: health.pageRepair === 1,
                 checklistDisplayEquivalence: health.checklistDisplayEquivalence === 1,
                 checklistGroupedValues: health.checklistGroupedValues === 1,
@@ -83,19 +84,21 @@ async function execute(user, id, input, { signal, env = process.env, runWorker =
     if (!output.ok) throw error(String(output.error || '制作引擎执行失败。').slice(0, 1600), 'PPT_MASTER_OPERATION_FAILED', 422);
     return output.result;
 }
-async function inputFile(user, id, name, buffer) {
+async function inputFile(user, id, name, buffer, { signal } = {}) {
+    signal?.throwIfAborted();
     if (!/^[A-Za-z0-9][A-Za-z0-9_.-]{0,120}$/.test(name) || !Buffer.isBuffer(buffer)) throw error('制作输入文件无效。');
     checkInputSize(name, buffer.length);
-    if (await remote.configured()) return remote.inputFile(user, id, name, buffer);
+    if (await remote.configured()) return remote.inputFile(user, id, name, buffer, process.env, signal);
     const root = await workspace(user, id), directory = path.join(root, 'inputs');
     await fs.mkdir(directory, { recursive: true });
     await saveInputSnapshot(directory, name, buffer);
     return 'inputs/' + name;
 }
-async function readOutput(user, id, name, maxBytes = 60 * 1024 * 1024) {
+async function readOutput(user, id, name, maxBytes = 60 * 1024 * 1024, { signal } = {}) {
+    signal?.throwIfAborted();
     const review = isReviewImage(name);
     if (!review && !progressFiles.has(name) && !['presentation.pptx', 'project.zip', 'manifest.json', 'video.mp4', 'video-first.png', 'review-draft.pptx'].includes(name) && !/^preview-(?:[1-9]|[1-3]\d|40)\.png$/.test(name)) throw error('交付文件类型无效。');
-    if (await remote.configured()) return remote.file(user, id, 'outputs', name, maxBytes);
+    if (await remote.configured()) return remote.file(user, id, 'outputs', name, maxBytes, process.env, signal);
     const root = await workspace(user, id);
     const file = progressFiles.has(name) ? path.join(root, '.pivot', 'progress', name)
         : review ? path.join(root, '.pivot', 'review-preview', name) : name.startsWith('preview-') ? path.join(root, 'native-preview', name.replace('preview-', 'slide-'))
@@ -103,12 +106,16 @@ async function readOutput(user, id, name, maxBytes = 60 * 1024 * 1024) {
     const stat = await fs.lstat(file);
     if (!stat.isFile() || stat.isSymbolicLink() || !comparable(await fs.realpath(file)).startsWith(comparable(root) + path.sep)) throw error('交付文件不存在或越过当前任务范围。', 'PPT_MASTER_OUTPUT_INVALID', 422);
     if (stat.size > maxBytes) throw error('交付文件超过允许大小。', 'PPT_MASTER_OUTPUT_TOO_LARGE', 413);
-    return fs.readFile(file);
+    return fs.readFile(file, { signal });
 }
 function isReviewImage(name) { return typeof name === 'string' && /^review-[a-f0-9]{64}-(?:[1-9]|[1-9]\d|100)\.png$/.test(name); }
 
 async function cleanupWorkspace(user, id) {
     if (await remote.configured()) return remote.cleanup(user, id);
+    return cleanupLocalWorkspace(user, id);
+}
+
+async function cleanupLocalWorkspace(user, id) {
     const directory = taskDirectory(user, id);
     const actual = await fs.realpath(directory).catch(() => null);
     if (!actual) return;
@@ -124,4 +131,4 @@ async function inputBuffer(user, id, name, maximum) {
     if (!stat.isFile() || stat.isSymbolicLink() || comparable(await fs.realpath(file)) !== comparable(file) || stat.size > maximum) throw error('输入快照不存在、已变化或超过大小限制。');
     return fs.readFile(file);
 }
-module.exports = { lock, error, config, availability, requireReady, workspace, execute, inputFile, readOutput, isReviewImage, cleanupWorkspace, identity, inputBuffer };
+module.exports = { lock, error, config, availability, requireReady, workspace, execute, inputFile, readOutput, isReviewImage, cleanupWorkspace, cleanupLocalWorkspace, identity, inputBuffer };

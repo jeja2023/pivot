@@ -4,6 +4,7 @@ const { error } = require('./runtime');
 const { normalizeStage } = require('./review-plan');
 const { checklistLimits } = require('./checklist-limits');
 const { draftWithCitationPlaceholders } = require('./citation-repair');
+const { normalizeTemplateUse } = require('./template-application');
 
 async function preparePlanBatch(batch, state, verifySource) {
     const invalid = message => error(message, 'PPT_MASTER_ACTION_INVALID', 422);
@@ -45,7 +46,9 @@ async function preparePlanBatch(batch, state, verifySource) {
     const draft = { project: normalized.project, summary: normalized.summary, pageCount, pages: combined, issues: [...(saved?.issues || []), ...issues] };
     if (combined.length < pageCount) return { planBatch: draft };
     // 新分批从 offset=0 齐页合并时以本轮分批已核对页为准，避免早期已放弃整份清单的旧 citationFacts 卡死齐页。
-    const compiled = await normalizeStage({ ...input, plan: { project, summary, pages: combined, templateUse: batch.templateUse } }, state, verifySource, { partial: true, trustedPlaceholders: true });
+    const compiled = await normalizeStage({ ...input, plan: { project, summary, pages: combined } }, state, verifySource, { partial: true, trustedPlaceholders: true });
+    const templateUse = normalizeTemplateUse(state, batch, compiled.plan.pages);
+    if (templateUse) compiled.plan.templateUse = templateUse;
     return { requestInput: { kind: input.kind, question: input.question, context: compiled.plan.summary, ...compiled }, batchIssues: draft.issues };
 }
 

@@ -97,7 +97,8 @@ async function probeGateway(config) {
             timeout: 3000, maxContentLength: 8192, assertUrl: () => {}, createAgents: () => options,
             validateStatus: status => status === 200 });
         if (result.data?.ready !== true) throw speechError('语音模型尚未就绪。', 'VOICE_PROVIDER_UNAVAILABLE', 503);
-        return { streaming: result.data.streaming === true };
+        return { streaming: result.data.streaming === true,
+            ...(Array.isArray(result.data.fileLanguages) ? { fileLanguages: result.data.fileLanguages } : {}) };
     } finally { options.httpAgent?.destroy(); options.httpsAgent?.destroy(); }
 }
 

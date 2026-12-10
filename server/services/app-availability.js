@@ -10,7 +10,8 @@ const APP_NAMES = Object.freeze({
     'data-modeling': '数据建模',
     regulations: '法规查询',
     ocr: '文字识别',
-    'pdf-tools': 'PDF 工具'
+    'pdf-tools': 'PDF 工具',
+    transcription: '音视频转写'
 });
 const settingKey = id => `app_enabled:${id}`;
 

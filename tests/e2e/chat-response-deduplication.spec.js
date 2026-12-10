@@ -84,6 +84,20 @@ test('Responses 结束快照不重复正文，流式完成和刷新历史均只�
         await page.waitForFunction(() => Boolean(window.Pivot?.legacy?.selectSession));
         await page.evaluate(id => window.Pivot.legacy.selectSession(id), session.id);
         await expect(page.locator('#message-container .message.assistant .text-body')).toHaveText(expected);
+
+        await page.locator('#user-input').fill('保留未发送的后续草稿');
+        const originalReply = page.locator(`.message.assistant[data-message-id="${answers[0].id}"]`);
+        await originalReply.locator('[data-message-action="regenerate"]').click();
+        await expect(originalReply.getByRole('button', { name: '回答版本' })).toBeVisible();
+        await expect(page.locator('#user-input')).toHaveValue('保留未发送的后续草稿');
+        await expect(page.locator('.message.assistant')).toHaveCount(1);
+
+        await page.goto(`/chat?session=${encodeURIComponent(session.id)}&message=${answers[0].id}`, { waitUntil: 'domcontentloaded' });
+        await expect(originalReply.locator('.text-body')).toHaveText(expected);
+        await originalReply.getByRole('button', { name: '回答版本' }).click();
+        const historyDialog = page.getByRole('dialog', { name: '回答版本' });
+        await historyDialog.getByLabel('选择对比版本').selectOption('0');
+        await expect(historyDialog.locator('.chat-reply-version-panel')).toHaveCount(2);
     } finally {
         if (originalDefault?.id) {
             await page.request.put('/api/settings/default-model', { headers, data: { default_model_id: originalDefault.id } }).catch(() => {});

@@ -75,6 +75,7 @@
             if (!snapshot) throw new Error('当前文稿内容不可用，请保留页面并重新检查。');
             const revision = state.editRevision;
             const baseVersion = state.active.version;
+            const baseDigest = state.active.contentDigest;
             clearTimeout(state.saveTimer);
             state.saveTimer = null;
             state.saving = true;
@@ -82,7 +83,7 @@
             const task = Promise.resolve().then(async () => {
                 const data = await requestJson(`/api/apps/presentations/${encodeURIComponent(id)}/content`, {
                     method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({
-                        baseVersion, title: snapshot.title, templateId: snapshot.template?.id,
+                        baseVersion, baseDigest, title: snapshot.title, templateId: snapshot.template?.id,
                         templateVersion: snapshot.template?.version, templateApplyMode: templateApplyMode || state.pendingTemplateApplyMode || '',
                         content: snapshot, autoSave: !force, isMilestone: force, note: force ? (note || '用户主动保存') : '自动保存'
                     })
@@ -104,7 +105,7 @@
                     state.dirty = true;
                     state.remoteVersionAvailable = error.status === 409 || Boolean(state.remoteVersionAvailable);
                     setSaveState(error.status === 409 ? '版本冲突，修改仍保留' : '保存失败，可重试', 'error');
-                    toast(error.status === 409 ? '协作者已保存新版本。当前修改仍保留，请先备份或比较版本，再决定是否同步。' : (error.message || '保存失败，请重试；当前修改仍保留。'), 'error');
+                    toast(error.status === 409 ? '服务器上的文稿已有更新。当前修改仍保留，请先备份或比较内容，再决定是否同步。' : (error.message || '保存失败，请重试；当前修改仍保留。'), 'error');
                 }
                 throw error;
             }).finally(() => {

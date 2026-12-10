@@ -92,7 +92,9 @@ function renderSessionSearchResults(sessions) {
         const timeText = window.Pivot.legacy.formatSessionListTime ? window.Pivot.legacy.formatSessionListTime(rawTime) : '';
         const timeTitle = window.Pivot.legacy.formatChatDateTime ? window.Pivot.legacy.formatChatDateTime(rawTime) : String(rawTime || '');
         const tagsHtml = String(s.tags || '').split(',').filter(Boolean).map(tag => `<em>${sessionEscapeHtml(tag)}</em>`).join('');
-        const snippet = String(s.snippet || '').replace(/<\/?b>/gi, '');
+        const rawSnippet = String(s.snippet || '').replace(/<\/?b>/gi, '');
+        const snippet = window.Pivot?.moduleApi?.('chat.text')?.sanitizeMessageSummaryText?.(rawSnippet)
+            || rawSnippet.replace(/\[(?:附件|文件)\s*[:：]\s*([^\]]+)\]\((?:\/uploads\/|\/api\/attachments\/)[^)\s]*\)?/g, '$1').replace(/(?:\/uploads\/|\/api\/attachments\/)[^\s)\]]+/g, '').trim();
         const snippetHtml = sessionHighlightText(snippet, parseSessionSearchValue(input?.value || '').keyword);
         const metaParts = [snippet].filter(Boolean);
         const msgCount = Number(s.msg_count || 0);
@@ -241,7 +243,8 @@ function renderGlobalTaskResults(tasks) {
         return;
     }
     PivotSafeHtml.setHtml(results, tasks.map(task => {
-        const title = String(task.title || task.goal || '未命名任务');
+        const rawTitle = String(task.title || task.goal || '未命名任务');
+        const title = window.Pivot?.moduleApi?.('chat.text')?.sanitizeMessageSummaryText?.(rawTitle) || rawTitle;
         const taskType = task.run_mode === 'dag' ? '工作流任务' : '自主任务';
         const model = task.model_name || (task.run_mode === 'dag' ? '工作流编排' : '未指定模型');
         return `

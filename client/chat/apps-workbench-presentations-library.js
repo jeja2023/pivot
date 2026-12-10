@@ -23,11 +23,11 @@
         if (!tableBody) return;
         const focused = tableBody.contains(document.activeElement) ? document.activeElement : null;
         tableBody.replaceChildren();
-        const total = state.documents.length, limit = Math.max(Number(state.libraryLimit) || 15, 1);
+        const total = state.libraryTotal ?? state.documents.length, limit = Math.max(Number(state.libraryLimit) || 15, 1);
         const totalPages = Math.max(Math.ceil(total / limit), 1);
         state.libraryPage = Math.min(Math.max(Number(state.libraryPage) || 1, 1), totalPages);
         const startIndex = (state.libraryPage - 1) * limit;
-        const pageDocs = state.documents.slice(startIndex, startIndex + limit);
+        const pageDocs = state.documents;
         if (!total) {
             const tr = document.createElement('tr'), td = document.createElement('td');
             td.colSpan = 9; td.className = 'text-center presentation-table-empty';
@@ -103,7 +103,7 @@
         if (!pager) return;
         const fn = window.Pivot?.legacy?.renderWorkspacePagination || window.Pivot?.moduleApi?.('chat.ui', {})?.renderWorkspacePagination;
         if (typeof fn !== 'function') { pager.replaceChildren(); return; }
-        fn(pager, { total, limit, page, onPageChange: p => { state.libraryPage = p; render(state, options); } });
+        fn(pager, { total, limit, page, onPageChange: options.onPageChange });
     }
     function formatTime(value) {
         if (!value) return '刚刚更新';

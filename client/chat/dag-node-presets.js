@@ -446,6 +446,21 @@ const NODE_PRESET_GROUPS = [
                 outputSchema: { type: 'object', required: ['markdown', 'text'], properties: { markdown: { type: 'string' }, text: { type: 'string' }, sectionCount: { type: 'integer' } } }
             },
             {
+                base: 'dataset_report', title: '数据集规则核查报告', svgIcon: 'file-text', theme: 'report',
+                desc: '按已确认字段、币种和日期窗口全量计算并导出报告', toolName: 'analysis.datasetReport',
+                input: { datasetId: '', dateField: '', amountField: '', keyFields: [], previousStart: '', start: '', end: '', currency: '', highAmount: '', variationPercent: '', format: 'docx' }
+            },
+            {
+                base: 'model_report', title: '正式模型结果报告', svgIcon: 'file-text', theme: 'report',
+                desc: '依据已完成的正式模型运行，将精确指标和来源写入报告', toolName: 'analysis.modelReport',
+                getInput: ({ selectedNode }) => ({ analysisRunId: selectedNode ? `{{nodes.${selectedNode.id}.output.id}}` : '', format: 'docx' })
+            },
+            {
+                base: 'finance_report', title: '资金交易分析报告', svgIcon: 'file-text', theme: 'report',
+                desc: '从已完成的资金分析生成带核查线索的报告', toolName: 'analysis.financeReport',
+                getInput: ({ selectedNode }) => ({ analysisId: selectedNode ? `{{nodes.${selectedNode.id}.output.analysisId}}` : '', format: 'docx' })
+            },
+            {
                 base: 'artifact_render', title: '文档渲染', svgIcon: 'file-text', theme: 'report', advanced: true,
                 desc: '将受控 Document IR 渲染为 DOCX、PDF、XLSX、HTML 或 Markdown', toolName: 'artifact.render',
                 input: { artifactId: '', format: 'pdf', ir: {} }

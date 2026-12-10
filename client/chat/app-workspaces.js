@@ -663,7 +663,7 @@ const WORKSPACE_SCRIPT_GROUPS = {
         '/chat/dag-wizard-fields.js', '/chat/dag-wizard-special-fields.js', '/chat/dag-wizard-report-assist.js', '/chat/dag-wizard-stats.js', '/chat/dag-wizard.js', '/chat/dag-variable-picker.js', '/chat/dag-timeline-waterfall.js', '/chat/dag-governance.js', '/chat/dag-readiness.js', '/chat/dag-empty-canvas.js', '/chat/dag-inspector-special-fields.js', '/chat/dag-inspector-testing.js', '/chat/dag-inspector-json-editor.js', '/chat/dag-inspector-runtime-actions.js', '/chat/dag-inspector.js',
         '/chat/dag-timeline-source.js', '/chat/agent-dag-node-library.js', '/chat/agents-dag-editor.js', '/chat/agents.js', '/chat/agent-run-renderers.js',
         '/chat/agent-run-utils.js', '/chat/agent-run-detail-loader.js', '/chat/agent-control-plane-recovery.js', '/chat/agent-run-tool-labels.js', '/chat/agent-run-embed-renderers.js', '/chat/agent-run-step-renderers.js', '/chat/agent-run-visuals.js',
-        '/chat/agent-run-loaders.js', '/chat/agent-run-dag-focus.js', '/chat/agent-run-invocations.js', '/chat/agent-run-personal-context.js', '/chat/agent-run-status-views.js', '/chat/agent-run-trace-view.js', '/chat/agent-run-detail.js', '/chat/agent-runtime-packs-console.js', '/chat/agent-personal-experience.js', '/chat/agent-profile-preferences.js', '/chat/agent-run-diagnostics.js', '/chat/agent-delegation-role-policies-ui.js', '/chat/agent-lifecycle-hook-packages-ui.js', '/chat/agent-acceptance-evidence-ui.js', '/chat/agent-quality-metrics.js', '/chat/agent-harness.js',
+        '/chat/agent-run-loaders.js', '/chat/agent-run-dag-focus.js', '/chat/agent-run-invocations.js', '/chat/agent-run-personal-context.js', '/chat/agent-run-status-views.js', '/chat/agent-run-trace-view.js', '/chat/agent-run-detail.js', '/chat/agent-runtime-packs-console.js', '/chat/agent-personal-experience.js', '/chat/agent-profile-preferences.js', '/chat/agent-run-diagnostics.js', '/chat/agent-delegation-role-policies-ui.js', '/chat/agent-lifecycle-hook-packages-ui.js', '/chat/agent-acceptance-evidence-ui.js', '/chat/agent-quality-metrics.js', '/chat/agent-skill-parameters.js', '/chat/agent-harness.js',
         '/chat/agent-skill-management.js', '/chat/agent-skill-import.js', '/chat/agent-run-realtime.js', '/chat/agent-run-actions.js', '/chat/agent-runs-list.js',
         '/chat/agent-workflow-library.js', '/chat/agent-automation-resources.js', '/chat/agent-workflow-versions.js',
         '/chat/agent-workflow-editor.js', '/chat/agent-workflow-core.js', '/chat/agent-workflow-runners.js', '/chat/agent-workflows.js',
@@ -800,6 +800,14 @@ window.Pivot.legacy.getStoredPrintWorkspaceSession = () => getStoredSessionValue
 let workspaceRestoreDepth = 0;
 let hasExplicitWorkspaceNavigation = false;
 
+function getChatMessageLink() {
+    const query = new URLSearchParams(window.location.search);
+    const sessionId = query.get('session') || '';
+    const messageId = Number(query.get('message'));
+    return /^[a-z0-9_-]{1,128}$/i.test(sessionId) && Number.isSafeInteger(messageId) && messageId > 0
+        ? { sessionId, messageId } : null;
+}
+
 function showMainWorkspace(view = 'personal') {
     if (!workspaceRestoreDepth) hasExplicitWorkspaceNavigation = true;
     if (view !== 'apps') window.Pivot.moduleApi('apps.mindmaps').suspend?.();
@@ -814,6 +822,10 @@ function showMainWorkspace(view = 'personal') {
     if (document.body?.dataset.activeWorkspace === 'apps' && target !== 'apps') {
         void window.Pivot.moduleApi('apps.officialWriting')?.suspend?.();
         window.Pivot.legacy.PivotDataAnalysis?.resetAiWorkspace?.();
+    }
+    if (current === 'chat' && target !== 'chat') {
+        window.Pivot.moduleApi('chat.uxInteractions')?.closeCitationDrawer?.({ restoreFocus: false });
+        window.Pivot.moduleApi('chat.uxAdvanced')?.setOutlineOpen?.(false, { restoreFocus: false });
     }
     const chatContainer = document.querySelector('.chat-container');
     const isFullWorkspace = target !== 'chat';
@@ -920,6 +932,7 @@ async function openAgentArtifact(artifactId) {
 
 window.Pivot?.exposeModule?.('workspaces.navigation', {
     showMainWorkspace,
+    getChatMessageLink,
     returnFromWorkspace,
     openPersonalWorkbench: openPersonalWorkbenchEntrypoint,
     openAppsWorkbench: openAppsWorkbenchEntrypoint,

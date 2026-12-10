@@ -64,12 +64,13 @@ function renderMessageAttachmentTiles(attachments = []) {
     const imageGroupHtml = imageItems.length ? `
         <div class="message-attachments-group message-attachments-images" data-image-count="${imageItems.length}">
             ${imageItems.map(file => {
-                const safeName = escapeCodeHtml(file.name);
+                const displayName = window.Pivot?.moduleApi?.('chat.text')?.extractAttachmentBasename?.(file.name) || file.name;
+                const safeName = escapeCodeHtml(displayName);
                 const safeAttrName = escapeAttrValue(file.name);
                 const safeUrl = escapeAttrValue(file.url);
-                const badge = resolveBadge(file.name, 'image');
+                const badge = resolveBadge(displayName, 'image');
                 return `
-                    <a href="${safeUrl}" target="_blank" rel="noopener noreferrer" class="message-image-tile is-loading" data-doc-thumb-wrap title="${safeAttrName}" data-attachment-preview data-attachment-url="${safeUrl}" data-attachment-name="${safeAttrName}" data-attachment-type="image">
+                    <a href="${safeUrl}" target="_blank" rel="noopener noreferrer" class="message-image-tile is-loading" data-doc-thumb-wrap title="${safeAttrName}" data-attachment-preview data-attachment-url="${safeUrl}" data-attachment-name="${escapeAttrValue(displayName)}" data-attachment-type="image">
                         <img class="message-image-tile-img" src="${safeUrl}" alt="${safeAttrName}" loading="lazy" decoding="async" data-doc-thumb-img>
                         <span class="message-image-tile-fallback">
                             <span class="doc-format-tag doc-format-${escapeAttrValue(badge.type)}">${escapeCodeHtml(badge.text)}</span>
@@ -84,13 +85,14 @@ function renderMessageAttachmentTiles(attachments = []) {
     const docGroupHtml = docItems.length ? `
         <div class="message-attachments-group message-attachments-files" data-attachment-count="${docItems.length}">
             ${docItems.map(({ file, isImage }) => {
-                const safeName = escapeCodeHtml(file.name);
+                const displayName = window.Pivot?.moduleApi?.('chat.text')?.extractAttachmentBasename?.(file.name) || file.name;
+                const safeName = escapeCodeHtml(displayName);
                 const safeAttrName = escapeAttrValue(file.name);
                 const safeUrl = escapeAttrValue(file.url);
-                const badge = resolveBadge(file.name, isImage ? 'image' : file.type);
+                const badge = resolveBadge(displayName, isImage ? 'image' : file.type);
                 return `
                     <div class="doc-card-wrap">
-                        <a href="${safeUrl}" target="_blank" rel="noopener noreferrer" class="doc-card-link" title="${safeAttrName}" data-attachment-preview data-attachment-url="${safeUrl}" data-attachment-name="${safeAttrName}" data-attachment-type="${escapeAttrValue(isImage ? 'image' : (file.type || ''))}">
+                        <a href="${safeUrl}" target="_blank" rel="noopener noreferrer" class="doc-card-link" title="${safeAttrName}" data-attachment-preview data-attachment-url="${safeUrl}" data-attachment-name="${escapeAttrValue(displayName)}" data-attachment-type="${escapeAttrValue(isImage ? 'image' : (file.type || ''))}">
                             <div class="doc-card">
                                 <span class="doc-format-tag doc-format-${escapeAttrValue(badge.type)}">${escapeCodeHtml(badge.text)}</span>
                                 <div class="doc-info"><div class="doc-name" title="${safeAttrName}">${safeName}</div></div>
@@ -206,6 +208,11 @@ function attachMessageImageLoadPinning(root) {
         img.addEventListener('load', () => {
             const container = document.getElementById('message-container');
             if (!container) return;
+            const scrollApi = window.Pivot.moduleApi('chat.scroll');
+            if (scrollApi?.followBottomIfPinned) {
+                scrollApi.followBottomIfPinned(120);
+                return;
+            }
             const distanceFromBottom = container.scrollHeight - container.scrollTop - container.clientHeight;
             if (distanceFromBottom < 120) window.Pivot.legacy.scrollMessagesToBottom?.();
         }, { once: true });
@@ -216,16 +223,34 @@ function getMessageModelName(stats = {}) {
     return String(stats?.modelName || stats?.model_name || stats?.model || '').trim();
 }
 
+function formatAssistantTps(tps) {
+    if (!Number.isFinite(tps) || tps <= 0) return '';
+    return tps >= 0.05 ? `${tps.toFixed(1)} t/s` : '<0.1 t/s';
+}
+
 function buildAssistantStatsHtml(stats = {}) {
     const modelName = getMessageModelName(stats);
     const items = [];
     if (modelName) {
         items.push(`<span class="stat-item stat-model" title="模型：${escapeAttrValue(modelName)}">${ICONS.model}<span>${escapeCodeHtml(modelName)}</span></span>`);
     }
-    if (stats && stats.costTime !== undefined) {
-        items.push(`<span class="stat-item">${ICONS.time}${Number(stats.costTime).toFixed(1)}s</span>`);
-        items.push(`<span class="stat-item">${ICONS.token}${stats.tokenCount || 0} Tokens</span>`);
-        items.push(`<span class="stat-item">${ICONS.speed}${Number(stats.tps).toFixed(1)} t/s</span>`);
+    if (stats && (stats.costTime !== undefined || stats.tokenCount !== undefined || stats.tps !== undefined)) {
+        const safeCostTime = Number(stats.costTime);
+        const safeTokens = Math.max(0, Math.round(Number(stats.tokenCount || 0)));
+        const safeTps = Number(stats.tps);
+        const effectiveTps = Number.isFinite(safeTps) && safeTps > 0
+            ? safeTps
+            : (Number.isFinite(safeCostTime) && safeCostTime > 0 && safeTokens > 0 ? safeTokens / safeCostTime : 0);
+        if (Number.isFinite(safeCostTime) && safeCostTime > 0) {
+            items.push(`<span class="stat-item" title="生成耗时">${safeCostTime.toFixed(1)}s</span>`);
+        }
+        if (safeTokens > 0) {
+            items.push(`<span class="stat-item" title="输出 Token 数">${safeTokens} Tokens</span>`);
+        }
+        const tpsText = formatAssistantTps(effectiveTps);
+        if (tpsText) {
+            items.push(`<span class="stat-item" title="平均生成速度">${tpsText}</span>`);
+        }
     }
     if (!items.length) return '';
     return `<div class="message-stats"${modelName ? ` data-model-name="${escapeAttrValue(modelName)}"` : ''}>${items.join('')}</div>`;
@@ -254,7 +279,6 @@ function appendMessage(role, content, id = null, stats = null, mountOptions = nu
     ].filter(Boolean).join(' ');
 
     PivotSafeHtml.setHtml(div, `
-        <div class="avatar">${role === 'user' ? ICONS.user : ICONS.ai}</div>
         <div class="message-content"${id ? ` data-message-id="${id}"` : ''}>
             <div class="text-body">${displayHtml}</div>
             ${role === 'assistant' ? `
@@ -264,13 +288,14 @@ function appendMessage(role, content, id = null, stats = null, mountOptions = nu
             </div>
             ` : ''}
             <div class="message-actions">
-                ${role === 'user' ? messageTimeHtml : ''}
                 <button class="action-btn" data-message-action="copy" title="复制">${ICONS.copy}</button>
                 ${role === 'assistant' ? `<button type="button" class="action-btn btn-secondary" data-message-action="handoff-apps" title="带着这段内容打开应用（PPT / 思维导图 / 公文写作）"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"></rect><rect x="14" y="3" width="7" height="7" rx="1.5"></rect><rect x="3" y="14" width="7" height="7" rx="1.5"></rect><path d="M14 17.5h7M17.5 14v7"></path></svg></button>` : ''}
                 ${role === 'user' && id ? `<button type="button" class="action-btn btn-secondary" data-message-action="edit" data-message-id="${id}" title="编辑并重新发送">${ICONS.edit}</button>` : ''}
                 ${id ? `<button class="action-btn" data-message-action="fork" data-message-id="${id}" title="从这里分叉">${ICONS.fork}</button>` : ''}
                 ${role === 'assistant' && id ? `<button class="action-btn" data-message-action="regenerate" data-message-id="${id}" title="重新回答"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="1 4 1 10 7 10"/><polyline points="23 20 23 14 17 14"/><path d="M20.49 9A9 9 0 0 0 5.64 5.64L1 10M23 14l-4.64 4.36A9 9 0 0 1 3.51 15"/></svg></button>` : ''}
                 ${id ? `<button class="action-btn" data-message-action="delete" data-message-id="${id}" title="删除">${ICONS.delete}</button>` : ''}
+                ${role === 'assistant' && Number(stats?.replyRevision) > 0 ? '<button type="button" class="btn-secondary btn-xs chat-reply-version-trigger" data-reply-versions>回答版本</button>' : ''}
+                ${role === 'user' ? messageTimeHtml : ''}
             </div>
         </div>
     `);
@@ -367,7 +392,8 @@ function setMessageActionId(messageContent, id) {
         forkButton.dataset.messageId = String(messageId);
         forkButton.title = '从这里分叉';
         PivotSafeHtml.setHtml(forkButton, ICONS.fork);
-        copyButton.insertAdjacentElement('afterend', forkButton);
+        const anchor = actions.querySelector('[data-message-action="edit"]') || copyButton;
+        anchor.insertAdjacentElement('afterend', forkButton);
     }
 
     if (role === 'assistant' && !messageContent.dataset.chatAgentRunId && !actions.querySelector('[data-message-action="regenerate"]')) {
@@ -390,7 +416,9 @@ function setMessageActionId(messageContent, id) {
         deleteButton.dataset.messageId = String(messageId);
         deleteButton.title = '删除';
         PivotSafeHtml.setHtml(deleteButton, ICONS.delete);
-        actions.appendChild(deleteButton);
+        const metaEl = actions.querySelector('.message-meta');
+        if (metaEl) actions.insertBefore(deleteButton, metaEl);
+        else actions.appendChild(deleteButton);
     }
 }
 
@@ -664,7 +692,7 @@ document.addEventListener('click', (event) => {
         if (action === 'handoff-apps') toggleMessageHandoffPopover(messageButton);
         if (action === 'edit' && Number.isSafeInteger(messageId)) window.Pivot.moduleApi('chat.messageEdit')?.startEdit?.(messageId, messageButton);
         if (action === 'fork' && Number.isSafeInteger(messageId)) window.Pivot.legacy.forkSessionFromMessage?.(messageId);
-        if (action === 'regenerate' && Number.isSafeInteger(messageId)) window.Pivot.legacy.regenerateMsg(messageId);
+        if (action === 'regenerate' && Number.isSafeInteger(messageId)) window.Pivot.legacy.regenerateMsg(messageId, messageButton);
         if (action === 'delete' && Number.isSafeInteger(messageId)) window.Pivot.legacy.deleteMsg(messageId, messageButton);
         return;
     }

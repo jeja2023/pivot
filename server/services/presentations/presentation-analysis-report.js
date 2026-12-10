@@ -61,20 +61,25 @@ async function createAnalysisReport(user, body = {}, { signal } = {}) {
     if (!title || title.length > 90) throw presentationError('汇报标题须为一至九十个字符。');
     const id = `analysis_${digest(JSON.stringify([user.id, artifactId, requestKey, title])).slice(0, 40)}`;
     const store = require('./presentation-service');
-    return require('../../repositories/presentation-analysis-reports').serializeCreation(id, async () => {
-        signal?.throwIfAborted();
-        const existing = await store.getPresentation(user, id);
-        if (existing) return { presentation: existing, reused: true };
-        const plan = buildAnalysisReportPlan(snapshot, title);
-        const template = await store.resolveTemplateForUser(user, 'executive-clean');
-        const compiled = await require('./presentation-design-compiler').compileDesignPlan(plan, template, [plan.source], { signal });
-        const content = { ...compiled.presentation, sources: [plan.source], metadata: { ...compiled.presentation.metadata, aiGenerated: false } };
-        await require('./presentation-analysis-sources').assertAnalysisSources(content, user);
-        signal?.throwIfAborted();
+    signal?.throwIfAborted();
+    const existing = await store.getPresentation(user, id);
+    if (existing?.isOwner) return { presentation: existing, reused: true };
+    const plan = buildAnalysisReportPlan(snapshot, title);
+    const template = await store.resolveTemplateForUser(user, 'executive-clean');
+    const compiled = await require('./presentation-design-compiler').compileDesignPlan(plan, template, [plan.source], { signal });
+    const content = { ...compiled.presentation, sources: [plan.source], metadata: { ...compiled.presentation.metadata, aiGenerated: false } };
+    await require('./presentation-analysis-sources').assertAnalysisSources(content, user);
+    signal?.throwIfAborted();
+    try {
         const presentation = await store.createPresentation(user, { id, title, templateId: template.id, templateVersion: template.version,
-            content, tags: ['数据汇报'] });
+            content, tags: ['数据汇报'] }, { signal });
         return { presentation, reused: false };
-    }, { signal });
+    } catch (error) {
+        if (error.code !== 'PRESENTATION_DOCUMENT_EXISTS') throw error;
+        const current = await store.getPresentation(user, id);
+        if (!current?.isOwner) throw error;
+        return { presentation: current, reused: true };
+    }
 }
 
 module.exports = { buildAnalysisReportPlan, createAnalysisReport, toPresentationChart };

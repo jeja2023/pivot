@@ -201,6 +201,7 @@ function clearSessionDraft(sessionId) {
 }
 
 function clearActiveChatSession() {
+    if (typeof window.CustomEvent === 'function') document.dispatchEvent?.(new window.CustomEvent('pivot:chat-session-changing'));
     if (sessionSelectAbortController) {
         try { sessionSelectAbortController.abort(); } catch (_) {}
         sessionSelectAbortController = null;
@@ -220,6 +221,11 @@ function clearActiveChatSession() {
     document.getElementById('current-title')?.replaceChildren(document.createTextNode('请选择或新建对话'));
     window.Pivot?.legacy.PivotSafeHtml?.setHtml?.(document.getElementById('message-container'), '');
     window.Pivot?.moduleApi?.('chat.ui')?.updateContextUsage?.(null);
+    if (typeof window.CustomEvent === 'function' && typeof document?.dispatchEvent === 'function') {
+        document.dispatchEvent(new window.CustomEvent('pivot:chat-session-updated', {
+            detail: { sessionId: '', title: '', systemPrompt: '' }
+        }));
+    }
 }
 
 async function selectSession(id, title, options = {}) {
@@ -241,6 +247,7 @@ async function selectSession(id, title, options = {}) {
     );
     window.Pivot.moduleApi('workspaces.navigation').showMainWorkspace?.('chat');
     if (previousSessionId !== requestedSessionId) {
+        if (typeof window.CustomEvent === 'function') document.dispatchEvent?.(new window.CustomEvent('pivot:chat-session-changing'));
         saveSessionDraft(previousSessionId);
         window.Pivot.moduleApi('chat.realtimeVoice')?.stopRealtimeVoice?.();
         window.Pivot.moduleApi('chat.memoryActions')?.stopChatVoiceInput?.();
@@ -255,10 +262,12 @@ async function selectSession(id, title, options = {}) {
     if (title) document.getElementById('current-title').innerText = title;
 
     let data = null;
+    const modelId = document.getElementById('model-selector')?.value || '';
     try {
         const aroundParam = options.targetMessageId ? `&aroundMessageId=${encodeURIComponent(options.targetMessageId)}` : '';
+        const modelParam = modelId ? `&modelId=${encodeURIComponent(modelId)}` : '';
         const fetchOpts = fetchController ? { signal: fetchController.signal } : undefined;
-        const res = await apiFetch(API_BASE + `/sessions/${id}?messageLimit=60${aroundParam}`, fetchOpts);
+        const res = await apiFetch(API_BASE + `/sessions/${id}?messageLimit=60${aroundParam}${modelParam}`, fetchOpts);
         // 会话切换是异步的；旧请求晚返回时不能覆盖用户刚选中的会话。
         if (!isCurrentSelection()) return;
         if (!res.ok) {
@@ -303,7 +312,11 @@ async function selectSession(id, title, options = {}) {
 
     const session = data.session;
     const messages = data.messages;
-    if (window.Pivot.legacy.updateContextUsage) window.Pivot.legacy.updateContextUsage(data.contextMeta || null);
+    if (options.targetMessageId && !messages.some(message => String(message.id) === String(options.targetMessageId))) {
+        showToast('此会话中的目标消息已不可用。', 'info');
+    }
+    if (modelId === (document.getElementById('model-selector')?.value || '')) window.Pivot.legacy.updateContextUsage?.(data.contextMeta || null);
+    else void window.Pivot.legacy.refreshCurrentContextUsage?.(id);
 
     if (session && session.title) document.getElementById('current-title').innerText = session.title;
 
@@ -313,6 +326,11 @@ async function selectSession(id, title, options = {}) {
         window.Pivot.moduleApi('chat.generations').restore?.(id, messages);
         if (options.refreshSidebar) window.Pivot.moduleApi('chat.sidebar').loadSessions?.();
         attachChatAgentRunsForSession(id);
+        if (typeof window.CustomEvent === 'function' && typeof document?.dispatchEvent === 'function') {
+            document.dispatchEvent(new window.CustomEvent('pivot:chat-session-updated', {
+                detail: { sessionId: String(id), title: session?.title || title || '', systemPrompt: session?.system_prompt || '' }
+            }));
+        }
         return;
     }
 
@@ -332,7 +350,8 @@ async function selectSession(id, title, options = {}) {
                 tokenCount: m.token_count,
                 modelName: m.model_name || m.model_api_name || '',
                 agentRunId: m.agent_run_id || '',
-                routeMetadata: m.route_metadata || null
+                routeMetadata: m.route_metadata || null,
+                replyRevision: m.reply_revision
             }, { target: fragment, deferRender: true });
             if (m.role === 'assistant' && contentEl) assistantContentNodes.push(contentEl);
         });
@@ -357,6 +376,11 @@ async function selectSession(id, title, options = {}) {
     }
     if (options.refreshSidebar) window.Pivot.moduleApi('chat.sidebar').loadSessions?.();
     attachChatAgentRunsForSession(id);
+    if (typeof window.CustomEvent === 'function' && typeof document?.dispatchEvent === 'function') {
+        document.dispatchEvent(new window.CustomEvent('pivot:chat-session-updated', {
+            detail: { sessionId: String(id), title: session?.title || title || '', systemPrompt: session?.system_prompt || '' }
+        }));
+    }
 }
 
 

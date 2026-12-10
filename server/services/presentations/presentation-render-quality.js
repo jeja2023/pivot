@@ -37,7 +37,7 @@ async function runRenderedPresentationQuality(input, { assetResolver, signal, me
             }
         }
         try {
-            const output = await renderPresentation(presentation, 'png', { slideIndex: slide.index, assetResolver });
+            const output = await renderPresentation(presentation, 'png', { slideIndex: slide.index, assetResolver, signal });
             const image = await sharp(output.buffer).metadata();
             if (image.width !== presentation.width || image.height !== presentation.height) {
                 renderIssues.push(makeIssue('blocking', 'RENDER_DIMENSION_MISMATCH', slide.id, '渲染页面尺寸与文稿比例不一致。', '请检查页面比例、素材和导出渲染配置。'));

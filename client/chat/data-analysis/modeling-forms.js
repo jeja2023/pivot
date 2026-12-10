@@ -50,6 +50,14 @@
             dialogBox.classList.toggle('is-readonly', !handler);
             dialogBox.classList.toggle('is-compact', isCompact);
             dialogBox.classList.toggle('is-wide', hasWideContent);
+            dialogBox.classList.toggle('is-ingestion', options?.variant === 'ingestion');
+        }
+        const headerCloseBtn = modal?.querySelector('.modeling-dialog-close');
+        if (headerCloseBtn) {
+            const hideHeaderClose = Boolean(options?.hideHeaderClose);
+            headerCloseBtn.classList.toggle('hidden', hideHeaderClose);
+            if (hideHeaderClose) headerCloseBtn.removeAttribute('data-modeling-action');
+            else headerCloseBtn.setAttribute('data-modeling-action', 'close-dialog');
         }
         const cancelBtn = byId('modeling-dialog-form')?.querySelector('.modeling-dialog-footer [data-modeling-action="close-dialog"]');
         if (cancelBtn) cancelBtn.classList.toggle('hidden', Boolean(options?.hideCancel));

@@ -44,7 +44,7 @@ function buildTaskPresentation(input, template, sources = []) {
         if (slide.sourceRefs !== undefined && !Array.isArray(slide.sourceRefs)) throw presentationError('逐页来源必须是标识数组。');
         const sourceRefs = slide.sourceRefs === undefined ? sources.length === 1 ? [sources[0].id] : [] : [...new Set(slide.sourceRefs)];
         if (sourceRefs.some(ref => !sourceIds.has(ref))) throw presentationError('页面引用了不存在的材料来源。', 400, 'PRESENTATION_SOURCE_REF_INVALID');
-        const layout = slide.layout || (index === 0 ? 'cover' : 'content');
+        const layout = (slide.layout === 'title-content' ? 'content' : slide.layout) || (index === 0 ? 'cover' : 'content');
         if (!['cover', 'content', 'two-column', 'section', 'summary', 'table', 'chart'].includes(layout)) throw presentationError('页面布局无效。');
         const heading = checkedText(slide.title, 90, '页面标题', true);
         const points = slide.points || [];
@@ -64,9 +64,10 @@ function buildTaskPresentation(input, template, sources = []) {
                 columns: slide.table.columns.map(value => checkedText(value, 40, '表头', true)), rows: slide.table.rows.map(row => row.map(value => checkedText(value, 100, '单元格'))),
                 style: { fontFamily: theme.fonts.body, fontSize: 20 } });
         } else if (layout === 'chart') {
-            if (!slide.chart || !['bar', 'line', 'area', 'pie'].includes(slide.chart.type)) throw presentationError('图表页须提供图表类型和可核实的数值数据。');
+            const chartType = slide.chart?.type === 'column' ? 'bar' : slide.chart?.type;
+            if (!['bar', 'line', 'area', 'pie'].includes(chartType)) throw presentationError('图表页须提供图表类型和可核实的数值数据。');
             elements.push({ id: 'chart', type: 'chart', x: 72, y: 180, width: 1136, height: 420, sourceRefs,
-                chartType: slide.chart.type, data: { columns: slide.chart.columns, rows: slide.chart.rows }, options: { showLegend: true } });
+                chartType, data: { columns: slide.chart.columns, rows: slide.chart.rows }, options: { showLegend: true } });
         } else elements.push(...pointElements(points, { x: isCover ? 96 : 72, y: isCover ? 340 : 180, width: isCover ? 1088 : 1136, height: isCover ? 245 : 420 }, theme, sourceRefs, 'point'));
         if (!isCover && elements.length < 2) throw presentationError(`第 ${index + 1} 页没有正文内容，请补充后再生成。`);
         return { id: `slide_${index + 1}`, type: isCover ? layout : 'content', layoutId: layout === 'content' || layout === 'table' || layout === 'chart' ? 'title-content' : layout,

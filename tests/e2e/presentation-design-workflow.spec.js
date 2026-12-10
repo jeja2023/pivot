@@ -21,7 +21,7 @@ test('整稿排版先给建议，确认应用后保存；视觉复核可取消�
     expect(created.ok()).toBeTruthy();
     let document = (await created.json()).presentation;
     document.content.slides[0].elements.find(element => element.id === 'title').height = 5;
-    const changed = await page.request.put(`/api/apps/presentations/${document.id}/content`, { headers, data: { title: document.title, baseVersion: document.version, content: document.content, autoSave: true } });
+    const changed = await page.request.put(`/api/apps/presentations/${document.id}/content`, { headers, data: { title: document.title, baseVersion: document.version, baseDigest: document.contentDigest, content: document.content, autoSave: true } });
     expect(changed.ok()).toBeTruthy();
     await page.goto('/chat', { waitUntil: 'domcontentloaded' });
     await page.waitForFunction(() => Boolean(window.Pivot?.moduleApi('workspaces.navigation')));

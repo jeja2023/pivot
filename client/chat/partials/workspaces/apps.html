@@ -21,6 +21,7 @@
                 </div>
 
                 <!-- @include partials/workspaces/apps-mindmaps.html -->
+                <!-- @include partials/workspaces/apps-transcription.html -->
                 <div id="official-writing-view" class="official-writing-view hidden">
                     <div class="workspace-panel official-writing-panel" data-writing-view-mode="document" data-official-writing-screen="library">
                         <div id="official-writing-library-home" class="official-writing-library-home">
@@ -619,6 +620,7 @@
                                 <div class="presentation-editor-title-wrap">
                                     <button id="presentation-back-to-library-btn" class="btn-secondary" type="button">返回文稿库</button>
                                     <input id="presentation-title-input" class="presentation-title-input" aria-label="演示文稿名称" maxlength="160">
+                                    <button id="presentation-toggle-inspector-btn" class="btn-secondary presentation-inspector-toggle" type="button" aria-controls="presentation-inspector" aria-expanded="true">收起属性栏</button>
                                     <span id="presentation-save-state" class="presentation-save-state" role="status">已保存</span>
                                     <span id="presentation-generation-progress" class="presentation-save-state hidden" role="status"></span>
                                     <button id="presentation-free-layout-open" class="btn-secondary hidden" type="button">查看自由排版</button>
@@ -758,7 +760,7 @@
                                         <div id="presentation-stage" class="presentation-stage" role="application" aria-label="演示文稿画布"></div>
                                     </div>
                                 </main>
-                                <aside class="presentation-inspector">
+                                <aside id="presentation-inspector" class="presentation-inspector">
                                     <div class="presentation-inspector-tabs" role="tablist">
                                         <button class="is-active" type="button" data-presentation-panel="properties">属性</button>
                                         <button type="button" data-presentation-panel="template">模板</button>
@@ -1095,6 +1097,7 @@
                                                 <select id="presentation-collab-unit-user-select" class="form-input presentation-collab-select" required>
                                                     <option value="">点击选择单位成员…</option>
                                                 </select>
+                                                <div id="presentation-collab-candidate-pagination" class="workspace-pagination"></div>
                                             </div>
                                             <div class="presentation-collab-field">
                                                 <label class="presentation-collab-label" for="presentation-collab-unit-user-role">协作角色</label>
@@ -1263,6 +1266,7 @@
                                             <span class="presentation-create-recent-plan-label">继续已确认大纲</span>
                                             <select id="presentation-create-recent-plan" class="form-input presentation-create-recent-plan-select"></select>
                                         </label>
+                                        <button id="presentation-create-recover-outline-btn" class="btn-secondary hidden" type="button">查看最近的大纲任务</button>
                                     </div>
                                 </div>
                                 <form id="presentation-create-form" class="presentation-create-form">

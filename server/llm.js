@@ -1,57 +1,20 @@
-const { queryOne, execute } = require('./db/client');
-const { getBeijingTimestamp } = require('./time');
 const { createChatAttachmentTextCache } = require('./services/chat-attachment-text-cache');
 const { imageFileToDataUrl, getMaxImagesPerMessage } = require('./image-safety');
 const { resolveUploadUrlPath, toProjectRelativePath } = require('./security');
-const { withTimeout, KeyedConcurrencyGuard } = require('./services/concurrency');
-const {
-    buildChatCompletionsUrl,
-    buildModelHeaders
-} = require('./services/model-adapter');
 const {
     DEFAULT_MEMORY_THRESHOLD,
     MEMORY_CONFIG_KEYS,
     normalizeMemoryThreshold
 } = require('./services/memory-config');
-const { getBackgroundRuntimeConfig, getGlobalContextRuntimeConfig } = require('./services/runtime-settings');
-const { forwardChatCompletion } = require('./services/model-forwarder');
-const { buildThinkingControlPayload } = require('./services/models');
+const { getGlobalContextRuntimeConfig } = require('./services/runtime-settings');
 const { getAppSettingValue } = require('./services/app-settings');
 const { getAttachmentContextLimit } = require('./services/resource-limits');
 
 const THRESHOLD = DEFAULT_MEMORY_THRESHOLD;
-const SUMMARY_KEEP_COUNT = Math.max(1, parseInt(process.env.MEMORY_SUMMARY_KEEP_COUNT, 10) || 6);
-const MIN_MESSAGES_TO_COMPRESS = Math.max(1, parseInt(process.env.MEMORY_MIN_MESSAGES_TO_COMPRESS, 10) || 1);
-const MEMORY_COMPRESSION_TIMEOUT_MS = Math.max(15000, parseInt(process.env.MEMORY_COMPRESSION_TIMEOUT_MS, 10) || 180000);
-const USER_ROLE_LOOKUP_SQL = 'SELECT id, username, role FROM users WHERE id = ? AND deleted_at IS NULL';
-// 同会话同时只触发一次后台压缩，全局并发上限可在环境变量调整
-const memoryCompressionGuard = new KeyedConcurrencyGuard({
-    maxConcurrent: getBackgroundRuntimeConfig().memoryCompressionMaxConcurrent
-});
-
-function syncMemoryCompressionConcurrency() {
-    return memoryCompressionGuard.updateMaxConcurrent(getBackgroundRuntimeConfig().memoryCompressionMaxConcurrent);
-}
 
 async function loadSessionMessages(sessionId, userId, options = {}) {
     const rows = await require('./repositories/sessions').listContextMessages(sessionId, userId, options);
     return require('./services/chat-knowledge-history').presentKnowledgeMessages(rows, options.user || { id: userId });
-}
-
-function unwrapGuardedCompressionResult(guardedResult) {
-    return guardedResult?.skipped ? guardedResult : (guardedResult?.value || guardedResult || {});
-}
-
-async function runGuardedCompression(sessionId, userId, messages, modelCfg, options = {}) {
-    syncMemoryCompressionConcurrency();
-    const guardedResult = await memoryCompressionGuard.run(`mem:${sessionId}`, () =>
-        withTimeout(
-            (signal) => compressMemory(sessionId, userId, messages, modelCfg, { ...options, signal }),
-            MEMORY_COMPRESSION_TIMEOUT_MS,
-            '记忆压缩'
-        )
-    );
-    return unwrapGuardedCompressionResult(guardedResult);
 }
 
 function orderMessagesForContext(messages = []) {
@@ -440,22 +403,26 @@ function getStoredMessageContextTokens(message = {}) {
     return storedTokens > 0 ? storedTokens : estimateTokens(String(message.content || ''));
 }
 
-function buildContextMetaFromTotals({ activeTokens = 0, summaryTokens = 0, archivedCount = 0, summaryCount = 0, activeCount = 0 } = {}) {
+function buildContextMetaFromTotals({ activeTokens = 0, summaryTokens = 0, archivedCount = 0, summaryCount = 0, activeCount = 0 } = {}, modelCfg) {
     const safeActiveTokens = Math.max(0, Number(activeTokens) || 0);
     const safeSummaryTokens = Math.max(0, Number(summaryTokens) || 0);
     const threshold = getMemoryThreshold();
-    const ratio = threshold > 0 ? safeActiveTokens / threshold : 0;
+    const effectiveThreshold = require('./services/chat-context-compaction').compactionThreshold(modelCfg, threshold);
+    const totalTokens = safeActiveTokens + safeSummaryTokens;
+    const ratio = effectiveThreshold > 0 ? totalTokens / effectiveThreshold : 0;
     return {
         threshold,
+        effectiveThreshold,
+        modelId: modelCfg?.id ?? null,
         activeTokens: safeActiveTokens,
         summaryTokens: safeSummaryTokens,
-        totalTokens: safeActiveTokens + safeSummaryTokens,
+        totalTokens,
         archivedCount: Math.max(0, Number(archivedCount) || 0),
         summaryCount: Math.max(0, Number(summaryCount) || 0),
         activeCount: Math.max(0, Number(activeCount) || 0),
         ratio: Math.max(0, Math.min(1, ratio)),
         percent: Math.min(999, Math.round(ratio * 100)),
-        status: ratio >= 0.9 ? 'critical' : ratio >= 0.7 ? 'warn' : 'ok'
+        status: ratio >= 0.9 ? 'critical' : ratio >= 0.75 ? 'warn' : 'ok'
     };
 }
 
@@ -471,10 +438,10 @@ function getMemoryThreshold() {
 
 const readChatAttachmentText = createChatAttachmentTextCache();
 
-function buildContextMeta(messages = []) {
+function buildContextMeta(messages = [], modelCfg) {
     const activeMessages = messages.filter(m => !Number(m.context_archived) && !Number(m.is_summary));
     const summaryMessages = messages.filter(m => Number(m.is_summary) && !Number(m.context_archived));
-    const archivedCount = messages.filter(m => Number(m.context_archived)).length;
+    const archivedCount = messages.filter(m => Number(m.context_archived) && !Number(m.is_summary)).length;
     const activeTokens = activeMessages.reduce((sum, m) => sum + getStoredMessageContextTokens(m), 0);
     const summaryTokens = summaryMessages.reduce((sum, m) => sum + getStoredMessageContextTokens(m), 0);
     return buildContextMetaFromTotals({
@@ -483,10 +450,10 @@ function buildContextMeta(messages = []) {
         archivedCount,
         summaryCount: summaryMessages.length,
         activeCount: activeMessages.length
-    });
+    }, modelCfg);
 }
 
-async function getSessionContextMeta(sessionId, userId) {
+async function getSessionContextMeta(sessionId, userId, modelCfg) {
     const sessionsRepository = require('./repositories/sessions');
     const state = await sessionsRepository.getMessageContextTokenState(sessionId, userId);
     let activeTokens = Number(state.totals.active_tokens || 0);
@@ -505,7 +472,7 @@ async function getSessionContextMeta(sessionId, userId) {
         archivedCount: state.totals.archived_count,
         summaryCount: state.totals.summary_count,
         activeCount: state.totals.active_count
-    });
+    }, modelCfg);
 }
 
 function hasInlineDocumentBlock(content, fileName) {
@@ -629,7 +596,8 @@ async function hydrateMessageContent(message, attachments, totalImageCounter, lo
 
 async function getContext(sessionId, userId, modelCfg, options = {}) {
     const maxMessageId = Number(options.maxMessageId || 0);
-    const readOptions = { user: options.user, maxMessageId: Number.isSafeInteger(maxMessageId) && maxMessageId > 0 ? maxMessageId : null };
+    const historical = maxMessageId > 0 && options.restoreArchivedHistory !== false;
+    const readOptions = { user: options.user, includeArchived: historical, maxMessageId: Number.isSafeInteger(maxMessageId) && maxMessageId > 0 ? maxMessageId : null };
     const [session, rows] = await Promise.all([
         options.session || require('./repositories/sessions').getChatSessionContext(sessionId, userId),
         loadSessionMessages(sessionId, userId, readOptions)
@@ -637,30 +605,21 @@ async function getContext(sessionId, userId, modelCfg, options = {}) {
     let messages = rows;
 
     const { logger } = require('./logger');
-    let contextMeta = buildContextMeta(messages);
+    const contextMeta = buildContextMeta(messages, modelCfg);
     logger.debug({ sessionId, messageCount: messages.length, contextMeta }, '检索会话历史');
 
     const { getModelContextBudget, estimateMessageTokens } = require('./services/context-budget');
     const budget = getModelContextBudget(modelCfg);
-    const compactionThreshold = budget.unbounded ? contextMeta.threshold : Math.min(contextMeta.threshold, budget.inputBudget);
-
-    if (!maxMessageId && contextMeta.activeTokens > compactionThreshold && contextMeta.activeCount > MIN_MESSAGES_TO_COMPRESS) {
-        try {
-            const result = await runGuardedCompression(sessionId, userId, messages, modelCfg, options);
-            if (result?.skipped) {
-                logger.info({ sessionId, reason: result.reason }, '记忆压缩已跳过');
-            } else if (result?.compressed) {
-                options.onCompacted?.();
-                messages = await loadSessionMessages(sessionId, userId, readOptions);
-                contextMeta = buildContextMeta(messages);
-                logger.info({ sessionId, contextMeta, summarizedCount: result.summarizedCount }, '记忆压缩完成，当前请求将使用压缩后上下文');
-            }
-        } catch (err) {
-            logger.error({ sessionId, err: err.message }, '记忆压缩失败，当前请求将继续使用原始上下文');
+    if (!maxMessageId && contextMeta.totalTokens > contextMeta.effectiveThreshold) {
+        const result = await require('./services/chat-context-compaction').compactBeforeSend(sessionId, userId, modelCfg, { user: options.user });
+        if (result?.compressed) {
+            options.onCompacted?.();
+            messages = await loadSessionMessages(sessionId, userId, readOptions);
         }
     }
 
-    const ordered = orderMessagesForContext(messages);
+    // 历史重答使用截点前的原消息，避免新摘要代入后续轮次或遗漏已归档片段。
+    const ordered = historical ? messages.filter(message => !Number(message.is_summary)) : orderMessagesForContext(messages);
     const { hasInlineChatSource } = require('./services/chat-request-scope');
     const priorSource = ordered.findLast(message => message.role === 'user' && hasInlineChatSource(message.content));
     const latestUserText = require('./services/chat-video').stripChatVideoAttachments(ordered.findLast(message => message.role === 'user')?.content);
@@ -717,90 +676,9 @@ async function getContext(sessionId, userId, modelCfg, options = {}) {
     return history;
 }
 
-async function compactSessionMemory(sessionId, userId, modelCfg, options = {}) {
-    const messages = await loadSessionMessages(sessionId, userId, { user: options.user, includeArchived: true });
-    const before = buildContextMeta(messages);
-    if (!options.force && (before.activeTokens <= before.threshold || before.activeCount <= MIN_MESSAGES_TO_COMPRESS)) {
-        return {
-            skipped: true,
-            reason: 'threshold_not_reached',
-            before,
-            after: before
-        };
-    }
-
-    const result = await runGuardedCompression(sessionId, userId, messages, modelCfg, options);
-    const afterMessages = await loadSessionMessages(sessionId, userId, { user: options.user, includeArchived: true });
-    const after = buildContextMeta(afterMessages);
-    return {
-        ...(result || {}),
-        before,
-        after,
-        compressed: after.archivedCount > before.archivedCount || after.summaryCount > before.summaryCount
-    };
-}
-
-async function compressMemory(sessionId, userId, messages, modelCfg, options = {}) {
-    const activeMessages = messages.filter(m => !Number(m.context_archived) && !Number(m.is_summary));
-    const keepCount = Math.min(SUMMARY_KEEP_COUNT, Math.max(1, activeMessages.length - MIN_MESSAGES_TO_COMPRESS));
-    const toSummarize = activeMessages.slice(0, -keepCount);
-    if (toSummarize.length < MIN_MESSAGES_TO_COMPRESS) {
-        return { skipped: true, reason: 'not_enough_messages' };
-    }
-
-    const summaryPrompt = '你是一个短期会话记忆压缩专家。请将以下同一会话内的对话内容提炼为一段极简摘要（300字以内），用于当前会话后续上下文续接；保留关键事实、决定和背景信息，但不要把它当作跨会话长期记忆。输出必须直接开始摘要内容：\n\n'
-        + toSummarize.map(m => `${m.role}: ${getMessageTextForContext(m)}`).join('\n');
-
-    try {
-        let user = options.user || null;
-        if (!user && userId) {
-            try {
-                user = await queryOne(USER_ROLE_LOOKUP_SQL, [userId]);
-            } catch (_) {}
-        }
-        const targetUrl = buildChatCompletionsUrl(modelCfg.url, { appendV1ForLocal: false });
-        // 调用时校验出站地址（含 DNS 解析），与其它模型出站点一致，阻断 SSRF / DNS rebinding
-        const response = await forwardChatCompletion({
-            modelCfg,
-            user,
-            url: targetUrl,
-            headers: buildModelHeaders(modelCfg, { acceptJson: true }),
-            data: {
-                model: modelCfg.model_name,
-                messages: [
-                    { role: 'system', content: 'Compress the long conversation history into concise key memory fragments.' },
-                    { role: 'user', content: summaryPrompt }
-                ],
-                stream: false,
-                // 摘要会被注入后续每一次请求，思维链混进来等于污染整条会话上下文。
-                ...buildThinkingControlPayload(modelCfg)
-            },
-            signal: options.signal,
-            timeout: MEMORY_COMPRESSION_TIMEOUT_MS
-        });
-        const summaryText = `【短期会话记忆摘要】： ${stripThoughtContent(response.data.choices[0].message.content).trim()}`;
-        const now = getBeijingTimestamp();
-        const ids = toSummarize.map(m => m.id);
-        if (ids.length > 0) {
-            const placeholders = ids.map(() => '?').join(',');
-            await execute(`UPDATE messages SET context_archived = 1, compressed_at = ? WHERE id IN (${placeholders})`, [now, ...ids]);
-        }
-        await execute(`
-            INSERT INTO messages (session_id, user_id, role, content, token_count, context_token_count, is_summary, context_archived, model_id, created_at, route_metadata)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        `, [sessionId, userId, 'system', summaryText, estimateTokens(summaryText), estimateTokens(summaryText), 1, 0, modelCfg.id, now,
-            JSON.stringify({ knowledgeEvidence: require('./services/chat-knowledge-history').collectMessageKnowledgeEvidence([...messages.filter(message => Number(message.is_summary)), ...toSummarize]) })]);
-        return { compressed: true, summarizedCount: toSummarize.length, summaryTokens: estimateTokens(summaryText) };
-    } catch (e) {
-        const { logger } = require('./logger');
-        logger.error({ err: e.message }, '记忆压缩失败');
-        throw e;
-    }
-}
-
 module.exports = {
     buildContextMeta,
-    compactSessionMemory,
+    getMessageTextForContext,
     estimateTokens,
     getSessionContextMeta,
     getStoredMessageContextTokens,
@@ -808,7 +686,6 @@ module.exports = {
     getMemoryThreshold,
     createVisibleReasoningStreamFilter,
     createInternalAgentScaffoldStreamFilter,
-    syncMemoryCompressionConcurrency,
     stripThoughtContent,
     stripInternalAgentScaffolding,
     sanitizeUserVisibleText,

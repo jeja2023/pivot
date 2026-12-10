@@ -173,9 +173,10 @@ async function validateScheduleRunConfig(cfg, user, expectedVersionId) {
             throw Object.assign(invalid('技能发布版本已变化，请重新选择后保存计划。', 409), { code: 'SKILL_REFERENCE_STALE' });
         }
         cfg.skillReference = { releaseId: String(skill.releaseId), version: skill.skillVersion, digest: skill.skillDigest };
+        cfg.skillInputs = require('./agent-skill-contract').validateSkillInputs(skill.inputSchema, cfg.skillInputs);
     } else if (cfg.skillReference) {
         throw invalid('请同时选择计划任务要使用的技能。');
-    }
+    } else if (cfg.skillInputs !== undefined) require('./agent-skill-contract').validateSkillInputs(null, cfg.skillInputs);
 }
 
 function normalizeSchedulePayload(body = {}) {
@@ -251,6 +252,7 @@ function normalizeSchedulePayload(body = {}) {
             networkPolicy: normalizeScheduleNetworkPolicy(body.networkPolicy ?? body.network_policy),
             skillId: String(body.skillId || body.skill_id || body.skillName || body.skill_name || '').trim().slice(0, 128),
             skillReference: body.skillReference ?? body.skill_reference ?? null,
+            skillInputs: body.skillInputs,
             dagInputs: runMode === 'dag' ? normalizeDagInputsPayload(body.dagInputs || body.dag_inputs || {}) : {},
             workflowId,
             workflowVersion: String(body.workflowVersion ?? body.workflow_version ?? '').trim() || null
@@ -387,6 +389,7 @@ async function dispatchScheduleRun(schedule, user, { scheduledFor, idempotencyKe
         workflowVersion: isWorkflow ? (cfg.workflowVersion || 'published') : null,
         skillId: cfg.skillId,
         skillReference: cfg.skillReference,
+        skillInputs: cfg.skillInputs,
         modelRouter: cfg.modelRouter,
         networkPolicy: cfg.networkPolicy,
         priority: 0,

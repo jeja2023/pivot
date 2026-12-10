@@ -4,7 +4,7 @@
     const byId = id => document.getElementById(id);
 
     function create(state, { requestJson, beginAiRequest, endAiRequest, aiJsonOptions, isAiAbort, loadDocuments, openPresentation,
-        flush, requireModel, toast, activeSlide, canEdit, formatChangeImpact, recordHistory, renderEditor, startFreeLayout }) {
+        flush, requireModel, toast, activeSlide, canEdit, formatChangeImpact, recordHistory, renderEditor, startFreeLayout, editorTarget, switchPanel, renderIssues }) {
         let draftPlan;
         async function openDraft(id) {
             byId('presentation-create-modal')?.classList.add('hidden');
@@ -75,6 +75,58 @@
             }
         }
 
+        function nextPresentationElementId(prefix, index) {
+            return prefix + '_' + Date.now() + '_' + index + '_' + Math.random().toString(36).slice(2, 7);
+        }
+        async function continuePresentation() {
+            const content = state.active?.content; const current = activeSlide();
+            if (!content || !current || !canEdit()) return;
+            const target = editorTarget();
+            const model = requireModel(); if (!model) return;
+            const rawCount = await window.Pivot.legacy.showInputPrompt?.({ title: '继续生成页面', message: '新增页数（1–10）', value: '1', required: true, width: 420 });
+            if (!rawCount || !target()) return;
+            const additionalSlideCount = Math.max(1, Math.min(Number.parseInt(rawCount, 10) || 1, 10));
+            const instruction = byId('presentation-ai-instruction')?.value.trim() || '延续当前结构补充后续内容。';
+            const button = byId('presentation-ai-continue-btn'); const controller = beginAiRequest();
+            button?.setAttribute('disabled', ''); if (button) button.textContent = '正在生成…';
+            try {
+                const data = await requestJson(API + '/ai/continue', aiJsonOptions({ title: content.title, topic: content.title, templateId: content.template?.id, model, presentation: content, additionalSlideCount, instruction, materials: content.sources || [] }, controller));
+                if (!target() || controller.signal.aborted) return;
+                const generated = data.proposal?.presentation?.slides || [];
+                if (generated.length !== additionalSlideCount) throw new Error('AI 未返回请求数量的新增页面。');
+                const accepted = await window.Pivot.legacy.showConfirm?.('插入 AI 新增页面', '将把 ' + generated.length + ' 页插入当前页之后；可通过“撤销”恢复。');
+                if (!accepted || !target() || controller.signal.aborted) return;
+                const insertionIndex = content.slides.findIndex(item => item.id === current.id) + 1;
+                const inserted = generated.map((slide, slideIndex) => ({ ...slide, id: nextPresentationElementId('slide', slideIndex), index: insertionIndex + slideIndex, elements: (slide.elements || []).map((element, elementIndex) => ({ ...element, id: nextPresentationElementId('element', slideIndex + '_' + elementIndex) })) }));
+                content.slides.splice(insertionIndex, 0, ...inserted); content.slides.forEach((slide, index) => { slide.index = index; });
+                state.selectedSlideId = inserted[0]?.id || state.selectedSlideId; state.selectedElementId = ''; state.selectedElementIds = []; recordHistory(); renderEditor(); toast('已插入 ' + inserted.length + ' 页 AI 内容。');
+            } catch (error) {
+                if (isAiAbort(error, controller)) { toast('AI 继续生成已取消。', 'warning'); return; }
+                throw error;
+            } finally { endAiRequest(controller); button?.removeAttribute('disabled'); if (button) button.textContent = '继续生成页面'; }
+        }
+        async function runAiContentValidation() {
+            if (!state.active) return;
+            const target = editorTarget(false);
+            const model = requireModel(); if (!model) return;
+            const button = byId('presentation-ai-validate-btn'); const controller = beginAiRequest();
+            button?.setAttribute('disabled', ''); if (button) button.textContent = '正在检查…';
+            try {
+                if (!await flush() || !target()) return;
+                const unchanged = editorTarget();
+                const data = await requestJson(API + '/ai/validate', aiJsonOptions({ model, presentation: state.active?.content, materials: [] }, controller));
+                if (!unchanged() || controller.signal.aborted) return;
+                const deterministic = state.active?.validation?.issues || [];
+                const aiIssues = (data.validation?.issues || []).map(issue => ({ ...issue, level: issue.severity === 'blocking' ? 'blocking' : issue.severity === 'warning' ? 'warning' : 'info', message: 'AI 内容检查：' + (issue.message || '发现待核实问题') }));
+                const assumptions = (data.validation?.assumptions || []).map((text, index) => ({ level: 'warning', code: 'AI_ASSUMPTION_' + index, slideId: '', elementId: '', message: 'AI 待核实假设：' + text, suggestion: '补充来源或人工确认。' }));
+                const level = aiIssues.some(issue => issue.level === 'blocking') ? 'blocked' : aiIssues.some(issue => issue.level === 'warning') || assumptions.length ? 'warning' : (state.active.validation?.status || 'passed');
+                state.active.validation = { ...(state.active.validation || {}), status: level, issues: [...deterministic, ...aiIssues, ...assumptions], aiValidation: { status: data.validation?.status || 'passed', checkedAt: new Date().toISOString() } };
+                switchPanel('issues'); renderIssues(); toast(aiIssues.length || assumptions.length ? 'AI 内容检查发现 ' + (aiIssues.length + assumptions.length) + ' 项待处理事项。' : 'AI 内容检查未发现新增问题。', aiIssues.some(issue => issue.level === 'blocking') ? 'warning' : 'success');
+            } catch (error) {
+                if (isAiAbort(error, controller)) { toast('AI 内容检查已取消。', 'warning'); return; }
+                throw error;
+            } finally { endAiRequest(controller); button?.removeAttribute('disabled'); if (button) button.textContent = 'AI 内容检查'; }
+        }
         async function rewriteCurrentSlide() {
             const slide = activeSlide();
             if (!slide || !state.active?.content || !canEdit() || slide.review?.status === 'approved') return;
@@ -133,7 +185,7 @@
             return Boolean(remaining.length);
         }
 
-        return { generateSlides, openDraft, fillMissingPages, rewriteCurrentSlide, renderProgress };
+        return { continuePresentation, runAiContentValidation, generateSlides, openDraft, fillMissingPages, rewriteCurrentSlide, renderProgress };
     }
 
     window.Pivot?.exposeModule?.('apps.presentations.generation', { create });

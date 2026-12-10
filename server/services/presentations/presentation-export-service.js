@@ -2,7 +2,7 @@
 
 /** 演示文稿受控导出与交付渲染服务。 */
 const crypto = require('crypto');
-const { query, queryOne } = require('../../db/client');
+const { query, queryOne, transaction } = require('../../db/client');
 const { assertTenantContext } = require('../agent-tenant-context');
 const { getAgentArtifactForUser, createOrUpdateRunArtifact } = require('../agent-artifacts');
 const { buildCasRef, incrementRefCount, putBuffer } = require('../agent-artifact-cas');
@@ -111,11 +111,24 @@ function createExportService(deps) {
         if (options.allowSensitiveExport === true && (options.baseVersion !== Number(current.version) || options.baseDigest !== current.contentDigest)) {
             throw publicError('请在当前文稿版本重新确认敏感内容后导出。', 409, 'PRESENTATION_SENSITIVE_EXPORT_VERSION_CHANGED');
         }
+        if ((options.baseVersion !== undefined && options.baseVersion !== Number(current.version))
+            || (options.baseDigest !== undefined && options.baseDigest !== current.contentDigest)) {
+            throw publicError('文稿已有更新，请同步最新内容后重新导出。', 409, 'PRESENTATION_EXPORT_VERSION_CHANGED');
+        }
         const tenant = await assertTenantContext(user);
         let artifact = await getAgentArtifactForUser(current.artifactId, user);
         if (!artifact) throw publicError('演示文稿产物不存在或无权导出。', 404, 'PRESENTATION_ARTIFACT_NOT_FOUND');
         const normalizedOptions = normalizeExportOptions(options);
-        if (['png', 'svg'].includes(normalizedFormat) && (!Number.isInteger(Number(options.slideIndex || 0)) || normalizedOptions.slideIndex < 0 || normalizedOptions.slideIndex >= current.content.slides.length)) throw publicError('要导出的 PPT 页码不存在。', 400, 'PRESENTATION_SLIDE_NOT_FOUND');
+        if (['png', 'svg'].includes(normalizedFormat)) {
+            const index = options.slideId !== undefined
+                ? current.content.slides.findIndex(slide => slide.id === options.slideId)
+                : Number(options.slideIndex ?? 0);
+            if (!Number.isInteger(index) || index < 0 || index >= current.content.slides.length) {
+                const target = options.slideId === undefined ? '页码' : '页面';
+                throw publicError(`要导出的 PPT ${target}不存在，请重新选择。`, 400, 'PRESENTATION_SLIDE_NOT_FOUND');
+            }
+            normalizedOptions.slideIndex = index;
+        }
         const exportContent = preparePresentationForExport(current.content, normalizedOptions);
         const exportValidation = runPresentationValidation(exportContent);
         const sensitiveIssues = assertSensitiveExportAllowed(exportValidation, normalizedOptions);
@@ -128,16 +141,23 @@ function createExportService(deps) {
             SELECT * FROM agent_artifact_renditions
             WHERE tenant_id = ? AND artifact_id = ? AND ir_digest = ? AND format = ? AND renderer_version = ? AND status = 'ready'
         `, [tenant.tenantId, artifact.id, irDigest, normalizedFormat, rendererVersion]);
+        const register = (executor, rendition) => executor.queryOne(`
+            INSERT INTO presentation_exports (presentation_id, version, rendition_id, format, renderer_version, status, created_by, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, 'ready', ?, NOW(), NOW())
+            ON CONFLICT (presentation_id, version, format, renderer_version) DO UPDATE SET rendition_id = EXCLUDED.rendition_id, status = 'ready', updated_at = NOW()
+            RETURNING *
+        `, [currentRow.id, current.version, rendition.id, normalizedFormat, rendererVersion, user.id]);
         if (existing) {
+            await register({ queryOne }, existing);
             if (sensitiveIssues.length) await recordDeliveryEvent({ tenantId: tenant.tenantId, renditionId: existing.id, runId: existing.run_id,
                 toolCallId: existing.tool_call_id, actorType: 'user', actorId: String(user.id), eventType: 'presentation_render',
                 pathHint: `${current.title}.${normalizedFormat}`, contentDigest: existing.content_digest, decisionReason: `用户已确认 ${sensitiveIssues.length} 项可能的敏感内容后复用导出。` });
             return { rendition: existing, reused: true, validation: exportValidation };
         }
         const contentBuffer = Buffer.from(serializeJson(exportContent), 'utf8');
-        const irObject = await putBuffer({ buffer: contentBuffer, mimeType: 'application/json; charset=utf-8', tenantId: tenant.tenantId, ownerUserId: user.id, kind: 'presentation_ir' });
+        const irObject = await putBuffer({ buffer: contentBuffer, mimeType: 'application/json; charset=utf-8', tenantId: tenant.tenantId, ownerUserId: user.id, kind: 'presentation_ir', staged: true });
         const assets = await resolvePresentationAssets(user, exportContent, { presentationId: current.id });
-        const rendered = await renderPresentation(exportContent, normalizedFormat, { ...normalizedOptions, assetResolver: async ref => assets.get(ref) || null });
+        const rendered = await renderPresentation(exportContent, normalizedFormat, { ...normalizedOptions, signal: taskContext.signal, assetResolver: async ref => assets.get(ref) || null });
         const exportChecks = normalizedFormat === 'pptx' ? await require('./presentation-export-verification').verifyPptxExport(rendered.buffer, exportContent, { ...normalizedOptions, signal: taskContext.signal }) : null;
         if (exportChecks?.status === 'blocked') {
             const firstIssue = (exportChecks.issues || []).find(item => item?.message)?.message;
@@ -145,24 +165,29 @@ function createExportService(deps) {
             throw publicError(`PPTX 导出内容未通过完整性核验${detail}，请查看源稿后重试。`, 422, 'PRESENTATION_EXPORT_CONTENT_INVALID');
         }
         taskContext.signal?.throwIfAborted();
-        const output = await putBuffer({ buffer: rendered.buffer, mimeType: rendered.mimeType, tenantId: tenant.tenantId, ownerUserId: user.id, kind: `presentation_${normalizedFormat}` });
+        const output = await putBuffer({ buffer: rendered.buffer, mimeType: rendered.mimeType, tenantId: tenant.tenantId, ownerUserId: user.id, kind: `presentation_${normalizedFormat}`, staged: true });
         const runId = taskContext.runId || `standalone-artifact:${artifact.id}`;
         const toolCallId = taskContext.toolCallId || `presentation:${artifact.id}:v${current.version}:${normalizedFormat}`;
-        const rendition = await queryOne(`
+        const { rendition, reused } = await transaction(async executor => {
+            taskContext.signal?.throwIfAborted();
+            const inserted = await executor.queryOne(`
             INSERT INTO agent_artifact_renditions
                 (tenant_id, artifact_id, run_id, tool_call_id, created_by, ir_ref, ir_digest, format, renderer_version, content_digest, mime_type, byte_size, storage_ref, status, created_at)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ready', NOW())
-            ON CONFLICT (tenant_id, artifact_id, ir_digest, format, renderer_version) DO UPDATE SET status = 'ready', failure_reason = NULL
+            ON CONFLICT (tenant_id, artifact_id, ir_digest, format, renderer_version) DO NOTHING
             RETURNING *
         `, [tenant.tenantId, artifact.id, runId, toolCallId, user.id, buildCasRef(irObject.objectId), irDigest, normalizedFormat, rendererVersion, output.contentDigest, output.mimeType, output.byteSize, buildCasRef(output.objectId)]);
-        await incrementRefCount(irObject.objectId, 1);
-        await incrementRefCount(output.objectId, 1);
-        await queryOne(`
-            INSERT INTO presentation_exports (presentation_id, version, rendition_id, format, renderer_version, status, created_by, created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, 'ready', ?, NOW(), NOW())
-            ON CONFLICT (presentation_id, version, format, renderer_version) DO UPDATE SET rendition_id = EXCLUDED.rendition_id, status = 'ready', updated_at = NOW()
-            RETURNING *
-        `, [currentRow.id, current.version, rendition.id, normalizedFormat, rendererVersion, user.id]);
+            const ready = inserted || await executor.queryOne(`SELECT * FROM agent_artifact_renditions
+                WHERE tenant_id=? AND artifact_id=? AND ir_digest=? AND format=? AND renderer_version=? AND status='ready'`,
+            [tenant.tenantId, artifact.id, irDigest, normalizedFormat, rendererVersion]);
+            if (!ready) throw publicError('导出登记状态已变化，请重试。', 409, 'PRESENTATION_EXPORT_BUSY');
+            if (inserted) {
+                await incrementRefCount(irObject.objectId, 1, { executor });
+                await incrementRefCount(output.objectId, 1, { executor });
+            }
+            await register(executor, ready);
+            return { rendition: ready, reused: !inserted };
+        });
         const validationDecision = sensitiveIssues.length
             ? `用户已确认 ${sensitiveIssues.length} 项可能的敏感内容后导出。`
             : exportValidation.status === 'blocked'
@@ -172,10 +197,10 @@ function createExportService(deps) {
                 : '';
         await recordDeliveryEvent({
             tenantId: tenant.tenantId, renditionId: rendition.id, runId, toolCallId, actorType: 'user', actorId: String(user.id),
-            eventType: 'presentation_render', pathHint: `${current.title}.${normalizedFormat}`, contentDigest: output.contentDigest,
+            eventType: 'presentation_render', pathHint: `${current.title}.${normalizedFormat}`, contentDigest: rendition.content_digest,
             decisionReason: validationDecision
         });
-        return { rendition, reused: false, validation: exportValidation, exportChecks, durationMs: rendered.durationMs };
+        return { rendition, reused, validation: exportValidation, exportChecks, durationMs: rendered.durationMs };
     }
 
     async function listPresentationExports(user, clientId) {

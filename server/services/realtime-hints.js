@@ -63,7 +63,10 @@ function buildHint(userId, type, payload) {
     }
     if (type === 'agent.run' && run) return { user, type, payload: { run: { id: run } } };
     if (type === 'agent.notification') return { user, type, payload: { notification: { run_id: run } } };
-    if (['presentation.updated', 'presentation.comments', 'presentation.collaborators', 'presentation.access_revoked'].includes(type) && presentation) {
+    if (type === 'chat.context_compacted' && /^[a-z0-9_-]{1,128}$/i.test(String(source.sessionId || ''))) {
+        return { user, type, payload: { sessionId: String(source.sessionId) } };
+    }
+    if (['presentation.updated', 'presentation.comments', 'presentation.collaborators', 'presentation.access_revoked', 'presentation.remote'].includes(type) && presentation) {
         // 撤权提示触发授权查询，避免迟到的旧撤权事件关闭已重新授权的文稿。
         return { user, type: type === 'presentation.access_revoked' ? 'presentation.updated' : type, payload: { presentationId: presentation } };
     }

@@ -21,8 +21,15 @@ function stripTitleSourceText(value) {
     return String(value || '')
         .replace(/<thought>[\s\S]*?<\/thought>/gi, ' ')
         .replace(/\n{0,2}---\n【参考文档[^\n]*】\n[\s\S]*?\n---/g, ' ')
-        .replace(/!\[([^\]]*)\]\([^)]+\)/g, '$1 图片')
-        .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+        .replace(/!\[([^\]]*)\]\([^)\s]*\)?/g, (_, alt) => {
+            const name = String(alt || '').split(/[\\/]+/).filter(Boolean).pop() || '';
+            return name ? `${name} 图片` : '图片';
+        })
+        .replace(/\[(?:附件|文件)\s*[:：]\s*((?:\\.|[^\]])+)\]\([^)\s]*\)?/g, (_, name) => (
+            String(name || '').replace(/\\([\\[\]])/g, '$1').split(/[\\/]+/).filter(Boolean).pop() || '附件'
+        ))
+        .replace(/\[([^\]]+)\]\([^)\s]*\)?/g, '$1')
+        .replace(/(?:\/uploads\/|\/api\/attachments\/)[^\s)\]]+/g, ' ')
         .replace(/https?:\/\/\S+/g, ' ')
         .replace(/[`*_#>|~]/g, ' ')
         .replace(/\s+/g, ' ')

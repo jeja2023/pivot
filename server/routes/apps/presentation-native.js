@@ -53,7 +53,7 @@ function registerPresentationNativeRoutes(router, { authMiddleware, asyncHandler
     router.post(root + '/documents/:id/presence', authMiddleware, asyncHandler(async (req, res) => res.json(await collabRemote.recordPresence(req.user, req.params.id, req.body || {}))));
     router.delete(root + '/documents/:id/presence', authMiddleware, asyncHandler(async (req, res) => res.json(await collabRemote.leavePresence(req.user, req.params.id))));
     router.get(root + '/documents/:id/collaborators', authMiddleware, asyncHandler(async (req, res) => res.json(await collabRemote.listCollaborators(req.user, req.params.id))));
-    router.get(root + '/documents/:id/collaborator-candidates', authMiddleware, asyncHandler(async (req, res) => res.json(await collabRemote.listCollaboratorCandidates(req.user, req.params.id))));
+    router.get(root + '/documents/:id/collaborator-candidates', authMiddleware, asyncHandler(async (req, res) => res.json(await collabRemote.listCollaboratorCandidates(req.user, req.params.id, req.query))));
     router.post(root + '/documents/:id/collaborators', authMiddleware, asyncHandler(async (req, res) => {
         const collaborator = await collabRemote.addCollaborator(req.user, req.params.id, req.body || {});
         writeLog(req, '添加原稿协作者', `文稿: ${req.params.id}，协作者: ${collaborator.username}，权限: ${collaborator.role}`);

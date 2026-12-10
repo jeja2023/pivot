@@ -28,6 +28,12 @@
     function create(state, helpers) {
         let review = null;
         let intelligent = false;
+        let committing = null;
+        let unlockCommit = null;
+        const outlineJobs = window.Pivot.moduleApi('apps.presentations.outlineJobs').createView(helpers, {
+            getMode: () => intelligent, isReviewing: () => !byId('presentation-outline-review')?.classList.contains('hidden'), setBusy, showOutline
+        });
+        const busy = new Map();
         const production = window.Pivot.moduleApi('apps.presentations.outlineProduction')?.create(helpers.requestJson);
         const freeLayoutEnabled = byId('presentation-free-layout-enabled');
         const freeLayoutInstruction = byId('presentation-free-layout-instruction');
@@ -50,6 +56,7 @@
             toggleHidden(byId('presentation-create-master-template-field'), !guided || !reviewing);
             toggleHidden(byId('presentation-outline-fallback-btn'), !reviewing || !review?.approved);
             toggleHidden(byId('presentation-outline-fill-btn'), !reviewing || !review?.missingPages);
+            outlineJobs.update();
             const recentField = byId('presentation-create-recent-plan-field');
             toggleHidden(recentField, reviewing || !guided || recentField?.dataset.hasPlans !== 'true');
             if (!reviewing) {
@@ -64,15 +71,27 @@
 
         function setBusy(button, label) {
             if (!button) return () => {};
-            const previous = button.textContent;
+            const ticket = { previous: busy.get(button)?.previous ?? button.textContent };
+            busy.set(button, ticket);
             button.disabled = true;
             button.textContent = label;
             toggleHidden(byId('presentation-create-stop-btn'), false);
             return () => {
+                if (busy.get(button) !== ticket) return;
+                busy.delete(button);
                 button.disabled = false;
-                button.textContent = previous;
-                toggleHidden(byId('presentation-create-stop-btn'), true);
+                button.textContent = ticket.previous;
+                toggleHidden(byId('presentation-create-stop-btn'), !busy.size);
             };
+        }
+
+        function clearBusy() {
+            for (const [button, ticket] of busy) {
+                button.disabled = false;
+                button.textContent = ticket.previous;
+            }
+            busy.clear();
+            toggleHidden(byId('presentation-create-stop-btn'), true);
         }
 
         function defaultRequest() {
@@ -169,7 +188,7 @@
             const titleInput = createNode('input', 'form-input');
             titleInput.id = 'presentation-outline-title';
             titleInput.maxLength = 160;
-            titleInput.value = String(outline.title || review.request.title || review.request.topic || '');
+            titleInput.value = String(outline.title ?? (review.request.title || review.request.topic || ''));
             titleField.appendChild(titleInput);
             host.appendChild(titleField);
 
@@ -392,6 +411,7 @@
             const currentPos = Number(review.activePageIndex) || 0;
             review.activePageIndex = Math.max(0, Math.min(removedPos >= 0 && removedPos < currentPos ? currentPos - 1 : currentPos, remaining - 1));
             renderReview();
+            updateMissingPages();
         }
 
         function addOutlineSlide() {
@@ -414,6 +434,7 @@
             }
             review.activePageIndex = outlineSlideCount() - 1;
             renderReview();
+            updateMissingPages();
             pagerUi?.titleInputs?.[review.activePageIndex]?.focus?.();
         }
 
@@ -448,11 +469,11 @@
             review.request.productionProfile = nextProfile;
         }
 
-        function applyReviewEdits() {
+        function applyReviewEdits({ validate = true } = {}) {
             if (!review) return false;
             readOutlineVisualControls();
             const title = byId('presentation-outline-title')?.value.trim();
-            if (!title) { helpers.toast('请填写演示文稿标题。', 'error'); return false; }
+            if (!title && validate) { helpers.toast('请填写演示文稿标题。', 'error'); return false; }
             review.outline.title = title;
             const rows = outlineRows(review.outline);
             for (const input of document.querySelectorAll('[data-outline-field]')) {
@@ -462,7 +483,7 @@
                 if (!slide) continue;
                 if (input.dataset.outlineField === 'keyPoints') {
                     const points = input.value.split('\n').map(item => item.trim()).filter(Boolean);
-                    if (points.length > 8) {
+                    if (validate && points.length > 8) {
                         const pageIdx = rows.findIndex(item => item.slide === slide);
                         if (pageIdx >= 0) selectReviewPage(pageIdx);
                         helpers.toast('每页最多保留 8 条关键要点，请合并或拆分页面后继续。', 'warning');
@@ -480,7 +501,7 @@
                 });
             }
             const invalidIdx = rows.findIndex(item => !String(item.slide?.title || '').trim());
-            if (invalidIdx >= 0) {
+            if (validate && invalidIdx >= 0) {
                 selectReviewPage(invalidIdx, { focusTitle: true });
                 helpers.toast('每一页都需要填写页面标题。', 'error');
                 return false;
@@ -489,7 +510,55 @@
             return true;
         }
 
+        function lockReview(current) {
+            committing = current;
+            const regions = ['presentation-outline-review', 'presentation-outline-free-layout'].map(byId).filter(Boolean);
+            const fallback = byId('presentation-outline-fallback-btn');
+            const back = byId('presentation-create-back-to-form-btn');
+            const disabled = regions.flatMap(region => 'inert' in region ? []
+                : [...(region.querySelectorAll?.('button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled])') || [])]);
+            disabled.forEach(input => { input.disabled = true; });
+            regions.forEach(region => { region.inert = true; });
+            if (fallback) fallback.disabled = true;
+            if (back) back.disabled = true;
+            unlockCommit = () => {
+                if (committing !== current) return;
+                committing = null;
+                unlockCommit = null;
+                disabled.forEach(input => { input.disabled = false; });
+                regions.forEach(region => { region.inert = false; });
+                if (fallback) fallback.disabled = false;
+                if (back) back.disabled = false;
+            };
+            return unlockCommit;
+        }
+
+        function updateMissingPages() {
+            if (!review?.fillTarget) return;
+            review.missingPages = Math.max(0, review.fillTarget - outlineSlideCount());
+            toggleHidden(byId('presentation-outline-fill-btn'), !review.missingPages);
+        }
+
+        async function showOutline(data, prepared, guided, source, signal) {
+            if (signal.aborted || source && state.active !== source) return;
+            review = { request: prepared, outline: data.outline, source, intelligent: guided,
+                missingPages: guided ? Math.max(0, Number(prepared.pageCount) - outlineRows(data.outline).length) : 0 };
+            if (review.missingPages) review.fillTarget = Math.min(30, Number(prepared.pageCount));
+            if (guided) outlineRows(review.outline).forEach(({ slide }, index) => { slide.id = 'page_' + (index + 1); });
+            if (guided) syncOutlineVisualControls(review.request.productionProfile);
+            renderReview();
+            setCreateView(true);
+            byId('presentation-create-modal')?.classList.remove('hidden');
+            byId('presentation-outline-title')?.focus();
+            if (guided) {
+                const current = review;
+                await Promise.all([production.mount(), production.mountModels?.(current.request.model)]);
+                await previewEvidence(current, signal);
+            } else production?.renderEvidence(null);
+        }
+
         async function requestOutline(request = null, button = byId('presentation-create-submit-btn'), source = null) {
+            if (outlineJobs.watching() || committing) return;
             const prepared = request ? { ...request, materials: [...(request.materials || [])] } : defaultRequest();
             if (!prepared.topic) { helpers.toast('请输入演示主题。', 'error'); return; }
             if (!prepared.model) { helpers.requireModel(); return; }
@@ -507,25 +576,19 @@
                 }
                 button.textContent = '正在生成大纲…';
                 const guided = intelligent && !source;
-                const data = await helpers.requestJson(API + '/ai/outline', helpers.aiJsonOptions({
+                const options = helpers.aiJsonOptions({
                     ...prepared, ...(guided ? { guidedOutline: true } : {})
-                }, controller, '-outline'));
-                if (controller.signal.aborted || source && state.active !== source) return;
-                review = { request: prepared, outline: data.outline, source, intelligent: guided,
-                    missingPages: guided ? Math.max(0, Number(prepared.pageCount) - outlineRows(data.outline).length) : 0 };
-                if (guided) outlineRows(review.outline).forEach(({ slide }, index) => { slide.id = 'page_' + (index + 1); });
-                if (guided) syncOutlineVisualControls(review.request.productionProfile);
-                renderReview();
-                setCreateView(true);
-                byId('presentation-create-modal')?.classList.remove('hidden');
-                byId('presentation-outline-title')?.focus();
-                if (guided) {
-                    const current = review;
-                    await Promise.all([production.mount(), production.mountModels?.(current.request.model)]);
-                    await previewEvidence(current, controller.signal);
-                } else production?.renderEvidence(null);
+                }, controller, '-outline');
+                if (source) {
+                    const data = await helpers.requestJson(API + '/ai/outline', options);
+                    await showOutline(data, prepared, guided, source, controller.signal);
+                } else {
+                    const result = await outlineJobs.start(options, controller, button);
+                    await showOutline(result, result.request || prepared, guided, null, controller.signal);
+                }
             } catch (error) {
-                if (helpers.isAiAbort(error, controller)) { helpers.toast('AI 大纲生成已取消。', 'warning'); return; }
+                if (helpers.isAiAbort(error, controller)) return;
+                if (!source) void outlineJobs.refresh().catch(() => {});
                 throw error;
             } finally {
                 helpers.endAiRequest(controller);
@@ -534,24 +597,35 @@
         }
 
         async function fillMissingOutline() {
-            if (!review?.missingPages || !applyReviewEdits()) return;
+            if (committing || !review?.missingPages || !applyReviewEdits()) return;
             const current = review, controller = helpers.beginAiRequest();
             const restore = setBusy(byId('presentation-outline-fill-btn'), '正在补齐大纲…');
             try {
                 const rows = outlineRows(current.outline);
+                const target = current.fillTarget;
                 const { outline } = await helpers.requestJson(API + '/ai/outline', helpers.aiJsonOptions({
                     ...current.request, guidedOutline: true, pageCount: current.missingPages,
                     existingTitles: rows.map(item => item.slide.title)
                 }, controller, '-outline-fill'));
                 if (controller.signal.aborted || review !== current) return;
-                const more = outlineRows(outline).slice(0, Math.min(current.missingPages, 30 - rows.length)).map(({ slide }, index) =>
+                applyReviewEdits({ validate: false });
+                const latest = outlineRows(current.outline);
+                const titles = new Set(latest.map(({ slide }) => slide.title));
+                const more = outlineRows(outline).map(({ slide }) => slide).filter(slide => {
+                    const title = String(slide.title ?? '').trim();
+                    if (!title || titles.has(title)) return false;
+                    titles.add(title);
+                    return true;
+                }).slice(0, Math.max(0, target - latest.length)).map((slide, index) =>
                     ({ ...slide, id: 'page_fill_' + Date.now() + '_' + index }));
-                if (current.outline.outline) current.outline.outline.push({ section: '补充页面', slides: more });
-                else current.outline.slides.push(...more);
-                current.missingPages -= more.length;
-                renderReview();
+                if (more.length) {
+                    if (current.outline.outline) current.outline.outline.push({ section: '补充页面', slides: more });
+                    else current.outline.slides.push(...more);
+                    renderReview();
+                }
+                updateMissingPages();
                 setCreateView(true);
-                await previewEvidence(current, controller.signal);
+                if (applyReviewEdits()) await previewEvidence(current, controller.signal);
             } finally {
                 helpers.endAiRequest(controller);
                 restore();
@@ -613,10 +687,13 @@
             needsCharts: current.request.needsCharts, availableMaterials: current.availableMaterials });
 
         function showEvidence(current, result, key) {
+            const supplement = current.evidence && byId('presentation-outline-supplement')?.value;
             current.evidence = result;
             current.evidenceKey = key;
             production.renderEvidence(result, { editIssue: editEvidenceIssue, recheck: recheckEvidence, rewrite: rewriteAvailableOutline,
                 changes: current.rewriteChanges, availableMaterials: current.availableMaterials });
+            const field = byId('presentation-outline-supplement');
+            if (field && supplement) field.value = supplement;
             syncSlidePager({ scrollTab: false });
         }
 
@@ -698,12 +775,13 @@
         }
 
         async function confirmOutline() {
-            if (!review || !applyReviewEdits()) return;
+            if (committing || !review || !applyReviewEdits()) return;
             if (review.source && state.active !== review.source) return;
             const button = byId('presentation-outline-confirm-btn');
             const controller = helpers.beginAiRequest();
             const current = review;
             const restoreButton = setBusy(button, current.intelligent ? '正在确认大纲…' : '正在生成页面…');
+            const unlock = lockReview(current);
             try {
                 if (current.intelligent) {
                     await confirmProduction(current, controller.signal);
@@ -717,12 +795,14 @@
                     isCurrent: () => !review?.source || state.active === review.source
                 });
             } finally {
+                unlock();
                 helpers.endAiRequest(controller);
                 restoreButton();
             }
         }
 
         async function fallback() {
+            if (committing) return;
             if (!review?.approved || !applyReviewEdits() || review.approvedKey !== evidenceKey(review) || byId('presentation-outline-supplement')?.value.trim()) {
                 helpers.toast('大纲有新修改，请先完成确认。', 'warning');
                 return;
@@ -775,12 +855,15 @@
         }
 
         function backToForm() {
+            if (committing) return;
             if (review?.source) { close(); return; }
             setCreateView(false);
             byId('presentation-create-topic')?.focus();
         }
 
         function open({ templateId = helpers.defaultTemplateId(), note = '', guided = false } = {}) {
+            outlineJobs.reset();
+            unlockCommit?.();
             intelligent = guided;
             review = null;
             pagerUi = null;
@@ -800,6 +883,7 @@
             if (recentField) recentField.dataset.hasPlans = 'false';
             toggleHidden(recentField, true);
             if (guided) void production.mountRecent().catch(error => helpers.toast(error.message, 'error'));
+            void outlineJobs.refresh().catch(() => {});
             toggleHidden(byId('presentation-create-stop-btn'), true);
             byId('presentation-create-modal')?.classList.remove('hidden');
             void helpers.refreshModels();
@@ -808,6 +892,9 @@
 
         function close() {
             helpers.abortAiRequest();
+            outlineJobs.reset();
+            unlockCommit?.();
+            clearBusy();
             intelligent = false;
             review = null;
             state.pendingCreate = null;
@@ -820,12 +907,14 @@
             const button = event.target.closest('button');
             const actions = {
                 'presentation-create-cancel-btn': close,
+                'presentation-create-stop-btn': outlineJobs.stop,
+                'presentation-create-recover-outline-btn': outlineJobs.restore,
                 'presentation-create-back-to-form-btn': backToForm,
                 'presentation-outline-confirm-btn': confirmOutline,
                 'presentation-outline-fallback-btn': fallback,
                 'presentation-outline-fill-btn': fillMissingOutline
             };
-            if (!button || !Object.hasOwn(actions, button.id)) return false;
+            if (!button || !Object.prototype.hasOwnProperty.call(actions, button.id)) return false;
             Promise.resolve(actions[button.id]()).catch(error => helpers.toast(error.message, 'error'));
             return true;
         }

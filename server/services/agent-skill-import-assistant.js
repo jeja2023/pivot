@@ -38,6 +38,11 @@ function prepareSkillImport(input, catalog) {
     const id = `imported-${crypto.randomBytes(8).toString('hex')}`;
     const capabilities = normalizeCapabilityList(selected.flatMap(item => item.capabilities));
     const converted = { schemaVersion: 1, id, name: id, version: '1.0.0', title, description, tools: names, capabilities, inputs: {}, outputs: {}, importSource: provenance };
+    if (report.format === 'pivot-v1') {
+        const original = inspected.manifest;
+        converted.inputs = original.inputs || {};
+        converted.outputs = original.outputs || {};
+    }
     if (identity.license.trim()) converted.license = identity.license.trim().slice(0, 200);
     const resourceHelper=require('./agent-skill-resource-import');
     const resources=resourceHelper.normalizeResourceInputs(input.resources||[]);

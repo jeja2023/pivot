@@ -208,8 +208,10 @@ test('深浅主题的回复、表格和思考正文保持可读，减少动态�
                     };
                 });
                 const luminance = value => {
+                    // color-mix 的 sRGB 序列化使用 0–1 通道，rgb() 则使用 0–255。
+                    const channelMaximum = value.startsWith('color(srgb ') ? 1 : 255;
                     const channels = value.match(/[\d.]+/g).slice(0, 3).map(Number).map(channel => {
-                        const scaled = channel / 255;
+                        const scaled = channel / channelMaximum;
                         return scaled <= 0.04045 ? scaled / 12.92 : ((scaled + 0.055) / 1.055) ** 2.4;
                     });
                     return channels[0] * 0.2126 + channels[1] * 0.7152 + channels[2] * 0.0722;

@@ -127,7 +127,16 @@
         }
 
         input.addEventListener('change', () => {
-            const files = [...input.files];
+            let files = [...input.files];
+            const allowed = new Set(input.accept.split(',').map(value => value.trim()).filter(Boolean));
+            const rejected = files.filter(file => !allowed.has(file.name.slice(file.name.lastIndexOf('.')).toLowerCase()));
+            if (rejected.length) {
+                files = files.filter(file => !rejected.includes(file));
+                const filtered = new globalThis.DataTransfer();
+                files.forEach(file => filtered.items.add(file));
+                input.files = filtered.files;
+                if (typeof showToast === 'function') showToast('已移除当前入口不支持的文件类型。', 'warning');
+            }
             selection.textContent = files.length ? `已选择${files.length}个文件：${files.map(file => file.name).join('、')}` : '未选择任何文件';
             selection.classList.toggle('is-selected', files.length > 0);
             dropzone.classList.toggle('has-files', files.length > 0);

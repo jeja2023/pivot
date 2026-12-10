@@ -60,6 +60,34 @@ test('大纲三页先生成两页，重试只请求缺页并按原顺序编译�
     await assert.rejects(generateRosterPages(roster, async () => reply([roster[0], roster[0]])), { code: 'PRESENTATION_SLIDE_COVERAGE_INCOMPLETE' });
 });
 
+test('材料摘录恢复时复用已核对的原文，只重新调用尚未完成的段落', async () => {
+    const fact = '计划分阶段核对原文。';
+    const source = normalizeMaterials([{ text: fact + '甲'.repeat(45000) }]);
+    const model = { context_window_tokens: 256000 };
+    const build = materials => buildOutlineMessages({ topic: '专题汇报', materials });
+    const segments = {}, stop = new Error('模拟进程中断');
+    const extract = messages => {
+        const part = JSON.parse(messages[1].content);
+        return { content: JSON.stringify({ quotes: part.text.includes(fact) ? [fact] : [] }) };
+    };
+    await assert.rejects(prepareGenerationMaterials(source, model, build, 2600, extract, '专题汇报', {
+        async saveSegment(key, excerpts, processed, total) {
+            assert.equal(processed, 1);
+            assert.ok(total > 1);
+            segments[key] = excerpts;
+            throw stop;
+        }
+    }), { message: stop.message });
+    const called = [];
+    const resumed = await prepareGenerationMaterials(source, model, build, 2600, messages => {
+        called.push(JSON.parse(messages[1].content).start);
+        return extract(messages);
+    }, '专题汇报', { segments });
+    assert.equal(called.length, resumed.coverage[0].chunks - 1);
+    assert.ok(called.every(offset => offset > 0));
+    assert.match(resumed.materials[0].text, /原文字符 0.*计划分阶段核对原文/);
+});
+
 test('后批超时前已逐批保存，补回页可保留用户编辑与原大纲位置', async () => {
     const roster = confirmedRoster({ slides: Array.from({ length: 7 }, (_, index) => ({ title: String(index + 1) })) });
     const saved = [];

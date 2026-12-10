@@ -19,6 +19,7 @@ REQUEST = re.compile(r"[a-f0-9]{32}\Z")
 REVIEW_IMAGE = re.compile(r"review-[a-f0-9]{64}-(?:[1-9]|[1-9]\d|100)\.png\Z")
 ACTIONS = {"health", "read_runtime", "list", "read", "write", "run", "copy", "copy_template", "validate_template", "deliver_template", "deliver", "native_inspect", "native_patch", "native_video_prepare", "native_video_clip", "native_video_finish", "inspect_export", "capture_progress"}
 PROGRESS_FILES = {"progress-sources.zip", "progress-review.pptx", "progress-passed.pptx"}
+WORKSPACE_RETENTION_SECONDS = 7 * 24 * 60 * 60
 
 
 class ServiceError(Exception):
@@ -59,28 +60,44 @@ class Jobs:
             directory.mkdir(exist_ok=True, mode=0o700)
         if not directory.is_dir() or directory.is_symlink():
             raise ServiceError("服务任务不存在，请重新创建。", 404, "PPT_SERVICE_JOB_MISSING")
-        os.utime(directory)
         return directory
 
     @contextlib.contextmanager
-    def locked(self, key, create=False, allow_old=False):
+    def locked(self, key, create=False, allow_old=False, *, touch=True, allow_uninitialized=False):
         directory = self.directory(key, create)
-        with (directory / ".lock").open("a") as handle:
+        lock_path = directory / ".lock"
+        try:
+            handle = lock_path.open("a" if create or allow_uninitialized else "r")
+        except FileNotFoundError:
+            raise ServiceError("服务任务不存在，请重新创建。", 404, "PPT_SERVICE_JOB_MISSING") from None
+        with handle:
             try:
                 fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
                 raise ServiceError("当前任务仍在执行，请等待或停止后重试。", 409, "PPT_SERVICE_BUSY") from None
+            try:
+                if not os.path.samestat(lock_path.stat(), os.fstat(handle.fileno())):
+                    raise FileNotFoundError()
+            except FileNotFoundError:
+                raise ServiceError("服务任务不存在，请重新创建。", 404, "PPT_SERVICE_JOB_MISSING") from None
             metadata = directory / ".job.json"
             if not metadata.exists():
-                if not create:
+                if create:
+                    atomic(metadata, {"runtimeId": self.runtime_id, "createdAt": time.time()})
+                elif not allow_uninitialized:
                     raise ServiceError("服务任务未初始化。", 404, "PPT_SERVICE_JOB_MISSING")
-                atomic(metadata, {"runtimeId": self.runtime_id, "createdAt": time.time()})
             if not allow_old and json.loads(metadata.read_text())["runtimeId"] != self.runtime_id:
                 raise ServiceError("服务已更新，请保留已有结果并新建任务，不能混用旧检查点。", 409, "PPT_SERVICE_RUNTIME_CHANGED")
+            if touch:
+                os.utime(directory)
             yield directory
 
     def open(self, key):
         with self.locked(key, create=True):
+            return {"runtimeId": self.runtime_id}
+
+    def status(self, key):
+        with self.locked(key, touch=False):
             return {"runtimeId": self.runtime_id}
 
     def put_input(self, key, name, data):
@@ -251,9 +268,11 @@ class Jobs:
                 self.kill(child)
         return {"cancelled": True}
 
-    def delete(self, key):
+    def delete(self, key, *, inactive_before=None):
         try:
-            with self.locked(key, allow_old=True) as root:
+            with self.locked(key, allow_old=True, touch=False, allow_uninitialized=True) as root:
+                if inactive_before is not None and root.stat().st_mtime > inactive_before:
+                    return {"deleted": False}
                 shutil.rmtree(root)
         except ServiceError as error:
             if error.status != 404:
@@ -261,12 +280,16 @@ class Jobs:
         return {"deleted": True}
 
     def cleanup(self):
+        cutoff = time.time() - WORKSPACE_RETENTION_SECONDS
         for root in self.root.iterdir():
-            if root.is_dir() and KEY.fullmatch(root.name) and not root.is_symlink() and time.time() - root.stat().st_mtime > 86400:
-                try:
-                    self.delete(root.name)
-                except ServiceError:
-                    pass
+            if not KEY.fullmatch(root.name) or root.is_symlink():
+                continue
+            try:
+                metadata = root.stat()
+                if stat.S_ISDIR(metadata.st_mode) and metadata.st_mtime <= cutoff:
+                    self.delete(root.name, inactive_before=cutoff)
+            except (ServiceError, FileNotFoundError):
+                continue
 
     def shutdown(self):
         self.stop.set()

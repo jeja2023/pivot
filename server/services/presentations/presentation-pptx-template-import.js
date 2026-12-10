@@ -450,11 +450,24 @@ async function readArchiveEntries(buffer) {
     if (compressedBytes && uncompressedBytes / compressedBytes > MAX_PPTX_TEMPLATE_COMPRESSION_RATIO) throw importError('PPTX 模板压缩比异常。', 'PRESENTATION_PPTX_TEMPLATE_COMPRESSION_RATIO', 413);
     const paths = files.map(file => file.path.replace(/\\/g, '/'));
     if (paths.some(filePath => /(^|\/)\.\.(\/|$)|^[\/\\]/.test(filePath)) || new Set(paths).size !== paths.length) throw importError('PPTX 模板包包含非法或重复路径。');
-    return await Promise.all(files.map(async file => {
-        const entryPath = file.path.replace(/\\/g, '/'); const itemBuffer = await file.buffer(); const isXml = /\.(xml|rels)$/i.test(entryPath);
-        if (isXml && itemBuffer.length > MAX_PPTX_TEMPLATE_XML_BYTES) throw importError(`PPTX XML 文件超过大小限制：${entryPath}`, 'PRESENTATION_PPTX_TEMPLATE_XML_TOO_LARGE', 413);
-        return { path: entryPath, buffer: itemBuffer, text: isXml ? itemBuffer.toString('utf8') : '' };
-    }));
+    const entries = [];
+    let total = 0;
+    for (const [index, file] of files.entries()) {
+        const entryPath = paths[index], isXml = /\.(xml|rels)$/i.test(entryPath);
+        const chunks = [];
+        let size = 0;
+        for await (const bytes of file.stream()) {
+            size += bytes.length;
+            total += bytes.length;
+            if (total > MAX_PPTX_TEMPLATE_UNCOMPRESSED_BYTES) throw importError('PPTX 模板实际解压大小超过限制。', 'PRESENTATION_PPTX_TEMPLATE_UNCOMPRESSED_TOO_LARGE', 413);
+            if (total > buffer.length * MAX_PPTX_TEMPLATE_COMPRESSION_RATIO) throw importError('PPTX 模板实际压缩比异常。', 'PRESENTATION_PPTX_TEMPLATE_COMPRESSION_RATIO', 413);
+            if (isXml && size > MAX_PPTX_TEMPLATE_XML_BYTES) throw importError(`PPTX XML 文件超过大小限制：${entryPath}`, 'PRESENTATION_PPTX_TEMPLATE_XML_TOO_LARGE', 413);
+            chunks.push(bytes);
+        }
+        const contents = Buffer.concat(chunks, size);
+        entries.push({ path: entryPath, buffer: contents, text: isXml ? contents.toString('utf8') : '' });
+    }
+    return entries;
 }
 
 function buildReport(entries, report) {

@@ -141,7 +141,7 @@ function createAdminStatsRouter({
         // 北京当日 token 统计（使用快速双表聚合，避免大子查询物化）
         const dayBounds = getBeijingDayBounds();
         const todayTokensRow = await queryOne(
-            "SELECT ((SELECT COALESCE(SUM(token_count), 0) FROM messages WHERE NOT usage_recorded_separately AND created_at >= (? :: timestamp AT TIME ZONE 'Asia/Shanghai') AND created_at < (? :: timestamp AT TIME ZONE 'Asia/Shanghai')) + (SELECT COALESCE(SUM(token_count), 0) FROM model_usage_events WHERE created_at >= (? :: timestamp AT TIME ZONE 'Asia/Shanghai') AND created_at < (? :: timestamp AT TIME ZONE 'Asia/Shanghai'))) AS total",
+            "SELECT ((SELECT COALESCE(SUM(token_count), 0) FROM chat_legacy_message_usage WHERE created_at >= (? :: timestamp AT TIME ZONE 'Asia/Shanghai') AND created_at < (? :: timestamp AT TIME ZONE 'Asia/Shanghai')) + (SELECT COALESCE(SUM(token_count), 0) FROM model_usage_events WHERE created_at >= (? :: timestamp AT TIME ZONE 'Asia/Shanghai') AND created_at < (? :: timestamp AT TIME ZONE 'Asia/Shanghai'))) AS total",
             [dayBounds.start, dayBounds.nextStart, dayBounds.start, dayBounds.nextStart]
         );
         const todayTokens = Number(todayTokensRow?.total || 0);
@@ -677,7 +677,7 @@ function createAdminStatsRouter({
                 queryOne('SELECT COUNT(*) AS count FROM messages WHERE user_id = ? AND deleted_at IS NULL', [uid]),
                 queryOne('SELECT COUNT(*) AS count FROM attachments WHERE user_id = ? AND deleted_at IS NULL', [uid]),
                 queryOne('SELECT COUNT(*) AS count FROM models WHERE user_id IS NULL OR user_id = ?', [uid]),
-                queryOne('SELECT ((SELECT COALESCE(SUM(token_count), 0) FROM messages WHERE user_id = ? AND deleted_at IS NULL AND NOT usage_recorded_separately) + (SELECT COALESCE(SUM(token_count), 0) FROM model_usage_events WHERE user_id = ?)) AS total', [uid, uid])
+                queryOne('SELECT ((SELECT COALESCE(SUM(token_count), 0) FROM chat_legacy_message_usage WHERE user_id = ? AND deleted_at IS NULL) + (SELECT COALESCE(SUM(token_count), 0) FROM model_usage_events WHERE user_id = ?)) AS total', [uid, uid])
             ]);
             const payload = {
                 sessions: Number(sessions?.count || 0),

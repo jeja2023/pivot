@@ -16,7 +16,7 @@ async function list(user, tenantId) {
         WHERE d.tenant_id=? AND d.deleted_at IS NULL AND (d.owner_user_id=? OR pc.user_id IS NOT NULL)
         ORDER BY d.updated_at DESC LIMIT 100`, [user.id, user.id, tenantId, user.id]);
 }
-async function listSharedForLibrary(user, tenantId, options = {}) {
+function nativeLibrarySource(user, tenantId, options = {}) {
     // 返回两类需要出现在文稿库列表的原生 PPTX 文稿：
     // 1) 他人共享给当前用户的原生文稿（pc.user_id IS NOT NULL）；
     // 2) 当前用户自己转存/导入的独立原生文稿（如「将已通过页转存为独立文稿」「手动编辑草稿副本」「导入或打开 PPTX」），
@@ -39,15 +39,18 @@ async function listSharedForLibrary(user, tenantId, options = {}) {
     }
     if (options.updatedFrom) { conditions.push('d.updated_at >= ?::date'); params.push(options.updatedFrom); }
     if (options.updatedTo) { conditions.push("d.updated_at < (?::date + INTERVAL '1 day')"); params.push(options.updatedTo); }
-    const limit = Math.max(1, Math.min(Number(options.limit) || 50, 100));
-    return query(`SELECT d.id,d.title,d.current_version,d.updated_at,(d.owner_user_id=?) AS is_owner,COALESCE(pc.role,'') AS collaborator_role,owner.username,owner.nickname
+    return { sql: `SELECT d.id,d.title,d.current_version,d.updated_at,(d.owner_user_id=?) AS is_owner,COALESCE(pc.role,'') AS collaborator_role,owner.username,owner.nickname
         FROM presentation_native_documents d
         LEFT JOIN presentation_native_collaborators pc ON pc.document_id=d.id AND pc.user_id=?
         LEFT JOIN presentation_native_versions v1 ON v1.document_id=d.id AND v1.version=1
         LEFT JOIN tool_tasks t1 ON t1.id=v1.job_id AND t1.tool_name='presentation.native'
         LEFT JOIN users owner ON owner.id=d.owner_user_id
-        WHERE ${conditions.join(' AND ')}
-        ORDER BY d.updated_at DESC LIMIT ?`, [...params, limit]);
+        WHERE ${conditions.join(' AND ')}`, params };
+}
+async function listSharedForLibrary(user, tenantId, options = {}) {
+    const { sql, params } = nativeLibrarySource(user, tenantId, options);
+    const limit = Math.max(1, Math.min(Number(options.limit) || 50, 100));
+    return query(`${sql} ORDER BY d.updated_at DESC,d.id DESC LIMIT ?`, [...params, limit]);
 }
 async function read(user, tenantId, id, version = null) {
     const row = await queryOne(`SELECT d.*,v.version,v.package_ref,v.package_digest,v.manifest_json,v.job_id,
@@ -164,4 +167,4 @@ async function withExecution(user, id, lease, commitResult) {
     });
 }
 
-module.exports = { TOOL, list, listSharedForLibrary, read, header, versions, readJob, latestJob, findImportedRendition, admit, claim, checkpoint, release, resume, commit, remove, cleanupCandidates, withExecution, withWorkspaceCleanup };
+module.exports = { TOOL, list, listSharedForLibrary, nativeLibrarySource, read, header, versions, readJob, latestJob, findImportedRendition, admit, claim, checkpoint, release, resume, commit, remove, cleanupCandidates, withExecution, withWorkspaceCleanup };

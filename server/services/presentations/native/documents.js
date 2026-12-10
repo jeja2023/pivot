@@ -33,30 +33,34 @@ function publicDocument(row) {
     };
 }
 async function list(user) { const tenant = await assertTenantContext(user); return repository.list(user, tenant.tenantId); }
+function includesNativeLibrary(options) {
+    return !(options.status && options.status !== 'draft') && !options.favorite && !options.tag && !options.templateId;
+}
+function publicLibraryDocument(row) {
+    const isOwner = row.is_owner === true;
+    return {
+        id: row.id,
+        nativeDocument: true,
+        nativeShared: !isOwner,
+        nativeDocumentId: row.id,
+        title: row.title,
+        version: Number(row.current_version || 1),
+        status: 'draft',
+        isOwner,
+        collaboratorRole: isOwner ? '' : (row.collaborator_role || 'viewer'),
+        ownerName: row.nickname || row.username || '',
+        tags: [],
+        favorite: false,
+        updatedAt: row.updated_at,
+        template: { id: 'native-pptx', name: '原生 PPTX' }
+    };
+}
 async function listSharedForLibrary(user, options = {}, deps = {}) {
-    if ((options.status && options.status !== 'draft') || options.favorite || options.tag || options.templateId) return [];
+    if (!includesNativeLibrary(options)) return [];
     const tenant = deps.tenant || await assertTenantContext(user);
     const listRows = deps.listRows || repository.listSharedForLibrary;
     const rows = await listRows(user, tenant.tenantId, options);
-    return rows.map(row => {
-        const isOwner = row.is_owner === true;
-        return {
-            id: row.id,
-            nativeDocument: true,
-            nativeShared: !isOwner,
-            nativeDocumentId: row.id,
-            title: row.title,
-            version: Number(row.current_version || 1),
-            status: 'draft',
-            isOwner,
-            collaboratorRole: isOwner ? '' : (row.collaborator_role || 'viewer'),
-            ownerName: row.nickname || row.username || '',
-            tags: [],
-            favorite: false,
-            updatedAt: row.updated_at,
-            template: { id: 'native-pptx', name: '原生 PPTX' }
-        };
-    });
+    return rows.map(publicLibraryDocument);
 }
 async function versions(user, id) { const row = await get(user, id); return repository.versions(user, row.tenant_id, row.id); }
 async function preview(user, id, version, slideIndex) {
@@ -77,4 +81,4 @@ async function remove(user, id) {
     return repository.remove(user, row.tenant_id, row.id);
 }
 
-module.exports = { get, publicDocument, list, listSharedForLibrary, versions, preview, download, remove, assertEditor, assertCommenter };
+module.exports = { get, publicDocument, publicLibraryDocument, includesNativeLibrary, list, listSharedForLibrary, versions, preview, download, remove, assertEditor, assertCommenter };

@@ -79,7 +79,7 @@
         // 已包含中文的对象名保持原样。
         if (/[\u4e00-\u9fff]/u.test(raw)) return raw;
         const lower = raw.toLowerCase();
-        if (Object.hasOwn(SEMANTIC_NAME_MAP, lower)) return SEMANTIC_NAME_MAP[lower];
+        if (Object.prototype.hasOwnProperty.call(SEMANTIC_NAME_MAP, lower)) return SEMANTIC_NAME_MAP[lower];
         for (const [pattern, replacement] of NUMBERED_PATTERNS) {
             if (pattern.test(raw)) return raw.replace(pattern, replacement);
         }
@@ -243,5 +243,18 @@
         }
         return () => { const patch = { objectId: object.id }; readers.forEach(read => read(patch)); return Object.keys(patch).length > 1 ? patch : null; };
     }
-    window.Pivot.exposeModule('apps.presentations.nativeProperties', { render, localizeObjectName, formatObjectOption });
+    function svgIcon(paths, size = 18) {
+        const el = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+        el.setAttribute('width', String(size)); el.setAttribute('height', String(size));
+        el.setAttribute('viewBox', '0 0 24 24'); el.setAttribute('fill', 'none');
+        el.setAttribute('stroke', 'currentColor'); el.setAttribute('stroke-width', '2');
+        el.setAttribute('stroke-linecap', 'round'); el.setAttribute('stroke-linejoin', 'round');
+        for (const [tag, attrs] of paths) {
+            const child = document.createElementNS('http://www.w3.org/2000/svg', tag);
+            for (const [k, v] of Object.entries(attrs)) child.setAttribute(k, v);
+            el.appendChild(child);
+        }
+        return el;
+    }
+    window.Pivot.exposeModule('apps.presentations.nativeProperties', { render, localizeObjectName, formatObjectOption, svgIcon });
 })();

@@ -93,7 +93,8 @@ function getAssistantTraceEventCopy(event = {}) {
                 label: '参考资料',
                 tone: 'ready',
                 text: sourceCount > 0 ? `${sourceCount} 份资料` : `${citationCount || 1} 条资料`,
-                citationKeys
+                citationKeys,
+                sourceLinks: Array.isArray(event.sourceLinks) ? event.sourceLinks.slice(0, 20) : []
             };
         }
         if (status === 'empty') return null;
@@ -115,7 +116,8 @@ function getAssistantTraceEventCopy(event = {}) {
             tone: event.accepted ? 'ready' : 'warning',
             text: event.accepted
                 ? `已核验 ${Number(event.sourceCount || 0)} 条来源`
-                : '回答未通过知识库来源核验'
+                : '回答未通过知识库来源核验',
+            citations: event.accepted && Array.isArray(event.citations) ? event.citations.slice(0, 20) : []
         };
     }
 
@@ -132,7 +134,9 @@ function getAssistantTraceEventCopy(event = {}) {
                 placement: 'footer',
                 label: '已使用工具',
                 tone: 'ready',
-                text: getAssistantTraceMcpActionName(event) || '工具库'
+                text: Array.isArray(event.completedTools) && event.completedTools.length
+                    ? event.completedTools.slice(0, 12).map(String).join('、')
+                    : getAssistantTraceMcpActionName(event) || '工具库'
             };
         }
         if (status === 'empty') {
@@ -204,6 +208,9 @@ function renderAssistantTraceEvent(messageContent, event = {}) {
         pendingPanel?.querySelector(`[data-chat-trace-item="${event.type}"]`)?.remove();
         if (pendingPanel && !pendingPanel.childElementCount) pendingPanel.remove();
     }
+    if (event.type === 'rag_grounding' && (event.accepted === false || event.citations?.length)) {
+        messageContent?.querySelector('.chat-answer-evidence [data-chat-trace-item="rag"]')?.remove();
+    }
     const copy = getAssistantTraceEventCopy(event);
     if (!copy) return;
 
@@ -226,15 +233,18 @@ function renderAssistantTraceEvent(messageContent, event = {}) {
     text.textContent = copy.text;
     item.append(label, text);
 
-    if (Array.isArray(copy.citationKeys) && copy.citationKeys.length) {
+    const sourceLinks = copy.citations?.length ? copy.citations : copy.sourceLinks?.length ? copy.sourceLinks
+        : (copy.citationKeys || []).map((key, index) => ({ key, index: index + 1 }));
+    if (sourceLinks.length) {
         const citations = document.createElement('span');
         citations.className = 'chat-answer-trace-citations';
-        copy.citationKeys.forEach((key, index) => {
+        sourceLinks.forEach(({ key, index, label: sourceLabel }) => {
             const button = document.createElement('button');
             button.type = 'button';
             button.className = 'chat-answer-trace-citation';
             button.dataset.chatTraceCitation = key;
-            button.textContent = `来源 ${index + 1}`;
+            if (copy.citations?.length) button.dataset.verifiedCitationIndex = String(index);
+            button.textContent = sourceLabel || `来源 ${index}`;
             citations.appendChild(button);
         });
         item.appendChild(citations);
@@ -277,6 +287,17 @@ function renderAssistantRouteMetadata(messageContent, routeMetadata = null) {
         status: metadata.shadow ? 'shadow' : 'resolved',
         ...metadata
     });
+    if (metadata.rag?.grounding) {
+        renderAssistantTraceEvent(messageContent, { ...metadata.rag.grounding, type: 'rag_grounding', citations: metadata.rag.citations });
+    }
+    if (!metadata.rag?.citations?.length && metadata.rag?.grounding?.accepted && Array.isArray(metadata.rag.knowledgeEvidence?.sources)) {
+        const sourceLinks = metadata.rag.knowledgeEvidence.sources.filter(source => source.citationKey)
+            .map(source => ({ key: source.citationKey, label: source.title || '知识库资料' }));
+        if (sourceLinks.length) renderAssistantTraceEvent(messageContent, { type: 'rag', status: 'hit', sourceCount: sourceLinks.length, sourceLinks });
+    }
+    if (Array.isArray(metadata.completedTools) && metadata.completedTools.length) {
+        renderAssistantTraceEvent(messageContent, { type: 'mcp', status: 'done', completedTools: metadata.completedTools });
+    }
 }
 
 async function handleAssistantTraceAction(event) {
@@ -284,6 +305,11 @@ async function handleAssistantTraceAction(event) {
     if (citation) {
         event.preventDefault();
         const citationKey = citation.dataset.chatTraceCitation;
+        const openDrawer = window.Pivot?.moduleApi?.('chat.uxInteractions')?.openCitationDrawer;
+        if (typeof openDrawer === 'function') {
+            void openDrawer(citationKey, citation);
+            return;
+        }
         apiFetch(`${API_BASE}/knowledge/citations/${encodeURIComponent(citationKey)}`, { headers: authHeaders() })
             .then(response => response.json().then(data => ({ response, data })))
             .then(({ response, data }) => {
@@ -722,18 +748,17 @@ function renderStreamingAssistantContent(textBody, statsEl, content, tokenCount,
 
     const elapsed = Math.max((Date.now() - startTime) / 1000, 0.001);
     // 速率按完整请求窗口计算，分子使用包含思考在内的总 token 数，避免只按可见答案导致虚高。
-    const safeTokenCount = Number.isFinite(Number(tokenCount)) ? Math.max(0, Number(tokenCount)) : 0;
-    const tps = safeTokenCount > 0 ? (safeTokenCount / elapsed).toFixed(1) : 0;
+    const safeTokenCount = Number.isFinite(Number(tokenCount)) ? Math.max(0, Math.round(Number(tokenCount))) : 0;
+    const rawTps = safeTokenCount > 0 ? safeTokenCount / elapsed : 0;
     const modelName = String(statsEl?.dataset?.modelName || '').trim();
-    const modelHtml = modelName
-        ? `<span class="stat-item stat-model" title="模型：${escapeAttrValue(modelName)}">${ICONS.model}<span>${escapeChatStatusHtml(modelName)}</span></span>`
-        : '';
-    PivotSafeHtml.setHtml(statsEl, `
-        ${modelHtml}
-        <span class="stat-item">${ICONS.time}${elapsed.toFixed(1)}s</span>
-        <span class="stat-item">${ICONS.token}${tokenCount} Tokens</span>
-        <span class="stat-item">${ICONS.speed}${tps} t/s</span>
-    `);
+    const statItems = [];
+    if (modelName) {
+        statItems.push(`<span class="stat-item stat-model" title="模型：${escapeAttrValue(modelName)}">${ICONS.model}<span>${escapeChatStatusHtml(modelName)}</span></span>`);
+    }
+    if (elapsed > 0) statItems.push(`<span class="stat-item" title="生成耗时">${elapsed.toFixed(1)}s</span>`);
+    if (safeTokenCount > 0) statItems.push(`<span class="stat-item" title="输出 Token 数">${safeTokenCount} Tokens</span>`);
+    if (rawTps > 0) statItems.push(`<span class="stat-item" title="平均生成速度">${rawTps >= 0.05 ? rawTps.toFixed(1) : '<0.1'} t/s</span>`);
+    PivotSafeHtml.setHtml(statsEl, statItems.join(''));
 }
 
 function renderStreamingMarkdown(root, content, render) {
@@ -776,12 +801,13 @@ function renderFinalAssistantStats(statsEl, { modelName = '', costTime = 0, toke
     const safeCostTime = Number.isFinite(Number(costTime)) ? Number(costTime) : 0;
     const safeTokenCount = Number.isFinite(Number(tokenCount)) ? Math.max(0, Math.round(Number(tokenCount))) : 0;
     const safeTps = Number.isFinite(Number(tps)) ? Number(tps) : 0;
-    PivotSafeHtml.setHtml(statsEl, `
-        ${modelHtml}
-        <span class="stat-item">${ICONS.time}${safeCostTime.toFixed(1)}s</span>
-        <span class="stat-item">${ICONS.token}${safeTokenCount} Tokens</span>
-        <span class="stat-item">${ICONS.speed}${safeTps.toFixed(1)} t/s</span>
-    `);
+    const effectiveTps = safeTps > 0 ? safeTps : (safeCostTime > 0 && safeTokenCount > 0 ? safeTokenCount / safeCostTime : 0);
+    const statItems = [];
+    if (modelHtml) statItems.push(modelHtml);
+    if (safeCostTime > 0) statItems.push(`<span class="stat-item" title="生成耗时">${safeCostTime.toFixed(1)}s</span>`);
+    if (safeTokenCount > 0) statItems.push(`<span class="stat-item" title="输出 Token 数">${safeTokenCount} Tokens</span>`);
+    if (effectiveTps > 0) statItems.push(`<span class="stat-item" title="平均生成速度">${effectiveTps >= 0.05 ? effectiveTps.toFixed(1) : '<0.1'} t/s</span>`);
+    PivotSafeHtml.setHtml(statsEl, statItems.join(''));
     const footerEl = statsEl.closest('.message-footer');
     footerEl?.classList.remove('hidden');
     footerEl?.classList.remove('hover-time-only');
@@ -804,25 +830,35 @@ function renderAgentTaskStats(statsEl, { modelName = '', costTime = 0, outputTok
         : safeOutputTokens > 0
         ? `<span class="stat-item">累计模型输出 ${safeOutputTokens} Tokens</span>`
         : `<span class="stat-item">${isTimeout ? '模型未返回可计量输出' : '连续任务'}</span>`;
-    PivotSafeHtml.setHtml(statsEl, `
-        ${modelHtml}
-        ${showTime ? `<span class="stat-item">${ICONS.time}${safeCostTime.toFixed(1)}s</span>` : ''}
-        ${outputHtml}
-    `);
+    const agentTps = safeCostTime > 0 && safeOutputTokens > 0 ? safeOutputTokens / safeCostTime : 0;
+    const agentItems = [];
+    if (modelHtml) agentItems.push(modelHtml);
+    if (showTime && safeCostTime > 0) agentItems.push(`<span class="stat-item" title="生成耗时">${safeCostTime.toFixed(1)}s</span>`);
+    agentItems.push(outputHtml);
+    if (agentTps > 0) agentItems.push(`<span class="stat-item" title="平均生成速度">${agentTps >= 0.05 ? agentTps.toFixed(1) : '<0.1'} t/s</span>`);
+    PivotSafeHtml.setHtml(statsEl, agentItems.join(''));
     const footerEl = statsEl.closest('.message-footer');
     footerEl?.classList.remove('hidden');
     footerEl?.classList.remove('hover-time-only');
 }
 
-function isMessageContainerNearBottom(threshold = 160) {
+function isMessageContainerNearBottom(threshold = 48) {
+    const scrollApi = window.Pivot?.moduleApi?.('chat.scroll');
+    if (scrollApi?.isFollowingBottom) return scrollApi.isFollowingBottom(threshold);
     const container = document.getElementById('message-container');
     if (!container) return false;
-    return container.scrollHeight - container.scrollTop - container.clientHeight < threshold;
+    return container.scrollHeight - container.scrollTop - container.clientHeight <= threshold;
 }
 
 function keepMessageContainerPinnedToBottom(wasNearBottom) {
     if (!wasNearBottom) return;
-    window.Pivot.legacy.scrollMessagesToBottom?.();
+    const scrollApi = window.Pivot?.moduleApi?.('chat.scroll');
+    if (scrollApi?.pinBottomNow) {
+        scrollApi.pinBottomNow();
+        return;
+    }
+    const container = document.getElementById('message-container');
+    if (container) container.scrollTop = container.scrollHeight;
 }
 
 function keepLatestCodeBlockPinned(root, wasNearBottom) {
@@ -858,10 +894,13 @@ async function refreshCurrentContextUsage(sessionId = currentSessionId) {
     if (!targetSessionId || !window.Pivot.legacy.updateContextUsage) return null;
     if (String(currentSessionId || '') !== targetSessionId) return null;
     const seq = ++contextUsageRefreshSeq;
+    const selectedModel = () => document.getElementById('model-selector')?.value || '';
+    const modelId = selectedModel();
     try {
-        const res = await apiFetch(`${API_BASE}/sessions/${encodeURIComponent(targetSessionId)}/context`);
+        const modelParam = modelId ? `?modelId=${encodeURIComponent(modelId)}` : '';
+        const res = await apiFetch(`${API_BASE}/sessions/${encodeURIComponent(targetSessionId)}/context${modelParam}`);
         const data = await res.json().catch(() => ({}));
-        if (seq !== contextUsageRefreshSeq || String(currentSessionId || '') !== targetSessionId) return null;
+        if (seq !== contextUsageRefreshSeq || String(currentSessionId || '') !== targetSessionId || selectedModel() !== modelId) return null;
         if (res.ok) {
             window.Pivot.legacy.updateContextUsage(data.contextMeta || null);
             return data.contextMeta || null;

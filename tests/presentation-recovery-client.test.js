@@ -43,6 +43,36 @@ test('迟到的评论响应不会覆盖新文稿或更新的评论结果', async
     api.stopPresenceHeartbeat();
 });
 
+test('标准与原稿协作使用独立绑定，同名文稿和迟到响应互不覆盖', async () => {
+    const makeBadge = () => ({ textContent: '', classList: { toggle() {} } });
+    const standardBadge = makeBadge(), nativeBadge = makeBadge();
+    const pending = new Map();
+    const response = comments => ({ ok: true, clone() { return { json: async () => ({ comments }) }; } });
+    let standard;
+    vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../client/chat/apps-workbench-presentations-collab.js'), 'utf8'), {
+        document: { getElementById: id => ({ 'presentation-comments-badge': standardBadge, 'presentation-native-comments-badge': nativeBadge })[id] || null },
+        apiFetch: async (url, options) => options?.method === 'DELETE' ? response([])
+            : await new Promise(resolve => pending.set(url, resolve)),
+        clearInterval() {}, console,
+        window: { setInterval: () => 1, Pivot: {
+            moduleApi: () => ({ isVisible: () => false }), exposeModule: (_name, value) => { standard = value; }
+        } }
+    });
+    const native = standard.createNative();
+    standard.startPresenceHeartbeat('same');
+    const old = standard.loadComments();
+    native.startPresenceHeartbeat('same');
+    const loaded = native.loadComments();
+    standard.stopPresenceHeartbeat();
+    pending.get('/api/apps/presentations/native/documents/same/comments')(response([{ status: 'open' }]));
+    await loaded;
+    pending.get('/api/apps/presentations/same/comments')(response([{ status: 'open' }, { status: 'open' }]));
+    await old;
+    assert.equal(standardBadge.textContent, '');
+    assert.equal(nativeBadge.textContent, '1');
+    native.stopPresenceHeartbeat();
+});
+
 test('旧文稿迟到的撤权和更新响应不会改变当前文稿', async () => {
     let api;
     const sandbox = { window: { Pivot: { exposeModule: (_name, value) => { api = value; } } } };

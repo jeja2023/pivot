@@ -20,9 +20,11 @@ function createRunPreparation(deps = {}) {
         return { toolList, plannerToolList, toolDiscoveryState, progressivePlannerToolNames };
     }
     function buildPlannerContext({ chatBridge, plannerChatHistory, plannerCurrentMessage, longTermMemoryContext, runtimeMetadata, taskWorkingState }) {
-        return chatBridge
-            ? { chatHistory: plannerChatHistory, chatAgent: { ...chatBridge, memoryContext: longTermMemoryContext, currentMessage: plannerCurrentMessage }, longTermMemoryContext, agentProfileContext: runtimeMetadata.agentProfileContext || '', feedbackSignals: runtimeMetadata.feedbackSignals || null, skillTitle: runtimeMetadata.skillTitle || '', skillInstructions: runtimeMetadata.skillInstructions || '', projectContextPack: runtimeMetadata.projectContextPack || null, taskWorkingState }
-            : { longTermMemoryContext, agentProfileContext: runtimeMetadata.agentProfileContext || '', feedbackSignals: runtimeMetadata.feedbackSignals || null, skillTitle: runtimeMetadata.skillTitle || '', skillInstructions: runtimeMetadata.skillInstructions || '', projectContextPack: runtimeMetadata.projectContextPack || null, taskWorkingState };
+        const context = { longTermMemoryContext, agentProfileContext: runtimeMetadata.agentProfileContext || '', feedbackSignals: runtimeMetadata.feedbackSignals || null,
+            skillTitle: runtimeMetadata.skillTitle || '', skillInstructions: runtimeMetadata.skillInstructions || '',
+            skillInputMessage: require('../agent-skill-contract').skillInputMessage(runtimeMetadata.skillInputs),
+            projectContextPack: runtimeMetadata.projectContextPack || null, taskWorkingState };
+        return chatBridge ? { ...context, chatHistory: plannerChatHistory, chatAgent: { ...chatBridge, memoryContext: longTermMemoryContext, currentMessage: plannerCurrentMessage } } : context;
     }
     function createOutcomeVerifier({ runId, run, user, getTaskContract, getObservations, signal, budget }) {
         return async (answer, partial = false, reason = '', repairOptions = null, answerModel = null) => await budget.withFinalization(() => verifyAgentOutcome({

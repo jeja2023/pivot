@@ -72,7 +72,9 @@ def create_app(engine_factory=None):
     async def health(request: Request):
         if not authorize(request.headers.get("authorization")):
             raise HTTPException(401, "需要有效服务凭据")
-        return {"ready": True, "backend": app.state.engine.backend, "streaming": app.state.engine.streaming}
+        engine = app.state.engine
+        return {"ready": True, "backend": engine.backend, "streaming": engine.streaming,
+                "fileLanguages": getattr(engine, "file_languages", [])}
 
     @app.post("/transcribe")
     @app.post("/v1/speech/transcriptions")
@@ -88,8 +90,9 @@ def create_app(engine_factory=None):
             payload = json.loads(body)
             if not isinstance(payload, dict):
                 raise ValueError("请求必须是对象")
-            if payload.get("language", "zh-CN") != "zh-CN":
-                raise ValueError("当前部署仅启用中文识别")
+            language = payload.get("language", "zh-CN")
+            if language not in ["zh-CN", *getattr(request.app.state.engine, "file_languages", [])]:
+                raise ValueError("当前部署未启用所选语言")
             words = hotwords(payload.get("hotwords", []))
             samples = decode_audio(payload.get("audioBase64"))
             payload = None
@@ -104,7 +107,7 @@ def create_app(engine_factory=None):
 
         def work():
             try:
-                return engine.transcribe(samples, words)
+                return engine.transcribe(samples, words) if language == "zh-CN" else engine.transcribe(samples, words, language)
             finally:
                 samples.fill(0)
                 engine.lock.release()

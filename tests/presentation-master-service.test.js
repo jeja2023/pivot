@@ -116,3 +116,25 @@ test('允许较慢的状态响应，同端点轮换密钥后核验并继续原�
         assert.equal(creates, 1);
     } finally { client.reset(); await fixture.close(); }
 });
+
+test('恢复已持久化的检查点核对工作区，清理后不会用缓存重建空工作区', async () => {
+    const requests = [], user = { id: 8 }, id = 'tooltask_' + 'r'.repeat(32);
+    let exists = true;
+    const fixture = await fake((req, res) => {
+        requests.push([req.method, req.url]);
+        if (req.url === '/v1/info') return json(res, { ...health, capabilities: [...health.capabilities, 'workspace-status'] });
+        if (req.method === 'GET' && !exists) return json(res, { error: { code: 'PPT_SERVICE_JOB_MISSING' } }, 404);
+        if (req.url.includes('/operations/')) return json(res, { ok: true, runtimeId: health.runtimeId, serviceProtocol: 1 });
+        return json(res, { runtimeId: health.runtimeId });
+    });
+    try {
+        const identity = await client.identity(fixture.env);
+        await client.execute(user, id, { action: 'list' }, { env: fixture.env });
+        const checkpoint = { user, id, identity, verifyWorkspace: true };
+        assert.equal(await client.identity(fixture.env, checkpoint), identity);
+        exists = false;
+        await assert.rejects(client.identity(fixture.env, checkpoint), { code: 'PPT_SERVICE_JOB_MISSING' });
+        const workspace = requests.filter(([, url]) => /^\/v1\/jobs\/[a-f0-9]{64}$/u.test(url));
+        assert.deepEqual(workspace.map(([method]) => method), ['POST', 'GET', 'GET']);
+    } finally { client.reset(); await fixture.close(); }
+});

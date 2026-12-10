@@ -13,7 +13,7 @@ function registerAppAvailabilityRoutes(router, { authMiddleware, logAction }) {
     }));
     router.use('/apps', asyncHandler(async (req, res, next) => {
         const id = req.path.split('/')[1].toLowerCase();
-        if (!['mindmaps', 'presentations', 'official-writing', 'data-analysis', 'regulations', 'ocr', 'pdf-tools'].includes(id)) return next();
+        if (!['mindmaps', 'presentations', 'official-writing', 'data-analysis', 'regulations', 'ocr', 'pdf-tools', 'transcription'].includes(id)) return next();
         const apps = await getAppAvailability();
         // 数据分析和数据建模复用数据集接口，任一入口开启时保留共享底座。
         const enabled = apps.some(app => app.enabled && (app.id === id || (id === 'data-analysis' && app.id === 'data-modeling')));

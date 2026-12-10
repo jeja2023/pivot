@@ -213,7 +213,10 @@ const migrationModules = [
     require('./model-video-input'),
     require('./decision-learning-retirement'),
     require('./chat-stream-usage'),
-    require('./chat-knowledge-history-index')
+    require('./chat-knowledge-history-index'),
+    require('./transcription-workbench'),
+    require('./presentation-task-boundaries'),
+    require('./chat-reply-versions')
 ];
 
 module.exports = migrationModules

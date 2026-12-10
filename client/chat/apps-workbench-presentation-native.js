@@ -5,18 +5,10 @@
     let bound = false, helpers, presentationState, documentValue = null, slideIndex = 0, selected = '', readPatch = null, job = null, epoch = 0, cachedDocuments = [];
     const byId = id => document.getElementById(id);
     const actor = () => String(window.Pivot.legacy?.currentUser?.id || '');
-    const collabApi = () => window.Pivot?.moduleApi?.('apps.presentations.collab') || null;
-    const NATIVE_COLLAB_TARGETS = {
-        apiBase: API + '/documents',
-        presenceBarId: 'presentation-native-presence-bar',
-        commentsListId: 'presentation-native-comments-list',
-        commentsBadgeId: 'presentation-native-comments-badge',
-        commentInputId: 'presentation-native-comment-input',
-        commentFormId: 'presentation-native-comment-form',
-        filterSlideId: 'presentation-native-comments-filter-slide',
-        filterAllId: 'presentation-native-comments-filter-all'
-    };
-    const canEditDoc = () => Boolean(documentValue && (documentValue.isOwner !== false || documentValue.collaboratorRole === 'editor'));
+    let nativeCollaboration;
+    const collabApi = () => nativeCollaboration ||= window.Pivot.moduleApi('apps.presentations.collab')?.createNative?.();
+    const canPresentDoc = () => Boolean(documentValue && (documentValue.isOwner !== false || window.Pivot.legacy.currentUser?.role === 'admin'));
+    const canEditDoc = () => canPresentDoc() || documentValue?.collaboratorRole === 'editor';
     const canCommentDoc = () => Boolean(documentValue && (documentValue.isOwner !== false || ['editor', 'commenter'].includes(documentValue.collaboratorRole)));
     const notify = (message, type = 'success') => {
         if (typeof helpers?.toast === 'function') helpers.toast(message, type);
@@ -69,19 +61,7 @@
         panel.dataset.jobStatus = 'failed';
         panel.replaceChildren(node('strong', 'presentation-native-status-badge', '操作异常'), node('p', 'presentation-native-status-text', error.message || '原稿操作失败，请刷新后重试。'));
     }
-    function svgIcon(paths, size = 18) {
-        const el = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-        el.setAttribute('width', String(size)); el.setAttribute('height', String(size));
-        el.setAttribute('viewBox', '0 0 24 24'); el.setAttribute('fill', 'none');
-        el.setAttribute('stroke', 'currentColor'); el.setAttribute('stroke-width', '2');
-        el.setAttribute('stroke-linecap', 'round'); el.setAttribute('stroke-linejoin', 'round');
-        for (const [tag, attrs] of paths) {
-            const child = document.createElementNS('http://www.w3.org/2000/svg', tag);
-            for (const [k, v] of Object.entries(attrs)) child.setAttribute(k, v);
-            el.appendChild(child);
-        }
-        return el;
-    }
+    const svgIcon = (...args) => window.Pivot.moduleApi('apps.presentations.nativeProperties').svgIcon(...args);
     function dirty() { return Boolean(readPatch?.()); }
     function formatDocTime(val) {
         if (!val) return '';
@@ -194,6 +174,7 @@
             window.requestAnimationFrame(() => { if (document.activeElement === document.body && view.classList.contains('hidden')) focusEntry(); });
         }
         returnFocus = null;
+        helpers?.resumePresence?.();
         return true;
     }
     function ensureView() {
@@ -234,7 +215,7 @@
                             renderSlide();
                         });
                     },
-                    startRemote: () => presenterCtrl?.startRemote(documentValue, slideIndex),
+                    startRemote: () => canPresentDoc() && presenterCtrl?.startRemote(documentValue, slideIndex),
                     stopRemote: () => presenterCtrl?.stopRemote(),
                     history: trigger => sourceActions?.history?.(trigger),
                     preview: trigger => sourceActions?.preview?.(trigger),
@@ -434,9 +415,9 @@
         ensurePickerModal();
         overlay.addEventListener('click', event => {
             if (!event.target.closest('details.presentation-dropdown')) closeDropdowns();
-            collabApi()?.handleCollabClick?.(event);
+            if (collabApi()?.handleCollabClick?.(event)) event.stopPropagation();
         });
-        overlay.addEventListener('submit', event => { collabApi()?.handleCollabSubmit?.(event); });
+        overlay.addEventListener('submit', event => { if (collabApi()?.handleCollabSubmit?.(event)) event.stopPropagation(); });
         overlay.addEventListener('keydown', event => { if (event.key === 'Escape') closeDropdowns(); });
     }
     let pickerReturnFocus = null;
@@ -598,6 +579,7 @@
         editor?.classList.remove('hidden');
         byId('presentation-library')?.classList.add('hidden');
         modal.classList.remove('hidden');
+        helpers?.suspend?.();
         byId('presentation-native-title').textContent = source?.title || '打开 PPTX';
         byId('presentation-native-back').textContent = !editor ? '关闭' : presentationState.active ? '返回演示文稿' : '返回文稿库';
         byId('presentation-native-back').focus();
@@ -759,10 +741,10 @@
         const editable = canEditDoc();
         byId('presentation-native-revise-page')?.classList.toggle('hidden', !revisionModelId || !editable);
         byId('presentation-native-restore-btn')?.classList.toggle('hidden', !editable);
-        byId('presentation-native-remote-start-btn')?.classList.toggle('hidden', !editable);
+        byId('presentation-native-remote-start-btn')?.classList.toggle('hidden', !canPresentDoc());
         const commentForm = byId('presentation-native-comment-form');
         if (commentForm) commentForm.classList.toggle('hidden', !canCommentDoc());
-        collabApi()?.startPresenceHeartbeat?.(documentValue.id, () => `slide_${slideIndex}`, NATIVE_COLLAB_TARGETS);
+        collabApi()?.startPresenceHeartbeat?.(documentValue.id, () => `slide_${slideIndex}`);
         collabApi()?.loadComments?.(documentValue.id);
         byId('presentation-native-dialog')?.classList.add('has-document');
         byId('presentation-native-entry-grid')?.classList.add('hidden');
@@ -938,5 +920,17 @@
             event.returnValue = '';
         });
     }
-    window.Pivot.exposeModule('apps.presentations.native', { bind, open, close });
+    function resumePresence() {
+        if (!current(epoch)) return false;
+        if (documentValue) {
+            collabApi()?.startPresenceHeartbeat?.(documentValue.id, () => `slide_${slideIndex}`);
+            collabApi()?.loadComments?.(documentValue.id);
+        }
+        return true;
+    }
+    window.Pivot.exposeModule('apps.presentations.native', {
+        bind, open, close, resumePresence,
+        suspendPresence: () => nativeCollaboration?.stopPresenceHeartbeat(),
+        hasLocalChanges: () => current(epoch) && dirty()
+    });
 })();

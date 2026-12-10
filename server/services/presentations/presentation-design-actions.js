@@ -4,6 +4,7 @@ const service = require('./presentation-service');
 const { normalizePresentation, presentationError } = require('./presentation-schema');
 const { applyTemplateLayoutLayers } = require('./presentation-template-reflow');
 const { fitDesignPresentation } = require('./presentation-text-metrics');
+const { adaptEditorialTemplateForTone } = require('./presentation-editorial-templates');
 
 async function designInfo(user) {
     const templates = await service.listPresentationTemplates(user);
@@ -36,9 +37,10 @@ async function relayout(user, input, context = {}) {
     const template = await service.resolveTemplateVersionForUser(user, presentation.template.id, presentation.template.version, { historical: true });
     const layout = template?.definition?.layouts?.find(layout => layout.id === input.layoutId);
     if (!layout || !String(layout.id).startsWith('design-')) throw new Error('请选择当前设计模板支持的语义布局。');
-    const changed = applyTemplateLayoutLayers({ ...presentation.content, slides: [{ ...slide, layoutId: layout.id }] }, template, { reflow: true, normalizePresentation });
+    const themed = adaptEditorialTemplateForTone(template, presentation.content.metadata?.productionProfile?.colorTone);
+    const changed = applyTemplateLayoutLayers({ ...presentation.content, slides: [{ ...slide, layoutId: layout.id }] }, themed, { reflow: true, normalizePresentation });
     const content = await fitDesignPresentation({ ...presentation.content, slides: presentation.content.slides.map((item, i) => i === index ? changed.slides[0] : item) });
-    const saved = await service.savePresentationContent(user, presentation.id, { baseVersion: presentation.version, title: presentation.title, content, note: `重新排版第 ${index + 1} 页：${layout.name}` });
+    const saved = await service.savePresentationContent(user, presentation.id, { baseVersion: presentation.version, baseDigest: presentation.contentDigest, title: presentation.title, content, note: `重新排版第 ${index + 1} 页：${layout.name}` });
     return { presentationId: saved.id, version: saved.version, slideIndex: index, validation: saved.validation, text: '已保留内容与来源重新排版，请再次执行版式和视觉检查后导出。' };
 }
 

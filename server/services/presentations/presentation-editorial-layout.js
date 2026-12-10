@@ -65,13 +65,14 @@ function resolveEditorialLayout(layout, slide) {
     }
     if (kind === 'title-content') {
         const items = grouped(slide, ['body']);
-        const count = Math.max(1, items.length);
-        const gap = count > 4 ? 14 : 20;
+        const count = Math.max(1, Math.min(8, items.length));
+        const gap = count > 4 ? 10 : 20;
         const avail = 360 - gap * (count - 1);
         const original = slots.find(slot => slot.role === 'body');
-        const weights = items.length ? items.map(el => Math.max(1, Math.ceil(Array.from(String(el.content?.text || '')).length / 32))) : [1];
+        const weights = items.length ? items.slice(0, count).map(el => Math.max(1, Math.ceil(Array.from(String(el.content?.text || '')).length / 32))) : [1];
         const totalWeight = weights.reduce((sum, w) => sum + w, 0) || 1;
-        const heights = weights.map(w => Math.max(38, Math.floor((avail * w) / totalWeight)));
+        const minimum = Math.min(38, Math.floor(avail / count));
+        const heights = weights.map(w => minimum + Math.floor((avail - minimum * count) * w / totalWeight));
         let curY = original.y;
         original.height = heights[0];
         next.decorations.push(label('body_number_0', '01', 82, curY + 1, 42, muted, 22));

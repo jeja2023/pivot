@@ -39,6 +39,7 @@ const {
     createRunId
 } = require('./runtime-env');
 const { getAgentSkillExecutionContext, findBestPersonalSkill } = require('../agent-skills');
+const { validateSkillInputs, withSkillFormats } = require('../agent-skill-contract');
 const { getAgentLearningSettings } = require('../agent-learning');
 
 /**
@@ -52,7 +53,7 @@ const SKILL_METADATA_KEYS = Object.freeze([
     'skillConstraints', 'skillPermissions', 'skillCapabilities', 'skillTools',
     'skillContextPresent', 'skillLegacyUnrestricted', 'skillLegacyUnrestrictedUntil',
     'skillResourceEvidence', 'skillReleaseId', 'skillVersionId', 'skillVersion', 'skillDigest', 'skillInstructions', 'skillTitle', 'learnedSkillAuto',
-    'skillMatchReason', 'skillMatchScore', 'skillMatchTerms'
+    'skillMatchReason', 'skillMatchScore', 'skillMatchTerms', 'skillInputs', 'skillRequiredFormats', 'analysisReportSources'
 ]);
 const { normalizeModelTaskBudget } = require('../agent-token-policy');
 const {
@@ -122,6 +123,7 @@ function createAgentRunFactory(deps = {}) {
         skillId = null,
         skillName = null,
         skillReference: selectedSkillReference = null,
+        skillInputs,
         forkHistory = 'none',
         taskContract = null,
         chatAgent = false,
@@ -234,10 +236,12 @@ function createAgentRunFactory(deps = {}) {
             runMetadata.skillConstraints = skillContext.skillConstraints;
             runMetadata.skillTitle = skillContext.skillTitle || skillContext.skillName;
             runMetadata.skillInstructions = skillContext.skillInstructions || '';
+            runMetadata.skillInputs = validateSkillInputs(skillContext.inputSchema, skillInputs);
+            runMetadata.skillRequiredFormats = skillContext.requiredFormats;
             if (!runMetadata.skillMatchReason) {
                 runMetadata.skillMatchReason = { type: 'explicit_skill_selection', summary: '用户或流程明确选择了此已发布 Skill。' };
             }
-        }
+        } else if (skillInputs !== undefined) validateSkillInputs(null, skillInputs);
         if (evaluationSkillVersionId && runMetadata.evaluation) {
             const version = await require('../agent-releases').getSkillVersion(evaluationSkillVersionId, user, { action: 'write' });
             if (!version || version.status !== 'validated') throw new Error('候选经验尚未通过隔离验证，不能开始评测。');
@@ -251,7 +255,7 @@ function createAgentRunFactory(deps = {}) {
             ? await inferDagRunGoal({ goal, title, workflowId, runMetadata, dagSpec, user })
             : goal, goalMaxLength ? { maxLength: goalMaxLength } : undefined);
         // 直接创建的自然语言任务也必须独立核验交付，不能仅凭最终回复非空标记完成。
-        runMetadata.taskContract = normalizeTaskContract(taskContract || runMetadata.taskContract || {}, cleanGoal, { verifyByDefault: normalizedRunMode !== 'dag' });
+        runMetadata.taskContract = normalizeTaskContract(withSkillFormats(taskContract || runMetadata.taskContract || {}, runMetadata.skillRequiredFormats), cleanGoal, { verifyByDefault: normalizedRunMode !== 'dag' });
         runMetadata.workingState = createTaskWorkingState(runMetadata.taskContract, cleanGoal);
         const runId = createRunId();
         const now = getBeijingTimestamp();

@@ -70,7 +70,7 @@ test('PPT 应用在应用中心、按需脚本和受控模块 API 之间完整�
     assert.doesNotMatch(presenter, /createElement\('ul'\)/);
     assert.doesNotMatch(presenter, /presentation-outline-page-number/);
     assert.match(presenter, /function renderEvidence/);
-    assert.match(editor, /materials: content\.sources \|\| \[\]/);
+    assert.match(generation, /materials: content\.sources \|\| \[\]/);
     assert.match(editor, /apps-workbench-presentations-generation/);
     assert.match(workspace, /id="presentation-fill-missing-btn"/);
     assert.match(generation, /pending\.draftId/);
@@ -180,7 +180,8 @@ test('PPT 迁移建立版本、模板、素材和导出审计业务表', () => {
     assert.match(editor, /movePresenterSlide/);
     assert.match(editor, /startPresentationSync/);
     assert.match(editor, /syncRemotePresentation/);
-    assert.match(editor, /远端有更新/);
+    assert.match(editor, /createRefresh/);
+    assert.match(source('client/chat/apps-workbench-presentations-realtime.js'), /远端有更新/);
     const pptxImporter = source('server/services/presentations/presentation-pptx-template-import.js');
     assert.match(pptxImporter, /MAX_PPTX_TEMPLATE_UNCOMPRESSED_BYTES/);
     assert.match(pptxImporter, /复杂或无法映射的动画/);
@@ -301,5 +302,5 @@ test('已通过页转存为独立原生文稿后在文稿库列表可见，并�
 
     const nativeClient = source('client/chat/apps-workbench-presentation-native.js');
     assert.match(nativeClient, /helpers\?\.loadDocuments\?\.\(\)\.catch\(\(\) => \{\}\);/);
-    assert.match(source('client/chat/apps-workbench-presentations.js'), /moduleApi\('apps\.presentations\.native'\)\.bind\(state, \{ requestJson, loadDocuments \}\)/);
+    assert.match(source('client/chat/apps-workbench-presentations.js'), /nativeEditor\(\)\.bind\(state, \{ requestJson, loadDocuments, resumePresence, suspend: suspendStandard \}\)/);
 });

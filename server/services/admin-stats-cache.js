@@ -2,7 +2,7 @@ function tokenUsageAggregateSubquery(groupExpr, innerWhere = '') {
     const whereClause = innerWhere ? `WHERE ${innerWhere}` : '';
     return `
         SELECT ${groupExpr} AS group_key, SUM(token_count) AS tokens
-        FROM messages WHERE NOT usage_recorded_separately ${innerWhere ? `AND (${innerWhere})` : ''}
+        FROM chat_legacy_message_usage ${whereClause}
         GROUP BY ${groupExpr}
         UNION ALL
         SELECT ${groupExpr} AS group_key, SUM(token_count) AS tokens
@@ -86,7 +86,7 @@ async function computeGlobalCounts() {
     const messages = await queryOne('SELECT COUNT(*) AS count FROM messages');
     const attachments = await queryOne('SELECT COUNT(*) AS count FROM attachments');
     const models = await queryOne('SELECT COUNT(*) AS count FROM models');
-    const tokens = await queryOne('SELECT ((SELECT COALESCE(SUM(token_count), 0) FROM messages WHERE NOT usage_recorded_separately) + (SELECT COALESCE(SUM(token_count), 0) FROM model_usage_events)) AS total');
+    const tokens = await queryOne('SELECT ((SELECT COALESCE(SUM(token_count), 0) FROM chat_legacy_message_usage) + (SELECT COALESCE(SUM(token_count), 0) FROM model_usage_events)) AS total');
     return {
         users: Number(users?.count || 0),
         activeUsers: Number(activeUsers?.count || 0),

@@ -30,7 +30,9 @@ test('原稿离线导入、浏览器编辑、版本恢复、PPTX往返与带音�
         expect(service.ok(), await service.text()).toBeTruthy();
     }
     await page.goto('/chat', { waitUntil: 'domcontentloaded' }); await page.waitForFunction(() => Boolean(window.Pivot?.moduleApi('workspaces.navigation')));
+    await expect(page.locator('#app')).toBeVisible({ timeout: 20_000 });
     await page.evaluate(() => window.Pivot.moduleApi('workspaces.navigation').openAppsWorkbench({ app: 'presentations' }));
+    await expect(page.locator('#presentations-view')).toBeVisible({ timeout: 20_000 });
     await page.locator('#presentation-more-create-dropdown summary').click();
     await page.locator('[data-presentation-native-open]').first().click();
     await page.locator('#presentation-native-upload').setInputFiles({ name: '离线原稿验收.pptx', mimeType: 'application/vnd.openxmlformats-officedocument.presentationml.presentation', buffer: await fixture() });
@@ -95,6 +97,7 @@ test('原稿离线导入、浏览器编辑、版本恢复、PPTX往返与带音�
     await page.setViewportSize({ width: 390, height: 844 }); const dialog = page.locator('#presentation-editor.is-native-presentation');
     expect(await dialog.evaluate(element => element.scrollWidth <= element.clientWidth + 1)).toBeTruthy(); await page.screenshot({ path: path.join(evidence, 'mobile.png') });
     await page.reload({ waitUntil: 'domcontentloaded' }); await page.waitForFunction(() => Boolean(window.Pivot?.moduleApi('workspaces.navigation')));
+    await expect(page.locator('#app')).toBeVisible({ timeout: 20_000 });
     await page.evaluate(() => window.Pivot.moduleApi('workspaces.navigation').openAppsWorkbench({ app: 'presentations' }));
     await page.locator('#presentation-more-create-dropdown summary').click();
     await page.locator('[data-presentation-native-open]').first().click();

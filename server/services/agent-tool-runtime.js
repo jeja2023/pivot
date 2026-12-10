@@ -321,6 +321,9 @@ async function executeToolByName(name, input, user, toolList = [], context = {})
         const current = modelOutput ? delivery.inherit(output, modelOutput) : await require('./data-analysis/bi/tools').executeModelTool(safeName, policyEvaluation.input, user, context);
         return delivery.consume(current, value => value);
     }
+    if (output?.reportSource && ['analysis.datasetReport', 'analysis.modelReport', 'analysis.financeReport'].includes(safeName)) {
+        await require('./data-analysis/report-tools').assertReportSources([output.reportSource], user);
+    }
     return output;
     } catch (error) {
         await releaseGuards({ error });

@@ -1,0 +1,210 @@
+<div id="transcription-view" class="transcription-view hidden" data-layout-version="2">
+    <section id="transcription-list" class="doc-tool-layout transcription-list-layout" aria-label="音视频转写任务">
+        <aside class="workspace-panel doc-tool-sidebar transcription-sidebar" aria-label="新建转写任务配置">
+            <div class="transcription-sidebar-head">
+                <div class="transcription-sidebar-title">
+                    <span class="transcription-brand-dot" aria-hidden="true">
+                        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                            <path d="M2 10v4"></path>
+                            <path d="M6 6v12"></path>
+                            <path d="M10 3v18"></path>
+                            <path d="M14 8v8"></path>
+                            <path d="M18 5v14"></path>
+                            <path d="M22 10v4"></path>
+                        </svg>
+                    </span>
+                    <h4>新建转写任务</h4>
+                </div>
+                <p>上传录音或视频，自动分段识别并支持按时间轴回听修订。</p>
+            </div>
+            <form id="transcription-upload" class="doc-tool-form transcription-upload-form" aria-label="创建转写任务">
+                <div class="doc-tool-field doc-tool-field-wide">
+                    <span>音频或视频</span>
+                    <label id="transcription-dropzone" class="transcription-dropzone">
+                        <input id="transcription-file-input" class="transcription-file-input" type="file" name="file" required
+                            accept=".wav,.mp3,.m4a,.aac,.ogg,.flac,.mp4,.mov,.m4v,.webm,.mkv,.avi">
+                        <span class="transcription-dropzone-icon" aria-hidden="true">
+                            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+                                <polyline points="17 8 12 3 7 8"></polyline>
+                                <line x1="12" y1="3" x2="12" y2="15"></line>
+                            </svg>
+                        </span>
+                        <span id="transcription-file-title" class="transcription-dropzone-title">点击选择或拖放音视频文件</span>
+                        <span id="transcription-file-meta" class="transcription-dropzone-meta">支持 MP3、WAV、M4A、MP4、MOV 等格式</span>
+                    </label>
+                </div>
+                <label class="doc-tool-field doc-tool-field-wide">
+                    <span>识别语言</span>
+                    <select name="language" class="form-input" required></select>
+                </label>
+                <label class="doc-tool-field doc-tool-field-wide">
+                    <span>项目词表</span>
+                    <input name="project" class="form-input" type="text" maxlength="60" placeholder="可选，复用同名项目词表">
+                </label>
+                <div class="doc-tool-actions transcription-upload-actions">
+                    <button id="transcription-submit" class="btn-primary" type="submit" disabled>开始转写</button>
+                </div>
+            </form>
+            <p id="transcription-capability" class="transcription-capability-card" role="status">正在检查语音服务…</p>
+            <div class="transcription-dict-entry">
+                <div class="transcription-dict-entry-text">
+                    <strong>纠错词表</strong>
+                    <p>沉淀个人与项目常用词，自动提示后续转写修订。</p>
+                </div>
+                <button class="btn-secondary transcription-dict-entry-btn" type="button" data-transcription-action="dictionary">管理纠错词表</button>
+            </div>
+        </aside>
+
+        <main class="workspace-panel doc-tool-main transcription-main">
+            <div class="workspace-toolbar doc-tool-toolbar transcription-main-toolbar">
+                <div class="transcription-toolbar-heading">
+                    <h4>转写任务列表</h4>
+                    <span id="transcription-list-summary" class="transcription-summary-tag">0 个任务</span>
+                </div>
+                <form id="transcription-job-filter" class="transcription-filter-bar" aria-label="筛选转写任务">
+                    <input class="form-input transcription-search-input" name="search" type="search" aria-label="搜索文件名或项目" placeholder="搜索文件名或项目" maxlength="120">
+                    <select class="form-input transcription-status-select" name="status" aria-label="任务状态">
+                        <option value="">全部状态</option>
+                        <option value="queued">排队中</option>
+                        <option value="processing">处理中</option>
+                        <option value="completed">已完成</option>
+                        <option value="partial">部分完成</option>
+                        <option value="failed">失败</option>
+                        <option value="cancelled">已取消</option>
+                    </select>
+                    <button class="btn-secondary" type="submit">查询</button>
+                    <button class="btn-secondary" type="button" data-transcription-action="refresh">刷新</button>
+                </form>
+            </div>
+            <div class="table-container workspace-table-wrap transcription-table-wrap">
+                <table class="data-table compact-table doc-tool-table transcription-job-table" aria-label="转写任务">
+                    <thead>
+                        <tr>
+                            <th scope="col" class="transcription-col-index text-center">序号</th>
+                            <th scope="col" class="transcription-col-file">文件</th>
+                            <th scope="col" class="transcription-col-status text-center">状态</th>
+                            <th scope="col" class="transcription-col-progress text-center">进度</th>
+                            <th scope="col" class="transcription-col-time">更新时间</th>
+                            <th scope="col" class="transcription-col-actions text-center">操作</th>
+                        </tr>
+                    </thead>
+                    <tbody id="transcription-jobs"></tbody>
+                </table>
+            </div>
+            <div id="transcription-job-pages" class="workspace-pagination transcription-pagination"></div>
+        </main>
+    </section>
+
+    <section id="transcription-detail" class="workspace-panel transcription-subpanel hidden" aria-labelledby="transcription-detail-title">
+        <div class="workspace-section-head transcription-panel-head">
+            <div class="transcription-panel-title-group">
+                <h3 id="transcription-detail-title" tabindex="-1">任务详情</h3>
+                <div id="transcription-job-status" class="transcription-status-pills" role="status"></div>
+            </div>
+            <div class="transcription-panel-head-actions">
+                <button class="btn-secondary" type="button" data-transcription-action="list">返回任务</button>
+            </div>
+        </div>
+        <div id="transcription-playback" class="transcription-playback-bar hidden"></div>
+        <form id="transcription-segment-filter" class="workspace-toolbar transcription-detail-toolbar" aria-label="搜索转写文本">
+            <div class="transcription-filter-group">
+                <input class="form-input transcription-search-input" name="search" type="search" aria-label="搜索原话与修订稿" placeholder="搜索原话与修订稿" maxlength="120">
+                <label class="transcription-checkbox-pill"><input name="review" type="checkbox"><span>只看待复核和失败片段</span></label>
+                <button class="btn-secondary" type="submit">查询</button>
+                <button class="btn-secondary" type="button" data-transcription-action="refresh-detail">刷新</button>
+            </div>
+            <div class="transcription-export-group">
+                <span class="transcription-export-label">导出</span>
+                <button class="btn-secondary" type="button" data-transcription-action="export" data-value="txt">下载 TXT</button>
+                <button class="btn-secondary" type="button" data-transcription-action="export" data-value="srt">下载 SRT</button>
+                <button class="btn-secondary" type="button" data-transcription-action="export" data-value="vtt">下载 VTT</button>
+            </div>
+        </form>
+        <form id="transcription-edit" class="transcription-edit-card hidden" aria-label="修订片段">
+            <div class="workspace-section-head transcription-edit-head">
+                <h4 id="transcription-edit-title">修订片段</h4>
+                <button class="btn-secondary" type="button" data-transcription-action="close-edit">关闭修订</button>
+            </div>
+            <p id="transcription-original" class="transcription-original-box"></p>
+            <div id="transcription-suggestions" class="transcription-suggestions"></div>
+            <label class="doc-tool-field transcription-edit-textarea-field">
+                <span>修订文字</span>
+                <textarea name="text" class="form-input transcription-edit-textarea" rows="3" maxlength="4000"></textarea>
+            </label>
+            <div class="workspace-toolbar transcription-edit-footer">
+                <label class="doc-tool-field">
+                    <span>纠错用途</span>
+                    <select name="scope" class="form-input">
+                        <option value="">仅修改本次</option>
+                        <option value="personal">记住到个人词表</option>
+                        <option value="project">记住到当前项目</option>
+                        <option value="shared">提交当前项目共享审核</option>
+                    </select>
+                </label>
+                <label class="doc-tool-field hidden" data-transcription-term-field>
+                    <span>原错误词</span>
+                    <input name="wrong" class="form-input" maxlength="40">
+                </label>
+                <label class="doc-tool-field hidden" data-transcription-term-field>
+                    <span>正确词</span>
+                    <input name="correct" class="form-input" maxlength="40">
+                </label>
+                <div class="transcription-edit-buttons">
+                    <button class="btn-primary" type="submit">保存修订</button>
+                    <button class="btn-secondary" type="button" data-transcription-action="history">查看历史修订</button>
+                </div>
+            </div>
+            <div id="transcription-revisions" class="transcription-revisions"></div>
+        </form>
+        <div class="table-container workspace-table-wrap transcription-table-wrap">
+            <table class="data-table compact-table doc-tool-table transcription-segment-table" aria-label="转写片段">
+                <thead>
+                    <tr>
+                        <th scope="col" class="transcription-col-seg-time text-center">时间</th>
+                        <th scope="col" class="transcription-col-seg-text">文字</th>
+                        <th scope="col" class="transcription-col-seg-review text-center">复核</th>
+                        <th scope="col" class="transcription-col-seg-actions text-center">操作</th>
+                    </tr>
+                </thead>
+                <tbody id="transcription-segments"></tbody>
+            </table>
+        </div>
+        <div id="transcription-segment-pages" class="workspace-pagination transcription-pagination"></div>
+    </section>
+
+    <section id="transcription-dictionary" class="workspace-panel transcription-subpanel hidden" aria-labelledby="transcription-dictionary-title">
+        <div class="workspace-section-head transcription-panel-head">
+            <div class="transcription-panel-title-group">
+                <h3 id="transcription-dictionary-title" tabindex="-1">纠错词表</h3>
+                <p class="transcription-status-line">词条用于后续同语言任务。项目词表在填写相同项目名称时生效。</p>
+            </div>
+            <div class="transcription-panel-head-actions">
+                <button class="btn-secondary" type="button" data-transcription-action="list">返回任务</button>
+            </div>
+        </div>
+        <div class="workspace-toolbar transcription-dict-tabs">
+            <div class="transcription-dict-tab-group">
+                <button class="btn-secondary transcription-tab-btn" type="button" data-transcription-action="dictionary" aria-pressed="false">我的词条</button>
+                <button id="transcription-pending-button" class="btn-secondary transcription-tab-btn hidden" type="button" data-transcription-action="pending" aria-pressed="false">待审核共享词条</button>
+                <button id="transcription-shared-button" class="btn-secondary transcription-tab-btn hidden" type="button" data-transcription-action="shared-list" aria-pressed="false">已共享词条</button>
+            </div>
+            <span id="transcription-dict-summary" class="transcription-summary-tag">0 条词条</span>
+        </div>
+        <div class="table-container workspace-table-wrap transcription-table-wrap">
+            <table class="data-table compact-table doc-tool-table transcription-dict-table" aria-label="纠错词条">
+                <thead>
+                    <tr>
+                        <th scope="col" class="transcription-col-index text-center">序号</th>
+                        <th scope="col" class="transcription-col-term">原错误词</th>
+                        <th scope="col" class="transcription-col-term">正确词</th>
+                        <th scope="col" class="transcription-col-scope">适用范围</th>
+                        <th scope="col" class="transcription-col-status text-center">状态</th>
+                        <th scope="col" class="transcription-col-actions text-center">操作</th>
+                    </tr>
+                </thead>
+                <tbody id="transcription-terms"></tbody>
+            </table>
+        </div>
+    </section>
+</div>

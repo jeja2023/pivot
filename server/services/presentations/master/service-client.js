@@ -48,8 +48,12 @@ async function request(settings, route, { method = 'GET', body, signal, timeout 
             responseType: 'stream', maxContentLength: maximum, maxBodyLength: MAX_INPUT_FILE_BYTES, validateStatus: () => true,
             assertUrl: candidate => { if (candidate !== target) throw error('PPT服务目标发生变化。'); }, createAgents: () => agents });
         if (response.status < 200 || response.status >= 300) {
-            const parsed = JSON.parse((await bytes(response, 16384)).toString('utf8'));
-            throw error(parsed.error?.message || 'PPT制作服务未完成请求，请重试。', parsed.error?.code || 'PPT_SERVICE_UNAVAILABLE', response.status);
+            const detail = await bytes(response, 16384).catch(() => null);
+            let parsed;
+            try { parsed = JSON.parse(detail?.toString('utf8') || 'null'); } catch { parsed = null; }
+            signal?.throwIfAborted();
+            throw error(parsed?.error?.message || `PPT 制作服务未完成请求（HTTP ${response.status}），请重试。`,
+                parsed?.error?.code || 'PPT_SERVICE_UNAVAILABLE', response.status);
         }
         const buffer = await bytes(response, maximum);
         if (!binary) return JSON.parse(buffer.toString('utf8'));
@@ -89,9 +93,15 @@ function jobKey(user, id, token) {
 function sessionKey(settings, key) {
     return crypto.createHash('sha256').update(JSON.stringify([settings.endpoint, settings.token, key])).digest('hex');
 }
-async function verifyExistingWorkspace(settings, user, id, health) {
+async function verifyExistingWorkspace(settings, user, id, health, checkRetention) {
     const key = jobKey(user, id, settings.workspaceKey), cacheKey = sessionKey(settings, key);
-    if (sessions.get(cacheKey)?.runtimeId === health.runtimeId) return;
+    if (!checkRetention && sessions.get(cacheKey)?.runtimeId === health.runtimeId) return;
+    if (health.capabilities.includes('workspace-status')) {
+        const status = await request(settings, '/v1/jobs/' + key, { timeout: 5000 });
+        if (status.runtimeId !== health.runtimeId) throw error('无法确认原制作任务的运行身份。', 'PPT_SERVICE_RUNTIME_CHANGED', 409);
+        rememberSession(cacheKey, health);
+        return;
+    }
     // 使用当前访问密钥查询已存在的原工作区，禁止把空目录当成已保存的检查点。
     const receipt = await request(settings, '/v1/jobs/' + key + '/operations/' + crypto.randomBytes(16).toString('hex'),
         { method: 'POST', body: { runtimeId: health.runtimeId, operation: { action: 'health' } }, timeout: 5000 });
@@ -128,19 +138,19 @@ async function execute(user, id, operation, { signal, env = process.env } = {}) 
         return output;
     } finally { signal?.removeEventListener('abort', cancel); }
 }
-async function inputFile(user, id, name, buffer, env = process.env) {
+async function inputFile(user, id, name, buffer, env = process.env, signal) {
     if (!/^[A-Za-z0-9][A-Za-z0-9_.-]{0,120}$/.test(name) || !Buffer.isBuffer(buffer)) throw error('PPT输入文件名无效。', 'PPT_SERVICE_INPUT_INVALID', 400);
     checkInputSize(name, buffer.length);
     const { settings, key } = await session(user, id, env);
-    const result = await request(settings, '/v1/jobs/' + key + '/inputs/' + name, { method: 'PUT', body: buffer });
+    const result = await request(settings, '/v1/jobs/' + key + '/inputs/' + name, { method: 'PUT', body: buffer, signal });
     if (result.sha256 !== crypto.createHash('sha256').update(buffer).digest('hex')) throw error('PPT输入文件校验失败。', 'PPT_SERVICE_INPUT_CHANGED', 502);
     return result.path;
 }
-async function file(user, id, kind, name, maximum, env = process.env) {
+async function file(user, id, kind, name, maximum, env = process.env, signal) {
     if (!['inputs', 'outputs'].includes(kind) || !/^[A-Za-z0-9][A-Za-z0-9_.-]{0,120}$/.test(name)) throw error('PPT文件请求范围无效。', 'PPT_SERVICE_FILE_INVALID', 400);
     const { settings, key } = kind === 'outputs' && /^review-[a-f0-9]{64}-(?:[1-9]|[1-9]\d|100)\.png$/.test(name)
         ? await reviewSession(user, id, env) : await session(user, id, env);
-    return request(settings, '/v1/jobs/' + key + '/' + kind + '/' + name, { binary: true, maximum });
+    return request(settings, '/v1/jobs/' + key + '/' + kind + '/' + name, { binary: true, maximum, signal });
 }
 async function reviewSession(user, id, env) {
     const { settings } = await connection(env);
@@ -162,8 +172,8 @@ async function identity(env = process.env, checkpoint) {
     const { settings } = await connection(env); if (!settings) return '';
     const health = await info({ env });
     const current = identityFor(settings.endpoint, settings.workspaceKey, health.runtimeId);
-    if (checkpoint?.identity === current && settings.workspaceKey !== settings.token) {
-        await verifyExistingWorkspace(settings, checkpoint.user, checkpoint.id, health);
+    if (checkpoint?.identity === current && (checkpoint.verifyWorkspace || settings.workspaceKey !== settings.token)) {
+        await verifyExistingWorkspace(settings, checkpoint.user, checkpoint.id, health, checkpoint.verifyWorkspace);
     }
     return current;
 }

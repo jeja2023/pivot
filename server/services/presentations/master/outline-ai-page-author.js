@@ -185,7 +185,7 @@ async function invokeModel({ user, state, messages, maxTokens, temperature, hook
         } catch (firstErr) {
             const status = Number(firstErr?.response?.status || firstErr?.statusCode || firstErr?.status);
             if (preferJsonFormat && (status === 400 || status === 422 || status === 500) && !hooks.signal?.aborted) {
-                if (modelCache) modelCache.disableJsonResponseFormat = true;
+                if (modelCache && status !== 500) modelCache.disableJsonResponseFormat = true;
                 output = await callFn(model, messages, buildOptions(false));
             } else {
                 throw firstErr;

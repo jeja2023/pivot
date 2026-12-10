@@ -89,3 +89,43 @@ test('健康检查报告实际加载状态，未配置与禁用不会冒充服�
     env.PIVOT_SERVER_VOICE_ENABLED = 'false'; assert.equal((await service.capabilities()).available, false);
     env.PIVOT_SERVER_VOICE_ENABLED = 'true'; env.PIVOT_VOICE_ENDPOINT = ''; assert.equal((await service.capabilities()).available, false);
 });
+
+test('文件专用语音网关支持自动语言，并隔离公网策略、聊天流式配置和熔断', async () => {
+    const env = {
+        PIVOT_VOICE_PROVIDER: 'gateway', PIVOT_VOICE_ENDPOINT: 'http://live/transcribe',
+        PIVOT_VOICE_STREAM_ENDPOINT: 'ws://live/stream', PIVOT_VOICE_ALLOW_EXTERNAL: 'true',
+        PIVOT_VOICE_HOTWORDS: '智枢', PIVOT_TRANSCRIPTION_GATEWAY_ENDPOINT: 'http://files/transcribe',
+        PIVOT_TRANSCRIPTION_GATEWAY_API_KEY: 'a'.repeat(24)
+    };
+    const seen = [];
+    let unavailable = false;
+    const { configuredFileSpeechProvider } = require('../server/services/speech-recognition/config');
+    const service = createSpeechService({ read: read(env), fileConfig: config => configuredFileSpeechProvider(config, read(env)),
+        checkEndpoint: async (endpoint, allowExternal) => {
+            if (endpoint.includes('//files/')) assert.equal(allowExternal, false);
+            return { internal: true };
+        },
+        probe: async config => config.endpoint.includes('//files/')
+            ? { streaming: false, fileLanguages: ['auto', 'yue-HK'] } : { streaming: true },
+        transcribeProvider: async ({ config, language }) => {
+            seen.push({ endpoint: config.endpoint, language, words: config.hotwords });
+            if (unavailable && config.endpoint.includes('//files/')) {
+                throw Object.assign(new Error('内网文件引擎未应答。'), { code: 'VOICE_PROVIDER_UNAVAILABLE' });
+            }
+            return { text: '有效测试。' };
+        }
+    });
+    assert.equal((await service.capabilities()).streaming, true);
+    assert.deepEqual((await service.capabilities({ forFile: true })).languages, ['zh-CN', 'auto', 'yue-HK']);
+    const input = { ...audio(), language: 'auto' };
+    await assert.rejects(service.transcribe({ id: 1 }, input), { code: 'VOICE_LANGUAGE_INVALID' });
+    await service.transcribe({ id: 1 }, input, { fileHotwords: ['龙泉驿区'] });
+    assert.deepEqual(seen.at(-1), { endpoint: 'http://files/transcribe', language: 'auto', words: ['龙泉驿区', '智枢'] });
+    unavailable = true;
+    for (let attempt = 0; attempt < 3; attempt++) {
+        await assert.rejects(service.transcribe({ id: 1 }, input, { fileHotwords: [] }), { code: 'VOICE_PROVIDER_UNAVAILABLE' });
+    }
+    assert.equal((await service.capabilities({ forFile: true })).available, false);
+    assert.equal((await service.transcribe({ id: 1 }, audio())).text, '有效测试。');
+    assert.equal(seen.at(-1).endpoint, 'http://live/transcribe');
+});

@@ -79,7 +79,7 @@ function materialNotice(coverage) {
         : `已将 ${direct} 份材料全文传入生成请求。`];
 }
 
-async function prepareGenerationMaterials(materials, model, build, maxTokens, call, topic) {
+async function prepareGenerationMaterials(materials, model, build, maxTokens, call, topic, checkpoint = {}) {
     const budget = getModelContextBudget(model, { maxOutputTokens: maxTokens });
     const ceiling = Math.min(80000, budget.inputBudget - 1024);
     const fits = entries => estimateMessagesTokens(build(entries)) <= ceiling;
@@ -92,6 +92,7 @@ async function prepareGenerationMaterials(materials, model, build, maxTokens, ca
     if (chunkSize < 1000) throw presentationError('当前模型窗口不足以分段读取材料，请切换模型。', 422, 'PRESENTATION_GENERATION_CONTEXT_LIMIT');
     const segmentCount = materials.reduce((total, material) => total + Math.ceil(material.text.length / chunkSize), 0);
     if (segmentCount > 24) throw presentationError('材料超过单次标准制作的分段容量，请拆分材料或使用完整制作。', 422, 'PRESENTATION_MATERIAL_BATCH_LIMIT');
+    let processed = 0;
     for (const [index, material] of materials.entries()) {
         const records = [];
         let chunks = 0;
@@ -99,7 +100,12 @@ async function prepareGenerationMaterials(materials, model, build, maxTokens, ca
             let end = Math.min(start + chunkSize, material.text.length);
             if (end < material.text.length && /[\uD800-\uDBFF]/.test(material.text[end - 1])) end--;
             const page = material.text.slice(start, end);
-            for (const excerpt of await extractSegment(page, { topic, sourceId: material.id, start, end }, call)) {
+            const key = [index, start, end].join(':');
+            const cached = checkpoint.segments?.[key];
+            const excerpts = cached ?? await extractSegment(page, { topic, sourceId: material.id, start, end }, call);
+            processed++;
+            if (cached === undefined) await checkpoint.saveSegment?.(key, excerpts, processed, segmentCount);
+            for (const excerpt of excerpts) {
                 const offset = start + excerpt.index;
                 records.push(`[原文字符 ${offset}–${offset + excerpt.text.length}] ${excerpt.text}`);
             }

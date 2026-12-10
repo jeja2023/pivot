@@ -46,7 +46,7 @@ function presentationToolDefinitions() {
                 slides: { type: 'array', minItems: 1, maxItems: 60, items: schema({ title: { type: 'string', maxLength: 90 },
                     sourceRefs: semanticContract.sourceRefs, intent: semanticContract.intent, claims: semanticContract.claims, diagram: semanticContract.diagram,
                     layout: { type: 'string', enum: ['cover', 'content', 'title-content', 'two-column', 'section', 'summary', 'table', 'chart', 'agenda', 'executive-summary', 'comparison', 'three-card', 'key-metrics', 'timeline', 'process', 'roadmap', 'risk-actions', 'image-focus', 'quote'] }, points, left: points, right: points,
-                    metrics: { type: 'array', minItems: 1, maxItems: 4, items: schema({ value: { type: 'string', maxLength: 48 }, label: { type: 'string', maxLength: 160 } }, ['value', 'label']) },
+                    metrics: { type: 'array', minItems: 1, maxItems: 3, items: schema({ value: { type: 'string', maxLength: 48 }, label: { type: 'string', maxLength: 160 } }, ['value', 'label']) },
                     image: schema({ assetRef: { type: 'string', pattern: '^artifact-cas://' }, caption: { type: 'string', maxLength: 500 } }, ['assetRef']),
                     speakerNotes: { type: 'string', maxLength: 4000 }, table: schema({ columns: { type: 'array', items: { type: 'string' }, minItems: 1, maxItems: 6 }, rows: { type: 'array', maxItems: 8, items: { type: 'array', items: { anyOf: [{ type: 'string' }, { type: 'number' }] } } } }, ['columns', 'rows']),
                     chart: schema({ type: { type: 'string', enum: ['bar', 'column', 'line', 'area', 'pie'] }, columns: { type: 'array', items: { type: 'string' } }, rows: { type: 'array', items: { type: 'array' } } }, ['type', 'columns', 'rows']) }, ['title']) }
@@ -111,14 +111,18 @@ async function executePresentationTool(name, input, user, context = {}) {
             presentation = await service.createPresentation(user, { id, title: input.title, templateId: template.id, templateVersion: template.version,
                 content, tags: ['聊天生成'] });
         }
-    } else presentation = await service.getPresentation(user, input.presentationId);
+    } else {
+        const row = await service.getPresentationRow(user, input.presentationId);
+        if (row) service.assertPresentationOwnerOrAdmin(user, row);
+        presentation = row && await service.getPresentation(user, input.presentationId);
+    }
     if (!presentation) throw new Error('演示文稿不存在或无权导出，请先生成源稿。');
     const assets = await service.resolvePresentationAssets(user, presentation.content, { presentationId: presentation.id });
-    const validation = await require('./presentations/presentation-render-quality').runRenderedPresentationQuality(presentation.content, { assetResolver: async ref => assets.get(ref) || null });
+    const validation = await require('./presentations/presentation-render-quality').runRenderedPresentationQuality(presentation.content, { signal: context.signal, assetResolver: async ref => assets.get(ref) || null });
     if (validation.status === 'blocked') return { status: 'needs_revision', presentationId: presentation.id, slideCount: presentation.content.slides.length,
         validation, text: 'PPT 源稿已保留，但版式检查未通过，尚未生成文件。请按具体问题修改页面内容后重试，或到 PPT 制作应用编辑。' };
     const format = ['presentation.create', 'presentation.from_analysis'].includes(name) ? 'pptx' : input.format || 'pptx';
-    const result = await service.createPresentationExport(user, presentation.id, format, { slideIndex: input.slideIndex || 0, showSourceRefs: false },
+    const result = await service.createPresentationExport(user, presentation.id, format, { baseVersion: presentation.version, baseDigest: presentation.contentDigest, slideIndex: input.slideIndex || 0, showSourceRefs: false },
         { runId, signal: context.signal, toolCallId: context.stepId || context.toolCallId });
     const rendition = result.rendition;
     return { status: 'completed', presentationId: presentation.id, artifactId: rendition.artifact_id, renditionId: rendition.id,

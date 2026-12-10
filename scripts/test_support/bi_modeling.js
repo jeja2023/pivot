@@ -25,12 +25,12 @@ async function cleanupConfirmed(sql, params) {
     }
 }
 
-async function createFixture() {
+async function createFixture(rows = [{ 订单: 'a', 明细: '1', 金额: '100.25', 地区: '北' }, { 订单: 'a', 明细: '2', 金额: '99.75', 地区: '北' }, { 订单: 'b', 明细: '1', 金额: '50.00', 地区: '南' }]) {
     assert.match(process.env.PG_TEST_SCHEMA || '', /^pivot_test_/);
     const suffix = crypto.randomBytes(6).toString('hex');
     const user = await queryOne("INSERT INTO users(username,password_hash,unit) VALUES (?,'hash','QA') RETURNING id,username,status,unit", [`bi_pipeline_${suffix}`]);
     try {
-        const fact = await require('../../server/services/data-analysis/datasets').createDatasetFromRows({ user, name: '订单', rows: [{ 订单: 'a', 明细: '1', 金额: '100.25', 地区: '北' }, { 订单: 'a', 明细: '2', 金额: '99.75', 地区: '北' }, { 订单: 'b', 明细: '1', 金额: '50.00', 地区: '南' }] });
+        const fact = await require('../../server/services/data-analysis/datasets').createDatasetFromRows({ user, name: '订单', rows });
         const created = await semanticModels.saveDataModel({ user, body: { modelKind: 'production', name: '订单分析', factDatasetId: fact.id, businessOwner: '订单业务负责人', maintenanceContact: '订单维护联系人' } });
         const saved = await models.saveProductionDraft({ user, modelId: created.id, body: { expectedVersion: 1, definition: { ...created.definition, grainDescription: '一条订单商品明细', nodes: [{ ...created.definition.nodes[0], grainKeys: ['c_1', 'c_2'] }],
             dimensions: [{ id: 'region', name: '地区', nodeId: 'fact', fieldKey: 'c_4' }], metrics: [{ id: 'amount', name: '实付金额', description: '订单明细实付', type: 'sum', field: { nodeId: 'fact', fieldKey: 'c_3' }, currency: 'CNY' },
@@ -39,8 +39,8 @@ async function createFixture() {
     } catch (error) { await cleanupUser(user); throw error; }
 }
 
-async function fixture(run) {
-    const created = await createFixture();
+async function fixture(run, rows) {
+    const created = await createFixture(rows);
     let failure;
     try { return await run(created); }
     catch (error) { failure = error; throw error; }

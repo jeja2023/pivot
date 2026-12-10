@@ -187,6 +187,7 @@ function buildPlannerMessages(goal, toolList, observations, runMode = 'standard'
         ...longTermMemoryContextMessages(contextConfig),
         ...chatAgentContextMessages(contextConfig),
         ...require('../agent-goal-context').goalContextMessages(contextConfig.goalContext),
+        ...[contextConfig.skillInputMessage].filter(Boolean),
         ...observationMessages(observations),
         {
             role: 'user',

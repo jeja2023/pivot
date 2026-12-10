@@ -147,7 +147,7 @@ async function assembleChatContext({
     let historyKnowledgeEvidence = null;
     let historyMetrics = {};
     const historyStartedAt = Date.now();
-    let history = await getContext(sessionId, userId, modelCfg, { user: req.user, signal, maxMessageId, session,
+    let history = await getContext(sessionId, userId, modelCfg, { user: req.user, signal, maxMessageId, session, restoreArchivedHistory: state.regenerate,
         onCompacted() { contextCompacted = true; },
         onHistoryWindow({ priorSourceLength: sourceLength, knowledgeEvidence, ...metrics }) {
             priorSourceLength = sourceLength;

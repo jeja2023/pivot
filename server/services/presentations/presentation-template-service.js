@@ -1,11 +1,12 @@
 'use strict';
 
+const { transaction } = require('../../db/client');
 const reflowModule = require('./presentation-template-reflow');
 
 /** 模板定义、版本快照、审核、导入任务与源文件审计。 */
 function createPresentationTemplateService(deps) {
     const {
-        crypto, path, Worker, query, queryOne, execute, getBeijingTimestamp,
+        crypto, path, Worker, query, queryOne, getBeijingTimestamp,
         assertTenantContext, buildCasRef, incrementRefCount, parseCasRef, putBuffer, readBuffer,
         isAdmin, getBuiltInTemplate, listBuiltInTemplates,
         defaultPresentation, normalizePresentation, publicError, normalizeClientId,
@@ -14,7 +15,8 @@ function createPresentationTemplateService(deps) {
     } = deps;
     const MAX_TEMPLATE_NAME_LENGTH = 120;
     const MAX_TEMPLATE_PACKAGE_BYTES = 2 * 1024 * 1024;
-    const PPTX_TEMPLATE_PARSE_TIMEOUT_MS = 30_000;
+    const parsePptxTemplateInWorker = (buffer, options) => require('./presentation-template-worker-client')
+        .parsePptxTemplateInWorker(buffer, options, { publicError, Worker, path });
 function toPublicTemplate(row, { includeDefinition = false } = {}) {
     if (!row) return null;
     const definition = parseJson(row.definition_json, {});
@@ -376,17 +378,22 @@ function normalizeTemplateDefinition(body = {}) {
     return { schemaVersion: masters.length || template.schemaVersion === '2.0' ? '2.0' : '1.0', theme: withTheme.theme, masters, layouts, assetRefs: collectTemplateAssetRefs({ masters, layouts, brandControls, theme: withTheme.theme }), brandControls, ...(importMetadata ? { importMetadata } : {}) };
 }
 
-async function writeTemplateVersion(templateRow, definition, snapshotDigest, user) {
+async function writeTemplateVersion(executor, templateRow, definition, snapshotDigest, user) {
     const report = Array.isArray(definition?.importMetadata?.report) ? definition.importMetadata.report : [];
     const sourceFormat = String(definition?.importMetadata?.sourceFormat || 'pivot').slice(0, 24) || 'pivot';
     const sourceObjectId = parseCasRef(definition?.importMetadata?.sourceRef || '');
     const importOptions = { importMode: definition?.importMetadata?.importMode || 'editable', importedAt: definition?.importMetadata?.importedAt || '' };
-    await execute(`
+    if (sourceObjectId && !await executor.queryOne("SELECT id FROM agent_artifact_objects WHERE id=? AND tenant_id=? AND kind='presentation_tpl_source' AND storage_key<>''",
+        [sourceObjectId, templateRow.tenant_id])) {
+        throw publicError('模板源文件不在当前组织或已不可用。', 403, 'PRESENTATION_TEMPLATE_SOURCE_INVALID');
+    }
+    await executor.execute(`
         INSERT INTO presentation_template_versions
             (template_id, version, definition_json, snapshot_digest, source_format, source_object_id, import_options_json, import_report_json, created_by, created_at)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())
         ON CONFLICT (template_id, version) DO NOTHING
     `, [templateRow.id, Number(templateRow.version), serializeJson(definition), snapshotDigest, sourceFormat, sourceObjectId, serializeJson(importOptions), serializeJson(report), user.id]);
+    if (sourceObjectId) await incrementRefCount(sourceObjectId, 1, { executor });
 }
 
 async function createPresentationTemplate(user, body = {}) {
@@ -403,13 +410,17 @@ async function createPresentationTemplate(user, body = {}) {
     const status = body.status === 'pending_review' || body.publish === true ? 'pending_review' : 'draft';
     const tags = Array.isArray(body.tags) ? body.tags.slice(0, 12).map(tag => String(tag).trim().slice(0, 32)).filter(Boolean) : [];
     const snapshotDigest = crypto.createHash('sha256').update(JSON.stringify({ name, definition, scope, version: 1 })).digest('hex');
-    const row = await queryOne(`
+    const row = await transaction(async executor => {
+        const saved = await executor.queryOne(`
         INSERT INTO presentation_templates
             (tenant_id, owner_user_id, client_id, name, description, owner_type, status, scope, department_name, aspect_ratio, tags_json, definition_json, snapshot_digest, version, created_at, updated_at)
         VALUES (?, ?, ?, ?, ?, 'user', ?, ?, ?, ?, ?, ?, ?, 1, NOW(), NOW())
         RETURNING *
     `, [tenant.tenantId, user.id, clientId, name, description, status, scope, departmentName, body.aspectRatio === '4:3' ? '4:3' : '16:9', serializeJson(tags), serializeJson(definition), snapshotDigest]);
-    await writeTemplateVersion(row, definition, snapshotDigest, user);
+        if (!saved) throw publicError('模板已被更新，请重新打开后再操作。', 409, 'PRESENTATION_TEMPLATE_VERSION_CHANGED');
+        await writeTemplateVersion(executor, saved, definition, snapshotDigest, user);
+        return saved;
+    });
     return toPublicTemplate(row, { includeDefinition: true });
 }
 
@@ -418,6 +429,7 @@ async function updatePresentationTemplate(user, templateId, body = {}) {
     const tenant = await assertTenantContext(user);
     const existing = await queryOne('SELECT * FROM presentation_templates WHERE client_id = ? AND tenant_id = ? AND deleted_at IS NULL', [normalizeClientId(templateId), tenant.tenantId]);
     if (!existing) throw publicError('模板不存在或无权访问。', 404, 'PRESENTATION_TEMPLATE_NOT_FOUND');
+    if (body.expectedVersion !== undefined && Number(existing.version) !== Number(body.expectedVersion)) throw publicError('模板已被更新，请重新打开后再操作。', 409, 'PRESENTATION_TEMPLATE_VERSION_CHANGED');
     const name = body.name === undefined ? existing.name : normalizeTitle(body.name).slice(0, MAX_TEMPLATE_NAME_LENGTH);
     const description = body.description === undefined ? existing.description : String(body.description || '').trim().slice(0, 500);
     const definition = body.definition || body.theme || body.layouts ? normalizeTemplateDefinition({ ...body, aspectRatio: body.aspectRatio || existing.aspect_ratio }) : parseJson(existing.definition_json, {});
@@ -430,13 +442,17 @@ async function updatePresentationTemplate(user, templateId, body = {}) {
     const status = body.status === undefined ? (existing.status === 'published' && (body.definition || body.theme || body.layouts) ? 'draft' : existing.status) : (['draft', 'pending_review', 'unpublished'].includes(String(body.status)) ? String(body.status) : existing.status);
     const tags = body.tags === undefined ? parseJson(existing.tags_json, []) : (Array.isArray(body.tags) ? body.tags.slice(0, 12).map(tag => String(tag).trim().slice(0, 32)).filter(Boolean) : []);
     const snapshotDigest = crypto.createHash('sha256').update(JSON.stringify({ name, description, definition, scope, version })).digest('hex');
-    const row = await queryOne(`
+    const row = await transaction(async executor => {
+        const saved = await executor.queryOne(`
         UPDATE presentation_templates
         SET name = ?, description = ?, status = ?, scope = ?, department_name = ?, tags_json = ?, definition_json = ?, snapshot_digest = ?, version = ?, submitted_at = CASE WHEN ? = 'pending_review' THEN NOW() ELSE submitted_at END, updated_at = NOW()
-        WHERE id = ?
+        WHERE id = ? AND version = ?
         RETURNING *
-    `, [name, description, status, scope, departmentName, serializeJson(tags), serializeJson(definition), snapshotDigest, version, status, existing.id]);
-    await writeTemplateVersion(row, definition, snapshotDigest, user);
+    `, [name, description, status, scope, departmentName, serializeJson(tags), serializeJson(definition), snapshotDigest, version, status, existing.id, Number(existing.version)]);
+        if (!saved) throw publicError('模板已被更新，请重新打开后再操作。', 409, 'PRESENTATION_TEMPLATE_VERSION_CHANGED');
+        await writeTemplateVersion(executor, saved, definition, snapshotDigest, user);
+        return saved;
+    });
     return toPublicTemplate(row, { includeDefinition: true });
 }
 
@@ -490,45 +506,11 @@ async function importPresentationTemplate(user, buffer, options = {}) {
     let parsed;
     try { parsed = JSON.parse(buffer.toString('utf8')); } catch (_) { throw publicError('模板包不是有效 JSON。', 400, 'PRESENTATION_TEMPLATE_PACKAGE_INVALID'); }
     const normalized = normalizeTemplatePackage(parsed);
-    let source;
-    const sourceWasCreatedHere = !options.sourceRef;
-    let sourceRetainedForTemplate = false;
-    try {
-        source = options.sourceRef ? { ref: String(options.sourceRef), objectId: parseCasRef(options.sourceRef) } : await persistTemplateSourcePackage(user, buffer, options);
-        if (!source.objectId) throw publicError('模板源文件引用无效。', 400, 'PRESENTATION_TEMPLATE_SOURCE_INVALID');
-        if (!sourceWasCreatedHere) { await incrementRefCount(source.objectId, 1); sourceRetainedForTemplate = true; }
-        const definition = { ...normalized.definition, importMetadata: { ...(normalized.definition.importMetadata || {}), sourceFormat: 'pivot', importMode: 'editable', importedAt: new Date().toISOString(), sourceRef: source.ref, report: [] } };
-        return await createPresentationTemplate(user, { ...normalized, definition, scope: options.scope || 'organization', publish: options.publish !== false });
-    } catch (error) {
-        if (sourceWasCreatedHere && source?.objectId) await incrementRefCount(source.objectId, -1).catch(() => {});
-        if (sourceRetainedForTemplate && source?.objectId) await incrementRefCount(source.objectId, -1).catch(() => {});
-        throw error;
-    }
-}
-
-async function parsePptxTemplateInWorker(buffer, options = {}) {
-    if (!Buffer.isBuffer(buffer)) throw publicError('PPTX 模板内容无效。', 400, 'PRESENTATION_PPTX_TEMPLATE_INVALID');
-    const worker = new Worker(path.join(__dirname, 'presentation-pptx-template-worker.js'), {
-        resourceLimits: { maxOldGenerationSizeMb: 96, maxYoungGenerationSizeMb: 24, stackSizeMb: 4 }
-    });
-    return await new Promise((resolve, reject) => {
-        let settled = false;
-        const finish = (callback, value) => {
-            if (settled) return;
-            settled = true; clearTimeout(timeout);
-            worker.terminate().catch(() => {});
-            callback(value);
-        };
-        const timeout = setTimeout(() => finish(reject, publicError('PPTX 模板解析超时。', 408, 'PRESENTATION_PPTX_TEMPLATE_TIMEOUT')), PPTX_TEMPLATE_PARSE_TIMEOUT_MS);
-        worker.once('error', error => finish(reject, publicError('PPTX 模板解析工作进程失败：' + String(error?.message || ''), 422, 'PRESENTATION_PPTX_TEMPLATE_WORKER_FAILED')));
-        worker.once('message', message => {
-            if (!message?.ok) return finish(reject, publicError(message?.error?.message || 'PPTX 模板解析失败。', Number(message?.error?.status || 400), message?.error?.code || 'PRESENTATION_PPTX_TEMPLATE_INVALID'));
-            const parsed = message.parsed || {};
-            parsed.assets = (parsed.assets || []).map(asset => ({ ...asset, buffer: Buffer.from(asset.buffer || []) }));
-            finish(resolve, parsed);
-        });
-        worker.postMessage({ buffer, options: { filename: options.filename, name: options.name, importMode: options.importMode || options.import_mode } });
-    });
+    const source = options.sourceRef ? { ref: options.sourceRef, objectId: parseCasRef(options.sourceRef) } : await persistTemplateSourcePackage(user, buffer, options);
+    if (!source.objectId) throw publicError('模板源文件引用无效。', 400, 'PRESENTATION_TEMPLATE_SOURCE_INVALID');
+    const definition = { ...normalized.definition, importMetadata: { ...(normalized.definition.importMetadata || {}), sourceFormat: 'pivot', importMode: 'editable', importedAt: new Date().toISOString(), sourceRef: source.ref, report: [] } };
+    return createPresentationTemplate(user, { ...normalized, definition, scope: options.scope || 'organization',
+        departmentName: options.departmentName ?? options.department_name, publish: options.publish !== false });
 }
 
 async function previewPresentationTemplateFile(user, buffer, options = {}) {
@@ -588,19 +570,10 @@ async function reparsePresentationTemplateSource(user, templateId, options = {})
     const loaded = await readBuffer({ objectId: existing.source_object_id, tenantId: tenant.tenantId, tenantScoped: true });
     const importOptions = parseJson(existing.import_options_json, {});
     const parsed = await parsePptxTemplateInWorker(loaded.buffer, { filename: existing.name + '.pptx', name: existing.name, importMode: options.importMode || options.import_mode || importOptions.importMode });
-    let persisted; let sourceRetained = false;
-    try {
-        persisted = await persistImportedTemplateAssets(user, parsed, { scope: existing.scope, departmentName: existing.department_name });
-        await incrementRefCount(existing.source_object_id, 1);
-        sourceRetained = true;
-        const definition = { ...persisted.definition, importMetadata: { ...(persisted.definition.importMetadata || {}), sourceRef: buildCasRef(existing.source_object_id) } };
-        const template = await updatePresentationTemplate(user, templateId, { definition, aspectRatio: parsed.aspectRatio, status: 'pending_review' });
-        return { ...template, importWarnings: parsed.warnings, importReport: parsed.report, sourceFormat: 'pptx' };
-    } catch (error) {
-        if (sourceRetained) await incrementRefCount(existing.source_object_id, -1).catch(() => {});
-        await Promise.all((persisted?.objectIds || []).map(objectId => incrementRefCount(objectId, -1).catch(() => {})));
-        throw error;
-    }
+    const definition = await persistImportedTemplateAssets(user, parsed, { scope: existing.scope, departmentName: existing.department_name });
+    definition.importMetadata = { ...definition.importMetadata, sourceRef: buildCasRef(existing.source_object_id) };
+    const template = await updatePresentationTemplate(user, templateId, { definition, aspectRatio: parsed.aspectRatio, status: 'pending_review', expectedVersion: existing.version });
+    return { ...template, importWarnings: parsed.warnings, importReport: parsed.report, sourceFormat: 'pptx' };
 }
 
 function replaceImportedAssetKeys(definition, assetRefs) {
@@ -626,29 +599,19 @@ function replaceImportedAssetKeys(definition, assetRefs) {
 async function persistImportedTemplateAssets(user, parsed, options = {}) {
     const scope = ['private', 'organization', 'department'].includes(String(options.scope || '')) ? String(options.scope) : 'organization';
     const departmentName = scope === 'department' ? normalizeDepartmentName(options.departmentName || options.department_name || user.unit) : '';
-    const refs = new Map(); const incrementedObjectIds = [];
-    try {
-        for (const asset of parsed.assets || []) {
-            const uploaded = await uploadPresentationAsset(user, {
-                buffer: asset.buffer,
-                mimetype: asset.mimeType,
-                originalname: asset.filename
-            }, { assetType: 'image', scope, departmentName });
-            refs.set(asset.key, uploaded.ref);
-            const objectId = parseCasRef(uploaded.ref); if (objectId) incrementedObjectIds.push(objectId);
-        }
-        return { definition: replaceImportedAssetKeys(parsed.definition, refs), objectIds: incrementedObjectIds };
-    } catch (error) {
-        await Promise.all(incrementedObjectIds.map(objectId => incrementRefCount(objectId, -1).catch(() => {})));
-        throw error;
+    const refs = new Map();
+    for (const asset of parsed.assets || []) {
+        const { ref } = await uploadPresentationAsset(user, { buffer: asset.buffer, originalname: asset.filename },
+            { assetType: 'image', scope, departmentName });
+        refs.set(asset.key, ref);
     }
+    return replaceImportedAssetKeys(parsed.definition, refs);
 }
 
 async function persistTemplateSourcePackage(user, buffer, options = {}) {
     const tenant = await assertTenantContext(user);
     const mimeType = String(options.mimeType || options.mimetype || '').toLowerCase() || (/\.pptx$/i.test(String(options.filename || '')) ? 'application/vnd.openxmlformats-officedocument.presentationml.presentation' : 'application/json');
-    const stored = await putBuffer({ buffer, mimeType, tenantId: tenant.tenantId, ownerUserId: user.id, kind: 'presentation_tpl_source', retentionDays: 365 });
-    await incrementRefCount(stored.objectId, 1);
+    const stored = await putBuffer({ buffer, mimeType, tenantId: tenant.tenantId, ownerUserId: user.id, kind: 'presentation_tpl_source', retentionDays: 365, staged: true });
     return { ref: buildCasRef(stored.objectId), objectId: stored.objectId };
 }
 
@@ -658,30 +621,17 @@ async function importPresentationTemplateFile(user, buffer, options = {}) {
     const isPptx = /\.pptx$/i.test(filename) || mimeType === 'application/vnd.openxmlformats-officedocument.presentationml.presentation';
     if (!isPptx) return await importPresentationTemplate(user, buffer, options);
     const parsed = options.parsedPptx || await parsePptxTemplateInWorker(buffer, { filename, name: options.name, importMode: options.importMode || options.import_mode });
-    let source; let persisted;
-    const sourceWasCreatedHere = !options.sourceRef;
-    let sourceRetainedForTemplate = false;
-    try {
-        source = options.sourceRef ? { ref: String(options.sourceRef), objectId: parseCasRef(options.sourceRef) } : await persistTemplateSourcePackage(user, buffer, options);
-        if (!source.objectId) throw publicError('模板源文件引用无效。', 400, 'PRESENTATION_TEMPLATE_SOURCE_INVALID');
-        if (!sourceWasCreatedHere) { await incrementRefCount(source.objectId, 1); sourceRetainedForTemplate = true; }
-        persisted = await persistImportedTemplateAssets(user, parsed, options);
-        const definition = { ...persisted.definition, importMetadata: { ...(persisted.definition.importMetadata || {}), sourceRef: source.ref } };
-        const template = await createPresentationTemplate(user, {
-            name: parsed.name,
-            description: '从外部 PPTX 提取的受控主题、母版、布局和素材模板。' + (parsed.warnings.length ? ' 导入时发现 ' + parsed.warnings.length + ' 项兼容性提示。' : ''),
-            aspectRatio: parsed.aspectRatio,
-            definition,
-            scope: options.scope || 'organization',
-            publish: options.publish !== false
-        });
-        return { ...template, importWarnings: parsed.warnings, importReport: parsed.report, sourceFormat: 'pptx' };
-    } catch (error) {
-        const ids = [...(sourceWasCreatedHere && source?.objectId ? [source.objectId] : []), ...(persisted?.objectIds || [])];
-        if (sourceRetainedForTemplate && source?.objectId) ids.push(source.objectId);
-        await Promise.all(ids.map(objectId => incrementRefCount(objectId, -1).catch(() => {})));
-        throw error;
-    }
+    const source = options.sourceRef ? { ref: options.sourceRef, objectId: parseCasRef(options.sourceRef) } : await persistTemplateSourcePackage(user, buffer, options);
+    if (!source.objectId) throw publicError('模板源文件引用无效。', 400, 'PRESENTATION_TEMPLATE_SOURCE_INVALID');
+    const definition = await persistImportedTemplateAssets(user, parsed, options);
+    definition.importMetadata = { ...definition.importMetadata, sourceRef: source.ref };
+    const template = await createPresentationTemplate(user, {
+        name: parsed.name,
+        description: '从外部 PPTX 提取的受控主题、母版、布局和素材模板。' + (parsed.warnings.length ? ' 导入时发现 ' + parsed.warnings.length + ' 项兼容性提示。' : ''),
+        aspectRatio: parsed.aspectRatio, definition, scope: options.scope || 'organization',
+        departmentName: options.departmentName ?? options.department_name, publish: options.publish !== false
+    });
+    return { ...template, importWarnings: parsed.warnings, importReport: parsed.report, sourceFormat: 'pptx' };
 }
 
 function toPublicTemplateImportJob(row) {
@@ -736,18 +686,16 @@ async function createPresentationTemplateImportJob(user, buffer, options = {}) {
     const source = await persistTemplateSourcePackage(user, buffer, request);
     const tenant = await assertTenantContext(user);
     const clientId = `template_import_${crypto.randomUUID().replace(/-/g, '')}`;
-    try {
-        const row = await queryOne(`
+    return transaction(async executor => {
+        const row = await executor.queryOne(`
             INSERT INTO presentation_template_import_jobs
                 (tenant_id, owner_user_id, client_id, source_object_id, filename, mime_type, scope, department_name, import_mode, publish_requested, status, created_at, updated_at)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', NOW(), NOW())
             RETURNING *
         `, [tenant.tenantId, user.id, clientId, source.objectId, request.filename, request.mimeType || (isPptxTemplateFile(request) ? 'application/vnd.openxmlformats-officedocument.presentationml.presentation' : 'application/json'), request.scope, request.departmentName, request.importMode, request.publish]);
+        await incrementRefCount(source.objectId, 1, { executor });
         return toPublicTemplateImportJob(row);
-    } catch (error) {
-        await incrementRefCount(source.objectId, -1).catch(() => {});
-        throw error;
-    }
+    });
 }
 
 async function getPresentationTemplateImportJob(user, taskId) {
@@ -785,7 +733,7 @@ async function runPresentationTemplateImportJob(user, taskId) {
             sourceRef: buildCasRef(started.source_object_id),
             parsedPptx
         });
-        const completed = await queryOne(`
+        const completed = await finalizeTemplateImport(`
             UPDATE presentation_template_import_jobs
             SET status = 'completed', template_client_id = ?, result_json = ?, completed_at = NOW(), updated_at = NOW()
             WHERE id = ? AND status = 'processing'
@@ -793,8 +741,7 @@ async function runPresentationTemplateImportJob(user, taskId) {
         `, [template.id, serializeJson({ template, importWarnings: template.importWarnings || [], importReport: template.importReport || [] }), started.id]);
         return toPublicTemplateImportJob(completed || started);
     } catch (error) {
-        await incrementRefCount(started.source_object_id, -1).catch(() => {});
-        const failed = await queryOne(`
+        const failed = await finalizeTemplateImport(`
             UPDATE presentation_template_import_jobs
             SET status = 'failed', error_code = ?, error_message = ?, completed_at = NOW(), updated_at = NOW()
             WHERE id = ? AND status = 'processing'
@@ -804,10 +751,21 @@ async function runPresentationTemplateImportJob(user, taskId) {
     }
 }
 
+function finalizeTemplateImport(sql, params) {
+    return transaction(async executor => {
+        const row = await executor.queryOne(sql, params);
+        if (row?.source_object_id && await incrementRefCount(row.source_object_id, -1, { executor }) === 0) {
+            await executor.execute(`UPDATE agent_artifact_objects SET orphan_expires_at=NOW()+INTERVAL '1 day'
+                WHERE id=? AND ref_count=0 AND kind='presentation_tpl_source'`, [row.source_object_id]);
+        }
+        return row;
+    });
+}
+
 async function cancelPresentationTemplateImportJob(user, taskId) {
     if (!isAdmin(user)) throw publicError('只有管理员可以取消模板导入。', 403, 'PRESENTATION_TEMPLATE_ADMIN_REQUIRED');
     const tenant = await assertTenantContext(user);
-    const row = await queryOne(`
+    const row = await finalizeTemplateImport(`
         UPDATE presentation_template_import_jobs
         SET status = 'cancelled', completed_at = NOW(), updated_at = NOW(), error_code = 'PRESENTATION_TEMPLATE_IMPORT_CANCELLED', error_message = '模板导入已取消。'
         WHERE tenant_id = ? AND owner_user_id = ? AND client_id = ? AND status = 'queued'
@@ -819,8 +777,6 @@ async function cancelPresentationTemplateImportJob(user, taskId) {
         if (current.status === 'processing') throw publicError('模板导入已进入不可取消的解析阶段。', 409, 'PRESENTATION_TEMPLATE_IMPORT_PROCESSING');
         return current;
     }
-    const objectId = String(row.source_object_id || '');
-    if (objectId) await incrementRefCount(objectId, -1).catch(() => {});
     return toPublicTemplateImportJob(row);
 }
 

@@ -1,5 +1,6 @@
 const officialWritingFormat = window.Pivot.moduleApi('apps.officialWritingFormat');
 const officialWritingDocument = window.Pivot.moduleApi('apps.officialWritingDocument');
+let transcriptionOpenEpoch = 0;
 const PIVOT_APP_REGISTRY = [
     { id: 'mindmaps', name: '思维导图', category: '办公创作', description: '通过多种结构梳理思路，支持主题样式、自动保存、版本恢复、AI 生成与导入导出。', icon: 'git-branch', tags: ['多结构编辑', '历史版本', '导入导出'], status: 'available', openMode: 'inline' },
     {
@@ -49,6 +50,16 @@ const PIVOT_APP_REGISTRY = [
         description: '上传图片或扫描件 PDF，识别正文、复核低置信度页面并导出高精结构化结果。',
         icon: 'scan-text',
         tags: ['双栏复核', '表格提取', '结构化导出'],
+        status: 'available',
+        openMode: 'inline'
+    },
+    {
+        id: 'transcription',
+        name: '音视频转写',
+        category: '文档处理',
+        description: '上传录音或视频，按时间回听、修订文字和导出字幕，并将确认的词语用于后续转写。',
+        icon: 'audio-waveform',
+        tags: ['时间轴回听', '方言识别', '纠错词表'],
         status: 'available',
         openMode: 'inline'
     },
@@ -385,6 +396,8 @@ function setAppsWorkbenchVisibility(open) {
         return;
     }
     panel.setAttribute('aria-hidden', 'true');
+    transcriptionOpenEpoch++;
+    window.Pivot.moduleApi('apps.transcription')?.suspend?.();
     if (appsWorkbenchFocus?.isConnected) appsWorkbenchFocus.focus?.();
     appsWorkbenchFocus = null;
 }
@@ -456,6 +469,18 @@ function getAppIconSvg(icon) {
             </svg>
         `;
     }
+    if (icon === 'audio-waveform') {
+        return `
+            <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M2 10v4"></path>
+                <path d="M6 6v12"></path>
+                <path d="M10 3v18"></path>
+                <path d="M14 8v8"></path>
+                <path d="M18 5v14"></path>
+                <path d="M22 10v4"></path>
+            </svg>
+        `;
+    }
     if (icon === 'file-cog') {
         return `
             <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
@@ -501,9 +526,11 @@ function setStoredAppsActiveApp(appId) {
 }
 
 function showAppsHome() {
+    transcriptionOpenEpoch++;
     if (typeof cancelOfficialWritingAiTask === 'function') cancelOfficialWritingAiTask();
     if (officialWritingLibrary.activeId) syncOfficialWritingStateFromInputs({ immediate: true });
     window.Pivot.moduleApi('apps.mindmaps')?.suspend?.();
+    window.Pivot.moduleApi('apps.transcription')?.suspend?.();
     document.getElementById('mindmaps-view')?.classList.add('hidden');
     setStoredAppsActiveApp('');
     window.Pivot.legacy.PivotDataAnalysis?.resetAiWorkspace?.();
@@ -514,6 +541,7 @@ function showAppsHome() {
     document.getElementById('regulations-view')?.classList.add('hidden');
     document.getElementById('ocr-view')?.classList.add('hidden');
     document.getElementById('pdf-tools-view')?.classList.add('hidden');
+    document.getElementById('transcription-view')?.classList.add('hidden');
     document.getElementById('presentations-view')?.classList.add('hidden');
     document.getElementById('apps-back-btn')?.classList.add('hidden');
     setAppsTitle('应用中心', '打开面向具体业务场景的工作台，常用能力会沉淀在这里，而不是挤在侧栏里。');
@@ -647,7 +675,12 @@ async function showMindmapsAppFromRegistry(options = {}) {
 }
 
 function openRegisteredApp(appId) {
+    const openEpoch = ++transcriptionOpenEpoch;
     if (appId !== 'official-writing') void window.Pivot.moduleApi('apps.officialWriting')?.suspend?.();
+    if (appId !== 'transcription') {
+        window.Pivot.moduleApi('apps.transcription')?.suspend?.();
+        document.getElementById('transcription-view')?.classList.add('hidden');
+    }
     const app = PIVOT_APP_REGISTRY.find(item => item.id === appId);
     if (!app || app.status !== 'available') return;
     setAppsWorkbenchState('loading', '正在打开' + app.name + '…');
@@ -694,6 +727,15 @@ function openRegisteredApp(appId) {
             .catch(error => {
                 handleFailure(error);
             });
+    }
+    if (app.id === 'transcription') {
+        Promise.resolve(window.Pivot.moduleApi('apps.availability')?.ensureEnabled?.('transcription'))
+            .then(() => window.Pivot.loadScriptOnce('/chat/apps-workbench-transcription.js'))
+            .then(() => {
+                if (openEpoch === transcriptionOpenEpoch) return window.Pivot.moduleApi('apps.transcription').open();
+            })
+            .then(() => { if (openEpoch === transcriptionOpenEpoch) setAppsWorkbenchState(); })
+            .catch(error => { if (openEpoch === transcriptionOpenEpoch) handleFailure(error); });
     }
     if (app.id === 'pdf-tools') {
         showPdfToolsAppFromRegistry()

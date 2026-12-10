@@ -18,6 +18,7 @@ async function readRunKnowledgeAccess(runId, user, deps = {}) {
         const metadata = parseJsonObject(evidence.run.metadata) || {};
         if (metadata.skillReleaseId || metadata.skillVersionId) await require('./agent-skill-resources').assertSkillReleaseCurrent(evidence.run, evidence.actor);
         if(metadata.skillResourceEvidence)await require('./agent-skill-resources').assertSkillResourceEvidence(evidence.run,evidence.actor);
+        if (metadata.analysisReportSources?.length) await require('./data-analysis/report-tools').assertReportSources(metadata.analysisReportSources, evidence.actor);
         const sourceRunIds = [...new Set([metadata.goalContinuation?.sourceRunId, metadata.resumeContext?.sourceRunId, metadata.parentHistory?.sourceRunId].filter(id => id && id !== runId))];
         if (metadata.goalContinuation?.sourceRunId === runId) return blockedAccess();
         const inherited = [];
@@ -32,6 +33,7 @@ async function readRunKnowledgeAccess(runId, user, deps = {}) {
             }
         }
         const observations = [];
+        const checkedModelResults = new Set();
         for (const row of evidence.rows) {
             if (row.tool_name === 'policy.review_report') {
                 const binding = JSON.parse(row.output);
@@ -48,6 +50,17 @@ async function readRunKnowledgeAccess(runId, user, deps = {}) {
                 toolName = toolName.slice('checkpoint:'.length);
                 const state = await require('./agent-checkpoints').hydrateCheckpointState(parseJsonObject(rawOutput) || {}, evidence.actor, { strict: true });
                 rawOutput = state.output;
+                if (toolName === 'analysis.modelResult' && row.status === 'completed' && rawOutput?.status === 'succeeded') {
+                    const source = rawOutput.analysisSource;
+                    if (!source?.runId || !source.manifestId || !source.modelId || Number(source.userId) !== Number(evidence.actor.id)) return blockedAccess();
+                    const key = JSON.stringify(source);
+                    if (!checkedModelResults.has(key)) {
+                        const result = await require('./data-analysis/bi/tools').executeModelTool('analysis.modelResult', { runId: source.runId }, evidence.actor);
+                        if (result.status !== 'succeeded' || result.analysisSource.modelId !== source.modelId || result.analysisSource.publishedVersion !== source.publishedVersion || result.analysisSource.manifestId !== source.manifestId) return blockedAccess();
+                        await require('./data-analysis/bi/delivery').consume(result, () => true);
+                        checkedModelResults.add(key);
+                    }
+                }
             }
             const parsed = unpackKnowledgeOutput(rawOutput);
             const manifest = mergeKnowledgeEvidence(parsed.knowledgeEvidence, parsed.value);
@@ -73,7 +86,7 @@ async function readRunKnowledgeAccess(runId, user, deps = {}) {
         if (hasRevision && !await (deps.revalidate || revalidateKnowledgeToolEvidence)(observations, evidence.actor, deps.knowledge || {})) return blockedAccess();
         const scope = currentObservations.length ? await require('./knowledge-tool-results').resolveKnowledgeToolScope(evidence.actor, {}, { run: evidence.run }, deps.knowledge || {}) : {};
         if (!await (deps.revalidate || revalidateKnowledgeToolEvidence)(currentObservations, evidence.actor, { ...deps.knowledge, scope })) return blockedAccess();
-        return { current: true, tracked: inherited.some(item => item.tracked) || observations.length > 0 || Boolean(snapshot), knowledgeEvidence: mergeKnowledgeEvidence([...inherited.map(item => item.knowledgeEvidence), ...observations.map(item => item.knowledgeEvidence)]) };
+        return { current: true, tracked: inherited.some(item => item.tracked) || checkedModelResults.size > 0 || observations.length > 0 || Boolean(snapshot) || Boolean(metadata.analysisReportSources?.length), knowledgeEvidence: mergeKnowledgeEvidence([...inherited.map(item => item.knowledgeEvidence), ...observations.map(item => item.knowledgeEvidence)]) };
     } catch (_) { return blockedAccess(); }
 }
 

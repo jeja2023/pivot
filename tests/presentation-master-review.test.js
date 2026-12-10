@@ -5,7 +5,8 @@ const assert = require('node:assert/strict');
 const { createHash } = require('node:crypto');
 const { drive } = require('../server/services/presentations/master/driver');
 const { validateTurn } = require('../server/services/presentations/master/actions');
-const { initializeReview, exportReview, verifyReceipt, reviewRecoveryGuidance } = require('../server/services/presentations/master/review-plan');
+const { initializeReview, exportReview, verifyReceipt, reviewRecoveryGuidance,
+    recordDraftPlan, restoreDraftTemplateBinding } = require('../server/services/presentations/master/review-plan');
 const { readReviewDraft, recent, inspectPages, readPagePreview, saveReviewPages, readSavedPages } = require('../server/services/presentations/master/tasks');
 const { pendingInput, parseDecision } = require('../server/services/presentations/master/confirmation');
 const { getMaxImagesPerMessage } = require('../server/image-safety');
@@ -918,6 +919,36 @@ test('密集清单逐批核实并合并，保持页序、数据和占位', async
     assert.deepEqual(turn.requestInput.plan.pages[38], pages[38]);
     assert.equal(turn.requestInput.plan.pages[39].values[11].text, '数据待核对（第 12 项）');
     assert.equal(turn.batchIssues[0].page, 40);
+});
+
+test('分批清单绑定真实模板，已安装同一模板的旧检查点可以补回绑定', async () => {
+    const state = makeState();
+    const binding = { id: 'master-style-academic-research', digest: 'a'.repeat(64) };
+    Object.assign(state.request, { draftFirst: true, pageCount: 2, template: { type: 'runtime', id: binding.id } });
+    state.templateSpec = { ...binding, text: '## III. 视觉设计' };
+    state.installedTemplateProject = 'report';
+    const read = async () => state.request.instruction;
+    state.planBatch = (await validateTurn({
+        planPages: { offset: 0, pageCount: 2, project: 'report', summary: '经营复核', pages: [example] }
+    }, state, read)).planBatch;
+    const { requestInput: { plan } } = await validateTurn({
+        planPages: { offset: 1, pages: [{ title: '后续安排', keyPoints: ['按期核对数据'] }],
+            templateUse: { id: 'untrusted', digest: 'b'.repeat(64) } }
+    }, state, read);
+    assert.deepEqual(plan.templateUse, binding);
+    recordDraftPlan(state, plan);
+    assert.deepEqual(exportReview(state, 'report').templateUse, binding);
+
+    const { templateUse: omittedBinding, ...legacy } = plan;
+    assert.deepEqual(omittedBinding, binding);
+    recordDraftPlan(state, legacy);
+    state.installedTemplateProject = 'another-project';
+    assert.equal(restoreDraftTemplateBinding(state), false);
+    assert.throws(() => exportReview(state, 'report'), { code: 'PPT_MASTER_CHECKLIST_REQUIRED' });
+    state.installedTemplateProject = 'report';
+    assert.equal(restoreDraftTemplateBinding(state), true);
+    assert.deepEqual(exportReview(state, 'report').templateUse, binding);
+    assert.equal(restoreDraftTemplateBinding(state), false);
 });
 
 test('清单确认与分批提交兼容缺省阶段、缺省 values、字符串数据项和相对项目路径，仍严守数字引文核验', async () => {

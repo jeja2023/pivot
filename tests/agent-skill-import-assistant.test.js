@@ -35,6 +35,22 @@ test('导入工具只能来自当前目录，并覆盖声明式工具权限', ()
     assert.throws(() => prepareSkillImport({ title: '测试', markdown: '# 内容', tools: [] }, catalog), /请选择/);
 });
 
+test('订单报告技能可绑定真实正式模型工具及文档渲染，保持最小能力声明', () => {
+    const modelTools = require('../server/services/data-analysis/bi/tools').toolDefinitions();
+    const render = require('../server/services/agent-tools-artifacts').getArtifactToolDefinitions().find(tool => tool.name === 'artifact.render');
+    const tools = [...modelTools, render];
+    const names = tools.map(tool => tool.name);
+    const input = { title: '订单分析报告', markdown: '# 工作指引\n查询已发布模型，核对实付金额与订单数后生成报告。', tools: names };
+    assert.deepEqual(importTools(tools).map(tool => tool.name), names);
+    assert.ok(importTools(modelTools).every(tool => tool.capabilities.length === 1 && tool.capabilities[0] === 'data.dataset.read'));
+    const proposal = prepareSkillImport(input, tools);
+    assert.equal(proposal.preview.valid, true);
+    const manifest = parseSkillSourceMarkdown(proposal.markdown).manifest;
+    assert.deepEqual(manifest.tools, names);
+    assert.deepEqual([...manifest.capabilities].sort(), ['data.dataset.read', 'document.render']);
+    assert.throws(() => prepareSkillImport(input, tools.filter(tool => tool.name !== 'analysis.modelQuery')), /不可用或无权/);
+});
+
 test('拒绝空正文、重复键、别名和过大输入', () => {
     for (const markdown of ['---\nname: one\nname: two\n---\n内容', '---\nname: &value hello\n---\n内容', '---\nname: test\n---\n']) {
         assert.throws(() => prepareSkillImport({ title: '测试', markdown, tools: ['rag.search'] }, catalog));

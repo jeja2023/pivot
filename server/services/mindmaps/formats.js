@@ -14,8 +14,8 @@ function parseXml(source) {
     try { document = new DOMParser({ onError: () => { throw new Error('XML 无效'); } }).parseFromString(source, 'application/xml'); }
     catch (_) { throw schema.error('XML 文件结构无效，请检查后重试。'); }
     let count = 0;
-    function inspect(node, depth = 0) { if (++count > 50000 || depth > 64) throw schema.error('XML 结构过大或嵌套过深。'); for (const child of Array.from(node.childNodes || [])) inspect(child, depth + 1); }
-    inspect(document);
+    function checkXmlTreeLimits(node, depth = 0) { if (++count > 50000 || depth > 64) throw schema.error('XML 结构过大或嵌套过深。'); for (const child of Array.from(node.childNodes || [])) checkXmlTreeLimits(child, depth + 1); }
+    checkXmlTreeLimits(document);
     return document.documentElement;
 }
 function makeImport() {

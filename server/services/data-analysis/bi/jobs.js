@@ -1,6 +1,5 @@
 'use strict';
 
-const { readTypedEnv } = require('../../../config/env-registry');
 const { transaction } = require('../../../db/client');
 const repository = require('../../../repositories/analysis-model-jobs');
 const modelRepository = require('../../../repositories/analysis-production-models');
@@ -18,10 +17,6 @@ const { jsonParse } = require('../shared');
 const { ensureReady } = require('./readiness');
 const { protect } = require('./delivery');
 
-async function requireModelExecutionReady() {
-    if (!readTypedEnv('DATA_ANALYSIS_MODEL_ENABLED')) throw biError('ANALYSIS_MODEL_RUNTIME_UNREADY', '数据建模执行服务尚未完成就绪检查，请联系维护者配置隔离执行器。草稿仍可保存。', 503);
-    await ensureReady();
-}
 function authorize(user, modelId, definition, { all = false, query = null, write = false, comparison = null } = {}) {
     const required = all ? allRequired(definition) : requiredFields(definition, query).fields;
     require('./migration').comparisonRequired(definition, comparison, required);
@@ -32,7 +27,7 @@ function jobRecord(row) { return { id: row.id, modelId: row.model_id, executionK
     createdAt: row.created_at, startedAt: row.started_at, completedAt: row.completed_at, executionMetrics: row.execution_metrics_json || {}, resultExpired: Boolean(row.result_metadata_json?.resultExpired), result: row.result_metadata_json?.resultExpired ? null : row.status === 'succeeded' && !row.check_id ? jsonParse(row.result_metadata_json, {}) : row.status === 'succeeded' && row.execution_kind === 'model_trial' ? jsonParse(row.result_metadata_json, {}) : null }; }
 
 async function createModelCheck({ user, modelId, body }) {
-    await requireModelExecutionReady();
+    await ensureReady();
     const model = await modelForUser(user, modelId, { write: true });
     const { definition, semanticHash } = normalizeModelDefinition(jsonParse(model.definition_json, {}));
     const key = requestKey(body.requestKey);
@@ -64,7 +59,7 @@ async function publishModel({ user, modelId, body }) {
 }
 
 async function createModelRefresh({ user, modelId, body }) {
-    await requireModelExecutionReady();
+    await ensureReady();
     await modelForUser(user, modelId, { write: true });
     if (!Number.isSafeInteger(body.publishedVersion) || !Number.isSafeInteger(body.bindingRevision)) throw biError('ANALYSIS_MODEL_INPUT_INVALID', '刷新需要指定发布版本和当前数据绑定修订。');
     const version = await modelRepository.version(modelId, body.publishedVersion);
@@ -78,7 +73,7 @@ async function createModelRefresh({ user, modelId, body }) {
 }
 
 async function createModelQuery({ user, modelId, body, trial = false }) {
-    await requireModelExecutionReady();
+    await ensureReady();
     const model = await modelForUser(user, modelId, { write: trial });
     const normalized = normalizeModelQuery(body, { trial });
     let definition, semanticHash, manifestId, resolveInput = null, checkId = null;

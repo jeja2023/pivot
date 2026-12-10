@@ -45,7 +45,7 @@ async function renderCompleted(user, source, plan, deps = {}) {
                 throw runtime.error('文稿预览图片无效或超过大小上限。', 'PPT_MASTER_PREVIEW_INVALID', 422);
             }
             const { objectId } = await putBuffer({ buffer: image, mimeType: 'image/png', maxBytes: maxImage,
-                tenantId: rendition.tenant_id, ownerUserId: user.id, kind: 'ppt_master_review_png' });
+                tenantId: rendition.tenant_id, ownerUserId: user.id, kind: 'ppt_master_review_png', staged: true });
             pages.push({ page, title: plan?.[page - 1]?.title || `第 ${page} 页`, file: `review-${version}-${page}.png`, objectId });
         }
         return { renditionDigest: rendition.content_digest, exportRevision: version, sourceRevision: source.sourceRevision,

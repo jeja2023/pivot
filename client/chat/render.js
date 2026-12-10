@@ -299,6 +299,25 @@ let scrollMessagesToBottomObserver = null;
 let scrollMessagesToBottomObserved = null;
 let scrollMessagesToBottomSeq = 0;
 let scrollUserInterruptBoundContainer = null;
+let scrollAutoFollowPaused = false;
+let scrollPointerDragging = false;
+let scrollLastKnownTop = 0;
+
+function getMessageContainerDistanceFromBottom(container) {
+    if (!container) return Infinity;
+    return Math.max(0, container.scrollHeight - container.scrollTop - container.clientHeight);
+}
+
+function pauseScrollAutoFollow() {
+    scrollAutoFollowPaused = true;
+    cancelScrollMessagesToBottom();
+    window.Pivot?.moduleApi?.('chat.uxLayout')?.syncScrollBottomButton?.();
+}
+
+function resetScrollAutoFollow() {
+    scrollAutoFollowPaused = false;
+    scrollPointerDragging = false;
+}
 
 function cancelScrollMessagesToBottom() {
     scrollMessagesToBottomSeq += 1;
@@ -313,20 +332,63 @@ function cancelScrollMessagesToBottom() {
 function bindScrollUserInterrupt(container) {
     if (!container || scrollUserInterruptBoundContainer === container) return;
     scrollUserInterruptBoundContainer = container;
+    scrollLastKnownTop = container.scrollTop;
     container.addEventListener('wheel', (event) => {
-        if (event.deltaY < 0) cancelScrollMessagesToBottom();
+        if (event.deltaY < 0) pauseScrollAutoFollow();
     }, { passive: true });
     container.addEventListener('touchstart', () => {
-        cancelScrollMessagesToBottom();
+        pauseScrollAutoFollow();
     }, { passive: true });
     container.addEventListener('pointerdown', (event) => {
-        // 用户拖拽滚动条或按住滚轮时立即让出滚动控制权
-        if (event.target === container) cancelScrollMessagesToBottom();
+        // 用户拖拽滚动条或按下滚轮时立即让出滚动控制权
+        if (event.target === container) {
+            scrollPointerDragging = true;
+            pauseScrollAutoFollow();
+        }
     }, { passive: true });
+    window.addEventListener('pointerup', () => { scrollPointerDragging = false; }, { passive: true });
+    window.addEventListener('pointercancel', () => { scrollPointerDragging = false; }, { passive: true });
     container.addEventListener('scroll', () => {
-        const distanceFromBottom = container.scrollHeight - container.scrollTop - container.clientHeight;
+        const currentTop = container.scrollTop;
+        const distanceFromBottom = getMessageContainerDistanceFromBottom(container);
+        if (currentTop < scrollLastKnownTop - 2) {
+            scrollAutoFollowPaused = true;
+            cancelScrollMessagesToBottom();
+        } else if (scrollAutoFollowPaused && !scrollPointerDragging && distanceFromBottom <= 24) {
+            scrollAutoFollowPaused = false;
+        }
         if (distanceFromBottom > 48) cancelScrollMessagesToBottom();
+        scrollLastKnownTop = currentTop;
     }, { passive: true });
+}
+
+function isFollowingMessageBottom(threshold = 48) {
+    const container = document.getElementById('message-container');
+    if (!container) return false;
+    bindScrollUserInterrupt(container);
+    if (scrollAutoFollowPaused || scrollPointerDragging) return false;
+    return getMessageContainerDistanceFromBottom(container) <= threshold;
+}
+
+function pinMessageBottomNow() {
+    const container = document.getElementById('message-container');
+    if (!container) return false;
+    bindScrollUserInterrupt(container);
+    if (scrollAutoFollowPaused || scrollPointerDragging) return false;
+    container.scrollTop = container.scrollHeight;
+    scrollLastKnownTop = container.scrollTop;
+    return true;
+}
+
+function followMessageBottomIfPinned(threshold = 48) {
+    const container = document.getElementById('message-container');
+    if (!container) return false;
+    bindScrollUserInterrupt(container);
+    if (scrollAutoFollowPaused || scrollPointerDragging) return false;
+    if (getMessageContainerDistanceFromBottom(container) > threshold) return false;
+    container.scrollTop = container.scrollHeight;
+    scrollLastKnownTop = container.scrollTop;
+    return true;
 }
 
 function disconnectScrollMessagesToBottomObserver() {
@@ -341,9 +403,12 @@ function observeScrollMessagesToBottom(container, seq) {
     disconnectScrollMessagesToBottomObserver();
     scrollMessagesToBottomObserved = container;
     scrollMessagesToBottomObserver = new ResizeObserver(() => {
-        if (seq !== scrollMessagesToBottomSeq || Date.now() > scrollMessagesToBottomUntil) return;
+        if (seq !== scrollMessagesToBottomSeq || Date.now() > scrollMessagesToBottomUntil || scrollAutoFollowPaused) return;
         const currentContainer = document.getElementById('message-container');
-        if (currentContainer) currentContainer.scrollTop = currentContainer.scrollHeight;
+        if (currentContainer) {
+            currentContainer.scrollTop = currentContainer.scrollHeight;
+            scrollLastKnownTop = currentContainer.scrollTop;
+        }
     });
     scrollMessagesToBottomObserver.observe(container);
     Array.from(container.children || []).forEach(child => scrollMessagesToBottomObserver.observe(child));
@@ -353,11 +418,19 @@ window.Pivot.legacy.scrollMessagesToBottom = function(options = {}) {
     const container = document.getElementById('message-container');
     if (!container) return;
     bindScrollUserInterrupt(container);
+    if (options.passive) {
+        followMessageBottomIfPinned(Number.isFinite(Number(options.threshold)) ? Number(options.threshold) : 48);
+        return;
+    }
+    resetScrollAutoFollow();
     const seq = ++scrollMessagesToBottomSeq;
     const apply = () => {
-        if (seq !== scrollMessagesToBottomSeq) return;
+        if (seq !== scrollMessagesToBottomSeq || scrollAutoFollowPaused) return;
         const currentContainer = document.getElementById('message-container');
-        if (currentContainer) currentContainer.scrollTop = currentContainer.scrollHeight;
+        if (currentContainer) {
+            currentContainer.scrollTop = currentContainer.scrollHeight;
+            scrollLastKnownTop = currentContainer.scrollTop;
+        }
     };
     apply();
     requestAnimationFrame(apply);
@@ -374,7 +447,7 @@ window.Pivot.legacy.scrollMessagesToBottom = function(options = {}) {
         scrollMessagesToBottomTimer = null;
     }
     scrollMessagesToBottomTimer = setInterval(() => {
-        if (seq !== scrollMessagesToBottomSeq || Date.now() >= scrollMessagesToBottomUntil) {
+        if (seq !== scrollMessagesToBottomSeq || Date.now() >= scrollMessagesToBottomUntil || scrollAutoFollowPaused) {
             clearInterval(scrollMessagesToBottomTimer);
             scrollMessagesToBottomTimer = null;
             disconnectScrollMessagesToBottomObserver();
@@ -383,6 +456,25 @@ window.Pivot.legacy.scrollMessagesToBottom = function(options = {}) {
         apply();
     }, 80);
 };
+
+window.Pivot?.exposeModule?.('chat.scroll', {
+    isFollowingBottom: isFollowingMessageBottom,
+    followBottomIfPinned: followMessageBottomIfPinned,
+    pinBottomNow: pinMessageBottomNow,
+    pauseAutoFollow: pauseScrollAutoFollow,
+    resetAutoFollow: resetScrollAutoFollow,
+    isAutoFollowPaused: () => scrollAutoFollowPaused
+});
+
+if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', () => bindScrollUserInterrupt(document.getElementById('message-container')));
+} else {
+    bindScrollUserInterrupt(document.getElementById('message-container'));
+}
+function pivotChartMarkup(raw) {
+    return `<div class="pivot-echart-block" data-pivot-echart="${escapeAttrValue(raw)}"><div class="pivot-echart-title">图表</div><div class="pivot-echart-canvas"></div><canvas height="300"></canvas><pre class="pivot-echart-error-text"></pre></div>`;
+}
+
 const customRenderer = new marked.Renderer();
 let markdownIsStreaming = false;
 let markdownHasDiagramFiles = false;
@@ -404,7 +496,7 @@ customRenderer.code = (code, infostring, _escaped) => {
     const isRenderableChart = normalizedLanguage === 'pivot-echart' || (chartLanguages.has(normalizedLanguage) && normalizePivotChartSpec(code));
     if (isRenderableChart) {
         if (window.Pivot.legacy._deferPivotCharts) return '';
-        return `<div class="pivot-echart-block" data-pivot-echart="${escapeAttrValue(code)}"><div class="pivot-echart-title">图表</div><div class="pivot-echart-canvas"></div><canvas height="300"></canvas><pre class="pivot-echart-error-text"></pre></div>`;
+        return pivotChartMarkup(code);
     }
     const preview = extension === 'html' ? window.Pivot?.moduleApi?.('chat.codePreview') : null;
     const languageLabel = language || '纯文本';
@@ -439,6 +531,62 @@ customRenderer.code = (code, infostring, _escaped) => {
     `;
 };
 
+function extractAttachmentBasename(name) {
+    const clean = String(name || '').replace(/\\([\\[\]])/g, '$1').trim();
+    const parts = clean.split(/[\\/]+/).filter(Boolean);
+    return parts.length ? parts[parts.length - 1] : clean;
+}
+
+function extractAttachmentNamesFromText(raw) {
+    const text = String(raw || '').split(/\n---\s*\n【参考文档/)[0];
+    const names = [];
+    const seen = new Set();
+    const pushName = value => {
+        const base = extractAttachmentBasename(value);
+        if (base && !seen.has(base)) {
+            seen.add(base);
+            names.push(base);
+        }
+    };
+    for (const match of text.matchAll(/!\[([^\]]*)\]\((?:\/uploads\/|\/api\/attachments\/)[^)\s]*\)?/g)) {
+        pushName(match[1] || '图片');
+    }
+    for (const match of text.matchAll(/\[(?:附件|文件)\s*[:：]\s*((?:\\.|[^\]])+)\]\((?:\/uploads\/|\/api\/attachments\/)[^)\s]*\)?/g)) {
+        pushName(match[1]);
+    }
+    return names;
+}
+
+function sanitizeMessageSummaryText(raw, { stripAttachments = false } = {}) {
+    let text = String(raw || '');
+    if (!text) return '';
+    text = text.split(/\n---\s*\n【参考文档/)[0];
+    text = text.replace(/<(thought|think|thinking)\b[^>]*>[\s\S]*?(?:<\/\1>|$)/gi, ' ');
+    text = text.replace(/!\[([^\]]*)\]\((?:\/uploads\/|\/api\/attachments\/)[^)\s]*\)?/g, (_, alt) => {
+        if (stripAttachments) return ' ';
+        const name = extractAttachmentBasename(alt);
+        return name ? `图片：${name}` : '图片';
+    });
+    text = text.replace(/\[(?:附件|文件)\s*[:：]\s*((?:\\.|[^\]])+)\]\((?:\/uploads\/|\/api\/attachments\/)[^)\s]*\)?/g, (_, name) => {
+        if (stripAttachments) return ' ';
+        const base = extractAttachmentBasename(name);
+        return base || '附件';
+    });
+    text = text.replace(/\[((?:\\.|[^\]])+)\]\((?:\/uploads\/|\/api\/attachments\/)[^)\s]*\)?/g, (_, label) => {
+        if (stripAttachments) return ' ';
+        return extractAttachmentBasename(label);
+    });
+    text = text.replace(/\[((?:\\.|[^\]])+)\]\(https?:\/\/[^)\s]+\)/g, '$1');
+    text = text.replace(/(?:\/uploads\/|\/api\/attachments\/)[^\s)\]]+/g, '');
+    return text.replace(/[`*_#>|~]/g, ' ').replace(/\s+/g, ' ').trim();
+}
+
+window.Pivot?.exposeModule?.('chat.text', {
+    extractAttachmentBasename,
+    extractAttachmentNamesFromText,
+    sanitizeMessageSummaryText
+});
+
 customRenderer.link = function (href, title, text) {
     let labelHtml;
     if (typeof href === 'object' && href !== null) {
@@ -452,13 +600,14 @@ customRenderer.link = function (href, title, text) {
     }
     const isDoc = safeText.includes('附件:') || safeText.includes('文件:') || /\.(pdf|docx?|xlsx?|xls|csv|pptx?|ppt|txt|log|md|markdown|zip|rar|7z|tar|gz|json|ya?ml|py|js|ts|sh|sql|png|jpe?g|gif|webp|bmp|avif)$/i.test(safeText) || /\.(pdf|docx?|xlsx?|xls|csv|pptx?|ppt|txt|log|md|markdown|zip|rar|7z|tar|gz|json|ya?ml|py|js|ts|sh|sql|png|jpe?g|gif|webp|bmp|avif)$/i.test(safeHref);
     if (isDoc) {
-        const rawDocName = safeText.replace('附件:', '').replace('文件:', '').trim();
-        const docName = escapeCodeHtml(rawDocName);
+        const rawDocName = safeText.replace(/^附件\s*[:：]\s*/i, '').replace(/^文件\s*[:：]\s*/i, '').trim();
+        const displayDocName = extractAttachmentBasename(rawDocName) || rawDocName;
+        const docName = escapeCodeHtml(displayDocName);
         const safeDocTitle = escapeAttrValue(rawDocName);
-        const badge = getAttachmentFormatBadge(rawDocName);
+        const badge = getAttachmentFormatBadge(displayDocName);
         const isImage = badge.type === 'image';
         return `
-            <a href="${safeHref}" target="_blank" rel="noopener noreferrer" class="doc-card-link" title="${safeDocTitle}" data-attachment-preview data-attachment-url="${safeHref}" data-attachment-name="${safeDocTitle}" data-attachment-type="${escapeAttrValue(badge.type === 'pdf' ? 'application/pdf' : (isImage ? 'image' : ''))}">
+            <a href="${safeHref}" target="_blank" rel="noopener noreferrer" class="doc-card-link" title="${safeDocTitle}" data-attachment-preview data-attachment-url="${safeHref}" data-attachment-name="${escapeAttrValue(displayDocName)}" data-attachment-type="${escapeAttrValue(badge.type === 'pdf' ? 'application/pdf' : (isImage ? 'image' : ''))}">
                 <div class="doc-card">
                     <span class="doc-format-tag doc-format-${escapeAttrValue(badge.type)}">${escapeCodeHtml(badge.text)}</span>
                     <div class="doc-info"><div class="doc-name" title="${safeDocTitle}">${docName}</div></div>
@@ -477,11 +626,12 @@ customRenderer.image = (href, title, text) => {
     const isAttachment = safeHref.includes('/api/attachments/') || safeHref.includes('/upload') || /\.(png|jpe?g|gif|webp|bmp|avif)(?:[?#].*)?$/i.test(safeHref);
     if (isAttachment) {
         const imageName = rawText || '图片附件';
-        const docName = escapeCodeHtml(imageName);
+        const displayImageName = extractAttachmentBasename(imageName) || '图片附件';
+        const docName = escapeCodeHtml(displayImageName);
         const safeDocTitle = escapeAttrValue(imageName);
-        const badge = getAttachmentFormatBadge(imageName, 'image');
+        const badge = getAttachmentFormatBadge(displayImageName, 'image');
         return `
-            <a href="${safeHref}" target="_blank" rel="noopener noreferrer" class="doc-card-link" title="${safeDocTitle}" data-attachment-preview data-attachment-url="${safeHref}" data-attachment-name="${safeDocTitle}" data-attachment-type="image">
+            <a href="${safeHref}" target="_blank" rel="noopener noreferrer" class="doc-card-link" title="${safeDocTitle}" data-attachment-preview data-attachment-url="${safeHref}" data-attachment-name="${escapeAttrValue(displayImageName)}" data-attachment-type="image">
                 <div class="doc-card">
                     <span class="doc-format-tag doc-format-${escapeAttrValue(badge.type)}">${escapeCodeHtml(badge.text)}</span>
                     <div class="doc-info"><div class="doc-name" title="${safeDocTitle}">${docName}</div></div>
@@ -728,6 +878,7 @@ function renderMarkdown(content, options = {}) {
 
 if (window.Pivot && window.Pivot.legacy) {
     window.Pivot.legacy.renderMarkdown = renderMarkdown;
+    window.Pivot.exposeModule?.('chat.markdown', { chartMarkup: pivotChartMarkup });
 }
 
 

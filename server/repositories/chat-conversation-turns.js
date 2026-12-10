@@ -90,10 +90,12 @@ async function renewTurn(turn) {
 async function replayTurn(turn, user = { id: turn.user_id }) {
     if (!turn.assistant_message_id) return null;
     const row = await queryOne(`
-        SELECT id, role, content, is_summary, route_metadata, agent_run_id FROM messages
-        WHERE id = ? AND user_id = ? AND session_id = ? AND deleted_at IS NULL
-    `, [turn.assistant_message_id, turn.user_id, turn.session_id]);
+        SELECT m.id, m.role, m.content, m.is_summary, m.route_metadata, m.agent_run_id, v.snapshot
+        FROM messages m LEFT JOIN chat_reply_versions v ON v.message_id = m.id AND v.turn_id = ?
+        WHERE m.id = ? AND m.user_id = ? AND m.session_id = ? AND m.deleted_at IS NULL
+    `, [turn.id, turn.assistant_message_id, turn.user_id, turn.session_id]);
     if (!row) return null;
+    if (row.snapshot) Object.assign(row, row.snapshot);
     return (await require('../services/chat-knowledge-history').presentKnowledgeMessages([row], user))[0];
 }
 

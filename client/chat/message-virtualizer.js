@@ -108,7 +108,8 @@
             tokenCount: record.token_count,
             modelName: record.model_name || record.model_api_name || '',
             agentRunId: record.agent_run_id || '',
-            routeMetadata: record.route_metadata || null
+            routeMetadata: record.route_metadata || null,
+            replyRevision: record.reply_revision
         };
     }
 
@@ -322,9 +323,10 @@
             const addedHeight = older.reduce((sum, record) => sum + estimateRecordHeight(record), 0);
             const previousTop = state.container.scrollTop;
             state.records = older.concat(state.records);
-            state.page = data.page || { hasMore: false, beforeId: null };
+            state.page = { ...(data.page || { hasMore: false, beforeId: null }), hasNewer: state.page.hasNewer };
             setProgrammaticScrollTop(state.container, previousTop + addedHeight);
             renderWindow(true);
+            document.dispatchEvent(new window.CustomEvent('pivot:chat-history-loaded'));
         } catch (error) {
             showToast(error.message || '历史消息加载失败', 'error');
         } finally {
@@ -457,7 +459,7 @@
         return true;
     }
 
-    function scrollToMessage(messageId) {
+    function scrollToMessage(messageId, onLocated = null) {
         if (!state?.active || !messageId) return;
         const targetId = Number(messageId);
         const targetIndex = state.records.findIndex(r => Number(r.id) === targetId);
@@ -468,16 +470,19 @@
         const targetTop = Math.max(0, (offsets[targetIndex] || 0) - 100);
         setProgrammaticScrollTop(state.container, targetTop);
         renderWindow(true);
+        const activeState = state;
         requestAnimationFrame(() => {
-            if (!state?.active) return;
+            if (state !== activeState || !state.active) return;
             const key = `message:${targetId}`;
             const targetEl = state.container.querySelector(`.message[data-virtual-message-key="${key}"], .message[data-message-id="${targetId}"]`);
             if (targetEl) {
+                if (onLocated) return onLocated(targetEl);
                 targetEl.scrollIntoView({ block: 'center' });
                 targetEl.classList.add('message-search-highlight');
                 setTimeout(() => targetEl.classList.remove('message-search-highlight'), 3000);
             }
         });
+        return true;
     }
 
     function prepareForLiveAppend() {
@@ -511,6 +516,9 @@
 
     window.Pivot.exposeModule('chat.messageVirtualizer', {
         isActive: () => Boolean(state?.active),
+        getRecords: () => (state?.active ? state.records.slice() : []),
+        hasOlder: () => Boolean(state?.active && state.page?.hasMore),
+        hasNewer: () => Boolean(state?.active && state.page?.hasNewer),
         appendRecord,
         loadOlderMessages,
         forgetTaskContent,

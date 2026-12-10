@@ -16,8 +16,9 @@ const optionalBundleErrors = new Set(['PPT_SERVICE_OUTPUT_MISSING', 'PPT_SERVICE
 async function prepareDelivery(user, taskId, request, receipt, context = {}) {
     context.signal?.throwIfAborted();
     const tenant = await assertTenantContext(user);
-    const primary = receipt.templateOnly ? await runtime.readOutput(user, taskId, 'project.zip', sourceBundleLimit())
-        : await runtime.readOutput(user, taskId, 'presentation.pptx');
+    const transfer = { signal: context.signal };
+    const primary = receipt.templateOnly ? await runtime.readOutput(user, taskId, 'project.zip', sourceBundleLimit(), transfer)
+        : await runtime.readOutput(user, taskId, 'presentation.pptx', undefined, transfer);
     const actualDigest = crypto.createHash('sha256').update(primary).digest('hex');
     if (!receipt.templateOnly && actualDigest !== receipt.packageCheck?.currentExportSha256) {
         throw runtime.error('交付文件缺少本次导出的版本回执，请使用更新的执行镜像重新导出。', 'PPT_MASTER_CHECKLIST_UNVERIFIED', 422);
@@ -53,7 +54,7 @@ async function prepareDelivery(user, taskId, request, receipt, context = {}) {
     if (!receipt.templateOnly && !sourcePackageWarning) {
         try {
             context.signal?.throwIfAborted();
-            const buffer = await runtime.readOutput(user, taskId, 'project.zip', sourceBundleLimit());
+            const buffer = await runtime.readOutput(user, taskId, 'project.zip', sourceBundleLimit(), transfer);
             context.signal?.throwIfAborted();
             if (crypto.createHash('sha256').update(buffer).digest('hex') === receipt.projectSha256) files.push(await storeDeliveryFile(buffer, 'zip', zip));
             else sourcePackageWarning = 'PPTX 已通过核验。完整项目源包的摘要无法核对，暂不可下载。';

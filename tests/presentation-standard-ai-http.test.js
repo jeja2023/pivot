@@ -25,13 +25,62 @@ async function startApi(t, call, resolveModel = async () => ({ id: 1, model_name
     const server = await new Promise(resolve => { const listener = app.listen(0, '127.0.0.1', () => resolve(listener)); });
     t.after(() => new Promise(resolve => { server.close(resolve); server.closeAllConnections(); }));
     t.after(() => delete require.cache[routerPath]);
-    const request = async (path, body) => {
-        const response = await fetch(`http://127.0.0.1:${server.address().port}/apps/presentations${path}`, body === undefined
-            ? {} : { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+    const request = async (path, body, headers = {}, method = body === undefined ? 'GET' : 'POST') => {
+        const response = await fetch(`http://127.0.0.1:${server.address().port}/apps/presentations${path}`, {
+            method, headers: body === undefined ? headers : { 'content-type': 'application/json', ...headers },
+            ...(body === undefined ? {} : { body: JSON.stringify(body) })
+        });
         return { status: response.status, data: await response.json() };
     };
     return { user, request };
 }
+
+test('大纲在后台执行，断开请求后可查询，重复提交复用任务且取消阻止迟到结果', { skip: !process.env.DATABASE_URL }, async t => {
+    let reply = Promise.withResolvers(), entered = Promise.withResolvers();
+    let calls = 0;
+    const { request, user } = await startApi(t, () => { calls++; entered.resolve(); return reply.promise; });
+    const path = '/ai/outline/jobs', headers = { 'Idempotency-Key': 'outline-job-' + crypto.randomUUID() };
+    const body = { topic: '后台恢复验收', pageCount: 1, model: '1', guidedOutline: true };
+    const started = await request(path, body, headers);
+    assert.equal(started.status, 202);
+    const { id } = started.data.task;
+    await entered.promise;
+    const duplicate = await request(path, body, headers);
+    assert.equal(duplicate.data.task.id, id);
+    assert.equal((await request(path, { ...body, topic: '竞争任务' })).status, 409);
+    const latest = (await request(path + '/latest')).data.task;
+    assert.equal(latest.id, id);
+    assert.equal(latest.request, undefined);
+    assert.equal(latest.progress.phase, 'generating');
+    const outlineRepository = require('../server/repositories/presentation-outline-jobs');
+    const { tenantId } = await require('../server/services/agent-tenant-context').assertTenantContext(user);
+    assert.ok(await outlineRepository.read(user, tenantId, id));
+    assert.equal(await outlineRepository.read({ id: Number(user.id) + 10000 }, tenantId, id), null);
+    assert.equal(await outlineRepository.read(user, Number(tenantId) + 10000, id), null);
+    assert.equal(await require('../server/services/tool-tasks').getForUser(id, user), null);
+    assert.equal(await require('../server/services/tool-tasks').requestCancel(id, user), null);
+    const finish = () => reply.resolve({ content: '{"outline":[{"section":"概况","slides":[{"title":"工作范围","keyPoints":["介绍项目范围"]}]}]}' });
+    finish();
+    let completed;
+    for (let attempt = 0; attempt < 40; attempt++) {
+        completed = (await request(path + '/' + id)).data.task;
+        if (completed.status !== 'working') break;
+        await new Promise(resolve => setTimeout(resolve, 50));
+    }
+    assert.equal(completed.status, 'completed');
+    assert.equal(completed.request.topic, body.topic);
+    assert.equal(completed.outline.outline[0].slides[0].title, '工作范围');
+    assert.equal(calls, 1);
+    reply = Promise.withResolvers();
+    entered = Promise.withResolvers();
+    const second = await request(path, { ...body, topic: '取消验收' });
+    const taskUrl = path + '/' + second.data.task.id;
+    await entered.promise;
+    assert.equal((await request(taskUrl, undefined, {}, 'DELETE')).data.task.status, 'cancelled');
+    finish();
+    assert.equal((await request(taskUrl)).data.task.status, 'cancelled');
+    assert.equal((await request(path + '/unknown')).status, 404);
+});
 
 test('大纲接口保留上游网关状态并返回脱敏提示，恢复后可用同一请求标识重试', { skip: !process.env.DATABASE_URL }, async t => {
     const diagnostics = [];

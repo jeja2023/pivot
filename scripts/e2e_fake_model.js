@@ -13,6 +13,19 @@ const server = http.createServer((req, res) => {
     const chunks = [];
     req.on('data', chunk => chunks.push(chunk));
     req.on('end', () => {
+        if (req.url === '/health' || req.url === '/speech/transcribe') {
+            const authorized = req.headers.authorization === 'Bearer pivot-e2e-transcription-gateway-test';
+            let reply = { error: '缺少有效的测试凭据。' };
+            if (authorized && req.url === '/health') reply = { ready: true, streaming: false, fileLanguages: ['auto', 'yue-HK'] };
+            if (authorized && req.url === '/speech/transcribe') {
+                const payload = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+                const text = payload.hotwords.includes('龙泉驿区') ? '在龙泉驿区开会。' : '在龙泉易区开会。';
+                reply = { text, confidence: 0.47, requiresReview: true };
+            }
+            res.writeHead(authorized ? 200 : 401, { 'content-type': 'application/json' });
+            res.end(JSON.stringify(reply));
+            return;
+        }
         const isResponses = String(req.url || '').includes('/responses');
         if (!String(req.url || '').includes('/chat/completions') && !isResponses) {
             res.writeHead(404, { 'content-type': 'application/json' });

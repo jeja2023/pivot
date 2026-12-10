@@ -133,9 +133,20 @@ test('统一模板入口保留历史版本，深色封面在画布、缩略图�
 });
 
 test('AI自由设计与上游模板从统一入口进入完整制作，所选模板不会丢失', async ({ page }) => {
-    test.skip(process.env.PIVOT_PPT_MASTER_ENABLED !== 'true', '需要已登记完整制作镜像');
+    const endpoint = process.env.PIVOT_E2E_PPT_MASTER_SERVICE_URL;
+    test.skip(!endpoint && process.env.PIVOT_PPT_MASTER_ENABLED !== 'true', '需要独立制作服务或已登记完整制作镜像');
     const login = await page.request.post('/api/auth/login', { data: { username: 'admin', password: process.env.DEFAULT_ADMIN_PASSWORD || 'E2eAdmin123' } }); expect(login.ok()).toBeTruthy();
+    if (endpoint) {
+        expect(process.env.PIVOT_E2E_ISOLATED).toBe('true');
+        const csrf = (await page.context().cookies()).find(cookie => cookie.name === 'pivot_csrf_token').value;
+        const { config } = await (await page.request.get('/api/settings/ppt-master')).json();
+        const setup = await page.request.put('/api/settings/ppt-master', { headers: { 'x-csrf-token': csrf }, data: {
+            revision: config.revision, endpoint, token: process.env.PIVOT_E2E_PPT_MASTER_SERVICE_TOKEN, enabled: true
+        } });
+        expect(setup.ok(), await setup.text()).toBeTruthy();
+    }
     await page.goto('/chat', { waitUntil: 'domcontentloaded' }); await page.waitForFunction(() => Boolean(window.Pivot?.moduleApi('workspaces.navigation')));
+    await expect(page.locator('#app')).toBeVisible();
     await page.evaluate(() => window.Pivot.moduleApi('workspaces.navigation').openAppsWorkbench({ app: 'presentations' }));
     await page.locator('#presentation-more-create-dropdown summary').click();
     await page.locator('#presentation-create-master-mode-btn').click();

@@ -96,7 +96,7 @@ async function createSkillVersionFromMarkdown(user, input = {}) {
 // 不把提示词、工具输入/输出或 Trace 原文塞进 Skill 指令，避免把秘密和偶发数据固化。
 async function createSkillDraftFromRun(user, runId) {
     const run = await queryOne(`
-        SELECT id, title, goal, status FROM agent_runs
+        SELECT id, status FROM agent_runs
         WHERE id = ? AND user_id = ? AND deleted_at IS NULL
     `, [String(runId || ''), user.id]);
     if (!run) return null;
@@ -105,21 +105,28 @@ async function createSkillDraftFromRun(user, runId) {
     }
     const steps = await query(`
         SELECT tool_name FROM agent_steps
-        WHERE run_id = ? AND type = 'tool' AND status != 'error' AND tool_name IS NOT NULL
+        WHERE run_id = ? AND type = 'tool' AND status IN ('success','completed') AND tool_name IS NOT NULL
         ORDER BY step_index ASC, id ASC
         LIMIT 32
     `, [run.id]);
-    const tools = [...new Set(steps.map(step => String(step.tool_name || '').trim()).filter(isRegisteredToolName))].slice(0, 16);
+    const calls = await require('./agent-tool-audit').listAgentToolCalls(run.id, { limit: 64 });
+    const successful = calls.filter(call => call.status === 'success' && call.policy_decision === 'allow').flatMap(call => {
+        const evidence = call.context_snapshot?.executedTool;
+        if (Array.isArray(evidence?.batch)) return evidence.batch.map(item => item.toolName);
+        return [evidence?.toolName || call.tool_name];
+    });
+    const tools = [...new Set([...successful, ...steps.map(step => step.tool_name)].map(name => String(name || '').trim())
+        .filter(name => !name.startsWith('tools.') && isRegisteredToolName(name)))].slice(0, 16);
     if (!tools.length) throw authoringError('该任务没有可复用的已登记成功工具，无法安全创建 Skill 草稿。', 'AGENT_SKILL_DRAFT_NO_REUSABLE_TOOLS', 422);
     const capabilities = normalizeCapabilityList(tools.flatMap(tool => resolveRegisteredToolCapabilities(tool)));
     const slug = crypto.createHash('sha256').update(`${user.id}:${run.id}`).digest('hex').slice(0, 16);
-    const title = String(run.title || '个人任务').replace(/\s+/g, ' ').trim().slice(0, 80) || '个人任务';
+    const title = '任务执行规程';
     const manifest = {
         schemaVersion: 1,
         id: `personal-run-${slug}`,
         name: `personal-run-${slug}`,
         version: '0.1.0',
-        title: `${title}配方`.slice(0, 120),
+        title,
         description: '从用户明确选中的已完成任务生成的个人 Skill 草稿；发布前须完成校验。',
         publisher: 'personal',
         capabilities,

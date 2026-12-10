@@ -250,7 +250,8 @@ window.Pivot.legacy.sendMessage = async function(options = false) {
     if (!shouldRegenerate && !hasSendableChatPayload()) return;
 
     await window.Pivot.moduleApi('chat.generations').run(generation => runSendMessage(shouldRegenerate, regenerateMessageId, resumeRouteOverrides,
-        { ephemeralVoice, voiceSessionId, voiceHistory: ephemeralVoice ? sendOptions.voiceHistory : [], continuationKind, chatMode, generation }));
+        { ephemeralVoice, voiceSessionId, voiceHistory: ephemeralVoice ? sendOptions.voiceHistory : [], continuationKind, chatMode, generation,
+            overrideModelId: sendOptions.overrideModelId || '', replaceReplyId: shouldRegenerate ? sendOptions.replaceReplyId : null }));
 };
 
 // “生成计划”入口与普通发送完全分离：它只创建可审阅的持久化草案，
@@ -314,7 +315,8 @@ async function runSendMessage(shouldRegenerate, regenerateMessageId = null, resu
     const ephemeralVoice = options.ephemeralVoice === true;
     const voiceSessionId = ephemeralVoice ? String(options.voiceSessionId || '').trim() : '';
     const continuationKind = String(options.continuationKind || '');
-    const ignorePendingAttachments = continuationKind === 'task_fallback_direct';
+    const replaceReplyId = options.replaceReplyId || null;
+    const ignorePendingAttachments = Boolean(replaceReplyId) || continuationKind === 'task_fallback_direct';
     const requestedChatMode = options.chatMode;
     if (ephemeralVoice && (!voiceSessionId || shouldRegenerate)) {
         showToast('临时语音会话参数无效，已拒绝发送。', 'error');
@@ -324,10 +326,14 @@ async function runSendMessage(shouldRegenerate, regenerateMessageId = null, resu
         showToast('请先发送或移除待发送附件，再开始临时语音对话。', 'warning');
         return;
     }
-    const userVisibleContent = document.getElementById('user-input').value.trim();
+    const rawInputText = replaceReplyId ? '' : document.getElementById('user-input').value.trim();
+    const quotePrefix = (!shouldRegenerate && !ephemeralVoice && rawInputText)
+        ? String(window.Pivot?.moduleApi?.('chat.uxInteractions')?.getQuotePrefix?.() || '')
+        : '';
+    const userVisibleContent = quotePrefix ? `${quotePrefix}${rawInputText}` : rawInputText;
     let content = userVisibleContent;
     let displayContent = userVisibleContent;
-    const modelId = document.getElementById('model-selector').value;
+    const modelId = String(options.overrideModelId || document.getElementById('model-selector').value || '');
     const model = (window.Pivot.legacy._cachedModels || []).find(m => String(m.id) === String(modelId));
     
     if (!ignorePendingAttachments && window.Pivot.legacy.pendingAttachments.length > 0) {
@@ -400,12 +406,12 @@ async function runSendMessage(shouldRegenerate, regenerateMessageId = null, resu
         && chatInputMenu?.getAutoRouteEnabled?.() !== false;
     const ragPreference = chatInputMenu?.getRagPreference?.() || 'auto';
     const ragEnabled = ragPreference === 'disabled' ? false : (ragPreference === 'enabled' || autoRouteEnabled);
-    const routeOverrides = ephemeralVoice ? {} : (resumeRouteOverrides || chatInputMenu?.getRouteOverrides?.(userVisibleContent) || {});
+    const routeOverrides = ephemeralVoice || replaceReplyId ? {} : (resumeRouteOverrides || chatInputMenu?.getRouteOverrides?.(rawInputText) || {});
     const chatMode = ephemeralVoice ? 'normal' : requestedChatMode;
     const shouldOfferTaskPromotion = !shouldRegenerate && !ephemeralVoice && chatMode === 'normal';
     // 旧版本保存的工具启用状态不应绕过本会话的明确授权。
     // 只有用户在路由提示中完成授权后，才将 MCP 候选交给执行链路。
-    let mcpEnabled = !ephemeralVoice && window.Pivot.legacy.hasChatMcpConsent?.() === true
+    let mcpEnabled = !ephemeralVoice && !replaceReplyId && window.Pivot.legacy.hasChatMcpConsent?.() === true
         && isChatToolEnabled('chat-mcp-enabled', 'pivot_chat_mcp_enabled');
     let mcpConfirmed = false;
     let localMcpBridge = null;
@@ -418,7 +424,8 @@ async function runSendMessage(shouldRegenerate, regenerateMessageId = null, resu
     }
 
     if (!generations.owned(generation) || generation.superseded || generation.stopped || generation.controller?.signal.aborted || String(currentSessionId || '') !== generation.sessionId) return;
-    if (continuationKind !== 'task_fallback_direct') {
+    if (!replaceReplyId && continuationKind !== 'task_fallback_direct') {
+        if (quotePrefix) window.Pivot.moduleApi('chat.uxInteractions')?.consumeQuotePrefix?.();
         document.getElementById('user-input').value = '';
         window.Pivot.moduleApi('chat.sessions')?.clearSessionDraft?.(currentSessionId);
         if (window.Pivot.legacy.resizeUserInput) window.Pivot.legacy.resizeUserInput();
@@ -432,13 +439,14 @@ async function runSendMessage(shouldRegenerate, regenerateMessageId = null, resu
 
     const messageVirtualizer = window.Pivot?.modules?.['chat.messageVirtualizer'];
     const resumeVirtualizerAfterReply = Boolean(messageVirtualizer?.isActive?.());
-    messageVirtualizer?.prepareForLiveAppend?.();
+    if (!replaceReplyId) messageVirtualizer?.prepareForLiveAppend?.();
 
     let userMsgEl = null;
     if (!shouldRegenerate) {
         userMsgEl = appendMessage('user', displayContent, null, { createdAt: new Date(), attachments: sentAttachments });
     }
-    let aiMsgEl = appendMessage('assistant', '...', null, { createdAt: new Date(), modelName: assistantModelName });
+    let aiMsgEl = appendMessage('assistant', '...', null, { createdAt: new Date(), modelName: assistantModelName },
+        replaceReplyId ? { target: document.createDocumentFragment(), deferRender: true, disableImagePinning: true } : null);
     const textBody = aiMsgEl.querySelector('.text-body');
     let serverPlanOnly = false;
     const showTaskPromotionForResponse = () => {
@@ -481,7 +489,7 @@ async function runSendMessage(shouldRegenerate, regenerateMessageId = null, resu
     const myController = generation.controller || new AbortController();
     myController.pivotVoiceRequestId = ephemeralVoice ? voiceSessionId : '';
     generations.bind(generation, {
-        sessionId: requestSessionId, controller: myController, user: userMsgEl, userText: displayContent, assistant: aiMsgEl, ephemeralVoice, regenerate: shouldRegenerate,
+        sessionId: requestSessionId, controller: myController, user: userMsgEl, userText: displayContent, assistant: replaceReplyId ? null : aiMsgEl, ephemeralVoice, regenerate: shouldRegenerate,
         restore() {
             if (agentRunId) return;
             if (fullAiContent) applyAssistantMessageHtml(textBody, renderAiMessage(fullAiContent, !generation.finished));
@@ -506,12 +514,13 @@ async function runSendMessage(shouldRegenerate, regenerateMessageId = null, resu
                 voiceHistory: ephemeralVoice ? options.voiceHistory : undefined,
                 regenerate: shouldRegenerate,
                 regenerateMessageId,
+                replaceReplyId: replaceReplyId || undefined,
                 continuationKind: continuationKind || undefined,
                 autoRouteEnabled: ephemeralVoice ? false : autoRouteEnabled,
                 ragPreference: ephemeralVoice ? 'disabled' : ragPreference,
                 routeOverrides,
                 ragEnabled: ephemeralVoice ? false : ragEnabled,
-                ragScope: window.Pivot.legacy.getRagScopeSelection?.('chat') || {},
+                ragScope: replaceReplyId ? {} : window.Pivot.legacy.getRagScopeSelection?.('chat') || {},
                 mcpEnabled,
                 mcpConfirmed,
                 mcpToolAllowlist: window.Pivot.modules['chat.inputMenu']?.getMcpToolAllowlist?.() ?? null,
@@ -520,16 +529,17 @@ async function runSendMessage(shouldRegenerate, regenerateMessageId = null, resu
             }),
             signal: myController.signal
         });
-        chatInputMenu?.clearRouteOverrides?.();
+        if (!replaceReplyId) chatInputMenu?.clearRouteOverrides?.();
 
         if (!response.ok) throw new Error(await readChatErrorMessage(response));
 
         const responseType = response.headers.get('content-type') || '';
         if (responseType.includes('application/json')) {
             const data = await response.json();
+            if (replaceReplyId) throw new Error(data.error || '未收到已保存的新回复，仍可查看原回复。');
             fullAiContent = data.content || data.error || '';
             if (textBody && isRequestMessageVisible()) PivotSafeHtml.setHtml(textBody, renderAiMessage(fullAiContent, false));
-            if (isViewingRequestSession()) window.Pivot.legacy.scrollMessagesToBottom?.();
+            if (isViewingRequestSession()) window.Pivot.moduleApi('chat.scroll')?.followBottomIfPinned?.(80);
             if (window.Pivot.legacy.loadSessions) window.Pivot.legacy.loadSessions();
             showTaskPromotionForResponse();
             return;
@@ -569,7 +579,7 @@ async function runSendMessage(shouldRegenerate, regenerateMessageId = null, resu
             renderPending = false;
             renderTimer = null;
             if (!isRequestMessageVisible()) return;
-            const wasNearBottom = isMessageContainerNearBottom(260);
+            const wasNearBottom = isMessageContainerNearBottom(48);
             renderStreamingAssistantContent(textBody, statsEl, fullAiContent, tokenCount, startTime);
             keepLatestCodeBlockPinned(textBody, wasNearBottom);
             keepMessageContainerPinnedToBottom(wasNearBottom);
@@ -696,7 +706,7 @@ async function runSendMessage(shouldRegenerate, regenerateMessageId = null, resu
                                 });
                             }
                             window.Pivot.legacy.refreshCurrentContextUsage?.(requestSessionId);
-                            window.Pivot.legacy.scrollMessagesToBottom?.();
+                            window.Pivot.moduleApi('chat.scroll')?.followBottomIfPinned?.(80);
                         } else {
                             showToast(status === 'needs_input' ? '原会话的 Agent 任务需要补充信息，可切回查看。' : '原会话的 Agent 任务已完成，可切回查看。', 'info');
                         }
@@ -875,20 +885,22 @@ async function runSendMessage(shouldRegenerate, regenerateMessageId = null, resu
                 break;
             }
             sseParser.write(decoder.decode(value, { stream: true }));
-            if (isViewingRequestSession()) {
-                const container = document.getElementById('message-container');
-                if (container.scrollHeight - container.scrollTop - container.clientHeight < 120) container.scrollTop = container.scrollHeight;
-            }
+            if (isViewingRequestSession()) window.Pivot.moduleApi('chat.scroll')?.followBottomIfPinned?.(48);
         }
         await waitForLocalReplay();
         if (agentRunId) {
             if (isViewingRequestSession()) updateAssistantStatus('连续 Agent 已接管，任务会在后台继续执行');
             return;
         }
+        if (replaceReplyId) {
+            await window.Pivot.moduleApi('chat.replyVersions').finishRegeneration({ sessionId: requestSessionId,
+                savedMessageId: savedAssistantMessageId, messageId: replaceReplyId, viewing: isViewingRequestSession(), owned: generations.owned(generation) });
+            return;
+        }
         if (awaitingMcpConsent) return;
         if (!hasRenderedPersistedAssistantContent) flushStreamRender();
         if (ephemeralVoice) window.Pivot?.moduleApi?.('chat.realtimeVoice')?.flushAssistantSpeech?.(fullAiContent, voiceSessionId);
-        if (isViewingRequestSession() && isMessageContainerNearBottom(160)) window.Pivot.legacy.scrollMessagesToBottom?.();
+        if (isViewingRequestSession()) window.Pivot.moduleApi('chat.scroll')?.followBottomIfPinned?.(48);
 
         const finalElapsed = getElapsedSeconds();
         const finalTps = getAverageTps();
@@ -924,6 +936,7 @@ async function runSendMessage(shouldRegenerate, regenerateMessageId = null, resu
         localReplayTimer = null;
         renderTimer = null;
         if (myController.signal.aborted || e.name === 'AbortError') {
+            if (replaceReplyId) return;
             if (remainingStreamContent) {
                 fullAiContent += remainingStreamContent;
                 tokenUnits += estimateStreamingTokenUnits(remainingStreamContent);
@@ -936,7 +949,7 @@ async function runSendMessage(shouldRegenerate, regenerateMessageId = null, resu
                 fullAiContent += '\n\n[生成已中止，以上为未完成回复]';
             }
             if (textBody && isRequestMessageVisible()) applyAssistantMessageHtml(textBody, renderAiMessage(fullAiContent, false));
-            if (isViewingRequestSession() && isMessageContainerNearBottom(160)) window.Pivot.legacy.scrollMessagesToBottom?.();
+            if (isViewingRequestSession()) window.Pivot.moduleApi('chat.scroll')?.followBottomIfPinned?.(48);
         } else {
             if (e.messageId) window.Pivot.legacy.setMessageActionId?.(aiMsgEl, e.messageId);
             if (e.persistedContent) {
@@ -951,7 +964,7 @@ async function runSendMessage(shouldRegenerate, regenerateMessageId = null, resu
                     else updateAssistantStatus(terminalError, 'error');
                 }
             }
-            if (isViewingRequestSession() && isMessageContainerNearBottom(160)) window.Pivot.legacy.scrollMessagesToBottom?.();
+            if (isViewingRequestSession()) window.Pivot.moduleApi('chat.scroll')?.followBottomIfPinned?.(48);
             if (generations.owned(generation)) showToast(e.message, 'error');
         }
     } finally {

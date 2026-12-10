@@ -53,19 +53,21 @@ function loadCreationModule({ outlineProduction } = {}) {
     ].forEach(([id, value]) => put(id, value));
     nodes.get('presentation-create-needs-charts').checked = true;
     nodes.get('presentation-create-retain-sources').checked = true;
-    let api;
+    let api, jobs;
     const window = {
         setTimeout: callback => callback(),
         Pivot: {
             moduleApi: name => name === 'apps.presentations.goals'
                 ? { read: () => ({ audience: '管理层' }) }
-                : name === 'apps.presentations.outlineProduction' ? (outlineProduction || null) : null,
-            exposeModule: (_name, value) => { api = value; }
+                : name === 'apps.presentations.outlineJobs' ? jobs : name === 'apps.presentations.outlineProduction' ? (outlineProduction || null) : null,
+            exposeModule: (name, value) => { if (name === 'apps.presentations.outlineJobs') jobs = value; else api = value; }
         }
     };
-    vm.runInNewContext(fs.readFileSync('client/chat/apps-workbench-presentation-creation.js', 'utf8'), {
-        window, document, FormData: globalThis.FormData, AbortController, console
-    });
+    for (const file of ['apps-workbench-presentation-outline-jobs', 'apps-workbench-presentation-creation']) {
+        vm.runInNewContext(fs.readFileSync('client/chat/' + file + '.js', 'utf8'), {
+            window, document, FormData: globalThis.FormData, AbortController, console
+        });
+    }
     return { api, nodes, all };
 }
 
@@ -77,8 +79,8 @@ test('标准 AI 创建先展示可编辑大纲，确认后才请求页面生成'
     const creation = api.create(state, {
         requestJson: async (url, options) => {
             calls.push({ url, body: options.body });
-            assert.equal(url, '/api/apps/presentations/ai/outline');
-            return { outline };
+            assert.equal(url, '/api/apps/presentations/ai/outline/jobs');
+            return { task: { status: 'completed', outline } };
         },
         beginAiRequest: () => new AbortController(), endAiRequest() {}, aiJsonOptions: (body, controller) => ({ body, controller }),
         isAiAbort: () => false, toast() {}, populateTemplateSelect() {}, templateById: () => ({ version: 2 }),
@@ -107,7 +109,7 @@ test('自由排版默认关闭，主动开启后沿用 Qwen 模型和排版要�
     const { api, nodes } = loadCreationModule({ outlineProduction: { create: () => ({ mountRecent: async () => {}, renderEvidence() {} }) } });
     const captured = [];
     const creation = api.create({}, {
-        requestJson: async () => ({ outline: { title: '经营复盘', slides: [{ title: '经营结论', keyPoints: ['现金流改善'] }] } }),
+        requestJson: async () => ({ task: { status: 'completed', outline: { title: '经营复盘', slides: [{ title: '经营结论', keyPoints: ['现金流改善'] }] } } }),
         beginAiRequest: () => new AbortController(), endAiRequest() {}, aiJsonOptions: body => ({ body }),
         isAiAbort: () => false, toast() {}, populateTemplateSelect() {}, templateById: () => ({ version: 2 }),
         defaultTemplateId: () => 'executive-clean', getModelId: () => 'qwen-test', requireModel: () => 'qwen-test', refreshModels: async () => {},
@@ -144,7 +146,7 @@ test('大纲确认默认单页切换，支持顶部页码胶囊、左右翻页�
         }]
     };
     const creation = api.create(state, {
-        requestJson: async () => ({ outline }),
+        requestJson: async () => ({ task: { status: 'completed', outline } }),
         beginAiRequest: () => new AbortController(), endAiRequest() {}, aiJsonOptions: (body, controller) => ({ body, controller }),
         isAiAbort: () => false, toast: msg => toasts.push(msg), populateTemplateSelect() {},
         templateById: () => ({ version: 1, definition: { layouts: ['cover', 'design-title-content', 'summary'].map(id => ({ id })) } }),
@@ -192,6 +194,42 @@ test('大纲确认默认单页切换，支持顶部页码胶囊、左右翻页�
     await creation.confirmOutline();
     assert.equal(cards[1].classList.contains('is-collapsed-page'), false);
     assert.ok(toasts.some(msg => msg.includes('填写页面标题')));
+});
+
+test('提交确认期间锁定编辑，补齐只追加缺页并保留异步等待时的标题', async () => {
+    const fill = Promise.withResolvers(), confirming = Promise.withResolvers(), confirmed = Promise.withResolvers();
+    const outline = { title: '制作测试', slides: ['目录整理', '方案检查'].map(title => ({ title, keyPoints: ['安排后续'] })) };
+    const production = { create: () => ({
+        mount: async () => {}, mountRecent: async () => {}, selected: async () => ({}),
+        readChart: () => null, chartEditor: () => null, renderEvidence() {},
+        preview: async () => ({ issues: [], evidenceDigest: 'evidence' }),
+        confirm(body) { confirming.resolve(body); return confirmed.promise; },
+        start: async () => ({ id: 'master-task' })
+    }) };
+    const { api, all, nodes } = loadCreationModule({ outlineProduction: production });
+    const creation = api.create({}, {
+        requestJson: url => url.endsWith('/jobs') ? Promise.resolve({ task: { status: 'completed', outline } }) : fill.promise,
+        beginAiRequest: () => new AbortController(), endAiRequest() {}, abortAiRequest() {}, aiJsonOptions: body => ({ body }),
+        isAiAbort: () => false, defaultTemplateId: () => 'executive-clean', getModelId: () => 'model-1',
+        refreshModels: async () => {}, templateById: () => ({ version: 1 }), populateTemplateSelect() {}, toast() {},
+        openMasterTask: async () => {}
+    });
+    nodes.get('presentation-create-material').value = '';
+    creation.open({ guided: true });
+    await creation.requestOutline();
+    const titleInputs = () => all.filter(node => node.dataset.outlineField === 'title');
+    creation.handleClick({ target: { closest: () => ({ id: 'presentation-outline-fill-btn' }) } });
+    titleInputs()[0].value = '等待补页期间修改过的标题';
+    fill.resolve({ outline: { slides: [{ title: '交付准备' }] } });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(titleInputs().slice(-3).map(input => input.value), ['等待补页期间修改过的标题', '方案检查', '交付准备']);
+    const submitted = creation.confirmOutline();
+    const body = await confirming.promise;
+    assert.equal(nodes.get('presentation-outline-review').inert, true);
+    assert.equal(body.outline.slides[0].title, '等待补页期间修改过的标题');
+    confirmed.resolve({ id: 'plan-1' });
+    await submitted;
+    assert.equal(nodes.get('presentation-outline-review').inert, false);
 });
 
 test('大纲确认支持切换制作模型并传递 modelId，逐页检查显式展示 AI 精排与保底降级原因', async () => {

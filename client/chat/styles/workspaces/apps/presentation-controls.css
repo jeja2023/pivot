@@ -6654,3 +6654,52 @@ body.dark-mode .presentation-story-item-title,
         grid-template-columns: minmax(0, 1fr);
     }
 }
+
+.presentation-inspector-toggle { display: none; }
+
+@media (max-width: 1120px) {
+    .presentation-inspector-toggle { display: inline-flex; }
+    .is-native-presentation .presentation-inspector-toggle { display: none; }
+    .presentation-editor-layout {
+        grid-template-columns: minmax(104px, 17%) minmax(0, 1fr) minmax(210px, 29%);
+    }
+    .presentation-editor-layout > .presentation-inspector {
+        position: static;
+        width: auto;
+        box-shadow: none;
+    }
+    .presentation-editor-layout.is-inspector-collapsed {
+        grid-template-columns: minmax(104px, 17%) minmax(0, 1fr);
+    }
+    .presentation-editor-layout.is-inspector-collapsed > .presentation-inspector { display: none; }
+}
+
+@media (max-width: 740px) {
+    .presentation-editor-layout {
+        grid-template-columns: minmax(76px, 22%) minmax(0, 1fr);
+        grid-template-rows: minmax(0, 1fr) minmax(120px, 38%);
+    }
+    .presentation-editor-layout > .presentation-inspector { grid-column: 1 / -1; }
+    .presentation-editor-layout.is-inspector-collapsed {
+        grid-template-columns: minmax(76px, 22%) minmax(0, 1fr);
+        grid-template-rows: minmax(0, 1fr);
+    }
+}
+
+.dark-mode .presentations-view :is(.presentation-library, .presentation-editor, .presentation-slide-rail) {
+    background: var(--bg-secondary);
+}
+.dark-mode .presentations-view :is(.presentation-editor-head, .presentation-library-filters, .presentation-slide-thumb,
+    .presentation-inspector, .presentation-inspector-panel, .presentation-ai-create-dialog, .presentation-create-dialog-head,
+    .presentation-evidence-card, .presentation-template-card) {
+    background: var(--surface, var(--bg-secondary));
+    color: var(--text-main);
+    border-color: var(--border);
+}
+.dark-mode .presentations-view .presentation-inspector-tabs {
+    background: var(--bg-secondary) !important;
+    border-color: var(--border);
+}
+.dark-mode .presentations-view .presentation-title-input:is(:hover, :focus) {
+    background: var(--surface, var(--bg-secondary));
+}

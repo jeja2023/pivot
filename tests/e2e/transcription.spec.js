@@ -1,0 +1,79 @@
+'use strict';
+/* global window -- 浏览器执行上下文 */
+
+const { test, expect } = require('@playwright/test');
+
+function wave() {
+    const dataLength = 16000 * 2 * 6;
+    const bytes = Buffer.alloc(44 + dataLength);
+    bytes.write('RIFF', 0);
+    bytes.writeUInt32LE(bytes.length - 8, 4);
+    bytes.write('WAVEfmt ', 8);
+    bytes.writeUInt32LE(16, 16);
+    bytes.writeUInt16LE(1, 20);
+    bytes.writeUInt16LE(1, 22);
+    bytes.writeUInt32LE(16000, 24);
+    bytes.writeUInt32LE(32000, 28);
+    bytes.writeUInt16LE(2, 32);
+    bytes.writeUInt16LE(16, 34);
+    bytes.write('data', 36);
+    bytes.writeUInt32LE(dataLength, 40);
+    for (let index = 0; index < dataLength / 2; index++) bytes.writeInt16LE(Math.round(Math.sin(index * 0.26) * 2800), 44 + index * 2);
+    return bytes;
+}
+
+test('应用中心可实际上传、回听、修订和导出，在窄屏提交新录音时复用项目词条', async ({ page }) => {
+    test.setTimeout(90_000);
+    test.skip(process.env.PIVOT_E2E_ISOLATED !== 'true', '需要隔离测试环境');
+    const login = await page.request.post('/api/auth/login', {
+        data: { username: 'admin', password: process.env.DEFAULT_ADMIN_PASSWORD || 'E2eAdmin123' }
+    });
+    expect(login.ok()).toBeTruthy();
+    await page.goto('/chat', { waitUntil: 'domcontentloaded' });
+    await page.waitForFunction(() => Boolean(window.Pivot?.moduleApi('workspaces.navigation')?.openAppsWorkbench));
+    await page.evaluate(() => window.Pivot.moduleApi('workspaces.navigation').openAppsWorkbench({ restore: false }));
+    await page.getByRole('button', { name: '打开音视频转写' }).click();
+    const panel = page.locator('#transcription-view');
+    await expect(panel).toBeVisible();
+    await expect(panel.getByLabel('识别语言')).toHaveValue('auto');
+
+    async function submit(name) {
+        await panel.getByLabel('音频或视频').setInputFiles({ name, mimeType: 'audio/wav', buffer: wave() });
+        await panel.getByLabel('项目词表', { exact: true }).fill('试点项目');
+        await panel.getByRole('button', { name: '开始转写' }).click();
+        await panel.getByRole('row').filter({ hasText: name }).getByRole('button', { name: '查看', exact: true }).click();
+        await expect(panel.locator('#transcription-job-status')).toContainText('已完成', { timeout: 35_000 });
+    }
+
+    await submit('方言访谈.wav');
+    const replay = panel.getByRole('button', { name: /回听第 1 段/ });
+    await expect(replay).toBeEnabled();
+    const player = panel.locator('audio');
+    await expect.poll(() => player.evaluate(element => element.readyState)).toBeGreaterThanOrEqual(1);
+    const audioPath = await player.getAttribute('src');
+    const range = await page.request.get(audioPath, { headers: { range: 'bytes=0-255' } });
+    expect(range.status()).toBe(206);
+    await replay.click();
+    await expect.poll(() => player.evaluate(element => element.currentTime)).toBeGreaterThan(0);
+
+    await panel.getByRole('button', { name: '修订', exact: true }).click();
+    await expect(panel.getByLabel('修订文字')).toHaveValue('在龙泉易区开会。');
+    await panel.getByLabel('修订文字').fill('在龙泉驿区开会。');
+    await panel.getByLabel('纠错用途').selectOption('project');
+    await panel.getByLabel('原错误词').fill('龙泉易区');
+    await panel.getByLabel('正确词').fill('龙泉驿区');
+    await panel.getByRole('button', { name: '保存修订' }).click();
+    await expect(panel.getByRole('table', { name: '转写片段' })).toContainText('龙泉驿区');
+    const downloading = page.waitForEvent('download');
+    await panel.getByRole('button', { name: '下载 SRT' }).click();
+    expect((await downloading).suggestedFilename()).toBe('方言访谈.srt');
+
+    await page.setViewportSize({ width: 390, height: 844 });
+    await expect(panel.getByRole('button', { name: '返回任务' })).toBeVisible();
+    await panel.getByRole('button', { name: '返回任务' }).click();
+    await panel.getByRole('button', { name: '纠错词表', exact: true }).click();
+    await expect(panel.getByRole('table', { name: '纠错词条' })).toContainText('龙泉驿区');
+    await panel.getByRole('button', { name: '返回任务' }).click();
+    await submit('新录音.wav');
+    await expect(panel.getByRole('table', { name: '转写片段' })).toContainText('在龙泉驿区开会。');
+});

@@ -16,7 +16,7 @@ async function getActiveAttachmentByFilePath(filePath) {
 
 function getOwnedAttachmentByFilePath(filePath, userId, sessionId) {
     return queryOne(`
-        SELECT id, file_type, expires_at
+        SELECT id, file_type, file_name, expires_at, pdf_text_coverage
         FROM attachments
         WHERE user_id = ? AND session_id = ? AND file_path = ? AND deleted_at IS NULL
     `, [userId, sessionId, filePath]);

@@ -29,6 +29,7 @@ const { checkpointProgressView } = require('./checkpoint-progress');
 const { startPageRepair } = require('./automatic-page-repair');
 const deployment = require('./deployment');
 const active = require('./continuation').createContinuationCoordinator();
+const { assertTenantContext } = require('../../agent-tenant-context');
 
 function reviewDraftFor(row, task) {
     return ['failed', 'expired'].includes(task.status) ? row.result_json.state?.reviewDraft : null;
@@ -44,9 +45,22 @@ function draftContinuation(pending) {
     return pending?.kind === 'confirmation' && (pending.stage === 'design' || isLegacyDirection(pending));
 }
 
+async function checkpointIdentity(user, id, state, identify = runtime.identity) {
+    const verifyWorkspace = Boolean(state.bootstrapped || state.managedProject
+        || state.deliveryReceipt || (state.prepared && state.request.inputFiles?.length));
+    try {
+        return await identify({ user, id, identity: state.runtimeImage, verifyWorkspace });
+    } catch (failure) {
+        if (verifyWorkspace && failure.code === 'PPT_SERVICE_JOB_MISSING') {
+            throw runtime.error('原制作工作区已过期或不可用，请从已确认大纲或原材料重新制作。', 'PPT_MASTER_WORKSPACE_EXPIRED', 409);
+        }
+        throw failure;
+    }
+}
+
 async function ensureAccess(user, request, { forCreation = false } = {}) {
     if (request.outlinePlan?.tenantId) {
-        const { tenantId } = await require('../../agent-tenant-context').assertTenantContext(user);
+        const { tenantId } = await assertTenantContext(user);
         if (Number(tenantId) !== Number(request.outlinePlan.tenantId)) {
             throw runtime.error('当前组织无权查看此制作任务。', 'PPT_MASTER_OUTLINE_NOT_FOUND', 404);
         }
@@ -57,11 +71,13 @@ async function ensureAccess(user, request, { forCreation = false } = {}) {
         if (!template?.sourceAvailable || (template.sourceFormat || template.definition?.importMetadata?.sourceFormat) !== 'pptx') throw runtime.error('单位模板版本已不存在、未获授权或没有可保留的PPTX原稿，请重新选择模板。', 'PPT_MASTER_TEMPLATE_FORBIDDEN', 403);
     }
     if (request.presentationId && !await service.getPresentation(user, request.presentationId)) throw runtime.error('关联文稿已不存在或无权访问。', 'PPT_MASTER_PRESENTATION_FORBIDDEN', 403);
-    for (const id of new Set([request.sourceAssetId, ...(request.assetIds || [])].filter(Boolean))) {
-        const item = await service.getPresentationAsset(user, id, { metadataOnly: true });
-        if (!item) throw runtime.error('源文件或补充素材已不存在或无权访问。', 'PPT_MASTER_SOURCE_FORBIDDEN', 403);
-        if (forCreation) checkInputSize(item.asset.filename, item.asset.byteSize);
-        if (/^image\/(?:png|jpeg|webp)$/.test(item.asset?.mimeType || '') && (id === request.sourceAssetId || !request.decorativeImages)) visionRequired = true;
+    const ids = [...new Set([request.sourceAssetId, ...(request.assetIds || [])].filter(Boolean))];
+    const assets = await service.accessiblePresentationAssets(user, ids);
+    for (const id of ids) {
+        const asset = assets.get(String(id));
+        if (!asset) throw runtime.error('源文件或补充素材已不存在或无权访问。', 'PPT_MASTER_SOURCE_FORBIDDEN', 403);
+        if (forCreation) checkInputSize(asset.filename, asset.byteSize);
+        if (/^image\/(?:png|jpeg|webp)$/.test(asset.mimeType || '') && (id === request.sourceAssetId || !request.decorativeImages)) visionRequired = true;
     }
     return visionRequired;
 }
@@ -146,7 +162,8 @@ async function readReviewDraft(user, id, { lookup = accessibleTask, readOutput =
     return { buffer, filename: title.replace(/[\r\n\\/]/g, '_') + '-待核验草稿.pptx' };
 }
 async function prepareInputs(user, id, request, deps = {}) {
-    const input = deps.inputFile || runtime.inputFile;
+    const storeInput = deps.inputFile || runtime.inputFile;
+    const input = (owner, taskId, name, buffer) => storeInput(owner, taskId, name, buffer, { signal: deps.signal });
     const inputFiles = [], inputDigests = [];
     for (const [index, material] of request.materials.entries()) {
         const name = 'material-' + (index + 1) + '.md';
@@ -199,10 +216,11 @@ async function run(id, user, deps = {}) {
     let state, progress = { phase: 'preparing', message: '正在准备完整制作引擎。' }, renewing = false;
     const ensureCurrent = async () => {
         signal.throwIfAborted();
-        const task = await store.getForUser(id, user);
-        if (task?.status !== 'working') throw runtime.error('制作任务已停止或过期。', 'PPT_MASTER_STOPPED', 409);
-        const leased = await repo.read(user, id);
-        if (leased.result_json._lease !== lease || Number(leased.result_json._leaseUntil || 0) < Date.now() / 1000) throw runtime.error('制作任务租约已被其他执行单元接管。', 'PPT_MASTER_LEASE_LOST', 409);
+        const leased = repo.executionStatus ? await repo.executionStatus(user, id) : {
+            ...await repo.read(user, id), status: (await store.getForUser(id, user))?.status
+        };
+        if (leased?.status !== 'working') throw runtime.error('制作任务已停止或过期。', 'PPT_MASTER_STOPPED', 409);
+        if ((leased.lease ?? leased.result_json?._lease) !== lease || Number(leased.leaseUntil ?? leased.result_json?._leaseUntil) < Date.now() / 1000) throw runtime.error('制作任务租约已被其他执行单元接管。', 'PPT_MASTER_LEASE_LOST', 409);
         if (!await (deps.parentActive || repository.parentActive)(state.request.runId, user)) throw runtime.error('所属任务已停止，制作引擎不再继续执行。', 'PPT_MASTER_PARENT_STOPPED', 409);
         await (deps.ensureAccess || ensureAccess)(user, state.request);
     };
@@ -230,7 +248,7 @@ async function run(id, user, deps = {}) {
                 ...(previousPlan ? { previousPlan } : {}) };
         }
         state.startedAt ||= Date.parse(row.created_at) || Date.now();
-        const currentRuntime = await runtime.identity({ user, id, identity: state.runtimeImage });
+        const currentRuntime = await checkpointIdentity(user, id, state);
         deployment.assertCheckpoint(state, currentRuntime);
         state.runtimeImage ||= currentRuntime;
         await ensureCurrent();
@@ -240,7 +258,7 @@ async function run(id, user, deps = {}) {
             state.outline = { ...approved, visualReviewVersion: 1 };
             state.request.materials = materials;
         }
-        if (!state.prepared) { state.request = await prepareInputs(user, id, state.request, deps); state.prepared = true; await checkpoint(state, progress); }
+        if (!state.prepared) { state.request = await prepareInputs(user, id, state.request, { ...deps, signal }); state.prepared = true; await checkpoint(state, progress); }
         if (initializeReview(state)) {
             if (state.bootstrapped) state.messages?.push({ role: 'user', content: '请按当前宿主要求核对方案与现有文件。旧确认缺少可核验清单，请重新提交最终方案供用户批准。' });
             await checkpoint(state, { phase: 'preparing', message: '已启用最终方案确认与交付核验。' });
@@ -344,6 +362,7 @@ async function run(id, user, deps = {}) {
     } finally { clearInterval(heartbeat); await repo.release(user, id, lease).catch(() => {}); store.endExecution(id, controller); active.finish(id); }
 }
 async function start(user, input, context = {}) {
+    const { tenantId } = await assertTenantContext(user);
     const available = await runtime.availability();
     const normalized = contract.normalize(input);
     const request = { ...normalized, draftFirst: context.outlinePlan ? context.outlinePlan.hasIssues : normalized.operation !== 'create_template',
@@ -362,7 +381,7 @@ async function start(user, input, context = {}) {
     }
     const visionRequired = await ensureAccess(user, request, { forCreation: true });
     if (!context.outlinePlan) await checkModel(user, request, { visionRequired });
-    const task = await repository.admit(user, client => { deployment.assertAccepting(); return taskStore.createToolTaskStore({ queryOne: client.queryOne, execute: client.execute }).create({ user, toolName: repository.TOOL, inputRequest: request, ttlMs: 60 * 60 * 1000 }); }, '', context.outlinePlan?.requestKey);
+    const task = await repository.admit(user, client => { deployment.assertAccepting(); return taskStore.createToolTaskStore({ queryOne: client.queryOne, execute: client.execute }).create({ user, tenantId, toolName: repository.TOOL, inputRequest: request, ttlMs: 60 * 60 * 1000 }); }, '', context.outlinePlan?.requestKey);
     if (task.reused) return get(user, task.id);
     setImmediate(() => run(task.id, user, { driverDeps: { budget: context.budget } }).catch(error => require('../../../logger').logger.warn({ taskId: task.id, code: error.code }, '完整PPT制作任务无法登记状态')));
     return { ...task, progress: { phase: 'preparing', message: '制作任务已创建。' } };
@@ -400,12 +419,13 @@ async function respond(user, id, input, deps = {}) {
     if (!row || !task) throw runtime.error('制作任务不存在或无权访问。', 'PPT_MASTER_NOT_FOUND', 404);
     if (task.status !== 'input_required' && !(['expired', 'failed'].includes(task.status) && row.result_json.state?.pendingKind)) throw runtime.error('当前任务没有待确认问题。', 'PPT_MASTER_NOT_WAITING', 409);
     const state = row.result_json.state;
+    if (row.result_json.workspaceCleanedAt) throw runtime.error('制作工作区保留期已结束，请重新制作。', 'PPT_MASTER_WORKSPACE_EXPIRED', 409);
     const pending = pendingInput(id, state, row.input_request);
     if (state.pendingInput?.imageReview && (input?.decision !== 'clarify' || !pending || input.promptId !== pending.promptId)) {
         throw runtime.error('请刷新并核对当前图片，再提交转录答复。', 'PPT_MASTER_CONFIRMATION_CHANGED', 409);
     }
     const decision = parseDecision(input, pending, { continueDraft: draftContinuation(pending) });
-    deployment.assertCheckpoint(state, await (deps.identity || runtime.identity)({ user, id, identity: state.runtimeImage }));
+    deployment.assertCheckpoint(state, await checkpointIdentity(user, id, state, deps.identity));
     await (deps.ensureAccess || ensureAccess)(user, state.request);
     if (decision.answer) decision.source = registerSupplement(state, decision.answer, decision.decision, decision.promptId);
     if (decision.decision === 'continue' && state.request.operation !== 'create_template') state.request.draftFirst = true;
@@ -442,23 +462,30 @@ async function listDrafts(user, options, { list = repository.draftCandidates, ch
     if (options.status && options.status !== 'draft') return [];
     const { tenantId } = await require('../../agent-tenant-context').assertTenantContext(user);
     const match = value => value ? '%' + value.replace(/[\\%_]/g, '\\$&') + '%' : '';
-    const rows = await list(user, tenantId, { ...options, search: match(options.search), createdBy: match(options.createdBy), tag: match(options.tag) });
-    const drafts = [];
-    for (const row of rows) {
+    const filters = { ...options, search: match(options.search), createdBy: match(options.createdBy), tag: match(options.tag) };
+    const drafts = new Map();
+    const append = async row => {
+        if (drafts.has(row.id)) return;
         try {
             await checkAccess(user, row.request);
-            if (!(await rendition(row.rendition_id, user))) continue;
+            if (!(await rendition(row.rendition_id, user))) return;
         } catch (error) {
-            if ([403, 404].includes(error.status)) continue;
+            if ([403, 404].includes(error.status)) return;
             throw error;
         }
         const template = row.request.template;
         const engineTemplate = template?.type === 'runtime' && require('../presentation-template-catalog').runtimeTemplate(template.id);
-        drafts.push({ id: row.id, masterDraft: true, title: row.artifact_title, status: 'draft', updatedAt: row.updated_at,
+        drafts.set(row.id, { id: row.id, masterDraft: true, title: row.artifact_title, status: 'draft', updatedAt: row.updated_at,
             favorite: row.library?.favorite === true, tags: row.library?.tags || [],
             ownerName: row.nickname || row.username, template: { id: template?.id, name: engineTemplate?.name || 'PPT Master' } });
+    };
+    const limit = options.all ? 100 : filters.limit;
+    for (let offset = 0; ; offset += limit) {
+        const rows = await list(user, tenantId, { ...filters, limit, offset });
+        for (const row of rows) await append(row);
+        if (!options.all || rows.length < limit) break;
     }
-    return drafts;
+    return [...drafts.values()];
 }
 async function activeTask(user) {
     const row = await repository.findActive(user);
@@ -471,8 +498,9 @@ async function activeTask(user) {
 }
 async function resume(user, id, input = {}) {
     const row = await repository.read(user, id), state = row?.result_json.state;
+    if (row?.result_json.workspaceCleanedAt) throw runtime.error('制作工作区保留期已结束，请从已确认大纲或原材料重新制作。', 'PPT_MASTER_WORKSPACE_EXPIRED', 409);
     if (!state || active.has(id)) throw runtime.error('任务尚在执行或没有可恢复的检查点。', 'PPT_MASTER_BUSY', 409);
-    deployment.assertCheckpoint(state, await runtime.identity({ user, id, identity: state.runtimeImage }));
+    deployment.assertCheckpoint(state, await checkpointIdentity(user, id, state));
     await ensureAccess(user, state.request);
     if (state.request.outlinePlan) {
         const outline = state.request.outlinePlan;

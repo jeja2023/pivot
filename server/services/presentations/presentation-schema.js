@@ -13,6 +13,7 @@ const { readTypedEnv } = require('../../config/env-registry');
 const { MAX_SOURCE_EXCERPT_CHARS, normalizeEvidenceSlices } = require('./presentation-evidence');
 const { normalizeSlideIntent, normalizeClaims, normalizeProductionProfile } = require('./presentation-semantics');
 const geometry = require('./presentation-geometry');
+const { normalizeXmlText } = require('./presentation-xml-text');
 
 const PRESENTATION_IR_VERSION = '1.0';
 const ASPECT_RATIOS = Object.freeze({
@@ -61,9 +62,9 @@ function normalizeId(value, label = '标识') {
 }
 
 function normalizeBoundedText(value, fallback, maxLength, label, { trim = true, allowEmpty = false } = {}) {
-    let text = String(value ?? '').replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+    let text = normalizeXmlText(value).replace(/\r\n?/g, '\n');
     if (trim) text = text.trim();
-    if (!text && !allowEmpty) text = String(fallback || '').trim();
+    if (!text && !allowEmpty) text = normalizeXmlText(fallback).trim();
     if (text.length > maxLength) throw presentationError(`${label}超过长度上限。`, 413, 'PRESENTATION_TEXT_TOO_LARGE');
     return text;
 }
@@ -141,7 +142,7 @@ function normalizeTextStyle(input = {}) {
     return result;
 }
 
-function normalizeElement(input, canvas, index) {
+function normalizeElement(input, canvas, index, { strictChartCategories = false } = {}) {
     if (!isPlainObject(input)) throw presentationError(`第 ${index + 1} 个元素必须是对象。`);
     const type = String(input.type || '').trim();
     if (!ELEMENT_TYPES.includes(type)) throw presentationError(`不支持的元素类型：${type || '空'}。`, 400, 'PRESENTATION_ELEMENT_TYPE_INVALID');
@@ -260,12 +261,16 @@ function normalizeElement(input, canvas, index) {
     if (!CHART_TYPES.includes(chartType)) throw presentationError('不支持的图表类型。', 400, 'PRESENTATION_CHART_INVALID');
     const columns = normalizeStringArray(input.data?.columns, 12, 100, '图表字段');
     if (columns.length < 2) throw presentationError('图表至少需要分类字段和数值字段。', 400, 'PRESENTATION_CHART_INVALID');
-    if (!Array.isArray(input.data?.rows) || input.data.rows.length > MAX_CHART_ROWS) throw presentationError('图表数据无效或超过上限。', 400, 'PRESENTATION_CHART_INVALID');
+    if (!Array.isArray(input.data?.rows) || (strictChartCategories && !input.data.rows.length) || input.data.rows.length > MAX_CHART_ROWS) throw presentationError('图表至少需要一行数据，且不可超过上限。', 400, 'PRESENTATION_CHART_INVALID');
     const rows = input.data.rows.map((row, rowIndex) => {
         if (!Array.isArray(row) || row.length !== columns.length) throw presentationError(`图表第 ${rowIndex + 1} 行字段数不匹配。`, 400, 'PRESENTATION_CHART_INVALID');
         return row.map((value, cellIndex) => {
-            if (cellIndex === 0) return normalizeBoundedText(value, '', 160, '图表分类', { allowEmpty: true });
-            if (value === null || typeof value === 'boolean' || (typeof value === 'string' && !value.trim())) throw presentationError('图表数值不能为空或布尔值，请明确提供真实数值。', 400, 'PRESENTATION_CHART_INVALID');
+            if (cellIndex === 0) {
+                const category = normalizeBoundedText(value, '', 160, '图表分类');
+                if (strictChartCategories && !category) throw presentationError('请为每行图表数据填写分类名称。', 400, 'PRESENTATION_CHART_INVALID');
+                return category;
+            }
+            if (typeof value !== 'number' && (typeof value !== 'string' || !value.trim())) throw presentationError('图表数值不能为空或使用布尔值，请明确提供有效数值。', 400, 'PRESENTATION_CHART_INVALID');
             const number = Number(value);
             if (!Number.isFinite(number) || Math.abs(number) > 1e15) throw presentationError('图表数值必须是绝对值不超过10的15次方的有限数字，请按合适单位展示。', 400, 'PRESENTATION_CHART_INVALID');
             return number;
@@ -333,13 +338,13 @@ function normalizeDiagramGraph(input, diagramType) {
     return { nodes, edges };
 }
 
-function normalizeSlide(input, canvas, index) {
+function normalizeSlide(input, canvas, index, options) {
     if (!isPlainObject(input)) throw presentationError(`第 ${index + 1} 页必须是对象。`);
     if (!Array.isArray(input.elements)) throw presentationError(`第 ${index + 1} 页元素必须是数组。`);
     if (input.elements.length > MAX_ELEMENTS_PER_SLIDE) throw presentationError(`第 ${index + 1} 页元素数量超过上限。`, 413, 'PRESENTATION_ELEMENTS_TOO_LARGE');
     const ids = new Set();
     const elements = input.elements.map((element, elementIndex) => {
-        const normalized = normalizeElement(element, canvas, elementIndex);
+        const normalized = normalizeElement(element, canvas, elementIndex, options);
         if (ids.has(normalized.id)) throw presentationError(`第 ${index + 1} 页存在重复元素标识。`, 400, 'PRESENTATION_ELEMENT_ID_DUPLICATE');
         ids.add(normalized.id);
         return { normalized, elementIndex };
@@ -441,7 +446,7 @@ function normalizePresentation(input, options = {}) {
     if (input.slides.length > MAX_SLIDES) throw presentationError(`演示文稿页数不能超过 ${MAX_SLIDES} 页。`, 413, 'PRESENTATION_SLIDES_TOO_LARGE');
     const slideIds = new Set();
     const slides = input.slides.map((slide, index) => {
-        const normalized = normalizeSlide(slide, canvas, index);
+        const normalized = normalizeSlide(slide, canvas, index, options);
         if (slideIds.has(normalized.id)) throw presentationError('演示文稿存在重复页面标识。', 400, 'PRESENTATION_SLIDE_ID_DUPLICATE');
         slideIds.add(normalized.id);
         return normalized;
