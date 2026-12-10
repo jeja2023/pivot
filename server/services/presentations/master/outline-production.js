@@ -29,6 +29,8 @@ const AI_WINDOW_ATTEMPTS = 4;
 const MAX_ATTEMPTS = ATTEMPTS_PER_RUN * 2;
 const MAX_AI_ATTEMPTS = AI_WINDOW_ATTEMPTS * 2;
 const temporaryServiceErrors = new Set(['PPT_SERVICE_TIMEOUT', 'PPT_SERVICE_UNAVAILABLE', 'PPT_SERVICE_BUSY']);
+const UNCONFIRMED_TEXT_MESSAGE = 'AI 候选稿包含未确认的文字。';
+const legacyUnconfirmedText = /^\s*(?:页面包含已确认大纲之外的文字(?=$|[\s，。,.；;：:])|候选稿混入了未确认的文字，无法在保留大纲内容的同时自动移除。?$)/u;
 
 function pageContract(page, project, outline, templateSpec) {
     const chartValues = page.chart?.rows.map(row => ({
@@ -207,7 +209,7 @@ async function driveOutline(user, id, state, hooks, deps = {}) {
                 const digest = sha256(svg);
                 const knownFailure = page.failures.find(item => item.digest === digest && item.run === page.retryUntil);
                 if (knownFailure) {
-                    page.status = 'needs_attention';
+                    page.status = page.attempts < page.retryUntil ? 'checking' : 'needs_attention';
                     if (tryingAi) {
                         lastAiFailure = knownFailure.message;
                         retryFeedback = { ...retryFeedback, previousError: knownFailure.message, repeatedCandidate: true };
@@ -220,17 +222,19 @@ async function driveOutline(user, id, state, hooks, deps = {}) {
                 try {
                     diff = inspectPageSource(svg, contract, health, {
                         verifyClosedText: true,
-                        totalPages: outline.pages.length
+                        totalPages: outline.pages.length,
+                        pruneExtraText: tryingAi
                     });
                 }
                 catch (_) { throw runtime.error('页面 SVG 格式无效。', 'PPT_MASTER_OUTLINE_SOURCE_XML', 422); }
                 actual = diff.actual;
                 if (diff.unexpectedText) {
-                    throw runtime.error('页面包含已确认大纲之外的文字，请仅使用确认后的标题和要点。', 'PPT_MASTER_PAGE_SOURCE_REVIEW_REQUIRED', 422);
+                    throw runtime.error(UNCONFIRMED_TEXT_MESSAGE, 'PPT_MASTER_PAGE_SOURCE_REVIEW_REQUIRED', 422);
                 }
                 if (diff.missingTitle || diff.missingValues.length) {
                     throw runtime.error('页面的标题或正文与已确认大纲不一致。', 'PPT_MASTER_PAGE_SOURCE_REVIEW_REQUIRED', 422);
                 }
+                svg = diff.cleanedSvg || svg;
                 await assertReadableOutlineSvg(svg, { chart: Boolean(pageData.chart), page: contract, profile: outline.productionProfile,
                     palette: outline.productionProfile ? production.design.palette : null, totalPages: outline.pages.length });
                 const candidateComposition = outline.visualReviewVersion === 1
@@ -344,8 +348,7 @@ async function driveOutline(user, id, state, hooks, deps = {}) {
                             missingPoints: (diff?.missingValues || []).map(index => ({ index, text: contract.values[index - 1]?.text || '' })),
                             ...(diff?.unexpectedText ? {
                                 unexpectedText: true,
-                                unexpectedItems: diff.unexpectedItems || [],
-                                actualTexts: diff.actual || []
+                                unexpectedItems: diff.unexpectedItems
                             } : {}),
                             ...(retryFeedback?.truncated || failure.code === 'PPT_MASTER_OUTLINE_AI_SVG_TRUNCATED' ? { truncated: true } : {}),
                             ...(retryFeedback?.timedOut || timedOut ? { timedOut: true } : {}),
@@ -364,10 +367,12 @@ async function driveOutline(user, id, state, hooks, deps = {}) {
                     code: failure.code || 'PPT_MASTER_OUTLINE_PAGE_FAILED',
                     message: failure.expose ? failure.message : '页面检查失败，请核对制作记录。',
                     run: page.retryUntil, digest: page.candidateDigest, actual,
-                    missingTitle: diff?.missingTitle === true, missingValues: diff?.missingValues || []
+                    missingTitle: diff?.missingTitle === true, missingValues: diff?.missingValues || [],
+                    ...(diff?.unexpectedItems?.length ? { unexpectedItems: diff.unexpectedItems } : {})
                 });
-                page.status = 'needs_attention';
-                await report('authoring', `第 ${contract.page} 页的检查结果已保存。`);
+                page.status = page.attempts < page.retryUntil ? 'checking' : 'needs_attention';
+                await report('authoring', page.status === 'checking'
+                    ? `第 ${contract.page} 页正在自动调整。` : `第 ${contract.page} 页的检查结果已保存。`);
             }
         }
     }
@@ -461,14 +466,17 @@ function outlineProgress(state) {
         const current = pages[page.page - 1];
         const canRetry = (current?.status === 'needs_attention' && current.attempts >= current.retryUntil && current.attempts < cap)
             || canRetryFallbackPage(state, current, cap);
+        const fallbackReason = legacyUnconfirmedText.test(current?.fallbackReason) ? UNCONFIRMED_TEXT_MESSAGE : current?.fallbackReason;
+        const failures = (current?.failures || []).map(failure => legacyUnconfirmedText.test(failure.message)
+            ? { ...failure, message: UNCONFIRMED_TEXT_MESSAGE } : failure);
         return {
             page: page.page, id: page.id, title: page.title, points: page.points,
             status: current?.status || 'pending', attempts: current?.attempts || 0,
             ...(current?.renderMode ? { renderMode: current.renderMode } : {}),
-            ...(current?.fallbackReason ? { fallbackReason: current.fallbackReason } : {}),
+            ...(fallbackReason ? { fallbackReason } : {}),
             ...(finalPages.has(page.page) ? { finalVisual: 'passed' } : {}),
             checkedAt: current?.checkedAt, checkMs: current?.checkMs,
-            failures: current?.failures || [], canRetry,
+            failures, canRetry,
             evidenceIssues: state.outline.issues.filter(issue => issue.page === page.page)
         };
     });

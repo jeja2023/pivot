@@ -19,7 +19,7 @@ test('智能制作通过统一工作台编辑八页 PPTX，重开继续最新版
     expect(service.ok(), await service.text()).toBeTruthy();
     const modelName = '大纲协同验收-' + Date.now();
     const created = await page.request.post('/api/models', { headers: await csrf(), data: {
-        name: modelName, url: process.env.E2E_MODEL_URL, model_name: 'ppt-storyline-e2e-slow', context_window_tokens: 256000, max_tokens: 12000
+        name: modelName, url: process.env.E2E_MODEL_URL, model_name: 'ppt-outline-text-e2e', context_window_tokens: 256000, max_tokens: 12000
     } });
     expect(created.ok(), await created.text()).toBeTruthy();
     const model = (await (await page.request.get('/api/models?limit=100')).json()).data.find(item => item.name === modelName);
@@ -122,7 +122,11 @@ test('智能制作通过统一工作台编辑八页 PPTX，重开继续最新版
     expect(result.result.checks.visualReview.pages.map(item => item.family)).toEqual(
         ['cover', 'process', 'comparison', 'evidence', 'statement', 'content', 'grid', 'ending']);
     expect(result.outlinePages[4].title).toBe('核对本页资料');
-    expect(result.outlinePages[1]).toMatchObject({ title: '本次测试的三项关键检查', evidenceIssues: [] });
+    expect(result.outlinePages[0]).toMatchObject({ renderMode: 'ai', attempts: 1, failures: [] });
+    expect(result.outlinePages[1]).toMatchObject({ title: '本次测试的三项关键检查', evidenceIssues: [], renderMode: 'ai', attempts: 2,
+        failures: [{ unexpectedItems: ['内部候选：本次测试的三项关键检查'] }] });
+    expect(result.outlinePages[5]).toMatchObject({ renderMode: 'fallback', status: 'passed', finalVisual: 'passed',
+        fallbackReason: 'AI 候选稿包含未确认的文字。' });
     expect(result.outlinePages[7]).toMatchObject({ title: '完成三项检查', evidenceIssues: [] });
     expect(result.checkpointProgress.plans[0].pages[7].keyPoints[0]).toContain('RTX 2080 Ti');
     const file = result.result.files.find(item => item.format === 'pptx');
@@ -142,7 +146,7 @@ test('智能制作通过统一工作台编辑八页 PPTX，重开继续最新版
         const xml = await pageXml(index + 1);
         const fallback = result.outlinePages[index].renderMode === 'fallback';
         expect(xml).toContain('name="' + (fallback ? 'heading' : layout) + '"');
-        expect(xml).not.toMatch(/待核对|prst="ellipse"/u);
+        expect(xml).not.toMatch(/待核对|prst="ellipse"|模板栏目 · 内部资料|内部候选/u);
     }
     const chartFiles = Object.keys(archive.files).filter(name => /^ppt\/charts\/chart\d+\.xml$/u.test(name));
     expect(chartFiles).toHaveLength(1);
@@ -173,6 +177,22 @@ test('智能制作通过统一工作台编辑八页 PPTX，重开继续最新版
     expect(draftText).not.toMatch(/待核对|系统已通过验收|已完成12项检查/u);
     const processDialog = page.getByRole('dialog', { name: '完整制作过程' });
     await expect(processDialog.getByRole('button', { name: '编辑已生成页面' })).toBeVisible();
+    const pageChecks = processDialog.locator('.presentation-master-outline-pages');
+    await pageChecks.getByText('查看逐页检查', { exact: true }).click();
+    const corrected = pageChecks.locator('[data-outline-review-page="2"]');
+    await corrected.locator(':scope > summary').click();
+    const history = corrected.locator('[data-outline-review-history="2"]');
+    await expect(history).toHaveJSProperty('open', false);
+    await history.getByText('查看检查历史（1 条）', { exact: true }).click();
+    await expect(history.getByText('内部候选：本次测试的三项关键检查', { exact: true })).toBeVisible();
+    await expect(corrected.locator('.presentation-master-outline-page-failure')).toHaveCount(0);
+    const fallback = pageChecks.locator('[data-outline-review-page="6"]');
+    await fallback.locator(':scope > summary').click();
+    await expect(fallback.getByText('本页已按确认大纲排版并通过检查。', { exact: true })).toBeVisible();
+    const fallbackHistory = fallback.locator('[data-outline-review-history="6"]');
+    await expect(fallbackHistory.getByText('AI 候选稿包含未确认的文字。', { exact: true })).toBeHidden();
+    await fallbackHistory.locator('summary').click();
+    await expect(fallbackHistory.getByText('AI 候选稿包含未确认的文字。', { exact: true })).toBeVisible();
     await processDialog.getByRole('button', { name: '关闭', exact: true }).click();
     const row = page.locator(`[data-presentation-doc-id="${task.id}"]`);
     const initialImport = page.waitForResponse(response => response.url().endsWith('/native/jobs') && response.request().method() === 'POST');

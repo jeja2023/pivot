@@ -318,6 +318,7 @@ test('大纲确认支持切换制作模型并传递 modelId，逐页检查显式
 
     // 验证逐页检查面板展示 AI 模板精排 / 保底版式徽标与降级原因
     const panel = makeNode('div');
+    const oldFallbackReason = ' 页面包含已确认大纲之外的文字, 请请仅使用确认后的标题和要点！\n';
     const flattenText = el => [el.textContent || '', ...(el.children || []).map(flattenText)].join(' ');
     const findByClass = (el, cls) => [
         ...(String(el.className || '').includes(cls) ? [el] : []),
@@ -331,9 +332,14 @@ test('大纲确认支持切换制作模型并传递 modelId，逐页检查显式
             palette: { bg: '#0B1220', surface: '#131F36', surfaceAlt: '#1B2A47', text: '#F1F5F9', muted: '#94A3B8', primary: '#38BDF8', accent: '#F5A623', border: '#243B5E' }
         },
         outlinePages: [
-            { page: 1, title: '封面', status: 'passed', renderMode: 'ai', canRetry: false },
+            { page: 1, title: '封面', status: 'passed', renderMode: 'ai', canRetry: false, failures: [
+                { message: '页面包含已确认大纲之外的文字，请请仅使用确认后的标题和要点。', unexpectedItems: ['机密 · 内部资料'] }
+            ] },
             { page: 2, title: '架构', status: 'passed', renderMode: 'ai', canRetry: false },
-            { page: 3, title: '结论', status: 'passed', renderMode: 'fallback', fallbackReason: '模型服务暂不可用（HTTP 502）', canRetry: true }
+            { page: 3, title: '结论', status: 'passed', renderMode: 'fallback', fallbackReason: '模型服务暂不可用（HTTP 502）', canRetry: true },
+            { page: 4, title: '后续安排', status: 'passed', renderMode: 'fallback', fallbackReason: oldFallbackReason, failures: [
+                { message: oldFallbackReason, unexpectedItems: ['模板附加标签'] }
+            ] }
         ]
     }, {
         openPages: new Set(),
@@ -343,13 +349,40 @@ test('大纲确认支持切换制作模型并传递 modelId，逐页检查显式
         openOutline() {}
     });
     const text = flattenText(panel);
-    assert.match(text, /AI 精排 2 页 · 保底 1 页/u);
+    assert.match(text, /AI 精排 2 页 · 保底 2 页/u);
     assert.match(text, /视觉系统：深海暗夜科技系/u);
     assert.equal(findByClass(panel, 'presentation-master-visual-swatch').filter(el => el.className === 'presentation-master-visual-swatch').length, 8);
     assert.match(text, /重新 AI 精排第 3 页/u);
     assert.equal(findByClass(panel, 'is-ai').length, 2);
-    assert.equal(findByClass(panel, 'is-fallback').length, 1);
-    assert.match(text, /降级原因：模型服务暂不可用（HTTP 502）/u);
+    assert.equal(findByClass(panel, 'is-fallback').length, 2);
+    const [outageHistory] = findByClass(panel, 'presentation-master-outline-page-meta').filter(el => el.dataset?.outlineReviewHistory === '3');
+    assert.equal(outageHistory.open, false);
+    assert.match(flattenText(outageHistory), /查看保底原因.*模型服务暂不可用（HTTP 502）/u);
+    const [fallbackHistory] = findByClass(panel, 'presentation-master-outline-page-meta').filter(el => el.dataset?.outlineReviewHistory === '4');
+    assert.equal(fallbackHistory.open, false);
+    assert.equal(flattenText(fallbackHistory).match(/AI 候选稿包含未确认的文字/gu)?.length, 1);
+    assert.match(text, /本页已按确认大纲排版并通过检查/u);
+    assert.doesNotMatch(text, /降级原因：|请请/u);
+    const [records] = findByClass(panel, 'presentation-master-outline-page-meta').filter(el => el.dataset?.outlineReviewHistory === '1');
+    assert.equal(records.open, false);
+    assert.match(flattenText(records), /查看检查历史（1 条）.*未确认的候选文字.*机密 · 内部资料/u);
+    assert.doesNotMatch(flattenText(records), /请请/u);
+    assert.equal(findByClass(panel, 'presentation-master-outline-page-failure').length, 0);
+
+    const failed = makeNode('div');
+    usageApi.mountOutlineControls(failed, {
+        status: 'failed', outlinePlanId: 'plan-1', recoverable: true,
+        outlinePages: [{ page: 1, title: '封面', status: 'needs_attention', canRetry: true, failures: [
+            { message: '候选稿混入了未确认的文字。', unexpectedItems: ['机密 · 内部资料'] }
+        ] }]
+    }, {
+        openPages: new Set(['1']),
+        node: (tag, cls, text) => Object.assign(makeNode(tag), { className: cls || '', textContent: text || '' }),
+        retry() {},
+        openOutline() {}
+    });
+    assert.equal(findByClass(failed, 'presentation-master-outline-page-failure').length, 1);
+    assert.match(flattenText(failed), /需处理.*未确认的候选文字.*机密 · 内部资料.*重试第 1 页/u);
 });
 
 test('重开已确认大纲后直接点击生成可编辑初稿不会误判为有新修改，修改标题后才要求重新确认', async () => {

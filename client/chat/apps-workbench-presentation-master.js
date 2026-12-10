@@ -577,6 +577,7 @@
         const citationDetailsOpen = usage?.citationDetailsOpen(panel, value.id);
         const openList = panel.dataset.taskId === String(value.id) && panel.querySelector('.presentation-master-outline-pages')?.open === true;
         const openPages = new Set(openList ? Array.from(panel.querySelectorAll('[data-outline-review-page][open]'), item => item.dataset.outlineReviewPage) : []);
+        const openHistory = new Set(openList ? Array.from(panel.querySelectorAll('[data-outline-review-history][open]'), item => item.dataset.outlineReviewHistory) : []);
         panel.dataset.taskId = String(value.id); panel.replaceChildren();
         const feedback = node('p', 'presentation-master-task-feedback'); feedback.setAttribute('role', 'alert');
         const head = usage.mountTaskHeader(panel, value, { node, svgIcon, errorText });
@@ -588,7 +589,7 @@
         diagnostics?.mountTaskDiagnostics(diagBox, value, node, panel);
         if (!diagBox.children.length) diagBox.remove();
         usage?.mountCitationDetails(panel, value.draftCitationIssues, citationDetailsOpen, node);
-        usage?.mountOutlineControls(panel, value, { openPages, openList, node,
+        usage?.mountOutlineControls(panel, value, { openPages, openHistory, openList, node,
             openOutline(id) {
                 closeModal();
                 void helpers.openOutline?.(id).catch(error => helpers.toast(errorText(error), 'error'));

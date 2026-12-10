@@ -54,7 +54,8 @@ const server = http.createServer((req, res) => {
             res.end('data: [DONE]\n\n');
             return;
         }
-        const semanticDelayMs = JSON.stringify(payload).includes('E2E_SEMANTIC_DELAY') || ['ppt-e2e-vision-slow', 'ppt-storyline-e2e-slow'].includes(payload.model) ? 1_500 : 0;
+        const outlineTextFixture = payload.model === 'ppt-outline-text-e2e';
+        const semanticDelayMs = outlineTextFixture || JSON.stringify(payload).includes('E2E_SEMANTIC_DELAY') || ['ppt-e2e-vision-slow', 'ppt-storyline-e2e-slow'].includes(payload.model) ? 1_500 : 0;
         const videoFixture = payload.model === 'chat-video-e2e' && payload.messages?.some(message =>
             Array.isArray(message.content) && message.content.some(part => part?.type === 'video_url'
                 && part.video_url?.url?.startsWith('data:video/mp4;base64,')
@@ -78,7 +79,7 @@ const server = http.createServer((req, res) => {
             if (payload.model === 'ppt-standard-recovery-fail-e2e' || payload.model === 'ppt-standard-recovery-finish-e2e') {
                 content = JSON.stringify(recoveryModel.standard(payload.messages || [], payload.model.endsWith('-fail-e2e')));
             }
-            if (payload.model === 'ppt-storyline-e2e-slow') content = JSON.stringify(require('./test_support/ppt_storyline_model').turn(payload.messages || []));
+            if (outlineTextFixture || payload.model === 'ppt-storyline-e2e-slow') content = JSON.stringify(require('./test_support/ppt_storyline_model').turn(payload.messages || [], { outlineTextFixture }));
             if (payload.model === 'ppt-e2e-vision-slow') content = JSON.stringify({ issues: [] });
             if (JSON.stringify(payload.messages || []).includes('E2E_KNOWLEDGE_刑事案件') && payload.messages?.some(message => String(message.content || '').includes('知识库证据蕴含核验器'))) {
                 content = JSON.stringify({ claims: [{ index: 1, supported: true, sourceIds: [1] }] });

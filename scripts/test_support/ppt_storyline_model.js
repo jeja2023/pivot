@@ -55,7 +55,7 @@ function fixturePageSvg({ page, visualSystem, pageBlueprint }) {
         + '" data-pptx-role="background"/>' + content + '</svg>';
 }
 
-function turn(messages) {
+function turn(messages, { outlineTextFixture = false } = {}) {
     const system = String(messages.find(message => message.role === 'system')?.content || ''), prompt = String(messages.find(message => message.role === 'user')?.content || '');
     if (system.includes('你负责重排一页可编辑的 PPT')) {
         const movable = new Set(JSON.parse(prompt.match(/^可移动元素 ID：(.*)$/m)[1]));
@@ -78,7 +78,15 @@ function turn(messages) {
     }
     if (system.includes('单页视觉精排')) {
         const data = JSON.parse(prompt);
-        return { svg: fixturePageSvg(data) };
+        const svg = fixturePageSvg(data);
+        if (outlineTextFixture && data.page.page === 1) {
+            return { svg: svg.replace('</svg>', '<text x="110" y="550" font-size="24">模板栏目 · 内部资料</text></svg>') };
+        }
+        if (outlineTextFixture && (data.page.page === 2 && !data.retryFeedback || data.page.page === 6)) {
+            const title = escapeSvgXml(data.page.requiredTitle);
+            return { svg: svg.replace('>' + title + '</text>', '>内部候选：' + title + '</text>') };
+        }
+        return { svg };
     }
     if (system.includes('PPT 大纲现有材料改写助手')) {
         const targets = JSON.parse(prompt);

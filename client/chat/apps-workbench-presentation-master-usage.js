@@ -111,7 +111,7 @@
         panel.appendChild(issues);
     }
 
-    function mountOutlinePages(panel, pages, { openPages, openList, node, retry, fromOutline }) {
+    function mountOutlinePages(panel, pages, { openPages, openHistory, openList, node, retry, fromOutline }) {
         if (!pages?.length) return;
         const list = node('details', 'presentation-master-outline-pages');
         list.open = openList;
@@ -158,25 +158,29 @@
             }
             row.appendChild(rowSummary);
             const rowBody = node('div', 'presentation-master-outline-page-body');
-            if (fromOutline && page.renderMode === 'fallback' && page.fallbackReason) {
-                rowBody.appendChild(node('p', 'presentation-master-outline-page-failure', `降级原因：${page.fallbackReason}`));
-            }
+            const fallbackPassed = fromOutline && status === 'passed' && page.renderMode === 'fallback';
+            const fallbackReason = fallbackPassed && page.fallbackReason ? outlineCheckMessage(page.fallbackReason) : '';
+            if (fallbackPassed) rowBody.appendChild(node('p', 'presentation-master-outline-page-meta', '本页已按确认大纲排版并通过检查。'));
             for (const issue of page.evidenceIssues || []) {
                 const field = issue.field === 'visual' ? '版式' : issue.field === 'title' || issue.titleClaim ? '标题' : issue.field?.startsWith('point-')
                     ? '第 ' + issue.field.slice(6) + ' 项正文' : '第 ' + (issue.item || '待核对') + ' 项';
                 rowBody.appendChild(node('p', 'presentation-master-outline-page-issue', [field, issue.text, issue.reason].filter(Boolean).join(' · ')));
             }
             if (page.attempts) rowBody.appendChild(node('p', 'presentation-master-outline-page-meta', `已记录 ${page.attempts} 次检查。`));
-            if (page.failures?.some(failure => failure.historical)) rowBody.appendChild(node('p', 'presentation-master-outline-page-meta', '此检查点只保留了当轮结果。条目差异和候选稿文字未保存。'));
-            for (const failure of page.failures || []) {
-                rowBody.appendChild(node('p', 'presentation-master-outline-page-failure', failure.message));
-                if (failure.missingTitle) rowBody.appendChild(node('p', 'presentation-master-outline-page-expect', '预期标题：' + page.title));
-                for (const index of failure.missingValues || []) rowBody.appendChild(node('p', 'presentation-master-outline-page-expect', '预期第 ' + index + ' 项：' + (page.points[index - 1] || '')));
-                if (failure.actual) {
-                    const actual = node('ul', 'presentation-master-outline-page-actual');
-                    failure.actual.forEach(text => actual.appendChild(node('li', '', text)));
-                    rowBody.append(node('p', 'presentation-master-outline-page-meta', '实际提取的可见文字'), actual);
-                } else if (/SOURCE_XML/u.test(failure.code || '')) rowBody.appendChild(node('p', 'presentation-master-outline-page-meta', '无法读取实际文字。'));
+            const failures = page.failures || [];
+            const showFallbackReason = fallbackReason && !failures.some(failure => outlineCheckMessage(failure.message) === fallbackReason);
+            if (failures.length || fallbackReason) {
+                const showAsHistory = fromOutline && ['checking', 'written', 'passed'].includes(status);
+                const records = showAsHistory ? node('details', 'presentation-master-outline-page-meta') : rowBody;
+                if (showAsHistory) {
+                    records.dataset.outlineReviewHistory = String(page.page);
+                    records.open = openHistory.has(String(page.page));
+                    const label = failures.length ? `查看检查历史（${failures.length} 条）` : '查看保底原因';
+                    records.appendChild(node('summary', '', label));
+                    rowBody.appendChild(records);
+                }
+                if (showFallbackReason) records.appendChild(node('p', 'presentation-master-outline-page-meta', fallbackReason));
+                mountOutlineFailures(records, page, failures, node, showAsHistory);
             }
             if (retry && page.canRetry) {
                 const retryLabel = page.status === 'passed' && page.renderMode === 'fallback'
@@ -195,6 +199,27 @@
         }
         list.appendChild(body);
         panel.appendChild(list);
+    }
+
+    function outlineCheckMessage(message) {
+        return /^\s*页面包含已确认大纲之外的文字(?=$|[\s，。,.；;：:])/u.test(message)
+            ? 'AI 候选稿包含未确认的文字。' : message;
+    }
+
+    function mountOutlineFailures(records, page, failures, node, showAsHistory) {
+        if (failures.some(failure => failure.historical)) records.appendChild(node('p', 'presentation-master-outline-page-meta', '此检查点只保留了当轮结果。条目差异和候选稿文字未保存。'));
+        for (const failure of failures) {
+            records.appendChild(node('p', showAsHistory ? 'presentation-master-outline-page-meta' : 'presentation-master-outline-page-failure', outlineCheckMessage(failure.message)));
+            if (failure.missingTitle) records.appendChild(node('p', 'presentation-master-outline-page-expect', '预期标题：' + page.title));
+            for (const index of failure.missingValues || []) records.appendChild(node('p', 'presentation-master-outline-page-expect', '预期第 ' + index + ' 项：' + (page.points[index - 1] || '')));
+            const extra = failure.unexpectedItems?.length;
+            const excerpts = extra ? failure.unexpectedItems : failure.actual;
+            if (excerpts?.length) {
+                const list = node('ul', 'presentation-master-outline-page-actual');
+                excerpts.forEach(text => list.appendChild(node('li', '', text)));
+                records.append(node('p', 'presentation-master-outline-page-meta', extra ? '未确认的候选文字' : '实际提取的可见文字'), list);
+            } else if (/SOURCE_XML/u.test(failure.code || '')) records.appendChild(node('p', 'presentation-master-outline-page-meta', '无法读取实际文字。'));
+        }
     }
 
     function mountHistory(panel, tasks, node, selectTask, svgIcon) {
@@ -287,12 +312,12 @@
         panel.appendChild(bar);
     }
 
-    function mountOutlineControls(panel, value, { openPages, openList, node, retry, openOutline }) {
+    function mountOutlineControls(panel, value, { openPages, openHistory = new Set(), openList, node, retry, openOutline }) {
         mountVisualThemeSwatch(panel, value.visualTheme, node);
         const allowFallbackRetry = Boolean(value.status === 'completed' && value.outlinePlanId
             && value.outlinePages?.some(page => page.canRetry && page.renderMode === 'fallback'));
         mountOutlinePages(panel, value.outlinePages, {
-            openPages, openList: openList || value.status === 'failed', node, fromOutline: Boolean(value.outlinePlanId),
+            openPages, openHistory, openList: openList || value.status === 'failed', node, fromOutline: Boolean(value.outlinePlanId),
             retry: (value.recoverable || allowFallbackRetry) && (value.outlinePlanId || value.error?.code === 'PPT_MASTER_PAGE_SOURCE_RETRIES_EXHAUSTED') ? retry : null
         });
         if (value.outlinePlanId && !['working', 'input_required'].includes(value.status)) {

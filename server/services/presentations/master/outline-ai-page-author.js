@@ -407,8 +407,6 @@ async function authorOutlinePage({ user, state, outline, page, contract, design,
     if (modelCache) modelCache.model = model;
     const limits = requestLimits(model);
     const pageRole = pageRoleFor(page, outline.pages.length);
-    const prevPage = outline.pages[page.page - 2];
-    const nextPage = outline.pages[page.page];
     const blueprint = visualSystem?.pageBlueprints?.find(item => item.page === page.page) || null;
     const compactBudget = limits.outputLimit < COMPACT_OUTPUT_LIMIT_THRESHOLD || retryFeedback?.truncated || retryFeedback?.timedOut;
     const resolvedRole = pageRole === 'content' ? canonicalPageRole(blueprint?.role, pageRole) : pageRole;
@@ -436,7 +434,7 @@ async function authorOutlinePage({ user, state, outline, page, contract, design,
             lockedPalette: true, style: outline.productionProfile?.style || '' },
         adjacentCompositions: (visualSystem?.pageBlueprints || []).filter(item => Math.abs(item.page - page.page) === 1)
             .map(({ page, archetype }) => ({ page, archetype })),
-        closedTextRule: '请完整保留 requiredTitle 和 requiredPoints。只允许额外加入结构性序号和当前页码。',
+        closedTextRule: '可见文字只用本页 requiredTitle 和 requiredPoints 的原文、结构编号及当前页码。模板示例、栏目标签、章节名、页面用途和风格说明只指导版式。遇到 retryFeedback.unexpectedItems 时移除对应的新增文字，保留完整的已确认原文。',
         deck: {
             title: outline.title,
             totalPages: outline.pages.length,
@@ -455,9 +453,7 @@ async function authorOutlinePage({ user, state, outline, page, contract, design,
             layoutHint: page.layoutHint || '',
             purpose: page.purpose || '',
             requiredTitle: contract.title,
-            requiredPoints: contract.values.map(item => item.text),
-            previousPageTitle: prevPage?.title || '',
-            nextPageTitle: nextPage?.title || ''
+            requiredPoints: contract.values.map(item => item.text)
         },
         ...(retryFeedback ? { retryFeedback } : {})
     };

@@ -1,7 +1,7 @@
 'use strict';
 
 const { posix } = require('node:path');
-const { parse: parsePageXml } = require('../presentation-pptx-xml');
+const { parse: parsePageXml, serialize: serializePageXml } = require('../presentation-pptx-xml');
 const { compact, containsValue, matchesDisplayedValue } = require('./citation-repair');
 const { confirmedWrite } = require('./observations');
 const { error } = require('./runtime');
@@ -168,10 +168,11 @@ function confirmedGroupNodes(groupRuns, allowed) {
     return accepted;
 }
 
-function inspectPageSource(text, expected, engine = {}, { verifyClosedText = false, totalPages = 0 } = {}) {
+function inspectPageSource(text, expected, engine = {}, { verifyClosedText = false, totalPages = 0, pruneExtraText = false } = {}) {
     const equivalent = engine.checklistDisplayEquivalence === 1;
     const groupedAllowed = engine.checklistGroupedValues === 1;
-    const { documentElement } = parsePageXml(text);
+    const document = parsePageXml(text);
+    const { documentElement } = document;
     if (documentElement?.localName !== 'svg' || documentElement.namespaceURI !== SVG) throw new Error('缺少有效的 SVG 根节点');
     const { fragments, tables, groupTitles, groupRuns } = visibleText(documentElement, equivalent || groupedAllowed);
     const texts = fragments.map(item => item.text);
@@ -186,14 +187,26 @@ function inspectPageSource(text, expected, engine = {}, { verifyClosedText = fal
         const allowed = new Set([expected.title, ...expected.values.map(value => value.text), ...(expected.extraText || [])]
             .map(exactVisibleText).filter(Boolean));
         const confirmedNodes = groupedAllowed ? confirmedGroupNodes(groupRuns, allowed) : new Set();
-        const unexpectedItems = [
-            ...fragments.filter(item => !confirmedNodes.has(item.node)).map(item => item.text),
-            ...tables
-        ].filter(raw => exactVisibleText(raw) && !allowed.has(exactVisibleText(raw))
-            && !isStructuralSlideToken(raw, { page: expected.page, totalPages }));
+        const isUnexpected = raw => {
+            const value = exactVisibleText(raw);
+            // 项目符号和中文句号可随完整原文一起排版。各自最多一个，词句和数字仍必须匹配。
+            const withoutBullet = value.replace(/^[•●▪▸▹‣]/u, '');
+            return value && !allowed.has(value) && !allowed.has(withoutBullet) && !allowed.has(withoutBullet.replace(/。$/u, ''))
+                && !isStructuralSlideToken(raw, { page: expected.page, totalPages });
+        };
+        const unexpectedFragments = fragments.filter(item => !confirmedNodes.has(item.node) && isUnexpected(item.text));
+        const unexpectedTables = tables.filter(isUnexpected);
+        const unexpectedItems = [...unexpectedFragments.map(item => item.text), ...unexpectedTables];
+        if (pruneExtraText && unexpectedFragments.length && !unexpectedTables.length && !missingTitle && !missingValues.length) {
+            for (const { node } of unexpectedFragments) node.parentNode.removeChild(node);
+            const cleanedSvg = serializePageXml(document);
+            const checked = inspectPageSource(cleanedSvg, expected, engine, { verifyClosedText, totalPages });
+            // 仅移除可独立删除的文字对象，复核通过后再交给实际渲染和导出检查。
+            if (!checked.unexpectedText && !checked.missingTitle && !checked.missingValues.length) return { ...checked, cleanedSvg };
+        }
         closedCheck = {
             unexpectedText: unexpectedItems.length > 0,
-            ...(unexpectedItems.length ? { unexpectedItems: unexpectedItems.slice(0, 12).map(item => item.slice(0, 200)) } : {})
+            ...(unexpectedItems.length ? { unexpectedItems: [...new Set(unexpectedItems)].slice(0, 12).map(item => item.slice(0, 200)) } : {})
         };
     }
     return { missingTitle, missingValues, actual: visible.slice(0, 40).map(value => value.slice(0, 300)), ...closedCheck };

@@ -648,12 +648,17 @@ ${points.map((text, idx) => `<g id="card-${idx + 1}" data-pptx-bounds="80 ${180 
     assert.deepEqual(retried.slice(0, 2).map(item => item.failures[0].code),
         ['PPT_MASTER_OUTLINE_AI_SVG_TRUNCATED', 'PPT_MASTER_MODEL_TIMEOUT']);
 
-    // 场景 3：严格闭合文本模式（availableMaterials: true）屏蔽眉标、拦截新增文字并回传 unexpectedText 反馈修正
+    // 场景 3：自动清理独立的多余文字，在无法独立清理时带上具体差异重试。
     const evidenceState = stateFor(richOutline);
     evidenceState.request.modelId = 'model-1';
     evidenceState.outline.availableMaterials = true;
     let sawClosedRule = false, sawUnexpectedFeedback = false;
-    await driveOutline({ id: 1 }, 'fixture-confirmed-text', evidenceState, hooks, {
+    const retryStates = [];
+    await driveOutline({ id: 1 }, 'fixture-confirmed-text', evidenceState, {
+        ...hooks, checkpoint: async (current, progress) => {
+            if (progress.message === '第 2 页正在自动调整。') retryStates.push(outlineProgress(current)[1].status);
+        }
+    }, {
         ...deps,
         callModel: async (_model, messages) => {
             const payload = JSON.parse(messages[1].content);
@@ -662,12 +667,19 @@ ${points.map((text, idx) => `<g id="card-${idx + 1}" data-pptx-bounds="80 ${180 
                 return JSON.stringify(visualSystemPlan);
             }
             assert.equal(payload.pageBlueprint.eyebrow, '');
-            assert.ok(payload.closedTextRule);
+            assert.match(payload.closedTextRule, /模板示例、栏目标签/u);
+            assert.equal(payload.page.previousPageTitle, undefined);
             sawClosedRule = true;
+            if (payload.page.page === 1) {
+                return JSON.stringify({ svg: makeSvg(payload.page.id, payload.page.requiredTitle,
+                    [...payload.page.requiredPoints.map(point => '• ' + point + '。'), '内部汇报 · 总体概述'], 'unconfirmed-label') });
+            }
             if (payload.page.page === 2 && !payload.retryFeedback) {
-                return JSON.stringify({ svg: makeSvg(payload.page.id, payload.page.requiredTitle, [...payload.page.requiredPoints, '凭空增加99%，数据待核对'], 'unconfirmed-text') });
+                return JSON.stringify({ svg: makeSvg(payload.page.id, payload.page.requiredTitle, payload.page.requiredPoints
+                    .map((point, index) => index === 0 ? point + '，凭空增加99%' : point), 'unconfirmed-text') });
             }
             if (payload.page.page === 2 && payload.retryFeedback?.unexpectedText) {
+                assert.deepEqual(payload.retryFeedback.unexpectedItems, [payload.page.requiredPoints[0] + '，凭空增加99%']);
                 sawUnexpectedFeedback = true;
             }
             return JSON.stringify({ svg: makeSvg(payload.page.id, payload.page.requiredTitle, payload.page.requiredPoints, 'closed-ok') });
@@ -676,9 +688,16 @@ ${points.map((text, idx) => `<g id="card-${idx + 1}" data-pptx-bounds="80 ${180 
     });
     assert.equal(sawClosedRule, true);
     assert.equal(sawUnexpectedFeedback, true);
-    const guardedPage = outlineProgress(evidenceState)[1];
+    assert.deepEqual(retryStates, ['checking']);
+    const [cleanedPage, guardedPage] = outlineProgress(evidenceState);
+    assert.equal(cleanedPage.attempts, 1);
+    assert.equal(cleanedPage.renderMode, 'ai');
+    assert.deepEqual(cleanedPage.failures, []);
+    assert.match(writtenFiles.get(project + '/svg_output/P01.svg'), /• 聚焦无网环境 GPU 推理落地。/u);
+    assert.doesNotMatch(writtenFiles.get(project + '/svg_output/P01.svg'), /内部汇报/u);
     assert.equal(guardedPage.attempts, 2);
     assert.equal(guardedPage.failures[0].code, 'PPT_MASTER_PAGE_SOURCE_REVIEW_REQUIRED');
+    assert.equal(guardedPage.failures[0].unexpectedItems.length, 1);
     assert.doesNotMatch(writtenFiles.get(project + '/svg_output/P02.svg'), /99%|待核对/u);
 
     // 场景 4：extractSvg 解包 JSON 字符串、拒绝脚本/受限标签并提取围栏内合法 SVG；sanitizeVisualSystem 兜底低对比配色
@@ -1532,6 +1551,7 @@ test('全面质量优化：多行tspan抬字号自动重折行、单页构图预
     assert.match(capturedUserPayload.selectedTemplate.designSpec, /Visual Style & Layout/u);
 
     // 验证已完成任务中的保底版式页允许单页重新 AI 精排，而正常 AI 精排页不可误重试
+    const oldFallbackReason = ' 页面包含已确认大纲之外的文字, 请请仅使用确认后的标题和要点！\n';
     const completedState = {
         deliveryReceipt: { sha256: 'a'.repeat(64) },
         outline: {
@@ -1545,13 +1565,17 @@ test('全面质量优化：多行tspan抬字号自动重折行、单页构图预
             aiWindow: true,
             pages: [
                 { contract: { page: 1 }, status: 'passed', renderMode: 'ai', attempts: 1, retryUntil: 4, failures: [] },
-                { contract: { page: 2 }, status: 'passed', renderMode: 'fallback', fallbackReason: '模型超时', attempts: 4, retryUntil: 4, failures: [] }
+                { contract: { page: 2 }, status: 'passed', renderMode: 'fallback', fallbackReason: oldFallbackReason, attempts: 4, retryUntil: 4,
+                    failures: [{ message: oldFallbackReason, actual: ['候选文字'] }] }
             ]
         }
     };
     const progressBefore = outlineProgress(completedState);
     assert.equal(progressBefore[0].canRetry, false);
     assert.equal(progressBefore[1].canRetry, true);
+    assert.equal(progressBefore[1].fallbackReason, 'AI 候选稿包含未确认的文字。');
+    assert.deepEqual(progressBefore[1].failures, [{ message: 'AI 候选稿包含未确认的文字。', actual: ['候选文字'] }]);
+    assert.equal(completedState.outlineProduction.pages[1].fallbackReason, oldFallbackReason);
     retryOutlinePage(completedState, 2);
     assert.equal(completedState.outlineProduction.pages[1].status, 'pending');
     assert.equal(completedState.outlineProduction.pages[1].renderMode, undefined);
