@@ -317,6 +317,18 @@
         }
     }
 
+    function resizeComposerInput() {
+        const input = document.getElementById('user-input');
+        if (!input) return;
+        const expanded = Boolean(input.closest('.input-wrapper')?.classList.contains('is-composer-expanded'));
+        const minHeight = expanded ? 180 : 50;
+        const maxHeight = expanded ? Math.min(Math.round((window.innerHeight || 900) * 0.52), 420) : 240;
+        input.style.height = 'auto';
+        const sh = input.scrollHeight;
+        input.style.height = `${sh > minHeight ? Math.min(sh, maxHeight) : minHeight}px`;
+        syncComposerState();
+    }
+
     function setComposerExpanded(expanded) {
         const wrapper = document.querySelector('.chat-workspace-view .input-wrapper') || document.querySelector('.input-wrapper');
         const btn = document.getElementById('chat-composer-expand-btn');
@@ -505,6 +517,7 @@
         closeSlashMenu,
         enqueuePendingMessage,
         renderQueueBar,
+        resizeComposerInput,
         setComposerExpanded,
         syncComposerState,
         toggleMentionTrigger
