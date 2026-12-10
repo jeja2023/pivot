@@ -115,7 +115,14 @@
     function applySlashTemplate(template) {
         const input = document.getElementById('user-input');
         if (!input || !template) return;
-        input.value = template.content;
+        const current = String(input.value || '');
+        const trimmed = current.trim();
+        // 输入框为空或正在输入斜杠指令时直接替换为模板；已有正文时保留原文并前置引导语
+        if (!trimmed || getSlashQuery(current) !== null) {
+            input.value = template.content;
+        } else {
+            input.value = `${template.content}${current}`;
+        }
         input.dispatchEvent(new Event('input', { bubbles: true }));
         input.focus();
         input.setSelectionRange(input.value.length, input.value.length);
@@ -123,17 +130,18 @@
         closeSlashMenu();
     }
 
-    async function renderSlashMenu() {
+    async function renderSlashMenu({ force = false } = {}) {
         const input = document.getElementById('user-input');
         const menu = document.getElementById('chat-slash-menu');
         if (!input || !menu) return;
-        const query = getSlashQuery(input.value);
-        if (query === null) {
+        const rawQuery = getSlashQuery(input.value);
+        if (rawQuery === null && !force) {
             closeSlashMenu();
             return;
         }
+        const query = rawQuery === null ? '' : rawQuery;
         const remote = await ensureSlashPromptsLoaded();
-        if (getSlashQuery(input.value) !== query) return;
+        if (!force && getSlashQuery(input.value) !== rawQuery) return;
 
         const allTemplates = [...BUILTIN_SLASH_TEMPLATES, ...(remote || [])];
         const filtered = allTemplates.filter(item =>
@@ -271,10 +279,86 @@
         }, 60);
     }
 
+    function countPendingAttachments() {
+        const list = window.Pivot?.legacy?.pendingAttachments;
+        if (Array.isArray(list)) return list.length;
+        const preview = document.getElementById('attachment-preview');
+        if (!preview || preview.classList.contains('hidden')) return 0;
+        return preview.querySelectorAll('.attachment-chip, .attachment-item, [data-attachment-id]').length;
+    }
+
+    function syncComposerState() {
+        const input = document.getElementById('user-input');
+        const sendBtn = document.getElementById('send-btn');
+        const meta = document.getElementById('chat-composer-meta');
+        const shortcuts = document.getElementById('chat-scene-shortcuts');
+        const raw = String(input?.value || '');
+        const trimmedLength = raw.trim().length;
+        const attachmentCount = countPendingAttachments();
+        const isEmpty = trimmedLength === 0 && attachmentCount === 0;
+
+        sendBtn?.classList.toggle('is-send-empty', isEmpty);
+
+        if (meta) {
+            if (isEmpty) {
+                meta.textContent = 'Enter 发送';
+                meta.classList.remove('is-active');
+            } else {
+                const parts = [];
+                if (attachmentCount > 0) parts.push(`${attachmentCount} 份附件`);
+                if (trimmedLength > 0) parts.push(`${trimmedLength} 字`);
+                meta.textContent = parts.join(' · ');
+                meta.classList.add('is-active');
+            }
+        }
+
+        if (shortcuts) {
+            shortcuts.hidden = !isEmpty;
+        }
+    }
+
+    function setComposerExpanded(expanded) {
+        const wrapper = document.querySelector('.chat-workspace-view .input-wrapper') || document.querySelector('.input-wrapper');
+        const btn = document.getElementById('chat-composer-expand-btn');
+        if (!wrapper) return false;
+        const next = Boolean(expanded);
+        wrapper.classList.toggle('is-composer-expanded', next);
+        if (btn) {
+            btn.setAttribute('aria-pressed', next ? 'true' : 'false');
+            const label = next ? '收起大编辑框' : '展开大编辑框';
+            btn.setAttribute('aria-label', label);
+            btn.title = label;
+        }
+        window.Pivot?.legacy?.resizeUserInput?.();
+        return next;
+    }
+
+    function toggleMentionTrigger() {
+        const input = document.getElementById('user-input');
+        const menu = document.getElementById('chat-route-mention-menu');
+        if (!input) return;
+        closeSlashMenu();
+        if (menu && !menu.hidden) {
+            window.Pivot?.moduleApi?.('chat.autoRoute')?.closeMentionMenu?.();
+            input.focus();
+            return;
+        }
+        const current = String(input.value || '');
+        if (!/(?:^|\s)@[^\s@]*$/u.test(current)) {
+            const prefix = current && !/\s$/u.test(current) ? `${current} ` : current;
+            input.value = `${prefix}@`;
+        }
+        input.focus();
+        input.setSelectionRange(input.value.length, input.value.length);
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        window.Pivot?.legacy?.resizeUserInput?.();
+    }
+
     function bindEvents() {
         const input = document.getElementById('user-input');
         input?.addEventListener('input', () => {
             void renderSlashMenu();
+            syncComposerState();
         });
         input?.addEventListener('keydown', event => {
             if (event.isComposing || event.keyCode === 229) return;
@@ -289,13 +373,13 @@
                 if (event.key === 'ArrowDown' && candidates.length) {
                     event.preventDefault();
                     slashSelectedIndex = (slashSelectedIndex + 1) % candidates.length;
-                    void renderSlashMenu();
+                    void renderSlashMenu({ force: getSlashQuery(input.value) === null });
                     return;
                 }
                 if (event.key === 'ArrowUp' && candidates.length) {
                     event.preventDefault();
                     slashSelectedIndex = (slashSelectedIndex - 1 + candidates.length) % candidates.length;
-                    void renderSlashMenu();
+                    void renderSlashMenu({ force: getSlashQuery(input.value) === null });
                     return;
                 }
                 if (event.key === 'Enter' && !event.shiftKey && candidates.length) {
@@ -320,27 +404,95 @@
             }
         }, true);
 
+        document.getElementById('chat-mention-trigger-btn')?.addEventListener('click', () => {
+            toggleMentionTrigger();
+        });
+
+        document.getElementById('chat-slash-trigger-btn')?.addEventListener('click', event => {
+            event.stopPropagation();
+            const slashMenu = document.getElementById('chat-slash-menu');
+            if (slashMenu && !slashMenu.hidden) {
+                closeSlashMenu();
+                return;
+            }
+            window.Pivot?.moduleApi?.('chat.autoRoute')?.closeMentionMenu?.();
+            void renderSlashMenu({ force: true });
+            input?.focus();
+        });
+
+        document.getElementById('chat-composer-expand-btn')?.addEventListener('click', () => {
+            const wrapper = document.querySelector('.chat-workspace-view .input-wrapper') || document.querySelector('.input-wrapper');
+            const isExpanded = Boolean(wrapper?.classList.contains('is-composer-expanded'));
+            setComposerExpanded(!isExpanded);
+            input?.focus();
+        });
+
+        document.getElementById('chat-scene-shortcuts')?.addEventListener('click', event => {
+            const chip = event.target.closest?.('.chat-scene-chip');
+            if (!chip) return;
+            if (chip.dataset.sceneAction === 'mention') {
+                toggleMentionTrigger();
+                return;
+            }
+            const rawPrompt = chip.dataset.scenePrompt || '';
+            if (!rawPrompt || !input) return;
+            input.value = rawPrompt.replace(/\\n/g, '\n');
+            input.focus();
+            input.setSelectionRange(input.value.length, input.value.length);
+            input.dispatchEvent(new Event('input', { bubbles: true }));
+            window.Pivot?.legacy?.resizeUserInput?.();
+        });
+
+        const attachmentPreview = document.getElementById('attachment-preview');
+        if (attachmentPreview && typeof window.MutationObserver === 'function') {
+            const observer = new window.MutationObserver(() => syncComposerState());
+            observer.observe(attachmentPreview, { childList: true, attributes: true, attributeFilter: ['class'] });
+        }
+
         document.addEventListener('keydown', event => {
-            if (event.key === 'Escape') closeSlashMenu();
+            if (event.key !== 'Escape') return;
+            const slashMenu = document.getElementById('chat-slash-menu');
+            const mentionMenu = document.getElementById('chat-route-mention-menu');
+            if (slashMenu && !slashMenu.hidden) {
+                closeSlashMenu();
+                return;
+            }
+            if (mentionMenu && !mentionMenu.hidden) return;
+            const wrapper = document.querySelector('.chat-workspace-view .input-wrapper') || document.querySelector('.input-wrapper');
+            if (wrapper?.classList.contains('is-composer-expanded')) {
+                setComposerExpanded(false);
+            }
         });
 
         document.addEventListener('click', event => {
             const slashMenu = document.getElementById('chat-slash-menu');
-            if (slashMenu && !slashMenu.hidden && !slashMenu.contains(event.target) && event.target !== input) {
+            const slashTrigger = document.getElementById('chat-slash-trigger-btn');
+            if (
+                slashMenu
+                && !slashMenu.hidden
+                && !slashMenu.contains(event.target)
+                && event.target !== input
+                && !(slashTrigger && slashTrigger.contains(event.target))
+            ) {
                 closeSlashMenu();
             }
         });
 
         document.addEventListener('pivot:chat-session-updated', () => {
             closeSlashMenu();
+            setComposerExpanded(false);
             renderQueueBar();
+            syncComposerState();
         });
 
         document.addEventListener('pivot:chat-generation-state', event => {
             if (event.detail?.busy === false) {
                 flushNextQueuedMessage();
             }
+            syncComposerState();
         });
+
+        syncComposerState();
     }
 
     if (document.readyState === 'loading') {
@@ -352,6 +504,9 @@
     window.Pivot?.exposeModule?.('chat.uxComposer', {
         closeSlashMenu,
         enqueuePendingMessage,
-        renderQueueBar
+        renderQueueBar,
+        setComposerExpanded,
+        syncComposerState,
+        toggleMentionTrigger
     });
 })();

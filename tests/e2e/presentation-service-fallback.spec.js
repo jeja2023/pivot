@@ -41,7 +41,13 @@ test('独立PPT服务停机时标准AI创建、编辑与PPTX导出继续工作',
     await page.getByRole('button', { name: '智能制作 PPT', exact: true }).click();
     await page.getByRole('button', { name: /查看最近.*大纲/ }).click();
     await expect(page.locator('#presentation-outline-evidence')).toBeVisible();
-    const intercepted = Promise.withResolvers(), allowConfirmation = Promise.withResolvers();
+    const createDeferred = () => {
+        let resolve;
+        let reject;
+        const promise = new Promise((res, rej) => { resolve = res; reject = rej; });
+        return { promise, resolve, reject };
+    };
+    const intercepted = createDeferred(), allowConfirmation = createDeferred();
     const confirmUrl = '**/api/apps/presentations/master/outlines';
     await page.route(confirmUrl, async route => {
         if (route.request().method() !== 'POST') return route.continue();

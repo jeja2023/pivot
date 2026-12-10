@@ -674,3 +674,70 @@ test('流式生成期间用户向上滚动不被拉回底部，点击回到最�
         await page.close();
     }
 });
+
+test('P3 输入框深度改版：双层微分隔工作台态、空态弱化、快捷触发、大编辑框与场景芯片', async () => {
+    const page = await createChatHarness(1440, 'dark');
+    try {
+        // 1. 初始空态：发送按钮弱化、场景芯片显示、元信息提示 Enter 发送
+        const initial = await page.evaluate(() => ({
+            sendEmpty: document.getElementById('send-btn').classList.contains('is-send-empty'),
+            metaText: document.getElementById('chat-composer-meta').textContent.trim(),
+            shortcutsVisible: !document.getElementById('chat-scene-shortcuts').hidden
+                && getComputedStyle(document.getElementById('chat-scene-shortcuts')).display === 'flex',
+            hasChevron: Boolean(document.querySelector('#model-selector-btn .model-selector-chevron'))
+        }));
+        assert.equal(initial.sendEmpty, true);
+        assert.equal(initial.metaText, 'Enter 发送');
+        assert.equal(initial.shortcutsVisible, true);
+        assert.equal(initial.hasChevron, true);
+
+        if (process.env.CHAT_UX_SHOT_DIR) {
+            fs.mkdirSync(process.env.CHAT_UX_SHOT_DIR, { recursive: true });
+            await page.screenshot({ path: path.join(process.env.CHAT_UX_SHOT_DIR, 'chat-composer-dark-empty.png') });
+        }
+
+        // 2. 点击场景快捷芯片填入模板，同步点亮发送按钮、更新字数并收起场景芯片
+        await page.locator('.chat-scene-chip[data-scene-prompt]').first().click();
+        const afterChip = await page.evaluate(() => ({
+            value: document.getElementById('user-input').value,
+            sendEmpty: document.getElementById('send-btn').classList.contains('is-send-empty'),
+            metaText: document.getElementById('chat-composer-meta').textContent.trim(),
+            shortcutsHidden: document.getElementById('chat-scene-shortcuts').hidden
+        }));
+        assert.ok(afterChip.value.includes('核心结论'));
+        assert.equal(afterChip.sendEmpty, false);
+        assert.match(afterChip.metaText, /^\d+ 字$/);
+        assert.equal(afterChip.shortcutsHidden, true);
+
+        // 3. 点击 / 按钮无需先输入 / 也可打开快捷提示词菜单，点击 @ 按钮打开知识库/工具选择器
+        await page.locator('#chat-slash-trigger-btn').click();
+        await page.waitForFunction(() => !document.getElementById('chat-slash-menu').hidden);
+        await page.locator('#chat-mention-trigger-btn').click();
+        await page.waitForFunction(() => !document.getElementById('chat-route-mention-menu').hidden);
+        assert.equal(await page.evaluate(() => document.getElementById('chat-slash-menu').hidden), true);
+
+        // 关闭 mention 菜单后测试大编辑框展开与 Esc 收起
+        await page.locator('#chat-mention-trigger-btn').click();
+        await page.locator('#chat-composer-expand-btn').click();
+        const expandedState = await page.evaluate(() => ({
+            expanded: document.querySelector('.input-wrapper').classList.contains('is-composer-expanded'),
+            pressed: document.getElementById('chat-composer-expand-btn').getAttribute('aria-pressed')
+        }));
+        assert.equal(expandedState.expanded, true);
+        assert.equal(expandedState.pressed, 'true');
+
+        if (process.env.CHAT_UX_SHOT_DIR) {
+            await page.screenshot({ path: path.join(process.env.CHAT_UX_SHOT_DIR, 'chat-composer-dark-expanded.png') });
+        }
+
+        await page.keyboard.press('Escape');
+        const collapsedState = await page.evaluate(() => ({
+            expanded: document.querySelector('.input-wrapper').classList.contains('is-composer-expanded'),
+            pressed: document.getElementById('chat-composer-expand-btn').getAttribute('aria-pressed')
+        }));
+        assert.equal(collapsedState.expanded, false);
+        assert.equal(collapsedState.pressed, 'false');
+    } finally {
+        await page.close();
+    }
+});

@@ -350,13 +350,17 @@ window.Pivot.exposeModule('chat.inputMenu', {
 });
 window.Pivot.legacy.resizeUserInput = () => {
     if (!userInput) return;
+    const expanded = Boolean(userInput.closest('.input-wrapper')?.classList.contains('is-composer-expanded'));
+    const minHeight = expanded ? 180 : 50;
+    const maxHeight = expanded ? Math.min(Math.round((window.innerHeight || 900) * 0.52), 420) : 240;
     userInput.style.height = 'auto';
     const sh = userInput.scrollHeight;
-    if (sh > 56) {
-        userInput.style.height = `${Math.min(sh, 180)}px`;
+    if (sh > minHeight) {
+        userInput.style.height = `${Math.min(sh, maxHeight)}px`;
     } else {
-        userInput.style.height = '56px';
+        userInput.style.height = `${minHeight}px`;
     }
+    window.Pivot.moduleApi?.('chat.uxComposer')?.syncComposerState?.();
 };
 userInput?.addEventListener('input', window.Pivot.legacy.resizeUserInput);
 userInput && (userInput.onkeydown = (e) => {

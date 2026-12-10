@@ -39,9 +39,19 @@ const reply = (res, content, tokens = 40) => res.writeHead(200, { 'Content-Type'
     usage: { prompt_tokens: tokens - 5, completion_tokens: 5, total_tokens: tokens }
 }));
 
+function createDeferred() {
+    let resolve;
+    let reject;
+    const promise = new Promise((res, rej) => {
+        resolve = res;
+        reject = rej;
+    });
+    return { promise, resolve, reject };
+}
+
 test('接纳提交前队列看不到运行，幂等重试在初始化成功后读取同一记录', async () => {
     const f = createChatFixture({ prefix: 'agent_atomic_admission' });
-    const entered = Promise.withResolvers(), proceed = Promise.withResolvers();
+    const entered = createDeferred(), proceed = createDeferred();
     const factory = createAgentRunFactory({ createTaskTransaction: async (input, trx) => {
         entered.resolve(input.run.id);
         await proceed.promise;
@@ -105,7 +115,7 @@ test('DAG 大模型节点先扣输入预算，实际用量进入同一预算快�
 });
 
 test('DAG 核验期间暂停会取消模型并保留暂停状态、旧事务和空核验记录', async t => {
-    const entered = Promise.withResolvers(), closed = Promise.withResolvers();
+    const entered = createDeferred(), closed = createDeferred();
     const url = await mockModel(t, (_, res) => { res.once('close', closed.resolve); entered.resolve(); });
     const f = createChatFixture({ prefix: 'agent_dag_verify_pause', upstreamUrl: url, modelColumns: { max_input_tokens: 64000 } });
     const run = await createRun({ user: f.user, modelId: f.modelId, runMode: 'dag', goal: '生成合成报告', dagSpec: { nodes: [outputNode] },
@@ -244,7 +254,7 @@ test('统一日额度在上游成功后只结算一次并释放预留', async t 
     const originalConcurrency = aiSemaphore.getStatus().max;
     aiSemaphore.updateMaxConcurrent(4);
     t.after(() => aiSemaphore.updateMaxConcurrent(originalConcurrency));
-    const entered = Promise.withResolvers(), pendingResponse = Promise.withResolvers();
+    const entered = createDeferred(), pendingResponse = createDeferred();
     let calls = 0;
     const url = await mockModel(t, (_, res) => { calls++; entered.resolve(); void pendingResponse.promise.then(() => reply(res, '合成答复')); });
     const f = createChatFixture({ prefix: 'agent_quota_settlement', upstreamUrl: url, modelColumns: { daily_token_limit: 120, max_concurrent: 4 } });

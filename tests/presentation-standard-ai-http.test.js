@@ -35,8 +35,18 @@ async function startApi(t, call, resolveModel = async () => ({ id: 1, model_name
     return { user, request };
 }
 
+function createDeferred() {
+    let resolve;
+    let reject;
+    const promise = new Promise((res, rej) => {
+        resolve = res;
+        reject = rej;
+    });
+    return { promise, resolve, reject };
+}
+
 test('大纲在后台执行，断开请求后可查询，重复提交复用任务且取消阻止迟到结果', { skip: !process.env.DATABASE_URL }, async t => {
-    let reply = Promise.withResolvers(), entered = Promise.withResolvers();
+    let reply = createDeferred(), entered = createDeferred();
     let calls = 0;
     const { request, user } = await startApi(t, () => { calls++; entered.resolve(); return reply.promise; });
     const path = '/ai/outline/jobs', headers = { 'Idempotency-Key': 'outline-job-' + crypto.randomUUID() };
@@ -71,8 +81,8 @@ test('大纲在后台执行，断开请求后可查询，重复提交复用任�
     assert.equal(completed.request.topic, body.topic);
     assert.equal(completed.outline.outline[0].slides[0].title, '工作范围');
     assert.equal(calls, 1);
-    reply = Promise.withResolvers();
-    entered = Promise.withResolvers();
+    reply = createDeferred();
+    entered = createDeferred();
     const second = await request(path, { ...body, topic: '取消验收' });
     const taskUrl = path + '/' + second.data.task.id;
     await entered.promise;

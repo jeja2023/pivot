@@ -2130,6 +2130,300 @@
     border-color: color-mix(in srgb, var(--warning) 48%, var(--border));
 }
 
+/* ----------------------------------------------------------------------------
+   P3. 输入框双层微分隔工作台风 + 场景快捷能力（浅深色主题统一变量）
+   ---------------------------------------------------------------------------- */
+
+.chat-scene-shortcuts {
+    display: none;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+    max-width: min(var(--chat-read-width), 100%);
+    margin: 0 auto 8px;
+    pointer-events: auto;
+}
+
+.chat-workspace-view.is-empty-chat .chat-scene-shortcuts:not([hidden]) {
+    display: flex;
+}
+
+.chat-scene-chip {
+    height: 26px;
+    padding: 0 10px;
+    border-radius: 999px;
+    border: 1px solid var(--border);
+    background: var(--surface);
+    color: var(--text-muted);
+    font-size: 0.75rem;
+    font-weight: 500;
+    line-height: 1;
+    box-shadow: none;
+    transition: border-color 0.16s ease, color 0.16s ease, background-color 0.16s ease;
+}
+
+.chat-scene-chip:hover,
+.chat-scene-chip:focus-visible {
+    border-color: color-mix(in srgb, var(--primary) 46%, var(--border));
+    background: color-mix(in srgb, var(--primary) 8%, var(--surface));
+    color: var(--primary);
+    box-shadow: none;
+    transform: none;
+}
+
+.chat-scene-chip-mention {
+    color: var(--primary);
+    border-color: color-mix(in srgb, var(--primary) 34%, var(--border));
+    background: color-mix(in srgb, var(--primary) 6%, var(--surface));
+}
+
+/* 双层微分隔工作台外壳 */
+.chat-workspace-view .input-wrapper {
+    border-radius: 16px;
+    border: 1px solid var(--border);
+    background: var(--surface);
+    box-shadow: 0 2px 10px color-mix(in srgb, var(--text-main) 6%, transparent), 0 1px 2px color-mix(in srgb, var(--text-main) 4%, transparent);
+    transition: border-color 0.18s ease, box-shadow 0.18s ease;
+}
+
+.chat-workspace-view .input-wrapper:focus-within {
+    border-color: var(--primary);
+    box-shadow: 0 4px 14px color-mix(in srgb, var(--text-main) 8%, transparent), 0 0 0 3px color-mix(in srgb, var(--primary) 15%, transparent);
+}
+
+/* 拖拽文件清晰引导态 */
+.chat-workspace-view .input-wrapper.is-file-dragover {
+    border-style: dashed;
+    border-color: var(--primary);
+    background: color-mix(in srgb, var(--primary) 6%, var(--surface));
+    box-shadow: 0 4px 16px color-mix(in srgb, var(--primary) 14%, transparent), 0 0 0 3px color-mix(in srgb, var(--primary) 16%, transparent);
+}
+
+.chat-workspace-view .input-wrapper.is-file-dragover::after {
+    content: "松开以上传文件、图片或短视频";
+    position: absolute;
+    inset: 6px;
+    z-index: 25;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: 11px;
+    border: 1px dashed color-mix(in srgb, var(--primary) 60%, var(--border));
+    background: color-mix(in srgb, var(--surface) 92%, var(--primary) 8%);
+    color: var(--primary);
+    font-size: 0.86rem;
+    font-weight: 600;
+    pointer-events: none;
+}
+
+/* 上层输入正文：修正字号倒挂、支持展开大编辑框 */
+.chat-workspace-view .input-wrapper textarea {
+    min-height: 50px;
+    height: 50px;
+    max-height: 240px;
+    padding-top: 13px;
+    padding-bottom: 9px;
+    border-top-left-radius: 15px;
+    border-top-right-radius: 15px;
+    font-size: 0.9rem;
+    line-height: 1.58;
+    color: var(--text-main);
+}
+
+.chat-workspace-view .input-wrapper textarea::placeholder {
+    font-size: 0.9rem;
+    line-height: 1.58;
+    color: var(--text-muted);
+    opacity: 0.74;
+}
+
+.chat-workspace-view .input-wrapper.is-composer-expanded textarea {
+    min-height: 180px;
+    max-height: min(52vh, 420px);
+}
+
+/* 下层工作台微分隔底栏 */
+.chat-workspace-view .input-actions {
+    min-height: 44px;
+    padding: 7px 10px;
+    border-top: 1px solid var(--border-subtle);
+    background: color-mix(in srgb, var(--bg-side) 88%, var(--surface));
+    gap: 5px;
+}
+
+.chat-workspace-view .input-actions.left {
+    padding-left: 11px;
+    padding-right: 6px;
+    border-bottom-left-radius: 15px;
+}
+
+.chat-workspace-view .input-actions.right {
+    padding-left: 6px;
+    padding-right: 11px;
+    border-bottom-right-radius: 15px;
+    gap: 6px;
+}
+
+/* 左侧统一 32px 圆角方钮与分组细竖线 */
+.chat-workspace-view .input-actions.left .chat-tools-menu-trigger {
+    width: 32px;
+    height: 32px;
+    min-width: 32px;
+    padding: 0;
+    border-radius: 8px;
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--text-muted);
+    box-shadow: none;
+}
+
+.chat-workspace-view .input-actions.left .chat-composer-add-btn {
+    border-color: var(--border);
+    background: var(--surface);
+    color: var(--text-main);
+}
+
+.chat-workspace-view .input-actions.left .chat-tools-menu-trigger:hover,
+.chat-workspace-view .input-actions.left .chat-tools-menu-trigger:focus-visible {
+    border-color: color-mix(in srgb, var(--primary) 34%, var(--border));
+    background: var(--surface);
+    color: var(--primary);
+    box-shadow: none;
+    transform: none;
+}
+
+.chat-workspace-view .input-actions.left .chat-tools-menu-trigger[aria-pressed="true"],
+.chat-workspace-view .input-actions.left .chat-tools-menu.is-open .chat-tools-menu-trigger {
+    border-color: color-mix(in srgb, var(--primary) 45%, var(--border));
+    background: color-mix(in srgb, var(--primary) 12%, var(--surface));
+    color: var(--primary);
+}
+
+.chat-composer-divider {
+    width: 1px;
+    height: 16px;
+    margin: 0 2px;
+    background: var(--border);
+    flex-shrink: 0;
+}
+
+/* 右侧实时状态微条 */
+.chat-composer-meta {
+    display: inline-flex;
+    align-items: center;
+    padding: 0 4px;
+    color: var(--text-muted);
+    font-size: 0.72rem;
+    line-height: 1;
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+    opacity: 0.8;
+    user-select: none;
+}
+
+.chat-composer-meta.is-active {
+    color: var(--text-secondary);
+    opacity: 1;
+}
+
+/* 空会话时柔和收纳上下文用量圆环，有消耗后清晰呈现 */
+.chat-workspace-view .context-usage-btn {
+    width: 30px;
+    min-width: 30px;
+    height: 30px;
+    border-radius: 8px;
+    border: 1px solid transparent;
+}
+
+.chat-workspace-view .context-usage-btn.is-empty {
+    opacity: 0.36;
+}
+
+.chat-workspace-view .context-usage-btn:hover,
+.chat-workspace-view .context-usage-btn:focus-visible {
+    opacity: 1;
+    border-color: color-mix(in srgb, var(--primary) 32%, var(--border));
+    background: var(--surface);
+    box-shadow: none;
+}
+
+/* 模型选择器统一为工作台等高圆角方钮 + 下拉箭头 */
+.chat-workspace-view .input-model-selector {
+    max-width: 260px;
+}
+
+.chat-workspace-view .input-model-selector .model-selector-trigger {
+    height: 32px;
+    max-width: 260px;
+    padding: 0 10px;
+    gap: 5px;
+    border-radius: 8px;
+    border: 1px solid var(--border);
+    background: var(--surface);
+    color: var(--text-main);
+    font-size: 0.78rem;
+    font-weight: 500;
+}
+
+.chat-workspace-view .input-model-selector .model-selector-trigger:hover,
+.chat-workspace-view .input-model-selector.is-open .model-selector-trigger,
+.chat-workspace-view .input-model-selector.is-thinking-open .model-selector-trigger {
+    border-color: color-mix(in srgb, var(--primary) 42%, var(--border));
+    background: var(--surface);
+    color: var(--text-main);
+}
+
+.chat-workspace-view .thinking-effort-inline {
+    padding: 2px 6px;
+    border-radius: 5px;
+    background: color-mix(in srgb, var(--primary) 10%, var(--bg-side));
+    color: var(--primary);
+    font-size: 0.71rem;
+    font-weight: 600;
+    line-height: 1.2;
+}
+
+.model-selector-chevron {
+    flex: 0 0 12px;
+    color: var(--text-muted);
+    transition: transform 0.16s ease, color 0.16s ease;
+}
+
+.input-model-selector.is-open .model-selector-chevron,
+.input-model-selector.is-thinking-open .model-selector-chevron {
+    transform: rotate(180deg);
+    color: var(--primary);
+}
+
+/* 发送与停止按钮：保持 34x34 主操作尺寸与工作台圆角几何统一，空态去高亮弱化 */
+.chat-workspace-view .input-wrapper #send-btn,
+.chat-workspace-view .input-wrapper #stop-btn {
+    width: 34px;
+    height: 34px;
+    min-width: 34px;
+    flex: 0 0 34px;
+    border-radius: 10px;
+    box-shadow: none;
+}
+
+.chat-workspace-view .input-wrapper #send-btn svg,
+.chat-workspace-view .input-wrapper #stop-btn svg {
+    width: 17px;
+    height: 17px;
+}
+
+.chat-workspace-view .input-wrapper #send-btn.is-send-empty {
+    background: color-mix(in srgb, var(--border) 68%, var(--surface));
+    border-color: transparent;
+    color: var(--text-muted);
+}
+
+.chat-workspace-view .input-wrapper #send-btn.is-send-empty:hover {
+    background: color-mix(in srgb, var(--border) 88%, var(--surface));
+    color: var(--text-main);
+    transform: none;
+}
+
 /* 响应式窄屏适配 */
 @media (max-width: 900px) {
     .chat-header-action-label {
@@ -2137,6 +2431,9 @@
     }
     .chat-empty-prompts {
         grid-template-columns: 1fr;
+    }
+    .chat-composer-meta:not(.is-active) {
+        display: none;
     }
 }
 
@@ -2173,6 +2470,25 @@
     .input-area {
         padding: 10px 10px calc(12px + env(safe-area-inset-bottom));
     }
+    .chat-scene-shortcuts {
+        flex-wrap: nowrap;
+        overflow-x: auto;
+        scrollbar-width: none;
+    }
+    .chat-scene-shortcuts::-webkit-scrollbar {
+        display: none;
+    }
+    .chat-scene-chip {
+        flex: 0 0 auto;
+    }
+    .chat-composer-divider,
+    .chat-composer-meta {
+        display: none;
+    }
+    .chat-workspace-view .input-model-selector,
+    .chat-workspace-view .input-model-selector .model-selector-trigger {
+        max-width: 155px;
+    }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -2182,7 +2498,9 @@
     }
     .chat-scroll-bottom-btn,
     .chat-context-progress-fill,
-    .message-actions {
+    .message-actions,
+    .model-selector-chevron,
+    .chat-workspace-view .input-wrapper #send-btn {
         transition: none;
     }
 }

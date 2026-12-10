@@ -196,8 +196,18 @@ test('大纲确认默认单页切换，支持顶部页码胶囊、左右翻页�
     assert.ok(toasts.some(msg => msg.includes('填写页面标题')));
 });
 
+function createDeferred() {
+    let resolve;
+    let reject;
+    const promise = new Promise((res, rej) => {
+        resolve = res;
+        reject = rej;
+    });
+    return { promise, resolve, reject };
+}
+
 test('提交确认期间锁定编辑，补齐只追加缺页并保留异步等待时的标题', async () => {
-    const fill = Promise.withResolvers(), confirming = Promise.withResolvers(), confirmed = Promise.withResolvers();
+    const fill = createDeferred(), confirming = createDeferred(), confirmed = createDeferred();
     const outline = { title: '制作测试', slides: ['目录整理', '方案检查'].map(title => ({ title, keyPoints: ['安排后续'] })) };
     const production = { create: () => ({
         mount: async () => {}, mountRecent: async () => {}, selected: async () => ({}),

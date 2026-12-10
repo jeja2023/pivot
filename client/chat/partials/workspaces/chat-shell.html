@@ -226,6 +226,13 @@
             </aside>
             <div class="input-area">
                 <p id="chat-voice-status" class="chat-voice-status" role="status" aria-live="polite" hidden></p>
+                <div id="chat-scene-shortcuts" class="chat-scene-shortcuts" role="group" aria-label="场景快捷引导">
+                    <button type="button" class="btn-secondary chat-scene-chip" data-scene-prompt="请提炼以下材料的核心结论、关键事实与待办行动项，缺失依据处标明待确认：\n">总结要点</button>
+                    <button type="button" class="btn-secondary chat-scene-chip" data-scene-prompt="请按正式工作汇报口径润色以下文字，保持原意、精简冗余并提升条理性：\n">润色改写</button>
+                    <button type="button" class="btn-secondary chat-scene-chip" data-scene-prompt="请逐项对比以下两份材料的核心差异，按「对比维度 / 差异说明 / 原文依据」整理为表格：\n">对比差异</button>
+                    <button type="button" class="btn-secondary chat-scene-chip" data-scene-prompt="请先为以下主题起草清晰的结构大纲和每部分重点，待我确认后再展开正文：\n">起草大纲</button>
+                    <button type="button" class="btn-secondary chat-scene-chip chat-scene-chip-mention" data-scene-action="mention">查资料 @</button>
+                </div>
                 <div class="input-wrapper">
                     <div id="chat-composer-bars" class="chat-composer-bars" hidden>
                         <div id="chat-quote-bar" class="chat-quote-bar" hidden>
@@ -248,8 +255,8 @@
                     <div id="chat-context-popover" class="chat-context-popover" role="dialog" aria-label="上下文用量详情" hidden></div>
                     <div class="input-actions left">
                         <div id="chat-tools-menu" class="chat-tools-menu">
-                        <button type="button" id="chat-tools-menu-btn" class="btn-secondary chat-tools-menu-trigger" aria-label="添加文件或打开应用" aria-expanded="false" aria-controls="chat-tools-menu-panel" title="添加文件或打开应用">
-                            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14"></path><path d="M5 12h14"></path></svg>
+                        <button type="button" id="chat-tools-menu-btn" class="btn-secondary chat-tools-menu-trigger chat-composer-add-btn" aria-label="添加文件或打开应用" aria-expanded="false" aria-controls="chat-tools-menu-panel" title="添加文件或打开应用">
+                            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"><path d="M12 5v14"></path><path d="M5 12h14"></path></svg>
                         </button>
                         <div id="chat-tools-menu-panel" class="chat-tools-menu-panel chat-attachment-menu-panel" role="menu" aria-label="添加文件或打开应用" hidden>
                             <button type="button" id="upload-file-choice" class="btn-secondary chat-tool-subpanel-item" role="menuitem"><svg class="chat-menu-item-icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="12" y1="18" x2="12" y2="12"></line><polyline points="9 15 12 12 15 15"></polyline></svg><span>选择文件</span></button>
@@ -258,11 +265,18 @@
                             <button type="button" id="open-apps-choice" class="btn-secondary chat-tool-subpanel-item" role="menuitem"><svg class="chat-menu-item-icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="7" height="7" x="3" y="3" rx="1.5"></rect><rect width="7" height="7" x="14" y="3" rx="1.5"></rect><rect width="7" height="7" x="14" y="14" rx="1.5"></rect><rect width="7" height="7" x="3" y="14" rx="1.5"></rect></svg><span>打开应用</span></button>
                         </div>
                         </div>
+                        <button type="button" id="chat-mention-trigger-btn" class="btn-secondary chat-tools-menu-trigger chat-composer-tool-btn" aria-label="指定知识库或工具" title="指定知识库或工具 (@)">
+                            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"></circle><path d="M16 8v5a3 3 0 0 0 6 0v-1a10 10 0 1 0-3.92 7.94"></path></svg>
+                        </button>
+                        <button type="button" id="chat-slash-trigger-btn" class="btn-secondary chat-tools-menu-trigger chat-composer-tool-btn" aria-label="快捷提示词模板" title="快捷提示词模板 (/)">
+                            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l1.8 4.6L18.5 9l-4.7 1.4L12 15l-1.8-4.6L5.5 9l4.7-1.4L12 3z"></path><path d="M19 15l.9 2.1L22 18l-2.1.9L19 21l-.9-2.1L16 18l2.1-.9L19 15z"></path></svg>
+                        </button>
+                        <span class="chat-composer-divider" aria-hidden="true"></span>
                         <button type="button" id="chat-voice-input" class="btn-secondary chat-tools-menu-trigger" aria-label="语音输入" aria-pressed="false" title="语音输入（部署内识别，不保存录音、不转发第三方）">
-                            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="3" width="6" height="11" rx="3"></rect><path d="M5 11a7 7 0 0 0 14 0M12 18v3M8 21h8"></path></svg>
+                            <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="3" width="6" height="11" rx="3"></rect><path d="M5 11a7 7 0 0 0 14 0M12 18v3M8 21h8"></path></svg>
                         </button>
                         <button type="button" id="chat-realtime-voice" class="btn-secondary chat-tools-menu-trigger" aria-label="实时语音" aria-pressed="false" title="启动实时语音">
-                            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                            <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
                                 <line x1="4" y1="10" x2="4" y2="14" class="wave-bar wave-bar-1"></line>
                                 <line x1="8" y1="6" x2="8" y2="18" class="wave-bar wave-bar-2"></line>
                                 <line x1="12" y1="3" x2="12" y2="21" class="wave-bar wave-bar-3"></line>
@@ -270,12 +284,16 @@
                                 <line x1="20" y1="10" x2="20" y2="14" class="wave-bar wave-bar-5"></line>
                             </svg>
                         </button>
+                        <button type="button" id="chat-composer-expand-btn" class="btn-secondary chat-tools-menu-trigger chat-composer-tool-btn" aria-label="展开大编辑框" aria-pressed="false" title="展开大编辑框">
+                            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="15 3 21 3 21 9"></polyline><polyline points="9 21 3 21 3 15"></polyline><line x1="21" y1="3" x2="14" y2="10"></line><line x1="3" y1="21" x2="10" y2="14"></line></svg>
+                        </button>
                         <div id="chat-route-override-state" hidden aria-hidden="true">
                             <select id="chat-rag-collection-scope" class="form-input" disabled tabindex="-1"><option value="">全部知识库</option></select>
                             <select id="chat-rag-tag-scope" class="form-input" disabled tabindex="-1"><option value="">全部标签</option></select>
                         </div>
                     </div>
                     <div class="input-actions right">
+                        <span id="chat-composer-meta" class="chat-composer-meta" aria-live="polite">Enter 发送</span>
                         <button type="button" id="context-usage-pill" class="context-usage-btn has-tooltip is-empty" data-tooltip="上下文用量: -" aria-label="当前会话上下文用量，点击手动压缩">
                             <div class="context-mini-ring" id="context-usage-ring" style="--progress: 0;"></div>
                         </button>
@@ -285,6 +303,7 @@
                             <button id="model-selector-btn" class="model-selector-trigger" type="button" title="切换模型">
                                 <span id="selected-model-name">正在加载...</span>
                                 <span id="thinking-effort-label" class="thinking-effort-inline hidden"></span>
+                                <svg class="model-selector-chevron" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"></polyline></svg>
                             </button>
                             <div id="thinking-effort-menu" class="thinking-effort-menu hidden" role="dialog" aria-label="选择思考档位">
                                 <div class="thinking-effort-popover-head">
@@ -327,7 +346,7 @@
                                 <rect x="5" y="5" width="14" height="14" rx="2" />
                             </svg>
                         </button>
-                        <button id="send-btn" class="btn-primary" title="发送 (Enter)">
+                        <button id="send-btn" class="btn-primary is-send-empty" title="发送 (Enter)">
                             <svg width="20" height="20" viewBox="0 0 24 24" fill="none"
                                 xmlns="http://www.w3.org/2000/svg">
                                 <path d="M7 11L12 6L17 11M12 18V7" stroke="currentColor" stroke-width="2"

@@ -425,7 +425,11 @@
         }
     });
     document.addEventListener('click', event => {
-        if (event.target.closest?.('#chat-route-mention-menu') || event.target === input()) return;
+        if (
+            event.target.closest?.('#chat-route-mention-menu')
+            || event.target.closest?.('#chat-mention-trigger-btn, [data-scene-action="mention"]')
+            || event.target === input()
+        ) return;
         closeMentionMenu();
     });
     window.Pivot.exposeModule('chat.autoRoute', {
