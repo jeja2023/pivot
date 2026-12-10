@@ -10,6 +10,15 @@ const { createSafeUpload } = require('../server/upload');
 const root = path.resolve(__dirname, '..');
 const template = { type: 'runtime', id: 'master-style-consulting-decision', name: '咨询决策' };
 
+async function launchBrowser() {
+    for (const options of [{ headless: true }, { headless: true, channel: 'chrome' }, { headless: true, channel: 'msedge' }]) {
+        try {
+            return await chromium.launch(options);
+        } catch (_) { /* 尝试下一个可用浏览器通道 */ }
+    }
+    return chromium.launch({ headless: true });
+}
+
 async function fixture() {
     const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'pivot-master-form-'));
     const app = express(), requests = [];
@@ -37,7 +46,7 @@ async function fixture() {
     });
     app.use((error, _req, res, _next) => res.status(error.status || 500).json({ error: error.message }));
     const server = await new Promise(resolve => { const instance = app.listen(0, '127.0.0.1', () => resolve(instance)); });
-    const browser = await chromium.launch({ headless: true });
+    const browser = await launchBrowser();
     return {
         browser, directory, requests, url: `http://127.0.0.1:${server.address().port}`, async close() {
             await browser.close(); await new Promise(resolve => server.close(resolve)); await fs.rm(directory, { recursive: true, force: true });
@@ -376,9 +385,9 @@ test('PPT 制作记录可打开旧草稿并将副本交给原稿编辑器', asyn
         const form = page.locator('#presentation-master-modal');
         await expect(history).toBeVisible();
         await expect(form).toHaveCount(0);
-        assert.deepEqual(await page.evaluate(() => window.fixtureTaskResponses), ['/api/apps/presentations/master/tasks/recent']);
         await expect(panel.locator('.presentation-master-history-row')).toHaveCount(2);
         await expect(panel.locator('.presentation-master-history-count')).toHaveText('共 2 条');
+        assert.deepEqual(await page.evaluate(() => window.fixtureTaskResponses), ['/api/apps/presentations/master/tasks/recent']);
         await page.screenshot({ path: path.join(root, 'output/presentation-master-form/history-1366.png') });
         await page.setViewportSize({ width: 390, height: 844 });
         assert.equal(await panel.evaluate(element => element.scrollWidth <= element.clientWidth), true);

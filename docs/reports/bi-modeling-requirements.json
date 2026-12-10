@@ -158,7 +158,7 @@
       "verification": [
         "tests/bi-modeling-migration.test.js",
         "tests/e2e/data-model-migration.spec.js",
-        "docs/releases/v0.7.114-BI旧探索受控迁移与固定来源对照.md"
+        "docs/releases/v0.7/v0.7.114-BI旧探索受控迁移与固定来源对照.md"
       ],
       "status": "local_evidence_linked",
       "evidenceProfile": "migration",
@@ -310,7 +310,7 @@
       "verification": [
         "tests/bi-modeling-pipeline.test.js",
         "tests/bi-modeling-authorization.test.js",
-        "docs/releases/v0.7.115-BI授权交付栅栏与故障隔离.md"
+        "docs/releases/v0.7/v0.7.115-BI授权交付栅栏与故障隔离.md"
       ],
       "status": "local_evidence_linked",
       "evidenceProfile": "tools",
@@ -1873,7 +1873,7 @@
       "verification": [
         "tests/bi-modeling-migration.test.js",
         "tests/e2e/data-model-migration.spec.js",
-        "docs/releases/v0.7.114-BI旧探索受控迁移与固定来源对照.md"
+        "docs/releases/v0.7/v0.7.114-BI旧探索受控迁移与固定来源对照.md"
       ],
       "status": "local_evidence_linked",
       "evidenceProfile": "migration",
@@ -2898,7 +2898,7 @@
       "verification": [
         "tests/bi-modeling-migration.test.js",
         "tests/e2e/data-model-migration.spec.js",
-        "docs/releases/v0.7.114-BI旧探索受控迁移与固定来源对照.md"
+        "docs/releases/v0.7/v0.7.114-BI旧探索受控迁移与固定来源对照.md"
       ],
       "status": "local_evidence_linked",
       "evidenceProfile": "migration",
@@ -4623,7 +4623,7 @@
       "verification": [
         "tests/bi-modeling-pipeline.test.js",
         "tests/bi-modeling-authorization.test.js",
-        "docs/releases/v0.7.115-BI授权交付栅栏与故障隔离.md"
+        "docs/releases/v0.7/v0.7.115-BI授权交付栅栏与故障隔离.md"
       ],
       "status": "local_evidence_linked",
       "evidenceProfile": "tools",
@@ -4646,7 +4646,7 @@
       "verification": [
         "tests/bi-modeling-pipeline.test.js",
         "tests/bi-modeling-authorization.test.js",
-        "docs/releases/v0.7.115-BI授权交付栅栏与故障隔离.md"
+        "docs/releases/v0.7/v0.7.115-BI授权交付栅栏与故障隔离.md"
       ],
       "status": "local_evidence_linked",
       "evidenceProfile": "tools",
@@ -4669,7 +4669,7 @@
       "verification": [
         "tests/bi-modeling-pipeline.test.js",
         "tests/bi-modeling-authorization.test.js",
-        "docs/releases/v0.7.115-BI授权交付栅栏与故障隔离.md"
+        "docs/releases/v0.7/v0.7.115-BI授权交付栅栏与故障隔离.md"
       ],
       "status": "local_evidence_linked",
       "evidenceProfile": "tools",
@@ -5846,7 +5846,7 @@
         "tests/bi-modeling-authorization.test.js",
         "tests/bi-modeling-security-journal.test.js",
         "tests/bi-modeling-pipeline.test.js",
-        "docs/releases/v0.7.117-BI独立安全日志与恢复授权核对.md"
+        "docs/releases/v0.7/v0.7.117-BI独立安全日志与恢复授权核对.md"
       ],
       "status": "local_evidence_linked",
       "evidenceProfile": "audit",
@@ -5870,7 +5870,7 @@
         "tests/bi-modeling-authorization.test.js",
         "tests/bi-modeling-security-journal.test.js",
         "tests/bi-modeling-pipeline.test.js",
-        "docs/releases/v0.7.117-BI独立安全日志与恢复授权核对.md"
+        "docs/releases/v0.7/v0.7.117-BI独立安全日志与恢复授权核对.md"
       ],
       "status": "local_evidence_linked",
       "evidenceProfile": "audit",
@@ -7232,7 +7232,7 @@
         "tests/bi-modeling-authorization.test.js",
         "tests/bi-modeling-security-journal.test.js",
         "tests/bi-modeling-pipeline.test.js",
-        "docs/releases/v0.7.117-BI独立安全日志与恢复授权核对.md"
+        "docs/releases/v0.7/v0.7.117-BI独立安全日志与恢复授权核对.md"
       ],
       "status": "local_evidence_linked",
       "evidenceProfile": "audit",
@@ -8037,7 +8037,7 @@
         "tests/bi-modeling-integrity.test.js",
         "tests/bi-modeling-objects.test.js",
         "tests/bi-modeling-faults.test.js",
-        "docs/releases/v0.7.112-BI对象保留与持续完整性巡检.md"
+        "docs/releases/v0.7/v0.7.112-BI对象保留与持续完整性巡检.md"
       ],
       "status": "local_evidence_linked",
       "evidenceProfile": "retention",
@@ -8061,7 +8061,7 @@
         "tests/bi-modeling-integrity.test.js",
         "tests/bi-modeling-objects.test.js",
         "tests/bi-modeling-faults.test.js",
-        "docs/releases/v0.7.112-BI对象保留与持续完整性巡检.md"
+        "docs/releases/v0.7/v0.7.112-BI对象保留与持续完整性巡检.md"
       ],
       "status": "local_evidence_linked",
       "evidenceProfile": "retention",
@@ -8160,7 +8160,7 @@
       "verification": [
         "tests/bi-modeling-migration.test.js",
         "tests/e2e/data-model-migration.spec.js",
-        "docs/releases/v0.7.114-BI旧探索受控迁移与固定来源对照.md"
+        "docs/releases/v0.7/v0.7.114-BI旧探索受控迁移与固定来源对照.md"
       ],
       "status": "local_evidence_linked",
       "evidenceProfile": "migration",
@@ -8183,7 +8183,7 @@
       "verification": [
         "tests/bi-modeling-migration.test.js",
         "tests/e2e/data-model-migration.spec.js",
-        "docs/releases/v0.7.114-BI旧探索受控迁移与固定来源对照.md"
+        "docs/releases/v0.7/v0.7.114-BI旧探索受控迁移与固定来源对照.md"
       ],
       "status": "local_evidence_linked",
       "evidenceProfile": "migration",
@@ -8206,7 +8206,7 @@
       "verification": [
         "tests/bi-modeling-migration.test.js",
         "tests/e2e/data-model-migration.spec.js",
-        "docs/releases/v0.7.114-BI旧探索受控迁移与固定来源对照.md"
+        "docs/releases/v0.7/v0.7.114-BI旧探索受控迁移与固定来源对照.md"
       ],
       "status": "local_evidence_linked",
       "evidenceProfile": "migration",
@@ -8229,7 +8229,7 @@
       "verification": [
         "tests/bi-modeling-migration.test.js",
         "tests/e2e/data-model-migration.spec.js",
-        "docs/releases/v0.7.114-BI旧探索受控迁移与固定来源对照.md"
+        "docs/releases/v0.7/v0.7.114-BI旧探索受控迁移与固定来源对照.md"
       ],
       "status": "local_evidence_linked",
       "evidenceProfile": "migration",
@@ -8252,7 +8252,7 @@
       "verification": [
         "tests/bi-modeling-migration.test.js",
         "tests/e2e/data-model-migration.spec.js",
-        "docs/releases/v0.7.114-BI旧探索受控迁移与固定来源对照.md"
+        "docs/releases/v0.7/v0.7.114-BI旧探索受控迁移与固定来源对照.md"
       ],
       "status": "local_evidence_linked",
       "evidenceProfile": "migration",
@@ -8275,7 +8275,7 @@
       "verification": [
         "tests/bi-modeling-migration.test.js",
         "tests/e2e/data-model-migration.spec.js",
-        "docs/releases/v0.7.114-BI旧探索受控迁移与固定来源对照.md"
+        "docs/releases/v0.7/v0.7.114-BI旧探索受控迁移与固定来源对照.md"
       ],
       "status": "local_evidence_linked",
       "evidenceProfile": "migration",
@@ -8298,7 +8298,7 @@
       "verification": [
         "tests/bi-modeling-migration.test.js",
         "tests/e2e/data-model-migration.spec.js",
-        "docs/releases/v0.7.114-BI旧探索受控迁移与固定来源对照.md"
+        "docs/releases/v0.7/v0.7.114-BI旧探索受控迁移与固定来源对照.md"
       ],
       "status": "local_evidence_linked",
       "evidenceProfile": "migration",
@@ -8514,7 +8514,7 @@
         "tests/bi-modeling-integrity.test.js",
         "tests/bi-modeling-objects.test.js",
         "tests/bi-modeling-faults.test.js",
-        "docs/releases/v0.7.112-BI对象保留与持续完整性巡检.md"
+        "docs/releases/v0.7/v0.7.112-BI对象保留与持续完整性巡检.md"
       ],
       "status": "local_evidence_linked",
       "evidenceProfile": "retention",
@@ -8978,7 +8978,7 @@
       "verification": [
         "tests/bi-modeling-pipeline.test.js",
         "tests/bi-modeling-authorization.test.js",
-        "docs/releases/v0.7.115-BI授权交付栅栏与故障隔离.md"
+        "docs/releases/v0.7/v0.7.115-BI授权交付栅栏与故障隔离.md"
       ],
       "status": "local_evidence_linked",
       "evidenceProfile": "tools",
@@ -10496,7 +10496,7 @@
         "tests/bi-modeling-integrity.test.js",
         "tests/bi-modeling-objects.test.js",
         "tests/bi-modeling-faults.test.js",
-        "docs/releases/v0.7.112-BI对象保留与持续完整性巡检.md"
+        "docs/releases/v0.7/v0.7.112-BI对象保留与持续完整性巡检.md"
       ],
       "status": "local_evidence_linked",
       "evidenceProfile": "retention",
@@ -10880,7 +10880,7 @@
       "verification": [
         "tests/bi-modeling-migration.test.js",
         "tests/e2e/data-model-migration.spec.js",
-        "docs/releases/v0.7.114-BI旧探索受控迁移与固定来源对照.md"
+        "docs/releases/v0.7/v0.7.114-BI旧探索受控迁移与固定来源对照.md"
       ],
       "status": "local_evidence_linked",
       "evidenceProfile": "migration",
@@ -11001,7 +11001,7 @@
         "tests/bi-modeling-integrity.test.js",
         "tests/bi-modeling-objects.test.js",
         "tests/bi-modeling-faults.test.js",
-        "docs/releases/v0.7.112-BI对象保留与持续完整性巡检.md"
+        "docs/releases/v0.7/v0.7.112-BI对象保留与持续完整性巡检.md"
       ],
       "status": "local_evidence_linked",
       "evidenceProfile": "retention",
@@ -11171,7 +11171,7 @@
       "startLine": 854,
       "endLine": 854,
       "kind": "item",
-      "text": "- [v0.2.0 数据分析产品化与生产加固](../releases/v0.2.0-数据分析产品化与生产加固.md)：既有语义层、共享与数据分析基础。",
+      "text": "- [v0.2.0 数据分析产品化与生产加固](../releases/v0.2/v0.2.0-数据分析产品化与生产加固.md)：既有语义层、共享与数据分析基础。",
       "sha256": "ba39e22818ff11d7ff006a03ac47902bf29799661275696611c11ee33d09cb77",
       "implementation": [
         "docs/design/Pivot_BI数据建模产品级建设方案-2026-11-06.md"
@@ -11189,7 +11189,7 @@
       "startLine": 855,
       "endLine": 855,
       "kind": "item",
-      "text": "- [v0.7.78 数据分析多表关联汇总](../releases/v0.7.78-数据分析多表关联汇总.md)：基础跨表汇总及原有限制。",
+      "text": "- [v0.7.78 数据分析多表关联汇总](../releases/v0.7/v0.7.78-数据分析多表关联汇总.md)：基础跨表汇总及原有限制。",
       "sha256": "40f3f74d3223e9c7f2565341b8896515ab8ff078379900756825de7e7d8fe03b",
       "implementation": [
         "docs/design/Pivot_BI数据建模产品级建设方案-2026-11-06.md"
@@ -11207,7 +11207,7 @@
       "startLine": 856,
       "endLine": 856,
       "kind": "item",
-      "text": "- [v0.7.94 基础能力可靠性与分析准确性优化](../releases/v0.7.94-基础能力可靠性与分析准确性优化.md)：现有模型维护、数值和请求可靠性改造。",
+      "text": "- [v0.7.94 基础能力可靠性与分析准确性优化](../releases/v0.7/v0.7.94-基础能力可靠性与分析准确性优化.md)：现有模型维护、数值和请求可靠性改造。",
       "sha256": "8ee73cac69658360af0077d2ca876c7af4084f7fc751d2e5a2629786565c1dcb",
       "implementation": [
         "docs/design/Pivot_BI数据建模产品级建设方案-2026-11-06.md"
@@ -11646,7 +11646,7 @@
         "tests/bi-modeling-integrity.test.js",
         "tests/bi-modeling-objects.test.js",
         "tests/bi-modeling-faults.test.js",
-        "docs/releases/v0.7.112-BI对象保留与持续完整性巡检.md"
+        "docs/releases/v0.7/v0.7.112-BI对象保留与持续完整性巡检.md"
       ],
       "status": "local_evidence_linked",
       "evidenceProfile": "retention",
@@ -12299,7 +12299,7 @@
         "tests/bi-modeling-integrity.test.js",
         "tests/bi-modeling-objects.test.js",
         "tests/bi-modeling-faults.test.js",
-        "docs/releases/v0.7.112-BI对象保留与持续完整性巡检.md"
+        "docs/releases/v0.7/v0.7.112-BI对象保留与持续完整性巡检.md"
       ],
       "status": "local_evidence_linked",
       "evidenceProfile": "retention",
@@ -12323,7 +12323,7 @@
         "tests/bi-modeling-integrity.test.js",
         "tests/bi-modeling-objects.test.js",
         "tests/bi-modeling-faults.test.js",
-        "docs/releases/v0.7.112-BI对象保留与持续完整性巡检.md"
+        "docs/releases/v0.7/v0.7.112-BI对象保留与持续完整性巡检.md"
       ],
       "status": "local_evidence_linked",
       "evidenceProfile": "retention",
@@ -12347,7 +12347,7 @@
         "tests/bi-modeling-integrity.test.js",
         "tests/bi-modeling-objects.test.js",
         "tests/bi-modeling-faults.test.js",
-        "docs/releases/v0.7.112-BI对象保留与持续完整性巡检.md"
+        "docs/releases/v0.7/v0.7.112-BI对象保留与持续完整性巡检.md"
       ],
       "status": "local_evidence_linked",
       "evidenceProfile": "retention",
@@ -12443,7 +12443,7 @@
         "tests/bi-modeling-integrity.test.js",
         "tests/bi-modeling-objects.test.js",
         "tests/bi-modeling-faults.test.js",
-        "docs/releases/v0.7.112-BI对象保留与持续完整性巡检.md"
+        "docs/releases/v0.7/v0.7.112-BI对象保留与持续完整性巡检.md"
       ],
       "status": "local_evidence_linked",
       "evidenceProfile": "retention",
@@ -12467,7 +12467,7 @@
         "tests/bi-modeling-integrity.test.js",
         "tests/bi-modeling-objects.test.js",
         "tests/bi-modeling-faults.test.js",
-        "docs/releases/v0.7.112-BI对象保留与持续完整性巡检.md"
+        "docs/releases/v0.7/v0.7.112-BI对象保留与持续完整性巡检.md"
       ],
       "status": "local_evidence_linked",
       "evidenceProfile": "retention",
@@ -12491,7 +12491,7 @@
         "tests/bi-modeling-authorization.test.js",
         "tests/bi-modeling-security-journal.test.js",
         "tests/bi-modeling-pipeline.test.js",
-        "docs/releases/v0.7.117-BI独立安全日志与恢复授权核对.md"
+        "docs/releases/v0.7/v0.7.117-BI独立安全日志与恢复授权核对.md"
       ],
       "status": "local_evidence_linked",
       "evidenceProfile": "audit",
@@ -13149,7 +13149,7 @@
       "verification": [
         "tests/bi-modeling-ownership.test.js",
         "tests/e2e/data-model-ownership.spec.js",
-        "docs/releases/v0.7.113-BI模型所有权受控交接.md"
+        "docs/releases/v0.7/v0.7.113-BI模型所有权受控交接.md"
       ],
       "status": "local_evidence_linked",
       "evidenceProfile": "ownership",
@@ -13173,7 +13173,7 @@
         "tests/bi-modeling-authorization.test.js",
         "tests/bi-modeling-security-journal.test.js",
         "tests/bi-modeling-pipeline.test.js",
-        "docs/releases/v0.7.117-BI独立安全日志与恢复授权核对.md"
+        "docs/releases/v0.7/v0.7.117-BI独立安全日志与恢复授权核对.md"
       ],
       "status": "local_evidence_linked",
       "evidenceProfile": "audit",
@@ -13197,7 +13197,7 @@
         "tests/bi-modeling-authorization.test.js",
         "tests/bi-modeling-security-journal.test.js",
         "tests/bi-modeling-pipeline.test.js",
-        "docs/releases/v0.7.117-BI独立安全日志与恢复授权核对.md"
+        "docs/releases/v0.7/v0.7.117-BI独立安全日志与恢复授权核对.md"
       ],
       "status": "local_evidence_linked",
       "evidenceProfile": "audit",
@@ -13245,7 +13245,7 @@
         "tests/bi-modeling-authorization.test.js",
         "tests/bi-modeling-security-journal.test.js",
         "tests/bi-modeling-pipeline.test.js",
-        "docs/releases/v0.7.117-BI独立安全日志与恢复授权核对.md"
+        "docs/releases/v0.7/v0.7.117-BI独立安全日志与恢复授权核对.md"
       ],
       "status": "deferred_production",
       "evidenceProfile": "audit",
@@ -14414,7 +14414,7 @@
         "tests/bi-modeling-integrity.test.js",
         "tests/bi-modeling-objects.test.js",
         "tests/bi-modeling-faults.test.js",
-        "docs/releases/v0.7.112-BI对象保留与持续完整性巡检.md"
+        "docs/releases/v0.7/v0.7.112-BI对象保留与持续完整性巡检.md"
       ],
       "status": "local_evidence_linked",
       "evidenceProfile": "retention",
