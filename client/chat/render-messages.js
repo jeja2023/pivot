@@ -40,12 +40,6 @@ function isStandaloneAppEnabledForHandoff(appId) {
     return menuApi?.isChatApplicationEnabled?.(appId) !== false;
 }
 
-function isPdfAttachmentMeta(file) {
-    const cleanName = String(file?.name || '').split(/[?#]/)[0];
-    const cleanUrl = String(file?.url || '').split(/[?#]/)[0];
-    return /\.pdf$/i.test(cleanName) || /\.pdf$/i.test(cleanUrl) || String(file?.type || '').toLowerCase() === 'application/pdf';
-}
-
 function renderMessageAttachmentTiles(attachments = []) {
     if (!Array.isArray(attachments) || attachments.length === 0) return '';
     const resolveBadge = window.Pivot?.legacy?.getAttachmentFormatBadge
@@ -518,22 +512,7 @@ function renderAttachmentPreviews() {
     const resolveBadgeText = (file, isLocal) => {
         if (file?.status === 'uploading') return '上传中';
         if (file?.status === 'error') return '上传失败';
-        if (file?.ocrOnly) return '仅文字识别';
         return isLocal ? '待上传' : '已上传';
-    };
-    const isAppAvailable = isStandaloneAppEnabledForHandoff;
-    const isPdfFile = isPdfAttachmentMeta;
-    const handoffButtons = (file, index, isImage) => {
-        if (file?.status === 'uploading') return '';
-        const buttons = [];
-        if ((isImage || isPdfFile(file)) && isAppAvailable('ocr')) {
-            buttons.push(`<button type="button" class="btn-secondary btn-xs preview-handoff-btn" data-handoff-app="ocr" data-handoff-attachment="${index}" title="带入文字识别（OCR）应用处理">文字识别</button>`);
-        }
-        if ((isImage || isPdfFile(file)) && isAppAvailable('pdf-tools')) {
-            const pdfActionTitle = isImage ? '带入 PDF 工具转为 PDF' : '带入 PDF 工具应用处理';
-            buttons.push(`<button type="button" class="btn-secondary btn-xs preview-handoff-btn" data-handoff-app="pdf-tools" data-handoff-attachment="${index}" title="${pdfActionTitle}">PDF 工具</button>`);
-        }
-        return buttons.length ? `<div class="preview-handoff-actions">${buttons.join('')}</div>` : '';
     };
     const retryButton = (file, index) => {
         if (file?.status !== 'error') return '';
@@ -547,7 +526,7 @@ function renderAttachmentPreviews() {
         const fallbackDetail = hasPreviewUrl ? '预览加载中' : (isLocal ? '发送时上传' : '可打开原文件');
         const stateBadge = resolveBadgeText(file, isLocal);
         return `
-            <div class="preview-card image-card preview-card-local${file?.status === 'error' ? ' is-error' : ''}${file?.ocrOnly ? ' is-ocr-only' : ''}" data-image-preview-card data-preview-local="${isLocal ? 'true' : 'false'}" data-preview-state="${hasPreviewUrl ? 'loading' : 'empty'}" title="${escapeAttrValue(file?.errorMessage || name)}">
+            <div class="preview-card image-card preview-card-local${file?.status === 'error' ? ' is-error' : ''}" data-image-preview-card data-preview-local="${isLocal ? 'true' : 'false'}" data-preview-state="${hasPreviewUrl ? 'loading' : 'empty'}" title="${escapeAttrValue(file?.errorMessage || name)}">
                 <div class="preview-image-frame${hasPreviewUrl ? ' is-loading' : ' is-empty'}" data-preview-image-frame>
                     ${hasPreviewUrl ? `<img class="preview-image" data-preview-image data-preview-src="${escapeAttrValue(previewUrl)}" alt="" decoding="async">` : ''}
                     <div class="preview-image-fallback" data-preview-fallback aria-live="polite">
@@ -560,9 +539,8 @@ function renderAttachmentPreviews() {
                 </div>
                 <div class="file-main">
                     <div class="file-name">${escapeCodeHtml(name)}</div>
-                    <span class="preview-state-badge${file?.ocrOnly ? ' is-ocr-only' : ''}">${stateBadge}</span>
+                    <span class="preview-state-badge">${stateBadge}</span>
                     ${retryButton(file, index)}
-                    ${handoffButtons(file, index, true)}
                 </div>
                 ${removeButton(index)}
             </div>
@@ -573,30 +551,10 @@ function renderAttachmentPreviews() {
         const name = String(file?.name || '附件');
         const stateBadge = resolveBadgeText(file, isLocal);
         const videoNote = window.Pivot.legacy.isChatVideoAttachment?.(file) ? '<span class="preview-state-badge">仅分析画面</span>' : '';
-        return `<div class="preview-card file-card preview-card-local${file?.status === 'error' ? ' is-error' : ''}" title="${escapeAttrValue(file?.errorMessage || name)}">${icon}<div class="file-main"><div class="file-name">${escapeCodeHtml(name)}</div>${videoNote}${(isLocal || file?.status === 'error' || file?.status === 'uploading') ? `<span class="preview-state-badge">${stateBadge}</span>` : ''}${retryButton(file, index)}${handoffButtons(file, index, false)}</div>${removeButton(index)}</div>`;
+        return `<div class="preview-card file-card preview-card-local${file?.status === 'error' ? ' is-error' : ''}" title="${escapeAttrValue(file?.errorMessage || name)}">${icon}<div class="file-main"><div class="file-name">${escapeCodeHtml(name)}</div>${videoNote}${(isLocal || file?.status === 'error' || file?.status === 'uploading') ? `<span class="preview-state-badge">${stateBadge}</span>` : ''}${retryButton(file, index)}</div>${removeButton(index)}</div>`;
     };
 
-    const compatibleBatchItems = window.Pivot.legacy.pendingAttachments.filter(file => {
-        if (!file || file.status === 'uploading') return false;
-        const isImg = typeof window.Pivot.legacy.isChatImageAttachment === 'function'
-            ? window.Pivot.legacy.isChatImageAttachment(file)
-            : String(file.type || '').startsWith('image/');
-        return isImg || isPdfFile(file);
-    });
-    const batchButtons = [];
-    if (compatibleBatchItems.length >= 2) {
-        if (isAppAvailable('ocr')) {
-            batchButtons.push(`<button type="button" class="btn-secondary btn-xs preview-handoff-btn" data-handoff-batch-app="ocr">全部文字识别 (${compatibleBatchItems.length})</button>`);
-        }
-        if (isAppAvailable('pdf-tools')) {
-            batchButtons.push(`<button type="button" class="btn-secondary btn-xs preview-handoff-btn" data-handoff-batch-app="pdf-tools">全部带入 PDF 工具 (${compatibleBatchItems.length})</button>`);
-        }
-    }
-    const batchBarHtml = batchButtons.length
-        ? `<div class="preview-batch-handoff-bar" role="region" aria-label="批量带入应用"><span class="preview-batch-handoff-label">批量处理：</span>${batchButtons.join('')}</div>`
-        : '';
-
-    PivotSafeHtml.setHtml(previewArea, batchBarHtml + window.Pivot.legacy.pendingAttachments.map((file, index) => {
+    PivotSafeHtml.setHtml(previewArea, window.Pivot.legacy.pendingAttachments.map((file, index) => {
         const isImage = typeof window.Pivot.legacy.isChatImageAttachment === 'function'
             ? window.Pivot.legacy.isChatImageAttachment(file)
             : String(file.type || '').startsWith('image/');
@@ -711,13 +669,6 @@ document.addEventListener('click', (event) => {
         return;
     }
 
-    const batchHandoffButton = event.target.closest('[data-handoff-batch-app]');
-    if (batchHandoffButton) {
-        const appId = batchHandoffButton.dataset.handoffBatchApp;
-        if (appId) void window.Pivot.moduleApi('chat.attachments')?.handoffAllPendingAttachmentsToApp?.(appId);
-        return;
-    }
-
     const urlHandoffButton = event.target.closest('[data-handoff-url][data-handoff-app]');
     if (urlHandoffButton) {
         const appId = urlHandoffButton.dataset.handoffApp;
@@ -727,16 +678,6 @@ document.addEventListener('click', (event) => {
         if (appId && url) {
             window.Pivot.moduleApi('attachmentPreview')?.closeAttachmentPreview?.();
             void window.Pivot.moduleApi('chat.attachments')?.handoffUrlAttachmentToApp?.({ url, name, type, appId });
-        }
-        return;
-    }
-
-    const handoffButton = event.target.closest('[data-handoff-app][data-handoff-attachment]');
-    if (handoffButton) {
-        const index = Number.parseInt(handoffButton.dataset.handoffAttachment || '', 10);
-        const appId = handoffButton.dataset.handoffApp;
-        if (Number.isSafeInteger(index) && appId) {
-            void window.Pivot.moduleApi('chat.attachments')?.handoffPendingAttachmentToApp?.(index, appId);
         }
     }
 });

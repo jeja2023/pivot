@@ -377,7 +377,6 @@ async function queueChatAttachmentFiles(inputFiles, { emptyMessage = '没有支�
     if (files.length === 0) return { acceptedCount: 0, unsupportedCount };
 
     let skippedImageCount = 0;
-    let ocrOnlyImageCount = 0;
     const inputMenuApi = window.Pivot?.moduleApi?.('chat.inputMenu');
     const ocrAppAvailable = typeof inputMenuApi?.isStandaloneApplicationEnabled === 'function'
         ? inputMenuApi.isStandaloneApplicationEnabled('ocr') !== false
@@ -393,8 +392,6 @@ async function queueChatAttachmentFiles(inputFiles, { emptyMessage = '没有支�
             }
             showToast(`当前模型仅支持文档解析，已跳过 ${skippedImageCount} 个图片文件`, TOAST_WARN);
             files = nonImageFiles;
-        } else if (imageCount > 0) {
-            ocrOnlyImageCount = imageCount;
         }
     }
     const maxAttachments = getMaxPendingAttachments();
@@ -406,17 +403,15 @@ async function queueChatAttachmentFiles(inputFiles, { emptyMessage = '没有支�
     const acceptedFiles = files.slice(0, availableSlots);
     const skippedCount = files.length - acceptedFiles.length;
     acceptedFiles.forEach(item => {
-        const record = createLocalAttachment(item.file, currentSessionId || '', item.relativePath);
-        if (!hasVision && isChatImageAttachment(item.file)) record.ocrOnly = true;
-        pendingAttachments.push(record);
+        pendingAttachments.push(createLocalAttachment(item.file, currentSessionId || '', item.relativePath));
     });
     syncPendingAttachmentsGlobal();
     renderAttachmentPreviews();
     if (Number(model?.supports_video) !== 1 && acceptedFiles.some(({ file }) => isChatVideoAttachment(file))) {
         showToast('视频已加入待发送附件，请切换到支持视频的模型后发送。', TOAST_WARN);
     }
-    if (ocrOnlyImageCount > 0) {
-        showToast('当前模型不支持图片视觉分析，已暂存图片——点击图片上的「文字识别」可直接带入 OCR 应用处理，或切换视觉模型', TOAST_INFO);
+    if (!hasVision && acceptedFiles.some(({ file }) => isChatImageAttachment(file))) {
+        showToast('图片已加入待发送附件，请切换到支持图片的模型后发送。', TOAST_INFO);
     }
     if (skippedCount > 0 || unsupportedCount > 0) {
         const details = [
@@ -425,7 +420,7 @@ async function queueChatAttachmentFiles(inputFiles, { emptyMessage = '没有支�
         ].filter(Boolean).join('，');
         showToast('已添加 ' + acceptedFiles.length + ' 个附件，跳过' + details, TOAST_INFO);
     }
-    return { acceptedCount: acceptedFiles.length, skippedCount, unsupportedCount, ocrOnlyImageCount };
+    return { acceptedCount: acceptedFiles.length, skippedCount, unsupportedCount };
 }
 
 async function handleChatAttachmentInput(e) {
@@ -593,12 +588,6 @@ async function retryPendingAttachment(index) {
     }
 }
 
-function isPdfAttachmentItem(item) {
-    const cleanName = String(item?.name || '').split(/[?#]/)[0];
-    const cleanUrl = String(item?.url || '').split(/[?#]/)[0];
-    return /\.pdf$/i.test(cleanName) || /\.pdf$/i.test(cleanUrl) || String(item?.type || '').toLowerCase() === 'application/pdf';
-}
-
 function isPresentationMaterialFile(item) {
     const cleanName = String(item?.name || item?.url || '').split(/[?#]/)[0];
     return /\.(pdf|docx?|xlsx?|xls|csv|md|markdown|txt)$/i.test(cleanName);
@@ -622,60 +611,6 @@ async function resolveAttachmentFileForHandoff(item) {
     const blob = await response.blob();
     const safeName = String(item.name || 'attachment').split('/').pop() || 'attachment';
     return new File([blob], safeName, { type: (item.type && item.type !== 'image' ? item.type : '') || blob.type || 'application/octet-stream' });
-}
-
-async function handoffPendingAttachmentToApp(index, appId) {
-    const targetApp = String(appId || '').trim().toLowerCase();
-    if (!['ocr', 'pdf-tools'].includes(targetApp)) return false;
-    const item = pendingAttachments[index];
-    if (!item) return false;
-    try {
-        const file = await resolveAttachmentFileForHandoff(item);
-        const prompt = String(document.getElementById('user-input')?.value || '').trim();
-        await window.Pivot.moduleApi('workspaces.navigation').openAppsWorkbench?.({
-            app: targetApp,
-            handoff: {
-                files: [file],
-                prompt,
-                sourceSessionId: String(currentSessionId || '')
-            }
-        });
-        return true;
-    } catch (error) {
-        showToast(error?.message || '带入应用失败，请重试', 'error');
-        return false;
-    }
-}
-
-async function handoffAllPendingAttachmentsToApp(appId) {
-    const targetApp = String(appId || '').trim().toLowerCase();
-    if (!['ocr', 'pdf-tools'].includes(targetApp)) return false;
-    const candidates = pendingAttachments.filter(item =>
-        item && item.status !== 'uploading' && (isChatImageAttachment(item) || isPdfAttachmentItem(item))
-    );
-    if (!candidates.length) {
-        showToast('当前没有可带入该应用的图片或 PDF 附件', 'warning');
-        return false;
-    }
-    try {
-        const files = [];
-        for (const item of candidates) {
-            files.push(await resolveAttachmentFileForHandoff(item));
-        }
-        const prompt = String(document.getElementById('user-input')?.value || '').trim();
-        await window.Pivot.moduleApi('workspaces.navigation').openAppsWorkbench?.({
-            app: targetApp,
-            handoff: {
-                files,
-                prompt,
-                sourceSessionId: String(currentSessionId || '')
-            }
-        });
-        return true;
-    } catch (error) {
-        showToast(error?.message || '批量带入应用失败，请重试', 'error');
-        return false;
-    }
 }
 
 async function handoffUrlAttachmentToApp({ url = '', name = '', type = '', appId = '' } = {}) {
@@ -749,9 +684,7 @@ window.Pivot.exposeModule('chat.attachments', {
     clearPendingAttachments,
     getMaxPendingAttachments,
     getPendingAttachments: () => pendingAttachments,
-    handoffAllPendingAttachmentsToApp,
     handoffChatContentToApp,
-    handoffPendingAttachmentToApp,
     handoffUrlAttachmentToApp,
     isChatImageAttachment,
     isChatVideoAttachment,
@@ -765,9 +698,7 @@ window.Pivot.exposeModule('chat.attachments', {
     attachmentBelongsToSession: 'attachmentBelongsToSession',
     clearPendingAttachments: 'clearPendingAttachments',
     getMaxPendingAttachments: 'getMaxPendingAttachments',
-    handoffAllPendingAttachmentsToApp: 'handoffAllPendingAttachmentsToApp',
     handoffChatContentToApp: 'handoffChatContentToApp',
-    handoffPendingAttachmentToApp: 'handoffPendingAttachmentToApp',
     handoffUrlAttachmentToApp: 'handoffUrlAttachmentToApp',
     isChatImageAttachment: 'isChatImageAttachment',
     isChatVideoAttachment: 'isChatVideoAttachment',

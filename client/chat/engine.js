@@ -343,7 +343,7 @@ async function runSendMessage(shouldRegenerate, regenerateMessageId = null, resu
                 : String(file.type || '').startsWith('image/')
         );
         if (hasPendingImages && (!model || Number(model.supports_vision || 0) !== 1)) {
-            showToast('当前模型不支持图片视觉分析，请点击图片上的「文字识别」在 OCR 应用中处理，或移除图片 / 切换视觉模型', 'error');
+            showToast('当前模型不支持图片视觉分析，请切换到支持图片的模型或移除图片。', 'error');
             return;
         }
         if (window.Pivot.legacy.pendingAttachments.some(file => window.Pivot.legacy.isChatVideoAttachment?.(file))

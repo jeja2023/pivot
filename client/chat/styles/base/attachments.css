@@ -238,26 +238,6 @@
     white-space: nowrap;
 }
 
-.preview-state-badge.is-ocr-only {
-    background: var(--bg-warning, var(--warning-bg));
-    color: var(--text-warning, var(--warning));
-}
-
-.preview-handoff-actions {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 4px;
-    margin-top: 3px;
-}
-
-.preview-handoff-btn {
-    padding: 1px 6px;
-    font-size: 0.65rem;
-    line-height: 1.35;
-    border-radius: 6px;
-    min-height: 20px;
-}
-
 .doc-tool-handoff-banner {
     display: flex;
     flex-wrap: wrap;
@@ -279,23 +259,6 @@
 
 .doc-tool-handoff-return-btn {
     flex-shrink: 0;
-}
-
-.preview-batch-handoff-bar {
-    flex: 1 0 100%;
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 6px;
-    padding: 4px 8px;
-    border-radius: 8px;
-    background: var(--bg-side);
-    font-size: 0.72rem;
-}
-
-.preview-batch-handoff-label {
-    color: var(--text-muted, #64748b);
-    font-weight: 500;
 }
 
 .message-attachments-group.message-attachments-images {

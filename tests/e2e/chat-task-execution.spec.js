@@ -190,7 +190,7 @@ test('对话「＋」仅保留文件与打开应用入口，普通发送始终�
     await expect(page.locator('.message.assistant .text-body').last()).toContainText('已按普通对话回答。');
 });
 
-test('待发 PDF 附件可一键带入 PDF 工具预填文件并支持返回原对话', async ({ page }) => {
+test('待发图片和 PDF 不显示工具入口，发出后仍可从预览带入 PDF 工具', async ({ page }) => {
     test.setTimeout(90000);
     const { session, headers } = await loginAndSession(page, '对话附件带入 PDF 工具');
     const model = await page.request.post('/api/models', { headers, data: { name: '对话应用交接模型', url: process.env.E2E_MODEL_URL, model_name: 'chat-handoff-test' } });
@@ -202,12 +202,35 @@ test('待发 PDF 附件可一键带入 PDF 工具预填文件并支持返回原�
     const [fileChooser] = await Promise.all([page.waitForEvent('filechooser'), page.getByRole('menuitem', { name: '选择文件', exact: true }).click()]);
     const notes = await PDFDocument.create();
     notes.addPage().drawText('Budget confirmation is pending.');
-    await fileChooser.setFiles({ name: '例会纪要.pdf', mimeType: 'application/pdf', buffer: Buffer.from(await notes.save()) });
-    await expect(page.locator('#attachment-preview')).toContainText('例会纪要.pdf');
-    await expect(page.locator('#attachment-preview [data-handoff-app="ocr"]')).toBeVisible();
-    await expect(page.locator('#attachment-preview [data-handoff-app="pdf-tools"]')).toBeVisible();
-    await page.locator('#user-input').fill('生成可搜索 PDF');
-    await page.locator('#attachment-preview [data-handoff-app="pdf-tools"]').click();
+    const image = await require('sharp')({ create: { width: 12, height: 12, channels: 3, background: '#10a37f' } }).png().toBuffer();
+    await fileChooser.setFiles([
+        { name: '例会纪要.pdf', mimeType: 'application/pdf', buffer: Buffer.from(await notes.save()) },
+        { name: '例会截图.png', mimeType: 'image/png', buffer: image }
+    ]);
+    const pending = page.locator('#attachment-preview');
+    await expect(pending).toContainText('例会纪要.pdf');
+    await expect(pending).toContainText('例会截图.png');
+    await expect(pending.locator('[data-image-preview-card][data-preview-state="ready"]')).toBeVisible();
+    await expect(pending.locator('[data-handoff-app], [data-handoff-batch-app]')).toHaveCount(0);
+    await expect(pending).not.toContainText(/文字识别|PDF 工具/u);
+
+    const desktopViewport = page.viewportSize();
+    await page.setViewportSize({ width: 390, height: 844 });
+    const removeImage = pending.locator('.image-card').getByRole('button', { name: '移除附件' });
+    await expect(pending).not.toContainText(/文字识别|PDF 工具/u);
+    await expect(removeImage).toBeInViewport();
+    await removeImage.click();
+    await expect(pending).not.toContainText('例会截图.png');
+    await expect(pending).not.toContainText(/文字识别|PDF 工具/u);
+    await page.setViewportSize(desktopViewport);
+
+    await page.route('**/api/chat', route => route.fulfill({ contentType: 'text/event-stream', body: 'data: {"content":"已收到。"}\n\ndata: [DONE]\n\n' }));
+    await page.locator('#user-input').fill('请查看例会纪要');
+    await page.locator('#send-btn').click();
+    await page.locator('#message-container [data-attachment-preview]').filter({ hasText: '例会纪要.pdf' }).click();
+    const sentPreview = page.locator('#attachment-preview-modal');
+    await expect(sentPreview.getByRole('button', { name: '文字识别', exact: true })).toBeVisible();
+    await sentPreview.getByRole('button', { name: 'PDF 工具', exact: true }).click();
 
     await expect(page.locator('#pdf-tools-view')).toBeVisible({ timeout: 15000 });
     await expect(page.locator('#pdf-handoff-banner')).toContainText('例会纪要.pdf');

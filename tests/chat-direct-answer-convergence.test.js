@@ -476,13 +476,11 @@ test('第一步与清理收口：对话「＋」仅保留文件、文件夹与�
     const renderMessagesJs = readClient('client/chat/render-messages.js');
     assert.doesNotMatch(renderMessagesJs, /attachHistorical/);
     assert.doesNotMatch(taskControllerJs, /attachHistorical/);
-    assert.match(renderMessagesJs, /if \(file\?\.ocrOnly\) return '仅文字识别';/);
-    assert.match(renderMessagesJs, /data-handoff-app="ocr"/);
-    assert.match(renderMessagesJs, /data-handoff-app="pdf-tools"/);
+    assert.doesNotMatch(renderMessagesJs, /data-handoff-attachment|data-handoff-batch-app|仅文字识别/);
     assert.match(mainJs, /bind\('open-apps-choice',[\s\S]*?openAppsWorkbench\?\.\(\{\s*home:\s*true\s*\}\)/);
 });
 
-test('第二步核心：纯文本模型下图片暂存为仅文字识别并支持一键带入 OCR / PDF 工具应用', async () => {
+test('纯文本模型下暂存图片时提示切换模型，保留文件与提示词', async () => {
     const modules = {};
     const openedWorkbenches = [];
     const toasts = [];
@@ -545,26 +543,15 @@ test('第二步核心：纯文本模型下图片暂存为仅文字识别并支�
     const png = new sandbox.File(['png'], 'invoice.png', { type: 'image/png' });
     const pdf = new sandbox.File(['pdf'], 'contract.pdf', { type: 'application/pdf' });
 
-    // 1. 纯文本模型 + 独立 OCR 可用（即使聊天内执行关闭）：允许暂存 PNG 且标记 ocrOnly
+    // 纯文本模型暂存文件后可切换到视觉模型继续发送。
     const res1 = await modules['chat.attachments'].queueChatAttachmentFiles([png, pdf]);
     assert.equal(res1.acceptedCount, 2);
-    assert.equal(res1.ocrOnlyImageCount, 1);
-    assert.equal(mockWindow.Pivot.legacy.pendingAttachments[0].ocrOnly, true);
-    assert.equal(Boolean(mockWindow.Pivot.legacy.pendingAttachments[1].ocrOnly), false);
-    assert.ok(toasts.some(item => item.msg.includes('文字识别')));
+    assert.deepEqual(Array.from(mockWindow.Pivot.legacy.pendingAttachments, item => item.name), ['invoice.png', 'contract.pdf']);
+    assert.equal(elements['user-input'].value, '请把这张发票里的金额识别出来');
+    assert.ok(toasts.some(item => item.msg.includes('切换到支持图片的模型')));
+    assert.equal(openedWorkbenches.length, 0);
 
-    // 2. 点击「文字识别」带入 OCR 应用，点击「PDF 工具」带入 PDF 应用
-    assert.equal(await modules['chat.attachments'].handoffPendingAttachmentToApp(0, 'ocr'), true);
-    assert.equal(await modules['chat.attachments'].handoffPendingAttachmentToApp(1, 'pdf-tools'), true);
-    assert.equal(openedWorkbenches.length, 2);
-    assert.equal(openedWorkbenches[0].app, 'ocr');
-    assert.equal(openedWorkbenches[0].handoff.files[0].name, 'invoice.png');
-    assert.equal(openedWorkbenches[0].handoff.prompt, '请把这张发票里的金额识别出来');
-    assert.equal(openedWorkbenches[0].handoff.sourceSessionId, 'sess-handoff-1');
-    assert.equal(openedWorkbenches[1].app, 'pdf-tools');
-    assert.equal(openedWorkbenches[1].handoff.files[0].name, 'contract.pdf');
-
-    // 3. 当 OCR 应用被管理员禁用时，纯文本模型仍拒绝图片附件
+    // 独立文字识别被禁用时，纯文本模型仍拒绝图片附件。
     standaloneOcrEnabled = false;
     modules['chat.attachments'].clearPendingAttachments();
     const res2 = await modules['chat.attachments'].queueChatAttachmentFiles([png]);
@@ -652,7 +639,7 @@ test('第二步应用承接：OCR 与 PDF 工具 applyHandoff 预填文件并展
     assert.equal(pdfOpSelect.value, 'images_to_pdf');
 });
 
-test('第二步闭环补全：批量交接、历史附件安全校验与带回原对话全链路', async () => {
+test('历史附件安全校验、回复带入应用与结果返回原对话', async () => {
     const modules = {};
     const openedWorkbenches = [];
     const returnedSessions = [];
@@ -738,23 +725,17 @@ test('第二步闭环补全：批量交接、历史附件安全校验与带回�
     const pdf2 = new MockFile(['p2'], 'b.pdf', { type: 'application/pdf' });
     await modules['chat.attachments'].queueChatAttachmentFiles([pdf1, pdf2]);
 
-    // 1. 批量带入全部匹配附件到 PDF 工具
-    assert.equal(await modules['chat.attachments'].handoffAllPendingAttachmentsToApp('pdf-tools'), true);
-    assert.equal(openedWorkbenches.length, 1);
-    assert.equal(openedWorkbenches[0].app, 'pdf-tools');
-    assert.deepEqual(Array.from(openedWorkbenches[0].handoff.files, f => f.name), ['a.pdf', 'b.pdf']);
-
     // 2. 历史消息附件带入：仅允许 /uploads/ 路径，拒绝外部 URL
     assert.equal(await modules['chat.attachments'].handoffUrlAttachmentToApp({ url: 'https://evil.example/a.pdf', name: 'a.pdf', appId: 'ocr' }), false);
     assert.equal(await modules['chat.attachments'].handoffUrlAttachmentToApp({ url: '/uploads/u1/history.pdf', name: 'history.pdf', appId: 'ocr' }), true);
-    assert.equal(openedWorkbenches[1].app, 'ocr');
-    assert.equal(openedWorkbenches[1].handoff.files[0].name, 'history.pdf');
+    assert.equal(openedWorkbenches[0].app, 'ocr');
+    assert.equal(openedWorkbenches[0].handoff.files[0].name, 'history.pdf');
 
     // 3. 助手消息带入 PPT / 思维导图 / 公文写作（PPT 同时附带待发区文档材料）
     assert.equal(await modules['chat.attachments'].handoffChatContentToApp('presentations', { text: '# 季度总结\n主要成果与下步计划' }), true);
-    assert.equal(openedWorkbenches[2].app, 'presentations');
-    assert.equal(openedWorkbenches[2].handoff.files.length, 2);
-    assert.match(openedWorkbenches[2].handoff.text, /季度总结/);
+    assert.equal(openedWorkbenches[1].app, 'presentations');
+    assert.deepEqual(Array.from(openedWorkbenches[1].handoff.files, file => file.name), ['a.pdf', 'b.pdf']);
+    assert.match(openedWorkbenches[1].handoff.text, /季度总结/);
 
     // 4. PDF 结果带回原对话：文本结果写入输入框，PDF 文件结果入待发区，并切回原会话
     const pdfHandoffSandbox = {
@@ -779,8 +760,6 @@ test('第二步闭环补全：批量交接、历史附件安全校验与带回�
     // 5. 验证 PPT / 思维导图 / 公文写作预填承接与不自动提交
     const renderMessagesJs = readClient('client/chat/render-messages.js');
     const attachmentPreviewJs = readClient('client/chat/attachment-preview.js');
-    assert.match(renderMessagesJs, /data-handoff-batch-app="ocr"/);
-    assert.match(renderMessagesJs, /data-handoff-batch-app="pdf-tools"/);
     assert.match(renderMessagesJs, /\[data-handoff-url\]\[data-handoff-app\]/);
     assert.match(attachmentPreviewJs, /btn\.dataset\.handoffUrl/);
     assert.match(renderMessagesJs, /data-message-action="handoff-apps"/);
