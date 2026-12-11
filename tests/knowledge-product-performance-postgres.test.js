@@ -47,7 +47,8 @@ test('PostgreSQL 真实候选查询使用 HNSW 且保留用户范围', { timeout
         )
         INSERT INTO knowledge_chunks (doc_id, chunk_index, content, embedding, embedding_dimensions, embedding_profile)
         SELECT d.id, n, d.name || '-' || n, array(
-            SELECT CASE WHEN d.user_id = ? AND n = 1 THEN sin(i) ELSE sin(i * n + d.id) END FROM generate_series(1, 16) i
+            SELECT CASE WHEN n = 1 AND (d.user_id = ? OR d.name IN ('release-plan-1', 'release-plan-2'))
+                THEN sin(i) ELSE sin(i * n + d.id) END FROM generate_series(1, 16) i
         )::vector, 16, ?
         FROM documents d CROSS JOIN generate_series(1, 360) n
     `, [owner.id, other.id, other.id, profile]);
@@ -62,12 +63,20 @@ test('PostgreSQL 真实候选查询使用 HNSW 且保留用户范围', { timeout
         queryVector: vector, embeddingProfile: profile, limit: 16 }, {
         async query(sql, params) {
             assert.doesNotMatch(sql, /embedding::text/);
-            assert.ok((await planQuery(context, 'vector-11520', sql, params)).includes(expectedIndex));
+            const indexes = await planQuery(context, 'vector-11520', sql, params);
+            assert.ok(indexes.includes(expectedIndex), `应使用 ${expectedIndex}，实际索引：${indexes.join('、') || '无'}`);
             return query(sql, params);
         }
     });
     assert.equal(result.length, 16);
     assert.ok(result.every(row => /^release-plan-(?:[1-9]|1\d|2[0-4])$/.test(row.name)));
+    assert.deepEqual(result.slice(0, 2).map(row => row.name).sort(), ['release-plan-1', 'release-plan-2']);
+    assert.equal(result[0].dense_score, result[1].dense_score);
+    assert.ok(result.every((row, index) => {
+        const previous = result[index - 1];
+        return !previous || previous.dense_score > row.dense_score
+            || previous.dense_score === row.dense_score && Number(previous.id) < Number(row.id);
+    }), '授权候选应按分数降序排列，同分按分块编号升序排列');
 });
 
 test('Wiki 混合查询使用词法和三元组索引，并仍核查每页来源', { timeout: 60000 }, async context => {

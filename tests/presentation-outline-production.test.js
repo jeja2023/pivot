@@ -1307,11 +1307,10 @@ test('浅色主题自动修正低对比主色与强调色，SVG 规范化兼容�
     assert.match(capturedPrompts[0], /直接子级 <g>/u);
 });
 
-test('矢量检查识别的字距超宽和绝对行坐标越界可在模块内修复', async () => {
+test('矢量检查识别的字距超宽和绝对行坐标越界可在模块内修复', async t => {
     const fs = require('node:fs/promises');
     const os = require('node:os');
-    const path = require('node:path');
-    const { spawnSync } = require('node:child_process');
+    const { DOMParser } = require('@xmldom/xmldom');
     const design = designFromSpec('');
     const title = '模块内文字检查';
     const points = ['持续核对项目进展并记录变更内容', '保留右侧说明', '保留绝对坐标排版文字', '相邻模块'];
@@ -1327,38 +1326,46 @@ test('矢量检查识别的字距超宽和绝对行坐标越界可在模块内�
     const page = { page: 1, id: 'page-1', title, points };
     const contract = { ...page, values: points.map(text => ({ text })) };
     const fixed = extractSvg({ svg: raw }, page, { contract });
-    const python = ['python', 'python3'].find(bin => spawnSync(bin, ['--version'], { encoding: 'utf8' }).status === 0);
-    const checker = path.resolve(__dirname, '../artifacts/ppt-master-runtime/skill/scripts/svg_quality_checker.py');
     assert.match(fixed, /letter-spacing="8"><text[^>]*><tspan/u);
     assert.deepEqual(inspectPageSource(fixed, contract, {}, { verifyClosedText: true }).missingValues, []);
     assert.equal(inspectPageSource(fixed, contract, {}, { verifyClosedText: true }).unexpectedText, false);
-    if (!python) return;
-    const project = await fs.mkdtemp(path.join(os.tmpdir(), 'pivot-module-bounds-'));
+    const document = new DOMParser().parseFromString(fixed, 'image/svg+xml');
+    const fixedLines = document.getElementById('fixed-lines');
+    const [, top, , height] = fixedLines.getAttribute('data-pptx-bounds').split(/\s+/u).map(Number);
+    const textElement = fixedLines.getElementsByTagName('text')[0];
+    const shift = Number(textElement.getAttribute('transform').match(/translate\(0 (-?\d+(?:\.\d+)?)\)/u)?.[1] ?? 0);
+    const baselines = Array.from(textElement.getElementsByTagName('tspan'), line => Number(line.getAttribute('y')) + shift);
+    assert.equal(baselines.length, 2);
+    assert.ok(baselines.every(y => y > top && y < top + height), `绝对行基线越出模块：${baselines.join('、')}`);
+    if (!pythonBin) {
+        t.diagnostic('当前环境缺少 Python 或 PPT Master 矢量检查器，已验证 SVG 折行、坐标与正文保真。');
+        return;
+    }
+    const project = await fs.mkdtemp(pathMod.join(os.tmpdir(), 'pivot-module-bounds-'));
     try {
         for (const [name, content] of Object.entries(projectFiles({ title, template, pages: [page] }, design))) {
-            await fs.writeFile(path.join(project, name), content);
+            await fs.writeFile(pathMod.join(project, name), content);
         }
-        const sourceDir = path.join(project, 'svg_output');
+        const sourceDir = pathMod.join(project, 'svg_output');
         await fs.mkdir(sourceDir);
-        const file = path.join(sourceDir, 'P01.svg');
+        const file = pathMod.join(sourceDir, 'P01.svg');
         const check = async svg => {
             await fs.writeFile(file, svg);
-            return spawnSync(python, [checker, project, '--canonical-authoring', '--stage', 'page', '--page', file, '--json'], { encoding: 'utf8' });
+            return spawnSync(pythonBin, [checkerScript, project, '--canonical-authoring', '--stage', 'page', '--page', file, '--json'], { encoding: 'utf8' });
         };
         const before = await check(raw);
-        assert.equal(before.status, 1);
+        assert.equal(before.status, 1, before.error?.message || before.stdout + before.stderr);
         assert.match(before.stdout, /exceeds .*left.*data-pptx-bounds.*horizontal axis/u);
         assert.match(before.stdout, /exceeds .*fixed-lines.*data-pptx-bounds.*vertical axis/u);
         const after = await check(fixed);
         assert.equal(after.status, 0, after.stdout + after.stderr);
-        if (spawnSync(python, ['-c', 'import pptx']).status === 0) {
-            const toolsDir = path.dirname(checker);
-            const finalCheck = spawnSync(python, [checker, project, '--canonical-authoring', '--stage', 'final', '--json'], { encoding: 'utf8' });
+        if (spawnSync(pythonBin, ['-c', 'import pptx']).status === 0) {
+            const finalCheck = spawnSync(pythonBin, [checkerScript, project, '--canonical-authoring', '--stage', 'final', '--json'], { encoding: 'utf8' });
             assert.equal(finalCheck.status, 0, finalCheck.stdout + finalCheck.stderr);
-            const finalize = spawnSync(python, [path.join(toolsDir, 'finalize_svg.py'), project], { encoding: 'utf8' });
+            const finalize = spawnSync(pythonBin, [finalizeScript, project], { encoding: 'utf8' });
             assert.equal(finalize.status, 0, finalize.stdout + finalize.stderr);
-            const output = path.join(project, 'checked.pptx');
-            const exported = spawnSync(python, [path.join(toolsDir, 'svg_to_pptx.py'), project, '--no-notes', '-o', output], { encoding: 'utf8' });
+            const output = pathMod.join(project, 'checked.pptx');
+            const exported = spawnSync(pythonBin, [pathMod.join(pathMod.dirname(checkerScript), 'svg_to_pptx.py'), project, '--no-notes', '-o', output], { encoding: 'utf8' });
             assert.equal(exported.status, 0, exported.stdout + exported.stderr);
             const archive = await require('jszip').loadAsync(await fs.readFile(output));
             const slide = await archive.file('ppt/slides/slide1.xml').async('string');

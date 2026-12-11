@@ -273,7 +273,7 @@ async function listAccessibleChunkEmbeddings({ userId, scopeFilter, user = null,
     const selectedColumns = vector
         ? `c.id, c.content, c.heading_path, c.chunk_index, c.char_start, c.char_end, d.name, (1 - (${indexedDistanceExpression})) AS dense_score`
         : 'c.id, c.content, c.embedding, c.heading_path, c.chunk_index, c.char_start, c.char_end, d.name';
-    const baseSql = vectorFilter => `
+    const baseSql = (vectorFilter, orderBy = vector ? `${indexedDistanceExpression} ASC, c.id ASC` : '') => `
         SELECT ${selectedColumns}
         FROM knowledge_chunks c
         JOIN knowledge_docs d ON c.doc_id = d.id
@@ -286,7 +286,8 @@ async function listAccessibleChunkEmbeddings({ userId, scopeFilter, user = null,
           ${scopeFilter.sql}
           ${scopeFilter.accessSql}
           ${vectorFilter}
-          ${vector ? `ORDER BY ${indexedDistanceExpression} ASC, c.id ASC LIMIT ?` : 'LIMIT ?'}
+          ${orderBy ? `ORDER BY ${orderBy}` : ''}
+          LIMIT ?
     `;
     if (!vector) {
         return await runQuery(baseSql(profile ? 'AND c.embedding_profile = ?' : ''), [
@@ -297,7 +298,13 @@ async function listAccessibleChunkEmbeddings({ userId, scopeFilter, user = null,
     }
 
     const vectorPayload = JSON.stringify(vector);
-    const indexedRows = await runQuery(baseSql(`AND c.embedding_dimensions = ?${profile ? ' AND c.embedding_profile = ?' : ''}`), [
+    const indexedFilter = `AND c.embedding_dimensions = ?${profile ? ' AND c.embedding_profile = ?' : ''}`;
+    // HNSW 只提供向量距离顺序。先在授权范围内按距离截取候选，避免 PostgreSQL 16
+    // 因第二排序键改走全量排序，再对已截取的候选按分数及编号排序。
+    const indexedSql = supportsHnswExpression
+        ? `SELECT * FROM (${baseSql(indexedFilter, `${indexedDistanceExpression} ASC`)}) nearest ORDER BY dense_score DESC, id ASC`
+        : baseSql(indexedFilter);
+    const indexedRows = await runQuery(indexedSql, [
         vectorPayload,
         ...accessParams,
         vector.length,
