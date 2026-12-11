@@ -112,24 +112,50 @@
         <div class="knowledge-product-modal-body">
             <div id="knowledge-product-panel-search" class="knowledge-product-panel" role="tabpanel" tabindex="0" aria-labelledby="knowledge-product-tab-search" data-knowledge-product-panel="search">
                 <div class="knowledge-ask-form">
-                    <div class="knowledge-product-section-head">
-                        <label for="knowledge-product-query">查找资料依据</label>
-                        <span>先检索证据，再决定是否生成带引用的回答。</span>
+                    <div class="modal-form-field">
+                        <div class="knowledge-product-section-head">
+                            <label for="knowledge-product-query">查找资料依据</label>
+                            <span id="knowledge-product-query-hint" class="modal-instructions">先检索证据，再决定是否生成带引用的回答。</span>
+                        </div>
+                        <textarea id="knowledge-product-query" class="form-input" rows="3" maxlength="4000" placeholder="例如：采购审批需要哪些材料？" aria-describedby="knowledge-product-query-hint"></textarea>
                     </div>
-                    <textarea id="knowledge-product-query" class="form-input" rows="3" maxlength="4000" placeholder="例如：采购审批需要哪些材料？"></textarea>
-                    <p id="knowledge-product-active-scope" class="muted-text" aria-live="polite"></p>
-                    <div class="knowledge-search-filters" aria-label="知识检索筛选">
-                        <select id="knowledge-filter-verified" class="form-input" aria-label="验证状态筛选"><option value="">全部验证状态</option><option value="verified">仅已验证</option><option value="unverified">待验证</option><option value="expired">已过期</option></select>
-                        <select id="knowledge-filter-source-kind" class="form-input" aria-label="资料来源筛选"><option value="">全部来源</option><option value="upload">上传文件</option><option value="local_dir">局域网目录</option><option value="lan_http">内网 HTTP</option><option value="internal_api">内部 API</option><option value="webdav">网络共享目录</option><option value="wiki_markdown">外部 Wiki</option><option value="database">只读数据库</option><option value="manual">知识文章</option></select>
-                        <input id="knowledge-filter-updated-after" class="form-input" type="date" aria-label="更新时间下限">
-                    </div>
-                    <div class="knowledge-ask-actions">
-                        <label class="knowledge-answer-model-field" for="knowledge-product-model">
-                            <span>回答模型</span>
-                            <select id="knowledge-product-model" class="form-input" data-pivot-app-model="knowledge" aria-label="选择知识库回答模型" disabled>
+                    <p class="modal-instructions knowledge-active-scope"><strong>资料范围</strong><span id="knowledge-product-active-scope" aria-live="polite"></span></p>
+                    <div class="modal-form-grid knowledge-evidence-filters" role="group" aria-label="知识检索筛选">
+                        <label class="modal-form-field">
+                            <span class="modal-form-label">验证状态</span>
+                            <select id="knowledge-filter-verified" class="form-input">
+                                <option value="">全部验证状态</option>
+                                <option value="verified">仅已验证</option>
+                                <option value="unverified">待验证</option>
+                                <option value="expired">已过期</option>
+                            </select>
+                        </label>
+                        <label class="modal-form-field">
+                            <span class="modal-form-label">资料来源</span>
+                            <select id="knowledge-filter-source-kind" class="form-input">
+                                <option value="">全部来源</option>
+                                <option value="upload">上传文件</option>
+                                <option value="local_dir">局域网目录</option>
+                                <option value="lan_http">内网 HTTP</option>
+                                <option value="internal_api">内部 API</option>
+                                <option value="webdav">网络共享目录</option>
+                                <option value="wiki_markdown">外部 Wiki</option>
+                                <option value="database">只读数据库</option>
+                                <option value="manual">知识文章</option>
+                            </select>
+                        </label>
+                        <label class="modal-form-field">
+                            <span class="modal-form-label">更新起始日期</span>
+                            <input id="knowledge-filter-updated-after" class="form-input" type="date">
+                        </label>
+                        <label class="modal-form-field">
+                            <span class="modal-form-label">回答模型</span>
+                            <select id="knowledge-product-model" class="form-input" data-pivot-app-model="knowledge" disabled>
                                 <option value="">加载模型中…</option>
                             </select>
                         </label>
+                    </div>
+                    <div class="knowledge-ask-actions">
                         <button type="button" id="knowledge-product-search" class="btn-secondary">检索证据</button>
                         <button type="button" id="knowledge-product-ask" class="btn-primary" disabled>生成有据回答</button>
                     </div>
@@ -146,15 +172,26 @@
                         <button type="button" id="knowledge-product-new-article" class="btn-primary">新建知识文章</button>
                     </div>
                 </div>
-                <form id="knowledge-document-filters" class="knowledge-search-filters" role="search" aria-label="筛选知识内容">
-                    <input id="knowledge-document-search" class="form-input" type="search" maxlength="120" placeholder="按资料标题搜索" aria-label="资料标题">
-                    <select id="knowledge-document-state" class="form-input" aria-label="资料状态">
-                        <option value="">全部状态</option><option value="published">已发布</option><option value="draft">草稿</option><option value="review">审核中</option><option value="expired">已过期</option><option value="archived">已归档</option>
-                    </select>
+                <form id="knowledge-document-filters" class="modal-form-grid knowledge-document-filters" role="search" aria-label="筛选知识内容">
+                    <label class="modal-form-field">
+                        <span class="modal-form-label">资料标题</span>
+                        <input id="knowledge-document-search" class="form-input" type="search" maxlength="120" placeholder="按资料标题搜索">
+                    </label>
+                    <label class="modal-form-field">
+                        <span class="modal-form-label">资料状态</span>
+                        <select id="knowledge-document-state" class="form-input">
+                            <option value="">全部状态</option>
+                            <option value="published">已发布</option>
+                            <option value="draft">草稿</option>
+                            <option value="review">审核中</option>
+                            <option value="expired">已过期</option>
+                            <option value="archived">已归档</option>
+                        </select>
+                    </label>
                     <button type="submit" class="btn-secondary">筛选</button>
                 </form>
                 <div id="knowledge-product-documents" class="knowledge-product-table-wrap" aria-live="polite"></div>
-                <nav id="knowledge-document-pagination" class="workspace-pagination" aria-label="知识内容分页"></nav>
+                <nav id="knowledge-document-pagination" class="pagination workspace-pagination" aria-label="知识内容分页"></nav>
             </div>
             <div id="knowledge-product-panel-sources" class="knowledge-product-panel hidden" role="tabpanel" tabindex="0" aria-labelledby="knowledge-product-tab-sources" data-knowledge-product-panel="sources">
                 <div class="knowledge-product-toolbar">
@@ -179,9 +216,15 @@
                         <button type="button" id="knowledge-product-run-evaluation" class="btn-primary">运行评测</button>
                     </div>
                 </div>
-                <div id="knowledge-product-evaluation-summary" class="knowledge-product-answer"></div>
-                <div id="knowledge-product-evaluation-cases" class="knowledge-product-list"></div>
-                <div id="knowledge-product-evaluation-runs" class="knowledge-product-list"></div>
+                <div id="knowledge-product-evaluation-summary" class="knowledge-evaluation-summary"></div>
+                <section class="knowledge-evaluation-section" aria-labelledby="knowledge-evaluation-cases-title">
+                    <h4 id="knowledge-evaluation-cases-title">黄金问题集</h4>
+                    <div id="knowledge-product-evaluation-cases" class="knowledge-product-list"></div>
+                </section>
+                <section class="knowledge-evaluation-section" aria-labelledby="knowledge-evaluation-runs-title">
+                    <h4 id="knowledge-evaluation-runs-title">评测记录</h4>
+                    <div id="knowledge-product-evaluation-runs" class="knowledge-product-list"></div>
+                </section>
             </div>
         </div>
     </section>

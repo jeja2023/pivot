@@ -760,15 +760,16 @@ test.describe('Pivot browser smoke', () => {
                 return hit === button || button.contains(hit);
             })).toBe(true);
             if (name === 'knowledge' || name === 'mcp') {
-                const closeFunction = name === 'knowledge' ? 'closeKnowledgeWorkbench' : 'closeMcpWorkbench';
-                await page.evaluate((functionName) => {
-                    const original = window.Pivot.legacy[functionName];
+                await page.evaluate(workspace => {
+                    const api = workspace === 'knowledge' ? window.Pivot.moduleApi('workspaces.navigation') : window.Pivot.legacy;
+                    const functionName = workspace === 'knowledge' ? 'closeKnowledgeWorkbench' : 'closeMcpWorkbench';
+                    const original = api[functionName];
                     window.__workspaceCloseCalls = 0;
-                    window.Pivot.legacy[functionName] = (...args) => {
+                    api[functionName] = (...args) => {
                         window.__workspaceCloseCalls += 1;
                         return original(...args);
                     };
-                }, closeFunction);
+                }, name);
                 await closeControl.click();
                 await expect.poll(() => page.evaluate(() => window.__workspaceCloseCalls)).toBe(1);
                 await expect(page.locator(`#${panelId}`)).toBeHidden();
@@ -876,6 +877,62 @@ test.describe('Pivot browser smoke', () => {
         const state = page.locator('#rag-workbench-state');
         await expect.poll(() => docsBody.getAttribute('data-loaded')).toBe('1');
         await expect(state).toContainText('文档已加载，正在补充统计信息');
+    });
+
+    test('知识库文档详情完整显示长字段，窄屏与桌面共用正文滚动区', async ({ page }) => {
+        await ensureBrowserSession(page);
+        const name = `${'年度归档文档'.repeat(9)}.pdf`;
+        const fingerprint = '0123456789abcdef'.repeat(4);
+        const doc = {
+            id: 457, name, status: 'lexical_ready', progress: 100, is_enabled: 1, index_fingerprint: fingerprint,
+            created_at: '2026-01-02T09:30:00+08:00', updated_at: '2026-01-03T11:45:00+08:00',
+            extraction_coverage_json: { complete: false, processedPages: 8, sourcePageCount: 10, omittedPages: [9], failedPages: [10] }
+        };
+        const content = '<thought>原文标签</thought>\n\n' + '正文标识'.repeat(120);
+        const chunks = Array.from({ length: 50 }, (_, index) => ({ content: index ? `分块原文 ${index + 1}` : content }));
+        await page.route('**/api/rag/docs?**', route => route.fulfill({ json: { data: [doc], total: 1, page: 1, limit: 15 } }));
+        await page.route('**/api/rag/docs/457?limit=50', route => route.fulfill({ json: { doc, chunks, totalChunks: 58 } }));
+        await page.evaluate(() => { void window.Pivot.moduleApi('workspaces.navigation').openKnowledgeWorkbench?.(); });
+        const trigger = page.getByRole('button', { name: '详情', exact: true });
+        await trigger.click();
+
+        const dialog = page.getByRole('dialog', { name, exact: true });
+        const close = dialog.getByRole('button', { name: '关闭文档详情' });
+        const body = dialog.getByRole('region', { name: '文档详情内容' });
+        await expect(close).toBeFocused();
+        await expect(dialog.getByText('关键词就绪').first()).toBeVisible();
+        await expect(dialog.getByText('部分可用 · 8 / 10 页')).toBeVisible();
+        await expect(dialog.locator('#rag-detail-meta')).toContainText('未处理页9');
+        await expect(dialog.locator('#rag-detail-meta')).toContainText('失败页10');
+        await expect(dialog.getByText(fingerprint)).toBeVisible();
+        await expect(dialog.locator('#rag-detail-subtitle')).toHaveText('共 58 个分块，当前展示 50 个');
+        const firstChunk = dialog.locator('article p').first();
+        expect(await firstChunk.textContent()).toBe(content);
+        await expect(firstChunk).toHaveCSS('white-space', 'pre-wrap');
+
+        for (const width of [1280, 390]) {
+            await page.setViewportSize({ width, height: 800 });
+            const layout = await body.evaluate(element => {
+                const grid = element.querySelector('#rag-detail-overview');
+                const cells = [...grid.children].map(child => child.getBoundingClientRect());
+                const modal = element.closest('[role="dialog"]');
+                const bounds = modal.getBoundingClientRect();
+                return {
+                    columns: cells.filter(cell => cell.top === cells[0].top).length,
+                    horizontalOverflow: element.scrollWidth > element.clientWidth + 1,
+                    hasBodyScroll: element.scrollHeight > element.clientHeight,
+                    withinViewport: bounds.left >= 0 && bounds.right <= window.innerWidth && bounds.bottom <= window.innerHeight
+                };
+            });
+            expect(layout).toEqual({ columns: width === 1280 ? 4 : 2, horizontalOverflow: false, hasBodyScroll: true, withinViewport: true });
+            const closePosition = await close.boundingBox();
+            await body.evaluate(element => { element.scrollTop = element.scrollHeight; });
+            await expect(dialog.getByText('分块原文 50')).toBeInViewport();
+            expect(await close.boundingBox()).toEqual(closePosition);
+            await body.evaluate(element => { element.scrollTop = 0; });
+        }
+        await page.keyboard.press('Escape');
+        await expect(dialog).toBeHidden();
     });
 
     test('知识库首次打开时独立加载检索模型，失败后重新打开可恢复', async ({ page }) => {
@@ -2234,7 +2291,27 @@ test.describe('Pivot browser smoke', () => {
         await page.evaluate(async () => window.Pivot.moduleApi('workspaces.navigation').openKnowledgeWorkbench());
         await expect(page.locator('#knowledge-workbench-modal')).toBeVisible({ timeout: 15_000 });
         await page.locator('#rag-upload-btn').click();
-        await expect(page.locator('#knowledge-upload-modal')).toBeVisible();
+        const uploadDialog = page.getByRole('dialog', { name: '上传文档' });
+        await expect(uploadDialog).toBeVisible();
+        await expect(uploadDialog).toHaveAccessibleDescription(/选择或拖拽文件.*自动索引文档内容/);
+        const instructions = uploadDialog.locator('#knowledge-upload-instructions');
+        const sharedText = page.locator('#input-prompt-message');
+        for (const property of ['font-family', 'font-size', 'line-height', 'color']) {
+            const expected = await sharedText.evaluate((element, name) => window.getComputedStyle(element).getPropertyValue(name), property);
+            await expect(instructions).toHaveCSS(property, expected);
+        }
+        const desktopViewport = page.viewportSize();
+        await page.setViewportSize({ width: 390, height: 844 });
+        await expect(instructions).toBeVisible();
+        const mobileInstructions = await instructions.evaluate(element => ({
+            width: element.clientWidth,
+            scrollWidth: element.scrollWidth,
+            height: element.clientHeight,
+            lineHeight: parseFloat(window.getComputedStyle(element).lineHeight)
+        }));
+        expect(mobileInstructions.scrollWidth).toBeLessThanOrEqual(mobileInstructions.width + 1);
+        expect(mobileInstructions.height).toBeGreaterThan(mobileInstructions.lineHeight);
+        await page.setViewportSize(desktopViewport);
         await page.locator('#rag-upload-input').setInputFiles({
             name: 'e2e-knowledge.md',
             mimeType: 'text/markdown',

@@ -76,10 +76,20 @@
                     · ${escapeHtml(evaluationMetricText('ndcgAt5', metrics.ndcgAt5))}
                     ${metrics.metricVersion === 2 ? `· ${escapeHtml(evaluationMetricText('abstentionAccuracy', metrics.abstentionAccuracy))}（${Number(metrics.sampleCounts?.answerAbstention || 0)} 项） · ${escapeHtml(evaluationMetricText('retrievalAbstentionAccuracy', metrics.retrievalAbstentionAccuracy))} · ${escapeHtml(evaluationMetricText('factSupportRate', metrics.factSupportRate))}（${Number(metrics.sampleCounts?.factSupport || 0)} 项）` : metrics.cases ? '· 旧版评测口径' : ''}</div>` : '<div class="knowledge-product-empty">尚未运行评测。先建立一组有标准答案的业务问题。</div>';
                 const live = productState.answerMetrics;
-                const liveSummary = live
-                    ? `<div class="knowledge-product-summary-metrics">近 ${Number(live.days || 30)} 天线上问答：${Number(live.total || 0)} 次 · 依据核验 ${percentage(live.acceptanceRate)} · 平均候选 ${Number(live.averageCandidates || 0).toFixed(1)} · 平均依据 ${Number(live.averageSources || 0).toFixed(1)}</div>`
-                    : '';
-                PivotSafeHtml.setHtml(summary, `${evaluationSummary}${liveSummary}`);
+                const liveMetrics = live ? [
+                    ['问答次数', `${Number(live.total || 0)} 次`],
+                    ['依据核验通过率', percentage(live.acceptanceRate)],
+                    ['平均候选数', Number(live.averageCandidates || 0).toFixed(1)],
+                    ['平均依据数', Number(live.averageSources || 0).toFixed(1)]
+                ] : [];
+                const liveSummary = live ? `
+                    <section class="knowledge-evaluation-section" aria-labelledby="knowledge-evaluation-live-title">
+                        <h4 id="knowledge-evaluation-live-title">近 ${Number(live.days || 30)} 天线上问答</h4>
+                        <dl class="knowledge-metrics-grid">${liveMetrics.map(([label, value]) => `
+                            <div><dt>${label}</dt><dd>${value}</dd></div>`).join('')}
+                        </dl>
+                    </section>` : '';
+                PivotSafeHtml.setHtml(summary, `${liveSummary}${evaluationSummary}`);
             }
             if (casesTarget) {
                 PivotSafeHtml.setHtml(casesTarget, productState.evaluationCases.length ? productState.evaluationCases.map(item => `

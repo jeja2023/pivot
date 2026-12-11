@@ -1,6 +1,6 @@
 # Pivot (智枢) —— AI 智能中枢管理系统
 
-![版本](https://img.shields.io/badge/%E7%89%88%E6%9C%AC-0.7.263-%2310b981)
+![版本](https://img.shields.io/badge/%E7%89%88%E6%9C%AC-0.7.264-%2310b981)
 ![授权](https://img.shields.io/badge/%E6%8E%88%E6%9D%83-%E5%85%A8%E6%A0%88%E7%89%88-blue)
 ![Node.js](https://img.shields.io/badge/Node.js-20%20%7C%2022%20%7C%2024-339933)
 ![PostgreSQL](https://img.shields.io/badge/PostgreSQL-pgvector-4169e1)
@@ -366,4 +366,4 @@ pivot/
 
 ---
 
-**当前版本** v0.7.263（源码）。补齐知识库复核期限、标签检索、Wiki 发布顺序与全库后台重建。 [v0.7.263 发布说明](docs/releases/v0.7/v0.7.263-知识库复核与后台重建.md) · [v0.7.262 发布说明](docs/releases/v0.7/v0.7.262-知识库全链路审查收尾.md) · [完整更新日志](CHANGELOG.md)
+**当前版本** v0.7.264（源码）。优化回答版本和模型思考栏、支持离线沙箱原生全屏，并统一知识库弹窗布局。 [v0.7.264 发布说明](docs/releases/v0.7/v0.7.264-对话全屏与知识库界面优化.md) · [完整更新日志](CHANGELOG.md)

@@ -37,7 +37,7 @@
         const dismiss = node('button', 'btn-secondary btn-danger-outline workspace-modal-close', '关闭');
         dismiss.type = 'button';
         dismiss.addEventListener('click', close);
-        header.append(node('h2', '', '回答版本'), dismiss);
+        header.append(node('h3', '', '回答版本'), dismiss);
         const body = node('div', 'workspace-modal-body');
         const status = node('p', '', '正在读取回答版本…');
         status.setAttribute('role', 'status');
@@ -46,8 +46,26 @@
         document.body.appendChild(dialog);
         activeDialog = dialog;
         const abort = new AbortController();
+        const workspace = trigger.closest('.chat-workspace-view');
+        const messages = message.closest('.message-container');
+        const centerDialog = () => {
+            if (!workspace || !messages) return;
+            const area = workspace.getBoundingClientRect();
+            const content = messages.getBoundingClientRect();
+            dialog.style.setProperty('--reply-versions-left', `${content.left}px`);
+            dialog.style.setProperty('--reply-versions-right', `${window.innerWidth - content.right}px`);
+            dialog.style.setProperty('--reply-versions-top', `${area.top}px`);
+            dialog.style.setProperty('--reply-versions-bottom', `${window.innerHeight - area.bottom}px`);
+        };
+        const layoutObserver = new ResizeObserver(centerDialog);
+        if (workspace) layoutObserver.observe(workspace);
+        if (messages) layoutObserver.observe(messages);
+        window.addEventListener('resize', centerDialog);
+        centerDialog();
         dialog.addEventListener('close', () => {
             abort.abort();
+            layoutObserver.disconnect();
+            window.removeEventListener('resize', centerDialog);
             if (activeDialog === dialog) activeDialog = null;
             dialog.remove();
             if (trigger.isConnected) trigger.focus({ preventScroll: true });
@@ -75,7 +93,7 @@
     }
 
     function renderVersions(body, versions, loadPage, nextBeforeRevision, selection = {}) {
-        const controls = node('div', 'chat-reply-version-controls');
+        const controls = node('div', 'modal-form-grid chat-reply-version-controls');
         const displayedVersion = node('select', 'form-input');
         displayedVersion.setAttribute('aria-label', '选择回答版本');
         const comparisonVersion = node('select', 'form-input');
@@ -89,10 +107,15 @@
         });
         displayedVersion.value = selection.primary || String(latest);
         comparisonVersion.value = selection.comparison || '';
-        controls.append(displayedVersion, comparisonVersion);
+        for (const [select, title] of [[displayedVersion, '回答版本'], [comparisonVersion, '对比版本']]) {
+            const field = node('label', 'modal-form-field');
+            field.append(node('span', 'modal-form-label', title), select);
+            controls.appendChild(field);
+        }
         if (nextBeforeRevision != null) {
             const more = node('button', 'btn-secondary', '加载更早版本');
             more.type = 'button';
+            more.classList.add('btn-sm');
             more.addEventListener('click', async () => {
                 more.disabled = true;
                 try {

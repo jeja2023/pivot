@@ -12,6 +12,10 @@ for (const width of [1366, 390]) test(`知识治理在 ${width} 像素下筛选�
     await expect(page.locator('#auth-container')).toBeHidden();
     await page.evaluate(() => window.Pivot.moduleApi('workspaces.navigation').openKnowledgeWorkbench());
     await expect(page.locator('#knowledge-workbench-modal')).toBeVisible();
+    await page.route('**/api/models?**', route => route.fulfill({ json: { data: [
+        { id: 701, name: '默认回答模型', status: 'active' },
+        { id: 702, name: '用于检索证据的长名称回答模型', status: 'active' }
+    ] } }));
     await page.route('**/api/knowledge/documents?**', async route => {
         const params = new URL(route.request().url()).searchParams;
         const next = params.get('cursor') === 'next';
@@ -19,31 +23,167 @@ for (const width of [1366, 390]) test(`知识治理在 ${width} 像素下筛选�
     });
     const firstStarted = Promise.withResolvers();
     const releaseFirst = Promise.withResolvers();
+    let currentFilters, submittedAnswer;
     await page.route('**/api/knowledge/search', async route => {
-        const query = route.request().postDataJSON().query;
+        const { query, filters } = route.request().postDataJSON();
         if (query === '较早的问题') { firstStarted.resolve(); await releaseFirst.promise; }
+        else currentFilters = filters;
         await route.fulfill({ json: { candidateCount: 1, results: [{ selected: true, documentName: query, text: query }] } }).catch(() => {});
+    });
+    await page.route('**/api/knowledge/ask', route => {
+        submittedAnswer = route.request().postDataJSON();
+        return route.fulfill({ json: { answer: '基于所选证据的回答' } });
     });
     await page.evaluate(() => window.Pivot.moduleApi('knowledge.product').openKnowledgeProduct());
     const modal = page.locator('#knowledge-product-modal');
     const query = modal.locator('#knowledge-product-query');
+    const filterGroup = modal.getByRole('group', { name: '知识检索筛选' });
+    const model = filterGroup.getByLabel('回答模型');
+    await expect(model).toBeEnabled();
+    await expect(modal.locator('#knowledge-product-active-scope')).toContainText('全部标签');
+    await expect(modal.locator('#knowledge-product-results')).toBeHidden();
+    const filterLayout = () => filterGroup.evaluate(group => {
+        const controls = [...group.querySelectorAll('select, input')];
+        return {
+            rows: new Set(controls.map(control => Math.round(control.getBoundingClientRect().top))).size,
+            heights: [...new Set(controls.map(control => getComputedStyle(control).height))],
+            fontSizes: [...new Set(controls.map(control => getComputedStyle(control).fontSize))],
+            queryFontSize: getComputedStyle(document.getElementById('knowledge-product-query')).fontSize,
+            overflow: group.scrollWidth > group.clientWidth
+        };
+    });
+    const layout = await filterLayout();
+    expect(layout.rows).toBe(width === 1366 ? 1 : 2);
+    expect(layout.heights).toEqual(['40px']);
+    expect(layout.fontSizes).toEqual([layout.queryFontSize]);
+    expect(layout.overflow).toBe(false);
+    if (width === 390) {
+        await page.setViewportSize({ width: 320, height: 900 });
+        const narrowLayout = await filterLayout();
+        expect(narrowLayout.rows).toBe(4);
+        expect(narrowLayout.overflow).toBe(false);
+        await page.setViewportSize({ width, height: 900 });
+    }
+    await filterGroup.getByLabel('验证状态').selectOption('verified');
+    await filterGroup.getByLabel('资料来源').selectOption('upload');
+    await filterGroup.getByLabel('更新起始日期').fill('2026-01-02');
     await query.fill('较早的问题');
     await modal.getByRole('button', { name: '检索证据' }).click();
     await firstStarted.promise;
     await query.fill('当前的问题');
     await modal.getByRole('button', { name: '检索证据' }).click();
     await expect(modal.locator('#knowledge-product-results')).toContainText('当前的问题');
+    expect(currentFilters).toEqual({ verifiedStatus: 'verified', sourceKind: 'upload', updatedAfter: '2026-01-02' });
     releaseFirst.resolve();
     await expect(modal.locator('#knowledge-product-results')).not.toContainText('较早的问题');
+    await model.selectOption('702');
+    await modal.getByRole('button', { name: '生成有据回答' }).click();
+    await expect(modal.locator('#knowledge-product-answer')).toContainText('基于所选证据的回答');
+    expect(submittedAnswer).toMatchObject({ query: '当前的问题', model: '702', filters: currentFilters });
     await modal.getByRole('tab', { name: '知识内容' }).click();
-    await modal.getByRole('searchbox', { name: '资料标题' }).fill('采购');
-    await modal.getByRole('button', { name: '筛选', exact: true }).click();
+    const searchForm = modal.getByRole('search', { name: '筛选知识内容' });
+    await searchForm.getByRole('searchbox', { name: '资料标题' }).fill('采购');
+    await expect(searchForm.getByRole('combobox', { name: '资料状态' })).toHaveCSS('height', '40px');
+    await expect(searchForm.getByRole('button', { name: '筛选' })).toHaveCSS('height', '40px');
+    await searchForm.getByRole('button', { name: '筛选' }).click();
     await expect(modal.locator('#knowledge-product-documents')).toContainText('采购 第一页资料');
-    await modal.getByRole('button', { name: '下一页' }).click();
+    const pager = modal.getByRole('navigation', { name: '知识内容分页' });
+    await expect(pager).toHaveCSS('justify-content', 'center');
+    await expect(pager.getByRole('button', { name: '上一页' })).toBeDisabled();
+    await expect(pager.locator('[aria-current="page"]')).toHaveText('第 1 页');
+    await pager.getByRole('button', { name: '下一页' }).click();
     await expect(modal.locator('#knowledge-product-documents')).toContainText('采购 第二页资料');
-    await modal.getByRole('button', { name: '上一页' }).click();
+    await expect(pager.locator('[aria-current="page"]')).toHaveText('第 2 页');
+    await expect(pager.getByRole('button', { name: '下一页' })).toBeDisabled();
+    await pager.getByRole('button', { name: '上一页' }).click();
     await expect(modal.locator('#knowledge-product-documents')).toContainText('采购 第一页资料');
     await expect(modal.getByRole('button', { name: '关闭检索与治理' })).toBeVisible();
+});
+
+test('知识质量评测的线上问答指标在桌面和窄屏紧凑排列', async ({ page }) => {
+    await page.setViewportSize({ width: 1366, height: 900 });
+    await page.goto('/chat');
+    await page.locator('#username').fill('admin');
+    await page.locator('#password').fill(process.env.DEFAULT_ADMIN_PASSWORD || 'E2eAdmin123');
+    await page.locator('#auth-submit').click();
+    await expect(page.locator('#auth-container')).toBeHidden();
+    await page.route('**/api/knowledge/evaluations/cases?**', route => route.fulfill({ json: { data: [] } }));
+    await page.route('**/api/knowledge/evaluations/runs?**', route => route.fulfill({ json: { data: [] } }));
+    await page.route('**/api/knowledge/answers/metrics?**', route => route.fulfill({ json: {
+        metrics: { days: 30, total: 8, acceptanceRate: 0.75, averageCandidates: 4.25, averageSources: 1.5 }
+    } }));
+    await page.evaluate(() => window.Pivot.moduleApi('workspaces.navigation').openKnowledgeWorkbench());
+    await page.locator('#knowledge-product-open').click();
+    const modal = page.getByRole('dialog', { name: '检索与治理' });
+    await modal.getByRole('tab', { name: '质量评测' }).click();
+    const evaluation = modal.getByRole('tabpanel', { name: '质量评测' });
+    const live = evaluation.getByRole('region', { name: '近 30 天线上问答' });
+    await expect(live.locator('dd')).toHaveText(['8 次', '75%', '4.3', '1.5']);
+    await expect(evaluation.getByText('暂无黄金问题集。')).toBeVisible();
+    await expect(evaluation.getByRole('heading', { name: '评测记录' })).toBeHidden();
+    for (const width of [1366, 390]) {
+        await page.setViewportSize({ width, height: 900 });
+        const layout = await evaluation.evaluate(panel => {
+            const toolbar = panel.querySelector('.knowledge-product-toolbar').getBoundingClientRect();
+            const summary = panel.querySelector('.knowledge-evaluation-summary').getBoundingClientRect();
+            const metrics = [...panel.querySelectorAll('.knowledge-metrics-grid > div')];
+            return { rows: new Set(metrics.map(item => Math.round(item.getBoundingClientRect().top))).size,
+                gap: Math.round(summary.top - toolbar.bottom), overflow: panel.scrollWidth > panel.clientWidth };
+        });
+        expect(layout).toEqual({ rows: width === 1366 ? 1 : 2, gap: 12, overflow: false });
+    }
+});
+
+test('整理文档在窄屏适配长文件名并保存点选的标签', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    const name = `${'knowledge-document-'.repeat(6)}.md`;
+    await page.route('**/api/rag/docs?**', route => route.fulfill({ json: {
+        data: [{ id: 812, name, status: 'ready', can_edit: true, tags: ['原标签'] }], total: 1, page: 1, limit: 15
+    } }));
+    await page.route('**/api/rag/collections', route => route.fulfill({ json: { data: [{ id: 42, name: '项目资料', can_edit: true }] } }));
+    await page.route(url => url.pathname === '/api/rag/tags', route => route.fulfill({ json: { data: [{ tag: '原标签' }, { tag: '新标签' }] } }));
+    let collection, tags;
+    await page.route('**/api/rag/docs/812/collection', route => {
+        collection = route.request().postDataJSON();
+        return route.fulfill({ json: { success: true } });
+    });
+    await page.route('**/api/rag/docs/812/tags', route => {
+        tags = route.request().postDataJSON();
+        return route.fulfill({ json: { success: true } });
+    });
+    await page.goto('/chat');
+    await page.locator('#username').fill('admin');
+    await page.locator('#password').fill(process.env.DEFAULT_ADMIN_PASSWORD || 'E2eAdmin123');
+    await page.locator('#auth-submit').click();
+    await expect(page.locator('#auth-container')).toBeHidden();
+    await page.evaluate(() => window.Pivot.moduleApi('workspaces.navigation').openKnowledgeWorkbench());
+    await page.locator('#rag-upload-btn').click();
+    const upload = page.getByRole('dialog', { name: '上传文档' });
+    await expect(upload.getByRole('checkbox', { name: '新标签' })).toBeVisible();
+    await upload.getByRole('button', { name: '关闭上传文档弹窗' }).click();
+
+    const trigger = page.getByRole('button', { name: '整理', exact: true });
+    await trigger.click();
+    const dialog = page.getByRole('dialog', { name: '整理文档' });
+    const collectionSelect = dialog.getByRole('combobox', { name: '专题库' });
+    await expect(collectionSelect).toBeFocused();
+    await expect(collectionSelect).toHaveCSS('height', '40px');
+    await expect(dialog).toHaveAccessibleDescription(name);
+    const filenameFits = await dialog.getByText(name, { exact: true }).evaluate(element => element.scrollWidth <= element.clientWidth);
+    expect(filenameFits).toBe(true);
+    await expect(dialog.getByRole('checkbox', { name: '原标签' })).toBeChecked();
+    await page.keyboard.press('Escape');
+    await expect(dialog).toBeHidden();
+    await expect(trigger).toBeFocused();
+
+    await trigger.click();
+    await collectionSelect.selectOption('42');
+    await dialog.getByRole('group', { name: '标签' }).getByText('新标签', { exact: true }).click();
+    await expect(dialog.getByRole('checkbox', { name: '新标签' })).toBeChecked();
+    await dialog.getByRole('button', { name: '保存' }).click();
+    await expect(dialog).toBeHidden();
+    expect(collection).toEqual({ collectionId: '42' });
+    expect(tags).toEqual({ tags: ['原标签', '新标签'] });
 });
 
 test('窄屏深色知识治理保持弹窗焦点、可访问名称及退出清理', async ({ page }) => {

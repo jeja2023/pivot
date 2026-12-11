@@ -214,6 +214,24 @@ test('P0 布局：空对话迎宾态、居中阅读轨道、宽屏切换、取�
         }
         assert.equal(metrics.buttonsInside, true);
         assert.equal(metrics.thoughtFontStyle, 'normal');
+        const thoughtHeader = page.locator('.thought-summary').first();
+        const thoughtIcons = await thoughtHeader.evaluate(summary => {
+            const before = getComputedStyle(summary, '::before');
+            const after = getComputedStyle(summary, '::after');
+            return { align: getComputedStyle(summary).alignItems, bulbSize: [before.width, before.height],
+                arrowSize: [after.width, after.height], arrowContent: after.content,
+                bulbMask: before.maskImage, arrowMask: after.maskImage };
+        });
+        assert.equal(thoughtIcons.align, 'center');
+        assert.deepEqual(thoughtIcons.bulbSize, ['20px', '20px']);
+        assert.deepEqual(thoughtIcons.arrowSize, thoughtIcons.bulbSize);
+        assert.equal(thoughtIcons.arrowContent, '""');
+        assert.match(thoughtIcons.bulbMask, /image\/svg\+xml/);
+        assert.match(thoughtIcons.arrowMask, /image\/svg\+xml/);
+        await thoughtHeader.click();
+        assert.equal(await thoughtHeader.getAttribute('aria-expanded'), 'true');
+        assert.equal(await thoughtHeader.evaluate(summary => getComputedStyle(summary, '::after').transform), 'matrix(-1, 0, 0, -1, 0, 0)');
+        await thoughtHeader.click();
         assert.equal(metrics.quoteFontStyle, 'normal');
         assert.equal(metrics.codeCollapsed, true);
         assert.equal(metrics.hasLineCount, true);
@@ -661,6 +679,37 @@ test('会话内搜索、目录历史加载、服务器版本对比、快捷模�
         assert.equal(await dialog.locator('.chat-reply-version-panel').count(), 2);
         assert.match(await dialog.textContent(), /复合索引/);
         assert.match(await dialog.textContent(), /DeepSeek-V3/);
+        const checkVersionLayout = async () => dialog.evaluate(element => {
+            const bounds = element.getBoundingClientRect();
+            const content = document.getElementById('message-container').getBoundingClientRect();
+            const workspace = document.getElementById('chat-workspace-view').getBoundingClientRect();
+            const select = element.querySelector('select');
+            const selectStyle = getComputedStyle(select);
+            const panels = Array.from(element.querySelectorAll('.chat-reply-version-panel'), panel => panel.getBoundingClientRect());
+            return { centerX: Math.abs((bounds.left + bounds.right - content.left - content.right) / 2),
+                centerY: Math.abs((bounds.top + bounds.bottom - workspace.top - workspace.bottom) / 2),
+                withinContent: bounds.left >= content.left && bounds.right <= content.right,
+                controlHeight: selectStyle.height, controlFont: selectStyle.fontFamily,
+                bodyFont: getComputedStyle(document.body).fontFamily,
+                overflow: element.scrollWidth > element.clientWidth,
+                stacked: panels[1].top >= panels[0].bottom };
+        });
+        let layout = await checkVersionLayout();
+        assert.ok(layout.centerX <= 1 && layout.centerY <= 1 && layout.withinContent, JSON.stringify(layout));
+        assert.equal(layout.controlHeight, '40px');
+        assert.equal(layout.controlFont, layout.bodyFont);
+        assert.equal(layout.overflow, false);
+        assert.equal(layout.stacked, false);
+        await page.setViewportSize({ width: 390, height: 844 });
+        await page.waitForFunction(() => {
+            const popup = document.querySelector('.chat-reply-versions-dialog').getBoundingClientRect();
+            return popup.width < 390;
+        });
+        layout = await checkVersionLayout();
+        assert.ok(layout.centerX <= 1 && layout.centerY <= 1 && layout.withinContent, JSON.stringify(layout));
+        assert.equal(layout.overflow, false);
+        assert.equal(layout.stacked, true);
+        await page.setViewportSize({ width: 1440, height: 900 });
         await dialog.getByLabel('选择回答版本').selectOption('0');
         assert.equal(await dialog.locator('.chat-reply-version-panel').count(), 1);
         await dialog.getByRole('button', { name: '关闭' }).click();

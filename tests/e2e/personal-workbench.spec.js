@@ -1,4 +1,4 @@
-/* global document, window -- 浏览器回调在页面上下文运行。 */
+/* global window -- 浏览器回调在页面上下文运行。 */
 'use strict';
 
 const { test, expect } = require('@playwright/test');
@@ -110,6 +110,9 @@ test('工作台的待办独立加载，自动化入口收为三个标签', async
 
 test('窄屏工作台直达工具库和知识库，所选专题可带入下一条对话', async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 900 });
+    await page.route('**/api/rag/collections', route => route.fulfill({ json: {
+        data: [{ id: 78, name: '验收专题', can_edit: true }]
+    } }));
     await openHome(page);
     const workbench = page.locator('#personal-workbench-modal');
     await workbench.getByRole('button', { name: '工具库', exact: true }).click();
@@ -117,24 +120,15 @@ test('窄屏工作台直达工具库和知识库，所选专题可带入下一�
     await page.locator('#mcp-modal-close').click();
     await expect(workbench).toBeVisible();
     await workbench.getByRole('button', { name: '知识库', exact: true }).click();
-    await expect(page.locator('#knowledge-workbench-modal')).toBeVisible();
-    await page.evaluate(() => {
-        const scope = document.getElementById('rag-collection-filter');
-        const selected = document.createElement('option');
-        selected.value = '78';
-        selected.textContent = '验收专题';
-        scope.append(selected);
-        scope.value = '78';
-    });
-    const handoff = await page.evaluate(() => {
-        const chat = window.Pivot.moduleApi('chat.autoRoute');
-        const queue = chat.queueRagRetrievalForNextMessage;
-        let scope;
-        chat.queueRagRetrievalForNextMessage = value => { scope = value; queue(value); };
-        document.getElementById('rag-docs-chat-btn').click();
-        chat.queueRagRetrievalForNextMessage = queue;
-        return scope;
-    });
-    expect(handoff).toEqual({ collectionId: 78 });
+    const knowledge = page.locator('#knowledge-workbench-modal');
+    await expect(knowledge).toBeVisible();
+    const handoff = knowledge.getByRole('button', { name: '带着资料去聊天', exact: true });
+    await expect(handoff).toBeDisabled();
+    await knowledge.getByRole('combobox', { name: '按专题库筛选' }).selectOption({ label: '验收专题' });
+    await expect(handoff).toBeEnabled();
+    await handoff.click();
+    await expect(knowledge).toBeHidden();
     await expect(page.locator('#user-input')).toBeFocused();
+    const overrides = await page.evaluate(() => window.Pivot.moduleApi('chat.inputMenu').getRouteOverrides('查询验收专题'));
+    expect(overrides).toMatchObject({ forceRag: true, collections: [78], tagNames: [] });
 });

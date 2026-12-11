@@ -40,16 +40,34 @@
         return card.isConnected && cards.get(card) === state && state.userId === user() && card.querySelector('code')?.textContent === state.source;
     }
 
+    function exitPreviewFullscreen(card) {
+        if (document.fullscreenElement && document.fullscreenElement === card.querySelector('.code-preview-panel')) {
+            return document.exitFullscreen();
+        }
+    }
+
+    async function togglePreviewFullscreen(card, state) {
+        const panel = card.querySelector('.code-preview-panel');
+        if (!panel) return;
+        try {
+            if (document.fullscreenElement === panel) {
+                await exitPreviewFullscreen(card);
+            } else {
+                await panel.requestFullscreen();
+                if (!current(card, state) || state.mode !== 'sandbox') await exitPreviewFullscreen(card);
+            }
+        } catch (_) {
+            window.Pivot.legacy?.showToast?.('当前环境无法切换全屏，请重试或检查浏览器的全屏权限。', 'warning');
+        }
+    }
+
     function dispose(card) {
         const prev = cards.get(card);
         if (prev?.resizeObserver) {
             try { prev.resizeObserver.disconnect(); } catch (_) { /* ignore */ }
         }
         if (prev?.resizeRaf) window.cancelAnimationFrame(prev.resizeRaf);
-        if (prev?.fullscreen) {
-            card.querySelector('.code-preview-panel')?.classList.remove('is-fullscreen');
-            prev.fullscreen = false;
-        }
+        exitPreviewFullscreen(card)?.catch(() => {});
         card.querySelector('.code-preview-content')?.replaceChildren();
         card.querySelector('.code-preview-actions')?.replaceChildren();
         const banner = card.querySelector('.code-preview-banner');
@@ -379,7 +397,6 @@
     function renderStaticMode(card, state) {
         const status = card.querySelector('.code-preview-status');
         const contentEl = card.querySelector('.code-preview-content');
-        const panel = card.querySelector('.code-preview-panel');
         if (!contentEl) return;
 
         state.mode = 'static';
@@ -389,10 +406,7 @@
         state.sandboxFullViewport = false;
         state.mappedLibraries = [];
         state.unmappedExternalUrls = [];
-        if (state.fullscreen) {
-            panel?.classList.remove('is-fullscreen');
-            state.fullscreen = false;
-        }
+        exitPreviewFullscreen(card)?.catch(() => {});
 
         const stage = document.createElement('div');
         stage.className = 'code-preview-stage';
@@ -583,11 +597,7 @@
             } else if (action === 'static') {
                 renderStaticMode(card, state);
             } else if (action === 'fullscreen') {
-                const panel = card.querySelector('.code-preview-panel');
-                state.fullscreen = !state.fullscreen;
-                panel?.classList.toggle('is-fullscreen', state.fullscreen);
-                updateActionBar(card, state);
-                scheduleLayout(card, state, true);
+                void togglePreviewFullscreen(card, state);
             } else if (action === 'download-offline') {
                 downloadStandaloneOfflineFile(card, state, sandboxTrigger);
             }
@@ -602,10 +612,8 @@
         if (!panel) return;
         const showSource = trigger.dataset.codeView === 'source';
         const state = cards.get(card);
-        if (showSource && state?.fullscreen) {
-            state.fullscreen = false;
-            panel.classList.remove('is-fullscreen');
-            updateActionBar(card, state);
+        if (showSource) {
+            exitPreviewFullscreen(card)?.catch(() => {});
         }
         panel.classList.toggle('hidden', showSource);
         card.querySelector('.code-preview-source').classList.toggle('hidden', !showSource);
@@ -613,16 +621,21 @@
         if (!showSource && state) scheduleLayout(card, state, true);
     });
 
-    document.addEventListener('keydown', event => {
-        if (event.key !== 'Escape') return;
+    document.addEventListener('fullscreenchange', () => {
         for (const [card, state] of cards) {
-            if (!state.fullscreen) continue;
-            state.fullscreen = false;
-            card.querySelector('.code-preview-panel')?.classList.remove('is-fullscreen');
+            const fullscreen = Boolean(document.fullscreenElement && document.fullscreenElement === card.querySelector('.code-preview-panel'));
+            if (state.fullscreen === fullscreen) continue;
+            state.fullscreen = fullscreen;
             updateActionBar(card, state);
             scheduleLayout(card, state, true);
         }
     });
+
+    function closeFullscreenPreviews() {
+        for (const card of cards.keys()) exitPreviewFullscreen(card)?.catch(() => {});
+    }
+    document.addEventListener('pivot:chat-session-changing', closeFullscreenPreviews);
+    document.addEventListener('pivot:app-shown', closeFullscreenPreviews);
 
     window.addEventListener('message', event => {
         const data = event.data;

@@ -507,15 +507,6 @@
     color: var(--text-main);
 }
 
-.thought-block .thought-summary::before {
-    background-color: var(--primary);
-}
-
-.thought-block .thought-summary::after {
-    color: var(--primary);
-    background: color-mix(in srgb, var(--primary) 10%, transparent);
-}
-
 .thought-block .thought-content {
     font-style: normal;
     font-size: 0.84rem;
@@ -616,7 +607,6 @@
 }
 
 .chat-chart-viewer .workspace-modal-header button,
-.chat-reply-versions-dialog .workspace-modal-header button,
 .mermaid-viewer-actions > button {
     height: 30px;
     min-height: 30px;
@@ -1647,39 +1637,58 @@
 }
 
 .chat-reply-versions-dialog {
-    width: min(1080px, calc(100vw - 24px));
-    max-height: min(82vh, 900px);
-    overflow: auto;
+    position: fixed;
+    inset: var(--reply-versions-top, 0px) var(--reply-versions-right, 0px) var(--reply-versions-bottom, 0px) var(--reply-versions-left, 0px);
+    width: min(1080px, calc(100vw - var(--reply-versions-left, 0px) - var(--reply-versions-right, 0px) - 24px));
+    max-width: none;
+    height: fit-content;
+    max-height: min(82dvh, 900px, calc(100dvh - var(--reply-versions-top, 0px) - var(--reply-versions-bottom, 0px) - 24px));
+    margin: auto;
     border: 1px solid var(--border);
+    border-radius: var(--radius-md);
     background: var(--surface);
     color: var(--text-main);
+    font: inherit;
+    box-shadow: var(--shadow-md);
+}
+
+.chat-reply-versions-dialog .workspace-modal-header,
+.chat-reply-versions-dialog .workspace-modal-body {
+    background: var(--surface);
 }
 
 .chat-reply-version-controls {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 8px;
-    margin-bottom: 12px;
+    align-items: end;
+    margin-bottom: 16px;
 }
 
-.chat-reply-version-controls .form-input {
-    flex: 1 1 180px;
-    min-width: 0;
+.chat-reply-version-controls > button {
+    grid-column: 1 / -1;
+    justify-self: start;
 }
 
 .chat-reply-version-panels.is-comparing {
     display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(min(320px, 100%), 1fr));
     gap: 16px;
 }
 
 .chat-reply-version-panel {
     min-width: 0;
+    padding-top: 12px;
     border-top: 1px solid var(--border);
+}
+
+.chat-reply-version-panel > h3 {
+    margin: 0 0 8px;
+    font-size: 0.92rem;
+    overflow-wrap: anywhere;
 }
 
 .chat-reply-version-panel .message-content {
     max-width: 100%;
+    padding: 0;
+    box-shadow: none;
 }
 
 @media (min-width: 901px) {

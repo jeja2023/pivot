@@ -396,6 +396,50 @@ test('内网离线沙箱：纯脚本 Three.js 页默认展示提示遮罩，点�
     assert.deepEqual(errors, []);
 }));
 
+test('离线沙箱全屏脱离消息容器裁剪，退出保留运行状态并恢复内嵌尺寸', { timeout: 60000 }, async () => fixture(async ({ page }) => {
+    await page.evaluate(() => {
+        Object.assign(document.getElementById('answer').style, { width: 'min(520px, 100%)', transform: 'translateY(0)', overflow: 'hidden' });
+    });
+    await show(page, 'html', '<button id="counter">0</button><script>const button = document.getElementById("counter"); button.onclick = () => button.textContent = Number(button.textContent) + 1;</script>');
+    await page.getByRole('button', { name: '离线沙箱运行', exact: true }).click();
+    const frame = page.locator('.code-preview-frame-interactive');
+    const counter = page.frameLocator('.code-preview-frame-interactive').locator('#counter');
+    await counter.click();
+    assert.equal(await counter.textContent(), '1');
+
+    for (const width of [1280, 390]) {
+        await page.setViewportSize({ width, height: 844 });
+        await page.getByRole('button', { name: '全屏', exact: true }).click();
+        await page.waitForFunction(() => document.fullscreenElement?.classList.contains('code-preview-panel'));
+        await page.waitForFunction(() => {
+            const panel = document.fullscreenElement;
+            const bounds = panel.getBoundingClientRect();
+            const iframe = panel.querySelector('iframe').getBoundingClientRect();
+            return Math.abs(bounds.left) <= 1 && Math.abs(bounds.top) <= 1
+                && Math.abs(bounds.width - window.innerWidth) <= 1 && Math.abs(bounds.height - window.innerHeight) <= 1
+                && Math.abs(iframe.width - bounds.width) <= 1 && Math.abs(iframe.bottom - bounds.bottom) <= 1;
+        });
+        assert.equal(await counter.textContent(), '1', '全屏应保留当前沙箱实例');
+        assert.equal(await frame.getAttribute('sandbox'), 'allow-scripts');
+        if (width === 1280) {
+            await page.getByRole('button', { name: '退出全屏' }).click();
+        } else {
+            await page.evaluate(() => document.exitFullscreen());
+        }
+        await page.getByRole('button', { name: '全屏', exact: true }).waitFor();
+        await page.waitForFunction(() => {
+            const preview = document.querySelector('.code-preview-panel').getBoundingClientRect();
+            const iframe = document.querySelector('.code-preview-frame-interactive').getBoundingClientRect();
+            return !document.fullscreenElement && preview.width <= 520 && iframe.height < window.innerHeight;
+        });
+        assert.equal(await counter.textContent(), '1');
+    }
+    await page.getByRole('button', { name: '全屏', exact: true }).click();
+    await page.getByRole('button', { name: '退出全屏' }).waitFor();
+    await page.getByRole('button', { name: '切回静态' }).click();
+    await page.waitForFunction(() => !document.fullscreenElement && document.querySelector('.code-preview-frame')?.getAttribute('sandbox') === '');
+}));
+
 test('离线沙箱将源码语法错误与已映射的库分开提示，保留源码和重新运行入口', { timeout: 60000 }, async () => fixture(async ({ page }) => {
     const source = `<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
 <script>document.body.appendChild(document.createTextNode('示例');</script>`;

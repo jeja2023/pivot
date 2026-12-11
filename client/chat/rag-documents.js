@@ -192,15 +192,14 @@ function renderRagTagCheckboxes(selectedTags = [], collectionId = '') {
     if (!tags.length) {
         return '<div class="knowledge-tag-picker-empty">暂无标签，请先新建标签</div>';
     }
-    return tags.map((item, index) => {
+    return tags.map(item => {
         const tag = normalizeRagTag(item.tag || item);
         if (!tag) return '';
-        const id = `knowledge-tag-check-${index}-${tag.replace(/[^\w-]+/g, '-')}`;
         const count = Number(item.doc_count || 0);
         const label = `${tag}${count > 0 ? ` (${count})` : ''}`;
         return `
-            <label class="knowledge-tag-check" for="${window.Pivot.legacy.escapeRagAttr(id)}" title="${window.Pivot.legacy.escapeRagAttr(label)}">
-                <input id="${window.Pivot.legacy.escapeRagAttr(id)}" type="checkbox" value="${window.Pivot.legacy.escapeRagAttr(tag)}" ${selected.has(tag) ? 'checked' : ''}>
+            <label class="knowledge-tag-check" title="${window.Pivot.legacy.escapeRagAttr(label)}">
+                <input type="checkbox" value="${window.Pivot.legacy.escapeRagAttr(tag)}" ${selected.has(tag) ? 'checked' : ''}>
                 <span>${window.Pivot.legacy.escapeRagHtml(label)}</span>
             </label>
         `;
@@ -764,11 +763,11 @@ function ensureKnowledgeUploadModal() {
         modal.dataset.knowledgeModal = '1';
         modal.setAttribute('aria-hidden', 'true');
         PivotSafeHtml.setHtml(modal, `
-            <div class="modal rag-detail-modal knowledge-upload-modal" role="dialog" aria-modal="true" aria-labelledby="knowledge-upload-title">
+            <div class="modal rag-detail-modal knowledge-upload-modal" role="dialog" aria-modal="true" aria-labelledby="knowledge-upload-title" aria-describedby="knowledge-upload-instructions">
                 <div class="rag-detail-header">
                     <div>
                         <h3 id="knowledge-upload-title">上传文档</h3>
-                        <p class="model-modal-desc">选择或拖拽文件到下方区域，确认无误后点击「开始上传」。上传后系统会自动索引文档内容。</p>
+                        <p id="knowledge-upload-instructions" class="modal-instructions">选择或拖拽文件到下方区域，确认无误后点击「开始上传」。上传后系统会自动索引文档内容。</p>
                     </div>
                     <button type="button" id="knowledge-upload-close-btn" class="btn-danger-outline" data-knowledge-modal-close aria-label="关闭上传文档弹窗">关闭</button>
                 </div>
@@ -841,33 +840,33 @@ function ensureKnowledgeDocMetaModal() {
         modal.dataset.knowledgeModal = '1';
         modal.setAttribute('aria-hidden', 'true');
         PivotSafeHtml.setHtml(modal, `
-            <div class="modal model-modal knowledge-doc-meta-modal" role="dialog" aria-modal="true" aria-labelledby="knowledge-doc-meta-title">
-                <div class="model-modal-header">
+            <div class="modal workspace-modal knowledge-doc-meta-modal" role="dialog" aria-modal="true" aria-labelledby="knowledge-doc-meta-title" aria-describedby="knowledge-doc-meta-name">
+                <header class="workspace-modal-header">
                     <h3 id="knowledge-doc-meta-title">整理文档</h3>
-                    <p id="knowledge-doc-meta-name" class="model-modal-desc"></p>
-                </div>
-                <div class="model-form">
+                </header>
+                <div class="workspace-modal-body">
+                    <p id="knowledge-doc-meta-name" class="modal-instructions"></p>
                     <input type="hidden" id="knowledge-doc-meta-id">
-                    <div class="form-item">
+                    <div class="modal-form-field">
                         <label for="knowledge-doc-meta-collection">专题库</label>
                         <select id="knowledge-doc-meta-collection" class="form-input" title="专题库">
                             <option value="">不归类</option>
                         </select>
                     </div>
-                    <div class="form-item">
-                        <span id="knowledge-doc-meta-tags-label" class="knowledge-upload-field-label">标签</span>
-                        <div id="knowledge-doc-meta-tags-list" class="knowledge-tag-picker" aria-labelledby="knowledge-doc-meta-tags-label"></div>
+                    <div class="modal-form-field">
+                        <span id="knowledge-doc-meta-tags-label" class="modal-form-label">标签</span>
+                        <div id="knowledge-doc-meta-tags-list" class="knowledge-tag-picker" role="group" aria-labelledby="knowledge-doc-meta-tags-label"></div>
                     </div>
                 </div>
-                <div class="model-modal-actions">
+                <footer class="workspace-toolbar knowledge-doc-meta-actions">
                     <button type="button" id="knowledge-doc-meta-cancel-btn" class="btn-secondary" data-knowledge-modal-close>取消</button>
                     <button type="button" id="knowledge-doc-meta-save-btn" class="btn-primary">保存</button>
-                </div>
+                </footer>
             </div>
         `);
         document.body.appendChild(modal);
         modal.addEventListener('click', (event) => {
-            if (event.target === modal || event.target.closest('#knowledge-doc-meta-close-btn') || event.target.closest('#knowledge-doc-meta-cancel-btn')) {
+            if (event.target === modal || event.target.closest('#knowledge-doc-meta-cancel-btn')) {
                 window.Pivot.legacy.closeKnowledgeDocMetaModal?.();
                 return;
             }

@@ -132,6 +132,17 @@ test('Desktop main process only permits microphone prompts from trusted renderer
     assert.equal(request('media', { securityOrigin: 'https://untrusted.example', mediaTypes: ['audio'] }), false);
     assert.equal(request('notifications', { securityOrigin: 'https://pivot.example' }), false);
     assert.equal(permissionCheckHandler(webContents, 'media', 'https://pivot.example'), false);
+    for (const [requestingUrl, isMainFrame, granted] of [
+        ['https://pivot.example', true, true],
+        ['https://pivot.example', false, false],
+        ['https://untrusted.example', true, false]
+    ]) {
+        const details = { requestingUrl, isMainFrame };
+        assert.equal(request('fullscreen', details), granted);
+        assert.equal(permissionCheckHandler(webContents, 'fullscreen', requestingUrl, details), granted);
+    }
+    assert.equal(request('fullscreen', { requestingUrl: 'https://pivot.example' }), false);
+    assert.equal(permissionCheckHandler(webContents, 'fullscreen', 'https://pivot.example'), false);
 });
 
 test('Desktop Server Config: 服务端健康探测与签名握手', async () => {

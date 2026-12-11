@@ -360,6 +360,10 @@ body.dark-mode .workspace-modal-close:hover,
     text-overflow: ellipsis;
     white-space: nowrap;
 }
+.rag-detail-header .modal-instructions {
+    margin-top: 4px;
+    overflow-wrap: anywhere;
+}
 .workspace-disclosure > summary {
     list-style: none;
     cursor: pointer;

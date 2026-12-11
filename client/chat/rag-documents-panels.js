@@ -12,16 +12,22 @@ const ensureRagDetailModal = () => {
     modal.dataset.knowledgeModal = '1';
     modal.setAttribute('aria-hidden', 'true');
     PivotSafeHtml.setHtml(modal, `
-        <div class="modal rag-detail-modal" role="dialog" aria-modal="true" aria-labelledby="rag-detail-title">
-            <div class="rag-detail-header">
-                <div>
-                    <h3 id="rag-detail-title">知识库文档详情</h3>
-                    <p id="rag-detail-subtitle" class="model-modal-desc"></p>
-                </div>
-                <button type="button" id="rag-detail-close-btn" class="btn-danger-outline" data-knowledge-modal-close aria-label="关闭文档详情">关闭</button>
+        <div class="modal workspace-modal knowledge-doc-detail" role="dialog" aria-modal="true" aria-labelledby="rag-detail-title">
+            <header class="workspace-modal-header">
+                <h3 id="rag-detail-title">知识库文档详情</h3>
+                <button type="button" id="rag-detail-close-btn" class="btn-secondary btn-danger-outline workspace-modal-close" data-knowledge-modal-close aria-label="关闭文档详情">关闭</button>
+            </header>
+            <div class="workspace-modal-body" role="region" aria-label="文档详情内容" tabindex="0">
+                <dl id="rag-detail-overview" class="knowledge-metrics-grid" aria-label="文档概况"></dl>
+                <dl id="rag-detail-meta" class="knowledge-doc-meta" aria-label="文档元数据"></dl>
+                <section aria-labelledby="rag-detail-chunks-title">
+                    <div class="workspace-section-head knowledge-doc-chunks-head">
+                        <h3 id="rag-detail-chunks-title">分块预览</h3>
+                        <p id="rag-detail-subtitle"></p>
+                    </div>
+                    <div id="rag-detail-chunks"></div>
+                </section>
             </div>
-            <div id="rag-detail-meta" class="rag-detail-meta"></div>
-            <div id="rag-detail-chunks" class="rag-detail-chunks"></div>
         </div>
     `);
     document.body.appendChild(modal);
@@ -116,49 +122,52 @@ const showRagDetailModal = (data) => {
     const modal = ensureRagDetailModal();
     const doc = data.doc || {};
     const chunks = Array.isArray(data.chunks) ? data.chunks : [];
-    const title = document.getElementById('rag-detail-title');
-    const subtitle = document.getElementById('rag-detail-subtitle');
-    const meta = document.getElementById('rag-detail-meta');
-    const chunkList = document.getElementById('rag-detail-chunks');
+    const total = Number(data.totalChunks ?? chunks.length);
+    const { escapeRagHtml: escape, formatRagDateToCN: formatDate } = window.Pivot.legacy;
+    const coverage = doc.extraction_coverage_json || {};
+    const enabled = Number(doc.is_enabled ?? 1) === 1;
+    const status = doc.status === 'lexical_ready' ? 'ready' : doc.status;
+    const statusClass = ['ready', 'processing', 'error'].includes(status) ? status : '';
+    const badge = (text, state) => `<span class="status-badge ${state}">${escape(text)}</span>`;
+    const field = (label, value, fullWidth = false) => `
+        <div${fullWidth ? ' class="knowledge-doc-meta-wide"' : ''}><dt>${label}</dt><dd>${value}</dd></div>`;
+    const pageList = pages => Array.isArray(pages) ? pages.slice(0, 100).join('、') : '';
+    const omittedPages = pageList(coverage.omittedPages);
+    const failedPages = pageList(coverage.failedPages);
+    const pageCount = coverage.processedPages != null && coverage.sourcePageCount != null
+        ? ` · ${coverage.processedPages} / ${coverage.sourcePageCount} 页` : '';
+    const coverageText = typeof coverage.complete === 'boolean'
+        ? `${coverage.complete ? '已完整处理' : '部分可用'}${pageCount}${coverage.truncated ? ' · 正文已截断' : ''}` : '暂无覆盖记录';
 
-    if (title) title.textContent = doc.name || '知识库文档详情';
-    if (subtitle) subtitle.textContent = `共 ${Number(data.totalChunks || 0)} 个分块，当前展示 ${chunks.length} 个`;
-    if (meta) {
-        const enabledText = Number(doc.is_enabled ?? 1) === 1 ? '已启用' : '已停用';
-        const items = [
-            { icon: window.Pivot.legacy.RAG_ICONS.status, label: '解析状态', value: getRagStatusLabel(doc.status), class: `status-${doc.status}` },
-            { icon: window.Pivot.legacy.RAG_ICONS.enable, label: '生效状态', value: enabledText, class: enabledText === '已启用' ? 'status-ready' : 'status-error' },
-            { icon: window.Pivot.legacy.RAG_ICONS.progress, label: '索引进度', value: `${Number(doc.progress || 0)}%` },
-            { icon: window.Pivot.legacy.RAG_ICONS.chunks, label: '分块总数', value: Number(data.totalChunks || 0) },
-            { icon: window.Pivot.legacy.RAG_ICONS.time, label: '创建时间', value: window.Pivot.legacy.formatRagDateToCN(doc.created_at) },
-            { icon: window.Pivot.legacy.RAG_ICONS.time, label: '更新时间', value: window.Pivot.legacy.formatRagDateToCN(doc.updated_at || doc.processed_at) }
-        ];
-        const coverage = typeof doc.extraction_coverage_json === 'object' && doc.extraction_coverage_json ? doc.extraction_coverage_json : {};
-        items.push({ icon: window.Pivot.legacy.RAG_ICONS.progress, label: '正文覆盖', value: typeof coverage.complete === 'boolean'
-            ? `${coverage.complete ? '已完整处理' : '部分可用'} · ${coverage.processedPages ?? '-'} / ${coverage.sourcePageCount ?? '-'} 页${coverage.truncated ? ' · 正文已截断' : ''}` : '暂无覆盖记录' });
-        items.push({ icon: window.Pivot.legacy.RAG_ICONS.status, label: '未处理 / 失败页', value: `${(coverage.omittedPages || []).slice(0, 100).join('、') || '无记录'} / ${(coverage.failedPages || []).slice(0, 100).join('、') || '无记录'}` });
-        items.push({ icon: window.Pivot.legacy.RAG_ICONS.chunks, label: '索引版本', value: doc.index_fingerprint || '暂无版本记录' });
-        PivotSafeHtml.setHtml(meta, items.map(item => `
-            <div class="rag-meta-card ${item.class || ''}">
-                <div class="rag-meta-label">${item.icon}<span>${window.Pivot.legacy.escapeRagHtml(item.label)}</span></div>
-                <div class="rag-meta-value" title="${window.Pivot.legacy.escapeRagAttr(item.value)}">${window.Pivot.legacy.escapeRagHtml(item.value)}</div>
-            </div>
-        `).join(''));
-    }
-    if (chunkList) {
-        PivotSafeHtml.setHtml(chunkList, chunks.length
-            ? chunks.map((chunk, index) => `
-                <article class="rag-detail-chunk">
-                    <header>
-                        <strong>#${index + 1}</strong>
-                        <span>${Number(chunk.length || String(chunk.content || '').length)} 字</span>
-                    </header>
-                    <p>${window.Pivot.legacy.escapeRagHtml(chunk.content || '')}</p>
-                </article>
-            `).join('')
-            : '<div class="rag-debug-empty">暂无可预览分块</div>');
-    }
+    modal.querySelector('#rag-detail-title').textContent = doc.name || '知识库文档详情';
+    modal.querySelector('#rag-detail-subtitle').textContent = total > chunks.length
+        ? `共 ${total} 个分块，当前展示 ${chunks.length} 个` : `共 ${total} 个分块`;
+    PivotSafeHtml.setHtml(modal.querySelector('#rag-detail-overview'), [
+        field('解析状态', badge(getRagStatusLabel(doc.status), statusClass)),
+        field('生效状态', badge(enabled ? '已启用' : '已停用', enabled ? 'ready' : 'error')),
+        field('索引进度', `${Number(doc.progress || 0)}%`),
+        field('正文覆盖', escape(coverageText))
+    ].join(''));
+    PivotSafeHtml.setHtml(modal.querySelector('#rag-detail-meta'), [
+        field('创建时间', escape(formatDate(doc.created_at))),
+        field('更新时间', escape(formatDate(doc.updated_at || doc.processed_at))),
+        omittedPages ? field('未处理页', escape(omittedPages), true) : '',
+        failedPages ? field('失败页', escape(failedPages), true) : '',
+        field('索引版本', escape(doc.index_fingerprint || '暂无版本记录'), true)
+    ].join(''));
+    PivotSafeHtml.setHtml(modal.querySelector('#rag-detail-chunks'), chunks.length
+        ? chunks.map((chunk, index) => `
+            <article class="knowledge-doc-chunk">
+                <header>
+                    <strong>分块 ${index + 1}</strong>
+                    <span>${Number(chunk.length || String(chunk.content || '').length)} 字</span>
+                </header>
+                <p>${escape(chunk.content || '')}</p>
+            </article>
+        `).join('')
+        : '<div class="rag-debug-empty">暂无可预览分块</div>');
     window.Pivot.legacy.setKnowledgeModalVisibility?.(modal, true, { focusSelector: '#rag-detail-close-btn' });
+    modal.querySelector('.workspace-modal-body').scrollTop = 0;
 };
 
 window.Pivot.legacy.showKnowledgeDocAudit = async () => {

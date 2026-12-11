@@ -230,7 +230,7 @@
             const pagination = document.getElementById('knowledge-document-pagination');
             if (pagination) PivotSafeHtml.setHtml(pagination, cursors.length > 1 || state.next ? `
                 <button type="button" class="btn-secondary" data-knowledge-document-page="previous" ${cursors.length === 1 ? 'disabled' : ''}>上一页</button>
-                <span aria-live="polite">第 ${cursors.length} 页</span>
+                <span aria-current="page" aria-live="polite">第 ${cursors.length} 页</span>
                 <button type="button" class="btn-secondary" data-knowledge-document-page="next" ${state.next ? '' : 'disabled'}>下一页</button>` : '');
         } catch (error) {
             if (!controller.signal.aborted && documentRequest === controller) throw error;
@@ -347,7 +347,7 @@
             if (scope) {
                 const collection = document.getElementById('rag-collection-filter')?.selectedOptions?.[0]?.textContent || '全部专题库';
                 const tag = document.getElementById('rag-tag-filter')?.selectedOptions?.[0]?.textContent || '全部标签';
-                scope.textContent = `资料范围 · ${collection} · ${tag}`;
+                scope.textContent = `${collection} · ${tag}`;
             }
             const modelId = await window.Pivot.legacy.PivotAppModels?.refresh?.('knowledge', 'knowledge-product-model');
             const askButton = document.getElementById('knowledge-product-ask');
