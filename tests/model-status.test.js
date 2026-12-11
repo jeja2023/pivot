@@ -115,6 +115,17 @@ test('模型支持关闭与开启：停用模型不删除配置、自动清除�
         const userTestDisabledGlobal = await testModel(user, globalModel.id);
         assert.equal(userTestDisabledGlobal.statusCode, 403, '普通用户测试已关闭的全局模型必须返回 403');
 
+        // 7d. 管理员测试已关闭的全局模型、个人测试自己已关闭的私有模型，均应拦截返回 400
+        const adminTestDisabledGlobal = await testModel(admin, globalModel.id);
+        assert.equal(adminTestDisabledGlobal.statusCode, 400, '管理员测试未开启的全局模型必须返回 400');
+        assert.equal(adminTestDisabledGlobal.body.success, false);
+        assert.match(adminTestDisabledGlobal.body.error, /尚未开启/);
+
+        const userTestDisabledPersonal = await testModel(user, personalModel.id);
+        assert.equal(userTestDisabledPersonal.statusCode, 400, '用户测试自己未开启的个人模型必须返回 400');
+        assert.equal(userTestDisabledPersonal.body.success, false);
+        assert.match(userTestDisabledPersonal.body.error, /尚未开启/);
+
         // 8. 传递 status=active 时过滤掉已关闭模型
         const activeOnlyList = await getModels(admin, { status: 'active', limit: '100' });
         assert.equal(activeOnlyList.body.data.some(item => Number(item.id) === Number(globalModel.id)), false);
@@ -141,4 +152,127 @@ test('模型支持关闭与开启：停用模型不删除配置、自动清除�
         const { closePgPool } = require('../server/db/pg-connection');
         await closePgPool();
     }
+});
+
+test('模型配置前端隐藏未开启模型的测试按钮并阻止测试请求', async () => {
+    const fs = require('node:fs');
+    const path = require('node:path');
+    const vm = require('node:vm');
+    const code = fs.readFileSync(path.join(__dirname, '..', 'client/chat/models.js'), 'utf8');
+
+    const makeEl = (id = '') => {
+        const classSet = new Set();
+        const listeners = new Map();
+        const el = {
+            id,
+            value: '',
+            checked: false,
+            disabled: false,
+            hidden: false,
+            innerText: '',
+            textContent: '',
+            innerHTML: '',
+            dataset: {},
+            classList: {
+                add: (...names) => names.forEach(n => classSet.add(n)),
+                remove: (...names) => names.forEach(n => classSet.delete(n)),
+                toggle: (name, force) => {
+                    const next = force === undefined ? !classSet.has(name) : Boolean(force);
+                    if (next) classSet.add(name); else classSet.delete(name);
+                    return next;
+                },
+                contains: name => classSet.has(name)
+            },
+            addEventListener: (type, fn) => listeners.set(type, [...(listeners.get(type) || []), fn]),
+            dispatch: type => (listeners.get(type) || []).forEach(fn => fn({ currentTarget: el, target: el })),
+            closest: () => null
+        };
+        return el;
+    };
+
+    const elementIds = [
+        'model-list-body', 'retrieval-model-services-body', 'm-id', 'm-scope', 'm-name', 'm-url', 'm-model', 'm-key',
+        'm-daily-limit', 'm-units', 'm-temp', 'm-max-tokens', 'm-max-input-tokens', 'm-context-window-tokens',
+        'm-max-concurrent', 'm-monitor-url', 'm-tool-call-mode', 'm-tool-call-probe-status', 'm-supports-vision',
+        'modal-model-video', 'modal-model-video-status', 'm-supports-reasoning', 'm-chat-thinking-enabled',
+        'm-thinking-control-mode', 'm-thinking-effort', 'm-input-price', 'm-output-price', 'm-price-currency',
+        'm-status-enabled', 'modal-model-test', 'model-modal-title', 'model-modal-container'
+    ];
+    const elements = new Map(elementIds.map(id => [id, makeEl(id)]));
+    const toasts = [];
+    const testRequests = [];
+    const modelsData = [
+        { id: 101, user_id: null, name: '已启用全局模型', url: 'https://a.example/v1', model_name: 'a', status: 'active' },
+        { id: 102, user_id: null, name: '已停用全局模型', url: 'https://b.example/v1', model_name: 'b', status: 'disabled' },
+        { id: 103, user_id: 1, name: '已停用个人模型', url: 'https://c.example/v1', model_name: 'c', status: 'disabled' }
+    ];
+
+    const sandbox = {
+        API_BASE: '/api',
+        pageState: { models: 1, limit: 20 },
+        currentUser: { id: 1, role: 'admin', username: 'admin', unit: '研发部' },
+        isAdminUser: () => true,
+        isSuperAdminUser: () => true,
+        authHeaders: extra => ({ ...(extra || {}) }),
+        escapeHtml: v => String(v ?? ''),
+        encodeActionArg: v => encodeURIComponent(JSON.stringify(v)),
+        formatTokenAmount: v => String(v || 0),
+        formatTokenInputValue: v => String(v || ''),
+        formatDateToCN: v => String(v || ''),
+        refreshModelSelector: () => {},
+        renderPagination: () => {},
+        handleUnauthorized: () => {},
+        showToast: (msg, type) => toasts.push({ msg, type }),
+        PivotSafeHtml: { setHtml: (el, html) => { if (el) el.innerHTML = String(html || ''); } },
+        document: {
+            getElementById: id => elements.get(id) || null,
+            querySelector: () => null,
+            createElement: () => makeEl()
+        },
+        window: { Pivot: { legacy: {}, exposeModule: () => {}, getModule: () => ({}) } },
+        apiFetch: async url => {
+            if (url === '/api/models/test') {
+                testRequests.push(url);
+                return { ok: true, json: async () => ({ success: true }) };
+            }
+            if (url.startsWith('/api/models?')) {
+                return { status: 200, ok: true, json: async () => ({ data: modelsData, total: modelsData.length }) };
+            }
+            return { status: 200, ok: true, json: async () => ({}) };
+        }
+    };
+
+    vm.runInNewContext(code, sandbox);
+    await sandbox.window.Pivot.legacy.loadModels(1);
+    const listHtml = elements.get('model-list-body').innerHTML;
+    const rowHtml = id => {
+        const start = listHtml.indexOf(`id="model-row-${id}"`);
+        const end = listHtml.indexOf('</tr>', start);
+        return listHtml.slice(start, end);
+    };
+
+    assert.match(rowHtml(101), /data-model-action="test"/, '已启用模型应显示测试按钮');
+    assert.doesNotMatch(rowHtml(102), /data-model-action="test"/, '未开启的全局模型不应显示测试按钮');
+    assert.doesNotMatch(rowHtml(103), /data-model-action="test"/, '未开启的个人模型不应显示测试按钮');
+
+    await sandbox.window.Pivot.legacy.testExistingModel(modelsData[1]);
+    await sandbox.window.Pivot.legacy.testExistingModel(modelsData[2]);
+    assert.equal(testRequests.length, 0, '对未开启模型调用测试函数不应发出网络请求');
+    assert.ok(toasts.some(t => /尚未开启/.test(t.msg)));
+
+    // 编辑未开启模型时弹窗内不显示测试连接按钮，且无法触发测试
+    sandbox.window.Pivot.legacy.prepareEditModel(modelsData[1]);
+    assert.equal(elements.get('modal-model-test').hidden, true);
+    assert.equal(elements.get('modal-model-test').classList.contains('hidden'), true);
+    await sandbox.window.Pivot.legacy.testModelConfig();
+    assert.equal(testRequests.length, 0);
+
+    // 编辑已启用模型时显示测试连接按钮，若手动关掉启用开关则立即隐藏测试按钮
+    sandbox.window.Pivot.legacy.prepareEditModel(modelsData[0]);
+    assert.equal(elements.get('modal-model-test').hidden, false);
+    elements.get('m-status-enabled').checked = false;
+    elements.get('m-status-enabled').dispatch('change');
+    assert.equal(elements.get('modal-model-test').hidden, true);
+    await sandbox.window.Pivot.legacy.testModelConfig();
+    assert.equal(testRequests.length, 0);
 });

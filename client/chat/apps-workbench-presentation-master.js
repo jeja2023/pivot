@@ -430,14 +430,14 @@
         }
     }
 
-    async function openDraft(id, trigger, view = 'editor') {
+    async function openDraft(id, trigger, view = 'editor', options = {}) {
         if (preparation) return;
         const sequence = ++epoch, actor = actorId(), target = presentationId();
         try {
             await loadReviewScripts();
             if (sequence !== epoch || actor !== actorId() || target !== presentationId()) return;
             closeProcessModal({ restoreFocus: false, resetEpoch: false });
-            const fromLibrary = isLibraryTrigger(trigger);
+            const fromLibrary = isLibraryTrigger(trigger) || options?.preferEditor === true;
             if (fromLibrary && view === 'editor' && await window.Pivot.moduleApi('apps.presentations.documentPreview').openEditor(id, {
                 requestJson: helpers.requestJson, trigger, isCurrent: () => sequence === epoch && actor === actorId() && target === presentationId(),
                 history: btn => openDraft(id, btn || trigger, 'history'), preview: btn => openDraft(id, btn || trigger, 'preview')

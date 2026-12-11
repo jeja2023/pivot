@@ -2436,7 +2436,7 @@
 }
 
 .presentation-master-outline-retry-btn {
-    align-self: flex-start;
+    align-self: flex-end;
     margin-top: 4px;
     height: 28px;
     padding: 0 10px;

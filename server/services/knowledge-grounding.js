@@ -36,9 +36,26 @@ function isKnowledgeFactualClaim(value) {
     return text.replace(/[^\p{L}\p{N}\u3400-\u9fff]/gu, '').length >= 6;
 }
 
+function splitSentencesPreservingCitations(text) {
+    // 识别中英文句末标点及其紧随的成组引用标记 [引用 ...] / [N | citation:...]，
+    // 避免把紧跟在句末标点后的引用拆到下一句，同时确保无空格连续中文多句正确拆分。
+    const sentences = [];
+    const sentenceEndRe = /(?:[。！？；][^\S\n]*|[!?;][^\S\n]+)(?:\s*\[(?:引用\s*\d{1,3}(?:\s*\|[^\]\n]*)?|\d{1,3}\s*\|\s*citation:[^\]\n]*)\])*(?![”’」』）)\]])|\n+/gu;
+    let start = 0;
+    for (const match of text.matchAll(sentenceEndRe)) {
+        const end = match.index + match[0].length;
+        const segment = text.slice(start, end).trim();
+        if (segment) sentences.push(segment);
+        start = end;
+    }
+    const tail = text.slice(start).trim();
+    if (tail) sentences.push(tail);
+    return sentences;
+}
+
 function extractKnowledgeClaims(answer, { includeUncited = false } = {}) {
     const text = String(answer || '').replace(/\r/g, ' ').trim();
-    const parts = text.split(/(?<=[。！？!?；;])\s+|\n+/u).map(item => item.trim()).filter(Boolean);
+    const parts = splitSentencesPreservingCitations(text);
     return parts.map(part => ({
         text: part,
         citations: extractKnowledgeCitations(part).indexes
@@ -216,8 +233,9 @@ async function verifyKnowledgeAnswerWithRepair({ answer = '', ragContext = '', q
 
 function extractKnowledgeCitations(answer) {
     const text = String(answer || '');
-    const indexes = [...text.matchAll(/(?:\[引用\s*|\[)\s*(\d{1,3})\s*(?:\]|\|)/g)]
-        .map(match => Number.parseInt(match[1], 10))
+    // 仅识别明确引用语法（[引用 N...] 或 [N | citation:...]），避免将代码下标 arr[0] 或条款 [15] 误判为越界引用。
+    const indexes = [...text.matchAll(/\[(?:引用\s*(\d{1,3})(?:\s*\|[^\]\n]*)?|(\d{1,3})\s*\|\s*citation:[^\]\n]*)\]/gi)]
+        .map(match => Number.parseInt(match[1] || match[2], 10))
         .filter(value => Number.isSafeInteger(value) && value > 0);
     const keys = [...text.matchAll(/citation:\s*([a-z0-9:_\-.]+)/gi)].map(match => String(match[1] || '').trim()).filter(Boolean);
     return { indexes: [...new Set(indexes)], keys: [...new Set(keys)] };

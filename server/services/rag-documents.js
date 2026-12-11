@@ -1,5 +1,4 @@
 const fs = require('fs');
-const path = require('path');
 const crypto = require('crypto');
 const { extractDocumentTextWithOcrFallback } = require('./document-processing/text-extraction');
 const { getKnowledgeLimits } = require('./resource-limits');
@@ -11,11 +10,10 @@ const { clearRagCacheForUser } = require('./rag-cache');
 const { indexDocumentChunks } = require('./rag-index');
 const { getRagConfigAsync, getSystemEmbeddingConfig, getEmbeddingProfile } = require('./rag-config');
 const { getGraphSummary, refreshGraphEntityEvidenceForDocument } = require('./knowledge-graph');
-const { createKnowledgeIndexStage, discardKnowledgeIndexStage, swapKnowledgeIndexStage } = require('./rag-index-staging');
+const { createKnowledgeIndexStage, discardKnowledgeIndexStage, swapKnowledgeIndexStage, recoverAbandonedKnowledgeStages } = require('./rag-index-staging');
 const { getBackgroundRuntimeConfig } = require('./runtime-settings');
-const { clearDirSizeCache } = require('./dir-size-cache');
 const knowledgeRepository = require('../repositories/knowledge');
-const { markKnowledgeDocumentError, markKnowledgeDocumentRebuildError } = require('../repositories/knowledge-index-status');
+const { markKnowledgeDocumentError, markKnowledgeDocumentRebuildError, markSupersededSourceIndex } = require('../repositories/knowledge-index-status');
 const knowledgeOcrPages = require('../repositories/knowledge-ocr-pages');
 const { buildPdfPageSpans } = require('./knowledge-page-locator');
 const { listDuplicateKnowledgeDocuments, buildKnowledgeQualitySignals } = require('./rag-document-quality');
@@ -23,11 +21,7 @@ const {
     buildDocumentAccessFilter,
     normalizeKnowledgeUser
 } = require('./knowledge-access');
-const {
-    normalizeShareSettings
-} = require('./unit-visibility');
 const { isSuperAdmin } = require('../permissions');
-const { filterExistingShareUserIds, listShareTargets } = require('./share-targets');
 const { invalidateCollection: invalidateKnowledgeCatalogCollection } = require('./knowledge-catalog-index');
 const { getRagFeedbackSummary, recordRagFeedback } = require('./rag-feedback');
 const {
@@ -40,23 +34,12 @@ const {
     createKnowledgeIngestionWorker
 } = require('./knowledge-ingestion-jobs');
 const {
-    createAllKnowledgeDocumentsReindexScheduler,
     createKnowledgeEmbeddingRecoveryRunner: createEmbeddingRecoveryRunner,
     createEmbeddingProfileMismatchScheduler,
     createLexicalReadyScheduler
 } = require('./knowledge-embedding-recovery');
-const projectRoot = path.resolve(__dirname, '../..');
-const uploadRoot = process.env.PIVOT_UPLOAD_DIR || process.env.UPLOAD_DIR
-    ? path.resolve(process.env.PIVOT_UPLOAD_DIR || process.env.UPLOAD_DIR)
-    : path.join(projectRoot, 'uploads');
-const knowledgeSourceRoot = path.join(uploadRoot, 'knowledge_docs');
-const allowedExtensions = new Set([
-    '.txt', '.md', '.pdf',
-    '.doc', '.docx',
-    '.xls', '.xlsx',
-    '.csv', '.json',
-    '.html', '.htm'
-]);
+const { getKnowledgeSourcePath, hashFileSha256, persistUploadedKnowledgeFile,
+    discardUncommittedSourceUpload } = require('./knowledge-upload-storage');
 const knowledgeIngestionQueue = createKnowledgeIngestionQueue();
 let knowledgeIngestionWorker = null;
 let knowledgeIngestionShuttingDown = false;
@@ -65,15 +48,6 @@ function invalidateKnowledgeCatalog(collectionId) {
 }
 function getMaxConcurrentIndexes() {
     return getBackgroundRuntimeConfig().ragIndexMaxConcurrent;
-}
-async function ensureKnowledgeSourceRoot() {
-    await fs.promises.mkdir(knowledgeSourceRoot, { recursive: true });
-}
-async function hashFileSha256(filePath) {
-    const hash = crypto.createHash('sha256');
-    const stream = fs.createReadStream(filePath);
-    for await (const chunk of stream) hash.update(chunk);
-    return hash.digest('hex');
 }
 function normalizeKnowledgeDocId(value) {
     const id = Number.parseInt(value, 10);
@@ -85,19 +59,7 @@ function normalizeKnowledgeCollectionName(value) {
 function normalizeKnowledgeCollectionDescription(value) {
     return String(value || '').trim().replace(/\s+/g, ' ').slice(0, 300);
 }
-function normalizeKnowledgeTag(value) {
-    return String(value || '')
-        .trim()
-        .replace(/^#+/, '')
-        .replace(/\s+/g, ' ')
-        .slice(0, 40);
-}
-function parseKnowledgeTags(value) {
-    const values = Array.isArray(value)
-        ? value
-        : String(value || '').split(/[,，;；\s\n]+/);
-    return [...new Set(values.map(normalizeKnowledgeTag).filter(Boolean))].slice(0, 20);
-}
+const { parseKnowledgeTags, readKnowledgeTagScope } = require('./knowledge-tags');
 async function upsertKnowledgeTags(userId, tags, now = getBeijingTimestamp()) {
     const safeTags = parseKnowledgeTags(tags);
     if (!safeTags.length) return [];
@@ -111,11 +73,16 @@ async function getKnowledgeCollectionForUser(collectionId, user) {
     if (!normalizedId) return null;
     return await knowledgeRepository.getCollectionForUser(normalizedId, user);
 }
-async function resolveKnowledgeCollectionId({ userId, user = null, collectionId = null } = {}) {
+async function resolveKnowledgeCollectionId({ userId, user = null, collectionId = null, strict = false } = {}) {
     const normalizedId = normalizeKnowledgeCollectionId(collectionId);
     if (normalizedId) {
         const collection = await getKnowledgeCollectionForUser(normalizedId, user || userId);
-        return collection ? collection.id : null;
+        if (collection) return collection.id;
+        if (strict) throw Object.assign(new Error('指定专题库不存在或无权访问'), { status: 404 });
+        return null;
+    }
+    if (strict && collectionId !== null && collectionId !== undefined && String(collectionId).trim() !== '') {
+        throw Object.assign(new Error('专题库标识无效'), { status: 400 });
     }
     return null;
 }
@@ -149,7 +116,6 @@ async function createKnowledgeCollection({ userId, name, description = '' }) {
     return collection;
 }
 async function getKnowledgeCollectionShareOptions({ collectionId, user }) {
-    // 共享范围会改变其他用户可见的知识资产，只允许系统 admin 管理。
     if (!isSuperAdmin(user)) return null;
     const collection = await getKnowledgeCollectionForUser(collectionId, user);
     if (!collection) return null;
@@ -162,24 +128,26 @@ async function getKnowledgeCollectionShareOptions({ collectionId, user }) {
             allowed_units: collection.allowed_units || '',
             allowed_user_ids: collection.allowed_user_ids || ''
         },
-        ...(await listShareTargets(user, { excludeUserId: collection.user_id }))
+        users: [], units: [], sharingEnabled: false
     };
 }
 async function updateKnowledgeCollectionSharing({ collectionId, user, body = {} }) {
     const normalizedId = normalizeKnowledgeCollectionId(collectionId);
     if (!normalizedId || !isSuperAdmin(user)) return null;
-    const current = await queryOne(`
-        SELECT * FROM knowledge_collections
-        WHERE id = ? AND deleted_at IS NULL
-    `, [normalizedId]);
+    const current = await getKnowledgeCollectionForUser(normalizedId, user);
     if (!current) return null;
-    const settings = normalizeShareSettings(body, user, current);
-    settings.allowedUserIds = await filterExistingShareUserIds(settings.allowedUserIds, { excludeUserId: current.user_id });
-    await execute(`
+    const requestedScope = String(body?.scope || 'personal').trim().toLowerCase();
+    if (requestedScope !== 'personal') {
+        const error = new Error('当前版本知识库采用严格所有者隔离，暂不支持跨用户共享专题库。');
+        error.status = 400;
+        throw error;
+    }
+    const updated = await execute(`
         UPDATE knowledge_collections
-        SET scope = ?, allowed_units = ?, allowed_user_ids = ?, updated_at = ?
+        SET scope = 'personal', allowed_units = '', allowed_user_ids = '', updated_at = ?
         WHERE id = ? AND deleted_at IS NULL
-    `, [settings.scope, settings.allowedUnits, settings.allowedUserIds, getBeijingTimestamp(), normalizedId]);
+    `, [getBeijingTimestamp(), normalizedId]);
+    if (!updated) return null;
     clearRagCacheForUser(current.user_id);
     invalidateKnowledgeCatalog(normalizedId);
     return await getKnowledgeCollectionForUser(normalizedId, user);
@@ -233,7 +201,7 @@ async function getKnowledgeDocumentTags({ docId, userId }) {
 function buildKnowledgeDocumentScopeFilter(scope = {}, docAlias = 'knowledge_docs') {
     const raw = scope && typeof scope === 'object' ? scope : {};
     const collectionId = normalizeKnowledgeCollectionId(raw.collectionId);
-    const tagNames = parseKnowledgeTags(raw.tagNames ?? raw.tagName ?? raw.tag);
+    const tagNames = readKnowledgeTagScope(raw);
     const clauses = [];
     const params = [];
     if (collectionId) {
@@ -268,7 +236,7 @@ async function listKnowledgeTags(user, { collectionId = null } = {}) {
             FROM knowledge_doc_tags t
             JOIN knowledge_docs d ON d.id = t.doc_id AND d.user_id = t.user_id
             LEFT JOIN knowledge_collections c ON c.id = d.collection_id AND c.deleted_at IS NULL
-            WHERE d.deleted_at IS NULL AND ${access.sql}
+            WHERE d.deleted_at IS NULL AND d.index_stage_of IS NULL AND d.status <> 'source_staging' AND ${access.sql}
               AND d.collection_id = ?
             GROUP BY t.tag
             ORDER BY doc_count DESC, ${orderNocase('t.tag')} ASC
@@ -290,14 +258,14 @@ async function listKnowledgeTags(user, { collectionId = null } = {}) {
             FROM knowledge_doc_tags t
             JOIN knowledge_docs d ON d.id = t.doc_id AND d.user_id = t.user_id
             LEFT JOIN knowledge_collections c ON c.id = d.collection_id AND c.deleted_at IS NULL
-            WHERE d.deleted_at IS NULL AND ${access.sql}
+            WHERE d.deleted_at IS NULL AND d.index_stage_of IS NULL AND d.status <> 'source_staging' AND ${access.sql}
         ),
         tag_counts AS (
             SELECT t.tag, COUNT(DISTINCT t.doc_id) AS doc_count
             FROM knowledge_doc_tags t
             JOIN knowledge_docs d ON d.id = t.doc_id AND d.user_id = t.user_id
             LEFT JOIN knowledge_collections c ON c.id = d.collection_id AND c.deleted_at IS NULL
-            WHERE d.deleted_at IS NULL AND ${access.sql}
+            WHERE d.deleted_at IS NULL AND d.index_stage_of IS NULL AND d.status <> 'source_staging' AND ${access.sql}
             GROUP BY t.tag
         )
         SELECT tag_names.tag, COALESCE(tag_counts.doc_count, 0) AS doc_count
@@ -309,50 +277,6 @@ async function listKnowledgeTags(user, { collectionId = null } = {}) {
         tag: row.tag,
         doc_count: Number(row.doc_count || 0)
     }));
-}
-
-function getSafeKnowledgeExtension(filename) {
-    const ext = path.extname(String(filename || '')).toLowerCase();
-    return allowedExtensions.has(ext) ? ext : '.txt';
-}
-
-function getKnowledgeSourcePath(relativePath) {
-    if (!relativePath) return null;
-    const normalized = String(relativePath).replace(/\\/g, '/');
-    if (normalized.includes('%')) return null;
-    if (!normalized.startsWith('uploads/knowledge_docs/') || normalized.includes('\0')) return null;
-    const target = path.resolve(uploadRoot, normalized.slice('uploads/'.length));
-    if (target !== knowledgeSourceRoot && !target.startsWith(knowledgeSourceRoot + path.sep)) return null;
-    return target;
-}
-
-function toProjectRelativePath(filePath) {
-    const uploadRelative = path.relative(uploadRoot, filePath).replace(/\\/g, '/');
-    return uploadRelative ? `uploads/${uploadRelative}` : 'uploads';
-}
-
-async function persistUploadedKnowledgeFile(file, userId, docId) {
-    await ensureKnowledgeSourceRoot();
-    const safeUserId = String(normalizeKnowledgeDocId(userId) || 'unknown');
-    const ext = getSafeKnowledgeExtension(file.originalname);
-    const targetDir = path.join(knowledgeSourceRoot, safeUserId);
-    const targetPath = path.join(targetDir, `${docId}${ext}`);
-    await fs.promises.mkdir(targetDir, { recursive: true });
-    await fs.promises.rename(file.path, targetPath);
-    const stat = await fs.promises.stat(targetPath);
-    let sourceHash = '';
-    try {
-        sourceHash = await hashFileSha256(targetPath);
-    } catch (error) {
-        // 指纹只用于质量治理，不能让文件已经安全落地后因元数据计算失败而丢失任务。
-        logger.warn({ err: error.message, docId }, '知识库文档指纹计算失败');
-    }
-    clearDirSizeCache();
-    return {
-        sourcePath: toProjectRelativePath(targetPath),
-        sourceSize: stat.size,
-        sourceHash
-    };
 }
 
 async function readKnowledgeDocumentFromPath(filePath, originalName = '', { onCoverage = null, cachedOcrPages = null, onOcrPage = null, maxIndexChars = null, refreshOcrPages = null } = {}) {
@@ -370,33 +294,36 @@ async function readKnowledgeDocumentFromPath(filePath, originalName = '', { onCo
     return text.slice(0, maxChars);
 }
 
-async function createKnowledgeDocumentFromUpload({ userId, file, collectionId = null, tags = [] }) {
+async function createKnowledgeDocumentFromUpload({ userId, file, collectionId = null, tags = [], prepareSourceImport = null }) {
     const now = getBeijingTimestamp();
-    const resolvedCollectionId = await resolveKnowledgeCollectionId({ userId, collectionId });
+    const resolvedCollectionId = await resolveKnowledgeCollectionId({ userId, collectionId, strict: !prepareSourceImport });
     const row = await queryOne(`
         INSERT INTO knowledge_docs (
             user_id, collection_id, name, status, chunk_count, indexed_chunks, progress, error_message, created_at, updated_at
         )
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         RETURNING id
-    `, [userId, resolvedCollectionId, file.originalname, 'processing', 0, 0, 0, '', now, now]);
+    `, [userId, resolvedCollectionId, file.originalname, prepareSourceImport ? 'source_staging' : 'processing', 0, 0, 0, '', now, now]);
     const docId = row?.id;
     const safeTags = parseKnowledgeTags(tags);
     const assignedTags = safeTags.length ? await setKnowledgeDocumentTags({ docId, userId, tags: safeTags }) : [];
-
+    let savedFile = null;
     try {
-        const savedFile = await persistUploadedKnowledgeFile(file, userId, docId);
-        await execute(`
-            UPDATE knowledge_docs
-            SET source_path = ?, source_size = ?, source_hash = ?, updated_at = ?
-            WHERE id = ? AND user_id = ?
-        `, [savedFile.sourcePath, savedFile.sourceSize, savedFile.sourceHash || '', getBeijingTimestamp(), docId, userId]);
-        await getOrCreateProductDocumentForLegacy({ legacyDocId: docId, userId });
+        savedFile = await persistUploadedKnowledgeFile(file, userId, docId);
+        const product = await transaction(async trx => {
+            await trx.execute(`UPDATE knowledge_docs SET source_path = ?, source_size = ?, source_hash = ?, updated_at = ?
+                WHERE id = ? AND user_id = ?`, [savedFile.sourcePath, savedFile.sourceSize, savedFile.sourceHash || '', getBeijingTimestamp(), docId, userId]);
+            return prepareSourceImport ? prepareSourceImport(trx, { docId, collectionId: resolvedCollectionId, ...savedFile }) : null;
+        });
+        if (!prepareSourceImport) await getOrCreateProductDocumentForLegacy({ legacyDocId: docId, userId });
         clearRagCacheForUser(userId);
         invalidateKnowledgeCatalog(resolvedCollectionId);
-        return { docId, collectionId: resolvedCollectionId, tags: assignedTags, ...savedFile };
+        return { docId, collectionId: resolvedCollectionId, tags: assignedTags, ...savedFile, ...(product ? { product } : {}) };
     } catch (e) {
-        await markKnowledgeDocumentError({ docId, userId, error: e });
+        if (savedFile?.sourcePath) await discardUncommittedSourceUpload(userId, docId, file.originalname);
+        if (prepareSourceImport) {
+            await queryOne("UPDATE knowledge_docs SET deleted_at = NOW() WHERE id = ? AND user_id = ? AND status = 'source_staging' RETURNING id", [docId, userId]);
+        } else await markKnowledgeDocumentError({ docId, userId, error: e });
         throw e;
     }
 }
@@ -460,15 +387,10 @@ async function markKnowledgeDocumentReady({ docId, userId, chunkCount }) {
 async function processKnowledgeDocument({ docId, userId, user = null, force = false, resumeCoverage = false, refreshOcrLocations = false, lease = null }) {
     const normalizedDocId = normalizeKnowledgeDocId(docId);
     const doc = normalizedDocId ? await getKnowledgeDocumentForUser(normalizedDocId, userId) : null;
-    if (!doc) {
-        const error = new Error('未找到指定的知识库文档');
-        error.statusCode = 404;
-        throw error;
-    }
-
+    if (!doc) throw Object.assign(new Error('未找到指定的知识库文档'), { statusCode: 404, retryable: false });
     const sourcePath = getKnowledgeSourcePath(doc.source_path);
     if (!sourcePath || !await fs.promises.access(sourcePath, fs.constants.R_OK).then(() => true).catch(() => false)) {
-        const error = new Error('原始文件不存在，无法重新索引，请重新上传文档');
+        const error = Object.assign(new Error('原始文件不存在，无法重新索引，请重新上传文档'), { retryable: false });
         await markKnowledgeDocumentError({ docId: normalizedDocId, userId, error, lease });
         throw error;
     }
@@ -501,7 +423,7 @@ async function processKnowledgeDocument({ docId, userId, user = null, force = fa
     const stage = await createKnowledgeIndexStage({ doc, userId });
     const stageId = Number(stage?.id || 0);
     if (!stageId) throw new Error('无法创建知识库索引暂存记录');
-    const keepOldIndex = doc.status === 'ready' && Number(doc.chunk_count || 0) > 0;
+    const keepOldIndex = ['ready', 'lexical_ready'].includes(doc.status) && Number(doc.chunk_count || 0) > 0;
     let indexPhase = 'extract';
     try {
         let extractionCoverage = null;
@@ -516,7 +438,7 @@ async function processKnowledgeDocument({ docId, userId, user = null, force = fa
             onOcrPage: (pageNo, content, location) => knowledgeOcrPages.savePage(normalizedDocId, userId, sourceHash, pageNo, content, location),
             onCoverage: result => { extractionCoverage = result; }
         });
-        if (!text.trim()) throw new Error('文档没有可索引的正文，请检查解析或 OCR 服务。');
+        if (!text.trim()) throw Object.assign(new Error('文档没有可索引的正文，请检查解析或 OCR 服务。'), { retryable: false });
         indexPhase = 'chunk_index';
         const chunkCount = await indexDocumentChunks(stageId, text, {
             userId,
@@ -540,20 +462,22 @@ async function processKnowledgeDocument({ docId, userId, user = null, force = fa
         const coverageWarning = extractionCoverage?.complete === false
             ? `正文未完整索引：已处理 ${extractionCoverage.processedPages ?? '-'} / ${extractionCoverage.sourcePageCount ?? '-'} 页，未处理页 ${extractionCoverage.omittedPages.join(',') || '无'}，失败页 ${extractionCoverage.failedPages.join(',') || '无'}${extractionCoverage.truncated ? '，正文超过字符上限' : ''}` : '';
         indexPhase = 'stage_swap';
-        await swapKnowledgeIndexStage({ docId: normalizedDocId, stageId, userId, chunkCount, sourceHash, indexStatus, coverageWarning, extractionCoverage, indexFingerprint, lease });
+        let projection;
+        await swapKnowledgeIndexStage({ docId: normalizedDocId, stageId, userId, chunkCount, sourceHash, indexStatus, coverageWarning, extractionCoverage, indexFingerprint, lease,
+            enqueueLifecycle: async trx => {
+                projection = await publishLegacyDocumentProjection({
+                    legacyDocId: normalizedDocId, userId, indexStatus, trx,
+                    embeddingProfile: getEmbeddingProfile(embeddingConfig),
+                    enqueueLifecycle: (trx, product) => enqueueKnowledgeSourceLifecycleEvent({
+                        userId, legacyDocId: normalizedDocId, documentId: product.documentId,
+                        eventType: 'source_reindexed', payload: { sourceHash, versionId: product.versionId }
+                    }, { trx })
+                });
+                if (!projection) throw new Error('索引已生成，无法发布对应的资料版本。');
+            }
+        });
         await knowledgeOcrPages.clearOtherVersions(normalizedDocId, userId, sourceHash).catch(error => logger.warn({ err: error.message, docId: normalizedDocId }, '清理旧版 OCR 页面失败'));
         await refreshGraphEntityEvidenceForDocument(normalizedDocId).catch(error => logger.warn({ err: error.message, docId: normalizedDocId }, '知识图谱实体证据计数刷新失败'));
-        indexPhase = 'projection';
-        const projection = await publishLegacyDocumentProjection({
-            legacyDocId: normalizedDocId,
-            userId,
-            indexStatus,
-            embeddingProfile: getEmbeddingProfile(getSystemEmbeddingConfig()),
-            enqueueLifecycle: async (trx, product) => await enqueueKnowledgeSourceLifecycleEvent({
-                userId, legacyDocId: normalizedDocId, documentId: product.documentId,
-                eventType: 'source_reindexed', payload: { sourceHash, versionId: product.versionId }
-            }, { trx })
-        });
         // Wiki 页只能综合当前原始版本；资料重建后立即使已发布综合页失效，
         // 重编译失败也不会影响原始资料索引与既有 RAG。
         clearRagCacheForUser(userId);
@@ -571,6 +495,10 @@ async function processKnowledgeDocument({ docId, userId, user = null, force = fa
     } catch (e) {
         if (e && typeof e === 'object' && !e.indexPhase) e.indexPhase = indexPhase;
         await discardKnowledgeIndexStage(stageId).catch(cleanupError => logger.warn({ err: cleanupError.message, docId: normalizedDocId, stageId }, '清理知识库索引暂存记录失败'));
+        if (e.code === 'KNOWLEDGE_SOURCE_REVISION_SUPERSEDED') {
+            await markSupersededSourceIndex({ docId: normalizedDocId, userId, lease });
+            return { docId: normalizedDocId, skipped: true };
+        }
         if (e.code !== 'KNOWLEDGE_JOB_LEASE_LOST' && keepOldIndex) await markKnowledgeDocumentRebuildError({ docId: normalizedDocId, userId, error: e, lease });
         else if (e.code !== 'KNOWLEDGE_JOB_LEASE_LOST') await markKnowledgeDocumentError({ docId: normalizedDocId, userId, error: e, lease });
         throw e;
@@ -601,7 +529,8 @@ async function setKnowledgeDocumentEnabled({ docId, userId, enabled }) {
             UPDATE knowledge_docs
             SET is_enabled = ?, updated_at = ?
             WHERE id = ? AND user_id = ? AND deleted_at IS NULL
-        `, [enabled ? 1 : 0, getBeijingTimestamp(), normalizedDocId, userId]);
+              AND (? = 0 OR COALESCE(lifecycle_status, 'published') NOT IN ('archived', 'expired'))
+        `, [enabled ? 1 : 0, getBeijingTimestamp(), normalizedDocId, userId, enabled ? 1 : 0]);
         if (Number(result || 0) <= 0) return false;
         await enqueueKnowledgeSourceLifecycleEvent({
             userId, legacyDocId: normalizedDocId, documentId: doc.product_document_id,
@@ -644,10 +573,8 @@ async function batchReindexKnowledgeDocuments({ userId, docIds, user = null }) {
             continue;
         }
         const result = await scheduleKnowledgeDocumentIndexing({ docId: id, userId, user, force: true });
-        if (result.started) {
-            scheduled += 1;
-            items.push({ docId: id, status: 'queued' });
-        } else {
+        if (result.started) { scheduled += 1; items.push({ docId: id, status: 'queued' }); }
+        else {
             skipped += 1;
             if (result.reason === 'already_processing') alreadyProcessing += 1;
             items.push({ docId: id, status: 'skipped', reason: result.reason || 'not_queued' });
@@ -657,29 +584,29 @@ async function batchReindexKnowledgeDocuments({ userId, docIds, user = null }) {
     return { requested: ids.length, scheduled, skipped, alreadyProcessing, items };
 }
 
-// 仅供系统管理员在切换共享 Embedding 模型后使用。按文档所属用户重新进入既有
-// 持久化队列，保留原文件与权限范围，不会把任意用户文档暴露给调用者。
-const reindexAllKnowledgeDocuments = createAllKnowledgeDocumentsReindexScheduler({
-    query,
-    scheduleKnowledgeDocumentIndexing
-});
-
 async function setKnowledgeDocumentCollection({ docId, userId, collectionId = null }) {
     const normalizedDocId = normalizeKnowledgeDocId(docId);
     if (!normalizedDocId) return null;
     const doc = await getKnowledgeDocumentForUser(normalizedDocId, userId);
     if (!doc) return null;
+    const hasExplicit = collectionId !== null && collectionId !== undefined && String(collectionId).trim() !== '';
     const resolvedCollectionId = await resolveKnowledgeCollectionId({ userId, collectionId });
+    if (hasExplicit && !resolvedCollectionId) return null;
     const now = getBeijingTimestamp();
-    const result = await execute(`
-        UPDATE knowledge_docs
-        SET collection_id = ?, updated_at = ?
-        WHERE id = ? AND user_id = ? AND deleted_at IS NULL
-    `, [resolvedCollectionId, now, normalizedDocId, userId]);
+    const result = await transaction(async trx => {
+        const moved = await trx.queryOne(`UPDATE knowledge_docs SET collection_id = ?, updated_at = ?
+            WHERE id = ? AND user_id = ? AND deleted_at IS NULL RETURNING id, product_document_id`, [resolvedCollectionId, now, normalizedDocId, userId]);
+        if (!moved) return 0;
+        const product = await trx.queryOne(`UPDATE knowledge_documents SET collection_id = ?, updated_at = ?
+            WHERE legacy_doc_id = ? AND owner_user_id = ? AND deleted_at IS NULL RETURNING id`, [resolvedCollectionId, now, normalizedDocId, userId]);
+        if (product && Number(doc.collection_id || 0) !== Number(resolvedCollectionId || 0)) {
+            await enqueueKnowledgeSourceLifecycleEvent({ userId, documentId: product.id, legacyDocId: normalizedDocId,
+                eventType: 'source_scope_changed', payload: { fromCollectionId: doc.collection_id, collectionId: resolvedCollectionId, updatedAt: now } }, { trx });
+        }
+        if (resolvedCollectionId) await trx.execute('UPDATE knowledge_collections SET updated_at = ? WHERE id = ? AND user_id = ?', [now, resolvedCollectionId, userId]);
+        return 1;
+    });
     if (Number(result || 0) <= 0) return null;
-    if (resolvedCollectionId) {
-        await execute('UPDATE knowledge_collections SET updated_at = ? WHERE id = ? AND user_id = ?', [now, resolvedCollectionId, userId]);
-    }
     clearRagCacheForUser(userId);
     invalidateKnowledgeCatalog(doc.collection_id);
     invalidateKnowledgeCatalog(resolvedCollectionId);
@@ -718,23 +645,12 @@ async function getKnowledgeQualityReport(userId) {
     if (recommendations.length === 0) recommendations.push('知识库质量状态正常，可以通过召回测试持续观察命中效果。');
     return {
         overview: {
-            total: Number(overview.total || 0),
-            ready: Number(overview.ready || 0),
-            processing: Number(overview.processing || 0),
-            error: Number(overview.error || 0),
-            disabled: Number(overview.disabled || 0),
-            emptyReady: Number(overview.emptyReady || 0),
-            readyEnabled: Number(overview.readyEnabled || 0),
-            staleReady: Number(overview.staleReady || 0),
-            chunks: Number(overview.chunks || 0),
-            sourceSize: Number(overview.sourceSize || 0)
+            total: Number(overview.total || 0), ready: Number(overview.ready || 0), processing: Number(overview.processing || 0),
+            error: Number(overview.error || 0), disabled: Number(overview.disabled || 0), emptyReady: Number(overview.emptyReady || 0),
+            readyEnabled: Number(overview.readyEnabled || 0), staleReady: Number(overview.staleReady || 0),
+            chunks: Number(overview.chunks || 0), sourceSize: Number(overview.sourceSize || 0)
         },
-        signals,
-        feedback,
-        graph,
-        duplicates,
-        problemDocs,
-        recommendations,
+        signals, feedback, graph, duplicates, problemDocs, recommendations,
         queue: await getKnowledgeIndexQueueStatus(normalized.id)
     };
 }
@@ -771,9 +687,7 @@ async function scheduleKnowledgeDocumentIndexing({ docId, userId, user = null, p
     const normalizedDocId = normalizeKnowledgeDocId(docId);
     if (!normalizedDocId) return { started: false, reason: 'invalid_doc_id' };
     const result = await knowledgeIngestionQueue.enqueue({
-        docId: normalizedDocId,
-        userId,
-        priority,
+        docId: normalizedDocId, userId, priority, force: force === true,
         payload: {
             // 不持久化完整用户对象；任务执行时按 user_id 读取当前 Embedding 配置。
             requestedBy: normalizeKnowledgeUser(user || userId).id || Number(userId) || null,
@@ -809,7 +723,7 @@ async function getKnowledgeDocumentSummaryForUser(userId, scope = {}) {
     const scopeFilter = buildKnowledgeDocumentScopeFilter(scope, 'd');
     const access = buildDocumentAccessFilter(normalized, 'd', 'c');
     const fromSql = 'FROM knowledge_docs d LEFT JOIN knowledge_collections c ON c.id = d.collection_id AND c.deleted_at IS NULL';
-    const wherePrefix = `${access.sql} AND d.deleted_at IS NULL`;
+    const wherePrefix = `${access.sql} AND d.deleted_at IS NULL AND d.index_stage_of IS NULL AND d.status <> 'source_staging'`;
     // is_enabled 以 BIGINT 0/1 存储，统一使用整数比较。
     const isEnabledCond = 'COALESCE(d.is_enabled, 1) != 0';
 
@@ -833,6 +747,7 @@ async function getKnowledgeDocumentSummaryForUser(userId, scope = {}) {
           AND d.status = 'error'
           AND d.source_path IS NOT NULL
           AND d.source_path != ''
+          AND COALESCE(d.error_message, '') NOT LIKE '原始文件不存在%'
           ${scopeFilter.sql}
     `, [...access.params, ...scopeFilter.params]);
     const retryableErrors = Number(retryableErrorsRow?.count || 0);
@@ -899,6 +814,7 @@ async function scheduleFailedKnowledgeDocumentsForUser({ userId, limit = 20, use
           AND status = 'error'
           AND source_path IS NOT NULL
           AND source_path != ''
+          AND COALESCE(error_message, '') NOT LIKE '原始文件不存在%'
         ORDER BY COALESCE(updated_at, processed_at, created_at) DESC
         LIMIT ?
     `, [userId, Math.max(Number.parseInt(limit, 10) || 20, 1)]);
@@ -906,7 +822,7 @@ async function scheduleFailedKnowledgeDocumentsForUser({ userId, limit = 20, use
     let scheduled = 0;
     let alreadyProcessing = 0;
     for (const row of rows) {
-        const result = await scheduleKnowledgeDocumentIndexing({ docId: row.id, userId, user });
+        const result = await scheduleKnowledgeDocumentIndexing({ docId: row.id, userId, user, force: true });
         if (result.started) scheduled += 1;
         if (result.reason === 'already_processing') alreadyProcessing += 1;
     }
@@ -920,11 +836,13 @@ async function scheduleFailedKnowledgeDocumentsForUser({ userId, limit = 20, use
 
 async function recoverStaleKnowledgeDocumentIndexes({ limit = 50 } = {}) {
     const leaseRecovery = await knowledgeIngestionQueue.recoverExpiredLeases({ limit });
+    await recoverAbandonedKnowledgeStages();
     const rows = await query(`
         SELECT id, user_id, source_path
         FROM knowledge_docs
         WHERE status = 'processing'
           AND deleted_at IS NULL
+          AND index_stage_of IS NULL
         ORDER BY COALESCE(updated_at, created_at) ASC
         LIMIT ?
     `, [Math.max(Number.parseInt(limit, 10) || 50, 1)]);
@@ -985,6 +903,9 @@ async function deleteKnowledgeDocument({ docId, userId }) {
             WHERE id = ? AND user_id = ? AND deleted_at IS NULL
         `, [now, userId, now, normalizedDocId, userId]);
         if (Number(result || 0) <= 0) return false;
+        await knowledgeRepository.softDeleteProductDocumentForLegacy(trx, {
+            legacyDocId: normalizedDocId, userId, productDocumentId: doc.product_document_id, now
+        });
         await enqueueKnowledgeSourceLifecycleEvent({
             userId, legacyDocId: normalizedDocId, documentId: doc.product_document_id, eventType: 'source_deleted'
         }, { trx });
@@ -1023,7 +944,6 @@ module.exports = {
     processKnowledgeDocument,
     readKnowledgeDocumentFromPath,
     recoverStaleKnowledgeDocumentIndexes,
-    reindexAllKnowledgeDocuments,
     scheduleEmbeddingProfileMismatchedDocuments,
     scheduleLexicalReadyKnowledgeDocuments,
     createKnowledgeEmbeddingRecoveryRunner,

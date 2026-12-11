@@ -45,20 +45,26 @@ async function groundChatRagAnswer({
         const citedSources = ragGrounding.sources.filter(source => citedIndexes.includes(source.index));
         const relevantSources = citedSources.length ? citedSources : ragGrounding.sources;
         const citationKeys = relevantSources.map(source => source.citationKey).filter(Boolean);
-        if (citationKeys.length > 0) {
-            let current = false;
-            try {
+        let current = true;
+        try {
+            if (relevantSources.length > 0 && citationKeys.length !== relevantSources.length) {
+                // 严格核验要求全部命中来源都具备可追溯引用键，禁止在缺失 citationKey 时 fail-open 放行。
+                current = false;
+            } else if (citationKeys.length > 0) {
                 current = await validateCitationKeys(citationKeys, user);
-                if (current && routePlan?.rag) {
-                    routePlan.rag.knowledgeEvidence = await captureKnowledgeEvidence(relevantSources, user);
-                    citations = relevantSources.filter(source => source.citationKey).map(source => ({ index: source.index, key: source.citationKey }));
-                    routePlan.rag.citations = citations;
-                }
-            } catch (_) { current = false; }
-            if (!current) {
-                ragGrounding.answer = '知识库资料已变化或当前不可访问，请重新检索后再试。';
-                ragGrounding.grounding = { ...ragGrounding.grounding, accepted: false, status: 'source_revoked' };
             }
+            if (current && contextResult.wikiEvidence) {
+                current = await require('./knowledge-wiki-access').isWikiContextCurrent(contextResult.wikiEvidence.pages, user, contextResult.wikiEvidence.scope);
+            }
+            if (current && citationKeys.length > 0 && routePlan?.rag) {
+                routePlan.rag.knowledgeEvidence = await captureKnowledgeEvidence(relevantSources, user);
+                citations = relevantSources.filter(source => source.citationKey).map(source => ({ index: source.index, key: source.citationKey }));
+                routePlan.rag.citations = citations;
+            }
+        } catch (_) { current = false; }
+        if (!current) {
+            ragGrounding.answer = '知识库资料已变化或当前不可访问，请重新检索后再试。';
+            ragGrounding.grounding = { ...ragGrounding.grounding, accepted: false, status: 'source_revoked' };
         }
     }
     const groundedAnswer = contextResult.ragGrounding.overview && ragGrounding.grounding.accepted && ragGrounding.grounding.status !== 'insufficient_evidence'

@@ -10,9 +10,11 @@ const {
     quantizePaletteColors,
     enforceMinimumTypography,
     unwrapMultiCardWrappers,
+    estimateWidth, splitTextLines, textProperty, textTracking,
     rewrapMultiTspanTextToWidth,
     extendCardRectForText
 } = require('./outline-ai-svg-readability-normalizer');
+const { resolvedBold, fitModuleTextToBounds, shiftVerticalCascade } = require('./outline-ai-svg-bounds-fit');
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const CANVAS_W = 1280;
@@ -184,20 +186,6 @@ function combineTransform(parentTf, localRaw) {
         sx: parentTf.sx * local.sx,
         sy: parentTf.sy * local.sy
     };
-}
-
-function estimateStringWidth(text, fontSize) {
-    let units = 0;
-    for (const ch of Array.from(String(text || ''))) {
-        const code = ch.codePointAt(0) || 0;
-        if (/\s/u.test(ch)) units += 0.32;
-        else if (code <= 0x7f) units += /[A-Z0-9@%&WM]/u.test(ch) ? 0.68 : 0.56;
-        else if (code <= 0x036f) units += 0.62;
-        else units += 1.06;
-    }
-    const raw = units * fontSize;
-    const headroom = Math.max(fontSize * 0.36, raw * 0.06);
-    return raw + headroom;
 }
 
 function collectNodeText(node) {
@@ -372,11 +360,10 @@ function fixDegenerateGradients(root, fallbackColor = '#38BDF8') {
     });
 }
 
-function measureTextElement(textEl, tf, inheritedSize, inheritedAnchor) {
-    const fontSize = parseNumber(textEl.getAttribute('font-size'), inheritedSize || 20) || 20;
-    const anchor = String(textEl.getAttribute('text-anchor') || inheritedAnchor || 'start').trim().toLowerCase();
+function measureTextElement(textEl, tf, fontSize, anchor, tracking, inheritedBold = false) {
     const baseX = parseNumber(textEl.getAttribute('x'), 0);
     const baseY = parseNumber(textEl.getAttribute('y'), fontSize);
+    const textBold = resolvedBold(textEl, inheritedBold);
     const children = elementChildren(textEl).filter(c => localTag(c).toLowerCase() === 'tspan');
     const lineSpecs = [];
     const hasPositionalChild = children.some(c => c.getAttribute('x') != null || c.getAttribute('y') != null || parseNumber(c.getAttribute('dy'), 0) !== 0);
@@ -384,7 +371,10 @@ function measureTextElement(textEl, tf, inheritedSize, inheritedAnchor) {
     if (!hasPositionalChild) {
         const content = collectNodeText(textEl).replace(/\s+/gu, ' ').trim();
         if (!content) return null;
-        lineSpecs.push({ x: baseX, y: baseY, size: fontSize, text: content });
+        const spanSize = Math.max(fontSize, ...children.map(child => parseNumber(textProperty(child, 'font-size'), fontSize)));
+        const spanTracking = Math.max(tracking, ...children.map(child => textTracking(child, spanSize, tracking)));
+        const spanBold = textBold || children.some(child => resolvedBold(child, false));
+        lineSpecs.push({ x: baseX, y: baseY, size: spanSize, anchor, tracking: spanTracking, bold: spanBold, text: content });
     } else {
         let curX = baseX, curY = baseY;
         const lead = Array.from(textEl.childNodes || [])
@@ -393,10 +383,12 @@ function measureTextElement(textEl, tf, inheritedSize, inheritedAnchor) {
             .join('')
             .replace(/\s+/gu, ' ')
             .trim();
-        if (lead) lineSpecs.push({ x: curX, y: curY, size: fontSize, text: lead });
+        if (lead) lineSpecs.push({ x: curX, y: curY, size: fontSize, anchor, tracking, bold: textBold, text: lead });
         for (const child of children) {
             const isNewLine = child.getAttribute('x') != null || child.getAttribute('y') != null || parseNumber(child.getAttribute('dy'), 0) !== 0;
-            const childSize = parseNumber(child.getAttribute('font-size'), fontSize) || fontSize;
+            const childSize = parseNumber(textProperty(child, 'font-size'), fontSize) || fontSize;
+            const childTracking = textTracking(child, childSize, tracking);
+            const childBold = resolvedBold(child, textBold);
             const text = collectNodeText(child).replace(/\s+/gu, ' ').trim();
             const tail = (child.nextSibling && child.nextSibling.nodeType === 3 ? child.nextSibling.nodeValue || '' : '').replace(/\s+/gu, ' ').trim();
             if (isNewLine || !lineSpecs.length) {
@@ -404,10 +396,13 @@ function measureTextElement(textEl, tf, inheritedSize, inheritedAnchor) {
                 if (child.getAttribute('y') != null) curY = parseNumber(child.getAttribute('y'), curY);
                 if (child.getAttribute('dx') != null) curX += parseNumber(child.getAttribute('dx'), 0);
                 if (child.getAttribute('dy') != null) curY += parseNumber(child.getAttribute('dy'), 0);
-                lineSpecs.push({ x: curX, y: curY, size: childSize, text: [text, tail].filter(Boolean).join(' ') });
+                lineSpecs.push({ x: curX, y: curY, size: childSize, anchor: textProperty(child, 'text-anchor') || anchor,
+                    tracking: childTracking, bold: childBold, text: [text, tail].filter(Boolean).join(' ') });
             } else {
                 const prev = lineSpecs[lineSpecs.length - 1];
                 prev.size = Math.max(prev.size, childSize);
+                prev.tracking = Math.max(prev.tracking, childTracking);
+                prev.bold = prev.bold || childBold;
                 prev.text = [prev.text, text, tail].filter(Boolean).join('');
             }
         }
@@ -417,22 +412,22 @@ function measureTextElement(textEl, tf, inheritedSize, inheritedAnchor) {
     let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
     for (const line of valid) {
         const effSize = line.size * Math.abs(tf.sy || 1);
-        const width = estimateStringWidth(line.text, effSize);
+        const width = estimateWidth(line.text, line.size, line.tracking, line.bold) * Math.abs(tf.sx);
         const rx = tf.tx + line.x * tf.sx;
         const ry = tf.ty + line.y * tf.sy;
-        const left = anchor === 'middle' ? rx - width / 2 : anchor === 'end' ? rx - width : rx;
-        const right = anchor === 'middle' ? rx + width / 2 : anchor === 'end' ? rx : rx + width;
-        const top = ry - effSize * 0.90;
-        const bottom = ry + effSize * 0.38;
+        const left = line.anchor === 'middle' ? rx - width / 2 : line.anchor === 'end' ? rx - width : rx;
+        const right = line.anchor === 'middle' ? rx + width / 2 : line.anchor === 'end' ? rx : rx + width;
+        const top = ry - effSize * 0.96;
+        const bottom = ry + effSize * 0.44;
         minX = Math.min(minX, left);
         maxX = Math.max(maxX, right);
         minY = Math.min(minY, top);
         maxY = Math.max(maxY, bottom);
     }
-    return { minX, minY, maxX, maxY, fontSize, anchor, singleLine: !hasPositionalChild };
+    return { minX, minY, maxX, maxY, anchor, singleLine: !hasPositionalChild };
 }
 
-function wrapSingleLineTextToWidth(textEl, maxPixelWidth, fontSize) {
+function wrapSingleLineTextToWidth(textEl, maxPixelWidth, fontSize, tracking, bold = false) {
     const raw = collectNodeText(textEl);
     if (!raw) return false;
     const kids = elementChildren(textEl);
@@ -440,20 +435,7 @@ function wrapSingleLineTextToWidth(textEl, maxPixelWidth, fontSize) {
     if (kids.length > 0 && kids.some(c => localTag(c).toLowerCase() !== 'tspan' || elementChildren(c).length > 0)) return false;
     const trimmed = raw.trim();
     if (trimmed.length < 6) return false;
-    const safeWidth = Math.max(fontSize * 4, maxPixelWidth * 0.92);
-    if (estimateStringWidth(trimmed, fontSize) <= maxPixelWidth) return false;
-    const tokens = trimmed.match(/\d+(?:[.,]\d+)*(?:万元|亿元|千元|元|%|GB|TB|MB|ms|s|Hz)?|[A-Za-z0-9_./+-]+|./gu) || [];
-    const lines = [];
-    let current = '';
-    for (const token of tokens) {
-        if (current && estimateStringWidth(current + token, fontSize) > safeWidth) {
-            lines.push(current);
-            current = token;
-        } else {
-            current += token;
-        }
-    }
-    if (current) lines.push(current);
+    const lines = splitTextLines(trimmed, maxPixelWidth, fontSize, tracking, bold);
     if (lines.length <= 1) return false;
     while (textEl.firstChild) textEl.removeChild(textEl.firstChild);
     const doc = textEl.ownerDocument;
@@ -484,13 +466,15 @@ function measureGroupGeometry(group) {
     let shapeBox = null, textBox = null, textCount = 0;
     const hasNativeMarker = (group.getAttribute('data-pptx-native') || group.getAttribute('data-pptx-replace-with') || '').trim() !== '';
 
-    function measureNode(node, parentTf, inheritedSize, inheritedAnchor) {
+    function measureNode(node, parentTf, inheritedSize, inheritedAnchor, inheritedTracking, inheritedBold) {
         if (isHiddenNode(node)) return;
         const tag = localTag(node).toLowerCase();
         if (NON_VISUAL_TAGS.has(tag)) return;
         const tf = combineTransform(parentTf, node.getAttribute('transform'));
-        const curSize = parseNumber(node.getAttribute('font-size'), inheritedSize);
-        const curAnchor = node.getAttribute('text-anchor') || inheritedAnchor;
+        const curSize = parseNumber(textProperty(node, 'font-size'), inheritedSize);
+        const curAnchor = textProperty(node, 'text-anchor') || inheritedAnchor;
+        const tracking = textTracking(node, curSize, inheritedTracking);
+        const curBold = resolvedBold(node, inheritedBold);
 
         if (tag === 'rect' || tag === 'image') {
             const x = parseNumber(node.getAttribute('x'), 0), y = parseNumber(node.getAttribute('y'), 0);
@@ -525,17 +509,20 @@ function measureGroupGeometry(group) {
                 }
             }
         } else if (tag === 'text') {
-            const measured = measureTextElement(node, tf, curSize || 20, curAnchor || 'start');
+            const measured = measureTextElement(node, tf, curSize || 20, curAnchor, tracking, curBold);
             if (measured) {
                 textCount++;
                 textBox = unionBox(textBox, measured);
             }
             return;
         }
-        for (const child of elementChildren(node)) measureNode(child, tf, curSize, curAnchor);
+        for (const child of elementChildren(node)) measureNode(child, tf, curSize, curAnchor, tracking, curBold);
     }
 
-    measureNode(group, { tx: 0, ty: 0, sx: 1, sy: 1 }, 20, 'start');
+    const parent = group.parentNode;
+    const size = parseNumber(textProperty(parent, 'font-size'), 20);
+    measureNode(group, parseTransformOffset(parent.getAttribute('transform')), size,
+        textProperty(parent, 'text-anchor') || 'start', textTracking(parent, size), resolvedBold(parent, false));
     return { shapeBox, textBox, combinedBox: unionBox(shapeBox, textBox), textCount, hasNativeMarker };
 }
 
@@ -591,53 +578,25 @@ function clampExpansionAgainstPeers(current, desired, peers) {
     return result;
 }
 
-function compactModuleTextToFit(group, bounds) {
-    let changed = false;
-    walkElements(group, node => {
-        if (localTag(node).toLowerCase() !== 'text' || isHiddenNode(node)) return;
-        const baseSize = parseNumber(node.getAttribute('font-size'), 24) || 24;
-        const minDy = Math.ceil(baseSize * 1.16);
-        for (const span of elementChildren(node)) {
-            if (localTag(span).toLowerCase() !== 'tspan') continue;
-            const dy = parseNumber(span.getAttribute('dy'), 0);
-            if (dy > minDy) {
-                span.setAttribute('dy', String(minDy));
-                changed = true;
-            }
-        }
-    });
-    if (!changed) return false;
-    const after = measureGroupGeometry(group);
-    if (after.textBox && after.textBox.maxY > bounds.bottom - 1 && after.textBox.minY > bounds.top + 14) {
-        const lift = Math.min(Math.floor(after.textBox.minY - (bounds.top + 8)), Math.ceil(after.textBox.maxY - (bounds.bottom - 2)));
-        if (lift > 0) {
-            walkElements(group, node => {
-                if (localTag(node).toLowerCase() !== 'text' || isHiddenNode(node)) return;
-                const y = parseNumber(node.getAttribute('y'), NaN);
-                if (Number.isFinite(y)) node.setAttribute('y', formatCoord(y - lift));
-            });
-        }
-    }
-    return true;
-}
-
-function shiftGroupVertically(group, deltaY) {
+function shiftVertically(node, deltaY) {
     if (!Number.isFinite(deltaY) || deltaY === 0) return;
-    const current = (group.getAttribute('transform') || '').trim();
+    const current = (node.getAttribute('transform') || '').trim();
     const translation = `translate(0 ${formatCoord(deltaY)})`;
-    group.setAttribute('transform', current ? `${translation} ${current}` : translation);
+    node.setAttribute('transform', current ? `${translation} ${current}` : translation);
 }
 
-function normalizeCanvasTextAndModules(root) {
+function normalizeCanvasTextAndModules(root, fitOptions = {}) {
     // 1. 可见 <text> 的字形顶端高于 y=4 或底端低于 y=716 时整体平移回画布；
     // 单行或多行 <text> 超出所在卡片或画布宽度时自动按估算字宽折行（兼容左对齐、居中与右对齐）。
-    function adjustTextNodes(node, parentTf, inheritedSize, inheritedAnchor, owningBounds) {
+    function adjustTextNodes(node, parentTf, inheritedSize, inheritedAnchor, owningBounds, inheritedTracking, inheritedBold) {
         if (isHiddenNode(node)) return;
         const tag = localTag(node).toLowerCase();
         if (NON_VISUAL_TAGS.has(tag)) return;
         const tf = combineTransform(parentTf, node.getAttribute('transform'));
-        const curSize = parseNumber(node.getAttribute('font-size'), inheritedSize);
-        const curAnchor = node.getAttribute('text-anchor') || inheritedAnchor;
+        const curSize = parseNumber(textProperty(node, 'font-size'), inheritedSize);
+        const curAnchor = textProperty(node, 'text-anchor') || inheritedAnchor;
+        const tracking = textTracking(node, curSize, inheritedTracking);
+        const curBold = resolvedBold(node, inheritedBold);
         let ownBounds = owningBounds;
         if (tag === 'g' && node.parentNode === root) {
             ownBounds = parseBoundsAttr(node.getAttribute('data-pptx-bounds'));
@@ -655,7 +614,7 @@ function normalizeCanvasTextAndModules(root) {
         }
 
         if (tag === 'text') {
-            const measured = measureTextElement(node, tf, curSize || 20, curAnchor || 'start');
+            const measured = measureTextElement(node, tf, curSize || 20, curAnchor, tracking, curBold);
             if (!measured) return;
             if (Math.abs(tf.sx - 1) < 1e-3) {
                 const containerLeft = ownBounds ? Math.max(12, ownBounds.left + 12) : 24;
@@ -668,17 +627,17 @@ function normalizeCanvasTextAndModules(root) {
                         : containerRight - localTextX;
                 const overflowsHoriz = measured.maxX > containerRight + 2 || measured.minX < containerLeft - 2;
                 if (measured.singleLine) {
-                    if (maxLineWidth >= measured.fontSize * 5 && overflowsHoriz) {
-                        wrapSingleLineTextToWidth(node, maxLineWidth, measured.fontSize);
+                    if (maxLineWidth >= curSize * 3 && overflowsHoriz) {
+                        wrapSingleLineTextToWidth(node, maxLineWidth, curSize, tracking, curBold);
                     }
                 } else if (overflowsHoriz) {
-                    rewrapMultiTspanTextToWidth(node, containerRight, tf.tx, measured.fontSize, {
+                    rewrapMultiTspanTextToWidth(node, containerRight, tf.tx, curSize, {
                         anchor: measured.anchor,
-                        containerLeft
+                        containerLeft, tracking, bold: curBold
                     });
                 }
             }
-            const afterWrap = measureTextElement(node, tf, curSize || 20, curAnchor || 'start');
+            const afterWrap = measureTextElement(node, tf, curSize || 20, curAnchor, tracking, curBold);
             if (afterWrap && Math.abs(tf.sy - 1) < 1e-3 && node.getAttribute('y') != null) {
                 const curY = parseNumber(node.getAttribute('y'), 0);
                 if (afterWrap.minY < 4) {
@@ -689,9 +648,9 @@ function normalizeCanvasTextAndModules(root) {
             }
             return;
         }
-        for (const child of elementChildren(node)) adjustTextNodes(child, tf, curSize, curAnchor, ownBounds);
+        for (const child of elementChildren(node)) adjustTextNodes(child, tf, curSize, curAnchor, ownBounds, tracking, curBold);
     }
-    adjustTextNodes(root, { tx: 0, ty: 0, sx: 1, sy: 1 }, 20, 'start', null);
+    adjustTextNodes(root, { tx: 0, ty: 0, sx: 1, sy: 1 }, 20, 'start', null, 0, false);
 
     // 2. 测量全部可见顶层 <g> 模块，识别与文字模块重叠的纯图形组，并为缺失的模块补齐边界。
     const rootGroups = elementChildren(root).filter(el => localTag(el).toLowerCase() === 'g' && !isHiddenNode(el));
@@ -716,7 +675,18 @@ function normalizeCanvasTextAndModules(root) {
         }
     }
 
-    // 3. 在不与其他模块重叠的空间内扩展顶层 <g> 的 data-pptx-bounds；若字号抬升后仍超出下边界则压缩行距收口。
+    // 3. 在不与其他模块重叠的空间内扩展顶层 <g> 的 data-pptx-bounds；若仍超出边界则重折行、压行距并在允许字号下限内收口。
+    const fitHelpers = {
+        walkElements,
+        isHiddenNode,
+        combineTransform,
+        measureTextElement,
+        wrapSingleLineTextToWidth,
+        measureGroupGeometry,
+        parseTransformOffset,
+        shiftGroupVertically: shiftVertically,
+        canvasW: CANVAS_W
+    };
     for (const rec of records) {
         const tb = rec.geom.textBox;
         if (!tb) continue;
@@ -726,7 +696,10 @@ function normalizeCanvasTextAndModules(root) {
             const desired = { left: tb.minX - 6, top: tb.minY - 6, right: tb.maxX + 8, bottom: tb.maxY + 6 };
             const peers = rec.exempt ? [] : records.filter(other => other !== rec && !other.exempt).map(other => other.bounds);
             rec.bounds = writeBoundsAttr(rec.group, clampExpansionAgainstPeers(rec.bounds, desired, peers));
-            if (!rec.exempt && tb.maxY > rec.bounds.bottom - 1 && compactModuleTextToFit(rec.group, rec.bounds)) {
+            const stillOverflows = tb.minX < rec.bounds.left + 1 || tb.maxX > rec.bounds.right - 1
+                || tb.maxY > rec.bounds.bottom - 1 || tb.minY < rec.bounds.top + 1;
+            if (!rec.exempt && !rec.geom.hasNativeMarker && stillOverflows
+                && fitModuleTextToBounds(rec.group, rec.bounds, fitHelpers, fitOptions)) {
                 rec.geom = measureGroupGeometry(rec.group);
             }
         }
@@ -752,13 +725,13 @@ function normalizeCanvasTextAndModules(root) {
                     lower.bounds = writeBoundsAttr(lower.group, { ...lower.bounds, top: mid + 1 });
                 } else {
                     const delta = Math.ceil(upper.bounds.bottom + 6 - lower.bounds.top);
-                    const shifted = { ...lower.bounds, top: lower.bounds.top + delta, bottom: lower.bounds.bottom + delta };
-                    const collidesPeer = active.some(other => other !== lower && other !== upper && boxesOverlap(shifted, other.bounds, 0.5));
-                    if (delta > 0 && shifted.bottom <= CANVAS_H - 48 && !collidesPeer) {
-                        shiftGroupVertically(lower.group, delta);
-                        lower.bounds = writeBoundsAttr(lower.group, shifted);
-                        lower.geom = measureGroupGeometry(lower.group);
-                    }
+                    shiftVerticalCascade(active, upper, lower, delta, {
+                        canvasH: CANVAS_H,
+                        boxesOverlap,
+                        shiftVertically,
+                        writeBoundsAttr,
+                        measureGroupGeometry
+                    });
                 }
             } else {
                 const leftMod = a.bounds.left <= b.bounds.left ? a : b;
@@ -965,7 +938,7 @@ function normalizeAuthoringSvg(rawInput, options = {}) {
     quantizePaletteColors(root, palette);
     healSplitPointSeparators(root, contract);
     enforceMinimumTypography(root, { contract, minBodyPx, totalPages, declaredSizes });
-    normalizeCanvasTextAndModules(root);
+    normalizeCanvasTextAndModules(root, { contract, minBodyPx, totalPages, declaredSizes });
     frameSequenceLabels(root);
     ensureUniqueIds(root);
 

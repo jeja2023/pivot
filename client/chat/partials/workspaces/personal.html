@@ -117,7 +117,15 @@
                                 <h3 id="personal-attention-title">需要我处理</h3>
                                 <span id="personal-attention-count" class="personal-header-count hidden" aria-live="polite"></span>
                             </div>
-                            <button class="btn-secondary personal-card-link" type="button" data-personal-action="open-inbox">查看全部</button>
+                            <div class="personal-attention-header-actions">
+                                <div class="personal-recent-tabs" role="tablist" aria-label="筛选待处理事项">
+                                    <button type="button" class="btn-secondary personal-recent-tab is-active" role="tab" aria-selected="true" data-personal-attention-filter="all">全部</button>
+                                    <button type="button" class="btn-secondary personal-recent-tab" role="tab" aria-selected="false" data-personal-attention-filter="action">待操作</button>
+                                    <button type="button" class="btn-secondary personal-recent-tab" role="tab" aria-selected="false" data-personal-attention-filter="notice">提醒</button>
+                                </div>
+                                <button id="personal-attention-read-all" class="btn-secondary personal-card-link hidden" type="button" data-personal-action="mark-all-attention-read">全部已读</button>
+                                <button class="btn-secondary personal-card-link" type="button" data-personal-action="open-inbox">查看全部</button>
+                            </div>
                         </header>
                         <div id="personal-attention-list" class="personal-list"></div>
                     </section>

@@ -243,7 +243,176 @@ test('需要我处理会规范化熔断消息并合并同一运行的重复失�
     const circuit = items.find(item => item.duplicateCount === 2);
     assert.match(circuit.body, /status code 502/);
     assert.deepEqual(circuit.relatedRunIds.sort(), ['run_1', 'run_2']);
+    assert.deepEqual(circuit.relatedSourceIds.sort(), ['1', '2']);
     assert.ok(!circuit.body.includes('可重试。模型端点'));
+});
+
+test('需要我处理支持分类筛选、行内已读、全部已读、错误风险分级与英文标题中文化', () => {
+    const template = read('client/chat/partials/workspaces/personal.html');
+    const client = read('client/chat/personal-workbench.js');
+    const server = read('server/services/personal-workbench.js');
+    const inbox = read('server/services/agent-inbox.js');
+    const styles = read('client/chat/styles/workspaces/personal.css');
+
+    assert.match(template, /data-personal-attention-filter="all"/);
+    assert.match(template, /data-personal-attention-filter="action"/);
+    assert.match(template, /data-personal-attention-filter="notice"/);
+    assert.match(template, /id="personal-attention-read-all"/);
+    assert.match(client, /data-personal-attention-dismiss|personalAttentionDismiss/);
+    assert.match(client, /markAllAttentionNoticesRead/);
+    assert.match(client, /relatedSourceIds/);
+    assert.match(server, /'dag run failed':\s*'工作流执行异常'/);
+    assert.match(inbox, /function resolveNotificationRisk/);
+    assert.match(inbox, /relatedSourceIds/);
+    assert.match(styles, /\.personal-attention-item\s*\{/);
+    assert.match(styles, /\.personal-attention-dismiss\s*\{/);
+});
+
+test('原文件、任务、计划或工作流删除后，需要我处理、继续工作与我的自动化同步移除对应条目', async t => {
+    const { deleteOfficialWritingDocument } = require('../server/services/official-writing-documents');
+    const { assertTenantContext } = require('../server/services/agent-tenant-context');
+    const suffix = `${process.pid}-${Date.now()}`;
+    const user = await queryOne(
+        "INSERT INTO users (username,password_hash,role,status) VALUES (?,'hash','user','active') RETURNING id,role,username",
+        [`wb-del-${suffix}`]
+    );
+    const { tenantId } = await assertTenantContext(user);
+    const deletedRunId = `wb-del-run-${suffix}`;
+    const wfRunId = `wb-wf-run-${suffix}`;
+    const liveRunId = `wb-live-run-${suffix}`;
+    const masterTaskId = `tooltask_wb_${suffix.replace(/[^A-Za-z0-9]/g, '')}`;
+    const nativeDocId = `nativedoc_${suffix.replace(/[^A-Za-z0-9]/g, '')}`;
+    const officialClientId = `offdoc_${suffix.replace(/[^A-Za-z0-9]/g, '')}`;
+    let workflowId = null;
+    let scheduleId = null;
+    const artifactIds = [];
+
+    t.after(async () => {
+        await execute('DELETE FROM agent_notifications WHERE user_id = ?', [user.id]);
+        await execute('DELETE FROM agent_approval_requests WHERE user_id = ?', [user.id]);
+        await execute('DELETE FROM agent_inbox_events WHERE user_id = ?', [user.id]);
+        await execute('DELETE FROM agent_artifact_versions WHERE artifact_id = ANY(?::bigint[])', [artifactIds]);
+        await execute('DELETE FROM agent_artifacts WHERE user_id = ?', [user.id]);
+        await execute('DELETE FROM official_writing_documents WHERE user_id = ?', [user.id]);
+        await execute('DELETE FROM presentation_native_documents WHERE id = ?', [nativeDocId]);
+        await execute('DELETE FROM tool_tasks WHERE id = ?', [masterTaskId]);
+        await execute('DELETE FROM agent_runs WHERE user_id = ?', [user.id]);
+        await execute('DELETE FROM agent_schedules WHERE user_id = ?', [user.id]);
+        if (workflowId) await execute('DELETE FROM agent_workflows WHERE id = ?', [workflowId]);
+        await execute('DELETE FROM users WHERE id = ?', [user.id]);
+    });
+
+    // 1. 工作流 + 计划 + 运行 + 通知/审批/事件
+    const workflow = await createAgentWorkflow(user, {
+        name: `待删除工作流-${suffix}`,
+        dagSpec: { nodes: [{ id: 'out', tool: 'workflow.output', input: { name: 'r', value: 'ok' } }] }
+    });
+    workflowId = workflow.id;
+    await publishWorkflowRelease(workflow.id, user, { version: 'current' });
+    const plan = await queryOne(
+        `INSERT INTO agent_schedules (user_id,name,goal,status,run_config,next_run_at)
+         VALUES (?,'绑定工作流计划','定时运行','active',?,NOW()+interval '1 hour') RETURNING id`,
+        [user.id, JSON.stringify({ runMode: 'dag', workflowId: workflow.id })]
+    );
+    scheduleId = plan.id;
+
+    await execute(
+        `INSERT INTO agent_runs (id,user_id,title,goal,status,schedule_id,metadata)
+         VALUES (?,?,'已删除任务','测试','completed',NULL,'{}'::jsonb),
+                (?,?,'工作流运行','测试','completed',?,?::jsonb),
+                (?,?,'存活任务','测试','completed',NULL,'{}'::jsonb)`,
+        [deletedRunId, user.id, wfRunId, user.id, scheduleId, JSON.stringify({ workflowId: workflow.id }), liveRunId, user.id]
+    );
+    await execute(
+        `INSERT INTO agent_notifications (user_id,run_id,type,title,body,status)
+         VALUES (?,?,'error','已删任务失败','异常','unread'),
+                (?,?,'info','工作流完成通知','完成','unread'),
+                (?,?,'info','存活任务通知','完成','unread')`,
+        [user.id, deletedRunId, user.id, wfRunId, user.id, liveRunId]
+    );
+    await execute(
+        `INSERT INTO agent_approval_requests (id,user_id,run_id,title,summary,status)
+         VALUES (?,?,?,'已删任务审批','请审批','pending')`,
+        [`appr_${suffix}`, user.id, deletedRunId]
+    );
+    await execute(
+        `INSERT INTO agent_inbox_events (user_id,event_key,event_type,source_run_id,title,body,status)
+         VALUES (?,?,'custom',?,'已删任务事件','事件正文','unread')`,
+        [user.id, `ev:${deletedRunId}`, deletedRunId]
+    );
+
+    // 2. 公文 + PPT Master + PPT 原稿 + 关联已删任务的文档产物
+    const offArt = await queryOne(
+        `INSERT INTO agent_artifacts (user_id,type,title,content,status) VALUES (?,'official_writing','待删公文',?,'active') RETURNING id`,
+        [user.id, JSON.stringify({ documentId: officialClientId })]
+    );
+    artifactIds.push(offArt.id);
+    await execute(
+        `INSERT INTO official_writing_documents (user_id,client_id,title,state,summary,artifact_id,version)
+         VALUES (?,?,'待删公文','{"draft":"正文"}','{}'::jsonb,?,1)`,
+        [user.id, officialClientId, offArt.id]
+    );
+    const masterArt = await queryOne(
+        `INSERT INTO agent_artifacts (user_id,type,title,content,status) VALUES (?,'ppt_master','待归档PPT',?,'active') RETURNING id`,
+        [user.id, JSON.stringify({ engine: 'ppt-master', taskId: masterTaskId })]
+    );
+    artifactIds.push(masterArt.id);
+    await execute(
+        `INSERT INTO tool_tasks (id,tenant_id,user_id,tool_name,status,input_request,result_json,expires_at)
+         VALUES (?,?,?,'presentation.master','completed','{}'::jsonb,'{"library":{"archived":false}}'::jsonb,NOW()+interval '1 day')`,
+        [masterTaskId, tenantId, user.id]
+    );
+    const nativeArt = await queryOne(
+        `INSERT INTO agent_artifacts (user_id,type,title,content,status) VALUES (?,'presentation_native','待删原稿PPT',?,'active') RETURNING id`,
+        [user.id, JSON.stringify({ documentId: nativeDocId, version: 1 })]
+    );
+    artifactIds.push(nativeArt.id);
+    await execute(
+        `INSERT INTO presentation_native_documents (id,tenant_id,owner_user_id,title,current_version)
+         VALUES (?,?,?,'待删原稿PPT',1)`,
+        [nativeDocId, tenantId, user.id]
+    );
+    const runDocArt = await queryOne(
+        `INSERT INTO agent_artifacts (user_id,run_id,type,title,content,status) VALUES (?,?,'document','随任务删除的报告','正文','active') RETURNING id`,
+        [user.id, deletedRunId]
+    );
+    artifactIds.push(runDocArt.id);
+
+    // 删除前均可见
+    const before = await getPersonalWorkbench(user, { includeLegacy: false });
+    assert.ok(before.inbox.some(i => i.runId === deletedRunId));
+    assert.ok(before.inbox.some(i => i.runId === wfRunId));
+    assert.ok(before.recentWork.some(i => i.id === offArt.id));
+    assert.ok(before.recentWork.some(i => i.id === masterArt.id));
+    assert.ok(before.recentWork.some(i => i.id === nativeArt.id));
+    assert.ok(before.recentWork.some(i => i.id === runDocArt.id));
+    assert.ok(before.automation.plans.some(p => Number(p.id) === Number(scheduleId)));
+    assert.ok(before.automation.recentRuns.some(r => r.id === wfRunId));
+
+    // 执行各类原文件/任务/工作流删除
+    await execute('UPDATE agent_runs SET deleted_at = NOW() WHERE id = ?', [deletedRunId]);
+    await execute('UPDATE agent_workflows SET deleted_at = NOW() WHERE id = ?', [workflowId]);
+    await deleteOfficialWritingDocument(user, officialClientId);
+    await execute(`UPDATE tool_tasks SET result_json = '{"library":{"archived":true}}'::jsonb WHERE id = ?`, [masterTaskId]);
+    await execute('UPDATE presentation_native_documents SET deleted_at = NOW() WHERE id = ?', [nativeDocId]);
+
+    // 删除后三个区域同步清除已删条目，仍保留存活条目
+    const after = await getPersonalWorkbench(user, { includeLegacy: false });
+    assert.equal(after.inbox.some(i => i.runId === deletedRunId), false, '需要我处理应移除已删除任务的通知、审批与事件');
+    assert.equal(after.inbox.some(i => i.runId === wfRunId), false, '需要我处理应移除已删除工作流任务的通知');
+    assert.equal(after.inbox.some(i => i.runId === liveRunId), true, '存活任务的未读通知应保留');
+
+    assert.equal(after.recentWork.some(i => i.id === offArt.id), false, '继续工作应移除已删除公文');
+    assert.equal(after.recentWork.some(i => i.id === masterArt.id), false, '继续工作应移除已归档删除的 PPT Master 文稿');
+    assert.equal(after.recentWork.some(i => i.id === nativeArt.id), false, '继续工作应移除已删除原稿 PPT');
+    assert.equal(after.recentWork.some(i => i.id === runDocArt.id), false, '继续工作应移除已删除任务产生的产物');
+    assert.equal(after.recentWork.some(i => i.id === deletedRunId || i.id === wfRunId), false, '继续工作应移除已删除任务与已删工作流运行');
+    assert.equal(after.recentWork.some(i => i.id === liveRunId), true, '存活任务运行记录应保留');
+
+    assert.equal(after.automation.plans.some(p => Number(p.id) === Number(scheduleId)), false, '我的自动化应移除引用已删除工作流的计划');
+    assert.equal(after.automation.workflows.some(w => Number(w.id) === Number(workflowId)), false, '我的自动化应移除已删除工作流');
+    assert.equal(after.automation.recentRuns.some(r => r.id === deletedRunId || r.id === wfRunId), false, '我的自动化最近运行记录应移除已删除任务与已删工作流运行');
+    assert.equal(after.automation.recentRuns.some(r => r.id === liveRunId), true, '存活运行记录应保留');
 });
 
 test('个人工作台净化附件裸路径、中文化 ppt_master 并自适应快捷入口列数与继续工作筛选', () => {
@@ -291,4 +460,10 @@ test('个人工作台首页展示更多条数且按内容自适应高度，避�
     assert.match(client, /recentRuns\.slice\(0,\s*maxRecentRuns\)/);
     assert.match(styles, /\.personal-row\.personal-automation-run-row\s*\{[\s\S]*?min-height:\s*44px;/);
     assert.match(styles, /\.personal-workbench-grid\s*\{[\s\S]*?flex:\s*0 0 auto;[\s\S]*?grid-template-rows:\s*auto auto;/);
+});
+
+test('需要我处理打开右侧任务详情抽屉时不绑定待办中心回跳，关闭后停留在个人工作台', () => {
+    const client = read('client/chat/personal-workbench.js');
+    assert.match(client, /if \(runId\) return window\.Pivot\.moduleApi\('agent\.detailLoader'\)\?\.openFromChat\?\.\(runId\);/);
+    assert.doesNotMatch(client, /openFromChat\?\.\(runId,\s*\{\s*returnTab:\s*'workbench'/);
 });

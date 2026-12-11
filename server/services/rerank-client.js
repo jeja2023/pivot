@@ -107,7 +107,17 @@ function applyRerankResults(candidates, ranks) {
     });
     ranked.sort((left, right) => Number(right.rankScore) - Number(left.rankScore)
         || Number(right.externalRerankScore) - Number(left.externalRerankScore));
-    return [...ranked, ...remaining];
+    if (remaining.length) {
+        const floorCap = ranked.length ? Math.max(0, Number(ranked.at(-1).rankScore || 0) - 0.001) : 0;
+        return [
+            ...ranked,
+            ...remaining.map(item => {
+                const capped = Math.min(Number(item?.rerankScore || 0), floorCap);
+                return { ...item, rerankScore: capped, rankScore: capped };
+            })
+        ];
+    }
+    return ranked;
 }
 
 // 仅接收已经过权限过滤和初步召回的有限候选；失败时返回原顺序，不能中断检索。
@@ -134,8 +144,18 @@ async function rerankCandidates(query, candidates, { config = getRerankConfig(),
         const ranks = normalizeRerankResults(response?.data);
         if (!ranks.length) throw new Error('重排序服务未返回有效候选分数');
         clearRerankCircuit(config);
+        const reranked = applyRerankResults(selected, ranks);
+        const tail = list.slice(limit);
+        let tailWithScore = tail;
+        if (tail.length) {
+            const floorCap = reranked.length ? Math.max(0, Number(reranked.at(-1).rankScore || 0) - 0.001) : 0;
+            tailWithScore = tail.map(item => {
+                const capped = Math.min(Number(item?.rerankScore || 0), floorCap);
+                return { ...item, rerankScore: capped, rankScore: capped };
+            });
+        }
         return {
-            candidates: [...applyRerankResults(selected, ranks), ...list.slice(limit)],
+            candidates: [...reranked, ...tailWithScore],
             applied: true,
             count: ranks.length
         };
@@ -146,7 +166,7 @@ async function rerankCandidates(query, candidates, { config = getRerankConfig(),
     }
 }
 
-async function testRerankConnection({ apiUrl = '', apiKey = '', model = '', protocol = 'tei', candidateLimit = 3, timeoutMs = 5000 } = {}) {
+async function testRerankConnection({ apiUrl = '', apiKey = '', model = '', protocol = 'tei', candidateLimit = 3, timeoutMs = 5000, resetCircuit = true } = {}) {
     const config = {
         enabled: true,
         http: {
@@ -159,7 +179,7 @@ async function testRerankConnection({ apiUrl = '', apiKey = '', model = '', prot
         }
     };
     if (!config.http.url) return { success: false, error: '请填写重排序服务地址。' };
-    clearRerankCircuit(config);
+    if (resetCircuit) clearRerankCircuit(config);
     const result = await rerankCandidates('劳动合同试用期最长多久', [
         { text: '劳动合同试用期最长不得超过六个月。' },
         { text: '用人单位应当按月支付工资。' }

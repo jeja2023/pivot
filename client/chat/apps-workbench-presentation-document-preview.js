@@ -28,7 +28,7 @@
         const closePreview = action => {
             if (!library) { dialog.close(action); return; }
             dismissWorkspace();
-            if (action === 'details') trigger.focus();
+            if (action === 'details') trigger?.focus?.();
             else if (action !== 'edit') onClose();
         };
         dialog.id = 'presentation-document-preview';

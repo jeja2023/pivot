@@ -904,7 +904,7 @@ test.describe('Pivot browser smoke', () => {
         await ensureBrowserSession(page);
         await page.evaluate(() => { window.Pivot.legacy.currentUser = { ...window.Pivot.legacy.currentUser, role: 'user', permissionTier: 'user' }; });
         await page.route('**/api/rag/collections', route => route.fulfill({ json: { data: [{ id: 42, name: '测试专题', can_edit: true }] } }));
-        await page.route('**/api/rag/tags**', route => route.fulfill({ json: { data: [] } }));
+        await page.route('**/api/rag/tags**', route => route.fulfill({ json: { data: [{ tag: '审批', doc_count: 1 }] } }));
         let docsCalls = 0;
         await page.route('**/api/rag/docs?**', route => {
             docsCalls++;
@@ -927,13 +927,24 @@ test.describe('Pivot browser smoke', () => {
         await filter.selectOption('42');
         await expect.poll(() => docsCalls).toBeGreaterThanOrEqual(2);
         const checkbox = page.locator('.rag-doc-check[value="123"]');
+        const chatButton = page.locator('#rag-docs-chat-btn');
+        const selectAll = page.locator('#rag-select-all');
+        await expect(checkbox).toBeVisible();
+        await expect(chatButton).toBeEnabled();
+        await expect(chatButton).toHaveText('带着资料去聊天');
+        await selectAll.check();
+        await expect(chatButton).toHaveText('带着已选 1 份资料去聊天');
+        await selectAll.uncheck();
+        await expect(chatButton).toBeEnabled();
         await checkbox.check();
+        await expect(chatButton).toBeEnabled();
         await checkbox.focus();
         await checkbox.evaluate(node => { window.__knowledgeCheckedNode = node; });
         const callsBeforePoll = docsCalls;
         await expect.poll(() => docsCalls, { timeout: 8_000 }).toBeGreaterThan(callsBeforePoll);
         await expect(checkbox.locator('xpath=../..')).toContainText(`${callsBeforePoll + 1}%`);
         await expect(checkbox).toBeChecked();
+        await expect(chatButton).toBeEnabled();
         await expect(checkbox).toBeFocused();
         expect(await checkbox.evaluate(node => node === window.__knowledgeCheckedNode)).toBe(true);
         await expect(filter).toHaveValue('42');
@@ -941,6 +952,24 @@ test.describe('Pivot browser smoke', () => {
         await page.locator('.knowledge-action-menu summary').filter({ hasText: '批量治理' }).click();
         await page.locator('#rag-batch-reindex-btn').click();
         await expect.poll(() => submittedIds).toEqual([123]);
+        await expect(checkbox).not.toBeChecked();
+        await chatButton.click();
+        const overrides = () => page.evaluate(() => window.Pivot.moduleApi('chat.autoRoute').getOverrides('采购规则'));
+        await expect.poll(overrides).toMatchObject({ collections: [42], forceRag: true });
+        await page.evaluate(() => window.Pivot.moduleApi('workspaces.navigation').openKnowledgeWorkbench());
+        await checkbox.check();
+        await chatButton.click();
+        await expect.poll(overrides).toMatchObject({ docIds: [123], collections: [], forceRag: true });
+        await page.evaluate(() => window.Pivot.moduleApi('workspaces.navigation').openKnowledgeWorkbench());
+        await filter.selectOption('');
+        await page.setViewportSize({ width: 390, height: 844 });
+        await expect(chatButton).toBeVisible();
+        await expect(chatButton).toBeDisabled();
+        await expect(chatButton).toHaveCSS('cursor', 'not-allowed');
+        await page.locator('#rag-tag-filter').selectOption('审批');
+        await expect(chatButton).toBeEnabled();
+        await chatButton.click();
+        await expect.poll(overrides).toMatchObject({ tagNames: ['审批'], collections: [], forceRag: true });
     });
 
     test('管理员核对删除清单后提交一次性审批并重新同步', async ({ page }) => {
@@ -2138,21 +2167,21 @@ test.describe('Pivot browser smoke', () => {
         expect(model).toBeTruthy();
         expect((await page.request.put('/api/settings/default-model', { headers: { 'x-csrf-token': csrf }, data: { default_model_id: model.id } })).ok()).toBeTruthy();
         await ensureBrowserSession(page);
-        const userId = await page.evaluate(() => window.Pivot.legacy.currentUser.id);
         const currentCsrf = (await page.context().cookies()).find(cookie => cookie.name === 'pivot_csrf_token')?.value;
         const created = await page.request.post('/api/rag/collections', { headers: { 'x-csrf-token': currentCsrf }, data: { name: '法律' } });
         expect(created.ok()).toBeTruthy();
         const collectionId = (await created.json()).collection.id;
-        const { Client } = require('pg');
-        const client = new Client({ connectionString: process.env.DATABASE_URL });
-        await client.connect();
-        try {
-            const schema = String(process.env.PG_TEST_SCHEMA || '');
-            expect(schema).toMatch(/^pivot_e2e_[a-z0-9_]+$/);
-            await client.query(`SET search_path TO "${schema}", public`);
-            const inserted = await client.query("INSERT INTO knowledge_docs (user_id, collection_id, name, status, is_enabled, chunk_count, created_at, updated_at) VALUES ($1, $2, '刑法测试.md', 'ready', 1, 1, NOW(), NOW()) RETURNING id", [userId, collectionId]);
-            await client.query("INSERT INTO knowledge_chunks (doc_id, content, chunk_index) VALUES ($1, 'E2E_KNOWLEDGE_刑事案件：刑事案件应依照法律规定办理。', 0)", [inserted.rows[0].id]);
-        } finally { await client.end(); }
+        const headers = { 'x-csrf-token': currentCsrf };
+        const upload = await page.request.post('/api/rag/upload', { headers, multipart: {
+            collectionId: String(collectionId), file: { name: '刑法测试.md', mimeType: 'text/markdown',
+                buffer: Buffer.from('E2E_KNOWLEDGE_刑事案件：刑事案件应依照法律规定办理。') }
+        } });
+        expect(upload.ok()).toBeTruthy();
+        const docId = Number((await upload.json()).docId);
+        await expect.poll(async () => {
+            const detail = await (await page.request.get(`/api/rag/docs/${docId}`)).json();
+            return ['ready', 'lexical_ready'].includes(detail.doc?.status);
+        }).toBe(true);
         await page.evaluate(() => window.Pivot.moduleApi('workspaces.navigation').showMainWorkspace('chat'));
         await expect(page.locator('#model-selector')).toHaveValue(String(model.id));
         await page.locator('#user-input').fill('@法律 文档内有哪些内容');
@@ -2174,6 +2203,19 @@ test.describe('Pivot browser smoke', () => {
             const { messages } = await response.json();
             return messages?.filter(message => message.role === 'assistant').at(-1)?.content || '';
         }).toContain('刑法测试.md');
+        const otherDoc = await page.request.post('/api/rag/upload', { headers, multipart: {
+            collectionId: String(collectionId), file: { name: '其他专题材料.md', mimeType: 'text/markdown', buffer: Buffer.from('本轮没有勾选这份文件。') }
+        } });
+        expect(otherDoc.ok()).toBeTruthy();
+        const requestCatalog = routeOverrides => page.request.post('/api/chat', { headers, data: {
+            sessionId, modelId: model.id, content: '知识库有哪些文档，列出文档名称。', routeOverrides
+        } });
+        const selected = await (await requestCatalog({ docIds: [docId], forceRag: true })).text();
+        expect(selected).toContain('刑法测试.md');
+        expect(selected).not.toContain('其他专题材料.md');
+        const invalid = await (await requestCatalog({ docIds: [docId, '失效编号'], forceRag: true })).text();
+        expect(invalid).toContain('KNOWLEDGE_SCOPE_DENIED');
+        expect(invalid).not.toContain('刑法测试.md');
         const emptyCollection = await page.request.post('/api/rag/collections', { headers: { 'x-csrf-token': currentCsrf }, data: { name: '空专题' } });
         expect(emptyCollection.ok()).toBeTruthy();
         await expect(page.locator('#send-btn')).toBeVisible();

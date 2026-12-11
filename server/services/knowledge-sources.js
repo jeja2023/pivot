@@ -5,11 +5,11 @@
 // source + canonical_uri + 文件 hash 做增量和删除同步。网络/数据库来源沿用同一
 // source 契约，后续不会再出现另一套文档身份模型。
 const fs = require('fs');
-const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
 const deletionApprovals = require('../repositories/knowledge-source-deletion-approvals');
-const { query, queryOne, execute, transaction } = require('../db/client');
+const { assertSyncLease, claimSyncRun, enqueueSyncRun, lockSyncLease, refreshSyncLease } = require('../repositories/knowledge-source-sync-runs');
+const { query, queryOne, transaction } = require('../db/client');
 const { getBeijingTimestamp } = require('../time');
 const { getKnowledgeLimits } = require('./resource-limits');
 const { readTypedEnv } = require('../config/env-registry');
@@ -21,10 +21,6 @@ const {
     executeDatabaseConnectionTool,
     getDatabaseConnectionForServerAsync
 } = require('./database-mcp');
-const {
-    attachLegacyDocumentToProduct,
-    getOrCreateProductDocumentForLegacy
-} = require('./knowledge-content');
 const { getApprovedKnowledgeDatabaseQueryTemplate } = require('./knowledge-database-templates');
 const {
     archiveSelectedExternalWikiPages,
@@ -33,6 +29,7 @@ const {
 } = require('./knowledge-wiki-markdown');
 const { enqueueKnowledgeSourceLifecycleEvent } = require('./knowledge-source-lifecycle');
 const { verifyUploadedMagic } = require('../upload');
+const { hashSourceStream, openLocalSource, stageSourceFile, knowledgeSourceStageRoot, pruneExpiredSourceStageFiles } = require('./knowledge-upload-storage');
 
 const SUPPORTED_EXTENSIONS = new Set([
     '.txt', '.md', '.pdf', '.doc', '.docx', '.xls', '.xlsx', '.csv', '.json', '.html', '.htm'
@@ -81,10 +78,34 @@ function isPathWithinRoot(candidate, root) {
     return relative === '' || (!relative.startsWith(`..${path.sep}`) && relative !== '..' && !path.isAbsolute(relative));
 }
 
+function resolveRealOrLexicalPath(targetPath) {
+    const resolved = path.resolve(String(targetPath || '').trim());
+    if (!resolved) return '';
+    try {
+        return fs.realpathSync(resolved);
+    } catch (_error) {
+        // 目标路径尚未创建时回退解析最近存在的父目录，仍防止父目录符号链接穿越。
+        let cursor = resolved;
+        const suffix = [];
+        while (cursor !== path.dirname(cursor)) {
+            suffix.unshift(path.basename(cursor));
+            cursor = path.dirname(cursor);
+            try {
+                return path.join(fs.realpathSync(cursor), ...suffix);
+            } catch (__error) {
+                // 继续向上查找已存在的祖先目录
+            }
+        }
+        return resolved;
+    }
+}
+
 function assertKnowledgeSourcePathAllowed(rootPath, { env = process.env } = {}) {
     const resolved = path.resolve(String(rootPath || '').trim());
+    const realTarget = resolveRealOrLexicalPath(resolved);
     const roots = getKnowledgeSourceRoots(env);
-    if (!resolved || roots.length === 0 || !roots.some(root => isPathWithinRoot(resolved, root))) {
+    if (!realTarget || !roots.some(root => isPathWithinRoot(resolved, root)
+        && isPathWithinRoot(realTarget, resolveRealOrLexicalPath(root)))) {
         const error = new Error('本地知识来源目录未被管理员列入 KNOWLEDGE_LOCAL_SOURCE_ROOTS 白名单。');
         error.code = 'KNOWLEDGE_SOURCE_ROOT_DENIED';
         error.status = 403;
@@ -113,17 +134,29 @@ function normalizeSourceConfig(kind, config = {}, options = {}) {
         ...(kind === 'wiki_markdown' ? { extensions: ['.md'] } : {})
     }, options);
     if (kind === 'lan_http' || kind === 'internal_api') {
-        const url = String(config.url || '').trim();
-        if (!/^https?:\/\//i.test(url)) {
-            const error = new Error('局域网 HTTP/API 数据源必须配置 http 或 https URL。');
+        const rawUrl = String(config.url || '').trim();
+        let parsedUrl;
+        try {
+            parsedUrl = new URL(rawUrl);
+        } catch (_error) {
+            const error = new Error('局域网 HTTP/API 数据源必须配置有效的 http 或 https URL。');
             error.status = 400;
             throw error;
         }
+        if (!['http:', 'https:'].includes(parsedUrl.protocol) || parsedUrl.username || parsedUrl.password) {
+            const error = new Error('局域网 HTTP/API 数据源必须配置不含内嵌凭据的 http 或 https URL。');
+            error.status = 400;
+            throw error;
+        }
+        const url = parsedUrl.toString();
+        const manifestPath = String(config.manifestPath || config.manifest_path || '').trim().slice(0, 240);
+        resolveManifestUrl({ url, manifestPath });
+        const credentialRef = String(config.credentialRef || config.credential_ref || '').trim().slice(0, 64);
         return {
             url,
-            ...(config.crawl ? { crawl: require('./knowledge-web-crawler').normalizeCrawlConfig({ ...config.crawl, url, credentialRef: config.credentialRef }) } : {}),
-            manifestPath: String(config.manifestPath || config.manifest_path || '').trim().slice(0, 240),
-            credentialRef: String(config.credentialRef || config.credential_ref || '').trim().slice(0, 64),
+            ...(config.crawl ? { crawl: require('./knowledge-web-crawler').normalizeCrawlConfig({ ...config.crawl, url, credentialRef }) } : {}),
+            manifestPath,
+            credentialRef,
             credentialHeader: String(config.credentialHeader || config.credential_header || 'Authorization').trim().slice(0, 80),
             credentialPrefix: String(config.credentialPrefix || config.credential_prefix || 'Bearer').trim().slice(0, 80),
             syncDeletes: normalizeBool(config.syncDeletes ?? config.sync_deletes, false)
@@ -142,17 +175,10 @@ function normalizeSourceConfig(kind, config = {}, options = {}) {
     return config && typeof config === 'object' ? config : {};
 }
 
-async function hashFile(filePath) {
-    const hash = crypto.createHash('sha256');
-    const stream = fs.createReadStream(filePath);
-    for await (const chunk of stream) hash.update(chunk);
-    return hash.digest('hex');
-}
-
 async function walkDirectory(rootPath, config, { fsPromises = fs.promises } = {}) {
     const files = [];
     let complete = true;
-    const visit = async directory => {
+    const scanSourceDirectory = async directory => {
         if (files.length >= config.maxFiles) { complete = false; return; }
         const entries = await fsPromises.readdir(directory, { withFileTypes: true });
         for (const entry of entries) {
@@ -161,7 +187,7 @@ async function walkDirectory(rootPath, config, { fsPromises = fs.promises } = {}
             // 不跟随符号链接，防止后续扫描越出白名单根目录。
             if (entry.isSymbolicLink()) { complete = false; continue; }
             if (entry.isDirectory()) {
-                if (config.recursive) await visit(fullPath);
+                if (config.recursive) await scanSourceDirectory(fullPath);
                 continue;
             }
             if (!entry.isFile()) continue;
@@ -178,27 +204,13 @@ async function walkDirectory(rootPath, config, { fsPromises = fs.promises } = {}
             });
         }
     };
-    await visit(rootPath);
+    await scanSourceDirectory(rootPath);
     Object.defineProperty(files, 'scanComplete', { value: complete, enumerable: false });
     return files;
 }
 
-async function stageSourceFile(file, { fsPromises = fs.promises } = {}) {
-    const stageRoot = path.join(os.tmpdir(), 'pivot-knowledge-source-stage');
-    await fsPromises.mkdir(stageRoot, { recursive: true });
-    const ext = path.extname(file.name).toLowerCase();
-    const target = path.join(stageRoot, `${crypto.randomUUID()}${ext}`);
-    await fsPromises.copyFile(file.absolutePath, target);
-    return {
-        path: target,
-        originalname: file.name,
-        mimetype: 'application/octet-stream',
-        size: file.size
-    };
-}
-
 async function stageSourceText({ name, content }, { fsPromises = fs.promises } = {}) {
-    const stageRoot = path.join(os.tmpdir(), 'pivot-knowledge-source-stage');
+    const stageRoot = knowledgeSourceStageRoot;
     await fsPromises.mkdir(stageRoot, { recursive: true });
     const safeName = String(name || 'knowledge-source.md').replace(/[\\/:*?"<>|]/g, '_').slice(0, 180) || 'knowledge-source.md';
     const target = path.join(stageRoot, `${crypto.randomUUID()}.md`);
@@ -209,10 +221,17 @@ async function stageSourceText({ name, content }, { fsPromises = fs.promises } =
 
 async function listSourceDocuments(sourceId) {
     return await query(`
-        SELECT kd.*, kd.updated_at::text AS stable_updated_at, kv.source_hash AS current_source_hash, COALESCE(version_count.count, 0) AS version_count
+        SELECT kd.*, kd.updated_at::text AS stable_updated_at, kv.source_hash AS current_source_hash, COALESCE(version_count.count, 0) AS version_count,
+            latest.id AS latest_doc_id, latest.source_item_revision, latest.status AS latest_status,
+            latest.source_hash AS latest_source_hash
         FROM knowledge_documents kd
         LEFT JOIN knowledge_document_versions kv ON kv.id = kd.current_version_id
         LEFT JOIN LATERAL (SELECT COUNT(*) AS count FROM knowledge_document_versions v WHERE v.document_id = kd.id) version_count ON TRUE
+        LEFT JOIN LATERAL (
+            SELECT id, source_item_revision, status, source_hash FROM knowledge_docs
+            WHERE product_document_id = kd.id AND source_id = kd.source_id AND deleted_at IS NULL AND lifecycle_status IS DISTINCT FROM 'archived'
+            ORDER BY id DESC LIMIT 1
+        ) latest ON TRUE
         WHERE kd.source_id = ? AND kd.deleted_at IS NULL
     `, [sourceId]);
 }
@@ -238,65 +257,63 @@ async function listKnowledgeSourceSyncRuns(sourceId, user, { limit = 50 } = {}) 
     }));
 }
 
-async function attachImportedDocument({ created, source, canonicalUri }) {
-    let product = await getOrCreateProductDocumentForLegacy({ legacyDocId: created.docId, userId: source.user_id });
-    const existing = await queryOne(`
-        SELECT * FROM knowledge_documents
-        WHERE source_id = ? AND canonical_uri = ? AND deleted_at IS NULL
-        ORDER BY id ASC LIMIT 1
-    `, [source.id, canonicalUri]);
-    if (existing && Number(existing.id) !== Number(product?.id)) {
-        product = await attachLegacyDocumentToProduct({
-            legacyDocId: created.docId,
-            documentId: existing.id,
-            sourceId: source.id,
-            canonicalUri
-        });
-    } else if (product) {
-        product = await attachLegacyDocumentToProduct({
-            legacyDocId: created.docId,
-            documentId: product.id,
-            sourceId: source.id,
-            canonicalUri
-        });
-    }
+async function prepareSourceImport(trx, { source, canonicalUri, sourceHash, docId, collectionId, title, lease }) {
+    await assertSyncLease(trx, lease);
+    const existing = await trx.queryOne(`SELECT id FROM knowledge_documents
+        WHERE source_id = ? AND canonical_uri = ? AND deleted_at IS NULL ORDER BY id LIMIT 1 FOR UPDATE`, [source.id, canonicalUri]);
+    const product = existing || await trx.queryOne(`
+        INSERT INTO knowledge_documents (legacy_doc_id, source_id, collection_id, owner_user_id, title, canonical_uri,
+            visibility_status, lifecycle_status, content_owner_user_id, verified_status, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, 'personal', 'draft', ?, 'unverified', NOW(), NOW()) RETURNING id
+    `, [docId, source.id, collectionId, source.user_id, title, canonicalUri, source.user_id]);
+    if (!existing) await trx.execute(`INSERT INTO knowledge_permissions
+        (resource_type, resource_id, principal_type, principal_id, permission, inherited, created_by, created_at, updated_at)
+        VALUES ('document', ?, 'user', ?, 'owner', 0, ?, NOW(), NOW())`, [product.id, String(source.user_id), source.user_id]);
+    await trx.execute(`UPDATE knowledge_docs SET product_document_id = ?, source_id = ?, source_item_revision = ?,
+        status = 'processing', updated_at = NOW() WHERE id = ?`, [product.id, source.id, sourceHash, docId]);
     return product;
 }
 
-async function importSourceItem({
-    source,
-    actor,
-    canonicalUri,
-    sourceHash,
-    staged,
-    existing = null,
-    deps = {}
-}) {
-    const createDocument = deps.createKnowledgeDocumentFromUpload || require('./rag-documents').createKnowledgeDocumentFromUpload;
-    const schedule = deps.scheduleKnowledgeDocumentIndexing || require('./rag-documents').scheduleKnowledgeDocumentIndexing;
-    if (existing && String(existing.current_source_hash || '') === String(sourceHash || '')) return { action: 'skipped' };
-    const imported = await createDocument({ userId: source.user_id, file: staged, collectionId: source.collection_id, tags: [] });
-    const product = await attachImportedDocument({ created: imported, source, canonicalUri });
-    if (source.kind === 'wiki_markdown') {
-        const markdown = await (deps.fsPromises || fs.promises).readFile(staged.path, 'utf8');
-        await (deps.upsertExternalWikiMarkdownPage || upsertExternalWikiMarkdownPage)({
-            sourceId: source.id, documentId: product?.id, canonicalUri, markdown
-        }, deps);
-    }
-    const enqueueResult = await schedule({ docId: imported.docId, userId: source.user_id, user: actor, priority: 10 });
-    return { action: existing ? 'changed' : 'created', queued: Boolean(enqueueResult.started), product, imported };
+function currentSourceItem(existing, hash) {
+    return existing?.lifecycle_status !== 'archived' && existing?.latest_doc_id && hash
+        && String(existing.source_item_revision || existing.latest_source_hash || '') === hash;
 }
 
-async function archiveMissingSourceDocuments(source, seenUris, { enabled = false, expectedDocuments = null } = {}) {
+async function importSourceItem({ source, actor, canonicalUri, sourceHash, staged, existing = null, deps = {} }) {
+    deps.signal?.throwIfAborted();
+    const createDocument = deps.createKnowledgeDocumentFromUpload || require('./rag-documents').createKnowledgeDocumentFromUpload;
+    const schedule = deps.scheduleKnowledgeDocumentIndexing || require('./rag-documents').scheduleKnowledgeDocumentIndexing;
+    const current = currentSourceItem(existing, sourceHash);
+    const markdown = source.kind === 'wiki_markdown' ? await (deps.fsPromises || fs.promises).readFile(staged.path, 'utf8') : null;
+    const imported = current ? { docId: existing.latest_doc_id, product: existing } : await createDocument({
+        userId: source.user_id, file: staged, collectionId: existing ? existing.collection_id : source.collection_id, tags: [],
+        prepareSourceImport: (trx, upload) => prepareSourceImport(trx, {
+            source, canonicalUri, sourceHash, docId: upload.docId, collectionId: upload.collectionId,
+            title: staged.originalname, lease: deps.syncLease
+        })
+    });
+    const product = imported.product;
+    if (markdown !== null) {
+        await (deps.upsertExternalWikiMarkdownPage || upsertExternalWikiMarkdownPage)({
+            sourceId: source.id, documentId: product?.id, canonicalUri, markdown
+        }, { ...deps, assertCurrent: trx => assertSyncLease(trx, deps.syncLease) });
+    }
+    const needsIndex = !current || ['processing', 'error'].includes(existing.latest_status);
+    const enqueueResult = needsIndex ? await schedule({ docId: imported.docId, userId: source.user_id, user: actor, priority: 10 }) : null;
+    return { action: current ? 'skipped' : existing ? 'changed' : 'created', queued: Boolean(enqueueResult?.started), product, imported };
+}
+
+async function archiveMissingSourceDocuments(source, seenUris, { enabled = false, expectedDocuments = null, lease = null } = {}) {
     if (!enabled) return 0;
     const existing = expectedDocuments || await listSourceDocuments(source.id);
     let archived = 0;
     const timestamp = getBeijingTimestamp();
     for (const document of existing) {
-        if (seenUris.has(String(document.canonical_uri || ''))) continue;
+        if (seenUris.has(String(document.canonical_uri || '')) || hasUnmappedSourceIdentity(document)) continue;
         // 删除同步必须同时撤下 legacy 检索投影；仅标记 product 文档会让
         // knowledge_docs 继续参与 RAG，形成“已删除资料仍能回答”的泄露。
         const changedRows = await transaction(async trx => {
+            await assertSyncLease(trx, lease);
             const changed = await trx.execute(`
                 UPDATE knowledge_documents SET lifecycle_status = 'archived', updated_at = ?
                 WHERE id = ? AND source_id = ? AND deleted_at IS NULL AND lifecycle_status != 'archived'
@@ -327,6 +344,31 @@ async function archiveMissingSourceDocuments(source, seenUris, { enabled = false
     return archived;
 }
 
+function hasUnmappedSourceIdentity(document) {
+    return /^uploads\/knowledge_docs\//u.test(String(document.canonical_uri || ''));
+}
+
+async function recoverLocalSourceIdentity({ source, file, hash, existing, duplicateNames, lease }) {
+    if (duplicateNames.has(file.name)) return null;
+    const matching = existing.filter(document => hasUnmappedSourceIdentity(document) && document.title === file.name
+        && document.lifecycle_status === 'published' && document.current_source_hash === hash);
+    if (matching.length !== 1) return null;
+    const document = matching[0];
+    const recovered = await transaction(async trx => {
+        await assertSyncLease(trx, lease);
+        return trx.queryOne(`UPDATE knowledge_documents target SET canonical_uri = ?, updated_at = NOW()
+            WHERE target.id = ? AND target.source_id = ? AND target.canonical_uri = ? AND target.deleted_at IS NULL
+              AND target.current_version_id IS NOT DISTINCT FROM ? AND target.updated_at IS NOT DISTINCT FROM ?
+              AND NOT EXISTS (SELECT 1 FROM knowledge_documents other WHERE other.source_id = target.source_id
+                  AND other.canonical_uri = ? AND other.deleted_at IS NULL)
+            RETURNING updated_at::text AS stable_updated_at`, [file.canonicalUri, document.id, source.id, document.canonical_uri,
+            document.current_version_id, document.stable_updated_at, file.canonicalUri]);
+    });
+    if (!recovered) return null;
+    Object.assign(document, recovered, { canonical_uri: file.canonicalUri });
+    return document;
+}
+
 function canArchiveMissing(existing, seen, complete, enabled) {
     if (!enabled || !complete) return false;
     const total = existing.length;
@@ -349,6 +391,8 @@ function buildDeletionPreview(source, existing, seen, externalPages = []) {
 }
 
 async function resolveDeletionProtection({ source, existing, seen, scanComplete, enabled, approvalId, actor, externalPages = [] }) {
+    const unresolvedIdentityCount = existing.filter(hasUnmappedSourceIdentity).length;
+    if (enabled && unresolvedIdentityCount) return { allowed: false, preview: null, approvalRejected: Boolean(approvalId), unresolvedIdentityCount };
     const active = existing.filter(item => item.lifecycle_status !== 'archived');
     const allowed = canArchiveMissing(active, seen, scanComplete, enabled) && canArchiveMissing(externalPages, seen, scanComplete, enabled);
     if (!enabled || !scanComplete) return { allowed: false, preview: null, approvalRejected: Boolean(approvalId) };
@@ -377,44 +421,60 @@ async function approveKnowledgeSourceDeletion({ sourceId, runId, user }) {
 }
 
 async function syncLocalDirectorySource(source, actor, deps = {}, approvalId = null) {
-    const config = normalizeLocalDirectoryConfig(parseJson(source.config_json), { env: deps.env || process.env });
+    if (!isAdmin(actor)) {
+        throw Object.assign(new Error('本地目录与外部 Wiki 数据源仅管理员可执行同步。'), { status: 403 });
+    }
+    const env = deps.env || process.env;
+    const config = normalizeLocalDirectoryConfig(parseJson(source.config_json), { env });
     const fsPromises = deps.fsPromises || fs.promises;
+    const realRoot = await fsPromises.realpath(config.rootPath);
+    assertKnowledgeSourcePathAllowed(config.rootPath, { env });
     const files = await walkDirectory(config.rootPath, config, { fsPromises });
     const existing = await listSourceDocuments(source.id);
     const byUri = new Map(existing.map(document => [String(document.canonical_uri || ''), document]));
+    const names = new Set();
+    const duplicateNames = new Set();
+    for (const file of files) {
+        if (names.has(file.name)) duplicateNames.add(file.name);
+        names.add(file.name);
+    }
     const seen = new Set();
     let created = 0;
     let changed = 0;
     let skipped = 0;
     let queued = 0;
+    let identitiesRecovered = 0;
     const failures = [];
 
     for (const file of files) {
+        deps.signal?.throwIfAborted();
         seen.add(file.canonicalUri);
-        const digest = await hashFile(file.absolutePath);
-        const current = byUri.get(file.canonicalUri);
-        if (current && String(current.current_source_hash || '') === digest) {
-            if (source.kind === 'wiki_markdown') {
-                try {
-                    const markdown = await fsPromises.readFile(file.absolutePath, 'utf8');
-                    await (deps.upsertExternalWikiMarkdownPage || upsertExternalWikiMarkdownPage)({
-                        sourceId: source.id, documentId: current.id, canonicalUri: file.canonicalUri, markdown
-                    }, deps);
-                } catch (error) {
-                    failures.push({ path: file.canonicalUri, error: String(error.message || error).slice(0, 500) });
-                }
-            }
-            skipped += 1;
-            continue;
-        }
+        let current = byUri.get(file.canonicalUri);
         let staged = null;
+        let handle = null;
         try {
-            staged = await stageSourceFile(file, { fsPromises });
+            handle = await openLocalSource(file, realRoot, fsPromises);
+            const { size } = await handle.stat();
+            if (size === 0) throw new Error('源文件没有正文，请补充后重新同步。');
+            const read = () => handle.createReadStream({ autoClose: false, start: 0, end: size - 1, signal: deps.signal });
+            const digest = await hashSourceStream(read());
+            if (!current && files.scanComplete) {
+                current = await recoverLocalSourceIdentity({ source, file, hash: digest, existing, duplicateNames, lease: deps.syncLease });
+                if (current) identitiesRecovered += 1;
+            }
+            if (currentSourceItem(current, digest) && source.kind !== 'wiki_markdown' && !['error', 'processing'].includes(current.latest_status)) {
+                skipped += 1;
+                continue;
+            }
+            staged = await stageSourceFile({ ...file, size }, read(), { fsPromises, signal: deps.signal });
+            if (!await verifyUploadedMagic(staged)) throw new Error('本地来源文件格式与内容不匹配。');
+            const stagedDigest = await hashSourceStream(fs.createReadStream(staged.path, { signal: deps.signal }));
+            if (digest !== stagedDigest) throw new Error('扫描期间文件内容已变化，请重新同步。');
             const result = await importSourceItem({
                 source,
                 actor,
                 canonicalUri: file.canonicalUri,
-            sourceHash: digest,
+                sourceHash: stagedDigest,
                 staged,
                 existing: current,
                 deps
@@ -422,9 +482,11 @@ async function syncLocalDirectorySource(source, actor, deps = {}, approvalId = n
             if (result.queued) queued += 1;
             if (result.action === 'changed') changed += 1;
             if (result.action === 'created') created += 1;
+            if (result.action === 'skipped') skipped += 1;
         } catch (error) {
             failures.push({ path: file.canonicalUri, error: String(error.message || error).slice(0, 500) });
         } finally {
+            if (handle) await handle.close().catch(() => {});
             if (staged?.path) await fsPromises.rm(staged.path, { force: true }).catch(() => {});
         }
     }
@@ -433,18 +495,21 @@ async function syncLocalDirectorySource(source, actor, deps = {}, approvalId = n
     const externalPages = source.kind === 'wiki_markdown' ? await (deps.listActiveExternalWikiPages || listActiveExternalWikiPages)(source.id) : [];
     const decision = await resolveDeletionProtection({ source, existing, seen, scanComplete, enabled: config.syncDeletes, approvalId, actor, externalPages });
     const deletionAllowed = decision.allowed;
-    const archived = await archiveMissingSourceDocuments(source, seen, { enabled: deletionAllowed, expectedDocuments: existing });
+    const archived = await archiveMissingSourceDocuments(source, seen, { enabled: deletionAllowed, expectedDocuments: existing, lease: deps.syncLease });
     const missingPages = externalPages.filter(page => !seen.has(String(page.canonical_uri || '')));
     const archivedWikiPages = source.kind === 'wiki_markdown' && deletionAllowed
-        ? await (deps.archiveSelectedExternalWikiPages || archiveSelectedExternalWikiPages)(source.id, missingPages, deps)
+        ? await (deps.archiveSelectedExternalWikiPages || archiveSelectedExternalWikiPages)(source.id, missingPages, { ...deps, assertCurrent: trx => assertSyncLease(trx, deps.syncLease) })
         : 0;
-    return { kind: source.kind, scanned: files.length, scanComplete, deletionBlocked: config.syncDeletes && (!deletionAllowed || (decision.approved && (archived !== decision.preview.documentCount || archivedWikiPages !== decision.preview.wikiPageCount))), deletionPreview: decision.preview, approvalRejected: decision.approvalRejected, created, changed, skipped, queued, archived, archivedWikiPages, failures: failures.slice(0, 50), cursor: JSON.stringify({ scannedAt: getBeijingTimestamp(), files: files.length }) };
+    return { kind: source.kind, scanned: files.length, scanComplete, deletionBlocked: config.syncDeletes && (!deletionAllowed || (decision.approved && (archived !== decision.preview.documentCount || archivedWikiPages !== decision.preview.wikiPageCount))), deletionPreview: decision.preview, unresolvedIdentityCount: decision.unresolvedIdentityCount || 0, identitiesRecovered, approvalRejected: decision.approvalRejected, created, changed, skipped, queued, archived, archivedWikiPages, failures: failures.slice(0, 50), cursor: JSON.stringify({ scannedAt: getBeijingTimestamp(), files: files.length }) };
 }
 
 function resolveManifestUrl(config) {
     const base = new URL(config.url);
-    if (!config.manifestPath) return base.toString();
-    return new URL(config.manifestPath, base).toString();
+    try {
+        const manifest = config.manifestPath ? new URL(config.manifestPath, base) : base;
+        if (manifest.origin === base.origin && !manifest.username && !manifest.password) return manifest.toString();
+    } catch (_) { /* 下方统一返回配置错误。 */ }
+    throw Object.assign(new Error('清单地址必须与数据源同源，且不能包含内嵌凭据。'), { status: 400 });
 }
 
 function normalizeRemoteManifestItems(payload, sourceUrl) {
@@ -464,25 +529,41 @@ async function stageRemoteFile(item, actor, deps = {}) {
         const staged = await stageSourceText({ name: item.title, content: item.content });
         return { staged, hash: item.hash };
     }
+    let parsedDownloadUrl;
+    try {
+        parsedDownloadUrl = new URL(item.downloadUrl);
+    } catch (_error) {
+        throw new Error('内网文件下载地址格式无效。');
+    }
+    if (!['http:', 'https:'].includes(parsedDownloadUrl.protocol) || parsedDownloadUrl.username || parsedDownloadUrl.password) {
+        throw new Error('内网文件下载地址必须是不含凭据的 HTTP/HTTPS 链接。');
+    }
+    if (deps.expectedOrigin && parsedDownloadUrl.origin !== deps.expectedOrigin) {
+        throw new Error('清单文件下载地址与数据源不同源，已拒绝跨源抓取。');
+    }
     const get = deps.safeJsonGet || safeJsonGet;
-    await assertSafeMcpOutboundUrl(item.downloadUrl, actor);
-    const response = await get(item.downloadUrl, {
+    await assertSafeMcpOutboundUrl(parsedDownloadUrl.toString(), actor);
+    const response = await get(parsedDownloadUrl.toString(), {
         user: actor,
         assertUrl: assertSafeMcpOutboundUrl,
         headers: item.headers || {},
-        createAgents: targetUser => createSafeHttpAgentsForUser(targetUser, { allowPrivateEnv: 'ALLOW_PRIVATE_MCP_URLS', allowExplicitLoopbackForAdmin: true }),
+        createAgents: targetUser => createSafeHttpAgentsForUser(targetUser, {
+            allowPrivateEnv: 'ALLOW_PRIVATE_MCP_URLS',
+            allowExplicitLoopbackForAdmin: deps.allowExplicitLoopback === true
+        }),
         responseType: 'arraybuffer',
         timeout: 30000,
+        signal: deps.signal,
         maxContentLength: getKnowledgeLimits().uploadMaxBytes,
         maxBodyLength: getKnowledgeLimits().uploadMaxBytes,
         validateStatus: status => status >= 200 && status < 300
     });
     const bytes = Buffer.from(response.data || []);
     if (!bytes.length || bytes.length > getKnowledgeLimits().uploadMaxBytes) throw new Error('内网文件下载为空或超过知识库文件大小上限。');
-    const ext = path.extname(new URL(item.downloadUrl).pathname).toLowerCase();
+    const ext = path.extname(parsedDownloadUrl.pathname).toLowerCase();
     const safeExt = SUPPORTED_EXTENSIONS.has(ext) ? ext : '.bin';
     if (!SUPPORTED_EXTENSIONS.has(safeExt)) throw new Error('内网下载文件格式不受支持。');
-    const stageRoot = path.join(os.tmpdir(), 'pivot-knowledge-source-stage');
+    const stageRoot = knowledgeSourceStageRoot;
     await fs.promises.mkdir(stageRoot, { recursive: true });
     const target = path.join(stageRoot, `${crypto.randomUUID()}${safeExt}`);
     await fs.promises.writeFile(target, bytes);
@@ -510,7 +591,11 @@ async function syncWebdavSource(source, actor, deps = {}, approvalId = null) {
     const seen = new Set(result.items.map(item => item.canonicalUri));
     const isWithinScope = require('./knowledge-webdav').isWithinWebdavScope;
     const scopedExisting = [...existing.values()].filter(item => isWithinScope(item.canonical_uri, config));
+    const processed = new Set();
     for (const item of result.items) {
+        deps.signal?.throwIfAborted();
+        if (processed.has(item.canonicalUri)) { stats.failures.push({ error: '来源清单存在重复标识。' }); continue; }
+        processed.add(item.canonicalUri);
         let staged = null;
         try {
             const remote = await stageRemoteFile(item, actor, deps);
@@ -530,9 +615,10 @@ async function syncWebdavSource(source, actor, deps = {}, approvalId = null) {
     stats.scanComplete = stats.scanComplete && stats.failures.length === 0;
     const decision = await resolveDeletionProtection({ source, existing: scopedExisting, seen, scanComplete: stats.scanComplete && sameScope, enabled: config.syncDeletes, approvalId, actor });
     stats.deletionPreview = decision.preview;
+    stats.unresolvedIdentityCount = decision.unresolvedIdentityCount || 0;
     stats.approvalRejected = decision.approvalRejected;
     stats.deletionBlocked = config.syncDeletes && !decision.allowed;
-    stats.archived = await archiveMissingSourceDocuments(source, seen, { enabled: decision.allowed, expectedDocuments: scopedExisting });
+    stats.archived = await archiveMissingSourceDocuments(source, seen, { enabled: decision.allowed, expectedDocuments: scopedExisting, lease: deps.syncLease });
     if (decision.approved && stats.archived !== decision.preview.documentCount) stats.deletionBlocked = true;
     stats.scopeChanged = !sameScope;
     stats.outsideScope = existing.size - scopedExisting.length;
@@ -542,27 +628,37 @@ async function syncWebdavSource(source, actor, deps = {}, approvalId = null) {
 }
 
 async function syncHttpManifestSource(source, actor, deps = {}, approvalId = null) {
+    if (!isAdmin(actor)) {
+        throw Object.assign(new Error('局域网 HTTP 与内部 API 数据源仅管理员可执行同步。'), { status: 403 });
+    }
     const config = normalizeSourceConfig(source.kind, parseJson(source.config_json));
     await assertSafeMcpOutboundUrl(config.url, actor);
     const cursor = parseJson(source.sync_cursor, {});
     const headers = cursor.etag && !approvalId ? { 'If-None-Match': String(cursor.etag).slice(0, 500) } : {};
-    if (config.credentialRef) {
+    const authHeaders = {};
+    if (!config.crawl && config.credentialRef) {
         const credential = await resolveCredentialSecret(config.credentialRef, actor);
         if (!credential) {
             const error = new Error('指定的数据源凭据引用不存在或无权使用。');
             error.status = 403;
             throw error;
         }
-        headers[config.credentialHeader || 'Authorization'] = `${config.credentialPrefix ? `${config.credentialPrefix} ` : ''}${credential.value}`.trim();
+        const headerName = config.credentialHeader || 'Authorization';
+        const headerVal = `${config.credentialPrefix ? `${config.credentialPrefix} ` : ''}${credential.value}`.trim();
+        headers[headerName] = headerVal;
+        authHeaders[headerName] = headerVal;
     }
     const url = resolveManifestUrl(config);
+    const sourceOrigin = new URL(url).origin;
     const get = deps.safeJsonGet || safeJsonGet;
-    const response = config.crawl ? { status: 200, headers: {}, data: { items: (await require('./knowledge-web-crawler').crawlKnowledgePages(config.crawl, actor)).items } } : await get(url, {
+    const crawlPages = deps.crawlKnowledgePages || require('./knowledge-web-crawler').crawlKnowledgePages;
+    const response = config.crawl ? { status: 200, headers: {}, data: await crawlPages(config.crawl, actor, { signal: deps.signal }) } : await get(url, {
         user: actor,
         assertUrl: assertSafeMcpOutboundUrl,
         createAgents: targetUser => createSafeHttpAgentsForUser(targetUser, { allowPrivateEnv: 'ALLOW_PRIVATE_MCP_URLS', allowExplicitLoopbackForAdmin: true }),
         headers,
         timeout: 30000,
+        signal: deps.signal,
         maxContentLength: 16 * 1024 * 1024,
         validateStatus: status => (status >= 200 && status < 300) || status === 304
     });
@@ -579,11 +675,17 @@ async function syncHttpManifestSource(source, actor, deps = {}, approvalId = nul
     const seen = new Set();
     const stats = { kind: source.kind, scanned: items.length, created: 0, changed: 0, skipped: 0, queued: 0, archived: 0, failures: [] };
     for (const item of items) {
+        deps.signal?.throwIfAborted();
+        if (seen.has(item.canonicalUri)) { stats.failures.push({ error: '来源清单存在重复标识。' }); continue; }
         seen.add(item.canonicalUri);
         let staged = null;
         try {
-            const remote = await stageRemoteFile(item, actor, deps);
+            const downloadItem = (!item.content && item.downloadUrl && Object.keys(authHeaders).length)
+                ? { ...item, headers: { ...authHeaders, ...(item.headers || {}) } }
+                : item;
+            const remote = await stageRemoteFile(downloadItem, actor, { ...deps, expectedOrigin: sourceOrigin, allowExplicitLoopback: false });
             staged = remote.staged;
+            if (!item.content && !await verifyUploadedMagic(staged)) throw new Error('内网下载文件格式与内容不匹配。');
             const result = await importSourceItem({ source, actor, canonicalUri: item.canonicalUri, sourceHash: remote.hash, staged, existing: existing.get(item.canonicalUri), deps });
             if (result.action === 'created') stats.created += 1;
             if (result.action === 'changed') stats.changed += 1;
@@ -595,16 +697,18 @@ async function syncHttpManifestSource(source, actor, deps = {}, approvalId = nul
             if (staged?.path) await fs.promises.rm(staged.path, { force: true }).catch(() => {});
         }
     }
-    // 网页分页、登录状态或页面额度不代表完整目录，抓取来源不能据此自动删除原知识。
-    stats.scanComplete = !config.crawl && manifestComplete && stats.failures.length === 0;
-    const decision = await resolveDeletionProtection({ source, existing: [...existing.values()], seen, scanComplete: stats.scanComplete, enabled: normalizeBool(config.syncDeletes, false), approvalId, actor });
+    // 抓取可走完发现范围，删除仍只接受权威完整清单。
+    stats.scanComplete = manifestComplete && stats.failures.length === 0;
+    stats.deletionSupported = !config.crawl;
+    const decision = await resolveDeletionProtection({ source, existing: [...existing.values()], seen, scanComplete: stats.scanComplete, enabled: !config.crawl && normalizeBool(config.syncDeletes, false), approvalId, actor });
     const deletionAllowed = decision.allowed;
     stats.deletionPreview = decision.preview;
+    stats.unresolvedIdentityCount = decision.unresolvedIdentityCount || 0;
     stats.approvalRejected = decision.approvalRejected;
-    stats.deletionBlocked = normalizeBool(config.syncDeletes, false) && !deletionAllowed;
-    stats.archived = await archiveMissingSourceDocuments(source, seen, { enabled: deletionAllowed, expectedDocuments: [...existing.values()] });
+    stats.deletionBlocked = !config.crawl && normalizeBool(config.syncDeletes, false) && !deletionAllowed;
+    stats.archived = await archiveMissingSourceDocuments(source, seen, { enabled: deletionAllowed, expectedDocuments: [...existing.values()], lease: deps.syncLease });
     if (decision.approved && stats.archived !== decision.preview.count) stats.deletionBlocked = true;
-    stats.cursor = JSON.stringify({ syncedAt: getBeijingTimestamp(), items: items.length, etag: String(response.headers?.etag || '').slice(0, 500), target: new URL(url).origin });
+    stats.cursor = JSON.stringify({ syncedAt: getBeijingTimestamp(), items: items.length, etag: String(response.headers?.etag || '').slice(0, 500), target: sourceOrigin });
     return stats;
 }
 
@@ -645,6 +749,8 @@ async function syncDatabaseSource(source, actor, deps = {}, approvalId = null) {
     const seen = new Set();
     const stats = { kind: 'database', scanned: items.length, created: 0, changed: 0, skipped: 0, queued: 0, archived: 0, failures: [] };
     for (const item of items) {
+        deps.signal?.throwIfAborted();
+        if (seen.has(item.canonicalUri)) { stats.failures.push({ error: '来源清单存在重复标识。' }); continue; }
         seen.add(item.canonicalUri);
         let staged = null;
         try {
@@ -660,84 +766,95 @@ async function syncDatabaseSource(source, actor, deps = {}, approvalId = null) {
             if (staged?.path) await fs.promises.rm(staged.path, { force: true }).catch(() => {});
         }
     }
-    stats.scanComplete = result?.complete === true && rows.length < 1000 && result?.truncated !== true && stats.failures.length === 0
+    const queryComplete = result?.complete === true || result?.truncated === false;
+    stats.scanComplete = queryComplete && rows.length < 1000 && result?.truncated !== true && stats.failures.length === 0
         && rows.every(row => row?.id != null) && items.length === rows.length && new Set(items.map(item => item.canonicalUri)).size === items.length;
     const decision = await resolveDeletionProtection({ source, existing: [...existing.values()], seen, scanComplete: stats.scanComplete, enabled: normalizeBool(config.syncDeletes, false), approvalId, actor });
     const deletionAllowed = decision.allowed;
     stats.deletionPreview = decision.preview;
+    stats.unresolvedIdentityCount = decision.unresolvedIdentityCount || 0;
     stats.approvalRejected = decision.approvalRejected;
     stats.deletionBlocked = normalizeBool(config.syncDeletes, false) && !deletionAllowed;
-    stats.archived = await archiveMissingSourceDocuments(source, seen, { enabled: deletionAllowed, expectedDocuments: [...existing.values()] });
+    stats.archived = await archiveMissingSourceDocuments(source, seen, { enabled: deletionAllowed, expectedDocuments: [...existing.values()], lease: deps.syncLease });
     if (decision.approved && stats.archived !== decision.preview.count) stats.deletionBlocked = true;
     stats.cursor = JSON.stringify({ syncedAt: getBeijingTimestamp(), rows: items.length, queryTemplateId: queryTemplate.id });
     return stats;
 }
 
-async function syncKnowledgeSource({ sourceId, user, triggerType = 'manual', approvalId = null, deps = {} }) {
+async function enqueueKnowledgeSourceSync({ sourceId, user, triggerType = 'manual', approvalId = null }) {
     const source = await findSourceForUser(sourceId, user);
     if (!source) return null;
-    if (source.status !== 'active') {
-        const error = new Error('数据源当前未启用。');
-        error.status = 409;
-        throw error;
+    if (approvalId && !isSuperAdmin(user)) throw Object.assign(new Error('仅系统管理员可使用删除审批。'), { status: 403 });
+    if (!['local_dir', 'wiki_markdown', 'lan_http', 'internal_api', 'database', 'webdav'].includes(source.kind)) {
+        throw Object.assign(new Error('此类型的数据源不支持主动同步。'), { status: 409 });
     }
-    if (approvalId && !isSuperAdmin(user)) { const error = new Error('仅系统管理员可使用删除审批。'); error.status = 403; throw error; }
-    const timestamp = getBeijingTimestamp();
-    const running = await queryOne(`
-        SELECT id FROM knowledge_source_sync_runs
-        WHERE source_id = ? AND status = 'running'
-        ORDER BY id DESC LIMIT 1
-    `, [source.id]);
-    if (running) {
-        const error = new Error('该数据源已有同步任务正在运行。');
-        error.status = 409;
-        error.code = 'KNOWLEDGE_SOURCE_SYNC_RUNNING';
-        throw error;
-    }
-    const run = await queryOne(`
-        INSERT INTO knowledge_source_sync_runs (
-            source_id, initiated_by_user, trigger_type, status, summary_json, started_at, created_at, updated_at
-        ) VALUES (?, ?, ?, 'running', '{}', ?, ?, ?) RETURNING *
-    `, [source.id, user?.id || null, String(triggerType || 'manual').slice(0, 32), timestamp, timestamp, timestamp]);
+    const row = await enqueueSyncRun({ sourceId: source.id, userId: user.id, triggerType, approvalId: normalizeId(approvalId) });
+    return { id: Number(row.id), runId: Number(row.id), sourceId: Number(source.id), status: row.status, kind: source.kind };
+}
+
+async function runKnowledgeSourceSync({ runId = null, deps = {} } = {}) {
+    const run = await claimSyncRun(runId);
+    if (!run) return null;
+    const controller = new AbortController();
+    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(30 * 60 * 1000), ...(deps.signal ? [deps.signal] : [])]);
+    const heartbeat = setInterval(() => {
+        void refreshSyncLease(run).then(changed => {
+            if (!changed) controller.abort(new Error('同步执行权已失效。'));
+        }).catch(error => controller.abort(error));
+    }, 20_000);
+    heartbeat.unref?.();
     try {
+        const user = await queryOne("SELECT id, username, role, unit FROM users WHERE id = ? AND deleted_at IS NULL AND status = 'active'", [run.initiated_by_user]);
+        const source = user && await findSourceForUser(run.source_id, user);
+        if (!source || source.status !== 'active') throw new Error('数据源已暂停，或发起者已失去访问权限。');
+        if (run.approval_id && !isSuperAdmin(user)) throw new Error('发起者已失去删除审批权限。');
+        const options = { ...deps, syncLease: run, signal };
+        const approvalId = run.approval_id;
         let result;
-        if (source.kind === 'local_dir' || source.kind === 'wiki_markdown') result = await syncLocalDirectorySource(source, user, deps, approvalId);
-        else if (source.kind === 'lan_http' || source.kind === 'internal_api') result = await syncHttpManifestSource(source, user, deps, approvalId);
-        else if (source.kind === 'database') result = await syncDatabaseSource(source, user, deps, approvalId);
-        else if (source.kind === 'webdav') result = await syncWebdavSource(source, user, deps, approvalId);
-        else {
-            const error = new Error(`数据源类型 ${source.kind} 不支持主动同步。`);
-            error.code = 'KNOWLEDGE_SOURCE_EXECUTOR_UNAVAILABLE';
-            error.status = 409;
-            throw error;
-        }
-        await execute(`
-            UPDATE knowledge_sources
-            SET sync_cursor = ?, last_sync_at = ?, last_error = ?, updated_at = ? WHERE id = ?
-        `, [result.cursor || '', timestamp, result.failures?.length || result.scanComplete === false || result.deletionBlocked ? '同步不完整或删除同步被保护，请检查扫描范围和失败项。' : '', timestamp, source.id]);
-        await execute(`
-            UPDATE knowledge_source_sync_runs
-            SET status = ?, summary_json = ?, completed_at = ?, updated_at = ? WHERE id = ?
-        `, [result.failures?.length || result.scanComplete === false || result.deletionBlocked ? 'partial' : 'completed', JSON.stringify(result), getBeijingTimestamp(), getBeijingTimestamp(), run.id]);
-        return { sourceId: Number(source.id), runId: Number(run.id), ...result };
+        if (source.kind === 'local_dir' || source.kind === 'wiki_markdown') result = await syncLocalDirectorySource(source, user, options, approvalId);
+        else if (source.kind === 'lan_http' || source.kind === 'internal_api') result = await syncHttpManifestSource(source, user, options, approvalId);
+        else if (source.kind === 'database') result = await syncDatabaseSource(source, user, options, approvalId);
+        else if (source.kind === 'webdav') result = await syncWebdavSource(source, user, options, approvalId);
+        else throw new Error('此类型的数据源不支持主动同步。');
+        signal.throwIfAborted();
+        const partial = Boolean(result.failures?.length || result.scanComplete === false || result.deletionBlocked);
+        const status = partial ? 'partial' : 'completed';
+        await transaction(async trx => {
+            await assertSyncLease(trx, run);
+            await trx.execute(`UPDATE knowledge_sources SET sync_cursor = ?, last_sync_at = NOW(), last_error = ?, updated_at = NOW() WHERE id = ?`, [
+                result.cursor || '', partial ? '同步有未完成项目，请查看同步记录。' : '', source.id
+            ]);
+            await trx.execute(`UPDATE knowledge_source_sync_runs SET status = ?, summary_json = ?, completed_at = NOW(),
+                updated_at = NOW(), lease_id = NULL, lease_until = NULL WHERE id = ?`, [status, JSON.stringify(result), run.id]);
+        });
+        return { sourceId: Number(source.id), runId: Number(run.id), status, ...result };
     } catch (error) {
-        await execute(`
-            UPDATE knowledge_sources SET last_error = ?, updated_at = ? WHERE id = ?
-        `, [String(error.message || error).slice(0, 1500), timestamp, source.id]);
-        await execute(`
-            UPDATE knowledge_source_sync_runs
-            SET status = 'failed', error_message = ?, completed_at = ?, updated_at = ? WHERE id = ?
-        `, [String(error.message || error).slice(0, 1500), getBeijingTimestamp(), getBeijingTimestamp(), run.id]).catch(() => {});
+        const message = signal.aborted ? '同步已停止，请重新发起并查看资料状态。' : '同步执行失败，请检查来源配置和服务状态后重试。';
+        await transaction(async trx => {
+            await trx.queryOne('SELECT id FROM knowledge_sources WHERE id = ? FOR UPDATE', [run.source_id]);
+            if (!await lockSyncLease(trx, run)) return;
+            await trx.execute('UPDATE knowledge_sources SET last_error = ?, last_sync_at = NOW(), updated_at = NOW() WHERE id = ?', [message, run.source_id]);
+            await trx.execute(`UPDATE knowledge_source_sync_runs SET status = 'failed', error_message = ?, completed_at = NOW(),
+                updated_at = NOW(), lease_id = NULL, lease_until = NULL WHERE id = ?`, [message, run.id]);
+        });
         throw error;
+    } finally {
+        clearInterval(heartbeat);
     }
 }
 
-async function syncScheduledKnowledgeSources({ limit = 20, deps = {} } = {}) {
+async function syncKnowledgeSource(options) {
+    const queued = await enqueueKnowledgeSourceSync(options);
+    return queued && runKnowledgeSourceSync({ runId: queued.runId, deps: options.deps });
+}
+
+async function syncScheduledKnowledgeSources({ limit = 20 } = {}) {
+    await pruneExpiredSourceStageFiles().catch(error => require('../logger').logger.warn({ code: error.code }, '知识库同步暂存清理失败'));
     const safeLimit = Math.max(1, Math.min(Number.parseInt(limit, 10) || 20, 100));
     const rows = await query(`
         SELECT source.id, owner.id AS user_id, owner.username, owner.role, owner.unit
         FROM knowledge_sources source
-        JOIN users owner ON owner.id = source.user_id AND owner.deleted_at IS NULL
+        JOIN users owner ON owner.id = source.user_id AND owner.deleted_at IS NULL AND owner.status = 'active'
         WHERE source.deleted_at IS NULL AND source.status = 'active'
           AND source.sync_mode IN ('scheduled', 'watch')
           AND source.kind IN ('local_dir', 'wiki_markdown', 'lan_http', 'internal_api', 'database', 'webdav')
@@ -749,11 +866,10 @@ async function syncScheduledKnowledgeSources({ limit = 20, deps = {} } = {}) {
     const failures = [];
     for (const row of rows) {
         try {
-            await syncKnowledgeSource({
+            await enqueueKnowledgeSourceSync({
                 sourceId: row.id,
                 user: { id: row.user_id, username: row.username, role: row.role, unit: row.unit },
-                triggerType: 'scheduled',
-                deps
+                triggerType: 'scheduled'
             });
             started += 1;
         } catch (error) {
@@ -767,13 +883,24 @@ async function syncScheduledKnowledgeSources({ limit = 20, deps = {} } = {}) {
 function createKnowledgeSourceSyncScheduler({
     intervalMs = readTypedEnv('KNOWLEDGE_SOURCE_SCHEDULE_INTERVAL_MS'),
     sync = syncScheduledKnowledgeSources,
+    run = null,
     logger = require('../logger').logger,
     setIntervalFn = setInterval,
     clearIntervalFn = clearInterval
 } = {}) {
     let timer = null;
+    let workerTimer = null;
     let stopped = false;
     let inFlight = null;
+    let running = null;
+    let controller = null;
+    const poll = () => {
+        if (stopped || running || !run) return;
+        controller = new AbortController();
+        running = Promise.resolve().then(() => run({ deps: { signal: controller.signal } }))
+            .catch(error => logger.warn({ code: error.code }, '知识库同步任务执行失败'))
+            .finally(() => { running = null; controller = null; });
+    };
     const tick = () => {
         if (stopped || inFlight) return inFlight;
         inFlight = Promise.resolve().then(sync).then(result => {
@@ -788,6 +915,11 @@ function createKnowledgeSourceSyncScheduler({
         async start() {
             if (timer) return;
             stopped = false;
+            if (run) {
+                workerTimer = setIntervalFn(poll, 1000);
+                workerTimer?.unref?.();
+                poll();
+            }
             await tick();
             if (stopped) return;
             timer = setIntervalFn(() => { void tick(); }, Math.max(10000, Number(intervalMs) || 300000));
@@ -796,8 +928,12 @@ function createKnowledgeSourceSyncScheduler({
         async stop() {
             stopped = true;
             if (timer) clearIntervalFn(timer);
+            if (workerTimer) clearIntervalFn(workerTimer);
             timer = null;
+            workerTimer = null;
+            controller?.abort(new Error('服务正在停止。'));
             if (inFlight) await inFlight;
+            if (running) await running;
         },
         tick
     };
@@ -809,6 +945,8 @@ module.exports = {
     normalizeLocalDirectoryConfig,
     normalizeSourceConfig,
     syncKnowledgeSource,
+    enqueueKnowledgeSourceSync,
+    runKnowledgeSourceSync,
     createKnowledgeSourceSyncScheduler,
     archiveMissingSourceDocuments,
     canArchiveMissing,

@@ -110,6 +110,26 @@ if (!jsonMode) console.log(`Found ${asyncFunctions.size} async functions/methods
 // Pass 2: Check all CallExpressions
 const findings = [];
 
+function canReturnValue(node) {
+    if (!node || typeof node !== 'object') return false;
+    if (['FunctionDeclaration', 'FunctionExpression', 'ArrowFunctionExpression'].includes(node.type)) return false;
+    if (node.type === 'ReturnStatement') return Boolean(node.argument);
+    return Object.entries(node).some(([key, child]) => key !== 'parent'
+        && (Array.isArray(child) ? child.some(canReturnValue) : canReturnValue(child)));
+}
+
+function isLocalSyncDeclaration(node, name) {
+    for (let scope = node.parent; scope; scope = scope.parent) {
+        if (!['BlockStatement', 'Program'].includes(scope.type)) continue;
+        const declaration = scope.body.find(item => item.type === 'FunctionDeclaration' && item.id?.name === name);
+        if (declaration) return declaration.async !== true && !canReturnValue(declaration.body);
+        const shadowed = scope.body.some(item => item.type === 'VariableDeclaration'
+            && item.declarations.some(binding => binding.id.type === 'Identifier' && binding.id.name === name));
+        if (shadowed) return false;
+    }
+    return false;
+}
+
 function isAwaitedOrHandled(node) {
     let curr = node;
     while (curr && curr.parent) {
@@ -117,6 +137,16 @@ function isAwaitedOrHandled(node) {
         if (p.type === 'AwaitExpression') return true;
         if (p.type === 'ReturnStatement') return true;
         if (p.type === 'ArrowFunctionExpression' && p.body === curr) return true; // implicit return
+        if (p.type === 'VariableDeclarator' && p.init === curr && p.id.type === 'Identifier'
+            && p.parent.kind === 'const' && p.parent.declarations.length === 1) {
+            const siblings = p.parent.parent?.body;
+            const next = Array.isArray(siblings) ? siblings[siblings.indexOf(p.parent) + 1] : null;
+            const handler = next?.type === 'ExpressionStatement' && next.expression;
+            // 并行任务可能先启动并紧接登记拒绝处理，最后由更下游的 Promise.all 统一收尾。
+            if (handler?.type === 'CallExpression' && handler.callee.type === 'MemberExpression'
+                && handler.callee.object.name === p.id.name && handler.callee.property.name === 'catch'
+                && handler.arguments.length === 1 && ['ArrowFunctionExpression', 'FunctionExpression'].includes(handler.arguments[0].type)) return true;
+        }
         
         // Inside Promise.all, Promise.allSettled, Promise.race
         if (p.type === 'ArrayExpression' && p.parent && p.parent.type === 'CallExpression') {
@@ -175,7 +205,7 @@ for (const filePath of targetFiles) {
         if (node.callee.type === 'Identifier') {
             calleeName = node.callee.name;
             if (DB_PRIMITIVES.has(calleeName)) isDbPrimitive = true;
-            if (asyncFunctions.has(calleeName)) isKnownAsync = true;
+            if (asyncFunctions.has(calleeName) && !isLocalSyncDeclaration(node, calleeName)) isKnownAsync = true;
         } else if (node.callee.type === 'MemberExpression') {
             const propName = node.callee.property?.name;
             calleeName = propName;

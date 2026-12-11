@@ -242,13 +242,8 @@ async function assembleChatContext({
     // 永远不能重新引入无权或用户未允许的工具。
     const requestedToolOverrides = Array.isArray(state.routeOverrides?.tools) && state.routeOverrides.tools.length > 0;
     const toolRoutingRequested = state.routeOverrides?.excludeTools !== true && (requestedToolOverrides || (capabilityDecision ? capabilityDecision.tools !== 'none' : detectExplicitMcpCapabilityIntent(retrievalQuery)));
-    const explicitRagScope = Boolean(
-        state.ragScope?.collectionId
-        || (Array.isArray(state.ragScope?.collectionIds) && state.ragScope.collectionIds.length)
-        || state.ragScope?.tagName
-        || (Array.isArray(state.ragScope?.tagNames) && state.ragScope.tagNames.length)
-        || (Array.isArray(state.routeOverrides?.collections) && state.routeOverrides.collections.length)
-    );
+    const explicitRagScope = hasRagScopeFilter(state.ragScope) || Boolean(state.routeOverrides?.collections?.length
+        || state.routeOverrides?.docIds?.length || state.routeOverrides?.tagNames?.length);
     const ragRoutingRequested = state.routeOverrides?.excludeRag !== true && (explicitRagScope || state.routeOverrides?.forceRag === true
         || (capabilityDecision && capabilityDecision.knowledge !== 'auto' ? capabilityDecision.knowledge === 'required' : requiresKnowledgeRetrieval(retrievalQuery)));
     let accessibleMcpTools = [];
@@ -374,7 +369,7 @@ async function assembleChatContext({
     })();
     const wikiPromise = (async () => {
         if (shouldClarify || !shouldRetrieveRag) return null;
-        return await retrieveWikiContext({ user: req.user, queryText: retrievalQuery, spaceId: wikiSpaceId, limit: 3 });
+        return await retrieveWikiContext({ user: req.user, queryText: retrievalQuery, spaceId: wikiSpaceId, limit: 3, scope: effectiveRagScope });
     })();
     const [memoryResult, ragResult, wikiResult] = await Promise.allSettled([
         !shouldClarify && memoryLookup ? memoryLookup(matchingEmbedding) : Promise.resolve([]),
@@ -476,25 +471,24 @@ async function assembleChatContext({
                 scoped: ragScoped
             }));
         } else {
+            const retrievalFailed = ragResult.status === 'rejected';
             const requiresKnowledgeEvidence = Array.isArray(taskState.evidenceNeeds)
                 && taskState.evidenceNeeds.includes('knowledge_base');
             if (requiresKnowledgeEvidence) {
-                const rejectionReason = ragResult.status === 'rejected'
-                    ? String(ragResult.reason || 'low_confidence').slice(0, 120)
-                    : 'no_reliable_match';
+                const rejectionReason = retrievalFailed ? 'retrieval_unavailable' : 'no_reliable_match';
                 history = injectRagContextBeforeLatestUser(history, buildRagInsufficientContextMessage(rejectionReason));
             }
             writeSse(JSON.stringify({
                 type: 'rag',
-                status: requiresKnowledgeEvidence ? 'rejected' : 'empty',
-                message: requiresKnowledgeEvidence
+                status: requiresKnowledgeEvidence || retrievalFailed ? 'rejected' : 'empty',
+                message: retrievalFailed ? '知识库检索暂时不可用，请稍后重试。' : requiresKnowledgeEvidence
                     ? `知识库${ragScopeText}没有达到可信度门槛的依据，本轮将拒绝无来源补答`
                     : `知识库${ragScopeText}未检索到足够相关内容`,
-                reason: requiresKnowledgeEvidence ? 'insufficient_evidence' : 'no_reliable_match',
+                reason: retrievalFailed ? 'retrieval_unavailable' : requiresKnowledgeEvidence ? 'insufficient_evidence' : 'no_reliable_match',
                 scoped: ragScoped
             }));
             if (requiresKnowledgeEvidence || explicitRagScope || state.routeOverrides?.forceRag === true) {
-                return { catalogAnswer: ragResult.status === 'rejected'
+                return { catalogAnswer: retrievalFailed
                     ? '知识库检索暂时不可用，请稍后重试。'
                     : '知识库中未找到足够依据，请检查所选专题、文档索引状态或补充具体问题后重试。', routePlan };
             }
@@ -502,9 +496,11 @@ async function assembleChatContext({
     }
 
     // Wiki 与 RAG 并行检索，仅在原始资料已进入本轮上下文后合并注入；来源不足时绝不单独回答。
+    const activeWiki = !shouldClarify && shouldRetrieveRag && ragResult.status === 'fulfilled' && ragResult.value
+        && wikiResult.status === 'fulfilled' && wikiResult.value?.context ? wikiResult.value : null;
     if (!shouldClarify && shouldRetrieveRag) {
-        if (wikiResult.status === 'fulfilled' && wikiResult.value?.context) {
-            const wiki = wikiResult.value;
+        if (activeWiki) {
+            const wiki = activeWiki;
             history = injectRagContextBeforeLatestUser(history, `PIVOT_WIKI_CONTEXT_BEGIN\n${wiki.context}\nPIVOT_WIKI_CONTEXT_END\nWiki 综合页只作导航与跨资料总结，原始证据优先；来源不足时不得补全。`);
             writeSse(JSON.stringify({
                 type: 'wiki', status: 'hit',
@@ -711,6 +707,7 @@ async function assembleChatContext({
         retrievalQuery,
         retrievalPlan,
         ragContext: finalRagContext,
+        wikiEvidence: activeWiki ? { pages: activeWiki.pages.map(page => ({ id: page.id })), scope: effectiveRagScope } : null,
         ragSourceSummary: finalRagContext ? summarizeRagContextSources(finalRagContext, 20) : null,
         ragGrounding: {
             required: Boolean(

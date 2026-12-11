@@ -10,9 +10,10 @@ const { getBeijingTimestamp } = require('../time');
 const { isAdmin, isSuperAdmin } = require('../permissions');
 const { resolveAccessibleAnswerModelAsync } = require('../services/models');
 const sessionsRepository = require('../repositories/sessions');
+const { getCollectionForUser } = require('../repositories/knowledge');
 const { getRunDetailForUser } = require('../services/agent-runs');
 const { callModelTextWithBudget } = require('../services/model-text-call');
-const { retrieveKnowledgeEvidence } = require('../services/knowledge-answer-service');
+const { retrieveKnowledgeEvidence, materializeKnowledgeAnswerEvidence, isKnowledgeAnswerEvidenceCurrent } = require('../services/knowledge-answer-service');
 const { verifyKnowledgeAnswerWithRepair } = require('../services/knowledge-grounding');
 const {
     getKnowledgeAiQualityMetrics,
@@ -24,7 +25,7 @@ const {
     listKnowledgeSourceSyncRuns,
     approveKnowledgeSourceDeletion,
     normalizeSourceConfig,
-    syncKnowledgeSource
+    enqueueKnowledgeSourceSync
 } = require('../services/knowledge-sources');
 const { listExternalWikiPages } = require('../services/knowledge-wiki-markdown');
 const {
@@ -79,6 +80,7 @@ const {
     listWikiSpaces,
     publishWikiPage,
     retrieveWikiContext,
+    isWikiContextCurrent,
     scheduleWikiCompile,
     searchWikiPages,
     updateWikiSpace
@@ -96,7 +98,9 @@ const WIKI_COMPILE_ERROR_MESSAGES = Object.freeze({
     wiki_compile_model_not_found: '所选编译模型当前不可访问、已删除或不再可用。',
     wiki_compile_model_unavailable: '所选编译模型的凭据或运行状态异常，请在模型管理中修复后重试。',
     wiki_compile_no_published_sources: '该专题库没有可供编译的已发布、未过期且当前账号可访问的原始资料。',
-    wiki_compile_input_superseded: '编译输入资料已变化，系统已避免混用新旧版本并重新排队。'
+    wiki_compile_already_active: '当前空间已有编译任务，请等待完成或取消后再试。',
+    wiki_compile_input_superseded: '编译输入资料已变化，系统已避免混用新旧版本并重新排队。',
+    wiki_space_exists: '当前专题库已存在对应的 Wiki Space，请勿重复创建。'
 });
 
 function wikiCompileErrorMessage(code) {
@@ -144,6 +148,7 @@ function publicSource(source = {}) {
         syncMode: source.sync_mode,
         syncCursor: source.sync_cursor || '',
         status: source.status,
+        syncStatus: source.sync_status || null,
         lastSyncAt: source.last_sync_at || null,
         lastError: source.last_error || '',
         config: safeConfig,
@@ -187,6 +192,13 @@ function createKnowledgeRouter({ authMiddleware, logAction }) {
             return null;
         }
     };
+    const retrieveScopedWiki = (req, evidence, scope, queryText) => req.body?.includeWiki === false
+        ? Promise.resolve({ pages: [], context: '', citations: [] })
+        : retrieveWikiContext({ user: req.user, scope, queryText: evidence.plan.rewrittenQuery || queryText,
+            spaceId: req.body?.wikiSpaceId, limit: req.body?.wikiLimit }).catch(error => {
+            req.log?.warn({ code: error.code }, 'Wiki 检索暂不可用，继续提供原始资料。');
+            return { pages: [], context: '', citations: [], degraded: true };
+        });
 
     router.post('/knowledge/search', authMiddleware, asyncHandler(async (req, res) => {
         const queryText = String(req.body?.query || '').trim().slice(0, 4000);
@@ -200,18 +212,19 @@ function createKnowledgeRouter({ authMiddleware, logAction }) {
             candidateLimit: req.body?.candidateLimit,
             scoreThreshold: req.body?.scoreThreshold
         });
-        const wiki = req.body?.includeWiki === false
-            ? { pages: [] }
-            : await retrieveWikiContext({ user: req.user, queryText: evidence.plan.rewrittenQuery || queryText, spaceId: req.body?.wikiSpaceId, limit: req.body?.wikiLimit });
-        const citations = await resolveCitations(evidence.matches, req.user);
+        const wiki = await retrieveScopedWiki(req, evidence, scope, queryText);
+        const current = await materializeKnowledgeAnswerEvidence(evidence, req.user, scope);
+        const citations = await resolveCitations(current.matches, req.user);
         return res.json({
             success: true,
             query: queryText,
             retrievalMode: evidence.retrievalModes.join(' + ') || 'unknown',
             candidateCount: evidence.candidateCount,
-            results: evidence.matches,
+            results: current.matches,
             citations,
             wikiPages: wiki.pages || [],
+            wikiCitations: wiki.citations || [],
+            warnings: wiki.degraded ? ['Wiki 检索暂不可用，已返回原始资料。'] : [],
             scope: evidence.scope || {},
             queryPlan: evidence.plan
         });
@@ -229,11 +242,9 @@ function createKnowledgeRouter({ authMiddleware, logAction }) {
             candidateLimit: req.body?.candidateLimit,
             scoreThreshold: req.body?.scoreThreshold
         });
-        const wiki = req.body?.includeWiki === false
-            ? { pages: [], context: '', citations: [] }
-            : await retrieveWikiContext({ user: req.user, queryText: evidence.plan.rewrittenQuery || queryText, spaceId: req.body?.wikiSpaceId, limit: req.body?.wikiLimit });
-        const candidateCitations = await resolveCitations(evidence.matches, req.user);
-        const selected = evidence.selected;
+        const wiki = await retrieveScopedWiki(req, evidence, scope, queryText);
+        const current = await materializeKnowledgeAnswerEvidence(evidence, req.user, scope);
+        const selected = current.matches;
         if (!selected.length) {
             const grounding = { accepted: true, status: 'insufficient_evidence', sourceCount: 0 };
             const requiredTerms = Array.isArray(evidence.plan?.requiredTerms) ? evidence.plan.requiredTerms.slice(0, 4) : [];
@@ -260,7 +271,7 @@ function createKnowledgeRouter({ authMiddleware, logAction }) {
                 answer: '知识库中未找到足够依据。',
                 retrievalMode: evidence.retrievalModes.join(' + ') || 'no_match',
                 citations: [],
-                results: evidence.matches,
+                results: [],
                 candidateCount: evidence.candidateCount,
                 scope: evidence.scope || {},
                 queryPlan: evidence.plan,
@@ -275,7 +286,7 @@ function createKnowledgeRouter({ authMiddleware, logAction }) {
         const completion = await callModelTextWithBudget({
             modelCfg: model,
             user: req.user,
-            messages: buildKnowledgeAnswerMessages(evidence.injectedContext || '', queryText, wiki.context || ''),
+            messages: buildKnowledgeAnswerMessages(current.context, queryText, wiki.context || ''),
             source: 'knowledge_ask',
             maxTokens: Math.min(Math.max(Number.parseInt(req.body?.maxTokens, 10) || 1200, 256), 4000),
             maxOutputTokensCap: Math.min(Math.max(Number.parseInt(req.body?.maxTokens, 10) || 1200, 256), 4000),
@@ -283,7 +294,7 @@ function createKnowledgeRouter({ authMiddleware, logAction }) {
         });
         const grounded = await verifyKnowledgeAnswerWithRepair({
             answer: completion.content,
-            ragContext: evidence.injectedContext,
+            ragContext: current.context,
             question: queryText,
             modelCfg: model,
             user: req.user,
@@ -296,7 +307,12 @@ function createKnowledgeRouter({ authMiddleware, logAction }) {
                     .filter(Boolean)
                 : [])
         );
-        const citations = candidateCitations.filter(citation => citedCitationKeys.has(String(citation?.citationKey || citation?.citation_key || '')));
+        const citations = (await resolveCitations(selected, req.user)).filter(citation => citedCitationKeys.has(String(citation?.citationKey || '')));
+        const stillCurrent = await isKnowledgeAnswerEvidenceCurrent(current, req.user, scope)
+            && await isWikiContextCurrent(wiki.pages, req.user, scope);
+        if (!stillCurrent || citations.length !== citedCitationKeys.size) {
+            return res.status(409).json({ error: '资料在生成期间已变化或当前不可访问，请重新检索。', code: 'KNOWLEDGE_EVIDENCE_CHANGED' });
+        }
         logAction?.(req, '知识库问答', {
             query: queryText.slice(0, 500),
             citationCount: citations.length,
@@ -310,7 +326,7 @@ function createKnowledgeRouter({ authMiddleware, logAction }) {
             rewrittenQuery: evidence.plan.rewrittenQuery,
             answer: grounded.answer,
             modelName: model.name || model.model_name || '',
-            matches: evidence.matches,
+            matches: selected,
             retrieval: {
                 candidateCount: evidence.candidateCount,
                 retrievalModes: evidence.retrievalModes,
@@ -326,7 +342,7 @@ function createKnowledgeRouter({ authMiddleware, logAction }) {
             modelName: model.name || model.model_name || '',
             retrievalMode: evidence.retrievalModes.join(' + ') || 'hybrid_dual_rrf_mmr',
             citations,
-            results: evidence.matches,
+            results: selected,
             candidateCount: evidence.candidateCount,
             scope: evidence.scope || {},
             wikiPages: wiki.pages || [],
@@ -335,7 +351,8 @@ function createKnowledgeRouter({ authMiddleware, logAction }) {
             usage: completion.usage,
             grounding: grounded.grounding,
             queryPlan: evidence.plan,
-            warnings: evidence.retrievalModes.includes('keyword_fallback') ? ['当前为关键词检索降级模式。'] : []
+            warnings: [...(evidence.retrievalModes.includes('keyword_fallback') ? ['当前为关键词检索降级模式。'] : []),
+                ...(wiki.degraded ? ['Wiki 检索暂不可用，已使用原始资料。'] : [])]
         });
     }));
 
@@ -433,9 +450,11 @@ function createKnowledgeRouter({ authMiddleware, logAction }) {
             return res.status(404).json({ error: '原始文件已不存在或不在受控存储目录。' });
         }
         logAction?.(req, '知识文档原始文件访问', { documentId: document.id, legacyDocId });
+        res.setHeader('Cache-Control', 'private, no-store');
+        res.setHeader('X-Content-Type-Options', 'nosniff');
         if (req.query.inline === '1' && /\.pdf$/i.test(String(legacy.name || ''))) {
             res.setHeader('Content-Disposition', 'inline');
-            res.setHeader('X-Content-Type-Options', 'nosniff');
+            res.setHeader('Content-Security-Policy', 'sandbox');
             return res.sendFile(sourcePath);
         }
         return res.download(sourcePath, path.basename(String(legacy.name || sourcePath)));
@@ -449,8 +468,13 @@ function createKnowledgeRouter({ authMiddleware, logAction }) {
             user: req.user
         });
         if (!block) return res.status(404).json({ error: '知识片段不存在或无权访问。' });
+        const citationRow = await queryOne(`
+            SELECT citation_key FROM knowledge_citations
+            WHERE document_id = ? AND version_id = ? AND block_id = ?
+            ORDER BY id ASC LIMIT 1
+        `, [block.documentId, block.versionId, block.id]);
         await recordCitationEvent({
-            citationKey: `kb:${block.documentId}:v${block.versionId}:b${block.id}`,
+            citationKey: citationRow?.citation_key || `kb:${block.documentId}:v${block.versionId}:b${block.id}`,
             user: req.user,
             eventType: 'open',
             detail: 'block_preview'
@@ -525,9 +549,10 @@ function createKnowledgeRouter({ authMiddleware, logAction }) {
     router.get('/knowledge/documents', authMiddleware, asyncHandler(async (req, res) => {
         const documents = await listProductDocumentsForUser(req.user, {
             limit: req.query.limit,
-            lifecycleStatus: req.query.lifecycleStatus || req.query.status || ''
+            lifecycleStatus: req.query.lifecycleStatus || req.query.status || '',
+            search: req.query.search, cursor: req.query.cursor
         });
-        return res.json({ success: true, data: documents });
+        return res.json({ success: true, ...documents });
     }));
 
     router.post('/knowledge/articles', authMiddleware, asyncHandler(async (req, res) => {
@@ -676,10 +701,12 @@ function createKnowledgeRouter({ authMiddleware, logAction }) {
         const params = isSuperAdmin(req.user) ? [] : [req.user.id];
         if (req.query.kind && !isLan) params.push(req.query.kind);
         const rows = await query(`
-            SELECT * FROM knowledge_sources
-            WHERE deleted_at IS NULL AND (${isSuperAdmin(req.user) ? '1 = 1' : 'user_id = ?'})
+            SELECT source.*, latest.sync_status FROM knowledge_sources source
+            LEFT JOIN LATERAL (SELECT status AS sync_status FROM knowledge_source_sync_runs run
+                WHERE run.source_id = source.id ORDER BY run.id DESC LIMIT 1) latest ON TRUE
+            WHERE source.deleted_at IS NULL AND (${isSuperAdmin(req.user) ? '1 = 1' : 'source.user_id = ?'})
             ${kindCondition}
-            ORDER BY updated_at DESC, id DESC
+            ORDER BY source.updated_at DESC, source.id DESC
         `, params);
         return res.json({ success: true, data: rows.map(publicSource) });
     }));
@@ -711,16 +738,27 @@ function createKnowledgeRouter({ authMiddleware, logAction }) {
         if (!SOURCE_KINDS.has(kind) || kind === 'upload' || !name || !SOURCE_SYNC_MODES.has(syncMode)) {
             return res.status(400).json({ error: '数据源类型、名称或同步方式无效。' });
         }
-        const collectionId = normalizeId(req.body?.collectionId);
+        const rawCollectionId = req.body?.collectionId;
+        const collectionId = normalizeId(rawCollectionId);
+        if (rawCollectionId !== undefined && rawCollectionId !== null && String(rawCollectionId).trim() !== '') {
+            if (!collectionId) return res.status(400).json({ error: '专题库标识无效。' });
+            const collection = await getCollectionForUser(collectionId, req.user);
+            if (!collection) return res.status(404).json({ error: '专题库不存在或无权访问。' });
+        }
         const rawConfig = req.body?.config && typeof req.body.config === 'object' ? req.body.config : {};
-        if (Object.keys(rawConfig).some(key => {
-            if (/^credential_?(ref|header|prefix)$/i.test(key)) return false;
-            return /(password|secret|token|api.?key|credential)/i.test(key);
-        })) {
+        const hasForbiddenSecretKey = (value, depth = 0) => {
+            if (!value || typeof value !== 'object' || depth > 6) return false;
+            if (Array.isArray(value)) return value.some(item => hasForbiddenSecretKey(item, depth + 1));
+            return Object.entries(value).some(([key, nested]) => (
+                (!/^credential_?(ref|header|prefix)$/i.test(key) && !/^cookie_?credential_?ref$/i.test(key)
+                    && /(password|secret|token|api.?key|credential)/i.test(key)) || hasForbiddenSecretKey(nested, depth + 1)
+            ));
+        };
+        if (hasForbiddenSecretKey(rawConfig)) {
             return res.status(400).json({ error: '数据源配置不得保存明文凭据，请使用受控凭据引用。' });
         }
-        if (!isAdmin(req.user) && ['lan_http', 'database', 'internal_api', 'webdav'].includes(kind)) {
-            return res.status(403).json({ error: '局域网 HTTP、内部 API 与数据库数据源仅管理员可配置。' });
+        if (!isAdmin(req.user) && ['local_dir', 'wiki_markdown', 'lan_http', 'database', 'internal_api', 'webdav'].includes(kind)) {
+            return res.status(403).json({ error: '本地目录、外部 Wiki、局域网 HTTP、内部 API、WebDAV 与数据库数据源仅管理员可配置。' });
         }
         const config = normalizeSourceConfig(kind, rawConfig);
         const timestamp = getBeijingTimestamp();
@@ -734,10 +772,10 @@ function createKnowledgeRouter({ authMiddleware, logAction }) {
     }));
 
     router.post('/knowledge/sources/:id/sync', authMiddleware, asyncHandler(async (req, res) => {
-        const result = await syncKnowledgeSource({ sourceId: req.params.id, user: req.user, approvalId: req.body?.approvalId });
+        const result = await enqueueKnowledgeSourceSync({ sourceId: req.params.id, user: req.user, approvalId: req.body?.approvalId });
         if (!result) return res.status(404).json({ error: '数据源不存在或无权同步。' });
-        logAction?.(req, '知识库数据源同步', { sourceId: result.sourceId, kind: result.kind, scanned: result.scanned, queued: result.queued });
-        return res.json({ success: true, result });
+        logAction?.(req, '知识库数据源同步', { sourceId: result.sourceId, kind: result.kind, runId: result.runId });
+        return res.status(202).json({ success: true, result });
     }));
 
     router.post('/knowledge/sources/:id/deletion-approvals', authMiddleware, asyncHandler(async (req, res) => {
@@ -846,6 +884,7 @@ function createKnowledgeRouter({ authMiddleware, logAction }) {
             compilePolicy: req.body?.compilePolicy,
             promptVersion: req.body?.promptVersion
         });
+        if (space?.error) return res.status(space.error === 'wiki_space_exists' ? 409 : 400).json({ error: wikiCompileErrorMessage(space.error) });
         if (!space) return res.status(400).json({ error: '专题库不存在、无权管理，或 Wiki Space 参数无效。' });
         logAction?.(req, '创建知识 Wiki Space', { spaceId: space.id, collectionId: space.collectionId, name: space.name });
         return res.status(201).json({ success: true, space });
@@ -863,9 +902,9 @@ function createKnowledgeRouter({ authMiddleware, logAction }) {
     }));
 
     router.get('/knowledge/wiki/spaces/:id/pages', authMiddleware, asyncHandler(async (req, res) => {
-        const pages = await listWikiPages({ spaceId: req.params.id, user: req.user, status: req.query.status, limit: req.query.limit });
+        const pages = await listWikiPages({ spaceId: req.params.id, user: req.user, status: req.query.status, limit: req.query.limit, cursor: req.query.cursor });
         if (!pages) return res.status(404).json({ error: 'Wiki Space 不存在或无权访问。' });
-        return res.json({ success: true, data: pages });
+        return res.json({ success: true, ...pages });
     }));
 
     router.get('/knowledge/wiki/pages/:id', authMiddleware, asyncHandler(async (req, res) => {
@@ -890,7 +929,8 @@ function createKnowledgeRouter({ authMiddleware, logAction }) {
         const created = await createWikiCompileRun({
             spaceId: req.params.id, user: req.user, triggerType: req.body?.triggerType || 'manual', modelRef: req.body?.model
         });
-        if (!created || created.error) return res.status(400).json({ error: wikiCompileErrorMessage(created?.error) });
+        if (!created) return res.status(404).json({ error: '知识空间不存在或无权访问。' });
+        if (created.error) return res.status(created.error === 'wiki_compile_already_active' ? 409 : 400).json({ error: wikiCompileErrorMessage(created.error) });
         scheduleWikiCompile({ runId: created.run.id, user: req.user, modelRef: req.body?.model });
         logAction?.(req, '启动知识 Wiki 编译', { spaceId: req.params.id, runId: created.run.id, sourceCount: created.manifest.sources.length });
         return res.status(202).json({ success: true, run: created.run });

@@ -17,7 +17,8 @@ const {
     startChatRouteServer,
     startFakeUpstream
 } = require('./chat-route-harness');
-const { execute, queryOne } = require('../../server/db/client');
+const { execute, query, queryOne } = require('../../server/db/client');
+const { createKnowledgeArticle, submitDocumentVersionForReview, reviewDocumentVersion, publishDocumentVersion } = require('../../server/services/knowledge-content');
 const { startAgentVoiceSession } = require('../../server/services/agent-voice-sessions');
 const {
     buildChatAgentMetadata,
@@ -595,18 +596,25 @@ test('聊天路由在知识库命中时下发引用来源摘要', async () => {
     const upstream = await startFakeUpstream({ replyChunks: ['已依据知识库回答：出差住宿标准按城市分级执行。[引用 1]'],
         intentDecision: { action: 'direct_answer', requiredCapabilities: ['knowledge.search'], routing: { knowledge: 'required', tools: 'none' } } });
     const fixture = createChatFixture({ prefix: 'chat_rag_hit', upstreamUrl: upstream.url });
-    const ragContext = [
-        '[引用 1 | 来源: 差旅报销制度.pdf] 出差住宿标准按城市分级执行。',
-        '[引用 2 | 来源: 差旅报销制度.pdf] 报销单据需在返岗后十个工作日内提交。',
-        '[引用 3 | 来源: 财务流程手册.docx] 超标住宿需部门负责人审批。'
-    ].join('\n');
-    const routeServer = await startChatRouteServer({
-        fixture,
-        retrieveContext: async () => ragContext,
-        isRagEnabled: () => true
-    });
-
+    let routeServer;
     try {
+        const evidence = [];
+        for (const [title, content] of [
+            ['差旅报销制度.pdf', '# 住宿\n出差住宿标准按城市分级执行。\n\n# 报销\n报销单据需在返岗后十个工作日内提交。'],
+            ['财务流程手册.docx', '超标住宿需部门负责人审批。']
+        ]) {
+            const article = await createKnowledgeArticle({ user: fixture.user, title, content });
+            assert.ok(await submitDocumentVersionForReview({ versionId: article.version.id, actor: fixture.user, reviewerUserId: fixture.userId }));
+            assert.ok(await reviewDocumentVersion({ versionId: article.version.id, actor: fixture.user, approved: true }));
+            assert.ok(await publishDocumentVersion({ versionId: article.version.id, actor: fixture.user }));
+            evidence.push(...await query('SELECT citation_key, title_snapshot, quoted_text FROM knowledge_citations WHERE version_id = ? ORDER BY id', [article.version.id]));
+        }
+        assert.equal(evidence.length, 3);
+        const ragContext = evidence.map((row, index) =>
+            `[引用 ${index + 1} | citation:${row.citation_key} | 来源: ${row.title_snapshot}]: ${row.quoted_text}`).join('\n');
+        routeServer = await startChatRouteServer({
+            fixture, retrieveContext: async () => ragContext, isRagEnabled: () => true
+        });
         const result = await postChat(routeServer.port, {
             sessionId: fixture.sessionId,
             content: '出差住宿怎么报销',
@@ -623,12 +631,14 @@ test('聊天路由在知识库命中时下发引用来源摘要', async () => {
         assert.deepEqual(ragEvent.sources, ['差旅报销制度.pdf', '财务流程手册.docx']);
         assert.equal(ragEvent.scoped, false);
         assert.match(ragEvent.message, /2 份可引用文档/);
+        const grounding = result.findEvent(event => event.type === 'rag_grounding' && event.accepted === true);
+        assert.ok(grounding, '当前正式版本的引用必须通过交付前核验');
 
         const assistant = readSessionMessages(fixture).find(row => row.role === 'assistant');
         assert.ok(assistant, '命中知识库后仍应正常生成并落库助手消息');
         assert.match(assistant.content, /已依据知识库回答/);
     } finally {
-        await routeServer.close();
+        await routeServer?.close();
         await upstream.close();
         fixture.cleanup();
     }

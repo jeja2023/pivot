@@ -12,4 +12,12 @@ async function loadInitialCandidates({ graph, lexical, accessible }) {
     };
 }
 
-module.exports = { loadInitialCandidates };
+function assertLexicalFallbackAvailable(degradedPaths, cause) {
+    if (degradedPaths.includes('lexical')) {
+        throw Object.assign(new Error('知识库检索服务暂不可用，请稍后重试。', { cause }), {
+            status: 503, code: 'KNOWLEDGE_RETRIEVAL_UNAVAILABLE'
+        });
+    }
+}
+
+module.exports = { assertLexicalFallbackAvailable, loadInitialCandidates };

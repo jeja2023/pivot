@@ -6,8 +6,8 @@ const { normalizeToolAllowlist, parseJsonObject } = require('./agent-validators'
 
 const KNOWLEDGE_TOOLS = ['rag.search', 'knowledge.list', 'knowledge.graph.query'];
 
-async function prepareContinuationKnowledgeScope({ decision, routeOverrides, requestScope, run, user, sessionId, userMessageId }, deps = {}) {
-    const selection = await resolveChatKnowledgeSelection({ sessionId, routeOverrides, ragScope: decision.knowledgeScope,
+async function prepareContinuationKnowledgeScope({ decision, routeOverrides, rawKnowledgeOverrides, requestScope, run, user, sessionId, userMessageId }, deps = {}) {
+    const selection = await resolveChatKnowledgeSelection({ sessionId, routeOverrides, rawKnowledgeOverrides, ragScope: decision.knowledgeScope,
         requestScope, ...(decision.knowledgeScope?.cleared ? { ragEnabled: false } : {}) }, user, userMessageId, deps);
     if (!selection || selection.scope.cleared) return selection;
     // 只替换会话选择；项目或运行配置中的上限仍与新选择求交集，权限不因续接扩大。

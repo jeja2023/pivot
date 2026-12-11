@@ -492,8 +492,23 @@ test('RAG 汇总会统计文档并调度可重试失败文档', async () => {
 
         const retry = await scheduleFailedKnowledgeDocumentsForUser({ userId: userInfo.lastInsertRowid, limit: 10 });
         assert.deepEqual(retry, { total: 1, scheduled: 1, alreadyProcessing: 0 });
+        await stopKnowledgeIngestionWorker();
+        // 停止可能发生在 worker 领取前，或等待它完成缺失原文件诊断之后。
+        // 两种状态都必须阻止重复任务；依据数据库终态验证各自的业务返回值。
+        const activeJob = db.prepare(`SELECT id FROM knowledge_ingestion_jobs
+            WHERE user_id = ? AND doc_id = ? AND status IN ('queued', 'running', 'retry_wait')`)
+            .get(userInfo.lastInsertRowid, failedDoc.lastInsertRowid);
+        const currentDoc = db.prepare('SELECT status, error_message FROM knowledge_docs WHERE id = ?')
+            .get(failedDoc.lastInsertRowid);
+        const mayRetry = currentDoc.status === 'error' && !String(currentDoc.error_message || '').startsWith('原始文件不存在');
+        if (mayRetry) assert.ok(activeJob, '可重试的源文档应仍有已调度任务');
         const queuedAgain = await scheduleFailedKnowledgeDocumentsForUser({ userId: userInfo.lastInsertRowid, limit: 10 });
-        assert.deepEqual(queuedAgain, { total: 1, scheduled: 0, alreadyProcessing: 1 });
+        assert.deepEqual(queuedAgain, mayRetry
+            ? { total: 1, scheduled: 0, alreadyProcessing: 1 }
+            : { total: 0, scheduled: 0, alreadyProcessing: 0 });
+        const jobs = db.prepare('SELECT COUNT(*) AS count FROM knowledge_ingestion_jobs WHERE user_id = ? AND doc_id = ?')
+            .get(userInfo.lastInsertRowid, failedDoc.lastInsertRowid);
+        assert.equal(Number(jobs.count), 1);
     } finally {
         await stopKnowledgeIngestionWorker();
         db.prepare('DELETE FROM knowledge_ingestion_jobs WHERE user_id = ?').run(userInfo.lastInsertRowid);

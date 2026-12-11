@@ -21,21 +21,29 @@ const ENTITY_SUFFIX_TYPES = [
     ['role', /(管理员|负责人|审批人|申请人|用户|客户|供应商|运维|开发|测试)$/]
 ];
 
+const COMPOUND_SUFFIX = '员|部门|中心|小组|团队|委员会|办公室|事业部|集团|公司|系统|平台|服务|数据库|网关|接口|API|模型|知识库|控制台|门户|流程|工单|审批|制度|规范|办法|规定|指南|手册|预案|标准|条例|细则|政策|项目|计划|工程|范围|条件|对象|说明|权限|要求|责任';
+const unlessCompound = verbs => `(?:${verbs})(?!(?:${COMPOUND_SUFFIX}))`;
+const RESPONSIBILITY = `负责(?!人)|承接|${unlessCompound('管理|维护')}`;
+const QUOTED_ENDPOINT = '《[^《》\\r\\n]{2,60}》|【[^【】\\r\\n]{2,60}】';
+
+function relationPattern(type, verbs) {
+    return { type, regex: new RegExp(`(${QUOTED_ENDPOINT}|${HAN_TOKEN}?)(?:${verbs})(${QUOTED_ENDPOINT}|${HAN_TOKEN})`, 'g') };
+}
+
 const GENERIC_RELATION_PATTERNS = [
-    { type: 'responsible_for', regex: new RegExp(`(${HAN_TOKEN})(?:负责|管理|维护|承接)(${HAN_TOKEN})`, 'g') },
-    { type: 'belongs_to', regex: new RegExp(`(${HAN_TOKEN})(?:属于|隶属于|归口于)(${HAN_TOKEN})`, 'g') },
-    { type: 'depends_on', regex: new RegExp(`(${HAN_TOKEN})(?:依赖|调用|接入|连接|使用)(${HAN_TOKEN})`, 'g') },
-    { type: 'contains', regex: new RegExp(`(${HAN_TOKEN})(?:包含|包括|覆盖|由)(${HAN_TOKEN})`, 'g') },
-    { type: 'affects', regex: new RegExp(`(${HAN_TOKEN})(?:影响|约束|支撑)(${HAN_TOKEN})`, 'g') }
+    relationPattern('responsible_for', RESPONSIBILITY),
+    relationPattern('belongs_to', '属于|隶属于|归口于'),
+    relationPattern('depends_on', `依赖|调用|接入|连接|${unlessCompound('使用')}`),
+    relationPattern('contains', `包括|覆盖|${unlessCompound('包含')}`),
+    relationPattern('affects', unlessCompound('影响|约束|支撑'))
 ];
 const LEGAL_RELATION_PATTERNS = [
-    { type: 'applies_to', regex: new RegExp(`(${HAN_TOKEN})(?:适用于|适用)(${HAN_TOKEN})`, 'g') },
-    { type: 'references', regex: new RegExp(`(${HAN_TOKEN})(?:依据|根据|引用|参照)(${HAN_TOKEN})`, 'g') },
-    { type: 'supersedes', regex: new RegExp(`(${HAN_TOKEN})(?:废止|替代|取代|修订)(${HAN_TOKEN})`, 'g') },
-    { type: 'prohibits', regex: new RegExp(`(${HAN_TOKEN})(?:禁止|不得)(${HAN_TOKEN})`, 'g') },
-    { type: 'requires', regex: new RegExp(`(${HAN_TOKEN})(?:应当|必须|要求)(${HAN_TOKEN})`, 'g') }
+    relationPattern('applies_to', `适用于|${unlessCompound('适用')}`),
+    relationPattern('references', '依据|根据|引用|参照'),
+    relationPattern('supersedes', '废止|替代|取代|修订'),
+    relationPattern('prohibits', '禁止|不得'),
+    relationPattern('requires', `应当|必须|${unlessCompound('要求')}`)
 ];
-const RELATION_PATTERNS = GENERIC_RELATION_PATTERNS;
 
 function relationPatternsForDocType(docType) {
     return docType === 'legal'
@@ -49,29 +57,34 @@ function normalizeEntityName(value) {
         .trim();
 }
 
+const MAX_ENTITY_ALIASES = 20;
+
 function parseEntityAliases(value) {
-    if (Array.isArray(value)) return value.map(cleanEntityName).filter(Boolean).slice(0, 20);
+    if (Array.isArray(value)) return value.map(cleanEntityName).filter(Boolean).slice(0, MAX_ENTITY_ALIASES);
     try {
         const parsed = JSON.parse(String(value || '[]'));
-        return Array.isArray(parsed) ? parsed.map(cleanEntityName).filter(Boolean).slice(0, 20) : [];
+        return Array.isArray(parsed) ? parsed.map(cleanEntityName).filter(Boolean).slice(0, MAX_ENTITY_ALIASES) : [];
     } catch (_) {
         return String(value || '')
             .split(/[,，;；\n]/)
             .map(cleanEntityName)
             .filter(Boolean)
-            .slice(0, 20);
+            .slice(0, MAX_ENTITY_ALIASES);
     }
 }
 
 function buildAliasList(...values) {
     const aliases = new Set();
     values.flatMap(parseEntityAliases).forEach(alias => aliases.add(alias));
-    return [...aliases].slice(0, 20);
+    return [...aliases].slice(0, MAX_ENTITY_ALIASES);
 }
 
 function relationStatusForConfidence(confidence) {
     return Number(confidence || 0) < LOW_CONFIDENCE_THRESHOLD ? 'pending' : 'active';
 }
+
+const SPLIT_VERB_RE = new RegExp(`(?:${RESPONSIBILITY}|属于|隶属于|归口于|依赖|调用|接入|连接|包括|覆盖|依据|根据|引用|参照|废止|替代|取代|修订|禁止|不得|应当|必须|适用于|${unlessCompound('使用|包含|影响|适用|约束|支撑|要求')})`);
+const STOPWORD_ENTITY_RE = /^(?:以及|或者|因为|所以|如果|但是|然而|因此|同时|需要|可以|进行|通过|相关|当前|必须|不得|应该|应当|禁止|问题|情况|方式|方法|内容|结果|工作|方面|部分|人员|机构|单位|其他|其它|所有|全部|任何|我们|你们|他们|自己|该|本|上述|前述|此)$/;
 
 function cleanEntityName(value) {
     let text = String(value || '')
@@ -79,7 +92,8 @@ function cleanEntityName(value) {
         .trim();
     // 去掉指代式前缀（该公司/本办法/上述部门→公司/办法/部门），保留双字以上实体名。
     text = text.replace(new RegExp(`^(?:该|本|上述|前述|该等|此)(?=[${HAN_RANGE}]{2,})`), '');
-    text = text.split(/(?:负责|管理|维护|承接|属于|隶属于|归口于|依赖|调用|接入|连接|使用|包含|包括|覆盖|影响|适用于|适用|约束|支撑|依据|引用|参照|废止|替代|取代|修订|禁止|不得|应当|必须|要求)/)[0] || text;
+    const splitMatch = SPLIT_VERB_RE.exec(text);
+    if (splitMatch && splitMatch.index >= 2) text = text.slice(0, splitMatch.index);
     return text.trim().slice(0, 80);
 }
 
@@ -95,8 +109,8 @@ function isUsefulEntityName(name) {
     const text = cleanEntityName(name);
     if (text.length < 2 || text.length > 80) return false;
     if (/^\d+$/.test(text)) return false;
-    if (/(?:负责|管理|维护|承接|属于|隶属于|归口于|依赖|调用|接入|连接|使用|包含|包括|覆盖|影响|适用于|适用|约束|支撑|依据|引用|参照|废止|替代|取代|修订|禁止|不得|应当|必须|要求)/.test(text)) return false;
-    if (/^(以及|或者|如果|因此|同时|需要|可以|进行|通过|相关|当前|必须|不得|应该|问题|该|本|上述|前述|此)$/.test(text)) return false;
+    if (SPLIT_VERB_RE.test(text)) return false;
+    if (STOPWORD_ENTITY_RE.test(text)) return false;
     return true;
 }
 
@@ -112,8 +126,9 @@ function uniqByNormalized(entities) {
     return result;
 }
 
-function extractEntitiesFromText(text, limit = MAX_ENTITIES_PER_CHUNK) {
+function extractEntitiesFromText(text, limit = MAX_ENTITIES_PER_CHUNK, options = {}) {
     const content = String(text || '').slice(0, 5000);
+    const patterns = Array.isArray(options.patterns) ? options.patterns : relationPatternsForDocType(options.docType);
     const entities = [];
     const push = (name, confidence = 0.68) => {
         const cleaned = cleanEntityName(name);
@@ -132,7 +147,7 @@ function extractEntitiesFromText(text, limit = MAX_ENTITIES_PER_CHUNK) {
     const suffixRegex = new RegExp(`([${HAN_RANGE}A-Za-z0-9_.-]{2,32}(?:部门|中心|小组|团队|委员会|办公室|事业部|集团|公司|系统|平台|服务|数据库|网关|接口|API|模型|知识库|流程|制度|规范|办法|规定|指南|手册|项目|计划|管理员|负责人))`, 'gi');
     while ((match = suffixRegex.exec(content))) push(match[1], 0.76);
 
-    RELATION_PATTERNS.forEach(({ regex }) => {
+    patterns.forEach(({ regex }) => {
         regex.lastIndex = 0;
         while ((match = regex.exec(content))) {
             push(match[1], 0.78);
@@ -143,9 +158,7 @@ function extractEntitiesFromText(text, limit = MAX_ENTITIES_PER_CHUNK) {
     const latinRegex = /\b([A-Z][A-Za-z0-9_.-]{2,39}|[A-Z]{2,12})\b/g;
     while ((match = latinRegex.exec(content))) push(match[1], 0.7);
 
-    return uniqByNormalized(entities)
-        .sort((a, b) => b.confidence - a.confidence || b.name.length - a.name.length)
-        .slice(0, limit);
+    return uniqByNormalized(entities.sort((a, b) => b.confidence - a.confidence || b.name.length - a.name.length)).slice(0, limit);
 }
 
 function extractRelationsFromText(text, entities, options = {}) {
@@ -154,13 +167,14 @@ function extractRelationsFromText(text, entities, options = {}) {
     const content = String(text || '').slice(0, 5000);
     const entityByNorm = new Map((entities || []).map(entity => [entity.normalizedName || normalizeEntityName(entity.name), entity]));
     const relations = [];
+    const explicitPairs = new Set();
     const push = (sourceName, targetName, type, confidence, description = '') => {
         // 用与实体相同的清洗（去指代前缀/动词）后再归一，确保关系两端能对齐到实体键。
         const sourceNorm = normalizeEntityName(cleanEntityName(sourceName));
         const targetNorm = normalizeEntityName(cleanEntityName(targetName));
         const source = entityByNorm.get(sourceNorm);
         const target = entityByNorm.get(targetNorm);
-        if (!source || !target || sourceNorm === targetNorm) return;
+        if (!source || !target || sourceNorm === targetNorm) return false;
         relations.push({
             sourceName: source.name,
             targetName: target.name,
@@ -168,6 +182,11 @@ function extractRelationsFromText(text, entities, options = {}) {
             description: description || `${source.name} ${type} ${target.name}`,
             confidence
         });
+        if (type !== 'related_to') {
+            explicitPairs.add(`${sourceNorm}|${targetNorm}`);
+            explicitPairs.add(`${targetNorm}|${sourceNorm}`);
+        }
+        return true;
     };
 
     patterns.forEach(({ type, regex }) => {
@@ -178,15 +197,27 @@ function extractRelationsFromText(text, entities, options = {}) {
         }
     });
 
-    for (let i = 0; i < entities.length; i += 1) {
-        for (let j = i + 1; j < entities.length && relations.length < limit; j += 1) {
-            const a = entities[i];
-            const b = entities[j];
-            const aIndex = content.indexOf(a.name);
-            const bIndex = content.indexOf(b.name);
-            if (aIndex < 0 || bIndex < 0 || Math.abs(aIndex - bIndex) > 220) continue;
-            push(a.name, b.name, 'related_to', 0.55, '同一知识分块中共同出现');
+    const cooccurrences = [];
+    for (const sentence of content.split(/[。！？；!?;\n]+/u)) {
+        const nearby = entities.map(entity => ({ entity, offset: sentence.indexOf(entity.name) }))
+            .filter(item => item.offset >= 0).sort((a, b) => a.offset - b.offset || b.entity.name.length - a.entity.name.length);
+        const distinct = [];
+        for (const item of nearby) {
+            const previous = distinct.at(-1);
+            if (!previous || item.offset >= previous.offset + previous.entity.name.length) distinct.push(item);
         }
+        for (let i = 1; i < distinct.length; i += 1) {
+            const { entity: a, offset: start } = distinct[i - 1];
+            const { entity: b, offset: end } = distinct[i];
+            const distance = end - start - a.name.length;
+            const aNorm = a.normalizedName || normalizeEntityName(a.name);
+            const bNorm = b.normalizedName || normalizeEntityName(b.name);
+            if (distance <= 80 && !explicitPairs.has(`${aNorm}|${bNorm}`)) cooccurrences.push({ a, b, distance });
+        }
+    }
+    const weakBudget = Math.max(0, Math.min(4, limit - relations.length));
+    for (const { a, b } of cooccurrences.sort((left, right) => left.distance - right.distance).slice(0, weakBudget)) {
+        push(a.name, b.name, 'related_to', 0.55, '同一句中相邻出现');
     }
 
     const seen = new Set();
@@ -199,7 +230,7 @@ function extractRelationsFromText(text, entities, options = {}) {
 }
 
 function extractKnowledgeGraph(text, docType = 'prose') {
-    const entities = extractEntitiesFromText(text);
+    const entities = extractEntitiesFromText(text, MAX_ENTITIES_PER_CHUNK, { docType });
     const relations = extractRelationsFromText(text, entities, { patterns: relationPatternsForDocType(docType) });
     return { entities, relations };
 }
@@ -217,6 +248,7 @@ module.exports = {
     isUsefulEntityName,
     normalizeEntityName,
     parseEntityAliases,
+    MAX_ENTITY_ALIASES,
     relationPatternsForDocType,
     relationStatusForConfidence,
     uniqByNormalized

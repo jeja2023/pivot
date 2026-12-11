@@ -3,7 +3,7 @@
 // 兼容旧 knowledge_relations 读模型的同时，把每条关系收敛成可多证据支撑的
 // claim。图谱问答只使用存在有效证据的关系；人工冻结的 claim 不会被后续抽取覆盖。
 const crypto = require('crypto');
-const { query, queryOne, execute } = require('../db/client');
+const { query, queryOne, execute, transaction } = require('../db/client');
 const { getBeijingTimestamp } = require('../time');
 
 function normalizeId(value) {
@@ -24,19 +24,7 @@ function excerptHash(value = '') {
     return 'sha256:' + crypto.createHash('sha256').update(String(value || '')).digest('hex');
 }
 
-async function refreshGraphClaim(claimId, deps = {}) {
-    const q = deps.query || query;
-    const q1 = deps.queryOne || queryOne;
-    const exec = deps.execute || execute;
-    const id = normalizeId(claimId);
-    if (!id) return null;
-    const claim = await q1('SELECT * FROM knowledge_graph_claims WHERE id = ?', [id]);
-    if (!claim) return null;
-    const rows = await q(`
-        SELECT confidence, stance, updated_at
-        FROM knowledge_graph_claim_evidence
-        WHERE claim_id = ? AND source_state = 'active'
-    `, [id]);
+function summarizeGraphClaim(claim, rows) {
     const supports = rows.filter(row => String(row.stance || 'supports') === 'supports');
     const contradicts = rows.filter(row => String(row.stance || 'supports') === 'contradicts');
     const count = supports.length;
@@ -47,27 +35,135 @@ async function refreshGraphClaim(claimId, deps = {}) {
         return total + normalizeConfidence(row.confidence) * freshness;
     }, 0);
     const supportScore = count ? weightedConfidence / count : 0;
-    const corroboration = count ? Math.min(1, 0.72 + Math.log2(count + 1) * 0.16) : 0;
+    const corroborationBonus = count > 1 ? Math.min(0.15, Math.log2(count) * 0.06) : 0;
     const contradictionPenalty = contradicts.length
         ? Math.min(0.65, contradicts.reduce((sum, row) => sum + normalizeConfidence(row.confidence), 0) / contradicts.length * 0.65)
         : 0;
-    const evidenceConfidence = Math.max(0, Math.min(1, supportScore * corroboration - contradictionPenalty));
+    const evidenceConfidence = count
+        ? Math.max(0, Math.min(1, supportScore + corroborationBonus - contradictionPenalty))
+        : 0;
     const lastEvidenceAt = rows.reduce((latest, row) => {
         const value = row.updated_at || '';
         return value > latest ? value : latest;
     }, '');
     const confidence = claim.frozen ? normalizeConfidence(claim.confidence) : evidenceConfidence;
-    const status = claim.frozen ? claim.status : (count ? (contradicts.length ? 'pending' : claimStatusForConfidence(confidence)) : 'deleted');
+    const status = contradicts.length ? 'pending' : claim.frozen ? claim.status : (count ? claimStatusForConfidence(confidence) : 'deleted');
+    return {
+        id: claim.id, evidence_count: count, last_evidence_at: lastEvidenceAt || null, confidence, status,
+        confidence_reason_json: {
+            supportCount: count, contradictionCount: contradicts.length,
+            supportScore: Number(supportScore.toFixed(4)), corroborationBonus: Number(corroborationBonus.toFixed(4)),
+            contradictionPenalty: Number(contradictionPenalty.toFixed(4)), formula: 'freshness_weighted_support_v2'
+        }
+    };
+}
+
+async function refreshGraphClaims(claimIds, deps = {}) {
+    const ids = [...new Set(claimIds.map(normalizeId).filter(Boolean))];
+    if (!ids.length) return [];
+    if (!deps.query) return transaction(trx => refreshGraphClaims(ids, { query: trx.query.bind(trx) }));
+    const q = deps.query;
+    const claims = await q('SELECT * FROM knowledge_graph_claims WHERE id = ANY(?::bigint[]) ORDER BY id FOR UPDATE', [ids]);
+    const rows = await q(`SELECT claim_id, confidence, stance, updated_at FROM knowledge_graph_claim_evidence
+        WHERE claim_id = ANY(?::bigint[]) AND source_state = 'active'`, [ids]);
+    const evidence = new Map();
+    for (const row of rows) {
+        if (!evidence.has(row.claim_id)) evidence.set(row.claim_id, []);
+        evidence.get(row.claim_id).push(row);
+    }
+    const states = claims.map(claim => summarizeGraphClaim(claim, evidence.get(claim.id) || []));
+    return q(`
+        UPDATE knowledge_graph_claims claim
+        SET evidence_count = state.evidence_count, last_evidence_at = state.last_evidence_at,
+            confidence = CASE WHEN claim.frozen THEN claim.confidence ELSE state.confidence END,
+            status = CASE WHEN (state.confidence_reason_json->>'contradictionCount')::integer > 0 THEN 'pending'
+                WHEN claim.frozen THEN claim.status ELSE state.status END,
+            confidence_reason_json = state.confidence_reason_json, updated_at = ?
+        FROM jsonb_to_recordset(?::jsonb) AS state(id bigint, evidence_count integer, last_evidence_at timestamptz,
+            confidence double precision, status text, confidence_reason_json jsonb)
+        WHERE claim.id = state.id RETURNING claim.*
+    `, [getBeijingTimestamp(), JSON.stringify(states)]);
+}
+
+async function refreshGraphClaim(claimId, deps = {}) {
+    return (await refreshGraphClaims([claimId], deps))[0] || null;
+}
+
+async function captureActiveManualGraphSources(trx, userId, docId) {
+    const rows = await trx.query(`SELECT relation.id FROM knowledge_relations relation
+        JOIN knowledge_chunks chunk ON chunk.id = relation.source_chunk_id AND chunk.doc_id = relation.source_doc_id
+        WHERE relation.user_id = ? AND relation.source_doc_id = ? AND relation.source_state = 'active'
+            AND relation.status IN ('pending', 'active') AND (relation.frozen OR relation.origin = 'manual')
+        ORDER BY relation.id FOR UPDATE OF relation`, [userId, docId]);
+    const relationIds = rows.map(row => row.id);
+    const evidence = relationIds.length ? await trx.query(`SELECT id, claim_id FROM knowledge_graph_claim_evidence
+        WHERE user_id = ? AND legacy_relation_id = ANY(?::bigint[]) AND source_state = 'active' ORDER BY id FOR UPDATE`,
+    [userId, relationIds]) : [];
+    return { relationIds, evidence };
+}
+
+async function restoreActiveManualGraphSources(trx, userId, { relationIds, evidence }) {
+    if (relationIds.length) await trx.execute(`UPDATE knowledge_relations SET source_state = 'active'
+        WHERE id = ANY(?::bigint[]) AND user_id = ?`, [relationIds, userId]);
+    if (!evidence.length) return;
+    await trx.execute(`UPDATE knowledge_graph_claim_evidence SET source_state = 'active'
+        WHERE id = ANY(?::bigint[]) AND user_id = ?`, [evidence.map(row => row.id), userId]);
+    await refreshGraphClaims(evidence.map(row => row.claim_id), { query: trx.query.bind(trx) });
+}
+
+async function upsertIndexedGraphEvidence(relations, extractorVersion, deps = {}) {
+    if (!deps.query) {
+        return transaction(trx => upsertIndexedGraphEvidence(relations, extractorVersion, {
+            query: trx.query.bind(trx), execute: trx.execute.bind(trx)
+        }));
+    }
+    const q = deps.query;
+    const exec = deps.execute || execute;
+    const now = getBeijingTimestamp();
+    const rows = relations.map(row => ({
+        ...row, excerpt_hash: excerptHash(row.snippet), snippet: String(row.snippet).slice(0, 1200)
+    }));
+    const inserted = await q(`
+        WITH incoming AS (
+            SELECT * FROM jsonb_to_recordset(?::jsonb) AS datum(id bigint, user_id bigint, source_entity_id bigint,
+                target_entity_id bigint, relation_type text, description text, confidence double precision, origin text,
+                source_doc_id bigint, source_chunk_id bigint, "extractionMethod" text, excerpt_hash text, snippet text, locator jsonb)
+        ), claims AS (
+            INSERT INTO knowledge_graph_claims (user_id, source_entity_id, target_entity_id, relation_type,
+                description, confidence, origin, status, created_at, updated_at)
+            SELECT DISTINCT ON (user_id, source_entity_id, target_entity_id, relation_type) user_id, source_entity_id,
+                target_entity_id, relation_type, description, confidence, origin,
+                CASE WHEN confidence >= 0.6 THEN 'active' ELSE 'pending' END, ?::timestamptz, ?::timestamptz
+            FROM incoming ORDER BY user_id, source_entity_id, target_entity_id, relation_type, confidence DESC, id
+            ON CONFLICT (user_id, source_entity_id, target_entity_id, relation_type) DO UPDATE SET
+                description = CASE WHEN knowledge_graph_claims.frozen OR EXCLUDED.description = ''
+                    THEN knowledge_graph_claims.description ELSE EXCLUDED.description END,
+                origin = CASE WHEN knowledge_graph_claims.origin = 'manual' THEN 'manual' ELSE EXCLUDED.origin END,
+                updated_at = EXCLUDED.updated_at
+            RETURNING id, user_id, source_entity_id, target_entity_id, relation_type
+        )
+        INSERT INTO knowledge_graph_claim_evidence (claim_id, user_id, legacy_relation_id, source_doc_id, source_chunk_id,
+            source_state, extraction_method, extractor_version, stance, confidence, excerpt_hash, excerpt_text,
+            locator_json, created_at, updated_at)
+        SELECT claims.id, incoming.user_id, incoming.id, incoming.source_doc_id, incoming.source_chunk_id, 'active',
+            incoming."extractionMethod", ?, 'supports', incoming.confidence, incoming.excerpt_hash, incoming.snippet, incoming.locator, ?, ?
+        FROM incoming JOIN claims USING (user_id, source_entity_id, target_entity_id, relation_type)
+        ON CONFLICT (claim_id, source_doc_id, source_chunk_id) DO UPDATE SET
+            legacy_relation_id = EXCLUDED.legacy_relation_id, source_state = 'active', extraction_method = EXCLUDED.extraction_method,
+            extractor_version = EXCLUDED.extractor_version, confidence = GREATEST(knowledge_graph_claim_evidence.confidence, EXCLUDED.confidence),
+            excerpt_hash = EXCLUDED.excerpt_hash, excerpt_text = EXCLUDED.excerpt_text, locator_json = EXCLUDED.locator_json,
+            updated_at = EXCLUDED.updated_at
+        WHERE knowledge_graph_claim_evidence.extraction_method <> 'manual' AND knowledge_graph_claim_evidence.source_state <> 'rejected'
+        RETURNING claim_id, legacy_relation_id
+    `, [JSON.stringify(rows), now, now, extractorVersion, now, now]);
+    if (!inserted.length) return;
+    await refreshGraphClaims(inserted.map(row => row.claim_id), deps);
     await exec(`
-        UPDATE knowledge_graph_claims
-        SET evidence_count = ?, last_evidence_at = ?, confidence = ?, status = ?, confidence_reason_json = ?::jsonb, updated_at = ?
-        WHERE id = ?
-    `, [count, lastEvidenceAt || null, confidence, status, JSON.stringify({
-        supportCount: count, contradictionCount: contradicts.length,
-        supportScore: Number(supportScore.toFixed(4)), corroboration: Number(corroboration.toFixed(4)),
-        contradictionPenalty: Number(contradictionPenalty.toFixed(4)), formula: 'freshness_weighted_support_v1'
-    }), getBeijingTimestamp(), id]);
-    return await q1('SELECT * FROM knowledge_graph_claims WHERE id = ?', [id]);
+        UPDATE knowledge_relations relation
+        SET evidence_count = claim.evidence_count, last_evidence_at = claim.last_evidence_at
+        FROM knowledge_graph_claim_evidence evidence JOIN knowledge_graph_claims claim ON claim.id = evidence.claim_id
+        WHERE relation.id = evidence.legacy_relation_id AND relation.id = ANY(?::bigint[])
+    `, [inserted.map(row => row.legacy_relation_id)]);
 }
 
 async function upsertGraphClaimEvidence({
@@ -114,24 +210,59 @@ async function upsertGraphClaimEvidence({
     const safeSourceDocId = normalizeId(sourceDocId);
     const safeSourceChunkId = normalizeId(sourceChunkId);
     if (safeSourceDocId || safeSourceChunkId) {
-        await exec(`
-            INSERT INTO knowledge_graph_claim_evidence (
-                claim_id, user_id, legacy_relation_id, source_doc_id, source_chunk_id, source_state,
-                extraction_method, extractor_version, stance, confidence, excerpt_hash, excerpt_text, locator_json, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, 'active', ?, ?, ?, ?, ?, ?, ?::jsonb, ?, ?)
-            ON CONFLICT (claim_id, source_doc_id, source_chunk_id) DO UPDATE
-            SET legacy_relation_id = COALESCE(EXCLUDED.legacy_relation_id, knowledge_graph_claim_evidence.legacy_relation_id),
-                source_state = 'active', extraction_method = EXCLUDED.extraction_method,
-                extractor_version = EXCLUDED.extractor_version, stance = EXCLUDED.stance,
-                confidence = GREATEST(knowledge_graph_claim_evidence.confidence, EXCLUDED.confidence),
-                excerpt_hash = CASE WHEN EXCLUDED.excerpt_hash <> '' THEN EXCLUDED.excerpt_hash ELSE knowledge_graph_claim_evidence.excerpt_hash END,
-                excerpt_text = CASE WHEN EXCLUDED.excerpt_text <> '' THEN EXCLUDED.excerpt_text ELSE knowledge_graph_claim_evidence.excerpt_text END,
-                locator_json = CASE WHEN EXCLUDED.locator_json <> '{}'::jsonb THEN EXCLUDED.locator_json ELSE knowledge_graph_claim_evidence.locator_json END,
-                updated_at = EXCLUDED.updated_at
-        `, [claim.id, safeUserId, normalizeId(legacyRelationId), safeSourceDocId, safeSourceChunkId,
-            String(extractionMethod || 'rule_heuristic').slice(0, 80), String(extractorVersion || 'rule-heuristic-v1').slice(0, 120),
-            String(stance || 'supports') === 'contradicts' ? 'contradicts' : 'supports', normalizedConfidence,
-            snippet ? excerptHash(snippet) : '', String(snippet || '').slice(0, 1200), JSON.stringify(locator || {}), now, now]);
+        const evMethod = String(extractionMethod || 'rule_heuristic').slice(0, 80);
+        const evVersion = String(extractorVersion || 'rule-heuristic-v1').slice(0, 120);
+        const evStance = String(stance || 'supports') === 'contradicts' ? 'contradicts' : 'supports';
+        const evHash = snippet ? excerptHash(snippet) : '';
+        const evText = String(snippet || '').slice(0, 1200);
+        const evLocator = JSON.stringify(locator || {});
+        if (safeSourceChunkId) {
+            await exec(`
+                INSERT INTO knowledge_graph_claim_evidence (
+                    claim_id, user_id, legacy_relation_id, source_doc_id, source_chunk_id, source_state,
+                    extraction_method, extractor_version, stance, confidence, excerpt_hash, excerpt_text, locator_json, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, 'active', ?, ?, ?, ?, ?, ?, ?::jsonb, ?, ?)
+                ON CONFLICT (claim_id, source_doc_id, source_chunk_id) DO UPDATE
+                SET legacy_relation_id = COALESCE(EXCLUDED.legacy_relation_id, knowledge_graph_claim_evidence.legacy_relation_id),
+                    source_state = 'active', extraction_method = EXCLUDED.extraction_method,
+                    extractor_version = EXCLUDED.extractor_version, stance = EXCLUDED.stance,
+                    confidence = GREATEST(knowledge_graph_claim_evidence.confidence, EXCLUDED.confidence),
+                    excerpt_hash = CASE WHEN EXCLUDED.excerpt_hash <> '' THEN EXCLUDED.excerpt_hash ELSE knowledge_graph_claim_evidence.excerpt_hash END,
+                    excerpt_text = CASE WHEN EXCLUDED.excerpt_text <> '' THEN EXCLUDED.excerpt_text ELSE knowledge_graph_claim_evidence.excerpt_text END,
+                    locator_json = CASE WHEN EXCLUDED.locator_json <> '{}'::jsonb THEN EXCLUDED.locator_json ELSE knowledge_graph_claim_evidence.locator_json END,
+                    updated_at = EXCLUDED.updated_at
+            `, [claim.id, safeUserId, normalizeId(legacyRelationId), safeSourceDocId, safeSourceChunkId,
+                evMethod, evVersion, evStance, normalizedConfidence, evHash, evText, evLocator, now, now]);
+        } else {
+            // source_chunk_id 为 NULL 时 PostgreSQL 唯一约束不判重，先按 NULL 语义检索并更新已有证据。
+            const existingNullChunk = await q1(`
+                SELECT id FROM knowledge_graph_claim_evidence
+                WHERE claim_id = ? AND source_doc_id IS NOT DISTINCT FROM ? AND source_chunk_id IS NULL
+                ORDER BY id DESC LIMIT 1 FOR UPDATE
+            `, [claim.id, safeSourceDocId]);
+            if (existingNullChunk) {
+                await exec(`
+                    UPDATE knowledge_graph_claim_evidence
+                    SET legacy_relation_id = COALESCE(?, legacy_relation_id),
+                        source_state = 'active', extraction_method = ?, extractor_version = ?, stance = ?,
+                        confidence = GREATEST(confidence, ?),
+                        excerpt_hash = CASE WHEN ? <> '' THEN ? ELSE excerpt_hash END,
+                        excerpt_text = CASE WHEN ? <> '' THEN ? ELSE excerpt_text END,
+                        locator_json = CASE WHEN ?::jsonb <> '{}'::jsonb THEN ?::jsonb ELSE locator_json END,
+                        updated_at = ?
+                    WHERE id = ?
+                `, [normalizeId(legacyRelationId), evMethod, evVersion, evStance, normalizedConfidence,
+                    evHash, evHash, evText, evText, evLocator, evLocator, now, existingNullChunk.id]);
+            } else {
+                await exec(`
+                    INSERT INTO knowledge_graph_claim_evidence (
+                        claim_id, user_id, legacy_relation_id, source_doc_id, source_chunk_id, source_state,
+                        extraction_method, extractor_version, stance, confidence, excerpt_hash, excerpt_text, locator_json, created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, NULL, 'active', ?, ?, ?, ?, ?, ?, ?::jsonb, ?, ?)
+                `, [claim.id, safeUserId, normalizeId(legacyRelationId), safeSourceDocId,
+                    evMethod, evVersion, evStance, normalizedConfidence, evHash, evText, evLocator, now, now]);
+            }
+        }
     }
     return await refreshGraphClaim(claim.id, deps);
 }
@@ -147,7 +278,8 @@ async function setGraphClaimManualReview({ legacyRelationId, status = 'active', 
     `, [relationId]);
     const claimIds = [...new Set(evidence.map(row => normalizeId(row.claim_id)).filter(Boolean))];
     for (const claimId of claimIds) {
-        const parts = ["status = ?", "origin = 'manual'", 'frozen = ?', 'updated_at = ?'];
+        const parts = ["status = CASE WHEN COALESCE((confidence_reason_json->>'contradictionCount')::integer, 0) > 0 THEN 'pending' ELSE ? END",
+            "origin = 'manual'", 'frozen = ?', 'updated_at = ?'];
         const params = [String(status || 'active').slice(0, 40), frozen === true, getBeijingTimestamp()];
         if (confidence !== null && confidence !== undefined) { parts.splice(1, 0, 'confidence = ?'); params.splice(1, 0, normalizeConfidence(confidence)); }
         if (description !== null && description !== undefined) { parts.splice(1, 0, 'description = ?'); params.splice(1, 0, String(description).slice(0, 1000)); }
@@ -165,7 +297,7 @@ async function rejectGraphClaimEvidenceByRelation(legacyRelationId, deps = {}) {
     const rows = await q('SELECT claim_id FROM knowledge_graph_claim_evidence WHERE legacy_relation_id = ?', [relationId]);
     await exec(`UPDATE knowledge_graph_claim_evidence SET source_state = 'rejected', updated_at = ? WHERE legacy_relation_id = ?`, [getBeijingTimestamp(), relationId]);
     const claimIds = [...new Set(rows.map(row => normalizeId(row.claim_id)).filter(Boolean))];
-    for (const claimId of claimIds) await refreshGraphClaim(claimId, deps);
+    await refreshGraphClaims(claimIds, deps);
     return claimIds;
 }
 
@@ -179,7 +311,7 @@ async function invalidateGraphClaimEvidenceForDocument({ docId } = {}, deps = {}
         UPDATE knowledge_graph_claim_evidence SET source_state = 'inactive', updated_at = ?
         WHERE source_doc_id = ? AND source_state = 'active'
     `, [getBeijingTimestamp(), safeDocId]);
-    for (const row of rows) await refreshGraphClaim(row.claim_id, deps);
+    await refreshGraphClaims(rows.map(row => row.claim_id), deps);
     return { evidence: Number(evidence || 0), claims: rows.length };
 }
 
@@ -216,15 +348,30 @@ async function mergeGraphClaims({ userId, sourceEntityId, targetEntityId } = {},
                 await exec(`
                     INSERT INTO knowledge_graph_claim_evidence (
                         claim_id, user_id, legacy_relation_id, source_doc_id, source_chunk_id, source_state,
-                        extraction_method, extractor_version, confidence, excerpt_hash, locator_json, created_at, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb, ?, ?)
+                        extraction_method, extractor_version, stance, confidence, excerpt_text, excerpt_hash, locator_json, created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb, ?, ?)
                     ON CONFLICT (claim_id, source_doc_id, source_chunk_id) DO UPDATE
-                    SET confidence = GREATEST(knowledge_graph_claim_evidence.confidence, EXCLUDED.confidence),
-                        source_state = CASE WHEN knowledge_graph_claim_evidence.source_state = 'active' THEN 'active' ELSE EXCLUDED.source_state END,
+                    SET legacy_relation_id = COALESCE(EXCLUDED.legacy_relation_id, knowledge_graph_claim_evidence.legacy_relation_id),
+                        confidence = EXCLUDED.confidence, stance = EXCLUDED.stance,
+                        excerpt_text = EXCLUDED.excerpt_text, excerpt_hash = EXCLUDED.excerpt_hash,
+                        locator_json = EXCLUDED.locator_json, source_state = EXCLUDED.source_state,
+                        extraction_method = EXCLUDED.extraction_method, extractor_version = EXCLUDED.extractor_version,
                         updated_at = EXCLUDED.updated_at
+                    WHERE (EXCLUDED.source_state = 'active' AND knowledge_graph_claim_evidence.source_state <> 'active')
+                        OR (EXCLUDED.source_state = knowledge_graph_claim_evidence.source_state AND (
+                            (EXCLUDED.stance = 'contradicts' AND knowledge_graph_claim_evidence.stance <> 'contradicts')
+                            OR (EXCLUDED.stance = knowledge_graph_claim_evidence.stance AND
+                                EXCLUDED.extraction_method = 'manual' AND knowledge_graph_claim_evidence.extraction_method <> 'manual')
+                        ))
                 `, [existing.id, evidence.user_id, evidence.legacy_relation_id, evidence.source_doc_id, evidence.source_chunk_id,
-                    evidence.source_state, evidence.extraction_method, evidence.extractor_version, evidence.confidence,
+                    evidence.source_state, evidence.extraction_method, evidence.extractor_version,
+                    evidence.stance || 'supports', evidence.confidence, evidence.excerpt_text || '',
                     evidence.excerpt_hash, JSON.stringify(evidence.locator_json || {}), evidence.created_at, getBeijingTimestamp()]);
+            }
+            if (claim.frozen && !existing.frozen) {
+                await exec(`UPDATE knowledge_graph_claims SET frozen = TRUE, origin = 'manual',
+                    status = ?, confidence = ?, description = ? WHERE id = ? AND user_id = ?`,
+                [claim.status, claim.confidence, claim.description, existing.id, safeUserId]);
             }
             await exec('DELETE FROM knowledge_graph_claims WHERE id = ?', [claim.id]);
             await refreshGraphClaim(existing.id, deps);
@@ -238,9 +385,13 @@ async function mergeGraphClaims({ userId, sourceEntityId, targetEntityId } = {},
 }
 
 module.exports = {
+    captureActiveManualGraphSources,
     invalidateGraphClaimEvidenceForDocument,
     mergeGraphClaims,
     rejectGraphClaimEvidenceByRelation,
+    refreshGraphClaims,
+    restoreActiveManualGraphSources,
     setGraphClaimManualReview,
-    upsertGraphClaimEvidence
+    upsertGraphClaimEvidence,
+    upsertIndexedGraphEvidence
 };

@@ -1,21 +1,13 @@
 'use strict';
 
 const { buildDocumentAccessFilter } = require('../knowledge-access');
+const { parseKnowledgeTags, readKnowledgeTagScope } = require('../knowledge-tags');
 
 function normalizeScopeIdList(value, max = 50) {
     const values = Array.isArray(value) ? value : [value];
     return [...new Set(values
         .map(item => Number.parseInt(item, 10))
         .filter(item => Number.isSafeInteger(item) && item > 0))]
-        .slice(0, max);
-}
-
-function normalizeScopeTagList(value, max = 20) {
-    const values = Array.isArray(value) ? value : [value];
-    return [...new Set(values
-        .flatMap(item => String(item || '').split(/[,，;；\s\n]+/))
-        .map(item => item.trim().replace(/^#+/, '').replace(/\s+/g, ' ').slice(0, 40))
-        .filter(Boolean))]
         .slice(0, max);
 }
 
@@ -35,25 +27,32 @@ function normalizeScopeDate(value) {
     return Number.isNaN(date.getTime()) ? '' : text;
 }
 
+function escapeScopeKeyPart(value) {
+    return value.replace(/[%:,;|=]/g, char => encodeURIComponent(char));
+}
+
 function normalizeRetrievalScope(scope = {}) {
     const raw = scope && typeof scope === 'object' ? scope : {};
     const filters = raw.filters && typeof raw.filters === 'object' ? raw.filters : raw;
+    const docIds = normalizeScopeIdList(raw.docIds ?? raw.documentIds ?? raw.docId, 100);
     const collectionIds = normalizeScopeIdList(raw.collectionIds ?? raw.collectionId);
-    const tagNames = normalizeScopeTagList(raw.tagNames ?? raw.tagName ?? raw.tag);
+    const tagNames = readKnowledgeTagScope(raw);
     const verifiedStatuses = normalizeScopeEnumList(filters.verifiedStatus ?? filters.verifiedStatuses ?? (filters.verified === true ? 'verified' : ''), new Set(['verified', 'unverified', 'expired']), 3);
     const lifecycleStatuses = normalizeScopeEnumList(filters.lifecycleStatus ?? filters.lifecycleStatuses, new Set(['draft', 'review', 'published', 'expired', 'archived']), 5);
-    const sourceKinds = normalizeScopeEnumList(filters.sourceKind ?? filters.sourceKinds, new Set(['upload', 'local_dir', 'lan_http', 'database', 'internal_api', 'webdav', 'manual']), 7);
-    const ownerUnits = normalizeScopeTagList(filters.ownerUnit ?? filters.ownerUnits, 20);
+    const sourceKinds = normalizeScopeEnumList(filters.sourceKind ?? filters.sourceKinds, new Set(['upload', 'local_dir', 'lan_http', 'database', 'internal_api', 'webdav', 'manual', 'wiki_markdown']), 8);
+    const ownerUnits = parseKnowledgeTags(filters.ownerUnits ?? [filters.ownerUnit]);
     const updatedAfter = normalizeScopeDate(filters.updatedAfter);
     const parts = [];
+    if (docIds.length) parts.push(`docs:${docIds.join(',')}`);
     if (collectionIds.length) parts.push(`collections:${collectionIds.join(',')}`);
-    if (tagNames.length) parts.push(`tags:${tagNames.join(',')}`);
+    if (tagNames.length) parts.push(`tags:${tagNames.map(escapeScopeKeyPart).join(',')}`);
     if (verifiedStatuses.length) parts.push(`verified:${verifiedStatuses.join(',')}`);
     if (lifecycleStatuses.length) parts.push(`lifecycle:${lifecycleStatuses.join(',')}`);
     if (sourceKinds.length) parts.push(`sources:${sourceKinds.join(',')}`);
-    if (ownerUnits.length) parts.push(`owners:${ownerUnits.join(',')}`);
+    if (ownerUnits.length) parts.push(`owners:${ownerUnits.map(escapeScopeKeyPart).join(',')}`);
     if (updatedAfter) parts.push(`updated:${updatedAfter}`);
     return {
+        docIds,
         collectionIds,
         tagNames,
         verifiedStatuses,
@@ -72,6 +71,10 @@ function createRetrievalScopeBuilder(scopeNormalizer = normalizeRetrievalScope) 
         const normalized = scopeNormalizer(scope);
         const clauses = [];
         const params = [];
+        if (normalized.docIds.length) {
+            clauses.push(`${docAlias}.id IN (${normalized.docIds.map(() => '?').join(',')})`);
+            params.push(...normalized.docIds);
+        }
         if (normalized.collectionIds.length) {
             clauses.push(`${docAlias}.collection_id IN (${normalized.collectionIds.map(() => '?').join(',')})`);
             params.push(...normalized.collectionIds);

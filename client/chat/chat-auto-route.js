@@ -53,7 +53,8 @@
         };
         if (pendingRagOverride) {
             overrides.forceRag = true;
-            overrides.collections = [...new Set([...overrides.collections, ...pendingRagOverride.collections])];
+            if (pendingRagOverride.collections.length) overrides.collections = pendingRagOverride.collections.slice();
+            if (pendingRagOverride.docIds?.length) overrides.docIds = pendingRagOverride.docIds.slice();
             overrides.tagNames = pendingRagOverride.tagNames.slice();
         }
         return overrides;
@@ -65,11 +66,23 @@
     };
     const getSelections = prompt => {
         const current = String(prompt ?? input()?.value ?? '');
-        return selections.filter(selection => current.includes(selection.token)).map(selection => ({ ...selection }));
+        const items = selections.filter(selection => current.includes(selection.token)).map(selection => ({ ...selection }));
+        if (pendingRagOverride) {
+            const label = pendingRagOverride.docIds?.length
+                ? `已选 ${pendingRagOverride.docIds.length} 份资料`
+                : '当前专题库/标签筛选';
+            items.push({ kind: 'rag_override', token: '__pending_rag_override__', label });
+        }
+        return items;
     };
     const removeSelection = token => {
         const target = String(token || '').trim();
         if (!target) return;
+        if (target === '__pending_rag_override__') {
+            pendingRagOverride = null;
+            window.Pivot?.moduleApi?.('chat.uxInteractions')?.syncMentionChips?.();
+            return;
+        }
         selections = selections.filter(item => item.token !== target);
         const field = input();
         if (field && field.value.includes(target)) {
@@ -85,11 +98,15 @@
         const collections = [...new Set(rawCollections
             .map(value => Number.parseInt(value, 10))
             .filter(value => Number.isSafeInteger(value) && value > 0))];
+        const docIds = [...new Set((Array.isArray(scope.docIds) ? scope.docIds : [scope.docId])
+            .map(value => Number.parseInt(value, 10))
+            .filter(value => Number.isSafeInteger(value) && value > 0))].slice(0, 100);
         const tagNames = (Array.isArray(scope.tagNames) ? scope.tagNames : [scope.tagName])
             .map(value => String(value || '').trim())
             .filter(Boolean)
             .slice(0, 20);
-        pendingRagOverride = { collections, tagNames };
+        pendingRagOverride = { collections, docIds, tagNames };
+        window.Pivot?.moduleApi?.('chat.uxInteractions')?.syncMentionChips?.();
     };
     const mentionQuery = value => {
         const match = String(value || '').match(/(?:^|\s)@([^\s@]{0,80})$/u);

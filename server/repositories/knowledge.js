@@ -46,6 +46,8 @@ function listCollections(user) {
           ON d.collection_id = c.id
           AND d.user_id = c.user_id
           AND d.deleted_at IS NULL
+          AND d.index_stage_of IS NULL
+          AND d.status <> 'source_staging'
         WHERE c.deleted_at IS NULL AND ${access.sql}
         GROUP BY c.id
         ORDER BY c.updated_at DESC, c.created_at DESC, c.id DESC
@@ -85,8 +87,17 @@ function getDocumentForUser(docId, user, { includeDeleted = false } = {}) {
         FROM knowledge_docs d
         LEFT JOIN knowledge_collections c ON c.id = d.collection_id AND c.deleted_at IS NULL
         WHERE d.id = ? ${includeDeleted ? '' : 'AND d.deleted_at IS NULL'}
-          AND ${access.sql}
+          AND d.index_stage_of IS NULL AND d.status <> 'source_staging' AND ${access.sql}
     `, [docId, ...access.params]);
+}
+
+async function listAvailableKnowledgeDocumentIds(ids, user) {
+    const access = buildDocumentAccessFilter(user, 'd');
+    const rows = await query(`SELECT d.id FROM knowledge_docs d
+        WHERE d.id = ANY(?::bigint[]) AND d.deleted_at IS NULL AND d.index_stage_of IS NULL
+          AND d.status <> 'source_staging' AND COALESCE(d.is_enabled, 1) = 1
+          AND COALESCE(d.lifecycle_status, 'published') NOT IN ('archived', 'expired') AND ${access.sql}`, [ids, ...access.params]);
+    return rows.map(row => Number(row.id));
 }
 
 async function listDocumentTags(docId, user) {
@@ -113,6 +124,8 @@ function listCollectionResourceDocuments(collectionId, user, limit = 100) {
         LEFT JOIN knowledge_collections c ON c.id = d.collection_id AND c.deleted_at IS NULL
         WHERE d.collection_id = ?
           AND d.deleted_at IS NULL
+          AND d.index_stage_of IS NULL
+          AND d.status <> 'source_staging'
           AND ${access.sql}
         ORDER BY d.updated_at DESC, d.id DESC
         LIMIT ?
@@ -120,32 +133,37 @@ function listCollectionResourceDocuments(collectionId, user, limit = 100) {
 }
 
 // 聊天目录与概览均复用检索范围和文档访问控制，不能因指定专题而扩大权限。
-async function validateCitationKeys(keys, user) {
-    const unique = [...new Set(keys.map(String))].filter(Boolean).slice(0, 100);
-    if (!unique.length) return true;
-    const actor = await queryOne('SELECT id,role,unit,status FROM users WHERE id = ? AND deleted_at IS NULL', [user?.id]);
-    if (!actor || actor.status === 'disabled') return false;
+async function listCurrentCitationKeys(keys, user) {
+    if (!keys.length) return [];
+    const actor = await queryOne('SELECT id,username,role,unit,status FROM users WHERE id = ? AND deleted_at IS NULL', [user?.id]);
+    if (!actor || actor.status === 'disabled') return [];
     const normalized = normalizeKnowledgeUser(actor);
     const rows = await query(`SELECT ci.citation_key FROM knowledge_citations ci
         JOIN knowledge_documents kd ON kd.id = ci.document_id
-        WHERE ci.citation_key IN (${unique.map(() => '?').join(',')}) AND kd.deleted_at IS NULL
+        WHERE ci.citation_key = ANY(?::text[]) AND kd.deleted_at IS NULL
           AND kd.current_version_id = ci.version_id AND kd.lifecycle_status NOT IN ('archived','expired')
           AND (kd.owner_user_id = ? OR ? = TRUE)
           AND EXISTS (SELECT 1 FROM knowledge_docs d WHERE d.id = kd.legacy_doc_id
               AND d.deleted_at IS NULL AND COALESCE(d.is_enabled,1) <> 0 AND d.status IN ('ready','lexical_ready'))
-    `, [...unique, normalized.id, normalized.isSuperAdmin]);
-    return unique.every(key => rows.some(row => row.citation_key === key));
+    `, [keys, normalized.id, normalized.isSuperAdmin]);
+    return rows.map(row => row.citation_key);
+}
+
+async function validateCitationKeys(keys, user) {
+    const unique = [...new Set(keys.map(String))].filter(Boolean);
+    if (!unique.length) return true;
+    return (await listCurrentCitationKeys(unique, user)).length === unique.length;
 }
 
 async function readSourceChunks(chunkIds, user, scope = {}) {
     const ids = [...new Set(chunkIds.map(Number).filter(id => Number.isSafeInteger(id) && id > 0))].slice(0, 100);
     if (!ids.length) return [];
-    const actor = await queryOne('SELECT id,role,unit,status FROM users WHERE id = ? AND deleted_at IS NULL', [user?.id]);
+    const actor = await queryOne('SELECT id,username,role,unit,status FROM users WHERE id = ? AND deleted_at IS NULL', [user?.id]);
     if (!actor || actor.status === 'disabled') return [];
     user = actor;
     const access = buildDocumentAccessFilter(user, 'd', 'c');
     const scoped = require('../services/rag-index/retrieval-scope-builder').buildRetrievalScopeSql(scope, 'd', user);
-    return query(`SELECT ch.id AS chunk_id,ch.doc_id,ch.content,ch.char_start,ch.char_end,d.name,d.collection_id,d.extraction_coverage_json,d.index_fingerprint,
+    return query(`SELECT ch.id AS chunk_id,ch.doc_id,ch.content,ch.heading_path,ch.chunk_index,ch.char_start,ch.char_end,d.name,d.collection_id,d.extraction_coverage_json,d.index_fingerprint,
         citation.citation_key,citation.document_id,citation.version_id,citation.block_id
         FROM knowledge_chunks ch JOIN knowledge_docs d ON d.id = ch.doc_id
         LEFT JOIN knowledge_collections c ON c.id = d.collection_id AND c.deleted_at IS NULL
@@ -165,7 +183,11 @@ function listChatKnowledgeCatalog(user, scope = {}, limit = 101) {
         SELECT d.id, d.name, d.status, d.is_enabled, c_access.name AS collection_name
         FROM knowledge_docs d
         ${filter.accessJoin}
-        WHERE d.deleted_at IS NULL ${filter.accessSql} ${filter.sql}
+        WHERE d.deleted_at IS NULL
+          AND d.index_stage_of IS NULL
+          AND d.status <> 'source_staging'
+          AND COALESCE(d.lifecycle_status, 'published') <> 'archived'
+          ${filter.accessSql} ${filter.sql}
         ORDER BY d.updated_at DESC, d.id DESC
         LIMIT ?
     `, [...filter.accessParams, ...filter.params, safeLimit]);
@@ -220,7 +242,8 @@ function listAllDocumentChunks(docId) {
  * 调用方随后要在 JS 侧逐条计算余弦相似度，故统一返回数组。
  * 候选集规模由 scopeFilter 与 RAG_CANDIDATE_LIMIT 约束，不会无界膨胀。
  */
-async function listAccessibleChunkEmbeddings({ userId, scopeFilter, user = null, queryVector = null, embeddingProfile = '', limit = null }) {
+async function listAccessibleChunkEmbeddings({ userId, scopeFilter, user = null, queryVector = null, embeddingProfile = '', limit = null }, deps = {}) {
+    const runQuery = deps.query || query;
     const ownerFilter = user ? '' : 'AND d.user_id = ?';
     const accessParams = user
         ? [...scopeFilter.params, ...scopeFilter.accessParams]
@@ -266,7 +289,7 @@ async function listAccessibleChunkEmbeddings({ userId, scopeFilter, user = null,
           ${vector ? `ORDER BY ${indexedDistanceExpression} ASC, c.id ASC LIMIT ?` : 'LIMIT ?'}
     `;
     if (!vector) {
-        return await query(baseSql(profile ? 'AND c.embedding_profile = ?' : ''), [
+        return await runQuery(baseSql(profile ? 'AND c.embedding_profile = ?' : ''), [
             ...accessParams,
             ...(profile ? [profile] : []),
             safeLimit
@@ -274,10 +297,9 @@ async function listAccessibleChunkEmbeddings({ userId, scopeFilter, user = null,
     }
 
     const vectorPayload = JSON.stringify(vector);
-    const indexedRows = await query(baseSql(`AND c.embedding_dimensions = ? AND (${safeEmbeddingDimensions}) = ?${profile ? ' AND c.embedding_profile = ?' : ''}`), [
+    const indexedRows = await runQuery(baseSql(`AND c.embedding_dimensions = ?${profile ? ' AND c.embedding_profile = ?' : ''}`), [
         vectorPayload,
         ...accessParams,
-        vector.length,
         vector.length,
         ...(profile ? [profile] : []),
         vectorPayload,
@@ -285,11 +307,16 @@ async function listAccessibleChunkEmbeddings({ userId, scopeFilter, user = null,
     ]);
     if (indexedRows.length >= safeLimit) return indexedRows;
 
+    const legacyCheck = await queryOne(
+        'SELECT 1 AS has_legacy FROM knowledge_chunks WHERE COALESCE(embedding_dimensions, 0) = 0 AND embedding IS NOT NULL LIMIT 1'
+    );
+    if (!legacyCheck) return indexedRows;
+
     // 只为升级期间尚未补齐 profile 的旧记录保留有限回退，避免全库精确扫描。
     const remaining = Math.min(Math.max(safeLimit - indexedRows.length, 1), 200);
     // 空 profile 只可能来自升级前的历史投影；它们不会进入 HNSW 主查询，
     // 仅在剩余 200 条的兼容池中参与，避免旧库升级后语义召回完全消失。
-    const legacyRows = await query(baseSql(`AND COALESCE(c.embedding_dimensions, 0) = 0 AND (${safeEmbeddingDimensions}) = ?`), [
+    const legacyRows = await runQuery(baseSql(`AND COALESCE(c.embedding_dimensions, 0) = 0 AND (${safeEmbeddingDimensions}) = ?`), [
         vectorPayload,
         ...accessParams,
         vector.length,
@@ -332,7 +359,7 @@ function getDocumentQualityOverview(userId) {
             COALESCE(SUM(chunk_count), 0) AS chunks,
             COALESCE(SUM(source_size), 0) AS "sourceSize"
         FROM knowledge_docs
-        WHERE user_id = ? AND deleted_at IS NULL
+        WHERE user_id = ? AND deleted_at IS NULL AND index_stage_of IS NULL AND status <> 'source_staging'
     `, [userId]);
 }
 
@@ -348,7 +375,7 @@ function listProblemDocuments(userId) {
                COALESCE(SUM(CASE WHEN ${isHelpfulTrue} THEN 1 ELSE 0 END), 0) AS helpful
         FROM knowledge_docs d
         LEFT JOIN rag_feedback f ON f.user_id = d.user_id AND f.doc_name = d.name
-        WHERE d.user_id = ? AND d.deleted_at IS NULL
+        WHERE d.user_id = ? AND d.deleted_at IS NULL AND d.index_stage_of IS NULL AND d.status <> 'source_staging'
         GROUP BY d.id, d.name, d.status, d.is_enabled, d.chunk_count, d.indexed_chunks,
                  d.progress, d.error_message, d.updated_at, d.created_at
         HAVING d.status = 'error'
@@ -368,14 +395,43 @@ function listProblemDocuments(userId) {
     `, [userId]);
 }
 
+async function softDeleteProductDocumentForLegacy(trx, { legacyDocId, userId, productDocumentId = null, now }) {
+    const product = await trx.queryOne(`
+        SELECT id FROM knowledge_documents
+        WHERE owner_user_id = ? AND deleted_at IS NULL
+          AND (legacy_doc_id = ? OR (?::bigint IS NOT NULL AND id = ?))
+        FOR UPDATE
+    `, [userId, legacyDocId, productDocumentId, productDocumentId]);
+    if (!product) return false;
+    const remaining = await trx.queryOne(`
+        SELECT 1 AS has_other FROM knowledge_docs
+        WHERE product_document_id = ? AND id <> ? AND deleted_at IS NULL AND index_stage_of IS NULL AND status <> 'source_staging'
+        LIMIT 1
+    `, [product.id, legacyDocId]);
+    if (remaining) return false;
+    await trx.execute(`
+        UPDATE knowledge_documents
+        SET deleted_at = ?, lifecycle_status = 'archived', updated_at = ?
+        WHERE id = ? AND owner_user_id = ? AND deleted_at IS NULL
+    `, [now, now, product.id, userId]);
+    await trx.execute(`
+        UPDATE knowledge_document_versions
+        SET status = 'archived', updated_at = ?
+        WHERE document_id = ? AND status <> 'archived'
+    `, [now, product.id]);
+    return true;
+}
+
 module.exports = {
     validateCitationKeys,
+    listCurrentCitationKeys,
     readSourceChunks,
     getCollectionForUser,
     listCollections,
     findCollectionByName,
     upsertTags,
     getDocumentForUser,
+    listAvailableKnowledgeDocumentIds,
     listDocumentTags,
     listCollectionResourceDocuments,
     listChatKnowledgeCatalog,
@@ -388,5 +444,6 @@ module.exports = {
     iterateAccessibleChunkEmbeddings: listAccessibleChunkEmbeddings,
     getDocumentName,
     getDocumentQualityOverview,
-    listProblemDocuments
+    listProblemDocuments,
+    softDeleteProductDocumentForLegacy
 };

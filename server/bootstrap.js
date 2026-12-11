@@ -5,12 +5,13 @@ const {
     scheduleEmbeddingProfileMismatchedDocuments
 } = require('./services/rag-documents');
 const { recoverKnowledgeEvaluationRuns } = require('./services/knowledge-evaluations');
-const { createKnowledgeSourceSyncScheduler } = require('./services/knowledge-sources');
+const { createKnowledgeSourceSyncScheduler, runKnowledgeSourceSync } = require('./services/knowledge-sources');
 const { backfillKnowledgeProductProjections, refreshKnowledgeFreshness } = require('./services/knowledge-content');
 const { recoverManualKnowledgeArticleEmbeddings } = require('./services/knowledge-manual-embeddings');
 const { createKnowledgeWikiCompileWorker } = require('./services/knowledge-wiki');
 const { createKnowledgeGraphMaintenanceRunner } = require('./services/knowledge-graph');
 const { createKnowledgeSourceLifecycleWorker } = require('./services/knowledge-source-lifecycle');
+const { createFullKnowledgeReindexWorker } = require('./services/knowledge-full-reindex');
 const { createWorkspaceMemorySourceLifecycleWorker } = require('./services/workspace-memory-source-lifecycle');
 const { startGpuMonitor } = require('./services/gpu-monitor');
 const { startModelEndpointMonitor } = require('./services/model-runtime');
@@ -126,11 +127,11 @@ function startBackgroundServices({
             if (failures.length) throw new AggregateError(failures.map(result => result.reason), '法规后台执行器停止失败');
         },
         recoverKnowledgeEvaluationRuns,
-        refreshKnowledgeFreshness,
         backfillKnowledgeProductProjections,
         recoverManualKnowledgeArticleEmbeddings,
         startKnowledgeWikiCompileWorker: () => startManagedRunner(() => createKnowledgeWikiCompileWorker({ logger })),
         startKnowledgeSourceLifecycleWorker: () => startManagedRunner(() => createKnowledgeSourceLifecycleWorker({ logger })),
+        startFullKnowledgeReindexWorker: () => startManagedRunner(() => createFullKnowledgeReindexWorker({ logger })),
         startWorkspaceMemorySourceLifecycleWorker: () => startManagedRunner(() => createWorkspaceMemorySourceLifecycleWorker({ logger })),
         startKnowledgeGraphMaintenanceRunner: () => startManagedRunner(() => createKnowledgeGraphMaintenanceRunner({ logger })),
         startKnowledgeEmbeddingRecoveryRunner: () => startManagedRunner(() => createKnowledgeEmbeddingRecoveryRunner({
@@ -138,12 +139,13 @@ function startBackgroundServices({
                 const [lexical, mismatched, manual] = await Promise.all([
                     require('./services/rag-documents').scheduleLexicalReadyKnowledgeDocuments(),
                     scheduleEmbeddingProfileMismatchedDocuments(),
-                    recoverManualKnowledgeArticleEmbeddings()
+                    recoverManualKnowledgeArticleEmbeddings(),
+                    refreshKnowledgeFreshness()
                 ]);
                 return { scheduled: Number(lexical.scheduled || 0) + Number(mismatched.scheduled || 0) + Number(manual.ready || 0), lexical, mismatched, manual };
             }
         })),
-        startKnowledgeSourceSyncScheduler: () => startManagedRunner(() => createKnowledgeSourceSyncScheduler()),
+        startKnowledgeSourceSyncScheduler: () => startManagedRunner(() => createKnowledgeSourceSyncScheduler({ run: runKnowledgeSourceSync, logger })),
         recoverAgentRuns,
         startAgentRecoveryRunner,
         startAgentScheduleRunner,
@@ -196,8 +198,7 @@ function startBackgroundServices({
         runWhileRunning(dependencies.startRegulationImportWorker, logger, '法规导入任务 Worker 启动失败');
         runWhileRunning(dependencies.startRegulationIndexRecoveryRunner, logger, '法规向量索引恢复巡检器启动失败');
         runWhileRunning(dependencies.recoverStaleKnowledgeDocumentIndexes, logger, '知识库索引恢复执行失败');
-        runWhileRunning(dependencies.recoverKnowledgeEvaluationRuns, logger, '知识库评测运行恢复失败');
-        runWhileRunning(dependencies.refreshKnowledgeFreshness, logger, '知识库文档新鲜度巡检失败');
+        startManaged(dependencies.recoverKnowledgeEvaluationRuns, '知识库评测运行恢复失败');
         runWhileRunning(dependencies.backfillKnowledgeProductProjections, logger, '知识库历史产品投影回填失败');
         runWhileRunning(dependencies.recoverManualKnowledgeArticleEmbeddings, logger, '人工知识文章向量补齐失败');
         if (typeof dependencies.startKnowledgeWikiCompileWorker === 'function') {
@@ -205,6 +206,9 @@ function startBackgroundServices({
         }
         if (typeof dependencies.startKnowledgeSourceLifecycleWorker === 'function') {
             startManaged(dependencies.startKnowledgeSourceLifecycleWorker, '知识来源生命周期 Worker 启动失败');
+        }
+        if (typeof dependencies.startFullKnowledgeReindexWorker === 'function') {
+            startManaged(dependencies.startFullKnowledgeReindexWorker, '知识库全库重建调度器启动失败');
         }
         if (typeof dependencies.startWorkspaceMemorySourceLifecycleWorker === 'function') {
             startManaged(dependencies.startWorkspaceMemorySourceLifecycleWorker, '代码工作区记忆来源 Worker 启动失败');

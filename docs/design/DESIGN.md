@@ -3,10 +3,16 @@
 ## Source of truth
 
 - Status: Active
-- Last refreshed: 2026-12-10
-- Release baseline: v0.7.255（源码，制品以各自构建版本为准）
+- Last refreshed: 2026-12-11
+- Release baseline: v0.7.263（源码，制品以各自构建版本为准）
 - Primary product surfaces: 个人工作台、对话、专业应用、自动化。知识库、工具库、设置和帮助提供支持。
 - Evidence reviewed:
+  - 知识库保持完整标签范围。版本弹窗在关闭、切换或请求失效后舍弃迟到响应。管理员在知识库可看全库重建的后台调度进度。 [v0.7.263 发布说明](../releases/v0.7/v0.7.263-知识库复核与后台重建.md)
+  - 知识库治理选项卡的键盘焦点保持在弹窗内，嵌套窗口按打开顺序退出，归档与评测删除确认，数据源、审核、图谱写入保持在途状态。聊天资料范围先匹配勾选文档，只有专题或标签时沿用筛选，无范围时禁用。 [v0.7.262 发布说明](../releases/v0.7/v0.7.262-知识库全链路审查收尾.md)
+  - 个人工作台交互与数据一致性优化：「需要我处理」支持「全部 / 待操作 / 提醒」筛选、行内一键「已读」与「全部已读」，重复通知标已读批量消红并修正失败通知风险分级与中文标题，从工作台打开右侧任务详情抽屉关闭后直接留在个人工作台；「继续工作」直达 PPT / 公文工作台，通用产物弹窗对 Document IR 报告渲染结构化只读文档与可横向滚动表格，对 PPT / 公文元数据展示只读交付概览；三区块读取实时核验底层文件、任务、计划与工作流存活性，删除公文同步软删关联产物；模型配置对未开启模型隐藏测试入口并由后端接口拦截测试。 [v0.7.261 发布说明](../releases/v0.7/v0.7.261-个人工作台体验优化、原文件删除联动与模型测试拦截.md)
+  - PPT 边界自适应修复与全链路受控并发提速（模型并发至多 2 路）：模块文字按字重与字距折行、锁高字号微调与三卡片以上纵向链式顺移，多余文字清理后收口空容器，单页重试按钮右对齐；逐页 AI 精排、长材料分段摘录与多批次大纲改写采用探针 + 至多 2 路受控并发，并串行化远端工作区执行与节流快照。 [v0.7.260 发布说明](../releases/v0.7/v0.7.260-PPT边界自适应修复与制作提速.md)
+  - 知识库的来源标识独立于受控存储路径。同步和评测使用持久任务与租约，索引和证据原子发布。专题、标签和治理筛选同时约束原文与 Wiki，问答交付和 Wiki 发布复核当前原始资料。严格所有者隔离覆盖专题和文档。 [v0.7.259 发布说明](../releases/v0.7/v0.7.259-知识库可靠性与治理修复.md)
+  - 「智能制作 PPT」逐页精排计算字距和实际行坐标，折行、移动文字和重试紧凑版式后继续执行矢量检查。制作过程区分当前页面状态与历史候选稿问题，保底通过页说明已按大纲排版，并保留单页重试入口。 [v0.7.258 发布说明](../releases/v0.7/v0.7.258-PPT逐页排版与检查提示修复.md)
   - 对话细节与后台分批导入弹窗：输入区发送按钮样式只作用于 `#send-btn`，不再影响输入区内浮层的主按钮；浮层「关闭」统一用 `btn-danger-outline`。用户与助手消息底栏都是左操作、右时间。数据分析弹窗沿用底部「取消」作为唯一关闭入口，按需用 `hideHeaderClose` 隐藏右上角重复按钮；后台分批导入弹窗按「规格条 / 字段分组 / 状态条 / 任务表」排列，桌面端常见视口下不出现正文垂直滚动。 [v0.7.255 发布说明](../releases/v0.7/v0.7.255-对话细节与后台分批导入弹窗优化.md)
   - 对话界面精修与音视频转写工作台重塑：对话取消双方头像使回复卡片与底部输入框共用 `880px / 1160px` 居中阅读轨道且新对话输入框稳居底部原位；助手底栏合并为左操作右元信息单行并自动补算 `t/s`；顶栏收拢阅读辅助托盘与独立「沉淀知识库」胶囊，页内查找升级为右上角悬浮搜索胶囊，建立 `chat.scroll` 状态机保障流式生成期间自由向上翻阅；全站统一清洗目录、搜索摘要与附件卡片中的 `/uploads/` 及目录路径，统一内容块 `26px` 工具栏与弹窗红色关闭按钮；音视频转写启用专属声波图标并升级为带拖放上传、内联进度条和生产缓存自愈的全高双栏工作台。 [v0.7.254 发布说明](../releases/v0.7/v0.7.254-对话交互精修与音视频转写工作台重塑.md)
   - 对话沿用居中阅读栏，助手正文和输入文字共用左边线。表格与图表可按需放大，思考正文沿用主题正文色。目录按提问和小标题定位，来源按已核验编号打开，窄屏使用底部抽屉。重答以同一消息保存服务端版本，生成成功后切换当前回复，历史版本读取复核当前资料权限。 [v0.7.252 发布说明](../releases/v0.7/v0.7.252-大模型对话阅读引用与回答版本.md)
@@ -101,7 +107,7 @@
   - `server/services/data-analysis/bi/flow-pipeline.js`、`flow-worker.js`、`flow-engine.js`、`client/chat/data-analysis/modeling-preview.js` 与 `tests/bi-modeling-flow-*.test.js`：节点持久执行、权限交付、来源血缘、数值规则与预览修订隔离；发布记录见 `docs/releases/v0.7/v0.7.145-数据建模八项治理与计算一致性优化.md`。
   - `README.md`：项目定位、功能边界和历史演进。
   - `client/chat/partials/workspaces/agent-dag.html`、`client/chat/agent-workflow-library.js`：工作流共享入口、范围配置和只读接收体验。
-  - `client/chat/share-target-tree.js`、`client/chat/rag-documents.js`、`client/chat/mcp-workbench-main.js`：工作流、知识库和工具库共享目标树、单位/个人联动与批量选择。
+  - `client/chat/share-target-tree.js`、`client/chat/mcp-workbench-main.js`：工作流和工具库共用共享目标树、单位与个人联动和批量选择。
   - `client/chat/dag-core.js`、`client/chat/dag-wizard-fields.js`、`client/chat/dag-wizard-input.js`、`server/services/agent-content-review.js`：富文本校对节点的模型选择、结构化记录输入、运行时别名和报告交付契约。
   - `server/services/unit-visibility.js`、`server/services/share-targets.js`、`server/services/agent-workflow-dependencies.js`：单位/个人共享判定、候选目标和接收者依赖绑定规则。
   - `server/services/agent-runtime/state-machine.js`、`server/services/agent-queue.js`、`server/services/agent-checkpoints.js`：自主任务状态、队列租约、恢复和幂等检查点。
@@ -120,8 +126,8 @@
 
 ## Shared resource boundaries
 
-- Knowledge collections, database MCP connections and published agent workflows may be shared with an explicit unit or individual-user allowlist; all other assets remain personal by default. Knowledge collections are created and maintained by their owners; only the system `admin` account may manage a collection's shared scope, rebuild the whole knowledge index, or read the global deletion audit. Other administrator accounts retain only their own knowledge assets and do not receive these cross-user capabilities.
-- Recipients have read-only access to shared knowledge, governed database read tools and published workflow definitions. Ownership, mutation, refresh, diagnosis, version management and secret management stay with the owner or administrator.
+- 知识库专题、文档、原文检索及 Wiki 空间、运行记录和指标采用所有者隔离。系统 `admin` 沿用跨用户治理权限。专题库共享兼容接口只接受恢复个人范围，历史名单不授予资料访问权限。
+- 受治理数据库只读工具和已发布工作流可按单位或个人名单共享。所有权、变更、刷新、诊断、版本和凭据管理沿用各资源的现有权限。
 - Shared workflow execution resolves models, tools and credentials against the recipient account. Bindings are pinned to a published version, become stale after republishing, and must be reconfirmed before execution; credential secrets never enter the recipient payload.
 - Every shared workflow response must redact direct HTTP credentials, and publishing or sharing a workflow containing sensitive HTTP literals is rejected.
 - Every list, detail, retrieval, graph and cached result path must apply the same visibility predicate before returning data.
@@ -446,6 +452,7 @@
   - OCR 识别结果、PDF 处理结果和输出文件清单不得直接铺在主页面；通过查看入口进入弹窗/详情页，下载入口统一放在操作列或结果弹窗中。
   - 文字识别按任务选择普通 OCR 或文档解析（VL）。VL 在详情中逐页对照原件与 Markdown，按原页码导出，失败页可定向重试；已修订页导出当前正文。
 - 知识库：
+  - 从资料列表进入对话时，勾选的文档优先于专题与标签筛选。只有筛选时使用筛选范围，两者均空时禁用入口。会话目录、原文与 Wiki 检索及接续的知识工具沿用本轮范围。
   - 以专题库、标签、召回测试、质量报告和来源可见为核心。
   - 普通聊天按需启用知识库，不默认把整库注入上下文。
 - 数据分析：

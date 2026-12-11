@@ -433,6 +433,63 @@
     background: var(--bg-side);
 }
 
+.personal-attention-header-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+}
+
+.personal-attention-item {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    border-bottom: 1px solid var(--border);
+    background: var(--surface);
+    transition: background 0.16s ease;
+}
+
+.personal-attention-item:last-child {
+    border-bottom: 0;
+}
+
+.personal-attention-item:hover {
+    background: var(--bg-side);
+}
+
+.personal-attention-item > .personal-attention-row {
+    flex: 1 1 auto;
+    min-width: 0;
+    border-bottom: 0;
+    background: transparent;
+}
+
+.personal-attention-item > .personal-attention-row:hover {
+    background: transparent;
+}
+
+.personal-attention-dismiss {
+    flex: 0 0 auto;
+    margin-right: 12px;
+    padding: 3px 8px;
+    min-height: 24px;
+    border-radius: 6px;
+    border: 1px solid var(--border);
+    background: var(--surface);
+    color: var(--text-muted);
+    font-size: 0.7rem;
+    font-weight: 600;
+    line-height: 1.2;
+    cursor: pointer;
+    white-space: nowrap;
+}
+
+.personal-attention-dismiss:hover {
+    border-color: var(--primary);
+    color: var(--primary);
+}
+
 .personal-dot {
     width: 8px;
     height: 8px;

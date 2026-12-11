@@ -517,27 +517,29 @@ function unwrapMultiCardWrappers(root) {
     }
 }
 
-function estimateWidth(text, fontSize) {
+function estimateWidth(text, fontSize, tracking = 0, bold = false) {
+    const characters = Array.from(String(text || ''));
     let units = 0;
-    for (const ch of Array.from(String(text || ''))) {
+    for (const ch of characters) {
         const code = ch.codePointAt(0) || 0;
         if (/\s/u.test(ch)) units += 0.32;
         else if (code <= 0x7f) units += /[A-Z0-9@%&WM]/u.test(ch) ? 0.68 : 0.56;
         else if (code <= 0x036f) units += 0.62;
         else units += 1.06;
     }
-    const raw = units * fontSize;
+    const weightFactor = bold ? 1.07 : 1;
+    const raw = units * fontSize * weightFactor + Math.max(0, characters.length - 1) * Math.max(0, tracking);
     return raw + Math.max(fontSize * 0.36, raw * 0.06);
 }
 
-function splitTextLines(raw, maxPixelWidth, fontSize) {
-    const safeWidth = Math.max(fontSize * 4, maxPixelWidth * 0.92);
-    if (estimateWidth(raw, fontSize) <= maxPixelWidth) return [raw];
+function splitTextLines(raw, maxPixelWidth, fontSize, tracking = 0, bold = false) {
+    const safeWidth = Math.max(fontSize * 3, maxPixelWidth * 0.92);
+    if (estimateWidth(raw, fontSize, tracking, bold) <= maxPixelWidth) return [raw];
     const tokens = raw.match(/\d+(?:[.,]\d+)*(?:万元|亿元|千元|元|%|GB|TB|MB|ms|s|Hz)?|[A-Za-z0-9_./+-]+|./gu) || [];
     const lines = [];
     let current = '';
     for (const token of tokens) {
-        if (current && estimateWidth(current + token, fontSize) > safeWidth) {
+        if (current && estimateWidth(current + token, fontSize, tracking, bold) > safeWidth) {
             lines.push(current);
             current = token;
         } else {
@@ -546,6 +548,19 @@ function splitTextLines(raw, maxPixelWidth, fontSize) {
     }
     if (current) lines.push(current);
     return lines.length ? lines : [raw];
+}
+
+function textProperty(node, name) {
+    const inline = (node.getAttribute('style') || '').split(';').findLast(part => part.split(':', 1)[0].trim() === name);
+    return inline?.slice(inline.indexOf(':') + 1).trim() || node.getAttribute(name);
+}
+
+function textTracking(node, size, inherited = 0) {
+    const raw = textProperty(node, 'letter-spacing');
+    if (raw == null) return inherited;
+    const amount = parseNum(raw, 0);
+    if (/em$/iu.test(raw)) return amount * size;
+    return /pt$/iu.test(raw) ? amount * 4 / 3 : amount;
 }
 
 function rewrapMultiTspanTextToWidth(textEl, containerRight, parentTx, baseFontSize, options = {}) {
@@ -558,27 +573,44 @@ function rewrapMultiTspanTextToWidth(textEl, containerRight, parentTx, baseFontS
     const containerLeft = Number.isFinite(options.containerLeft) ? options.containerLeft : 24;
     let changed = false;
     const doc = textEl.ownerDocument;
-    const copyAttrs = ['fill', 'font-size', 'font-weight', 'font-style', 'fill-opacity', 'letter-spacing', 'style'];
+    const copyAttrs = ['fill', 'font-size', 'font-weight', 'font-style', 'fill-opacity', 'letter-spacing', 'text-anchor', 'style'];
+
+    const childList = Array.from(textEl.childNodes || []);
+    const firstSpanPos = childList.indexOf(direct[0]);
+    const hasLeadingText = childList.slice(0, firstSpanPos).some(node => (node.nodeType === 3 || node.nodeType === 4) && Boolean(String(node.nodeValue || '').trim()));
+    const isBoldAttr = raw => {
+        const v = String(raw || '').trim().toLowerCase();
+        return v === 'bold' || v === 'bolder' || (Number.isFinite(Number(v)) && Number(v) >= 600);
+    };
+    const baseBold = options.bold != null ? Boolean(options.bold) : isBoldAttr(textProperty(textEl, 'font-weight'));
 
     let extraYShift = 0;
-    for (const span of direct) {
+    let currentX = baseX;
+    for (let spanIndex = 0; spanIndex < direct.length; spanIndex++) {
+        const span = direct[spanIndex];
         if (extraYShift > 0 && span.hasAttribute('y')) {
             const oldY = parseNum(span.getAttribute('y'), NaN);
             if (Number.isFinite(oldY)) span.setAttribute('y', String(Math.round((oldY + extraYShift) * 100) / 100));
         }
         const ownText = String(span.textContent || '');
-        if (!ownText.trim()) continue;
-        const hasOwnX = span.hasAttribute('x');
-        const spanX = hasOwnX ? parseNum(span.getAttribute('x'), baseX) : baseX;
+        const hasPos = ['x', 'y', 'dy'].some(name => span.hasAttribute(name));
+        const isFirstStandaloneLine = spanIndex === 0 && !hasLeadingText && (direct.length === 1 || ['x', 'y', 'dy'].some(name => direct[1].hasAttribute(name)));
+        currentX = parseNum(span.getAttribute('x'), currentX) + parseNum(span.getAttribute('dx'), 0);
+        if (!ownText.trim() || (!hasPos && !isFirstStandaloneLine)) continue;
+        const spanX = currentX;
         const absX = parentTx + spanX;
-        const maxWidth = anchor === 'middle'
+        const spanAnchor = textProperty(span, 'text-anchor') || anchor;
+        const maxWidth = spanAnchor === 'middle'
             ? Math.min(absX - containerLeft, containerRight - absX) * 2
-            : anchor === 'end'
+            : spanAnchor === 'end'
                 ? absX - containerLeft
                 : containerRight - absX;
-        const size = parseNum(span.getAttribute('font-size'), baseFontSize || 24);
-        if (maxWidth < size * 4 || estimateWidth(ownText, size) <= maxWidth + 2) continue;
-        const lines = splitTextLines(ownText, maxWidth, size);
+        const size = parseNum(textProperty(span, 'font-size'), baseFontSize || 24);
+        const tracking = textTracking(span, size, options.tracking);
+        const spanWeight = textProperty(span, 'font-weight');
+        const bold = spanWeight != null && String(spanWeight).trim() !== '' ? isBoldAttr(spanWeight) : baseBold;
+        if (maxWidth < size * 3 || estimateWidth(ownText, size, tracking, bold) <= maxWidth + 2) continue;
+        const lines = splitTextLines(ownText, maxWidth, size, tracking, bold);
         if (lines.length <= 1) continue;
         const lineStep = Math.ceil(size * 1.28);
         const origDy = span.getAttribute('dy');
@@ -587,7 +619,7 @@ function rewrapMultiTspanTextToWidth(textEl, containerRight, parentTx, baseFontS
             const nextSpan = doc.createElementNS(SVG_NS, 'tspan');
             nextSpan.setAttribute('x', String(spanX));
             if (idx === 0 && origY != null) nextSpan.setAttribute('y', origY);
-            else nextSpan.setAttribute('dy', idx === 0 ? (origDy ?? '0') : String(lineStep));
+            nextSpan.setAttribute('dy', idx === 0 ? (origDy ?? '0') : String(lineStep));
             for (const attr of copyAttrs) {
                 if (span.hasAttribute(attr)) nextSpan.setAttribute(attr, span.getAttribute(attr));
             }
@@ -657,6 +689,10 @@ module.exports = {
     quantizePaletteColors,
     enforceMinimumTypography,
     unwrapMultiCardWrappers,
+    estimateWidth,
+    splitTextLines,
+    textProperty,
+    textTracking,
     rewrapMultiTspanTextToWidth,
     extendCardRectForText,
     assertPageCompositionIntent

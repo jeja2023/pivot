@@ -6,7 +6,7 @@ const { error } = require('./runtime');
 const { minimumBodyPx, compositionFor } = require('./outline-visual-contract');
 
 const FONT = 'Noto Sans CJK SC';
-const OUTLINE_LAYOUT_REVISION = 'ai-template-v9';
+const OUTLINE_LAYOUT_REVISION = 'ai-template-v10';
 const { outlineChartSvg } = require('./outline-chart');
 const DECLARED_TYPOGRAPHY = {
     caption: 14,
@@ -174,8 +174,8 @@ function projectFiles(plan, design) {
 
 async function createPageRenderer(design) {
     const metrics = await createTextMetrics();
-    function lines(text, width, size) {
-        return wrapByWidth(text, width * 0.95, value => metrics.measure(value, size, FONT));
+    function lines(text, width, size, bold = false) {
+        return wrapByWidth(text, width * (bold ? 0.90 : 0.95), value => metrics.measure(value, size, FONT));
     }
     function textObject(textLines, x, y, width, height, size, bold = false) {
         // 定位 tspan 会在导出阶段展开降级；单行文本可直接保留固定的 PowerPoint 文本框。
@@ -195,8 +195,8 @@ async function createPageRenderer(design) {
     function styledPointObject(pointText, x, y, width, height, size, emphasizeLead) {
         const leadMatch = emphasizeLead && /^([^：:]{2,14}[：:])(.+)$/u.exec(pointText);
         if (leadMatch) {
-            const leadLines = lines(leadMatch[1], width, size);
-            const restLines = lines(leadMatch[2].trim(), width, size);
+            const leadLines = lines(leadMatch[1], width, size, true);
+            const restLines = lines(leadMatch[2].trim(), width, size, false);
             const allLines = [
                 ...leadLines.map(line => ({ line, lead: true })),
                 ...restLines.map(line => ({ line, lead: false }))
@@ -207,13 +207,18 @@ async function createPageRenderer(design) {
             ).join('');
             return `<text x="${x}" y="${y + size}" fill="${design.text}" font-size="${size}" data-pptx-frame="${x} ${y} ${width} ${height}" data-pptx-text-baseline="metrics-v1">${content}</text>`;
         }
-        return textObject(lines(pointText, width, size), x, y, width, height, size);
+        return textObject(lines(pointText, width, size, false), x, y, width, height, size);
     }
 
     function measurePointLines(pointText, width, size, emphasizeLead) {
         const leadMatch = emphasizeLead && /^([^：:]{2,14}[：:])(.+)$/u.exec(pointText);
-        if (leadMatch) return lines(leadMatch[1], width, size).length + lines(leadMatch[2].trim(), width, size).length;
-        return lines(pointText, width, size).length;
+        if (leadMatch) return lines(leadMatch[1], width, size, true).length + lines(leadMatch[2].trim(), width, size, false).length;
+        return lines(pointText, width, size, false).length;
+    }
+
+    function minTextBoxHeight(lineCount, size, topPadding) {
+        const safeLines = Math.max(1, lineCount);
+        return topPadding + size + (safeLines - 1) * Math.ceil(size * 1.25) + Math.ceil(size * 0.45) + 4;
     }
 
     return function render(page, variant) {
@@ -226,8 +231,8 @@ async function createPageRenderer(design) {
         const targetTitleSize = variant >= 2 ? Math.min(layout.titleSize, 36) : variant === 1 ? Math.min(layout.titleSize, 40) : layout.titleSize;
         const titleSize = fontAtLeast(Math.max(targetTitleSize, minimum + 4));
         const bodySize = fontAtLeast(Math.max(minimum, (page.chart ? [24, 20, 18] : [28, 24, 20])[variant] || minimum));
-        const title = lines(page.title, titleWidth - 4, titleSize);
-        const titleHeight = Math.ceil(title.length * titleSize * 1.25) + 12;
+        const title = lines(page.title, titleWidth - 4, titleSize, true);
+        const titleHeight = Math.max(Math.ceil(title.length * titleSize * 1.25) + 12, minTextBoxHeight(title.length, titleSize, 0));
         const top = layout.kind === 'split' ? titleY : titleY + titleHeight + (variant >= 2 ? 18 : 30);
         const role = compositionFor(page, design.totalPages);
 
@@ -248,7 +253,7 @@ async function createPageRenderer(design) {
                 let curY = top;
                 page.points.forEach((point, index) => {
                     const lineCount = measurePointLines(point, colW - 36, bodySize, leadBold);
-                    const boxH = Math.ceil(lineCount * bodySize * 1.25) + padV;
+                    const boxH = Math.max(Math.ceil(lineCount * bodySize * 1.25) + padV, minTextBoxHeight(lineCount, bodySize, Math.floor(padV / 2)));
                     const cardRect = `<rect id="point-card-${index + 1}" x="${colX}" y="${curY}" width="${colW}" height="${boxH}" rx="10" fill="${cardFill}" stroke="${cardStroke}" stroke-width="1" data-pptx-role="decoration"/>`;
                     const mark = `<rect id="point-mark-${index + 1}" x="${colX}" y="${curY + 8}" width="5" height="${Math.max(16, boxH - 16)}" rx="2" fill="${design.accent}" data-pptx-role="decoration"/>`;
                     points.push(`<g id="point-${index + 1}" data-pptx-bounds="${colX} ${curY} ${colW} ${boxH}">${cardRect}${mark}${styledPointObject(point, colX + 20, curY + Math.floor(padV / 2), colW - 32, boxH - Math.floor(padV / 2) - 4, bodySize, leadBold)}</g>`);
@@ -259,7 +264,7 @@ async function createPageRenderer(design) {
                 let curY = top;
                 page.points.forEach((point, index) => {
                     const lineCount = measurePointLines(point, width - 44, bodySize, true);
-                    const boxH = Math.ceil(lineCount * bodySize * 1.25) + 18;
+                    const boxH = Math.max(Math.ceil(lineCount * bodySize * 1.25) + 18, minTextBoxHeight(lineCount, bodySize, 8));
                     const cardRect = `<rect id="point-card-${index + 1}" x="${x}" y="${curY}" width="${width}" height="${boxH}" rx="8" fill="${cardFill}" stroke="${cardStroke}" stroke-width="1" data-pptx-role="decoration"/>`;
                     const mark = `<rect id="point-mark-${index + 1}" x="${x}" y="${curY + 6}" width="5" height="${Math.max(12, boxH - 12)}" rx="2" fill="${design.accent}" data-pptx-role="decoration"/>`;
                     points.push(`<g id="point-${index + 1}" data-pptx-bounds="${x} ${curY} ${width} ${boxH}">${cardRect}${mark}${styledPointObject(point, x + 22, curY + 8, width - 36, boxH - 12, bodySize, true)}</g>`);
@@ -299,7 +304,8 @@ ${footer}
             const badgeBand = showBadge ? 34 : 0;
             const lineCount = measurePointLines(point, columnWidth - padX - 18, bodySize, !keynote && variant < 2);
             const padV = keynote ? 8 : (variant >= 2 ? 12 : useColumns ? 22 : 16);
-            const boxHeight = Math.ceil(lineCount * bodySize * 1.25) + padV + badgeBand;
+            const textTopOffset = showBadge ? 44 : Math.floor(padV / 2);
+            const boxHeight = Math.max(Math.ceil(lineCount * bodySize * 1.25) + padV + badgeBand, minTextBoxHeight(lineCount, bodySize, textTopOffset));
             const y = offsets[column], left = x + column * (columnWidth + gap);
             offsets[column] += boxHeight + (variant >= 2 ? 8 : variant ? 10 : 14);
             const cardRect = keynote ? '' : `<rect id="point-card-${index + 1}" x="${left}" y="${y}" width="${columnWidth}" height="${boxHeight}" rx="10" fill="${role === 'ending' && index === 0 ? cardAltFill : cardFill}" stroke="${cardStroke}" stroke-width="1" data-pptx-role="decoration"/>`;

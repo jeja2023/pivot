@@ -69,7 +69,13 @@ function dedupeInboxNotifications(items = []) {
     const output = [];
     items.forEach(entry => {
         const normalized = entry?.sourceType === 'notification'
-            ? { ...entry, body: normalizeCircuitNotificationBody(entry.body), duplicateCount: 1, relatedRunIds: entry.runId ? [entry.runId] : [] }
+            ? {
+                ...entry,
+                body: normalizeCircuitNotificationBody(entry.body),
+                duplicateCount: 1,
+                relatedRunIds: entry.runId ? [entry.runId] : [],
+                relatedSourceIds: entry.sourceId !== undefined && entry.sourceId !== null ? [String(entry.sourceId)] : []
+            }
             : entry;
         const key = notificationDeduplicationKey(normalized);
         if (!key) { output.push(normalized); return; }
@@ -78,11 +84,20 @@ function dedupeInboxNotifications(items = []) {
         const aggregate = notificationDiagnosticScore(normalized) > notificationDiagnosticScore(existing) ? normalized : existing;
         const duplicateCount = Number(existing.duplicateCount || 1) + 1;
         const relatedRunIds = [...new Set([...(existing.relatedRunIds || []), ...(normalized.relatedRunIds || [])])];
-        const merged = { ...aggregate, duplicateCount, relatedRunIds };
+        const relatedSourceIds = [...new Set([...(existing.relatedSourceIds || []), ...(normalized.relatedSourceIds || [])])];
+        const merged = { ...aggregate, duplicateCount, relatedRunIds, relatedSourceIds };
         const index = output.indexOf(existing); if (index >= 0) output[index] = merged;
         selected.set(key, merged);
     });
     return output;
+}
+
+function resolveNotificationRisk(row = {}) {
+    const type = String(row.type || '').trim().toLowerCase();
+    const title = String(row.title || '').trim();
+    if (type === 'error' || /(?:失败|异常|熔断|错误|failed|error)/i.test(title)) return 'high';
+    if (type === 'warning' || /(?:告警|审批|超时|warning|approval)/i.test(title)) return 'medium';
+    return 'low';
 }
 
 function item(kind, id, data) {
@@ -98,6 +113,13 @@ function item(kind, id, data) {
     };
 }
 
+function liveRunPredicateSql(alias = 'r') {
+    const workflowIdExpr = `CASE WHEN jsonb_typeof(${alias}.metadata) = 'object' THEN COALESCE(NULLIF(${alias}.metadata->>'workflowId', ''), NULLIF(${alias}.metadata->>'workflow_id', '')) ELSE NULL END`;
+    return `${alias}.deleted_at IS NULL
+        AND (${alias}.schedule_id IS NULL OR EXISTS (SELECT 1 FROM agent_schedules s WHERE s.id = ${alias}.schedule_id AND s.deleted_at IS NULL))
+        AND (${workflowIdExpr} IS NULL OR EXISTS (SELECT 1 FROM agent_workflows w WHERE w.id::text = ${workflowIdExpr} AND w.deleted_at IS NULL))`;
+}
+
 async function listAgentInbox(user, options = {}) {
     const limit = normalizeLimit(options.limit, 50);
     const actionableOnly = options.actionableOnly === true;
@@ -105,11 +127,12 @@ async function listAgentInbox(user, options = {}) {
         ? ['waiting_approval', 'approval_required', 'awaiting_approval', 'awaiting_commit']
         : ['running', 'queued', 'waiting_approval', 'approval_required', 'awaiting_approval', 'awaiting_commit', 'failed', 'error', 'completed_with_errors'];
     const unreadClause = actionableOnly ? "AND status IS DISTINCT FROM 'read'" : '';
+    const liveRunSubquery = col => `(${col} IS NULL OR EXISTS (SELECT 1 FROM agent_runs r WHERE r.id = ${col} AND ${liveRunPredicateSql('r')}))`;
     const items = [];
     const [notifications, approvals, runs, proposals, events] = await Promise.all([
-        query(`SELECT * FROM agent_notifications WHERE user_id = ? ${unreadClause} AND (snoozed_until IS NULL OR snoozed_until <= ?) AND (muted_until IS NULL OR muted_until <= ?) ORDER BY created_at DESC, id DESC LIMIT ?`, [user.id, getBeijingTimestamp(), getBeijingTimestamp(), limit]),
-        query(`SELECT * FROM agent_approval_requests WHERE user_id = ? AND status IN ('pending', 'waiting') ORDER BY created_at ASC LIMIT ?`, [user.id, limit]),
-        query(`SELECT id, title, goal, status, error_message, metadata, created_at, updated_at FROM agent_runs WHERE user_id = ? AND deleted_at IS NULL AND status = ANY(?::text[]) ORDER BY updated_at DESC LIMIT ?`, [user.id, runStatuses, limit]),
+        query(`SELECT * FROM agent_notifications WHERE user_id = ? ${unreadClause} AND ${liveRunSubquery('agent_notifications.run_id')} AND (snoozed_until IS NULL OR snoozed_until <= ?) AND (muted_until IS NULL OR muted_until <= ?) ORDER BY created_at DESC, id DESC LIMIT ?`, [user.id, getBeijingTimestamp(), getBeijingTimestamp(), limit]),
+        query(`SELECT * FROM agent_approval_requests WHERE user_id = ? AND status IN ('pending', 'waiting') AND ${liveRunSubquery('agent_approval_requests.run_id')} ORDER BY created_at ASC LIMIT ?`, [user.id, limit]),
+        query(`SELECT id, title, goal, status, error_message, metadata, created_at, updated_at FROM agent_runs WHERE user_id = ? AND ${liveRunPredicateSql('agent_runs')} AND status = ANY(?::text[]) ORDER BY updated_at DESC LIMIT ?`, [user.id, runStatuses, limit]),
         query(`SELECT * FROM agent_evolution_proposals WHERE user_id = ? AND status IN ('draft', 'pending', 'pending_review', 'sandbox_validate', 'validation_failed', 'versioned_draft') ORDER BY updated_at DESC LIMIT ?`, [user.id, limit])
         // v0.1.163 之前，agent_notifications 会额外镜像为同内容的 inbox event。
         // 通知本身已是收件箱权威记录；保留旧镜像以便审计，但列表中必须排除，
@@ -117,6 +140,7 @@ async function listAgentInbox(user, options = {}) {
         ,query(`SELECT * FROM agent_inbox_events
                 WHERE user_id = ?
                   ${unreadClause}
+                  AND ${liveRunSubquery('agent_inbox_events.source_run_id')}
                   AND event_key NOT LIKE 'notification:%'
                   AND event_type NOT LIKE 'notification.%'
                   AND (snoozed_until IS NULL OR snoozed_until <= ?)
@@ -128,6 +152,7 @@ async function listAgentInbox(user, options = {}) {
         title: row.title,
         body: row.body || '',
         type: row.type || 'info',
+        risk: resolveNotificationRisk(row),
         runId: row.run_id || null,
         unread: row.status !== 'read',
         readAt: row.read_at || null,

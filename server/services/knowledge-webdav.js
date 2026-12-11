@@ -7,8 +7,10 @@ const { resolveCredentialSecret } = require('./workflow-credentials');
 const crypto = require('node:crypto');
 
 function normalizeWebdavConfig(input = {}) {
-    const url = new URL(String(input.url || ''));
-    if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash || /%(?:2f|5c)/i.test(url.pathname) || url.pathname.includes('\\')) throw new Error('WebDAV 地址必须是不含凭据或参数的 HTTP/HTTPS 目录。');
+    let url;
+    try { url = new URL(String(input.url || '')); }
+    catch (_error) { throw Object.assign(new Error('WebDAV 地址必须是不含凭据或参数的 HTTP/HTTPS 目录。'), { status: 400 }); }
+    if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash || /%(?:2f|5c)/i.test(url.pathname) || url.pathname.includes('\\')) throw Object.assign(new Error('WebDAV 地址必须是不含凭据或参数的 HTTP/HTTPS 目录。'), { status: 400 });
     if (!url.pathname.endsWith('/')) url.pathname += '/';
     return { url: url.href, credentialRef: String(input.credentialRef || '').trim().slice(0, 64), maxFiles: Math.min(Math.max(Number.parseInt(input.maxFiles, 10) || 100, 1), 1000),
         recursive: input.recursive === true, maxDepth: Math.min(Math.max(Number.parseInt(input.maxDepth, 10) || 3, 1), 5), syncDeletes: input.syncDeletes === true };
@@ -49,6 +51,7 @@ async function listWebdavFiles(input, user, deps = {}) {
     let incomplete = false;
     const queue = [{ url: root, depth: 0 }], visited = new Set(), files = new Set();
     while (queue.length) {
+        deps.signal?.throwIfAborted();
         const current = queue.shift();
         if (visited.has(current.url.href)) continue;
         if (visited.size >= 100) { incomplete = true; break; }
@@ -57,7 +60,7 @@ async function listWebdavFiles(input, user, deps = {}) {
             data: '<?xml version="1.0" encoding="utf-8"?><d:propfind xmlns:d="DAV:"><d:prop><d:resourcetype/><d:displayname/></d:prop></d:propfind>',
             assertUrl: assertSafeMcpOutboundUrl,
             createAgents: actor => createSafeHttpAgentsForUser(actor, { allowPrivateEnv: 'ALLOW_PRIVATE_MCP_URLS' }),
-            responseType: 'text', timeout: 30000, maxContentLength: 4 * 1024 * 1024, validateStatus: status => status === 207 });
+            responseType: 'text', signal: deps.signal, timeout: 30000, maxContentLength: 4 * 1024 * 1024, validateStatus: status => status === 207 });
         if (response.status !== 207 || /<!DOCTYPE|<!ENTITY/i.test(String(response.data || ''))) throw new Error('WebDAV 返回了无效的目录清单。');
         let parseError = false;
         const xml = new DOMParser({ onError: () => { parseError = true; } }).parseFromString(String(response.data || ''), 'text/xml');

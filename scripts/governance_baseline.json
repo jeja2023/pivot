@@ -8,12 +8,10 @@
     "client/chat/dag-inspector.js": 1139,
     "client/chat/agent-harness.js": 1094,
     "server/services/agent-tools.js": 1052,
-    "server/services/rag-documents.js": 1045,
     "client/chat/agents-dag-editor.js": 1011
   },
   "largeFileByteThreshold": 61440,
   "byteFiles": {
-    "server/services/knowledge-wiki.js": 63926,
     "client/chat/agent-automation-resources.js": 62883,
     "client/chat/agent-harness.js": 96126,
     "client/chat/agent-run-detail.js": 65289,
@@ -22,7 +20,6 @@
     "client/chat/dag-inspector.js": 76517,
     "client/chat/dag-wizard-fields.js": 66615,
     "client/chat/data-analysis/view.js": 78934,
-    "client/chat/knowledge-product.js": 64683,
     "client/chat/mcp-workbench-main.js": 70700,
     "client/chat/rag-documents.js": 76830
   }

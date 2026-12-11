@@ -28,8 +28,8 @@ function resolveChatRequestScope(prompt = '', options = {}) {
         || /\b(?:do\s+not|don't|no|without|stop)\s+(?:(?:query|querying|access|accessing|read|reading|connect|connecting|to|the|any|business|sales)\s+){1,8}(?:database|data\s*source|business\s+data|orders)\b/iu.test(text);
     const explicitSourceOnly = /(?:只|仅|就)(?:需|要|用|能)?(?:根据|基于|依据|分析|总结|阅读|看|使用)?(?:我|用户)?(?:上传|提供|给出)?(?:的)?(?:附件|这份文档|该文档|本文|这些材料|提供的资料|上传的文档)/u.test(text);
     const selectedKnowledge = !noKnowledge && options.excludeKnowledge !== true && options.ragEnabled !== false && overrides.excludeRag !== true
-        && (overrides.forceRag === true || overrides.collections?.length || overrides.tagNames?.length
-        || options.ragPreference === 'enabled' || options.ragScope?.collectionId || options.ragScope?.collectionIds?.length);
+        && (overrides.forceRag === true || overrides.collections?.length || overrides.tagNames?.length || overrides.docIds?.length
+        || options.ragPreference === 'enabled' || require('./chat-helpers').hasRagScopeFilter(options.ragScope));
     const externalText = text.replace(negativeKnowledgePattern, '').replace(negativeWebPattern, '');
     const externalRequest = /(?:^|[，,。；;\n]|并且|并|然后|另外|同时|再)(?:请|帮我|需要|要求|通过|使用|进行|\s)*(?:联网|上网)|(?:根据|依据|结合|使用|引用|搜索|检索|查询|访问|浏览).{0,16}(?:知识库|资料库|文档库|互联网|网页|外网|https?:\/\/)|(?:知识库|资料库|文档库).{0,12}(?:检索|搜索|比对|比较)|(?:核实|验证|对照|比较|查证|查询|检索|搜索|获取).{0,16}(?:现行|最新|实时|外部|数据库|公司制度|内部制度)|(?:与|是否符合).{0,16}(?:公司|现行|内部|外部|最新).{0,12}(?:制度|法规|法律|政策|标准)|(?:发送|部署|运行代码|执行脚本|修改文件)|\b(?:search|browse|query|retrieve)\b.{0,32}\b(?:web|internet|knowledge\s*base|database)\b/iu.test(externalText);
     const analysisRequest = /(?:分析|总结|概括|解读|阅读|审阅|审查|检查|提炼|翻译|润色|解释|指出|找出|梳理|analy[sz]e|summari[sz]e|review|translate)/iu.test(text);

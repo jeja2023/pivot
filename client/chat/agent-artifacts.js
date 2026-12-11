@@ -70,6 +70,7 @@ function ensureAgentArtifactModal() {
                 <!-- Tab 1: Studio / Content Editor -->
                 <div class="agent-artifact-tab-pane active" id="pane-studio">
                     <div class="agent-artifact-editor">
+                        <div id="agent-artifact-structured-view" class="agent-artifact-structured-view" hidden></div>
                         <div class="agent-artifact-standard-form">
                             <div class="agent-artifact-form-group">
                                 <label for="agent-artifact-note">版本备注</label>
@@ -304,6 +305,349 @@ async function loadAgentArtifactRenditions(modal, artifactId) {
     });
 }
 
+function safeArtifactTargetId(value) {
+    const text = String(value || '').trim();
+    return /^[A-Za-z0-9][A-Za-z0-9_-]{0,95}$/.test(text) ? text : '';
+}
+
+function parseStructuredArtifactContent(artifact = {}) {
+    const raw = String(artifact.content || '').trim();
+    if (!raw || (raw[0] !== '{' && raw[0] !== '[')) return null;
+    try {
+        const parsed = JSON.parse(raw);
+        return parsed && typeof parsed === 'object' ? parsed : null;
+    } catch (_) {
+        return null;
+    }
+}
+
+function getAgentArtifactBadgeLabel(type, structuredInfo = null) {
+    if (structuredInfo?.badgeLabel) return structuredInfo.badgeLabel;
+    if (type === 'mindmap') return '思维导图';
+    if (type === 'ppt_master' || type === 'presentation' || /^presentation_[a-f0-9]{16}$/i.test(String(type || ''))) return 'PPT 演示文稿';
+    if (type === 'presentation_native') return 'PPT 原稿交付';
+    if (type === 'official_writing' || /^official_[a-z0-9_-]+$/i.test(String(type || ''))) return '公文';
+    const labels = {
+        summary: '摘要文档',
+        report: '分析报告',
+        content_review_report: '校对报告',
+        table: '数据表格',
+        code: '代码',
+        document: '文档',
+        markdown: '文档',
+        chart: '图表'
+    };
+    return labels[type] || '产物';
+}
+
+function bindStructuredViewActions(modal, container, artifactTitle) {
+    const openMasterBtn = container.querySelector('[data-artifact-open-ppt-master]');
+    if (openMasterBtn) {
+        openMasterBtn.addEventListener('click', () => {
+            modal.classList.add('hidden');
+            void window.Pivot.moduleApi('workspaces.navigation').openAppsWorkbench?.({
+                app: 'presentations',
+                masterTaskId: openMasterBtn.dataset.artifactOpenPptMaster
+            });
+        });
+    }
+    const openNativeBtn = container.querySelector('[data-artifact-open-ppt-native]');
+    if (openNativeBtn) {
+        openNativeBtn.addEventListener('click', () => {
+            modal.classList.add('hidden');
+            void window.Pivot.moduleApi('workspaces.navigation').openAppsWorkbench?.({
+                app: 'presentations',
+                nativeDocumentId: openNativeBtn.dataset.artifactOpenPptNative,
+                title: artifactTitle || ''
+            });
+        });
+    }
+    const openOfficialBtn = container.querySelector('[data-artifact-open-official-doc]');
+    if (openOfficialBtn) {
+        openOfficialBtn.addEventListener('click', () => {
+            modal.classList.add('hidden');
+            void window.Pivot.moduleApi('workspaces.navigation').openAppsWorkbench?.({
+                app: 'official-writing',
+                docId: openOfficialBtn.dataset.artifactOpenOfficialDoc
+            });
+        });
+    }
+    const switchBtn = container.querySelector('[data-artifact-switch-tab]');
+    if (switchBtn) {
+        switchBtn.addEventListener('click', () => {
+            modal.querySelector(`.agent-artifact-tab[data-tab="${switchBtn.dataset.artifactSwitchTab}"]`)?.click();
+        });
+    }
+}
+
+function escapeMultilineArtifactText(value) {
+    return agentEscape(String(value ?? '')).replace(/\r?\n/g, '<br>');
+}
+
+function renderDocumentIrRunHtml(run) {
+    if (!run || typeof run !== 'object') return '';
+    let html = escapeMultilineArtifactText(run.text ?? '');
+    if (!html) return '';
+    if (run.underline) html = `<u>${html}</u>`;
+    if (run.italic) html = `<em>${html}</em>`;
+    if (run.bold) html = `<strong>${html}</strong>`;
+    if (run.revision?.type === 'insert') html = `<ins>${html}</ins>`;
+    else if (run.revision?.type === 'delete') html = `<del>${html}</del>`;
+    return html;
+}
+
+function renderDocumentIrBlockHtml(block, metaTitle, index) {
+    if (!block || typeof block !== 'object') return '';
+    if (block.type === 'heading') {
+        const text = String(block.text || '').trim();
+        if (!text) return '';
+        const level = Math.min(Math.max(Number(block.level) || 1, 1), 4);
+        if (index === 0 && level === 1 && metaTitle && text === metaTitle) return '';
+        const tag = ['h2', 'h3', 'h4', 'h5'][level - 1];
+        return `<${tag} class="agent-artifact-ir-heading is-level-${level}">${escapeMultilineArtifactText(text)}</${tag}>`;
+    }
+    if (block.type === 'paragraph') {
+        const inner = Array.isArray(block.runs) && block.runs.length
+            ? block.runs.map(renderDocumentIrRunHtml).join('')
+            : escapeMultilineArtifactText(block.text ?? '');
+        return inner ? `<p class="agent-artifact-ir-paragraph">${inner}</p>` : '';
+    }
+    if (block.type === 'table') {
+        const headers = Array.isArray(block.header) ? block.header : [];
+        const rows = Array.isArray(block.rows) ? block.rows : [];
+        if (!headers.length && !rows.length) return '';
+        const headHtml = headers.length
+            ? `<thead><tr>${headers.map(cell => `<th scope="col">${escapeMultilineArtifactText(cell)}</th>`).join('')}</tr></thead>`
+            : '';
+        const bodyHtml = rows.length
+            ? `<tbody>${rows.map(row => `<tr>${(Array.isArray(row) ? row : [row]).map(cell => `<td>${escapeMultilineArtifactText(cell)}</td>`).join('')}</tr>`).join('')}</tbody>`
+            : '';
+        return `<div class="agent-artifact-ir-table-wrap"><table class="data-table agent-artifact-ir-table">${headHtml}${bodyHtml}</table></div>`;
+    }
+    if (block.type === 'list') {
+        const items = Array.isArray(block.items) ? block.items : [];
+        if (!items.length) return '';
+        const tag = block.ordered ? 'ol' : 'ul';
+        return `<${tag} class="agent-artifact-ir-list">${items.map(item => `<li>${escapeMultilineArtifactText(item)}</li>`).join('')}</${tag}>`;
+    }
+    if (block.type === 'page_break') {
+        return '<hr class="agent-artifact-ir-divider">';
+    }
+    if (block.type === 'image') {
+        const alt = String(block.alt || '').trim();
+        return `<div class="agent-artifact-ir-media-note">包含受控图片内容${alt ? `（${agentEscape(alt)}）` : ''}，请点击上方「查看交付文件」或前往「渲染产物」下载查看完整图像。</div>`;
+    }
+    if (block.type === 'audio') {
+        return '<div class="agent-artifact-ir-media-note">包含受控语音内容，请点击上方「查看交付文件」或前往「渲染产物」下载播放。</div>';
+    }
+    return '';
+}
+
+function renderStructuredPresentationArtifact(modal, artifact, parsed) {
+    const container = modal.querySelector('#agent-artifact-structured-view');
+    if (!container) return null;
+    const type = String(artifact.type || '');
+    const isPptMaster = type === 'ppt_master' || parsed?.engine === 'ppt-master';
+    const isPptNative = type === 'presentation_native' && parsed && typeof parsed === 'object' && !Array.isArray(parsed);
+    const isStandardPpt = !isPptMaster && !isPptNative && (type === 'presentation' || /^presentation_[a-f0-9]{16}$/i.test(type)) && Array.isArray(parsed?.slides);
+    if (!isPptMaster && !isPptNative && !isStandardPpt) return null;
+
+    if (isPptNative) {
+        const safeDocId = safeArtifactTargetId(parsed.documentId);
+        const report = parsed.report && typeof parsed.report === 'object' ? parsed.report : {};
+        const modeLabels = { video: '离线视频导出', export: '原稿导出', save: '原稿版本保存', import: '原稿导入' };
+        const metrics = [
+            { label: '交付类型', value: modeLabels[parsed.mode] || '原稿与视频交付' },
+            ...(Number(parsed.version) > 0 ? [{ label: '原稿版本', value: `第 ${Number(parsed.version)} 版` }] : []),
+            ...(Number(report.slideCount) > 0 ? [{ label: '页面数量', value: `${Number(report.slideCount)} 页` }] : []),
+            ...(Number(report.durationSeconds) > 0 ? [{ label: '视频时长', value: `${Math.round(Number(report.durationSeconds))} 秒` }] : [])
+        ];
+        const canOpenNative = Boolean(safeDocId && window.Pivot.moduleApi('workspaces.navigation').openAppsWorkbench);
+        PivotSafeHtml.setHtml(container, `
+            <div class="agent-artifact-structured-card">
+                <div class="agent-artifact-structured-head">
+                    <div class="agent-artifact-structured-head-copy">
+                        <div class="agent-artifact-structured-title-row">
+                            <h4>${agentEscape(artifact.title || 'PPT 原稿交付')}</h4>
+                            <span class="agent-artifact-status-pill is-passed">已归档交付</span>
+                        </div>
+                        <p>PPT 原稿或离线视频文件已保存。可前往 PPT 工作台继续编辑原稿，或在「渲染产物」页签下载交付文件。</p>
+                    </div>
+                    <div class="agent-artifact-structured-actions">
+                        ${canOpenNative ? `<button type="button" class="btn-primary" data-artifact-open-ppt-native="${agentEscape(safeDocId)}">在 PPT 工作台打开</button>` : ''}
+                        <button type="button" class="btn-secondary" data-artifact-switch-tab="renditions">查看交付文件</button>
+                    </div>
+                </div>
+                ${metrics.length ? `<div class="agent-artifact-meta-grid">${metrics.map(item => `<div class="agent-artifact-meta-item"><span>${agentEscape(item.label)}</span><strong>${agentEscape(item.value)}</strong></div>`).join('')}</div>` : ''}
+                <details class="agent-artifact-raw-details">
+                    <summary>查看原始记录（只读）</summary>
+                    <pre>${agentEscape(JSON.stringify(parsed, null, 2))}</pre>
+                </details>
+            </div>
+        `);
+        container.hidden = false;
+        bindStructuredViewActions(modal, container, artifact.title || '');
+        return { structured: true, badgeLabel: 'PPT 原稿交付', tabLabel: '交付概览', iconKind: 'presentation', defaultTitle: '未命名演示文稿' };
+    }
+
+    const safeTaskId = isPptMaster ? safeArtifactTargetId(parsed?.taskId) : '';
+    const checks = parsed?.checks && typeof parsed.checks === 'object' ? parsed.checks : {};
+    const profile = parsed?.productionProfile && typeof parsed.productionProfile === 'object' ? parsed.productionProfile : {};
+    const slideCount = isPptMaster ? Number(checks.slideCount || 0) : parsed.slides.length;
+    const statusOk = isPptMaster ? checks.status === 'passed' : true;
+    const statusLabel = isPptMaster ? (statusOk ? '已通过核验' : '待复核') : '已生成文稿';
+    const opLabels = { generate: '智能整稿生成', beautify: '原稿版式美化', template: '按模板生成', create_template: '模板创建' };
+    const modeLabels = { presentation: '演讲演示', briefing: '精读汇报', reading: '阅读材料' };
+    const metrics = isPptMaster ? [
+        { label: '页面数量', value: slideCount > 0 ? `${slideCount} 页` : '未记录' },
+        { label: '核验状态', value: statusLabel },
+        { label: '制作方式', value: opLabels[parsed?.operation] || '智能制作' },
+        { label: '展示模式', value: modeLabels[profile.consumptionMode] || '标准演示' },
+        ...(Number(profile.minimumBodyFontPt) > 0 ? [{ label: '最小正文字号', value: `${Number(profile.minimumBodyFontPt)} 磅` }] : []),
+        ...(Number(checks.checkedValues) > 0 ? [{ label: '核验条目', value: `${Number(checks.checkedValues)} 项` }] : [])
+    ] : [
+        { label: '页面数量', value: `${slideCount} 页` },
+        { label: '文稿状态', value: statusLabel }
+    ];
+    const slideTitles = isStandardPpt
+        ? parsed.slides.slice(0, 12).map((slide, idx) => `<li><span>第 ${idx + 1} 页</span><strong>${agentEscape(String(slide?.title || '未命名页面'))}</strong></li>`).join('')
+        : '';
+    const canOpenMaster = Boolean(safeTaskId && window.Pivot.moduleApi('workspaces.navigation').openAppsWorkbench);
+    const noteText = isPptMaster
+        ? '演示文稿原稿与项目源包已归档保存。可直接前往 PPT 工作台预览、精修或导出，或在上方「渲染产物」页签下载交付文件。'
+        : '演示文稿结构数据由 PPT 工作台统一维护，不支持以纯文本方式直接修改。请在上方「渲染产物」页签下载已导出的演示文件。';
+
+    PivotSafeHtml.setHtml(container, `
+        <div class="agent-artifact-structured-card">
+            <div class="agent-artifact-structured-head">
+                <div class="agent-artifact-structured-head-copy">
+                    <div class="agent-artifact-structured-title-row">
+                        <h4>${agentEscape(artifact.title || parsed?.title || '演示文稿')}</h4>
+                        <span class="agent-artifact-status-pill ${statusOk ? 'is-passed' : 'is-warning'}">${agentEscape(statusLabel)}</span>
+                    </div>
+                    <p>${agentEscape(noteText)}</p>
+                </div>
+                <div class="agent-artifact-structured-actions">
+                    ${canOpenMaster ? `<button type="button" class="btn-primary" data-artifact-open-ppt-master="${agentEscape(safeTaskId)}">在 PPT 工作台打开</button>` : ''}
+                    <button type="button" class="btn-secondary" data-artifact-switch-tab="renditions">查看交付文件</button>
+                </div>
+            </div>
+            <div class="agent-artifact-meta-grid">
+                ${metrics.map(item => `
+                    <div class="agent-artifact-meta-item">
+                        <span>${agentEscape(item.label)}</span>
+                        <strong>${agentEscape(item.value)}</strong>
+                    </div>
+                `).join('')}
+            </div>
+            ${slideTitles ? `<div class="agent-artifact-slide-list"><div class="agent-artifact-slide-list-title">页面目录预览</div><ol>${slideTitles}</ol></div>` : ''}
+            <details class="agent-artifact-raw-details">
+                <summary>查看原始记录（只读）</summary>
+                <pre>${agentEscape(JSON.stringify(parsed, null, 2))}</pre>
+            </details>
+        </div>
+    `);
+    container.hidden = false;
+    bindStructuredViewActions(modal, container, artifact.title || '');
+    return { structured: true, badgeLabel: 'PPT 演示文稿', tabLabel: '交付概览', iconKind: 'presentation', defaultTitle: '未命名演示文稿' };
+}
+
+function renderStructuredArtifactView(modal, artifact, parsed) {
+    const container = modal.querySelector('#agent-artifact-structured-view');
+    if (!container) return null;
+    if (!parsed || typeof parsed !== 'object') {
+        container.hidden = true;
+        PivotSafeHtml.setHtml(container, '');
+        return null;
+    }
+
+    const presentationView = renderStructuredPresentationArtifact(modal, artifact, parsed);
+    if (presentationView) return presentationView;
+
+    const type = String(artifact.type || '');
+    const isOfficialType = type === 'official_writing' || /^official_[a-z0-9_-]+$/i.test(type);
+    const officialDocId = isOfficialType ? safeArtifactTargetId(parsed.documentId) : '';
+    if (officialDocId) {
+        const canOpenOfficial = Boolean(window.Pivot.moduleApi('workspaces.navigation').openAppsWorkbench);
+        PivotSafeHtml.setHtml(container, `
+            <div class="agent-artifact-structured-card">
+                <div class="agent-artifact-structured-head">
+                    <div class="agent-artifact-structured-head-copy">
+                        <div class="agent-artifact-structured-title-row">
+                            <h4>${agentEscape(artifact.title || '公文文档')}</h4>
+                            <span class="agent-artifact-status-pill is-passed">已关联公文工作台</span>
+                        </div>
+                        <p>该公文正文由公文写作工作台统一维护。请前往公文工作台继续编辑排版，或在「渲染产物」页签下载已导出的文件。</p>
+                    </div>
+                    <div class="agent-artifact-structured-actions">
+                        ${canOpenOfficial ? `<button type="button" class="btn-primary" data-artifact-open-official-doc="${agentEscape(officialDocId)}">在公文工作台打开</button>` : ''}
+                        <button type="button" class="btn-secondary" data-artifact-switch-tab="renditions">查看交付文件</button>
+                    </div>
+                </div>
+                <details class="agent-artifact-raw-details">
+                    <summary>查看原始记录（只读）</summary>
+                    <pre>${agentEscape(JSON.stringify(parsed, null, 2))}</pre>
+                </details>
+            </div>
+        `);
+        container.hidden = false;
+        bindStructuredViewActions(modal, container, artifact.title || '');
+        return { structured: true, badgeLabel: '公文', tabLabel: '公文概览', iconKind: 'document', defaultTitle: '未命名公文' };
+    }
+
+    const isDocumentIr = !Array.isArray(parsed) && Array.isArray(parsed.blocks)
+        && (String(parsed.ir_version || '') === '1' || ['report', 'official_document', 'table', 'memo'].includes(String(parsed.doc_type || '')));
+    if (isDocumentIr) {
+        const meta = parsed.meta && typeof parsed.meta === 'object' ? parsed.meta : {};
+        const docTypeLabels = { report: '分析报告', official_document: '规范公文', table: '数据表格', memo: '工作备忘' };
+        const securityLabels = { public: '公开', internal: '内部', confidential: '秘密', secret: '机密' };
+        const badgeLabel = docTypeLabels[parsed.doc_type] || '结构化文档';
+        const docTitle = String(meta.title || artifact.title || '未命名文档').trim();
+        const docSubtitle = String(meta.subtitle || '').trim();
+        const metaChips = [
+            meta.issuer ? `发文单位：${meta.issuer}` : '',
+            meta.doc_number ? `文号：${meta.doc_number}` : '',
+            meta.security_level ? `密级：${securityLabels[meta.security_level] || meta.security_level}` : '',
+            meta.recipient ? `主送：${meta.recipient}` : ''
+        ].filter(Boolean);
+        const bodyHtml = parsed.blocks.map((block, index) => renderDocumentIrBlockHtml(block, docTitle, index)).filter(Boolean).join('');
+        const signoffParts = [meta.signoff, meta.issued_at].map(v => String(v || '').trim()).filter(Boolean);
+
+        PivotSafeHtml.setHtml(container, `
+            <div class="agent-artifact-structured-card agent-artifact-ir-card">
+                <div class="agent-artifact-structured-head">
+                    <div class="agent-artifact-structured-head-copy">
+                        <div class="agent-artifact-structured-title-row">
+                            <h4>${agentEscape(docTitle)}</h4>
+                            <span class="agent-artifact-status-pill is-passed">${agentEscape(badgeLabel)}</span>
+                        </div>
+                        ${docSubtitle ? `<p class="agent-artifact-ir-subtitle">${agentEscape(docSubtitle)}</p>` : ''}
+                        ${metaChips.length ? `<div class="agent-artifact-ir-meta-chips">${metaChips.map(text => `<span>${agentEscape(text)}</span>`).join('')}</div>` : ''}
+                    </div>
+                    <div class="agent-artifact-structured-actions">
+                        <button type="button" class="btn-primary" data-artifact-switch-tab="renditions">查看交付文件</button>
+                    </div>
+                </div>
+                <article class="agent-artifact-ir-body">
+                    ${bodyHtml || '<p class="agent-artifact-ir-paragraph">暂无正文内容，请查看「渲染产物」下载文件。</p>'}
+                    ${signoffParts.length ? `<footer class="agent-artifact-ir-signoff">${signoffParts.map(line => `<div>${agentEscape(line)}</div>`).join('')}</footer>` : ''}
+                </article>
+                <details class="agent-artifact-raw-details">
+                    <summary>查看原始记录（只读）</summary>
+                    <pre>${agentEscape(JSON.stringify(parsed, null, 2))}</pre>
+                </details>
+            </div>
+        `);
+        container.hidden = false;
+        bindStructuredViewActions(modal, container, docTitle);
+        return { structured: true, badgeLabel, tabLabel: '文档预览', iconKind: 'document', defaultTitle: docTitle };
+    }
+
+    container.hidden = true;
+    PivotSafeHtml.setHtml(container, '');
+    return null;
+}
+
 async function loadAgentArtifactModal(artifactId) {
     const modal = ensureAgentArtifactModal();
     const res = await apiFetch(`${API_BASE}/agents/artifacts/${encodeURIComponent(artifactId)}/versions`);
@@ -317,27 +661,39 @@ async function loadAgentArtifactModal(artifactId) {
         return window.Pivot.moduleApi('workspaces.navigation').openAppsWorkbench({ app: 'mindmaps', artifactId });
     }
 
-    modal.dataset.artifactType = artifact.type || 'summary';
-    const innerModal = modal.querySelector('.agent-artifact-modal');
-    if (innerModal) innerModal.dataset.artifactType = artifact.type || 'summary';
+    const parsedStructured = parseStructuredArtifactContent(artifact);
+    const structuredInfo = renderStructuredArtifactView(modal, artifact, parsedStructured);
+    const isStructuredView = Boolean(structuredInfo?.structured);
 
-    modal.querySelector('#agent-artifact-title').textContent = artifact.title || (isMindmap ? '未命名思维导图' : '结果版本');
+    modal.dataset.artifactType = artifact.type || 'summary';
+    modal.dataset.artifactStructured = isStructuredView ? 'true' : 'false';
+    const innerModal = modal.querySelector('.agent-artifact-modal');
+    if (innerModal) {
+        innerModal.dataset.artifactType = artifact.type || 'summary';
+        innerModal.dataset.artifactStructured = isStructuredView ? 'true' : 'false';
+    }
+    const standardForm = modal.querySelector('.agent-artifact-standard-form');
+    if (standardForm) standardForm.hidden = isStructuredView;
+
+    modal.querySelector('#agent-artifact-title').textContent = artifact.title || (isMindmap ? '未命名思维导图' : structuredInfo?.defaultTitle || '结果版本');
     const badge = modal.querySelector('#agent-artifact-type-badge');
-    if (badge) badge.textContent = isMindmap ? '思维导图' : (artifact.type === 'official_writing' ? '公文' : '产物');
+    if (badge) badge.textContent = getAgentArtifactBadgeLabel(artifact.type, structuredInfo);
     const tabStudioLabel = modal.querySelector('#agent-artifact-tab-studio-label');
-    if (tabStudioLabel) tabStudioLabel.textContent = isMindmap ? '导图工作台' : '内容编辑';
+    if (tabStudioLabel) tabStudioLabel.textContent = isMindmap ? '导图工作台' : structuredInfo?.tabLabel || '内容编辑';
 
     const icon = modal.querySelector('#agent-artifact-icon');
     if (icon) {
         PivotSafeHtml.setHtml(icon, isMindmap
             ? '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><circle cx="3" cy="6" r="2"/><circle cx="3" cy="18" r="2"/><circle cx="21" cy="6" r="2"/><circle cx="21" cy="18" r="2"/><path d="M5 6h4l3 6-3 6H5"/><path d="M19 6h-4l-3 6 3 6h4"/></svg>'
-            : '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" x2="8" y1="13" y2="13"/><line x1="16" x2="8" y1="17" y2="17"/></svg>');
+            : structuredInfo?.iconKind === 'presentation'
+                ? '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" x2="16" y1="21" y2="21"/><line x1="12" x2="12" y1="17" y2="21"/></svg>'
+                : '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" x2="8" y1="13" y2="13"/><line x1="16" x2="8" y1="17" y2="17"/></svg>');
     }
     modal.querySelector('#agent-artifact-desc').textContent = `${versions.length} 个版本 · 当前版本 ${artifact.current_version || 1}`;
     modal.querySelector('#agent-artifact-content').value = artifact.content || '';
     
     // Mount editor into #pane-studio .agent-artifact-editor
-    window.Pivot.moduleApi('chat.mindmapEditor')?.mount(modal.querySelector('#pane-studio .agent-artifact-editor') || modal.querySelector('.agent-artifact-editor') || modal, artifact);
+    window.Pivot.moduleApi('chat.mindmapEditor')?.mount?.(modal.querySelector('#pane-studio .agent-artifact-editor') || modal.querySelector('.agent-artifact-editor') || modal, artifact);
 
     // Reset tab to studio
     modal.querySelectorAll('.agent-artifact-tab').forEach(b => b.classList.toggle('active', b.dataset.tab === 'studio'));

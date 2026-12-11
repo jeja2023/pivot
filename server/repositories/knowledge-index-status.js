@@ -32,4 +32,11 @@ async function markKnowledgeDocumentRebuildError({ docId, userId, error, lease =
     return Number(result || 0) > 0;
 }
 
-module.exports = { markKnowledgeDocumentError, markKnowledgeDocumentRebuildError };
+async function markSupersededSourceIndex({ docId, userId, lease }) {
+    await applyStatus({ docId, userId, lease }, trx => trx.execute(`UPDATE knowledge_docs
+        SET status = 'archived', lifecycle_status = 'archived', is_enabled = 0, updated_at = NOW()
+        WHERE id = ? AND user_id = ? AND deleted_at IS NULL AND NOT EXISTS (SELECT 1 FROM knowledge_documents product
+            WHERE product.legacy_doc_id = knowledge_docs.id AND product.deleted_at IS NULL)`, [docId, userId]));
+}
+
+module.exports = { markKnowledgeDocumentError, markKnowledgeDocumentRebuildError, markSupersededSourceIndex };

@@ -559,17 +559,18 @@
             syncComposerBarsVisibility();
             return;
         }
-        const kindLabelMap = { collection: '知识库', wiki: 'Wiki', tool: '工具' };
+        const kindLabelMap = { collection: '知识库', wiki: 'Wiki', tool: '工具', rag_override: '知识范围' };
         items.forEach(item => {
             const chip = document.createElement('span');
             chip.className = 'chat-mention-chip';
             const text = document.createElement('span');
-            text.textContent = `${kindLabelMap[item.kind] || '引用'}：${String(item.token || '').replace(/^@/, '')}`;
+            const display = item.label || String(item.token || '').replace(/^@/, '');
+            text.textContent = `${kindLabelMap[item.kind] || '引用'}：${display}`;
             const removeBtn = document.createElement('button');
             removeBtn.type = 'button';
             removeBtn.className = 'btn-secondary chat-mention-chip-remove';
-            removeBtn.title = `移除 ${item.token}`;
-            removeBtn.setAttribute('aria-label', `移除 ${item.token}`);
+            removeBtn.title = `移除 ${display}`;
+            removeBtn.setAttribute('aria-label', `移除 ${display}`);
             removeBtn.textContent = '×';
             removeBtn.addEventListener('click', () => {
                 autoRoute.removeSelection?.(item.token);

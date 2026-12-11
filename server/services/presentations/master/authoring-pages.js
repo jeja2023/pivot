@@ -198,7 +198,19 @@ function inspectPageSource(text, expected, engine = {}, { verifyClosedText = fal
         const unexpectedTables = tables.filter(isUnexpected);
         const unexpectedItems = [...unexpectedFragments.map(item => item.text), ...unexpectedTables];
         if (pruneExtraText && unexpectedFragments.length && !unexpectedTables.length && !missingTitle && !missingValues.length) {
-            for (const { node } of unexpectedFragments) node.parentNode.removeChild(node);
+            const affectedParents = new Set();
+            for (const { node } of unexpectedFragments) {
+                if (node.parentNode) affectedParents.add(node.parentNode);
+                node.parentNode.removeChild(node);
+            }
+            for (const parent of affectedParents) {
+                if (parent === documentElement || parent.localName !== 'g' || parent.parentNode !== documentElement) continue;
+                const hasNative = Boolean(parent.getAttribute('data-pptx-native') || parent.getAttribute('data-pptx-replace-with'));
+                if (hasNative || parent.getElementsByTagName('text').length > 0) continue;
+                const elementKids = Array.from(parent.childNodes || []).filter(child => child.nodeType === 1);
+                if (!elementKids.length) parent.parentNode.removeChild(parent);
+                else if (!parent.getAttribute('data-pptx-role')) parent.setAttribute('data-pptx-role', 'decoration');
+            }
             const cleanedSvg = serializePageXml(document);
             const checked = inspectPageSource(cleanedSvg, expected, engine, { verifyClosedText, totalPages });
             // 仅移除可独立删除的文字对象，复核通过后再交给实际渲染和导出检查。

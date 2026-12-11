@@ -24,18 +24,21 @@ test('知识库评测计算 Recall、MRR、nDCG 与引用命中，不以候选�
     assert.ok(metrics.ndcgAt5 > 0 && metrics.ndcgAt5 < 1);
 });
 
-test('知识库评测对无答案问题单独评估拒答准确率', () => {
-    const correctlyAbstained = computeRetrievalMetrics({ retrievedDocumentIds: [], retrievedChunkIds: [] });
-    const falsePositive = computeRetrievalMetrics({ retrievedDocumentIds: [1], retrievedChunkIds: [9] });
+test('无答案标签独立统计，空标注和检索结果不冒充回答拒答指标', () => {
+    const correctlyAbstained = computeRetrievalMetrics({ expectedNoAnswer: true, retrievedDocumentIds: [], retrievedChunkIds: [] });
+    const falsePositive = computeRetrievalMetrics({ expectedNoAnswer: true, retrievedDocumentIds: [1], retrievedChunkIds: [9] });
     assert.equal(correctlyAbstained.hasExpected, false);
-    assert.equal(correctlyAbstained.abstentionCorrect, true);
-    assert.equal(falsePositive.abstentionCorrect, false);
+    assert.equal(correctlyAbstained.retrievalAbstentionCorrect, true);
+    assert.equal(falsePositive.retrievalAbstentionCorrect, false);
+    assert.equal(computeRetrievalMetrics({}).retrievalAbstentionCorrect, null);
     const summary = aggregateMetrics([
         { metrics: correctlyAbstained },
         { metrics: falsePositive },
         { metrics: { recallAt1: 1, recallAt3: 1, recallAt5: 1, precisionAt1: 1, precisionAt3: 1, precisionAt5: 1, mrr: 1, ndcgAt5: 1 } }
     ]);
-    assert.equal(summary.abstentionAccuracy, 0.5);
+    assert.equal(summary.retrievalAbstentionAccuracy, 0.5);
+    assert.equal(summary.abstentionAccuracy, null);
+    assert.equal(summary.sampleCounts.retrievalAbstention, 2);
     assert.equal(summary.recallAt1, 1);
 });
 

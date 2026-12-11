@@ -64,9 +64,9 @@ function renderModelCapabilityBadges(model) {
 
 function canTestModelConnection(model) {
     if (!model || !currentUser?.id) return false;
+    if ((model.status || 'active') === 'disabled') return false;
     if (String(model.user_id) === String(currentUser.id)) return true;
     if (!model.user_id) {
-        if ((model.status || 'active') === 'disabled') return isAdminUser();
         if (isAdminUser()) return true;
         if (!model.allowed_units) return true;
         const units = String(model.allowed_units).split(',').map(u => u.trim()).filter(Boolean);
@@ -230,7 +230,7 @@ window.Pivot.legacy.loadModels = async function(page = 1) {
             <td title="${escapeHtml(formatDateToCN(m.created_at))}">${escapeHtml(formatDateToCN(m.created_at))}</td>
             <td class="text-center">
                 <div style="display: flex; gap: 4px; justify-content: center; align-items: center;">
-                    <button class="btn-secondary" data-model-action="test" data-model="${encodeActionArg(m)}">测试</button>
+                    ${!isModelDisabled && canTestModelConnection(m) ? `<button class="btn-secondary" data-model-action="test" data-model="${encodeActionArg(m)}">测试</button>` : ''}
                     ${defaultBtn}
                     ${toggleStatusBtn}
                     ${canEdit ? `<button class="btn-secondary" data-model-action="edit" data-model="${encodeActionArg(m)}">编辑</button>` : ''}
@@ -359,9 +359,26 @@ document.getElementById('modal-model-video')?.addEventListener('click', async ev
     }
 });
 
+function syncModelTestButtonVisibility() {
+    const testBtn = document.getElementById('modal-model-test');
+    if (!testBtn) return;
+    const statusEnabledEl = document.getElementById('m-status-enabled');
+    const idEl = document.getElementById('m-id');
+    const savedDisabled = Boolean(idEl?.value) && idEl?.dataset?.savedStatus === 'disabled';
+    const canTest = !savedDisabled && (!statusEnabledEl || statusEnabledEl.checked);
+    testBtn.hidden = !canTest;
+    testBtn.classList.toggle('hidden', !canTest);
+}
+
+document.getElementById('m-status-enabled')?.addEventListener('change', () => {
+    syncModelTestButtonVisibility();
+});
+
 window.Pivot.legacy.prepareEditModel = (model) => {
     ensureModelCostFields();
-    document.getElementById('m-id').value = model.id;
+    const idEl = document.getElementById('m-id');
+    idEl.value = model.id;
+    idEl.dataset.savedStatus = (model.status || 'active') === 'disabled' ? 'disabled' : 'active';
     const scopeEl = document.getElementById('m-scope');
     if (scopeEl) scopeEl.value = model.user_id ? 'personal' : 'global';
     document.getElementById('m-name').value = model.name;
@@ -421,12 +438,14 @@ window.Pivot.legacy.prepareEditModel = (model) => {
     if (currencyEl) currencyEl.value = formatModelPriceCurrency(model.price_currency);
     const statusEnabledEl = document.getElementById('m-status-enabled');
     if (statusEnabledEl) statusEnabledEl.checked = (model.status || 'active') !== 'disabled';
+    syncModelTestButtonVisibility();
     document.getElementById('model-modal-title').innerText = '编辑模型配置';
     window.Pivot.legacy.updateModelScopeControls?.(model);
     document.getElementById('model-modal-container').classList.remove('hidden');
 };
 
 window.Pivot.legacy.testExistingModel = async (model) => {
+    if ((model?.status || 'active') === 'disabled') return showToast('该模型尚未开启，开启后方可进行测试', 'warning');
     if (!canTestModelConnection(model)) return showToast('无权测试该模型', 'error');
     if (pendingTests.has(model.id)) return showToast('该模型正在检测，请稍后再试', 'info');
     showToast('正在测试连接...', 'info');
@@ -436,7 +455,13 @@ window.Pivot.legacy.testExistingModel = async (model) => {
 window.Pivot.legacy.testModelConfig = async () => {
     const button = document.getElementById('modal-model-test');
     if (button?.disabled) return;
-    const id = document.getElementById('m-id').value;
+    const idEl = document.getElementById('m-id');
+    const statusEnabledEl = document.getElementById('m-status-enabled');
+    const savedDisabled = Boolean(idEl?.value) && idEl?.dataset?.savedStatus === 'disabled';
+    if (savedDisabled || (statusEnabledEl && !statusEnabledEl.checked)) {
+        return showToast('该模型尚未开启，开启后方可进行测试', 'warning');
+    }
+    const id = idEl.value;
     const url = document.getElementById('m-url').value;
     const api_key = document.getElementById('m-key').value;
     const model_name = document.getElementById('m-model').value;
@@ -506,6 +531,9 @@ window.Pivot.legacy.resetModelForm = () => {
     if (thinkingEffortEl) thinkingEffortEl.value = '';
     const statusEnabledEl = document.getElementById('m-status-enabled');
     if (statusEnabledEl) statusEnabledEl.checked = true;
+    const idEl = document.getElementById('m-id');
+    if (idEl) idEl.dataset.savedStatus = '';
+    syncModelTestButtonVisibility();
     const keyInput = document.getElementById('m-key');
     if (keyInput) keyInput.type = 'password';
 };

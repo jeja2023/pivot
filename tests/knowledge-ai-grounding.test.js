@@ -268,3 +268,13 @@ test('普通聊天流在未要求知识库依据核验时保持原有内容输�
     assert.equal(audit, null);
 });
 
+test('核验器拆分无空格中文句子保留尾随引用，且不把数组下标误判为引用编号', () => {
+    const context = '【参考内部知识库信息如下】：\n[引用 1 | citation: kb:1:v1:b1 | 来源: 审批规范]: 差旅费需在十日内提交。\n请基于上述参考信息回答我的问题。';
+    const good = validateKnowledgeAnswer({
+        answer: '员工差旅费应按照规定及时报销。差旅费需在十日内提交。[引用 1]此外示例数组 items[0] 不属于引用。',
+        ragContext: context,
+        strict: true
+    });
+    assert.deepEqual(good.grounding.invalidSourceIndexes, []);
+});
+

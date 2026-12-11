@@ -29,6 +29,7 @@ const ACTION_REQUIRED = new Set(['waiting_approval', 'approval_required', 'await
 const ARTIFACT_TYPE_LABELS = Object.freeze({
     presentation: 'PPT 演示文稿',
     ppt_master: 'PPT 智能制作',
+    presentation_native: 'PPT 原稿交付',
     official_writing: '公文写作',
     mindmap: '思维导图',
     summary: '摘要文档',
@@ -56,7 +57,10 @@ function sanitizeWorkbenchText(value) {
 
 function formatArtifactTypeLabel(type) {
     const key = String(type || '').trim().toLowerCase();
-    return ARTIFACT_TYPE_LABELS[key] || '应用成果';
+    if (ARTIFACT_TYPE_LABELS[key]) return ARTIFACT_TYPE_LABELS[key];
+    if (/^presentation_[a-f0-9]{16}$/i.test(key)) return 'PPT 演示文稿';
+    if (/^official_[a-z0-9_-]+$/i.test(key)) return '公文写作';
+    return '应用成果';
 }
 
 function normalizeShortcuts(value) {
@@ -84,12 +88,24 @@ function toRecentWork(kind, record, extra = {}) {
     if (kind === 'artifact') {
         const artifactType = String(record.type || 'summary');
         const isPresentation = artifactType === 'presentation' || artifactType === 'ppt_master';
+        const isNativePresentation = artifactType === 'presentation_native';
         const isOfficialWriting = artifactType === 'official_writing';
+        const isOfficialArtifact = isOfficialWriting || /^official_[a-z0-9_-]+$/i.test(artifactType);
         const isMindmap = artifactType === 'mindmap';
         let writingDocumentId = '';
-        if (isOfficialWriting) {
+        if (isOfficialArtifact) {
             try { writingDocumentId = String(JSON.parse(record.content || '{}').documentId || ''); } catch (_) {}
             if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,95}$/.test(writingDocumentId)) writingDocumentId = '';
+        }
+        let masterTaskId = '';
+        if (artifactType === 'ppt_master') {
+            try { masterTaskId = String(JSON.parse(record.content || '{}').taskId || ''); } catch (_) {}
+            if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,95}$/.test(masterTaskId)) masterTaskId = '';
+        }
+        let nativeDocumentId = '';
+        if (isNativePresentation) {
+            try { nativeDocumentId = String(JSON.parse(record.content || '{}').documentId || ''); } catch (_) {}
+            if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,95}$/.test(nativeDocumentId)) nativeDocumentId = '';
         }
         const linkedPresentationId = extra.presentationClientId || record.presentation_client_id || (artifactType === 'presentation' ? record.client_id : null) || null;
         const targetId = writingDocumentId || linkedPresentationId || record.id;
@@ -100,11 +116,13 @@ function toRecentWork(kind, record, extra = {}) {
             kind: linkedPresentationId || artifactType === 'presentation' ? 'presentation' : kind,
             artifactType,
             targetId,
-            documentId: isOfficialWriting ? writingDocumentId || undefined : undefined,
+            documentId: isOfficialArtifact ? writingDocumentId || undefined : undefined,
+            masterTaskId: artifactType === 'ppt_master' ? masterTaskId || undefined : undefined,
+            nativeDocumentId: isNativePresentation ? nativeDocumentId || undefined : undefined,
             presentationId: linkedPresentationId || (artifactType === 'presentation' ? targetId : undefined),
             runId: record.run_id || null,
-            title: sanitizeWorkbenchText(record.title) || (isPresentation ? '未命名演示文稿' : (isOfficialWriting ? '未命名公文' : (isMindmap ? '未命名思维导图' : '未命名成果'))),
-            meta: isPresentation || isOfficialWriting || isMindmap
+            title: sanitizeWorkbenchText(record.title) || (isPresentation ? '未命名演示文稿' : (isNativePresentation ? '未命名演示文稿' : (isOfficialArtifact ? '未命名公文' : (isMindmap ? '未命名思维导图' : '未命名成果')))),
+            meta: isPresentation || isNativePresentation || isOfficialArtifact || isMindmap
                 ? typeLabel
                 : `${typeLabel}${runTitle ? ` · ${runTitle}` : ''}`,
             updatedAt: record.updated_at || record.created_at || null
@@ -122,6 +140,26 @@ function toRecentWork(kind, record, extra = {}) {
     };
 }
 
+const ATTENTION_TITLE_MAP = Object.freeze({
+    'dag run completed': '工作流执行完成',
+    'dag run failed': '工作流执行异常',
+    'dag run error': '工作流执行异常',
+    'run completed': '自主任务执行完成',
+    'agent run completed': '自主任务执行完成',
+    'run failed': '自主任务运行失败',
+    'agent run failed': '自主任务运行失败',
+    'run cancelled': '自主任务已停止',
+    'agent run cancelled': '自主任务已停止',
+    'task completed with errors': '任务执行完成（含局部告警）',
+    'approval required': '任务需要审批'
+});
+
+function formatAttentionTitle(value) {
+    const cleaned = sanitizeWorkbenchText(value);
+    if (!cleaned) return '待处理事项';
+    return ATTENTION_TITLE_MAP[cleaned.toLowerCase()] || ATTENTION_TITLE_MAP[cleaned] || cleaned;
+}
+
 function selectAttention(items) {
     const explicitApprovalRuns = new Set(items.filter(item => item.sourceType === 'approval' && item.runId).map(item => item.runId));
     return items.filter(item => {
@@ -129,7 +167,7 @@ function selectAttention(items) {
         return ACTION_REQUIRED.has(item.status) && (item.status === 'awaiting_commit' || !explicitApprovalRuns.has(item.runId));
     }).slice(0, WORKBENCH_LIMITS.attention).map(item => ({
         ...item,
-        title: sanitizeWorkbenchText(item.title) || item.title || '待处理事项',
+        title: formatAttentionTitle(item.title),
         body: sanitizeWorkbenchText(item.body)
     }));
 }
@@ -151,10 +189,162 @@ async function loadLegacyWorkbench(user) {
     return { goals, completedArtifactCount, profile, memorySummary, learning };
 }
 
+function parseRunMetadata(value) {
+    if (value && typeof value === 'object') return value;
+    try { return JSON.parse(String(value || '{}')) || {}; } catch (_) { return {}; }
+}
+
+function extractWorkflowIdFromRun(record) {
+    const meta = parseRunMetadata(record?.metadata);
+    const raw = meta.workflowId ?? meta.workflow_id ?? '';
+    const text = String(raw || '').trim();
+    return /^\d+$/.test(text) ? text : '';
+}
+
+function extractArtifactJsonField(content, field) {
+    try {
+        const value = String(JSON.parse(content || '{}')?.[field] || '').trim();
+        return /^[A-Za-z0-9][A-Za-z0-9_-]{0,95}$/.test(value) ? value : '';
+    } catch (_) {
+        return '';
+    }
+}
+
+async function filterLiveRuns(runs = []) {
+    const list = Array.isArray(runs) ? runs.filter(Boolean) : [];
+    if (!list.length) return [];
+    const scheduleIds = [...new Set(list.map(r => r.schedule_id).filter(id => id !== null && id !== undefined && id !== ''))];
+    const workflowIds = [...new Set(list.map(extractWorkflowIdFromRun).filter(Boolean))];
+    const [liveSchedules, liveWorkflows] = await Promise.all([
+        scheduleIds.length ? safe(() => query(`SELECT id FROM agent_schedules WHERE id IN (${scheduleIds.map(() => '?').join(',')}) AND deleted_at IS NULL`, scheduleIds), null) : null,
+        workflowIds.length ? safe(() => query(`SELECT id FROM agent_workflows WHERE id::text IN (${workflowIds.map(() => '?').join(',')}) AND deleted_at IS NULL`, workflowIds), null) : null
+    ]);
+    const liveScheduleSet = liveSchedules ? new Set(liveSchedules.map(r => String(r.id))) : null;
+    const liveWorkflowSet = liveWorkflows ? new Set(liveWorkflows.map(r => String(r.id))) : null;
+    return list.filter(record => {
+        if (record.deleted_at) return false;
+        if (liveScheduleSet && record.schedule_id !== null && record.schedule_id !== undefined && record.schedule_id !== '' && !liveScheduleSet.has(String(record.schedule_id))) {
+            return false;
+        }
+        const wfId = extractWorkflowIdFromRun(record);
+        if (liveWorkflowSet && wfId && !liveWorkflowSet.has(wfId)) return false;
+        return true;
+    });
+}
+
+async function resolveLiveArtifactsAndPresentations(user, artifacts = []) {
+    const list = Array.isArray(artifacts) ? artifacts.filter(Boolean) : [];
+    const presentationMap = new Map();
+    if (!list.length) return { liveArtifacts: [], presentationMap };
+
+    const presentationArtifactIds = [];
+    const masterTaskIds = [];
+    const nativeDocumentIds = [];
+    const officialDocumentIds = [];
+    const linkedRunIds = [];
+    const allArtifactIds = [];
+
+    for (const a of list) {
+        const type = String(a.type || '');
+        if (a.id) allArtifactIds.push(a.id);
+        if (a.run_id) linkedRunIds.push(String(a.run_id));
+        if (['presentation', 'ppt_master'].includes(type)) presentationArtifactIds.push(a.id);
+        if (type === 'ppt_master') {
+            const taskId = extractArtifactJsonField(a.content, 'taskId');
+            if (taskId) masterTaskIds.push(taskId);
+        } else if (type === 'presentation_native') {
+            const docId = extractArtifactJsonField(a.content, 'documentId');
+            if (docId) nativeDocumentIds.push(docId);
+        } else if (type === 'official_writing' || /^official_[a-z0-9_-]+$/i.test(type)) {
+            const docId = extractArtifactJsonField(a.content, 'documentId');
+            if (docId) officialDocumentIds.push(docId);
+        }
+    }
+
+    const uniq = arr => [...new Set(arr.filter(Boolean))];
+    const uPptIds = uniq(presentationArtifactIds);
+    const uMasterIds = uniq(masterTaskIds);
+    const uNativeIds = uniq(nativeDocumentIds);
+    const uOfficialIds = uniq(officialDocumentIds);
+    const uRunIds = uniq(linkedRunIds);
+    const uAllIds = uniq(allArtifactIds);
+
+    const [pRows, masterRows, nativeRows, officialRows, runRows, txRows] = await Promise.all([
+        uPptIds.length ? safe(() => query(`
+            SELECT artifact_id,
+                   MAX(CASE WHEN deleted_at IS NULL THEN client_id ELSE NULL END) AS active_client_id,
+                   COUNT(*) AS total_rows
+            FROM presentation_documents
+            WHERE artifact_id IN (${uPptIds.map(() => '?').join(',')})
+            GROUP BY artifact_id
+        `, uPptIds), null) : null,
+        uMasterIds.length ? safe(() => query(`
+            SELECT id, COALESCE((result_json->'library'->>'archived')::boolean, false) AS is_archived
+            FROM tool_tasks
+            WHERE user_id = ? AND id IN (${uMasterIds.map(() => '?').join(',')})
+        `, [user.id, ...uMasterIds]), null) : null,
+        uNativeIds.length ? safe(() => query(`
+            SELECT id FROM presentation_native_documents
+            WHERE id IN (${uNativeIds.map(() => '?').join(',')}) AND deleted_at IS NULL
+        `, uNativeIds), null) : null,
+        uOfficialIds.length ? safe(() => query(`
+            SELECT client_id FROM official_writing_documents
+            WHERE user_id = ? AND client_id IN (${uOfficialIds.map(() => '?').join(',')}) AND deleted_at IS NULL
+        `, [user.id, ...uOfficialIds]), null) : null,
+        uRunIds.length ? safe(() => query(`
+            SELECT r.id, r.deleted_at, r.schedule_id, r.metadata
+            FROM agent_runs r
+            WHERE r.id IN (${uRunIds.map(() => '?').join(',')})
+        `, uRunIds), null) : null,
+        uAllIds.length ? safe(() => query(`
+            SELECT o.artifact_id, (r.id IS NOT NULL) AS has_run
+            FROM analysis_transaction_outputs o
+            LEFT JOIN analysis_transaction_runs r ON r.id = o.analysis_id
+            WHERE o.artifact_id IN (${uAllIds.map(() => '?').join(',')})
+        `, uAllIds), null) : null
+    ]);
+
+    const deletedPptArtifactIds = new Set();
+    (pRows || []).forEach(r => {
+        if (r?.artifact_id && r?.active_client_id) presentationMap.set(Number(r.artifact_id), String(r.active_client_id));
+        else if (r?.artifact_id && Number(r.total_rows || 0) > 0) deletedPptArtifactIds.add(Number(r.artifact_id));
+    });
+    const liveMasterTaskSet = masterRows ? new Set(masterRows.filter(r => !r.is_archived).map(r => String(r.id))) : null;
+    const liveNativeDocSet = nativeRows ? new Set(nativeRows.map(r => String(r.id))) : null;
+    const liveOfficialDocSet = officialRows ? new Set(officialRows.map(r => String(r.client_id))) : null;
+    const liveLinkedRuns = runRows ? await filterLiveRuns(runRows) : null;
+    const liveRunIdSet = liveLinkedRuns ? new Set(liveLinkedRuns.map(r => String(r.id))) : null;
+    const deletedTxArtifactIds = new Set();
+    (txRows || []).forEach(r => { if (r?.artifact_id && !r.has_run) deletedTxArtifactIds.add(Number(r.artifact_id)); });
+
+    const liveArtifacts = list.filter(a => {
+        const type = String(a.type || '');
+        if (a.run_deleted_at) return false;
+        if (a.run_id && liveRunIdSet && !liveRunIdSet.has(String(a.run_id))) return false;
+        if (deletedPptArtifactIds.has(Number(a.id))) return false;
+        if (deletedTxArtifactIds.has(Number(a.id))) return false;
+        if (type === 'ppt_master' && liveMasterTaskSet) {
+            const taskId = extractArtifactJsonField(a.content, 'taskId');
+            if (taskId && !liveMasterTaskSet.has(taskId)) return false;
+        }
+        if (type === 'presentation_native' && liveNativeDocSet) {
+            const docId = extractArtifactJsonField(a.content, 'documentId');
+            if (docId && !liveNativeDocSet.has(docId)) return false;
+        }
+        if ((type === 'official_writing' || /^official_[a-z0-9_-]+$/i.test(type)) && liveOfficialDocSet) {
+            const docId = extractArtifactJsonField(a.content, 'documentId');
+            if (docId && !liveOfficialDocSet.has(docId)) return false;
+        }
+        return true;
+    });
+    return { liveArtifacts, presentationMap };
+}
+
 async function getPersonalWorkbench(user, { includeLegacy = true } = {}) {
+    const candidateFetchLimit = Math.max(WORKBENCH_LIMITS.recentSource * 3, 24);
     const [inbox, artifacts, sessions, runPage, shortcutSetting, workflows, plans, legacy] = await Promise.all([
         safe(() => listAgentInbox(user, { limit: WORKBENCH_LIMITS.inboxFetch, actionableOnly: true }), null),
-        safe(() => listAgentArtifacts(user, WORKBENCH_LIMITS.recentSource), []),
+        safe(() => listAgentArtifacts(user, candidateFetchLimit), []),
         safe(() => query(`
             SELECT s.id, s.title, s.is_pinned, s.created_at, s.updated_at,
                    (SELECT COUNT(*) FROM messages m WHERE m.session_id = s.id AND m.deleted_at IS NULL) AS msg_count
@@ -163,41 +353,30 @@ async function getPersonalWorkbench(user, { includeLegacy = true } = {}) {
             ORDER BY COALESCE(s.is_pinned, 0) DESC, COALESCE(s.updated_at, s.created_at) DESC, s.id DESC
             LIMIT ?
         `, [user.id, WORKBENCH_LIMITS.recentSource]), []),
-        safe(() => listRuns(user, { limit: WORKBENCH_LIMITS.recentSource, recentActivity: true }), { data: [] }),
+        safe(() => listRuns(user, { limit: candidateFetchLimit, recentActivity: true }), { data: [] }),
         safe(() => getUserSettingValueAsync(user.id, SHORTCUT_SETTING_KEY), ''),
         safe(() => listPublishedOwnedWorkflowSummaries(user.id, WORKBENCH_LIMITS.workflows), null),
         safe(() => listAgentSchedules(user, { upcomingLimit: WORKBENCH_LIMITS.plans }), null),
         includeLegacy ? loadLegacyWorkbench(user) : null
     ]);
     const actionableInbox = selectAttention((inbox?.data || []).filter(Boolean));
+    const [{ liveArtifacts, presentationMap }, liveRuns] = await Promise.all([
+        resolveLiveArtifactsAndPresentations(user, artifacts),
+        filterLiveRuns(runPage?.data || [])
+    ]);
 
-    const presentationArtifactIds = (artifacts || [])
-        .filter(a => a && ['presentation', 'ppt_master'].includes(String(a.type || '')))
-        .map(a => a.id)
-        .filter(Boolean);
-    const presentationMap = new Map();
-    if (presentationArtifactIds.length) {
-        const placeholders = presentationArtifactIds.map(() => '?').join(',');
-        const pRows = await safe(() => query(`
-            SELECT client_id, artifact_id
-            FROM presentation_documents
-            WHERE artifact_id IN (${placeholders}) AND deleted_at IS NULL
-        `, presentationArtifactIds), []);
-        (pRows || []).forEach(r => {
-            if (r?.artifact_id && r?.client_id) presentationMap.set(Number(r.artifact_id), String(r.client_id));
-        });
-    }
-
+    const visibleArtifacts = liveArtifacts.slice(0, WORKBENCH_LIMITS.recentSource);
+    const visibleRuns = liveRuns.slice(0, WORKBENCH_LIMITS.recentSource);
     const recentWork = [
         ...sessions.map(record => toRecentWork('session', record)),
-        ...artifacts.map(record => toRecentWork('artifact', record, {
+        ...visibleArtifacts.map(record => toRecentWork('artifact', record, {
             presentationClientId: presentationMap.get(Number(record.id))
         })),
-        ...runPage.data.map(record => toRecentWork('run', record))
+        ...visibleRuns.map(record => toRecentWork('run', record))
     ]
         .sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')))
         .slice(0, WORKBENCH_LIMITS.recentWork);
-    const recentRuns = (runPage?.data || []).slice(0, WORKBENCH_LIMITS.recentRuns).map(record => ({
+    const recentRuns = liveRuns.slice(0, WORKBENCH_LIMITS.recentRuns).map(record => ({
         id: record.id,
         title: sanitizeWorkbenchText(record.title || record.goal) || '未命名运行',
         kind: record.schedule_id ? '计划任务' : record.run_mode === 'dag' ? '工作流' : '自主任务',

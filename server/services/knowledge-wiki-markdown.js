@@ -43,8 +43,9 @@ function normalizeLinkTarget(value = '') {
 function parseMarkdownLinks(body = '') {
     const links = new Map();
     const add = (target, label, linkType) => {
-        const safeTarget = normalizeLinkTarget(target);
-        if (!safeTarget || /^https?:\/\//i.test(safeTarget) || safeTarget.startsWith('#')) return;
+        const safeTarget = normalizeLinkTarget(target).replace(/[\u200B-\u200D\u202A-\u202E\u2066-\u2069\uFEFF]/g, '');
+        if (!safeTarget || safeTarget.startsWith('#') || safeTarget.startsWith('/') || safeTarget.includes('..')
+            || /^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(safeTarget)) return;
         const safeLabel = normalizeText(label, 255);
         links.set(`${linkType}:${safeTarget}:${safeLabel}`, { targetPath: safeTarget, targetLabel: safeLabel, linkType });
     };
@@ -72,6 +73,7 @@ async function upsertExternalWikiMarkdownPage({ sourceId, documentId = null, can
     const now = getBeijingTimestamp();
     const transactionFn = deps.transaction || transaction;
     return await transactionFn(async trx => {
+        await deps.assertCurrent?.(trx);
         const page = await trx.queryOne(`
             INSERT INTO knowledge_wiki_external_pages (
                 source_id, document_id, canonical_uri, title, frontmatter_json, content_markdown, content_hash, status, created_at, updated_at
@@ -100,23 +102,31 @@ async function listActiveExternalWikiPages(sourceId, deps = {}) {
 }
 
 async function archiveSelectedExternalWikiPages(sourceId, pages = [], deps = {}) {
-    let archived = 0;
-    const executeFn = deps.execute || execute;
-    for (const page of pages) {
-        archived += Number(await executeFn(`UPDATE knowledge_wiki_external_pages SET status = 'archived', updated_at = ?
-            WHERE id = ? AND source_id = ? AND status = 'active' AND content_hash = ? AND updated_at IS NOT DISTINCT FROM ?`,
-        [getBeijingTimestamp(), page.id, sourceId, page.content_hash, page.stable_updated_at]) || 0);
-    }
-    return archived;
+    const persistExternalWikiArchives = async trx => {
+        await deps.assertCurrent?.(trx);
+        let archived = 0;
+        for (const page of pages) {
+            archived += Number(await trx.execute(`UPDATE knowledge_wiki_external_pages SET status = 'archived', updated_at = ?
+                WHERE id = ? AND source_id = ? AND status = 'active' AND content_hash = ? AND updated_at IS NOT DISTINCT FROM ?`,
+            [getBeijingTimestamp(), page.id, sourceId, page.content_hash, page.stable_updated_at]) || 0);
+        }
+        return archived;
+    };
+    if (!pages.length) return 0;
+    return deps.assertCurrent ? (deps.transaction || transaction)(persistExternalWikiArchives) : persistExternalWikiArchives({ execute: deps.execute || execute });
 }
 
 async function listExternalWikiPages({ sourceId, user, limit = 100 } = {}, deps = {}) {
     const safeSourceId = Number.parseInt(sourceId, 10);
+    if (!Number.isSafeInteger(safeSourceId) || safeSourceId <= 0 || !user?.id) return null;
     const safeLimit = Math.max(1, Math.min(Number.parseInt(limit, 10) || 100, 200));
     const source = await (deps.queryOne || queryOne)(`SELECT * FROM knowledge_sources WHERE id = ? AND deleted_at IS NULL`, [safeSourceId]);
     if (!source || (!isSuperAdmin(user) && Number(source.user_id) !== Number(user?.id))) return null;
     const rows = await (deps.query || query)(`
-        SELECT * FROM knowledge_wiki_external_pages WHERE source_id = ? ORDER BY updated_at DESC, id DESC LIMIT ?
+        SELECT id, source_id, document_id, canonical_uri, title, frontmatter_json, status, content_hash, created_at, updated_at
+        FROM knowledge_wiki_external_pages
+        WHERE source_id = ?
+        ORDER BY updated_at DESC, id DESC LIMIT ?
     `, [safeSourceId, safeLimit]);
     return rows.map(publicExternalPage);
 }

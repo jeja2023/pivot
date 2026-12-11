@@ -166,11 +166,21 @@ async function ensureOfficialWritingExportArtifact(user, input, body = {}) {
 async function deleteOfficialWritingDocument(user, clientIdInput) {
     if (!user?.id) throw documentError('未授权访问。', 401, 'AUTH_REQUIRED');
     const clientId = normalizeClientId(clientIdInput);
-    return (await execute(`
+    const deleted = await queryOne(`
         UPDATE official_writing_documents
         SET deleted_at = NOW(), updated_at = NOW()
         WHERE user_id = ? AND client_id = ? AND deleted_at IS NULL
-    `, [user.id, clientId])) > 0;
+        RETURNING artifact_id
+    `, [user.id, clientId]);
+    if (!deleted) return false;
+    if (deleted.artifact_id) {
+        await execute(`
+            UPDATE agent_artifacts
+            SET status = 'deleted', updated_at = NOW()
+            WHERE id = ? AND user_id = ? AND type = 'official_writing' AND run_id IS NULL
+        `, [deleted.artifact_id, user.id]);
+    }
+    return true;
 }
 
 module.exports = {

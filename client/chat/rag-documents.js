@@ -15,6 +15,7 @@ let ragDocsLoadSequence = 0;
 let ragCollectionLoadSequence = 0;
 let ragTagCacheGeneration = 0;
 let ragStatsLoadSequence = 0;
+let ragMetaModalSequence = 0;
 let ragCacheUserId = null;
 function setKnowledgeWorkbenchState(state = '', message = '', { retry = false } = {}) {
     const el = document.getElementById('rag-workbench-state');
@@ -43,8 +44,14 @@ function setKnowledgeWorkbenchState(state = '', message = '', { retry = false } 
 function syncRagSelectAllState() {
     const selectAll = document.getElementById('rag-select-all');
     const checks = [...document.querySelectorAll('.rag-doc-check')];
-    if (!selectAll) return;
     const checkedCount = checks.filter(input => input.checked).length;
+    const chatButton = document.getElementById('rag-docs-chat-btn');
+    if (chatButton) {
+        chatButton.disabled = !Object.keys(window.Pivot.legacy.getRagScopeSelection('docs')).length;
+        chatButton.textContent = checkedCount ? `带着已选 ${checkedCount} 份资料去聊天` : '带着资料去聊天';
+        chatButton.title = chatButton.disabled ? '请先勾选文档，或选择专题库或标签' : '';
+    }
+    if (!selectAll) return;
     selectAll.checked = checks.length > 0 && checkedCount === checks.length;
     selectAll.indeterminate = checkedCount > 0 && checkedCount < checks.length;
 }
@@ -52,12 +59,11 @@ function setKnowledgeModalVisibility(modalOrId, open, { focusSelector = '' } = {
     const modal = typeof modalOrId === 'string' ? document.getElementById(modalOrId) : modalOrId;
     if (!modal) return;
     if (open) {
-        if (!knowledgeModalFocus.has(modal) && document.activeElement && document.activeElement !== document.body) {
-            knowledgeModalFocus.set(modal, document.activeElement);
-        }
+        if (!knowledgeModalFocus.has(modal)) knowledgeModalFocus.set(modal, document.activeElement === document.body ? null : document.activeElement);
         modal.classList.remove('hidden');
         modal.setAttribute('aria-hidden', 'false');
         window.requestAnimationFrame?.(() => {
+            if (modal.classList.contains('hidden')) return;
             const target = modal.querySelector(focusSelector || '[autofocus], [role="dialog"] button, [role="dialog"] input, [role="dialog"] select, [role="dialog"] textarea');
             target?.focus?.();
         });
@@ -83,9 +89,11 @@ window.Pivot?.exposeModule?.('rag.documents', {
 if (!document.documentElement.dataset.knowledgeModalEscapeBound) {
     document.documentElement.dataset.knowledgeModalEscapeBound = '1';
     document.addEventListener('keydown', event => {
-        if (event.key !== 'Escape') return;
-        const openModals = [...document.querySelectorAll('.modal-overlay[data-knowledge-modal]:not(.hidden)')];
-        const modal = openModals.at(-1);
+        if (event.key !== 'Escape' || event.defaultPrevented) return;
+        const focusedModal = event.target.closest?.('.modal-overlay:not(.hidden)');
+        if (focusedModal && !focusedModal.hasAttribute('data-knowledge-modal')) return;
+        const openModals = [...knowledgeModalFocus.keys()].filter(modal => modal.hasAttribute('data-knowledge-modal') && !modal.classList.contains('hidden'));
+        const modal = openModals.at(-1) || focusedModal;
         const closeButton = modal?.querySelector('[data-knowledge-modal-close]');
         if (!closeButton) return;
         event.preventDefault();
@@ -157,8 +165,14 @@ function syncRagCacheUser() {
     if (userId === ragCacheUserId) return;
     ragCacheUserId = userId;
     ragCollectionLoadSequence++;
+    ragDocsLoadSequence++;
     ragCollections = [];
+    ragDocsCache = [];
+    document.getElementById('rag-docs-body')?.replaceChildren();
     invalidateRagTagCache();
+    updateRagCollectionControls();
+    updateRagTagControls();
+    syncRagSelectAllState();
 }
 
 function getRagDocTags(doc = {}) {
@@ -341,6 +355,10 @@ window.Pivot.legacy.getRagScopeSelection = function (source = 'chat') {
         docs: 'rag-tag-filter'
     };
     const tag = normalizeRagTag(document.getElementById(tagIdMap[source] || tagIdMap.chat)?.value);
+    if (source === 'docs') {
+        const checkedDocIds = getSelectedRagDocIds();
+        if (checkedDocIds.length > 0) return { docIds: checkedDocIds };
+    }
     return {
         ...(value ? { collectionId: Number(value) } : {}),
         ...(tag ? { tagNames: [tag] } : {})
@@ -559,7 +577,7 @@ function updateRagDocsBody(body, html, background) {
     });
 }
 
-async function refreshRagStats(summaryUrl, requestSequence, controlsPromise = Promise.resolve()) {
+async function refreshRagStats(summaryUrl, requestSequence, controlsPromise = Promise.resolve(), requestUserId = ragCacheUserId) {
     const statsSequence = ++ragStatsLoadSequence;
     const results = await Promise.allSettled([
         fetchKnowledgeJson(summaryUrl, { headers: authHeaders() }),
@@ -567,7 +585,8 @@ async function refreshRagStats(summaryUrl, requestSequence, controlsPromise = Pr
         fetchKnowledgeJson(`${API_BASE}/rag/graph/summary`, { headers: authHeaders() })
     ]);
     await controlsPromise;
-    if (requestSequence !== ragDocsLoadSequence || statsSequence !== ragStatsLoadSequence) return;
+    if (requestSequence !== ragDocsLoadSequence || statsSequence !== ragStatsLoadSequence
+        || String(currentUser?.id ?? '') !== String(requestUserId ?? '')) return;
     const [summaryResult, qualityResult, graphSummaryResult] = results;
     const summary = summaryResult.status === 'fulfilled' ? summaryResult.value : null;
     const quality = qualityResult.status === 'fulfilled' ? qualityResult.value : null;
@@ -583,6 +602,9 @@ async function refreshRagStats(summaryUrl, requestSequence, controlsPromise = Pr
 }
 
 window.Pivot.legacy.loadKnowledgeDocs = async (page = ragDocsPage, { background = false } = {}) => {
+    syncRagCacheUser();
+    syncRagCacheUser();
+    const requestUserId = ragCacheUserId;
     const requestSequence = background ? ragDocsLoadSequence : ++ragDocsLoadSequence;
     if (ragStatusRefreshTimer) {
         clearTimeout(ragStatusRefreshTimer);
@@ -607,7 +629,7 @@ window.Pivot.legacy.loadKnowledgeDocs = async (page = ragDocsPage, { background 
         const summaryUrl = `${API_BASE}/rag/summary${summaryQuery.toString() ? `?${summaryQuery.toString()}` : ''}`;
         const docsPromise = fetchKnowledgeJson(`${API_BASE}/rag/docs?page=${ragDocsPage}&limit=${RAG_DOCS_PAGE_SIZE}${collectionQuery}${tagQuery}`, { headers: authHeaders() });
         const [docsResult] = await Promise.allSettled([docsPromise]);
-        if (requestSequence !== ragDocsLoadSequence) return;
+        if (requestSequence !== ragDocsLoadSequence || String(currentUser?.id ?? '') !== requestUserId) return;
         if (docsResult.status !== 'fulfilled') throw docsResult.reason || new Error('文档列表加载失败');
         const payload = docsResult.value || {};
         const docs = Array.isArray(payload) ? payload : (payload.data || []);
@@ -624,7 +646,7 @@ window.Pivot.legacy.loadKnowledgeDocs = async (page = ragDocsPage, { background 
         const canViewUploadOwner = isSuperAdminUser();
         updateRagDocsBody(body, docs.map((d, index) => `
             <tr data-rag-doc-id="${window.Pivot.legacy.escapeRagAttr(String(d.id))}">
-                <td class="text-center"><input type="checkbox" class="rag-doc-check" value="${d.id}"></td>
+                <td class="text-center"><input type="checkbox" class="rag-doc-check" value="${d.id}" aria-label="选择文档 ${window.Pivot.legacy.escapeRagAttr(d.name)}"></td>
                 <td class="text-center">${(pageNo - 1) * pageSize + index + 1}</td>
                 <td title="${window.Pivot.legacy.escapeRagHtml(d.name)}">${window.Pivot.legacy.escapeRagHtml(d.name)}</td>
                 ${canViewUploadOwner ? `<td>${renderRagUploaderCell(d)}</td>` : ''}
@@ -632,12 +654,12 @@ window.Pivot.legacy.loadKnowledgeDocs = async (page = ragDocsPage, { background 
                 <td>${renderRagTagsCell(d)}</td>
                 <td class="text-center">
                     <span class="status-badge ${window.Pivot.legacy.escapeRagHtml(d.status)}"
-                        title="知识库状态：${window.Pivot.legacy.escapeRagHtml(d.error_message || '')}">
+                        ${d.error_message ? `title="知识库状态：${window.Pivot.legacy.escapeRagHtml(d.error_message)}"` : ''}>
                         ${String(d.error_message || '').startsWith('正文未完整索引') ? '部分就绪' : getRagStatusLabel(d.status)}
                     </span>
                 </td>
                 <td class="text-center">
-                    <input type="checkbox" class="rag-enable-toggle" data-rag-id="${d.id}" ${Number(d.is_enabled ?? 1) === 1 ? 'checked' : ''}>
+                    <input type="checkbox" class="rag-enable-toggle" data-rag-id="${d.id}" aria-label="启用文档 ${window.Pivot.legacy.escapeRagAttr(d.name)}" ${Number(d.is_enabled ?? 1) === 1 ? 'checked' : ''}>
                 </td>
                 <td class="text-center">${Number(d.chunk_count || 0)}</td>
                 <td class="text-center">${Number(d.progress || (['ready', 'lexical_ready'].includes(d.status) ? 100 : 0))}%</td>
@@ -662,13 +684,13 @@ window.Pivot.legacy.loadKnowledgeDocs = async (page = ragDocsPage, { background 
         }
         scheduleRagStatusRefresh(docs);
         if (background) {
-            if (statusChanged) void refreshRagStats(summaryUrl, requestSequence);
+            if (statusChanged) void refreshRagStats(summaryUrl, requestSequence, Promise.resolve(), requestUserId);
             return;
         }
         // 文档数据到达后立即结束主表的等待态，统计与图谱继续在后台完成。
         setKnowledgeWorkbenchState('loading', '文档已加载，正在补充统计信息…');
 
-        await refreshRagStats(summaryUrl, requestSequence, controlsPromise);
+        await refreshRagStats(summaryUrl, requestSequence, controlsPromise, requestUserId);
     } catch (e) {
         console.error('加载知识库失败', e);
         if (requestSequence !== ragDocsLoadSequence) return;
@@ -686,22 +708,6 @@ async function openKnowledgeWorkbench() {
     if (!panel) return;
     panel.setAttribute('aria-hidden', 'false');
     document.dispatchEvent(new CustomEvent('pivot:knowledge-opened'));
-    const toolbar = panel.querySelector('.knowledge-toolbar');
-    const existingShareBtn = toolbar?.querySelector('#rag-share-collection-btn');
-    if (existingShareBtn && !existingShareBtn.dataset.bound) {
-        existingShareBtn.dataset.bound = '1';
-        existingShareBtn.addEventListener('click', () => window.Pivot.modules?.['rag.panels']?.openKnowledgeCollectionShareModal?.());
-    }
-    if (toolbar && isSuperAdminUser() && !toolbar.querySelector('#rag-share-collection-btn')) {
-        const button = document.createElement('button');
-        button.id = 'rag-share-collection-btn'; button.className = 'btn-secondary admin-root-only'; button.type = 'button'; button.setAttribute('role', 'menuitem');
-        button.textContent = '管理共享专题库';
-        button.dataset.bound = '1';
-        button.addEventListener('click', () => window.Pivot.modules?.['rag.panels']?.openKnowledgeCollectionShareModal?.());
-        const contentMenu = toolbar.querySelector('.knowledge-action-menu:first-of-type .knowledge-action-menu-panel');
-        if (contentMenu) contentMenu.appendChild(button);
-        else toolbar.querySelector('.knowledge-toolbar-actions')?.appendChild(button);
-    }
     const summaryPromise = Promise.resolve()
         .then(() => (window.Pivot?.loadScriptOnce || window.Pivot?.legacy?.loadScriptOnce)?.('/chat/knowledge-retrieval-summary.js'))
         .then(() => window.Pivot.getModule?.('knowledge.retrievalSummary')?.loadKnowledgeRetrievalModelSummary())
@@ -729,11 +735,24 @@ async function openKnowledgeWorkbench() {
     }
 };
 
-window.Pivot.legacy.closeKnowledgeWorkbench = function () {
-    closeKnowledgeGraphModal();
-    document.getElementById('knowledge-workbench-modal')?.setAttribute('aria-hidden', 'true');
-    window.Pivot.moduleApi('workspaces.navigation').returnFromWorkspace?.('personal');
-};
+function cleanupKnowledgeWorkbenchState() {
+    ragDocsLoadSequence += 1;
+    ragStatsLoadSequence += 1;
+    window.Pivot.moduleApi('ui.dialogs')?.cancelPendingDialogs?.();
+    if (ragStatusRefreshTimer) {
+        clearTimeout(ragStatusRefreshTimer);
+        ragStatusRefreshTimer = null;
+    }
+    closeKnowledgeGraphModal?.();
+    ['rag-detail-modal', 'rag-audit-modal', 'rag-debug-modal', 'knowledge-doc-meta-modal']
+        .forEach(id => setKnowledgeModalVisibility(document.getElementById(id), false));
+    setKnowledgeModalVisibility(document.getElementById('knowledge-upload-modal'), false);
+    window.Pivot.moduleApi('knowledge.product')?.closeKnowledgeProduct?.();
+    window.Pivot.moduleApi('knowledge.wiki')?.close?.();
+    window.Pivot.moduleApi('knowledge.retrievalSummary')?.closeReindexProgress?.();
+}
+
+window.Pivot?.exposeModule?.('rag.documents', { onWorkspaceClose: cleanupKnowledgeWorkbenchState });
 window.Pivot.exposeModule('workspaces.implementations', { openKnowledgeWorkbench });
 
 function ensureKnowledgeUploadModal() {
@@ -865,6 +884,8 @@ function ensureKnowledgeDocMetaModal() {
 window.Pivot.legacy.openKnowledgeDocMetaModal = async function (id) {
     const doc = getCachedKnowledgeDoc(id);
     if (!doc) return showToast('未找到文档，请刷新后重试', 'error');
+    const requestSeq = ++ragMetaModalSequence;
+    const requestUserId = String(currentUser?.id ?? '');
     const modal = ensureKnowledgeDocMetaModal();
     const idInput = document.getElementById('knowledge-doc-meta-id');
     const nameEl = document.getElementById('knowledge-doc-meta-name');
@@ -874,10 +895,12 @@ window.Pivot.legacy.openKnowledgeDocMetaModal = async function (id) {
     if (nameEl) nameEl.innerText = doc.name || '';
     if (collectionSelect) {
         PivotSafeHtml.setHtml(collectionSelect, getRagCollectionOptionsHtml(doc.collection_id, { includeAll: false, unassignedLabel: '不归类' }));
+        filterWritableRagCollectionSelects();
         collectionSelect.value = normalizeRagCollectionId(doc.collection_id);
     }
     const collectionId = normalizeRagCollectionId(doc.collection_id);
     await window.Pivot.legacy.loadKnowledgeTags?.(collectionId, { updateControls: false });
+    if (requestSeq !== ragMetaModalSequence || String(currentUser?.id ?? '') !== requestUserId) return;
     setRagTagCheckboxes(tagsList, getRagDocTags(doc), collectionId);
     window.Pivot.legacy.setKnowledgeModalVisibility?.(modal, true, { focusSelector: '#knowledge-doc-meta-collection' });
 };
@@ -1111,8 +1134,7 @@ window.Pivot.legacy.openRagDebugModal = function () {
     window.Pivot.legacy.loadKnowledgeDocs?.();
 };
 window.Pivot.exposeModule('rag.debug', {
-    resetRagDebugModal,
-    openKnowledgeCollectionShareModal: (...args) => window.Pivot.modules?.['rag.panels']?.openKnowledgeCollectionShareModal?.(...args)
+    resetRagDebugModal
 }, { resetRagDebugModal: 'resetRagDebugModal' });
 
 window.Pivot.legacy.debugRagQuery = async () => {
@@ -1210,40 +1232,10 @@ async function runWithConcurrency(items, limit, worker) {
     return results;
 }
 
-// 单文件上传（XHR，以便获取真实上传进度），不做 UI 副作用。
-// onProgress(0-100) 上报字节级上传进度；上传完成后等待服务端响应，进度封顶 99%。
-function uploadKnowledgeFileWithProgress(file, { collectionId, tags } = {}, onProgress) {
-    return new Promise((resolve, reject) => {
-        const formData = new FormData();
-        formData.append('file', file);
-        if (collectionId) formData.append('collectionId', collectionId);
-        if (tags && tags.length) formData.append('tags', tags.join(','));
-        const xhr = new XMLHttpRequest();
-        xhr.open('POST', `${API_BASE}/rag/upload`, true);
-        xhr.withCredentials = true; // Cookie 鉴权
-        if (typeof csrfToken !== 'undefined' && csrfToken) xhr.setRequestHeader('X-CSRF-Token', csrfToken);
-        if (xhr.upload) {
-            xhr.upload.onprogress = (event) => {
-                if (event.lengthComputable && typeof onProgress === 'function') {
-                    onProgress(Math.min(99, Math.round((event.loaded / event.total) * 100)));
-                }
-            };
-        }
-        xhr.onload = () => {
-            let data = {};
-            try { data = JSON.parse(xhr.responseText || '{}'); } catch (_) { data = {}; }
-            if (xhr.status >= 200 && xhr.status < 300 && !data.error) resolve(data);
-            else reject(new Error(data.error || `上传失败（HTTP ${xhr.status}）`));
-        };
-        xhr.onerror = () => reject(new Error('网络错误，上传失败'));
-        xhr.ontimeout = () => reject(new Error('上传超时'));
-        xhr.send(formData);
-    });
-}
-
 // 待上传队列：每项为 { file, status, progress, error }；status: pending|uploading|success|error。
 let knowledgeUploadQueue = [];
 let knowledgeUploading = false;
+let knowledgeUploadController = null;
 
 const KNOWLEDGE_UPLOAD_STATUS = {
     pending: { label: '待上传', cls: '' },
@@ -1359,7 +1351,10 @@ function renderKnowledgeUploadQueue() {
         submitBtn.disabled = knowledgeUploading || !count || overCount || overSize;
         submitBtn.textContent = knowledgeUploading ? '上传中…' : (count ? `开始上传（${count}）` : '开始上传');
     }
-    if (clearBtn) clearBtn.disabled = knowledgeUploading || !count;
+    if (clearBtn) {
+        clearBtn.disabled = !count && !knowledgeUploading;
+        clearBtn.textContent = knowledgeUploading ? '取消上传' : '清空';
+    }
 }
 
 // 将文件加入待上传队列（按 名称+大小 去重），不立即上传。
@@ -1393,7 +1388,7 @@ window.Pivot.legacy.removeKnowledgeUploadFile = (index) => {
 };
 
 window.Pivot.legacy.clearKnowledgeUploadQueue = () => {
-    if (knowledgeUploading) return;
+    if (knowledgeUploading) { knowledgeUploadController?.abort(); return; }
     knowledgeUploadQueue = [];
     renderKnowledgeUploadQueue();
 };
@@ -1417,8 +1412,10 @@ window.Pivot.legacy.uploadKnowledgeDocs = async () => {
 
     const selectedCollectionId = normalizeRagCollectionId(document.getElementById('knowledge-upload-collection')?.value);
     const uploadTags = getSelectedRagTagCheckboxes('knowledge-upload-tags-list');
+    const uploader = window.Pivot?.moduleApi?.('rag.documents')?.uploadKnowledgeFileWithProgress;
 
     knowledgeUploading = true;
+    knowledgeUploadController = new AbortController();
     // 重置（含重试场景），锁定按钮、隐藏移除并展示进度条。
     entries.forEach(entry => { entry.status = 'pending'; entry.progress = 0; entry.error = ''; });
     renderKnowledgeUploadQueue();
@@ -1431,10 +1428,10 @@ window.Pivot.legacy.uploadKnowledgeDocs = async () => {
         entry.progress = 0;
         patchKnowledgeUploadItem(index);
         try {
-            await uploadKnowledgeFileWithProgress(entry.file, { collectionId: selectedCollectionId, tags: uploadTags }, (pct) => {
+            await uploader(entry.file, { collectionId: selectedCollectionId, tags: uploadTags }, (pct) => {
                 entry.progress = pct;
                 patchKnowledgeUploadItem(index);
-            });
+            }, knowledgeUploadController.signal);
             entry.status = 'success';
             entry.progress = 100;
             patchKnowledgeUploadItem(index);
@@ -1448,6 +1445,7 @@ window.Pivot.legacy.uploadKnowledgeDocs = async () => {
     });
 
     knowledgeUploading = false;
+    knowledgeUploadController = null;
     const success = outcomes.filter(outcome => outcome.ok).length;
     const failures = outcomes.filter(outcome => !outcome.ok);
 
@@ -1550,7 +1548,7 @@ window.Pivot.legacy.deleteKnowledgeDoc = async (id) => {
         showToast('文档已移除');
         window.Pivot.legacy.loadKnowledgeDocs();
     } catch (e) {
-        showToast('删除失败', 'error');
+        showToast(e.message || '删除失败', 'error');
     } finally {
         ragActionLocks.delete(lockKey);
     }

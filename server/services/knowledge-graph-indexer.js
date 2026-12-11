@@ -7,85 +7,126 @@ const { getBeijingTimestamp } = require('../time');
 const { detectDocType } = require('./rag-chunker');
 const { extractKnowledgeGraph, normalizeEntityName, relationStatusForConfidence } = require('./knowledge-graph-extraction');
 const { normalizeGraphRelationType } = require('./knowledge-graph-ontology');
-const { syncKnowledgeEntityAliases } = require('./knowledge-entity-resolution');
-const { upsertGraphClaimEvidence } = require('./knowledge-graph-facts');
+const { syncKnowledgeEntityAliasBatch } = require('./knowledge-entity-resolution');
+const { upsertIndexedGraphEvidence } = require('./knowledge-graph-facts');
 const knowledgeRepository = require('../repositories/knowledge');
 
-const EXTRACTOR_VERSION = 'rule-heuristic-v1';
+const EXTRACTOR_VERSION = 'rule-heuristic-v2';
+const SQL_BATCH_SIZE = 250;
 
 function entityKey(name) {
     return normalizeEntityName(name);
+}
+
+async function resolveManualAliases(userId, names, deps) {
+    const rows = await (deps.query || query)(`SELECT alias.normalized_alias, entity.*
+        FROM knowledge_entity_aliases alias JOIN knowledge_entities entity ON entity.id = alias.entity_id
+          AND entity.user_id = alias.user_id AND entity.deleted_at IS NULL
+        WHERE alias.user_id = ? AND alias.source_kind = 'manual' AND alias.approved_at IS NOT NULL AND alias.normalized_alias = ANY(?::text[])
+          AND NOT EXISTS (SELECT 1 FROM knowledge_entities canonical WHERE canonical.user_id = alias.user_id
+              AND canonical.normalized_name = alias.normalized_alias AND canonical.deleted_at IS NULL)`, [userId, names]);
+    return new Map(rows.map(row => [row.normalized_alias, row]));
 }
 
 async function bulkUpsertEntities(entities, { userId, docId }, deps = {}) {
     if (!entities.length) return [];
     const now = getBeijingTimestamp();
     const runner = deps.query || query;
-    const rows = await runner(`
-        INSERT INTO knowledge_entities (
-            user_id, name, normalized_name, type, description, confidence, source_doc_id,
-            origin, evidence_count, last_evidence_at, created_at, updated_at
-        ) VALUES ${entities.map(() => '(?, ?, ?, ?, ?, ?, ?, \'auto\', 0, ?, ?, ?)').join(', ')}
-        ON CONFLICT(user_id, normalized_name) DO UPDATE SET
-            name = CASE WHEN knowledge_entities.frozen THEN knowledge_entities.name
-                WHEN LENGTH(EXCLUDED.name) > LENGTH(knowledge_entities.name) THEN EXCLUDED.name ELSE knowledge_entities.name END,
-            type = CASE WHEN knowledge_entities.frozen THEN knowledge_entities.type
-                WHEN knowledge_entities.type = 'concept' THEN EXCLUDED.type ELSE knowledge_entities.type END,
-            confidence = CASE WHEN knowledge_entities.frozen THEN knowledge_entities.confidence
-                ELSE GREATEST(knowledge_entities.confidence, EXCLUDED.confidence) END,
-            origin = CASE WHEN knowledge_entities.origin = 'manual' THEN 'manual' ELSE EXCLUDED.origin END,
-            updated_at = EXCLUDED.updated_at, deleted_at = NULL
-        RETURNING *
-    `, entities.flatMap(entity => [
-        userId, entity.name, entity.normalizedName, entity.type, '', entity.confidence, docId, now, now, now
-    ]));
-    for (const row of rows) await syncKnowledgeEntityAliases(row, deps);
+    const rows = [];
+    for (let index = 0; index < entities.length; index += SQL_BATCH_SIZE) {
+        const batch = entities.slice(index, index + SQL_BATCH_SIZE);
+        const batchRows = await runner(`
+            INSERT INTO knowledge_entities (
+                user_id, name, normalized_name, type, description, confidence, source_doc_id,
+                origin, evidence_count, last_evidence_at, created_at, updated_at
+            ) VALUES ${batch.map(() => '(?, ?, ?, ?, ?, ?, ?, \'auto\', 0, ?, ?, ?)').join(', ')}
+            ON CONFLICT(user_id, normalized_name) DO UPDATE SET
+                name = CASE WHEN knowledge_entities.frozen THEN knowledge_entities.name
+                    WHEN LENGTH(EXCLUDED.name) > LENGTH(knowledge_entities.name) THEN EXCLUDED.name ELSE knowledge_entities.name END,
+                type = CASE WHEN knowledge_entities.frozen THEN knowledge_entities.type
+                    WHEN knowledge_entities.type = 'concept' THEN EXCLUDED.type ELSE knowledge_entities.type END,
+                confidence = CASE WHEN knowledge_entities.frozen THEN knowledge_entities.confidence
+                    ELSE GREATEST(knowledge_entities.confidence, EXCLUDED.confidence) END,
+                origin = CASE WHEN knowledge_entities.origin = 'manual' THEN 'manual' ELSE EXCLUDED.origin END,
+                updated_at = EXCLUDED.updated_at, deleted_at = NULL
+            RETURNING *
+        `, batch.flatMap(entity => [
+            userId, entity.name, entity.normalizedName, entity.type, '', entity.confidence, docId, now, now, now
+        ]));
+        await syncKnowledgeEntityAliasBatch(batchRows || [], deps);
+        rows.push(...(batchRows || []));
+    }
     return rows;
+}
+
+async function loadManuallyRejectedRelations(userId, docId, deps) {
+    const rows = await (deps.query || query)(`
+        SELECT relation.source_entity_id, relation.target_entity_id, relation.relation_type
+        FROM knowledge_docs doc JOIN knowledge_relations relation ON relation.source_doc_id = COALESCE(doc.index_stage_of, doc.id)
+        WHERE doc.id = ? AND doc.user_id = ? AND relation.user_id = ?
+          AND (relation.status = 'deleted' AND relation.origin = 'manual' OR EXISTS (
+              SELECT 1 FROM knowledge_graph_claim_evidence evidence
+              WHERE evidence.legacy_relation_id = relation.id AND evidence.user_id = relation.user_id
+                AND evidence.stance = 'contradicts' AND evidence.extraction_method = 'manual' AND evidence.source_state <> 'rejected'
+          ))
+    `, [docId, userId, userId]);
+    return new Set(rows.map(row => `${row.source_entity_id}:${row.target_entity_id}:${row.relation_type}`));
 }
 
 async function bulkRecordMentions(mentions, deps = {}) {
     if (!mentions.length) return 0;
     const now = getBeijingTimestamp();
     const exec = deps.execute || execute;
-    return await exec(`
-        INSERT INTO knowledge_entity_mentions (
-            user_id, entity_id, doc_id, chunk_id, snippet, source_state, extractor_version, created_at, updated_at
-        ) VALUES ${mentions.map(() => '(?, ?, ?, ?, ?, \'active\', ?, ?, ?)').join(', ')}
-        ON CONFLICT(entity_id, chunk_id) DO UPDATE
-        SET doc_id = EXCLUDED.doc_id, snippet = EXCLUDED.snippet, source_state = 'active',
-            extractor_version = EXCLUDED.extractor_version, updated_at = EXCLUDED.updated_at
-    `, mentions.flatMap(mention => [
-        mention.userId, mention.entityId, mention.docId, mention.chunkId, mention.snippet.slice(0, 500), EXTRACTOR_VERSION, now, now
-    ]));
+    let total = 0;
+    for (let index = 0; index < mentions.length; index += SQL_BATCH_SIZE) {
+        const batch = mentions.slice(index, index + SQL_BATCH_SIZE);
+        total += Number(await exec(`
+            INSERT INTO knowledge_entity_mentions (
+                user_id, entity_id, doc_id, chunk_id, snippet, source_state, extractor_version, created_at, updated_at
+            ) VALUES ${batch.map(() => '(?, ?, ?, ?, ?, \'active\', ?, ?, ?)').join(', ')}
+            ON CONFLICT(entity_id, chunk_id) DO UPDATE
+            SET doc_id = EXCLUDED.doc_id, snippet = EXCLUDED.snippet, source_state = 'active',
+                extractor_version = EXCLUDED.extractor_version, updated_at = EXCLUDED.updated_at
+        `, batch.flatMap(mention => [
+            mention.userId, mention.entityId, mention.docId, mention.chunkId, mention.snippet.slice(0, 500), EXTRACTOR_VERSION, now, now
+        ])) || 0);
+    }
+    return total;
 }
 
 async function bulkUpsertRelations(relations, deps = {}) {
     if (!relations.length) return [];
     const now = getBeijingTimestamp();
     const runner = deps.query || query;
-    return await runner(`
-        INSERT INTO knowledge_relations (
-            user_id, source_entity_id, target_entity_id, relation_type, description, confidence,
-            source_doc_id, source_chunk_id, status, origin, source_state, extractor_version,
-            last_evidence_at, created_at, updated_at
-        ) VALUES ${relations.map(() => '(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, \'active\', ?, ?, ?, ?)').join(', ')}
-        ON CONFLICT(user_id, source_entity_id, target_entity_id, relation_type, source_chunk_id) DO UPDATE SET
-            description = CASE WHEN knowledge_relations.frozen OR EXCLUDED.description = ''
-                THEN knowledge_relations.description ELSE EXCLUDED.description END,
-            confidence = CASE WHEN knowledge_relations.frozen THEN knowledge_relations.confidence
-                ELSE GREATEST(knowledge_relations.confidence, EXCLUDED.confidence) END,
-            origin = CASE WHEN knowledge_relations.origin = 'manual' THEN 'manual' ELSE EXCLUDED.origin END,
-            source_state = 'active', extractor_version = EXCLUDED.extractor_version,
-            last_evidence_at = EXCLUDED.last_evidence_at,
-            status = CASE WHEN knowledge_relations.status = 'deleted' THEN EXCLUDED.status
-                WHEN knowledge_relations.status = 'active' THEN 'active' ELSE EXCLUDED.status END,
-            updated_at = EXCLUDED.updated_at
-        RETURNING *
-    `, relations.flatMap(relation => [
-        relation.userId, relation.sourceEntityId, relation.targetEntityId, relation.relationType, relation.description,
-        relation.confidence, relation.docId, relation.chunkId, relationStatusForConfidence(relation.confidence), relation.origin,
-        EXTRACTOR_VERSION, now, now, now
-    ]));
+    const rows = [];
+    for (let index = 0; index < relations.length; index += SQL_BATCH_SIZE) {
+        const batch = relations.slice(index, index + SQL_BATCH_SIZE);
+        const batchRows = await runner(`
+            INSERT INTO knowledge_relations (
+                user_id, source_entity_id, target_entity_id, relation_type, description, confidence,
+                source_doc_id, source_chunk_id, status, origin, source_state, extractor_version,
+                last_evidence_at, created_at, updated_at
+            ) VALUES ${batch.map(() => '(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, \'active\', ?, ?, ?, ?)').join(', ')}
+            ON CONFLICT(user_id, source_entity_id, target_entity_id, relation_type, source_chunk_id) DO UPDATE SET
+                description = CASE WHEN knowledge_relations.frozen OR EXCLUDED.description = ''
+                    THEN knowledge_relations.description ELSE EXCLUDED.description END,
+                confidence = CASE WHEN knowledge_relations.frozen THEN knowledge_relations.confidence
+                    ELSE GREATEST(knowledge_relations.confidence, EXCLUDED.confidence) END,
+                origin = CASE WHEN knowledge_relations.origin = 'manual' THEN 'manual' ELSE EXCLUDED.origin END,
+                source_state = 'active', extractor_version = EXCLUDED.extractor_version,
+                last_evidence_at = EXCLUDED.last_evidence_at,
+                status = CASE WHEN knowledge_relations.frozen OR knowledge_relations.status = 'active' THEN knowledge_relations.status ELSE EXCLUDED.status END,
+                updated_at = EXCLUDED.updated_at
+            WHERE knowledge_relations.status <> 'deleted' AND NOT knowledge_relations.frozen
+            RETURNING *
+        `, batch.flatMap(relation => [
+            relation.userId, relation.sourceEntityId, relation.targetEntityId, relation.relationType, relation.description,
+            relation.confidence, relation.docId, relation.chunkId, relationStatusForConfidence(relation.confidence), relation.origin,
+            EXTRACTOR_VERSION, now, now, now
+        ]));
+        rows.push(...(batchRows || []));
+    }
+    return rows;
 }
 
 async function indexKnowledgeGraphBatch({ userId, docId, chunks = [] } = {}, deps = {}) {
@@ -102,22 +143,33 @@ async function indexKnowledgeGraphBatch({ userId, docId, chunks = [] } = {}, dep
         });
         return { chunk, graph };
     });
-    const entityRows = await bulkUpsertEntities([...uniqueEntities.values()], { userId, docId }, deps);
-    const entityByName = new Map(entityRows.map(row => [entityKey(row.name), row]));
-    const mentions = [];
-    const relations = [];
+    if (!uniqueEntities.size) return { entities: 0, relations: 0 };
+    const entityByName = await resolveManualAliases(userId, [...uniqueEntities.keys()], deps);
+    const entityRows = await bulkUpsertEntities([...uniqueEntities.values()].filter(entity => !entityByName.has(entity.normalizedName)), { userId, docId }, deps);
+    for (const row of entityRows) {
+        if (row.normalized_name) entityByName.set(row.normalized_name, row);
+        entityByName.set(entityKey(row.name), row);
+    }
+    const mentions = new Map();
+    const relations = new Map();
+    const rejected = await loadManuallyRejectedRelations(userId, docId, deps);
     for (const { chunk, graph } of extractedChunks) {
         graph.entities.forEach(entity => {
             const row = entityByName.get(entityKey(entity.name));
-            if (row) mentions.push({ userId, entityId: row.id, docId, chunkId: chunk.chunkId, snippet: chunk.content });
+            if (row) mentions.set(`${row.id}:${chunk.chunkId}`, { userId, entityId: row.id, docId, chunkId: chunk.chunkId, snippet: chunk.content });
         });
         graph.relations.forEach(relation => {
             const source = entityByName.get(entityKey(relation.sourceName));
             const target = entityByName.get(entityKey(relation.targetName));
             if (!source || !target || Number(source.id) === Number(target.id)) return;
-            relations.push({
+            const relationType = normalizeGraphRelationType(relation.relationType, { docType });
+            const tuple = `${source.id}:${target.id}:${relationType}`;
+            if (rejected.has(tuple)) return;
+            const key = `${tuple}:${chunk.chunkId}`;
+            if (Number(relations.get(key)?.confidence || 0) >= relation.confidence) return;
+            relations.set(key, {
                 userId, sourceEntityId: source.id, targetEntityId: target.id,
-                relationType: normalizeGraphRelationType(relation.relationType, { docType }), description: relation.description,
+                relationType, description: relation.description,
                 confidence: relation.confidence, docId, chunkId: chunk.chunkId,
                 origin: relation.relationType === 'related_to' ? 'heuristic' : 'rule', snippet: chunk.content,
                 locator: {
@@ -127,24 +179,16 @@ async function indexKnowledgeGraphBatch({ userId, docId, chunks = [] } = {}, dep
             });
         });
     }
-    await bulkRecordMentions(mentions, deps);
-    const relationRows = await bulkUpsertRelations(relations, deps);
-    const sourceByKey = new Map(relations.map(relation => [`${relation.sourceEntityId}:${relation.targetEntityId}:${relation.relationType}:${relation.chunkId}`, relation]));
-    for (const row of relationRows) {
-        const source = sourceByKey.get(`${row.source_entity_id}:${row.target_entity_id}:${row.relation_type}:${row.source_chunk_id}`);
-        if (!source) continue;
-        const claim = await upsertGraphClaimEvidence({
-            userId, sourceEntityId: row.source_entity_id, targetEntityId: row.target_entity_id,
-            relationType: row.relation_type, description: row.description, confidence: row.confidence,
-            origin: source.origin, legacyRelationId: row.id, sourceDocId: docId, sourceChunkId: row.source_chunk_id,
-            snippet: source.snippet, locator: source.locator, extractionMethod: source.origin === 'heuristic' ? 'co_occurrence' : 'rule_heuristic',
-            extractorVersion: EXTRACTOR_VERSION
-        }, deps);
-        if (claim) await (deps.execute || execute)(`
-            UPDATE knowledge_relations SET evidence_count = ?, last_evidence_at = ? WHERE id = ?
-        `, [Number(claim.evidence_count || 0), claim.last_evidence_at || null, row.id]);
+    await bulkRecordMentions([...mentions.values()], deps);
+    const relationRows = await bulkUpsertRelations([...relations.values()], deps);
+    const evidence = relationRows.flatMap(row => {
+        const source = relations.get(`${row.source_entity_id}:${row.target_entity_id}:${row.relation_type}:${row.source_chunk_id}`);
+        return source ? [{ ...row, snippet: source.snippet, locator: source.locator, extractionMethod: source.origin === 'heuristic' ? 'co_occurrence' : 'rule_heuristic' }] : [];
+    });
+    for (let index = 0; index < evidence.length; index += SQL_BATCH_SIZE) {
+        await upsertIndexedGraphEvidence(evidence.slice(index, index + SQL_BATCH_SIZE), EXTRACTOR_VERSION, deps);
     }
-    return { entities: mentions.length, relations: relations.length };
+    return { entities: mentions.size, relations: relationRows.length };
 }
 
 module.exports = { indexKnowledgeGraphBatch };

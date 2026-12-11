@@ -50,8 +50,10 @@ function normalizeToolNames(value, max = MAX_ROUTE_OVERRIDE_TOOLS) {
 
 function normalizeRouteOverrides(value = {}) {
     const raw = value && typeof value === 'object' && !Array.isArray(value) ? value : {};
+    const docIds = normalizeRetrievalScope({ docIds: raw.docIds ?? raw.documentIds ?? raw.docId }).docIds;
     return {
         collections: normalizeCollectionIds(raw.collections ?? raw.collectionIds),
+        ...(docIds.length ? { docIds } : {}),
         wikiSpaces: normalizeCollectionIds(raw.wikiSpaces ?? raw.wikiSpaceIds ?? raw.wikiSpaceId, MAX_ROUTE_OVERRIDE_WIKI_SPACES),
         // 一次性“带着资料去聊天”会同时携带专题库和标签。标签是检索范围
         // 的一部分，不能在覆盖参数的清理阶段被静默丢弃而扩大到整个专题库。
@@ -233,9 +235,10 @@ function classifyChatRouteAdmission({ prompt, state = {}, config = {} } = {}) {
     const explicitScope = normalizeRetrievalScope({
         ...(state.ragScope || {}),
         ...(overrides.collections.length ? { collectionIds: overrides.collections } : {}),
+        ...(overrides.docIds?.length ? { docIds: overrides.docIds } : {}),
         ...(overrides.tagNames.length ? { tagNames: overrides.tagNames } : {})
     });
-    const hasExplicitScope = Boolean(explicitScope.collectionIds.length || explicitScope.tagNames.length);
+    const hasExplicitScope = explicitScope.cacheKey !== 'all';
     const routeEnabled = config.enabled !== false && state.autoRouteEnabled !== false;
     const ruleRequestsRetrieval = routeEnabled && config.autoRagEnabled && !config.shadowMode && !overrides.excludeRag
         && explicitlyRequestsKnowledgeSearch(state.modelContent || prompt);
@@ -472,7 +475,7 @@ function createSemanticRouter(deps = {}) {
         }
         const shadow = routeEnabled && config.shadowMode;
         const explicitScope = admission.explicitScope;
-        const hasExplicitScope = Boolean(explicitScope.collectionIds.length || explicitScope.tagNames.length);
+        const hasExplicitScope = explicitScope.cacheKey !== 'all';
         // “带着问题去聊天”和手动开启知识库都代表用户的明确检索意图。
         // 此时智能路由只能优化排序与范围，不能把该轮请求误判为无需检索。
         const hasExplicitRagRequest = admission.hasExplicitRagRequest === true;

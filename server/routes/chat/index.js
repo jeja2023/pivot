@@ -394,7 +394,7 @@ function createChatRouter({
 
         await touchSession(sessionId);
         const controlResult = await handleAutomaticTaskControl({
-            routeOverrides: chatState.routeOverrides, mcpToolAllowlist,
+            routeOverrides: chatState.routeOverrides, rawKnowledgeOverrides: chatState.rawKnowledgeOverrides, mcpToolAllowlist,
             decision: automaticExecution,
             sessionId,
             userId,

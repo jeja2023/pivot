@@ -670,7 +670,7 @@ const WORKSPACE_SCRIPT_GROUPS = {
         '/chat/workflow-product-release.js', '/chat/workflow-product-workspace.js', '/chat/workflow-product-authoring.js'
     ],
     knowledge: [
-        '/chat/knowledge-product.js', '/chat/knowledge-wiki.js',
+        '/chat/knowledge-product-evaluation.js', '/chat/knowledge-product-versions.js', '/chat/knowledge-product.js', '/chat/knowledge-wiki.js',
         '/chat/rag-graph-layout.js', '/chat/rag-graph-render.js', '/chat/rag-graph-ui.js',
         '/chat/rag.js', '/chat/rag-graph-controller.js'
     ],
@@ -837,6 +837,7 @@ function showMainWorkspace(view = 'personal') {
         console.warn(`工作区 ${target} 尚未挂载，已保留当前页面。`);
         return current || 'personal';
     }
+    if (current === 'knowledge' && target !== 'knowledge') window.Pivot.moduleApi('rag.documents')?.onWorkspaceClose?.();
     if (isFullWorkspace && chatContainer) {
         if (targetPanel && targetPanel.parentElement !== chatContainer) {
             chatContainer.appendChild(targetPanel);
@@ -927,6 +928,8 @@ async function openAgentArtifact(artifactId) {
     throw new Error('智能体产物模块未就绪');
 }
 
+const closeWs = ws => () => { if (document.body?.dataset.activeWorkspace === ws) returnFromWorkspace(); };
+const closeKnowledgeWorkbench = closeWs('knowledge');
 window.Pivot?.exposeModule?.('workspaces.navigation', {
     showMainWorkspace,
     returnFromWorkspace,
@@ -936,6 +939,7 @@ window.Pivot?.exposeModule?.('workspaces.navigation', {
     openAgentWorkbench: openAgentWorkbenchEntrypoint,
     openAgentDagWorkbench: openAgentDagWorkbenchEntrypoint,
     openKnowledgeWorkbench: openKnowledgeWorkbenchEntrypoint,
+    closeKnowledgeWorkbench,
     openMcpWorkbench: openMcpWorkbenchEntrypoint,
     openAdminPanel: openAdminPanelEntrypoint,
     openAgentArtifact,
@@ -944,9 +948,8 @@ window.Pivot?.exposeModule?.('workspaces.navigation', {
     openManualWorkbench: () => showMainWorkspace('manual'),
     closeManualWorkbench: () => returnFromWorkspace()
 });
-const closeWs = ws => () => { if (document.body?.dataset.activeWorkspace === ws) returnFromWorkspace(); };
 window.Pivot.legacy.closeAgentWorkbench = closeWs('agent');
-window.Pivot.legacy.closeKnowledgeWorkbench = closeWs('knowledge');
+window.Pivot.legacy.closeKnowledgeWorkbench = closeKnowledgeWorkbench;
 window.Pivot.legacy.closeMcpWorkbench = closeWs('mcp');
 window.Pivot.legacy.closePersonalWorkbench = () => showMainWorkspace('chat');
 window.Pivot.legacy.restoreMainWorkspaceAfterLogin = async function() {

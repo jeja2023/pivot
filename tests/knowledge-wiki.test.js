@@ -177,12 +177,12 @@ test('Wiki 编译 Worker 通过可恢复租约领取任务，且禁用配置时�
 test('Wiki 编译取消仅允许 Space 管理者，并持久化终态和中止运行控制器', async () => {
     const calls = [];
     const denied = await cancelWikiCompileRun({ runId: 'run-1', user: { id: 8, role: 'user' } }, {
-        queryOne: async () => ({ id: 'run-1', owner_user_id: 9 }),
+        queryOne: async () => ({ id: 'run-1', owner_user_id: 9, collection_owner_user_id: 9 }),
         execute: async () => 1
     });
     assert.equal(denied, null);
     const cancelled = await cancelWikiCompileRun({ runId: 'run-1', user: { id: 9, role: 'user' } }, {
-        queryOne: async sql => { calls.push({ sql }); return { id: 'run-1', owner_user_id: 9 }; },
+        queryOne: async sql => { calls.push({ sql }); return { id: 'run-1', owner_user_id: 9, collection_owner_user_id: 9 }; },
         execute: async (sql, params) => { calls.push({ sql, params }); return 1; }
     });
     assert.deepEqual(cancelled, { runId: 'run-1', status: 'cancelled' });
@@ -190,37 +190,36 @@ test('Wiki 编译取消仅允许 Space 管理者，并持久化终态和中止�
     assert.equal(calls[1].params.at(-1), 'run-1');
 });
 
-test('共享专题库派生的 Wiki Space 仅按单位或用户白名单只读可见', async () => {
+test('Wiki Space 遵循严格所有者隔离，仅所有者和系统 admin 可见', async () => {
     const rows = [{
-        id: 1, owner_user_id: 9, collection_id: 3, name: '研发 Wiki', description: '', scope: 'shared',
+        id: 1, owner_user_id: 9, collection_id: 3, collection_owner_user_id: 9,
+        name: '研发 Wiki', description: '', scope: 'shared',
         allowed_units: '研发部', allowed_user_ids: '', status: 'active', compile_policy_json: '{}', prompt_version: 'v1',
         published_pages: 1, pending_pages: 0, stale_pages: 0
     }];
-    const visible = await listWikiSpaces({ id: 8, unit: '研发部', role: 'user' }, {}, { query: async () => rows });
-    assert.equal(visible.length, 1);
-    const hidden = await listWikiSpaces({ id: 7, unit: '财务部', role: 'user' }, {}, { query: async () => rows });
-    assert.deepEqual(hidden, []);
+    const hiddenSameUnit = await listWikiSpaces({ id: 8, unit: '研发部', role: 'user' }, {}, { query: async () => rows });
+    assert.deepEqual(hiddenSameUnit, []);
+    const ownerVisible = await listWikiSpaces({ id: 9, unit: '研发部', role: 'user' }, {}, { query: async () => rows });
+    assert.equal(ownerVisible.length, 1);
+    const adminVisible = await listWikiSpaces({ id: 1, username: 'admin', role: 'admin' }, {}, { query: async () => rows });
+    assert.equal(adminVisible.length, 1);
     const listCall = [];
-    await listWikiSpaces({ id: 8, unit: '研发部', role: 'user' }, {}, {
+    await listWikiSpaces({ id: 9, unit: '研发部', role: 'user' }, {}, {
         query: async sql => { listCall.push(sql); return rows; }
     });
     assert.match(listCall[0], /GROUP BY ws\.id, kc\.id/);
 });
 
-test('Wiki 列表在权限过滤后继续读取较旧空间', async () => {
-    const hidden = Array.from({ length: 100 }, (_, index) => ({
-        id: 200 - index, wiki_cursor_updated_at: '2026-10-30 10:00:00.123456', owner_user_id: 9,
-        collection_owner_user_id: 9, collection_scope: 'personal', scope: 'personal'
-    }));
-    const own = { id: 1, wiki_cursor_updated_at: '2026-10-29 10:00:00', owner_user_id: 8,
+test('Wiki 列表在 SQL 内绑定空间和专题所有者后再限额', async () => {
+    const own = { id: 1, owner_user_id: 8,
         collection_owner_user_id: 8, collection_id: 3, collection_scope: 'personal', scope: 'personal', name: '我的空间' };
     const calls = [];
     const rows = await listWikiSpaces({ id: 8, role: 'user' }, { limit: 2 }, {
-        query: async (sql, params) => { calls.push({ sql, params }); return calls.length === 1 ? hidden : [own]; }
+        query: async (sql, params) => { calls.push({ sql, params }); return [own]; }
     });
     assert.deepEqual(rows.map(row => row.id), [1]);
-    assert.match(calls[1].sql, /\(ws.updated_at, ws.id\) < \(\?, \?\)/);
-    assert.deepEqual(calls[1].params, ['2026-10-30 10:00:00.123456', 101, 100]);
+    assert.match(calls[0].sql, /ws.owner_user_id = \? AND kc.user_id = \?[\s\S]+LIMIT \?/);
+    assert.deepEqual(calls[0].params, [8, 8, 2]);
 });
 
 test('专题库权限收紧或文档级 ACL 拒绝时，Wiki 不保留旧共享快照也不把正文送入编译模型', async () => {

@@ -1,8 +1,9 @@
 // RAG 检索上下文和缓存范围辅助模块。
 // 这里不负责召回或模型调用，只把排序结果转换成可审计、可注入的上下文。
 const { query, queryOne } = require('../../db/client');
+const { isSuperAdmin } = require('../../permissions');
 const { normalizeCacheQuery } = require('../rag-cache');
-const { getHybridRetrievalConfig, getRerankProfile } = require('../rag-config');
+const { getHybridRetrievalConfig, getRerankProfile, getSystemEmbeddingConfig, getEmbeddingProfile } = require('../rag-config');
 const { calculateCitationConfidence } = require('./ranking');
 const { buildRagSearchTerms } = require('../rag-tokenizer');
 
@@ -73,18 +74,21 @@ function formatInjectedContext(topChunks, scoreThreshold = 0) {
 async function buildRagCacheScope(userId, config = {}, scope = {}, user = null, buildScopeSql) {
     if (typeof buildScopeSql !== 'function') throw new TypeError('RAG cache scope requires a scope SQL builder');
     const hybrid = getHybridRetrievalConfig();
+    const superAdmin = isSuperAdmin(user);
     const scopeFilter = buildScopeSql(scope, 'knowledge_docs', user);
     const ownerFilter = user ? '' : 'AND knowledge_docs.user_id = ?';
     const accessFilter = user ? scopeFilter.accessSql : '';
     const accessJoin = scopeFilter.accessJoin || '';
+    const graphUserFilter = superAdmin ? '1 = 1' : 'user_id = ?';
+    const graphParams = superAdmin ? [] : [userId];
     // 使用同一数据库快照读取授权文档与版本，减少连接占用并避免版本组合跨时刻。
     const docs = await queryOne(`
             SELECT
                 COUNT(*) AS doc_count,
                 COALESCE(SUM(knowledge_docs.chunk_count), 0) AS chunk_count,
                 COALESCE(MAX(COALESCE(knowledge_docs.updated_at, knowledge_docs.processed_at, knowledge_docs.created_at))::text, '') AS doc_version,
-                (SELECT COALESCE(MAX(updated_at)::text, '') FROM knowledge_entities WHERE user_id = ? AND deleted_at IS NULL) AS entity_version,
-                (SELECT COALESCE(MAX(updated_at)::text, '') FROM knowledge_relations WHERE user_id = ? AND status = 'active') AS relation_version,
+                (SELECT COALESCE(MAX(updated_at)::text, '') FROM knowledge_entities WHERE ${graphUserFilter} AND deleted_at IS NULL) AS entity_version,
+                (SELECT COALESCE(MAX(updated_at)::text, '') FROM knowledge_relations WHERE ${graphUserFilter} AND status = 'active') AS relation_version,
                 (SELECT COALESCE(MAX(created_at)::text, '') FROM rag_feedback WHERE user_id = ?) AS feedback_version
             FROM knowledge_docs
             ${accessJoin}
@@ -94,7 +98,7 @@ async function buildRagCacheScope(userId, config = {}, scope = {}, user = null, 
               AND COALESCE(knowledge_docs.is_enabled, 1) = 1
               ${scopeFilter.sql}
               ${accessFilter}
-        `, [userId, userId, userId, ...(user ? [...scopeFilter.params, ...scopeFilter.accessParams] : [userId, ...scopeFilter.params])]) || {};
+        `, [...graphParams, ...graphParams, userId, ...(user ? [...scopeFilter.params, ...scopeFilter.accessParams] : [userId, ...scopeFilter.params])]) || {};
 
     return [
         'algo=dual_rrf_v2',
@@ -103,10 +107,11 @@ async function buildRagCacheScope(userId, config = {}, scope = {}, user = null, 
         `s=${Number(config.scoreThreshold || 0).toFixed(3)}`,
         `rr=${Number(config.rerankThreshold || 0).toFixed(3)}`,
         `xr=${getRerankProfile()}`,
+        `emb=${getEmbeddingProfile(getSystemEmbeddingConfig())}`,
         `cc=${Number(config.citationConfidenceThreshold || 0).toFixed(3)}`,
-        `rrf=${hybrid.rrfK}:${hybrid.wDense}:${hybrid.wFts}`,
+        `rrf=${hybrid.rrfK}:${hybrid.wDense}:${hybrid.wFts}:${hybrid.wGraph}`,
         `mmr=${hybrid.mmrLambda}:${hybrid.ftsRankFloor}`,
-        `scope=${scopeFilter.normalized.cacheKey}|unit=${String(user?.unit || '')}|shared=${user ? '1' : '0'}`,
+        `scope=${scopeFilter.normalized.cacheKey}|role=${String(user?.role || '')}|unit=${String(user?.unit || '')}|shared=${user ? '1' : '0'}|super=${superAdmin ? '1' : '0'}`,
         `d=${Number(docs.doc_count || 0)}`,
         `h=${Number(docs.chunk_count || 0)}`,
         `dv=${docs.doc_version || ''}`,
@@ -175,10 +180,22 @@ function buildFtsOrQuery(keywords) {
 // 仅保留字母、数字和下划线，防止用户输入进入 tsquery 操作符语法。
 function buildPostgresTsQuery(keywords = []) {
     return (Array.isArray(keywords) ? keywords : [])
-        .map(term => String(term || '').replace(/[^\p{L}\p{N}_]/gu, '').trim())
+        .map(term => {
+            const raw = String(term || '').trim();
+            // 由 buildSymbolicSearchTerms 生成的编码词元（形如 "error zsym2ez code"）
+            // 仅含安全词元与空格，切分并用短语相邻算子 <-> 连接，与入库词位严格对齐。
+            if (/^[\p{L}\p{N}_ ]+$/u.test(raw) && /\bzsym[0-9a-f]+z\b/.test(raw) && raw.includes(' ')) {
+                const parts = raw.split(/\s+/).filter(Boolean).map(token => `'${token}'`);
+                if (parts.length > 1) return `(${parts.join(' <-> ')})`;
+            }
+            const clean = raw
+                .replace(/[^\p{L}\p{N}_]/gu, '')
+                .trim();
+            if (!clean) return '';
+            return `'${clean.replace(/'/g, "''")}'`;
+        })
         .filter(Boolean)
         .slice(0, 32)
-        .map(term => `'${term.replace(/'/g, "''")}'`)
         .join(' | ');
 }
 

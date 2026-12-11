@@ -1,6 +1,6 @@
 /* 通用协作者与共享面板组件
  * 统一协作者与共享面板（与 PPT 制作应用协作者面板完全对齐）
- * 供知识库（专题库共享）、自动化工作流（工作流共享）、思维导图（导图共享）通用
+ * 供自动化工作流（工作流共享）与思维导图（导图共享）通用
  */
 (function (root) {
     'use strict';
@@ -153,6 +153,11 @@
             modal.className = 'modal-overlay hidden';
             document.body.appendChild(modal);
         }
+        let controller = modal._shareCollabController;
+        controller?.abort();
+        controller = new AbortController();
+        modal._shareCollabController = controller;
+        const signal = controller.signal;
         modal.classList.add('knowledge-share-modal-overlay', 'agent-workflow-share-modal-overlay');
         modal.setAttribute('role', 'dialog');
         modal.setAttribute('aria-modal', 'true');
@@ -175,10 +180,10 @@
                         <span>${escapeHtml(summaryDesc)}</span>
                     </div>` : ''}
 
-                    <div class="presentation-collab-tabs" role="tablist">
-                        <button id="${modalId}-tab-unit-user" class="btn-secondary presentation-collab-tab is-active" type="button">按单位选人</button>
-                        <button id="${modalId}-tab-search-user" class="btn-secondary presentation-collab-tab" type="button">直接搜索用户</button>
-                        <button id="${modalId}-tab-unit" class="btn-secondary presentation-collab-tab" type="button">按单位批量授权</button>
+                    <div class="presentation-collab-tabs" role="tablist" aria-label="协作授权方式">
+                        <button id="${modalId}-tab-unit-user" class="btn-secondary presentation-collab-tab is-active" type="button" role="tab" aria-selected="true" aria-controls="${modalId}-form-unit-user">按单位选人</button>
+                        <button id="${modalId}-tab-search-user" class="btn-secondary presentation-collab-tab" type="button" role="tab" aria-selected="false" aria-controls="${modalId}-form-search">直接搜索用户</button>
+                        <button id="${modalId}-tab-unit" class="btn-secondary presentation-collab-tab" type="button" role="tab" aria-selected="false" aria-controls="${modalId}-panel-unit">按单位批量授权</button>
                     </div>
 
                     <!-- 模式一：按单位选人 -->
@@ -238,7 +243,7 @@
                         </div>
                         <div id="${modalId}-units-group" class="presentation-collab-units-group">
                             ${candidateUnits.length ? candidateUnits.map(u => `
-                                <div class="presentation-collab-unit-card" data-collab-unit="${escapeAttr(u.name)}">
+                                <div class="presentation-collab-unit-card" role="checkbox" aria-checked="false" tabindex="0" data-collab-unit="${escapeAttr(u.name)}">
                                     <span class="presentation-collab-check-icon">
                                         <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3"><polyline points="20 6 9 17 4 12"/></svg>
                                     </span>
@@ -304,9 +309,15 @@
 
         function switchTab(tab) {
             state.activeTab = tab;
-            byId(`${modalId}-tab-unit-user`)?.classList.toggle('is-active', tab === 'unit-user');
-            byId(`${modalId}-tab-search-user`)?.classList.toggle('is-active', tab === 'search');
-            byId(`${modalId}-tab-unit`)?.classList.toggle('is-active', tab === 'unit');
+            const unitUserTab = byId(`${modalId}-tab-unit-user`);
+            const searchTab = byId(`${modalId}-tab-search-user`);
+            const unitTab = byId(`${modalId}-tab-unit`);
+            unitUserTab?.classList.toggle('is-active', tab === 'unit-user');
+            unitUserTab?.setAttribute('aria-selected', tab === 'unit-user' ? 'true' : 'false');
+            searchTab?.classList.toggle('is-active', tab === 'search');
+            searchTab?.setAttribute('aria-selected', tab === 'search' ? 'true' : 'false');
+            unitTab?.classList.toggle('is-active', tab === 'unit');
+            unitTab?.setAttribute('aria-selected', tab === 'unit' ? 'true' : 'false');
 
             byId(`${modalId}-form-unit-user`)?.classList.toggle('hidden', tab !== 'unit-user');
             byId(`${modalId}-form-search`)?.classList.toggle('hidden', tab !== 'search');
@@ -536,25 +547,30 @@
 
         // 模式三：单位卡片点击勾选
         byId(`${modalId}-units-group`)?.querySelectorAll('[data-collab-unit]').forEach(card => {
-            card.addEventListener('click', () => {
+            const toggleUnit = () => {
                 const unitName = card.dataset.collabUnit;
                 if (!unitName) return;
                 if (state.selectedBatchUnits.has(unitName)) {
                     state.selectedBatchUnits.delete(unitName);
                     card.classList.remove('is-selected');
+                    card.setAttribute('aria-checked', 'false');
                 } else {
                     state.selectedBatchUnits.add(unitName);
                     card.classList.add('is-selected');
+                    card.setAttribute('aria-checked', 'true');
                 }
-            });
+            };
+            card.addEventListener('click', toggleUnit, { signal });
+            card.addEventListener('keydown', event => {
+                if (event.key === 'Enter' || event.key === ' ') {
+                    event.preventDefault();
+                    toggleUnit();
+                }
+            }, { signal });
         });
 
-        // 模式三：批量授权提交
-        byId(`${modalId}-batch-submit-btn`)?.addEventListener('click', () => {
-            if (!state.selectedBatchUnits.size) {
-                toast('请先点击勾选需要授权的单位。', 'warning');
-                return;
-            }
+        function applyPendingBatchUnits() {
+            if (!state.selectedBatchUnits.size) return false;
             const role = byId(`${modalId}-batch-role`)?.value || defaultRole;
             let addedCount = 0;
             state.selectedBatchUnits.forEach(unitName => {
@@ -576,49 +592,64 @@
                     }
                 });
             });
-
             const unitNames = Array.from(state.selectedBatchUnits).join('、');
             state.selectedBatchUnits.clear();
-            byId(`${modalId}-units-group`)?.querySelectorAll('[data-collab-unit]').forEach(c => c.classList.remove('is-selected'));
+            byId(`${modalId}-units-group`)?.querySelectorAll('[data-collab-unit]').forEach(c => {
+                c.classList.remove('is-selected');
+                c.setAttribute('aria-checked', 'false');
+            });
             renderCollaboratorsList();
             toast(`已为单位「${unitNames}」授权，新增协作成员 ${addedCount} 人。`);
-        });
+            return true;
+        }
 
-        function closeModal() {
+        // 模式三：批量授权提交
+        byId(`${modalId}-batch-submit-btn`)?.addEventListener('click', () => {
+            if (!applyPendingBatchUnits()) {
+                toast('请先点击勾选需要授权的单位。', 'warning');
+            }
+        }, { signal });
+
+        function closeModal(force = false) {
+            if (signal.aborted || (state.saving && !force)) return;
+            controller.abort();
             modal.classList.add('hidden');
             if (typeof options.onClose === 'function') options.onClose();
         }
 
-        byId(`${modalId}-close-btn`)?.addEventListener('click', closeModal);
+        byId(`${modalId}-close-btn`)?.addEventListener('click', () => closeModal(false), { signal });
 
         modal.addEventListener('click', e => {
-            if (e.target === modal) closeModal();
-        });
+            if (e.target === modal) closeModal(false);
+        }, { signal });
 
         // 保存操作
         const saveBtn = byId(`${modalId}-save-btn`);
         if (saveBtn) {
             saveBtn.addEventListener('click', async () => {
                 if (state.saving) return;
+                if (state.selectedBatchUnits.size) applyPendingBatchUnits();
                 state.saving = true;
                 saveBtn.disabled = true;
                 setError('');
                 try {
                     if (typeof options.onSave === 'function') {
                         await options.onSave({
-                            collaborators: state.collaborators,
+                            collaborators: state.collaborators.map(collaborator => ({ ...collaborator })),
                             selectedBatchUnits: Array.from(state.selectedBatchUnits)
                         });
                     }
-                    closeModal();
+                    closeModal(true);
                 } catch (err) {
-                    setError(err?.message || '保存共享设置失败，请稍后重试。');
-                    toast(err?.message || '保存共享设置失败', 'error');
+                    if (!signal.aborted) {
+                        setError(err?.message || '保存共享设置失败，请稍后重试。');
+                        toast(err?.message || '保存共享设置失败', 'error');
+                    }
                 } finally {
                     state.saving = false;
                     saveBtn.disabled = false;
                 }
-            });
+            }, { signal });
         }
 
         // 初始化渲染

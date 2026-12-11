@@ -4,6 +4,7 @@ const { posix } = require('node:path');
 const { confirmedWrite } = require('./observations');
 
 // 工具原始输出只留在检查点。进度和修复提示使用固定中文原因及受控源页坐标。
+const MODULE_TEXT_OVERFLOW = '文字超出页面模块边界';
 const categories = [
     [/data-pptx-bounds overlaps/i, '页面对象区域重叠'],
     [/without explicit data-pptx-bounds/i, '页面模块缺少边界声明'],
@@ -11,7 +12,7 @@ const categories = [
     [/typography-size recurrence|undeclared font-size/i, '重复使用了规范未声明的字号'],
     [/zero intrinsic|non-degenerate path/i, '渐变路径的可见宽度或高度为零'],
     [/exceeds .*root viewBox|exceeds canvas viewBox/i, '文字或模块超出画布边界'],
-    [/exceeds .*data-pptx-bounds/i, '文字超出页面模块边界'],
+    [/exceeds .*data-pptx-bounds/i, MODULE_TEXT_OVERFLOW],
     [/nested <tspan> with/i, '嵌套文本分段包含不支持的换行坐标'],
     [/unsupported inline style property|forbidden <style>|forbidden class attribute/i, '使用了受限的 SVG 样式属性'],
     [/not well-formed|parse error|invalid XML/i, 'SVG 格式无效']
@@ -63,4 +64,4 @@ function lastPageCheck(state, project) {
     return [];
 }
 
-module.exports = { checkIssues, lastPageCheck, repairIssuesText };
+module.exports = { checkIssues, lastPageCheck, repairIssuesText, MODULE_TEXT_OVERFLOW };

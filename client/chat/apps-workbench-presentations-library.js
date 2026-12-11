@@ -156,5 +156,20 @@
         } finally { button.disabled = false; }
     }
 
-    window.Pivot.exposeModule('apps.presentations.library', { render, formatTime, runAction });
+    async function openRequestedDocument(options, { openPresentation, nativeEditor, openCreateModal, creation }) {
+        if (options?.presentationId) await openPresentation(options.presentationId);
+        else if (options?.masterTaskId) {
+            await window.Pivot.moduleApi('apps.presentations.master').openDraft(options.masterTaskId, null, 'editor', { preferEditor: true });
+        } else if (options?.nativeDocumentId) {
+            await nativeEditor().open({ nativeDocumentId: options.nativeDocumentId, title: options.title || '' });
+        } else if (options?.handoff) {
+            byId('presentation-library')?.classList.remove('hidden');
+            byId('presentation-editor')?.classList.add('hidden');
+            openCreateModal();
+            creation?.applyHandoff?.(options.handoff);
+        } else return false;
+        return true;
+    }
+
+    window.Pivot.exposeModule('apps.presentations.library', { render, formatTime, runAction, openRequestedDocument });
 })();

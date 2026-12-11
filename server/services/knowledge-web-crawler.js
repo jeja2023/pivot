@@ -5,10 +5,12 @@ const { assertSafeMcpOutboundUrl, createSafeHttpAgentsForUser } = require('../se
 const { resolveCredentialSecret } = require('./workflow-credentials');
 
 function normalizeCrawlConfig(input = {}) {
-    const start = new URL(input.url);
-    if (!['http:', 'https:'].includes(start.protocol) || start.username || start.password) throw new Error('网页来源只支持无内嵌凭据的 HTTP/HTTPS 地址。');
+    let start;
+    try { start = new URL(input.url); }
+    catch (_error) { throw Object.assign(new Error('网页来源只支持无内嵌凭据的 HTTP/HTTPS 地址。'), { status: 400 }); }
+    if (!['http:', 'https:'].includes(start.protocol) || start.username || start.password) throw Object.assign(new Error('网页来源只支持无内嵌凭据的 HTTP/HTTPS 地址。'), { status: 400 });
     const prefix = String(input.pathPrefix || new URL('.', start).pathname);
-    if (!prefix.startsWith('/') || prefix.includes('..') || !start.pathname.startsWith(prefix)) throw new Error('网页抓取路径范围无效。');
+    if (!prefix.startsWith('/') || prefix.includes('..') || !start.pathname.startsWith(prefix)) throw Object.assign(new Error('网页抓取路径范围无效。'), { status: 400 });
     return { url: start.href, origin: start.origin, pathPrefix: prefix, maxPages: Math.min(Math.max(Number.parseInt(input.maxPages, 10) || 10, 1), 30),
         selector: String(input.selector || 'article, main, [role="main"]').slice(0, 200), waitForSelector: String(input.waitForSelector || '').slice(0, 200),
         credentialRef: String(input.credentialRef || '').slice(0, 64), cookieCredentialRef: String(input.cookieCredentialRef || '').slice(0, 64) };
@@ -30,7 +32,7 @@ async function crawlKnowledgePages(input, user, { signal, launchBrowser, request
     const abort = () => { void browser.close(); };
     signal?.addEventListener('abort', abort, { once: true });
     const deadline = setTimeout(abort, 90000);
-    let bytes = 0, requests = 0;
+    let bytes = 0, requests = 0, truncated = false;
     try {
         signal?.throwIfAborted();
         const context = await browser.newContext({ serviceWorkers: 'block', acceptDownloads: false });
@@ -46,7 +48,7 @@ async function crawlKnowledgePages(input, user, { signal, launchBrowser, request
         // 所有页面、脚本和 XHR 均经现有 DNS 固定的安全客户端转发；不让 Chromium 自行解析联网。
         await context.route('**/*', async route => {
             try {
-                if (++requests > 300 || bytes > 12 * 1024 * 1024) throw new Error('抓取资源预算已耗尽。');
+                if (++requests > 300 || bytes > 12 * 1024 * 1024) { truncated = true; throw new Error('抓取资源预算已耗尽。'); }
                 const req = route.request(), url = new URL(req.url());
                 if (url.origin !== config.origin || url.username || url.password || !['GET', 'HEAD'].includes(req.method()) || ['image', 'font', 'media'].includes(req.resourceType())) return await route.abort();
                 const response = await request({ url: url.href, method: req.method(), headers: { ...headers, Cookie: await context.cookies(url.href).then(items => items.map(item => `${item.name}=${item.value}`).join('; ')) },
@@ -58,10 +60,10 @@ async function crawlKnowledgePages(input, user, { signal, launchBrowser, request
             } catch (_) { await route.abort().catch(() => {}); }
         });
         await context.routeWebSocket('**/*', socket => socket.close());
-        const page = await context.newPage(), queue = [config.url], seen = new Set(), items = [];
+        const page = await context.newPage(), queue = [config.url], seen = new Set(queue), items = [];
         while (queue.length && items.length < config.maxPages) {
             signal?.throwIfAborted();
-            const url = queue.shift(); if (seen.has(url)) continue; seen.add(url);
+            const url = queue.shift();
             const response = await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 15000 });
             if (!response || response.status() !== 200) throw new Error('网页来源无法读取，请检查认证、状态和网络。');
             if (config.waitForSelector) await page.locator(config.waitForSelector).first().waitFor({ timeout: 10000 });
@@ -83,18 +85,25 @@ async function crawlKnowledgePages(input, user, { signal, launchBrowser, request
                     if (tag === 'table') return `\n\n${content}\n\n`;
                     return content;
                 };
-                return { title: document.title, text: markdown(clone), links: [...document.querySelectorAll('a[href]')].map(a => a.href).slice(0, 500) };
+                const anchors = document.querySelectorAll('a[href]');
+                return { title: document.title, text: markdown(clone), links: Array.from(anchors).slice(0, 500).map(anchor => anchor.href), truncated: anchors.length > 500 };
             }, config.selector);
             const content = String(extracted.text || '').replace(/[ \t]+/g, ' ').replace(/\n\s*\n\s*\n/g, '\n\n').trim();
             if (!content || content.length > 200000) throw new Error('网页正文为空或超过限制，请调整正文选择器。');
             items.push({ id: url, uri: url, title: String(extracted.title || url).slice(0, 200), content: `# ${String(extracted.title || '内网资料').replace(/[\r\n]/g, ' ')}\n\n${content}` });
+            if (extracted.truncated) truncated = true;
             for (const href of extracted.links) {
-                const next = new URL(href); next.hash = '';
+                let next;
+                try { next = new URL(href); } catch (_error) { continue; }
+                next.hash = '';
                 const withinPath = next.pathname === config.pathPrefix || next.pathname.startsWith(config.pathPrefix.endsWith('/') ? config.pathPrefix : config.pathPrefix + '/');
-                if (next.origin === config.origin && withinPath && !next.username && !next.password && !seen.has(next.href) && queue.length < 100) queue.push(next.href);
+                if (next.origin !== config.origin || !withinPath || next.username || next.password || seen.has(next.href)) continue;
+                if (queue.length >= 100) { truncated = true; continue; }
+                seen.add(next.href);
+                queue.push(next.href);
             }
         }
-        return { items, complete: queue.length === 0, bytes, requests };
+        return { items, complete: !truncated && queue.length === 0, bytes, requests };
     } finally { clearTimeout(deadline); signal?.removeEventListener('abort', abort); await browser.close(); }
 }
 

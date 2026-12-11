@@ -111,9 +111,9 @@ test('知识库全局治理能力只授予系统 admin，不授予普通管理�
     assert.match(ragRoute, /admin\/docs\/reindex-all', authMiddleware, asyncHandler\(async \(req, res\) => \{\s*if \(!isSuperAdmin\(req\.user\)\)/);
     assert.match(ragRoute, /admin\/docs\/audit', authMiddleware, asyncHandler\(async \(req, res\) => \{\s*if \(!isSuperAdmin\(req\.user\)\)/);
     assert.match(ragDocuments, /if \(!isSuperAdmin\(user\)\) return null;/);
-    assert.match(ragClient, /toolbar && isSuperAdminUser\(\) && !toolbar\.querySelector\('#rag-share-collection-btn'\)/);
-    assert.match(ragPanels, /if \(!isSuperAdminUser\(\)\) \{/);
-    assert.match(knowledgeWorkspace, /id="rag-share-collection-btn"[^>]*admin-root-only/);
+    assert.doesNotMatch(ragClient, /rag-share-collection-btn/);
+    assert.doesNotMatch(ragPanels, /openKnowledgeCollectionShareModal/);
+    assert.doesNotMatch(knowledgeWorkspace, /id="rag-share-collection-btn"/);
 });
 
 test('系统 admin 查看全库知识文档时可看到上传用户，其他用户不接收上传者资料', () => {

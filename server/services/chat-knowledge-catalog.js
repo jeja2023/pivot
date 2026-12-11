@@ -32,9 +32,10 @@ function mentionToken(text) {
 
 async function resolveConversationKnowledgeScope({ question = '', history = [], state = {}, user, listCollections = repository.listCollections } = {}) {
     const explicit = normalizeRetrievalScope({ ...(state.ragScope || {}),
+        ...(state.routeOverrides?.docIds?.length ? { docIds: state.routeOverrides.docIds } : {}),
         ...(state.routeOverrides?.collections?.length ? { collectionIds: state.routeOverrides.collections } : {}),
         ...(state.routeOverrides?.tagNames?.length ? { tagNames: state.routeOverrides.tagNames } : {}) });
-    if (explicit.collectionIds.length || explicit.tagNames.length || state.routeOverrides?.excludeRag || state.routeOverrides?.tools?.length) return { scope: explicit };
+    if (explicit.cacheKey !== 'all' || state.routeOverrides?.excludeRag || state.routeOverrides?.tools?.length) return { scope: explicit };
     const currentMention = mentionToken(question);
     const refersToPrevious = /(?:这个|该|上述|上面|当前|此)(?:的)?(?:知识库|专题库|专题|资料库)/u.test(question);
     const token = currentMention || (refersToPrevious ? mentionToken(previousUserQuestion(history, question)) : '');

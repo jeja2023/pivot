@@ -123,25 +123,15 @@ const scheduleRagStatusRefresh = (docs) => {
     }, 3000);
 };
 
-const ragConfirm = (title, message) => new Promise((resolve) => {
-    if (typeof window.Pivot.legacy.showConfirm === 'function') {
-        window.Pivot.legacy.showConfirm(title, message, () => resolve(true));
-        const cancelBtn = document.getElementById('modal-confirm-cancel');
-        const container = document.getElementById('confirm-container');
-        const cancelHandler = () => {
-            cancelBtn?.removeEventListener('click', cancelHandler);
-            container?.removeEventListener('click', overlayHandler);
-            resolve(false);
-        };
-        const overlayHandler = (event) => {
-            if (event.target === container) cancelHandler();
-        };
-        cancelBtn?.addEventListener('click', cancelHandler, { once: true });
-        container?.addEventListener('click', overlayHandler, { once: true });
-        return;
-    }
-    resolve(false);
-});
+const ragConfirm = (title, message) => window.Pivot.legacy.showConfirm?.(title, message) || Promise.resolve(false);
+
+async function performRagGraphWrite(button, action, fallback) {
+    if (button.disabled) return;
+    button.disabled = true;
+    try { await action(); }
+    catch (error) { showToast(error.message || fallback, 'error'); }
+    finally { if (button.isConnected) button.disabled = false; }
+}
 
 document.addEventListener('click', async (event) => {
     const debugModal = document.getElementById('rag-debug-modal');
@@ -223,6 +213,9 @@ document.addEventListener('click', async (event) => {
     const debugChatBtn = event.target.closest('[data-rag-debug-chat]');
     const docsChatBtn = event.target.closest('#rag-docs-chat-btn');
     if (debugChatBtn || docsChatBtn) {
+        if (docsChatBtn?.disabled) return;
+        const scope = window.Pivot.legacy.getRagScopeSelection?.(debugChatBtn ? 'debug' : 'docs') || {};
+        if (docsChatBtn && !Object.keys(scope).length) return;
         const query = debugChatBtn
             ? debugChatBtn.dataset.ragDebugChat || document.getElementById('rag-debug-query')?.value || ''
             : '';
@@ -230,9 +223,7 @@ document.addEventListener('click', async (event) => {
         window.Pivot.moduleApi('workspaces.navigation').showMainWorkspace?.('chat');
         // 这是用户从召回测试主动进入聊天，不应再交给意图识别决定是否检索。
         // 智能路由仍可优化排序与范围，但下一条消息必须使用知识库。
-        window.Pivot.moduleApi('chat.autoRoute').queueRagRetrievalForNextMessage?.(
-            window.Pivot.legacy.getRagScopeSelection?.(debugChatBtn ? 'debug' : 'docs') || {}
-        );
+        window.Pivot.moduleApi('chat.autoRoute').queueRagRetrievalForNextMessage?.(scope);
         // 调试页的专题库/标签通过一次性 routeOverrides 随下一条消息发送。
         // 不写入聊天区持久范围或开关，避免“带着资料去聊天”意外影响后续对话。
         window.Pivot.legacy.syncChatToolToggles?.();
@@ -244,7 +235,8 @@ document.addEventListener('click', async (event) => {
             }
             input.focus();
         }
-        showToast('下一条消息将使用当前选中的知识库范围', 'success');
+        const docCount = Array.isArray(scope.docIds) ? scope.docIds.length : 0;
+        showToast(docCount ? `下一条消息将仅参考已勾选的 ${docCount} 份知识库资料` : '下一条消息将使用当前选中的知识库范围', 'success');
         return;
     }
 
@@ -308,13 +300,13 @@ document.addEventListener('click', async (event) => {
 
     const saveEntityBtn = event.target.closest('#rag-graph-save-entity-btn');
     if (saveEntityBtn) {
-        window.Pivot.legacy.saveKnowledgeGraphEntity(saveEntityBtn.dataset.entityId).catch(e => showToast(e.message || '实体保存失败', 'error'));
+        void performRagGraphWrite(saveEntityBtn, () => window.Pivot.legacy.saveKnowledgeGraphEntity(saveEntityBtn.dataset.entityId), '实体保存失败');
         return;
     }
 
     const mergeEntityBtn = event.target.closest('#rag-graph-merge-entity-btn');
     if (mergeEntityBtn) {
-        window.Pivot.legacy.mergeKnowledgeGraphEntity(mergeEntityBtn.dataset.sourceEntityId).catch(e => showToast(e.message || '实体合并失败', 'error'));
+        void performRagGraphWrite(mergeEntityBtn, () => window.Pivot.legacy.mergeKnowledgeGraphEntity(mergeEntityBtn.dataset.sourceEntityId), '实体合并失败');
         return;
     }
 
@@ -326,13 +318,13 @@ document.addEventListener('click', async (event) => {
 
     const saveRelationBtn = event.target.closest('#rag-graph-save-relation-btn');
     if (saveRelationBtn) {
-        window.Pivot.legacy.saveKnowledgeGraphRelation(saveRelationBtn.dataset.relationId).catch(e => showToast(e.message || '关系保存失败', 'error'));
+        void performRagGraphWrite(saveRelationBtn, () => window.Pivot.legacy.saveKnowledgeGraphRelation(saveRelationBtn.dataset.relationId), '关系保存失败');
         return;
     }
 
     const confirmRelationBtn = event.target.closest('.rag-graph-confirm-relation-btn');
     if (confirmRelationBtn) {
-        window.Pivot.legacy.confirmKnowledgeGraphRelation(confirmRelationBtn.dataset.relationId).catch(e => showToast(e.message || '关系确认失败', 'error'));
+        void performRagGraphWrite(confirmRelationBtn, () => window.Pivot.legacy.confirmKnowledgeGraphRelation(confirmRelationBtn.dataset.relationId), '关系确认失败');
         return;
     }
 
@@ -343,12 +335,13 @@ document.addEventListener('click', async (event) => {
 
     const deleteRelationBtn = event.target.closest('.rag-graph-delete-relation-btn');
     if (deleteRelationBtn) {
-        window.Pivot.legacy.deleteKnowledgeGraphRelation(deleteRelationBtn.dataset.relationId).catch(e => showToast(e.message || '关系删除失败', 'error'));
+        void performRagGraphWrite(deleteRelationBtn, () => window.Pivot.legacy.deleteKnowledgeGraphRelation(deleteRelationBtn.dataset.relationId), '关系删除失败');
         return;
     }
 
-    if (event.target.closest('#rag-graph-rebuild-doc-btn')) {
-        window.Pivot.legacy.rebuildKnowledgeGraphForDoc().catch(e => showToast(e.message || '图谱重建失败', 'error'));
+    const rebuildGraphBtn = event.target.closest('#rag-graph-rebuild-doc-btn');
+    if (rebuildGraphBtn) {
+        void performRagGraphWrite(rebuildGraphBtn, () => window.Pivot.legacy.rebuildKnowledgeGraphForDoc(), '图谱重建失败');
         return;
     }
 
@@ -405,48 +398,54 @@ document.addEventListener('pointercancel', (event) => {
     stopGraphMapPan(event);
 });
 
-document.addEventListener('wheel', (event) => {
-    const map = event.target.closest?.('.rag-graph-map');
-    if (!map || event.target.closest?.('.rag-graph-map-controls')) return;
-    const view = getGraphMapView();
-    hideGraphNodeTooltip();
-    event.preventDefault();
-    zoomGraphMap(view.scale + (event.deltaY > 0 ? -RAG_GRAPH_ZOOM_STEP : RAG_GRAPH_ZOOM_STEP), event.clientX, event.clientY);
-}, { passive: false });
+window.Pivot.exposeModule('rag.graphEvents', { bindModal(modal) {
+    modal.addEventListener('wheel', (event) => {
+        if (modal.classList.contains('hidden')) return;
+        const map = event.target.closest?.('.rag-graph-map');
+        if (!map || event.target.closest?.('.rag-graph-map-controls')) return;
+        const view = getGraphMapView();
+        hideGraphNodeTooltip();
+        event.preventDefault();
+        zoomGraphMap(view.scale + (event.deltaY > 0 ? -RAG_GRAPH_ZOOM_STEP : RAG_GRAPH_ZOOM_STEP), event.clientX, event.clientY);
+    }, { passive: false });
 
-document.addEventListener('mouseover', (event) => {
-    if (event.target.closest?.('#rag-graph-node-tooltip')) {
-        cancelGraphNodeTooltipHideUi();
-        return;
-    }
-    const node = event.target.closest?.('.rag-graph-map-node, .rag-graph-entity');
-    if (node && !node.contains(event.relatedTarget)) {
-        showGraphNodeTooltip(node, event);
-        return;
-    }
-    const relation = event.target.closest?.('.rag-graph-relation');
-    if (!relation || relation.contains(event.relatedTarget)) return;
-    showGraphNodeTooltip(relation, event);
-});
+    modal.addEventListener('mouseover', (event) => {
+        if (modal.classList.contains('hidden')) return;
+        if (event.target.closest?.('#rag-graph-node-tooltip')) {
+            cancelGraphNodeTooltipHideUi();
+            return;
+        }
+        const node = event.target.closest?.('.rag-graph-map-node, .rag-graph-entity');
+        if (node && !node.contains(event.relatedTarget)) {
+            showGraphNodeTooltip(node, event);
+            return;
+        }
+        const relation = event.target.closest?.('.rag-graph-relation');
+        if (!relation || relation.contains(event.relatedTarget)) return;
+        showGraphNodeTooltip(relation, event);
+    });
 
-document.addEventListener('mousemove', (event) => {
-    const node = event.target.closest?.('.rag-graph-map-node, .rag-graph-entity, .rag-graph-relation');
-    if (!node) return;
-    positionGraphNodeTooltip(event);
-});
+    modal.addEventListener('mousemove', (event) => {
+        if (modal.classList.contains('hidden')) return;
+        const node = event.target.closest?.('.rag-graph-map-node, .rag-graph-entity, .rag-graph-relation');
+        if (!node) return;
+        positionGraphNodeTooltip(event);
+    });
 
-document.addEventListener('mouseout', (event) => {
-    const node = event.target.closest?.('.rag-graph-map-node, .rag-graph-entity');
-    if (node && !node.contains(event.relatedTarget)) {
+    modal.addEventListener('mouseout', (event) => {
+        if (modal.classList.contains('hidden')) return;
+        const node = event.target.closest?.('.rag-graph-map-node, .rag-graph-entity');
+        if (node && !node.contains(event.relatedTarget)) {
+            if (event.relatedTarget?.closest?.('#rag-graph-node-tooltip')) return;
+            scheduleGraphNodeTooltipHideUi(300);
+            return;
+        }
+        const relation = event.target.closest?.('.rag-graph-relation');
+        if (!relation || relation.contains(event.relatedTarget)) return;
         if (event.relatedTarget?.closest?.('#rag-graph-node-tooltip')) return;
         scheduleGraphNodeTooltipHideUi(300);
-        return;
-    }
-    const relation = event.target.closest?.('.rag-graph-relation');
-    if (!relation || relation.contains(event.relatedTarget)) return;
-    if (event.relatedTarget?.closest?.('#rag-graph-node-tooltip')) return;
-    scheduleGraphNodeTooltipHideUi(300);
-});
+    });
+} });
 
 document.addEventListener('focusin', (event) => {
     const node = event.target.closest?.('.rag-graph-map-node, .rag-graph-entity, .rag-graph-relation');
@@ -465,6 +464,8 @@ document.addEventListener('change', async (event) => {
         return;
     }
     if (event.target?.id === 'rag-collection-filter') {
+        document.querySelectorAll('.rag-doc-check:checked').forEach(input => { input.checked = false; });
+        window.Pivot.legacy.syncRagSelectAllState?.();
         if (typeof window.Pivot.legacy.handleRagCollectionScopeChange === 'function') {
             await window.Pivot.legacy.handleRagCollectionScopeChange('docs');
         } else {
@@ -473,6 +474,8 @@ document.addEventListener('change', async (event) => {
         return;
     }
     if (event.target?.id === 'rag-tag-filter') {
+        document.querySelectorAll('.rag-doc-check:checked').forEach(input => { input.checked = false; });
+        window.Pivot.legacy.syncRagSelectAllState?.();
         window.Pivot.legacy.loadKnowledgeDocs(1);
         return;
     }

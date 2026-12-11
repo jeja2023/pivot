@@ -217,7 +217,10 @@ const migrationModules = [
     require('./transcription-workbench'),
     require('./presentation-task-boundaries'),
     require('./chat-reply-versions'),
-    require('./common-recovery-transcription-tables')
+    require('./common-recovery-transcription-tables'),
+    require('./knowledge-release-consistency'),
+    require('./knowledge-retrieval-indexes'),
+    require('./knowledge-full-reindex')
 ];
 
 module.exports = migrationModules

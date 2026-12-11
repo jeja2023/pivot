@@ -30,6 +30,17 @@ const RAG_GRAPH_ACTIVE_STORAGE_KEY = 'pivot_knowledge_graph_active';
 
 const RAG_GRAPH_DOC_STORAGE_KEY = 'pivot_knowledge_graph_doc';
 
+let ragGraphEntitySelectSequence = 0;
+let ragGraphViewSequence = 0;
+const ragGraphRequests = new Map();
+
+let ragGraphAccountKey = '';
+
+function graphStorageKey(base) {
+    const userId = typeof currentUser !== 'undefined' && currentUser?.id ? String(currentUser.id) : '';
+    return userId ? `${base}:${userId}` : '';
+}
+
 const RAG_GRAPH_MIN_ZOOM = 0.55;
 
 const RAG_GRAPH_MAX_ZOOM = 2.2;
@@ -46,13 +57,18 @@ const GRAPH_UI_OPTIONS = {
 
 const setKnowledgeGraphRestoreState = (active, docId = '') => {
     try {
+        sessionStorage.removeItem(RAG_GRAPH_ACTIVE_STORAGE_KEY);
+        sessionStorage.removeItem(RAG_GRAPH_DOC_STORAGE_KEY);
+        const activeKey = graphStorageKey(RAG_GRAPH_ACTIVE_STORAGE_KEY);
+        const docKey = graphStorageKey(RAG_GRAPH_DOC_STORAGE_KEY);
+        if (!activeKey || !docKey) return;
         if (active) {
-            sessionStorage.setItem(RAG_GRAPH_ACTIVE_STORAGE_KEY, 'true');
-            if (docId) sessionStorage.setItem(RAG_GRAPH_DOC_STORAGE_KEY, String(docId));
-            else sessionStorage.removeItem(RAG_GRAPH_DOC_STORAGE_KEY);
+            sessionStorage.setItem(activeKey, 'true');
+            if (docId) sessionStorage.setItem(docKey, String(docId));
+            else sessionStorage.removeItem(docKey);
         } else {
-            sessionStorage.removeItem(RAG_GRAPH_ACTIVE_STORAGE_KEY);
-            sessionStorage.removeItem(RAG_GRAPH_DOC_STORAGE_KEY);
+            sessionStorage.removeItem(activeKey);
+            sessionStorage.removeItem(docKey);
         }
     } catch (e) {
         // sessionStorage 可能被阻止，子页面恢复按尽力原则处理。
@@ -61,8 +77,11 @@ const setKnowledgeGraphRestoreState = (active, docId = '') => {
 
 const getKnowledgeGraphRestoreDocId = () => {
     try {
-        return sessionStorage.getItem(RAG_GRAPH_ACTIVE_STORAGE_KEY) === 'true'
-            ? (sessionStorage.getItem(RAG_GRAPH_DOC_STORAGE_KEY) || '')
+        const activeKey = graphStorageKey(RAG_GRAPH_ACTIVE_STORAGE_KEY);
+        const docKey = graphStorageKey(RAG_GRAPH_DOC_STORAGE_KEY);
+        if (!activeKey || !docKey) return null;
+        return sessionStorage.getItem(activeKey) === 'true'
+            ? (sessionStorage.getItem(docKey) || '')
             : null;
     } catch (e) {
         return null;
@@ -70,16 +89,31 @@ const getKnowledgeGraphRestoreDocId = () => {
 };
 
 const closeKnowledgeGraphEditorModal = () => {
-    document.getElementById('rag-graph-editor-modal')?.classList.add('hidden');
+    window.Pivot.legacy.setKnowledgeModalVisibility?.('rag-graph-editor-modal', false);
 };
 
 const closeKnowledgeGraphModal = () => {
+    ragGraphEntitySelectSequence += 1;
+    ragGraphViewSequence += 1;
     closeKnowledgeGraphEditorModal();
     hideGraphNodeTooltip();
     document.getElementById('rag-graph-query-panel')?.setAttribute('hidden', '');
-    document.getElementById('rag-graph-modal')?.classList.add('hidden');
+    const modal = document.getElementById('rag-graph-modal');
+    window.Pivot.legacy.setKnowledgeModalVisibility?.(modal, false);
     setKnowledgeGraphRestoreState(false);
 };
+
+function isGraphViewCurrent(sequence) {
+    const modal = document.getElementById('rag-graph-modal');
+    return sequence === ragGraphViewSequence && Boolean(modal && !modal.classList.contains('hidden'));
+}
+
+function beginGraphRequest(kind) {
+    const view = ragGraphViewSequence;
+    const request = (ragGraphRequests.get(kind) || 0) + 1;
+    ragGraphRequests.set(kind, request);
+    return () => isGraphViewCurrent(view) && ragGraphRequests.get(kind) === request;
+}
 
 const graphTypeLabel = (type) => (window.Pivot?.ragGraphRender?.graphTypeLabel || graphTypeLabelText)(type);
 
@@ -157,6 +191,8 @@ const ensureRagGraphModal = () => {
     modal = document.createElement('div');
     modal.id = 'rag-graph-modal';
     modal.className = 'modal-overlay hidden rag-detail-modal-overlay';
+    modal.dataset.knowledgeModal = '1';
+    modal.setAttribute('aria-hidden', 'true');
     PivotSafeHtml.setHtml(modal, buildGraphModalShellHtml({
         escapeAttr: window.Pivot.legacy.escapeRagAttr,
         escapeHtml: window.Pivot.legacy.escapeRagHtml,
@@ -187,6 +223,7 @@ const ensureRagGraphModal = () => {
         typeFilterOptionsHtml: graphTypeFilterOptionsHtml()
     }));
     document.body.appendChild(modal);
+    window.Pivot.moduleApi('rag.graphEvents').bindModal?.(modal);
     modal.addEventListener('click', (event) => {
         if (event.target === modal || event.target.closest('#rag-graph-close-btn')) {
             closeKnowledgeGraphModal();
@@ -222,6 +259,8 @@ const ensureRagGraphEditorModal = () => {
     modal = document.createElement('div');
     modal.id = 'rag-graph-editor-modal';
     modal.className = 'modal-overlay hidden rag-graph-editor-modal-overlay';
+    modal.dataset.knowledgeModal = '1';
+    modal.setAttribute('aria-hidden', 'true');
     PivotSafeHtml.setHtml(modal, buildGraphEditorModalShellHtml({
         escapeHtml: window.Pivot.legacy.escapeRagHtml,
         messages: {
@@ -229,6 +268,7 @@ const ensureRagGraphEditorModal = () => {
             title: '实体校准'
         }
     }));
+    modal.querySelector('#rag-graph-editor-close-btn')?.setAttribute('data-knowledge-modal-close', '');
     document.body.appendChild(modal);
     modal.addEventListener('click', (event) => {
         if (event.target === modal || event.target.closest('#rag-graph-editor-close-btn')) {
@@ -342,11 +382,14 @@ const renderGraphRelations = (payload = {}) => {
 };
 
 const loadGraphSummary = async () => {
+    const current = beginGraphRequest('summary');
+    if (!current()) return null;
     const docId = document.getElementById('rag-graph-modal')?.dataset?.docId || '';
     const params = new URLSearchParams();
     if (docId) params.set('docId', docId);
     const res = await apiFetch(`${API_BASE}/rag/graph/summary${params.toString() ? `?${params}` : ''}`, { headers: authHeaders() });
     const data = await res.json().catch(() => ({}));
+    if (!current()) return null;
     if (!res.ok || data.error) throw new Error(data.error || '图谱概览加载失败');
     if (data.doc?.name && docId) {
         const title = document.getElementById('rag-graph-modal-title');
@@ -357,6 +400,8 @@ const loadGraphSummary = async () => {
 };
 
 const loadGraphEntities = async () => {
+    const current = beginGraphRequest('entities');
+    if (!current()) return null;
     const { query, type, quality } = getGraphEntityFilters();
     const params = new URLSearchParams({ limit: '80' });
     const docId = document.getElementById('rag-graph-modal')?.dataset?.docId || '';
@@ -366,12 +411,15 @@ const loadGraphEntities = async () => {
     if (docId) params.set('docId', docId);
     const res = await apiFetch(`${API_BASE}/rag/graph/entities?${params}`, { headers: authHeaders() });
     const data = await res.json().catch(() => ({}));
+    if (!current()) return null;
     if (!res.ok || data.error) throw new Error(data.error || '实体加载失败');
     renderGraphEntities(data);
     return data;
 };
 
 const loadGraphRelations = async (entityId = ragGraphState.selectedEntityId) => {
+    const current = beginGraphRequest('relations');
+    if (!current()) return null;
     const { status, relationType, minConfidence } = getGraphRelationFilters();
     const docId = document.getElementById('rag-graph-modal')?.dataset?.docId || '';
     const params = new URLSearchParams({ limit: '100' });
@@ -382,13 +430,16 @@ const loadGraphRelations = async (entityId = ragGraphState.selectedEntityId) => 
     if (docId) params.set('docId', docId);
     const res = await apiFetch(`${API_BASE}/rag/graph/relations?${params}`, { headers: authHeaders() });
     const data = await res.json().catch(() => ({}));
+    if (!current()) return null;
     if (!res.ok || data.error) throw new Error(data.error || '关系加载失败');
     renderGraphRelations(data);
     return data;
 };
 
 const refreshGraphSearch = async () => {
+    ragGraphEntitySelectSequence += 1;
     const payload = await loadGraphEntities();
+    if (!payload) return null;
     const firstEntity = payload.data?.[0];
     if (firstEntity) await window.Pivot.legacy.selectKnowledgeGraphEntity(firstEntity.id);
     else {
@@ -494,12 +545,34 @@ const renderGraphQueryResult = (result = {}) => {
     if (panel) panel.hidden = false;
 };
 
+function resetGraphFiltersForScopeSwitch() {
+    ragGraphState.relationStatus = 'active';
+    ragGraphState.relationType = '';
+    ragGraphState.minConfidence = '';
+    ragGraphState.qualityFilter = '';
+    const resets = [
+        ['rag-graph-search', ''], ['rag-graph-type', ''], ['rag-graph-quality', ''],
+        ['rag-graph-relation-status', 'active'], ['rag-graph-relation-type', ''], ['rag-graph-min-confidence', ''],
+        ['rag-graph-query', '']
+    ];
+    resets.forEach(([id, value]) => {
+        const el = document.getElementById(id);
+        if (el) el.value = value;
+    });
+    renderGraphQueryResult({ query: '' });
+}
+
 window.Pivot.legacy.openKnowledgeGraph = async (docId = null) => {
     const modal = ensureRagGraphModal();
     const normalizedDocId = Number.parseInt(docId, 10);
     const scopedDocId = Number.isSafeInteger(normalizedDocId) && normalizedDocId > 0 ? normalizedDocId : null;
+    const nextDocKey = scopedDocId ? String(scopedDocId) : '';
+    if ((modal.dataset.docId || '') !== nextDocKey) {
+        resetGraphFiltersForScopeSwitch();
+    }
+    ragGraphAccountKey = typeof currentUser !== 'undefined' && currentUser?.id ? String(currentUser.id) : '';
     const scopedDoc = scopedDocId ? getCachedKnowledgeDoc(scopedDocId) : null;
-    modal.dataset.docId = scopedDocId ? String(scopedDocId) : '';
+    modal.dataset.docId = nextDocKey;
     const title = document.getElementById('rag-graph-modal-title');
     const description = document.getElementById('rag-graph-modal-description');
     if (title) title.textContent = scopedDocId ? `知识图谱 · ${scopedDoc?.name || '当前文档'}` : '知识图谱';
@@ -512,10 +585,14 @@ window.Pivot.legacy.openKnowledgeGraph = async (docId = null) => {
     ragGraphState.selectedEntity = null;
     setKnowledgeGraphRestoreState(true, scopedDocId || '');
     document.getElementById('rag-graph-rebuild-doc-btn')?.classList.toggle('hidden', !scopedDocId);
-    modal.classList.remove('hidden');
+    const view = ++ragGraphViewSequence;
+    ragGraphEntitySelectSequence += 1;
+    window.Pivot.legacy.setKnowledgeModalVisibility?.(modal, true, { focusSelector: '#rag-graph-close-btn' });
     try {
         await loadGraphSummary();
+        if (!isGraphViewCurrent(view)) return;
         const entities = await loadGraphEntities();
+        if (!entities || !isGraphViewCurrent(view)) return;
         const firstEntity = entities.data?.[0];
         if (firstEntity) await window.Pivot.legacy.selectKnowledgeGraphEntity(firstEntity.id);
         else {
@@ -525,12 +602,22 @@ window.Pivot.legacy.openKnowledgeGraph = async (docId = null) => {
             renderGraphRelations({ data: [], total: 0 });
         }
     } catch (e) {
-        showToast(e.message || '知识图谱加载失败', 'error');
+        if (isGraphViewCurrent(view)) showToast(e.message || '知识图谱加载失败', 'error');
     }
 };
 
 window.Pivot.legacy.selectKnowledgeGraphEntity = async (entityId) => {
-    ragGraphState.selectedEntityId = Number(entityId);
+    if (!isGraphViewCurrent(ragGraphViewSequence)) return;
+    const safeId = Number(entityId);
+    if (!Number.isSafeInteger(safeId) || safeId <= 0) {
+        ragGraphState.selectedEntityId = null;
+        ragGraphState.selectedEntity = null;
+        renderGraphCanvas({});
+        await loadGraphRelations();
+        return;
+    }
+    const seq = ++ragGraphEntitySelectSequence;
+    ragGraphState.selectedEntityId = safeId;
     renderGraphEntities({ data: ragGraphState.entities, total: ragGraphState.entities.length });
     try {
         const { status, relationType, minConfidence } = getGraphRelationFilters();
@@ -540,13 +627,15 @@ window.Pivot.legacy.selectKnowledgeGraphEntity = async (entityId) => {
         if (relationType) graphParams.set('relationType', relationType);
         if (minConfidence) graphParams.set('minConfidence', minConfidence);
         if (docId) graphParams.set('docId', docId);
-        const graphRes = await apiFetch(`${API_BASE}/rag/graph/entities/${entityId}?${graphParams}`, { headers: authHeaders() });
+        const graphRes = await apiFetch(`${API_BASE}/rag/graph/entities/${safeId}?${graphParams}`, { headers: authHeaders() });
         const graph = await graphRes.json().catch(() => ({}));
+        if (seq !== ragGraphEntitySelectSequence) return;
         if (!graphRes.ok || graph.error) throw new Error(graph.error || '实体关系加载失败');
         ragGraphState.selectedEntity = graph.center || null;
         renderGraphCanvas(graph);
         renderGraphRelations({ data: graph.relations || [], total: (graph.relations || []).length });
     } catch (e) {
+        if (seq !== ragGraphEntitySelectSequence) return;
         ragGraphState.selectedEntity = null;
         document.getElementById('rag-graph-edit-entity-btn')?.classList.add('hidden');
         showToast(e.message || '实体关系加载失败', 'error');
@@ -584,10 +673,11 @@ window.Pivot.legacy.showKnowledgeGraphEntityEditor = (entity) => {
             typeLabel: '实体类型'
         }
     }));
-    modal.classList.remove('hidden');
+    window.Pivot.legacy.setKnowledgeModalVisibility?.(modal, true, { focusSelector: '#rag-graph-edit-name' });
 };
 
 window.Pivot.legacy.saveKnowledgeGraphEntity = async (entityId) => {
+    const view = ragGraphViewSequence;
     const payload = {
         name: document.getElementById('rag-graph-edit-name')?.value,
         type: document.getElementById('rag-graph-edit-type')?.value,
@@ -602,6 +692,7 @@ window.Pivot.legacy.saveKnowledgeGraphEntity = async (entityId) => {
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok || data.error) throw new Error(data.error || '实体保存失败');
+    if (!isGraphViewCurrent(view)) return;
     showToast('实体已保存');
     await loadGraphSummary();
     await loadGraphEntities();
@@ -610,10 +701,11 @@ window.Pivot.legacy.saveKnowledgeGraphEntity = async (entityId) => {
 };
 
 window.Pivot.legacy.mergeKnowledgeGraphEntity = async (sourceEntityId) => {
+    const view = ragGraphViewSequence;
     const targetEntityId = Number(document.getElementById('rag-graph-merge-target')?.value || 0);
     if (!targetEntityId || Number(targetEntityId) === Number(sourceEntityId)) return showToast('请输入有效的目标实体 ID', 'error');
     const confirmed = await ragConfirm('合并知识图谱实体', `确定将实体 ${sourceEntityId} 合并到 ${targetEntityId} 吗？`);
-    if (!confirmed) return;
+    if (!confirmed || !isGraphViewCurrent(view)) return;
     const res = await apiFetch(`${API_BASE}/rag/graph/entities/merge`, {
         method: 'POST',
         headers: { ...authHeaders(), 'Content-Type': 'application/json' },
@@ -621,6 +713,7 @@ window.Pivot.legacy.mergeKnowledgeGraphEntity = async (sourceEntityId) => {
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok || data.error) throw new Error(data.error || '实体合并失败');
+    if (!isGraphViewCurrent(view)) return;
     showToast('实体已合并');
     await loadGraphSummary();
     await loadGraphEntities();
@@ -658,10 +751,11 @@ window.Pivot.legacy.showKnowledgeGraphRelationEditor = (relation) => {
         },
         relationOptionsHtml: graphRelationOptionsHtml(relation.relation_type || 'related_to')
     }));
-    modal.classList.remove('hidden');
+    window.Pivot.legacy.setKnowledgeModalVisibility?.(modal, true, { focusSelector: '#rag-graph-edit-relation-type' });
 };
 
 window.Pivot.legacy.saveKnowledgeGraphRelation = async (relationId) => {
+    const view = ragGraphViewSequence;
     const relation = ragGraphState.relations.find(item => Number(item.id) === Number(relationId));
     if (!relation) return;
     const relationType = document.getElementById('rag-graph-edit-relation-type')?.value || relation.relation_type || 'related_to';
@@ -675,6 +769,7 @@ window.Pivot.legacy.saveKnowledgeGraphRelation = async (relationId) => {
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok || data.error) throw new Error(data.error || '关系保存失败');
+    if (!isGraphViewCurrent(view)) return;
     showToast('关系已保存');
     await loadGraphSummary();
     if (ragGraphState.selectedEntityId) await window.Pivot.legacy.selectKnowledgeGraphEntity(ragGraphState.selectedEntityId);
@@ -683,9 +778,11 @@ window.Pivot.legacy.saveKnowledgeGraphRelation = async (relationId) => {
 };
 
 window.Pivot.legacy.confirmKnowledgeGraphRelation = async (relationId) => {
+    const view = ragGraphViewSequence;
     const res = await apiFetch(`${API_BASE}/rag/graph/relations/${relationId}/confirm`, { method: 'POST', headers: authHeaders() });
     const data = await res.json().catch(() => ({}));
     if (!res.ok || data.error) throw new Error(data.error || '关系确认失败');
+    if (!isGraphViewCurrent(view)) return;
     showToast('关系已确认');
     await loadGraphSummary();
     if (ragGraphState.selectedEntityId) await window.Pivot.legacy.selectKnowledgeGraphEntity(ragGraphState.selectedEntityId);
@@ -693,26 +790,42 @@ window.Pivot.legacy.confirmKnowledgeGraphRelation = async (relationId) => {
 };
 
 window.Pivot.legacy.deleteKnowledgeGraphRelation = async (relationId) => {
+    const view = ragGraphViewSequence;
     const confirmed = await ragConfirm('删除知识图谱关系', '确定删除该关系吗？');
-    if (!confirmed) return;
+    if (!confirmed || !isGraphViewCurrent(view)) return;
     const res = await apiFetch(`${API_BASE}/rag/graph/relations/${relationId}`, { method: 'DELETE', headers: authHeaders() });
     const data = await res.json().catch(() => ({}));
     if (!res.ok || data.error) throw new Error(data.error || '关系删除失败');
+    if (!isGraphViewCurrent(view)) return;
     showToast('关系已删除');
-    await window.Pivot.legacy.selectKnowledgeGraphEntity(ragGraphState.selectedEntityId);
+    await loadGraphSummary();
+    if (ragGraphState.selectedEntityId) await window.Pivot.legacy.selectKnowledgeGraphEntity(ragGraphState.selectedEntityId);
+    else await loadGraphRelations();
 };
 
+document.addEventListener('pivot:app-shown', () => {
+    const nextAccount = typeof currentUser !== 'undefined' && currentUser?.id ? String(currentUser.id) : '';
+    if (nextAccount !== ragGraphAccountKey) {
+        ragGraphAccountKey = nextAccount;
+        closeKnowledgeGraphModal();
+        resetGraphFiltersForScopeSwitch();
+    }
+});
+
 window.Pivot.legacy.rebuildKnowledgeGraphForDoc = async () => {
+    const view = ragGraphViewSequence;
     const docId = document.getElementById('rag-graph-modal')?.dataset?.docId;
     if (!docId) return;
     const res = await apiFetch(`${API_BASE}/rag/graph/docs/${docId}/rebuild`, { method: 'POST', headers: authHeaders() });
     const data = await res.json().catch(() => ({}));
     if (!res.ok || data.error) throw new Error(data.error || '图谱重建失败');
     showToast(`图谱已重建：实体 ${data.entities || 0}，关系 ${data.relations || 0}`);
-    await window.Pivot.legacy.openKnowledgeGraph(docId);
+    if (isGraphViewCurrent(view)) await window.Pivot.legacy.openKnowledgeGraph(docId);
 };
 
 window.Pivot.legacy.debugKnowledgeGraphQuery = async () => {
+    const current = beginGraphRequest('query');
+    if (!current()) return;
     const query = document.getElementById('rag-graph-query')?.value?.trim() || '';
     if (!query) {
         renderGraphQueryResult({ query: '' });
@@ -723,6 +836,7 @@ window.Pivot.legacy.debugKnowledgeGraphQuery = async () => {
     if (docId) params.set('docId', docId);
     const res = await apiFetch(`${API_BASE}/rag/graph/query?${params}`, { headers: authHeaders() });
     const data = await res.json().catch(() => ({}));
+    if (!current()) return;
     if (!res.ok || data.error) throw new Error(data.error || '图谱查询失败');
     ragGraphState.queryDebug = data;
     renderGraphQueryResult(data);

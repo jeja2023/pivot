@@ -3,8 +3,54 @@
 
 (function() {
     let summaryLoadSequence = 0;
+    let progressRequest = null;
+    let progressTimer = null;
+    let activeRun = false;
+    const accountId = () => window.Pivot.legacy.currentUser?.id;
+
+    function showReindexProgress(run) {
+        const label = document.getElementById('rag-system-reindex-progress');
+        if (!label) return;
+        activeRun = ['queued', 'running'].includes(run?.status);
+        const status = { queued: '等待调度', running: '正在调度', completed: '调度完成', cancelled: '已取消' };
+        label.hidden = !run;
+        const scanned = activeRun ? `${run?.scanned} / ${Math.max(run?.scanned, run?.total)}` : run?.scanned;
+        label.textContent = run ? `全库重建${status[run.status]} · 已检查 ${scanned} 份 · 已入队 ${run.scheduled} 份 · 已有任务 ${run.alreadyProcessing} 份` : '';
+        const button = document.getElementById('rag-system-reindex-btn');
+        if (button) button.disabled = activeRun || ragActionLocks.has('system-reindex');
+    }
+
+    function closeReindexProgress() {
+        clearTimeout(progressTimer);
+        progressRequest?.abort();
+        showReindexProgress(null);
+    }
+
+    async function loadReindexProgress({ knownRun = null } = {}) {
+        if (!isSuperAdminUser() || document.body.dataset.activeWorkspace !== 'knowledge') return;
+        clearTimeout(progressTimer);
+        progressRequest?.abort();
+        const controller = new AbortController();
+        progressRequest = controller;
+        const account = accountId();
+        const isCurrent = () => !controller.signal.aborted && accountId() === account && document.body.dataset.activeWorkspace === 'knowledge';
+        try {
+            if (knownRun) showReindexProgress(knownRun);
+            else {
+                const res = await apiFetch(`${API_BASE}/rag/admin/docs/reindex-all`, { headers: authHeaders(), signal: controller.signal, cache: 'no-store' });
+                const data = await res.json();
+                if (!res.ok) throw new Error('读取全库重建进度失败，请刷新后重试。');
+                if (isCurrent()) showReindexProgress(data.run);
+            }
+        } catch (error) {
+            if (isCurrent() && !activeRun) showToast(error.message || '读取全库重建进度失败。', 'error');
+        } finally {
+            if (isCurrent() && activeRun) progressTimer = setTimeout(() => { void loadReindexProgress(); }, 2500);
+        }
+    }
 
     async function loadKnowledgeRetrievalModelSummary() {
+        void loadReindexProgress();
         const requestId = ++summaryLoadSequence;
         const label = document.querySelector('#knowledge-retrieval-model-summary span');
         if (label) label.textContent = '检索模型服务：正在加载…';
@@ -54,26 +100,29 @@
 
     async function reindexAllKnowledgeDocs() {
         const user = window.Pivot.legacy.currentUser || {};
-        if (String(user.permissionTier || user.role || '').toLowerCase() !== 'admin') return showToast('仅 admin 权限层级可重建全部知识库向量', 'error');
-        const confirmed = await ragConfirm('重建全部知识库向量', '将把全部有原文件的知识库文档重新加入后台索引队列。原文、权限与关键词检索不受影响；确认继续？');
-        if (!confirmed) return;
+        if (!isSuperAdminUser()) return showToast('仅系统管理员可重建全部知识库向量', 'error');
         const lockKey = 'system-reindex';
-        if (ragActionLocks.has(lockKey)) return;
+        if (activeRun || ragActionLocks.has(lockKey)) return;
         ragActionLocks.add(lockKey);
+        const button = document.getElementById('rag-system-reindex-btn');
+        if (button) button.disabled = true;
         try {
+            const confirmed = await ragConfirm('重建全部知识库向量', '将分批调度有原文件的知识库文档。可以离开页面，原索引在新索引就绪前继续服务。确认继续？');
+            if (!confirmed || accountId() !== user.id || document.body.dataset.activeWorkspace !== 'knowledge') return;
             const res = await apiFetch(`${API_BASE}/rag/admin/docs/reindex-all`, {
                 method: 'POST',
-                headers: { ...authHeaders(), 'Content-Type': 'application/json' },
-                body: JSON.stringify({ limit: 2000 })
+                headers: authHeaders()
             });
             const data = await res.json().catch(() => ({}));
             if (!res.ok || data.error) throw new Error(data.error || '全库重建失败');
-            showToast(`已将 ${data.scheduled || 0}/${data.scanned || 0} 个知识库文档加入重建队列${data.truncated ? '；范围超过 2,000 个，请等待本轮完成后再次执行' : ''}`);
-            window.Pivot.legacy.loadKnowledgeDocs?.();
+            if (accountId() !== user.id || document.body.dataset.activeWorkspace !== 'knowledge') return;
+            showToast(data.deduplicated ? '已有全库重建任务，正在显示进度。' : '全库重建任务已提交。');
+            void loadReindexProgress({ knownRun: data.run });
         } catch (error) {
             showToast(error.message || '全库重建失败', 'error');
         } finally {
             ragActionLocks.delete(lockKey);
+            if (button) button.disabled = activeRun;
         }
     }
 
@@ -88,6 +137,7 @@
         loadKnowledgeRetrievalModelSummary,
         renderKnowledgeRetrievalModelSummary,
         openRetrievalModelServices,
+        closeReindexProgress,
         reindexAllKnowledgeDocs
     });
 })();

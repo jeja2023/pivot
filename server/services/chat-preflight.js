@@ -27,13 +27,14 @@ function buildChatRequestState(req) {
     const requestedMode = String(body.chatMode || body.mode || '').trim().toLowerCase();
     const autoRouteEnabled = body.autoRouteEnabled !== false;
     const ragPreference = normalizeCapabilityPreference(body.ragPreference);
+    const routeOverrides = normalizeRouteOverrides(body.routeOverrides);
     const mcpToolAllowlist = Array.isArray(body.mcpToolAllowlist)
         ? [...new Set(body.mcpToolAllowlist
             .map(value => String(value || '').trim())
             .filter(value => value && value.length <= 240))]
             .slice(0, 300)
         : null;
-    const requestScope = resolveChatRequestScope(modelContent, { ...body, ragPreference, routeOverrides: normalizeRouteOverrides(body.routeOverrides) });
+    const requestScope = resolveChatRequestScope(modelContent, { ...body, ragPreference, routeOverrides });
     return {
         timing: { startedAt: Date.now(), firstContentMs: null },
         content,
@@ -50,7 +51,8 @@ function buildChatRequestState(req) {
         voiceSessionId: String(body.voiceSessionId || body.voice_session_id || '').trim().slice(0, 128),
         voiceHistory: body.ephemeralVoice === true ? require('./chat-voice-context').normalizeVoiceHistory(body.voiceHistory) : [],
         autoRouteEnabled,
-        routeOverrides: normalizeRouteOverrides(body.routeOverrides),
+        routeOverrides,
+        rawKnowledgeOverrides: body.routeOverrides,
         requestScope,
         ragPreference,
         mcpEnabled: Boolean(body.mcpEnabled) && Boolean(body.mcpConfirmed),

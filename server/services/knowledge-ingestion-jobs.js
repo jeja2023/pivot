@@ -66,7 +66,21 @@ function retryDelayMs(attempts) {
 }
 
 function retryTimestamp(now, attempts) {
-    return getBeijingTimestamp(new Date(new Date(now).getTime() + retryDelayMs(attempts)));
+    // 兼容无时区后缀的北京时间字符串（如 '2026-12-10 19:44:13'），避免 TZ=UTC 环境产生 +8 小时偏移。
+    let baseMs = Date.now();
+    if (typeof now === 'number' && Number.isFinite(now)) {
+        baseMs = now;
+    } else if (now instanceof Date && !Number.isNaN(now.getTime())) {
+        baseMs = now.getTime();
+    } else if (typeof now === 'string' && now.trim()) {
+        const text = now.trim();
+        const normalized = /^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}(?:\.\d+)?$/i.test(text)
+            ? `${text.replace(' ', 'T')}+08:00`
+            : text;
+        const parsed = new Date(normalized).getTime();
+        if (Number.isFinite(parsed)) baseMs = parsed;
+    }
+    return getBeijingTimestamp(new Date(baseMs + retryDelayMs(attempts)));
 }
 
 function createKnowledgeIngestionQueue(deps = {}) {
@@ -99,7 +113,8 @@ function createKnowledgeIngestionQueue(deps = {}) {
         jobType = 'index',
         priority = 0,
         maxAttempts = 5,
-        payload = {}
+        payload = {},
+        force = false
     } = {}) {
         const normalizedDocId = normalizePositiveInt(docId);
         const normalizedUserId = normalizePositiveInt(userId);
@@ -107,8 +122,24 @@ function createKnowledgeIngestionQueue(deps = {}) {
             return { started: false, reason: 'invalid_job_target', job: null };
         }
         const safeType = String(jobType || 'index').trim().slice(0, 40) || 'index';
+        const safePriority = normalizePriority(priority);
+        const serializedPayload = JSON.stringify(payload && typeof payload === 'object' ? payload : {});
         const active = await findActiveJob(normalizedDocId, safeType);
-        if (active) return { started: false, reason: 'already_processing', job: active };
+        if (active) {
+            if (force === true && active.status === 'retry_wait') {
+                const timestamp = now();
+                const resetRow = await queryOneFn(`
+                    UPDATE knowledge_ingestion_jobs
+                    SET status = 'queued', stage = 'queued', next_retry_at = NULL,
+                        attempts = 0, priority = ?, payload_json = ?,
+                        error_code = '', error_message = '', updated_at = ?
+                    WHERE id = ? AND status = 'retry_wait'
+                    RETURNING *
+                `, [safePriority, serializedPayload, timestamp, active.id]);
+                if (resetRow) return { started: true, reason: 'requeued', job: normalizeJob(resetRow) };
+            }
+            return { started: false, reason: 'already_processing', job: active };
+        }
 
         const timestamp = now();
         const key = `${safeType}:${normalizedDocId}:${randomUuid()}`;
@@ -127,10 +158,10 @@ function createKnowledgeIngestionQueue(deps = {}) {
             normalizePositiveInt(documentId),
             normalizePositiveInt(versionId),
             safeType,
-            normalizePriority(priority),
+            safePriority,
             normalizePositiveInt(maxAttempts, 5, 20),
             key,
-            JSON.stringify(payload && typeof payload === 'object' ? payload : {}),
+            serializedPayload,
             timestamp,
             timestamp
         ]);

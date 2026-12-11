@@ -108,3 +108,38 @@ test('知识范围及控制消息在PostgreSQL持久化，乱序消费与恢复�
         await execute('DELETE FROM knowledge_collections WHERE id IN (?,?)', [collectionA.id, collectionB.id]);
     }
 });
+
+test('聊天入口拒绝原始非法范围，勾选文档覆盖旧筛选并拒绝不可用的文档', async () => {
+    const { buildChatRequestState } = require('../server/services/chat-preflight');
+    const { resolveChatKnowledgeSelection } = require('../server/services/chat-knowledge-selection');
+    const request = (routeOverrides, ragScope = {}) => buildChatRequestState({ user,
+        body: { content: '查询采购要求', routeOverrides, ragScope } });
+    const failure = { code: 'KNOWLEDGE_SCOPE_DENIED', status: 403 };
+    for (const overrides of [{ docIds: ['bad'] }, { docIds: [15, -2] }, { docIds: ['15abc'] }, { collections: [0] }, { docIds: {} }, { docIds: [true] }]) {
+        await assert.rejects(resolveChatKnowledgeSelection(request(overrides), user, 1), failure);
+    }
+    const allowed = await resolveChatKnowledgeSelection(
+        request({ docIds: ['15', 15], forceRag: true }, { collectionId: 42, tagName: '旧标签' }),
+        user,
+        1,
+        { getKnowledgeDocumentForUser: async id => (id === 15 ? { id } : null) }
+    );
+    assert.deepEqual(allowed.scope.docIds, [15]);
+    assert.deepEqual(allowed.scope.collectionIds, []);
+    assert.deepEqual(allowed.scope.tagNames, []);
+    await assert.rejects(
+        resolveChatKnowledgeSelection(
+            { sessionId: 's1', routeOverrides: { docIds: [999] } },
+            user,
+            1,
+            { getKnowledgeDocumentForUser: async () => null }
+        ),
+        failure
+    );
+    await assert.rejects(resolveChatKnowledgeSelection(request({ docIds: [15] }), user, 1,
+        { getKnowledgeDocumentForUser: async () => ({ id: 15, is_enabled: 0 }) }), failure);
+    const run = { metadata: { chatBridge: { ragScope: allowed.scope } } };
+    const scope = await resolveKnowledgeToolScope(user, {}, { run }, { getKnowledgeDocumentForUser: async id => ({ id }) });
+    assert.deepEqual(scope.docIds, [15]);
+    await assert.rejects(resolveKnowledgeToolScope(user, {}, { run }, { getKnowledgeDocumentForUser: async () => null }), failure);
+});

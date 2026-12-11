@@ -1,6 +1,7 @@
 'use strict';
 
 const { query, execute } = require('../db/client');
+const { isSuperAdmin } = require('../permissions');
 const { getBeijingTimestamp } = require('../time');
 const { contentHash, normalizeId, normalizeText, parseJson } = require('./knowledge-wiki-compiler');
 const { getAccessibleProductDocuments } = require('./knowledge-wiki-access');
@@ -63,13 +64,15 @@ function selectWikiManifestSources(rows = [], { maxSourceBlocks = 12, maxInputTo
         const row = queue.shift();
         if (!row) continue;
         const maxChars = Math.max(800, Math.floor(remainingTokens * 1.6));
-        const content = String(row.content || '').slice(0, Math.min(8000, maxChars));
+        const fullContent = String(row.content || '');
+        const content = fullContent.slice(0, Math.min(8000, maxChars));
         const tokenEstimate = estimateWikiTokens(content);
         if (!content || tokenEstimate > remainingTokens) continue;
         selected.push({
             documentId: Number(row.document_id), documentTitle: row.document_title,
             versionId: Number(row.version_id), versionNo: Number(row.version_no || 0), blockId: Number(row.block_id),
             chunkId: normalizeId(row.legacy_chunk_id), headingPath: row.heading_path || '', content,
+            fullContentHash: contentHash(fullContent),
             locator: parseJson(row.source_locator_json, {}), tokenEstimate,
             selectedReason: changedBlockKeys.has(`${row.document_id}:${row.version_id}:${row.block_id}`) ? 'changed_block'
                 : (selected.filter(item => item.documentId === Number(row.document_id)).length === 0
@@ -90,10 +93,12 @@ async function buildWikiCompileManifestForSpace({
     const scopedDocumentIds = [...new Set((Array.isArray(sourceDocumentIds) ? sourceDocumentIds : [sourceDocumentIds])
         .map(normalizeId).filter(Boolean))].slice(0, 100);
     const rows = await (deps.query || query)(`
-        SELECT document.id AS document_id, document.title AS document_title, version.id AS version_id,
+        SELECT document.id AS document_id, document.legacy_doc_id, document.title AS document_title, version.id AS version_id,
                version.version_no, block.id AS block_id, block.heading_path, block.content,
                block.source_locator_json, citation.legacy_chunk_id
         FROM knowledge_documents document
+        JOIN knowledge_docs legacy ON legacy.id = document.legacy_doc_id AND legacy.deleted_at IS NULL
+            AND legacy.status IN ('ready', 'lexical_ready') AND COALESCE(legacy.is_enabled, 1) = 1
         JOIN knowledge_document_versions version ON version.id = document.current_version_id
         JOIN knowledge_blocks block ON block.version_id = version.id
         LEFT JOIN knowledge_citations citation ON citation.document_id = document.id
@@ -106,19 +111,54 @@ async function buildWikiCompileManifestForSpace({
     const readableDocuments = await getAccessibleProductDocuments([...new Set(rows.map(row => normalizeId(row.document_id)).filter(Boolean))], user, deps);
     const readableRows = rows.filter(row => readableDocuments.has(normalizeId(row.document_id)));
     const readableIds = [...new Set(readableRows.map(row => normalizeId(row.document_id)).filter(Boolean))];
+    const legacyDocToDocumentIds = new Map();
+    for (const row of readableRows) {
+        const legacyDocId = normalizeId(row.legacy_doc_id);
+        const docId = normalizeId(row.document_id);
+        if (!legacyDocId || !docId) continue;
+        if (!legacyDocToDocumentIds.has(legacyDocId)) legacyDocToDocumentIds.set(legacyDocId, new Set());
+        legacyDocToDocumentIds.get(legacyDocId).add(docId);
+    }
+    const legacyDocIds = [...legacyDocToDocumentIds.keys()];
+    const ownerClause = isSuperAdmin(user) ? '' : 'AND kd.user_id = ?';
+    const ownerParams = isSuperAdmin(user) ? [] : [Number(user.id)];
     const [tagRows, entityRows, historyRows] = readableIds.length ? await Promise.all([
-        (deps.query || query)(`SELECT doc_id, ARRAY_AGG(DISTINCT tag ORDER BY tag) AS tags FROM knowledge_doc_tags WHERE doc_id IN (${readableIds.map(() => '?').join(',')}) GROUP BY doc_id`, readableIds),
-        (deps.query || query)(`
+        legacyDocIds.length ? (deps.query || query)(`
+            SELECT tag_row.doc_id, ARRAY_AGG(DISTINCT tag_row.tag ORDER BY tag_row.tag) AS tags
+            FROM knowledge_doc_tags tag_row
+            JOIN knowledge_docs kd ON kd.id = tag_row.doc_id AND kd.deleted_at IS NULL
+            WHERE tag_row.doc_id IN (${legacyDocIds.map(() => '?').join(',')})
+              ${ownerClause}
+              ${isSuperAdmin(user) ? '' : 'AND tag_row.user_id = kd.user_id'}
+            GROUP BY tag_row.doc_id
+        `, [...legacyDocIds, ...ownerParams]) : [],
+        legacyDocIds.length ? (deps.query || query)(`
             SELECT mention.doc_id, ARRAY_AGG(DISTINCT entity.name ORDER BY entity.name) AS entities
             FROM knowledge_entity_mentions mention
-            JOIN knowledge_entities entity ON entity.id = mention.entity_id AND entity.deleted_at IS NULL
-            WHERE mention.doc_id IN (${readableIds.map(() => '?').join(',')}) AND COALESCE(mention.source_state, 'active') = 'active'
+            JOIN knowledge_docs kd ON kd.id = mention.doc_id AND kd.deleted_at IS NULL
+            JOIN knowledge_entities entity ON entity.id = mention.entity_id AND entity.deleted_at IS NULL AND entity.user_id = kd.user_id
+            WHERE mention.doc_id IN (${legacyDocIds.map(() => '?').join(',')})
+              AND COALESCE(mention.source_state, 'active') = 'active'
+              ${ownerClause}
+              ${isSuperAdmin(user) ? '' : 'AND mention.user_id = kd.user_id'}
             GROUP BY mention.doc_id
-        `, readableIds),
+        `, [...legacyDocIds, ...ownerParams]) : [],
         (deps.query || query)(`SELECT title, summary FROM knowledge_wiki_pages WHERE space_id = ? AND deleted_at IS NULL ORDER BY updated_at DESC, id DESC LIMIT 100`, [space.id])
     ]) : [[], [], []];
-    const tagsByDocument = new Map(tagRows.map(row => [Number(row.doc_id), Array.isArray(row.tags) ? row.tags : parseJson(row.tags, [])]));
-    const entitiesByDocument = new Map(entityRows.map(row => [Number(row.doc_id), Array.isArray(row.entities) ? row.entities : parseJson(row.entities, [])]));
+    const tagsByDocument = new Map();
+    for (const row of tagRows) {
+        const parsedTags = Array.isArray(row.tags) ? row.tags : parseJson(row.tags, []);
+        for (const docId of legacyDocToDocumentIds.get(Number(row.doc_id)) || []) {
+            tagsByDocument.set(docId, [...new Set([...(tagsByDocument.get(docId) || []), ...parsedTags])]);
+        }
+    }
+    const entitiesByDocument = new Map();
+    for (const row of entityRows) {
+        const parsedEntities = Array.isArray(row.entities) ? row.entities : parseJson(row.entities, []);
+        for (const docId of legacyDocToDocumentIds.get(Number(row.doc_id)) || []) {
+            entitiesByDocument.set(docId, [...new Set([...(entitiesByDocument.get(docId) || []), ...parsedEntities])]);
+        }
+    }
     const historicalTopics = historyRows.flatMap(row => [row.title, row.summary]).map(value => normalizeText(value, 160)).filter(Boolean).slice(0, 30);
     const topicTermsByDocument = new Map(readableIds.map(id => [id, [
         ...(tagsByDocument.get(id) || []), ...(entitiesByDocument.get(id) || []), ...historicalTopics
@@ -143,7 +183,7 @@ async function buildWikiCompileManifestForSpace({
         spaceId: Number(space.id), collectionId: Number(space.collection_id), promptVersion: space.prompt_version,
         sourceDocumentIds: scopedDocumentIds, tokenBudget: selection.tokenBudget, usedTokens: selection.usedTokens,
         changedBlockCount: changedBlockKeys.size, removedBlockCount: [...knownBlocks.keys()].filter(key => !currentBlockKeys.has(key)).length,
-        sources: sources.map(source => ({ documentId: source.documentId, versionId: source.versionId, blockId: source.blockId, chunkId: source.chunkId, contentHash: contentHash(source.content), tokenEstimate: source.tokenEstimate, selectedReason: source.selectedReason }))
+        sources: sources.map(source => ({ documentId: source.documentId, versionId: source.versionId, blockId: source.blockId, chunkId: source.chunkId, contentHash: source.fullContentHash || contentHash(source.content), tokenEstimate: source.tokenEstimate, selectedReason: source.selectedReason }))
     };
     return { space, sources, topicPlan: buildWikiTopicPlan(sources, Math.min(safeLimit, maxPages), { tagsByDocument, entitiesByDocument, historicalTopics }), hash: contentHash(JSON.stringify(manifest)), manifest };
 }
@@ -162,41 +202,49 @@ async function persistWikiCompileInputs({ runId, sources = [] } = {}, deps = {})
         ON CONFLICT (run_id, source_ordinal) DO NOTHING
     `, sources.flatMap((source, index) => [
         safeRunId, index + 1, source.documentId, source.versionId, source.blockId, source.chunkId || null,
-        source.documentTitle || '', source.headingPath || '', source.content || '', contentHash(source.content),
+        source.documentTitle || '', source.headingPath || '', source.content || '', source.fullContentHash || contentHash(source.content),
         JSON.stringify(source.locator || {}), source.selectedReason || '', Number(source.tokenEstimate || estimateWikiTokens(source.content)), now
     ]));
     return sources.length;
 }
 
-async function loadWikiCompileManifestSnapshot({ runId, user } = {}, deps = {}) {
+async function loadWikiCompileManifestSnapshot({ runId, user, collectionId = null } = {}, deps = {}) {
     const safeRunId = String(runId || '').trim();
     if (!safeRunId || !user?.id) return null;
     const rows = await (deps.query || query)(`
-        SELECT input.*, document.current_version_id, document.lifecycle_status, document.verified_status,
-               document.deleted_at AS document_deleted_at, block.version_id AS current_block_version_id
+        SELECT input.*, document.owner_user_id, document.current_version_id, document.lifecycle_status, document.verified_status,
+               document.deleted_at AS document_deleted_at, document.collection_id, legacy.status AS legacy_status,
+               legacy.is_enabled, legacy.deleted_at AS legacy_deleted_at, block.version_id AS current_block_version_id
         FROM knowledge_wiki_compile_inputs input
         JOIN knowledge_documents document ON document.id = input.document_id
+        LEFT JOIN knowledge_docs legacy ON legacy.id = document.legacy_doc_id
         LEFT JOIN knowledge_blocks block ON block.id = input.block_id
         WHERE input.run_id = ? ORDER BY input.source_ordinal ASC
     `, [safeRunId]);
     if (!rows.length) return { sources: [], superseded: true, reason: 'missing_snapshot' };
     const invalid = [];
     const snapshotDocumentIds = [...new Set(rows.map(row => Number(row.document_id)))];
-    const getDocument = deps.getProductDocumentForUser || require('./knowledge-content').getProductDocumentForUser;
-    const readableDocuments = new Map((await Promise.all(snapshotDocumentIds.map(async id => [id, await getDocument(id, user)])))
-        .filter(([, document]) => Boolean(document)));
+    const readableDocuments = typeof deps.getProductDocumentForUser === 'function'
+        ? new Map((await Promise.all(snapshotDocumentIds.map(async id => [id, await deps.getProductDocumentForUser(id, user)])))
+            .filter(([, document]) => Boolean(document)))
+        : null;
     for (const row of rows) {
         const isCurrent = Number(row.current_version_id) === Number(row.version_id)
             && Number(row.current_block_version_id) === Number(row.version_id)
+            && (!collectionId || Number(row.collection_id) === Number(collectionId))
+            && !row.legacy_deleted_at && ['ready', 'lexical_ready'].includes(row.legacy_status) && Number(row.is_enabled ?? 1) === 1
             && !row.document_deleted_at && row.lifecycle_status === 'published' && row.verified_status !== 'expired';
         if (!isCurrent) { invalid.push(row); continue; }
-        if (!readableDocuments.has(Number(row.document_id))) invalid.push(row);
+        if (readableDocuments ? !readableDocuments.has(Number(row.document_id))
+            : !isSuperAdmin(user) && Number(row.owner_user_id) !== Number(user.id)) invalid.push(row);
     }
     if (invalid.length) return { sources: [], superseded: true, reason: 'source_changed', invalidSourceCount: invalid.length };
     const sources = rows.map(row => ({
         sourceId: `S${Number(row.source_ordinal)}`, documentId: Number(row.document_id), versionId: Number(row.version_id),
         blockId: Number(row.block_id), chunkId: normalizeId(row.legacy_chunk_id), documentTitle: row.document_title,
-        headingPath: row.heading_path || '', content: row.content || '', locator: parseJson(row.source_locator_json, {}),
+        headingPath: row.heading_path || '', content: row.content || '',
+        fullContentHash: row.content_hash || contentHash(row.content || ''),
+        locator: parseJson(row.source_locator_json, {}),
         tokenEstimate: Number(row.token_estimate || estimateWikiTokens(row.content)), selectedReason: row.selected_reason || ''
     }));
     return { sources, superseded: false, topicPlan: buildWikiTopicPlan(sources) };

@@ -136,7 +136,7 @@ async function handleAutomaticTaskControl(options = {}, deps = {}) {
     try {
         if (decision.action === 'continue_run') {
             const result = await (deps.continueConversationTask || continueConversationTask)({ decision, user, sessionId, userMessageId, instruction: visibleContent, sourceContent: modelContent,
-                routeOverrides: options.routeOverrides, mcpToolAllowlist: options.mcpToolAllowlist });
+                routeOverrides: options.routeOverrides, rawKnowledgeOverrides: options.rawKnowledgeOverrides, mcpToolAllowlist: options.mcpToolAllowlist });
             if (result.continued) {
                 await ledger.updateTurn(turn, { run_id: result.run.id, conversation_task_id: result.conversationTaskId });
                 content = result.pendingApproval ? '已补充本次要求；当前任务仍在等待原有审批决定。' : '已将本次要求交给当前任务继续处理。';

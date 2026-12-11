@@ -4,7 +4,7 @@
 // 只引用模板 ID；这样来源配置、审计与连接权限策略能形成可追溯边界。
 const { query, queryOne } = require('../db/client');
 const { getBeijingTimestamp } = require('../time');
-const { isAdmin } = require('../permissions');
+const { isAdmin, isSuperAdmin } = require('../permissions');
 const { assertReadonlySql } = require('./database-mcp/sql-governance');
 
 
@@ -60,18 +60,28 @@ async function listKnowledgeDatabaseQueryTemplates(user, { connectionId = '', li
     if (!user?.id) return [];
     const safeLimit = Math.max(1, Math.min(Number.parseInt(limit, 10) || 100, 500));
     const connection = String(connectionId || '').trim().slice(0, 128);
+    const superAdmin = isSuperAdmin(user);
     const rows = await query(`
         SELECT * FROM knowledge_database_query_templates
-        WHERE ${isAdmin(user) ? '1 = 1' : 'user_id = ?'}
+        WHERE ${superAdmin ? '1 = 1' : 'user_id = ?'}
           ${connection ? 'AND connection_id = ?' : ''}
         ORDER BY updated_at DESC, id DESC LIMIT ?
-    `, [...(isAdmin(user) ? [] : [user.id]), ...(connection ? [connection] : []), safeLimit]);
+    `, [...(superAdmin ? [] : [user.id]), ...(connection ? [connection] : []), safeLimit]);
     return rows.map(parseTemplate);
 }
 
 async function createKnowledgeDatabaseQueryTemplate(user, body = {}) {
     if (!isAdmin(user)) return null;
     const input = normalizeTemplateInput(body);
+    const server = await queryOne(
+        "SELECT id, user_id FROM mcp_servers WHERE id = ? AND status != 'deleted'",
+        [input.connectionId]
+    );
+    if (!server || (!isSuperAdmin(user) && Number(server.user_id) !== Number(user.id))) {
+        const error = new Error('数据库连接不存在或无权绑定查询模板。');
+        error.status = 403;
+        throw error;
+    }
     const timestamp = getBeijingTimestamp();
     const row = await queryOne(`
         INSERT INTO knowledge_database_query_templates (
@@ -83,7 +93,7 @@ async function createKnowledgeDatabaseQueryTemplate(user, body = {}) {
 }
 
 async function approveKnowledgeDatabaseQueryTemplate(user, templateId, { approved = true } = {}) {
-    if (!isAdmin(user)) return null;
+    if (!isSuperAdmin(user)) return null;
     const id = normalizeId(templateId);
     if (!id) return null;
     const timestamp = getBeijingTimestamp();

@@ -17,12 +17,15 @@ test('知识 Wiki 路由、问答融合和工作台入口保持来源优先契�
     assert.match(route, /原始依据优先/);
     assert.match(service, /sourceRefs 只能引用输入来源/);
     assert.match(service, /sourceId.*S1/);
-    assert.match(service, /待确认冲突/);
+    const candidates = fs.readFileSync(path.join(root, 'server/services/knowledge-wiki-candidates.js'), 'utf8');
+    assert.match(candidates, /待确认冲突/);
     assert.match(service, /createKnowledgeWikiCompileWorker/);
     assert.match(service, /cancelWikiCompileRun/);
     assert.match(service, /wiki_compile_no_published_sources/);
     assert.match(service, /SELECT id, username, role, unit FROM users/);
-    assert.match(service, /document\.current_version_id <> source\.version_id/);
+    const access = fs.readFileSync(path.join(root, 'server/services/knowledge-wiki-access.js'), 'utf8');
+    assert.match(access, /derived_doc\.current_version_id = source\.version_id/);
+    assert.match(access, /COALESCE\(wiki_doc\.is_enabled, 1\) = 1/);
     assert.match(shell, /id="knowledge-wiki-open"/);
     assert.doesNotMatch(scripts, /knowledge-wiki\.js/);
     assert.match(workspaces, /knowledge:\s*\[[\s\S]*?'\/chat\/knowledge-wiki\.js'/);
@@ -51,4 +54,15 @@ test('知识 Wiki 路由、问答融合和工作台入口保持来源优先契�
     assert.match(sourceService, /wiki_markdown/);
     assert.match(wikiMarkdown, /parseMarkdownFrontmatter/);
     assert.match(wikiMarkdown, /不写回源目录/);
+
+    const knowledgeCss = fs.readFileSync(path.join(root, 'client/chat/styles/workspaces/knowledge.css'), 'utf8');
+    assert.match(knowledgeCss, /^(?:\s*\/\*[\s\S]*?\*\/)?\s*@import\s+url\(/);
+    assert.doesNotMatch(knowledgeCss, /\.knowledge-product-open\s*\{/);
+    const sourceDefaults = fs.readFileSync(path.join(root, 'client/chat/knowledge-product-evaluation.js'), 'utf8');
+    assert.match(sourceDefaults, /internal_api:[\s\S]*?url:\s*'http:\/\/internal-service\/api\/docs'/);
+    const mainJs = fs.readFileSync(path.join(root, 'client/chat/app/main.js'), 'utf8');
+    assert.match(mainJs, /'rag-system-reindex-btn'/);
+    const ragDocsJs = fs.readFileSync(path.join(root, 'client/chat/rag-documents.js'), 'utf8');
+    assert.match(ragDocsJs, /if \(checkedDocIds\.length > 0\) return \{ docIds: checkedDocIds \}/);
+    assert.match(autoRoute, /if \(pendingRagOverride\.docIds\?\.length\) overrides\.docIds/);
 });

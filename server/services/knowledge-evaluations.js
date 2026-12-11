@@ -4,13 +4,16 @@
 // 面板的主观反馈判断 RAG 是否变好。当前先覆盖可验证的检索/引用指标；答案
 // 事实点字段也会随结果保留，供后续本地 judge 模型或人工复核扩展。
 const { query, queryOne, execute, transaction } = require('../db/client');
+const { randomUUID } = require('node:crypto');
 const { getBeijingTimestamp } = require('../time');
 const { debugRetrieveContext } = require('./rag-index');
-const { retrieveKnowledgeEvidence } = require('./knowledge-answer-service');
+const { retrieveKnowledgeEvidence, materializeKnowledgeAnswerEvidence, isKnowledgeAnswerEvidenceCurrent } = require('./knowledge-answer-service');
 const { verifyKnowledgeAnswerSemantics } = require('./knowledge-grounding');
 const { getAccessibleModelAsync } = require('./models');
 const { callModelTextWithBudget } = require('./model-text-call');
-const { retrieveWikiContext } = require('./knowledge-wiki');
+const { retrieveWikiContext, isWikiContextCurrent } = require('./knowledge-wiki');
+const { listCurrentCitationKeys, getCollectionForUser } = require('../repositories/knowledge');
+const EVAL_METRIC_VERSION = 2;
 
 function normalizeId(value) {
     const id = Number.parseInt(value, 10);
@@ -48,6 +51,7 @@ function parseRowCase(row) {
         expectedChunkIds: normalizeIdArray(row.expected_chunk_ids),
         expectedAnswerPoints: normalizeTextArray(row.expected_answer_points),
         expectedCitationKeys: normalizeTextArray(row.expected_citation_keys),
+        expectedNoAnswer: row.expected_no_answer ?? null,
         difficulty: row.difficulty || 'normal',
         status: row.status || 'active',
         createdAt: row.created_at,
@@ -63,7 +67,7 @@ function dcg(relevances = []) {
     return relevances.reduce((score, relevant, index) => score + (relevant ? 1 / Math.log2(index + 2) : 0), 0);
 }
 
-function computeRetrievalMetrics({ expectedDocumentIds = [], expectedChunkIds = [], retrievedDocumentIds = [], retrievedChunkIds = [] } = {}) {
+function computeRetrievalMetrics({ expectedDocumentIds = [], expectedChunkIds = [], retrievedDocumentIds = [], retrievedChunkIds = [], expectedNoAnswer = null } = {}) {
     const expectedDocs = new Set(uniqueNumbers(expectedDocumentIds));
     const expectedChunks = new Set(uniqueNumbers(expectedChunkIds));
     const retrievedChunks = (Array.isArray(retrievedChunkIds) ? retrievedChunkIds : []).map(normalizeId);
@@ -109,7 +113,7 @@ function computeRetrievalMetrics({ expectedDocumentIds = [], expectedChunkIds = 
         firstRelevantRank: firstRank,
         relevantRetrieved: ranks.length,
         expectedCount: idealRelevantCount,
-        abstentionCorrect: hasExpected ? null : retrievedChunks.length === 0
+        retrievalAbstentionCorrect: expectedNoAnswer === true ? retrievedChunks.length === 0 : null
     };
 }
 
@@ -158,9 +162,16 @@ function aggregateMetrics(results = []) {
         const values = numbers(key);
         return values.length ? Number((values.reduce((sum, value) => sum + value, 0) / values.length).toFixed(4)) : null;
     };
-    const abstention = completed.map(result => result.metrics.abstentionCorrect).filter(value => typeof value === 'boolean');
-    const grounding = completed.map(result => result.metrics.groundingAccepted).filter(value => typeof value === 'boolean');
+    const rate = key => {
+        const values = completed.map(result => result.metrics[key]).filter(value => typeof value === 'boolean');
+        return { count: values.length, rate: values.length ? Number((values.filter(Boolean).length / values.length).toFixed(4)) : null };
+    };
+    const abstention = rate('answerAbstentionCorrect');
+    const retrievalAbstention = rate('retrievalAbstentionCorrect');
+    const grounding = rate('groundingAccepted');
+    const factSupport = rate('factsSupported');
     return {
+        metricVersion: EVAL_METRIC_VERSION,
         cases: results.length,
         completed: completed.length,
         failed: results.filter(result => result?.error).length,
@@ -176,8 +187,12 @@ function aggregateMetrics(results = []) {
         citationRecall: average('citationRecall'),
         citationF1: average('citationF1'),
         answerPointCoverage: average('answerPointCoverage'),
-        abstentionAccuracy: abstention.length ? Number((abstention.filter(Boolean).length / abstention.length).toFixed(4)) : null,
-        groundingAcceptanceRate: grounding.length ? Number((grounding.filter(Boolean).length / grounding.length).toFixed(4)) : null
+        abstentionAccuracy: abstention.rate,
+        retrievalAbstentionAccuracy: retrievalAbstention.rate,
+        groundingAcceptanceRate: grounding.rate,
+        factSupportRate: factSupport.rate,
+        sampleCounts: { answerAbstention: abstention.count, retrievalAbstention: retrievalAbstention.count,
+            grounding: grounding.count, factSupport: factSupport.count }
     };
 }
 
@@ -192,25 +207,46 @@ async function listKnowledgeEvaluationCases(userId, { status = '', limit = 200 }
     return rows.map(parseRowCase);
 }
 
+function noAnswerLabel(value) {
+    if (value === null || value === undefined || typeof value === 'boolean') return value ?? null;
+    throw Object.assign(new Error('请选择有答案、无答案或未标注。'), { status: 400 });
+}
+
+function validateNoAnswerLabel(label, evidenceLists) {
+    if (label === true && evidenceLists.some(list => normalizeArray(list).length > 0)) {
+        throw Object.assign(new Error('无答案用例需清空预期文档、引用和要点后再保存。'), { status: 400 });
+    }
+    return label;
+}
+
+async function validateCaseScope(user, collectionId) {
+    if (collectionId && !await getCollectionForUser(collectionId, user)) {
+        throw Object.assign(new Error('评测专题不可用，请重新选择。'), { status: 403 });
+    }
+}
+
 async function createKnowledgeEvaluationCase(user, body = {}) {
     const name = String(body.name || '').trim().slice(0, 160);
     const question = String(body.query || '').trim().slice(0, 4000);
     if (!user?.id || !name || !question) return null;
+    const collectionId = normalizeId(body.collectionId);
+    await validateCaseScope(user, collectionId);
     const timestamp = getBeijingTimestamp();
     const row = await queryOne(`
         INSERT INTO knowledge_eval_cases (
             user_id, collection_id, name, query, expected_document_ids, expected_chunk_ids,
-            expected_answer_points, expected_citation_keys, difficulty, status, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?) RETURNING *
+            expected_answer_points, expected_citation_keys, expected_no_answer, difficulty, status, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?) RETURNING *
     `, [
         user.id,
-        normalizeId(body.collectionId),
+        collectionId,
         name,
         question,
         JSON.stringify(normalizeIdArray(body.expectedDocumentIds)),
         JSON.stringify(normalizeIdArray(body.expectedChunkIds)),
         JSON.stringify(normalizeTextArray(body.expectedAnswerPoints)),
         JSON.stringify(normalizeTextArray(body.expectedCitationKeys, 50, 180)),
+        validateNoAnswerLabel(noAnswerLabel(body.expectedNoAnswer), [body.expectedDocumentIds, body.expectedChunkIds, body.expectedCitationKeys, body.expectedAnswerPoints]),
         ['easy', 'normal', 'hard'].includes(body.difficulty) ? body.difficulty : 'normal',
         timestamp,
         timestamp
@@ -225,20 +261,26 @@ async function updateKnowledgeEvaluationCase(user, caseId, body = {}) {
     const name = body.name === undefined ? current.name : String(body.name || '').trim().slice(0, 160);
     const question = body.query === undefined ? current.query : String(body.query || '').trim().slice(0, 4000);
     if (!name || !question) return null;
+    const collectionId = body.collectionId === undefined ? current.collection_id : normalizeId(body.collectionId);
+    await validateCaseScope(user, collectionId);
     const timestamp = getBeijingTimestamp();
     const row = await queryOne(`
         UPDATE knowledge_eval_cases
         SET collection_id = ?, name = ?, query = ?, expected_document_ids = ?, expected_chunk_ids = ?,
-            expected_answer_points = ?, expected_citation_keys = ?, difficulty = ?, status = ?, updated_at = ?
+            expected_answer_points = ?, expected_citation_keys = ?, expected_no_answer = ?, difficulty = ?, status = ?, updated_at = ?
         WHERE id = ? AND user_id = ? RETURNING *
     `, [
-        body.collectionId === undefined ? current.collection_id : normalizeId(body.collectionId),
+        collectionId,
         name,
         question,
         body.expectedDocumentIds === undefined ? current.expected_document_ids : JSON.stringify(normalizeIdArray(body.expectedDocumentIds)),
         body.expectedChunkIds === undefined ? current.expected_chunk_ids : JSON.stringify(normalizeIdArray(body.expectedChunkIds)),
         body.expectedAnswerPoints === undefined ? current.expected_answer_points : JSON.stringify(normalizeTextArray(body.expectedAnswerPoints)),
         body.expectedCitationKeys === undefined ? current.expected_citation_keys : JSON.stringify(normalizeTextArray(body.expectedCitationKeys, 50, 180)),
+        validateNoAnswerLabel(body.expectedNoAnswer === undefined ? current.expected_no_answer : noAnswerLabel(body.expectedNoAnswer), [
+            body.expectedDocumentIds ?? current.expected_document_ids, body.expectedChunkIds ?? current.expected_chunk_ids,
+            body.expectedCitationKeys ?? current.expected_citation_keys, body.expectedAnswerPoints ?? current.expected_answer_points
+        ]),
         body.difficulty === undefined ? current.difficulty : (['easy', 'normal', 'hard'].includes(body.difficulty) ? body.difficulty : 'normal'),
         body.status === undefined ? current.status : (['active', 'disabled'].includes(body.status) ? body.status : 'active'),
         timestamp,
@@ -258,174 +300,178 @@ async function deleteKnowledgeEvaluationCase(user, caseId) {
     return Number(changed || 0) > 0;
 }
 
-async function resolveSelectedDocumentIds(selectedChunkIds) {
-    const ids = uniqueNumbers(selectedChunkIds).slice(0, 500);
-    if (!ids.length) return [];
-    const rows = await query(`
-        SELECT id, doc_id FROM knowledge_chunks WHERE id IN (${ids.map(() => '?').join(',')})
-    `, ids);
-    const byChunk = new Map(rows.map(row => [Number(row.id), Number(row.doc_id)]));
-    return ids.map(id => byChunk.get(id) || null);
+function parseJson(value, fallback) {
+    if (value && typeof value === 'object') return value;
+    try { return JSON.parse(value || 'null') ?? fallback; } catch (_) { return fallback; }
 }
 
-async function resolveExpectedLegacyDocumentIds(expectedProductDocumentIds) {
-    const ids = uniqueNumbers(expectedProductDocumentIds).slice(0, 500);
-    if (!ids.length) return [];
-    const rows = await query(`
-        SELECT legacy_doc_id FROM knowledge_documents
-        WHERE id IN (${ids.map(() => '?').join(',')}) AND legacy_doc_id IS NOT NULL
-    `, ids);
-    return rows.map(row => normalizeId(row.legacy_doc_id)).filter(Boolean);
+async function snapshotCases(trx, userId, caseIds) {
+    const rows = await trx.query(`SELECT * FROM knowledge_eval_cases
+        WHERE user_id = ? AND status = 'active' AND deleted_at IS NULL
+          ${caseIds.length ? `AND id IN (${caseIds.map(() => '?').join(',')})` : ''}
+        ORDER BY id LIMIT 501`, [userId, ...caseIds]);
+    if (rows.length > 500) throw Object.assign(new Error('一次评测最多支持 500 个用例，请分批运行。'), { status: 400 });
+    if (!rows.length || (caseIds.length && rows.length !== caseIds.length)) {
+        throw Object.assign(new Error('所选评测用例不存在、已停用或为空。'), { status: 400 });
+    }
+    return rows.map(parseRowCase);
 }
 
-async function executeKnowledgeEvaluationRun(runId, deps = {}) {
-    const id = normalizeId(runId);
-    if (!id) return null;
-    const executeDebug = deps.debugRetrieveContext || debugRetrieveContext;
-    const getModel = deps.getAccessibleModelAsync || getAccessibleModelAsync;
+async function runEvaluationCase(evaluationCase, { user, config, answerModel, signal, deps }) {
+    const scope = evaluationCase.collectionId ? { collectionId: evaluationCase.collectionId } : {};
+    await validateCaseScope(user, evaluationCase.collectionId);
+    const evidence = await retrieveKnowledgeEvidence({
+        user, query: evaluationCase.query, topK: config.topK, candidateLimit: config.candidateLimit,
+        scoreThreshold: config.scoreThreshold, scope, retrieve: deps.debugRetrieveContext || debugRetrieveContext
+    });
+    signal.throwIfAborted();
+    const current = await (deps.materialize || materializeKnowledgeAnswerEvidence)(evidence, user, scope);
+    const retrievedChunkIds = current.sources.map(source => source.chunkId);
+    const retrievedDocumentIds = current.sources.map(source => source.documentId);
+    const retrievedCitationKeys = current.sources.map(source => source.citationKey);
+    const wiki = config.includeWiki && config.wikiSpaceId
+        ? await retrieveWikiContext({ user, scope, queryText: evidence.plan.rewrittenQuery || evaluationCase.query,
+            spaceId: config.wikiSpaceId, limit: config.wikiLimit })
+        : { context: '', pages: [], citations: [] };
     const callModel = deps.callModelTextWithBudget || callModelTextWithBudget;
-    const verifyGrounding = deps.verifyKnowledgeAnswerSemantics || verifyKnowledgeAnswerSemantics;
+    let answer = '';
+    let grounding = null;
+    let citationKeys = retrievedCitationKeys;
+    if (answerModel) {
+        const text = current.context ? String((await callModel({
+            modelCfg: answerModel, user, messages: buildEvaluationAnswerMessages(evaluationCase.query, `${current.context}\n${wiki.context}`),
+            source: 'knowledge_evaluation', maxTokens: 1600, temperature: 0, signal
+        }))?.content || '').trim() : '知识库中未找到足够依据。';
+        if (!text) throw new Error('评测模型未生成回答。');
+        const verified = await (deps.verifyKnowledgeAnswerSemantics || verifyKnowledgeAnswerSemantics)({
+            answer: text, ragContext: current.context, modelCfg: answerModel, user, callModel, signal
+        });
+        grounding = verified.grounding;
+        answer = verified.answer || '';
+        const citedIndexes = new Set(grounding.citedSourceIndexes || []);
+        citationKeys = grounding.accepted ? (verified.sources || []).filter(source => citedIndexes.has(source.index)).map(source => source.citationKey).filter(Boolean) : [];
+    }
+    signal.throwIfAborted();
+    if (!await (deps.revalidate || isKnowledgeAnswerEvidenceCurrent)(current, user, scope) || !await isWikiContextCurrent(wiki.pages, user, scope)) {
+        throw new Error('资料在评测期间有变化，请重新运行。');
+    }
+    const abstained = grounding?.status === 'insufficient_evidence';
+    const expectedNoAnswer = evaluationCase.expectedNoAnswer;
+    const checksFacts = grounding?.semanticStatus === 'verified' || grounding?.semanticStatus === 'rejected';
+    const metrics = {
+        ...computeRetrievalMetrics({ ...evaluationCase, retrievedDocumentIds, retrievedChunkIds }),
+        ...computeCitationMetrics({ expectedCitationKeys: evaluationCase.expectedCitationKeys, citationKeys }),
+        ...computeAnswerPointCoverage(answer, answerModel ? evaluationCase.expectedAnswerPoints : []),
+        answerAbstentionCorrect: !grounding || typeof expectedNoAnswer !== 'boolean' ? null
+            : expectedNoAnswer ? abstained : grounding.accepted && !abstained,
+        groundingAccepted: grounding && !abstained ? grounding.accepted === true : null,
+        factsSupported: checksFacts ? grounding.semanticStatus === 'verified' : null,
+        groundingStatus: grounding?.status || 'answer_not_generated',
+        citationMetricSource: answerModel ? 'answer' : 'retrieval',
+        graphClaimCount: Number(evidence.retrievals?.[0]?.graph?.relations?.length || 0),
+        graphEvidenceChunkCount: new Set((evidence.retrievals?.[0]?.graph?.relations || []).map(item => item.source_chunk_id).filter(Boolean)).size,
+        wikiPageCount: wiki.pages.length,
+        wikiSourceCount: wiki.citations.length
+    };
+    return { answer, metrics, retrievedDocumentIds, retrievedChunkIds, citationKeys };
+}
+
+async function executeKnowledgeEvaluationRun(runId = null, deps = {}) {
+    const lease = randomUUID();
     const claim = await transaction(async trx => {
-        const run = await trx.queryOne(`
-            SELECT * FROM knowledge_eval_runs WHERE id = ? FOR UPDATE
-        `, [id]);
-        if (!run || !['queued', 'retry_wait'].includes(run.status)) return null;
-        await trx.execute(`
-            UPDATE knowledge_eval_runs SET status = 'running', started_at = ?, error_message = '', updated_at = ? WHERE id = ?
-        `, [getBeijingTimestamp(), getBeijingTimestamp(), id]);
+        const run = await trx.queryOne(`SELECT * FROM knowledge_eval_runs
+            WHERE ${runId ? 'id = ? AND' : ''} (status IN ('queued', 'retry_wait')
+                OR (status = 'running' AND COALESCE(lease_until, '-infinity') <= NOW()))
+            ORDER BY id LIMIT 1 FOR UPDATE SKIP LOCKED`, runId ? [runId] : []);
+        if (!run) return null;
+        await trx.execute(`UPDATE knowledge_eval_runs SET status = 'running', lease_id = ?, lease_until = NOW() + INTERVAL '2 minutes',
+            started_at = COALESCE(started_at, NOW()), error_message = '', updated_at = NOW() WHERE id = ?`, [lease, run.id]);
         return run;
     });
     if (!claim) return null;
-    const user = await queryOne('SELECT id, username, role, unit FROM users WHERE id = ? AND deleted_at IS NULL', [claim.user_id]);
-    if (!user) throw new Error('评测运行所属用户不存在。');
-    const config = normalizeArray(claim.config_json, 1)[0] || (() => { try { return JSON.parse(claim.config_json || '{}'); } catch (_) { return {}; } })();
-    const caseIds = normalizeIdArray(config.caseIds || config.case_ids, 500);
-    const cases = await query(`
-        SELECT * FROM knowledge_eval_cases
-        WHERE user_id = ? AND status = 'active' AND deleted_at IS NULL
-        ${caseIds.length ? `AND id IN (${caseIds.map(() => '?').join(',')})` : ''}
-        ORDER BY id ASC
-    `, [user.id, ...caseIds]);
-    const answerModel = config.modelId ? await getModel(config.modelId, user) : null;
-    const results = [];
-    for (const row of cases) {
-        const evaluationCase = parseRowCase(row);
-        try {
-            const evidence = await retrieveKnowledgeEvidence({
-                user,
-                query: evaluationCase.query,
-                topK: config.topK,
-                candidateLimit: config.candidateLimit,
-                scoreThreshold: config.scoreThreshold,
-                scope: evaluationCase.collectionId ? { collectionId: evaluationCase.collectionId } : {},
-                retrieve: executeDebug
-            });
-            const ranked = (evidence.matches || []).filter(match => match.selected).slice(0, 12);
-            const retrievedChunkIds = ranked.map(match => normalizeId(match.chunkId)).filter(Boolean);
-            const retrievedDocumentIds = await resolveSelectedDocumentIds(retrievedChunkIds);
-            const expectedLegacyDocumentIds = await resolveExpectedLegacyDocumentIds(evaluationCase.expectedDocumentIds);
-            const retrievedCitationKeys = ranked.map(match => match.citationKey).filter(Boolean);
-            const wiki = config.includeWiki === true && normalizeId(config.wikiSpaceId)
-                ? await retrieveWikiContext({ user, queryText: evidence.plan.rewrittenQuery || evaluationCase.query, spaceId: config.wikiSpaceId, limit: config.wikiLimit || 3 })
-                : { context: '', pages: [], citations: [] };
-            const answerContext = `${evidence.injectedContext || ''}${wiki.context ? `\n\n【Wiki 综合页】\n${wiki.context}` : ''}`;
-            let answer = '';
-            if (answerModel && evidence.injectedContext) {
-                const completion = await callModel({
-                    modelCfg: answerModel,
-                    user,
-                    messages: buildEvaluationAnswerMessages(evaluationCase.query, answerContext),
-                    source: 'knowledge_evaluation',
-                    maxTokens: 1600,
-                    temperature: 0
-                });
-                answer = String(completion?.content || '').trim();
+    const id = claim.id;
+    const controller = new AbortController();
+    const signal = AbortSignal.any([controller.signal, ...(deps.signal ? [deps.signal] : [])]);
+    const heartbeat = setInterval(() => {
+        void execute(`UPDATE knowledge_eval_runs SET lease_until = NOW() + INTERVAL '2 minutes', updated_at = NOW()
+            WHERE id = ? AND status = 'running' AND lease_id = ? AND lease_until > NOW()`, [id, lease])
+            .then(changed => { if (!changed) controller.abort(new Error('评测已由其他执行器接管。')); })
+            .catch(error => controller.abort(error));
+    }, 20_000);
+    heartbeat.unref?.();
+    const withLease = fn => transaction(async trx => {
+        const current = await trx.queryOne(`SELECT id FROM knowledge_eval_runs
+            WHERE id = ? AND status = 'running' AND lease_id = ? AND lease_until > NOW() FOR UPDATE`, [id, lease]);
+        if (!current) throw Object.assign(new Error('评测执行权已失效。'), { code: 'KNOWLEDGE_EVALUATION_LEASE_LOST' });
+        return fn(trx);
+    });
+    try {
+        const user = await queryOne("SELECT id, username, role, unit FROM users WHERE id = ? AND deleted_at IS NULL AND status = 'active'", [claim.user_id]);
+        if (!user) throw new Error('评测运行所属用户已停用。');
+        const config = parseJson(claim.config_json, {});
+        const cases = parseJson(claim.case_snapshot, null) || await withLease(async trx => {
+            const snapshot = await snapshotCases(trx, user.id, normalizeIdArray(config.caseIds, 500));
+            await trx.execute('UPDATE knowledge_eval_runs SET case_snapshot = ?::jsonb WHERE id = ?', [JSON.stringify(snapshot), id]);
+            return snapshot;
+        });
+        const answerModel = config.modelId ? await (deps.getAccessibleModelAsync || getAccessibleModelAsync)(config.modelId, user) : null;
+        if (config.modelId && (!answerModel || answerModel.secret_error)) throw new Error('回答评测模型不可用，请重新选择模型。');
+        const stored = await query('SELECT DISTINCT case_id FROM knowledge_eval_results WHERE run_id = ?', [id]);
+        const completedIds = new Set(stored.map(row => Number(row.case_id)));
+        for (const evaluationCase of cases) {
+            signal.throwIfAborted();
+            if (completedIds.has(evaluationCase.id)) continue;
+            let result;
+            try {
+                result = await runEvaluationCase(evaluationCase, { user, config, answerModel, signal, deps });
+            } catch (_) {
+                signal.throwIfAborted();
+                result = { error: '该用例未完成，请核对资料、权限和模型后重新评测。' };
             }
-            const grounding = answer
-                ? await verifyGrounding({
-                    answer,
-                    ragContext: evidence.injectedContext,
-                    modelCfg: answerModel,
-                    user,
-                    callModel
-                })
-                : { grounding: { accepted: false, status: 'answer_not_generated', citedSourceIndexes: [] }, sources: [] };
-            if (answer && !grounding.grounding.accepted) answer = grounding.answer;
-            const citationByIndex = new Map((grounding.sources || []).map(source => [Number(source.index), source.citationKey]));
-            const citationKeys = grounding.grounding.accepted
-                ? (grounding.grounding.citedSourceIndexes || []).map(index => citationByIndex.get(Number(index))).filter(Boolean)
-                : (answerModel ? [] : retrievedCitationKeys);
-            const metrics = {
-                ...computeRetrievalMetrics({
-                expectedDocumentIds: expectedLegacyDocumentIds,
-                expectedChunkIds: evaluationCase.expectedChunkIds,
-                retrievedDocumentIds,
-                retrievedChunkIds
-                }),
-                ...computeCitationMetrics({ expectedCitationKeys: evaluationCase.expectedCitationKeys, citationKeys }),
-                ...computeAnswerPointCoverage(answer, evaluationCase.expectedAnswerPoints),
-                groundingAccepted: grounding.grounding.accepted === true,
-                groundingStatus: grounding.grounding.status || '',
-                graphClaimCount: Number(evidence.retrievals?.[0]?.graph?.relations?.length || 0),
-                graphEvidenceChunkCount: new Set((evidence.retrievals?.[0]?.graph?.relations || []).map(item => item.source_chunk_id).filter(Boolean)).size,
-                wikiPageCount: Number(wiki.pages?.length || 0),
-                wikiSourceCount: Number(wiki.citations?.length || 0)
-            };
-            await execute(`
-                INSERT INTO knowledge_eval_results (
-                    run_id, case_id, status, retrieved_document_ids, retrieved_chunk_ids, citation_keys,
-                    answer, metrics_json, error_message, created_at
-                ) VALUES (?, ?, 'completed', ?, ?, ?, ?, ?, '', ?)
-                ON CONFLICT DO NOTHING
-            `, [id, evaluationCase.id, JSON.stringify(retrievedDocumentIds), JSON.stringify(retrievedChunkIds), JSON.stringify(citationKeys), answer, JSON.stringify(metrics), getBeijingTimestamp()]);
-            results.push({ caseId: evaluationCase.id, metrics });
-        } catch (error) {
-            await execute(`
-                INSERT INTO knowledge_eval_results (
-                    run_id, case_id, status, retrieved_document_ids, retrieved_chunk_ids, citation_keys,
-                    answer, metrics_json, error_message, created_at
-                ) VALUES (?, ?, 'failed', '[]', '[]', '[]', '', '{}', ?, ?)
-                ON CONFLICT DO NOTHING
-            `, [id, evaluationCase.id, String(error.message || error).slice(0, 1500), getBeijingTimestamp()]);
-            results.push({ caseId: evaluationCase.id, error: error.message || String(error) });
+            await withLease(trx => trx.execute(`INSERT INTO knowledge_eval_results
+                (run_id, case_id, status, retrieved_document_ids, retrieved_chunk_ids, citation_keys, answer, metrics_json,
+                    error_message, case_snapshot, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb, NOW()) ON CONFLICT DO NOTHING`, [
+                id, evaluationCase.id, result.error ? 'failed' : 'completed', JSON.stringify(result.retrievedDocumentIds || []),
+                JSON.stringify(result.retrievedChunkIds || []), JSON.stringify(result.citationKeys || []), result.answer || '',
+                JSON.stringify(result.metrics || {}), result.error || '', JSON.stringify(evaluationCase)
+            ]));
         }
+        return await withLease(async trx => {
+            const rows = await trx.query(`SELECT DISTINCT ON (case_id) case_id, metrics_json, error_message FROM knowledge_eval_results
+                WHERE run_id = ? AND case_id IN (${cases.map(() => '?').join(',')}) ORDER BY case_id, id`, [id, ...cases.map(item => item.id)]);
+            const results = rows.map(row => ({ caseId: Number(row.case_id), metrics: parseJson(row.metrics_json, {}), error: row.error_message }));
+            const summary = aggregateMetrics(results);
+            await trx.execute(`UPDATE knowledge_eval_runs SET status = 'completed', summary_json = ?, completed_at = NOW(),
+                updated_at = NOW(), lease_id = NULL, lease_until = NULL WHERE id = ?`, [JSON.stringify(summary), id]);
+            return { runId: Number(id), summary, results };
+        });
+    } catch (error) {
+        if (error.code === 'KNOWLEDGE_EVALUATION_LEASE_LOST') return null;
+        await withLease(trx => trx.execute(`UPDATE knowledge_eval_runs SET status = ?, error_message = ?,
+            completed_at = CASE WHEN ? THEN NULL ELSE NOW() END, updated_at = NOW(), lease_id = NULL, lease_until = NULL WHERE id = ?`,
+        [signal.aborted ? 'retry_wait' : 'failed', signal.aborted ? '' : '评测运行失败，请检查用例与模型。', signal.aborted, id])).catch(() => {});
+        return null;
+    } finally {
+        clearInterval(heartbeat);
     }
-    const summary = aggregateMetrics(results);
-    await execute(`
-        UPDATE knowledge_eval_runs
-        SET status = 'completed', summary_json = ?, completed_at = ?, updated_at = ? WHERE id = ?
-    `, [JSON.stringify(summary), getBeijingTimestamp(), getBeijingTimestamp(), id]);
-    return { runId: id, summary, results };
 }
 
 async function startKnowledgeEvaluation(user, body = {}) {
     if (!user?.id) return null;
-    const timestamp = getBeijingTimestamp();
-    const run = await queryOne(`
-        INSERT INTO knowledge_eval_runs (user_id, name, status, config_json, summary_json, created_at, updated_at)
-        VALUES (?, ?, 'queued', ?, '{}', ?, ?) RETURNING *
-    `, [
-        user.id,
-        String(body.name || '知识库检索评测').trim().slice(0, 160),
-        JSON.stringify({
-            caseIds: normalizeIdArray(body.caseIds),
-            topK: body.topK,
-            candidateLimit: body.candidateLimit,
-            scoreThreshold: body.scoreThreshold,
-            modelId: body.modelId || null,
-            includeWiki: body.includeWiki === true,
-            wikiSpaceId: normalizeId(body.wikiSpaceId),
-            wikiLimit: Math.max(1, Math.min(Number.parseInt(body.wikiLimit, 10) || 3, 10))
-        }),
-        timestamp,
-        timestamp
-    ]);
-    setImmediate(() => {
-        executeKnowledgeEvaluationRun(run.id).catch(async error => {
-            await execute(`
-                UPDATE knowledge_eval_runs SET status = 'failed', error_message = ?, completed_at = ?, updated_at = ? WHERE id = ?
-            `, [String(error.message || error).slice(0, 1500), getBeijingTimestamp(), getBeijingTimestamp(), run.id]).catch(() => {});
-        });
+    if (Array.isArray(body.caseIds) && body.caseIds.length > 500) throw Object.assign(new Error('一次评测最多支持 500 个用例。'), { status: 400 });
+    const caseIds = normalizeIdArray(body.caseIds, 500);
+    if (body.caseIds?.length && !caseIds.length) throw Object.assign(new Error('请选择有效的评测用例。'), { status: 400 });
+    const run = await transaction(async trx => {
+        const cases = await snapshotCases(trx, user.id, caseIds);
+        return trx.queryOne(`INSERT INTO knowledge_eval_runs (user_id, name, status, config_json, case_snapshot, summary_json, created_at, updated_at)
+            VALUES (?, ?, 'queued', ?, ?::jsonb, '{}', NOW(), NOW()) RETURNING id, name`, [
+            user.id, String(body.name || '知识库检索评测').trim().slice(0, 160),
+            JSON.stringify({ caseIds, topK: body.topK, candidateLimit: body.candidateLimit, scoreThreshold: body.scoreThreshold,
+                modelId: body.modelId || null, includeWiki: body.includeWiki === true,
+                wikiSpaceId: normalizeId(body.wikiSpaceId), wikiLimit: Math.max(1, Math.min(Number.parseInt(body.wikiLimit, 10) || 3, 10))
+            }), JSON.stringify(cases)
+        ]);
     });
     return { id: Number(run.id), status: 'queued', name: run.name };
 }
@@ -433,7 +479,7 @@ async function startKnowledgeEvaluation(user, body = {}) {
 async function listKnowledgeEvaluationRuns(userId, { limit = 50 } = {}) {
     const safeLimit = Math.max(1, Math.min(Number.parseInt(limit, 10) || 50, 200));
     const rows = await query(`
-        SELECT * FROM knowledge_eval_runs WHERE user_id = ? ORDER BY created_at DESC, id DESC LIMIT ?
+        SELECT id, name, status, config_json, summary_json, started_at, completed_at, error_message, created_at, updated_at FROM knowledge_eval_runs WHERE user_id = ? ORDER BY created_at DESC, id DESC LIMIT ?
     `, [userId, safeLimit]);
     return rows.map(row => ({
         id: Number(row.id), name: row.name, status: row.status,
@@ -444,49 +490,77 @@ async function listKnowledgeEvaluationRuns(userId, { limit = 50 } = {}) {
     }));
 }
 
-async function getKnowledgeEvaluationRun(userId, runId) {
+async function filterValidEvaluationCitationKeys(results, userId) {
+    const allKeys = [...new Set(results
+        .filter(item => item.answer)
+        .flatMap(item => normalizeTextArray(item.citation_keys, 100, 180)))];
+    return new Set(await listCurrentCitationKeys(allKeys, { id: userId }).catch(() => []));
+}
+
+async function getKnowledgeEvaluationRun(userId, runId, { includeAnswers = true } = {}) {
     const id = normalizeId(runId);
     const run = id ? await queryOne('SELECT * FROM knowledge_eval_runs WHERE id = ? AND user_id = ?', [id, userId]) : null;
     if (!run) return null;
     const results = await query(`
-        SELECT result.*, evaluation.name, evaluation.query
+        SELECT result.*, COALESCE(result.case_snapshot->>'name', evaluation.name) AS name,
+               COALESCE(result.case_snapshot->>'query', evaluation.query) AS query
         FROM knowledge_eval_results result
         JOIN knowledge_eval_cases evaluation ON evaluation.id = result.case_id
         WHERE result.run_id = ? ORDER BY result.id ASC
     `, [id]);
+    const validKeySet = includeAnswers ? await filterValidEvaluationCitationKeys(results, userId) : new Set();
     return {
         id: Number(run.id), name: run.name, status: run.status,
         summary: (() => { try { return JSON.parse(run.summary_json || '{}'); } catch (_) { return {}; } })(),
         errorMessage: run.error_message || '', startedAt: run.started_at, completedAt: run.completed_at,
-        results: results.map(result => ({
-            caseId: Number(result.case_id), name: result.name, query: result.query, status: result.status,
-            retrievedDocumentIds: normalizeIdArray(result.retrieved_document_ids),
-            retrievedChunkIds: normalizeIdArray(result.retrieved_chunk_ids),
-            citationKeys: normalizeTextArray(result.citation_keys, 100, 180),
-            answer: result.answer || '',
-            metrics: (() => { try { return JSON.parse(result.metrics_json || '{}'); } catch (_) { return {}; } })(),
-            errorMessage: result.error_message || ''
-        }))
+        results: results.map(result => {
+            const keys = normalizeTextArray(result.citation_keys, 100, 180);
+            const metrics = (() => { try { return JSON.parse(result.metrics_json || '{}'); } catch (_) { return {}; } })();
+            const canShowAnswer = includeAnswers && Boolean(result.answer) && (keys.length
+                ? keys.every(key => validKeySet.has(key))
+                : metrics.groundingStatus === 'insufficient_evidence');
+            return {
+                caseId: Number(result.case_id), name: result.name, query: result.query, status: result.status,
+                retrievedDocumentIds: normalizeIdArray(result.retrieved_document_ids),
+                retrievedChunkIds: normalizeIdArray(result.retrieved_chunk_ids),
+                citationKeys: keys,
+                answer: canShowAnswer ? result.answer : '',
+                caseSnapshot: parseJson(result.case_snapshot, null),
+                metrics,
+                errorMessage: result.error_message || ''
+            };
+        })
     };
 }
 
 async function compareKnowledgeEvaluationRuns(userId, baseRunId, candidateRunId) {
     const [base, candidate] = await Promise.all([
-        getKnowledgeEvaluationRun(userId, baseRunId),
-        getKnowledgeEvaluationRun(userId, candidateRunId)
+        getKnowledgeEvaluationRun(userId, baseRunId, { includeAnswers: false }),
+        getKnowledgeEvaluationRun(userId, candidateRunId, { includeAnswers: false })
     ]);
     if (!base || !candidate) return null;
-    const metricKeys = ['recallAt1', 'recallAt3', 'recallAt5', 'precisionAt1', 'precisionAt3', 'precisionAt5', 'mrr', 'ndcgAt5', 'citationPrecision', 'citationRecall', 'citationF1', 'answerPointCoverage', 'abstentionAccuracy', 'groundingAcceptanceRate'];
+    const metricKeys = ['recallAt1', 'recallAt3', 'recallAt5', 'precisionAt1', 'precisionAt3', 'precisionAt5', 'mrr', 'ndcgAt5',
+        'citationPrecision', 'citationRecall', 'citationF1', 'answerPointCoverage', 'abstentionAccuracy', 'retrievalAbstentionAccuracy', 'groundingAcceptanceRate', 'factSupportRate'];
+    const comparable = result => {
+        const snapshot = result?.caseSnapshot;
+        return snapshot && JSON.stringify([snapshot.query, snapshot.collectionId, snapshot.expectedNoAnswer, snapshot.expectedDocumentIds,
+            snapshot.expectedChunkIds, snapshot.expectedCitationKeys, snapshot.expectedAnswerPoints]);
+    };
+    const baseByCase = new Map((base.results || []).map(result => [Number(result.caseId), result]));
+    const pairs = candidate.results.map(result => [baseByCase.get(result.caseId), result]).filter(([left, right]) =>
+        left?.status === 'completed' && right.status === 'completed' && comparable(left) && comparable(left) === comparable(right));
+    const beforeMetrics = aggregateMetrics(pairs.map(([before, after]) => ({ metrics: before.metrics.citationMetricSource === after.metrics.citationMetricSource
+        ? before.metrics : { ...before.metrics, citationPrecision: null, citationRecall: null, citationF1: null } })));
+    const afterMetrics = aggregateMetrics(pairs.map(([before, after]) => ({ metrics: before.metrics.citationMetricSource === after.metrics.citationMetricSource
+        ? after.metrics : { ...after.metrics, citationPrecision: null, citationRecall: null, citationF1: null } })));
     const delta = Object.fromEntries(metricKeys.map(key => {
-        const before = Number(base.summary?.[key]);
-        const after = Number(candidate.summary?.[key]);
+        const before = beforeMetrics[key];
+        const after = afterMetrics[key];
         return [key, Number.isFinite(before) && Number.isFinite(after) ? Number((after - before).toFixed(4)) : null];
     }));
-    const baseByCase = new Map((base.results || []).map(result => [Number(result.caseId), result]));
-    const regressions = (candidate.results || []).map(result => {
-        const previous = baseByCase.get(Number(result.caseId));
-        const before = Number(previous?.metrics?.recallAt3);
-        const after = Number(result.metrics?.recallAt3);
+    const regressions = pairs.map(([previous, result]) => {
+        const before = previous?.metrics?.recallAt3;
+        const after = result.metrics?.recallAt3;
         return previous && Number.isFinite(before) && Number.isFinite(after) && after < before
             ? { caseId: result.caseId, name: result.name, before, after }
             : null;
@@ -494,6 +568,7 @@ async function compareKnowledgeEvaluationRuns(userId, baseRunId, candidateRunId)
     return {
         base: { id: base.id, name: base.name, summary: base.summary },
         candidate: { id: candidate.id, name: candidate.name, summary: candidate.summary },
+        comparableCaseCount: pairs.length,
         delta,
         regressions
     };
@@ -506,7 +581,8 @@ async function getKnowledgeGapReport(userId, { limit = 30 } = {}) {
         WHERE user_id = ? AND status = 'completed' ORDER BY completed_at DESC, id DESC LIMIT 1
     `, [userId]);
     const evaluationGaps = latest ? await query(`
-        SELECT c.id AS case_id, c.name, c.query, r.metrics_json
+        SELECT c.id AS case_id, COALESCE(r.case_snapshot->>'name', c.name) AS name,
+               COALESCE(r.case_snapshot->>'query', c.query) AS query, r.metrics_json
         FROM knowledge_eval_results r
         JOIN knowledge_eval_cases c ON c.id = r.case_id
         WHERE r.run_id = ? AND r.status = 'completed'
@@ -514,7 +590,9 @@ async function getKnowledgeGapReport(userId, { limit = 30 } = {}) {
     `, [latest.id]) : [];
     const missedCases = evaluationGaps.map(row => {
         const metrics = (() => { try { return JSON.parse(row.metrics_json || '{}'); } catch (_) { return {}; } })();
-        return Number(metrics.recallAt3) === 0 || Number(metrics.citationRecall) === 0 || metrics.groundingAccepted === false
+        return metrics.recallAt3 === 0 || metrics.citationRecall === 0 || metrics.answerAbstentionCorrect === false
+            || metrics.retrievalAbstentionCorrect === false || metrics.factsSupported === false
+            || (metrics.groundingAccepted === false && !['answer_not_generated', 'semantic_verification_unavailable'].includes(metrics.groundingStatus))
             ? { caseId: Number(row.case_id), name: row.name, query: row.query, metrics }
             : null;
     }).filter(Boolean).slice(0, safeLimit);
@@ -529,14 +607,19 @@ async function getKnowledgeGapReport(userId, { limit = 30 } = {}) {
     return { latestRunId: latest?.id ? Number(latest.id) : null, missedCases, negativeFeedback };
 }
 
-async function recoverKnowledgeEvaluationRuns() {
-    const rows = await query(`
-        SELECT id FROM knowledge_eval_runs WHERE status IN ('queued', 'retry_wait') ORDER BY created_at ASC LIMIT 20
-    `);
-    for (const row of rows) {
-        setImmediate(() => { executeKnowledgeEvaluationRun(row.id).catch(() => {}); });
-    }
-    return { scheduled: rows.length };
+function recoverKnowledgeEvaluationRuns() {
+    const controller = new AbortController();
+    let busy = null;
+    const pollKnowledgeEvaluationQueue = () => {
+        if (busy || controller.signal.aborted) return;
+        busy = executeKnowledgeEvaluationRun(null, { signal: controller.signal })
+            .catch(error => require('../logger').logger.warn({ code: error.code }, '知识库评测队列读取失败'))
+            .finally(() => { busy = null; });
+    };
+    const timer = setInterval(pollKnowledgeEvaluationQueue, 1500);
+    timer.unref?.();
+    pollKnowledgeEvaluationQueue();
+    return { async stop() { clearInterval(timer); controller.abort(); await busy; } };
 }
 
 module.exports = {
@@ -548,6 +631,7 @@ module.exports = {
     createKnowledgeEvaluationCase,
     deleteKnowledgeEvaluationCase,
     getKnowledgeEvaluationRun,
+    executeKnowledgeEvaluationRun,
     getKnowledgeGapReport,
     listKnowledgeEvaluationCases,
     listKnowledgeEvaluationRuns,

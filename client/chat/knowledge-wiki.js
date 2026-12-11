@@ -14,6 +14,13 @@
     const byId = id => document.getElementById(id);
     let selectedSpaceId = 0;
     let refreshTimer = null;
+    let compileRefreshTimer = null;
+    let compilingSpace = false;
+    let renderRequest = null;
+    let pageRequest = null;
+    let diffRequest = null;
+    let wikiAccount = '';
+    let pageCursors = [''];
     const pageTypeLabels = {
         overview: '概览页', topic: '主题页', entity: '实体页', concept: '概念页',
         conflict: '冲突页', change_digest: '变更摘要页'
@@ -23,7 +30,7 @@
         superseded: '已被新版本替代', deleted: '已删除'
     };
     const runStatusLabels = {
-        queued: '等待执行', running: '正在编译', completed: '编译完成', failed: '编译失败', cancelled: '已取消'
+        queued: '等待执行', running: '正在编译', completed: '编译完成', failed: '编译失败', cancelled: '已取消', superseded: '来源已更新'
     };
     const runStageLabels = {
         queued: '等待执行', collecting_sources: '收集原始资料', generating_candidate: '生成候选页面',
@@ -99,6 +106,8 @@
     function clearScheduledRefresh() {
         if (refreshTimer) window.clearTimeout(refreshTimer);
         refreshTimer = null;
+        if (compileRefreshTimer) window.clearTimeout(compileRefreshTimer);
+        compileRefreshTimer = null;
     }
 
     function scheduleActiveRunRefresh() {
@@ -112,6 +121,9 @@
 
     function closeWikiModal(modal) {
         clearScheduledRefresh();
+        renderRequest?.abort();
+        pageRequest?.abort();
+        diffRequest?.abort();
         window.Pivot.legacy.setKnowledgeModalVisibility?.(modal, false);
     }
 
@@ -121,6 +133,7 @@
         modal = document.createElement('div');
         modal.id = 'knowledge-wiki-modal';
         modal.className = 'modal-overlay hidden rag-detail-modal-overlay';
+        modal.dataset.knowledgeModal = '1';
         const panel = document.createElement('section');
         panel.className = 'modal knowledge-wiki-modal';
         panel.setAttribute('role', 'dialog');
@@ -129,7 +142,9 @@
         header.className = 'rag-detail-header';
         const titleGroup = document.createElement('div');
         const title = document.createElement('h3');
+        title.id = 'knowledge-wiki-modal-title';
         title.textContent = '知识库综合页';
+        panel.setAttribute('aria-labelledby', title.id);
         const hint = document.createElement('p');
         hint.className = 'model-modal-desc';
         hint.textContent = '综合页由已发布原始资料编译而成；发布前必须保留可访问来源。';
@@ -137,6 +152,7 @@
         const close = document.createElement('button');
         close.type = 'button';
         close.className = 'btn-danger-outline';
+        close.dataset.knowledgeModalClose = '1';
         close.textContent = '关闭';
         close.addEventListener('click', () => closeWikiModal(modal));
         header.append(titleGroup, close);
@@ -182,13 +198,21 @@
         compile.setAttribute('aria-label', compile.title);
     }
 
-    async function render() {
+    async function render({ direction = '', nextCursor = '' } = {}) {
         const body = byId('knowledge-wiki-body');
         if (!body) return;
+        clearScheduledRefresh(); renderRequest?.abort(); pageRequest?.abort(); diffRequest?.abort();
+        const controller = new AbortController();
+        renderRequest = controller;
+        const account = String(window.Pivot?.legacy?.currentUser?.id || '');
+        const isCurrent = () => renderRequest === controller && !controller.signal.aborted && String(window.Pivot?.legacy?.currentUser?.id || '') === account;
+        if (wikiAccount !== account) { wikiAccount = account; selectedSpaceId = 0; pageCursors = ['']; }
+        const options = { signal: controller.signal };
         clear(body);
         appendText(body, 'p', '正在加载知识空间…', 'muted-text');
         try {
-            const data = await request('/knowledge/wiki/spaces');
+            const data = await request('/knowledge/wiki/spaces', options);
+            if (!isCurrent()) return;
             clear(body);
             const spaces = Array.isArray(data.data) ? data.data : [];
             if (!spaces.length) {
@@ -196,7 +220,9 @@
                 setCompileAvailability(false);
                 return;
             }
-            if (!spaces.some(space => Number(space.id) === selectedSpaceId)) selectedSpaceId = Number(spaces[0].id);
+            if (!spaces.some(space => Number(space.id) === selectedSpaceId)) { selectedSpaceId = Number(spaces[0].id); pageCursors = ['']; }
+            const cursors = direction === 'next' && nextCursor ? [...pageCursors, nextCursor]
+                : direction === 'previous' && pageCursors.length > 1 ? pageCursors.slice(0, -1) : pageCursors;
             const layout = document.createElement('div');
             layout.className = 'knowledge-wiki-layout';
             const list = document.createElement('div');
@@ -206,9 +232,15 @@
                 spaceCard.className = `knowledge-wiki-space-card${Number(space.id) === selectedSpaceId ? ' active' : ''}`;
                 const spaceInfo = document.createElement('div');
                 spaceInfo.className = 'knowledge-wiki-space-info';
+                spaceInfo.setAttribute('role', 'button');
+                spaceInfo.tabIndex = 0;
                 appendText(spaceInfo, 'strong', space.name);
                 appendText(spaceInfo, 'small', `已发布 ${Number(space.publishedPages || 0)} · 待审核 ${Number(space.pendingPages || 0)} · 已失效 ${Number(space.stalePages || 0)}`);
-                spaceInfo.addEventListener('click', () => { selectedSpaceId = Number(space.id); void render(); });
+                const selectSpace = () => { selectedSpaceId = Number(space.id); pageCursors = ['']; void render(); };
+                spaceInfo.addEventListener('click', selectSpace);
+                spaceInfo.addEventListener('keydown', event => {
+                    if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); selectSpace(); }
+                });
                 spaceCard.appendChild(spaceInfo);
                 const configure = document.createElement('button');
                 configure.type = 'button';
@@ -224,12 +256,14 @@
             const selectedSpace = spaces.find(space => Number(space.id) === selectedSpaceId) || null;
             const readinessQuery = selectedSpace?.compilePolicy?.autoCompile ? '?requireModel=true' : '';
             const [pagesResult, metricsResult, runsResult, readinessResult, lifecycleResult] = await Promise.all([
-                request(`/knowledge/wiki/spaces/${selectedSpaceId}/pages?limit=100`),
-                request(`/knowledge/wiki/spaces/${selectedSpaceId}/metrics?lookbackDays=30`),
-                request(`/knowledge/wiki/spaces/${selectedSpaceId}/runs?limit=8`),
-                request(`/knowledge/wiki/spaces/${selectedSpaceId}/compile-readiness${readinessQuery}`),
-                request('/knowledge/lifecycle/metrics?lookbackDays=30')
+                request(`/knowledge/wiki/spaces/${selectedSpaceId}/pages?limit=30&cursor=${encodeURIComponent(cursors.at(-1))}`, options),
+                request(`/knowledge/wiki/spaces/${selectedSpaceId}/metrics?lookbackDays=30`, options),
+                request(`/knowledge/wiki/spaces/${selectedSpaceId}/runs?limit=8`, options),
+                request(`/knowledge/wiki/spaces/${selectedSpaceId}/compile-readiness${readinessQuery}`, options),
+                request('/knowledge/lifecycle/metrics?lookbackDays=30', options)
             ]);
+            if (!isCurrent()) return;
+            pageCursors = cursors;
             const pages = Array.isArray(pagesResult.data) ? pagesResult.data : [];
             const sectionHeader = document.createElement('div');
             sectionHeader.className = 'knowledge-wiki-section-header';
@@ -241,13 +275,15 @@
             metricsDesc.className = 'muted-text';
             const lifecycle = lifecycleResult.metrics || {};
             const p95 = Number(lifecycle.p95LatencySeconds || 0);
-            const lifecycleText = lifecycle.total
-                ? ` · 来源失效 P95 ${p95.toFixed(1)}s${p95 > 300 ? '（超出 5 分钟目标）' : ''}`
-                : '';
+            const lifecycleText = [
+                Number(lifecycle.completed) > 0 ? `来源失效 P95 ${p95.toFixed(1)} 秒${p95 > 300 ? '（超出 5 分钟目标）' : ''}` : '',
+                Number(lifecycle.failed) > 0 ? `失效任务失败 ${Number(lifecycle.failed)} 项` : '',
+                Number(lifecycle.overdue) > 0 ? `失效任务逾期 ${Number(lifecycle.overdue)} 项` : ''
+            ].filter(Boolean).map(item => ` · ${item}`).join('');
             const citationPrecision = metrics.evaluation?.citationPrecision;
             const answerCoverage = metrics.evaluation?.answerPointCoverage;
-            const qualityText = Number.isFinite(Number(citationPrecision)) || Number.isFinite(Number(answerCoverage))
-                ? ` · 引用准确率 ${Number.isFinite(Number(citationPrecision)) ? `${(Number(citationPrecision) * 100).toFixed(1)}%` : '—'} · 要点覆盖 ${Number.isFinite(Number(answerCoverage)) ? `${(Number(answerCoverage) * 100).toFixed(1)}%` : '—'}`
+            const qualityText = Number.isFinite(citationPrecision) || Number.isFinite(answerCoverage)
+                ? ` · 引用准确率 ${Number.isFinite(citationPrecision) ? `${(citationPrecision * 100).toFixed(1)}%` : '—'} · 要点覆盖 ${Number.isFinite(answerCoverage) ? `${(answerCoverage * 100).toFixed(1)}%` : '—'}`
                 : '';
             metricsDesc.textContent = `已发布 ${Number(metrics.pages?.published || 0)} · 待审核 ${Number(metrics.pages?.review || 0)} · 已失效 ${Number(metrics.pages?.stale || 0)} · 近 30 天编译完成 ${Number(metrics.compileRuns?.completed || 0)} · 评测 ${Number(metrics.evaluation?.totalResults || 0)} 条${qualityText}${lifecycleText}`;
             sectionHeader.append(sectionTitle, metricsDesc);
@@ -376,10 +412,24 @@
                 pagesList.appendChild(item);
             });
             detail.appendChild(pagesList);
+            if (pageCursors.length > 1 || pagesResult.nextCursor) {
+                const pagination = document.createElement('nav');
+                pagination.className = 'workspace-pagination';
+                pagination.setAttribute('aria-label', '综合页分页');
+                const previous = document.createElement('button');
+                previous.type = 'button'; previous.className = 'btn-secondary'; previous.textContent = '上一页'; previous.disabled = pageCursors.length === 1;
+                previous.addEventListener('click', () => void render({ direction: 'previous' }));
+                const next = document.createElement('button');
+                next.type = 'button'; next.className = 'btn-secondary'; next.textContent = '下一页'; next.disabled = !pagesResult.nextCursor;
+                next.addEventListener('click', () => void render({ direction: 'next', nextCursor: pagesResult.nextCursor }));
+                pagination.append(previous, next);
+                detail.appendChild(pagination);
+            }
             layout.append(list, detail);
             body.appendChild(layout);
             setCompileAvailability(true);
         } catch (error) {
+            if (!isCurrent()) return;
             clear(body); appendText(body, 'p', error.message || '加载知识库综合页失败。', 'text-danger'); setCompileAvailability(false);
         }
     }
@@ -421,6 +471,9 @@
         const body = byId('knowledge-wiki-body');
         if (!body) return;
         clearScheduledRefresh();
+        renderRequest?.abort();
+        pageRequest?.abort();
+        diffRequest?.abort();
         clear(body);
         appendText(body, 'p', '正在加载可管理的专题库…', 'muted-text');
         let collections = [];
@@ -509,6 +562,7 @@
                     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ collectionId, name: sourceName })
                 });
                 selectedSpaceId = Number(data.space.id);
+                pageCursors = [''];
                 showToast('知识空间已创建，选择聊天模型后即可编译。');
                 await render();
             } catch (error) {
@@ -520,10 +574,14 @@
     }
 
     async function compileSpace() {
+        if (compilingSpace) return;
         if (!selectedSpaceId) {
             showToast('请先新建或选择一个知识空间。', 'warning');
             return;
         }
+        const compileBtn = byId('knowledge-wiki-compile');
+        compilingSpace = true;
+        if (compileBtn) compileBtn.disabled = true;
         try {
             const model = text(byId('model-selector')?.value).trim();
             if (!model) {
@@ -533,8 +591,18 @@
             const data = await request(`/knowledge/wiki/spaces/${selectedSpaceId}/compile`, {
                 method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ model })
             });
-            showToast(`知识空间编译任务已创建：${data.run.id}`); window.setTimeout(() => void render(), 1200);
+            showToast(`知识空间编译任务已创建：${data.run.id}`);
+            if (compileRefreshTimer) window.clearTimeout(compileRefreshTimer);
+            compileRefreshTimer = window.setTimeout(() => {
+                compileRefreshTimer = null;
+                const modal = byId('knowledge-wiki-modal');
+                if (modal && !modal.classList.contains('hidden')) void render();
+            }, 1200);
         } catch (error) { showToast(error.message || '启动知识空间编译失败', 'error'); }
+        finally {
+            compilingSpace = false;
+            if (compileBtn) compileBtn.disabled = !selectedSpaceId;
+        }
     }
 
     function wikiCompilerModelLabel(model = {}) {
@@ -554,6 +622,9 @@
         const body = byId('knowledge-wiki-body');
         if (!body || !space?.id) return;
         clearScheduledRefresh();
+        renderRequest?.abort();
+        pageRequest?.abort();
+        diffRequest?.abort();
         clear(body);
         appendText(body, 'p', '正在加载当前账号可用于编译的模型…', 'muted-text');
         let models = [];
@@ -597,11 +668,11 @@
         const status = appendText(form, 'p', '', 'knowledge-wiki-setup-status');
         status.hidden = true;
         const actions = document.createElement('div');
-        actions.className = 'rag-actions';
+        actions.className = 'knowledge-wiki-setup-actions';
         const submit = document.createElement('button');
-        submit.type = 'submit'; submit.className = 'btn-primary'; submit.textContent = '保存设置';
+        submit.type = 'submit'; submit.className = 'btn-primary knowledge-wiki-setup-submit-btn'; submit.textContent = '保存设置';
         const cancel = document.createElement('button');
-        cancel.type = 'button'; cancel.className = 'btn-secondary'; cancel.textContent = '取消';
+        cancel.type = 'button'; cancel.className = 'btn-secondary knowledge-wiki-setup-cancel-btn'; cancel.textContent = '取消';
         cancel.addEventListener('click', () => void render());
         actions.append(submit, cancel); form.appendChild(actions); body.appendChild(form);
         form.addEventListener('submit', async event => {
@@ -649,11 +720,20 @@
     }
 
     async function openPage(pageId) {
+        clearScheduledRefresh();
+        renderRequest?.abort();
+        pageRequest?.abort();
+        diffRequest?.abort();
+        const controller = new AbortController();
+        pageRequest = controller;
+        const account = String(window.Pivot?.legacy?.currentUser?.id || '');
+        const isCurrent = () => pageRequest === controller && !controller.signal.aborted && String(window.Pivot?.legacy?.currentUser?.id || '') === account;
         try {
             const [data, versionsResult] = await Promise.all([
-                request(`/knowledge/wiki/pages/${pageId}`),
-                request(`/knowledge/wiki/pages/${pageId}/versions?limit=20`)
+                request(`/knowledge/wiki/pages/${pageId}`, { signal: controller.signal }),
+                request(`/knowledge/wiki/pages/${pageId}/versions?limit=20`, { signal: controller.signal })
             ]);
+            if (!isCurrent()) return;
             let detail = byId('knowledge-wiki-pages-pane');
             if (!detail) {
                 const body = byId('knowledge-wiki-body');
@@ -790,88 +870,36 @@
                     clear(tbody);
                     currentSourcesPage = page;
                     const startIdx = (page - 1) * sourcesLimit;
-                    const pageSources = sources.slice(startIdx, startIdx + sourcesLimit);
-
-                    pageSources.forEach((source, index) => {
+                    const addCell = (tr, cls, fn) => { const td = document.createElement('td'); if (cls) td.className = cls; fn(td); tr.appendChild(td); };
+                    sources.slice(startIdx, startIdx + sourcesLimit).forEach((source, index) => {
                         const tr = document.createElement('tr');
-
-                        const tdIdx = document.createElement('td');
-                        tdIdx.className = 'text-center';
-                        tdIdx.textContent = String(startIdx + index + 1);
-                        tr.appendChild(tdIdx);
-
-                        const tdDoc = document.createElement('td');
-                        tdDoc.textContent = source.title || `文档 #${source.documentId}`;
-                        tdDoc.title = source.title || `文档 #${source.documentId}`;
-                        tr.appendChild(tdDoc);
-
-                        const tdVer = document.createElement('td');
-                        tdVer.className = 'text-center';
-                        const verPill = document.createElement('span');
-                        verPill.className = 'wiki-tag tag-neutral';
-                        verPill.textContent = `v${source.versionNo || 1}`;
-                        tdVer.appendChild(verPill);
-                        tr.appendChild(tdVer);
-
-                        const tdPath = document.createElement('td');
+                        const docTitle = source.title || `文档 #${source.documentId}`;
                         const headingText = source.headingPath || source.sectionAnchor || '正文区块';
-                        tdPath.textContent = headingText;
-                        tdPath.title = headingText;
-                        tr.appendChild(tdPath);
-
-                        const tdType = document.createElement('td');
-                        tdType.className = 'text-center';
-                        const typePill = document.createElement('span');
-                        const supportClass = source.supportType === 'supports' ? 'tag-success'
-                            : source.supportType === 'contradicts' ? 'tag-warning'
-                            : source.supportType === 'defines' ? 'tag-primary'
-                            : 'tag-neutral';
-                        typePill.className = `wiki-tag ${supportClass}`;
-                        typePill.textContent = wikiSupportTypeLabel(source.supportType);
-                        tdType.appendChild(typePill);
-                        tr.appendChild(tdType);
-
-                        const tdStatus = document.createElement('td');
-                        tdStatus.className = 'text-center';
-                        const statusPill = document.createElement('span');
-                        const statusClass = ['verified', 'auto_checked', 'human_verified'].includes(source.verifiedStatus) ? 'tag-success'
-                            : ['conflict', 'invalid', 'expired'].includes(source.verifiedStatus) ? 'tag-warning'
-                            : 'tag-neutral';
-                        statusPill.className = `wiki-tag ${statusClass}`;
-                        statusPill.textContent = wikiVerifiedStatusLabel(source.verifiedStatus);
-                        tdStatus.appendChild(statusPill);
-                        tr.appendChild(tdStatus);
-
+                        const supportClass = source.supportType === 'supports' ? 'tag-success' : source.supportType === 'contradicts' ? 'tag-warning' : source.supportType === 'defines' ? 'tag-primary' : 'tag-neutral';
+                        const statusClass = ['verified', 'auto_checked', 'human_verified'].includes(source.verifiedStatus) ? 'tag-success' : ['conflict', 'invalid', 'expired'].includes(source.verifiedStatus) ? 'tag-warning' : 'tag-neutral';
+                        addCell(tr, 'text-center', td => { td.textContent = String(startIdx + index + 1); });
+                        addCell(tr, '', td => { td.textContent = docTitle; td.title = docTitle; });
+                        addCell(tr, 'text-center', td => appendText(td, 'span', `v${source.versionNo || 1}`, 'wiki-tag tag-neutral'));
+                        addCell(tr, '', td => { td.textContent = headingText; td.title = headingText; });
+                        addCell(tr, 'text-center', td => appendText(td, 'span', wikiSupportTypeLabel(source.supportType), `wiki-tag ${supportClass}`));
+                        addCell(tr, 'text-center', td => appendText(td, 'span', wikiVerifiedStatusLabel(source.verifiedStatus), `wiki-tag ${statusClass}`));
                         tbody.appendChild(tr);
                     });
-
                     if (sources.length > sourcesLimit) {
                         paginationWrap.hidden = false;
                         if (typeof renderPagination === 'function') {
-                            renderPagination(paginationWrap, {
-                                total: sources.length,
-                                limit: sourcesLimit,
-                                page: currentSourcesPage,
-                                onPageChange: targetPage => renderSourcesTablePage(targetPage)
-                            });
+                            renderPagination(paginationWrap, { total: sources.length, limit: sourcesLimit, page: currentSourcesPage, onPageChange: p => renderSourcesTablePage(p) });
                         } else {
                             clear(paginationWrap);
                             const totalPages = Math.ceil(sources.length / sourcesLimit);
-                            const prevBtn = document.createElement('button');
-                            prevBtn.type = 'button'; prevBtn.className = 'btn-secondary'; prevBtn.textContent = '上一页';
-                            prevBtn.disabled = currentSourcesPage <= 1;
+                            const prevBtn = Object.assign(document.createElement('button'), { type: 'button', className: 'btn-secondary', textContent: '上一页', disabled: currentSourcesPage <= 1 });
                             prevBtn.addEventListener('click', () => renderSourcesTablePage(currentSourcesPage - 1));
-                            const info = document.createElement('span');
-                            info.textContent = `第 ${currentSourcesPage} / ${totalPages} 页（共 ${sources.length} 条）`;
-                            const nextBtn = document.createElement('button');
-                            nextBtn.type = 'button'; nextBtn.className = 'btn-secondary'; nextBtn.textContent = '下一页';
-                            nextBtn.disabled = currentSourcesPage >= totalPages;
+                            const info = Object.assign(document.createElement('span'), { textContent: `第 ${currentSourcesPage} / ${totalPages} 页（共 ${sources.length} 条）` });
+                            const nextBtn = Object.assign(document.createElement('button'), { type: 'button', className: 'btn-secondary', textContent: '下一页', disabled: currentSourcesPage >= totalPages });
                             nextBtn.addEventListener('click', () => renderSourcesTablePage(currentSourcesPage + 1));
                             paginationWrap.append(prevBtn, info, nextBtn);
                         }
-                    } else {
-                        paginationWrap.hidden = true;
-                    }
+                    } else paginationWrap.hidden = true;
                 }
 
                 renderSourcesTablePage(1);
@@ -904,13 +932,18 @@
             }
 
         } catch (error) {
-            showToast(error.message || '读取综合页面失败', 'error');
+            if (!controller.signal.aborted && pageRequest === controller) showToast(error.message || '读取综合页面失败', 'error');
         }
     }
 
     async function openDiff(pageId, fromPageId) {
+        diffRequest?.abort();
+        const controller = new AbortController();
+        diffRequest = controller;
+        const account = String(window.Pivot?.legacy?.currentUser?.id || '');
         try {
-            const data = await request(`/knowledge/wiki/pages/${pageId}/diff?fromPageId=${encodeURIComponent(fromPageId)}&toPageId=${encodeURIComponent(pageId)}`);
+            const data = await request(`/knowledge/wiki/pages/${pageId}/diff?fromPageId=${encodeURIComponent(fromPageId)}&toPageId=${encodeURIComponent(pageId)}`, { signal: controller.signal });
+            if (diffRequest !== controller || controller.signal.aborted || String(window.Pivot?.legacy?.currentUser?.id || '') !== account) return;
             const container = byId('knowledge-wiki-diff-content');
             if (!container) return;
             clear(container);
@@ -923,13 +956,26 @@
             diffPre.className = 'knowledge-wiki-markdown';
             diffPre.textContent = changes.map(change => `${change.type === 'added' ? '+' : '-'} ${change.line}: ${change.text}`).join('\n');
             container.appendChild(diffPre);
-        } catch (error) { showToast(error.message || '读取版本差异失败', 'error'); }
+        } catch (error) {
+            if (!controller.signal.aborted && diffRequest === controller) showToast(error.message || '读取版本差异失败', 'error');
+        }
     }
 
+    document.addEventListener('pivot:app-shown', () => {
+        const nextAccount = String(window.Pivot?.legacy?.currentUser?.id || '');
+        if (nextAccount !== wikiAccount) {
+            wikiAccount = nextAccount;
+            selectedSpaceId = 0;
+            pageCursors = [''];
+            const modal = byId('knowledge-wiki-modal');
+            if (modal && !modal.classList.contains('hidden')) closeWikiModal(modal);
+        }
+    });
     document.addEventListener('click', event => {
         if (event.target?.closest?.('#knowledge-wiki-open')) {
             const modal = ensureModal(); window.Pivot.legacy.setKnowledgeModalVisibility?.(modal, true); void render();
         }
     });
-    window.Pivot.exposeModule('knowledge.wiki', { open: () => byId('knowledge-wiki-open')?.click(), refresh: render });
+    window.Pivot.exposeModule('knowledge.wiki', { open: () => byId('knowledge-wiki-open')?.click(),
+        close: () => closeWikiModal(byId('knowledge-wiki-modal')), refresh: render });
 })();

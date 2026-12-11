@@ -508,6 +508,7 @@ ${points.map((text, idx) => `<g id="card-${idx + 1}" data-pptx-bounds="80 ${180 
     const state = stateFor(richOutline);
     state.request.modelId = 'model-1';
     const calls = [], writtenFiles = new Map();
+    let firstFallbackOverflow = true;
     const deps = {
         resolveModel: async () => ({ id: 'model-1', name: '演示模型', context_window: 128000, max_tokens: 8192 }),
         callModel: async (_model, messages, options) => {
@@ -554,6 +555,10 @@ ${points.map((text, idx) => `<g id="card-${idx + 1}" data-pptx-bounds="80 ${180 
                 if (currentSvg.includes('ai-p2-overlap') || currentSvg.includes('ai-p3-bad')) {
                     return { exitCode: 1, stdout: `[ERROR] ${pagePath.split('/').at(-1)} - Failed\n  [ERROR] data-pptx-bounds overlaps between card-1 and card-2\n` };
                 }
+                if (firstFallbackOverflow && pagePath.endsWith('/P03.svg') && currentSvg.includes('data-outline-composition=')) {
+                    firstFallbackOverflow = false;
+                    return { exitCode: 1, stdout: '[ERROR] P03.svg - Failed\n  [ERROR] text exceeds card-1 data-pptx-bounds on the horizontal axis\n' };
+                }
                 return { exitCode: 0 };
             }
             if (action.action === 'deliver') {
@@ -582,6 +587,8 @@ ${points.map((text, idx) => `<g id="card-${idx + 1}" data-pptx-bounds="80 ${180 
     const progress = outlineProgress(state);
     assert.deepEqual(progress.map(item => item.renderMode), ['ai', 'ai', 'fallback']);
     assert.ok(progress[2].fallbackReason);
+    assert.equal(progress[2].attempts, 5);
+    assert.match(progress[2].failures.at(-1).message, /文字超出页面模块边界/u);
 
     // 场景 2：模型服务在首阶段或第 1 页就熔断/无额度时必须明确中断报错，严禁静默生成整份低配保底稿
     const outageState = stateFor(richOutline);
@@ -1298,6 +1305,69 @@ test('浅色主题自动修正低对比主色与强调色，SVG 规范化兼容�
     assert.match(capturedPrompts[0], /8 个精确 HEX/u);
     assert.match(capturedPrompts[0], /<filter>/u);
     assert.match(capturedPrompts[0], /直接子级 <g>/u);
+});
+
+test('矢量检查识别的字距超宽和绝对行坐标越界可在模块内修复', async () => {
+    const fs = require('node:fs/promises');
+    const os = require('node:os');
+    const path = require('node:path');
+    const { spawnSync } = require('node:child_process');
+    const design = designFromSpec('');
+    const title = '模块内文字检查';
+    const points = ['持续核对项目进展并记录变更内容', '保留右侧说明', '保留绝对坐标排版文字', '相邻模块'];
+    const raw = [
+        '<svg xmlns="http://www.w3.org/2000/svg" id="page-1" width="1280" height="720" viewBox="0 0 1280 720" font-family="Noto Sans CJK SC" data-pptx-page-role="content">',
+        '<g id="heading" data-pptx-bounds="80 40 1120 100"><text x="104" y="102" font-size="44">' + title + '</text></g>',
+        '<g id="left" data-pptx-bounds="80 180 423 180" letter-spacing="8"><text x="104" y="240" font-size="24">' + points[0] + '</text></g>',
+        '<g id="right" data-pptx-bounds="520 180 680 180"><text x="544" y="240" font-size="24">' + points[1] + '</text></g>',
+        '<g id="fixed-lines" data-pptx-bounds="80 400 1120 146"><text x="104" y="436" font-size="24"><tspan x="104" y="500">保留绝对坐标</tspan><tspan x="104" y="583">排版文字</tspan></text></g>',
+        '<g id="neighbor" data-pptx-bounds="80 562 1120 100"><text x="104" y="620" font-size="24">' + points[3] + '</text></g>',
+        '</svg>'
+    ].join('');
+    const page = { page: 1, id: 'page-1', title, points };
+    const contract = { ...page, values: points.map(text => ({ text })) };
+    const fixed = extractSvg({ svg: raw }, page, { contract });
+    const python = ['python', 'python3'].find(bin => spawnSync(bin, ['--version'], { encoding: 'utf8' }).status === 0);
+    const checker = path.resolve(__dirname, '../artifacts/ppt-master-runtime/skill/scripts/svg_quality_checker.py');
+    assert.match(fixed, /letter-spacing="8"><text[^>]*><tspan/u);
+    assert.deepEqual(inspectPageSource(fixed, contract, {}, { verifyClosedText: true }).missingValues, []);
+    assert.equal(inspectPageSource(fixed, contract, {}, { verifyClosedText: true }).unexpectedText, false);
+    if (!python) return;
+    const project = await fs.mkdtemp(path.join(os.tmpdir(), 'pivot-module-bounds-'));
+    try {
+        for (const [name, content] of Object.entries(projectFiles({ title, template, pages: [page] }, design))) {
+            await fs.writeFile(path.join(project, name), content);
+        }
+        const sourceDir = path.join(project, 'svg_output');
+        await fs.mkdir(sourceDir);
+        const file = path.join(sourceDir, 'P01.svg');
+        const check = async svg => {
+            await fs.writeFile(file, svg);
+            return spawnSync(python, [checker, project, '--canonical-authoring', '--stage', 'page', '--page', file, '--json'], { encoding: 'utf8' });
+        };
+        const before = await check(raw);
+        assert.equal(before.status, 1);
+        assert.match(before.stdout, /exceeds .*left.*data-pptx-bounds.*horizontal axis/u);
+        assert.match(before.stdout, /exceeds .*fixed-lines.*data-pptx-bounds.*vertical axis/u);
+        const after = await check(fixed);
+        assert.equal(after.status, 0, after.stdout + after.stderr);
+        if (spawnSync(python, ['-c', 'import pptx']).status === 0) {
+            const toolsDir = path.dirname(checker);
+            const finalCheck = spawnSync(python, [checker, project, '--canonical-authoring', '--stage', 'final', '--json'], { encoding: 'utf8' });
+            assert.equal(finalCheck.status, 0, finalCheck.stdout + finalCheck.stderr);
+            const finalize = spawnSync(python, [path.join(toolsDir, 'finalize_svg.py'), project], { encoding: 'utf8' });
+            assert.equal(finalize.status, 0, finalize.stdout + finalize.stderr);
+            const output = path.join(project, 'checked.pptx');
+            const exported = spawnSync(python, [path.join(toolsDir, 'svg_to_pptx.py'), project, '--no-notes', '-o', output], { encoding: 'utf8' });
+            assert.equal(exported.status, 0, exported.stdout + exported.stderr);
+            const archive = await require('jszip').loadAsync(await fs.readFile(output));
+            const slide = await archive.file('ppt/slides/slide1.xml').async('string');
+            const texts = Array.from(slide.matchAll(/<a:t>([^<]+)<\/a:t>/gu), ([, content]) => content).join('');
+            for (const text of [title, ...points]) assert.ok(texts.includes(text), text);
+        }
+    } finally {
+        await fs.rm(project, { recursive: true, force: true });
+    }
 });
 
 test('全面质量优化：多行tspan抬字号自动重折行、单页构图预检、自然语言图表引文与双栏图表、深色标准编译与导出页脚对比度', async () => {

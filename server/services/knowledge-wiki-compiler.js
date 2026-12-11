@@ -101,17 +101,34 @@ function normalizeSlug(value = '') {
     return normalized.slice(0, 120);
 }
 
+function isSafeWikiLinkTarget(rawTarget = '') {
+    const target = String(rawTarget || '')
+        .replace(/[\u200B-\u200D\u202A-\u202E\u2066-\u2069\uFEFF]/g, '')
+        .replace(/^<|>$/g, '')
+        .trim();
+    if (!target || target.startsWith('/') || target.startsWith('\\') || target.includes('..')
+        || /^(?:[a-z][a-z0-9+.-]*:|\/\/)/iu.test(target)) {
+        return false;
+    }
+    return true;
+}
+
 function safeMarkdown(value, max = 24000) {
-    const markdown = String(value || '').replace(/\u0000/g, '').trim();
+    const markdown = String(value || '')
+        .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '')
+        .trim();
     // Wiki 正文是受限 Markdown，不是通用 HTML 容器。超长输出必须整体拒绝而非
     // 截断，以免 claims 与保存后的事实段落失配；链接关系统一从受控 links 字段写入。
     if (!markdown || markdown.length > max) return '';
     if (/<\/?[a-z][^>]*>/iu.test(markdown) || /<!--/u.test(markdown)) return '';
+    if (/<(?:[a-z][a-z0-9+.-]*:|\/\/)[^>]*>/iu.test(markdown)) return '';
     const markdownLink = /!?\[[^\]]*\]\(([^)\s]+)(?:\s+[^)]*)?\)/gu;
     for (const match of markdown.matchAll(markdownLink)) {
-        const target = String(match[1] || '').trim();
-        if (!target || target.startsWith('/') || target.startsWith('\\') || target.includes('..')
-            || /^(?:[a-z][a-z0-9+.-]*:|\/\/)/iu.test(target)) return '';
+        if (!isSafeWikiLinkTarget(match[1])) return '';
+    }
+    const referenceLink = /^[ \t]{0,3}\[[^\]]+\]:[ \t]*(\S+)/gmu;
+    for (const match of markdown.matchAll(referenceLink)) {
+        if (!isSafeWikiLinkTarget(match[1])) return '';
     }
     return markdown;
 }

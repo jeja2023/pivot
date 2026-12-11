@@ -28,7 +28,7 @@
                     <div class="knowledge-toolbar-actions">
                         <button id="rag-refresh-btn" class="btn-secondary knowledge-refresh-btn" title="刷新知识库" aria-label="刷新知识库">刷新</button>
                         <button id="rag-upload-btn" class="btn-primary knowledge-upload-btn" type="button">上传文档</button>
-                        <button id="rag-docs-chat-btn" class="btn-secondary" type="button">带着资料去聊天</button>
+                        <button id="rag-docs-chat-btn" class="btn-secondary" type="button" disabled>带着资料去聊天</button>
                         <button id="knowledge-product-open" class="btn-secondary knowledge-product-open" type="button" data-knowledge-product-open data-knowledge-product-tab="search" aria-haspopup="dialog">检索与治理</button>
                         <button id="knowledge-wiki-open" class="btn-secondary" type="button" aria-haspopup="dialog">Wiki 综合</button>
                         <details class="knowledge-action-menu">
@@ -36,7 +36,6 @@
                             <div class="knowledge-action-menu-panel" role="menu" aria-label="内容管理">
                                 <button id="rag-create-collection-btn" class="btn-secondary" type="button" role="menuitem">新建专题库</button>
                                 <button id="rag-create-tag-btn" class="btn-secondary" type="button" role="menuitem">新建标签</button>
-                                <button id="rag-share-collection-btn" class="btn-secondary admin-root-only hidden" type="button" role="menuitem">管理共享专题库</button>
                             </div>
                         </details>
                         <details class="knowledge-action-menu">
@@ -59,6 +58,7 @@
                     </div>
                 </div>
                 <div id="rag-workbench-state" class="knowledge-workbench-state" role="status" aria-live="polite" aria-atomic="true" hidden></div>
+                <p id="rag-system-reindex-progress" class="muted-text" role="status" aria-atomic="true" hidden></p>
                 <div class="knowledge-summary-bar">
                     <div id="rag-summary" class="rag-summary"></div>
                     <div id="rag-quality-report" class="workspace-governance-panel"></div>
@@ -67,19 +67,19 @@
                     <table class="data-table">
                         <thead>
                             <tr>
-                                <th style="width: 42px;" class="text-center"><input type="checkbox" id="rag-select-all" aria-label="选择当前页全部文档"></th>
-                                <th style="width: 50px;" class="text-center">序号</th>
-                                <th style="width: auto;">文档名称</th>
+                                <th class="text-center knowledge-col-check"><input type="checkbox" id="rag-select-all" aria-label="选择当前页全部文档"></th>
+                                <th class="text-center knowledge-col-seq">序号</th>
+                                <th class="knowledge-col-doc-name">文档名称</th>
                                 <th class="knowledge-uploader-column admin-root-only hidden">上传用户</th>
-                                <th style="width: 150px;">专题库</th>
-                                <th style="width: 160px;">标签</th>
-                                <th style="width: 120px;">状态</th>
-                                <th style="width: 90px;" class="text-center">启用</th>
-                                <th style="width: 90px;" class="text-center">分块</th>
-                                <th style="width: 90px;" class="text-center">进度</th>
-                                <th style="width: 150px;">上传时间</th>
-                                <th style="width: 150px;">更新时间</th>
-                                <th style="width: 210px;" class="text-center">操作</th>
+                                <th class="knowledge-col-collection">专题库</th>
+                                <th class="knowledge-col-tags">标签</th>
+                                <th class="knowledge-col-doc-status">状态</th>
+                                <th class="text-center knowledge-col-toggle">启用</th>
+                                <th class="text-center knowledge-col-chunks">分块</th>
+                                <th class="text-center knowledge-col-progress">进度</th>
+                                <th class="knowledge-col-created">上传时间</th>
+                                <th class="knowledge-col-updated">更新时间</th>
+                                <th class="text-center knowledge-col-actions">操作</th>
                             </tr>
                         </thead>
                         <tbody id="rag-docs-body"></tbody>
@@ -117,9 +117,10 @@
                         <span>先检索证据，再决定是否生成带引用的回答。</span>
                     </div>
                     <textarea id="knowledge-product-query" class="form-input" rows="3" maxlength="4000" placeholder="例如：采购审批需要哪些材料？"></textarea>
+                    <p id="knowledge-product-active-scope" class="muted-text" aria-live="polite"></p>
                     <div class="knowledge-search-filters" aria-label="知识检索筛选">
-                        <select id="knowledge-filter-verified" class="form-input"><option value="">全部验证状态</option><option value="verified">仅已验证</option><option value="unverified">待验证</option><option value="expired">已过期</option></select>
-                        <select id="knowledge-filter-source-kind" class="form-input"><option value="">全部来源</option><option value="upload">上传文件</option><option value="local_dir">局域网目录</option><option value="lan_http">内网 HTTP</option><option value="database">只读数据库</option><option value="manual">知识文章</option></select>
+                        <select id="knowledge-filter-verified" class="form-input" aria-label="验证状态筛选"><option value="">全部验证状态</option><option value="verified">仅已验证</option><option value="unverified">待验证</option><option value="expired">已过期</option></select>
+                        <select id="knowledge-filter-source-kind" class="form-input" aria-label="资料来源筛选"><option value="">全部来源</option><option value="upload">上传文件</option><option value="local_dir">局域网目录</option><option value="lan_http">内网 HTTP</option><option value="internal_api">内部 API</option><option value="webdav">网络共享目录</option><option value="wiki_markdown">外部 Wiki</option><option value="database">只读数据库</option><option value="manual">知识文章</option></select>
                         <input id="knowledge-filter-updated-after" class="form-input" type="date" aria-label="更新时间下限">
                     </div>
                     <div class="knowledge-ask-actions">
@@ -145,7 +146,15 @@
                         <button type="button" id="knowledge-product-new-article" class="btn-primary">新建知识文章</button>
                     </div>
                 </div>
-                <div id="knowledge-product-documents" class="knowledge-product-table-wrap"></div>
+                <form id="knowledge-document-filters" class="knowledge-search-filters" role="search" aria-label="筛选知识内容">
+                    <input id="knowledge-document-search" class="form-input" type="search" maxlength="120" placeholder="按资料标题搜索" aria-label="资料标题">
+                    <select id="knowledge-document-state" class="form-input" aria-label="资料状态">
+                        <option value="">全部状态</option><option value="published">已发布</option><option value="draft">草稿</option><option value="review">审核中</option><option value="expired">已过期</option><option value="archived">已归档</option>
+                    </select>
+                    <button type="submit" class="btn-secondary">筛选</button>
+                </form>
+                <div id="knowledge-product-documents" class="knowledge-product-table-wrap" aria-live="polite"></div>
+                <nav id="knowledge-document-pagination" class="workspace-pagination" aria-label="知识内容分页"></nav>
             </div>
             <div id="knowledge-product-panel-sources" class="knowledge-product-panel hidden" role="tabpanel" tabindex="0" aria-labelledby="knowledge-product-tab-sources" data-knowledge-product-panel="sources">
                 <div class="knowledge-product-toolbar">
@@ -178,24 +187,24 @@
     </section>
 </div>
 
-<div id="knowledge-source-modal" class="modal-overlay hidden" aria-hidden="true">
+<div id="knowledge-source-modal" class="modal-overlay hidden" data-knowledge-modal="1" aria-hidden="true">
     <div class="modal knowledge-source-modal-dialog" role="dialog" aria-modal="true" aria-labelledby="knowledge-source-modal-title">
         <div class="rag-detail-header knowledge-source-header">
             <div>
                 <h3 id="knowledge-source-modal-title">新建局域网数据源</h3>
                 <p class="model-modal-desc">支持白名单目录、内网 HTTP 清单、只读数据库等受控来源。</p>
             </div>
-            <button type="button" id="knowledge-source-modal-close" class="btn-danger-outline knowledge-source-close-btn">关闭</button>
+            <button type="button" id="knowledge-source-modal-close" class="btn-danger-outline knowledge-source-close-btn" data-knowledge-modal-close aria-label="关闭新建数据源弹窗">关闭</button>
         </div>
         <form id="knowledge-source-form" class="knowledge-source-form">
             <div class="form-item">
                 <label for="knowledge-source-kind" class="knowledge-source-label">数据源类型</label>
                 <select id="knowledge-source-kind" class="form-input">
-                    <option value="local_dir">局域网白名单目录 (local_dir)</option>
-                    <option value="lan_http">内网 HTTP 清单 (lan_http)</option>
-                    <option value="webdav">WebDAV 只读目录</option>
-                    <option value="database">只读数据库 (database)</option>
-                    <option value="internal_api">内部 API (internal_api)</option>
+                    <option value="local_dir" class="admin-only">局域网白名单目录</option>
+                    <option value="lan_http">内网 HTTP 清单</option>
+                    <option value="webdav">网络共享只读目录</option>
+                    <option value="database">只读数据库</option>
+                    <option value="internal_api">内部系统接口</option>
                 </select>
             </div>
             <div class="form-item">
@@ -203,9 +212,9 @@
                 <input type="text" id="knowledge-source-name" class="form-input" placeholder="例如：研发部门共享文档库" required>
             </div>
             <div class="form-item">
-                <label for="knowledge-source-config" class="knowledge-source-label">配置参数 (JSON)</label>
+                <label for="knowledge-source-config" class="knowledge-source-label">配置参数（结构化配置）</label>
                 <textarea id="knowledge-source-config" class="form-input form-input-mono knowledge-source-config-input" rows="6"></textarea>
-                <small id="knowledge-source-config-tip" class="knowledge-source-config-tip">目录需在环境变量白名单 KNOWLEDGE_LOCAL_SOURCE_ROOTS 内。</small>
+                <small id="knowledge-source-config-tip" class="knowledge-source-config-tip">目录需在系统配置的白名单根目录范围内。</small>
             </div>
             <div class="knowledge-source-actions">
                 <button type="button" id="knowledge-source-modal-cancel" class="btn-secondary knowledge-source-cancel-btn">取消</button>

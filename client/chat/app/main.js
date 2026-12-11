@@ -573,9 +573,9 @@ function bindMountedWorkspaceControls(name) {
         return;
     }
     if (name === 'knowledge') {
-        bind('knowledge-modal-close', () => window.Pivot.legacy.closeKnowledgeWorkbench?.());
+        bind('knowledge-modal-close', () => window.Pivot.moduleApi('workspaces.navigation').closeKnowledgeWorkbench?.());
         bind('rag-upload-btn', () => window.Pivot.legacy.openKnowledgeUploadModal?.());
-        bind('rag-upload-input', () => window.Pivot.legacy.addKnowledgeUploadFiles?.(), 'change');
+        bind('rag-system-reindex-btn', () => (window.Pivot.getModule?.('knowledge.retrievalSummary')?.reindexAllKnowledgeDocs || window.Pivot.legacy.reindexAllKnowledgeDocs)?.());
         return;
     }
     if (name === 'mcp') {
@@ -607,7 +607,6 @@ function bindMountedWorkspaceControls(name) {
     bind('monitor-refresh-btn', () => window.Pivot.legacy.refreshMonitorSummary());
     bind('monitor-auto-refresh', () => window.Pivot.legacy.loadMonitorSummary(), 'change');
     bind('observability-webhook-save', () => window.Pivot.legacy.saveObservabilityWebhook?.());
-    bind('rag-system-reindex-btn', () => (window.Pivot.getModule?.('knowledge.retrievalSummary')?.reindexAllKnowledgeDocs || window.Pivot.legacy.reindexAllKnowledgeDocs)?.());
     bind('model-add-btn', () => window.Pivot.legacy.openModelModal());
     bind('user-add-btn', () => window.Pivot.legacy.openUserModal());
     bind('modal-user-cancel', () => window.Pivot.legacy.closeUserModal());
@@ -663,7 +662,6 @@ bind('ops-refresh-btn', () => window.Pivot.legacy.loadOpsSummary());
 bind('monitor-refresh-btn', () => window.Pivot.legacy.refreshMonitorSummary());
 bind('monitor-auto-refresh', () => window.Pivot.legacy.loadMonitorSummary(), 'change');
 bind('observability-webhook-save', () => window.Pivot.legacy.saveObservabilityWebhook?.());
-bind('rag-system-reindex-btn', () => (window.Pivot.getModule?.('knowledge.retrievalSummary')?.reindexAllKnowledgeDocs || window.Pivot.legacy.reindexAllKnowledgeDocs)?.());
 bind('model-add-btn', () => window.Pivot.legacy.openModelModal());
 bind('modal-model-cancel', () => window.Pivot.legacy.closeModelModal());
 bind('modal-model-test', () => window.Pivot.legacy.testModelConfig());

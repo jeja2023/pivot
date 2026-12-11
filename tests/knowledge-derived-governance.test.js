@@ -145,11 +145,11 @@ test('Graph-RAG 只能以有效来源证据辅助原文召回，Wiki 搜索具�
     const root = path.resolve(__dirname, '..');
     const graph = fs.readFileSync(path.join(root, 'server/services/knowledge-graph.js'), 'utf8');
     const retrieval = fs.readFileSync(path.join(root, 'server/services/rag-index/index.js'), 'utf8');
-    const wiki = fs.readFileSync(path.join(root, 'server/services/knowledge-wiki.js'), 'utf8');
+    const wiki = fs.readFileSync(path.join(root, 'server/services/knowledge-wiki-access.js'), 'utf8');
     assert.match(graph, /knowledge_graph_claim_evidence/);
     assert.match(graph, /graphDocumentReadySql/);
     assert.match(graph, /COALESCE\(.*source_state.*'active'/);
     assert.doesNotMatch(retrieval, /status:\s*'graph_hit'/);
-    assert.match(wiki, /AND \(\$\{lexicalMatch\}\)/);
+    assert.match(wiki, /AND \(\(\$\{lexicalMatch\}\) OR to_tsvector/);
     assert.match(wiki, /Number\(row\.rank \|\| 0\) > 0/);
 });

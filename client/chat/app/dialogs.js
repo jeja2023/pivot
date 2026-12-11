@@ -1,6 +1,7 @@
 (function () {
 let confirmCallback = null;
 let confirmResolve = null;
+let confirmPreviousFocus = null;
 window.Pivot.legacy.showConfirm = (title, message, callback) => {
     const container = document.getElementById('confirm-container');
     const titleEl = document.getElementById('confirm-title');
@@ -10,7 +11,9 @@ window.Pivot.legacy.showConfirm = (title, message, callback) => {
     titleEl.innerText = title;
     messageEl.innerText = message;
     confirmCallback = typeof callback === 'function' ? callback : null;
+    confirmPreviousFocus = document.activeElement;
     container.classList.remove('hidden');
+    document.getElementById('modal-confirm-cancel')?.focus();
     return new Promise(resolve => {
         confirmResolve = resolve;
     });
@@ -20,6 +23,9 @@ window.Pivot.legacy.closeConfirmModal = (confirmed = false) => {
     const resolve = confirmResolve;
     confirmCallback = null;
     confirmResolve = null;
+    const focus = confirmPreviousFocus;
+    confirmPreviousFocus = null;
+    if (focus?.isConnected) focus.focus?.();
     if (resolve) resolve(confirmed);
 };
 document.getElementById('confirm-ok-btn')?.addEventListener('click', () => {
@@ -28,6 +34,15 @@ document.getElementById('confirm-ok-btn')?.addEventListener('click', () => {
     window.Pivot.legacy.closeConfirmModal(true);
 });
 document.getElementById('modal-confirm-cancel')?.addEventListener('click', () => window.Pivot.legacy.closeConfirmModal(false));
+document.getElementById('confirm-container')?.addEventListener('click', event => {
+    if (event.target === event.currentTarget) window.Pivot.legacy.closeConfirmModal(false);
+});
+document.addEventListener('keydown', event => {
+    const container = document.getElementById('confirm-container');
+    if (event.key !== 'Escape' || !container || container.classList.contains('hidden')) return;
+    event.preventDefault();
+    window.Pivot.legacy.closeConfirmModal(false);
+}, true);
 
 // --- 消息操作 ---
 let inputPromptResolve = null;
@@ -276,7 +291,12 @@ Object.assign(window.Pivot.legacy, {
 });
 window.Pivot.registerModule?.('ui.dialogs', {
     showAlert,
-    closeAlertModal
+    closeAlertModal,
+    cancelPendingDialogs() {
+        if (confirmResolve) window.Pivot.legacy.closeConfirmModal(false);
+        if (inputPromptResolve) closeInputPrompt(null);
+        if (alertResolve) closeAlertModal();
+    }
 });
 
 document.getElementById('modal-alert-ok')?.addEventListener('click', () => closeAlertModal());

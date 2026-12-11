@@ -315,22 +315,42 @@ const renderRagDebugResults = (data) => {
     const hiddenCandidateCount = Math.max(0, matches.length - visibleMatches.length);
     el.classList.remove('hidden');
 
-    // 关键词高亮：把字符串里出现的 keywords 包成 <mark>，并保持先转义再替换的顺序
+    // 关键词高亮：先在原文上计算匹配区间并合并重叠区间，再分段转义，避免破坏 HTML 实体
     const keywords = displayKeywords
         .sort((a, b) => b.length - a.length)
         .slice(0, 16);
     const highlightChunk = (text) => {
-        const escaped = window.Pivot.legacy.escapeRagHtml(text || '');
-        if (keywords.length === 0) return escaped;
+        const raw = String(text || '');
+        if (!raw || keywords.length === 0) return window.Pivot.legacy.escapeRagHtml(raw);
         try {
             const pattern = keywords
                 .map(k => k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
                 .filter(Boolean)
                 .join('|');
-            if (!pattern) return escaped;
-            return escaped.replace(new RegExp(`(${pattern})`, 'gi'), '<mark class="rag-debug-hit">$1</mark>');
+            if (!pattern) return window.Pivot.legacy.escapeRagHtml(raw);
+            const matcher = new RegExp(pattern, 'gi');
+            const ranges = [];
+            let match;
+            while ((match = matcher.exec(raw)) !== null) {
+                if (!match[0]) { matcher.lastIndex += 1; continue; }
+                const start = match.index;
+                const end = start + match[0].length;
+                const prev = ranges.at(-1);
+                if (prev && start <= prev[1]) prev[1] = Math.max(prev[1], end);
+                else ranges.push([start, end]);
+            }
+            if (!ranges.length) return window.Pivot.legacy.escapeRagHtml(raw);
+            let cursor = 0;
+            let html = '';
+            for (const [start, end] of ranges) {
+                if (start > cursor) html += window.Pivot.legacy.escapeRagHtml(raw.slice(cursor, start));
+                html += `<mark class="rag-debug-hit">${window.Pivot.legacy.escapeRagHtml(raw.slice(start, end))}</mark>`;
+                cursor = end;
+            }
+            if (cursor < raw.length) html += window.Pivot.legacy.escapeRagHtml(raw.slice(cursor));
+            return html;
         } catch (e) {
-            return escaped;
+            return window.Pivot.legacy.escapeRagHtml(raw);
         }
     };
 
@@ -456,87 +476,72 @@ const renderRagDebugResults = (data) => {
     `);
 };
 
-async function openKnowledgeCollectionShareModal() {
-    if (!isSuperAdminUser()) {
-        showToast('仅 admin 权限层级可管理共享专题库', 'error');
-        return;
-    }
-    const normalizeId = window.Pivot.modules?.['rag.documents']?.normalizeRagCollectionId || window.Pivot.legacy.normalizeRagCollectionId || (value => {
-        const id = Number.parseInt(value, 10);
-        return Number.isSafeInteger(id) && id > 0 ? String(id) : '';
-    });
-    const collectionId = normalizeId(document.getElementById('rag-collection-filter')?.value);
-    if (!collectionId) return showToast('请先在专题库筛选中选择要管理的专题库', 'error');
-    const collections = window.Pivot.modules?.['rag.documents']?.getRagCollections?.() || window.Pivot.legacy.getRagCollections?.() || (typeof ragCollections !== 'undefined' ? ragCollections : []);
-    const collection = collections.find(item => String(item.id) === collectionId);
-    if (!collection) return showToast('当前专题库不存在或不可管理', 'error');
-
-    const res = await apiFetch(`${API_BASE}/rag/collections/share-options?collectionId=${encodeURIComponent(collectionId)}`, { headers: authHeaders() });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) return showToast(data.error || '无法读取专题库共享设置', 'error');
-
-    const current = data.data?.collection || collection;
-    const users = Array.isArray(data.data?.users) ? data.data.users : [];
-    const units = Array.isArray(data.data?.units) ? data.data.units : [];
-    const allowedUserIds = new Set((Array.isArray(current.allowed_user_ids)
-        ? current.allowed_user_ids
-        : String(current.allowed_user_ids || '').split(',')).map(Number).filter(Number.isSafeInteger));
-
-    const allowedUnitsSet = new Set(String(current.allowed_units || '').split(',').map(item => item.trim()).filter(Boolean));
-    if (allowedUnitsSet.size > 0) {
-        users.forEach(u => {
-            if (u && allowedUnitsSet.has(u.unit)) {
-                allowedUserIds.add(Number(u.id));
-            }
-        });
-    }
-
-    const initialCollaborators = Array.from(allowedUserIds).map(id => ({ id, role: 'viewer' }));
-    const ownerId = Number(current.user_id || collection.user_id);
-    const ownerUser = ownerId ? users.find(u => Number(u.id) === ownerId) : null;
-    const owner = ownerUser || {
-        id: ownerId || 1,
-        username: 'admin',
-        nickname: '系统管理员',
-        unit: '未分配单位'
-    };
-
-    const modalEngine = window.Pivot?.modules?.['share.collaborators'] || window.Pivot?.legacy?.PivotShareCollabModal;
-    if (!modalEngine) {
-        showToast('共享面板组件尚未加载，请刷新页面后重试。', 'error');
-        return;
-    }
-
-    modalEngine.open({
-        modalId: 'knowledge-share-modal',
-        title: '管理共享专题库',
-        subtitle: '管理共同使用该专题库检索与问答的成员与单位协作权限。',
-        summaryTitle: current.name || '专题库',
-        summaryDesc: '共享后，接收方只能检索、查看详情和知识图谱，无法上传、编辑、重建或删除文档。',
-        owner,
-        users,
-        units,
-        initialCollaborators,
-        roles: [{ value: 'viewer', label: '查看者（只读问答与图谱）', shortLabel: '查看者' }],
-        defaultRole: 'viewer',
-        onSave: async ({ collaborators }) => {
-            const finalUserIds = collaborators.map(c => Number(c.id)).filter(Number.isSafeInteger);
-            const scope = finalUserIds.length > 0 ? 'shared' : 'personal';
-            const saveRes = await apiFetch(`${API_BASE}/rag/collections/${encodeURIComponent(collectionId)}/sharing`, {
-                method: 'PATCH',
-                headers: { ...authHeaders(), 'Content-Type': 'application/json' },
-                body: JSON.stringify({ scope, allowedUnits: [], allowedUserIds: finalUserIds })
-            });
-            const saveData = await saveRes.json().catch(() => ({}));
-            if (!saveRes.ok) throw new Error(saveData.error || '共享设置保存失败');
-
-            showToast('专题库共享设置已更新', 'success');
-            await window.Pivot.legacy.loadKnowledgeCollections?.();
-            window.Pivot.legacy.loadKnowledgeDocs(1);
+function runSingleKnowledgeUploadXhr(file, { collectionId, tags } = {}, onProgress, signal = null) {
+    return new Promise((resolve, reject) => {
+        if (signal?.aborted) {
+            reject(Object.assign(new Error('已取消上传'), { aborted: true }));
+            return;
         }
+        const formData = new FormData();
+        formData.append('file', file);
+        if (collectionId) formData.append('collectionId', collectionId);
+        if (tags && tags.length) formData.append('tags', tags.join(','));
+        const xhr = new XMLHttpRequest();
+        xhr.open('POST', `${API_BASE}/rag/upload`, true);
+        xhr.withCredentials = true;
+        xhr.timeout = 120_000;
+        const headers = typeof authHeaders === 'function' ? authHeaders() : {};
+        Object.entries(headers).forEach(([key, value]) => {
+            if (value !== undefined && value !== null && String(value) !== '') xhr.setRequestHeader(key, String(value));
+        });
+        const onAbort = () => { try { xhr.abort(); } catch (_) {} };
+        signal?.addEventListener?.('abort', onAbort, { once: true });
+        const cleanup = () => signal?.removeEventListener?.('abort', onAbort);
+        if (xhr.upload) {
+            xhr.upload.onprogress = (event) => {
+                if (event.lengthComputable && typeof onProgress === 'function') {
+                    onProgress(Math.min(99, Math.round((event.loaded / event.total) * 100)));
+                }
+            };
+        }
+        xhr.onload = () => {
+            cleanup();
+            let data = {};
+            try { data = JSON.parse(xhr.responseText || '{}'); } catch (_) { data = {}; }
+            resolve({ status: xhr.status, data });
+        };
+        xhr.onerror = () => { cleanup(); reject(new Error('网络错误，上传失败')); };
+        xhr.ontimeout = () => { cleanup(); reject(new Error('上传超时')); };
+        xhr.onabort = () => { cleanup(); reject(Object.assign(new Error('已取消上传'), { aborted: true })); };
+        xhr.send(formData);
     });
 }
 
-window.Pivot?.exposeModule?.('rag.panels', {
-    openKnowledgeCollectionShareModal
+async function uploadKnowledgeFileWithProgress(file, options = {}, onProgress, signal = null) {
+    const first = await runSingleKnowledgeUploadXhr(file, options, onProgress, signal);
+    if (first.status >= 200 && first.status < 300 && !first.data?.error) return first.data;
+    const uploadUrl = `${API_BASE}/rag/upload`;
+    const canRefresh = typeof shouldRefreshAfterAuthFailure === 'function'
+        && typeof refreshAccessToken === 'function'
+        && shouldRefreshAfterAuthFailure({ status: first.status }, first.data || {}, uploadUrl);
+    if (canRefresh) {
+        try {
+            await refreshAccessToken();
+            const retry = await runSingleKnowledgeUploadXhr(file, options, onProgress, signal);
+            if (retry.status >= 200 && retry.status < 300 && !retry.data?.error) return retry.data;
+            if (typeof shouldEndSessionAfterRetry === 'function'
+                && shouldEndSessionAfterRetry({ status: retry.status }, retry.data || {}, uploadUrl)) {
+                handleUnauthorized?.();
+            }
+            throw new Error(retry.data?.error || `上传失败（HTTP ${retry.status}）`);
+        } catch (err) {
+            if (err?.sessionInvalid) handleUnauthorized?.();
+            throw err;
+        }
+    }
+    throw new Error(first.data?.error || `上传失败（HTTP ${first.status}）`);
+}
+
+window.Pivot?.exposeModule?.('rag.documents', {
+    uploadKnowledgeFileWithProgress
 });

@@ -52,8 +52,20 @@ test('真实浏览器渲染动态 OA 内容，拒绝跨域请求并去除导航�
         }
     });
     assert.equal(result.items.length, 1); assert.match(result.items[0].content, /动态政策正文/);
+    assert.equal(result.complete, true);
     assert.doesNotMatch(result.items[0].content, /无关导航/);
     assert.ok(requested.every(url => new URL(url).origin === 'http://kb.internal'));
     await assert.rejects(crawlKnowledgePages({ url: 'http://kb.internal/' }, { id: 2, role: 'user' }), /管理员/);
     assert.throws(() => normalizeCrawlConfig({ url: 'file:///etc/passwd' }));
+});
+
+test('网站同步能识别达到页数上限时仍有待抓取的链接', { timeout: 30000 }, async () => {
+    const result = await crawlKnowledgePages({ url: 'http://kb.internal/policies/', selector: 'main', maxPages: 1 }, { id: 1, role: 'admin' }, {
+        request: async () => ({
+            status: 200, headers: { 'content-type': 'text/html; charset=utf-8' },
+            data: Buffer.from('<meta charset=utf-8><main>部门政策正文与审批流程。<a href="/policies/next">下页</a></main>')
+        })
+    });
+    assert.equal(result.items.length, 1);
+    assert.equal(result.complete, false);
 });

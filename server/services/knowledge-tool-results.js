@@ -7,7 +7,7 @@ const { parseJsonObject } = require('./agent-validators');
 function intersectScopes(...values) {
     const scopes = values.map(value => normalizeRetrievalScope(value || {}));
     const result = {};
-    for (const key of ['collectionIds', 'tagNames', 'verifiedStatuses', 'lifecycleStatuses', 'sourceKinds', 'ownerUnits']) {
+    for (const key of ['docIds', 'collectionIds', 'tagNames', 'verifiedStatuses', 'lifecycleStatuses', 'sourceKinds', 'ownerUnits']) {
         const lists = scopes.map(scope => scope[key]).filter(list => list.length);
         if (!lists.length) continue;
         result[key] = lists.reduce((left, right) => left.filter(item => right.includes(item)));
@@ -28,6 +28,7 @@ async function resolveKnowledgeToolScope(user, input = {}, context = {}, deps = 
     if (Array.isArray(input.collectionIds) && input.collectionIds.some(id => !Number.isSafeInteger(Number(id)) || Number(id) <= 0)) throw scopeError();
     if ((Array.isArray(input.collectionIds) && input.collectionIds.length > 50) || (Array.isArray(input.tagNames) && input.tagNames.length > 20)) throw scopeError();
     const scope = intersectScopes(metadata.chatBridge?.ragScope, { collectionIds: config.collectionIds }, requested);
+    await require('./chat-knowledge-selection').assertAvailableKnowledgeDocuments(scope.docIds, user, deps);
     const getCollection = deps.getCollectionForUser || require('../repositories/knowledge').getCollectionForUser;
     for (const id of scope.collectionIds || []) if (!await getCollection(id, user)) throw scopeError();
     return scope;
@@ -45,7 +46,14 @@ function presentKnowledgeResult(query, result, rows) {
         if (!row) continue;
         const content = String(row.content || '');
         const text = content.slice(0, 1600);
-        const locator = { charStart: row.char_start == null ? null : Number(row.char_start), charEnd: row.char_end == null ? null : Number(row.char_end) };
+        const headingPath = String(row.heading_path || '').trim();
+        const chunkIndex = row.chunk_index == null ? null : Number(row.chunk_index);
+        const locator = {
+            ...(headingPath ? { headingPath } : {}),
+            ...(chunkIndex == null ? {} : { chunkIndex }),
+            charStart: row.char_start == null ? null : Number(row.char_start),
+            charEnd: row.char_end == null ? null : Number(row.char_end)
+        };
         const coverage = parseJsonObject(row.extraction_coverage_json) || {};
         const source = { index: sources.length + 1, kind: 'knowledge', legacyDocumentId: Number(row.doc_id), collectionId: row.collection_id == null ? null : Number(row.collection_id),
             documentId: row.document_id == null ? null : Number(row.document_id), versionId: row.version_id == null ? null : Number(row.version_id),
@@ -54,12 +62,38 @@ function presentKnowledgeResult(query, result, rows) {
             indexVersion: String(row.index_fingerprint || '').slice(0, 180), coverage: { known: typeof coverage.complete === 'boolean', complete: coverage.complete === true,
                 sourcePageCount: Number(coverage.sourcePageCount) || null, processedPages: Number(coverage.processedPages) || null } };
         sources.push(source);
-        matches.push({ docName: source.title, score: Number(match.score || match.denseScore || 0), hit: true, content: text, source });
+        matches.push({
+            docName: source.title,
+            headingPath,
+            chunkIndex,
+            charStart: locator.charStart,
+            charEnd: locator.charEnd,
+            score: Number(match.score || match.denseScore || 0),
+            denseScore: Number(match.scores?.dense ?? match.denseScore ?? match.score ?? 0),
+            fused: Number(match.scores?.fused ?? match.fusedScore ?? match.score ?? 0),
+            rankScore: Number(match.scores?.rank ?? match.rankScore ?? match.score ?? 0),
+            citationConfidence: Number.isFinite(Number(match.citationConfidence)) ? Number(match.citationConfidence) : undefined,
+            hit: true,
+            content: text,
+            source
+        });
     }
     const degraded = result.ranking?.mode === 'keyword_fallback' || Boolean(result.ranking?.degradedPaths?.length);
     const unavailable = selected.slice(0, 10).length > matches.length;
-    const context = matches.length ? require('./rag-index/retrieval-context').formatInjectedContext(matches.map(match => ({ text: match.content,
-        source: match.docName, citationKey: match.source.citationKey }))) : '';
+    const context = matches.length ? require('./rag-index/retrieval-context').formatInjectedContext(matches.map(match => ({
+        text: match.content,
+        source: match.docName,
+        headingPath: match.headingPath,
+        chunkIndex: match.chunkIndex,
+        charStart: match.charStart,
+        charEnd: match.charEnd,
+        score: match.score,
+        denseScore: match.denseScore,
+        fused: match.fused,
+        rankScore: match.rankScore,
+        citationConfidence: match.citationConfidence,
+        citationKey: match.source.citationKey
+    }))) : '';
     return { knowledgeSourceVersion: 1, query, matches, sources, context,
         retrieval: { status: matches.length ? (degraded || unavailable ? 'partial' : 'succeeded') : 'blocked',
             reasonCode: matches.length ? (unavailable ? 'KNOWLEDGE_SOURCE_UNAVAILABLE' : degraded ? 'KNOWLEDGE_LEXICAL_FALLBACK' : 'KNOWLEDGE_MATCHED') : selected.length ? 'KNOWLEDGE_SOURCE_UNAVAILABLE' : 'KNOWLEDGE_NO_RELIABLE_MATCH',

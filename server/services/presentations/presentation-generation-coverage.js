@@ -5,6 +5,7 @@ const { parseAiJsonObject } = require('./presentation-ai');
 const { presentationError } = require('./presentation-schema');
 const { MAX_MATERIAL_TEXT_CHARS } = require('./presentation-evidence');
 const PAGE_BATCH_SIZE = 5;
+const SEGMENT_EXTRACTION_CONCURRENCY = 2;
 const OUTPUT_TRUNCATED = 'PRESENTATION_AI_OUTPUT_TRUNCATED';
 
 function requireCompleteModelReply(response) {
@@ -90,30 +91,94 @@ async function prepareGenerationMaterials(materials, model, build, maxTokens, ca
     const selected = materials.map(material => ({ ...material, text: '' }));
     const chunkSize = Math.min(18000, Math.floor((getModelContextBudget(model, { maxOutputTokens: 1200 }).inputBudget - 1200) / 2));
     if (chunkSize < 1000) throw presentationError('当前模型窗口不足以分段读取材料，请切换模型。', 422, 'PRESENTATION_GENERATION_CONTEXT_LIMIT');
-    const segmentCount = materials.reduce((total, material) => total + Math.ceil(material.text.length / chunkSize), 0);
-    if (segmentCount > 24) throw presentationError('材料超过单次标准制作的分段容量，请拆分材料或使用完整制作。', 422, 'PRESENTATION_MATERIAL_BATCH_LIMIT');
-    let processed = 0;
+    const tasks = [];
     for (const [index, material] of materials.entries()) {
-        const records = [];
-        let chunks = 0;
+        let chunkIdx = 0;
         for (let start = 0; start < material.text.length;) {
             let end = Math.min(start + chunkSize, material.text.length);
             if (end < material.text.length && /[\uD800-\uDBFF]/.test(material.text[end - 1])) end--;
-            const page = material.text.slice(start, end);
-            const key = [index, start, end].join(':');
-            const cached = checkpoint.segments?.[key];
-            const excerpts = cached ?? await extractSegment(page, { topic, sourceId: material.id, start, end }, call);
-            processed++;
-            if (cached === undefined) await checkpoint.saveSegment?.(key, excerpts, processed, segmentCount);
-            for (const excerpt of excerpts) {
-                const offset = start + excerpt.index;
-                records.push(`[原文字符 ${offset}–${offset + excerpt.text.length}] ${excerpt.text}`);
-            }
+            tasks.push({
+                index,
+                chunkIdx: chunkIdx++,
+                start,
+                end,
+                page: material.text.slice(start, end),
+                key: [index, start, end].join(':'),
+                sourceId: material.id
+            });
             start = end;
-            chunks++;
         }
+    }
+    const segmentCount = tasks.length;
+    if (segmentCount > 24) throw presentationError('材料超过单次标准制作的分段容量，请拆分材料或使用完整制作。', 422, 'PRESENTATION_MATERIAL_BATCH_LIMIT');
+
+    const extractedBySlot = new Array(segmentCount);
+    const pendingTasks = [];
+    let processed = 0;
+    for (let slot = 0; slot < segmentCount; slot++) {
+        const item = tasks[slot];
+        const cached = checkpoint.segments?.[item.key];
+        if (cached !== undefined) {
+            extractedBySlot[slot] = cached;
+            processed++;
+        } else {
+            pendingTasks.push({ slot, item });
+        }
+    }
+
+    let saveChain = Promise.resolve();
+    let fatalError = null;
+    const runSegmentTask = async ({ slot, item }) => {
+        if (fatalError) return;
+        const excerpts = await extractSegment(item.page, { topic, sourceId: item.sourceId, start: item.start, end: item.end }, call);
+        if (fatalError) return;
+        extractedBySlot[slot] = excerpts;
+        const persist = saveChain.then(async () => {
+            if (fatalError) return;
+            processed++;
+            await checkpoint.saveSegment?.(item.key, excerpts, processed, segmentCount);
+        });
+        saveChain = persist.then(() => {}, () => {});
+        await persist;
+    };
+
+    // 首段单独探针，确保模型异常或检查点写入中断时立刻停止而不触发无谓并发调用。
+    if (pendingTasks.length) {
+        await runSegmentTask(pendingTasks.shift());
+    }
+    if (pendingTasks.length) {
+        const workerCount = Math.min(pendingTasks.length, SEGMENT_EXTRACTION_CONCURRENCY);
+        let cursor = 0;
+        const workers = Array.from({ length: workerCount }, async () => {
+            while (!fatalError) {
+                const current = pendingTasks[cursor++];
+                if (!current) break;
+                try {
+                    await runSegmentTask(current);
+                } catch (error) {
+                    fatalError ||= error;
+                    break;
+                }
+            }
+        });
+        await Promise.all(workers);
+        if (fatalError) throw fatalError;
+    }
+
+    const recordsByMaterial = materials.map(() => []);
+    const chunksByMaterial = materials.map(() => 0);
+    for (let slot = 0; slot < segmentCount; slot++) {
+        const item = tasks[slot];
+        chunksByMaterial[item.index]++;
+        for (const excerpt of extractedBySlot[slot] || []) {
+            const offset = item.start + excerpt.index;
+            recordsByMaterial[item.index].push(`[原文字符 ${offset}–${offset + excerpt.text.length}] ${excerpt.text}`);
+        }
+    }
+    for (let index = 0; index < materials.length; index++) {
+        const records = recordsByMaterial[index];
         selected[index].text = records.join('\n') || '该材料各段已读取，本次未提取到相关原文摘录。';
-        coverage[index] = { ...coverage[index], mode: 'excerpts', chunks, quotes: records.length };
+        coverage[index] = { ...coverage[index], mode: 'excerpts', chunks: chunksByMaterial[index], quotes: records.length };
     }
     if (!fits(selected)) throw presentationError('材料摘录与大纲合计仍超过模型输入范围，请分批制作或切换模型。', 422, 'PRESENTATION_GENERATION_CONTEXT_LIMIT');
     return { materials: selected, coverage };

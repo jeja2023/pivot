@@ -27,7 +27,6 @@ const {
     getKnowledgeIndexQueueStatus,
     getRagFeedbackSummary,
     recordRagFeedback,
-    reindexAllKnowledgeDocuments,
     scheduleFailedKnowledgeDocumentsForUser,
     scheduleKnowledgeDocumentIndexing,
     setKnowledgeDocumentCollection,
@@ -44,6 +43,7 @@ const {
     cosineSimilarity,
     chunkText,
     testEmbeddingConnection,
+    getEmbeddingRuntimeGuardUser,
     debugRetrieveContext
 } = require('../services/rag-index');
 const { getEmbeddingConfigAsync, getRerankConfig } = require('../services/rag-config');
@@ -80,6 +80,15 @@ const debugQueryLimiter = rateLimit({
     legacyHeaders: false,
     message: { error: '召回测试请求过于频繁，请稍后再试' }
 });
+const connectionTestLimiter = rateLimit({
+    store: require('../services/rate-limit-store').createRateLimitStore('rag:connection-test'),
+    keyGenerator: req => req.user?.id ? `user_${req.user.id}` : getClientIp(req),
+    windowMs: 60 * 1000,
+    limit: 15,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: { error: '模型连接测试请求过于频繁，请稍后再试' }
+});
 const upload = createKnowledgeUploadMiddleware();
 
 function auditRagAction(req, action, details) {
@@ -103,7 +112,7 @@ ragRouter.get('/docs', authMiddleware, asyncHandler(async (req, res) => {
     const tag = String(req.query.tag || '').trim().replace(/^#+/, '').slice(0, 40);
     const canViewUploadOwner = isSuperAdmin(req.user);
     const access = buildDocumentAccessFilter(req.user, 'd', 'c');
-    const filters = [access.sql, 'd.deleted_at IS NULL'];
+    const filters = [access.sql, 'd.deleted_at IS NULL', 'd.index_stage_of IS NULL', "d.status <> 'source_staging'"];
     const params = [...access.params];
     if (Number.isSafeInteger(collectionId) && collectionId > 0) {
         filters.push('d.collection_id = ?');
@@ -461,9 +470,15 @@ ragRouter.post('/docs/batch-reindex', authMiddleware, asyncHandler(async (req, r
     return res.json({ success: true, ...result });
 }));
 
+ragRouter.get('/admin/docs/reindex-all', authMiddleware, asyncHandler(async (req, res) => {
+    if (!isSuperAdmin(req.user)) return res.status(403).json({ error: '只有系统管理员可查看全库重建进度。' });
+    const run = await require('../services/knowledge-full-reindex').getLatestFullKnowledgeReindex();
+    return res.json({ success: true, run });
+}));
+
 ragRouter.post('/admin/docs/reindex-all', authMiddleware, asyncHandler(async (req, res) => {
     if (!isSuperAdmin(req.user)) return res.status(403).json({ error: '只有 admin 权限层级可以重建全部知识库向量。' });
-    const result = await reindexAllKnowledgeDocuments({ limit: req.body?.limit });
+    const result = await require('../services/knowledge-full-reindex').requestFullKnowledgeReindex(req.user);
     auditRagAction(req, '知识库全量重建索引', result);
     req.log?.info(result, '知识库全量重建索引');
     return res.status(202).json({ success: true, ...result });
@@ -594,8 +609,9 @@ ragRouter.post('/debug-query', authMiddleware, debugQueryLimiter, asyncHandler(a
     }
     return res.json({ ...result, queue, elapsedMs });
 }));
-ragRouter.post('/settings/test-embedding', authMiddleware, asyncHandler(async (req, res) => {
-    const savedConfig = (await getEmbeddingConfigAsync(req.user.id)).http;
+ragRouter.post('/settings/test-embedding', authMiddleware, connectionTestLimiter, asyncHandler(async (req, res) => {
+    const savedFullConfig = await getEmbeddingConfigAsync(req.user.id);
+    const savedConfig = savedFullConfig.http;
     const rawUrl = String(req.body?.apiUrl || '').trim();
     const rawKey = String(req.body?.apiKey || '').trim();
     const isUsingSavedUrl = !rawUrl || rawUrl === '********';
@@ -612,17 +628,18 @@ ragRouter.post('/settings/test-embedding', authMiddleware, asyncHandler(async (r
     if (!config.apiUrl) {
         return res.status(400).json({ success: false, error: '未配置向量生成服务地址。' });
     }
-    
-    const result = await testEmbeddingConnection(config, req.user);
+
+    const guardUser = isUsingSavedUrl ? getEmbeddingRuntimeGuardUser(savedFullConfig, req.user) : req.user;
+    const result = await testEmbeddingConnection(config, guardUser);
     auditRagAction(req, '向量模型连接测试', {
-        mode: config.mode, 
+        mode: config.mode,
         apiUrl: isUsingSavedUrl ? '********' : config.apiUrl,
-        success: result.success 
+        success: result.success
     });
     return res.json(result);
 }));
 
-ragRouter.post('/settings/test-rerank', authMiddleware, asyncHandler(async (req, res) => {
+ragRouter.post('/settings/test-rerank', authMiddleware, connectionTestLimiter, asyncHandler(async (req, res) => {
     const savedConfig = getRerankConfig().http || {};
     let apiUrl = String(req.body?.apiUrl || '').trim();
     const isUsingSavedUrl = !apiUrl || apiUrl === '********';
@@ -630,9 +647,9 @@ ragRouter.post('/settings/test-rerank', authMiddleware, asyncHandler(async (req,
         apiUrl = savedConfig.url || '';
     } else {
         if (!isSuperAdmin(req.user)) return res.status(403).json({ success: false, error: '只有系统管理员可测试自定义重排序服务地址。' });
+        await assertSafeOutboundUrl(apiUrl, req.user);
     }
     if (!apiUrl) return res.status(400).json({ success: false, error: '未配置重排序服务地址。' });
-    await assertSafeOutboundUrl(apiUrl, req.user);
     const rawKey = req.body?.apiKey;
     const apiKey = (!rawKey || rawKey === '********') ? savedConfig.apiKey : rawKey.trim();
     const model = req.body?.model || savedConfig.model;

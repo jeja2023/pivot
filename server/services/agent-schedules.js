@@ -277,7 +277,14 @@ async function listAgentSchedules(user, { upcomingLimit = 0 } = {}) {
         FROM agent_schedules s
         ${joins}
         WHERE s.user_id = ? AND s.deleted_at IS NULL
-        ${limit ? "AND s.status = 'active' AND COALESCE(s.dispatch_retry_at, s.next_run_at) IS NOT NULL" : ''}
+        ${limit ? `AND s.status = 'active' AND COALESCE(s.dispatch_retry_at, s.next_run_at) IS NOT NULL
+        AND (
+            NULLIF(COALESCE(NULLIF(TRIM(s.run_config::text), ''), '{}')::jsonb->>'workflowId', '') IS NULL
+            OR EXISTS (
+                SELECT 1 FROM agent_workflows w
+                WHERE w.id::text = NULLIF(COALESCE(NULLIF(TRIM(s.run_config::text), ''), '{}')::jsonb->>'workflowId', '') AND w.deleted_at IS NULL
+            )
+        )` : ''}
         ORDER BY s.status ASC, COALESCE(s.dispatch_retry_at, s.next_run_at) ASC, s.updated_at DESC, s.id DESC
         ${limit ? 'LIMIT ?' : ''}
     `, limit ? [user.id, limit] : [user.id]);

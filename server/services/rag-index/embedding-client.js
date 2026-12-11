@@ -407,7 +407,7 @@ async function requestEmbeddings(inputs, httpConfig, options = {}) {
                 },
                 timeout: timeoutMs,
                 signal: options.signal || null
-            }));
+            }), options.signal);
             return normalizeEmbeddingVector(assertEmbeddingResponseOk(res).data);
         } catch (e) {
             throw wrapEmbeddingRequestError(e, timeoutMs);
@@ -432,7 +432,7 @@ async function requestEmbeddings(inputs, httpConfig, options = {}) {
             },
             timeout: timeoutMs,
             signal: options.signal || null
-        }));
+        }), options.signal);
     } catch (e) {
         throw wrapEmbeddingRequestError(e, timeoutMs);
     }
@@ -477,9 +477,12 @@ async function generateEmbedding(text, mode = null, embeddingConfig = null, user
         const request = (async () => {
             const startedAt = Date.now();
             try {
+                // 共享去重请求统一采用默认请求超时，调用方的短超时仅通过 waitForQueryEmbedding 单独生效，
+                // 防止短超时调用取消掉共用的长超时请求。
+                const sharedTimeoutMs = getEmbeddingRequestTimeoutMs();
                 const vector = await requestEmbedding(text, targetHttpConfig, {
-                    timeoutMs: options.timeoutMs,
-                    signal: AbortSignal.timeout(getEmbeddingRequestTimeoutMs(options.timeoutMs)),
+                    timeoutMs: sharedTimeoutMs,
+                    signal: AbortSignal.timeout(sharedTimeoutMs),
                     user: getEmbeddingRuntimeGuardUser(config, options.user)
                 });
                 writeCachedQueryEmbedding(cacheKey, vector);
@@ -492,7 +495,7 @@ async function generateEmbedding(text, mode = null, embeddingConfig = null, user
                     inputCount: 1,
                     vectorDimensions: vector.length
                 });
-                recordEmbeddingUsage({ userId, config, httpConfig: targetHttpConfig, inputs: [text], source: options.source || 'rag_embedding' })
+                recordEmbeddingUsage({ userId: options.usageUserId ?? userId, config, httpConfig: targetHttpConfig, inputs: [text], source: options.source || 'rag_embedding' })
                     .catch(err => logger.warn({ err: err.message }, '异步记录 Embedding 用量异常'));
                 return vector;
             } catch (error) {
@@ -551,7 +554,7 @@ async function generateEmbeddings(inputs, mode = null, embeddingConfig = null, u
             throw error;
         }
         recordEmbeddingUsage({
-            userId,
+            userId: options.usageUserId ?? userId,
             config,
             httpConfig: targetHttpConfig,
             inputs: safeInputs,

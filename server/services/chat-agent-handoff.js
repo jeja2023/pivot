@@ -63,9 +63,11 @@ async function createChatAgentHandoff({
     if (requiresSourceRead && !(Number(userMessageId) > 0)) throw Object.assign(new Error('原始资料尚未保存，请重新发送后重试。'), { code: 'CHAT_SOURCE_REQUIRED' });
     const requestScope = resolveChatRequestScope(modelContent, { routeOverrides, ragEnabled, ragScope, ...(automaticExecution?.requestScope || {}) });
     if (automaticExecution) automaticExecution = constrainChatDecision(automaticExecution, requestScope);
-    const knowledgeSelected = Boolean(routeOverrides.collections?.length || routeOverrides.tagNames?.length);
+    const knowledgeSelected = require('./chat-helpers').hasRagScopeFilter(ragScope)
+        || Boolean(routeOverrides.docIds?.length || routeOverrides.collections?.length || routeOverrides.tagNames?.length);
     if (knowledgeSelected && !requestScope.excludeKnowledge) {
-        ragScope = require('./knowledge-tool-results').intersectScopes(ragScope, { collectionIds: routeOverrides.collections, tagNames: routeOverrides.tagNames });
+        ragScope = require('./knowledge-tool-results').intersectScopes(ragScope, { docIds: routeOverrides.docIds,
+            collectionIds: routeOverrides.collections, tagNames: routeOverrides.tagNames });
         ragScope = await require('./knowledge-tool-results').resolveKnowledgeToolScope(user, {}, { run: { metadata: { chatBridge: { ragScope } } } });
     }
     ragEnabled = ragEnabled && !requestScope.excludeKnowledge;

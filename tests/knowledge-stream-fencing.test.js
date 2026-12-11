@@ -26,3 +26,24 @@ test('严格知识回答生成期间不公开正文，引用授权变化后只�
         else process.env.PIVOT_KNOWLEDGE_SEMANTIC_VERIFIER_ENABLED = previous;
     }
 });
+
+test('资料缺少可复核引用编号时，严格知识回答不公开正文', async () => {
+    const previous = process.env.PIVOT_KNOWLEDGE_SEMANTIC_VERIFIER_ENABLED;
+    process.env.PIVOT_KNOWLEDGE_SEMANTIC_VERIFIER_ENABLED = 'false';
+    try {
+        const events = [];
+        const flow = createChatRagResponseFlow({
+            contextResult: { ragGrounding: { required: true }, ragContext: '[引用 1 | 来源: 办事手册]: 申请应在十日内提交。' },
+            user: { id: 7 }, writeSse: value => events.push(JSON.parse(value))
+        });
+        flow.writeContent('申请应在十日内提交。');
+        assert.deepEqual(events, []);
+        const result = await flow.ground('申请应在十日内提交。[引用 1]');
+        assert.equal(result.ragGrounding.grounding.status, 'source_revoked');
+        assert.equal(result.ragGrounding.grounding.accepted, false);
+        assert.doesNotMatch(result.assistantContent, /申请应在十日内提交/);
+    } finally {
+        if (previous === undefined) delete process.env.PIVOT_KNOWLEDGE_SEMANTIC_VERIFIER_ENABLED;
+        else process.env.PIVOT_KNOWLEDGE_SEMANTIC_VERIFIER_ENABLED = previous;
+    }
+});

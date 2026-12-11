@@ -11,6 +11,7 @@ const { clearRagCacheForUser } = require('./rag-cache');
 
 const DEFAULT_POLL_MS = 1000;
 const DEFAULT_CLAIM_LIMIT = 30;
+const MAX_LIFECYCLE_ATTEMPTS = 10;
 const CLAIM_TIMEOUT_MS = 90 * 1000;
 const GRAPH_INVALIDATING_EVENTS = new Set(['source_deleted', 'source_disabled', 'source_expired', 'source_archived']);
 
@@ -77,7 +78,7 @@ async function enqueueKnowledgeSourceLifecycleEvent({
         SET payload_json = EXCLUDED.payload_json,
             status = 'pending', attempts = 0, available_at = EXCLUDED.available_at,
             locked_by = '', locked_at = NULL, handled_at = NULL, last_error = '',
-            updated_at = EXCLUDED.updated_at
+            created_at = EXCLUDED.created_at, updated_at = EXCLUDED.updated_at
         RETURNING *
     `, [crypto.randomUUID(), eventKey, safeUserId, safeLegacyDocId, safeDocumentId, safeType, JSON.stringify(payload || {}), now, now, now]);
     if (runner) return await insert(runner);
@@ -86,17 +87,21 @@ async function enqueueKnowledgeSourceLifecycleEvent({
 }
 
 async function claimKnowledgeSourceLifecycleEvents({ workerId = '', limit = DEFAULT_CLAIM_LIMIT } = {}, deps = {}) {
-    const safeWorkerId = normalizeWorkerId(workerId);
+    const claimId = `${normalizeWorkerId(workerId).slice(0, 80)}:${crypto.randomUUID()}`;
     const safeLimit = Math.min(Math.max(Number.parseInt(limit, 10) || DEFAULT_CLAIM_LIMIT, 1), 200);
     const now = getBeijingTimestamp();
     const staleBefore = getBeijingTimestamp(new Date(Date.now() - CLAIM_TIMEOUT_MS));
+    const maxAttempts = Math.max(1, Number(deps.maxAttempts || MAX_LIFECYCLE_ATTEMPTS));
     const transactionFn = deps.transaction || transaction;
     return await transactionFn(async trx => {
         await trx.execute(`
             UPDATE knowledge_source_lifecycle_outbox
-            SET status = 'pending', locked_at = NULL, locked_by = '', available_at = ?, updated_at = ?
-            WHERE status = 'claimed' AND locked_at IS NOT NULL AND locked_at < ?
-        `, [now, now, staleBefore]);
+            SET status = CASE WHEN attempts >= ? THEN 'failed' ELSE 'pending' END,
+                last_error = CASE WHEN attempts >= ? THEN '生命周期任务已达重试上限，请复核来源状态。' ELSE last_error END,
+                locked_at = NULL, locked_by = '', available_at = ?, updated_at = ?
+            WHERE (status = 'claimed' AND (locked_at IS NULL OR locked_at < ?))
+               OR (status = 'pending' AND attempts >= ?)
+        `, [maxAttempts, maxAttempts, now, now, staleBefore, maxAttempts]);
         const rows = await trx.query(`
             SELECT * FROM knowledge_source_lifecycle_outbox
             WHERE status = 'pending' AND available_at <= ?
@@ -108,9 +113,15 @@ async function claimKnowledgeSourceLifecycleEvents({ workerId = '', limit = DEFA
                 UPDATE knowledge_source_lifecycle_outbox
                 SET status = 'claimed', attempts = attempts + 1, locked_by = ?, locked_at = ?, updated_at = ?
                 WHERE id = ?
-            `, [safeWorkerId, now, now, row.id]);
+            `, [claimId, now, now, row.id]);
         }
-        return rows.map(row => ({ ...row, status: 'claimed', locked_by: safeWorkerId, payload: parseJson(row.payload_json, {}) }));
+        return rows.map(row => ({
+            ...row,
+            attempts: Number(row.attempts || 0) + 1,
+            status: 'claimed',
+            locked_by: claimId,
+            payload: parseJson(row.payload_json, {})
+        }));
     });
 }
 
@@ -126,14 +137,23 @@ async function completeKnowledgeSourceLifecycleEvent(id, workerId = '', deps = {
 async function failKnowledgeSourceLifecycleEvent(id, workerId = '', error, deps = {}) {
     const now = getBeijingTimestamp();
     const attempts = Math.max(1, Number(error?.attempts || 1));
+    const maxAttempts = Math.max(1, Number(deps.maxAttempts || MAX_LIFECYCLE_ATTEMPTS));
+    const exhausted = attempts >= maxAttempts;
     const delayMs = Math.min(5 * 60 * 1000, 1000 * (2 ** Math.min(attempts, 8)));
     const retryAt = getBeijingTimestamp(new Date(Date.now() + delayMs));
     return await (deps.execute || execute)(`
         UPDATE knowledge_source_lifecycle_outbox
-        SET status = 'pending', available_at = ?, locked_at = NULL, locked_by = '',
+        SET status = ?, available_at = ?, locked_at = NULL, locked_by = '',
             last_error = ?, updated_at = ?
         WHERE id = ? AND status = 'claimed' AND locked_by = ?
-    `, [retryAt, String(error?.message || error || 'lifecycle dispatch failed').slice(0, 1000), now, id, normalizeWorkerId(workerId)]);
+    `, [
+        exhausted ? 'failed' : 'pending',
+        exhausted ? now : retryAt,
+        String(error?.message || error || 'lifecycle dispatch failed').slice(0, 1000),
+        now,
+        id,
+        normalizeWorkerId(workerId)
+    ]);
 }
 
 async function handleKnowledgeSourceLifecycleEvent(event, deps = {}) {
@@ -192,11 +212,13 @@ async function dispatchKnowledgeSourceLifecycleBatch({ workerId = '', limit = DE
     for (const event of events) {
         try {
             await handleKnowledgeSourceLifecycleEvent(event, deps);
-            await completeKnowledgeSourceLifecycleEvent(event.id, safeWorkerId, deps);
-            completed += 1;
+            if (await completeKnowledgeSourceLifecycleEvent(event.id, event.locked_by, deps)) completed += 1;
         } catch (error) {
-            await failKnowledgeSourceLifecycleEvent(event.id, safeWorkerId, { ...error, attempts: event.attempts }, deps).catch(() => {});
-            logger.warn({ err: error.message, eventId: event.id, eventType: event.event_type }, '知识来源生命周期事件投递失败');
+            await failKnowledgeSourceLifecycleEvent(event.id, event.locked_by, {
+                message: error?.message || String(error || 'lifecycle dispatch failed'),
+                attempts: event.attempts
+            }, deps).catch(() => {});
+            logger.warn({ err: error?.message || String(error), eventId: event.id, eventType: event.event_type }, '知识来源生命周期事件投递失败');
         }
     }
     return { claimed: events.length, completed };
@@ -242,6 +264,8 @@ async function getKnowledgeSourceLifecycleMetrics(userId, { lookbackDays = 30 } 
         SELECT COUNT(*) AS total,
                COUNT(*) FILTER (WHERE status = 'completed') AS completed,
                COUNT(*) FILTER (WHERE status = 'pending' OR status = 'claimed') AS pending,
+               COUNT(*) FILTER (WHERE status = 'failed') AS failed,
+               COUNT(*) FILTER (WHERE status IN ('pending', 'claimed') AND created_at <= CURRENT_TIMESTAMP - INTERVAL '5 minutes') AS overdue,
                COALESCE(percentile_cont(0.95) WITHIN GROUP (
                    ORDER BY EXTRACT(EPOCH FROM (handled_at - created_at))
                ) FILTER (WHERE status = 'completed' AND handled_at IS NOT NULL), 0) AS p95_seconds
@@ -249,13 +273,16 @@ async function getKnowledgeSourceLifecycleMetrics(userId, { lookbackDays = 30 } 
         WHERE user_id = ? AND created_at >= CURRENT_TIMESTAMP - (?::integer * INTERVAL '1 day')
     `, [safeUserId, days]);
     const p95LatencySeconds = Number(row?.p95_seconds || 0);
+    const completed = Number(row?.completed || 0);
+    const failed = Number(row?.failed || 0);
+    const overdue = Number(row?.overdue || 0);
     return {
         lookbackDays: days,
-        total: Number(row?.total || 0), completed: Number(row?.completed || 0), pending: Number(row?.pending || 0),
+        total: Number(row?.total || 0), completed, pending: Number(row?.pending || 0), failed, overdue,
         p95LatencySeconds,
         slo: {
             targetP95Seconds: 300,
-            met: Number(row?.total || 0) === 0 ? null : p95LatencySeconds <= 300
+            met: failed || overdue ? false : completed ? p95LatencySeconds <= 300 : null
         }
     };
 }

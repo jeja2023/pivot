@@ -98,9 +98,10 @@ function detectDocType(docName, text) {
     const body = String(text || '');
     if (/\.(csv|xls|xlsx)$/.test(name)) return 'table';
 
+    const articleHeadLines = body.split(/\r?\n/).filter(line => ARTICLE_HEAD_RE.test(line.trimStart())).length;
     const articleMatches = body.match(ARTICLE_GLOBAL_RE) || [];
     const nameLegal = LEGAL_NAME_RE.test(deriveDocTitle(docName));
-    if (articleMatches.length >= 3 || (nameLegal && articleMatches.length >= 1)) {
+    if (articleHeadLines >= 1 && (articleMatches.length >= 3 || nameLegal)) {
         return 'legal';
     }
 
@@ -157,6 +158,7 @@ function chunkLegal(text, { docTitle, chunkSize, overlap }) {
     let preamble = [];
     let buffer = [];
     let currentArticle = '';
+    let hasStructuredArticle = false;
 
     const flushArticle = () => {
         if (!currentArticle && buffer.length === 0) return;
@@ -190,6 +192,7 @@ function chunkLegal(text, { docTitle, chunkSize, overlap }) {
             continue;
         }
         if (ARTICLE_HEAD_RE.test(line)) {
+            hasStructuredArticle = true;
             flushArticle();
             flushPreamble();
             const label = (line.match(ARTICLE_LABEL_RE) || [''])[0].replace(/\s+/g, '');
@@ -206,7 +209,7 @@ function chunkLegal(text, { docTitle, chunkSize, overlap }) {
     flushArticle();
     flushPreamble();
 
-    if (out.length === 0) {
+    if (!hasStructuredArticle || out.length === 0) {
         // 兜底：未能按条切出内容时退回通用滑窗。
         return chunkText(text, chunkSize, overlap).map(content => ({ content, headingPath: book }));
     }

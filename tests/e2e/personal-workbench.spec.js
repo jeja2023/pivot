@@ -78,6 +78,11 @@ test('首页快捷入口直达 PDF 应用，工作流、计划和待办打开对
     const detailRequest = page.waitForRequest(request => new URL(request.url()).pathname.endsWith('/agents/runs/home-hold'));
     await workbench.getByRole('button', { name: /请核对周报结果/ }).click();
     await detailRequest;
+    await expect(page.locator('#agent-run-detail-modal')).toBeVisible();
+    await page.locator('#agent-run-detail-close').click();
+    await expect(page.locator('#agent-run-detail-modal')).toBeHidden();
+    await expect(page.locator('#agent-workbench-modal')).toBeHidden();
+    await expect(workbench).toBeVisible();
     await expect(workbench.getByRole('button', { name: /请核对周报结果/ })).toBeAttached();
 });
 

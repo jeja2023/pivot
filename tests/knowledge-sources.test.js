@@ -241,3 +241,29 @@ test('删除同步会同时撤下产品文档与旧版检索投影，避免已�
         db.prepare('DELETE FROM users WHERE id = ?').run(ownerId);
     }
 });
+
+test('上传持久化保留版式与图片扩展名，并严格拒绝未支持扩展名', async () => {
+    const { persistUploadedKnowledgeFile, discardUncommittedSourceUpload } = require('../server/services/knowledge-upload-storage');
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pivot-upload-ext-'));
+    const ofdPath = path.join(tmpDir, 'invoice.ofd');
+    const exePath = path.join(tmpDir, 'payload.exe');
+    fs.writeFileSync(ofdPath, 'OFD_MOCK');
+    fs.writeFileSync(exePath, 'MZ_MOCK');
+    try {
+        const saved = await persistUploadedKnowledgeFile({ path: ofdPath, originalname: 'invoice.ofd' }, 999999, 888881);
+        assert.match(saved.sourcePath, /\.ofd$/);
+        await assert.rejects(
+            persistUploadedKnowledgeFile({ path: exePath, originalname: 'payload.exe' }, 999999, 888882),
+            err => err.status === 400
+        );
+    } finally {
+        await discardUncommittedSourceUpload(999999, 888881, 'invoice.ofd');
+        cleanup(tmpDir);
+    }
+});
+
+test('内网数据源清单只能使用同源路径', () => {
+    const url = 'https://kb.internal/docs';
+    assert.equal(normalizeSourceConfig('internal_api', { url, manifestPath: '/catalog' }).manifestPath, '/catalog');
+    assert.throws(() => normalizeSourceConfig('lan_http', { url, manifestPath: 'https://files.internal/catalog' }), { status: 400 });
+});

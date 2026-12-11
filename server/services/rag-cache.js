@@ -43,7 +43,7 @@ function setToCache(userId, query, topK, value, scope = '') {
 function clearRagCacheForUser(userId) {
     const prefix = `${userId}:`;
     for (const key of ragCache.keys()) {
-        if (key.startsWith(prefix)) ragCache.delete(key);
+        if (key.startsWith(prefix) || key.includes('|super=1|')) ragCache.delete(key);
     }
 }
 

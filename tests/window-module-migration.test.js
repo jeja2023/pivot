@@ -117,7 +117,8 @@ test('工作区显示与返回通过 navigation 模块共享，而非 legacy 别
         read('client/chat/auth.js'),
         read('client/chat/engine-sessions.js'),
         read('client/chat/personal-workbench.js'),
-        read('client/chat/rag-documents.js')
+        read('client/chat/rag-documents.js'),
+        read('client/chat/admin.js')
     ].join('\n');
 
     assert.match(workspaces, /showMainWorkspace,\s*returnFromWorkspace,/);
@@ -125,6 +126,9 @@ test('工作区显示与返回通过 navigation 模块共享，而非 legacy 别
     assert.doesNotMatch(workspaces, /legacy\.returnFromWorkspace\s*=/);
     assert.match(consumers, /moduleApi\('workspaces\.navigation'\)\.showMainWorkspace/);
     assert.match(consumers, /moduleApi\('workspaces\.navigation'\)\.returnFromWorkspace/);
+    assert.match(workspaces, /closeKnowledgeWorkbench,\s*openMcpWorkbench:/);
+    assert.match(read('client/chat/app/main.js'), /moduleApi\('workspaces\.navigation'\)\.closeKnowledgeWorkbench/);
+    assert.doesNotMatch(read('client/chat/rag-documents.js'), /legacy\.closeKnowledgeWorkbench\s*=/);
 });
 
 test('个人工作台入口和刷新操作通过受控模块共享', () => {

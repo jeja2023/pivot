@@ -3,6 +3,8 @@
 const { debugRetrieveContext } = require('./rag-index');
 const { buildKnowledgeRetrievalPlan } = require('./knowledge-query-planner');
 const { mergeRagContexts } = require('./chat-rag-context');
+const { presentKnowledgeResult, revalidateKnowledgeToolEvidence } = require('./knowledge-tool-results');
+const { readSourceChunks, validateCitationKeys } = require('../repositories/knowledge');
 
 function mergeKnowledgeMatches(retrievals = []) {
     const merged = new Map();
@@ -17,6 +19,7 @@ function mergeKnowledgeMatches(retrievals = []) {
             };
             current.multiQueryScore += 1 / (20 + rank + 1) + (match.selected ? 0.1 : 0);
             if (!current.retrievalQueryIndexes.includes(queryIndex)) current.retrievalQueryIndexes.push(queryIndex);
+            if (match.selected && !current.selected) Object.assign(current, { ...match, retrievalQueryIndexes: current.retrievalQueryIndexes, multiQueryScore: current.multiQueryScore });
             current.selected = current.selected || match.selected === true;
             merged.set(chunkId, current);
         });
@@ -63,5 +66,32 @@ async function retrieveKnowledgeEvidence({
 }
 
 module.exports = {
-    retrieveKnowledgeEvidence
+    retrieveKnowledgeEvidence,
+    materializeKnowledgeAnswerEvidence,
+    isKnowledgeAnswerEvidenceCurrent
 };
+
+async function materializeKnowledgeAnswerEvidence(evidence, user, scope = {}) {
+    const selected = evidence.selected.slice(0, 10);
+    if (!selected.length && evidence.retrievalModes.includes('retrieval_unavailable')) {
+        throw Object.assign(new Error('知识库检索服务暂不可用，请稍后重试。'), { status: 503 });
+    }
+    const rows = await readSourceChunks(selected.map(item => item.chunkId), user, scope);
+    const result = presentKnowledgeResult('', { evidence: selected }, rows.filter(row => row.citation_key));
+    if (selected.length && (result.sources.length !== selected.length || !await validateCitationKeys(result.sources.map(source => source.citationKey), user))) {
+        throw Object.assign(new Error('资料已变化或当前不可访问，请重新检索。'), { status: 409, code: 'KNOWLEDGE_EVIDENCE_CHANGED' });
+    }
+    const byId = new Map(result.matches.map(match => [match.source.chunkId, match]));
+    return {
+        ...result,
+        matches: selected.map(match => {
+            const current = byId.get(Number(match.chunkId));
+            return { ...match, text: current.content.slice(0, 800), citationKey: current.source.citationKey };
+        })
+    };
+}
+
+async function isKnowledgeAnswerEvidenceCurrent(result, user, scope) {
+    try { return await revalidateKnowledgeToolEvidence([{ output: result }], user, { scope }); }
+    catch (_) { return false; }
+}

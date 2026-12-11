@@ -1,8 +1,8 @@
 'use strict';
 
-const { query, execute } = require('../db/client');
+const { query, execute, transaction } = require('../db/client');
 const { getBeijingTimestamp } = require('../time');
-const { cleanEntityName, normalizeEntityName, parseEntityAliases } = require('./knowledge-graph-extraction');
+const { buildAliasList, cleanEntityName, normalizeEntityName, parseEntityAliases, MAX_ENTITY_ALIASES } = require('./knowledge-graph-extraction');
 
 function normalizeVector(value) {
     let vector = value;
@@ -40,19 +40,33 @@ function nameSimilarity(left, right) {
     return (2 * shared) / (a.size + b.size);
 }
 
-async function syncKnowledgeEntityAliases(entity, deps = {}) {
-    if (!entity?.id || !entity?.user_id) return [];
+function namesForEntity(entity) {
+    return [...new Set([entity.name, ...parseEntityAliases(entity.aliases)])]
+        .map(cleanEntityName).filter(Boolean).slice(0, MAX_ENTITY_ALIASES + 1);
+}
+
+async function syncKnowledgeEntityAliasBatch(entities, deps = {}) {
     const exec = deps.execute || execute;
-    const aliases = [...new Set([entity.name, ...parseEntityAliases(entity.aliases)])]
-        .map(cleanEntityName).filter(Boolean).slice(0, 21);
+    const rows = new Map();
     const now = getBeijingTimestamp();
-    for (const alias of aliases) {
-        const normalized = normalizeEntityName(alias);
-        if (!normalized) continue;
-        await exec(`
+    for (const entity of entities) {
+        const manual = entity.origin === 'manual';
+        for (const alias of namesForEntity(entity)) {
+            const normalized = normalizeEntityName(alias);
+            if (!normalized) continue;
+            const key = `${entity.user_id}:${normalized}`;
+            if (rows.has(key) && !manual) continue;
+            rows.set(key, [entity.user_id, entity.id, alias, normalized, manual ? 'manual' : 'auto',
+                Number(entity.confidence || 0.7), manual ? now : null, now, now]);
+        }
+    }
+    const pending = [...rows.values()];
+    for (let start = 0; start < pending.length; start += 250) {
+        const batch = pending.slice(start, start + 250);
+        const written = await exec(`
             INSERT INTO knowledge_entity_aliases (
                 user_id, entity_id, alias, normalized_alias, source_kind, confidence, approved_at, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES ${batch.map(() => '(?, ?, ?, ?, ?, ?, ?, ?, ?)').join(', ')}
             ON CONFLICT (user_id, normalized_alias) DO UPDATE
             SET entity_id = CASE WHEN EXCLUDED.source_kind = 'manual' THEN EXCLUDED.entity_id ELSE knowledge_entity_aliases.entity_id END,
                 alias = CASE WHEN EXCLUDED.source_kind = 'manual' OR knowledge_entity_aliases.entity_id = EXCLUDED.entity_id THEN EXCLUDED.alias ELSE knowledge_entity_aliases.alias END,
@@ -60,10 +74,52 @@ async function syncKnowledgeEntityAliases(entity, deps = {}) {
                 confidence = CASE WHEN EXCLUDED.source_kind = 'manual' OR knowledge_entity_aliases.entity_id = EXCLUDED.entity_id THEN GREATEST(knowledge_entity_aliases.confidence, EXCLUDED.confidence) ELSE knowledge_entity_aliases.confidence END,
                 approved_at = CASE WHEN EXCLUDED.source_kind = 'manual' OR knowledge_entity_aliases.entity_id = EXCLUDED.entity_id THEN EXCLUDED.approved_at ELSE knowledge_entity_aliases.approved_at END,
                 updated_at = EXCLUDED.updated_at
-        `, [entity.user_id, entity.id, alias, normalized, entity.origin === 'manual' ? 'manual' : 'auto',
-            Number(entity.confidence || 0.7), entity.origin === 'manual' ? now : null, now, now]);
+            WHERE ?::bigint[] IS NULL OR knowledge_entity_aliases.entity_id = ANY(?::bigint[])
+        `, [...batch.flat(), deps.allowedEntityIds ?? null, deps.allowedEntityIds ?? null]);
+        if (deps.allowedEntityIds && Number(written) !== batch.length) {
+            throw Object.assign(new Error('有别名已属于其他实体，请先核对别名归属。'), {
+                code: 'KNOWLEDGE_GRAPH_ALIAS_CONFLICT', status: 409
+            });
+        }
     }
-    return aliases;
+}
+
+async function syncKnowledgeEntityAliases(entity, deps = {}) {
+    if (!entity?.id || !entity?.user_id) return [];
+    await syncKnowledgeEntityAliasBatch([entity], deps);
+    return namesForEntity(entity);
+}
+
+async function updateEntity({ userId, entityId, patch }) {
+    return transaction(async trx => {
+        const current = await trx.queryOne('SELECT * FROM knowledge_entities WHERE id = ? AND user_id = ? AND deleted_at IS NULL FOR UPDATE',
+            [entityId, userId]);
+        if (!current) return null;
+        const name = cleanEntityName(patch.name ?? current.name);
+        const normalized = normalizeEntityName(name);
+        if (!name || !normalized) throw Object.assign(new Error('实体名称不能为空。'), { status: 400 });
+        const type = String(patch.type || current.type || 'concept').slice(0, 40);
+        const description = String(patch.description ?? current.description ?? '').slice(0, 1000);
+        const aliases = patch.aliases === undefined ? parseEntityAliases(current.aliases) : buildAliasList(patch.aliases);
+        const frozen = patch.frozen === undefined ? true : patch.frozen === true;
+        let updated;
+        try {
+            updated = await trx.queryOne(`UPDATE knowledge_entities
+                SET name = ?, normalized_name = ?, type = ?, description = ?, aliases = ?::jsonb,
+                    origin = 'manual', frozen = ?, updated_at = ? WHERE id = ? AND user_id = ? RETURNING *`,
+            [name, normalized, type, description, JSON.stringify(aliases), frozen, getBeijingTimestamp(), entityId, userId]);
+        } catch (error) {
+            if (error.code === '23505') throw Object.assign(new Error('已存在同名实体，请使用实体合并或更换名称。'), { status: 409 });
+            throw error;
+        }
+        const names = await syncKnowledgeEntityAliases(updated, { execute: trx.execute.bind(trx), allowedEntityIds: [entityId] });
+        if (patch.aliases !== undefined || normalized !== current.normalized_name) {
+            await trx.execute(`DELETE FROM knowledge_entity_aliases
+                WHERE entity_id = ? AND user_id = ? AND NOT (normalized_alias = ANY(?::text[]))`,
+            [entityId, userId, names.map(normalizeEntityName)]);
+        }
+        return updated;
+    });
 }
 
 async function scoreKnowledgeEntityResolutionCandidates(rows = [], { limit = 20 } = {}, deps = {}) {
@@ -113,5 +169,7 @@ async function scoreKnowledgeEntityResolutionCandidates(rows = [], { limit = 20 
 
 module.exports = {
     scoreKnowledgeEntityResolutionCandidates,
-    syncKnowledgeEntityAliases
+    syncKnowledgeEntityAliasBatch,
+    syncKnowledgeEntityAliases,
+    updateEntity
 };

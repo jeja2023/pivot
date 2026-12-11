@@ -187,14 +187,7 @@ function applyChatNoThinkSoftSwitch(history = [], modelCfg = {}, options = {}) {
 }
 
 function hasRagScopeFilter(scope = {}) {
-    if (!scope || typeof scope !== 'object') return false;
-    const hasCollection = Array.isArray(scope.collectionIds)
-        ? scope.collectionIds.some(Boolean)
-        : Boolean(scope.collectionId);
-    const hasTag = Array.isArray(scope.tagNames)
-        ? scope.tagNames.some(Boolean)
-        : Boolean(scope.tagName || scope.tag);
-    return hasCollection || hasTag;
+    return require('./rag-index/retrieval-scope-builder').normalizeRetrievalScope(scope).cacheKey !== 'all';
 }
 
 

@@ -135,9 +135,15 @@ test('知识文章遵循草稿、审核、发布、原子切换、引用授权�
         assert.deepEqual(await refreshKnowledgeFreshness(), { scanned: 1, expired: 1 });
         assert.equal(db.prepare('SELECT lifecycle_status FROM knowledge_documents WHERE id = ?').get(article.document.id).lifecycle_status, 'expired');
         assert.equal(db.prepare('SELECT is_enabled FROM knowledge_docs WHERE id = ?').get(draft.version.legacy_doc_id).is_enabled, 0);
+        const { setKnowledgeDocumentEnabled } = require('../server/services/rag-documents');
+        assert.equal(await setKnowledgeDocumentEnabled({ docId: draft.version.legacy_doc_id, userId: owner.id, enabled: true }), false);
         assert.equal(await verifyKnowledgeDocument({ documentId: article.document.id, actor: reviewer }), null);
         const verification = await verifyKnowledgeDocument({ documentId: article.document.id, actor: owner });
         assert.equal(verification.verifiedStatus, 'verified');
+        const refreshed = db.prepare(`SELECT review_due_at > NOW() + INTERVAL '29 days' AS renewed
+            FROM knowledge_documents WHERE id = ?`).get(article.document.id);
+        assert.equal(refreshed.renewed, true);
+        assert.equal((await refreshKnowledgeFreshness()).expired, 0);
         assert.equal(db.prepare('SELECT lifecycle_status FROM knowledge_documents WHERE id = ?').get(article.document.id).lifecycle_status, 'published');
         assert.equal(db.prepare('SELECT is_enabled FROM knowledge_docs WHERE id = ?').get(draft.version.legacy_doc_id).is_enabled, 1);
         const archived = await archiveDocument({ documentId: article.document.id, actor: owner });
@@ -173,4 +179,56 @@ test('PDF 索引投影将分块字符范围映射为真实页码', async () => {
     assert.equal(citation.locator.pageEnd, 2);
     assert.deepEqual(citation.locator.pages, [1, 2]);
     assert.equal(citation.document.isCurrentVersion, true);
+});
+
+test('验证状态流转阻止草稿与已归档文档直接通过验证，并保留既有责任单位', async () => {
+    const suffix = Date.now().toString(36);
+    const ownerId = Number(insertUser(`gov_guard_${suffix}`, '原始单位'));
+    const owner = { id: ownerId, role: 'user', unit: '原始单位' };
+    let draftArticle = null;
+    try {
+        draftArticle = await createKnowledgeArticle({
+            user: owner,
+            title: '草稿拦截测试',
+            content: '未发布的草稿正文。'
+        });
+        await assert.rejects(
+            verifyKnowledgeDocument({ documentId: draftArticle.document.id, actor: owner }),
+            err => err.status === 409
+        );
+        await submitDocumentVersionForReview({ versionId: draftArticle.version.id, actor: owner, reviewerUserId: owner.id });
+        await reviewDocumentVersion({ versionId: draftArticle.version.id, actor: owner, approved: true });
+        await publishDocumentVersion({
+            versionId: draftArticle.version.id,
+            actor: owner
+        });
+        await updateDocumentGovernance({ documentId: draftArticle.document.id, actor: owner, contentOwnerUserId: owner.id });
+        const governed = await updateDocumentGovernance({
+            documentId: draftArticle.document.id,
+            actor: owner,
+            verifiedStatus: 'expired',
+            freshnessPolicy: '30d'
+        });
+        assert.equal(governed.content_owner_unit, '原始单位');
+        assert.equal(governed.lifecycle_status, 'expired');
+        const archived = await archiveDocument({ documentId: draftArticle.document.id, actor: owner });
+        assert.equal(archived.status, 'archived');
+        await assert.rejects(
+            verifyKnowledgeDocument({ documentId: draftArticle.document.id, actor: owner }),
+            err => err.status === 409
+        );
+    } finally {
+        const productId = draftArticle?.document?.id;
+        if (productId) {
+            const legacyIds = db.prepare('SELECT id FROM knowledge_docs WHERE product_document_id = ?').all(productId).map(row => row.id);
+            db.prepare("DELETE FROM knowledge_permissions WHERE resource_type = 'document' AND resource_id = ?").run(productId);
+            db.prepare('DELETE FROM knowledge_documents WHERE id = ?').run(productId);
+            legacyIds.forEach(id => {
+                db.prepare('DELETE FROM knowledge_chunks WHERE doc_id = ?').run(id);
+                db.prepare('DELETE FROM knowledge_docs WHERE id = ?').run(id);
+            });
+        }
+        db.prepare('DELETE FROM knowledge_sources WHERE user_id = ?').run(ownerId);
+        db.prepare('DELETE FROM users WHERE id = ?').run(ownerId);
+    }
 });

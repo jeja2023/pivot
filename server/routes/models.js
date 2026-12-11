@@ -253,6 +253,10 @@ function createModelsRouter({ authMiddleware, logAction, normalizePage, normaliz
             if (!storedModel || String(storedModel.id) !== String(id) || !canTestModel(storedModel, req.user)) {
                 return res.status(403).json({ error: '无权测试该模型或模型不存在' });
             }
+            if ((storedModel.status || 'active') === 'disabled') {
+                if (isManual) logAction(req, '模型测试拦截', `模型 ID: ${id}，原因: 模型未开启`);
+                return res.status(400).json({ success: false, requestId: testId, error: '该模型尚未开启，开启后方可进行测试' });
+            }
             if (storedModel.secret_error) {
                 if (isManual) logAction(req, '模型测试拦截', `模型 ID: ${id}，原因: ${storedModel.secret_error}`);
                 return res.json({ success: false, requestId: testId, error: `${storedModel.secret_error}，请重新保存该模型的 API Key` });

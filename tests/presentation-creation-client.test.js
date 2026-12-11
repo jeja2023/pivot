@@ -383,6 +383,8 @@ test('大纲确认支持切换制作模型并传递 modelId，逐页检查显式
     });
     assert.equal(findByClass(failed, 'presentation-master-outline-page-failure').length, 1);
     assert.match(flattenText(failed), /需处理.*未确认的候选文字.*机密 · 内部资料.*重试第 1 页/u);
+    const masterCss = fs.readFileSync(require.resolve('../client/chat/styles/workspaces/apps/presentation-master.css'), 'utf8');
+    assert.match(masterCss, /\.presentation-master-outline-retry-btn\s*\{[^}]*align-self:\s*flex-end;/u);
 });
 
 test('重开已确认大纲后直接点击生成可编辑初稿不会误判为有新修改，修改标题后才要求重新确认', async () => {

@@ -1,3 +1,4 @@
+const { buildGraphQualitySignals } = require('./knowledge-graph-quality');
 const { query, queryOne, execute, transaction } = require('../db/client');
 const { logger } = require('../logger');
 const { getBeijingTimestamp } = require('../time');
@@ -7,8 +8,10 @@ const { isSuperAdmin } = require('../permissions');
 const { normalizeKnowledgeUser } = require('./knowledge-access');
 const { normalizeGraphRelationType } = require('./knowledge-graph-ontology');
 const {
+    captureActiveManualGraphSources,
     invalidateGraphClaimEvidenceForDocument,
     rejectGraphClaimEvidenceByRelation,
+    restoreActiveManualGraphSources,
     setGraphClaimManualReview,
     upsertGraphClaimEvidence
 } = require('./knowledge-graph-facts');
@@ -19,7 +22,8 @@ const {
 } = require('./knowledge-graph-merge');
 const {
     scoreKnowledgeEntityResolutionCandidates,
-    syncKnowledgeEntityAliases
+    syncKnowledgeEntityAliases,
+    updateEntity
 } = require('./knowledge-entity-resolution');
 const { indexKnowledgeGraphBatch } = require('./knowledge-graph-indexer');
 
@@ -113,7 +117,7 @@ function normalizeGraphScopeTags(value, max = 20) {
 function normalizeGraphScope(scope = {}) {
     const raw = scope && typeof scope === 'object' ? scope : {};
     return {
-        docIds: normalizeGraphScopeIds(raw.docIds ?? raw.docId),
+        docIds: normalizeGraphScopeIds(raw.docIds ?? raw.documentIds ?? raw.docId, 100),
         collectionIds: normalizeGraphScopeIds(raw.collectionIds ?? raw.collectionId),
         tagNames: normalizeGraphScopeTags(raw.tagNames ?? raw.tagName ?? raw.tag)
     };
@@ -195,7 +199,7 @@ function hasGraphScope(scope) {
     return normalized.docIds.length > 0 || normalized.collectionIds.length > 0 || normalized.tagNames.length > 0;
 }
 
-const { buildAliasList, cleanEntityName, extractEntitiesFromText, extractKnowledgeGraph, extractRelationsFromText, normalizeEntityName, relationStatusForConfidence } = require('./knowledge-graph-extraction');
+const { cleanEntityName, extractEntitiesFromText, extractKnowledgeGraph, extractRelationsFromText, normalizeEntityName, parseEntityAliases, relationStatusForConfidence } = require('./knowledge-graph-extraction');
 async function upsertEntity({ userId, name, type = 'concept', confidence = 0.7, sourceDocId = null, description = '', origin = 'auto' }, deps = {}) {
     const normalized = normalizeEntityName(name);
     if (!normalized) return null;
@@ -291,7 +295,7 @@ async function clearKnowledgeGraphForDocument(docId, deps = {}) {
     const chunkIds = ((await q('SELECT id FROM knowledge_chunks WHERE doc_id = ?', [docId])) || []).map(row => row.id);
     for (let index = 0; index < chunkIds.length; index += 200) {
         const batch = chunkIds.slice(index, index + 200), placeholders = batch.map(() => '?').join(',');
-        await exec(`DELETE FROM knowledge_relations WHERE source_chunk_id IN (${placeholders})`, batch);
+        await exec(`DELETE FROM knowledge_relations WHERE source_chunk_id IN (${placeholders}) AND COALESCE(frozen, FALSE) = FALSE AND origin <> 'manual'`, batch);
         await exec(`DELETE FROM knowledge_entity_mentions WHERE chunk_id IN (${placeholders})`, batch);
     }
 }
@@ -299,37 +303,31 @@ async function clearKnowledgeGraphForDocument(docId, deps = {}) {
 async function refreshGraphEntityEvidenceForDocument(docId, deps = {}) {
     const safeDocId = Number.parseInt(docId, 10);
     if (!Number.isSafeInteger(safeDocId) || safeDocId <= 0) return { entities: 0 };
-    const q = deps.query || query;
     const exec = deps.execute || execute;
-    const rows = await q(`
-        SELECT DISTINCT entity_id
-        FROM knowledge_entity_mentions
-        WHERE doc_id = ?
-    `, [safeDocId]);
-    for (const row of rows) {
-        await exec(`
-            UPDATE knowledge_entities entity
-            SET evidence_count = (
-                    SELECT COUNT(*)
-                    FROM knowledge_entity_mentions mention
-                    JOIN knowledge_docs document ON document.id = mention.doc_id
-                    WHERE mention.entity_id = entity.id
-                      AND COALESCE(mention.source_state, 'active') = 'active'
-                      AND ${graphDocumentReadySql('document')}
-                ),
-                last_evidence_at = (
-                    SELECT MAX(mention.updated_at)
-                    FROM knowledge_entity_mentions mention
-                    JOIN knowledge_docs document ON document.id = mention.doc_id
-                    WHERE mention.entity_id = entity.id
-                      AND COALESCE(mention.source_state, 'active') = 'active'
-                      AND ${graphDocumentReadySql('document')}
-                ),
-                updated_at = CASE WHEN entity.origin = 'auto' THEN ? ELSE entity.updated_at END
-            WHERE entity.id = ?
-        `, [getBeijingTimestamp(), row.entity_id]);
-    }
-    return { entities: rows.length };
+    const now = getBeijingTimestamp();
+    const updatedCount = await exec(`
+        WITH target_entities AS (
+            SELECT DISTINCT entity_id FROM knowledge_entity_mentions WHERE doc_id = ?
+        ),
+        stats AS (
+            SELECT target.entity_id,
+                   COUNT(document.id) AS ev_count,
+                   MAX(mention.updated_at) FILTER (WHERE document.id IS NOT NULL) AS last_at
+            FROM target_entities target
+            LEFT JOIN knowledge_entity_mentions mention
+              ON mention.entity_id = target.entity_id AND COALESCE(mention.source_state, 'active') = 'active'
+            LEFT JOIN knowledge_docs document
+              ON document.id = mention.doc_id AND ${graphDocumentReadySql('document')}
+            GROUP BY target.entity_id
+        )
+        UPDATE knowledge_entities entity
+        SET evidence_count = CASE WHEN stats.last_at IS NULL THEN 0 ELSE COALESCE(stats.ev_count, 0) END,
+            last_evidence_at = stats.last_at,
+            updated_at = CASE WHEN entity.origin = 'auto' THEN ? ELSE entity.updated_at END
+        FROM stats
+        WHERE entity.id = stats.entity_id
+    `, [safeDocId, now]);
+    return { entities: Number(updatedCount || 0) };
 }
 
 async function garbageCollectKnowledgeGraph({ userId = null, limit = 500 } = {}, deps = {}) {
@@ -394,7 +392,9 @@ async function invalidateKnowledgeGraphSources({ userId = null, docId, reason = 
         WHERE doc_id = ?${relationUserSql}
     `, relationParams);
     const relations = await exec(`
-        UPDATE knowledge_relations SET source_state = 'inactive', status = 'deleted', updated_at = ?
+        UPDATE knowledge_relations SET source_state = 'inactive',
+            status = CASE WHEN COALESCE(frozen, FALSE) = FALSE AND origin <> 'manual' THEN 'deleted' ELSE status END,
+            updated_at = ?
         WHERE source_doc_id = ?${relationUserSql}
     `, relationParams);
     const facts = await invalidateGraphClaimEvidenceForDocument({ docId: safeDocId }, deps);
@@ -545,6 +545,11 @@ async function getEntityGraph({ userId, user = null, entityId, depth = 1, limit 
             graphRelationEvidenceReadySql('r')
         ];
         const baseParams = [...relationAccess.params, ...statusList];
+        const visitedRelations = [...relationMap.keys()];
+        if (visitedRelations.length) {
+            baseWhere.push(`r.id NOT IN (${visitedRelations.map(() => '?').join(',')})`);
+            baseParams.push(...visitedRelations);
+        }
         if (relationScope.sql) { baseWhere.push(relationScope.sql.replace(/^\s*AND\s+/i, '')); baseParams.push(...relationScope.params); }
         if (relationType) { baseWhere.push('r.relation_type = ?'); baseParams.push(String(relationType).trim()); }
         const min = Number(minConfidence);
@@ -564,7 +569,7 @@ async function getEntityGraph({ userId, user = null, entityId, depth = 1, limit 
                 JOIN knowledge_entities s ON s.id = r.source_entity_id AND s.deleted_at IS NULL
                 JOIN knowledge_entities t ON t.id = r.target_entity_id AND t.deleted_at IS NULL
                 WHERE ${baseWhereSql} AND r.target_entity_id IN (${placeholders})
-                ORDER BY confidence DESC, updated_at DESC
+                 ORDER BY confidence DESC, updated_at DESC, id DESC
                 LIMIT ?
             )
             SELECT r.*, s.name AS source_name, s.type AS source_type, t.name AS target_name, t.type AS target_type,
@@ -583,7 +588,7 @@ async function getEntityGraph({ userId, user = null, entityId, depth = 1, limit 
                 LIMIT 1
             )
             LEFT JOIN knowledge_graph_claims claim ON claim.id = evidence.claim_id
-            ORDER BY m.confidence DESC, m.updated_at DESC
+             ORDER BY m.confidence DESC, m.updated_at DESC, m.id DESC
         `, [...baseParams, ...frontier, ...baseParams, ...frontier, limitNeeded]);
         const next = new Set();
         for (const row of rows || []) {
@@ -630,58 +635,23 @@ async function listRelations({ userId, user = null, entityId = null, relationTyp
         SELECT r.*, s.name AS source_name, s.type AS source_type, t.name AS target_name, t.type AS target_type,
                d.name AS doc_name, c.content AS chunk_text
         FROM knowledge_relations r
-        JOIN knowledge_entities s ON s.id = r.source_entity_id
-        JOIN knowledge_entities t ON t.id = r.target_entity_id
+        JOIN knowledge_entities s ON s.id = r.source_entity_id AND s.deleted_at IS NULL
+        JOIN knowledge_entities t ON t.id = r.target_entity_id AND t.deleted_at IS NULL
         LEFT JOIN knowledge_docs d ON d.id = r.source_doc_id
         LEFT JOIN knowledge_chunks c ON c.id = r.source_chunk_id
         WHERE ${whereSql}
         ORDER BY r.confidence DESC, r.updated_at DESC
         LIMIT ? OFFSET ?
     `, [...params, safeLimit, safeOffset]);
-    const totalRow = await queryOne(`SELECT COUNT(*) AS count FROM knowledge_relations r WHERE ${whereSql}`, params);
+    const totalRow = await queryOne(`
+        SELECT COUNT(*) AS count
+        FROM knowledge_relations r
+        JOIN knowledge_entities s ON s.id = r.source_entity_id AND s.deleted_at IS NULL
+        JOIN knowledge_entities t ON t.id = r.target_entity_id AND t.deleted_at IS NULL
+        WHERE ${whereSql}
+    `, params);
     const total = Number(totalRow?.count || 0);
     return { data: data || [], total, limit: safeLimit, offset: safeOffset };
-}
-
-function buildGraphQualitySignals({
-    entityCount = 0,
-    relationCount = 0,
-    mentionCount = 0,
-    pendingRelationCount = 0,
-    orphanEntities = 0,
-    lowConfidenceRelations = 0,
-    sourceLessRelations = 0,
-    duplicateSuggestions = []
-}) {
-    let score = 100;
-    if (entityCount === 0) score = 0;
-    else {
-        if (relationCount === 0) score -= 30;
-        score -= Math.min(orphanEntities * 3, 24);
-        score -= Math.min(pendingRelationCount * 4, 24);
-        score -= Math.min(lowConfidenceRelations * 3, 18);
-        score -= Math.min(sourceLessRelations * 2, 12);
-        score -= Math.min(duplicateSuggestions.length * 5, 20);
-        if (mentionCount < entityCount) score -= 8;
-    }
-    const qualityScore = Math.max(0, Math.min(100, Math.round(score)));
-    const recommendations = [];
-    if (entityCount === 0) recommendations.push('知识图谱暂无实体，请先上传并索引知识库文档。');
-    if (pendingRelationCount > 0) recommendations.push(`有 ${pendingRelationCount} 条低置信关系待确认，建议先审核后再参与正式图谱。`);
-    if (duplicateSuggestions.length > 0) recommendations.push(`发现 ${duplicateSuggestions.length} 组疑似重复实体，可在校准弹窗中合并。`);
-    if (orphanEntities > 0) recommendations.push(`有 ${orphanEntities} 个孤立实体，建议补充来源资料或清理无效实体。`);
-    if (sourceLessRelations > 0) recommendations.push(`有 ${sourceLessRelations} 条关系缺少来源文档，建议补充来源或降低其使用优先级。`);
-    if (relationCount === 0 && entityCount > 0) recommendations.push('实体已抽取但关系较少，可重建图谱或补充包含责任、依赖、归属的信息。');
-    return {
-        qualityScore,
-        level: qualityScore >= 85 ? 'good' : qualityScore >= 65 ? 'warning' : 'risk',
-        orphanEntities,
-        lowConfidenceRelations,
-        sourceLessRelations,
-        pendingRelations: pendingRelationCount,
-        duplicateGroups: duplicateSuggestions.length,
-        recommendations
-    };
 }
 
 async function suggestDuplicateEntities(userId, limit = 20) {
@@ -705,37 +675,45 @@ async function findQueryEntities(userId, queryText, limit = GRAPH_CONTEXT_ENTITY
     const access = buildGraphEntityAccessFilter(options.user || userId, 'e');
     const tokenClauses = [];
     const tokenParams = [];
-    terms.slice(0, 8).forEach(term => {
-        const like = `%${String(term).toLowerCase()}%`;
+    const lookupTerms = [...new Set(terms.map(normalizeEntityName).filter(Boolean))].slice(0, 8);
+    if (!lookupTerms.length) return [];
+    lookupTerms.forEach(term => {
+        const escaped = term.replace(/[!%_]/g, '!$&');
+        const like = `%${escaped}%`;
         tokenClauses.push(`(
-            LOWER(e.normalized_name) LIKE ? OR LOWER(e.name) LIKE ?
+            e.normalized_name LIKE ? ESCAPE '!'
             OR EXISTS (
                 SELECT 1 FROM knowledge_entity_aliases alias
-                WHERE alias.entity_id = e.id AND LOWER(alias.normalized_alias) LIKE ?
+                WHERE alias.entity_id = e.id AND alias.user_id = e.user_id AND alias.normalized_alias LIKE ? ESCAPE '!'
             )
         )`);
-        tokenParams.push(like, like, like);
+        tokenParams.push(like, like);
     });
     const rows = await query(`
-        SELECT e.*, COUNT(m.id) AS mention_count
+        SELECT e.*,
+               COUNT(DISTINCT m.id) AS mention_count,
+               STRING_AGG(DISTINCT alias.alias, ' ') AS matched_aliases
         FROM knowledge_entities e
         LEFT JOIN knowledge_entity_mentions m ON m.entity_id = e.id AND COALESCE(m.source_state, 'active') = 'active'
+        LEFT JOIN knowledge_entity_aliases alias ON alias.entity_id = e.id
         WHERE e.deleted_at IS NULL
           AND ${graphEntityEvidenceReadySql('e')}
           AND (${tokenClauses.join(' OR ')})
         ${scopeFilter.sql}
-          AND ${access.sql}
+          ${access.sql ? `AND ${access.sql}` : ''}
         GROUP BY e.id
+        ORDER BY (e.normalized_name = ?) DESC, COUNT(DISTINCT m.id) DESC, e.evidence_count DESC, e.confidence DESC, e.id ASC
         LIMIT ?
     `, [
         ...tokenParams,
         ...scopeFilter.params,
         ...access.params,
+        normalizeEntityName(queryText),
         QUERY_ENTITY_CANDIDATE_LIMIT
     ]);
     return (rows || [])
         .map(row => {
-            const haystack = `${row.name} ${row.normalized_name} ${row.aliases || ''}`.toLowerCase();
+            const haystack = `${row.name} ${row.normalized_name} ${row.aliases || ''} ${row.matched_aliases || ''}`.toLowerCase();
             const score = terms.reduce((acc, term) => acc + (haystack.includes(String(term).toLowerCase()) ? Math.min(String(term).length, 6) : 0), 0);
             return { ...row, graphScore: score };
         })
@@ -834,26 +812,6 @@ function formatGraphContext({ entities = [], relations = [] }) {
     return `\n\n【参考知识图谱信息如下】：\n相关实体：${entityText || '-'}\n${relationText}\n请结合上述实体关系与知识库引用回答；如果实体关系不足以支撑结论，请明确说明依据不足。\n`;
 }
 
-async function updateEntity({ userId, entityId, patch }) {
-    const current = await queryOne('SELECT * FROM knowledge_entities WHERE id = ? AND user_id = ? AND deleted_at IS NULL', [entityId, userId]);
-    if (!current) return null;
-    const name = cleanEntityName(patch.name ?? current.name);
-    const normalized = normalizeEntityName(name);
-    const type = String(patch.type || current.type || 'concept').slice(0, 40);
-    const description = String(patch.description ?? current.description ?? '').slice(0, 1000);
-    const aliases = patch.aliases !== undefined ? JSON.stringify(buildAliasList(patch.aliases)) : current.aliases;
-    const frozen = patch.frozen === undefined ? true : patch.frozen === true;
-    await execute(`
-        UPDATE knowledge_entities
-        SET name = ?, normalized_name = ?, type = ?, description = ?, aliases = ?,
-            origin = 'manual', frozen = ?, updated_at = ?
-        WHERE id = ? AND user_id = ?
-    `, [name, normalized, type, description, aliases, frozen, getBeijingTimestamp(), entityId, userId]);
-    const updated = await queryOne('SELECT * FROM knowledge_entities WHERE id = ? AND user_id = ?', [entityId, userId]);
-    if (updated) await syncKnowledgeEntityAliases(updated);
-    return updated;
-}
-
 async function mergeEntities({ userId, sourceEntityId, targetEntityId }) {
     const result = await mergeKnowledgeGraphEntities({ userId, sourceEntityId, targetEntityId });
     if (!result) return null;
@@ -872,67 +830,70 @@ async function listGraphMergeAudits({ userId, limit = 50 }) {
     return await listKnowledgeGraphMergeAudits({ userId, limit });
 }
 
+function graphTrxDeps(trx) {
+    return { query: trx.query.bind(trx), queryOne: trx.queryOne.bind(trx), execute: trx.execute.bind(trx) };
+}
+
 async function updateRelation({ userId, relationId, patch }) {
-    const current = await queryOne("SELECT * FROM knowledge_relations WHERE id = ? AND user_id = ? AND status IN ('active', 'pending')", [relationId, userId]);
-    if (!current) return null;
-    const nextStatus = ['active', 'pending'].includes(String(patch.status || '').trim())
-        ? String(patch.status).trim()
-        : relationStatusForConfidence(patch.confidence ?? current.confidence);
-    await execute(`
-        UPDATE knowledge_relations
-        SET relation_type = ?, description = ?, confidence = ?, status = ?, origin = 'manual', frozen = ?, updated_at = ?
-        WHERE id = ? AND user_id = ?
-    `, [
-        normalizeGraphRelationType(patch.relationType || current.relation_type || 'related_to'),
-        String(patch.description ?? current.description ?? '').slice(0, 1000),
-        Math.min(Math.max(Number(patch.confidence ?? current.confidence ?? 0.6), 0), 1),
-        nextStatus,
-        patch.frozen === undefined ? true : patch.frozen === true,
-        getBeijingTimestamp(),
-        relationId,
-        userId
-    ]);
-    const updated = await queryOne('SELECT * FROM knowledge_relations WHERE id = ? AND user_id = ?', [relationId, userId]);
-    if (updated) {
-        // 人工改写关系类型后，旧 claim 的 evidence 不能继续代表新语义；先撤销
-        // 旧证据，再以同一来源创建/冻结新的规范断言。
-        await rejectGraphClaimEvidenceByRelation(updated.id);
-        await upsertGraphClaimEvidence({
-            userId, sourceEntityId: updated.source_entity_id, targetEntityId: updated.target_entity_id,
-            relationType: updated.relation_type, description: updated.description, confidence: updated.confidence,
-            origin: 'manual', legacyRelationId: updated.id, sourceDocId: updated.source_doc_id,
-            sourceChunkId: updated.source_chunk_id, snippet: updated.description,
-            extractionMethod: 'manual', extractorVersion: 'manual-v1',
-            stance: patch.stance === 'contradicts' ? 'contradicts' : 'supports'
-        });
-        await setGraphClaimManualReview({
-            legacyRelationId: updated.id, status: updated.status, confidence: updated.confidence,
-            description: updated.description, frozen: updated.frozen === true
-        });
-    }
-    return updated;
+    return await transaction(async trx => {
+        const trxDeps = graphTrxDeps(trx);
+        const current = await trxDeps.queryOne("SELECT * FROM knowledge_relations WHERE id = ? AND user_id = ? AND status IN ('active', 'pending') FOR UPDATE", [relationId, userId]);
+        if (!current) return null;
+        const explicitStatus = ['active', 'pending'].includes(String(patch.status || '').trim()) ? String(patch.status).trim() : '';
+        const isContradiction = patch.stance === 'contradicts';
+        const nextStatus = isContradiction ? 'pending' : (explicitStatus || relationStatusForConfidence(patch.confidence ?? current.confidence));
+        const nextFrozen = patch.frozen === undefined ? true : patch.frozen === true;
+        await trxDeps.execute(
+            'UPDATE knowledge_relations SET relation_type = ?, description = ?, confidence = ?, status = ?, origin = \'manual\', frozen = ?, updated_at = ? WHERE id = ? AND user_id = ?',
+            [normalizeGraphRelationType(patch.relationType || current.relation_type || 'related_to'), String(patch.description ?? current.description ?? '').slice(0, 1000),
+                Math.min(Math.max(Number(patch.confidence ?? current.confidence ?? 0.6), 0), 1), nextStatus, nextFrozen, getBeijingTimestamp(), relationId, userId]
+        );
+        const updated = await trxDeps.queryOne('SELECT * FROM knowledge_relations WHERE id = ? AND user_id = ?', [relationId, userId]);
+        if (updated) {
+            // 人工改写关系类型后，旧 claim 的 evidence 不能继续代表新语义；先撤销
+            // 旧证据，再以同一来源创建/冻结新的规范断言。
+            await rejectGraphClaimEvidenceByRelation(updated.id, trxDeps);
+            await upsertGraphClaimEvidence({
+                userId, sourceEntityId: updated.source_entity_id, targetEntityId: updated.target_entity_id,
+                relationType: updated.relation_type, description: updated.description, confidence: updated.confidence,
+                origin: 'manual', legacyRelationId: updated.id, sourceDocId: updated.source_doc_id, sourceChunkId: updated.source_chunk_id,
+                snippet: updated.description, extractionMethod: 'manual', extractorVersion: 'manual-v1',
+                stance: isContradiction ? 'contradicts' : 'supports'
+            }, trxDeps);
+            await setGraphClaimManualReview({
+                legacyRelationId: updated.id, status: updated.status, confidence: updated.confidence, description: updated.description, frozen: updated.frozen === true
+            }, trxDeps);
+        }
+        return updated;
+    });
 }
 
 async function deleteRelation({ userId, relationId }) {
-    const result = await execute("UPDATE knowledge_relations SET status = 'deleted', updated_at = ? WHERE id = ? AND user_id = ?", [
-        getBeijingTimestamp(), relationId, userId
-    ]);
-    const deleted = Number(result || 0) > 0;
-    if (deleted) await rejectGraphClaimEvidenceByRelation(relationId);
-    return deleted;
+    return transaction(async trx => {
+        const deleted = Number(await trx.execute("UPDATE knowledge_relations SET status = 'deleted', origin = 'manual', frozen = TRUE, updated_at = ? WHERE id = ? AND user_id = ?", [
+            getBeijingTimestamp(), relationId, userId
+        ]) || 0) > 0;
+        if (deleted) await rejectGraphClaimEvidenceByRelation(relationId, graphTrxDeps(trx));
+        return deleted;
+    });
 }
 
 async function confirmRelation({ userId, relationId }) {
-    const current = await queryOne("SELECT * FROM knowledge_relations WHERE id = ? AND user_id = ? AND status = 'pending'", [relationId, userId]);
-    if (!current) return null;
-    await execute(`
-        UPDATE knowledge_relations
-        SET status = 'active', confidence = GREATEST(confidence, ?), updated_at = ?
-        WHERE id = ? AND user_id = ?
-    `, [LOW_CONFIDENCE_THRESHOLD, getBeijingTimestamp(), relationId, userId]);
-    const confirmed = await queryOne('SELECT * FROM knowledge_relations WHERE id = ? AND user_id = ?', [relationId, userId]);
-    if (confirmed) await setGraphClaimManualReview({ legacyRelationId: confirmed.id, status: 'active', confidence: confirmed.confidence });
-    return confirmed;
+    return await transaction(async trx => {
+        const trxDeps = graphTrxDeps(trx);
+        const current = await trxDeps.queryOne(`SELECT * FROM knowledge_relations relation
+            WHERE relation.id = ? AND relation.user_id = ? AND relation.status = 'pending' AND NOT EXISTS (
+                SELECT 1 FROM knowledge_graph_claim_evidence evidence WHERE evidence.legacy_relation_id = relation.id
+                    AND evidence.user_id = relation.user_id AND evidence.stance = 'contradicts' AND evidence.source_state = 'active'
+            ) FOR UPDATE`, [relationId, userId]);
+        if (!current) return null;
+        await trxDeps.execute("UPDATE knowledge_relations SET status = 'active', origin = 'manual', frozen = TRUE, confidence = GREATEST(confidence, ?), updated_at = ? WHERE id = ? AND user_id = ?", [
+            LOW_CONFIDENCE_THRESHOLD, getBeijingTimestamp(), relationId, userId
+        ]);
+        const confirmed = await trxDeps.queryOne('SELECT * FROM knowledge_relations WHERE id = ? AND user_id = ?', [relationId, userId]);
+        if (confirmed) await setGraphClaimManualReview({ legacyRelationId: confirmed.id, status: 'active', confidence: confirmed.confidence, frozen: true }, trxDeps);
+        return confirmed;
+    });
 }
 
 async function rebuildGraphForDocument({ userId, docId }) {
@@ -941,12 +902,11 @@ async function rebuildGraphForDocument({ userId, docId }) {
     const chunks = (await knowledgeRepository.listAllDocumentChunks(docId)) || [];
     // 删除旧图谱与写入新图谱必须是同一事务：抽取或写库失败时保留上一份可用图谱。
     const result = await transaction(async trx => {
-        const trxDeps = {
-            query: trx.query.bind(trx), queryOne: trx.queryOne.bind(trx), execute: trx.execute.bind(trx),
-            getDocumentName: async id => await trx.queryOne('SELECT name FROM knowledge_docs WHERE id = ?', [id])
-        };
+        const trxDeps = { ...graphTrxDeps(trx), getDocumentName: async id => await trx.queryOne('SELECT name FROM knowledge_docs WHERE id = ?', [id]) };
+        const retained = await captureActiveManualGraphSources(trx, userId, docId);
         await clearKnowledgeGraphForDocument(docId, trxDeps);
-        return await indexKnowledgeGraphForChunks({ userId, docId, chunks, deps: trxDeps });
+        await restoreActiveManualGraphSources(trx, userId, retained);
+        return indexKnowledgeGraphForChunks({ userId, docId, chunks, deps: trxDeps });
     });
     return { docId, ...result };
 }

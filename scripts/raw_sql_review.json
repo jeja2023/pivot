@@ -6,6 +6,20 @@
   "verification": "npm run test:all",
   "entries": [
     {
+      "file": "server/services/knowledge-graph.js",
+      "count": 28,
+      "rationale": "图谱查询和校准按用户、实体、关系及证据归属执行，别名治理转到统一实体写入模块。",
+      "verification": "knowledge-release-consistency、knowledge-graph-workflow-postgres。",
+      "reviewedAt": "2026-12-11"
+    },
+    {
+      "file": "server/services/knowledge-graph-facts.js",
+      "count": 4,
+      "rationale": "直接重建时以当前所有者和原文分块关系锁定既有人工关系及有效证据，恢复仅限本次捕获的行编号和同一所有者，随后刷新断言状态。",
+      "verification": "tests/knowledge-release-consistency.test.js 验证原分块人工反证重建保留和撤销冲突。",
+      "reviewedAt": "2026-12-10"
+    },
+    {
       "file": "server/repositories/model-video-input.js",
       "count": 2,
       "rationale": "读取模型端点快照并条件更新能力状态，按模型归属、地址、凭据与状态校验并发改动。",
@@ -305,9 +319,10 @@
     },
     {
       "file": "server/repositories/knowledge-index-status.js",
-      "count": 2,
-      "rationale": "文档索引失败及重建失败的既有参数化更新迁入数据访问层；后台任务在事务中先锁定当前租约，避免旧执行覆盖新状态。",
-      "verification": "tests/knowledge-ingestion-lease-fencing.test.js 和 tests/knowledge-pdf-coverage.test.js 在隔离 PostgreSQL 验证过期租约和索引状态。"
+      "count": 3,
+      "rationale": "索引状态写入保持任务租约和文档所有者校验；来源旧任务只能归档已经被替代的投影。",
+      "verification": "knowledge-ingestion-lease-fencing 和 knowledge-release-consistency 在隔离 PostgreSQL 验证。",
+      "reviewedAt": "2026-12-10"
     },
     {
       "file": "server/repositories/knowledge-ingestion-lease.js",
@@ -317,15 +332,17 @@
     },
     {
       "file": "server/routes/knowledge.js",
-      "count": 9,
-      "rationale": "引用高亮仅在已有引用授权校验后查询当前文档版本及所有者一致的原文件，以参数绑定限定版本和文档；渲染前再次校验文件哈希。",
-      "verification": "tests/knowledge-pdf-highlight.test.js 验证真实 PDF 的唯一文本定位与文件哈希变更拒绝；知识库权限回归覆盖跨用户引用访问。"
+      "count": 10,
+      "rationale": "原件与高亮读取复核当前用户可访问的资料、版本与哈希；新建数据源核验专题授权，Wiki 编译通过服务检查权限及并发状态。",
+      "verification": "knowledge-content、knowledge-pdf-highlight、knowledge-sources、knowledge-release-consistency 和 knowledge-wiki.integration 回归。",
+      "reviewedAt": "2026-12-10"
     },
     {
       "file": "server/services/knowledge-content.js",
-      "count": 101,
-      "rationale": "严格所有者隔离下仅允许所有者或系统管理员承担审核和内容治理角色；新增参数化查询用于校验被指派用户的管理员身份。",
-      "verification": "tests/knowledge-content.test.js 和 tests/knowledge-wiki.integration.test.js 在隔离 PostgreSQL 中验证历史授权、审核及引用访问边界。"
+      "count": 90,
+      "rationale": "投影和引用随索引事务发布，文章审核限制状态，验证功能先检查发布版本和可用索引。文档版本、评论位置和治理操作按资料归属与版本核对。",
+      "verification": "knowledge-content、knowledge-release-consistency 和 knowledge-pdf-coverage 回归。",
+      "reviewedAt": "2026-12-10"
     },
     {
       "file": "server/repositories/knowledge-source-deletion-approvals.js",
@@ -335,9 +352,10 @@
     },
     {
       "file": "server/services/knowledge-sources.js",
-      "count": 16,
-      "rationale": "审批只读取指定数据源与同步运行的持久化预览，管理员授权后再次完整扫描并对每条记录执行版本条件更新，避免范围变更导致误归档。",
-      "verification": "tests/knowledge-sources.test.js 覆盖删除快照、管理员限制及不完整扫描拒绝；资料生命周期测试覆盖归档传播。"
+      "count": 20,
+      "rationale": "导入与来源归属在持有当前来源租约时提交；历史标识修复要求唯一标题与正文指纹，删除审批继续检查完整扫描与版本快照。",
+      "verification": "knowledge-sources、knowledge-webdav 和 knowledge-release-consistency 在隔离 PostgreSQL 验证。",
+      "reviewedAt": "2026-12-10"
     },
     {
       "file": "server/repositories/knowledge-ocr-pages.js",
@@ -347,15 +365,17 @@
     },
     {
       "file": "server/services/rag-index-staging.js",
-      "count": 14,
-      "rationale": "索引暂存切换前使用参数化用户及文档条件锁定未删除目标，避免并发删除或撤权时替换错误数据；切换保留原启用状态并在事务内写入解析覆盖率和索引配置指纹。",
-      "verification": "tests/knowledge-pdf-coverage.test.js 在隔离 PostgreSQL 中验证覆盖率、配置指纹及停用状态；知识库索引测试验证切换与重建。"
+      "count": 20,
+      "rationale": "发布事务绑定正式文档、暂存和执行租约。图谱只更新受影响证据，保留人工冻结关系并撤下失效原文，实体计数只统计可用资料。",
+      "verification": "knowledge-index-staging-timeout、knowledge-ingestion-lease-fencing 和 knowledge-release-consistency 回归。",
+      "reviewedAt": "2026-12-10"
     },
     {
       "file": "server/repositories/knowledge.js",
-      "count": 20,
-      "rationale": "聊天文档目录和概览使用参数化范围条件及现有文档访问过滤，目录最多读取 101 条并标记截断，正文仅取启用且已就绪文档的有限片段。 2026-11-03：新增参数化引用批量验证与受控分块读取；用户状态从数据库复查，文档ACL、当前版本、就绪/启用状态及任务范围均在仓库层核验，片段最多100项且不接受动态表名。",
-      "verification": "tests/chat-knowledge-catalog.test.js 使用隔离 PostgreSQL 验证跨用户、删除、停用、处理中及来源片段过滤。 tests/knowledge-chain-postgres.test.js验证跨用户、停用、内容变化、引用版本与知识到DOCX交付；tests/knowledge-tool-chain.test.js验证范围交集与降级。"
+      "count": 26,
+      "rationale": "资料目录、检索和引用使用绑定参数。文档范围复查排除删除、停用、过期和内部暂存行；引用按实际账号和当前版本批量确认，旧向量走独立兼容召回。",
+      "verification": "chat-knowledge-catalog、knowledge-release-consistency、knowledge-chain-postgres 和 security-rag 回归。",
+      "reviewedAt": "2026-12-10"
     },
     {
       "file": "server/repositories/mindmap-previews.js",
@@ -615,9 +635,10 @@
     },
     {
       "file": "server/services/official-writing-documents.js",
-      "count": 4,
-      "rationale": "版本冲突时仅使用参数绑定和当前用户标识读取同一未删除公文版本，以区分冲突与不存在；正文不进入查询结果。",
-      "verification": "tests/e2e/official-writing-save.spec.js 覆盖真实 PostgreSQL 的冲突拒绝及本页正文保留。"
+      "count": 5,
+      "rationale": "公文读取和删除按当前账号和文档编号匹配，仅对返回的同账号、同类型且无运行属主的正式派生产物同步软删除。",
+      "verification": "personal-workbench 的原文件删除联动回归及 official-writing-save 的保存冲突回归。",
+      "reviewedAt": "2026-12-10"
     },
     {
       "file": "server/services/document-processing/settings.js",
@@ -1018,6 +1039,111 @@
       "count": 21,
       "rationale": "模板源文件按当前租户和专用对象类型复核。模板、版本记录和 CAS 引用一起提交，重新解析须匹配原模板版本。",
       "verification": "tests/presentation-workbench-integration.test.js 与 PPT 模板导入专项回归。"
+    },
+    {
+      "file": "server/repositories/knowledge-index-projection-rows.js",
+      "count": 1,
+      "rationale": "索引发布事务内使用受控分块列表批量写入原文块与引用，按版本和正式文档绑定参数，失败随索引切换回滚。",
+      "verification": "knowledge-release-consistency、knowledge-content 和 knowledge-pdf-coverage 回归覆盖失败回滚、文章引用与 PDF 坐标。",
+      "reviewedAt": "2026-12-10"
+    },
+    {
+      "file": "server/repositories/knowledge-source-sync-runs.js",
+      "count": 9,
+      "rationale": "队列使用来源行锁和唯一活动位去重，执行、续期与终态绑定领取令牌，删除审批中断后要求重新核对。",
+      "verification": "knowledge-release-consistency 和 knowledge-sources 覆盖并发入队、过期接管与审批。",
+      "reviewedAt": "2026-12-10"
+    },
+    {
+      "file": "server/services/knowledge-article-index.js",
+      "count": 12,
+      "rationale": "文章分块、原文坐标与引用在同一事务写入；历史升级锁定当前文档，保留原版本与未审核草稿。",
+      "verification": "knowledge-release-consistency 和 knowledge-content 验证长文末段、旧版、审核与定位。",
+      "reviewedAt": "2026-12-10"
+    },
+    {
+      "file": "server/services/knowledge-evaluations.js",
+      "count": 24,
+      "rationale": "用例与运行按账号读取，运行冻结标注；执行使用租约锁并逐用例保存幂等结果，恢复复用既有结果。",
+      "verification": "knowledge-release-consistency 与 knowledge-evaluations 验证断点、历史快照、未标注与缺口。",
+      "reviewedAt": "2026-12-10"
+    },
+    {
+      "file": "server/services/knowledge-wiki-access.js",
+      "count": 1,
+      "rationale": "页面读取、检索、历史查看和交付复核共享完整原始来源检查，绑定当前专题、文档可用性、所有者和请求范围。",
+      "verification": "knowledge-wiki.integration、knowledge-release-consistency 和知识治理浏览器回归覆盖范围与失效。",
+      "reviewedAt": "2026-12-10"
+    },
+    {
+      "file": "server/services/knowledge-wiki-candidates.js",
+      "count": 8,
+      "rationale": "候选页面与引用由编译事务保存，并检查任务租约、空间状态和完整输入后原子确认终态。",
+      "verification": "knowledge-release-consistency、knowledge-wiki.integration 覆盖取消后的迟到结果和正常发布。",
+      "reviewedAt": "2026-12-10"
+    },
+    {
+      "file": "server/services/knowledge-wiki-markdown.js",
+      "count": 4,
+      "rationale": "只读同步的 Markdown 页面和归档在来源租约校验后执行，并保留原有快照条件。",
+      "verification": "knowledge-wiki-markdown、knowledge-sources 覆盖来源投影与删除审批。",
+      "reviewedAt": "2026-12-10"
+    },
+    {
+      "file": "server/services/knowledge-database-templates.js",
+      "count": 5,
+      "rationale": "普通管理员按所有者读取模板及关联数据库连接；批准操作仅限系统管理员，按参数绑定模板与连接。",
+      "verification": "knowledge-sources 的数据库模板验证和知识库路由权限检查。",
+      "reviewedAt": "2026-12-10"
+    },
+    {
+      "file": "server/services/knowledge-graph-merge.js",
+      "count": 12,
+      "rationale": "合并事务按账号和成对实体锁定范围，重合关系在删除前重映射证据，优先保留人工反证与删除决定。撤销比较持久化后的关系状态与原文修订，冲突时原子回滚。",
+      "verification": "knowledge-release-consistency 覆盖重复关系的人工反证、合并撤销、后续关系变更与来源停用。",
+      "reviewedAt": "2026-12-10"
+    },
+    {
+      "file": "server/services/knowledge-vector-index.js",
+      "count": 2,
+      "rationale": "索引名称由维度和模型摘要生成，实际资格检查使用参数绑定并在达到门槛后停止扫描。无效索引恢复，DDL 失败继续精确检索。",
+      "verification": "knowledge-retrieval-faults、security-rag 向量检索和维护分支测试。",
+      "reviewedAt": "2026-12-10"
+    },
+    {
+      "file": "server/services/knowledge-wiki.js",
+      "count": 16,
+      "rationale": "空间锁内核对来源与候选版本，拒绝用旧候选覆盖新版，并迁移较早发布和待审状态。",
+      "verification": "knowledge-release-consistency 与 knowledge-wiki.integration。",
+      "reviewedAt": "2026-12-11"
+    },
+    {
+      "file": "server/services/knowledge-graph-merge-snapshot.js",
+      "count": 6,
+      "rationale": "快照读取和写入均绑定所有者及本轮标识，表名来自固定枚举。恢复写入原图谱主键和证据，事先验证当前图谱、原文及分块。",
+      "verification": "knowledge-release-consistency 使用真实 PostgreSQL 测试恢复和权限边界。",
+      "reviewedAt": "2026-12-10"
+    },
+    {
+      "file": "server/services/personal-workbench.js",
+      "count": 10,
+      "rationale": "已加载的本人待办和产物标识用于有界批量核对。查询绑定当前账号并过滤归档与删除；不从其他账号获取正文。",
+      "verification": "personal-workbench 的资料删除联动、共享资料隔离和待处理筛选回归。",
+      "reviewedAt": "2026-12-10"
+    },
+    {
+      "file": "server/services/knowledge-entity-resolution.js",
+      "count": 3,
+      "rationale": "实体编辑使用账号锁定并在同事务同步别名，清理用户明确删除的词条，阻止覆盖第三方实体别名。",
+      "verification": "knowledge-release-consistency 验证满容量合并拒绝及校准后合并保留。",
+      "reviewedAt": "2026-12-11"
+    },
+    {
+      "file": "server/services/knowledge-full-reindex.js",
+      "count": 10,
+      "rationale": "仅系统管理员提交全库重建。事务型任务游标和索引子任务原子推进，限定固定范围、资料状态和活动队列。",
+      "verification": "knowledge-maintenance-recovery 验证 2,002 份资料覆盖、任务去重和中断恢复。",
+      "reviewedAt": "2026-12-11"
     }
   ]
 }

@@ -265,7 +265,8 @@
             const typeLabel = graphTypeLabel(node.type);
             const nodeTone = graphNodeTone(node.type);
             const nodeName = getGraphNodeName(node);
-            return `<button type="button" class="btn-secondary rag-graph-node rag-graph-map-node ${isCenter ? 'center' : ''} ${nodeTone}" data-entity-id="${node.id}" data-graph-node-tooltip="${escapeAttr(nodeTooltip)}" aria-label="${escapeAttr(nodeMeta || nodeName)}" data-pos-x="${pos.x.toFixed(2)}" data-pos-y="${pos.y.toFixed(2)}" style="left:${pos.x.toFixed(2)}%;top:${pos.y.toFixed(2)}%;">
+            const nodeAriaLabel = nodeMeta ? `${nodeName}（${nodeMeta}）` : nodeName;
+            return `<button type="button" class="btn-secondary rag-graph-node rag-graph-map-node ${isCenter ? 'center' : ''} ${nodeTone}" data-entity-id="${node.id}" data-graph-node-tooltip="${escapeAttr(nodeTooltip)}" aria-label="${escapeAttr(nodeAriaLabel)}" data-pos-x="${pos.x.toFixed(2)}" data-pos-y="${pos.y.toFixed(2)}">
             <span class="rag-graph-node-label-top">${escapeHtml(nodeName)}</span>
             <span class="rag-graph-node-dot-glyph" aria-hidden="true">${escapeHtml(typeLabel ? typeLabel.slice(0, 1) : '点')}</span>
         </button>`;
@@ -542,13 +543,13 @@
         const typeFilterOptionsHtml = options.typeFilterOptionsHtml || '';
         const closeQueryLabel = messages.closeQueryLabel || '关闭查询结果';
         return `
-        <div class="modal rag-graph-modal">
+        <div class="modal rag-graph-modal" role="dialog" aria-modal="true" aria-labelledby="rag-graph-modal-title" aria-describedby="rag-graph-modal-description">
             <div class="rag-detail-header">
                 <div>
                     <h3 id="rag-graph-modal-title">${escapeHtml(messages.title || '')}</h3>
                     <p id="rag-graph-modal-description" class="model-modal-desc">${escapeHtml(messages.description || '')}</p>
                 </div>
-                <button type="button" id="rag-graph-close-btn" class="btn-danger-outline">${escapeHtml(messages.closeLabel || '')}</button>
+                <button type="button" id="rag-graph-close-btn" class="btn-danger-outline" data-knowledge-modal-close aria-label="关闭知识图谱">${escapeHtml(messages.closeLabel || '')}</button>
             </div>
             <div class="rag-graph-topbar">
                 <div id="rag-graph-summary" class="rag-graph-summary"></div>

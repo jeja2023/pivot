@@ -132,13 +132,15 @@ function rerankHybridCandidates(items, query, { scoreThreshold = 0 } = {}) {
         const dense = Number(item?.denseScore ?? item?.score);
         const denseQuality = Number.isFinite(dense) ? clamp((dense - Number(scoreThreshold || 0)) / denseDenominator) : 0;
         const fusedQuality = maxFused > 0 ? clamp(Number(item?.fused ?? item?.score) / maxFused) : 0;
-        const rerankScore = clamp(
+        const feedbackFactor = 1 + Number(item?.feedbackAdjustment || 0);
+        const baseRerank = clamp(
             fusedQuality * 0.45
             + termCoverage * 0.25
             + denseQuality * 0.15
             + phraseMatch * 0.1
             + headingCoverage * 0.05
         );
+        const rerankScore = clamp(baseRerank * feedbackFactor);
         return { ...item, termCoverage, phraseMatch, headingCoverage, rerankScore, rankScore: rerankScore };
     }).sort((a, b) => (
         Number(b.rerankScore || 0) - Number(a.rerankScore || 0)
@@ -161,7 +163,7 @@ function matchRequiredTerms(item, terms = []) {
     return { matched: matchedTerms.length > 0, terms: matchedTerms };
 }
 
-function rejectLowConfidenceResults(items, { scoreThreshold = 0, minRerankScore = 0.3, minCitationConfidence = 0.42, minMargin = 0.02, requiredTerms = [] } = {}) {
+function rejectLowConfidenceResults(items, { scoreThreshold = 0, minRerankScore = 0.3, minCitationConfidence = 0.42, minMargin: _minMargin = 0.02, requiredTerms = [] } = {}) {
     const ranked = attachCitationConfidence(items, scoreThreshold);
     if (!ranked.length) return { accepted: [], rejected: true, reason: 'empty' };
     const required = normalizeRequiredTerms(requiredTerms);
@@ -173,7 +175,6 @@ function rejectLowConfidenceResults(items, { scoreThreshold = 0, minRerankScore 
     const margin = second ? Number(top.rerankScore || 0) - Number(second.rerankScore || 0) : 1;
     if (Number(top.rerankScore || 0) < minRerankScore) return { accepted: [], rejected: true, reason: 'rerank_below_threshold', top, margin };
     if (Number(top.citationConfidence || 0) < minCitationConfidence) return { accepted: [], rejected: true, reason: 'citation_confidence_below_threshold', top, margin };
-    if (Number(top.rerankScore || 0) < 0.55 && margin < minMargin) return { accepted: [], rejected: true, reason: 'ambiguous_top_result', top, margin };
     const accepted = eligible.filter(item => Number(item.rerankScore || 0) >= minRerankScore && Number(item.citationConfidence || 0) >= minCitationConfidence);
     return { accepted, rejected: accepted.length === 0, reason: accepted.length ? 'accepted' : 'all_candidates_below_threshold', top, margin };
 }

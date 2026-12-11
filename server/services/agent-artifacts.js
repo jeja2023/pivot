@@ -44,7 +44,7 @@ async function markAgentNotificationRead(notificationId, user) {
 
 async function listAgentArtifacts(user, limit = 30) {
     const rows = await query(`
-        SELECT a.*, r.title AS run_title, r.status AS run_status,
+        SELECT a.*, r.title AS run_title, r.status AS run_status, r.deleted_at AS run_deleted_at,
                v.version AS current_version,
                (SELECT COUNT(*) FROM agent_artifact_versions av WHERE av.artifact_id = a.id) AS version_count
         FROM agent_artifacts a

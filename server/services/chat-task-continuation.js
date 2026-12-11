@@ -59,7 +59,7 @@ async function resumeWaitingConversationTask(run, user, deps = {}) {
     return Boolean(changed);
 }
 
-async function continueConversationTask({ decision, user, sessionId, userMessageId, instruction, sourceContent = '', routeOverrides = {}, mcpToolAllowlist = null }, deps = {}) {
+async function continueConversationTask({ decision, user, sessionId, userMessageId, instruction, sourceContent = '', routeOverrides = {}, rawKnowledgeOverrides, mcpToolAllowlist = null }, deps = {}) {
     const tasks = await (deps.listSessionTasks || turns.listSessionTasks)(sessionId, user.id);
     const run = tasks.find(item => item.id === decision.continuationOf);
     if (!run) return { continued: false, reason: 'task_not_active' };
@@ -70,7 +70,7 @@ async function continueConversationTask({ decision, user, sessionId, userMessage
         excludeKnowledge: metadata.capabilityConstraints?.excludeKnowledge === true || decision.requestScope?.excludeKnowledge === true,
         excludeWeb: metadata.capabilityConstraints?.excludeWeb === true || decision.requestScope?.excludeWeb === true,
         excludeData: metadata.capabilityConstraints?.excludeData === true || decision.requestScope?.excludeData === true });
-    const knowledgeSelection = await prepareContinuationKnowledgeScope({ decision, routeOverrides, requestScope, run, user, sessionId, userMessageId }, deps);
+    const knowledgeSelection = await prepareContinuationKnowledgeScope({ decision, routeOverrides, rawKnowledgeOverrides, requestScope, run, user, sessionId, userMessageId }, deps);
     const revisedSelection = Array.isArray(routeOverrides.tools) && routeOverrides.tools.length > 0;
     const excluded = routeOverrides.excludeTools === true;
     const selectedNames = revisedSelection ? routeOverrides.tools : metadata.chatBridge?.selectedTools || [];

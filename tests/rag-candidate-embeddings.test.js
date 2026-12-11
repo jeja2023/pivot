@@ -2,7 +2,7 @@
 
 const assert = require('node:assert/strict');
 const test = require('node:test');
-const { hydrateCandidateEmbeddings, retainAuthorizedDenseCandidates } = require('../server/services/rag-index/candidate-embeddings');
+const { hydrateCandidateEmbeddings, hydrateMmrEntries, retainAuthorizedDenseCandidates } = require('../server/services/rag-index/candidate-embeddings');
 
 test('仅批量加载缺失的词法候选向量并保留排名与权限过滤结果', async () => {
     const dense = { id: 2, __entry: { vec: [1, 0] }, __denseRank: 0 };
@@ -33,4 +33,15 @@ test('候选已有向量时不会发起额外读取', async () => {
     const candidates = [{ id: 1, embedding: null }, { id: 2, __entry: {} }];
     const result = await hydrateCandidateEmbeddings(candidates, () => { throw new Error('不应读取'); });
     assert.equal(result, candidates);
+});
+
+test('稠密距离可直接排序，只有通过门控的候选补取 MMR 向量并再次验权', async () => {
+    const dense = { id: 1, __denseScore: 0.9 };
+    assert.deepEqual(await hydrateCandidateEmbeddings([dense], () => assert.fail('已有距离时不应在门控前读取向量')), [dense]);
+    const existing = { chunkId: 3, denseRank: 2, entry: { vec: [0, 1] } };
+    const ranked = await hydrateMmrEntries([{ chunkId: 1, denseRank: 0 }, { chunkId: 2, denseRank: 1 }, existing], async ids => {
+        assert.deepEqual(ids, [1, 2]);
+        return [{ id: 2, embedding: '[1,0]' }];
+    }, (_id, raw) => ({ vec: JSON.parse(raw) }));
+    assert.deepEqual(ranked, [{ chunkId: 2, denseRank: 1, entry: { vec: [1, 0] } }, existing]);
 });

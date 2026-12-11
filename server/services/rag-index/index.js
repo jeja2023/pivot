@@ -25,7 +25,7 @@ const {
     normalizeRetrievalScope
 } = require('./retrieval-scope-builder');
 const { attachCitationKeys: attachCitationKeysBase } = require('./citation-keys');
-const { hydrateCandidateEmbeddings, retainAuthorizedDenseCandidates } = require('./candidate-embeddings');
+const { hydrateCandidateEmbeddings, hydrateMmrEntries, retainAuthorizedDenseCandidates } = require('./candidate-embeddings');
 const {
     getSystemEmbeddingConfig,
     getEmbeddingProfile,
@@ -87,7 +87,7 @@ async function generateKnowledgeQueryEmbedding(query, userId, user = null, { sig
         embeddingConfig.mode,
         embeddingConfig.http,
         null,
-        { user, signal, timeoutMs, source: 'knowledge_search' }
+        { user, usageUserId: userId, signal, timeoutMs, source: 'knowledge_search' }
     );
 }
 
@@ -105,11 +105,16 @@ const chunkEmbeddingCache = new Map();
 
 // 解析并计算 chunk embedding 的范数，同时缓存结果；当
 // embedding 缺失、无效或维度与预期长度不匹配时返回 null。
+function clearChunkEmbeddingCache() {
+    chunkEmbeddingCache.clear();
+}
+
 function getChunkEmbedding(chunkId, rawEmbedding, expectedLength) {
     if (chunkId != null) {
         const cached = chunkEmbeddingCache.get(chunkId);
         if (cached) {
-            return cached.vec.length === expectedLength ? cached : null;
+            if (cached.vec.length === expectedLength) return cached;
+            chunkEmbeddingCache.delete(chunkId);
         }
     }
     if (!rawEmbedding) return null;
@@ -236,10 +241,17 @@ async function selectFtsCandidates(userId, keywords, limit, scope = {}, user = n
     }
 }
 
-async function selectLikeCandidates(userId, keywords, limit, scope = {}, user = null) {
-    if (keywords.length === 0) return [];
-    const keywordWhere = keywords.map(() => 'c.content ILIKE ?').join(' OR ');
-    const lexicalScore = `GREATEST(${keywords.map(() => 'similarity(COALESCE(c.content, \'\'), ?)').join(', ')})`;
+async function selectLikeCandidates(userId, keywords, limit, scope = {}, user = null, displayTerms = null) {
+    const rawTerms = Array.isArray(displayTerms) && displayTerms.length ? displayTerms : keywords;
+    const terms = rawTerms.map(t => String(t || '').trim()).filter(Boolean).slice(0, 8);
+    if (terms.length === 0) return [];
+    const escapeLike = v => String(v || '').replace(/[\\%_]/g, '\\$&');
+    const keywordWhere = terms.map(() => '(c.content ILIKE ? OR c.heading_path ILIKE ?)').join(' OR ');
+    const likeParams = terms.flatMap(k => {
+        const pattern = `%${escapeLike(k)}%`;
+        return [pattern, pattern];
+    });
+    const lexicalScore = `GREATEST(${terms.map(() => "similarity(COALESCE(c.content, ''), ?)").join(', ')})`;
     const scopeFilter = buildRetrievalScopeSql(scope, 'd', user);
     const ownerFilter = user ? '' : 'AND d.user_id = ?';
     const scopeParams = user ? [...scopeFilter.params, ...scopeFilter.accessParams] : [userId, ...scopeFilter.params];
@@ -254,9 +266,9 @@ async function selectLikeCandidates(userId, keywords, limit, scope = {}, user = 
             ORDER BY lexical_score DESC, c.id DESC
             LIMIT ?
         `, [
-            ...keywords,
+            ...terms,
             ...scopeParams,
-            ...keywords.map(k => `%${k}%`),
+            ...likeParams,
             limit
         ]);
     } catch (error) {
@@ -269,17 +281,18 @@ async function selectLikeCandidates(userId, keywords, limit, scope = {}, user = 
             WHERE 1 = 1 ${ownerFilter} AND d.status IN ('ready', 'lexical_ready') AND d.deleted_at IS NULL AND COALESCE(d.is_enabled, 1) = 1${scopeFilter.sql}${scopeFilter.accessSql} AND (${keywordWhere})
             ORDER BY c.id DESC
             LIMIT ?
-        `, [...scopeParams, ...keywords.map(k => `%${k}%`), limit]);
+        `, [...scopeParams, ...likeParams, limit]);
     }
 }
 
 async function selectLexicalCandidates(userId, queryText, candidateLimit, scope = {}, user = null) {
     const keywords = buildKeywordCandidates(queryText);
+    const displayTerms = buildRagDisplayTerms(queryText);
     const ftsChunks = await selectFtsCandidates(userId, keywords, candidateLimit, scope, user);
     let chunks = (ftsChunks || []).slice();
     if (chunks.length < candidateLimit) {
         const existingIds = new Set(chunks.map(chunk => Number(chunk.id)));
-        const likeChunks = (await selectLikeCandidates(userId, keywords, candidateLimit, scope, user))
+        const likeChunks = (await selectLikeCandidates(userId, keywords, candidateLimit, scope, user, displayTerms))
             .filter(chunk => !existingIds.has(Number(chunk.id)));
         chunks = chunks.concat(likeChunks).slice(0, candidateLimit);
     }
@@ -356,10 +369,8 @@ async function selectDenseCandidates(userId, queryVector, limit, scope = {}, use
         if (!Number.isFinite(denseScore) || denseScore <= 0) continue;
         insertDenseCandidate(top, { ...chunk, __denseScore: denseScore, __entry: entry }, limit);
     }
-    // 二次加载向量时重新执行同一授权过滤；撤权或删除的候选不得继续使用。
-    const authorized = await retainAuthorizedDenseCandidates(top,
-        ids => selectChunksByIds(userId, ids, ids.length, scope, user),
-        (id, embedding) => getChunkEmbedding(id, embedding, queryVector.length));
+    // 先复核稠密候选可见性。已获得距离的候选在重排前无需回传向量正文。
+    const authorized = await retainAuthorizedDenseCandidates(top, ids => selectChunksByIds(userId, ids, ids.length, scope, user, true));
     authorized.forEach((chunk, idx) => { chunk.__denseRank = idx; });
     return authorized;
 }
@@ -378,14 +389,14 @@ function mergeIndependentCandidates(lexicalCandidates, denseCandidates, graphCan
     return [...merged.values()];
 }
 
-async function selectChunksByIds(userId, chunkIds, limit, scope = {}, user = null) {
+async function selectChunksByIds(userId, chunkIds, limit, scope = {}, user = null, idsOnly = false) {
     const ids = [...new Set((chunkIds || []).map(id => Number.parseInt(id, 10)).filter(id => Number.isSafeInteger(id) && id > 0))];
     if (ids.length === 0) return [];
     const placeholders = ids.slice(0, limit).map(() => '?').join(',');
     const scopeFilter = buildRetrievalScopeSql(scope, 'd', user);
     const ownerFilter = user ? '' : 'AND d.user_id = ?';
     return await query(`
-        SELECT c.id, c.content, c.embedding, c.heading_path, c.chunk_index, c.char_start, c.char_end, d.name
+        SELECT c.id${idsOnly ? '' : ', c.content, c.embedding, c.heading_path, c.chunk_index, c.char_start, c.char_end, d.name'}
         FROM knowledge_chunks c
         JOIN knowledge_docs d ON c.doc_id = d.id
         ${scopeFilter.accessJoin}
@@ -398,6 +409,11 @@ async function selectChunksByIds(userId, chunkIds, limit, scope = {}, user = nul
           ${scopeFilter.accessSql}
         LIMIT ?
     `, [...ids.slice(0, limit), ...(user ? [...scopeFilter.params, ...scopeFilter.accessParams] : [userId, ...scopeFilter.params]), limit]);
+}
+
+function hydrateScopedMmrEntries(candidates, userId, scope, user, dimensions) {
+    return hydrateMmrEntries(candidates, ids => selectChunksByIds(userId, ids, ids.length, scope, user),
+        (id, embedding) => getChunkEmbedding(id, embedding, dimensions));
 }
 
 // 两个已解析向量(含范数)之间的余弦相似度，用于 MMR 多样性度量。
@@ -601,7 +617,7 @@ async function debugRetrieveContext(userId, query, {
             minCitationConfidence: config.citationConfidenceThreshold,
             requiredTerms
         });
-        gated = confidenceGate.accepted;
+        gated = await hydrateScopedMmrEntries(confidenceGate.accepted, userId, normalizedScope, user, vector.length);
         confidenceRejected = confidenceGate.rejected;
         confidenceRejectionReason = confidenceGate.reason;
     } catch (e) {
@@ -713,7 +729,8 @@ async function retrieveContext(userId, query, topK = null, options = {}) {
     }
 
     try {
-        const { graphContext, lexicalCandidates, corpusAvailable } = await require('./initial-candidates').loadInitialCandidates({
+        const { assertLexicalFallbackAvailable, loadInitialCandidates } = require('./initial-candidates');
+        const { graphContext, lexicalCandidates, corpusAvailable, degradedPaths } = await loadInitialCandidates({
             graph: () => getGraphContextForQuery(userId, normalizedQuery, { scope: retrievalScope, user: options.user || null }),
             lexical: () => selectLexicalCandidates(userId, normalizedQuery, config.candidateLimit, retrievalScope, options.user || null),
             accessible: () => hasAccessibleChunks(userId, retrievalScope, options.user || null)
@@ -726,6 +743,7 @@ async function retrieveContext(userId, query, topK = null, options = {}) {
         }
 
         const hybrid = getHybridRetrievalConfig();
+        const requiredTerms = buildRagRequiredTerms(normalizedQuery);
         let topChunks = [];
         let topScore = 0;
         let usedKeywordFallback = false;
@@ -755,12 +773,15 @@ async function retrieveContext(userId, query, topK = null, options = {}) {
             const confidenceGate = rejectLowConfidenceResults(gated, {
                 scoreThreshold: config.scoreThreshold,
                 minRerankScore: config.rerankThreshold,
-                minCitationConfidence: config.citationConfidenceThreshold
+                minCitationConfidence: config.citationConfidenceThreshold,
+                requiredTerms
             });
             confidenceRejected = confidenceGate.rejected;
-            topChunks = applyMMR(confidenceGate.accepted, config.topK, hybrid.mmrLambda);
+            const mmrPool = await hydrateScopedMmrEntries(confidenceGate.accepted, userId, retrievalScope, options.user || null, queryVector.length);
+            topChunks = applyMMR(mmrPool, config.topK, hybrid.mmrLambda);
         } catch (e) {
             signal?.throwIfAborted();
+            assertLexicalFallbackAvailable(degradedPaths, e);
             usedKeywordFallback = true;
             logger.warn({ err: e.message }, 'RAG 查询向量生成失败，已回退到关键词检索');
             const [graphCandidates, feedbackSignals] = await Promise.all([
@@ -775,7 +796,8 @@ async function retrieveContext(userId, query, topK = null, options = {}) {
             const confidenceGate = rejectLowConfidenceResults(topChunks, {
                 scoreThreshold: config.scoreThreshold,
                 minRerankScore: config.rerankThreshold,
-                minCitationConfidence: config.citationConfidenceThreshold
+                minCitationConfidence: config.citationConfidenceThreshold,
+                requiredTerms
             });
             confidenceRejected = confidenceGate.rejected;
             topChunks = confidenceGate.accepted.slice(0, config.topK);
@@ -783,8 +805,8 @@ async function retrieveContext(userId, query, topK = null, options = {}) {
         }
 
         signal?.throwIfAborted();
-        const cacheable = !(embeddingTimeoutMs && usedKeywordFallback);
-        if (topChunks.length === 0 && !graphContext.context) {
+        const cacheable = !degradedPaths.includes('lexical') && !(embeddingTimeoutMs && usedKeywordFallback);
+        if (topChunks.length === 0) {
             if (cacheable) setToCache(userId, normalizedQuery, config.topK, '', cacheScope);
             recordRetrieval({
                 status: confidenceRejected ? 'confidence_rejected' : 'no_match',
@@ -815,6 +837,7 @@ async function retrieveContext(userId, query, topK = null, options = {}) {
         signal?.throwIfAborted();
         logger.error({ err: e.message }, 'RAG 检索失败');
         recordRetrieval({ status: 'error', durationMs: Date.now() - startedAt });
+        if (options.throwOnError === true) throw e;
         return '';
     }
 }
@@ -877,6 +900,7 @@ async function indexDocumentChunks(docId, text, { onProgress, userId = null, use
                     timeoutMs: indexEmbeddingTimeoutMs,
                     source: 'rag_ingest_embedding',
                     user,
+                    usageUserId: userId,
                     allowPartial: true
                 });
             } catch (e) {
@@ -943,39 +967,12 @@ async function indexDocumentChunks(docId, text, { onProgress, userId = null, use
 }
 
 module.exports = {
-    getSystemEmbeddingConfig,
-    generateEmbedding,
-    generateEmbeddings,
-    generateEmbeddingsAdaptive,
-    buildEmbeddingInputBatches,
-    requestEmbedding,
-    requestEmbeddings,
-    getEmbeddingRuntimeGuardUser,
-    testEmbeddingConnection,
-    getEmbeddingRequestTimeoutMs,
-    getRagIndexEmbeddingTimeoutMs,
-    normalizeEmbeddingVector,
-    normalizeEmbeddingVectors,
-    resolveEmbeddingUrl,
-    buildEmbeddingPayload,
-    cosineSimilarity,
-    chunkText,
-    chunkDocument,
-    detectDocType,
-    applyMMR,
-    applyFeedbackRanking,
-    attachCitationConfidence,
-    calculateCitationConfidence,
-    buildKeywordCandidates,
-    buildFtsOrQuery,
-    attachCitationKeys,
-    buildPostgresTsQuery,
-    normalizeRetrievalScope,
-    buildRagCacheScope,
-    buildRagSearchContent,
-    buildRagSearchTerms,
-    debugRetrieveContext,
-    resolveKnowledgeTopK,
-    retrieveContext,
-    indexDocumentChunks
+    getSystemEmbeddingConfig, generateEmbedding, generateEmbeddings, generateEmbeddingsAdaptive, buildEmbeddingInputBatches,
+    requestEmbedding, requestEmbeddings, getEmbeddingRuntimeGuardUser, testEmbeddingConnection,
+    getEmbeddingRequestTimeoutMs, getRagIndexEmbeddingTimeoutMs, normalizeEmbeddingVector, normalizeEmbeddingVectors,
+    resolveEmbeddingUrl, buildEmbeddingPayload, cosineSimilarity, chunkText, chunkDocument, detectDocType,
+    applyMMR, applyFeedbackRanking, attachCitationConfidence, calculateCitationConfidence, buildKeywordCandidates,
+    buildFtsOrQuery, attachCitationKeys, buildPostgresTsQuery, normalizeRetrievalScope, buildRagCacheScope,
+    buildRagSearchContent, buildRagSearchTerms, debugRetrieveContext, resolveKnowledgeTopK, retrieveContext,
+    indexDocumentChunks, clearChunkEmbeddingCache
 };

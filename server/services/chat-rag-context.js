@@ -15,13 +15,15 @@ async function retrieveChatKnowledgeQueries({
 } = {}) {
     signal?.throwIfAborted();
     const results = await Promise.allSettled(queries.slice(0, 3).map(query => retrieve(userId, query, null, {
-        user, scope, signal, embeddingTimeoutMs,
+        user, scope, signal, embeddingTimeoutMs, throwOnError: true,
         ...(Array.isArray(queryVector) && queryVector.length && query === vectorQuery ? { queryVector } : {})
     })));
     signal?.throwIfAborted();
     const contexts = results.filter(result => result.status === 'fulfilled').map(result => result.value);
-    if (!contexts.length) throw results[0]?.reason || new Error('知识库检索不可用');
-    return mergeRagContexts(contexts, { maxCitations });
+    const merged = mergeRagContexts(contexts, { maxCitations });
+    const failure = results.find(result => result.status === 'rejected');
+    if (!merged && failure) throw failure.reason || new Error('知识库检索不可用');
+    return merged;
 }
 
 function buildRagContextMessage(ragContext) {
@@ -133,18 +135,35 @@ function buildChatAttachmentEvidenceObservation(chatBridge = {}) {
 function mergeRagContexts(contexts = [], { maxCitations = 12 } = {}) {
     const blocks = [];
     const seen = new Set();
+    const graphBlocks = [];
+    const graphSeen = new Set();
     (Array.isArray(contexts) ? contexts : []).forEach(context => {
         const text = String(context || '');
-        const bodyMatch = text.match(/(?:【参考内部知识库信息如下】：\n)?([\s\S]*?)\n请基于上述参考信息回答我的问题/);
+        const bodyMatch = text.match(/(?:【参考内部知识库信息如下】：\n)?([\s\S]*?)\n请基于上述参考信息回答我的问题[^\n]*/);
         const body = bodyMatch ? bodyMatch[1] : text;
         const parts = body.split(/\n(?=\[引用\s+\d+)/).map(item => item.trim()).filter(item => /^\[引用\s+\d+/.test(item));
         parts.forEach(part => {
-            const key = (part.match(/\bcitation:\s*([^|\]\s]+)/i)?.[1] || part).trim();
+            const citationKey = part.match(/\bcitation:\s*([^|\]\s]+)/i)?.[1];
+            const sourceLabel = part.match(/(?:^|[|\s])来源:\s*([^|\]]+)/)?.[1]?.trim() || '';
+            const normalizedFallbackKey = part
+                .replace(/^\[引用\s+\d+[^\]]*\]:\s*/, '')
+                .trim();
+            const fallbackKey = sourceLabel ? `${sourceLabel}|${normalizedFallbackKey}` : normalizedFallbackKey;
+            const key = (citationKey || fallbackKey || part).trim();
             if (!seen.has(key)) {
                 seen.add(key);
                 blocks.push(part);
             }
         });
+        const tailText = bodyMatch ? text.slice(bodyMatch.index + bodyMatch[0].length) : '';
+        const graphMatch = tailText.match(/【参考知识图谱信息如下】：[\s\S]*/);
+        if (graphMatch) {
+            const graphText = graphMatch[0].trim();
+            if (graphText && !graphSeen.has(graphText)) {
+                graphSeen.add(graphText);
+                graphBlocks.push(graphText);
+            }
+        }
     });
     const selected = blocks.slice(0, Math.max(1, Number(maxCitations) || 12)).map((block, index) => (
         block.replace(/^\[引用\s+\d+/, `[引用 ${index + 1}`)
@@ -153,7 +172,8 @@ function mergeRagContexts(contexts = [], { maxCitations = 12 } = {}) {
     return [
         '【参考内部知识库信息如下】：',
         selected.join('\n'),
-        '请基于上述参考信息回答我的问题。如果参考信息中没有答案，请告知无法在知识库中查阅到该信息。'
+        '请基于上述参考信息回答我的问题。如果参考信息中没有答案，请告知无法在知识库中查阅到该信息。',
+        ...(graphBlocks.length ? ['', graphBlocks[0]] : [])
     ].join('\n');
 }
 
