@@ -3,14 +3,17 @@
 
 const { test, expect } = require('@playwright/test');
 
-async function openHome(page) {
+const pendingRun = { id: 'run:home-hold', sourceType: 'run', runId: 'home-hold', status: 'awaiting_commit', title: '请核对周报结果', unread: true };
+
+async function openHome(page, inbox = () => [pendingRun]) {
     await page.route('**/api/user/workbench-summary', route => route.fulfill({ json: {
         dashboard: {
             shortcuts: ['presentations', 'official-writing', 'data-analysis', 'ocr', 'pdf-tools', 'workflows'],
-            inbox: [{ id: 'run:home-hold', sourceType: 'run', runId: 'home-hold', status: 'awaiting_commit', title: '请核对周报结果', unread: true }],
+            inbox: inbox(),
             automation: {
                 plans: [{ id: 501, name: '每周经营周报', nextRunAt: new Date(Date.now() + 3600000).toISOString(), lastRunId: 'home-last-run', lastRunStatus: '已完成' }],
-                workflows: [{ id: 502, name: '经营周报工作流', version: 2 }]
+                workflows: [{ id: 502, name: '经营周报工作流', version: 2 }],
+                recentRuns: [{ id: 'home-recent-run', title: '预算核对运行', status: 'completed', statusText: '已完成', kind: '工作流', updatedAt: new Date().toISOString() }]
             },
             recentWork: [{ id: 'home-last-run', kind: 'run', title: '经营周报运行', meta: '计划任务 · 已完成', updatedAt: new Date().toISOString() }]
         }
@@ -22,6 +25,26 @@ async function openHome(page) {
     await page.goto('/chat', { waitUntil: 'domcontentloaded' });
     await expect(page.locator('#personal-workbench-modal')).toBeVisible({ timeout: 20_000 });
     await expect(page.getByText('经营周报工作流', { exact: true })).toBeVisible();
+}
+
+async function mockWorkbenchRunDetails(page) {
+    await page.route(/\/api\/agents\/runs\/home-(?:hold|notice|last-run|recent-run)(?:\?.*)?$/, route => {
+        const id = new URL(route.request().url()).pathname.split('/').at(-1);
+        return route.fulfill({ json: {
+            run: { id, title: '工作台任务详情', goal: `核对目标 ${id}`, status: id === pendingRun.runId ? 'awaiting_commit' : 'completed', run_mode: 'standard', metadata: {} },
+            steps: [], dagNodes: [], progress: { stepCount: 0, roundCount: 0, maxSteps: 30 }
+        } });
+    });
+}
+
+async function expectWorkbenchRunDetail(page, runId) {
+    const modal = page.locator('#agent-run-detail-modal');
+    await expect(modal).toBeVisible();
+    await expect(modal.locator('#agent-run-detail')).toHaveAttribute('data-detail-run-id', runId);
+    await expect(modal).toContainText(`核对目标 ${runId}`);
+    await modal.getByRole('button', { name: '关闭', exact: true }).click();
+    await expect(modal).toBeHidden();
+    await expect(page.locator('#personal-workbench-modal')).toBeVisible();
 }
 
 for (const width of [1366, 390]) {
@@ -53,7 +76,7 @@ for (const width of [1366, 390]) {
     });
 }
 
-test('首页快捷入口直达 PDF 应用，工作流、计划和待办打开对应记录', async ({ page }) => {
+test('首页快捷入口直达 PDF 应用，工作流和计划打开对应记录', async ({ page }) => {
     await page.route('**/api/agents/schedules', route => route.fulfill({ json: {
         data: [{ id: 501, name: '每周经营周报', goal: '汇总经营指标', status: 'active', frequency: 'daily', time_of_day: '09:00', run_config: {} }]
     } }));
@@ -73,17 +96,75 @@ test('首页快捷入口直达 PDF 应用，工作流、计划和待办打开对
     await workbench.getByRole('button', { name: /^经营周报工作流/ }).click();
     await expect(page.locator('#automation-editor-view')).toBeVisible();
     await expect(page.locator('#automation-workspace-title')).toHaveText('工作流详情');
-    await page.evaluate(() => window.Pivot.moduleApi('workspaces.navigation').returnFromWorkspace());
+});
 
-    const detailRequest = page.waitForRequest(request => new URL(request.url()).pathname.endsWith('/agents/runs/home-hold'));
-    await workbench.getByRole('button', { name: /请核对周报结果/ }).click();
-    await detailRequest;
-    await expect(page.locator('#agent-run-detail-modal')).toBeVisible();
-    await page.locator('#agent-run-detail-close').click();
-    await expect(page.locator('#agent-run-detail-modal')).toBeHidden();
+test('首次进入个人工作台即可从自动化和继续工作打开对应运行详情', async ({ page }) => {
+    await mockWorkbenchRunDetails(page);
+    await openHome(page);
+    const workbench = page.locator('#personal-workbench-modal');
+    await workbench.getByRole('button', { name: /查看每周经营周报上次运行/ }).click();
+    await expectWorkbenchRunDetail(page, 'home-last-run');
+    await workbench.getByRole('button', { name: /预算核对运行/ }).click();
+    await expectWorkbenchRunDetail(page, 'home-recent-run');
+    await workbench.getByRole('button', { name: /经营周报运行/ }).click();
+    await expectWorkbenchRunDetail(page, 'home-last-run');
     await expect(page.locator('#agent-workbench-modal')).toBeHidden();
-    await expect(workbench).toBeVisible();
-    await expect(workbench.getByRole('button', { name: /请核对周报结果/ })).toBeAttached();
+    await workbench.getByRole('button', { name: '运行记录', exact: true }).click();
+    await expect(page.locator('#agent-tasks-view')).toBeVisible();
+});
+
+test('首页运行详情脚本首次加载失败时提示重试，再次点击可打开', async ({ page }) => {
+    await page.route(/\/chat\/agent-run-detail-loader\.js(?:\?.*)?$/, route => route.abort(), { times: 1 });
+    await mockWorkbenchRunDetails(page);
+    await openHome(page);
+    const lastRun = page.locator('#personal-workbench-modal').getByRole('button', { name: /查看每周经营周报上次运行/ });
+    await lastRun.click();
+    await expect(page.getByText('任务详情加载失败，请再次点击重试。', { exact: true })).toBeVisible();
+    await lastRun.click();
+    await expectWorkbenchRunDetail(page, 'home-last-run');
+});
+
+test('首页待办查看后保留，显式标为已读才移除提醒', async ({ page }) => {
+    const notice = { id: 'notification:41', sourceType: 'notification', sourceId: 41, relatedSourceIds: ['41', '42'], runId: 'home-notice', title: '周报已生成', unread: true };
+    const event = { id: 'event:43', sourceType: 'event', sourceId: 43, title: '自动化设置有更新', body: '请查看新的通知规则', unread: true };
+    const inbox = [pendingRun, notice, event];
+    const readRequests = [];
+    await page.route(/\/api\/agents\/inbox\/(?:notification|event)\/\d+\/read$/, route => {
+        const [, type, id] = new URL(route.request().url()).pathname.match(/\/inbox\/(\w+)\/(\d+)\/read$/);
+        readRequests.push(`${type}:${id}`);
+        return route.fulfill({ json: { success: true } });
+    });
+    await page.route('**/api/agents/inbox?limit=100', route => route.fulfill({ json: { data: inbox } }));
+    await mockWorkbenchRunDetails(page);
+    await openHome(page, () => inbox.filter(item => !readRequests.includes(item.id)));
+    const workbench = page.locator('#personal-workbench-modal');
+    const noticeRow = workbench.locator('.personal-attention-row').filter({ hasText: notice.title });
+    const eventRow = workbench.locator('.personal-attention-row').filter({ hasText: event.title });
+    const pendingRow = workbench.getByRole('button', { name: /请核对周报结果/ });
+
+    await noticeRow.click();
+    await expectWorkbenchRunDetail(page, notice.runId);
+    expect(readRequests).toEqual([]);
+    await expect(noticeRow).toBeVisible();
+    await pendingRow.click();
+    await expectWorkbenchRunDetail(page, pendingRun.runId);
+    await expect(pendingRow).toContainText('待提交');
+
+    await eventRow.click();
+    const agent = page.locator('#agent-workbench-modal');
+    await expect(agent.locator('[data-agent-inbox-filter="all"]')).toHaveClass(/\bactive\b/);
+    await expect(agent.getByRole('row').filter({ hasText: event.title })).toContainText(event.body);
+    await agent.locator('#agent-modal-close').click();
+    await expect(eventRow).toBeVisible();
+    expect(readRequests).toEqual([]);
+
+    await workbench.getByRole('button', { name: '将「周报已生成」标为已读' }).click();
+    await expect(noticeRow).toHaveCount(0);
+    expect([...readRequests].sort()).toEqual(['notification:41', 'notification:42']);
+    await workbench.getByRole('button', { name: '全部已读' }).click();
+    await expect(eventRow).toHaveCount(0);
+    await expect(pendingRow).toBeVisible();
+    expect(readRequests.at(-1)).toBe('event:43');
 });
 
 test('工作台的待办独立加载，自动化入口收为三个标签', async ({ page }) => {

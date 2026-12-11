@@ -1,6 +1,6 @@
 # Pivot (智枢) —— AI 智能中枢管理系统
 
-![版本](https://img.shields.io/badge/%E7%89%88%E6%9C%AC-0.7.269-%2310b981)
+![版本](https://img.shields.io/badge/%E7%89%88%E6%9C%AC-0.7.271-%2310b981)
 ![授权](https://img.shields.io/badge/%E6%8E%88%E6%9D%83-%E5%85%A8%E6%A0%88%E7%89%88-blue)
 ![Node.js](https://img.shields.io/badge/Node.js-20%20%7C%2022%20%7C%2024-339933)
 ![PostgreSQL](https://img.shields.io/badge/PostgreSQL-pgvector-4169e1)
@@ -366,4 +366,4 @@ pivot/
 
 ---
 
-**当前版本** v0.7.269（源码）。本次修复工具库权限、连接授权、目录审核、后台任务恢复和结果完整性，升级后旧 OAuth 连接需重新授权。 [v0.7.269 发布说明](docs/releases/v0.7/v0.7.269-工具库权限与执行十三项修复.md) · [完整更新日志](CHANGELOG.md)
+**当前版本** v0.7.271（源码）。个人工作台修复首次打开运行详情失效，查看提醒后可在首页继续处理。 [v0.7.271 发布说明](docs/releases/v0.7/v0.7.271-个人工作台运行详情与待办修复.md) · [完整更新日志](CHANGELOG.md)

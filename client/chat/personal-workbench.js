@@ -207,9 +207,6 @@
                 ? item.relatedSourceIds.map(String) : (sourceId ? [sourceId] : []);
             row.dataset.personalItemType = item.sourceType || '';
             row.dataset.personalRunId = item.runId || '';
-            row.dataset.personalItemId = sourceId;
-            if (relatedSourceIds.length > 1) row.dataset.personalRelatedIds = relatedSourceIds.join(',');
-            row.dataset.personalUnread = item.unread ? '1' : '0';
 
             const isErrorNotice = item.sourceType === 'notification' && (item.type === 'error' || /(?:失败|异常|熔断|错误)/.test(String(item.title || '')));
             const risk = item.risk || (isErrorNotice ? 'high' : 'low');
@@ -722,6 +719,14 @@
         if (modal) modal.classList.add('hidden');
     }
 
+    async function openWorkbenchRunDetail(runId) {
+        try {
+            await window.Pivot.moduleApi('chat.agentBridge').openChatAgentRunDetail(runId);
+        } catch {
+            showToast('任务详情加载失败，请再次点击重试。', 'warning');
+        }
+    }
+
     async function handleRecentWork(button) {
         const kind = button.dataset.personalRecentKind;
         const id = button.dataset.personalRecentId;
@@ -794,7 +799,7 @@
             return window.Pivot.moduleApi('workspaces.navigation').openAppsWorkbench?.({ app: 'mindmaps', artifactId });
         }
         if (runId || (kind === 'run' && id)) {
-            return window.Pivot.moduleApi('agent.detailLoader')?.openFromChat?.(runId || id);
+            return openWorkbenchRunDetail(runId || id);
         }
         if (kind === 'artifact') {
             const artifactId = targetId || id;
@@ -809,12 +814,11 @@
         return window.Pivot.moduleApi('workspaces.navigation').showMainWorkspace?.('chat');
     }
 
-    async function markAttentionItemRead(rowEl, sourceType, sourceId, relatedIds = []) {
+    async function markAttentionItemRead(sourceType, sourceId, relatedIds = []) {
         const userId = getCurrentUser()?.id;
         const ids = [...new Set([String(sourceId || ''), ...relatedIds.map(String)].filter(Boolean))];
         if (!ids.length) return;
         const isNotification = sourceType === 'notification';
-        if (rowEl) rowEl.dataset.personalUnread = '0';
         try {
             const responses = await Promise.all(ids.map(id => apiFetch(
                 isNotification ? `${API_BASE}/agents/inbox/notification/${encodeURIComponent(id)}/read`
@@ -830,7 +834,6 @@
             }
         } catch (error) {
             if (getCurrentUser()?.id !== userId) return;
-            if (rowEl) rowEl.dataset.personalUnread = '1';
             window.Pivot.legacy.showToast?.(error.message || '待办标记已读失败，请重试。', 'warning');
         }
     }
@@ -841,7 +844,6 @@
         if (button) button.disabled = true;
         try {
             await Promise.all(notices.map(item => markAttentionItemRead(
-                null,
                 item.sourceType,
                 String(item.sourceId || item.id || ''),
                 Array.isArray(item.relatedSourceIds) ? item.relatedSourceIds : []
@@ -921,7 +923,7 @@
             const sourceType = attentionDismiss.dataset.personalItemType;
             const sourceId = attentionDismiss.dataset.personalItemId;
             const relatedIds = String(attentionDismiss.dataset.personalRelatedIds || '').split(',').filter(Boolean);
-            if (sourceId && sourceType) return markAttentionItemRead(attentionDismiss, sourceType, sourceId, relatedIds);
+            if (sourceId && sourceType) return markAttentionItemRead(sourceType, sourceId, relatedIds);
             return;
         }
         const recentFilter = event.target.closest('[data-personal-recent-filter]')?.dataset.personalRecentFilter;
@@ -943,19 +945,12 @@
         if (attention) {
             const runId = attention.dataset.personalRunId;
             const sourceType = attention.dataset.personalItemType;
-            const sourceId = attention.dataset.personalItemId;
-            const relatedIds = String(attention.dataset.personalRelatedIds || '').split(',').filter(Boolean);
-            const isUnread = attention.dataset.personalUnread === '1';
-
-            if (isUnread && sourceId && ['notification', 'event'].includes(sourceType)) {
-                void markAttentionItemRead(attention, sourceType, sourceId, relatedIds);
-            }
-
-            if (runId) return window.Pivot.moduleApi('agent.detailLoader')?.openFromChat?.(runId);
+            if (runId) return openWorkbenchRunDetail(runId);
             if (sourceType === 'approval' || sourceType === 'evolution') {
                 return window.Pivot.moduleApi('workspaces.navigation').openAgentWorkbench?.({ tab: 'inbox', inboxFilter: sourceType });
             }
-            return window.Pivot.moduleApi('workspaces.navigation').openAgentWorkbench?.({ tab: 'inbox', inboxFilter: 'notification' });
+            const inboxFilter = sourceType === 'event' ? 'all' : 'notification';
+            return window.Pivot.moduleApi('workspaces.navigation').openAgentWorkbench?.({ tab: 'inbox', inboxFilter });
         }
     });
 

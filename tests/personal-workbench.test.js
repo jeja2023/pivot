@@ -206,7 +206,7 @@ test('任务状态全面中文化且需要我处理精准过滤非审批任务',
 
     // 客户端待处理条目支持标记已读与属性挂载
     assert.match(personalClient, /personalItemId/);
-    assert.match(personalClient, /personalUnread/);
+    assert.match(personalClient, /personalAttentionDismiss/);
     assert.match(personalClient, /markAttentionItemRead/);
 
     // 待办中心详情按钮调用 openAgentRun
@@ -460,10 +460,4 @@ test('个人工作台首页展示更多条数且按内容自适应高度，避�
     assert.match(client, /recentRuns\.slice\(0,\s*maxRecentRuns\)/);
     assert.match(styles, /\.personal-row\.personal-automation-run-row\s*\{[\s\S]*?min-height:\s*44px;/);
     assert.match(styles, /\.personal-workbench-grid\s*\{[\s\S]*?flex:\s*0 0 auto;[\s\S]*?grid-template-rows:\s*auto auto;/);
-});
-
-test('需要我处理打开右侧任务详情抽屉时不绑定待办中心回跳，关闭后停留在个人工作台', () => {
-    const client = read('client/chat/personal-workbench.js');
-    assert.match(client, /if \(runId\) return window\.Pivot\.moduleApi\('agent\.detailLoader'\)\?\.openFromChat\?\.\(runId\);/);
-    assert.doesNotMatch(client, /openFromChat\?\.\(runId,\s*\{\s*returnTab:\s*'workbench'/);
 });
