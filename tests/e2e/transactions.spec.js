@@ -3,6 +3,8 @@
 const { test, expect } = require('@playwright/test');
 const fs = require('node:fs');
 const path = require('node:path');
+// 让关系图用例可以拦截脚本请求，避免请求被应用的服务工作线程先行处理。
+const transactionGraphTest = test.extend({ serviceWorkers: 'block' });
 test('资金分析真实应用完成映射、精确统计、分类修正、报告下载和导图联动', async ({ page }) => {
     test.setTimeout(120000); const errors = []; page.on('pageerror', error => errors.push(error.message));
     await page.goto('/chat'); await page.locator('#username').fill('admin'); await page.locator('#password').fill(process.env.DEFAULT_ADMIN_PASSWORD || 'E2eAdmin123'); await page.locator('#auth-submit').click(); await expect(page.locator('#app')).toBeVisible();
@@ -107,7 +109,7 @@ test('资金分析真实应用完成映射、精确统计、分类修正、报�
     await page.evaluate(async id => { await window.Pivot.legacy.apiFetch(`/api/apps/data-analysis/datasets/${id}`, { method: 'DELETE' }); }, dataset.id);
 });
 
-test('资金关系图可逐层展开并按连线核对记账侧和来源行', async ({ page }) => {
+transactionGraphTest('资金关系图可逐层展开并按连线核对记账侧和来源行', async ({ page }) => {
     test.setTimeout(90000);
     const errors = [];
     page.on('pageerror', error => errors.push(error.message));
@@ -141,7 +143,7 @@ test('资金关系图可逐层展开并按连线核对记账侧和来源行', as
         const mapping = { account: key('account'), counterpartyAccount: key('peer'), time: key('time'), amount: key('amount'), currency: key('currency') };
         const { job } = await request('/transactions', {
             method: 'POST', headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ datasetId: dataset.id, mapping, amountMode: 'signed', requestKey: 'finance-graph-e2e' })
+            body: JSON.stringify({ datasetId: dataset.id, mapping, amountMode: 'signed', requestKey: `finance-graph-e2e:${dataset.id}` })
         });
         return { dataset, job };
     }, csv);
@@ -160,10 +162,22 @@ test('资金关系图可逐层展开并按连线核对记账侧和来源行', as
     const evidence = graph.getByRole('table');
     const resultBody = result.locator('.workspace-modal-body');
     const resultHeight = await resultBody.evaluate(element => element.scrollHeight);
-    await openGraph.click();
-    await expect(graph).toContainText('全局概览');
-    await expect(graph).toContainText('已显示 4 个账户、7 组往来');
-    const viewportZoom = () => canvas.evaluate(element => window.echarts.getInstanceByDom(element)?.getOption().series[0].zoom);
+    const viewportZoom = () => canvas.evaluate(element => window.echarts?.getInstanceByDom(element)?.getOption()?.series?.[0]?.zoom ?? 0);
+    let releaseChartScript;
+    const chartScriptReleased = new Promise(resolve => { releaseChartScript = resolve; });
+    await page.route(/\/common\/vendor\/echarts\.min\.js(?:\?|$)/, async route => {
+        await chartScriptReleased;
+        await route.continue();
+    }, { times: 1 });
+    try {
+        await openGraph.click();
+        await expect(graph).toContainText('全局概览');
+        await expect(graph).toContainText('已显示 4 个账户、7 组往来');
+        // 模拟账户数据先返回，关系图脚本仍在加载的情况。
+        expect(await viewportZoom()).toBe(0);
+    } finally {
+        releaseChartScript();
+    }
     await expect.poll(viewportZoom, { timeout: 15000 }).toBeGreaterThan(1.15);
     await expect(graph.getByText('图例与口径', { exact: true })).toBeVisible();
     const toolbarBounds = () => toolbar.locator('select, input, button:visible').evaluateAll(controls => controls.map(control => {
