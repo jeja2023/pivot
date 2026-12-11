@@ -1652,6 +1652,13 @@
     box-shadow: var(--shadow-md);
 }
 
+@media (max-width: 720px) {
+    .chat-reply-versions-dialog {
+        inset-inline: 0;
+        width: calc(100% - 24px);
+    }
+}
+
 .chat-reply-versions-dialog .workspace-modal-header,
 .chat-reply-versions-dialog .workspace-modal-body {
     background: var(--surface);

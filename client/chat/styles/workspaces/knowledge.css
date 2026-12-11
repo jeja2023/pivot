@@ -1017,19 +1017,82 @@
     background: rgba(15, 23, 42, 0.48);
 }
 
-#knowledge-product-version-modal.modal-overlay,
-.knowledge-product-version-modal-overlay {
+#knowledge-product-version-modal.modal-overlay {
     z-index: 6200 !important;
 }
 
-.modal.knowledge-version-modal {
-    width: min(840px, calc(100vw - 36px));
-    max-height: min(680px, calc(100vh - 36px));
-    border-radius: 12px;
-    overflow: hidden;
+.knowledge-version-modal {
+    width: min(860px, 100%);
+    height: auto;
+    max-height: min(720px, 100%);
+}
+
+.knowledge-version-modal .workspace-modal-header {
+    flex: none;
+    height: auto;
+    max-height: none;
+    background: var(--surface);
+}
+
+.knowledge-version-modal .workspace-modal-header h3 {
+    min-width: 0;
+    margin: 0;
+    overflow-wrap: anywhere;
+}
+
+.knowledge-version-overview {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: baseline;
+    gap: 4px 8px;
+    padding: 12px 14px;
+    border-bottom: 1px solid var(--border);
+    background: var(--bg-side);
+    color: var(--text-main);
+    font-size: 0.88rem;
+}
+
+.knowledge-version-overview > span { color: var(--text-muted); }
+.knowledge-version-overview > p { grid-column: 1 / -1; }
+
+.knowledge-version-modal .workspace-modal-body {
+    padding-block: 0;
+    background: var(--surface);
+    overscroll-behavior: contain;
+    scrollbar-gutter: stable;
+}
+
+.knowledge-version-list { list-style: none; }
+
+.knowledge-version-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 8px 12px;
+    padding: 10px 8px;
+    border-bottom: 1px solid var(--border);
+}
+
+.knowledge-version-row.is-current { background: color-mix(in srgb, var(--primary) 7%, var(--surface)); }
+
+.knowledge-version-info {
     display: flex;
-    flex-direction: column;
-    padding: 20px;
+    align-items: baseline;
+    flex-wrap: wrap;
+    gap: 4px 10px;
+    color: var(--text-main);
+    font-size: 0.88rem;
+    overflow-wrap: anywhere;
+}
+
+.knowledge-version-info p { flex-basis: 100%; white-space: pre-wrap; }
+
+.knowledge-version-identity { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; }
+.knowledge-version-current { color: var(--text-main); font-size: 0.78rem; font-weight: 600; }
+.knowledge-version-time { color: var(--text-muted); font-size: 0.78rem; font-variant-numeric: tabular-nums; }
+
+@media (max-width: 680px) {
+    .knowledge-version-row { grid-template-columns: minmax(0, 1fr); }
 }
 
 .knowledge-doc-detail {
@@ -1123,13 +1186,28 @@
     font-size: 0.78rem;
 }
 
-.knowledge-doc-chunk p {
+.knowledge-doc-chunk-copy {
     color: var(--text-main);
     font-size: 0.92rem;
     line-height: 1.7;
     white-space: pre-wrap;
     overflow-wrap: anywhere;
 }
+
+.knowledge-doc-chunk-copy.is-markdown { white-space: normal; }
+.knowledge-doc-chunk-copy.is-markdown > * + * { margin-top: 8px; }
+.knowledge-doc-chunk-copy.is-markdown :is(ul, ol) { padding-inline-start: 1.5em; }
+.knowledge-doc-chunk-copy.is-markdown blockquote {
+    padding: 4px 10px;
+    border-inline-start: 3px solid var(--border);
+    color: var(--text-muted);
+}
+.knowledge-doc-chunk-copy.is-markdown hr { border: 0; border-top: 1px solid var(--border); }
+.knowledge-doc-chunk-copy.is-markdown pre { white-space: pre-wrap; }
+.knowledge-doc-chunk-copy.is-markdown table { display: block; max-width: 100%; overflow-x: auto; }
+.knowledge-chunk-thought { color: var(--text-muted); }
+.knowledge-chunk-thought summary { cursor: pointer; }
+.knowledge-chunk-thought p { padding-inline-start: 12px; border-inline-start: 2px solid var(--border); white-space: pre-wrap; }
 
 @media (max-width: 640px) {
     .knowledge-metrics-grid {
@@ -1805,7 +1883,7 @@
     vertical-align: middle;
 }
 
-.knowledge-product-modal .status-badge.is-published,
+:is(.knowledge-product-modal, .knowledge-version-modal) .status-badge.is-published,
 .knowledge-product-modal .status-badge.is-completed,
 .knowledge-product-modal .status-badge.is-verified {
     background: color-mix(in srgb, var(--success) 12%, transparent);
@@ -1817,7 +1895,7 @@
     color: var(--primary);
 }
 
-.knowledge-product-modal .status-badge.is-review,
+:is(.knowledge-product-modal, .knowledge-version-modal) .status-badge.is-review,
 .knowledge-product-modal .status-badge.is-unverified,
 .knowledge-product-modal .status-badge.is-retry {
     background: color-mix(in srgb, var(--warning) 12%, transparent);
@@ -1825,14 +1903,14 @@
 }
 
 .knowledge-product-modal .status-badge.is-failed,
-.knowledge-product-modal .status-badge.is-expired {
+:is(.knowledge-product-modal, .knowledge-version-modal) .status-badge.is-expired {
     background: color-mix(in srgb, var(--danger) 12%, transparent);
     color: var(--danger);
 }
 
-.knowledge-product-modal .status-badge.is-draft,
+:is(.knowledge-product-modal, .knowledge-version-modal) .status-badge.is-draft,
 .knowledge-product-modal .status-badge.is-queued,
-.knowledge-product-modal .status-badge.is-archived,
+:is(.knowledge-product-modal, .knowledge-version-modal) .status-badge.is-archived,
 .knowledge-product-modal .status-badge.is-cancelled {
     background: color-mix(in srgb, var(--text-muted) 15%, transparent);
     color: var(--text-muted);

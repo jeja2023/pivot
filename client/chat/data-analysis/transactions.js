@@ -21,6 +21,7 @@
     let datasetOwner;
     let job;
     let dialog;
+    let disposeFlows;
     const api = '/api/apps/data-analysis/transactions';
     const request = (path, options) => app.fetchJson(api + path, options);
     const json = body => ({ method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
@@ -62,6 +63,8 @@
     function close() {
         clearTimeout(dialogTimer);
         sequence++;
+        disposeFlows?.();
+        disposeFlows = null;
         dialog?.remove();
         dialog = null;
         job = null;
@@ -189,9 +192,12 @@
             body = `
                 <div class="finance-result-hero">
                     <div class="finance-result-hero-copy">
-                        <span class="finance-result-hero-hint">按账户穿透查看对手方往来与逐笔原始流水</span>
+                        <span class="finance-result-hero-hint">查看资金关系与逐笔流水</span>
                     </div>
-                    <button id="finance-flows-toggle" type="button" class="btn-primary finance-flows-toggle-btn" aria-expanded="false" aria-controls="finance-flows-panel">账户往来与流水追溯</button>
+                    <div class="finance-toolbar-row finance-flow-nav-actions">
+                        <button id="finance-graph-open" type="button" class="btn-primary" aria-haspopup="dialog">打开资金关系图</button>
+                        <button id="finance-flows-toggle" type="button" class="btn-secondary finance-flows-toggle-btn" aria-expanded="false" aria-controls="finance-flows-panel">账户往来与流水追溯</button>
+                    </div>
                 </div>
                 <section id="finance-flows-panel" class="finance-flows-panel" aria-label="账户往来与流水追溯" hidden>
                     ${value.config.mapping.counterpartyAccount ? '' : '<p class="finance-flow-notice">补选对手账号后，可展开下一层账户往来。</p>'}
@@ -288,7 +294,7 @@
         if (result) {
             const modelSelect = $('finance-ai-model');
             void window.Pivot.legacy.PivotAppModels?.refresh('finance', modelSelect, { isCurrent: () => modelSelect.isConnected });
-            app.mountTransactionFlows(dialog, value, request);
+            disposeFlows = app.mountTransactionFlows(dialog, value, request);
             bindEvidence(dialog, value);
             void outputs().catch(showError);
         } else if (pending) {

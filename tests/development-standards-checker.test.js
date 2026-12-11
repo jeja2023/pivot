@@ -4,6 +4,7 @@ const {
     buildBaseRefCandidates,
     extractMessageStringLiterals,
     extractHtmlText,
+    isGlobalThemeColorToken,
     isSkippableGeneratedFile,
     resolveChangedDiffArgs
 } = require('../scripts/check_development_standards');
@@ -12,6 +13,15 @@ test('增量规范检查忽略生成的聊天样式包', () => {
     assert.equal(isSkippableGeneratedFile('client/chat/chat.shell.css'), true);
     assert.equal(isSkippableGeneratedFile('client/chat/chat.workspace.agent.css'), true);
     assert.equal(isSkippableGeneratedFile('client/chat/styles/base/chat-shell.css'), false);
+});
+
+test('硬编码颜色例外只接受全局主题中的颜色变量声明', () => {
+    const theme = 'client/common/styles/theme.css';
+    const token = '    --chart-blue: #3b82f6;';
+    assert.equal(isGlobalThemeColorToken(theme, token), true);
+    assert.equal(isGlobalThemeColorToken(theme, '    color: #3b82f6;'), false);
+    assert.equal(isGlobalThemeColorToken(theme, '--chart-blue: #3b82f6; color: #3b82f6;'), false);
+    assert.equal(isGlobalThemeColorToken('client/chat/styles/workspaces/apps/data-analysis-transaction-graph.css', token), false);
 });
 
 test('日志文案检查不会把调用前的代码字符串误判为用户文案', () => {

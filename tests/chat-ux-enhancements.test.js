@@ -700,11 +700,27 @@ test('会话内搜索、目录历史加载、服务器版本对比、快捷模�
         assert.equal(layout.controlFont, layout.bodyFont);
         assert.equal(layout.overflow, false);
         assert.equal(layout.stacked, false);
+        const desktopInsets = await dialog.evaluate(element => ({
+            left: element.style.getPropertyValue('--reply-versions-left'),
+            right: element.style.getPropertyValue('--reply-versions-right')
+        }));
         await page.setViewportSize({ width: 390, height: 844 });
         await page.waitForFunction(() => {
-            const popup = document.querySelector('.chat-reply-versions-dialog').getBoundingClientRect();
-            return popup.width < 390;
+            const content = document.getElementById('message-container').getBoundingClientRect();
+            return Math.abs(content.left + content.right - window.innerWidth) < 2;
         });
+        const withDesktopInsets = await dialog.evaluate((element, { left, right }) => {
+            const previousStyle = element.getAttribute('style');
+            try {
+                element.style.setProperty('--reply-versions-left', left);
+                element.style.setProperty('--reply-versions-right', right);
+                const { left: popupLeft, right: popupRight, width } = element.getBoundingClientRect();
+                return { center: (popupLeft + popupRight) / 2, width };
+            } finally {
+                element.setAttribute('style', previousStyle);
+            }
+        }, desktopInsets);
+        assert.deepEqual(withDesktopInsets, { center: 195, width: 366 });
         layout = await checkVersionLayout();
         assert.ok(layout.centerX <= 1 && layout.centerY <= 1 && layout.withinContent, JSON.stringify(layout));
         assert.equal(layout.overflow, false);

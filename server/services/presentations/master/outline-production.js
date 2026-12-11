@@ -205,7 +205,7 @@ async function driveOutline(user, id, state, hooks, deps = {}) {
         }
     };
 
-    async function producePage(page) {
+    async function producePage(page, previousPageCompleted) {
         if (fatalError || page.status === 'passed') return;
         const { contract } = page;
         const pageData = outline.pages[contract.page - 1];
@@ -278,6 +278,7 @@ async function driveOutline(user, id, state, hooks, deps = {}) {
                 if (outline.visualReviewVersion === 1 && tryingAi) {
                     assertPageCompositionIntent(svg, pageData, outline.pages.length);
                 }
+                if (previousPageCompleted) await previousPageCompleted;
                 // PPT Master 服务按任务工作区加独占锁，仅对工作区写入、构图准入、矢量检查与快照串行化，不阻塞多页并行 AI 精排。
                 await withWorkspaceLock(async () => {
                     if (fatalError) return;
@@ -437,16 +438,27 @@ async function driveOutline(user, id, state, hooks, deps = {}) {
     const workerCount = useAi && pendingPages.length > 1
         ? Math.min(pendingPages.length, Math.max(1, Math.min(DEFAULT_AI_PAGE_CONCURRENCY, Number.isInteger(requestedConcurrency) ? requestedConcurrency : DEFAULT_AI_PAGE_CONCURRENCY)))
         : 1;
+    const orderedComposition = outline.visualReviewVersion === 1 && workerCount > 1;
     let nextIndex = 0;
+    let lastPageCompleted;
     const workers = Array.from({ length: workerCount }, async () => {
         while (!fatalError) {
             const current = pendingPages[nextIndex++];
             if (!current) break;
+            const previousPageCompleted = lastPageCompleted;
+            let completePage;
+            // 按大纲页序决定同构图的保留页，模型仍可并行生成候选。
+            if (orderedComposition) {
+                const pageCompleted = new Promise(resolve => { completePage = resolve; });
+                lastPageCompleted = Promise.all([previousPageCompleted, pageCompleted]);
+            }
             try {
-                await producePage(current);
+                await producePage(current, previousPageCompleted);
             } catch (error) {
                 fatalError ||= error;
                 break;
+            } finally {
+                completePage?.();
             }
         }
     });

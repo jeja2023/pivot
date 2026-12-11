@@ -8,8 +8,34 @@ const path = require('node:path');
 const { analyze } = require('../server/services/data-analysis/transaction-engine');
 const { parse, format } = require('../server/services/data-analysis/transaction-money');
 const { normalize } = require('../server/services/data-analysis/transaction-config');
-const { explore, normalizeFlowQuery } = require('../server/services/data-analysis/transaction-flows');
+const { createExplorer, explore, normalizeFlowQuery } = require('../server/services/data-analysis/transaction-flows');
 const mapping = { account: 'c_1', counterpartyAccount: 'c_2', counterpartyName: 'c_3', time: 'c_4', amount: 'c_5', currency: 'c_6', transactionId: 'c_7', memo: 'c_8' };
+test('资金关系概览跨账户汇总，显示上限、币种过滤和来源行核对使用同一口径', () => {
+    const config = normalize({ mapping });
+    const rows = Array.from({ length: 101 }, (_, index) => ({
+        source_row: index + 1, account: `1000${index}0123`, counterpartyAccount: `2000${index}0456`,
+        time: '2026-10-01', amount: '-0.12345678', currency: 'CNY'
+    }));
+    const first = rows[0];
+    rows.push({ ...first, source_row: 102, time: '2026-10-02' });
+    rows.push({ ...first, source_row: 103, account: first.counterpartyAccount, counterpartyAccount: first.account, amount: '0.12345678' });
+    rows.push({ ...first, source_row: 104, currency: 'USD', time: '2026-10-03' });
+    const index = createExplorer(rows, config);
+    const read = query => index.select(normalizeFlowQuery(query, config.timezoneOffsetMinutes));
+    const all = read({ overview: true });
+    assert.equal(all.total, 103);
+    assert.equal(all.totalAccounts, 202);
+    assert.equal(all.rows.length, 100);
+    assert.deepEqual(all.currencies, ['CNY', 'USD']);
+    assert.deepEqual(all.rows[0], { id: 1, account: all.rows[0].account, other: all.rows[0].other, direction: 'out', own: true, currency: 'CNY', totalAmount: '0.24691356', count: 2 });
+    assert.notEqual(all.rows[0].account.label, first.account);
+    assert.deepEqual(read({ account: all.rows[0].account.id, group: 1 }).rows.map(row => row.sourceRow), [1, 102]);
+    const filtered = read({ overview: true, from: '2026-10-03', currency: 'USD' });
+    assert.deepEqual(filtered.rows.map(row => row.id), [104]);
+    assert.deepEqual(read({ overview: true, from: '2026-10-04' }).rows, []);
+    assert.throws(() => read({ overview: true, account: 1 }), /查询参数无效/);
+    assert.throws(() => read({ overview: 'true' }), /查询参数无效/);
+});
 test('交易金额精确到八位，币种和账户不合并，重复、撤销及无效行单独计数', () => {
     assert.equal(format(parse('0.1') + parse('0.2')), '0.30'); assert.equal(format(parse('9007199254740993.12345678')), '9007199254740993.12345678'); assert.throws(() => parse('1e6')); assert.throws(() => parse('1.000000001'));
     const rows = [
@@ -273,6 +299,8 @@ test('真实数据集交易任务可恢复且幂等，跨账号拒绝、过期�
         assert.equal(result.status, 'succeeded', result.error); assert.equal(result.result.currencies[0].income, '0.30'); assert.equal(result.result.counts.accepted, 2);
         await assert.rejects(service.get({ id: Number(user.id) + 10000 }, job.id), error => error.status === 404);
         await assert.rejects(service.getFlows({ id: Number(user.id) + 10000 }, job.id, {}), error => error.status === 404);
+        await assert.rejects(service.getFlows({ id: Number(user.id) + 10000 }, job.id, { overview: true }), error => error.status === 404);
+        assert.equal((await service.getFlows(user, job.id, { overview: true })).rows[0].totalAmount, '0.30');
         const lookup = await service.getFlows(user, job.id, { search: '000123' });
         assert.equal(lookup.total, 1);
         const flow = await service.getFlows(user, job.id, { account: lookup.rows[0].id });

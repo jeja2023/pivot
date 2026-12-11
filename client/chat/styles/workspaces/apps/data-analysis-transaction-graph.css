@@ -1,0 +1,192 @@
+.finance-graph-dialog,
+.finance-graph-dialog::backdrop {
+    --finance-graph-titlebar-height: 0px;
+}
+
+body.pivot-desktop-runtime:not(.auth-active) .finance-graph-dialog,
+body.pivot-desktop-runtime:not(.auth-active) .finance-graph-dialog::backdrop {
+    --finance-graph-titlebar-height: max(30px, env(titlebar-area-height, 0px));
+}
+
+.workspace-modal.finance-graph-dialog {
+    --finance-graph-inline-gap: clamp(24px, 4vw, 72px);
+    --finance-graph-block-gap: clamp(24px, 4dvh, 48px);
+    --finance-graph-control-height: 34px;
+    box-sizing: border-box;
+    inset: var(--finance-graph-titlebar-height) 0 0;
+    width: min(1560px, calc(100% - 2 * var(--finance-graph-inline-gap)));
+    height: min(900px, calc(100dvh - var(--finance-graph-titlebar-height) - 2 * var(--finance-graph-block-gap)));
+    max-width: none;
+    max-height: none;
+    margin: auto;
+    padding: 0;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-lg);
+    box-shadow: var(--shadow-md);
+    color: var(--text-main);
+    background: var(--surface);
+}
+
+.finance-graph-dialog::backdrop { inset-block-start: var(--finance-graph-titlebar-height); }
+
+.finance-graph-dialog:not([open]),
+.finance-graph-dialog [hidden] { display: none; }
+
+.finance-graph-dialog .workspace-modal-header {
+    padding-block: 10px;
+    background: var(--surface);
+}
+
+.finance-graph-heading { min-width: 0; }
+.finance-graph-heading p { margin: 0; overflow-wrap: anywhere; }
+
+.finance-graph-dialog .workspace-modal-body {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    min-height: 0;
+    min-width: 0;
+    overflow: auto;
+    background: var(--bg-side);
+}
+
+.finance-graph-toolbar {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 8px;
+}
+
+.finance-graph-toolbar .finance-flow-filter-form { min-width: 0; }
+.finance-graph-dialog .form-input,
+.finance-graph-toolbar .btn-secondary {
+    height: var(--finance-graph-control-height);
+    margin: 0;
+    padding-block: 0;
+    font-size: 0.82rem;
+}
+
+.finance-graph-toolbar .form-input { width: auto; min-width: 0; max-width: 100%; }
+.finance-graph-toolbar label { margin: 0; }
+.finance-graph-load.finance-toolbar-row,
+.finance-graph-actions.finance-toolbar-row { padding: 0; }
+
+.finance-graph {
+    display: flex;
+    flex: 1;
+    min-height: 320px;
+    min-width: 0;
+}
+
+.finance-graph-layout {
+    display: grid;
+    width: 100%;
+    grid-template-columns: minmax(0, 1fr) clamp(240px, 26vw, 350px);
+    gap: 12px;
+}
+
+.finance-graph-stage {
+    display: grid;
+    grid-template-rows: minmax(0, 1fr) auto;
+    min-width: 0;
+    position: relative;
+    overflow: hidden;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+}
+
+.finance-graph-canvas {
+    min-width: 0;
+    background-image: radial-gradient(circle, color-mix(in srgb, var(--text-muted) 22%, transparent) 1px, transparent 1px);
+    background-size: 20px 20px;
+}
+
+.finance-graph-stage-footer {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    padding: 6px 8px;
+    border-top: 1px solid var(--border);
+}
+
+.finance-graph-stage-footer [data-finance-graph-count] { flex: 1 1 130px; }
+
+.finance-graph-zoom:not([hidden]) {
+    display: flex;
+    gap: 4px;
+}
+
+.finance-graph-sidebar {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    min-height: 0;
+    min-width: 0;
+    padding: 12px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    overflow: auto;
+    overflow-wrap: anywhere;
+    background: var(--surface);
+}
+
+.finance-graph-controls,
+.finance-graph-evidence:not([hidden]) {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 8px;
+}
+
+.finance-graph-evidence .finance-flow-table :is(th, td) {
+    white-space: normal;
+    overflow-wrap: anywhere;
+    text-overflow: clip;
+}
+
+.finance-graph-actions:not(:has(button:not([hidden]))) { display: none; }
+
+.finance-graph-sidebar .finance-flow-status {
+    margin: 0;
+    font-weight: 400;
+    line-height: 1.5;
+}
+
+.finance-graph-legend-panel {
+    padding-top: 8px;
+    border-top: 1px solid var(--border);
+}
+
+.finance-graph-legend-panel summary {
+    color: var(--text-main);
+    cursor: pointer;
+}
+
+.finance-graph-legend {
+    margin: 0;
+    padding: 8px 0;
+    display: grid;
+    gap: 5px;
+    list-style: none;
+    color: var(--text-muted);
+    font-size: 0.75rem;
+}
+
+.finance-graph-legend li:not([hidden]) { display: flex; gap: 7px; }
+.finance-graph-legend span { width: 1em; text-align: center; }
+.finance-graph-root { color: var(--chart-blue); }
+.finance-graph-own { color: var(--warning); }
+.finance-graph-peer { color: var(--success); }
+.finance-graph-out { color: var(--primary); }
+.finance-graph-neutral { color: var(--text-muted); }
+.finance-graph-in { color: var(--warning); }
+
+@media (max-width: 760px) {
+    .workspace-modal.finance-graph-dialog { --finance-graph-inline-gap: 12px; --finance-graph-block-gap: 12px; }
+    .finance-graph-layout { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(320px, 54dvh) auto; }
+    .finance-graph { flex: none; }
+    .finance-graph-sidebar { overflow: visible; }
+}

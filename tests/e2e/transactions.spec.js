@@ -106,3 +106,207 @@ test('资金分析真实应用完成映射、精确统计、分类修正、报�
     expect(errors).toEqual([]);
     await page.evaluate(async id => { await window.Pivot.legacy.apiFetch(`/api/apps/data-analysis/datasets/${id}`, { method: 'DELETE' }); }, dataset.id);
 });
+
+test('资金关系图可逐层展开并按连线核对记账侧和来源行', async ({ page }) => {
+    test.setTimeout(90000);
+    const errors = [];
+    page.on('pageerror', error => errors.push(error.message));
+    await page.goto('/chat');
+    await page.locator('#username').fill('admin');
+    await page.locator('#password').fill(process.env.DEFAULT_ADMIN_PASSWORD || 'E2eAdmin123');
+    await page.locator('#auth-submit').click();
+    await expect(page.locator('#app')).toBeVisible();
+    const csv = [
+        'account,peer,time,amount,currency',
+        '00001001,00001002,2026-10-01 09:00:00,-100.12345678,CNY',
+        '00001002,00001001,2026-10-01 09:00:01,100.12345678,CNY',
+        '00001001,00001002,2026-10-02 10:00:00,-9.22,USD',
+        '00001002,00001003,2026-10-03 11:00:00,-40.00,CNY',
+        '00001003,00001004,2026-10-03 12:00:00,-15.00,CNY',
+        '00001001,00001001,2026-10-04 12:00:00,-5.00,CNY',
+        '00001001,,2026-10-04 13:00:00,1.00,CNY'
+    ].join('\n');
+    const { dataset, job } = await page.evaluate(async content => {
+        const api = '/api/apps/data-analysis';
+        const request = async (url, payload) => {
+            const response = await window.Pivot.legacy.apiFetch(api + url, payload);
+            if (!response.ok) throw new Error(await response.text());
+            return response.json();
+        };
+        const form = new FormData();
+        form.append('name', '资金关系图浏览器验证');
+        form.append('file', new File([content], '往来.csv', { type: 'text/csv' }));
+        const { dataset } = await request('/datasets', { method: 'POST', body: form });
+        const key = name => dataset.columns.find(column => column.name === name).key;
+        const mapping = { account: key('account'), counterpartyAccount: key('peer'), time: key('time'), amount: key('amount'), currency: key('currency') };
+        const { job } = await request('/transactions', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ datasetId: dataset.id, mapping, amountMode: 'signed', requestKey: 'finance-graph-e2e' })
+        });
+        return { dataset, job };
+    }, csv);
+    await expect.poll(async () => (await (await page.request.get(`/api/apps/data-analysis/transactions/${job.id}`)).json()).job.status).toBe('succeeded');
+    await page.evaluate(() => window.Pivot.moduleApi('workspaces.navigation').openAppsWorkbench({ app: 'data-analysis' }));
+    await page.waitForFunction(id => window.Pivot.legacy.PivotDataAnalysis?.state.datasets.some(row => row.id === id), dataset.id);
+    await page.locator('[data-data-analysis-tab="transactions"]').click();
+    await page.locator('#finance-dataset').selectOption(dataset.id);
+    await page.locator('#finance-runs').getByRole('button', { name: '查看结果', exact: true }).click();
+    const result = page.getByRole('dialog', { name: '资金分析结果' });
+    const openGraph = result.getByRole('button', { name: '打开资金关系图', exact: true });
+    const graph = page.getByRole('dialog', { name: '资金关系图', exact: true });
+    const canvas = graph.locator('.finance-graph-canvas');
+    const toolbar = graph.locator('.finance-graph-toolbar');
+    const picker = graph.getByLabel('查看账户或连线');
+    const evidence = graph.getByRole('table');
+    const resultBody = result.locator('.workspace-modal-body');
+    const resultHeight = await resultBody.evaluate(element => element.scrollHeight);
+    await openGraph.click();
+    await expect(graph).toContainText('全局概览');
+    await expect(graph).toContainText('已显示 4 个账户、7 组往来');
+    const viewportZoom = () => canvas.evaluate(element => window.echarts.getInstanceByDom(element)?.getOption().series[0].zoom);
+    await expect.poll(viewportZoom, { timeout: 15000 }).toBeGreaterThan(1.15);
+    await expect(graph.getByText('图例与口径', { exact: true })).toBeVisible();
+    const toolbarBounds = () => toolbar.locator('select, input, button:visible').evaluateAll(controls => controls.map(control => {
+        const { top, height } = control.getBoundingClientRect();
+        return { top, height };
+    }));
+    const assertAlignedToolbar = async () => {
+        const bounds = await toolbarBounds();
+        expect(bounds.every(control => Math.abs(control.top - bounds[0].top) < 1)).toBeTruthy();
+        expect(bounds.every(control => control.height === bounds[0].height)).toBeTruthy();
+    };
+    await assertAlignedToolbar();
+    const nodeColors = () => canvas.evaluate(element => {
+        const data = window.echarts.getInstanceByDom(element).getOption().series[0].data;
+        const dialog = element.closest('dialog');
+        return ['root', 'own', 'peer'].map(kind => {
+            const legendColor = window.getComputedStyle(dialog.querySelector(`.finance-graph-${kind}`)).color;
+            return [legendColor, data.some(node => node.itemStyle.color === legendColor)];
+        });
+    });
+    const [rootColor, ownColor, peerColor] = await nodeColors();
+    expect(new Set([rootColor[0], ownColor[0], peerColor[0]]).size).toBe(3);
+    expect([rootColor[1], ownColor[1], peerColor[1]]).toEqual([false, true, true]);
+    const chooseAccount = async tail => picker.selectOption({ label: await picker.locator('optgroup[label="账户"] option').filter({ hasText: tail }).textContent() });
+    await picker.selectOption('edge:5');
+    await expect(evidence.getByRole('row').nth(1).getByRole('cell').first()).toHaveText('5');
+    const viewport = page.viewportSize();
+    const webBounds = await graph.boundingBox();
+    expect(webBounds.width).toBeGreaterThan(viewport.width * 0.9);
+    expect(webBounds.y).toBeGreaterThanOrEqual(24);
+    expect(Math.abs(webBounds.y * 2 + webBounds.height - viewport.height)).toBeLessThan(2);
+    expect((await canvas.boundingBox()).height).toBeGreaterThan(webBounds.height * 0.68);
+    await page.locator('body').evaluate(body => body.classList.add('pivot-desktop-runtime'));
+    const desktopBounds = await graph.boundingBox();
+    expect(desktopBounds.y).toBeGreaterThanOrEqual(54);
+    expect(Math.abs((desktopBounds.y - 30) - (viewport.height - desktopBounds.y - desktopBounds.height))).toBeLessThan(2);
+    expect(await graph.evaluate(element => window.getComputedStyle(element, '::backdrop').top)).toBe('30px');
+    await page.locator('body').evaluate(body => body.classList.remove('pivot-desktop-runtime'));
+    await chooseAccount('1001');
+    await graph.getByRole('button', { name: '聚焦账户', exact: true }).click();
+    await expect(graph).toContainText('已显示 2 个账户、5 组往来');
+    await assertAlignedToolbar();
+    expect((await nodeColors())[0]).toEqual([rootColor[0], true]);
+    await graph.getByRole('button', { name: '返回全局概览' }).click();
+    await expect(graph).toContainText('已显示 4 个账户、7 组往来');
+    await page.keyboard.press('Escape');
+    await expect(graph).toBeHidden();
+    await expect(openGraph).toBeFocused();
+    expect(await resultBody.evaluate(element => element.scrollHeight)).toBe(resultHeight);
+
+    await result.getByRole('button', { name: '账户往来与流水追溯', exact: true }).click();
+    const flows = result.getByRole('region', { name: '账户往来与流水追溯' });
+    await flows.getByLabel('账号或尾号').fill('1001');
+    await flows.getByRole('button', { name: '查找账户', exact: true }).click();
+    await expect(flows.getByRole('status')).toHaveText('共 1 个账户。');
+    await flows.getByRole('button', { name: '查看往来', exact: true }).click();
+    await expect(flows.getByRole('table')).toContainText('USD');
+    await flows.getByRole('button', { name: '查看该账户关系图', exact: true }).click();
+    await expect(graph).toContainText('已显示 2 个账户、5 组往来');
+    await expect(canvas.locator('canvas').first()).toBeVisible();
+    const initialLinks = await canvas.evaluate(element => window.echarts.getInstanceByDom(element).getOption().series[0].links);
+    expect(initialLinks.filter(link => ['edge:1', 'edge:2', 'edge:3'].includes(link.id)).map(link => link.lineStyle.curveness).sort()).toEqual([-0.22, 0, 0.22]);
+    expect(initialLinks.find(link => link.id === 'edge:1').symbol[1]).toBe('arrow');
+    expect(initialLinks.find(link => link.id === 'edge:6').symbol[1]).toBe('none');
+
+    await expect.poll(() => canvas.evaluate(element => {
+        const chart = window.echarts.getInstanceByDom(element);
+        return chart.getViewOfSeriesModel(chart.getModel().getSeriesByIndex(0))._layouting;
+    }), { timeout: 15000 }).toBe(false);
+    const position = await canvas.evaluate(element => {
+        const chart = window.echarts.getInstanceByDom(element);
+        const series = chart.getModel().getSeriesByIndex(0);
+        const edges = series.getEdgeData();
+        const index = chart.getOption().series[0].links.findIndex(link => link.id === 'edge:1');
+        const line = edges.getItemGraphicEl(index);
+        const [start, end, control] = edges.getItemLayout(index).map(point => series.coordinateSystem.dataToPoint(point));
+        const handler = chart.getZr().handler;
+        for (const fraction of [0.5, 0.4, 0.6, 0.3, 0.7, 0.25, 0.75]) {
+            const point = axis => Math.round(start[axis] * (1 - fraction) ** 2 + control[axis] * 2 * fraction * (1 - fraction) + end[axis] * fraction ** 2);
+            const x = point(0), y = point(1);
+            if (x < 0 || y < 0 || x >= element.clientWidth || y >= element.clientHeight) continue;
+            for (let target = handler.findHover(x, y).target; target; target = target.parent) {
+                if (target === line) return { x, y };
+            }
+        }
+        throw new Error('资金连线没有可点击的位置');
+    });
+    await canvas.click({ position });
+    await expect(picker).toHaveValue('edge:1');
+    await expect(evidence).toContainText('100.12345678');
+    await expect(evidence.getByRole('row').nth(1).getByRole('cell').first()).toHaveText('1');
+    await picker.selectOption('edge:2');
+    await expect(evidence.getByRole('row').nth(1).getByRole('cell').first()).toHaveText('2');
+    await expect(graph.locator('.finance-graph-evidence .finance-flow-trail')).toContainText(/1002（账户 \d+）记账$/);
+
+    await canvas.scrollIntoViewIfNeeded();
+    const nodePosition = () => canvas.evaluate(element => {
+        const chart = window.echarts.getInstanceByDom(element);
+        const node = chart.getModel().getSeriesByIndex(0).getData().getItemGraphicEl(0);
+        return node.getSymbolPath().transformCoordToGlobal(0, 0);
+    });
+    const [nodeX, nodeY] = await nodePosition();
+    const box = await canvas.boundingBox();
+    await page.mouse.move(box.x + nodeX, box.y + nodeY);
+    await page.mouse.down();
+    await page.mouse.move(box.x + nodeX + 38, box.y + nodeY + 18, { steps: 6 });
+    const [movedX, movedY] = await nodePosition();
+    await page.mouse.up();
+    expect(Math.hypot(movedX - nodeX, movedY - nodeY)).toBeGreaterThan(18);
+
+    await chooseAccount('1002');
+    await graph.getByRole('button', { name: '展开账户', exact: true }).click();
+    await expect(graph).toContainText('已显示 3 个账户、6 组往来');
+    await chooseAccount('1003');
+    await graph.getByRole('button', { name: '展开账户', exact: true }).click();
+    await expect(graph).toContainText('已显示 4 个账户、7 组往来');
+    await picker.selectOption('edge:5');
+    await expect(evidence).toContainText('15.00');
+    await expect(evidence.getByRole('row').nth(1).getByRole('cell').first()).toHaveText('5');
+    await expect(graph.getByRole('button', { name: '展开账户', exact: true })).toBeHidden();
+    await expect(graph.getByRole('button', { name: '重试', exact: true })).toBeHidden();
+
+    const beforeZoom = await viewportZoom();
+    await graph.getByRole('button', { name: '缩小关系图' }).click();
+    expect(await viewportZoom()).toBeLessThan(beforeZoom);
+    await graph.getByRole('button', { name: '适应画布' }).click();
+    await expect.poll(viewportZoom).toBeGreaterThan(1.1);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await expect(canvas).toBeVisible();
+    const mobileBounds = await graph.boundingBox();
+    expect(mobileBounds.x).toBeGreaterThanOrEqual(12);
+    expect(mobileBounds.y).toBeGreaterThanOrEqual(12);
+    await expect.poll(() => graph.evaluate(element => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(1);
+    await expect.poll(() => canvas.evaluate(element => window.echarts.getInstanceByDom(element).getWidth() - element.clientWidth)).toBeLessThanOrEqual(1);
+
+    await graph.getByLabel('币种', { exact: true }).selectOption('USD');
+    await graph.getByRole('button', { name: '筛选', exact: true }).click();
+    await expect(graph).toContainText('已显示 2 个账户、1 组往来');
+    await picker.selectOption('edge:3');
+    await expect(evidence).toContainText('9.22');
+    await expect(evidence).toContainText('USD');
+    await graph.getByRole('button', { name: '关闭', exact: true }).click();
+    await expect(flows.getByRole('table')).toContainText('USD');
+    expect(errors).toEqual([]);
+    await page.evaluate(async id => { await window.Pivot.legacy.apiFetch(`/api/apps/data-analysis/datasets/${id}`, { method: 'DELETE' }); }, dataset.id);
+});

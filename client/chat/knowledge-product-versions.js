@@ -1,6 +1,6 @@
 /* 资料版本、版本差异和审核弹窗。 */
 (() => {
-    function createVersionPanel({ fetchKnowledge, escapeHtml, accountKey, documentStatusLabel, loadDocuments, isActive }) {
+    function createVersionPanel({ fetchKnowledge, escapeHtml, escapeAttr, accountKey, documentStatusLabel, lifecycleStatusClass, formatKnowledgeTime, loadDocuments, isActive }) {
         let versionView = null;
         let versionRequest = null;
         let versionDiffRequest = null;
@@ -34,18 +34,33 @@
             const modal = ensureVersionModal();
             const title = modal.querySelector('#knowledge-version-modal-title');
             const body = modal.querySelector('#knowledge-version-modal-body');
+            const scrollTop = !modal.classList.contains('hidden') && modal.dataset.documentId === String(documentId) ? body.scrollTop : 0;
+            modal.dataset.documentId = String(documentId);
+            const versions = data.versions || [];
             if (title) title.textContent = data.document?.title || '文档版本';
-            if (body) PivotSafeHtml.setHtml(body, (data.versions || []).map((version, index, all) => `
-                <article class="knowledge-product-row">
-                    <div><strong>v${Number(version.version_no || 0)} · ${escapeHtml(documentStatusLabel(version.status))}</strong><span>${escapeHtml(version.change_summary || '无变更说明')} · ${escapeHtml(version.updated_at || '')}</span></div>
-                    <div class="knowledge-product-row-actions">
-                        ${version.status === 'draft' ? `<button type="button" class="btn-secondary" data-knowledge-version-action="submit" data-knowledge-version-id="${version.id}" data-knowledge-document-id="${documentId}">提交审核</button>` : ''}
-                        ${version.status === 'review' ? `<button type="button" class="btn-secondary" data-knowledge-version-action="approve" data-knowledge-version-id="${version.id}" data-knowledge-document-id="${documentId}">通过审核</button><button type="button" class="btn-danger-outline" data-knowledge-version-action="reject" data-knowledge-version-id="${version.id}" data-knowledge-document-id="${documentId}">退回草稿</button>` : ''}
-                        ${['draft', 'review'].includes(version.status) ? `<button type="button" class="btn-primary" data-knowledge-version-action="publish" data-knowledge-version-id="${version.id}" data-knowledge-document-id="${documentId}">发布</button>` : ''}
-                        ${all[index + 1] ? `<button type="button" class="btn-secondary" data-knowledge-version-diff data-knowledge-document-id="${documentId}" data-knowledge-from-version-id="${all[index + 1].id}" data-knowledge-to-version-id="${version.id}">差异</button>` : ''}
-                    </div>
-                </article>`).join('') || '<div class="knowledge-product-empty">暂无版本</div>');
+            modal.querySelector('#knowledge-version-count').textContent = `共 ${versions.length} 个版本`;
+            PivotSafeHtml.setHtml(body, versions.length ? `
+                <ul class="knowledge-version-list">${versions.map((version, index) => {
+                    const previous = versions[index + 1];
+                    const current = data.document?.current_version_id != null && String(data.document.current_version_id) === String(version.id);
+                    const versionName = `v${Number(version.version_no || 0)}`;
+                    const actionAttrs = `data-knowledge-version-id="${escapeAttr(version.id)}" data-knowledge-document-id="${escapeAttr(documentId)}"`;
+                    return `<li class="knowledge-version-row${current ? ' is-current' : ''}">
+                        <div class="knowledge-version-info">
+                            <div class="knowledge-version-identity"><strong>${versionName}</strong><span class="status-badge ${lifecycleStatusClass(version.status)}">${escapeHtml(documentStatusLabel(version.status))}</span>${current ? '<span class="knowledge-version-current">当前检索版本</span>' : ''}</div>
+                            <span class="knowledge-version-time">${escapeHtml(formatKnowledgeTime(version.updated_at || version.created_at))}</span>
+                            ${version.change_summary?.trim() ? `<p>${escapeHtml(version.change_summary)}</p>` : ''}
+                        </div>
+                        <div class="workspace-toolbar">
+                            ${version.status === 'draft' ? `<button type="button" class="btn-secondary" data-knowledge-version-action="submit" ${actionAttrs}>提交审核</button>` : ''}
+                            ${version.status === 'review' ? `<button type="button" class="btn-secondary" data-knowledge-version-action="approve" ${actionAttrs}>通过审核</button><button type="button" class="btn-secondary btn-danger-outline" data-knowledge-version-action="reject" ${actionAttrs}>退回草稿</button>` : ''}
+                            ${['draft', 'review'].includes(version.status) ? `<button type="button" class="btn-primary" data-knowledge-version-action="publish" ${actionAttrs}>发布</button>` : ''}
+                            ${previous ? `<button type="button" class="btn-secondary" data-knowledge-version-diff data-knowledge-document-id="${escapeAttr(documentId)}" data-knowledge-from-version-id="${escapeAttr(previous.id)}" data-knowledge-to-version-id="${escapeAttr(version.id)}" aria-label="查看 v${Number(previous.version_no || 0)} 与 ${versionName} 的差异">与 v${Number(previous.version_no || 0)} 对比</button>` : ''}
+                        </div>
+                    </li>`;
+                }).join('')}</ul>` : '<div class="knowledge-product-empty">暂无版本</div>');
             window.Pivot.legacy.setKnowledgeModalVisibility?.(modal, true, { focusSelector: '#knowledge-version-modal-close' });
+            body.scrollTop = scrollTop;
         }
 
         function ensureVersionModal() {
@@ -53,14 +68,17 @@
             if (modal) return modal;
             modal = document.createElement('div');
             modal.id = 'knowledge-product-version-modal';
-            modal.className = 'modal-overlay hidden rag-detail-modal-overlay knowledge-product-version-modal-overlay';
-            modal.style.zIndex = '6200';
+            modal.className = 'modal-overlay hidden';
             modal.dataset.knowledgeModal = '1';
             modal.setAttribute('aria-hidden', 'true');
             PivotSafeHtml.setHtml(modal, `
-                <div class="modal rag-detail-modal knowledge-version-modal" role="dialog" aria-modal="true" aria-labelledby="knowledge-version-modal-title">
-                    <div class="rag-detail-header"><div><h3 id="knowledge-version-modal-title">文档版本</h3><p class="model-modal-desc">草稿需审核或由所有者直接发布；发布会原子切换正式检索版本。</p></div><button type="button" id="knowledge-version-modal-close" class="btn-danger-outline" data-knowledge-modal-close>关闭</button></div>
-                    <div id="knowledge-version-modal-body" class="knowledge-product-list"></div>
+                <div class="modal workspace-modal knowledge-version-modal" role="dialog" aria-modal="true" aria-labelledby="knowledge-version-modal-title" aria-describedby="knowledge-version-description">
+                    <header class="workspace-modal-header"><h3 id="knowledge-version-modal-title">文档版本</h3><button type="button" id="knowledge-version-modal-close" class="btn-secondary btn-danger-outline workspace-modal-close" data-knowledge-modal-close>关闭</button></header>
+                    <div class="knowledge-version-overview">
+                        <h4>版本管理</h4><span id="knowledge-version-count"></span>
+                        <p id="knowledge-version-description" class="modal-instructions">草稿可提交审核或由所有者直接发布。发布后，新版本用于正式检索。</p>
+                    </div>
+                    <div id="knowledge-version-modal-body" class="workspace-modal-body" role="region" aria-label="版本历史" tabindex="0"></div>
                 </div>`);
             document.body.appendChild(modal);
             modal.addEventListener('click', event => {

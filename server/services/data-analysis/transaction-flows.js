@@ -4,13 +4,15 @@ const money = require('./transaction-money');
 const { invalid } = require('./transaction-config');
 const { mask, normalizeAccount, prepareRecords, timestamp } = require('./transaction-engine');
 const pageSize = 20;
+const overviewLimit = 100;
 
 function normalizeFlowQuery(input, timezone) {
-    const { account = 0, group = 0, page = 1, search = '', currency = '', from = '', to = '' } = input || {};
+    const { account = 0, group = 0, page = 1, search = '', currency = '', from = '', to = '', overview = false } = input || {};
     if (!Number.isSafeInteger(account) || account < 0 || !Number.isSafeInteger(group) || group < 0
         || (group && !account) || !Number.isSafeInteger(page) || page < 1 || page > 20000
         || typeof search !== 'string' || search.length > 256 || typeof currency !== 'string'
-        || (currency && !/^[A-Z]{3}$/.test(currency))) throw invalid('账户往来查询参数无效。');
+        || (currency && !/^[A-Z]{3}$/.test(currency)) || typeof overview !== 'boolean'
+        || (overview && (account || group || search || page !== 1))) throw invalid('账户往来查询参数无效。');
     const date = value => {
         if (typeof value !== 'string' || (value && !/^\d{4}-\d{2}-\d{2}$/.test(value))) throw invalid('请选择有效的交易日期。');
         return value ? timestamp(value, timezone) : null;
@@ -18,7 +20,7 @@ function normalizeFlowQuery(input, timezone) {
     const start = date(from);
     const last = date(to);
     if (start !== null && last !== null && start > last) throw invalid('起始日期应早于或等于截止日期。');
-    return { account, group, page, search: search.trim(), currency, start, end: last === null ? null : last + 86400000 };
+    return { account, group, page, search: search.trim(), currency, start, end: last === null ? null : last + 86400000, overview };
 }
 
 function createExplorer(rows, config) {
@@ -74,7 +76,41 @@ function createExplorer(rows, config) {
     for (const row of records) sourceRows[row.sourceRow] = row;
     let lastGrouping;
     let lastEvidence;
+    let lastOverview;
+    const project = ({ rows: _rows, other, ...group }) => ({ ...group, other: accountLabel(other), totalAmount: money.format(group.totalAmount) });
+
+    function overview(query) {
+        const filterKey = JSON.stringify([query.currency, query.start, query.end]);
+        if (lastOverview?.key === filterKey) return lastOverview.result;
+        const currencies = new Set();
+        const matchingAccounts = new Set();
+        const groups = new Map();
+        for (const row of records) {
+            currencies.add(row.currency);
+            if (!inRange(row, query)) continue;
+            // 每行只从实际记账端汇总一次，首条来源行仍可交给原有逐笔查询。
+            const account = byNumber.get(row.account);
+            const { key, other, direction, own } = classify(account, row);
+            matchingAccounts.add(account.id);
+            if (other) matchingAccounts.add(other.id);
+            const groupKey = `${account.id}:${key}`;
+            let group = groups.get(groupKey);
+            if (!group) {
+                group = { account, id: row.sourceRow, other, direction, own, currency: row.currency, count: 0, totalAmount: 0n };
+                groups.set(groupKey, group);
+            }
+            group.count++;
+            group.totalAmount += money.abs(row.amount);
+        }
+        const rows = [...groups.values()].sort((a, b) => b.count - a.count || a.id - b.id).slice(0, overviewLimit)
+            .map(({ account, ...group }) => ({ ...project(group), account: accountLabel(account) }));
+        const result = { overview: true, rows, total: groups.size, totalAccounts: matchingAccounts.size, limit: overviewLimit, currencies: [...currencies].sort() };
+        lastOverview = { key: filterKey, result };
+        return result;
+    }
+
     function select(query) {
+        if (query.overview) return overview(query);
         const start = (query.page - 1) * pageSize;
         const paginate = (entries, project) => ({ rows: entries.slice(start, start + pageSize).map(project), total: entries.length, page: query.page, limit: pageSize });
         if (!query.account) {
@@ -102,7 +138,7 @@ function createExplorer(rows, config) {
                 sourceRow: row.sourceRow, time: row.time, dateOnly: row.dateOnly, amount: money.format(money.abs(row.amount)), currency: row.currency
             })) };
         }
-        return { ...base, ...paginate(groups, ({ rows: _rows, other, ...group }) => ({ ...group, other: accountLabel(other), totalAmount: money.format(group.totalAmount) })) };
+        return { ...base, ...paginate(groups, project) };
     }
 
     function classify(account, row) {

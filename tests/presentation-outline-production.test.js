@@ -1936,7 +1936,11 @@ test('保底版式全用途零构图碰撞、AI SVG 变换底色与卡片分隔�
     dupState.request.modelId = 'model-1';
     dupState.outline.visualReviewVersion = 1;
     let sawDupFeedback = false;
+    const candidateOrder = [];
+    let releaseThirdCandidate;
+    const thirdCandidate = new Promise(resolve => { releaseThirdCandidate = resolve; });
     await driveOutline({ id: 1 }, 'fixture-single-page-dup', dupState, hooks, {
+        concurrency: 2,
         resolveModel: async () => ({ id: 'model-1', context_window_tokens: 128000, max_tokens: 8192 }),
         planVisualSystem: null,
         execute: mockExec,
@@ -1944,15 +1948,23 @@ test('保底版式全用途零构图碰撞、AI SVG 变换底色与卡片分隔�
             const payload = JSON.parse(messages[1].content);
             const { page, id, requiredTitle, requiredPoints } = payload.page;
             if (page === 1) return JSON.stringify({ svg: buildOkSvg(id, requiredTitle, requiredPoints, 'cover') });
-            if (page === 2) return JSON.stringify({ svg: buildOkSvg(id, requiredTitle, requiredPoints, 'comparison') });
+            if (page === 2) {
+                await thirdCandidate;
+                await delay(60);
+                candidateOrder.push(page);
+                return JSON.stringify({ svg: buildOkSvg(id, requiredTitle, requiredPoints, 'comparison') });
+            }
             if (!payload.retryFeedback) {
                 // 故意用与 P2 完全相同的双栏位置返回 P3（仅放前 2 张相同位置卡片加第 3 项并入第 2 张）
+                candidateOrder.push(page);
+                releaseThirdCandidate();
                 return JSON.stringify({ svg: buildOkSvg(id, requiredTitle, [requiredPoints[0], requiredPoints[1] + ' ' + requiredPoints[2]], 'comparison').replace(requiredPoints[1] + ' ' + requiredPoints[2], requiredPoints[1] + '</text><text x="672" y="310" font-size="24" fill="#172B3A">' + requiredPoints[2]) });
             }
             if (/过于相似|构图/u.test(payload.retryFeedback.previousError || '')) sawDupFeedback = true;
             return JSON.stringify({ svg: buildOkSvg(id, requiredTitle, requiredPoints, 'process') });
         }
     });
+    assert.deepEqual(candidateOrder, [3, 2]);
     assert.equal(sawDupFeedback, true, '跨用途同构图应在单页精排阶段被拦截并回传反馈');
     assert.deepEqual(outlineProgress(dupState).map(p => p.renderMode), ['ai', 'ai', 'ai']);
 });

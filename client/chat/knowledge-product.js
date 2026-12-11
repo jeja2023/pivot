@@ -337,7 +337,7 @@
     }
 
     const versionPanel = window.Pivot.getModule?.('knowledge.versions')?.createVersionPanel({
-        fetchKnowledge, escapeHtml, accountKey, documentStatusLabel, loadDocuments,
+        fetchKnowledge, escapeHtml, escapeAttr, accountKey, documentStatusLabel, lifecycleStatusClass, formatKnowledgeTime, loadDocuments,
         isActive: () => isProductModalOpen() && activeTab === 'content'
     });
 

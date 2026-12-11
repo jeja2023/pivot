@@ -186,6 +186,184 @@ test('整理文档在窄屏适配长文件名并保存点选的标签', async ({
     expect(tags).toEqual({ tags: ['原标签', '新标签'] });
 });
 
+test('知识图谱默认显示力导向概览，可拖动节点并聚焦二跳关系', async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto('/chat');
+    await page.locator('#username').fill('admin');
+    await page.locator('#password').fill(process.env.DEFAULT_ADMIN_PASSWORD || 'E2eAdmin123');
+    await page.locator('#auth-submit').click();
+    await expect(page.locator('#auth-container')).toBeHidden();
+    const nodes = [{ id: 1, name: '采购审批', type: 'process' }, { id: 2, name: '财务部', type: 'department' },
+        ...Array.from({ length: 11 }, (_, index) => ({ id: index + 3, name: `采购管理材料 ${index + 1}`, type: index % 2 ? 'policy' : 'concept' }))];
+    const relations = [
+        { id: 1, source_entity_id: 2, target_entity_id: 1, source_name: '财务部', target_name: '采购审批', relation_type: 'responsible_for', doc_name: '采购管理办法', evidence_text: '财务部负责采购复核。' },
+        { id: 2, source_entity_id: 1, target_entity_id: 2, source_name: '采购审批', target_name: '财务部', relation_type: 'depends_on', status: 'pending' },
+        ...nodes.slice(2).map(node => ({ id: node.id, source_entity_id: 1, target_entity_id: node.id, source_name: '采购审批', target_name: node.name, relation_type: 'references' }))
+    ];
+    const outerNodes = Array.from({ length: 40 }, (_, index) => ({ id: 14 + index, name: `二跳材料 ${index + 1}`, type: 'data' }));
+    const outerRelations = outerNodes.map((node, index) => ({
+        id: node.id, source_entity_id: 3 + index % 5, target_entity_id: node.id,
+        source_name: nodes[2 + index % 5].name, target_name: node.name, relation_type: 'references'
+    }));
+    const overviewRelations = [...relations, ...outerRelations, {
+        id: 56, source_entity_id: 54, target_entity_id: 55, source_name: '设备管理', target_name: '设备台账',
+        source_type: 'process', target_type: 'data', relation_type: 'references'
+    }];
+    let focusedRequests = 0;
+    await page.route('**/api/rag/graph/summary**', route => route.fulfill({ json: { entities: nodes.length, relations: relations.length } }));
+    await page.route(url => url.pathname === '/api/rag/graph/entities', route => route.fulfill({ json: { data: nodes, total: nodes.length } }));
+    await page.route(url => url.pathname === '/api/rag/graph/relations', route => {
+        const params = new URL(route.request().url()).searchParams;
+        expect(params.get('entityId')).toBeNull();
+        expect(params.get('limit')).toBe('100');
+        return route.fulfill({ json: { data: overviewRelations, total: 124 } });
+    });
+    await page.route(/\/api\/rag\/graph\/entities\/\d+\?/, route => {
+        focusedRequests++;
+        const url = new URL(route.request().url());
+        expect(url.searchParams.get('depth')).toBe('2');
+        const id = Number(url.pathname.split('/').at(-1));
+        return route.fulfill({ json: { center: nodes.find(node => node.id === id),
+            nodes: id === 1 ? nodes : [...nodes, ...outerNodes], relations: id === 1 ? relations : [...relations, ...outerRelations] } });
+    });
+    await page.evaluate(() => window.Pivot.moduleApi('workspaces.navigation').openKnowledgeWorkbench());
+    await page.locator('summary').filter({ hasText: '检索与图谱' }).click();
+    await page.locator('#rag-graph-open-btn').click();
+    const graph = page.getByRole('dialog', { name: '知识图谱' });
+    const canvas = graph.locator('#rag-graph-canvas');
+    const center = canvas.locator('button[aria-current="true"]');
+    const neighbor = canvas.getByRole('button', { name: /^财务部/ });
+    await expect(graph.getByText('力导向关系图')).toBeVisible();
+    await expect(canvas.getByText('关系概览 · 共 124 条，最多展示 100 条')).toBeVisible();
+    await expect(canvas.locator('.rag-graph-link')).toHaveCount(54);
+    await expect(center).toHaveCount(0);
+    expect(focusedRequests).toBe(0);
+    const overviewNode = canvas.getByRole('button', { name: /^设备管理/ });
+    const position = await overviewNode.boundingBox();
+    const links = () => canvas.locator('.rag-graph-link').evaluateAll(items => items.map(path => path.getAttribute('d')));
+    const beforeDrag = await links();
+    const mapBounds = await canvas.locator('.rag-graph-map-stage').boundingBox();
+    const dx = position.x < mapBounds.x + mapBounds.width / 2 ? 34 : -34;
+    const dy = position.y < mapBounds.y + mapBounds.height / 2 ? 22 : -22;
+    await page.mouse.move(position.x + position.width / 2, position.y + position.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(position.x + position.width / 2 + dx, position.y + position.height / 2 + dy, { steps: 6 });
+    await expect.poll(links).not.toEqual(beforeDrag);
+    await page.mouse.up();
+    const moved = await overviewNode.boundingBox();
+    expect(Math.abs(moved.x - position.x)).toBeGreaterThan(20);
+    expect(focusedRequests).toBe(0);
+    await graph.locator('#rag-graph-entities').getByRole('button', { name: /^实体名称：采购审批/ }).click();
+    await expect(center).toHaveAccessibleName(/采购审批.*中心实体/);
+    await expect(canvas.locator('.rag-graph-link')).toHaveCount(13);
+    await expect(canvas.locator('.rag-graph-link.is-pending')).toHaveCount(1);
+    await expect(graph.locator('#rag-graph-relations')).toContainText('采购管理办法');
+    for (const width of [1440, 1024, 390, 320]) {
+        await page.setViewportSize({ width, height: 900 });
+        await expect.poll(() => canvas.evaluate(root => {
+            const stage = root.querySelector('.rag-graph-map-stage');
+            const nodes = [...stage.querySelectorAll('.rag-graph-map-node')];
+            const rect = stage.getBoundingClientRect();
+            const first = stage.querySelector('.rag-graph-link');
+            const end = first.getPointAtLength(first.getTotalLength());
+            const center = nodes[0].getBoundingClientRect();
+            const distance = Math.hypot(end.x - (center.left - rect.left + center.width / 2), end.y - (center.top - rect.top + center.height / 2));
+            const boxes = nodes.map(node => node.getBoundingClientRect());
+            const circlesFit = boxes.every((box, index) => Math.abs(box.width - box.height) < 1
+                && box.left >= rect.left - 1 && box.right <= rect.right + 1
+                && boxes.slice(index + 1).every(other => Math.hypot(box.x + box.width / 2 - other.x - other.width / 2,
+                    box.y + box.height / 2 - other.y - other.height / 2) > (box.width + other.width) / 2));
+            return nodes.length === 13 && circlesFit && Math.abs(distance - center.width / 2 - 2) < 1;
+        }), { message: `${width}px 圆形节点与箭头几何` }).toBe(true);
+    }
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await neighbor.hover();
+    await expect(canvas.locator('.rag-graph-link.is-highlighted')).toHaveCount(2);
+    const controlPoints = await canvas.locator('.rag-graph-link.is-highlighted').evaluateAll(paths => paths.map(path =>
+        path.getAttribute('d').match(/Q (\S+ \S+)/u)?.[1]));
+    expect(controlPoints.every(Boolean)).toBe(true);
+    expect(new Set(controlPoints).size).toBe(2);
+    await graph.getByRole('button', { name: '放大', exact: true }).click();
+    await expect(canvas.locator('#rag-graph-zoom-value')).toHaveText('116%');
+    await graph.getByRole('button', { name: '复位', exact: true }).click();
+    await neighbor.press('Enter');
+    await expect(center).toHaveAccessibleName(/财务部.*中心实体/);
+    await expect(center).toBeFocused();
+    await expect(canvas.locator('.rag-graph-map-node')).toHaveCount(53);
+    await expect(canvas.locator('.rag-graph-link')).toHaveCount(53);
+    await expect(canvas.getByRole('button', { name: /^二跳材料 40/ })).toBeVisible();
+    await canvas.getByText('图例', { exact: true }).click();
+    const legend = canvas.locator('.rag-graph-legend-content');
+    await expect(legend).toBeVisible();
+    await expect(legend.locator('li').filter({ hasText: /^数据40$/ })).toBeVisible();
+    const background = () => canvas.locator('.rag-graph-map').evaluate(element => getComputedStyle(element).backgroundColor);
+    const lightBackground = await background();
+    await page.emulateMedia({ colorScheme: 'dark' });
+    await page.evaluate(() => { document.body.classList.remove('light-mode'); document.body.classList.add('dark-mode'); });
+    expect(await background()).not.toBe(lightBackground);
+    await graph.getByRole('button', { name: '返回关系概览' }).click();
+    await expect(canvas.getByRole('button', { name: /^设备管理/ })).toBeVisible();
+    await expect(center).toHaveCount(0);
+});
+
+test('实体校准对齐冻结选项，关闭可放弃更改，保存按表单提交', async ({ page }) => {
+    await page.setViewportSize({ width: 1366, height: 900 });
+    await page.goto('/chat');
+    await page.locator('#username').fill('admin');
+    await page.locator('#password').fill(process.env.DEFAULT_ADMIN_PASSWORD || 'E2eAdmin123');
+    await page.locator('#auth-submit').click();
+    await expect(page.locator('#auth-container')).toBeHidden();
+    const entity = { id: 18, name: '流程专员', type: 'role', aliases: ['流程负责人'], frozen: false };
+    const writes = [];
+    await page.route(url => url.pathname === '/api/rag/graph/entities', route => route.fulfill({ json: { data: [entity], total: 1 } }));
+    await page.route(url => url.pathname === '/api/rag/graph/entities/18', route => {
+        if (route.request().method() === 'PUT') {
+            writes.push(route.request().postDataJSON());
+            return route.fulfill({ json: { success: true } });
+        }
+        return route.fulfill({ json: { center: entity, nodes: [entity], relations: [] } });
+    });
+    await page.evaluate(async () => {
+        await window.Pivot.moduleApi('workspaces.navigation').openKnowledgeWorkbench();
+        await window.Pivot.legacy.openKnowledgeGraph();
+    });
+    const graph = page.getByRole('dialog', { name: '知识图谱' });
+    await graph.locator('#rag-graph-entities').getByRole('button', { name: /^实体名称：流程专员/ }).click();
+    const entry = graph.locator('#rag-graph-edit-entity-btn');
+    await entry.click();
+    const editor = page.getByRole('dialog', { name: '实体校准' });
+    const name = editor.getByRole('textbox', { name: '实体名称' });
+    const close = editor.getByRole('button', { name: '关闭', exact: true });
+    const save = editor.getByRole('button', { name: '保存实体' });
+    const freeze = editor.getByRole('checkbox', { name: /冻结人工校准/ });
+    await expect(name).toBeFocused();
+    await expect(name).toHaveCSS('height', '40px');
+    await expect(editor.getByRole('button', { name: '取消' })).toHaveCount(0);
+    for (const width of [1366, 390, 320]) {
+        await page.setViewportSize({ width, height: 844 });
+        const layout = await freeze.evaluate(input => {
+            const checkbox = input.getBoundingClientRect();
+            const text = input.nextElementSibling.getBoundingClientRect();
+            const body = input.closest('.workspace-modal-body');
+            return { inline: checkbox.right < text.left && Math.abs(checkbox.y + checkbox.height / 2 - text.y - text.height / 2) <= 1,
+                overflow: body.scrollWidth > body.clientWidth };
+        });
+        expect(layout).toEqual({ inline: true, overflow: false });
+    }
+    await editor.getByText('冻结人工校准，后续自动抽取不覆盖', { exact: true }).click();
+    await expect(freeze).toBeChecked();
+    await close.click();
+    await expect(editor).toBeHidden();
+    await expect(entry).toBeFocused();
+    expect(writes).toHaveLength(0);
+    await entry.click();
+    await expect(freeze).not.toBeChecked();
+    await freeze.check();
+    await save.click();
+    await expect(editor).toBeHidden();
+    expect(writes).toEqual([{ name: '流程专员', type: 'role', description: '', aliases: '流程负责人', frozen: true }]);
+});
+
 test('窄屏深色知识治理保持弹窗焦点、可访问名称及退出清理', async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 });
     await page.emulateMedia({ colorScheme: 'dark' });
@@ -337,13 +515,23 @@ test('资料版本请求迟到时保留当前资料，退出治理后不再打�
     ] } }));
     const alphaStarted = Promise.withResolvers(), releaseAlpha = Promise.withResolvers(), alphaFinished = Promise.withResolvers();
     let holdAlpha = true;
+    const versions = Array.from({ length: 60 }, (_, index) => ({
+        id: 600 - index, version_no: 60 - index, status: index === 0 ? 'draft' : 'published',
+        updated_at: '2026-01-02T01:30:00Z', change_summary: index === 1 ? '更新审批流程说明' : ''
+    }));
+    const diffs = [];
+    await page.route('**/api/knowledge/documents/102/diff?**', route => {
+        const params = new URL(route.request().url()).searchParams;
+        diffs.push([params.get('fromVersionId'), params.get('toVersionId')]);
+        return route.fulfill({ json: { diff: { changed: 1, changes: [{ type: 'added', line: 1, text: '新版审批条件' }] } } });
+    });
     await page.route('**/api/knowledge/documents/*/versions', async route => {
         const alpha = route.request().url().includes('/101/');
         if (alpha && holdAlpha) {
             alphaStarted.resolve();
             await releaseAlpha.promise;
         }
-        await route.fulfill({ json: { document: { title: alpha ? '复核资料甲' : '复核资料乙' }, versions: [] } }).catch(() => {});
+        await route.fulfill({ json: { document: { title: alpha ? '复核资料甲' : '复核资料乙', current_version_id: 599 }, versions: alpha ? [] : versions } }).catch(() => {});
         if (alpha) alphaFinished.resolve();
     });
     await page.evaluate(() => window.Pivot.moduleApi('workspaces.navigation').openKnowledgeWorkbench());
@@ -359,7 +547,27 @@ test('资料版本请求迟到时保留当前资料，退出治理后不再打�
     releaseAlpha.resolve();
     await alphaFinished.promise;
     await expect(title).toHaveText('复核资料乙');
-    await version.getByRole('button', { name: '关闭' }).click();
+    const history = version.getByRole('region', { name: '版本历史' });
+    const close = version.getByRole('button', { name: '关闭' });
+    await expect(version.getByText('共 60 个版本')).toBeVisible();
+    await expect(version.locator('.is-current')).toContainText('v59');
+    await expect(version.locator('.is-current')).toContainText('当前检索版本');
+    await expect(version.getByText('无变更说明')).toHaveCount(0);
+    await expect(version.getByRole('button', { name: '提交审核' })).toBeVisible();
+    await version.getByRole('button', { name: '查看 v58 与 v59 的差异' }).click();
+    const diff = page.getByRole('dialog', { name: /版本差异/ });
+    await expect(diff).toContainText('新版审批条件');
+    expect(diffs).toEqual([['598', '599']]);
+    await diff.getByRole('button', { name: '确定', exact: true }).click();
+    await expect(diff).toBeHidden();
+    await page.setViewportSize({ width: 390, height: 844 });
+    const closeBox = await close.boundingBox();
+    await history.evaluate(body => { body.scrollTop = body.scrollHeight; });
+    await expect(history.getByText('v1', { exact: true })).toBeInViewport();
+    expect(await close.boundingBox()).toEqual(closeBox);
+    expect(await history.evaluate(body => body.scrollWidth <= body.clientWidth)).toBe(true);
+    await close.click();
+    await page.setViewportSize({ width: 1280, height: 900 });
     holdAlpha = false;
     const requested = Promise.withResolvers(), resume = Promise.withResolvers(), finished = Promise.withResolvers();
     await page.route('**/api/knowledge/documents/101/versions', async route => {

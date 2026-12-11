@@ -5,6 +5,7 @@ let ragGraphState = {
     selectedEntityId: null,
     selectedEntity: null,
     entities: [],
+    entityTotal: 0,
     relations: [],
     relationStatus: 'active',
     relationType: '',
@@ -33,6 +34,7 @@ const RAG_GRAPH_DOC_STORAGE_KEY = 'pivot_knowledge_graph_doc';
 let ragGraphEntitySelectSequence = 0;
 let ragGraphViewSequence = 0;
 const ragGraphRequests = new Map();
+let disconnectGraphNetwork;
 
 let ragGraphAccountKey = '';
 
@@ -41,6 +43,8 @@ function graphStorageKey(base) {
     return userId ? `${base}:${userId}` : '';
 }
 
+const RAG_GRAPH_RELATION_LIMIT = 160;
+const RAG_GRAPH_OVERVIEW_LIMIT = 100;
 const RAG_GRAPH_MIN_ZOOM = 0.55;
 
 const RAG_GRAPH_MAX_ZOOM = 2.2;
@@ -93,6 +97,7 @@ const closeKnowledgeGraphEditorModal = () => {
 };
 
 const closeKnowledgeGraphModal = () => {
+    disconnectGraphNetwork?.();
     ragGraphEntitySelectSequence += 1;
     ragGraphViewSequence += 1;
     closeKnowledgeGraphEditorModal();
@@ -197,7 +202,7 @@ const ensureRagGraphModal = () => {
         escapeAttr: window.Pivot.legacy.escapeRagAttr,
         escapeHtml: window.Pivot.legacy.escapeRagHtml,
         messages: {
-            canvasTitle: '关系地图',
+            canvasTitle: '力导向关系图',
             closeLabel: '关闭',
             description: '查看实体关系、来源文档，并校准图谱节点与关系。',
             editEntityLabel: '校准实体',
@@ -227,6 +232,10 @@ const ensureRagGraphModal = () => {
     modal.addEventListener('click', (event) => {
         if (event.target === modal || event.target.closest('#rag-graph-close-btn')) {
             closeKnowledgeGraphModal();
+            return;
+        }
+        if (event.target.closest('#rag-graph-overview-btn')) {
+            loadGraphOverview().catch(e => showToast(e.message || '图谱概览加载失败', 'error'));
             return;
         }
         if (event.target.closest('#rag-graph-query-close-btn')) {
@@ -268,7 +277,6 @@ const ensureRagGraphEditorModal = () => {
             title: '实体校准'
         }
     }));
-    modal.querySelector('#rag-graph-editor-close-btn')?.setAttribute('data-knowledge-modal-close', '');
     document.body.appendChild(modal);
     modal.addEventListener('click', (event) => {
         if (event.target === modal || event.target.closest('#rag-graph-editor-close-btn')) {
@@ -300,7 +308,8 @@ const renderGraphEntities = (payload = {}) => {
     const count = document.getElementById('rag-graph-entity-count');
     const entities = Array.isArray(payload.data) ? payload.data : [];
     ragGraphState.entities = entities;
-    if (count) count.textContent = String(Number(payload.total || entities.length));
+    ragGraphState.entityTotal = Number(payload.total ?? entities.length);
+    if (count) count.textContent = String(ragGraphState.entityTotal);
     if (!list) return;
     PivotSafeHtml.setHtml(list, buildGraphEntitiesHtml(entities, {
         escapeAttr: window.Pivot.legacy.escapeRagAttr,
@@ -318,13 +327,19 @@ const renderGraphEntities = (payload = {}) => {
     }));
 };
 
-const renderGraphCanvas = (graph = {}) => {
+const renderGraphCanvas = (graph = {}, { overview = false, total = 0 } = {}) => {
     const el = document.getElementById('rag-graph-canvas');
     if (!el) return;
+    disconnectGraphNetwork?.();
     hideGraphNodeTooltip();
+    const restoreNodeFocus = el.contains(document.activeElement) && document.activeElement.matches('.rag-graph-map-node:focus-visible');
     const editEntityBtn = document.getElementById('rag-graph-edit-entity-btn');
-    const { hasNodes, html } = buildGraphCanvasMarkup(graph, {
-        centerId: Number(graph.center?.id || ragGraphState.selectedEntityId),
+    const overviewBtn = document.getElementById('rag-graph-overview-btn');
+    if (overviewBtn?.classList.toggle('hidden', overview || !ragGraphState.selectedEntity) && overviewBtn === document.activeElement) {
+        document.getElementById('rag-graph-close-btn')?.focus({ preventScroll: true });
+    }
+    const { hasNodes, html, edges } = buildGraphCanvasMarkup(graph, {
+        centerId: overview ? 0 : Number(graph.center?.id || ragGraphState.selectedEntityId),
         escapeAttr: window.Pivot.legacy.escapeRagAttr,
         escapeHtml: window.Pivot.legacy.escapeRagHtml,
         buildGraphNodeTooltip,
@@ -333,14 +348,13 @@ const renderGraphCanvas = (graph = {}) => {
         graphTypeLabel,
         messages: {
             describeFooterCounts: (nodeCount, edgeCount) => `显示 ${nodeCount} 个节点 / ${edgeCount} 条关系`,
-            describeFooterStatusCollapsed: (hiddenCount) => `已收起 ${hiddenCount} 条远端关系`,
             describeNodeMeta: ({ isCenter, relationCount }) => (isCenter ? '中心实体' : `${relationCount} 条关系`),
-            emptyHtml: '<div class="rag-debug-empty">选择一个实体查看关系地图</div>',
-            footerStatusExpanded: '当前实体关系已全部展示',
-            mapAriaLabel: '关系地图视图控制',
-            resetTitle: '复位',
-            zoomInTitle: '放大',
-            zoomOutTitle: '缩小'
+            emptyHtml: overview
+                ? '<div class="rag-debug-empty">当前筛选下暂无关系。可调整筛选，或从实体列表选择一个实体。</div>'
+                : '<div class="rag-debug-empty">选择一个实体查看关系地图</div>',
+            footerScope: overview ? `关系概览 · 共 ${total} 条，最多展示 ${RAG_GRAPH_OVERVIEW_LIMIT} 条`
+                : `当前实体两跳范围 · 最多 ${RAG_GRAPH_RELATION_LIMIT} 条关系`,
+            mapAriaLabel: '关系地图视图控制'
         }
     });
     if (!hasNodes) {
@@ -350,11 +364,9 @@ const renderGraphCanvas = (graph = {}) => {
     }
     editEntityBtn?.classList.toggle('hidden', !ragGraphState.selectedEntity);
     PivotSafeHtml.setHtml(el, html);
-    el.querySelectorAll(".rag-graph-map-node[data-pos-x]").forEach(btn => {
-        btn.style.left = `${btn.dataset.posX}%`;
-        btn.style.top = `${btn.dataset.posY}%`;
-    });
+    disconnectGraphNetwork = window.Pivot.ragGraphUi.observeGraphNetwork(el, edges);
     resetGraphMapView();
+    if (restoreNodeFocus) el.querySelector('.rag-graph-map-node.center')?.focus({ preventScroll: true });
 };
 
 const renderGraphRelations = (payload = {}) => {
@@ -422,7 +434,7 @@ const loadGraphRelations = async (entityId = ragGraphState.selectedEntityId) => 
     if (!current()) return null;
     const { status, relationType, minConfidence } = getGraphRelationFilters();
     const docId = document.getElementById('rag-graph-modal')?.dataset?.docId || '';
-    const params = new URLSearchParams({ limit: '100' });
+    const params = new URLSearchParams({ limit: String(RAG_GRAPH_OVERVIEW_LIMIT) });
     if (entityId) params.set('entityId', entityId);
     if (status) params.set('status', status);
     if (relationType) params.set('relationType', relationType);
@@ -432,8 +444,26 @@ const loadGraphRelations = async (entityId = ragGraphState.selectedEntityId) => 
     const data = await res.json().catch(() => ({}));
     if (!current()) return null;
     if (!res.ok || data.error) throw new Error(data.error || '关系加载失败');
+    if (!entityId && ragGraphState.selectedEntityId) return null;
     renderGraphRelations(data);
+    if (!entityId) {
+        const relations = Array.isArray(data.data) ? data.data : [];
+        const nodes = new Map();
+        for (const row of relations) {
+            nodes.set(Number(row.source_entity_id), { id: row.source_entity_id, name: row.source_name, type: row.source_type });
+            nodes.set(Number(row.target_entity_id), { id: row.target_entity_id, name: row.target_name, type: row.target_type });
+        }
+        renderGraphCanvas({ nodes: [...nodes.values()], relations }, { overview: true, total: Number(data.total ?? relations.length) });
+    }
     return data;
+};
+
+const loadGraphOverview = async () => {
+    ragGraphEntitySelectSequence += 1;
+    ragGraphState.selectedEntityId = null;
+    ragGraphState.selectedEntity = null;
+    renderGraphEntities({ data: ragGraphState.entities, total: ragGraphState.entityTotal });
+    return loadGraphRelations(null);
 };
 
 const refreshGraphSearch = async () => {
@@ -589,18 +619,10 @@ window.Pivot.legacy.openKnowledgeGraph = async (docId = null) => {
     ragGraphEntitySelectSequence += 1;
     window.Pivot.legacy.setKnowledgeModalVisibility?.(modal, true, { focusSelector: '#rag-graph-close-btn' });
     try {
-        await loadGraphSummary();
-        if (!isGraphViewCurrent(view)) return;
-        const entities = await loadGraphEntities();
-        if (!entities || !isGraphViewCurrent(view)) return;
-        const firstEntity = entities.data?.[0];
-        if (firstEntity) await window.Pivot.legacy.selectKnowledgeGraphEntity(firstEntity.id);
-        else {
-            ragGraphState.selectedEntityId = null;
-            ragGraphState.selectedEntity = null;
-            renderGraphCanvas({});
-            renderGraphRelations({ data: [], total: 0 });
-        }
+        renderGraphEntities({ data: [], total: 0 });
+        renderGraphRelations({ data: [], total: 0 });
+        renderGraphCanvas({});
+        await Promise.all([loadGraphSummary(), loadGraphEntities(), loadGraphRelations(null)]);
     } catch (e) {
         if (isGraphViewCurrent(view)) showToast(e.message || '知识图谱加载失败', 'error');
     }
@@ -617,11 +639,12 @@ window.Pivot.legacy.selectKnowledgeGraphEntity = async (entityId) => {
         return;
     }
     const seq = ++ragGraphEntitySelectSequence;
+    ragGraphRequests.set('relations', (ragGraphRequests.get('relations') || 0) + 1);
     ragGraphState.selectedEntityId = safeId;
-    renderGraphEntities({ data: ragGraphState.entities, total: ragGraphState.entities.length });
+    renderGraphEntities({ data: ragGraphState.entities, total: ragGraphState.entityTotal });
     try {
         const { status, relationType, minConfidence } = getGraphRelationFilters();
-        const graphParams = new URLSearchParams({ limit: '120' });
+        const graphParams = new URLSearchParams({ depth: '2', limit: String(RAG_GRAPH_RELATION_LIMIT) });
         const docId = document.getElementById('rag-graph-modal')?.dataset?.docId || '';
         if (status) graphParams.set('status', status);
         if (relationType) graphParams.set('relationType', relationType);
@@ -661,12 +684,10 @@ window.Pivot.legacy.showKnowledgeGraphEntityEditor = (entity) => {
         mergeCandidates,
         typeOptionsHtml: graphTypeOptionsHtml(entity.type || 'concept'),
         messages: {
-            cancelLabel: '取消',
             aliasesLabel: '别名',
             descriptionLabel: '描述',
             mergeLabel: '合并实体',
             mergeTargetLabel: '合并到实体 ID',
-            mergeTargetPlaceholder: '选择或输入目标 ID',
             nameLabel: '实体名称',
             freezeLabel: '冻结人工校准，后续自动抽取不覆盖',
             saveLabel: '保存实体',

@@ -245,62 +245,82 @@
         const buildGraphNodeTooltip = options.buildGraphNodeTooltip || (() => '');
         const messages = options.messages || {};
         const centerId = Number(options.centerId || graph.center?.id || 0);
-        const { layoutNodes, positions } = layout.buildGraphNodeLayout(nodes, centerId);
-        const degreeMap = layout.createGraphDegreeMap(relations);
-        const graphEdges = layout.collectVisibleGraphEdges(relations, positions, 24);
-        const edgePathsHtml = layout.buildGraphEdgePathData(graphEdges, positions)
-            .map(edge => `<path class="rag-graph-link ${edge.className}" d="${edge.d}" marker-end="url(#rag-graph-arrow)"></path>`)
-            .join('');
-        const edgeLabelsHtml = layout.buildGraphEdgeLabelData(graphEdges, positions, 12)
-            .map(edge => `<span class="rag-graph-edge-label ${edge.className}" style="left:${edge.x.toFixed(2)}%;top:${edge.y.toFixed(2)}%;">${escapeHtml(graphRelationLabel(edge.row.relation_type))}</span>`)
-            .join('');
+        const byId = new Map(nodes.map(node => [Number(node.id), node]));
+        const displayCenterId = byId.has(centerId) ? centerId : null;
+        const layoutNodes = [...byId.values()];
+        if (displayCenterId !== null) {
+            const centerIndex = layoutNodes.findIndex(node => Number(node.id) === displayCenterId);
+            layoutNodes.unshift(...layoutNodes.splice(centerIndex, 1));
+        }
+        const graphEdges = layout.collectVisibleGraphEdges(relations, byId);
+        const degreeMap = layout.createGraphDegreeMap(graphEdges);
+        const detailed = layoutNodes.length <= 18;
+        const hubs = new Set([...degreeMap].sort((a, b) => b[1] - a[1]).slice(0, 5).filter(([, degree]) => degree > 2).map(([id]) => id));
+        const entityLegend = new Map(), relationLegend = new Map();
         const nodeButtonsHtml = layoutNodes.map(node => {
-            const pos = positions.get(Number(node.id));
-            const isCenter = Number(node.id) === centerId;
-            const relationCount = degreeMap.get(Number(node.id)) || 0;
+            const id = Number(node.id);
+            const isCenter = id === displayCenterId;
+            const relationCount = degreeMap.get(id) || 0;
             const nodeMeta = messages.describeNodeMeta
                 ? messages.describeNodeMeta({ isCenter, relationCount })
                 : '';
             const nodeTooltip = buildGraphNodeTooltip(node, relationCount, isCenter);
             const typeLabel = graphTypeLabel(node.type);
             const nodeTone = graphNodeTone(node.type);
+            const typeItem = entityLegend.get(typeLabel) || { tone: nodeTone, count: 0 };
+            typeItem.count++;
+            entityLegend.set(typeLabel, typeItem);
             const nodeName = getGraphNodeName(node);
-            const nodeAriaLabel = nodeMeta ? `${nodeName}（${nodeMeta}）` : nodeName;
-            return `<button type="button" class="btn-secondary rag-graph-node rag-graph-map-node ${isCenter ? 'center' : ''} ${nodeTone}" data-entity-id="${node.id}" data-graph-node-tooltip="${escapeAttr(nodeTooltip)}" aria-label="${escapeAttr(nodeAriaLabel)}" data-pos-x="${pos.x.toFixed(2)}" data-pos-y="${pos.y.toFixed(2)}">
-            <span class="rag-graph-node-label-top">${escapeHtml(nodeName)}</span>
-            <span class="rag-graph-node-dot-glyph" aria-hidden="true">${escapeHtml(typeLabel ? typeLabel.slice(0, 1) : '点')}</span>
+            const nodeAriaLabel = `${nodeName}（${[typeLabel, nodeMeta].filter(Boolean).join('，')}）`;
+            return `<button type="button" class="btn-secondary rag-graph-node rag-graph-map-node ${isCenter ? 'center' : ''} ${nodeTone} ${detailed || isCenter || hubs.has(id) ? 'has-caption' : ''}" data-entity-id="${id}" data-graph-node-tooltip="${escapeAttr(nodeTooltip)}" aria-label="${escapeAttr(nodeAriaLabel)}" ${isCenter ? 'aria-current="true"' : ''}>
+            <span class="rag-graph-node-kind" aria-hidden="true">${escapeHtml(typeLabel)}</span>
+            <span class="rag-graph-node-name">${escapeHtml(nodeName)}</span>
         </button>`;
         }).join('') || (messages.emptyRelationsHtml || '');
-        const hiddenCount = Math.max(0, relations.length - graphEdges.length);
-        const footerStatus = hiddenCount > 0
-            ? (messages.describeFooterStatusCollapsed ? messages.describeFooterStatusCollapsed(hiddenCount) : '')
-            : (messages.footerStatusExpanded || '');
+        const edges = graphEdges.map(row => {
+            const label = graphRelationLabel(row.relation_type);
+            const tone = layout.graphRelationTone(row.relation_type);
+            const typeItem = relationLegend.get(label) || { tone, count: 0 };
+            typeItem.count++;
+            relationLegend.set(label, typeItem);
+            return { ...row, label, tone };
+        });
+        const legendItems = items => [...items].map(([label, { tone, count }]) => `
+            <li class="${tone}"><span class="rag-graph-legend-key" aria-hidden="true"></span><span>${escapeHtml(label)}</span><span>${count}</span></li>`).join('');
         return {
             hasNodes: true,
+            edges,
             html: `
-        <div class="rag-graph-map">
+        <div class="rag-graph-map ${detailed ? '' : 'is-dense'}">
             <div class="rag-graph-map-stage">
-                <svg class="rag-graph-svg" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
+                <svg class="rag-graph-svg" aria-hidden="true">
                     <defs>
-                        <marker id="rag-graph-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="4.5" markerHeight="4.5" orient="auto-start-reverse">
+                        <marker id="rag-graph-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
                             <path d="M 0 0 L 10 5 L 0 10 z"></path>
                         </marker>
                     </defs>
-                    ${edgePathsHtml}
+                    <g class="rag-graph-link-layer"></g>
                 </svg>
-                ${edgeLabelsHtml}
+                <div class="rag-graph-edge-labels" aria-hidden="true"></div>
                 ${nodeButtonsHtml}
             </div>
+            <details class="rag-graph-legend">
+                <summary>图例</summary>
+                <div class="rag-graph-legend-content">
+                    <strong>实体类型</strong><ul>${legendItems(entityLegend)}</ul>
+                    ${edges.length ? `<strong>关系类型</strong><ul class="rag-graph-legend-relations">${legendItems(relationLegend)}</ul>` : ''}
+                </div>
+            </details>
             <div class="rag-graph-map-controls" aria-label="${escapeAttr(messages.mapAriaLabel || '')}">
-                <button type="button" class="btn-secondary" data-graph-zoom-action="out" title="${escapeAttr(messages.zoomOutTitle || '')}">-</button>
+                <button type="button" class="btn-secondary" data-graph-zoom-action="out" aria-label="缩小">−</button>
                 <span id="rag-graph-zoom-value">100%</span>
-                <button type="button" class="btn-secondary" data-graph-zoom-action="in" title="${escapeAttr(messages.zoomInTitle || '')}">+</button>
-                <button type="button" class="btn-secondary" data-graph-zoom-action="reset" title="${escapeAttr(messages.resetTitle || '')}">1:1</button>
+                <button type="button" class="btn-secondary" data-graph-zoom-action="in" aria-label="放大">+</button>
+                <button type="button" class="btn-secondary" data-graph-zoom-action="reset" aria-label="复位">1:1</button>
             </div>
         </div>
         <div class="rag-graph-map-footer">
             <span>${escapeHtml(messages.describeFooterCounts ? messages.describeFooterCounts(layoutNodes.length, graphEdges.length) : '')}</span>
-            <span>${escapeHtml(footerStatus)}</span>
+            <span>${escapeHtml(messages.footerScope || '')}</span>
         </div>
     `
         };
@@ -498,19 +518,20 @@
             .map(item => `<option value="${escapeAttr(item.id)}">${escapeHtml(item.name)}（${escapeHtml(graphTypeLabel(item.type))}）</option>`)
             .join('');
         return `
-        <div class="rag-graph-editor-grid">
-            <label>${escapeHtml(messages.nameLabel || '')}<input id="rag-graph-edit-name" class="form-input" value="${escapeAttr(entity.name || '')}"></label>
-            <label>${escapeHtml(messages.typeLabel || '')}<select id="rag-graph-edit-type" class="form-input">${typeOptionsHtml}</select></label>
-            <label>${escapeHtml(messages.aliasesLabel || '别名')}<input id="rag-graph-edit-aliases" class="form-input" value="${escapeAttr((Array.isArray(aliases) ? aliases : []).join('、'))}" placeholder="别名之间用顿号或逗号分隔"></label>
-            <label>${escapeHtml(messages.mergeTargetLabel || '')}<input id="rag-graph-merge-target" class="form-input" list="rag-graph-merge-candidates" placeholder="${escapeAttr(messages.mergeTargetPlaceholder || '')}"></label>
-            <datalist id="rag-graph-merge-candidates">${mergeOptionsHtml}</datalist>
-            <label class="rag-graph-editor-wide">${escapeHtml(messages.descriptionLabel || '')}<textarea id="rag-graph-edit-description" class="form-input" rows="2">${escapeHtml(entity.description || '')}</textarea></label>
-            <label class="rag-graph-editor-wide"><input id="rag-graph-edit-frozen" type="checkbox" ${entity.frozen ? 'checked' : ''}> ${escapeHtml(messages.freezeLabel || '冻结人工校准，后续抽取不覆盖')}</label>
+        <div class="modal-form-grid">
+            <label class="modal-form-field"><span class="modal-form-label">${escapeHtml(messages.nameLabel || '')}</span><input id="rag-graph-edit-name" class="form-input" value="${escapeAttr(entity.name || '')}"></label>
+            <label class="modal-form-field"><span class="modal-form-label">${escapeHtml(messages.typeLabel || '')}</span><select id="rag-graph-edit-type" class="form-input">${typeOptionsHtml}</select></label>
+            <label class="modal-form-field modal-form-field--wide"><span class="modal-form-label">${escapeHtml(messages.aliasesLabel || '别名')}</span><input id="rag-graph-edit-aliases" class="form-input" value="${escapeAttr((Array.isArray(aliases) ? aliases : []).join('、'))}" placeholder="别名之间用顿号或逗号分隔"></label>
+            <label class="modal-form-field modal-form-field--wide"><span class="modal-form-label">${escapeHtml(messages.descriptionLabel || '')}</span><textarea id="rag-graph-edit-description" class="form-input" rows="2">${escapeHtml(entity.description || '')}</textarea></label>
+            <label class="modal-form-check modal-form-field--wide"><input id="rag-graph-edit-frozen" type="checkbox" ${entity.frozen ? 'checked' : ''}><span>${escapeHtml(messages.freezeLabel || '冻结人工校准，后续抽取不覆盖')}</span></label>
         </div>
-        <div class="rag-graph-editor-actions">
-            <button id="rag-graph-save-entity-btn" class="btn-secondary" data-entity-id="${escapeAttr(entity.id)}">${escapeHtml(messages.saveLabel || '')}</button>
-            <button id="rag-graph-merge-entity-btn" class="btn-secondary" data-source-entity-id="${escapeAttr(entity.id)}">${escapeHtml(messages.mergeLabel || '')}</button>
-            <button id="rag-graph-cancel-editor-btn" class="btn-secondary">${escapeHtml(messages.cancelLabel || '')}</button>
+        <div class="rag-graph-entity-editor-footer">
+            <label class="modal-form-field"><span class="modal-form-label">${escapeHtml(messages.mergeTargetLabel || '')}</span><input id="rag-graph-merge-target" class="form-input" list="rag-graph-merge-candidates" placeholder="选择或输入目标 ID"></label>
+            <datalist id="rag-graph-merge-candidates">${mergeOptionsHtml}</datalist>
+            <div class="workspace-toolbar">
+                <button type="button" id="rag-graph-merge-entity-btn" class="btn-secondary" data-source-entity-id="${escapeAttr(entity.id)}">${escapeHtml(messages.mergeLabel || '')}</button>
+                <button type="button" id="rag-graph-save-entity-btn" class="btn-primary" data-entity-id="${escapeAttr(entity.id)}">${escapeHtml(messages.saveLabel || '')}</button>
+            </div>
         </div>
     `;
     }
@@ -591,6 +612,7 @@
                     <div class="rag-graph-panel-head">
                         <strong>${escapeHtml(messages.canvasTitle || '')}</strong>
                         <div class="rag-graph-panel-actions">
+                            <button type="button" id="rag-graph-overview-btn" class="btn-secondary hidden">返回关系概览</button>
                             <button id="rag-graph-edit-entity-btn" class="btn-secondary hidden">${escapeHtml(messages.editEntityLabel || '')}</button>
                             <button id="rag-graph-rebuild-doc-btn" class="btn-secondary hidden">${escapeHtml(messages.rebuildDocLabel || '')}</button>
                         </div>
@@ -622,15 +644,15 @@
         const escapeHtml = options.escapeHtml || (value => String(value ?? ''));
         const messages = options.messages || {};
         return `
-        <div class="modal rag-graph-editor-modal" role="dialog" aria-modal="true" aria-labelledby="rag-graph-editor-title">
-            <div class="rag-graph-editor-modal-head">
+        <div class="modal workspace-modal rag-graph-editor-modal" role="dialog" aria-modal="true" aria-labelledby="rag-graph-editor-title" aria-describedby="rag-graph-editor-subtitle">
+            <header class="workspace-modal-header">
                 <div>
                     <h3 id="rag-graph-editor-title">${escapeHtml(messages.title || '')}</h3>
-                    <p id="rag-graph-editor-subtitle" class="model-modal-desc"></p>
+                    <p id="rag-graph-editor-subtitle"></p>
                 </div>
-                <button type="button" id="rag-graph-editor-close-btn" class="btn-danger-outline">${escapeHtml(messages.closeLabel || '')}</button>
-            </div>
-            <div id="rag-graph-editor-body" class="rag-graph-editor-modal-body"></div>
+                <button type="button" id="rag-graph-editor-close-btn" class="btn-secondary btn-danger-outline workspace-modal-close" data-knowledge-modal-close>${escapeHtml(messages.closeLabel || '')}</button>
+            </header>
+            <div id="rag-graph-editor-body" class="workspace-modal-body"></div>
         </div>
     `;
     }

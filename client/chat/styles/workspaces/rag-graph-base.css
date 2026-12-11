@@ -603,6 +603,7 @@
         display: flex;
         align-items: center;
         justify-content: flex-end;
+        flex-wrap: wrap;
         gap: 6px;
         min-width: 0;
     }
@@ -768,54 +769,34 @@
         display: none;
     }
     .rag-graph-editor-modal {
-        width: min(780px, calc(100vw - 40px));
-        max-height: min(720px, calc(100vh - 40px));
-        padding: 0;
-        text-align: left;
-        display: flex;
-        flex-direction: column;
-        overflow: hidden;
-        border-radius: 10px;
-        border: 1px solid rgba(148, 163, 184, 0.28);
-        box-shadow: 0 24px 70px rgba(15, 23, 42, 0.22);
+        width: min(720px, 100%);
+        height: auto;
+        max-height: 100%;
     }
-    .rag-graph-editor-modal-head {
-        flex: 0 0 auto;
-        display: flex;
-        align-items: flex-start;
-        justify-content: space-between;
-        gap: 16px;
-        padding: 16px 18px 14px;
-        border-bottom: 1px solid var(--border);
-        background: #fff;
+    .rag-graph-editor-modal .workspace-modal-header,
+    .rag-graph-editor-modal .workspace-modal-body {
+        background: var(--surface);
     }
-    .rag-graph-editor-modal-head h3 {
-        margin: 0 0 4px;
-        color: var(--text-main);
-        font-size: 1rem;
-        line-height: 1.25;
+    .rag-graph-editor-modal .workspace-modal-header {
+        flex: none;
     }
-    .rag-graph-editor-modal-head .model-modal-desc {
-        margin: 0;
-        color: var(--text-muted);
-        font-size: 0.76rem;
-        line-height: 1.4;
+    .rag-graph-editor-modal .workspace-modal-header p {
+        display: block;
     }
-    .rag-graph-editor-modal-body {
-        flex: 1 1 auto;
-        min-height: 0;
-        overflow: auto;
-        padding: 16px 18px 18px;
-        background: #fff;
+    .rag-graph-entity-editor-footer {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) auto;
+        align-items: end;
+        gap: 12px;
+        margin-top: 12px;
+        padding-top: 12px;
+        border-top: 1px solid var(--border);
     }
-    #rag-graph-editor-close-btn {
-        flex: 0 0 auto;
-        min-width: 64px;
-        height: 32px;
-        padding: 0 12px;
-        font-size: 0.78rem;
-        border-radius: 8px;
-        box-shadow: none;
+    .rag-graph-entity-editor-footer .workspace-toolbar {
+        align-self: end;
+    }
+    @media (max-width: 560px) {
+        .rag-graph-entity-editor-footer { grid-template-columns: minmax(0, 1fr); }
     }
     .rag-graph-editor {
         border: 1px solid var(--border);

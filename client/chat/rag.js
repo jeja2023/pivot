@@ -402,7 +402,7 @@ window.Pivot.exposeModule('rag.graphEvents', { bindModal(modal) {
     modal.addEventListener('wheel', (event) => {
         if (modal.classList.contains('hidden')) return;
         const map = event.target.closest?.('.rag-graph-map');
-        if (!map || event.target.closest?.('.rag-graph-map-controls')) return;
+        if (!map || event.target.closest?.('.rag-graph-map-controls, .rag-graph-legend')) return;
         const view = getGraphMapView();
         hideGraphNodeTooltip();
         event.preventDefault();

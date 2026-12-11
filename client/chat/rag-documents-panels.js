@@ -118,9 +118,37 @@ function enableChatToolFromWorkspace(tool, message) {
     if (message) showToast(message, 'success');
 }
 
+let ragChunkMarkdown;
+
+function renderRagChunkMarkdown(content, escape) {
+    if (typeof marked === 'undefined' || !marked.Marked) return `<p>${escape(content)}</p>`;
+    ragChunkMarkdown ||= new marked.Marked().use({
+        breaks: true,
+        renderer: {
+            html({ text }) { return escape(text.replace(/<\/(?:thought|think|thinking)\s*>/gi, '')); },
+            link({ tokens }) { return this.parser.parseInline(tokens); },
+            image({ text }) { return escape(text); }
+        },
+        extensions: [{
+            name: 'knowledgeThought',
+            level: 'block',
+            tokenizer(source) {
+                const match = /^<(thought|think|thinking)\b[^>]*>([\s\S]*?)(?:<\/\1\s*>|$)/i.exec(source);
+                if (match) return { type: 'knowledgeThought', raw: match[0], text: match[2].trim() };
+            },
+            renderer(token) {
+                return token.text ? `<details class="knowledge-chunk-thought"><summary>模型思考内容</summary><p>${escape(token.text)}</p></details>` : '';
+            }
+        }]
+    });
+    try { return ragChunkMarkdown.parse(content); }
+    catch (_) { return `<p>${escape(content)}</p>`; }
+}
+
 const showRagDetailModal = (data) => {
     const modal = ensureRagDetailModal();
     const doc = data.doc || {};
+    const isMarkdown = /\.(?:md|markdown)$/i.test(doc.name || '');
     const chunks = Array.isArray(data.chunks) ? data.chunks : [];
     const total = Number(data.totalChunks ?? chunks.length);
     const { escapeRagHtml: escape, formatRagDateToCN: formatDate } = window.Pivot.legacy;
@@ -156,15 +184,17 @@ const showRagDetailModal = (data) => {
         field('索引版本', escape(doc.index_fingerprint || '暂无版本记录'), true)
     ].join(''));
     PivotSafeHtml.setHtml(modal.querySelector('#rag-detail-chunks'), chunks.length
-        ? chunks.map((chunk, index) => `
+        ? chunks.map((chunk, index) => {
+            const content = String(chunk.content || '');
+            return `
             <article class="knowledge-doc-chunk">
                 <header>
                     <strong>分块 ${index + 1}</strong>
-                    <span>${Number(chunk.length || String(chunk.content || '').length)} 字</span>
+                    <span>${Number(chunk.length || content.length)} 字</span>
                 </header>
-                <p>${escape(chunk.content || '')}</p>
-            </article>
-        `).join('')
+                <div class="knowledge-doc-chunk-copy${isMarkdown ? ' is-markdown' : ''}">${isMarkdown ? renderRagChunkMarkdown(content, escape) : `<p>${escape(content)}</p>`}</div>
+            </article>`;
+        }).join('')
         : '<div class="rag-debug-empty">暂无可预览分块</div>');
     window.Pivot.legacy.setKnowledgeModalVisibility?.(modal, true, { focusSelector: '#rag-detail-close-btn' });
     modal.querySelector('.workspace-modal-body').scrollTop = 0;

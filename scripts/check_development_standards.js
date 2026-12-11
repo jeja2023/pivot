@@ -367,6 +367,10 @@ function extractHtmlText(source) {
     return [...String(source).matchAll(pattern)].map(match => match[1]);
 }
 
+function isGlobalThemeColorToken(file, text) {
+    return file === 'client/common/styles/theme.css' && /^--[a-z][a-z0-9-]*:\s*#[0-9a-f]{3,8};$/i.test(text.trim());
+}
+
 function checkFrontendAddedLine(file, item) {
     const text = item.text;
     const location = `${file}:${item.line}`;
@@ -387,7 +391,8 @@ function checkFrontendAddedLine(file, item) {
         'client/chat/apps-workbench-presentation-native-properties.js',
         'client/chat/apps-workbench-presentation-canvas.js'
     ].includes(file);
-    if (/(^|[^\w-])#[0-9a-fA-F]{3,8}\b|rgba?\(/.test(text) && !text.includes('var(') && !isMindmapPalette && !isPresentationDocumentRenderer) {
+    if (/(^|[^\w-])#[0-9a-fA-F]{3,8}\b|rgba?\(/.test(text) && !text.includes('var(')
+        && !isGlobalThemeColorToken(file, text) && !isMindmapPalette && !isPresentationDocumentRenderer) {
         addFailure(`${location} 新增硬编码颜色。请使用全局 CSS 变量或既有样式类。`);
     }
     if (/<button\b/i.test(text) && !/(btn-primary|btn-secondary|btn-danger|btn-danger-outline|workspace-modal-close|data-analysis-tab|admin-tab|settings-subtab|automation-primary-tab)/.test(text)) {
@@ -487,6 +492,7 @@ module.exports = {
     buildBaseRefCandidates,
     extractMessageStringLiterals,
     extractHtmlText,
+    isGlobalThemeColorToken,
     isSkippableGeneratedFile,
     resolveChangedDiffArgs
 };

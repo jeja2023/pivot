@@ -933,6 +933,28 @@ test.describe('Pivot browser smoke', () => {
         }
         await page.keyboard.press('Escape');
         await expect(dialog).toBeHidden();
+
+        const markdownName = '会话归档.md';
+        await page.route('**/api/rag/docs/457?limit=50', route => route.fulfill({ json: {
+            doc: { ...doc, name: markdownName },
+            chunks: [
+                { content: '> 导出时间：2026-01-02\n\n---' },
+                { content: '<thought>内部说明\n原样换行</thought>\n\n**回答正文**\n\n`<think>` 与 [来源](https://example.invalid)\n\n![示意图](https://example.invalid/pixel.png)' },
+                { content: '跨块尾部</thinking>\n\n<em>原始 HTML 文本</em>' }
+            ], totalChunks: 3
+        } }));
+        await trigger.click();
+        const markdown = page.getByRole('dialog', { name: markdownName });
+        await expect(markdown.locator('blockquote')).toHaveText('导出时间：2026-01-02');
+        await expect(markdown.locator('hr')).toHaveCount(1);
+        await expect(markdown.locator('article strong').filter({ hasText: '回答正文' })).toBeVisible();
+        await expect(markdown.locator('article code')).toHaveText('<think>');
+        await expect(markdown.locator('article a, article img, article em')).toHaveCount(0);
+        await expect(markdown.getByText('<em>原始 HTML 文本</em>', { exact: true })).toBeVisible();
+        await expect(markdown.getByText(/跨块尾部/)).not.toContainText('</thinking>');
+        await expect(markdown.getByText(/内部说明/)).toBeHidden();
+        await markdown.getByText('模型思考内容', { exact: true }).click();
+        await expect(markdown.getByText(/内部说明/)).toBeVisible();
     });
 
     test('知识库首次打开时独立加载检索模型，失败后重新打开可恢复', async ({ page }) => {

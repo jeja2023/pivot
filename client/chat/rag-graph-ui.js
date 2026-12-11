@@ -8,12 +8,156 @@
     const DEFAULT_ZOOM_STEP = 0.16;
     const DEFAULT_MAP_SELECTOR = '.rag-graph-map';
     const DEFAULT_STAGE_SELECTOR = '.rag-graph-map-stage';
-    const DEFAULT_IGNORE_PAN_SELECTOR = '.rag-graph-map-controls, .rag-graph-map-node';
+    const DEFAULT_IGNORE_PAN_SELECTOR = '.rag-graph-map-controls, .rag-graph-map-node, .rag-graph-legend';
     let graphNodeTooltipHideTimer = null;
 
     function normalizeNumber(value, fallback) {
         const num = Number(value);
         return Number.isFinite(num) ? num : fallback;
+    }
+
+    function observeGraphNetwork(canvas, edges) {
+        const stage = canvas.querySelector('.rag-graph-map-stage');
+        const svg = stage.querySelector('.rag-graph-svg');
+        const links = stage.querySelector('.rag-graph-link-layer');
+        const labels = stage.querySelector('.rag-graph-edge-labels');
+        const nodes = [...stage.querySelectorAll('.rag-graph-map-node')];
+        const { buildGraphNodeLayout, buildGraphEdgePathData, getGraphRelationEndpointIds } = window.Pivot.ragGraphLayout;
+        const ids = nodes.map(node => Number(node.dataset.entityId));
+        const center = Number(stage.querySelector('.rag-graph-map-node.center')?.dataset.entityId) || null;
+        let positions;
+        let drag;
+        let dragFrame;
+        let suppressPointerClick = false;
+
+        let drawnEdges = [];
+        function highlightNeighbors() {
+            const active = stage.querySelector('.rag-graph-map-node:hover, .rag-graph-map-node:focus-visible');
+            const id = Number(active?.dataset.entityId);
+            const connected = new Set([id]);
+            for (const { sourceId, targetId, path } of drawnEdges) {
+                const related = sourceId === id || targetId === id;
+                if (related) connected.add(sourceId).add(targetId);
+                path.classList.toggle('is-highlighted', related);
+                path.classList.toggle('is-muted', Boolean(id) && !related);
+            }
+            for (const node of nodes) node.classList.toggle('is-muted', Boolean(id) && !connected.has(Number(node.dataset.entityId)));
+        }
+
+        function draw(usePrevious = false, anchorId) {
+            const { clientWidth: width, clientHeight: height } = stage;
+            if (!width || !height) return;
+            svg.setAttribute('viewBox', `0 0 ${width} ${height}`);
+            positions = buildGraphNodeLayout(ids, edges, width, height, { centerId: center, previousPositions: usePrevious ? positions : undefined, anchorId });
+            for (const node of nodes) {
+                const { x, y, radius } = positions.get(Number(node.dataset.entityId));
+                node.style.left = `${x}px`;
+                node.style.top = `${y}px`;
+                node.style.setProperty('--graph-node-size', `${radius * 2}px`);
+            }
+            links.replaceChildren();
+            labels.replaceChildren();
+            const occupied = nodes.flatMap(node => {
+                const { x, y, radius } = positions.get(Number(node.dataset.entityId));
+                const name = node.querySelector('.rag-graph-node-name');
+                const nameTop = y + radius + 5;
+                const boxes = [{ left: x - radius, right: x + radius, top: y - radius, bottom: y + radius }];
+                if (node.classList.contains('has-caption')) boxes.push({ left: x - name.offsetWidth / 2, right: x + name.offsetWidth / 2, top: nameTop, bottom: nameTop + name.offsetHeight });
+                return boxes;
+            });
+            let labelBudget = nodes.length > 18 ? 0 : width < 480 ? 3 : 6;
+            drawnEdges = buildGraphEdgePathData(edges, positions).map(({ row, d, x, y }) => {
+                const { sourceId, targetId } = getGraphRelationEndpointIds(row);
+                const isDirect = sourceId === center || targetId === center;
+                const path = document.createElementNS(svg.namespaceURI, 'path');
+                path.setAttribute('d', d);
+                path.setAttribute('class', `rag-graph-link ${row.tone}`);
+                path.setAttribute('marker-end', 'url(#rag-graph-arrow)');
+                path.classList.toggle('is-direct', isDirect);
+                path.classList.toggle('is-pending', row.status === 'pending');
+                links.append(path);
+                if ((center === null || isDirect) && labelBudget > 0) {
+                    const label = document.createElement('span');
+                    label.className = 'rag-graph-edge-label';
+                    label.textContent = row.label;
+                    label.style.left = `${x}px`;
+                    label.style.top = `${y}px`;
+                    labels.append(label);
+                    const halfWidth = label.offsetWidth / 2 + 3;
+                    const halfHeight = label.offsetHeight / 2 + 2;
+                    const box = { left: x - halfWidth, right: x + halfWidth, top: y - halfHeight, bottom: y + halfHeight };
+                    const overlaps = occupied.some(item => box.left < item.right && box.right > item.left && box.top < item.bottom && box.bottom > item.top);
+                    if (overlaps || box.left < 0 || box.right > width || box.top < 0 || box.bottom > height) label.remove();
+                    else { occupied.push(box); labelBudget--; }
+                }
+                return { sourceId, targetId, path };
+            });
+            highlightNeighbors();
+        }
+
+        stage.addEventListener('pointerdown', event => {
+            const button = event.target.closest('.rag-graph-map-node');
+            if (event.button !== 0 || !button || drag) return;
+            suppressPointerClick = false;
+            const id = Number(button.dataset.entityId);
+            if (!positions?.has(id) || id === center) return;
+            const { x, y } = positions.get(id);
+            drag = { button, id, x, y, pointerId: event.pointerId, startX: event.clientX, startY: event.clientY, moved: false };
+        });
+        stage.addEventListener('pointermove', event => {
+            if (!drag || drag.pointerId !== event.pointerId) return;
+            const dx = event.clientX - drag.startX, dy = event.clientY - drag.startY;
+            if (!drag.moved && Math.hypot(dx, dy) < 5) return;
+            if (!drag.moved) {
+                drag.moved = true;
+                drag.button.setPointerCapture(event.pointerId);
+                stage.classList.add('is-dragging-node');
+                hideGraphNodeTooltip();
+            }
+            const rect = stage.getBoundingClientRect();
+            const point = positions.get(drag.id);
+            point.x = Math.max(point.radius, Math.min(stage.clientWidth - point.radius, drag.x + dx * stage.clientWidth / rect.width));
+            point.y = Math.max(point.radius, Math.min(stage.clientHeight - point.radius, drag.y + dy * stage.clientHeight / rect.height));
+            if (dragFrame) return;
+            dragFrame = requestAnimationFrame(() => {
+                dragFrame = 0;
+                if (!drag) return;
+                drag.button.style.left = `${point.x}px`;
+                drag.button.style.top = `${point.y}px`;
+                const geometry = buildGraphEdgePathData(edges, positions);
+                drawnEdges.forEach(({ path }, index) => path.setAttribute('d', geometry[index].d));
+            });
+        });
+        function finishDrag(event) {
+            if (!drag || drag.pointerId !== event.pointerId) return;
+            const { id, moved } = drag;
+            drag = null;
+            if (!moved) return;
+            window.cancelAnimationFrame(dragFrame);
+            dragFrame = 0;
+            suppressPointerClick = true;
+            stage.classList.remove('is-dragging-node');
+            const point = positions.get(id), fixed = positions.get(center);
+            const overlapsCenter = fixed && Math.hypot(point.x - fixed.x, point.y - fixed.y) < point.radius + fixed.radius;
+            draw(true, overlapsCenter ? undefined : id);
+        }
+        stage.addEventListener('pointerup', finishDrag);
+        stage.addEventListener('pointercancel', finishDrag);
+        stage.addEventListener('lostpointercapture', finishDrag);
+        stage.addEventListener('pointerleave', () => { if (drag && !drag.moved) drag = null; });
+        stage.addEventListener('click', event => {
+            if (!suppressPointerClick || event.detail === 0) return;
+            suppressPointerClick = false;
+            event.stopPropagation();
+        }, true);
+        stage.addEventListener('pointerover', highlightNeighbors);
+        stage.addEventListener('pointerout', () => requestAnimationFrame(highlightNeighbors));
+        stage.addEventListener('focusin', highlightNeighbors);
+        stage.addEventListener('focusout', () => requestAnimationFrame(highlightNeighbors));
+        const observer = new ResizeObserver(() => { if (!drag?.moved) draw(); });
+        observer.observe(stage);
+        draw();
+        return () => { observer.disconnect(); window.cancelAnimationFrame(dragFrame); };
     }
 
     function ensureGraphMapView(graphState) {
@@ -239,6 +383,7 @@ function zoomGraphMap(nextScale, graphState, options = {}) {
         ensureGraphNodeTooltip,
         hideGraphNodeTooltip,
         moveGraphMapPan,
+        observeGraphNetwork,
         positionGraphNodeTooltip,
         resetGraphMapView,
         scheduleGraphNodeTooltipHide,
