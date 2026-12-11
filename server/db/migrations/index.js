@@ -220,7 +220,8 @@ const migrationModules = [
     require('./common-recovery-transcription-tables'),
     require('./knowledge-release-consistency'),
     require('./knowledge-retrieval-indexes'),
-    require('./knowledge-full-reindex')
+    require('./knowledge-full-reindex'),
+    require('./tool-library-integrity')
 ];
 
 module.exports = migrationModules

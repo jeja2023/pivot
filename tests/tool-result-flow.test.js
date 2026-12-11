@@ -30,7 +30,12 @@ function runtimeHarness(result) {
     vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../server/services/agent-tool-runtime.js'), 'utf8'), {
         module, process, Set, require(name) {
             if (name === './agent-tools') return { executeBuiltInTool: async (_name, _input, user, context) => module.exports.executeToolByName(tool.name, {}, user, [tool], { ...context, discoveredExecution: true }) };
-            if (name === './mcp-client') return { executeMcpTool: async () => result };
+            if (name === './tool-executor') return {
+                executeCatalogTool: (name, input, user, evaluation, context) => require('../server/services/tool-executor').executeCatalogTool(name, input, user, evaluation, context, {
+                    executeMcpTool: async () => result,
+                    executeBuiltInTool: (_tool, _args, actor, runtime) => module.exports.executeToolByName(tool.name, {}, actor, [tool], { ...runtime, discoveredExecution: true })
+                })
+            };
             if (name === './tool-policy-engine') return { evaluateToolInvocation: async request => ({ input: request.input, executionPlan: {}, tool: request.tool }), validateToolOutput: () => [] };
             if (name === './tool-execution-guard') return { acquire: () => ({ release() {} }) };
             if (name === './agent-shared-tool-guard') return { acquireSharedToolLease: async () => ({ release() {} }) };

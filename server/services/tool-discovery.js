@@ -140,12 +140,14 @@ function discoveryCacheTtl(options = {}) {
     return Math.min(Math.max(Number(options.cacheTtlMs ?? options.cache_ttl_ms) || DEFAULT_DISCOVERY_CACHE_TTL_MS, 1_000), 30 * 60 * 1000);
 }
 
-function discoveryCacheKey(input = {}, version = '', scope = {}) {
+function discoveryCacheKey(input = {}, version = '', scope = {}, offset = 0, paginate = false) {
     return digest({
         version,
         scope,
         query: String(input.query || '').trim(),
         limit: Math.min(Math.max(Number(input.limit) || 5, 1), 20),
+        offset,
+        paginate,
         filters: input.filters && typeof input.filters === 'object' ? input.filters : {
             capability: input.capability || '', riskLevel: input.riskLevel ?? input.risk_level ?? '', source: input.source || '',
             requireApproval: input.requireApproval ?? input.require_approval ?? null
@@ -182,24 +184,27 @@ async function searchToolsForUser(user, input = {}, deps = {}, options = {}) {
         const error = new Error('请提供工具搜索关键词。'); error.status = 400; throw error;
     }
     const limit = Math.min(Math.max(Number(input.limit) || 5, 1), 20);
+    const offset = options.paginate ? Math.max(Number.parseInt(input.offset, 10) || 0, 0) : 0;
     const tools = await listTools(user, catalogOptions(input, options));
     // 先重新解析当前用户可见目录，再用其授权/发布摘要命中缓存。缓存永远不是授权
     // 决策来源：权限、allowlist 或 release/digest 改变时 catalogVersion 会变化而立即失效。
     const version = catalogVersion(user, tools, input, options);
     const scope = normalizedDiscoveryScope(user, input, options);
-    const cacheKey = discoveryCacheKey(input, version, scope);
+    const cacheKey = discoveryCacheKey(input, version, scope, offset, Boolean(options.paginate));
     const nowValue = Number(options.now?.()) || Date.now();
     const cache = options.discoveryCache || options.discovery_cache;
     const cached = readSearchCache(cache, cacheKey, nowValue);
     if (cached) return cached;
     const businessTools = tools.filter(tool => !String(tool?.name || '').startsWith('tools.'));
     const filters = input.filters || input;
-    const candidates = rank(query, businessTools, filters).slice(0, limit).map(toSummary);
+    const ranked = rank(query, businessTools, filters);
+    const candidates = ranked.slice(offset, offset + limit).map(toSummary);
     const value = {
         query,
         candidates,
         totalAuthorizedTools: businessTools.length,
         catalogVersion: version,
+        ...(options.paginate ? { totalMatches: ranked.length, totalCatalogTools: tools.length } : {}),
         ...(!candidates.length ? { searchFeedback: emptySearchFeedback(businessTools, filters) } : {})
     };
     writeSearchCache(cache, cacheKey, value, nowValue, discoveryCacheTtl(options));

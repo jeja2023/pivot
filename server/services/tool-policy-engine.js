@@ -12,12 +12,12 @@ const crypto = require('crypto');
 const { formatToolList } = require('./agent-tool-catalog');
 const { buildToolExecutionPlan } = require('./agent-tool-execution-plan');
 const { PolicyError, normalizeToolInput } = require('./agent-policy');
-const { normalizeToolContract, validateToolInput } = require('./agent-contracts');
+const { normalizeToolContract, normalizeRisk, validateToolInput } = require('./agent-contracts');
 const { schemaHasRules, validateValueAgainstSchema } = require('./agent-dag-contracts');
 const { getCapabilityToolGovernance } = require('./capability-market');
 const { listCachedMcpTools } = require('./mcp-client');
 const { activeRelease, get: getCatalogRelease, releaseItems } = require('./tool-catalog-releases');
-const { assertUsable, resolveBoundConnection } = require('./connection-accounts');
+const { assertUsable, assertConnectionTarget, resolveBoundConnection } = require('./connection-accounts');
 const { recordToolInvocationEvent } = require('./tool-invocation-events');
 const { acquire: acquireToolExecutionGuard, executeWithRetry } = require('./tool-execution-guard');
 const { normalizeRelativeEntryPath } = require('./agent-path-safety');
@@ -49,7 +49,8 @@ function serverIdForTool(name, tool = {}, input = {}) {
     if (match) return Number(match[1]);
     if (tool.databaseTool && /^db\./.test(String(name || ''))) {
         const raw = input?.connectionId ?? input?.connection_id ?? input?.databaseConnectionId ?? input?.database_connection_id ?? input?.mcpServerId ?? input?.mcp_server_id;
-        const selected = Number(raw);
+        const single = tool.databaseConnections?.length === 1 ? tool.databaseConnections[0]?.serverId : undefined;
+        const selected = Number(raw ?? single);
         return Number.isSafeInteger(selected) && selected > 0 ? selected : null;
     }
     return null;
@@ -97,7 +98,7 @@ async function resolveInvocationTool({ safeName, suppliedTool = null, toolList =
                     // 不能擅自收窄为 object，否则数组/文本型查询结果会在 PEP 被拒绝。
                     output_schema: cached.output_schema || cached.outputSchema || {},
                     source: 'mcp',
-                    risk: cached.governance?.riskLevel || cached.risk || (managedReadSource ? 'medium' : 'high'),
+                    risk: Math.max(normalizeRisk(cached.governance?.riskLevel, managedReadSource ? 3 : 4), normalizeRisk(cached.risk, 1)),
                     approvalRequired: cached.governance?.approvalRequired || cached.requiresApproval,
                     localBrowserConnector: cached.localBrowserConnector === true,
                     localWorkspaceConnector: cached.localWorkspaceConnector === true,
@@ -105,6 +106,7 @@ async function resolveInvocationTool({ safeName, suppliedTool = null, toolList =
                     network: cached.network
                 }),
                 serverId,
+                serverType: cached.serverType,
                 serverName: cached.serverName || '',
                 fullName: safeName,
                 governance: cached.governance || {}
@@ -156,15 +158,23 @@ async function resolveCatalogReference(name, tool, options = {}, deps = {}) {
     return { serverId, release, item: item || null };
 }
 
-async function resolveConnection({ input = {}, item = null, user = null, options = {} } = {}, deps = {}) {
+async function resolveConnection({ input = {}, item = null, user = null, options = {}, serverId } = {}, deps = {}) {
     const connectionAccountId = input.connectionAccountId ?? input.connection_account_id ?? options.connectionAccountId ?? options.connection_account_id;
     const requiredScopes = item?.authScopes || item?.auth_scopes || [];
     const usable = deps.assertUsable || assertUsable;
-    if (connectionAccountId) return await usable(connectionAccountId, user, requiredScopes);
+    if (connectionAccountId) {
+        const account = await usable(connectionAccountId, user, requiredScopes);
+        assertConnectionTarget(account, serverId);
+        return account;
+    }
     if (item?.id) {
         const resolveBinding = deps.resolveBoundConnection || resolveBoundConnection;
         const bound = await resolveBinding(item.id, user);
-        if (bound?.account) return await usable(bound.account.id, user, requiredScopes);
+        if (bound?.account) {
+            const account = await usable(bound.account.id, user, [...new Set([...requiredScopes, ...(bound.binding?.allowed_scopes || [])])]);
+            assertConnectionTarget(account, serverId);
+            return account;
+        }
     }
     if (requiredScopes.length) {
         const error = new Error('该工具需要已授权的连接账户，请先连接或选择账户。');
@@ -242,7 +252,7 @@ function createToolPolicyEngine(deps = {}) {
             ? options
             : { ...options, connectionAccountId: options.connectionAccountId ?? options.connection_account_id ?? embeddedConnectionAccountId };
         const toolList = options.toolList || await listTools(user, { toolPolicy: options.toolPolicy, toolAllowlist: options.toolAllowlist });
-        const tool = await resolveInvocationTool({ safeName, suppliedTool, toolList, user, listMcpTools });
+        let tool = await resolveInvocationTool({ safeName, suppliedTool, toolList, user, listMcpTools });
         if (!tool) {
             const error = new Error(`工具不可用或无权访问：${safeName || '-'}`);
             error.status = 403;
@@ -254,6 +264,17 @@ function createToolPolicyEngine(deps = {}) {
         // before the direct PEP performs its first schema validation.
         sanitizedInput = normalizeToolInput(safeName || tool.name, sanitizedInput, effectiveRun);
         const catalog = await resolveCatalogReference(safeName || tool.name, tool, { ...effectiveOptions, input: sanitizedInput }, deps);
+        if (catalog.item) {
+            const fields = require('./tool-catalog-releases').catalogExecutionFields(catalog.item);
+            const { risk: _risk, ...executionFields } = fields;
+            tool = {
+                ...tool, ...executionFields,
+                network: tool.serverType === 'external' || fields.network,
+                side_effect: Boolean(tool.side_effect || fields.side_effect),
+                idempotent: fields.idempotent || ((tool.serverType === 'database' || tool.databaseTool === true) && !fields.side_effect),
+                approval_required: Boolean(tool.approval_required || fields.requiresApproval)
+            };
+        }
         validateScopedReportPaths(safeName, sanitizedInput);
         const issues = validateToolInput(tool, input && typeof input === 'object' && !Array.isArray(input) ? sanitizedInput : input);
         if (issues.length) {
@@ -286,7 +307,7 @@ function createToolPolicyEngine(deps = {}) {
                 throw error;
             }
         }
-        const resolvedConnection = connection || credential || await resolveConnection({ input: sanitizedInput, item: catalog.item, user, options: effectiveOptions }, deps);
+        const resolvedConnection = connection || credential || await resolveConnection({ input: sanitizedInput, item: catalog.item, user, options: effectiveOptions, serverId: catalog.serverId }, deps);
         await require('./tool-approval-binding').assertToolApprovalCurrent({ run: effectiveRun, tool, input, user, key: effectiveOptions.approvalKey }, deps);
         const executionPlan = await buildPlan({
             run: effectiveRun,

@@ -17,7 +17,9 @@ function parseJson(value, fallback = {}) {
 }
 
 function publicTask(row = {}) {
-    let result = ['completed', 'failed', 'cancelled', 'expired'].includes(row.status) ? parseJson(row.result_json, {}) : undefined;
+    let result = row.dispatch_kind === 'tool_library'
+        ? (row.status === 'completed' ? row.result_json : undefined)
+        : (['completed', 'failed', 'cancelled', 'expired'].includes(row.status) ? parseJson(row.result_json, {}) : undefined);
     if (row.tool_name === 'presentation.master' && result) {
         const { savedReviewPages: _savedReviewPages, progressSnapshots: _progressSnapshots, ...publicResult } = result;
         result = publicResult;
@@ -68,7 +70,7 @@ function createToolTaskStore(deps = {}) {
         return await readOne('SELECT * FROM tool_tasks WHERE id = ?', [row.id]);
     }
 
-    async function create({ user, tenantId = null, invocationEventId = null, toolName, releaseId = null, inputRequest = {}, pollAfterMs = 1000, ttlMs = 10 * 60 * 1000 } = {}) {
+    async function create({ user, tenantId = null, invocationEventId = null, toolName, releaseId = null, inputRequest = {}, pollAfterMs = 1000, ttlMs = 10 * 60 * 1000, dispatchKind = '' } = {}) {
         if (!user?.id || !toolName) {
             const error = new Error('创建工具任务缺少用户或工具名称。');
             error.status = 400;
@@ -79,9 +81,9 @@ function createToolTaskStore(deps = {}) {
         await write(`
             INSERT INTO tool_tasks (
                 id, user_id, tenant_id, invocation_event_id, tool_name, release_id, status,
-                input_request, poll_after_ms, expires_at, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, 'working', ?::jsonb, ?, ?, ?, ?)
-        `, [id, user.id, tenantId, invocationEventId, String(toolName).slice(0, 320), releaseId, JSON.stringify(inputRequest || {}), Math.min(Math.max(Number(pollAfterMs) || 1000, 250), 60_000), expiresAt, now(), now()]);
+                input_request, poll_after_ms, expires_at, created_at, updated_at, dispatch_kind
+            ) VALUES (?, ?, ?, ?, ?, ?, 'working', ?::jsonb, ?, ?, ?, ?, ?)
+        `, [id, user.id, tenantId, invocationEventId, String(toolName).slice(0, 320), releaseId, JSON.stringify(inputRequest || {}), Math.min(Math.max(Number(pollAfterMs) || 1000, 250), 60_000), expiresAt, now(), now(), dispatchKind]);
         return publicTask(await readOne('SELECT * FROM tool_tasks WHERE id = ?', [id]));
     }
 
@@ -137,7 +139,7 @@ function createToolTaskStore(deps = {}) {
             ? Object.fromEntries(Object.entries(parseJson(task.result_json)).filter(([key]) =>
                 ['savedReviewPages', 'progressSnapshots', 'library'].includes(key) || (key === 'state' && !result?.state)))
             : {};
-        const recorded = { ...result, ...retained };
+        const recorded = task.dispatch_kind === 'tool_library' ? (result ?? null) : { ...result, ...retained };
         await write(`
             UPDATE tool_tasks
             SET status = ?, result_json = ?::jsonb, result_digest = ?, invocation_event_id = COALESCE(?, invocation_event_id), error_code = ?, error_message = ?, updated_at = ?
@@ -159,9 +161,10 @@ function createToolTaskStore(deps = {}) {
     async function submitInput(id, user, input = {}) {
         const current = await readOne('SELECT * FROM tool_tasks WHERE id = ? AND user_id = ?', [id, user?.id || 0]);
         if (!current) return null;
-        const task = await expireIfNeeded(current);
+        const task = await expireIfNeeded(await readable(current, user));
+        if (!task) return null;
         if (task.status !== 'input_required') return publicTask(task);
-        await write("UPDATE tool_tasks SET status = 'working', input_request = ?::jsonb, updated_at = ? WHERE id = ? AND user_id = ?", [JSON.stringify({ response: input || {} }), now(), id, user.id]);
+        await write("UPDATE tool_tasks SET status = 'working', input_request = ?::jsonb, updated_at = ? WHERE id = ? AND user_id = ? AND status = 'input_required' AND expires_at > NOW()", [JSON.stringify({ response: input || {} }), now(), id, user.id]);
         return publicTask(await readOne('SELECT * FROM tool_tasks WHERE id = ?', [id]));
     }
 

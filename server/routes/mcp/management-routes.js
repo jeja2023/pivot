@@ -118,8 +118,8 @@ function mountMcpManagementRoutes(deps = {}) {
     router.get('/mcp/call-logs', authMiddleware, asyncHandler(async (req, res) => {
         const limit = Math.min(Math.max(Number.parseInt(req.query.limit, 10) || 30, 1), 100);
         const superAdmin = isSuperAdmin(req.user);
-        const where = superAdmin ? "(l.server_id IS NULL OR s.status != 'deleted')" : "(l.user_id = ? OR (l.server_id IS NOT NULL AND (s.user_id IS NULL OR s.user_id = ?)))";
-        const params = superAdmin ? [limit] : [req.user.id, req.user.id, limit];
+        const where = superAdmin ? "(l.server_id IS NULL OR s.status != 'deleted')" : 'l.user_id = ?';
+        const params = superAdmin ? [limit] : [req.user.id, limit];
         const rows = await query(`
             SELECT l.id, l.user_id, COALESCE(NULLIF(u.deleted_username, ''), u.username) AS username, u.nickname, l.server_id, COALESCE(s.name, '我的电脑') AS server_name,
                    l.tool_name, l.source, l.status, l.duration_ms, l.input_preview,

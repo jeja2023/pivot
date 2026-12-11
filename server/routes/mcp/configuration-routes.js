@@ -455,7 +455,7 @@ function mountMcpConfigurationRoutes(deps = {}) {
                 tools,
                 catalogRelease,
                 catalogComparison,
-                pendingReview: tools.catalogActivated === false && catalogRelease?.status === 'pending_review'
+                pendingReview: tools.catalogActivated === false && Boolean(catalogRelease)
             });
         }));
 

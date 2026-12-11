@@ -4,6 +4,10 @@
     const escape = value => escapeHtml(value === undefined || value === null ? '' : String(value));
     const modalApi = () => window.Pivot?.moduleApi?.('mcp.modal', {}) || {};
     let describedTool = null;
+    let detailRevision = 0;
+    let catalogRequest = 0;
+    let catalogPage = { query: '', offset: 0, limit: 100 };
+
 
     function empty(message) {
         return `<div class="mcp-product-empty">${escape(message)}</div>`;
@@ -189,6 +193,8 @@
     }
 
     function closeProductDetailModal() {
+        detailRevision += 1;
+        describedTool = null;
         const modal = document.getElementById('mcp-product-detail-modal');
         if (!modal) return;
         const modalApi = window.Pivot?.moduleApi?.('mcp.modal');
@@ -352,6 +358,14 @@
             }
         });
 
+        for (const [buttonId, direction] of [['mcp-catalog-previous', -1], ['mcp-catalog-next', 1]]) {
+            modal.querySelector(`#${buttonId}`)?.addEventListener('click', async () => {
+                const { query, offset, limit } = catalogPage;
+                try { await loadCatalog(query, offset + direction * limit); }
+                catch (error) { showToast(error.message || '工具目录加载失败', 'error'); }
+            });
+        }
+
         const searchInput = modal.querySelector('#mcp-product-tool-search');
         searchInput?.addEventListener('keydown', async event => {
             if (event.key !== 'Enter') return;
@@ -377,31 +391,47 @@
         });
     }
 
-    async function loadCatalog(queryText = '') {
+    async function loadCatalog(queryText = catalogPage.query, offset = 0) {
+        const request = ++catalogRequest;
         const box = document.getElementById('mcp-product-catalog');
         const badgeEl = document.getElementById('mcp-catalog-total-badge');
         const modalCountEl = document.getElementById('mcp-catalog-modal-count');
+        const pagination = document.getElementById('mcp-catalog-pagination');
+        const previous = document.getElementById('mcp-catalog-previous');
+        const next = document.getElementById('mcp-catalog-next');
         const query = String(queryText || '').trim();
+        const limit = query ? 20 : 100;
+        if (previous) previous.disabled = true;
+        if (next) next.disabled = true;
         try {
             const response = query
-                ? await apiFetch(`${API_BASE}/tools/search`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ query, limit: 24 }) })
-                : await apiFetch(`${API_BASE}/tools/catalog?limit=100`);
+                ? await apiFetch(`${API_BASE}/tools/search`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ query, limit, offset }) })
+                : await apiFetch(`${API_BASE}/tools/catalog?limit=${limit}&offset=${offset}`);
             const data = await response.json().catch(() => ({}));
+            if (request !== catalogRequest) return;
             if (!response.ok) throw new Error(data.error || (query ? '工具搜索失败' : '工具目录加载失败'));
             const items = Array.isArray(data.data) ? data.data : [];
-            if (!query && badgeEl) {
-                badgeEl.textContent = `${items.length} 个已授权工具`;
+            const total = Number(data.meta?.total ?? items.length);
+            if (offset && offset >= total) return await loadCatalog(query, 0);
+            catalogPage = { query, offset, limit };
+            if (badgeEl) {
+                const authorized = query ? (data.meta?.totalCatalogTools ?? data.meta?.totalAuthorizedTools) : total;
+                if (authorized != null) badgeEl.textContent = `${authorized} 个已授权工具`;
             }
             if (modalCountEl) {
-                modalCountEl.textContent = query ? `搜索结果：${items.length} 个可用工具` : `共 ${items.length} 个可用工具`;
+                const range = items.length && total > limit ? ` · 当前 ${offset + 1}–${offset + items.length}` : '';
+                modalCountEl.textContent = `${query ? '搜索结果' : '可用工具'} ${total} 个${range}`;
             }
-            if (box) {
-                PivotSafeHtml.setHtml(box, renderCatalog(items));
-            }
+            if (pagination) pagination.hidden = total <= limit;
+            if (previous) previous.disabled = offset === 0;
+            if (next) next.disabled = offset + items.length >= total;
+            if (box) PivotSafeHtml.setHtml(box, renderCatalog(items));
             bindCatalogModal();
         } catch (error) {
+            if (request !== catalogRequest) return;
             if (badgeEl && !query) badgeEl.textContent = '工具目录不可用';
             if (modalCountEl) modalCountEl.textContent = '加载失败';
+            if (pagination) pagination.hidden = true;
             if (box) PivotSafeHtml.setHtml(box, empty(error.message || '工具目录加载失败'));
             throw error;
         }
@@ -457,9 +487,9 @@
                     </div>
                     ${item.last_error ? `<small class="mcp-product-error"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg> ${escape(item.last_error)}</small>` : ''}
                     <div class="mcp-product-card-actions">
-                        <button class="btn-secondary btn-xs" type="button" data-mcp-connection-action="${escape(item.auth_type === 'oauth2' ? 'authorize' : 'refresh')}" data-mcp-connection-id="${escape(item.id)}">${escape(item.auth_type === 'oauth2' ? (state === 'active' ? '重新授权' : '完成授权') : '刷新状态')}</button>
+                        ${item.canManage ? `<button class="btn-secondary btn-xs" type="button" data-mcp-connection-action="${escape(item.auth_type === 'oauth2' ? 'authorize' : 'refresh')}" data-mcp-connection-id="${escape(item.id)}">${escape(item.auth_type === 'oauth2' ? (state === 'active' ? '重新授权' : '完成授权') : '刷新状态')}</button>` : ''}
                         <button class="btn-secondary btn-xs" type="button" data-mcp-connection-action="test" data-mcp-connection-id="${escape(item.id)}">测试连接</button>
-                        ${state !== 'revoked' ? `<button class="btn-danger-outline btn-xs" type="button" data-mcp-connection-action="revoke" data-mcp-connection-id="${escape(item.id)}">撤销</button>` : ''}
+                        ${item.canManage && state !== 'revoked' ? `<button class="btn-danger-outline btn-xs" type="button" data-mcp-connection-action="revoke" data-mcp-connection-id="${escape(item.id)}">撤销</button>` : ''}
                     </div>
                 </article>
             `;
@@ -580,11 +610,13 @@
     async function describeTool(button) {
         const name = button?.dataset?.mcpProductDescribe;
         if (!name) return;
+        const revision = ++detailRevision;
         const response = await apiFetch(`${API_BASE}/tools/describe`, {
             method: 'POST', headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ toolRef: { toolName: name, releaseId: Number(button.dataset.mcpProductRelease) || null, definitionDigest: button.dataset.mcpProductDigest || '' } })
         });
         const data = await response.json().catch(() => ({}));
+        if (revision !== detailRevision) return;
         if (!response.ok) throw new Error(data.error || '工具契约读取失败');
         const detail = data.data || {};
         describedTool = detail.toolRef && detail.name ? detail : null;
@@ -632,6 +664,7 @@
         const execute = document.getElementById('mcp-product-execute-btn');
         if (input) input.value = JSON.stringify(sample, null, 2);
         if (execute) execute.disabled = !describedTool;
+        showExecutionResult('');
 
         if (content) {
             const rawSchemaText = `输入 Schema:\n${JSON.stringify(detail.inputSchema || {}, null, 2)}\n\n输出 Schema:\n${JSON.stringify(detail.outputSchema || {}, null, 2)}`;
@@ -647,24 +680,44 @@
         modalApi().setMcpModalVisibility?.(modal, true, { focusSelector: '[data-mcp-product-detail-close]' });
     }
 
+    function showExecutionResult(message, value) {
+        const status = document.getElementById('mcp-product-execute-status');
+        const result = document.getElementById('mcp-product-execute-result');
+        if (status) status.textContent = message;
+        if (result) {
+            result.hidden = value === undefined;
+            result.textContent = value === undefined ? '' : typeof value === 'string' ? value : JSON.stringify(value, null, 2);
+        }
+    }
+
     async function executeDescribedTool(button) {
-        if (!describedTool?.toolRef || !describedTool?.name) throw new Error('请先从搜索结果中查看工具契约。');
+        const tool = describedTool;
+        const revision = detailRevision;
+        if (!tool?.toolRef || !tool.name) throw new Error('请先从搜索结果中查看工具契约。');
         const rawInput = String(document.getElementById('mcp-product-execute-input')?.value || '{}').trim() || '{}';
         let input;
         try { input = JSON.parse(rawInput); } catch (_) { throw new Error('执行输入必须是合法 JSON 对象。'); }
         if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('执行输入必须是 JSON 对象。');
         button.disabled = true;
+        showExecutionResult('正在执行工具…');
         try {
             const response = await apiFetch(`${API_BASE}/tools/invoke`, {
                 method: 'POST', headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ toolRef: describedTool.toolRef, input })
+                body: JSON.stringify({ toolRef: tool.toolRef, input })
             });
             const data = await response.json().catch(() => ({}));
+            if (revision !== detailRevision) return;
             if (!response.ok) throw new Error(data.error || '工具执行失败');
-            showToast('工具已执行；可在“运行与治理”查看策略与调用记录。', 'success');
-            await loadOperations();
+            showExecutionResult('执行成功', data.result);
+            loadOperations().catch(() => showToast('执行成功，运行记录暂时无法刷新。', 'warning'));
             return data.result;
-        } finally { button.disabled = false; }
+        } catch (error) {
+            if (revision !== detailRevision) return;
+            showExecutionResult(error.message || '工具执行失败');
+            throw error;
+        } finally {
+            if (revision === detailRevision) button.disabled = false;
+        }
     }
 
     async function changeConnectionAccount(button) {

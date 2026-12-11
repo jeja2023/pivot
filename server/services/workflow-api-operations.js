@@ -1,7 +1,7 @@
 'use strict';
 
 const crypto = require('crypto');
-const { query, queryOne, execute } = require('../db/client');
+const { query, queryOne, execute, transaction } = require('../db/client');
 const { getBeijingTimestamp } = require('../time');
 const { normalizeJsonSchema } = require('./agent-dag-contracts');
 const { normalizeSlug } = require('./workflow-credentials');
@@ -35,7 +35,7 @@ function normalizeBaseUrl(value) {
     if (!raw || raw.includes('{') || raw.includes('}')) throw invalid('请提供不含变量占位符的 HTTPS 或 HTTP 服务地址。', 'OPENAPI_BASE_URL_INVALID');
     let url;
     try { url = new URL(raw); } catch (_) { throw invalid('OpenAPI 服务地址无效。', 'OPENAPI_BASE_URL_INVALID'); }
-    if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.hash) {
+    if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.hash || url.search) {
         throw invalid('OpenAPI 服务地址只能使用不含账号和片段的 HTTP 或 HTTPS 地址。', 'OPENAPI_BASE_URL_INVALID');
     }
     return url.toString().replace(/\/$/, '');
@@ -185,6 +185,7 @@ function toToolDefinition(row) {
     const parameters = parseStoredJson(row.parameter_schema);
     const bodySchema = parseStoredJson(row.body_schema);
     const responseSchema = parseStoredJson(row.response_schema);
+    const sideEffect = row.side_effect === true || Number(row.side_effect) === 1;
     return {
         name: operationToolName(row.id),
         title: row.name,
@@ -194,10 +195,10 @@ function toToolDefinition(row) {
         capabilities: ['network.http_request'],
         input_schema: buildOperationInputSchema(Array.isArray(parameters) ? parameters : [], bodySchema),
         output_schema: buildOperationOutputSchema(responseSchema),
-        risk: row.side_effect ? 'high' : 'medium',
-        side_effect: Boolean(row.side_effect),
-        idempotent: Boolean(row.idempotent),
-        approval_required: Boolean(row.side_effect),
+        risk: sideEffect ? 'high' : 'medium',
+        side_effect: sideEffect,
+        idempotent: row.idempotent === true || Number(row.idempotent) === 1,
+        approval_required: sideEffect,
         network: true,
         cacheable: false,
         apiOperationId: row.id,
@@ -232,18 +233,37 @@ async function importOpenApiOperations(user, body = {}) {
     const credential = normalizeCredentialOptions(body);
     const now = getBeijingTimestamp();
     const sourceDigest = crypto.createHash('sha256').update(serialized).digest('hex');
+    return await transaction(async db => {
+        await db.queryOne('SELECT id FROM users WHERE id = ? FOR UPDATE', [user.id]);
+        const existing = await db.query('SELECT id, name, base_url, method, path_template, deleted_at FROM workflow_api_operations WHERE user_id = ? ORDER BY created_at, id', [user.id]);
+        return await persistImportedOperations(db, user, operations, existing, credential, sourceDigest, now);
+    });
+}
+
+async function persistImportedOperations(db, user, operations, existing, credential, sourceDigest, now) {
     const imported = [];
-    const importedNames = new Set();
+    const usedNames = new Set(existing.map(row => row.name));
+    const savedEndpoints = new Map();
+    const openApiEndpointIdentity = (url, method, route) => JSON.stringify([url, method, route]);
+    for (const row of existing) {
+        if (row.deleted_at) continue;
+        const key = openApiEndpointIdentity(row.base_url, row.method, row.path_template);
+        if (!savedEndpoints.has(key)) savedEndpoints.set(key, row);
+    }
     for (const operation of operations) {
-        const baseName = operation.name;
-        let name = baseName;
-        let suffix = 2;
-        while (importedNames.has(name)) name = `${baseName} (${suffix++})`.slice(0, 120);
-        importedNames.add(name);
-        const existing = await queryOne('SELECT id FROM workflow_api_operations WHERE user_id = ? AND name = ? AND deleted_at IS NULL', [user.id, name]);
-        const id = existing?.id || crypto.randomUUID();
+        const key = openApiEndpointIdentity(operation.baseUrl, operation.method, operation.pathTemplate);
+        const previous = savedEndpoints.get(key);
+        let name = previous?.name || operation.name;
+        if (!previous) {
+            for (let index = 2; usedNames.has(name); index += 1) {
+                const suffix = ` (${index})`;
+                name = `${operation.name.slice(0, 120 - suffix.length)}${suffix}`;
+            }
+            usedNames.add(name);
+        }
+        const id = previous?.id || crypto.randomUUID();
         const sideEffect = operation.method !== 'GET';
-        await execute(`
+        const row = await db.queryOne(`
             INSERT INTO workflow_api_operations (
                 id, user_id, name, description, operation_id, method, base_url, path_template,
                 parameter_schema, body_schema, response_schema, credential_slug, credential_header, credential_prefix,
@@ -255,15 +275,18 @@ async function importOpenApiOperations(user, body = {}) {
                 body_schema = excluded.body_schema, response_schema = excluded.response_schema, credential_slug = excluded.credential_slug,
                 credential_header = excluded.credential_header, credential_prefix = excluded.credential_prefix,
                 side_effect = excluded.side_effect, idempotent = excluded.idempotent, status = 'active',
-                source_digest = excluded.source_digest, updated_at = excluded.updated_at, deleted_at = NULL
+                source_digest = excluded.source_digest, updated_at = excluded.updated_at
+            WHERE workflow_api_operations.deleted_at IS NULL
+            RETURNING *
         `, [
             id, user.id, name, operation.description, operation.operationId, operation.method, operation.baseUrl, operation.pathTemplate,
             JSON.stringify(operation.parameters), JSON.stringify(operation.bodySchema), JSON.stringify(operation.responseSchema),
             credential.credentialSlug, credential.credentialHeader, credential.credentialPrefix,
-            sideEffect, operation.method === 'GET', sourceDigest, now, now
+            sideEffect ? '1' : '0', sideEffect ? '0' : '1', sourceDigest, now, now
         ]);
-        const row = await queryOne('SELECT * FROM workflow_api_operations WHERE id = ? AND user_id = ?', [id, user.id]);
-        if (row) imported.push(toToolDefinition(row));
+        if (!row) throw invalid('API 操作状态已变化，请重新导入。', 'OPENAPI_OPERATION_IMPORT_CONFLICT', 409);
+        imported.push(toToolDefinition(row));
+        savedEndpoints.set(key, row);
     }
     return { imported, sourceDigest, count: imported.length };
 }
@@ -294,7 +317,11 @@ function resolveOperationUrl(row, input = {}) {
         }
     }
     if (/\{[^}]+\}/.test(path)) throw invalid('API 路径缺少必要参数。', 'OPENAPI_OPERATION_PARAMETER_REQUIRED');
-    const target = new URL(path.replace(/^\//, ''), `${String(row.base_url).replace(/\/$/, '')}/`);
+    const base = new URL(`${normalizeBaseUrl(row.base_url)}/`);
+    const target = new URL(path.replace(/^\//, ''), base);
+    if (target.origin !== base.origin || !target.pathname.startsWith(base.pathname) || target.username || target.password || target.hash) {
+        throw invalid('API 操作路径超出登记的服务范围。', 'OPENAPI_OPERATION_PATH_INVALID');
+    }
     queryValues.forEach((value, key) => target.searchParams.append(key, value));
     return target.toString();
 }

@@ -215,9 +215,11 @@
                 </div>
                 <textarea id="mcp-product-execute-input" class="form-input form-input-mono" rows="4" spellcheck="false">{}</textarea>
                 <div class="mcp-execute-footer">
-                    <p>已阅读契约后才可执行。高风险、写入或联网工具仍会进入审批；不会因目录操作扩大权限。</p>
+                    <p>需要审批的工具请在自动化或工作流中运行。</p>
                     <button id="mcp-product-execute-btn" class="btn-primary" type="button" disabled>执行已确认工具</button>
                 </div>
+                <div id="mcp-product-execute-status" role="status"></div>
+                <pre id="mcp-product-execute-result" class="mcp-tool-test-result-box" hidden></pre>
             </div>
             <details class="mcp-contract-raw-details">
                 <summary>
@@ -444,6 +446,10 @@
         <div class="mcp-modal-scrollable-body">
             <div id="mcp-product-catalog" class="mcp-product-grid" aria-live="polite"></div>
         </div>
+        <nav class="workspace-pagination" aria-label="工具目录分页" id="mcp-catalog-pagination" hidden>
+            <button id="mcp-catalog-previous" class="btn-secondary" type="button">上一页</button>
+            <button id="mcp-catalog-next" class="btn-secondary" type="button">下一页</button>
+        </nav>
     </div>
 </div>
 

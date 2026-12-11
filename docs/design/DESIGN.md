@@ -4,9 +4,10 @@
 
 - Status: Active
 - Last refreshed: 2026-12-11
-- Release baseline: v0.7.268（源码，制品以各自构建版本为准）
+- Release baseline: v0.7.269（源码，制品以各自构建版本为准）
 - Primary product surfaces: 个人工作台、对话、专业应用、自动化。知识库、工具库、设置和帮助提供支持。
 - Evidence reviewed:
+  - 工具目录支持按当前权限搜索和分页，契约页显示手动执行结果。OAuth 授权绑定登记的服务地址，后台工具任务通过持久化租约恢复，工具包审核复核签名、目录版本与评测。 [v0.7.269 发布说明](../releases/v0.7/v0.7.269-工具库权限与执行十三项修复.md)
   - 对话待发送附件卡片用于预览和上传管理，文字识别和 PDF 工具从已发送附件的预览打开。模型不支持图片时提示切换模型或移除附件。 [v0.7.268 发布说明](../releases/v0.7/v0.7.268-对话待发送附件优化.md)
   - 资金关系图在应用内容区居中并为 Windows 原生标题栏留出空间。画布随视图尺寸适配，支持手动恢复全图，窄屏将明细放在画布下方。筛选控件统一高度，账户类别在画布和图例中使用一致的配色。 [v0.7.267 发布说明](../releases/v0.7/v0.7.267-资金关系图弹窗与节点配色优化.md)
   - 知识图谱默认显示最多 100 条关系的力导向概览，支持拖动和实体聚焦。聚焦视图展示两跳内最多 160 条关系，两个视图共用文档范围、权限和关系筛选。Markdown 分块预览格式化引用和分隔线，保留代码文字。版本管理依据服务端标识突出当前检索版本。PPT 候选并行生成，构图准入按大纲页序执行。 [v0.7.266 发布说明](../releases/v0.7/v0.7.266-知识图谱与文档浏览优化.md)
@@ -133,6 +134,9 @@
 
 - 知识库专题、文档、原文检索及 Wiki 空间、运行记录和指标采用所有者隔离。系统 `admin` 沿用跨用户治理权限。专题库共享兼容接口只接受恢复个人范围，历史名单不授予资料访问权限。
 - 受治理数据库只读工具和已发布工作流可按单位或个人名单共享。所有权、变更、刷新、诊断、版本和凭据管理沿用各资源的现有权限。
+- 工具目录与执行按同一个人和单位范围复核。普通用户的调用详情限本人，治理卡片展示汇总。关系库和 MongoDB 读取使用连接配置的返回上限，MongoDB 字段白名单先于业务聚合处理。
+- OAuth 的使用、默认绑定和维护按归属分别授权。令牌绑定工具服务地址与连接器配置。升级前的旧 OAuth 授权需重新确认，旧通用后台任务如未确认结果会进入失败状态，新任务通过可恢复的租约领取。
+- 工具目录的风险、权限及执行契约变化进入审核。工具包评测固定到已激活的目录版本，Top-3 达到 80% 且覆盖全部声明工具后方可审核。报表限额分别显示扫描范围和返回范围。
 - Shared workflow execution resolves models, tools and credentials against the recipient account. Bindings are pinned to a published version, become stale after republishing, and must be reconfirmed before execution; credential secrets never enter the recipient payload.
 - Every shared workflow response must redact direct HTTP credentials, and publishing or sharing a workflow containing sensitive HTTP literals is rejected.
 - Every list, detail, retrieval, graph and cached result path must apply the same visibility predicate before returning data.

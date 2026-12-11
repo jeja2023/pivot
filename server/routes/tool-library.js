@@ -3,8 +3,9 @@
 const crypto = require('crypto');
 const express = require('express');
 const { handler: asyncHandler } = require('../services/data-analysis/bi/delivery');
-const { callMcpJsonRpc, getAccessibleMcpServer, executeMcpTool } = require('../services/mcp-client');
-const { executeBuiltInTool } = require('../services/agent-tools');
+const { callMcpJsonRpc, getAccessibleMcpServer } = require('../services/mcp-client');
+const { executeCatalogTool } = require('../services/tool-executor');
+const { enqueueLibraryTool } = require('../services/tool-library-jobs');
 const { formatToolList } = require('../services/agent-tool-catalog');
 const { invalidate: invalidateMcpToolCatalog } = require('../services/mcp-tool-catalog-index');
 const { defaultToolPolicyEngine } = require('../services/tool-policy-engine');
@@ -70,19 +71,22 @@ function createToolLibraryRouter({ authMiddleware, logAction }) {
     router.get('/tools/catalog', authMiddleware, asyncHandler(async (req, res) => {
         const queryText = String(req.query.query || '').trim().toLowerCase();
         const tools = await formatToolList(req.user);
-        const items = tools.filter(tool => {
+        const limit = safeLimit(req.query.limit, 100, 500);
+        const offset = Math.max(Number.parseInt(req.query.offset, 10) || 0, 0);
+        const matches = tools.filter(tool => {
             if (!queryText) return true;
             const capTitles = (tool.capabilities || []).map(cap => getCapabilityDefinition(cap)?.title || '').filter(Boolean);
             return [tool.name, tool.title, tool.description, tool.serverName, ...(tool.capabilities || []), ...capTitles].join(' ').toLowerCase().includes(queryText);
-        }).slice(0, safeLimit(req.query.limit, 100, 500)).map(tool => ({
+        });
+        const items = matches.slice(offset, offset + limit).map(tool => ({
             toolRef: toolRef(tool),
             name: tool.name, title: tool.title, description: tool.description,
             riskLevel: tool.risk_level || tool.risk || 'low', capabilities: tool.capabilities || [],
-            source: tool.source || 'builtin', requiresConnection: false,
+            source: tool.source || 'builtin', requiresConnection: Boolean(tool.authScopes?.length),
             serverName: tool.serverName || '',
             approvalRequired: Boolean(tool.approval_required || tool.requiresApproval)
         }));
-        res.json({ data: items });
+        res.json({ data: items, meta: { total: matches.length, offset, limit } });
     }));
 
     router.get('/tools/servers/:id/releases', authMiddleware, asyncHandler(async (req, res) => {
@@ -220,16 +224,16 @@ function createToolLibraryRouter({ authMiddleware, logAction }) {
         if (!['refresh', 'revoke', 'disable'].includes(action)) {
             return res.status(404).json({ error: '不支持的操作。' });
         }
+        const existing = await getForUser(req.params.id, req.user);
+        if (!existing?.canManage) return res.status(404).json({ error: '连接账户不存在或无权管理。' });
         let account;
         if (action === 'refresh') {
-            const existing = await getForUser(req.params.id, req.user);
             account = existing?.auth_type === 'oauth2'
                 ? await refreshAccount(req.params.id, req.user)
-                : existing?.encrypted_secret_ref === 'configured'
+                : existing?.encrypted_secret_ref === 'configured' && existing.auth_state === 'active'
                     ? await transition(req.params.id, req.user, { authState: 'active', lastError: '' })
                     : (() => { const error = new Error('该连接账户尚未配置凭据，请先完成授权。'); error.status = 409; error.code = 'CONNECTION_ACCOUNT_REAUTH_REQUIRED'; throw error; })();
         } else if (action === 'revoke') {
-            const existing = await getForUser(req.params.id, req.user);
             account = existing?.auth_type === 'oauth2'
                 ? (await revokeAccount(req.params.id, req.user)).account
                 : await transition(req.params.id, req.user, { authState: 'revoked' });
@@ -242,8 +246,8 @@ function createToolLibraryRouter({ authMiddleware, logAction }) {
     }));
 
     router.post('/tools/search', authMiddleware, asyncHandler(async (req, res) => {
-        const result = await searchToolsForUser(req.user, req.body || {});
-        res.json({ data: result.candidates, meta: { query: result.query, totalAuthorizedTools: result.totalAuthorizedTools } });
+        const result = await searchToolsForUser(req.user, req.body || {}, {}, { paginate: true });
+        res.json({ data: result.candidates, meta: { query: result.query, totalAuthorizedTools: result.totalAuthorizedTools, totalCatalogTools: result.totalCatalogTools, total: result.totalMatches } });
     }));
 
     router.post('/tools/describe', authMiddleware, asyncHandler(async (req, res) => {
@@ -273,45 +277,15 @@ function createToolLibraryRouter({ authMiddleware, logAction }) {
             }
         };
         if (req.body?.background === true) {
-            // 后台任务只自动执行明确声明为只读且幂等的工具。写工具和未声明
-            // 幂等性的工具必须继续经由完整 Agent/工作流审批运行，避免取消或重试
-            // 时制造重复副作用。
             const evaluation = await defaultToolPolicyEngine.evaluateToolInvocation(policyRequest);
-            if (evaluation.tool.side_effect || !evaluation.tool.idempotent) {
-                return res.status(400).json({ error: '后台执行仅支持只读且幂等的工具；有副作用的工具请使用工作流审批运行。', code: 'TOOL_TASK_IDEMPOTENCY_REQUIRED' });
-            }
-            const task = await toolTasks.create({
-                user: req.user,
-                releaseId: evaluation.release?.id || null,
-                toolName: name,
-                inputRequest: { toolRef: req.body?.toolRef || { toolName: name }, input: policyRequest.input }
-            });
-            setImmediate(async () => {
-                const controller = toolTasks.beginExecution(task.id);
-                try {
-                    const current = await toolTasks.getForUser(task.id, req.user);
-                    if (!current || current.status !== 'working') return;
-                    const asyncPolicyRequest = { ...policyRequest, options: { ...policyRequest.options, signal: controller.signal } };
-                    const detailed = await defaultToolPolicyEngine.invokeDetailed(asyncPolicyRequest, async effective => (name.startsWith('mcp.')
-                        ? await executeMcpTool(name, effective.input, req.user, { source: 'mcp_manual', signal: controller.signal, connectionAccountId: effective.connection?.id || null })
-                        : await executeBuiltInTool(name, effective.input, req.user, {
-                            entrypoint: 'tool_library_task', stepId: manualStepId, signal: controller.signal
-                        })));
-                    await toolTasks.complete(task.id, req.user, detailed.output, { invocationEventId: detailed.invocationEventId });
-                } catch (error) {
-                    await toolTasks.complete(task.id, req.user, {}, { failed: true, errorCode: error.code || 'TOOL_TASK_FAILED', errorMessage: error.message });
-                } finally {
-                    toolTasks.endExecution(task.id, controller);
-                }
-            });
+            const task = await enqueueLibraryTool(req.user, described, policyRequest, evaluation);
             logAction(req, '创建工具后台任务', name);
             return res.status(202).json({ resultType: 'task', task });
         }
-        const output = await defaultToolPolicyEngine.invoke(policyRequest, async evaluation => (name.startsWith('mcp.')
-            ? await executeMcpTool(name, evaluation.input, req.user, { source: 'mcp_manual', connectionAccountId: evaluation.connection?.id || null })
-            : await executeBuiltInTool(name, evaluation.input, req.user, {
-                entrypoint: 'tool_library', stepId: manualStepId
-            })));
+        const output = await defaultToolPolicyEngine.invoke(policyRequest, evaluation =>
+            executeCatalogTool(name, evaluation.input, req.user, evaluation, {
+                entrypoint: 'tool_library', source: 'mcp_manual', stepId: manualStepId
+            }));
         logAction(req, '工具库调用工具', name);
         res.json({ success: true, result: output });
     }));

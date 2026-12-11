@@ -406,10 +406,14 @@ async function queryReportTable(config, input = {}) {
         throw err;
     }
     const limit = Math.min(Math.max(Number(input.limit) || 50, 1), Math.min(config.maxRows, 1000));
-    const table = await readWorkbookRows(file, input.sheet, Math.max(limit, config.maxRows));
+    const scanLimit = config.maxRows;
+    const table = await readWorkbookRows(file, input.sheet, scanLimit + 1);
+    const scannedRows = table.rows.slice(0, scanLimit);
+    const scanTruncated = table.rows.length > scanLimit;
     const filters = input.filters && typeof input.filters === 'object' ? input.filters : {};
     const wantedColumns = Array.isArray(input.columns) ? input.columns.map(String).filter(Boolean) : [];
-    const filteredRows = table.rows.filter(row => matchesReportFilters(row, filters));
+    const filteredRows = scannedRows.filter(row => matchesReportFilters(row, filters));
+    const resultTruncated = filteredRows.length > limit;
     const rows = filteredRows.slice(0, limit).map(row => {
         if (!wantedColumns.length) return row;
         const item = {};
@@ -422,7 +426,16 @@ async function queryReportTable(config, input = {}) {
         selectedSheet: table.selectedSheet,
         columns: wantedColumns.length ? wantedColumns : table.headers,
         rowCount: rows.length,
-        warnings: table.warnings || [],
+        scannedRowCount: scannedRows.length,
+        scanLimit,
+        scanTruncated,
+        resultTruncated,
+        truncated: scanTruncated || resultTruncated,
+        warnings: [
+            ...(table.warnings || []),
+            ...(scanTruncated ? [`达到报表扫描上限 ${scanLimit} 行，后续行未参与筛选。`] : []),
+            ...(resultTruncated ? [`当前扫描范围内的匹配行超过返回上限 ${limit} 行。`] : [])
+        ],
         provenance: { file: file.relative, sheet: table.selectedSheet || '', generatedAt: new Date().toISOString() },
         rows,
         allRows: filteredRows

@@ -65,33 +65,28 @@ function listFormatConversionTools() {
 
 function findJsonCandidate(text) {
     const raw = String(text || '');
-    const starts = [];
-    ['{', '['].forEach(char => {
-        const index = raw.indexOf(char);
-        if (index >= 0) starts.push(index);
-    });
-    starts.sort((a, b) => a - b);
-    for (const start of starts) {
-        const open = raw[start];
-        const close = open === '{' ? '}' : ']';
-        let depth = 0;
+    let remaining = raw.length * 4;
+    for (const match of raw.matchAll(/[\[{]/g)) {
+        const start = match.index;
+        const closing = [];
         let inString = false;
         let escaped = false;
         for (let index = start; index < raw.length; index += 1) {
+            if (--remaining < 0) return null;
             const char = raw[index];
             if (inString) {
-                escaped = char === '\\' && !escaped;
-                if (char === '"' && !escaped) inString = false;
-                if (char !== '\\') escaped = false;
+                if (escaped) escaped = false;
+                else if (char === '\\') escaped = true;
+                else if (char === '"') inString = false;
                 continue;
             }
             if (char === '"') {
                 inString = true;
                 continue;
             }
-            if (char === open) depth += 1;
-            if (char === close) depth -= 1;
-            if (depth === 0) {
+            if (char === '{' || char === '[') closing.push(char === '{' ? '}' : ']');
+            else if ((char === '}' || char === ']') && closing.pop() !== char) break;
+            if (closing.length === 0) {
                 const candidate = raw.slice(start, index + 1);
                 try {
                     return { value: JSON.parse(candidate), json: candidate };

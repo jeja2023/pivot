@@ -1,10 +1,9 @@
-const { clampText, executeBuiltInTool } = require('./agent-tools');
-const { executeMcpTool } = require('./mcp-client');
+const { clampText } = require('./agent-tools');
+const { executeCatalogTool } = require('./tool-executor');
 const { estimateTokens } = require('../llm');
 const { getModelContextBudget } = require('./context-budget');
 const { defaultToolOrchestrator } = require('./agent-tool-orchestrator');
 const { buildToolExecutionPlan } = require('./agent-tool-execution-plan');
-const { executeWorkflowApiOperation } = require('./workflow-api-operations');
 const { evaluateToolInvocation, validateToolOutput } = require('./tool-policy-engine');
 const { recordToolInvocationEvent } = require('./tool-invocation-events');
 const { acquire: acquireToolExecutionGuard } = require('./tool-execution-guard');
@@ -206,7 +205,7 @@ async function executeToolByName(name, input, user, toolList = [], context = {})
     let modelOutput = null;
     const output = await defaultToolOrchestrator.execute({
         run: policyRun,
-        tool,
+        tool: policyEvaluation.tool,
         input: policyEvaluation.input,
         user,
         // tools.execute 是路由控制层，业务调用由其内部运行时记账；缺少契约时
@@ -253,51 +252,21 @@ async function executeToolByName(name, input, user, toolList = [], context = {})
                 error.category = 'policy';
                 throw error;
             }
-            let output;
-            if (safeName.startsWith('mcp.')) {
-                output = await executeMcpTool(safeName, effectiveInput, user, {
-                    networkPolicy: executionPlan.network?.policy || context.run?.network_policy || context.run?.networkPolicy || null,
-                    requireNetworkPolicy: context.autonomous === true,
-                    source: context.source || 'agent', signal: context.signal || null, traceContext: context.traceContext || {}, connectionAccountId: policyEvaluation.connection?.id || null,
-                    executionGrant: executionGrant?.token || null,
-                    executionGrantExpected: executionGrant ? {
+            const output = await executeCatalogTool(safeName, effectiveInput, user, policyEvaluation, {
+                ...context,
+                source: context.source || 'agent',
+                networkPolicy: executionPlan.network?.policy || policyRun.network_policy || policyRun.networkPolicy || null,
+                requireNetworkPolicy: context.autonomous === true,
+                ...(executionGrant ? {
+                    executionGrant: executionGrant.token,
+                    executionGrantSummary: executionGrant.summary,
+                    executionGrantExpected: {
                         runId: String(context.run?.id || context.runId || context.taskId || ''),
                         tool: safeName,
                         workspaceScopeId: String(context.executionWorkspaceScopeId || `run:${context.run?.id || context.runId || context.taskId || ''}`)
-                    } : null
-                });
-            } else if (safeName.startsWith('api.operation.')) {
-                const { executeAgentHttp } = require('./agent-http-tool');
-                const operationId = String(tool.apiOperationId || safeName.slice('api.operation.'.length));
-                output = await executeWorkflowApiOperation(operationId, effectiveInput, user, { ...context, ...(executionGrant ? { executionGrant: executionGrant.token, executionGrantSummary: executionGrant.summary } : {}) }, executeAgentHttp);
-            } else if (tool.databaseTool && safeName.startsWith('db.')) {
-                const rawConnectionId = effectiveInput?.connectionId ?? effectiveInput?.connection_id ?? effectiveInput?.databaseConnectionId ?? effectiveInput?.database_connection_id ?? effectiveInput?.mcpServerId ?? effectiveInput?.mcp_server_id;
-                const connections = Array.isArray(tool.databaseConnections) ? tool.databaseConnections : [];
-                const selectedConnectionId = String(rawConnectionId ?? '').trim()
-                    || (connections.length === 1 ? String(connections[0].connectionId ?? connections[0].serverId ?? '') : '');
-                const connection = connections.find(item => (
-                    String(item.connectionId ?? item.serverId ?? '') === selectedConnectionId
-                    || String(item.serverId ?? '') === selectedConnectionId
-                ));
-                if (!connection?.fullName) {
-                    const err = new Error('请为这个数据库工具选择一个可用的数据连接。');
-                    err.status = 400;
-                    throw err;
-                }
-                const toolInput = effectiveInput && typeof effectiveInput === 'object' && !Array.isArray(effectiveInput) ? { ...effectiveInput } : {};
-                delete toolInput.connectionId;
-                delete toolInput.connection_id;
-                delete toolInput.databaseConnectionId;
-                delete toolInput.database_connection_id;
-                delete toolInput.mcpServerId;
-                delete toolInput.mcp_server_id;
-                output = await executeMcpTool(connection.fullName, toolInput, user, { source: context.source || 'agent', signal: context.signal || null, traceContext: context.traceContext || {}, connectionAccountId: policyEvaluation.connection?.id || null });
-            } else {
-                output = await executeBuiltInTool(safeName, effectiveInput, user, {
-                    ...context,
-                    ...(executionGrant ? { executionGrant: executionGrant.token, executionGrantSummary: executionGrant.summary } : {})
-                });
-            }
+                    }
+                } : {})
+            });
             if (['analysis.modelCatalog', 'analysis.modelQuery', 'analysis.modelResult'].includes(safeName)) modelOutput = output;
             require('./tool-result-status').assertToolResultSuccess(output);
             const outputIssues = validateToolOutput(tool, policyEvaluation.toolItem, output);

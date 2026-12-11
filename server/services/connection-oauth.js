@@ -6,11 +6,11 @@
  * account projections, tool schemas, model context, traces, or invocation logs.
  */
 const crypto = require('crypto');
-const { queryOne, execute: mutate } = require('../db/client');
+const { queryOne, execute: mutate, transaction } = require('../db/client');
 const { getBeijingTimestamp } = require('../time');
 const { encryptSecret, decryptSecret, assertSafeMcpOutboundUrl } = require('../security');
 const { safeJsonRequest } = require('./safe-http-client');
-const { canAccessConnectionAccount, publicConnectionAccount } = require('./connection-accounts');
+const { canManageConnectionAccount, connectionEndpointDigest, publicConnectionAccount } = require('./connection-accounts');
 const { isSuperAdmin } = require('../permissions');
 
 const OAUTH_REQUEST_TTL_MS = 10 * 60 * 1000;
@@ -100,6 +100,10 @@ function publicConnectorDefinition(row = {}) {
     };
 }
 
+function oauthConfigDigest(definition) {
+    return hash(JSON.stringify(oauthConfig(definition)));
+}
+
 function selectRedirectUri(config, input = {}) {
     const requested = String(input.redirectUri || input.redirect_uri || '').trim();
     const fallback = String(process.env.PIVOT_PUBLIC_BASE_URL || '').trim().replace(/\/+$/, '');
@@ -134,6 +138,7 @@ function expiryFromSeconds(value) {
 function createConnectionOAuthService(deps = {}) {
     const readOne = deps.queryOne || queryOne;
     const write = deps.execute || mutate;
+    const transact = deps.transaction || transaction;
     const now = deps.getBeijingTimestamp || getBeijingTimestamp;
     const request = deps.safeJsonRequest || safeJsonRequest;
     const assertUrl = deps.assertSafeMcpOutboundUrl || assertSafeMcpOutboundUrl;
@@ -192,15 +197,15 @@ function createConnectionOAuthService(deps = {}) {
         return publicConnectorDefinition(row);
     }
 
-    async function accountWithDefinition(accountId, user, executor = { queryOne: readOne }) {
+    async function accountWithDefinition(accountId, user, executor = { queryOne: readOne }, lock = false) {
         const one = (...args) => executor.queryOne(...args);
         const row = await one(`
             SELECT a.*, d.slug AS connector_slug, d.auth_type AS connector_auth_type, d.config AS connector_config,
                    d.default_scopes AS connector_default_scopes, d.status AS connector_status
             FROM connection_accounts a JOIN connector_definitions d ON d.id = a.connector_id
-            WHERE a.id = ?
+            WHERE a.id = ? ${lock ? 'FOR UPDATE OF a' : ''}
         `, [accountId]);
-        if (!row || !canAccessConnectionAccount(row, user)) return null;
+        if (!canManageConnectionAccount(row, user)) return null;
         return row;
     }
 
@@ -216,6 +221,18 @@ function createConnectionOAuthService(deps = {}) {
         return config;
     }
 
+    async function currentEndpoint(account, user) {
+        if (!account.server_id) return '';
+        const getServer = deps.getAccessibleMcpServer || require('./mcp-client').getAccessibleMcpServer;
+        const server = await getServer(account.server_id, user);
+        if (!server || server.status !== 'active') throw stateConflict();
+        return connectionEndpointDigest(server.base_url);
+    }
+
+    function stateConflict() {
+        return oauthError('连接账户或端点已变化，请重新发起授权。', 'CONNECTION_OAUTH_STATE_CONFLICT', 409);
+    }
+
     async function startAuthorization(accountId, user, input = {}) {
         const account = await accountWithDefinition(accountId, user);
         if (!account) throw oauthError('连接账户不存在或无权访问。', 'CONNECTION_ACCOUNT_NOT_FOUND', 404);
@@ -227,13 +244,20 @@ function createConnectionOAuthService(deps = {}) {
         const requestId = `oauth_${randomUrlToken(24)}`;
         const expiresAt = getBeijingTimestamp(new Date(Date.now() + OAUTH_REQUEST_TTL_MS));
         const scopes = normalizeScopes(input.scopes, config.defaultScopes);
-        await write(`
-            INSERT INTO connection_authorization_requests (
+        const endpoint = await currentEndpoint(account, user);
+        await transact(async db => {
+            const updated = await db.queryOne(`UPDATE connection_accounts
+                SET auth_revision = auth_revision + 1, auth_state = 'authorizing', last_error = '', updated_at = ?
+                WHERE id = ? AND auth_revision = ? RETURNING auth_revision`, [now(), account.id, account.auth_revision]);
+            if (!updated) throw stateConflict();
+            await db.execute(`INSERT INTO connection_authorization_requests (
                 id, connection_account_id, user_id, state_hash, code_verifier_encrypted, redirect_uri,
-                expires_at, status, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)
-        `, [requestId, account.id, user.id, hash(state), encrypt(verifier, `connection_authorization_requests:${requestId}:verifier`), redirectUri, expiresAt, now(), now()]);
-        await write("UPDATE connection_accounts SET auth_state = 'authorizing', last_error = '', updated_at = ? WHERE id = ?", [now(), account.id]);
+                expires_at, status, created_at, updated_at, auth_revision, endpoint_digest, connector_digest
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?)`, [
+                requestId, account.id, user.id, hash(state), encrypt(verifier, `connection_authorization_requests:${requestId}:verifier`),
+                redirectUri, expiresAt, now(), now(), updated.auth_revision, endpoint, hash(JSON.stringify(config))
+            ]);
+        });
         const url = new URL(config.authorizationUrl);
         Object.entries(config.authorizationParams).forEach(([key, value]) => url.searchParams.set(key, value));
         url.searchParams.set('response_type', 'code');
@@ -261,7 +285,7 @@ function createConnectionOAuthService(deps = {}) {
         return data;
     }
 
-    async function storeTokens(account, tokens, { user, requestId = '' } = {}) {
+    async function storeTokens(account, tokens, { user, requestId = '', endpoint, config } = {}) {
         const scopes = normalizeScopes(tokens.scope, parseJson(account.scopes, []));
         const secret = {
             accessToken: String(tokens.access_token || ''), refreshToken: String(tokens.refresh_token || ''),
@@ -269,25 +293,38 @@ function createConnectionOAuthService(deps = {}) {
         };
         const encrypted = encrypt(JSON.stringify(secret), `connection_accounts:${account.id}:oauth_tokens`);
         const expiresAt = expiryFromSeconds(tokens.expires_in);
-        await write(`
-            UPDATE connection_accounts
-            SET encrypted_secret_ref = ?, auth_state = 'active', scopes = ?::jsonb, expires_at = ?,
-                last_refresh_at = ?, last_error = '', revoked_at = NULL, updated_at = ?
-            WHERE id = ?
-        `, [encrypted, JSON.stringify(scopes), expiresAt, now(), now(), account.id]);
-        if (requestId) await write("UPDATE connection_authorization_requests SET status = 'completed', consumed_at = ?, updated_at = ? WHERE id = ?", [now(), now(), requestId]);
-        return await accountWithDefinition(account.id, user);
+        if (await currentEndpoint(account, user) !== endpoint) throw stateConflict();
+        return await transact(async db => {
+            const current = await accountWithDefinition(account.id, user, db, true);
+            if (!current || String(current.auth_revision) !== String(account.auth_revision)
+                || JSON.stringify(assertOauthEnabled(current)) !== JSON.stringify(config)) throw stateConflict();
+            if (requestId && !await db.execute(`UPDATE connection_authorization_requests
+                SET status = 'completed', consumed_at = ?, updated_at = ?
+                WHERE id = ? AND status = 'processing' AND expires_at > NOW()`, [now(), now(), requestId])) throw stateConflict();
+            await db.execute(`UPDATE connection_accounts
+                SET encrypted_secret_ref = ?, auth_state = 'active', scopes = ?::jsonb, expires_at = ?,
+                    last_refresh_at = ?, last_error = '', revoked_at = NULL, updated_at = ?,
+                    endpoint_digest = ?, connector_digest = ?, auth_revision = auth_revision + 1
+                WHERE id = ?`, [encrypted, JSON.stringify(scopes), expiresAt, now(), now(), endpoint, hash(JSON.stringify(config)), account.id]);
+            return await accountWithDefinition(account.id, user, db);
+        });
     }
 
-    async function completeAuthorization({ state, code, error: providerError = '', errorDescription = '', user }) {
+    async function markRefreshFailed(account, error) {
+        await write(`UPDATE connection_accounts SET auth_state = 'refresh_failed', last_error = ?, updated_at = ?
+            WHERE id = ? AND auth_revision = ?`, [String(error.message || '').slice(0, 2000), now(), account.id, account.auth_revision]);
+    }
+
+    async function completeAuthorization({ state, code, error: providerError = '', user }) {
         const stateText = String(state || '').trim();
         if (!stateText) throw oauthError('OAuth 回调缺少 state。', 'CONNECTION_OAUTH_STATE_REQUIRED');
         const requestRow = await readOne(`
             SELECT r.id AS authorization_request_id, r.connection_account_id AS authorization_connection_account_id,
                    r.user_id AS authorization_user_id, r.state_hash, r.code_verifier_encrypted, r.redirect_uri,
                    r.expires_at AS authorization_expires_at, r.status AS authorization_status, r.consumed_at AS authorization_consumed_at,
+                   r.auth_revision AS request_revision, r.endpoint_digest AS request_endpoint, r.connector_digest AS request_connector,
                    a.id AS account_id, a.connector_id, a.server_id, a.tenant_id, a.owner_user_id, a.ownership_scope,
-                   a.display_name, a.auth_state, a.provider_subject, a.encrypted_secret_ref, a.scopes, a.expires_at,
+                   a.display_name, a.auth_state, a.auth_revision, a.provider_subject, a.encrypted_secret_ref, a.scopes, a.expires_at,
                    a.last_refresh_at, a.last_error, a.revoked_at, a.metadata, a.created_at, a.updated_at,
                    d.slug AS connector_slug, d.auth_type AS connector_auth_type, d.config AS connector_config, d.default_scopes AS connector_default_scopes, d.status AS connector_status
             FROM connection_authorization_requests r
@@ -300,23 +337,26 @@ function createConnectionOAuthService(deps = {}) {
             throw oauthError('OAuth 授权请求已失效或已被使用。', 'CONNECTION_OAUTH_STATE_EXPIRED', 409);
         }
         const account = { ...requestRow, id: requestRow.account_id };
+        if (!canManageConnectionAccount(account, user) || requestRow.request_revision == null
+            || String(requestRow.request_revision) !== String(account.auth_revision) || account.auth_state !== 'authorizing') throw stateConflict();
         const config = assertOauthEnabled(account);
-        if (providerError) {
-            await write("UPDATE connection_authorization_requests SET status = 'failed', error_message = ?, updated_at = ? WHERE id = ?", [String(errorDescription || providerError).slice(0, 2000), now(), now(), requestRow.authorization_request_id]);
-            await write("UPDATE connection_accounts SET auth_state = 'refresh_failed', last_error = ?, updated_at = ? WHERE id = ?", [String(errorDescription || providerError).slice(0, 2000), now(), requestRow.authorization_connection_account_id]);
-            throw oauthError(`OAuth 授权被服务商拒绝：${String(errorDescription || providerError).slice(0, 500)}`, 'CONNECTION_OAUTH_PROVIDER_DENIED', 403);
-        }
-        if (!String(code || '').trim()) throw oauthError('OAuth 回调缺少授权码。', 'CONNECTION_OAUTH_CODE_REQUIRED');
-        const claimed = await mutate("UPDATE connection_authorization_requests SET status = 'processing', updated_at = ? WHERE id = ? AND status = 'pending'", [now(), requestRow.authorization_request_id]);
-        if (claimed !== 1) throw oauthError('OAuth 授权请求正在处理或已失效。', 'CONNECTION_OAUTH_STATE_CONFLICT', 409);
+        if (hash(JSON.stringify(config)) !== requestRow.request_connector || await currentEndpoint(account, user) !== requestRow.request_endpoint) throw stateConflict();
+        if (!providerError && !String(code || '').trim()) throw oauthError('OAuth 回调缺少授权码。', 'CONNECTION_OAUTH_CODE_REQUIRED');
+        const requestId = requestRow.authorization_request_id;
+        const claimed = await write(`UPDATE connection_authorization_requests r SET status = 'processing', updated_at = ?
+            FROM connection_accounts a WHERE r.id = ? AND r.status = 'pending' AND r.expires_at > NOW()
+                AND r.connection_account_id = a.id AND r.auth_revision = a.auth_revision`, [now(), requestId]);
+        if (claimed !== 1) throw stateConflict();
         try {
-            const verifier = decrypt(requestRow.code_verifier_encrypted, `connection_authorization_requests:${requestRow.authorization_request_id}:verifier`);
+            if (providerError) throw oauthError('OAuth 授权被服务商拒绝。', 'CONNECTION_OAUTH_PROVIDER_DENIED', 403);
+            const verifier = decrypt(requestRow.code_verifier_encrypted, `connection_authorization_requests:${requestId}:verifier`);
             const tokens = await exchangeCode({ account, config, code: String(code).trim(), verifier, redirectUri: requestRow.redirect_uri, user });
-            return publicConnectionAccount(await storeTokens(account, tokens, { user, requestId: requestRow.authorization_request_id }));
-        } catch (exchangeError) {
-            await write("UPDATE connection_authorization_requests SET status = 'failed', error_message = ?, updated_at = ? WHERE id = ?", [String(exchangeError.message || '').slice(0, 2000), now(), now(), requestRow.authorization_request_id]);
-            await write("UPDATE connection_accounts SET auth_state = 'refresh_failed', last_error = ?, updated_at = ? WHERE id = ?", [String(exchangeError.message || '').slice(0, 2000), now(), requestRow.authorization_connection_account_id]);
-            throw exchangeError;
+            return publicConnectionAccount(await storeTokens(account, tokens, { user, requestId, config, endpoint: requestRow.request_endpoint }), user);
+        } catch (error) {
+            await write("UPDATE connection_authorization_requests SET status = 'failed', error_message = ?, updated_at = ? WHERE id = ? AND status = 'processing'",
+                [String(error.message || '').slice(0, 2000), now(), requestId]);
+            await markRefreshFailed(account, error);
+            throw error;
         }
     }
 
@@ -324,6 +364,9 @@ function createConnectionOAuthService(deps = {}) {
         const account = await accountWithDefinition(accountId, user);
         if (!account) throw oauthError('连接账户不存在或无权访问。', 'CONNECTION_ACCOUNT_NOT_FOUND', 404);
         const config = assertOauthEnabled(account);
+        const endpoint = await currentEndpoint(account, user);
+        if (!['active', 'expiring', 'refresh_failed'].includes(account.auth_state) || account.endpoint_digest !== endpoint
+            || account.connector_digest !== hash(JSON.stringify(config))) throw stateConflict();
         let stored;
         try { stored = parseJson(decrypt(account.encrypted_secret_ref, `connection_accounts:${account.id}:oauth_tokens`), {}); }
         catch (_) { stored = {}; }
@@ -339,22 +382,28 @@ function createConnectionOAuthService(deps = {}) {
             });
             const tokens = response?.data && typeof response.data === 'object' ? { ...response.data, refresh_token: response.data.refresh_token || stored.refreshToken } : {};
             if (!tokens.access_token) throw oauthError('OAuth 刷新未返回访问令牌。', 'CONNECTION_OAUTH_TOKEN_INVALID', 502);
-            return publicConnectionAccount(await storeTokens(account, tokens, { user }));
+            return publicConnectionAccount(await storeTokens(account, tokens, { user, endpoint, config }), user);
         } catch (error) {
-            await write("UPDATE connection_accounts SET auth_state = 'refresh_failed', last_error = ?, updated_at = ? WHERE id = ?", [String(error.message || '').slice(0, 2000), now(), account.id]);
+            await markRefreshFailed(account, error);
             throw error;
         }
     }
 
     async function revokeAccount(accountId, user) {
-        const account = await accountWithDefinition(accountId, user);
-        if (!account) throw oauthError('连接账户不存在或无权访问。', 'CONNECTION_ACCOUNT_NOT_FOUND', 404);
+        const { account, updated } = await transact(async db => {
+            const account = await accountWithDefinition(accountId, user, db, true);
+            if (!account) throw oauthError('连接账户不存在或无权访问。', 'CONNECTION_ACCOUNT_NOT_FOUND', 404);
+            await db.execute(`UPDATE connection_accounts SET encrypted_secret_ref = '', auth_state = 'revoked', scopes = '[]'::jsonb,
+                expires_at = NULL, revoked_at = ?, last_error = '', updated_at = ?, endpoint_digest = '', connector_digest = '',
+                auth_revision = auth_revision + 1 WHERE id = ?`, [now(), now(), account.id]);
+            return { account, updated: await accountWithDefinition(account.id, user, db) };
+        });
         let providerRevoked = false;
         if (account.connector_auth_type === 'oauth2') {
             const config = oauthConfig({ config: account.connector_config, default_scopes: account.connector_default_scopes });
             let stored;
             try { stored = parseJson(decrypt(account.encrypted_secret_ref, `connection_accounts:${account.id}:oauth_tokens`), {}); } catch (_) { stored = {}; }
-            if (config.revocationUrl && stored.accessToken) {
+            if (config.revocationUrl && stored.accessToken && account.connector_digest === hash(JSON.stringify(config))) {
                 try {
                     await assertUrl(config.revocationUrl, user);
                     const response = await request({ method: 'post', url: config.revocationUrl, data: formEncode({ token: stored.refreshToken || stored.accessToken, client_id: config.clientId }), headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, user, assertUrl: (url, actor) => assertUrl(url, actor), timeout: 20_000, maxContentLength: MAX_OAUTH_RESPONSE_BYTES, maxBodyLength: 16 * 1024, validateStatus: status => status >= 200 && status < 500 });
@@ -362,8 +411,7 @@ function createConnectionOAuthService(deps = {}) {
                 } catch (_) {}
             }
         }
-        await write("UPDATE connection_accounts SET encrypted_secret_ref = '', auth_state = 'revoked', scopes = '[]'::jsonb, expires_at = NULL, revoked_at = ?, last_error = '', updated_at = ? WHERE id = ?", [now(), now(), account.id]);
-        return { account: publicConnectionAccount(await accountWithDefinition(account.id, user)), providerRevoked };
+        return { account: publicConnectionAccount(updated, user), providerRevoked };
     }
 
     return { completeAuthorization, publicConnectorDefinition, refreshAccount, revokeAccount, saveConnectorDefinition, startAuthorization };
@@ -372,9 +420,11 @@ function createConnectionOAuthService(deps = {}) {
 const defaultService = createConnectionOAuthService();
 
 module.exports = {
+    createConnectionOAuthService,
     formEncode,
     isAllowedOAuthUrl,
     oauthConfig,
+    oauthConfigDigest,
     pkceChallenge,
     publicConnectorDefinition,
     selectRedirectUri,

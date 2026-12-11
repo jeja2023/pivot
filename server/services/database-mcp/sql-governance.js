@@ -2,8 +2,7 @@ const { normalizePolicyIdentifier, baseIdentifier } = require('./connection-poli
 
 function clampLimit(value, fallback = 100, max = 1000) {
     const limit = parseInt(value || fallback, 10);
-    if (!Number.isFinite(limit)) return fallback;
-    return Math.max(1, Math.min(limit, max));
+    return Math.max(1, Math.min(Number.isFinite(limit) ? limit : fallback, max));
 }
 
 function assertReadonlySql(sql) {
@@ -152,7 +151,8 @@ function buildGroupCountSql(input = {}, dialect = 'postgres', fallbackSchema = '
 
 function applySqlLimit(sql, limit, dialect) {
     const text = String(sql || '').trim();
-    const boundedLimit = clampLimit(limit, 100);
+    // 调用方可多读取一行，用于确认已达到用户配置的返回上限。
+    const boundedLimit = clampLimit(limit, 100, 1001);
     if (/^\s*(show|describe|desc|explain)\b/i.test(text)) return text;
     const mysqlLimit = text.match(/\blimit\s+(\d+)\s*,\s*(\d+)\s*$/i);
     if (mysqlLimit && dialect !== 'sqlserver') {

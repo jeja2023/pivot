@@ -4,6 +4,7 @@ const { query, queryOne, execute, transaction } = require('../db/client');
 const { getBeijingTimestamp } = require('../time');
 const { isSuperAdmin } = require('../permissions');
 const { decryptSecret } = require('../security');
+const { createHash } = require('node:crypto');
 
 const AUTH_STATES = new Set(['unconnected', 'authorizing', 'active', 'expiring', 'refresh_failed', 'disabled', 'revoked']);
 const OWNERSHIP_SCOPES = new Set(['personal', 'unit', 'service']);
@@ -21,9 +22,11 @@ function databaseApi(executor) {
     };
 }
 
-function publicConnectionAccount(row = {}) {
+function publicConnectionAccount(row = {}, user) {
+    const { auth_revision: _revision, endpoint_digest: _endpoint, connector_digest: _fingerprint, connector_config: _config, ...account } = row;
     return {
-        ...row,
+        ...account,
+        canManage: canManageConnectionAccount(row, user),
         scopes: Array.isArray(row.scopes) ? row.scopes : parseJson(row.scopes, []),
         metadata: row.metadata && typeof row.metadata === 'object' ? row.metadata : parseJson(row.metadata, {}),
         encrypted_secret_ref: row.encrypted_secret_ref ? 'configured' : '',
@@ -56,6 +59,21 @@ function canAccessConnectionAccount(row, user) {
     if (isSuperAdmin(user)) return true;
     if (row.ownership_scope === 'service') return row.owner_user_id === null || Number(row.owner_user_id) === Number(user.id);
     return Number(row.owner_user_id) === Number(user.id);
+}
+
+function canManageConnectionAccount(row, user) {
+    return Boolean(row && user && (isSuperAdmin(user)
+        || (row.owner_user_id != null && Number(row.owner_user_id) === Number(user.id))));
+}
+
+function connectionEndpointDigest(endpoint) {
+    return createHash('sha256').update(String(endpoint || '').trim().replace(/\/+$/, '')).digest('hex');
+}
+
+function assertConnectionTarget(account, serverId) {
+    if (serverId == null || account.server_id == null || String(account.server_id) !== String(serverId)) {
+        throw Object.assign(new Error('连接账户未绑定到当前工具服务。'), { status: 403, code: 'CONNECTION_ACCOUNT_TARGET_MISMATCH' });
+    }
 }
 
 function createConnectionAccountStore(deps = {}) {
@@ -98,6 +116,11 @@ function createConnectionAccountStore(deps = {}) {
         if (!displayName) {
             const error = new Error('请填写连接账户名称。'); error.status = 400; throw error;
         }
+        const serverId = input.serverId ?? input.server_id ?? null;
+        if (serverId != null && (!Number.isSafeInteger(Number(serverId)) || Number(serverId) <= 0
+            || !await require('./mcp-client').getAccessibleMcpServer(serverId, user))) {
+            throw Object.assign(new Error('关联的工具服务不可用。'), { status: 404, code: 'CONNECTION_ACCOUNT_TARGET_MISMATCH' });
+        }
         const nowValue = now();
         const row = await readOne(`
             INSERT INTO connection_accounts (
@@ -105,11 +128,11 @@ function createConnectionAccountStore(deps = {}) {
                 scopes, metadata, created_at, updated_at
             ) VALUES (?, ?, ?, ?, ?, ?, 'unconnected', ?::jsonb, ?::jsonb, ?, ?) RETURNING *
         `, [
-            definition.id, Number(input.serverId ?? input.server_id) || null, input.tenantId ?? input.tenant_id ?? null,
+            definition.id, serverId, scope !== 'personal' ? (input.tenantId ?? input.tenant_id ?? null) : null,
             scope === 'service' ? null : user.id, scope, displayName,
             JSON.stringify(Array.isArray(input.scopes) ? input.scopes.slice(0, 100) : []), JSON.stringify(input.metadata && typeof input.metadata === 'object' ? input.metadata : {}), nowValue, nowValue
         ]);
-        return publicConnectionAccount(row);
+        return publicConnectionAccount(row, user);
     }
 
     async function ensureLegacyMcpAccount(server, user = null) {
@@ -144,28 +167,28 @@ function createConnectionAccountStore(deps = {}) {
     async function listForUser(user, options = {}) {
         const includeInactive = options.includeInactive === true;
         const rows = await read(`
-            SELECT a.*, d.slug AS connector_slug, d.display_name AS connector_name, d.auth_type, d.category
+            SELECT a.*, d.slug AS connector_slug, d.display_name AS connector_name, d.auth_type, d.category, d.status AS connector_status
             FROM connection_accounts a
             JOIN connector_definitions d ON d.id = a.connector_id
             WHERE (? = 1 OR a.owner_user_id = ? OR (a.ownership_scope = 'service' AND a.owner_user_id IS NULL))
               AND (? = 1 OR a.auth_state NOT IN ('revoked', 'disabled'))
             ORDER BY a.updated_at DESC, a.id DESC
         `, [isSuperAdmin(user) ? 1 : 0, user?.id || 0, includeInactive ? 1 : 0]);
-        return rows.map(publicConnectionAccount);
+        return rows.map(row => publicConnectionAccount(row, user));
     }
 
     async function getForUser(id, user) {
         const row = await readOne(`
-            SELECT a.*, d.slug AS connector_slug, d.display_name AS connector_name, d.auth_type, d.category
+            SELECT a.*, d.slug AS connector_slug, d.display_name AS connector_name, d.auth_type, d.category, d.status AS connector_status
             FROM connection_accounts a JOIN connector_definitions d ON d.id = a.connector_id
             WHERE a.id = ?
         `, [id]);
-        return canAccessConnectionAccount(row, user) ? publicConnectionAccount(row) : null;
+        return canAccessConnectionAccount(row, user) ? publicConnectionAccount(row, user) : null;
     }
 
     async function transition(id, user, patch = {}) {
         const current = await readOne('SELECT * FROM connection_accounts WHERE id = ?', [id]);
-        if (!canAccessConnectionAccount(current, user)) {
+        if (!canManageConnectionAccount(current, user)) {
             const error = new Error('连接账户不存在或无权访问。');
             error.status = 404;
             throw error;
@@ -177,13 +200,14 @@ function createConnectionAccountStore(deps = {}) {
         const expiresAt = patch.expiresAt ?? patch.expires_at ?? current.expires_at ?? null;
         const lastError = String(patch.lastError ?? patch.last_error ?? (state === 'active' ? '' : current.last_error || '')).slice(0, 2000);
         const revokedAt = state === 'revoked' ? now() : (current.revoked_at || null);
-        await write(`
+        const changed = await write(`
             UPDATE connection_accounts
             SET display_name = ?, auth_state = ?, scopes = ?::jsonb, expires_at = ?,
                 last_refresh_at = CASE WHEN ? = 'active' THEN ? ELSE last_refresh_at END,
-                last_error = ?, revoked_at = ?, updated_at = ?
-            WHERE id = ?
-        `, [displayName, state, JSON.stringify(scopes), expiresAt, state, now(), lastError, revokedAt, now(), id]);
+                last_error = ?, revoked_at = ?, updated_at = ?, auth_revision = auth_revision + 1
+            WHERE id = ? AND (auth_revision = ? OR ? IN ('disabled', 'revoked'))
+        `, [displayName, state, JSON.stringify(scopes), expiresAt, state, now(), lastError, revokedAt, now(), id, current.auth_revision, state]);
+        if (!changed) throw Object.assign(new Error('连接账户状态已变化，请刷新后重试。'), { status: 409, code: 'CONNECTION_ACCOUNT_STATE_CONFLICT' });
         return await getForUser(id, user);
     }
 
@@ -195,19 +219,24 @@ function createConnectionAccountStore(deps = {}) {
             error.status = 403;
             throw error;
         }
-        if (account.auth_state !== 'active') {
+        assertAccountReady(account, requiredScopes);
+        return account;
+    }
+
+    function assertAccountReady(account, requiredScopes = []) {
+        if (account.auth_state !== 'active' || account.connector_status === 'disabled') {
             const error = new Error(account.auth_state === 'revoked' ? '连接授权已撤销，请重新授权。' : '连接账户当前不可用，请完成授权或修复连接。');
             error.code = account.auth_state === 'revoked' ? 'CONNECTION_ACCOUNT_REVOKED' : 'CONNECTION_ACCOUNT_REAUTH_REQUIRED';
             error.status = 403;
             throw error;
         }
-        if (account.isExpired) {
+        if (account.expires_at && Date.parse(account.expires_at) <= Date.now()) {
             const error = new Error('连接授权已过期，请重新授权。');
             error.code = 'CONNECTION_ACCOUNT_EXPIRED';
             error.status = 403;
             throw error;
         }
-        const scopes = new Set(account.scopes || []);
+        const scopes = new Set(parseJson(account.scopes, []));
         const missing = (requiredScopes || []).filter(scope => !scopes.has(scope));
         if (missing.length) {
             const error = new Error('连接账户缺少调用该工具所需的授权范围。');
@@ -216,7 +245,6 @@ function createConnectionAccountStore(deps = {}) {
             error.missingScopes = missing;
             throw error;
         }
-        return account;
     }
 
     async function bindToolConnection(user, input = {}) {
@@ -226,23 +254,27 @@ function createConnectionAccountStore(deps = {}) {
             const error = new Error('请指定有效的工具目录项和连接账户。'); error.status = 400; throw error;
         }
         const account = await getForUser(connectionAccountId, user);
-        if (!account) {
+        if (!account?.canManage) {
             const error = new Error('连接账户不存在或无权访问。'); error.status = 404; throw error;
         }
         const tool = await readOne('SELECT id, server_id FROM tool_catalog_items WHERE id = ?', [toolItemId]);
         if (!tool) {
             const error = new Error('工具目录项不存在。'); error.status = 404; throw error;
         }
-        if (account.server_id && Number(account.server_id) !== Number(tool.server_id)) {
-            const error = new Error('连接账户只能绑定到同一工具服务中的工具。'); error.status = 409; throw error;
-        }
+        assertConnectionTarget(account, tool.server_id);
+        const server = await require('./mcp-client').getAccessibleMcpServer(tool.server_id, user);
+        if (!server) throw Object.assign(new Error('工具服务不可用。'), { status: 404 });
         const isDefault = input.isDefault === true || input.is_default === true;
+        if (isDefault && !isSuperAdmin(user) && String(server.user_id) !== String(user.id)) {
+            throw Object.assign(new Error('只有工具服务所有者或系统管理员可以设置默认连接。'), { status: 403, code: 'CONNECTION_DEFAULT_FORBIDDEN' });
+        }
         const allowedScopes = Array.isArray(input.allowedScopes || input.allowed_scopes)
             ? (input.allowedScopes || input.allowed_scopes).map(item => String(item || '').trim()).filter(Boolean).slice(0, 100)
             : [];
         const fieldPolicy = input.fieldPolicy && typeof input.fieldPolicy === 'object' && !Array.isArray(input.fieldPolicy) ? input.fieldPolicy : {};
         await transact(async trx => {
             const db = databaseApi(trx);
+            await db.one('SELECT id FROM tool_catalog_items WHERE id = ? FOR UPDATE', [toolItemId]);
             if (isDefault) await db.mutate("UPDATE tool_connection_bindings SET is_default = FALSE, updated_at = ? WHERE tool_item_id = ? AND status = 'active'", [now(), toolItemId]);
             await db.mutate(`
                 INSERT INTO tool_connection_bindings (tool_item_id, connection_account_id, allowed_scopes, field_policy, is_default, status, created_at, updated_at)
@@ -261,30 +293,38 @@ function createConnectionAccountStore(deps = {}) {
             FROM tool_connection_bindings b
             JOIN connection_accounts a ON a.id = b.connection_account_id
             WHERE b.tool_item_id = ? AND b.status = 'active'
-            ORDER BY b.is_default DESC, b.updated_at DESC, b.id DESC
-        `, [toolItemId]);
+            ORDER BY (a.owner_user_id IS NOT DISTINCT FROM ?) DESC, b.is_default DESC, b.updated_at DESC, b.id DESC
+        `, [toolItemId, user.id]);
         for (const row of rows) {
             const account = await getForUser(row.connection_account_id, user);
-            if (account) return { account, binding: { ...row, allowed_scopes: parseJson(row.allowed_scopes, []) } };
+            if (account?.auth_state === 'active' && !account.isExpired && account.connector_status !== 'disabled') {
+                return { account, binding: { ...row, allowed_scopes: parseJson(row.allowed_scopes, []) } };
+            }
         }
         return null;
     }
 
-    async function getConnectionAuthorization(id, user) {
-        const account = await assertUsable(id, user);
-        const row = await readOne('SELECT encrypted_secret_ref, connector_id FROM connection_accounts WHERE id = ?', [id]);
-        if (!row?.encrypted_secret_ref) return null;
+    async function getConnectionAuthorization(id, user, server) {
+        const row = await readOne(`SELECT a.*, d.auth_type, d.status AS connector_status,
+            d.config AS config, d.default_scopes FROM connection_accounts a
+            JOIN connector_definitions d ON d.id = a.connector_id WHERE a.id = ?`, [id]);
+        if (!canAccessConnectionAccount(row, user)) throw Object.assign(new Error('未找到可用的连接账户。'), { status: 403, code: 'CONNECTION_ACCOUNT_UNAVAILABLE' });
+        assertAccountReady(row);
+        assertConnectionTarget(row, server?.id);
+        // 旧 API 密钥继续由已登记工具服务自身管理。
+        if (row.auth_type !== 'oauth2') return null;
+        if (row.endpoint_digest !== connectionEndpointDigest(server.base_url)
+            || row.connector_digest !== require('./connection-oauth').oauthConfigDigest(row)) {
+            throw Object.assign(new Error('工具服务地址已变化，请重新授权连接账户。'), { status: 409, code: 'CONNECTION_ACCOUNT_REAUTH_REQUIRED' });
+        }
         let decoded = '';
         try { decoded = decryptSecret(row.encrypted_secret_ref, `connection_accounts:${id}:oauth_tokens`); }
         catch (_) { decoded = ''; }
         if (decoded) {
             const tokens = parseJson(decoded, {});
-            if (tokens.accessToken) return { type: 'bearer', token: String(tokens.accessToken), accountId: account.id };
+            if (tokens.accessToken) return { type: 'bearer', token: String(tokens.accessToken), accountId: row.id };
         }
-        // Legacy API-key accounts deliberately never expose their secret through
-        // this method: mcp-client reads mcp_servers.api_key in its own execution
-        // boundary. Only OAuth access tokens require an override header.
-        return null;
+        throw Object.assign(new Error('连接账户没有有效的访问令牌，请重新授权。'), { status: 409, code: 'CONNECTION_ACCOUNT_REAUTH_REQUIRED' });
     }
 
     return { assertUsable, bindToolConnection, createAccount, ensureLegacyMcpAccount, getConnectionAuthorization, getForUser, listForUser, resolveBoundConnection, transition };
@@ -293,7 +333,9 @@ function createConnectionAccountStore(deps = {}) {
 const defaultStore = createConnectionAccountStore();
 
 module.exports = {
-    canAccessConnectionAccount,
+    canManageConnectionAccount,
+    connectionEndpointDigest,
+    assertConnectionTarget,
     publicConnectionAccount,
     ...defaultStore
 };

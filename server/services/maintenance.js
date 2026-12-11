@@ -638,6 +638,7 @@ function startMaintenanceTasks() {
     tasks.every(5 * 60 * 1000, () => require('./data-analysis/bi/integrity').reconcileAnalysisObjects(),
         err => logger.warn({ err: err.message }, '数据建模完整性巡检失败'), { immediate: true });
     tasks.every(1000, () => require('./data-analysis/bi/runner').dispatchModelJobs(), undefined, { immediate: true });
+    tasks.every(1000, () => require('./tool-library-jobs').processLibraryToolJob(), undefined, { immediate: true });
     tasks.every(1000, () => require('./data-analysis/bi/security-journal').flush(), err => logger.warn({ err: err.message }, '独立安全记录持久确认失败'), { immediate: true });
     tasks.every(15000, () => require('./data-analysis/bi/operations').tick(), err => logger.warn({ err: err.message }, '数据建模合成监控与告警检查失败'), { immediate: true });
     tasks.every(DAY_MS, runDaily, undefined, { immediate: true });

@@ -25,6 +25,9 @@ const {
     quoteIdentifier,
     assertTableAllowed,
     assertFieldAllowed,
+    hasTableAllowlist,
+    hasFieldAllowlist,
+    allowedFieldsForTable,
     filterTableRows,
     summarizeTableRows,
     filterDescribeRows,
@@ -395,7 +398,8 @@ async function executeSqlTool(connection, name, input = {}) {
 
     const schema = String(input.schema || cfg.schema || '').trim();
     const table = String(input.table || '').trim();
-    const limit = clampLimit(input.limit, cfg.max_rows || 100);
+    const maxRows = clampLimit(cfg.max_rows);
+    const limit = clampLimit(input.limit, maxRows, maxRows);
     const decorate = (result, details = {}) => ({
         ...result,
         ...buildDatabaseCost(cfg, { limit, ...details })
@@ -409,9 +413,41 @@ async function executeSqlTool(connection, name, input = {}) {
         : run;
 }
 
+const GOVERNED_MONGO_STAGES = new Set([
+    '$addFields', '$bucket', '$bucketAuto', '$count', '$group', '$limit', '$match', '$project',
+    '$replaceRoot', '$replaceWith', '$set', '$skip', '$sort', '$sortByCount', '$unset', '$unwind'
+]);
+
+function mongoFieldProjection(cfg, collection) {
+    if (!hasFieldAllowlist(cfg)) return null;
+    const allowed = new Set(allowedFieldsForTable(cfg, collection).filter(field => /^[^.$\0]+(?:\.[^.$\0]+)*$/u.test(field)));
+    const fields = [...allowed].filter(field => {
+        const parts = field.split('.');
+        while (parts.length > 1) {
+            parts.pop();
+            if (allowed.has(parts.join('.'))) return false;
+        }
+        return true;
+    });
+    if (!fields.length) throw createDatabaseMcpError('集合没有配置可读取字段。', 'DB_FIELD_SCOPE_DENIED', 403);
+    return Object.fromEntries([['_id', 0], ...fields.map(field => [field, 1])]);
+}
+
+function mongoReadPipeline(cfg, collection, stages) {
+    const projection = mongoFieldProjection(cfg, collection);
+    const governed = projection || hasTableAllowlist(cfg);
+    for (const stage of stages) {
+        const keys = Object.keys(stage || {});
+        if (keys.length !== 1 || ['$out', '$merge'].includes(keys[0]) || (governed && !GOVERNED_MONGO_STAGES.has(keys[0]))) {
+            throw createDatabaseMcpError('聚合阶段超出当前数据库连接的只读范围。', 'DB_AGGREGATION_SCOPE_DENIED', 403);
+        }
+    }
+    return projection ? [{ $project: projection }, ...stages] : stages;
+}
+
 async function executeMongoTool(connection, name, input = {}) {
     const { MongoClient } = optionalRequire('mongodb', '当前运行包未包含 MongoDB 驱动。请由管理员以 PIVOT_DB_CONNECTORS=mongodb 重新构建服务镜像。');
-    const cfg = connection;
+    const cfg = buildRelationalConnectionConfig(connection);
     // 连接前再次解析校验，拦截内网/loopback/云元数据 SSRF 与 DNS rebinding。
     const safeHost = await resolveSafeDatabaseHost(connection.host, await getConnectionOwnerAsync(connection), getDatabaseProbeOutboundOptions(connection));
     const auth = connection.username
@@ -440,8 +476,9 @@ async function executeMongoTool(connection, name, input = {}) {
         }
         if (name === 'db.sample_collection') {
             assertTableAllowed(cfg, input.collection);
-            const limit = clampLimit(input.limit, 20, 100);
-            const rows = await database.collection(String(input.collection || '')).find({}).limit(limit).toArray();
+            const limit = clampLimit(input.limit, 20, clampLimit(cfg.max_rows, 100, 100));
+            const projection = mongoFieldProjection(cfg, input.collection);
+            const rows = await database.collection(String(input.collection || '')).find({}, projection ? { projection } : {}).limit(limit).toArray();
             return {
                 rows: maskSensitiveRows(rows, cfg),
                 limit,
@@ -454,14 +491,10 @@ async function executeMongoTool(connection, name, input = {}) {
         }
         if (name === 'db.aggregate') {
             assertTableAllowed(cfg, input.collection);
-            const limit = clampLimit(input.limit, 100);
+            const limit = clampLimit(input.limit, 100, clampLimit(cfg.max_rows));
             const pipeline = Array.isArray(input.pipeline) ? input.pipeline : [];
-            const blockedStage = pipeline.some(stage => {
-                const keys = stage && typeof stage === 'object' ? Object.keys(stage) : [];
-                return keys.some(key => ['$out', '$merge'].includes(key));
-            });
-            if (blockedStage) throw new Error('MongoDB 聚合操作禁止使用 $out 或 $merge 等写入阶段。');
-            const rows = await database.collection(String(input.collection || '')).aggregate([...pipeline, { $limit: limit }]).toArray();
+            const authorizedPipeline = mongoReadPipeline(cfg, input.collection, pipeline);
+            const rows = await database.collection(String(input.collection || '')).aggregate([...authorizedPipeline, { $limit: limit }]).toArray();
             return {
                 rows: maskSensitiveRows(rows, cfg),
                 limit,
@@ -642,6 +675,7 @@ function assertDatabaseConnectionSharingPolicy(connection, { shared = false } = 
 }
 
 module.exports = {
+    mongoReadPipeline,
     DEFAULT_PORTS,
     executeDatabaseMcpTool,
     executeDatabaseConnectionTool,

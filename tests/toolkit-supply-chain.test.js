@@ -35,8 +35,10 @@ test('工具包签名覆盖标准化 Manifest，目录工具不一致时验证�
     const payload = { ...manifest };
     delete payload.keyId;
     manifest.signature = crypto.sign('RSA-SHA256', Buffer.from(JSON.stringify(stable(payload))), privateKey).toString('base64');
-    const signature = verifyToolkitSignature(manifest, { key_id: 'acme-key', status: 'active', public_key_pem: publicKey.export({ type: 'spki', format: 'pem' }) });
+    const key = { key_id: 'acme-key', publisher: 'Acme', status: 'active', public_key_pem: publicKey.export({ type: 'spki', format: 'pem' }) };
+    const signature = verifyToolkitSignature(manifest, key);
     assert.equal(signature.verified, true);
+    assert.equal(verifyToolkitSignature(manifest, { ...key, publisher: 'Other' }).verified, false);
     const tools = validateToolkitTools({ tools: ['orders.search'] }, [{
         name: 'orders.search', title: '订单查询', description: '查询订单', inputSchema: { type: 'object' }, outputSchema: { type: 'object' }
     }], 7);

@@ -191,6 +191,9 @@ async function executeChatMcpTool(tool, input, user, options = {}) {
             executionPlan: evaluation.executionPlan,
             traceContext: options.traceContext || {},
             connectionAccountId: evaluation.connection?.id || null,
+            expectedReleaseId: evaluation.release?.id || null,
+            expectedDefinitionDigest: evaluation.toolItem?.definitionDigest || '',
+            toolTimeoutMs: Number(evaluation.tool.timeout?.default_seconds || 0) * 1000,
             source: options.source || 'chat'
         }));
     } catch (error) {

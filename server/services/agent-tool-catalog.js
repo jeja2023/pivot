@@ -8,7 +8,7 @@ const {
     normalizeToolAllowlist,
     normalizeToolPolicy
 } = require('./agent-validators');
-const { normalizeToolContract } = require('./agent-contracts');
+const { normalizeToolContract, normalizeRisk } = require('./agent-contracts');
 const { listWorkflowApiOperations } = require('./workflow-api-operations');
 
 const KNOWN_MCP_TOOL_TITLES = {
@@ -117,8 +117,9 @@ async function formatToolList(user, options = {}) {
                 description: `[${tool.serverName}] ${tool.displayDescription || tool.description || tool.name}`,
                 input_schema: tool.input_schema,
                 ...(tool.output_schema ? { output_schema: tool.output_schema } : {}),
+                ...(Array.isArray(tool.capabilities) ? { capabilities: tool.capabilities } : {}),
                 source: 'mcp',
-                risk: tool.risk || (tool.localBrowserConnector === true ? 'high' : (tool.governance?.riskLevel || 'high')),
+                risk: Math.max(normalizeRisk(tool.risk, 1), normalizeRisk(tool.governance?.riskLevel, tool.localBrowserConnector === true ? 4 : 1)),
                 approvalRequired: Boolean(tool.requiresApproval || tool.localBrowserConnector === true || tool.localWorkspaceConnector === true || tool.localDesktopControl === true || tool.governance?.approvalRequired || tool.governance?.riskLevel === 'high' || !tool.governance),
                 governance: tool.governance || {},
                 serverName: tool.serverName,
@@ -134,7 +135,11 @@ async function formatToolList(user, options = {}) {
                 localDesktopControl: tool.localDesktopControl === true,
                 ...(tool.side_effect !== undefined ? { side_effect: Boolean(tool.side_effect) } : {}),
                 ...(tool.idempotent !== undefined ? { idempotent: Boolean(tool.idempotent) } : {}),
+                ...(tool.cacheable !== undefined ? { cacheable: tool.cacheable } : {}),
+                ...(tool.cancellable !== undefined ? { cancellable: tool.cancellable } : {}),
+                ...(tool.timeout ? { timeout: tool.timeout } : {}),
                 ...(tool.concurrency ? { concurrency: tool.concurrency } : {}),
+                ...(tool.network !== undefined ? { network: tool.network } : {}),
                 ...(tool.localBrowserConnector === true ? { network: false } : {})
             };
         })

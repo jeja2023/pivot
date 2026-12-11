@@ -1,15 +1,17 @@
 'use strict';
 
 const crypto = require('crypto');
-const { query: selectMany, queryOne: selectOne, execute: mutate } = require('../db/client');
+const { query: selectMany, queryOne: selectOne, transaction } = require('../db/client');
 const { getBeijingTimestamp } = require('../time');
 const { isSuperAdmin } = require('../permissions');
 const { assertRegisteredCapabilities } = require('./agent-capability-registry');
-const { normalizeCatalogTools } = require('./tool-catalog-releases');
+const { normalizeCatalogTools, activeRelease, releaseItems } = require('./tool-catalog-releases');
+const { getAccessibleMcpServer } = require('./mcp-client');
 const { validateJsonSchemaDefinition } = require('./agent-dag-contracts');
 
 const TOOLKIT_SLUG_RE = /^[a-z0-9][a-z0-9.-]{1,126}$/;
 const SEMVER_RE = /^(?:0|[1-9]\d*)(?:\.(?:0|[1-9]\d*)){2}(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
+const MIN_RELEASE_TOP3_RATE = 80;
 const PROTOCOL_TYPES = new Set(['mcp', 'builtin', 'api_operation']);
 
 function stable(value) {
@@ -83,13 +85,23 @@ function verifyToolkitSignature(manifest, key = null) {
     const signature = String(manifest?.signature || '').trim();
     if (!signature) return { verified: false, reason: 'unsigned' };
     if (!key || key.status !== 'active' || key.revoked_at || (key.expires_at && Date.parse(key.expires_at) <= Date.now())) return { verified: false, reason: 'key_unavailable' };
+    if (key.publisher !== manifest.publisher) return { verified: false, reason: 'publisher_mismatch' };
     try {
+        const publicKey = rsaPublicKey(key.public_key_pem);
         const payload = { ...manifest, signature: undefined, keyId: undefined };
         delete payload.signature;
         delete payload.keyId;
-        const verified = crypto.verify('RSA-SHA256', Buffer.from(canonical(payload)), key.public_key_pem, Buffer.from(signature, 'base64'));
+        const verified = crypto.verify('RSA-SHA256', Buffer.from(canonical(payload)), publicKey, Buffer.from(signature, 'base64'));
         return { verified, reason: verified ? 'verified' : 'signature_invalid', keyId: key.key_id };
     } catch (_) { return { verified: false, reason: 'signature_invalid' }; }
+}
+
+function rsaPublicKey(pem) {
+    const key = crypto.createPublicKey(pem);
+    if (key.asymmetricKeyType !== 'rsa' || key.asymmetricKeyDetails.modulusLength < 2048) {
+        throw toolkitError('工具包签名需要至少 2048 位的 RSA 公钥。', 'TOOLKIT_SIGNING_KEY_INVALID');
+    }
+    return key;
 }
 
 function validateToolkitTools(manifest, tools = [], serverId = 1) {
@@ -112,6 +124,7 @@ async function registerToolkitSigningKey(user, input = {}) {
     const publisher = String(input.publisher || '').trim().slice(0, 255);
     const publicKey = String(input.publicKeyPem || input.public_key_pem || '').trim();
     if (!keyId || !publisher || !publicKey.includes('BEGIN PUBLIC KEY')) throw toolkitError('请提供 keyId、publisher 和 PEM 公钥。');
+    try { rsaPublicKey(publicKey); } catch (_) { throw toolkitError('请输入有效的 2048 位或更长的 RSA 公钥。', 'TOOLKIT_SIGNING_KEY_INVALID'); }
     const now = getBeijingTimestamp();
     return await selectOne(`
         INSERT INTO toolkit_signing_keys (key_id, publisher, algorithm, public_key_pem, status, expires_at, created_by, created_at, updated_at)
@@ -138,56 +151,84 @@ async function createToolkitRelease(user, input = {}) {
     `, [manifest.slug, manifest.version, manifest.displayName, manifest.publisher, manifest.protocol.type, JSON.stringify(manifest.protocol.versions), JSON.stringify(manifest), digest({ ...manifest, signature: undefined }), manifest.signature, manifest.keyId || null, signature.verified, JSON.stringify(validation), Number(input.serverId || input.server_id) || null, status, user.id, now, now]);
 }
 
-async function validateToolkitRelease(id, user, options = {}) {
-    const release = await selectOne('SELECT * FROM toolkit_releases WHERE id = ? AND (created_by = ? OR ? = 1)', [id, user.id, isSuperAdmin(user) ? 1 : 0]);
-    if (!release) return null;
-    const manifest = parseJson(release.manifest, {});
-    const checked = validateToolkitManifest(manifest);
-    const key = manifest.keyId ? await selectOne('SELECT * FROM toolkit_signing_keys WHERE key_id = ?', [manifest.keyId]) : null;
+async function inspectReleaseEvidence(db, release, runId, evaluatorId) {
+    const checked = validateToolkitManifest(parseJson(release.manifest, {}));
+    const manifest = checked.manifest;
+    const key = manifest.keyId ? await db.queryOne('SELECT * FROM toolkit_signing_keys WHERE key_id = ? FOR SHARE', [manifest.keyId]) : null;
     const signature = verifyToolkitSignature(manifest, key);
-    let toolResult = { passed: false, errors: ['工具包尚未绑定工具服务。'], toolCount: 0 };
-    if (release.server_id) {
-        const { activeRelease, releaseItems } = require('./tool-catalog-releases');
-        const active = await activeRelease(release.server_id);
-        const items = active?.id ? await releaseItems(active.id) : [];
-        toolResult = validateToolkitTools(checked.manifest, items.map(item => ({ name: item.toolName, title: item.title, description: item.description, inputSchema: item.inputSchema, outputSchema: item.outputSchema, capabilities: item.capabilities, side_effect: item.side_effect, idempotent: item.idempotent })), release.server_id);
-    }
-    let evaluation = { passed: false, errors: ['请先运行并关联工具选择评测。'] };
-    const evaluationRunId = String(options.evaluationRunId || options.evaluation_run_id || '').trim();
-    if (evaluationRunId) {
-        const run = await selectOne(`
-            SELECT r.*, s.owner_user_id FROM tool_eval_runs r
-            JOIN tool_eval_suites s ON s.id = r.suite_id
-            WHERE r.id = ? AND r.status = 'completed' AND (s.owner_user_id = ? OR s.owner_user_id IS NULL)
-        `, [evaluationRunId, user.id]);
-        const summary = parseJson(run?.summary, {});
-        const top3Rate = Number(summary.top3Rate || 0);
-        const caseCount = Number(summary.caseCount || 0);
-        evaluation = {
-            runId: run?.id || '', caseCount, top1Rate: Number(summary.top1Rate || 0), top3Rate,
-            passed: Boolean(run && caseCount >= 1 && top3Rate >= Number(options.minTop3Rate || 80)),
-            errors: run ? (caseCount < 1 ? ['评测运行未包含用例。'] : top3Rate < Number(options.minTop3Rate || 80) ? ['工具选择 Top-3 召回率未达到发布阈值。'] : []) : ['指定的工具评测运行不存在、未完成或无权访问。']
-        };
-    }
-    const validation = { manifest: { passed: checked.valid, errors: checked.errors }, signature, tools: { passed: toolResult.passed, errors: toolResult.errors, toolCount: toolResult.toolCount }, evaluation };
-    const passed = checked.valid && signature.verified && toolResult.passed && evaluation.passed;
-    const status = passed ? 'pending_review' : 'blocked';
-    await mutate('UPDATE toolkit_releases SET signature_verified = ?, validation = ?::jsonb, status = ?, updated_at = ? WHERE id = ?', [signature.verified, JSON.stringify(validation), status, getBeijingTimestamp(), id]);
-    return await selectOne('SELECT * FROM toolkit_releases WHERE id = ?', [id]);
+    const server = release.server_id && await db.queryOne('SELECT id, status FROM mcp_servers WHERE id = ? FOR UPDATE', [release.server_id]);
+    const catalog = server?.status === 'active' ? await activeRelease(server.id, db) : null;
+    const items = catalog ? await releaseItems(catalog.id, db) : [];
+    const missing = manifest.tools.filter(name => !items.some(item => item.tool_name === name));
+    const tools = {
+        passed: Boolean(catalog && !missing.length && items.length),
+        errors: !catalog ? ['工具包缺少可用的已激活目录。'] : missing.length ? ['目录缺少 Manifest 声明的工具。'] : [],
+        toolCount: items.length,
+        releaseId: catalog?.id || null,
+        catalogDigest: catalog?.source_digest || ''
+    };
+    const run = runId ? await db.queryOne(`SELECT * FROM tool_eval_runs WHERE id = ? AND status = 'completed'
+        AND release_id = ? AND created_by = ?`, [runId, tools.releaseId, evaluatorId]) : null;
+    const summary = parseJson(run?.summary, {});
+    const caseCount = Number(summary.caseCount || 0);
+    const top3Rate = Number(summary.top3Rate || 0);
+    const coveredTools = new Set(Array.isArray(summary.coveredTools) ? summary.coveredTools : []);
+    const passed = Boolean(run && summary.catalogDigest === tools.catalogDigest && caseCount >= 1
+        && top3Rate >= MIN_RELEASE_TOP3_RATE && manifest.tools.every(name => coveredTools.has(`mcp.${server.id}.${name}`)));
+    return {
+        manifest: { passed: checked.valid, errors: checked.errors },
+        signature,
+        tools,
+        evaluation: {
+            runId: run?.id || '', actorId: run?.created_by || null, caseCount, top3Rate,
+            minimumTop3Rate: MIN_RELEASE_TOP3_RATE, passed,
+            errors: passed ? [] : ['需要通过当前目录版本的工具选择评测，覆盖 Manifest 声明的全部工具。']
+        }
+    };
+}
+
+function passedReleaseGates(validation) {
+    return ['manifest', 'signature', 'tools', 'evaluation'].every(key =>
+        key === 'signature' ? validation.signature?.verified === true : validation[key]?.passed === true);
+}
+
+async function validateToolkitRelease(id, user, options = {}) {
+    const runId = String(options.evaluationRunId || options.evaluation_run_id || '').trim();
+    return await transaction(async db => {
+        const release = await db.queryOne('SELECT * FROM toolkit_releases WHERE id = ? AND (created_by = ? OR ? = 1) FOR UPDATE', [id, user.id, isSuperAdmin(user) ? 1 : 0]);
+        if (!release || (release.server_id && !await getAccessibleMcpServer(release.server_id, user))) return null;
+        if (release.status === 'published') throw toolkitError('已发布工具包请创建新版本后重新校验。', 'TOOLKIT_RELEASE_ALREADY_PUBLISHED', 409);
+        const validation = await inspectReleaseEvidence(db, release, runId, user.id);
+        const status = passedReleaseGates(validation) ? 'pending_review' : 'blocked';
+        return await db.queryOne(`UPDATE toolkit_releases SET signature_verified = ?, validation = ?::jsonb, status = ?, updated_at = ?
+            WHERE id = ? RETURNING *`, [validation.signature.verified, JSON.stringify(validation), status, getBeijingTimestamp(), id]);
+    });
 }
 
 async function reviewToolkitRelease(id, user, input = {}) {
     if (!isSuperAdmin(user)) throw toolkitError('只有系统管理员可以审核工具包发布。', 'TOOLKIT_REVIEW_FORBIDDEN', 403);
     const status = String(input.status || '').trim();
     if (!['published', 'blocked'].includes(status)) throw toolkitError('审核状态只能为 published 或 blocked。');
-    const release = await selectOne('SELECT * FROM toolkit_releases WHERE id = ?', [id]);
-    if (!release) return null;
-    const validation = parseJson(release.validation, {});
-    if (status === 'published' && !(validation.manifest?.passed && validation.signature?.verified && validation.tools?.passed && validation.evaluation?.passed)) {
-        throw toolkitError('工具包未通过 Manifest、签名、工具目录或工具选择评测，不能发布。', 'TOOLKIT_RELEASE_GATE_FAILED', 409);
-    }
     const note = String(input.note || input.reviewNote || '').trim().slice(0, 2000);
-    return await selectOne('UPDATE toolkit_releases SET status = ?, review_note = ?, reviewed_by = ?, reviewed_at = ?, updated_at = ? WHERE id = ? RETURNING *', [status, note, user.id, getBeijingTimestamp(), getBeijingTimestamp(), id]);
+    return await transaction(async db => {
+        const release = await db.queryOne('SELECT * FROM toolkit_releases WHERE id = ? FOR UPDATE', [id]);
+        if (!release) return null;
+        let validation = parseJson(release.validation, {});
+        if (status === 'published') {
+            const previous = validation;
+            if (release.status !== 'pending_review' || !passedReleaseGates(previous)) {
+                throw toolkitError('请先完成当前工具包版本的校验。', 'TOOLKIT_RELEASE_GATE_FAILED', 409);
+            }
+            validation = await inspectReleaseEvidence(db, release, previous.evaluation.runId, previous.evaluation.actorId);
+            if (!passedReleaseGates(validation) || validation.tools.catalogDigest !== previous.tools.catalogDigest) {
+                throw toolkitError('工具包发布依据已变化，请重新校验。', 'TOOLKIT_RELEASE_GATE_FAILED', 409);
+            }
+        }
+        const now = getBeijingTimestamp();
+        return await db.queryOne(`UPDATE toolkit_releases SET status = ?, validation = ?::jsonb, review_note = ?,
+            reviewed_by = ?, reviewed_at = ?, updated_at = ? WHERE id = ? RETURNING *`,
+        [status, JSON.stringify(validation), note, user.id, now, now, id]);
+    });
 }
 
 async function listToolkitReleases(user, options = {}) {

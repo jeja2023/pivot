@@ -763,20 +763,15 @@ async function loadMcpTools() {
 async function loadMcpGovernance() {
     const panel = document.getElementById('mcp-governance-panel');
     if (!panel) return;
-    const [govRes, logsRes] = await Promise.all([
-        apiFetch(`${API_BASE}/mcp/governance`),
-        apiFetch(`${API_BASE}/mcp/call-logs?limit=60`)
-    ]);
+    const govRes = await apiFetch(`${API_BASE}/mcp/governance`);
     const gov = await govRes.json().catch(() => ({}));
-    const logs = await logsRes.json().catch(() => ({}));
-    if (!govRes.ok || !logsRes.ok) {
+    if (!govRes.ok) {
         PivotSafeHtml.setHtml(panel, '<div class="mcp-governance-empty">治理概览暂不可用，工具列表仍可继续使用。<button type="button" class="btn-secondary" data-mcp-retry-governance>重试治理概览</button></div>');
         return;
     }
     panel.className = 'workspace-governance-panel mcp-governance-panel';
     const s = gov.summary || {};
     const health = gov.health || {};
-    mcpCallLogsCache = logs.data || [];
     const active = Number(s.active || 0);
     const errors = Number(s.error || 0);
     const unchecked = Number(s.unchecked || 0);
@@ -1047,7 +1042,11 @@ window.Pivot.legacy.refreshMcpTools = async function (id, options = {}) {
         if (!res.ok) throw new Error(data.error || '刷新失败');
         const refreshedCount = Number(data.tools?.length || 0);
         const visibleCount = isLocalDevice ? Math.max(refreshedCount, localFallbackCount) : refreshedCount;
-        showToast(isLocalDevice ? `已同步本机工具 ${visibleCount} 个` : `已刷新 ${visibleCount} 个工具`, 'success');
+        if (data.pendingReview) {
+            showToast(`发现待审核的目录版本。当前目录仍显示 ${visibleCount} 个工具。`, 'warning');
+        } else {
+            showToast(isLocalDevice ? `已同步本机工具 ${visibleCount} 个` : `已刷新 ${visibleCount} 个工具`, 'success');
+        }
         await window.Pivot.legacy.loadMcpWorkbench();
         if (options.keepToolsModalOpen) window.Pivot.legacy.openMcpToolsModal(id);
     } catch (error) {

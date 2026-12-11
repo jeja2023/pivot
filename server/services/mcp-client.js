@@ -1,4 +1,4 @@
-const { query, queryOne, execute, transaction } = require('../db/client');
+const { query, queryOne, execute } = require('../db/client');
 const { getBeijingTimestamp } = require('../time');
 const {
     decryptSecret,
@@ -514,14 +514,13 @@ async function callMcpJsonRpc(server, method, params = {}, user = null, options 
     } catch (e) {
         config = {};
     }
-    const timeoutMs = Math.max(1000, Math.min(Number(config.timeoutMs || config.timeout_ms || MCP_TIMEOUT_MS) || MCP_TIMEOUT_MS, 120000));
+    const timeoutMs = Math.max(1000, Math.min(Number(config.timeoutMs || config.timeout_ms || MCP_TIMEOUT_MS) || MCP_TIMEOUT_MS,
+        Number(options.toolTimeoutMs) || 120000, 120000));
     const streamIdleTimeoutMs = config.streamIdleTimeoutMs ?? config.stream_idle_timeout_ms;
     const protocolMode = String(config.protocolMode || config.protocol_mode || 'legacy').toLowerCase() === 'standard' ? 'standard' : 'legacy';
     const authMode = String(config.authMode || config.auth_mode || 'auto').toLowerCase();
-    let connectionAuthorization = options.connectionAuthorization || null;
-    if (!connectionAuthorization && options.connectionAccountId) {
-        connectionAuthorization = await getConnectionAuthorization(options.connectionAccountId, user);
-    }
+    const connectionAuthorization = options.connectionAccountId
+        ? await getConnectionAuthorization(options.connectionAccountId, user, server) : null;
     const headers = {
         'Content-Type': 'application/json',
         'Accept': protocolMode === 'standard' ? 'application/json, text/event-stream' : 'application/json',
@@ -645,31 +644,6 @@ async function callMcpJsonRpc(server, method, params = {}, user = null, options 
     return result;
 }
 
-async function upsertToolCache(serverId, tools = []) {
-    const now = getBeijingTimestamp();
-    await transaction(async trx => {
-        await trx.execute('DELETE FROM mcp_tool_cache WHERE server_id = ?', [serverId]);
-        for (const tool of tools) {
-            const name = String(tool.name || '').trim();
-            if (!name) continue;
-            await trx.execute(`
-                INSERT INTO mcp_tool_cache (server_id, name, description, input_schema, cached_at)
-                VALUES (?, ?, ?, ?, ?)
-                ON CONFLICT(server_id, name) DO UPDATE SET
-                    description = excluded.description,
-                    input_schema = excluded.input_schema,
-                    cached_at = excluded.cached_at
-            `, [
-                serverId,
-                name,
-                String(tool.description || ''),
-                JSON.stringify(tool.inputSchema || tool.input_schema || { type: 'object' }),
-                now
-            ]);
-        }
-    });
-}
-
 async function refreshMcpTools(server, user = null) {
     if (!isInternalMcpUrl(server.base_url)) {
         validateMcpEndpointUrl(server.base_url);
@@ -702,9 +676,6 @@ async function refreshMcpTools(server, user = null) {
             fetchDurationMs: 0,
             user
         });
-        if (catalogCapture.activated) {
-            await upsertToolCache(server.id, normalizedTools);
-        }
         await ensureLegacyMcpAccount(server, user);
         invalidateMcpToolCatalog();
         await execute('UPDATE mcp_servers SET last_error = ?, last_checked_at = ?, updated_at = ? WHERE id = ?', [
@@ -743,7 +714,7 @@ async function listCachedMcpTools(serverId = null, user = null) {
     if (serverId) {
         const rows = await query(`
             SELECT t.*, s.user_id, s.name AS server_name, s.base_url AS server_base_url, s.config AS server_config,
-                   s.scope, s.allowed_units,
+                   s.scope, s.allowed_units, s.allowed_user_ids,
                    COALESCE(NULLIF(u.deleted_username, ''), u.username) AS owner_username, u.nickname AS owner_nickname,
                    u.unit AS owner_unit, u.role AS owner_role, c.database_type
             FROM mcp_tool_cache t
@@ -760,7 +731,7 @@ async function listCachedMcpTools(serverId = null, user = null) {
     }
     const rows = await query(`
         SELECT t.*, s.user_id, s.name AS server_name, s.base_url AS server_base_url, s.config AS server_config,
-               s.scope, s.allowed_units,
+               s.scope, s.allowed_units, s.allowed_user_ids,
                COALESCE(NULLIF(u.deleted_username, ''), u.username) AS owner_username, u.nickname AS owner_nickname,
                u.unit AS owner_unit, u.role AS owner_role, c.database_type
             FROM mcp_tool_cache t
@@ -821,6 +792,13 @@ function formatMcpTool(row, governance, { release, items }) {
     const serverType = mcpServerType(row);
     // 已发布目录是权威契约；旧缓存仅作兼容投影，不能覆盖输出结构和定义摘要。
     const releaseItem = items.get(String(row.name));
+    const contract = releaseItem ? require('./tool-catalog-releases').catalogExecutionFields(releaseItem) : {};
+    if (serverType !== 'external') delete contract.risk;
+    if (serverType === 'database' && !contract.side_effect) contract.idempotent = true;
+    if (serverType === 'external') {
+        contract.network = true;
+        if (contract.side_effect) contract.requiresApproval = true;
+    }
     return presentMcpTool({
         serverId: row.server_id,
         serverName: row.server_name,
@@ -839,6 +817,7 @@ function formatMcpTool(row, governance, { release, items }) {
         ...(release ? { catalogReleaseId: release.id, catalogReleaseVersion: release.release_version } : {}),
         ...(releaseItem?.id ? { catalogItemId: releaseItem.id } : {}),
         ...(releaseItem?.definitionDigest ? { definitionDigest: releaseItem.definitionDigest } : {}),
+        ...contract,
         governance,
         cached_at: row.cached_at
     });
@@ -926,6 +905,17 @@ async function executeMcpTool(fullName, input, user, options = {}) {
         err.status = 404;
         err.code = 'MCP_TOOL_NOT_CACHED';
         throw err;
+    }
+    if (options.expectedReleaseId && (String(cachedTool.catalogReleaseId) !== String(options.expectedReleaseId)
+        || (options.expectedDefinitionDigest && cachedTool.definitionDigest !== options.expectedDefinitionDigest))) {
+        throw Object.assign(new Error('工具定义已变化，请重新确认后执行。'), { status: 409, code: 'TOOL_REFERENCE_STALE' });
+    }
+    if (mcpServerType(server) === 'external' && server.observed_catalog_release_id
+        && String(server.observed_catalog_release_id) !== String(cachedTool.catalogReleaseId)) {
+        const observed = await releaseItems(server.observed_catalog_release_id);
+        if (!observed.some(item => item.tool_name === cachedTool.name && item.definitionDigest === cachedTool.definitionDigest)) {
+            throw Object.assign(new Error('服务端的工具定义与当前目录版本不同，请先审核目录变更。'), { status: 409, code: 'TOOL_REFERENCE_STALE' });
+        }
     }
     const { isToolCapabilityEnabled } = require('./capability-market');
     if (!(await isToolCapabilityEnabled(serverType, String(server.id), cachedTool.name, user))) {

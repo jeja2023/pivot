@@ -1153,6 +1153,26 @@ test.describe('Pivot browser smoke', () => {
         expect(tagCalls).toBe(3);
     });
 
+    test('工具库目录分页、查看契约和手动执行结果', async ({ page }) => {
+        await ensureBrowserSession(page);
+        await page.route('**/api/tools/catalog?*', async route => {
+            const offset = Number(new URL(route.request().url()).searchParams.get('offset'));
+            const count = offset === 0 ? 100 : 1;
+            await route.fulfill({ json: { meta: { total: 101 }, data: Array.from({ length: count }, (_, index) => ({
+                toolRef: { toolName: 'models.list' }, title: `工具 ${offset + index + 1}`
+            })) } });
+        });
+        await page.evaluate(() => window.Pivot.moduleApi('workspaces.navigation').openMcpWorkbench());
+        await page.locator('#mcp-open-catalog-modal').click();
+        await expect(page.locator('#mcp-catalog-modal-count')).toContainText('101 个');
+        await page.getByRole('button', { name: '下一页', exact: true }).click();
+        await expect(page.locator('#mcp-product-catalog')).toContainText('工具 101');
+        await page.getByRole('button', { name: '查看契约', exact: true }).click();
+        await page.locator('#mcp-product-execute-btn').click();
+        await expect(page.locator('#mcp-product-execute-status')).toHaveText('执行成功');
+        await expect(page.locator('#mcp-product-execute-result')).toBeVisible();
+    });
+
     test('工具库请求较慢或部分失败时显示可恢复状态，不显示空白页', async ({ page }) => {
         await ensureBrowserSession(page);
         await page.route('**/api/mcp/governance', async route => {

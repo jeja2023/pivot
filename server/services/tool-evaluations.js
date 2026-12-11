@@ -4,6 +4,10 @@ const crypto = require('crypto');
 const { query: selectMany, queryOne: selectOne, transaction } = require('../db/client');
 const { getBeijingTimestamp } = require('../time');
 const { formatToolList } = require('./agent-tool-catalog');
+const { get: getCatalogRelease, releaseItems } = require('./tool-catalog-releases');
+const { getAccessibleMcpServer, listCachedMcpTools } = require('./mcp-client');
+const { filterMcpToolsByCapability } = require('./capability-market');
+const { rankTools } = require('./tool-discovery');
 
 function evalId() { return `tooleval_${crypto.randomUUID().replace(/-/g, '')}`; }
 function parseJson(value, fallback = []) { if (value && typeof value === 'object') return value; try { return JSON.parse(value || '') || fallback; } catch (_) { return fallback; } }
@@ -67,7 +71,7 @@ async function getToolEvalSuite(id, user) {
 
 async function saveToolEvalCase(suiteId, user, input = {}) {
     const suite = await getToolEvalSuite(suiteId, user);
-    if (!suite) return null;
+    if (!suite || String(suite.owner_user_id) !== String(user.id)) return null;
     const name = String(input.name || '').trim().slice(0, 255);
     const prompt = String(input.prompt || '').trim().slice(0, 12000);
     const expected = normalizedExpected(input.expectedToolNames || input.expected_tool_names);
@@ -101,39 +105,65 @@ async function runToolEvaluation(suiteId, user, options = {}) {
     if (!cases?.length) {
         const error = new Error('评测集没有启用的评测用例。'); error.status = 409; throw error;
     }
-    const toolList = await formatToolList(user, { toolPolicy: 'all' });
+    const requestedRelease = options.releaseId ?? options.release_id;
+    const release = requestedRelease != null ? await getCatalogRelease(requestedRelease) : null;
+    let toolList;
+    if (requestedRelease != null) {
+        const server = release && await getAccessibleMcpServer(release.server_id, user);
+        if (!release || release.status !== 'active' || server?.status !== 'active') {
+            throw Object.assign(new Error('请选择当前有权使用的已激活目录版本。'), { status: 404, code: 'TOOL_EVAL_RELEASE_UNAVAILABLE' });
+        }
+        const visible = await filterMcpToolsByCapability(await listCachedMcpTools(server.id, user), user);
+        const eligible = new Set(visible.filter(tool => String(tool.catalogReleaseId) === String(release.id)).map(tool => tool.fullName));
+        toolList = (await releaseItems(release.id)).filter(item => eligible.has(item.full_name)).map(item => ({
+            name: item.full_name, title: item.title, description: item.description, capabilities: item.capabilities
+        }));
+    } else {
+        toolList = await formatToolList(user, { toolPolicy: 'all' });
+    }
     const now = getBeijingTimestamp();
     const runId = evalId();
-    const releaseId = Number(options.releaseId || options.release_id) || null;
+    const releaseId = release?.id ?? null;
     await transaction(async trx => {
         const db = databaseApi(trx);
         await db.mutate(`INSERT INTO tool_eval_runs (id, suite_id, release_id, status, summary, created_by, started_at, created_at) VALUES (?, ?, ?, 'running', '{}'::jsonb, ?, ?, ?)`, [runId, suite.id, releaseId, user.id, now, now]);
         const results = cases.map(item => {
-            const ranked = rankToolsForPrompt(item.prompt, toolList);
+            const ranked = rankTools(item.prompt, toolList);
             const selectedTools = ranked.slice(0, 3).map(entry => entry.tool.name);
-            const selection = scoreSelection(selectedTools, item.expected_tool_names);
-            return { item, selectedTools, selection, ranked };
+            const expected = item.expected_tool_names.map(name => release && !name.startsWith('mcp.') ? `mcp.${release.server_id}.${name}` : name);
+            const selection = scoreSelection(selectedTools, expected);
+            return { item, selectedTools, expected, selection, ranked };
         });
         for (const result of results) {
             await db.mutate(`INSERT INTO tool_eval_results (run_id, case_id, selected_tools, outcome, score, status, error_message, created_at) VALUES (?, ?, ?::jsonb, ?::jsonb, ?, ?, '', ?)`, [
-                runId, result.item.id, JSON.stringify(result.selectedTools), JSON.stringify({ top1: result.selection.top1, top3: result.selection.top3, matchedTerms: result.ranked[0]?.matchedTerms || [] }), result.selection.score, result.selection.top3 ? 'passed' : 'failed', now
+                runId, result.item.id, JSON.stringify(result.selectedTools), JSON.stringify({ top1: result.selection.top1, top3: result.selection.top3, matchedTerms: result.ranked[0]?.matchedTerms || [], expectedToolNames: result.expected, caseName: result.item.name, prompt: result.item.prompt }), result.selection.score, result.selection.top3 ? 'passed' : 'failed', now
             ]);
         }
         const total = results.length;
         const top1Count = results.filter(item => item.selection.top1).length;
         const top3Count = results.filter(item => item.selection.top3).length;
         const passed = results.filter(item => item.selection.top3).length;
-        const summary = { caseCount: total, passed, passRate: Math.round((passed / total) * 10000) / 100, top1Rate: Math.round((top1Count / total) * 10000) / 100, top3Rate: Math.round((top3Count / total) * 10000) / 100, toolCount: toolList.length, releaseId };
+        const coveredTools = [...new Set(results.flatMap(item => item.selectedTools.filter(name => item.expected.includes(name))))].sort();
+        const summary = { caseCount: total, passed, passRate: Math.round((passed / total) * 10000) / 100, top1Rate: Math.round((top1Count / total) * 10000) / 100, top3Rate: Math.round((top3Count / total) * 10000) / 100, toolCount: toolList.length, releaseId, catalogDigest: release?.source_digest || '', coveredTools };
         await db.mutate("UPDATE tool_eval_runs SET status = 'completed', summary = ?::jsonb, completed_at = ? WHERE id = ?", [JSON.stringify(summary), now, runId]);
     });
     return await getToolEvalRun(runId, user);
 }
 
 async function getToolEvalRun(id, user) {
-    const run = await selectOne(`SELECT r.*, s.owner_user_id FROM tool_eval_runs r JOIN tool_eval_suites s ON s.id = r.suite_id WHERE r.id = ? AND (s.owner_user_id = ? OR s.owner_user_id IS NULL)`, [id, user.id]);
+    const run = await selectOne(`SELECT r.*, s.owner_user_id FROM tool_eval_runs r JOIN tool_eval_suites s ON s.id = r.suite_id
+        WHERE r.id = ? AND r.created_by = ? AND (s.owner_user_id = ? OR s.owner_user_id IS NULL)`, [id, user.id, user.id]);
     if (!run) return null;
     const results = await selectMany(`SELECT r.*, c.name AS case_name, c.prompt, c.expected_tool_names FROM tool_eval_results r JOIN tool_eval_cases c ON c.id = r.case_id WHERE r.run_id = ? ORDER BY r.id ASC`, [run.id]);
-    return { run: { ...run, summary: parseJson(run.summary, {}) }, results: results.map(item => ({ ...item, selected_tools: parseJson(item.selected_tools, []), outcome: parseJson(item.outcome, {}), expected_tool_names: parseJson(item.expected_tool_names, []) })) };
+    const snapshot = results.map(item => {
+        const outcome = parseJson(item.outcome, {});
+        return {
+            ...item, outcome, case_name: outcome.caseName ?? item.case_name, prompt: outcome.prompt ?? item.prompt,
+            selected_tools: parseJson(item.selected_tools, []),
+            expected_tool_names: outcome.expectedToolNames ?? parseJson(item.expected_tool_names, [])
+        };
+    });
+    return { run: { ...run, summary: parseJson(run.summary, {}) }, results: snapshot };
 }
 
 module.exports = { createToolEvalSuite, getToolEvalRun, listToolEvalCases, listToolEvalSuites, rankToolsForPrompt, runToolEvaluation, saveToolEvalCase, scoreSelection };

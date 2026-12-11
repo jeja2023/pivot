@@ -69,10 +69,12 @@ function normalizeAnnotations(raw = {}) {
     };
     return {
         title: cleanText(annotations.title || raw.title || '', 255),
-        readOnlyHint: boolean('readOnlyHint', 'read_only_hint'),
+        readOnlyHint: boolean('readOnlyHint', 'read_only_hint') || (raw.side_effect ?? raw.sideEffect) === false,
         destructiveHint: boolean('destructiveHint', 'destructive_hint'),
         idempotentHint: boolean('idempotentHint', 'idempotent_hint'),
-        openWorldHint: boolean('openWorldHint', 'open_world_hint')
+        openWorldHint: boolean('openWorldHint', 'open_world_hint'),
+        ...(raw.network !== undefined ? { network: Boolean(raw.network) } : {}),
+        ...(boolean('approvalRequired', 'approval_required', 'requiresApproval', 'alwaysRequiresApproval') ? { approvalRequired: true } : {})
     };
 }
 
@@ -115,7 +117,7 @@ function normalizeCatalogTool(raw = {}, { serverId, serverName = '' } = {}) {
         input_schema: inputSchema,
         output_schema: outputSchema,
         source: 'mcp',
-        side_effect: raw.side_effect ?? raw.sideEffect ?? annotations.destructiveHint,
+        side_effect: raw.side_effect ?? raw.sideEffect ?? (annotations.destructiveHint || raw.annotations?.readOnlyHint === false),
         idempotent: raw.idempotent ?? annotations.idempotentHint,
         network: raw.network ?? annotations.openWorldHint
     });
@@ -230,6 +232,12 @@ function compareCatalogReleases(previousItems = [], nextItems = []) {
         const oldOutput = oldTool.outputSchema || parseJson(oldTool.output_schema, {});
         const newOutput = newTool.outputSchema || parseJson(newTool.output_schema, {});
         if (canonicalJson(oldOutput) !== canonicalJson(newOutput)) changes.push({ toolName: name, kind: 'output_breaking', breaking: true, detail: '输出契约发生变化。' });
+        const before = catalogExecutionFields(oldTool);
+        const after = catalogExecutionFields(newTool);
+        if (canonicalJson(before) !== canonicalJson(after)) {
+            changes.push({ toolName: name, kind: 'policy_breaking', breaking: true, detail: '执行约束、权限范围或数据分类发生变化。' });
+            continue;
+        }
         if (!inputChanges.length && canonicalJson(oldOutput) === canonicalJson(newOutput)
             && String(oldTool.definitionDigest || oldTool.definition_digest || '') !== String(newTool.definitionDigest || newTool.definition_digest || '')) {
             changes.push({ toolName: name, kind: 'compatible', breaking: false, detail: '展示或非破坏性契约信息发生变化。' });
@@ -245,6 +253,25 @@ function compareCatalogReleases(previousItems = [], nextItems = []) {
         removed: changes.filter(change => change.kind === 'removed').length,
         inputBreaking: changes.filter(change => change.kind === 'input_breaking').length,
         outputBreaking: changes.filter(change => change.kind === 'output_breaking').length
+    };
+}
+
+function catalogExecutionFields(item = {}) {
+    const annotations = item.annotations || {};
+    const sideEffect = Boolean(item.side_effect ?? item.sideEffect);
+    return {
+        side_effect: sideEffect,
+        idempotent: Boolean(item.idempotent),
+        cacheable: Boolean(item.cacheable),
+        cancellable: Boolean(item.cancellable),
+        risk: item.risk_level ?? item.riskLevel ?? 'high',
+        network: annotations.network ?? annotations.openWorldHint ?? true,
+        requiresApproval: Boolean(annotations.approvalRequired),
+        concurrency: item.concurrency || 'read',
+        timeout: item.timeout || {},
+        ...(Array.isArray(item.capabilities) ? { capabilities: [...item.capabilities].sort() } : {}),
+        authScopes: [...(item.authScopes || item.auth_scopes || [])].sort(),
+        dataClassification: item.dataClassification || item.data_classification || 'internal'
     };
 }
 
@@ -338,8 +365,12 @@ function createToolCatalogReleaseStore(deps = {}) {
         const releaseVersion = `sha256-${sourceDigest.slice(0, 24)}`;
         return transact(async trx => {
             const db = databaseApi(trx);
+            await db.one('SELECT id FROM mcp_servers WHERE id = ? FOR UPDATE', [serverId]);
             const existing = await db.one('SELECT * FROM tool_catalog_releases WHERE server_id = ? AND source_digest = ? ORDER BY id DESC LIMIT 1', [serverId, sourceDigest]);
-            if (existing) return { release: existing, items: await releaseItems(existing.id, trx), existing: true, activated: existing.status === 'active', comparison: parseJson(existing.compatibility_summary, {}) };
+            if (existing) {
+                await db.mutate('UPDATE mcp_servers SET observed_catalog_release_id = ? WHERE id = ?', [existing.id, serverId]);
+                return { release: existing, items: await releaseItems(existing.id, trx), existing: true, activated: existing.status === 'active', comparison: parseJson(existing.compatibility_summary, {}) };
+            }
             const active = await activeRelease(serverId, trx);
             const previousItems = active ? await releaseItems(active.id, trx) : [];
             const comparison = compareCatalogReleases(previousItems, normalizedTools);
@@ -379,8 +410,10 @@ function createToolCatalogReleaseStore(deps = {}) {
                 if (persisted?.id) await syncItemAliases({ ...item, id: persisted.id }, trx);
             }
             const items = await releaseItems(release.id, trx);
+            await db.mutate('UPDATE mcp_servers SET observed_catalog_release_id = ? WHERE id = ?', [release.id, serverId]);
             let staleWorkflowReleaseIds = [];
             if (nextStatus === 'active') {
+                await projectReleaseToLegacyCache(release.id, serverId, trx);
                 try {
                     const { markWorkflowToolDependenciesStale } = require('./workflow-tool-releases');
                     staleWorkflowReleaseIds = await markWorkflowToolDependenciesStale(serverId, release.id, { query: trx.query, execute: trx.execute, getBeijingTimestamp: now });
@@ -413,6 +446,7 @@ function createToolCatalogReleaseStore(deps = {}) {
     async function activate(serverId, releaseId, user = null) {
         return transact(async trx => {
             const db = databaseApi(trx);
+            await db.one('SELECT id FROM mcp_servers WHERE id = ? FOR UPDATE', [serverId]);
             const target = await db.one('SELECT * FROM tool_catalog_releases WHERE id = ? AND server_id = ?', [releaseId, serverId]);
             if (!target || ['blocked', 'rolled_back'].includes(target.status)) {
                 const error = new Error('目标工具目录版本不存在或不可激活。');
@@ -439,6 +473,7 @@ function createToolCatalogReleaseStore(deps = {}) {
 const defaultStore = createToolCatalogReleaseStore();
 
 module.exports = {
+    catalogExecutionFields,
     ToolCatalogValidationError,
     compareCatalogReleases,
     digest,

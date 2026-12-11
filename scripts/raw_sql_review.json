@@ -6,6 +6,27 @@
   "verification": "npm run test:all",
   "entries": [
     {
+      "file": "server/services/connection-oauth.js",
+      "count": 5,
+      "rationale": "授权请求和令牌写入共用账户修订、登记端点、连接器配置及行锁，撤销时先关闭本地访问。状态、令牌和关联标识使用参数绑定。",
+      "verification": "tests/tool-library-integrity.test.js 使用隔离 PostgreSQL 和模拟 OAuth 服务验证端点绑定及停用并发。",
+      "reviewedAt": "2026-12-11"
+    },
+    {
+      "file": "server/services/tool-library-jobs.js",
+      "count": 3,
+      "rationale": "后台任务按固定类别和截止时间领取，租约回收与并发互斥由行锁保证，运行时重新查询账号状态。参数均通过数据库适配器绑定。",
+      "verification": "tests/tool-library-integrity.test.js 验证遗留租约恢复和并发认领。",
+      "reviewedAt": "2026-12-11"
+    },
+    {
+      "file": "server/services/toolkit-supply-chain.js",
+      "count": 7,
+      "rationale": "评测读取固定到评测人和目录版本，发布事务锁定工具包、签名密钥和服务记录，避免使用变更后的证据。全部用户参数使用绑定。",
+      "verification": "tests/tool-library-integrity.test.js 验证拒绝通用评测并复核目录变更，tests/toolkit-supply-chain.test.js 覆盖签名。",
+      "reviewedAt": "2026-12-11"
+    },
+    {
       "file": "server/services/knowledge-graph.js",
       "count": 28,
       "rationale": "图谱查询和校准按用户、实体、关系及证据归属执行，别名治理转到统一实体写入模块。",

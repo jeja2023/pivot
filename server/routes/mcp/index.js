@@ -15,7 +15,6 @@ const { debugRetrieveContext } = require('../../services/rag-index');
 const { listKnowledgeCollections, getKnowledgeCollectionForUser } = require('../../services/rag-documents');
 const { listCollectionResourceDocuments } = require('../../repositories/knowledge');
 const {
-    executeMcpTool,
     recordMcpCallLog,
     getAccessibleMcpServer,
     listCachedMcpTools,
@@ -25,6 +24,7 @@ const {
     refreshMcpTools,
     updateMcpServerSharing
 } = require('../../services/mcp-client');
+const { executeCatalogTool } = require('../../services/tool-executor');
 const { getBuiltInToolDefinitions, executeBuiltInTool } = require('../../services/agent-tools');
 const { defaultToolPolicyEngine } = require('../../services/tool-policy-engine');
 const { normalizeToolContract } = require('../../services/agent-contracts');
@@ -252,9 +252,8 @@ function createMcpRouter({ authMiddleware, adminMiddleware, logAction }) {
                 input: req.body?.input || {},
                 source: 'mcp_manual',
                 options: { entrypoint: 'mcp_manual' }
-            }, async evaluation => (name.startsWith('mcp.')
-                ? await executeMcpTool(name, evaluation.input, req.user, { source: 'mcp_manual', connectionAccountId: evaluation.connection?.id || null })
-                : await executeBuiltInTool(name, evaluation.input, req.user, { entrypoint: 'mcp_manual' })));
+            }, evaluation => executeCatalogTool(name, evaluation.input, req.user, evaluation,
+                { entrypoint: 'mcp_manual', source: 'mcp_manual' }));
             if (!name.startsWith('mcp.')) {
                 recordMcpCallLog({ user: req.user, serverId: null, toolName: name, source: 'manual', durationMs: Date.now() - startedAt, input: req.body?.input, output: result });
             }
