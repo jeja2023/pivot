@@ -202,11 +202,6 @@
                 <p class="chat-empty-hero-subtitle">支持上传文档、图片与短视频；输入 @ 引用知识库与工具，输入 / 使用快捷提示词模板。</p>
                 <div id="chat-empty-prompts" class="chat-empty-prompts"></div>
             </div>
-            <button type="button" id="chat-scroll-bottom-btn" class="btn-secondary chat-scroll-bottom-btn" title="回到最新回复" aria-label="回到最新回复" hidden>
-                <span class="chat-scroll-bottom-dot" aria-hidden="true"></span>
-                <span id="chat-scroll-bottom-label">回到最新</span>
-                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"></line><polyline points="19 12 12 19 5 12"></polyline></svg>
-            </button>
             <aside id="chat-outline-drawer" class="chat-outline-drawer" role="complementary" aria-label="对话目录" hidden>
                 <div class="chat-outline-head">
                     <div class="chat-outline-head-title">
@@ -234,6 +229,10 @@
                     <button type="button" class="btn-secondary chat-scene-chip chat-scene-chip-mention" data-scene-action="mention">查资料 @</button>
                 </div>
                 <div class="input-wrapper">
+                    <button type="button" id="chat-scroll-bottom-btn" class="btn-secondary chat-scroll-bottom-btn" title="回到最新回复" aria-label="回到最新回复" hidden>
+                        <span class="chat-scroll-bottom-dot" aria-hidden="true"></span>
+                        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"></line><polyline points="19 12 12 19 5 12"></polyline></svg>
+                    </button>
                     <div id="chat-composer-bars" class="chat-composer-bars" hidden>
                         <div id="chat-quote-bar" class="chat-quote-bar" hidden>
                             <span id="chat-quote-bar-text" class="chat-quote-bar-text"></span>
@@ -250,6 +249,7 @@
                     <input type="file" id="folder-input" class="hidden" webkitdirectory directory multiple
                         accept=".png,.jpg,.jpeg,.gif,.webp,.bmp,.pdf,.txt,.md,.csv,.doc,.docx,.xls,.xlsx,.mp4,.mkv,.webm,.mov,.m4v,.avi,video/mp4,video/x-matroska,video/webm,video/quicktime,video/x-m4v,video/x-msvideo">
                     <textarea id="user-input" class="form-input" placeholder="输入消息… 需要指定资料或工具时可输入 @"></textarea>
+                    <span id="chat-composer-send-status" class="chat-composer-meta is-active chat-composer-send-status" role="status"></span>
                     <div id="chat-route-mention-menu" class="chat-route-mention-menu" role="listbox" aria-label="选择知识库或工具" hidden></div>
                     <div id="chat-slash-menu" class="chat-slash-menu" role="listbox" aria-label="快捷提示词模板" hidden></div>
                     <div id="chat-context-popover" class="chat-context-popover" role="dialog" aria-label="上下文用量详情" hidden></div>

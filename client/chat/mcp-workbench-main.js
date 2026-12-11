@@ -652,7 +652,6 @@ function bindMcpToolTestModalControls() {
 
     const closeModal = () => mcpModalApi().setMcpModalVisibility?.(modal, false);
     document.getElementById('mcp-tool-test-close-btn')?.addEventListener('click', closeModal);
-    document.getElementById('mcp-tool-test-cancel-btn')?.addEventListener('click', closeModal);
     document.getElementById('mcp-tool-test-run-btn')?.addEventListener('click', () => runMcpToolTest());
     document.getElementById('mcp-tool-test-fill-sample-btn')?.addEventListener('click', () => {
         const name = document.getElementById('mcp-tool-test-name')?.value;
@@ -1089,175 +1088,50 @@ window.Pivot.legacy.deleteMcpServer = function (id, button = null) {
     });
 };
 
-function setMcpShareError(message = '') {
-    const errorEl = document.getElementById('mcp-share-error');
-    if (!errorEl) return;
-    errorEl.textContent = message;
-    errorEl.hidden = !message;
-}
+async function openMcpShareModal(serverId, button = null) {
+    return withMcpActionLock('open-share', button, '读取中…', async () => {
+        const dialog = window.Pivot.moduleApi?.('share.collaborators');
+        if (!dialog?.open) throw new Error('共享协作组件尚未就绪，请刷新重试。');
+        const url = `${API_BASE}/mcp/servers/${encodeURIComponent(serverId)}`;
+        const response = await apiFetch(`${url}/share-options`);
+        const payload = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(payload.error || '无法读取共享设置');
+        const { server, units, users, canShareAll, supportsSharing } = payload.data || {};
+        if (!server || !supportsSharing || server.user_id === null) throw new Error('当前服务不支持共享');
+        if (button && (!button.isConnected || button.closest('.hidden'))) return;
 
-function setMcpShareTargetsEnabled() {
-    const modal = document.getElementById('mcp-share-modal');
-    if (!modal) return;
-    const enabled = modal.querySelector('input[name="mcp-share-scope"]:checked')?.value === 'shared';
-    const all = document.getElementById('mcp-share-all');
-    const allChecked = all?.checked === true && all?.disabled !== true;
-    modal.querySelectorAll('input[name="mcp-share-unit"], input[name="mcp-share-user"], [data-mcp-share-select], [data-mcp-share-clear]')
-        .forEach(control => control.disabled = !enabled || allChecked);
-}
+        const asList = value => Array.isArray(value) ? value : String(value || '').split(',');
+        const isShared = server.scope === 'shared';
+        const allowedUnits = isShared ? asList(server.allowed_units).map(unit => String(unit).trim()).filter(Boolean) : [];
+        const allowedUserIds = isShared ? asList(server.allowed_user_ids).map(Number).filter(id => Number.isSafeInteger(id) && id > 0) : [];
+        const owner = mcpServersCache.find(item => String(item.id) === String(server.id))?.owner || server.owner;
 
-function bindMcpShareModal() {
-    const modal = document.getElementById('mcp-share-modal');
-    if (!modal || modal.dataset.bound === 'true') return;
-    modal.dataset.bound = 'true';
-    mcpModalApi().bindMcpModalAccessibility?.();
-    const close = () => mcpModalApi().setMcpModalVisibility?.(modal, false);
-    document.getElementById('mcp-share-close-btn')?.addEventListener('click', close);
-    document.getElementById('mcp-share-cancel-btn')?.addEventListener('click', close);
-    modal.addEventListener('click', event => {
-        if (event.target === modal) close();
-    });
-
-    modal.querySelectorAll('input[name="mcp-share-scope"]').forEach(input => {
-        input.addEventListener('change', () => {
-            const isShared = modal.querySelector('input[name="mcp-share-scope"]:checked')?.value === 'shared';
-            const unitsSection = document.getElementById('mcp-share-units-section');
-            if (unitsSection) unitsSection.classList.toggle('hidden', !isShared);
-            setMcpShareTargetsEnabled();
-            setMcpShareError('');
-        });
-    });
-
-    document.getElementById('mcp-share-all')?.addEventListener('change', () => {
-        setMcpShareTargetsEnabled();
-        setMcpShareError('');
-    });
-    modal.querySelectorAll('[data-mcp-share-select], [data-mcp-share-clear]').forEach(button => {
-        button.addEventListener('click', () => {
-            const group = button.dataset.mcpShareSelect || button.dataset.mcpShareClear;
-            const checked = Boolean(button.dataset.mcpShareSelect);
-            const tree = document.getElementById('mcp-share-target-tree');
-            if (group === 'tree') window.Pivot.legacy.PivotShareTargetTree?.setChecked(tree, checked);
-            setMcpShareError('');
-        });
-    });
-
-    document.getElementById('mcp-share-save-btn')?.addEventListener('click', async () => {
-        const id = document.getElementById('mcp-share-id')?.value;
-        const scope = modal.querySelector('input[name="mcp-share-scope"]:checked')?.value || 'personal';
-        const isShared = scope === 'shared';
-        const all = document.getElementById('mcp-share-all');
-        const allChecked = all?.checked === true && all?.disabled !== true;
-        const allowedUnits = isShared && !allChecked
-            ? [...modal.querySelectorAll('input[name="mcp-share-unit"]:checked')].map(input => input.value).filter(Boolean)
-            : [];
-        const allowedUserIds = isShared && !allChecked
-            ? [...modal.querySelectorAll('input[name="mcp-share-user"]:checked')]
-                .filter(input => !allowedUnits.includes(input.dataset.shareTreeUserUnit || ''))
-                .map(input => Number(input.value))
-                .filter(Number.isSafeInteger)
-            : [];
-
-        if (isShared && !allChecked && !allowedUnits.length && !allowedUserIds.length) {
-            setMcpShareError('共享时至少选择一个单位或一个个人，也可以由管理员共享给全体成员。');
-            return;
-        }
-
-        setMcpShareError('');
-        const saveBtn = document.getElementById('mcp-share-save-btn');
-        if (saveBtn) saveBtn.disabled = true;
-
-        try {
-            const res = await apiFetch(`${API_BASE}/mcp/servers/${encodeURIComponent(id)}/sharing`, {
-                method: 'PATCH',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ scope, allowedUnits, allowedUserIds })
-            });
-            const data = await res.json().catch(() => ({}));
-            if (!res.ok) throw new Error(data.error || '共享设置保存失败');
-            close();
-            showToast('共享设置已更新', 'success');
-            await window.Pivot.legacy.loadMcpWorkbench();
-        } catch (err) {
-            setMcpShareError(err.message || '共享设置保存失败');
-        } finally {
-            if (saveBtn) saveBtn.disabled = false;
-        }
-    });
-}
-
-async function openMcpShareModal(serverId) {
-    bindMcpShareModal();
-    const modal = document.getElementById('mcp-share-modal');
-    if (!modal) return;
-    setMcpShareError('');
-    const res = await apiFetch(`${API_BASE}/mcp/servers/${encodeURIComponent(serverId)}/share-options`);
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) return showToast(data.error || '无法读取共享设置', 'error');
-    if (data.data?.supportsSharing === false) return showToast('当前服务不支持共享', 'error');
-
-    const server = data.data?.server || {};
-    const units = Array.isArray(data.data?.units) ? data.data.units.filter(Boolean) : [];
-    const users = Array.isArray(data.data?.users) ? data.data.users.filter(item => Number(item?.id) > 0) : [];
-    const allowed = new Set(String(server.allowed_units || '').split(',').map(item => item.trim()).filter(Boolean));
-    const allowedUserIds = new Set((Array.isArray(server.allowed_user_ids)
-        ? server.allowed_user_ids
-        : String(server.allowed_user_ids || '').split(',')).map(Number).filter(Number.isSafeInteger));
-    const isShared = String(server.scope || '') === 'shared';
-    const canShareAll = data.data?.canShareAll === true;
-    const isAll = isShared && canShareAll && allowed.size === 0 && allowedUserIds.size === 0;
-
-    document.getElementById('mcp-share-id').value = String(serverId);
-
-    const summaryEl = document.getElementById('mcp-share-summary');
-    if (summaryEl) {
-        PivotSafeHtml.setHtml(summaryEl, `
-            <strong>${mcpEscape(server.name || '数据库只读服务')}</strong>
-            <span>共享后，接收方只能执行只读 SQL 工具，连接密码和编辑权限不会被共享。</span>
-        `);
-    }
-
-    const scopeRadio = modal.querySelector(`input[name="mcp-share-scope"][value="${isShared ? 'shared' : 'personal'}"]`);
-    if (scopeRadio) scopeRadio.checked = true;
-
-    const unitsSection = document.getElementById('mcp-share-units-section');
-    if (unitsSection) unitsSection.classList.toggle('hidden', !isShared);
-
-    const allCheckbox = document.getElementById('mcp-share-all');
-    if (allCheckbox) {
-        allCheckbox.checked = isAll;
-        allCheckbox.disabled = !canShareAll;
-    }
-    const allLabel = document.getElementById('mcp-share-all-label');
-    if (allLabel) allLabel.classList.toggle('hidden', !canShareAll);
-
-    const currentUnit = String(data.data?.currentUnit || '').trim();
-    const targetTree = document.getElementById('mcp-share-target-tree');
-    if (targetTree) {
-        PivotSafeHtml.setHtml(targetTree, window.Pivot.legacy.PivotShareTargetTree?.render({
-            units,
+        dialog.open({
+            modalId: 'mcp-share-modal',
+            title: '工具协作者与共享',
+            subtitle: '管理可使用该只读数据库工具的单位和个人。',
+            summaryTitle: server.name || '数据库只读服务',
+            summaryDesc: '共享授予执行只读数据库工具的权限。连接凭据和配置由服务管理者维护。',
+            owner: { ...owner, id: server.user_id, nickname: owner?.nickname || owner?.username || '所有者' },
             users,
-            allowedUnits: [...allowed],
-            allowedUserIds: [...allowedUserIds],
-            currentUnit,
-            isShared,
-            isAll,
-            unitInputName: 'mcp-share-unit',
-            userInputName: 'mcp-share-user',
-            escapeText: mcpEscape,
-            escapeAttr: mcpEscape
-        }) || '<div class="agent-workflow-share-empty">暂无可共享的单位或用户。</div>');
-        window.Pivot.legacy.PivotShareTargetTree?.bind(targetTree, {
-            unitSelector: 'input[name="mcp-share-unit"]',
-            userSelector: 'input[name="mcp-share-user"]',
-            onChange: () => setMcpShareError('')
+            units: Array.isArray(units) ? units : [],
+            sharing: { scope: server.scope, allowedUnits, allowedUserIds, canShareAll: canShareAll === true },
+            roles: [{ value: 'viewer', label: '使用者（可执行只读查询）', shortLabel: '使用者' }],
+            returnFocus: button,
+            onSave: async (settings) => {
+                const saved = await apiFetch(`${url}/sharing`, {
+                    method: 'PATCH',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(settings)
+                });
+                const data = await saved.json().catch(() => ({}));
+                if (!saved.ok) throw new Error(data.error || '共享设置保存失败');
+                showToast('共享设置已更新', 'success');
+                await window.Pivot.legacy.loadMcpWorkbench();
+            }
         });
-    }
-
-    setMcpShareTargetsEnabled();
-
-    mcpModalApi().setMcpModalVisibility?.(modal, true, { focusSelector: 'input[name="mcp-share-scope"]' });
-};
+    });
+}
 
 async function refreshMcpWorkbench(button = null) {
     return withMcpActionLock('workbench-refresh', button, '刷新中...', async () => {

@@ -981,21 +981,6 @@
     gap: 12px;
 }
 
-.mcp-catalog-modal .workspace-modal-close,
-.mcp-product-detail-modal .workspace-modal-close {
-    border: 1px solid var(--danger) !important;
-    color: var(--danger) !important;
-    background: var(--surface) !important;
-    font-weight: 600;
-}
-
-.mcp-catalog-modal .workspace-modal-close:hover,
-.mcp-product-detail-modal .workspace-modal-close:hover {
-    background: var(--bg-side) !important;
-    border-color: var(--danger) !important;
-    color: var(--danger) !important;
-}
-
 .mcp-product-detail-overlay {
     z-index: 1950 !important;
 }

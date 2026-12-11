@@ -86,7 +86,7 @@ function readStarredSet() {
         }
         const container = document.getElementById('message-container');
         if (!container) return [];
-        return Array.from(container.querySelectorAll('.message')).map((el, idx) => ({
+        return Array.from(container.querySelectorAll('.message:not(.hidden)')).map((el, idx) => ({
             id: String(el.dataset.messageId || `dom_${idx}`),
             role: el.classList.contains('user') ? 'user' : 'assistant',
             content: String(el._rawMessageContent || el.querySelector('.text-body')?.innerText || ''),

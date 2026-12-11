@@ -1,5 +1,5 @@
 // --- 数据引擎模块 Engine ---
-/* global syncChatLocalMcpBridgeBeforeSend, getChatLocalMcpBridgeDebugSnapshot, estimateStreamingTokenUnits, cancelChatAgentRun, applyAssistantMessageHtml */
+/* global syncChatLocalMcpBridgeBeforeSend, estimateStreamingTokenUnits, cancelChatAgentRun, applyAssistantMessageHtml */
 let currentAbortController = null;
 // 任务草案创建也必须串行化，避免快速双击在创建会话期间生成两个草案。
 let activeTaskDraftCreation = null;
@@ -311,7 +311,10 @@ async function createChatTaskDraft(options = {}) {
 async function runSendMessage(shouldRegenerate, regenerateMessageId = null, resumeRouteOverrides = null, options = {}) {
     const generation = options.generation;
     const generations = window.Pivot.moduleApi('chat.generations');
-    if (!generations.owned(generation) || generation.sessionId !== String(currentSessionId || '')) return;
+    const sendSignal = generation.controller?.signal;
+    const canSubmit = () => generations.owned(generation) && !generation.superseded && !generation.stopped
+        && !sendSignal?.aborted && generation.sessionId === String(currentSessionId || '');
+    if (!canSubmit()) return;
     const ephemeralVoice = options.ephemeralVoice === true;
     const voiceSessionId = ephemeralVoice ? String(options.voiceSessionId || '').trim() : '';
     const continuationKind = String(options.continuationKind || '');
@@ -369,7 +372,7 @@ async function runSendMessage(shouldRegenerate, regenerateMessageId = null, resu
             : (window.Pivot.legacy.pendingAttachments.find(item => item?.file)?.name || '新对话'));
         const data = await createSession(draftTitle);
         if (data && data.id) {
-            if (String(currentSessionId || '') !== generation.sessionId || generation.superseded || generation.stopped || generation.controller?.signal.aborted) return;
+            if (!canSubmit()) return;
             currentSessionId = data.id;
             generation.sessionId = String(data.id);
             window.Pivot.legacy.persistActiveChatSession?.(data.id);
@@ -380,13 +383,14 @@ async function runSendMessage(shouldRegenerate, regenerateMessageId = null, resu
     }
 
     if (!ignorePendingAttachments && window.Pivot.legacy.pendingAttachments.length > 0) {
+        generations.bind(generation, { phase: 'attachments' });
         const uploadSessionId = String(currentSessionId || '').trim() || null;
         try {
-            const uploadResult = await window.Pivot.legacy.preparePendingAttachmentsForSend?.(uploadSessionId, { signal: generation.controller?.signal });
-            if (uploadResult?.aborted || generation.stopped || generation.controller?.signal.aborted) return;
+            const uploadResult = await window.Pivot.legacy.preparePendingAttachmentsForSend?.(uploadSessionId, { signal: sendSignal });
+            if (uploadResult?.aborted || !canSubmit()) return;
             if (uploadResult?.skippedCount > 0) showToast(`有 ${uploadResult.skippedCount} 个附件超出数量上限，已跳过`, 'warning');
         } catch (e) {
-            if (generation.stopped || generation.controller?.signal.aborted) return;
+            if (!canSubmit()) return;
             showToast(e.message || '附件上传失败', 'error');
             return;
         }
@@ -411,19 +415,18 @@ async function runSendMessage(shouldRegenerate, regenerateMessageId = null, resu
     const shouldOfferTaskPromotion = !shouldRegenerate && !ephemeralVoice && chatMode === 'normal';
     // 旧版本保存的工具启用状态不应绕过本会话的明确授权。
     // 只有用户在路由提示中完成授权后，才将 MCP 候选交给执行链路。
-    let mcpEnabled = !ephemeralVoice && !replaceReplyId && window.Pivot.legacy.hasChatMcpConsent?.() === true
+    const mcpEnabled = !ephemeralVoice && !replaceReplyId && window.Pivot.legacy.hasChatMcpConsent?.() === true
         && isChatToolEnabled('chat-mcp-enabled', 'pivot_chat_mcp_enabled');
     let mcpConfirmed = false;
-    let localMcpBridge = null;
     let localMcpBridgeDebug = null;
     if (mcpEnabled) {
-        mcpConfirmed = mcpConfirmed || await window.Pivot.legacy.ensureChatMcpConsent();
-        if (!mcpConfirmed) return;
-        localMcpBridge = await syncChatLocalMcpBridgeBeforeSend();
-        localMcpBridgeDebug = getChatLocalMcpBridgeDebugSnapshot();
+        generations.bind(generation, { phase: 'connector' });
+        mcpConfirmed = await window.Pivot.legacy.ensureChatMcpConsent();
+        if (!mcpConfirmed || !canSubmit()) return;
+        localMcpBridgeDebug = await syncChatLocalMcpBridgeBeforeSend(sendSignal);
     }
 
-    if (!generations.owned(generation) || generation.superseded || generation.stopped || generation.controller?.signal.aborted || String(currentSessionId || '') !== generation.sessionId) return;
+    if (!canSubmit()) return;
     if (!replaceReplyId && continuationKind !== 'task_fallback_direct') {
         if (quotePrefix) window.Pivot.moduleApi('chat.uxInteractions')?.consumeQuotePrefix?.();
         document.getElementById('user-input').value = '';
@@ -489,7 +492,7 @@ async function runSendMessage(shouldRegenerate, regenerateMessageId = null, resu
     const myController = generation.controller || new AbortController();
     myController.pivotVoiceRequestId = ephemeralVoice ? voiceSessionId : '';
     generations.bind(generation, {
-        sessionId: requestSessionId, controller: myController, user: userMsgEl, userText: displayContent, assistant: replaceReplyId ? null : aiMsgEl, ephemeralVoice, regenerate: shouldRegenerate,
+        phase: 'sending', sessionId: requestSessionId, controller: myController, user: userMsgEl, userText: displayContent, assistant: replaceReplyId ? null : aiMsgEl, ephemeralVoice, regenerate: shouldRegenerate,
         restore() {
             if (agentRunId) return;
             if (fullAiContent) applyAssistantMessageHtml(textBody, renderAiMessage(fullAiContent, !generation.finished));
@@ -524,7 +527,6 @@ async function runSendMessage(shouldRegenerate, regenerateMessageId = null, resu
                 mcpEnabled,
                 mcpConfirmed,
                 mcpToolAllowlist: window.Pivot.modules['chat.inputMenu']?.getMcpToolAllowlist?.() ?? null,
-                localMcpBridge,
                 localMcpBridgeDebug
             }),
             signal: myController.signal
@@ -533,6 +535,7 @@ async function runSendMessage(shouldRegenerate, regenerateMessageId = null, resu
 
         if (!response.ok) throw new Error(await readChatErrorMessage(response));
 
+        generations.bind(generation, { phase: 'generating' });
         const responseType = response.headers.get('content-type') || '';
         if (responseType.includes('application/json')) {
             const data = await response.json();

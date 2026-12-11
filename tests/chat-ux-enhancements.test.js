@@ -77,7 +77,8 @@ async function createChatHarness(width = 1440, colorScheme = 'light') {
             isSelectableModelForCurrentUser: () => true
         });
         window.Pivot.exposeModule('chat.generations', {
-            busy: () => Boolean(window.Pivot.legacy._mockBusy)
+            busy: () => Boolean(window.Pivot.legacy._mockBusy),
+            phase: () => window.Pivot.legacy._mockBusy ? 'generating' : ''
         });
         window.Pivot.legacy.sendMessage = (opts) => {
             window.Pivot.legacy._sentCalls = window.Pivot.legacy._sentCalls || [];
@@ -764,6 +765,8 @@ test('会话内搜索、目录历史加载、服务器版本对比、快捷模�
         assert.ok(!outlineText.includes('c45c6aaf'), `目录中不应出现附件 UUID：${outlineText}`);
         assert.ok(!outlineText.includes('报告目录/'), `目录中不应出现文件夹相对路径前缀：${outlineText}`);
         assert.equal(await page.locator('#chat-outline-count').textContent(), '3 轮');
+        const loadOlder = page.locator('#chat-outline-load-older');
+        assert.equal(await loadOlder.isVisible(), false, '目录已包含全部轮次时应隐藏加载入口');
         if (process.env.CHAT_UX_SHOT_DIR) {
             fs.mkdirSync(process.env.CHAT_UX_SHOT_DIR, { recursive: true });
             await page.screenshot({ path: path.join(process.env.CHAT_UX_SHOT_DIR, 'chat-outline-refined.png') });
@@ -784,6 +787,7 @@ test('会话内搜索、目录历史加载、服务器版本对比、快捷模�
         });
         await page.getByRole('button', { name: '加载更早轮次' }).click();
         assert.match(await page.locator('#chat-outline-list').textContent(), /较早的问题/);
+        assert.equal(await loadOlder.isVisible(), false, '加载完最后一页后应隐藏入口');
 
         // 4. / 斜杠快捷模板
         await page.locator('#user-input').fill('/总结');
@@ -816,7 +820,7 @@ test('会话内搜索、目录历史加载、服务器版本对比、快捷模�
 });
 
 test('流式生成期间用户向上滚动不被拉回底部，点击回到最新后恢复自动跟随', async () => {
-    const page = await createChatHarness(1440, 'light');
+    const page = await createChatHarness(1920, 'light');
     try {
         await page.evaluate(() => {
             for (let i = 1; i <= 8; i += 1) {
@@ -865,8 +869,7 @@ test('流式生成期间用户向上滚动不被拉回底部，点击回到最�
                 scrollHeight: container.scrollHeight,
                 clientHeight: container.clientHeight,
                 paused: window.Pivot.moduleApi('chat.scroll').isAutoFollowPaused(),
-                btnVisible: !btn.hidden,
-                btnLabel: document.getElementById('chat-scroll-bottom-label')?.textContent.trim()
+                btnVisible: !btn.hidden
             };
         });
 
@@ -875,10 +878,78 @@ test('流式生成期间用户向上滚动不被拉回底部，点击回到最�
         assert.ok(Math.abs(streamingBox.afterStreamingTop - streamingBox.targetUpTop) <= 2,
             `流式持续输出期间不应把用户拉回底部：期望约 ${streamingBox.targetUpTop}，实际 ${streamingBox.afterStreamingTop}`);
         assert.equal(streamingBox.btnVisible, true, '流式期间上滚后应显示悬浮回到最新按钮');
-        assert.equal(streamingBox.btnLabel, '正在生成 · 回到最新');
+        const returnToLatest = page.getByRole('button', { name: '回到最新回复', exact: true });
+        const streamingDot = returnToLatest.locator('.chat-scroll-bottom-dot');
+        assert.equal(await returnToLatest.getAttribute('title'), '回到最新回复（正在生成）');
+        assert.equal(await streamingDot.isVisible(), true);
+        assert.equal((await returnToLatest.textContent()).trim(), '');
+
+        const composer = page.locator('.input-wrapper');
+        const input = page.locator('#user-input');
+        const readArrowButtonBox = async () => {
+            const [button, arrow] = await Promise.all([
+                returnToLatest.boundingBox(), returnToLatest.locator('svg').boundingBox()
+            ]);
+            assert.equal(button.width, 34);
+            assert.equal(button.height, 34);
+            assert.equal(arrow.x + arrow.width / 2, button.x + button.width / 2, '向下箭头应水平居中');
+            assert.equal(arrow.y + arrow.height / 2, button.y + button.height / 2, '向下箭头应垂直居中');
+            return button;
+        };
+        const checkStableComposer = async () => {
+            const scrollHistory = atBottom => page.evaluate(atBottom => {
+                const history = document.getElementById('message-container');
+                history.scrollTop = atBottom ? history.scrollHeight : 0;
+                window.Pivot.moduleApi('chat.uxLayout').syncScrollBottomButton();
+            }, atBottom);
+            const readComposerLayout = () => Promise.all([composer.boundingBox(), input.boundingBox()]);
+            await scrollHistory(true);
+            assert.equal(await returnToLatest.isVisible(), false);
+            const before = await readComposerLayout();
+            await scrollHistory(false);
+            assert.equal(await returnToLatest.isVisible(), true);
+            assert.deepEqual(await readComposerLayout(), before, '回到最新出现时，输入框和正文输入区的位置与尺寸应保持稳定');
+        };
+        const checkDesktopPosition = async () => {
+            const [button, message, history] = await Promise.all([
+                readArrowButtonBox(),
+                page.locator('#message-container .message.assistant').first().boundingBox(),
+                page.locator('#message-container').boundingBox()
+            ]);
+            assert.ok(button.x >= message.x + message.width + 4, '回到最新应位于正文右侧');
+            assert.ok(button.x + button.width <= history.x + history.width, '回到最新应留在对话区域内');
+        };
+        const checkButtonBesideInput = async () => {
+            const [button, composerBox, inputBox] = await Promise.all([
+                readArrowButtonBox(), composer.boundingBox(), input.boundingBox()
+            ]);
+            assert.ok(button.x >= inputBox.x + inputBox.width && button.x + button.width <= composerBox.x + composerBox.width,
+                '侧边空间不足时，按钮应位于输入行右侧并避开文本区');
+            assert.ok(button.y >= inputBox.y && button.y + button.height <= inputBox.y + inputBox.height,
+                '按钮应与文本区同行并避开底部工具栏');
+        };
+        await checkDesktopPosition();
+        await page.evaluate(() => window.Pivot.moduleApi('chat.uxLayout').applyWideLayout(true, { persist: false }));
+        await checkDesktopPosition();
+        await page.evaluate(() => window.Pivot.moduleApi('chat.uxLayout').applyWideLayout(false, { persist: false }));
+        await page.locator('#chat-outline-toggle-btn').click();
+        await checkDesktopPosition();
+
+        // 宽屏和目录同时开启时，收起左侧栏会给正文右侧腾出放箭头的空间。
+        await page.setViewportSize({ width: 1643, height: 900 });
+        await page.locator('#chat-layout-width-btn').click();
+        await checkStableComposer();
+        await checkButtonBesideInput();
+        await page.evaluate(() => document.querySelector('.sidebar').classList.add('collapsed'));
+        await checkStableComposer();
+        await checkDesktopPosition();
+        const [desktopButton, outline] = await Promise.all([
+            returnToLatest.boundingBox(), page.locator('#chat-outline-drawer').boundingBox()
+        ]);
+        assert.ok(desktopButton.x + desktopButton.width <= outline.x, '回到最新应留在目录左侧');
 
         // 点击「回到最新」后恢复自动跟随
-        await page.locator('#chat-scroll-bottom-btn').click();
+        await returnToLatest.click();
         const resumed = await page.evaluate(() => {
             const container = document.getElementById('message-container');
             const bodies = container.querySelectorAll('.message.assistant .text-body');
@@ -895,6 +966,17 @@ test('流式生成期间用户向上滚动不被拉回底部，点击回到最�
         });
         assert.equal(resumed.paused, false, '点击回到最新后应恢复自动跟随');
         assert.ok(resumed.distanceFromBottom <= 4, `恢复跟随后应贴紧底部，实际距底 ${resumed.distanceFromBottom}px`);
+
+        await page.locator('#chat-outline-close-btn').click();
+        await page.setViewportSize({ width: 390, height: 844 });
+        await checkStableComposer();
+        await page.evaluate(() => {
+            window.Pivot.legacy._mockBusy = false;
+            window.Pivot.moduleApi('chat.uxLayout').syncScrollBottomButton();
+        });
+        assert.equal(await returnToLatest.getAttribute('title'), '回到最新回复');
+        assert.equal(await streamingDot.isVisible(), false);
+        await checkButtonBesideInput();
     } finally {
         await page.close();
     }

@@ -345,16 +345,6 @@
     align-items: flex-start;
 }
 
-#mcp-local-auth-modal .workspace-modal-close {
-    border-color: rgba(239, 68, 68, 0.35);
-    color: var(--danger);
-}
-
-#mcp-local-auth-modal .workspace-modal-close:hover {
-    border-color: var(--danger);
-    color: var(--danger);
-}
-
 .mcp-local-auth-tabs {
     display: grid;
     grid-template-columns: repeat(3, minmax(0, 1fr));

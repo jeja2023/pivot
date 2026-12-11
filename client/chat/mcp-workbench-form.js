@@ -33,12 +33,15 @@ function bindMcpModalAccessibility() {
     document.documentElement.dataset.mcpModalA11yBound = '1';
     document.addEventListener('keydown', event => {
         if (event.key !== 'Escape') return;
-        const openOverlays = [...document.querySelectorAll('.mcp-workspace-view, #mcp-edit-modal, #mcp-share-modal, #mcp-tools-modal, #mcp-tool-presentation-modal, #mcp-local-auth-modal, #mcp-tool-test-modal, #mcp-connection-accounts-modal, #mcp-api-operations-modal, #mcp-catalog-modal, #mcp-product-detail-modal')]
-            .filter(el => !el.classList.contains('hidden'));
-        const current = openOverlays[openOverlays.length - 1];
-        if (!current || current.id === 'mcp-workbench-modal') return;
-        const closeButton = current.querySelector('[id$="-close-btn"], [id$="-cancel-btn"]');
-        closeButton?.click?.();
+        const openOverlays = [...document.querySelectorAll('.modal-overlay[id^="mcp-"]:not(.hidden)')];
+        openOverlays.sort((left, right) => {
+            const leftLayer = Number(window.getComputedStyle(left).zIndex) || 0;
+            const rightLayer = Number(window.getComputedStyle(right).zIndex) || 0;
+            return leftLayer - rightLayer;
+        });
+        const closeButton = openOverlays.at(-1)?.querySelector('button[id$="-close-btn"]');
+        if (!closeButton) return;
+        closeButton.click();
         event.preventDefault();
     });
 }
@@ -557,7 +560,6 @@ function bindMcpToolPresentationModal() {
     modal.dataset.boundMcpToolPresentation = '1';
     const close = () => setMcpModalVisibility(modal, false);
     document.getElementById('mcp-tool-presentation-close-btn')?.addEventListener('click', close);
-    document.getElementById('mcp-tool-presentation-cancel-btn')?.addEventListener('click', close);
     document.getElementById('mcp-tool-presentation-save-btn')?.addEventListener('click', async event => {
         const serverId = document.getElementById('mcp-tool-presentation-server-id')?.value || '';
         const toolName = document.getElementById('mcp-tool-presentation-name')?.value || '';

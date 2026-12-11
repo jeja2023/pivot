@@ -497,7 +497,13 @@ test('共用协作者弹窗批量授权直接保存时保留已有成员，重�
     await expect(modal).toBeHidden();
     expect(await page.evaluate(() => window.fixtureCollaborationSaves.map(item => item.collaborators.map(user => user.id).sort()))).toEqual([[2, 3]]);
     await page.evaluate(() => window.fixtureOpenCollaboration());
-    await modal.locator('#fixture-collaborators-close-btn').click();
+    const close = modal.locator('.presentation-collab-actions').getByRole('button', { name: '关闭', exact: true });
+    await expect(close).toHaveClass(/\bbtn-danger-outline\b/);
+    expect(await close.evaluate(button => {
+        const style = window.getComputedStyle(button);
+        return style.borderTopColor === style.color;
+    })).toBe(true);
+    await close.click();
     await page.evaluate(() => window.fixtureOpenCollaboration());
     await modal.click({ position: { x: 2, y: 2 } });
     expect(await page.evaluate(() => ({ saves: window.fixtureCollaborationSaves.length, closes: window.fixtureCollaborationCloses }))).toEqual({ saves: 1, closes: 3 });

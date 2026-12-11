@@ -141,7 +141,6 @@ function bindModal(reload) {
     if (!target || target.dataset.bound === '1') return;
     target.dataset.bound = '1';
     target.querySelector('#mcp-api-import-close-btn')?.addEventListener('click', closeModal);
-    target.querySelector('#mcp-api-import-cancel-btn')?.addEventListener('click', closeModal);
     target.querySelector('#mcp-api-import-submit-btn')?.addEventListener('click', () => submitImport(reload));
     target.addEventListener('click', event => { if (event.target === target) closeModal(); });
 }

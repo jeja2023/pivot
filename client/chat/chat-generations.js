@@ -11,7 +11,11 @@
         for (const entry of entries) if (!owned(entry)) discard(entry);
         const entry = active(session());
         document.getElementById('send-btn')?.classList.toggle('hidden', Boolean(entry));
-        document.getElementById('stop-btn')?.classList.toggle('hidden', !entry);
+        const stop = document.getElementById('stop-btn');
+        if (stop) {
+            stop.classList.toggle('hidden', !entry);
+            stop.title = entry && entry.phase !== 'generating' ? '取消发送' : '停止生成';
+        }
         window.Pivot.moduleApi('chat.taskSuggestion').setSendBusy?.(Boolean(entry));
         window.Pivot.moduleApi('chat.execution').syncController?.();
         if (typeof window.CustomEvent === 'function' && typeof document?.dispatchEvent === 'function') {
@@ -36,7 +40,7 @@
     async function run(operation) {
         for (const entry of entries) if (!owned(entry)) discard(entry);
         const prior = active(session());
-        const entry = { userId: owner(), sessionId: session(), finished: false, superseded: false, stopped: false, controller: createAbortController() };
+        const entry = { userId: owner(), sessionId: session(), phase: 'preparing', finished: false, superseded: false, stopped: false, controller: createAbortController() };
         if (prior) {
             prior.superseded = true;
             if (prior.controller) { prior.controller.pivotSupersededBySend = true; prior.controller.abort(); }
@@ -114,7 +118,8 @@
     function clear() { for (const entry of entries) discard(entry); syncControls(); }
     window.addEventListener('pagehide', clear);
     window.Pivot.exposeModule('chat.generations', { run, bind, restore, owned, syncControls, discardSession, clear,
-        busy: () => Boolean(active(session())), controller: () => active(session())?.controller || null,
+        busy: () => Boolean(active(session())), phase: () => active(session())?.phase || '',
+        controller: () => active(session())?.controller || null,
         stop() { const entry = active(session()); if (entry) { entry.stopped = true; entry.controller?.abort(); } },
         stopVoiceRequest(id) { if (id) for (const entry of entries) if (owned(entry) && entry.controller?.pivotVoiceRequestId === id) entry.controller.abort(); }
     });

@@ -241,6 +241,7 @@ async function selectSession(id, title, options = {}) {
     detachReattachedChatAgents();
     const previousSessionId = String(currentSessionId || '');
     const requestedSessionId = String(id || '');
+    const messageVirtualizer = window.Pivot?.modules?.['chat.messageVirtualizer'];
     const isCurrentSelection = () => (
         selectionSequence === sessionSelectionSequence
         && String(currentSessionId || '') === requestedSessionId
@@ -248,6 +249,7 @@ async function selectSession(id, title, options = {}) {
     window.Pivot.moduleApi('workspaces.navigation').showMainWorkspace?.('chat');
     if (previousSessionId !== requestedSessionId) {
         if (typeof window.CustomEvent === 'function') document.dispatchEvent?.(new window.CustomEvent('pivot:chat-session-changing'));
+        messageVirtualizer?.stop?.();
         saveSessionDraft(previousSessionId);
         window.Pivot.moduleApi('chat.realtimeVoice')?.stopRealtimeVoice?.();
         window.Pivot.moduleApi('chat.memoryActions')?.stopChatVoiceInput?.();
@@ -271,6 +273,7 @@ async function selectSession(id, title, options = {}) {
         // 会话切换是异步的；旧请求晚返回时不能覆盖用户刚选中的会话。
         if (!isCurrentSelection()) return;
         if (!res.ok) {
+            messageVirtualizer?.stop?.();
             if (options.restore || res.status === 404) {
                 currentSessionId = null;
                 window.Pivot.moduleApi('chat.generations').syncControls?.();
@@ -282,7 +285,6 @@ async function selectSession(id, title, options = {}) {
                 if (!options.restore) showToast('会话不存在或已被删除', 'warning');
                 return;
             }
-            window.Pivot?.moduleApi?.('chat.messageVirtualizer')?.stop?.();
             const msgEl = document.getElementById('message-container');
             if (msgEl) PivotSafeHtml.setHtml(msgEl, '<div class="error-detail">加载会话内容失败，请重新点击该会话重试。</div>');
             showToast('加载会话失败，请稍后重试', 'error');
@@ -293,6 +295,7 @@ async function selectSession(id, title, options = {}) {
         if (e?.name === 'AbortError') return;
         console.error('加载会话失败', e);
         if (!isCurrentSelection()) return;
+        messageVirtualizer?.stop?.();
         if (options.restore) {
             currentSessionId = null;
             window.Pivot.moduleApi('chat.generations').syncControls?.();
@@ -301,7 +304,6 @@ async function selectSession(id, title, options = {}) {
             if (titleEl) titleEl.innerText = '请选择或新建对话';
             return;
         }
-        window.Pivot?.moduleApi?.('chat.messageVirtualizer')?.stop?.();
         const msgEl = document.getElementById('message-container');
         if (msgEl) PivotSafeHtml.setHtml(msgEl, '<div class="error-detail">加载会话内容失败，请检查网络后重试。</div>');
         showToast('加载会话失败，请稍后重试', 'error');
@@ -312,6 +314,11 @@ async function selectSession(id, title, options = {}) {
 
     const session = data.session;
     const messages = data.messages;
+    const pendingSandboxMessages = messageVirtualizer?.loadRunningMessagesOutsidePage?.({
+        sessionId: id, records: messages, page: data.page, signal: fetchController?.signal
+    });
+    const runningOutsidePage = pendingSandboxMessages ? await pendingSandboxMessages : [];
+    if (!isCurrentSelection()) return;
     if (options.targetMessageId && !messages.some(message => String(message.id) === String(options.targetMessageId))) {
         showToast('此会话中的目标消息已不可用。', 'info');
     }
@@ -320,9 +327,8 @@ async function selectSession(id, title, options = {}) {
 
     if (session && session.title) document.getElementById('current-title').innerText = session.title;
 
-    const messageVirtualizer = window.Pivot?.modules?.['chat.messageVirtualizer'];
     if (messageVirtualizer) {
-        messageVirtualizer.start({ sessionId: id, records: messages, page: data.page, targetMessageId: options.targetMessageId });
+        messageVirtualizer.start({ sessionId: id, records: messages, page: data.page, targetMessageId: options.targetMessageId, runningOutsidePage });
         window.Pivot.moduleApi('chat.generations').restore?.(id, messages);
         if (options.refreshSidebar) window.Pivot.moduleApi('chat.sidebar').loadSessions?.();
         attachChatAgentRunsForSession(id);

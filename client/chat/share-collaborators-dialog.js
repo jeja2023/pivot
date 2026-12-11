@@ -1,6 +1,6 @@
 /* 通用协作者与共享面板组件
  * 统一协作者与共享面板（与 PPT 制作应用协作者面板完全对齐）
- * 供自动化工作流（工作流共享）与思维导图（导图共享）通用
+ * 支持按成员分配角色，也支持按单位或个人保存共享范围
  */
 (function (root) {
     'use strict';
@@ -76,17 +76,26 @@
         const roles = Array.isArray(options.roles) && options.roles.length > 0
             ? options.roles
             : [{ value: 'viewer', label: '查看者（仅浏览）', shortLabel: '查看者' }];
+        const sharing = options.sharing;
+        const returnFocus = options.returnFocus || document.activeElement;
+        const parentModal = options.parentModal;
+        const parentPanel = parentModal?.querySelector(':scope > .modal');
+        const parentWasInert = parentPanel?.inert;
 
         // 统一候选人数据
         const rawUsers = Array.isArray(options.users) ? options.users : [];
         const candidateUsers = rawUsers
             .filter(u => Number(u?.id) > 0)
-            .map(u => ({
-                id: Number(u.id),
-                username: String(u.username || '').trim(),
-                nickname: String(u.nickname || '').trim(),
-                unit: String(u.unit || '').trim() || UNASSIGNED_UNIT
-            }));
+            .map(u => {
+                const directoryUnit = String(u.unit || '').trim();
+                return {
+                    id: Number(u.id),
+                    username: String(u.username || '').trim(),
+                    nickname: String(u.nickname || '').trim(),
+                    unit: directoryUnit || UNASSIGNED_UNIT,
+                    directoryUnit
+                };
+            });
 
         const userMap = new Map();
         candidateUsers.forEach(u => {
@@ -111,6 +120,11 @@
                 name,
                 count: unitCounts.get(name) || 0
             }));
+        const initialUnits = sharing?.allowedUnits || [];
+        const initialUserIds = sharing?.allowedUserIds || [];
+        const batchUnits = sharing
+            ? Array.from(new Set([...(options.units || []), ...initialUnits]), name => ({ name, count: unitCounts.get(name) || 0 }))
+            : candidateUnits;
 
         // 所有者信息
         const owner = options.owner ? {
@@ -121,7 +135,8 @@
         } : null;
 
         // 初始协作者列表
-        const initialCollabs = Array.isArray(options.initialCollaborators) ? options.initialCollaborators : [];
+        const initialCollaborators = Array.isArray(options.initialCollaborators) ? options.initialCollaborators : [];
+        const initialCollabs = sharing ? initialUserIds.map(id => ({ id })) : initialCollaborators;
         const collaboratorMap = new Map();
         initialCollabs.forEach(item => {
             const id = Number(item.id || item.userId);
@@ -140,7 +155,8 @@
         // 对话框状态
         const state = {
             activeTab: 'unit-user',
-            selectedBatchUnits: new Set(),
+            scope: sharing?.scope !== 'shared' ? 'personal' : (initialUnits.length || initialUserIds.length ? 'shared' : 'all'),
+            selectedBatchUnits: new Set(initialUnits),
             collaborators: Array.from(collaboratorMap.values()),
             saving: false
         };
@@ -151,7 +167,7 @@
             modal = document.createElement('div');
             modal.id = modalId;
             modal.className = 'modal-overlay hidden';
-            document.body.appendChild(modal);
+            (parentModal || document.body).appendChild(modal);
         }
         let controller = modal._shareCollabController;
         controller?.abort();
@@ -178,6 +194,16 @@
                     <div class="agent-workflow-share-summary">
                         <strong>${escapeHtml(summaryTitle)}</strong>
                         <span>${escapeHtml(summaryDesc)}</span>
+                    </div>` : ''}
+
+                    ${sharing ? `
+                    <div class="presentation-collab-field">
+                        <label class="presentation-collab-label" for="${modalId}-scope">共享范围</label>
+                        <select id="${modalId}-scope" class="form-input presentation-collab-select">
+                            <option value="personal">仅自己</option>
+                            <option value="shared">指定单位或个人</option>
+                            ${sharing.canShareAll || state.scope === 'all' ? `<option value="all"${sharing.canShareAll ? '' : ' disabled'}>共享给全体成员</option>` : ''}
+                        </select>
                     </div>` : ''}
 
                     <div class="presentation-collab-tabs" role="tablist" aria-label="协作授权方式">
@@ -239,11 +265,11 @@
                     <!-- 模式三：按单位批量授权 -->
                     <div id="${modalId}-panel-unit" class="presentation-collab-panel hidden">
                         <div class="presentation-collab-unit-desc">
-                            <span>勾选需要开放协作的单位（支持多选），所选单位的全部成员将直接获得协作权限：</span>
+                            <span>${sharing ? '勾选单位后保存，权限随单位成员变动更新。' : '勾选需要开放协作的单位（支持多选），所选单位的全部成员将直接获得协作权限：'}</span>
                         </div>
                         <div id="${modalId}-units-group" class="presentation-collab-units-group">
-                            ${candidateUnits.length ? candidateUnits.map(u => `
-                                <div class="presentation-collab-unit-card" role="checkbox" aria-checked="false" tabindex="0" data-collab-unit="${escapeAttr(u.name)}">
+                            ${batchUnits.length ? batchUnits.map(u => `
+                                <div class="presentation-collab-unit-card${state.selectedBatchUnits.has(u.name) ? ' is-selected' : ''}" role="checkbox" aria-checked="${state.selectedBatchUnits.has(u.name)}" tabindex="0" data-collab-unit="${escapeAttr(u.name)}">
                                     <span class="presentation-collab-check-icon">
                                         <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3"><polyline points="20 6 9 17 4 12"/></svg>
                                     </span>
@@ -255,7 +281,7 @@
                                 </div>
                             `).join('') : '<div class="agent-workflow-share-empty">暂无可授权的单位数据</div>'}
                         </div>
-                        <div class="presentation-collab-unit-actions-row">
+                        ${sharing ? '' : `<div class="presentation-collab-unit-actions-row">
                             <div class="presentation-collab-field presentation-collab-role-field">
                                 <label class="presentation-collab-label" for="${modalId}-batch-role">所选单位协作权限</label>
                                 <select id="${modalId}-batch-role" class="form-input presentation-collab-select">
@@ -265,7 +291,7 @@
                             <div class="presentation-collab-field presentation-collab-btn-cell">
                                 <button id="${modalId}-batch-submit-btn" class="btn-primary presentation-collab-submit-btn" type="button">一键授权所选单位</button>
                             </div>
-                        </div>
+                        </div>`}
                     </div>
 
                     <!-- 协作者列表区 -->
@@ -281,7 +307,7 @@
                 </div>
                 <div class="presentation-create-actions presentation-collab-actions">
                     <button id="${modalId}-save-btn" class="btn-primary" type="button">保存</button>
-                    <button id="${modalId}-close-btn" class="btn-secondary" type="button">关闭</button>
+                    <button id="${modalId}-close-btn" class="btn-danger-outline" type="button">关闭</button>
                 </div>
             </div>
         `;
@@ -309,6 +335,9 @@
 
         function switchTab(tab) {
             state.activeTab = tab;
+            const showTargets = !sharing || state.scope === 'shared';
+            modal.querySelector('.presentation-collab-tabs')?.classList.toggle('hidden', !showTargets);
+            modal.querySelector('.presentation-collab-list-section')?.classList.toggle('hidden', !showTargets);
             const unitUserTab = byId(`${modalId}-tab-unit-user`);
             const searchTab = byId(`${modalId}-tab-search-user`);
             const unitTab = byId(`${modalId}-tab-unit`);
@@ -319,9 +348,9 @@
             unitTab?.classList.toggle('is-active', tab === 'unit');
             unitTab?.setAttribute('aria-selected', tab === 'unit' ? 'true' : 'false');
 
-            byId(`${modalId}-form-unit-user`)?.classList.toggle('hidden', tab !== 'unit-user');
-            byId(`${modalId}-form-search`)?.classList.toggle('hidden', tab !== 'search');
-            byId(`${modalId}-panel-unit`)?.classList.toggle('hidden', tab !== 'unit');
+            byId(`${modalId}-form-unit-user`)?.classList.toggle('hidden', !showTargets || tab !== 'unit-user');
+            byId(`${modalId}-form-search`)?.classList.toggle('hidden', !showTargets || tab !== 'search');
+            byId(`${modalId}-panel-unit`)?.classList.toggle('hidden', !showTargets || tab !== 'unit');
             setError('');
         }
 
@@ -499,6 +528,14 @@
         }
 
         // 事件绑定
+        const scopeSelect = byId(`${modalId}-scope`);
+        if (scopeSelect) {
+            scopeSelect.value = state.scope;
+            scopeSelect.addEventListener('change', () => {
+                state.scope = scopeSelect.value;
+                switchTab(state.activeTab);
+            }, { signal });
+        }
         byId(`${modalId}-tab-unit-user`)?.addEventListener('click', () => switchTab('unit-user'));
         byId(`${modalId}-tab-search-user`)?.addEventListener('click', () => switchTab('search'));
         byId(`${modalId}-tab-unit`)?.addEventListener('click', () => switchTab('unit'));
@@ -559,6 +596,7 @@
                     card.classList.add('is-selected');
                     card.setAttribute('aria-checked', 'true');
                 }
+                setError('');
             };
             card.addEventListener('click', toggleUnit, { signal });
             card.addEventListener('keydown', event => {
@@ -614,7 +652,23 @@
             if (signal.aborted || (state.saving && !force)) return;
             controller.abort();
             modal.classList.add('hidden');
+            if (parentPanel) parentPanel.inert = parentWasInert;
+            if (returnFocus?.isConnected && !modal.contains(returnFocus)) returnFocus.focus();
             if (typeof options.onClose === 'function') options.onClose();
+        }
+
+        function readShareSettings() {
+            const { scope, selectedBatchUnits, collaborators } = state;
+            if (!['personal', 'shared', 'all'].includes(scope)) throw new Error('请选择共享范围。');
+            if (scope === 'all' && !sharing.canShareAll) throw new Error('共享给全体成员需要管理员权限。');
+            const allowedUnits = scope === 'shared' ? Array.from(selectedBatchUnits) : [];
+            const allowedUserIds = scope === 'shared' ? collaborators
+                .filter(({ id }) => !selectedBatchUnits.has(userMap.get(id)?.directoryUnit))
+                .map(({ id }) => id) : [];
+            if (scope === 'shared' && !allowedUnits.length && !allowedUserIds.length) {
+                throw new Error('请至少选择一个单位或个人。仅自己使用时请选择「仅自己」。');
+            }
+            return { scope: scope === 'personal' ? 'personal' : 'shared', allowedUnits, allowedUserIds };
         }
 
         byId(`${modalId}-close-btn`)?.addEventListener('click', () => closeModal(false), { signal });
@@ -622,19 +676,34 @@
         modal.addEventListener('click', e => {
             if (e.target === modal) closeModal(false);
         }, { signal });
+        modal.addEventListener('keydown', event => {
+            if (event.key === 'Escape') {
+                event.preventDefault();
+                event.stopPropagation();
+                closeModal(false);
+            }
+            if (!parentPanel || event.key !== 'Tab') return;
+            const focusable = [...modal.querySelectorAll('button:not(:disabled), input:not(:disabled), select:not(:disabled), [tabindex="0"]')]
+                .filter(element => element.getClientRects().length);
+            const first = focusable[0];
+            const last = focusable.at(-1);
+            if (event.target !== (event.shiftKey ? first : last)) return;
+            event.preventDefault();
+            (event.shiftKey ? last : first)?.focus();
+        }, { signal });
 
         // 保存操作
         const saveBtn = byId(`${modalId}-save-btn`);
         if (saveBtn) {
             saveBtn.addEventListener('click', async () => {
                 if (state.saving) return;
-                if (state.selectedBatchUnits.size) applyPendingBatchUnits();
+                if (!sharing && state.selectedBatchUnits.size) applyPendingBatchUnits();
                 state.saving = true;
                 saveBtn.disabled = true;
                 setError('');
                 try {
                     if (typeof options.onSave === 'function') {
-                        await options.onSave({
+                        await options.onSave(sharing ? readShareSettings() : {
                             collaborators: state.collaborators.map(collaborator => ({ ...collaborator })),
                             selectedBatchUnits: Array.from(state.selectedBatchUnits)
                         });
@@ -655,7 +724,11 @@
         // 初始化渲染
         updateUnitUserSelect();
         renderCollaboratorsList();
+        switchTab(state.activeTab);
+        if (parentPanel) parentPanel.inert = true;
         modal.classList.remove('hidden');
+        (scopeSelect || byId(`${modalId}-tab-unit-user`))?.focus();
+        return closeModal;
     }
 
     const api = Object.freeze({

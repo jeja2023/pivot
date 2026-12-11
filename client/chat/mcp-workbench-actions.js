@@ -123,7 +123,7 @@
             }
             if (button.dataset.mcpShare !== undefined) {
                 event.preventDefault();
-                return workbenchApi().openMcpShareModal?.(button.dataset.mcpShare);
+                return await workbenchApi().openMcpShareModal?.(button.dataset.mcpShare, button);
             }
             if (button.dataset.mcpToggle !== undefined) {
                 event.preventDefault();

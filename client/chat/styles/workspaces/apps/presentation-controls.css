@@ -3284,25 +3284,6 @@ body.dark-mode .presentation-create-dialog-title-row .workspace-modal-close:hove
     background: #f8fafc;
 }
 
-.presentation-collab-actions .btn-secondary {
-    height: 34px;
-    padding: 0 18px;
-    border-radius: 7px;
-    font-size: 0.77rem;
-    font-weight: 700;
-    background: #ffffff;
-    border: 1px solid rgba(148, 163, 184, 0.28);
-    color: #475569;
-    cursor: pointer;
-    transition: all 0.15s ease;
-}
-
-.presentation-collab-actions .btn-secondary:hover {
-    background: #f1f5f9;
-    color: #0f172a;
-    border-color: rgba(148, 163, 184, 0.4);
-}
-
 .presentation-collab-actions .btn-primary {
     height: 34px;
     padding: 0 22px;

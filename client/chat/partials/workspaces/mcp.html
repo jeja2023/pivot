@@ -7,7 +7,7 @@
                 <h3 id="mcp-workbench-title">工具库</h3>
                 <p>查看可用工具，管理数据连接与凭据，查询执行记录。</p>
             </div>
-            <button id="mcp-modal-close" class="btn-secondary workspace-modal-close" type="button"
+            <button id="mcp-modal-close" class="btn-danger-outline workspace-modal-close" type="button"
                 aria-label="关闭工具库">关闭</button>
         </div>
         <div class="mcp-primary-tabs" role="tablist" aria-label="工具库功能分类">
@@ -236,7 +236,7 @@
     <div class="modal mcp-edit-modal" role="dialog" aria-modal="true" aria-labelledby="mcp-edit-title">
         <div class="mcp-edit-header">
             <h3 id="mcp-edit-title">编辑工具服务</h3>
-            <button id="mcp-edit-close-btn" class="btn-secondary workspace-modal-close" type="button"
+            <button id="mcp-edit-close-btn" class="btn-danger-outline workspace-modal-close" type="button"
                 aria-label="关闭工具服务配置">关闭</button>
         </div>
         <form class="mcp-edit-form" onsubmit="return false;" autocomplete="off">
@@ -382,7 +382,6 @@
                 <button id="mcp-edit-diagnose-btn" class="btn-secondary hidden" type="button">配置诊断</button>
                 <button id="mcp-edit-test-im-btn" class="btn-secondary hidden" type="button">测试发送</button>
                 <button id="mcp-edit-save-btn" class="btn-primary" type="button">保存修改</button>
-                <button id="mcp-edit-cancel-btn" class="btn-secondary" type="button">取消</button>
             </div>
         </form>
     </div>
@@ -397,7 +396,7 @@
             </div>
             <div class="mcp-section-head-actions">
                 <button id="mcp-modal-refresh-connections" class="btn-secondary btn-xs" type="button">刷新状态</button>
-                <button id="mcp-connection-modal-close-btn" class="btn-secondary workspace-modal-close" type="button" aria-label="关闭">关闭</button>
+                <button id="mcp-connection-modal-close-btn" class="btn-danger-outline workspace-modal-close" type="button" aria-label="关闭">关闭</button>
             </div>
         </div>
         <div class="mcp-modal-scrollable-body">
@@ -415,7 +414,7 @@
             </div>
             <div class="mcp-section-head-actions">
                 <button class="btn-primary btn-xs" type="button" data-mcp-open-api-import>导入新规范</button>
-                <button id="mcp-operations-modal-close-btn" class="btn-secondary workspace-modal-close" type="button" aria-label="关闭">关闭</button>
+                <button id="mcp-operations-modal-close-btn" class="btn-danger-outline workspace-modal-close" type="button" aria-label="关闭">关闭</button>
             </div>
         </div>
         <div class="mcp-modal-scrollable-body">
@@ -460,7 +459,7 @@
                 <h3 id="mcp-api-import-title">导入 API 操作</h3>
                 <p>仅导入 OpenAPI 3 JSON 中的内联 HTTP 操作。导入不发送请求；运行时仍受网络、凭据和审批策略控制。</p>
             </div>
-            <button id="mcp-api-import-close-btn" class="btn-secondary workspace-modal-close" type="button">关闭</button>
+            <button id="mcp-api-import-close-btn" class="btn-danger-outline workspace-modal-close" type="button">关闭</button>
         </div>
         <div class="mcp-edit-form">
             <textarea id="mcp-api-import-document" class="form-input mcp-code-editor" rows="12" placeholder='粘贴 OpenAPI 3 JSON 文档，例如 {"openapi":"3.0.3", ...}' aria-label="OpenAPI JSON 文档"></textarea>
@@ -473,66 +472,7 @@
             <div id="mcp-api-import-result" class="mcp-diagnostics-panel" aria-live="polite"></div>
             <div class="mcp-edit-actions">
                 <button id="mcp-api-import-submit-btn" class="btn-primary" type="button">导入操作</button>
-                <button id="mcp-api-import-cancel-btn" class="btn-secondary" type="button">取消</button>
             </div>
-        </div>
-    </div>
-</div>
-
-<div id="mcp-share-modal" class="modal-overlay hidden agent-workflow-share-modal-overlay" style="z-index: 1915;"
-    aria-hidden="true">
-    <div class="modal agent-workflow-share-modal mcp-share-modal" role="dialog" aria-modal="true"
-        aria-labelledby="mcp-share-title">
-        <div class="agent-workflow-share-head">
-            <div>
-                <h3 id="mcp-share-title">分享只读数据库能力</h3>
-                <p id="mcp-share-subtitle">设置哪些单位或个人可以使用该只读数据库能力。</p>
-            </div>
-            <button id="mcp-share-close-btn" class="btn-danger-outline" type="button" aria-label="关闭"
-                title="关闭">关闭</button>
-        </div>
-        <input type="hidden" id="mcp-share-id">
-        <div class="agent-workflow-share-body">
-            <div class="agent-workflow-share-summary" id="mcp-share-summary"></div>
-            <fieldset class="agent-workflow-share-scope-fieldset">
-                <legend>可见范围</legend>
-                <label class="agent-workflow-share-choice">
-                    <input type="radio" name="mcp-share-scope" value="personal">
-                    <span>
-                        <strong>仅自己</strong>
-                        <small>未启用共享时，该数据库能力仅对自己可见和使用。</small>
-                    </span>
-                </label>
-                <label class="agent-workflow-share-choice">
-                    <input type="radio" name="mcp-share-scope" value="shared">
-                    <span>
-                        <strong>共享给单位或个人</strong>
-                        <small>接收方只能执行只读数据库工具，连接密码和编辑权限不会被共享。</small>
-                    </span>
-                </label>
-            </fieldset>
-            <section id="mcp-share-units-section" class="agent-workflow-share-units-section hidden">
-                <label id="mcp-share-all-label" class="agent-workflow-share-all hidden">
-                    <input id="mcp-share-all" type="checkbox">
-                    <span>共享给全体成员</span>
-                </label>
-                <div class="agent-workflow-share-units-head">
-                    <div>
-                        <strong>共享对象</strong>
-                        <span id="mcp-share-units-hint">按单位展开并选择整个单位或其中的用户。</span>
-                    </div>
-                    <div class="agent-workflow-share-target-actions">
-                        <button type="button" class="btn-secondary" data-mcp-share-select="tree">全选</button>
-                        <button type="button" class="btn-secondary" data-mcp-share-clear="tree">全不选</button>
-                    </div>
-                </div>
-                <div id="mcp-share-target-tree" class="agent-workflow-share-tree" role="tree" aria-label="单位和用户"></div>
-            </section>
-            <div id="mcp-share-error" class="agent-workflow-share-error" role="alert" hidden></div>
-        </div>
-        <div class="agent-workflow-share-footer">
-            <button id="mcp-share-cancel-btn" class="btn-secondary" type="button">取消</button>
-            <button id="mcp-share-save-btn" class="btn-primary" type="button">保存共享设置</button>
         </div>
     </div>
 </div>
@@ -543,7 +483,7 @@
             <h3 id="mcp-tools-title">可用工具</h3>
             <div class="mcp-tools-header-actions">
                 <button id="mcp-tools-refresh-btn" class="btn-secondary" type="button">刷新工具</button>
-                <button id="mcp-tools-close-btn" class="btn-secondary" type="button">关闭</button>
+                <button id="mcp-tools-close-btn" class="btn-danger-outline workspace-modal-close" type="button">关闭</button>
             </div>
         </div>
         <div id="mcp-tools-list" class="mcp-tools-list"></div>
@@ -557,7 +497,7 @@
                 <h3 id="mcp-tool-presentation-title">维护工具中文展示</h3>
                 <p>只修改界面显示与搜索别名，不会修改工具内部标识、参数或执行行为。</p>
             </div>
-            <button id="mcp-tool-presentation-close-btn" class="btn-secondary workspace-modal-close" type="button">关闭</button>
+            <button id="mcp-tool-presentation-close-btn" class="btn-danger-outline workspace-modal-close" type="button">关闭</button>
         </div>
         <div class="mcp-edit-form">
             <input id="mcp-tool-presentation-server-id" type="hidden">
@@ -568,7 +508,6 @@
             <div class="mcp-form-tip">清空名称和说明后保存，可恢复系统默认中文显示。英文原名仍可用于搜索，但不会替代中文展示。</div>
             <div class="mcp-edit-actions">
                 <button id="mcp-tool-presentation-save-btn" class="btn-primary" type="button">保存中文展示</button>
-                <button id="mcp-tool-presentation-cancel-btn" class="btn-secondary" type="button">取消</button>
             </div>
         </div>
     </div>
@@ -581,7 +520,7 @@
                 <h3 id="mcp-local-auth-title">本机授权中心</h3>
                 <p>授权本机数据库、文件目录或浏览器后，后续操作仍由当前桌面端执行；浏览器不会读取日常 Profile 凭据。</p>
             </div>
-            <button id="mcp-local-auth-close-btn" class="btn-secondary workspace-modal-close" type="button">关闭</button>
+            <button id="mcp-local-auth-close-btn" class="btn-danger-outline workspace-modal-close" type="button">关闭</button>
         </div>
         <div id="mcp-local-auth-body" class="mcp-local-auth-body"></div>
     </div>
@@ -595,7 +534,7 @@
                 <h3 id="mcp-tool-test-title">工具单步测试</h3>
                 <p id="mcp-tool-test-subtitle">填入测试入参直接运行工具并查看输出结果</p>
             </div>
-            <button id="mcp-tool-test-close-btn" class="btn-secondary workspace-modal-close" type="button">关闭</button>
+            <button id="mcp-tool-test-close-btn" class="btn-danger-outline workspace-modal-close" type="button">关闭</button>
         </div>
         <div class="mcp-tool-test-body">
             <input type="hidden" id="mcp-tool-test-name">
@@ -620,7 +559,6 @@
             </div>
         </div>
         <div class="mcp-tool-test-footer">
-            <button id="mcp-tool-test-cancel-btn" class="btn-secondary" type="button">取消</button>
             <button id="mcp-tool-test-run-btn" class="btn-primary" type="button">运行测试</button>
         </div>
     </div>

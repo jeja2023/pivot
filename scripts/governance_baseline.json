@@ -4,7 +4,7 @@
   "legacyWindowGlobalBudget": 276,
   "files": {
     "client/chat/rag-documents.js": 1573,
-    "client/chat/mcp-workbench-main.js": 1398,
+    "client/chat/mcp-workbench-main.js": 1242,
     "client/chat/dag-inspector.js": 1139,
     "client/chat/agent-harness.js": 1094,
     "server/services/agent-tools.js": 1052,
@@ -12,7 +12,6 @@
   },
   "largeFileByteThreshold": 61440,
   "byteFiles": {
-    "client/chat/agent-automation-resources.js": 62883,
     "client/chat/agent-harness.js": 96126,
     "client/chat/agent-run-detail.js": 65289,
     "client/chat/apps-workbench-pdf-tools.js": 71373,
@@ -20,7 +19,7 @@
     "client/chat/dag-inspector.js": 76517,
     "client/chat/dag-wizard-fields.js": 66615,
     "client/chat/data-analysis/view.js": 78934,
-    "client/chat/mcp-workbench-main.js": 70700,
+    "client/chat/mcp-workbench-main.js": 65143,
     "client/chat/rag-documents.js": 76830
   }
 }

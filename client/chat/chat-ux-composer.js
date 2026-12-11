@@ -2,6 +2,13 @@
 (function initializeChatUxComposer() {
     'use strict';
 
+    const SEND_PHASE_LABELS = new Map([
+        ['preparing', '正在准备发送'],
+        ['attachments', '正在处理附件'],
+        ['connector', '正在检查本机工具'],
+        ['sending', '正在发送']
+    ]);
+
     const BUILTIN_SLASH_TEMPLATES = Object.freeze([
         {
             command: '/总结',
@@ -291,6 +298,7 @@
         const input = document.getElementById('user-input');
         const sendBtn = document.getElementById('send-btn');
         const meta = document.getElementById('chat-composer-meta');
+        const status = document.getElementById('chat-composer-send-status');
         const shortcuts = document.getElementById('chat-scene-shortcuts');
         const raw = String(input?.value || '');
         const trimmedLength = raw.trim().length;
@@ -298,6 +306,8 @@
         const isEmpty = trimmedLength === 0 && attachmentCount === 0;
 
         sendBtn?.classList.toggle('is-send-empty', isEmpty);
+        const statusText = SEND_PHASE_LABELS.get(window.Pivot?.moduleApi?.('chat.generations')?.phase?.()) || '';
+        if (status && status.textContent !== statusText) status.textContent = statusText;
 
         if (meta) {
             if (isEmpty) {
@@ -404,10 +414,12 @@
 
             const mentionMenu = document.getElementById('chat-route-mention-menu');
             if (event.key === 'Enter' && !event.shiftKey && (!mentionMenu || mentionMenu.hidden)) {
-                if (window.Pivot?.moduleApi?.('chat.generations')?.busy?.() && input.value.trim()) {
+                const generations = window.Pivot?.moduleApi?.('chat.generations');
+                if (generations?.busy?.()) {
                     event.preventDefault();
                     event.stopImmediatePropagation();
-                    if (enqueuePendingMessage(input.value)) {
+                    const phase = generations.phase?.();
+                    if ((phase === 'sending' || phase === 'generating') && enqueuePendingMessage(input.value)) {
                         input.value = '';
                         input.dispatchEvent(new Event('input', { bubbles: true }));
                         window.Pivot?.legacy?.resizeUserInput?.();

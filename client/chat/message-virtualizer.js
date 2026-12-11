@@ -7,6 +7,14 @@
     const BOTTOM_PIN_SETTLE_MS = 120;
     let state = null;
 
+    function currentUserId() {
+        return String(window.Pivot.legacy.currentUser?.id || 'current-page');
+    }
+
+    function getSessionState(sessionId) {
+        return state?.sessionId === String(sessionId) && state.userId === currentUserId() ? state : null;
+    }
+
     function recordKey(record) {
         return `message:${record.id}`;
     }
@@ -18,9 +26,10 @@
     }
 
     function forgetTaskContent(runId) {
-        if (!state?.active) return;
+        if (!state) return;
         state.deniedRuns.add(String(runId));
         state.records = state.records.map(record => redactTaskRecord(record, state.deniedRuns));
+        state.runningOutsidePage = state.runningOutsidePage.map(record => redactTaskRecord(record, state.deniedRuns));
     }
 
     function estimateRecordHeight(record) {
@@ -113,6 +122,40 @@
         };
     }
 
+    function matchesMountedRecord(previous, record) {
+        return previous === record || (
+            previous.role === record.role && previous.content === record.content
+            && JSON.stringify(messageStats(previous)) === JSON.stringify(messageStats(record))
+        );
+    }
+
+    function isOutsidePage(id, records, page) {
+        return (page?.hasMore && id < Number(records[0]?.id))
+            || (page?.hasNewer && id > Number(records.at(-1)?.id));
+    }
+
+    function loadRunningMessagesOutsidePage({ sessionId, records, page, signal }) {
+        const previous = getSessionState(sessionId);
+        if (!previous || !records.length || !(page?.hasMore || page?.hasNewer)) return null;
+        const ids = Array.from(previous.container.children)
+            .filter(node => previous.mountedRecords.has(node) && node.querySelector('.code-preview-frame-interactive'))
+            .map(node => Number(previous.mountedRecords.get(node).id))
+            .filter(id => Number.isSafeInteger(id + 1) && isOutsidePage(id, records, page));
+        if (!ids.length) return null;
+        // 历史页之外的沙箱只需重新核对源消息，用游标读取这一条的最新内容和权限。
+        return Promise.all(ids.map(async id => {
+            try {
+                const url = `${API_BASE}/sessions/${encodeURIComponent(sessionId)}?messageLimit=1&beforeMessageId=${id + 1}`;
+                const response = await apiFetch(url, { signal });
+                if (response.ok) {
+                    const data = await response.json();
+                    return data.messages?.find(record => Number(record.id) === id);
+                }
+            } catch (_) { /* 无法核对的历史消息随本次刷新移除。 */ }
+            return null;
+        })).then(messages => messages.filter(Boolean));
+    }
+
     function updateSpacerHeights(offsets = buildOffsets(state.records)) {
         if (!state) return;
         const top = state.container.querySelector('.message-virtual-spacer-top');
@@ -126,10 +169,11 @@
         if (!state) return;
         const targetTop = Math.max(0, Math.round(top));
         if (Math.abs(container.scrollTop - targetTop) <= 1) return;
-        state.isProgrammaticScroll = true;
+        const activeState = state;
+        activeState.isProgrammaticScroll = true;
         container.scrollTop = targetTop;
         requestAnimationFrame(() => {
-            if (state) state.isProgrammaticScroll = false;
+            activeState.isProgrammaticScroll = false;
         });
     }
 
@@ -185,7 +229,7 @@
                 }
             }
         });
-        state.container.querySelectorAll('.message[data-virtual-message-key]').forEach(message => state.resizeObserver.observe(message));
+        state.container.querySelectorAll('.message[data-virtual-message-key]:not(.hidden)').forEach(message => state.resizeObserver.observe(message));
     }
 
     function computeRange() {
@@ -208,6 +252,65 @@
         spacer.setAttribute('aria-hidden', 'true');
         spacer.style.height = `${Math.max(0, height)}px`;
         return spacer;
+    }
+
+    function reconcileMessages(range, topSpacer = null, bottomSpacer = null) {
+        const { container, records, runningOutsidePage, mountedRecords, uiStates } = state;
+        const children = Array.from(container.children);
+        const existing = new Map(children.filter(node => mountedRecords.has(node))
+            .map(node => [node.dataset.virtualMessageKey, node]));
+        const reusedNodes = new Set();
+        const nextMessages = [];
+        const collectMessage = (record, visible) => {
+            const key = recordKey(record);
+            let node = existing.get(key);
+            if (node && !matchesMountedRecord(mountedRecords.get(node), record)) {
+                uiStates.delete(key);
+                node = null;
+            }
+            // 窗口外的运行实例留在 DOM 中，隐藏后由虚拟占位计算原位置。
+            if (!visible && !node?.querySelector('.code-preview-frame-interactive')) return;
+            nextMessages.push({ record, node, visible });
+            if (node) reusedNodes.add(node);
+        };
+        const firstId = Number(records[0]?.id);
+        for (const record of runningOutsidePage) if (Number(record.id) < firstId) collectMessage(record, false);
+        records.forEach((record, index) => collectMessage(record, index >= range.start && index < range.end));
+        for (const record of runningOutsidePage) if (Number(record.id) >= firstId) collectMessage(record, false);
+
+        // 先移除淘汰节点，避免重排时移动仍然在正确相对位置的 iframe 祖先。
+        for (const node of children) {
+            if (node === topSpacer || node === bottomSpacer || reusedNodes.has(node)) continue;
+            window.Pivot.legacy.teardownPivotCharts?.(node);
+            node.remove();
+        }
+
+        const fragment = document.createDocumentFragment();
+        const assistantNodes = [];
+        let anchor = bottomSpacer;
+        for (let index = nextMessages.length - 1; index >= 0; index -= 1) {
+            const { record, node, visible } = nextMessages[index];
+            let message = node;
+            if (!message) {
+                const content = appendMessage(record.role, record.content, record.id, messageStats(record), {
+                    target: fragment,
+                    deferRender: true,
+                    disableImagePinning: true
+                });
+                message = content?.closest('.message');
+                if (!message) continue;
+                message.dataset.virtualMessageKey = recordKey(record);
+                restoreMountedState(message, record);
+                if (record.role === 'assistant') assistantNodes.push(content);
+            }
+            message.classList.toggle('hidden', !visible);
+            mountedRecords.set(message, record);
+            if (message.parentNode !== container || message.nextElementSibling !== anchor) {
+                container.insertBefore(message, anchor);
+            }
+            anchor = message;
+        }
+        assistantNodes.forEach(node => window.Pivot.legacy.renderPivotCharts?.(node));
     }
 
     function renderWindow(force = false) {
@@ -234,57 +337,10 @@
             bottomSpacer.style.height = `${Math.max(0, offsets[offsets.length - 1] - offsets[nextRange.end])}px`;
         }
 
-        const existingMessages = new Map();
-        state.container.querySelectorAll('.message[data-virtual-message-key]').forEach(el => {
-            existingMessages.set(el.dataset.virtualMessageKey, el);
-        });
-
-        const activeKeys = new Set();
-        const newlyMountedAssistantNodes = [];
-        let insertRefNode = bottomSpacer;
-
-        for (let index = nextRange.end - 1; index >= nextRange.start; index -= 1) {
-            const record = state.records[index];
-            const key = recordKey(record);
-            activeKeys.add(key);
-
-            let messageEl = existingMessages.get(key);
-            if (messageEl) {
-                if (messageEl.nextSibling !== insertRefNode) {
-                    state.container.insertBefore(messageEl, insertRefNode);
-                }
-            } else {
-                const tempDiv = document.createElement('div');
-                appendMessage(record.role, record.content, record.id, messageStats(record), {
-                    target: tempDiv,
-                    deferRender: true,
-                    disableImagePinning: true
-                });
-                messageEl = tempDiv.querySelector('.message');
-                if (messageEl) {
-                    messageEl.dataset.virtualMessageKey = key;
-                    restoreMountedState(messageEl, record);
-                    state.container.insertBefore(messageEl, insertRefNode);
-                    if (record.role === 'assistant') {
-                        const contentNode = messageEl.querySelector('.message-content');
-                        if (contentNode) newlyMountedAssistantNodes.push(contentNode);
-                    }
-                }
-            }
-            if (messageEl) insertRefNode = messageEl;
-        }
-
-        existingMessages.forEach((messageEl, key) => {
-            if (!activeKeys.has(key)) {
-                window.Pivot.legacy.teardownPivotCharts?.(messageEl);
-                messageEl.remove();
-            }
-        });
-
+        reconcileMessages(nextRange, topSpacer, bottomSpacer);
         state.range = nextRange;
         state.offsets = offsets;
 
-        newlyMountedAssistantNodes.forEach(node => window.Pivot.legacy.renderPivotCharts?.(node));
         observeMountedMessages();
 
         if (state.pinBottom) {
@@ -324,6 +380,7 @@
             const previousTop = state.container.scrollTop;
             state.records = older.concat(state.records);
             state.page = { ...(data.page || { hasMore: false, beforeId: null }), hasNewer: state.page.hasNewer };
+            state.runningOutsidePage = state.runningOutsidePage.filter(record => isOutsidePage(Number(record.id), state.records, state.page));
             setProgrammaticScrollTop(state.container, previousTop + addedHeight);
             renderWindow(true);
             document.dispatchEvent(new window.CustomEvent('pivot:chat-history-loaded'));
@@ -351,32 +408,49 @@
         scheduleRender();
     }
 
-    function stop({ clear = true } = {}) {
-        if (!state) return;
-        captureMountedState();
+    function suspend() {
         state.active = false;
         if (state.renderFrame) window.cancelAnimationFrame(state.renderFrame);
+        state.renderFrame = 0;
         cancelBottomPinRelease(state);
         state.resizeObserver?.disconnect();
+        state.resizeObserver = null;
         state.container.removeEventListener('scroll', handleScroll);
         state.container.classList.remove('is-virtualized');
+    }
+
+    function stop({ clear = true } = {}) {
+        if (!state) return;
+        suspend();
         window.Pivot.legacy.teardownPivotCharts?.(state.container);
         if (clear) PivotSafeHtml.setHtml(state.container, '');
         state = null;
     }
 
-    function start({ sessionId, records, page, targetMessageId = null } = {}) {
-        stop();
+    function start({ sessionId, records, page, targetMessageId = null, runningOutsidePage = [] } = {}) {
         const container = document.getElementById('message-container');
+        const sessionState = getSessionState(sessionId);
+        const previous = sessionState?.container === container ? sessionState : null;
+        if (previous) suspend();
+        else {
+            stop();
+            PivotSafeHtml.setHtml(container, '');
+        }
+        const deniedRuns = previous?.deniedRuns || new Set();
         state = {
             active: true,
             container,
+            userId: currentUserId(),
             sessionId: String(sessionId),
-            records: (Array.isArray(records) ? records : []).filter(record => ['user', 'assistant'].includes(record.role)),
+            records: (Array.isArray(records) ? records : []).filter(record => ['user', 'assistant'].includes(record.role))
+                .map(record => redactTaskRecord(record, deniedRuns)),
+            runningOutsidePage: previous ? runningOutsidePage.map(record => redactTaskRecord(record, deniedRuns))
+                .sort((a, b) => Number(a.id) - Number(b.id)) : [],
             page: page || { hasMore: false, beforeId: null },
             heights: new Map(),
             uiStates: new Map(),
-            deniedRuns: new Set(),
+            deniedRuns,
+            mountedRecords: previous?.mountedRecords || new WeakMap(),
             offsets: [],
             range: { start: -1, end: -1 },
             resizeObserver: null,
@@ -386,7 +460,6 @@
             pinBottom: true,
             isProgrammaticScroll: false
         };
-        PivotSafeHtml.setHtml(container, '');
         container.classList.add('is-virtualized');
         container.addEventListener('scroll', handleScroll, { passive: true });
         if (targetMessageId) {
@@ -437,7 +510,7 @@
                 mounted.dataset.messageId = String(updated.id);
             }
         }
-        updateSpacerHeights();
+        renderWindow(true);
         return true;
     }
 
@@ -487,30 +560,10 @@
 
     function prepareForLiveAppend() {
         if (!state?.active) return;
-        const container = state.container;
-        const recentRecords = state.records.slice(-60);
+        const end = state.records.length;
         captureMountedState();
-        if (state.renderFrame) window.cancelAnimationFrame(state.renderFrame);
-        cancelBottomPinRelease(state);
-        state.resizeObserver?.disconnect();
-        container.removeEventListener('scroll', handleScroll);
-        container.classList.remove('is-virtualized');
-        window.Pivot.legacy.teardownPivotCharts?.(container);
-        PivotSafeHtml.setHtml(container, '');
-        const fragment = document.createDocumentFragment();
-        const assistantNodes = [];
-        recentRecords.forEach(record => {
-            const content = appendMessage(record.role, record.content, record.id, messageStats(record), {
-                target: fragment,
-                deferRender: true,
-                disableImagePinning: true
-            });
-            if (record.role === 'assistant' && content) assistantNodes.push(content);
-        });
-        container.appendChild(fragment);
-        assistantNodes.forEach(node => window.Pivot.legacy.renderPivotCharts?.(node));
-        state.active = false;
-        state = null;
+        suspend();
+        reconcileMessages({ start: Math.max(0, end - 60), end });
         window.Pivot.legacy.scrollMessagesToBottom?.({ duration: 300 });
     }
 
@@ -521,6 +574,7 @@
         hasNewer: () => Boolean(state?.active && state.page?.hasNewer),
         appendRecord,
         loadOlderMessages,
+        loadRunningMessagesOutsidePage,
         forgetTaskContent,
         prepareForLiveAppend,
         removeRecord,

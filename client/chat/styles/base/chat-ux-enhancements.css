@@ -168,6 +168,40 @@
     gap: 16px;
 }
 
+@media (forced-colors: none) {
+    .message-container::-webkit-scrollbar {
+        width: 8px;
+    }
+
+    .message-container::-webkit-scrollbar-track:vertical {
+        background: var(--scrollbar-track);
+    }
+
+    /* 缩细滑块的可见部分，同时保留整条滑块的拖动范围。 */
+    .message-container::-webkit-scrollbar-thumb:vertical {
+        min-height: 28px;
+        border: 2px solid transparent;
+        border-radius: 999px;
+        background: var(--scrollbar-thumb);
+        background-clip: content-box;
+    }
+
+    .message-container::-webkit-scrollbar-thumb:vertical:hover {
+        background-color: var(--scrollbar-thumb-hover);
+    }
+
+    .message-container::-webkit-scrollbar-thumb:vertical:active {
+        background-color: var(--scrollbar-thumb-active);
+    }
+
+    @supports not selector(::-webkit-scrollbar) {
+        .message-container {
+            scrollbar-width: thin;
+            scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
+        }
+    }
+}
+
 .message-container.is-virtualized .message {
     margin-bottom: 16px;
 }
@@ -660,18 +694,22 @@
 }
 
 .input-wrapper {
+    --chat-scroll-bottom-slot: 50px;
     background: var(--surface);
     border: 1px solid var(--border);
     border-radius: 14px;
     box-shadow: var(--shadow-md);
     grid-template-areas:
-        "composer-bars composer-bars"
-        "preview preview"
-        "textarea textarea"
-        "actions-left actions-right";
+        "composer-bars composer-bars composer-bars"
+        "preview preview preview"
+        "textarea textarea return-to-latest"
+        "send-status send-status send-status"
+        "actions-left actions-right actions-right";
+    grid-template-columns: 1fr auto var(--chat-scroll-bottom-slot);
 }
 
 .chat-workspace-view .input-area {
+    container: chat-composer / inline-size;
     padding-inline: var(--chat-page-padding) calc(var(--chat-page-padding) + var(--chat-history-scrollbar, 0px));
 }
 
@@ -799,18 +837,17 @@
 
 .chat-scroll-bottom-btn {
     position: absolute;
-    right: max(24px, calc((100% - var(--chat-read-width)) / 2));
-    bottom: 138px;
+    grid-area: return-to-latest;
+    inset-inline-start: 8px;
+    inset-block-start: 8px;
     z-index: 36;
-    height: 34px;
-    padding: 0 12px;
-    gap: 6px;
+    inline-size: 34px;
+    block-size: 34px;
+    padding: 0;
     border-radius: 999px;
     border: 1px solid var(--border);
     background: var(--surface);
     color: var(--text-main);
-    font-size: 0.76rem;
-    font-weight: 600;
     box-shadow: var(--shadow-md);
     transition: opacity 0.18s ease, transform 0.18s ease, border-color 0.18s ease;
 }
@@ -825,7 +862,23 @@
     display: none;
 }
 
+/* 两侧共有至少 84px 空间时，让 34px 按钮加 8px 间距移到输入框外侧。 */
+@container chat-composer (min-width: calc(880px + 84px)) {
+    .chat-workspace-view:not(.is-wide-layout) .input-wrapper {
+        --chat-scroll-bottom-slot: 0px;
+    }
+}
+
+@container chat-composer (min-width: calc(1160px + 84px)) {
+    .chat-workspace-view.is-wide-layout .input-wrapper {
+        --chat-scroll-bottom-slot: 0px;
+    }
+}
+
 .chat-scroll-bottom-dot {
+    position: absolute;
+    inset-block-start: 5px;
+    inset-inline-end: 5px;
     width: 7px;
     height: 7px;
     border-radius: 50%;
@@ -834,7 +887,7 @@
 }
 
 .chat-scroll-bottom-btn.is-streaming .chat-scroll-bottom-dot {
-    display: inline-block;
+    display: block;
     animation: chatUxPulse 1.4s ease-in-out infinite;
 }
 
@@ -1632,8 +1685,12 @@
     display: none;
 }
 
-#chat-outline-load-older:not([hidden]) {
+#chat-outline-load-older {
     margin: 8px 12px 12px;
+}
+
+#chat-outline-load-older[hidden] {
+    display: none;
 }
 
 .chat-reply-versions-dialog {
@@ -1705,10 +1762,6 @@
 
     .chat-outline-open .input-area {
         inset-inline-end: 292px;
-    }
-
-    .chat-outline-open .chat-scroll-bottom-btn {
-        right: calc(292px + max(24px, (100% - 292px - var(--chat-read-width)) / 2));
     }
 
     .chat-outline-open .chat-in-session-search {
@@ -2342,6 +2395,15 @@
     opacity: 1;
 }
 
+.chat-composer-send-status {
+    grid-area: send-status;
+    padding-inline: var(--chat-reply-text-padding);
+}
+
+.chat-composer-send-status:not(:empty) {
+    padding-bottom: 6px;
+}
+
 /* 空会话时柔和收纳上下文用量圆环，有消耗后清晰呈现 */
 .chat-workspace-view .context-usage-btn {
     width: 30px;
@@ -2474,10 +2536,6 @@
     .chat-header-prompt-badge {
         display: none;
     }
-    .chat-scroll-bottom-btn {
-        right: 14px;
-        bottom: 126px;
-    }
     .chat-in-session-search {
         top: 60px;
         right: 12px;
@@ -2498,7 +2556,7 @@
         flex: 0 0 auto;
     }
     .chat-composer-divider,
-    .chat-composer-meta {
+    .input-actions .chat-composer-meta {
         display: none;
     }
     .chat-workspace-view .input-model-selector,

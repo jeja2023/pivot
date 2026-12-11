@@ -582,7 +582,6 @@ function bindMountedWorkspaceControls(name) {
         bind('mcp-modal-close', () => window.Pivot.legacy.closeMcpWorkbench?.());
         bind('mcp-save-btn', () => window.Pivot.legacy.saveMcpServer?.());
         bind('mcp-reset-btn', () => window.Pivot.legacy.resetMcpForm?.());
-        bind('mcp-edit-cancel-btn', () => window.Pivot.legacy.closeMcpEditModal?.());
         bind('mcp-edit-save-btn', () => window.Pivot.legacy.saveMcpServer?.('edit'));
         return;
     }
@@ -669,7 +668,6 @@ bind('m-submit-btn', () => window.Pivot.legacy.addModel());
 bind('m-scope', () => window.Pivot.legacy.updateModelScopeControls?.(), 'change');
 bind('mcp-save-btn', () => window.Pivot.legacy.saveMcpServer?.());
 bind('mcp-reset-btn', () => window.Pivot.legacy.resetMcpForm?.());
-bind('mcp-edit-cancel-btn', () => window.Pivot.legacy.closeMcpEditModal?.());
 bind('mcp-edit-save-btn', () => window.Pivot.legacy.saveMcpServer?.('edit'));
 
 // 知识库管理

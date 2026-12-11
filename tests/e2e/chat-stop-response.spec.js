@@ -27,6 +27,8 @@ test('停止流式生成后输入恢复可用并可切换模型继续对话', as
         await page.locator('#send-btn').click();
         await expect(page.locator('#stop-btn')).toBeVisible();
         await expect(page.locator('#message-container')).toContainText('开始生成', { timeout: 20_000 });
+        await expect(page.locator('#stop-btn')).toHaveAttribute('title', '停止生成');
+        await expect(page.locator('#chat-scroll-bottom-btn')).toHaveAttribute('title', '回到最新回复（正在生成）');
         await page.locator('#stop-btn').click();
         await expect(page.locator('#send-btn')).toBeVisible();
         await page.evaluate(id => window.Pivot.legacy.selectDropdownModel(id, true), fast.id);

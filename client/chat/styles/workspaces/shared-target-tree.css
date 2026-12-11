@@ -9,9 +9,7 @@
 }
 
 .modal.agent-workflow-share-modal,
-.modal.mcp-share-modal,
-.agent-workflow-share-modal,
-.mcp-share-modal {
+.agent-workflow-share-modal {
     width: min(560px, calc(100vw - 32px));
     max-height: min(720px, calc(100vh - 40px));
     display: flex;
@@ -796,6 +794,8 @@ body.dark-mode .agent-workflow-share-tree-unit-head,
     font-size: 0.78rem;
     font-weight: 750;
     color: var(--text-main, #1e293b);
+    flex-shrink: 0;
+    max-width: 100%;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -804,6 +804,10 @@ body.dark-mode .agent-workflow-share-tree-unit-head,
 .presentation-collab-username {
     font-size: 0.68rem;
     color: var(--text-muted, #64748b);
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
 }
 
 .presentation-collab-unit-badge {

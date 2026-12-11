@@ -121,7 +121,6 @@
 
     function syncScrollBottomButton() {
         const btn = document.getElementById('chat-scroll-bottom-btn');
-        const label = document.getElementById('chat-scroll-bottom-label');
         const container = getMessageContainer();
         const view = getChatView();
         if (!btn || !container || !view) return;
@@ -130,12 +129,13 @@
             return;
         }
         const distance = container.scrollHeight - container.scrollTop - container.clientHeight;
-        const busy = Boolean(window.Pivot?.moduleApi?.('chat.generations')?.busy?.());
+        const generating = window.Pivot?.moduleApi?.('chat.generations')?.phase?.() === 'generating';
         const paused = Boolean(window.Pivot?.moduleApi?.('chat.scroll')?.isAutoFollowPaused?.());
-        btn.classList.toggle('is-streaming', busy);
+        const title = generating ? '回到最新回复（正在生成）' : '回到最新回复';
+        btn.classList.toggle('is-streaming', generating);
+        if (btn.title !== title) btn.title = title;
         const hasNewer = window.Pivot?.moduleApi?.('chat.messageVirtualizer')?.hasNewer?.();
-        if (label) label.textContent = busy ? '正在生成 · 回到最新' : '回到最新';
-        btn.hidden = !hasNewer && !(busy && paused && distance > 24) && distance <= 160;
+        btn.hidden = !hasNewer && !(generating && paused && distance > 24) && distance <= 160;
     }
 
     function scheduleScrollBottomSync() {

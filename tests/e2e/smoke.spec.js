@@ -1171,6 +1171,9 @@ test.describe('Pivot browser smoke', () => {
         await page.locator('#mcp-product-execute-btn').click();
         await expect(page.locator('#mcp-product-execute-status')).toHaveText('执行成功');
         await expect(page.locator('#mcp-product-execute-result')).toBeVisible();
+        await page.keyboard.press('Escape');
+        await expect(page.locator('#mcp-product-detail-modal')).toBeHidden();
+        await expect(page.locator('#mcp-catalog-modal')).toBeVisible();
     });
 
     test('工具库请求较慢或部分失败时显示可恢复状态，不显示空白页', async ({ page }) => {
@@ -1339,6 +1342,379 @@ test.describe('Pivot browser smoke', () => {
         await page.locator('#mcp-local-auth-close-btn').click();
         await page.locator('[data-mcp-create="database"]').click();
         await expect(page.locator('#mcp-edit-modal')).toBeVisible();
+    });
+
+    test('工具库弹窗复用红色描边关闭按钮，配置页底部只保留业务操作', async ({ page }) => {
+        await ensureBrowserSession(page);
+        await page.route('**/api/mcp/servers', route => route.fulfill({ json: { data: [{
+            id: 204, name: '数据处理', server_type: 'data', status: 'active', user_id: null
+        }] } }));
+        await page.route('**/api/mcp/servers/204/tools', route => route.fulfill({ json: { tools: [{
+            name: 'data.aggregate', fullName: 'mcp.204.data.aggregate'
+        }] } }));
+        await page.evaluate(() => window.Pivot.moduleApi('workspaces.navigation').openMcpWorkbench());
+
+        const dialogs = page.locator('.modal-overlay[id^="mcp-"]');
+        await expect(dialogs.getByText('取消', { exact: true })).toHaveCount(0);
+        const closeButtons = dialogs.locator('button[id$="-close-btn"]');
+        await expect(closeButtons).toHaveCount(await dialogs.count());
+        const inconsistentStyles = await closeButtons.evaluateAll(buttons => {
+            const reference = document.createElement('button');
+            reference.className = 'btn-danger-outline';
+            document.body.append(reference);
+            const { color, borderTopColor } = window.getComputedStyle(reference);
+            reference.remove();
+            return buttons.filter(button => {
+                const style = window.getComputedStyle(button);
+                return !button.classList.contains('btn-danger-outline') || style.color !== color
+                    || style.borderTopColor !== borderTopColor;
+            }).map(button => button.id);
+        });
+        expect(inconsistentStyles).toEqual([]);
+
+        await page.locator('[data-mcp-tools="204"]').click();
+        const tools = page.getByRole('dialog', { name: '数据处理 的可用工具' });
+        await expect(tools.getByRole('button', { name: '刷新工具' })).toBeVisible();
+        await tools.getByRole('button', { name: '单步测试' }).click();
+        await expect(page.locator('#mcp-tool-test-run-btn')).toBeVisible();
+        await page.keyboard.press('Escape');
+        await expect(page.locator('#mcp-tool-test-modal')).toBeHidden();
+        await tools.getByRole('button', { name: '关闭', exact: true }).click();
+        await expect(tools).toBeHidden();
+
+        await page.setViewportSize({ width: 390, height: 844 });
+        await page.locator('[data-mcp-section="data"]').click();
+        await page.locator('[data-mcp-create="database"]').click();
+        const config = page.locator('#mcp-edit-modal');
+        await expect(config.getByRole('button', { name: '测试连接' })).toBeVisible();
+        await expect(config.getByRole('button', { name: '保存修改' })).toBeVisible();
+        const configClose = config.getByRole('button', { name: '关闭工具服务配置' });
+        await expect(configClose).toBeInViewport({ ratio: 1 });
+        await configClose.click();
+        await expect(config).toBeHidden();
+
+        await page.locator('[data-mcp-section="credentials"]').click();
+        await page.locator('#mcp-hub-import-openapi').click();
+        const apiImport = page.locator('#mcp-api-import-modal');
+        await expect(apiImport.getByRole('button', { name: '导入操作' })).toBeVisible();
+        await page.keyboard.press('Escape');
+        await expect(apiImport).toBeHidden();
+    });
+
+    test('工具库通过公共分享弹窗保留单位与个人授权，并区分私有和全员范围', async ({ page }) => {
+        await ensureBrowserSession(page);
+        const ownerId = await page.evaluate(() => window.Pivot.legacy.currentUser.id);
+        const server = {
+            id: 205, name: '只读数据库', server_type: 'database', status: 'active', user_id: ownerId,
+            owner: { id: ownerId, nickname: '资源所有者' }, scope: 'shared',
+            allowed_units: '研发部', allowed_user_ids: '206'
+        };
+        const users = [
+            { id: 206, username: 'existing', nickname: '已有协作者', unit: '运营部' },
+            { id: 207, username: 'new-reader', nickname: '新增协作者', unit: '产品部' },
+            { id: 208, username: 'unit-reader', nickname: '研发部成员', unit: '研发部' }
+        ];
+        let canShareAll = false;
+        const saves = [];
+        await page.route('**/api/mcp/servers', route => route.fulfill({ json: { data: [server] } }));
+        await page.route('**/api/mcp/servers/205/share-options', route => route.fulfill({ json: {
+            data: { server, users, units: ['研发部'], canShareAll, supportsSharing: true }
+        } }));
+        await page.route('**/api/mcp/servers/205/sharing', route => {
+            const body = route.request().postDataJSON();
+            saves.push(body);
+            Object.assign(server, { scope: body.scope, allowed_units: body.allowedUnits.join(','), allowed_user_ids: body.allowedUserIds.join(',') });
+            return route.fulfill({ json: { success: true, server } });
+        });
+
+        await page.evaluate(() => window.Pivot.moduleApi('workspaces.navigation').openMcpWorkbench({ tab: 'data' }));
+        const open = page.locator('[data-mcp-share="205"]');
+        const modal = page.getByRole('dialog', { name: '工具协作者与共享' });
+        const scope = modal.getByLabel('共享范围');
+        const close = modal.locator('.presentation-collab-actions').getByRole('button', { name: '关闭', exact: true });
+        const save = modal.getByRole('button', { name: '保存', exact: true });
+        await open.click();
+        await expect(modal.locator('.pivot-collab-dialog')).toBeVisible();
+        await expect(close).toHaveClass(/\bbtn-danger-outline\b/);
+        await expect(scope).toHaveValue('shared');
+        await expect(scope.locator('option[value="all"]')).toHaveCount(0);
+        await expect(modal.getByText('已有协作者', { exact: true })).toBeVisible();
+        await close.click();
+        await expect(modal).toBeHidden();
+        await expect(open).toBeFocused();
+        expect(saves).toHaveLength(0);
+
+        await open.click();
+        const unitTab = modal.getByRole('tab', { name: '按单位批量授权' });
+        const unit = modal.getByRole('checkbox', { name: /研发部/ });
+        await unitTab.click();
+        await expect(unit).toHaveAttribute('aria-checked', 'true');
+        await expect(modal.getByRole('checkbox', { name: /运营部|产品部/ })).toHaveCount(0);
+        await modal.getByRole('tab', { name: '直接搜索用户' }).click();
+        await modal.getByLabel('直接搜索或输入用户').fill('new-reader');
+        await modal.getByRole('button', { name: '添加成员', exact: true }).click();
+        await save.click();
+        await expect(modal).toBeHidden();
+        expect(saves).toEqual([{ scope: 'shared', allowedUnits: ['研发部'], allowedUserIds: [206, 207] }]);
+
+        await page.setViewportSize({ width: 390, height: 844 });
+        await open.click();
+        await expect(close).toBeInViewport({ ratio: 1 });
+        await unitTab.click();
+        await unit.click();
+        await modal.getByRole('button', { name: '移除', exact: true }).first().click();
+        await modal.getByRole('button', { name: '移除', exact: true }).click();
+        await save.click();
+        await expect(modal.getByRole('alert')).toContainText('请至少选择一个单位或个人');
+        expect(saves).toHaveLength(1);
+        await scope.selectOption('personal');
+        await save.click();
+        await expect(modal).toBeHidden();
+        expect(saves.at(-1)).toEqual({ scope: 'personal', allowedUnits: [], allowedUserIds: [] });
+
+        canShareAll = true;
+        await open.click();
+        await scope.selectOption('all');
+        await save.click();
+        await expect(modal).toBeHidden();
+        expect(saves.at(-1)).toEqual({ scope: 'shared', allowedUnits: [], allowedUserIds: [] });
+    });
+
+    test('工具库独立新建触发器，处理工作流加载状态并保存配置', async ({ page }) => {
+        test.setTimeout(60_000);
+        await ensureBrowserSession(page);
+        const suffix = Date.now().toString(36);
+        const workflowName = `触发器验收工作流 ${suffix}`;
+        const triggerName = `入站触发器 ${suffix}`;
+        const workflow = await page.evaluate(async name => {
+            const response = await window.Pivot.api.fetch('/api/agents/workflows', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ name, dagSpec: { nodes: [{ id: 'check', tool: 'agent.http', input: { url: 'https://example.com/health', method: 'GET' } }] } })
+            });
+            const data = await response.json();
+            if (!response.ok) throw new Error(data.error || '创建验收工作流失败');
+            return data.workflow;
+        }, workflowName);
+        let triggerId;
+        let releaseWorkflowLoad;
+        let releaseLateWorkflowLoad;
+        const workflowLoad = new Promise(resolve => { releaseWorkflowLoad = resolve; });
+        try {
+            await page.evaluate(() => window.Pivot.moduleApi('workspaces.navigation').openMcpWorkbench());
+            const tools = page.locator('#mcp-workbench-modal');
+            await tools.getByRole('tab', { name: '连接与凭据' }).click();
+            await tools.getByRole('button', { name: '管理抽屉' }).click();
+            const resources = page.locator('#agent-automation-resources-modal');
+            const subtitle = resources.locator('#agent-automation-resources-subtitle');
+            const editor = resources.locator('#agent-automation-resources-editor');
+            const create = resources.getByRole('button', { name: '新建触发器', exact: true });
+            const close = resources.getByRole('button', { name: '关闭安全凭据与自动化资源' });
+            const back = editor.getByRole('button', { name: '返回列表' });
+            const submit = editor.getByRole('button', { name: '创建触发器' });
+            await expect(subtitle).toContainText('凭据内容只会加密');
+            await resources.getByRole('tab', { name: '触发器' }).click();
+            await expect(subtitle).toContainText('触发器只会启动已发布工作流');
+
+            await page.route('**/api/agents/workflows', async route => {
+                await workflowLoad;
+                await route.fulfill({ status: 503, json: { error: '工作流暂时不可用' } });
+            }, { times: 1 });
+            await create.click();
+            await expect(editor.getByRole('status')).toHaveText('正在加载已发布工作流…');
+            await expect(back).toBeFocused();
+            await expect(close).toHaveClass(/\bbtn-danger-outline\b/);
+            await expect(close).toBeVisible();
+            await expect(submit).toHaveCount(0);
+            releaseWorkflowLoad();
+            await expect(editor.getByRole('alert')).toHaveText('无法加载已发布工作流，请重试。');
+
+            await page.route('**/api/agents/workflows', route => route.fulfill({ json: { data: [workflow] } }), { times: 1 });
+            await editor.getByRole('button', { name: '重试' }).click();
+            await expect(editor.getByRole('status')).toContainText('暂无可选的已发布工作流');
+            await expect(submit).toHaveCount(0);
+
+            const lateWorkflowLoad = new Promise(resolve => { releaseLateWorkflowLoad = resolve; });
+            await page.route('**/api/agents/workflows', async route => {
+                await lateWorkflowLoad;
+                await route.fulfill({ json: { data: [{ ...workflow, published_version: 1 }] } });
+            }, { times: 1 });
+            await editor.getByRole('button', { name: '刷新工作流' }).click();
+            await expect(back).toBeFocused();
+            await back.click();
+            await expect(create).toBeFocused();
+            const lateResponse = page.waitForResponse(response => response.url().endsWith('/api/agents/workflows'));
+            releaseLateWorkflowLoad();
+            await (await lateResponse).finished();
+            await expect(editor).toBeEmpty();
+
+            const published = await page.evaluate(async id => (await window.Pivot.api.fetch(`/api/agents/workflows/${id}/publish`, {
+                method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ version: 'current' })
+            })).status, workflow.id);
+            expect(published).toBe(200);
+            await page.setViewportSize({ width: 390, height: 844 });
+            await create.click();
+            const name = editor.getByLabel('触发器名称');
+            const workflowPicker = editor.getByLabel('已发布工作流');
+            const type = editor.getByLabel('触发方式');
+            const status = editor.getByRole('combobox', { name: '状态', exact: true });
+            await expect(name).toBeFocused();
+            await expect(name).toBeInViewport({ ratio: 1 });
+            await expect(workflowPicker).toBeInViewport({ ratio: 1 });
+            await expect(editor.getByRole('button', { name: '取消', exact: true })).toHaveCount(0);
+            await name.fill(triggerName);
+            await workflowPicker.selectOption(String(workflow.id));
+            await status.selectOption('paused');
+            await editor.getByLabel('去重字段路径').fill('event.id');
+            await type.selectOption('file');
+            await editor.getByLabel('监听目录').fill('测试目录');
+            await type.selectOption('database');
+            await expect(editor.getByLabel('增量查询 SQL')).toBeVisible();
+            await type.selectOption('file');
+            await expect(editor.getByLabel('监听目录')).toHaveValue('测试目录');
+            await type.selectOption('webhook');
+            await expect(editor.getByLabel('去重字段路径')).toHaveValue('event.id');
+            await expect(name).toHaveValue(triggerName);
+            await expect(workflowPicker).toHaveValue(String(workflow.id));
+            await expect(status).toHaveValue('paused');
+
+            const creation = page.waitForResponse(response => response.url().endsWith('/api/agents/triggers') && response.request().method() === 'POST');
+            await submit.click();
+            const response = await creation;
+            expect(response.status()).toBe(201);
+            const { trigger } = await response.json();
+            triggerId = trigger.id;
+            expect(trigger).toMatchObject({ name: triggerName, workflowId: Number(workflow.id), status: 'paused', triggerType: 'webhook', config: { dedupePath: 'event.id' } });
+            await expect(resources.locator('#agent-automation-resources-notice')).toContainText('已生成新的访问地址');
+            await expect(resources.locator('.agent-automation-resource-row').filter({ hasText: triggerName })).toContainText('已暂停');
+            await close.click();
+
+            await page.setViewportSize({ width: 1280, height: 800 });
+            await page.evaluate(() => window.Pivot.moduleApi('workspaces.navigation').openAgentDagWorkbench({ tab: 'workflows' }));
+            const workflowRow = page.getByRole('row').filter({ hasText: workflowName });
+            await workflowRow.getByTitle('更多操作').click();
+            await workflowRow.getByRole('button', { name: '自动启动', exact: true }).click();
+            await expect(subtitle).toContainText(workflowName);
+            await create.click();
+            await expect(workflowPicker).toHaveValue(String(workflow.id));
+            await expect(workflowPicker).toBeDisabled();
+            await back.click();
+            await expect(create).toBeFocused();
+        } finally {
+            releaseWorkflowLoad();
+            releaseLateWorkflowLoad?.();
+            await page.evaluate(async ({ workflowId, triggerId }) => {
+                if (triggerId) await window.Pivot.api.fetch(`/api/agents/triggers/${triggerId}`, { method: 'DELETE' });
+                await window.Pivot.api.fetch(`/api/agents/workflows/${workflowId}`, { method: 'DELETE' });
+            }, { workflowId: workflow.id, triggerId });
+        }
+    });
+
+    test('工具库新建凭据共用共享弹窗，按实际名单配置并随表单保存', async ({ page }) => {
+        test.setTimeout(60_000);
+        await ensureBrowserSession(page);
+        const suffix = Date.now().toString(36);
+        const unit = `凭据验收单位 ${suffix}`;
+        const username = `credential_reader_${suffix}`;
+        const member = await page.evaluate(async ({ username, unit }) => {
+            const addUser = async (account, nickname, userUnit) => {
+                const response = await window.Pivot.api.fetch('/api/admin/users', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ username: account, nickname, unit: userUnit, role: 'user', password: 'E2eReader123' })
+                });
+                const data = await response.json();
+                if (!response.ok) throw new Error(data.error || '无法创建共享验收用户');
+                return data.user;
+            };
+            await addUser(`${username}_unit`, '单位接收人', unit);
+            return addUser(username, '个人接收人', '');
+        }, { username, unit });
+        await page.route('**/api/agents/workflows/share-options', route => route.fulfill({
+            status: 503,
+            json: { error: '共享对象暂时不可用，请重试。' }
+        }), { times: 1 });
+        await page.evaluate(() => window.Pivot.moduleApi('workspaces.navigation').openMcpWorkbench({ tab: 'credentials' }));
+        await page.locator('#mcp-hub-create-credential').click();
+        const resources = page.locator('#agent-automation-resources-modal');
+        const editor = resources.locator('#agent-automation-resources-editor');
+        const share = editor.getByRole('button', { name: '设置共享' });
+        const summary = editor.getByRole('status');
+        const secret = 'e2e-credential-placeholder';
+        const name = `共享凭据验收 ${suffix}`;
+        await editor.getByLabel('凭据名称').fill(name);
+        await editor.getByLabel('引用名').fill(`CREDENTIAL_${suffix}`);
+        await editor.getByLabel('凭据内容').fill(secret);
+        await expect(summary).toHaveText('仅自己可用');
+        await share.click();
+        await expect(editor.getByRole('alert')).toContainText('共享对象暂时不可用');
+
+        let writes = 0;
+        page.on('request', request => {
+            if (/\/api\/agents\/credentials(?:\/\d+)?$/.test(request.url()) && ['POST', 'PUT'].includes(request.method())) writes++;
+        });
+        await share.click();
+        const modal = page.getByRole('dialog', { name: '凭据协作者与共享' });
+        await expect(modal.locator('.pivot-collab-dialog')).toBeVisible();
+        await expect(modal.locator('textarea')).toHaveCount(0);
+        const scope = modal.getByLabel('共享范围');
+        const close = modal.getByRole('button', { name: '关闭', exact: true });
+        const save = modal.getByRole('button', { name: '保存', exact: true });
+        await expect(close).toHaveClass(/\bbtn-danger-outline\b/);
+        await expect(scope).toHaveValue('personal');
+        await expect(scope.locator('option[value="all"]')).toHaveCount(1);
+        await close.focus();
+        await page.keyboard.press('Tab');
+        await expect(scope).toBeFocused();
+        await scope.selectOption('shared');
+        await save.click();
+        await expect(modal.getByRole('alert')).toContainText('请至少选择一个单位或个人');
+        const unitTab = modal.getByRole('tab', { name: '按单位批量授权' });
+        const unitCheckbox = modal.getByRole('checkbox', { name: new RegExp(unit) });
+        await unitTab.click();
+        await unitCheckbox.click();
+        await modal.getByRole('tab', { name: '直接搜索用户' }).click();
+        await modal.getByLabel('直接搜索或输入用户').fill(username);
+        await modal.getByRole('button', { name: '添加成员', exact: true }).click();
+        await save.click();
+        await expect(modal).toBeHidden();
+        await expect(share).toBeFocused();
+        await expect(summary).toContainText(unit);
+        await expect(summary).toContainText('1 名个人');
+        await expect(editor.getByLabel('凭据内容')).toHaveValue(secret);
+        expect(writes).toBe(0);
+
+        await page.setViewportSize({ width: 390, height: 844 });
+        await share.click();
+        await expect(close).toBeInViewport({ ratio: 1 });
+        await scope.selectOption('personal');
+        await page.keyboard.press('Escape');
+        await expect(modal).toBeHidden();
+        await expect(share).toBeFocused();
+        await expect(summary).toContainText(unit);
+        const createResponse = page.waitForResponse(response => response.url().endsWith('/api/agents/credentials') && response.request().method() === 'POST');
+        await editor.getByRole('button', { name: '创建凭据' }).click();
+        const created = await createResponse;
+        expect(created.status()).toBe(201);
+        const { credential } = await created.json();
+        expect(credential).toMatchObject({ scope: 'shared', allowed_units: [unit], allowed_user_ids: [member.id] });
+        expect(JSON.stringify(credential)).not.toContain(secret);
+
+        const row = resources.locator('.agent-automation-resource-row').filter({ hasText: name });
+        await row.getByRole('button', { name: '编辑', exact: true }).click();
+        await share.click();
+        await expect(modal.getByText('个人接收人', { exact: true })).toBeVisible();
+        await unitTab.click();
+        await expect(unitCheckbox).toHaveAttribute('aria-checked', 'true');
+        await scope.selectOption('personal');
+        await save.click();
+        const saveResponse = page.waitForResponse(response => response.url().endsWith(`/api/agents/credentials/${credential.id}`) && response.request().method() === 'PUT');
+        await editor.getByRole('button', { name: '保存凭据' }).click();
+        const updated = await saveResponse;
+        expect(updated.status()).toBe(200);
+        expect(updated.request().postDataJSON()).not.toHaveProperty('secretValue');
+        expect((await updated.json()).credential).toMatchObject({ scope: 'personal', allowed_units: [], allowed_user_ids: [] });
+        await expect(row).toContainText('仅自己可用');
     });
 
     test('个人工作台入口可打开并关闭所有按需工作区', async ({ page }) => {
@@ -1931,10 +2307,9 @@ test.describe('Pivot browser smoke', () => {
                 syncLocalMcpConnector: async () => { calls.push('sync'); return { status: 'ok' }; },
                 getLocalMcpConnectorStatus: async () => { calls.push('status'); return { running: true, identity: { deviceName: '测试电脑' } }; }
             };
-            const value = await window.syncChatLocalMcpBridgeBeforeSend();
-            return { value, calls, debug: window.getChatLocalMcpBridgeDebugSnapshot() };
+            const debug = await window.syncChatLocalMcpBridgeBeforeSend();
+            return { calls, debug };
         });
-        expect(result.value).toBeNull();
         expect(result.calls).toEqual(['sync', 'status']);
         expect(result.debug.status).toBe('persistent_connector_synced');
         expect(result.debug.grants.local_database).toBe(true);

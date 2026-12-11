@@ -8,8 +8,9 @@ let agentAutomationResourceLoadSequence = 0;
 let agentAutomationResourceEditorState = null;
 let agentAutomationResourceModalOpener = null;
 let agentAutomationResourceWorkflowId = '';
-let agentAutomationShareOptions = null;
 const agentAutomationResourceActionLocks = new Set();
+const agentAutomationTriggerSubtitle = '触发器只会启动已发布工作流。运行权限和依赖配置由工作流控制。';
+const agentAutomationCredentialSubtitle = '凭据内容只会加密写入服务端，不会返回或再次显示。';
 const agentEscape = (value) => window.Pivot.legacy.PivotSafeHtml?.escapeHtml ? window.Pivot.legacy.PivotSafeHtml.escapeHtml(value) : (typeof escapeHtml === 'function' ? escapeHtml(value) : String(value ?? ''));
 const agentEscapeAttr = (value) => window.Pivot.legacy.PivotSafeHtml?.escapeAttr ? window.Pivot.legacy.PivotSafeHtml.escapeAttr(value) : agentEscape(value).replace(/"/g, '&quot;');
 
@@ -26,7 +27,10 @@ function setAgentAutomationResourcesModalVisible(isOpen, focusTarget = null) {
         agentAutomationResourceModalOpener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
         modal.classList.remove('hidden');
         modal.setAttribute('aria-hidden', 'false');
-        requestAnimationFrame(() => (focusTarget || modal.querySelector('[data-agent-automation-resource-tab].active'))?.focus());
+        const defaultFocus = agentAutomationResourceWorkflowId
+            ? modal.querySelector('#agent-automation-resources-close-btn')
+            : modal.querySelector('[data-agent-automation-resource-tab].active');
+        requestAnimationFrame(() => (focusTarget || defaultFocus)?.focus());
         return;
     }
     modal.classList.add('hidden');
@@ -45,16 +49,22 @@ function agentAutomationResourceTypeLabel(type) {
     return ({ webhook: 'Webhook', file: '文件落地', database: '数据变更' })[type] || '未知类型';
 }
 
-function agentAutomationResourceScopeText(resource) {
-    if (!resource?.is_owner) return `来自 ${resource.owner_name || '其他成员'} 的共享凭据`;
-    if (resource.scope !== 'shared') return '仅自己可用';
-    const units = Array.isArray(resource.allowed_units) ? resource.allowed_units.filter(Boolean) : [];
-    const users = Array.isArray(resource.allowed_user_ids) ? resource.allowed_user_ids.filter(Boolean) : [];
-    if (!units.length && !users.length) return '共享给全体成员';
+function agentAutomationCredentialShareSettings(credential) {
+    const shared = credential?.scope === 'shared';
+    return {
+        scope: shared ? 'shared' : 'personal',
+        allowedUnits: shared && Array.isArray(credential.allowed_units) ? credential.allowed_units.filter(Boolean) : [],
+        allowedUserIds: shared && Array.isArray(credential.allowed_user_ids) ? credential.allowed_user_ids.filter(Boolean) : []
+    };
+}
+
+function agentAutomationResourceScopeText({ scope, allowedUnits, allowedUserIds }) {
+    if (scope !== 'shared') return '仅自己可用';
+    if (!allowedUnits.length && !allowedUserIds.length) return '共享给全体成员';
     const targets = [];
-    if (units.length) targets.push(units.join('、'));
-    if (users.length) targets.push(`${users.length} 名个人`);
-    return `共享给 ${targets.join(' + ')}`;
+    if (allowedUnits.length) targets.push(allowedUnits.join('、'));
+    if (allowedUserIds.length) targets.push(`${allowedUserIds.length} 名个人`);
+    return `共享给 ${targets.join('、')}`;
 }
 
 function agentAutomationResourceDateText(value) {
@@ -139,6 +149,14 @@ function renderAgentAutomationResourceList() {
     const list = document.getElementById('agent-automation-resources-list');
     if (!list || agentAutomationResourceEditorState) return;
     renderAgentAutomationResourceTabs();
+    const subtitle = document.getElementById('agent-automation-resources-subtitle');
+    if (subtitle) {
+        const workflow = agentAutomationResourceWorkflowId && window.Pivot.moduleApi('agent.automation').listWorkflows?.()
+            .find(item => String(item.id) === agentAutomationResourceWorkflowId);
+        subtitle.textContent = workflow
+            ? `为“${workflow.name}”配置事件触发方式。`
+            : (agentAutomationResourceTab === 'triggers' ? agentAutomationTriggerSubtitle : agentAutomationCredentialSubtitle);
+    }
     if (agentAutomationResourceTab === 'triggers') {
         const visibleTriggers = agentAutomationResourceWorkflowId
             ? agentWorkflowTriggersCache.filter(trigger => String(trigger.workflowId) === String(agentAutomationResourceWorkflowId))
@@ -187,13 +205,15 @@ function renderAgentAutomationResourceList() {
     PivotSafeHtml.setHtml(list, `<div class="agent-automation-resource-rows">${agentWorkflowCredentialsCache.map(credential => {
         const ownerActions = credential.is_owner === true;
         const canRevert = ownerActions && credential.has_previous_value;
+        const scopeText = ownerActions ? agentAutomationResourceScopeText(agentAutomationCredentialShareSettings(credential))
+            : `来自 ${credential.owner_name || '其他成员'} 的共享凭据`;
         return `<article class="agent-automation-resource-row">
             <div class="agent-automation-resource-main">
                 <div><strong>${agentEscape(credential.name || '未命名凭据')}</strong><span>引用名：<code>${agentEscape(credential.slug || '-')}</code></span></div>
                 <span class="automation-status ${credential.scope === 'shared' ? 'published' : ''}">${credential.scope === 'shared' ? '已共享' : '仅自己'}</span>
             </div>
             <div class="agent-automation-resource-meta">
-                <span>${agentEscape(agentAutomationResourceScopeText(credential))}</span>
+                <span>${agentEscape(scopeText)}</span>
                 <span>版本 ${Number(credential.version || 1)} · 已使用 ${Number(credential.use_count || 0)} 次</span>
                 ${credential.last_used_at ? `<span>最近使用：${agentEscape(agentAutomationResourceDateText(credential.last_used_at))}</span>` : ''}
             </div>
@@ -325,44 +345,6 @@ function agentAutomationTriggerConfigFields(type, config) {
         <label><span>运行目标说明</span><input class="form-input" name="goalTemplate" type="text" maxlength="2000" value="${agentEscapeAttr(config.goalTemplate)}" placeholder="例如：处理订单状态变化"></label>`;
 }
 
-function agentAutomationCredentialShareFields(credential, options = {}) {
-    const scope = credential?.scope === 'shared' ? 'shared' : 'personal';
-    const allowedUnits = Array.isArray(credential?.allowed_units) ? credential.allowed_units : [];
-    const allowedUserIds = new Set((Array.isArray(credential?.allowed_user_ids) ? credential.allowed_user_ids : []).map(Number));
-    const availableUnits = Array.isArray(options.units) ? options.units.filter(Boolean) : [];
-    const users = Array.isArray(options.users) ? options.users.filter(item => Number(item?.id) > 0) : [];
-    const canShareAll = options.canShareAll === true;
-    const allShared = scope === 'shared' && canShareAll && !allowedUnits.length && !allowedUserIds.size;
-    const units = [...new Set([...availableUnits, ...allowedUnits])];
-    const usersByUnit = new Map();
-    users.forEach(user => {
-        const unit = String(user.unit || '').trim() || '未设置单位';
-        if (!usersByUnit.has(unit)) usersByUnit.set(unit, []);
-        usersByUnit.get(unit).push(user);
-    });
-    const groupUnits = [...new Set([...units, ...usersByUnit.keys()])].sort((left, right) => left.localeCompare(right, 'zh-CN'));
-    return `
-        <fieldset class="agent-workflow-share-scope-fieldset">
-            <legend>可用范围</legend>
-            <label class="agent-workflow-share-choice"><input type="radio" name="credentialScope" value="personal" ${scope === 'personal' ? 'checked' : ''}><span><strong>仅自己</strong><small>只有本人可在工作流中引用此凭据。</small></span></label>
-            <label class="agent-workflow-share-choice"><input type="radio" name="credentialScope" value="shared" ${scope === 'shared' ? 'checked' : ''}><span><strong>共享</strong><small>接收方只能使用，不能查看或修改凭据内容。</small></span></label>
-        </fieldset>
-        <section class="agent-workflow-share-units-section ${scope === 'shared' ? '' : 'hidden'}" data-agent-automation-share-section aria-label="共享对象">
-            <label class="agent-workflow-share-all ${canShareAll ? '' : 'hidden'}"><input type="checkbox" data-agent-automation-share-all ${allShared ? 'checked' : ''}><span>共享给全体成员</span></label>
-            <div class="agent-workflow-share-units-head"><div><strong>共享对象</strong><span>${agentEscape(canShareAll ? '可选择全体成员、单位或个人。' : (options.currentUnit ? `可共享给本单位 ${options.currentUnit}，也可精确选择个人。` : '可精确选择个人。'))}</span></div></div>
-            <div class="agent-workflow-share-tree" role="tree" aria-label="单位和用户">${groupUnits.length ? groupUnits.map(unit => {
-        const unitUsers = usersByUnit.get(unit) || [];
-        const selectableUnit = availableUnits.includes(unit);
-        const unitChecked = allowedUnits.includes(unit);
-        return `<section class="agent-workflow-share-tree-unit" role="treeitem" aria-expanded="true"><div class="agent-workflow-share-tree-unit-head">${selectableUnit ? `<label class="agent-workflow-share-tree-unit-label"><input type="checkbox" data-agent-automation-share-unit="${agentEscapeAttr(unit)}" ${unitChecked ? 'checked' : ''}><span><strong>${agentEscape(unit)}</strong><small>${unitUsers.length ? `${unitUsers.length} 名用户` : '可按单位共享'}</small></span></label>` : `<span class="agent-workflow-share-tree-unit-label"><span><strong>${agentEscape(unit)}</strong><small>仅可选择个人</small></span></span>`}</div><div class="agent-workflow-share-tree-users" role="group">${unitUsers.length ? unitUsers.map(user => {
-            const id = Number(user.id);
-            const name = user.nickname || user.username || `用户 ${id}`;
-            return `<label class="agent-workflow-share-tree-user" role="treeitem"><input type="checkbox" data-agent-automation-share-user="${id}" data-agent-automation-share-user-unit="${agentEscapeAttr(unit)}" ${allowedUserIds.has(id) || unitChecked ? 'checked' : ''}><span><strong>${agentEscape(name)}</strong><small>${agentEscape(user.username || `用户 ${id}`)}</small></span></label>`;
-        }).join('') : '<span class="agent-workflow-share-tree-empty">暂无可共享用户</span>'}</div></section>`;
-    }).join('') : '<div class="agent-workflow-share-empty">暂无可共享的单位或用户。</div>'}</div>
-        </section>`;
-}
-
 function setAgentAutomationResourceEditorVisible(isOpen) {
     const tabs = document.getElementById('agent-automation-resources-tabs');
     const actions = document.getElementById('agent-automation-resources-actions');
@@ -374,12 +356,12 @@ function setAgentAutomationResourceEditorVisible(isOpen) {
     actions?.classList.toggle('hidden', isOpen);
     list?.classList.toggle('hidden', isOpen);
     editor?.classList.toggle('hidden', !isOpen);
-    // 编辑表单中已有底部的“取消”及顶部的“返回列表”操作，隐藏右上角全局关闭按钮以避免功能与视觉重复
-    closeBtn?.classList.toggle('hidden', isOpen);
+    closeBtn?.classList.toggle('hidden', isOpen && agentAutomationResourceEditorState?.kind !== 'trigger');
     footer?.classList.toggle('hidden', isOpen);
 }
 
 function resetAgentAutomationResourceEditor() {
+    agentAutomationResourceEditorState?.closeSharing?.(true);
     agentAutomationResourceEditorState = null;
     const editor = document.getElementById('agent-automation-resources-editor');
     if (editor) editor.replaceChildren();
@@ -387,26 +369,92 @@ function resetAgentAutomationResourceEditor() {
     renderAgentAutomationResourceList();
 }
 
-function agentAutomationPublishedWorkflows(selectedId = '') {
-    const available = agentWorkflowsCache.filter(workflow => Number(workflow.published_version || 0) > 0);
-    const selected = agentWorkflowsCache.find(workflow => String(workflow.id) === String(selectedId));
-    if (selected && !available.some(workflow => String(workflow.id) === String(selected.id))) available.unshift(selected);
-    return available;
+async function loadAgentAutomationTriggerWorkflows(contextId, selectedId) {
+    const endpoint = `${API_BASE}/agents/workflows`;
+    let workflows = [];
+    if (!contextId) {
+        const response = await apiFetch(endpoint, { cache: 'no-store' });
+        const { data } = await readAgentAutomationResourceResponse(response, '工作流列表加载失败');
+        if (!Array.isArray(data)) throw new Error('工作流列表加载失败');
+        workflows = data.filter(workflow => Number(workflow.published_version) > 0);
+    }
+    // 列表接口有返回数量上限。编辑既有触发器或从工作流进入时，可按 ID 读取对应发布版。
+    if (selectedId && !workflows.some(workflow => String(workflow.id) === selectedId)) {
+        const response = await apiFetch(`${endpoint}/${encodeURIComponent(selectedId)}/run-context`, { cache: 'no-store' });
+        if ([400, 403, 404, 409].includes(response.status)) return workflows;
+        const { workflow, version } = await readAgentAutomationResourceResponse(response, '工作流加载失败');
+        if (workflow && Number(version) > 0) workflows.unshift({ ...workflow, published_version: version });
+    }
+    return workflows;
 }
 
-function renderAgentAutomationResourceEditor(kind, item = null, draft = {}) {
+function agentAutomationTriggerConfigContent(type, config) {
+    return `<strong>${agentEscape(agentAutomationResourceTypeLabel(type))} 配置</strong>${agentAutomationTriggerConfigFields(type, agentAutomationTriggerConfig(type, config))}`;
+}
+
+async function openAgentAutomationTriggerEditor(item) {
+    const editor = document.getElementById('agent-automation-resources-editor');
+    if (!editor) return;
+    const contextId = agentAutomationResourceWorkflowId;
+    const selectedId = contextId || String(item?.workflowId || '');
+    const triggerType = item?.triggerType || 'webhook';
+    const state = { kind: 'trigger', id: item ? String(item.id) : '', item, triggerType, configSections: new Map() };
+    clearAgentAutomationResourceNotice();
+    agentAutomationResourceEditorState = state;
+    setAgentAutomationResourceEditorVisible(true);
+    const subtitle = document.getElementById('agent-automation-resources-subtitle');
+    if (subtitle) subtitle.textContent = agentAutomationTriggerSubtitle;
+    PivotSafeHtml.setHtml(editor, `
+        <div class="agent-automation-resources-editor-head"><strong>${item ? '编辑触发器' : '新建触发器'}</strong><button type="button" class="btn-secondary" data-agent-automation-resource-back>返回列表</button></div>
+        <div class="agent-automation-resources-editor" data-agent-automation-trigger-fields><div class="agent-automation-resources-loading" role="status">正在加载已发布工作流…</div></div>`);
+    const fields = editor.querySelector('[data-agent-automation-trigger-fields]');
+    const back = editor.querySelector('[data-agent-automation-resource-back]');
+    back?.focus();
+    let workflows;
+    try {
+        workflows = await loadAgentAutomationTriggerWorkflows(contextId, selectedId);
+    } catch (_error) {
+        if (agentAutomationResourceEditorState !== state) return;
+        PivotSafeHtml.setHtml(fields, `
+            <div class="agent-automation-resource-error" role="alert">无法加载已发布工作流，请重试。</div>
+            <div class="agent-automation-resources-actions"><button type="button" class="btn-secondary" data-agent-automation-reload-workflows>重试</button></div>`);
+        return;
+    }
+    if (agentAutomationResourceEditorState !== state) return;
+    if (!workflows.length) {
+        PivotSafeHtml.setHtml(fields, `
+            <div class="agent-automation-resources-empty" role="status">
+                <strong>暂无可选的已发布工作流</strong>
+                <span>${contextId ? '请检查当前工作流的发布状态和访问权限。' : '请先在自动化中心发布工作流，再创建触发器。'}</span>
+                <button type="button" class="btn-secondary" data-agent-automation-reload-workflows>刷新工作流</button>
+            </div>`);
+        return;
+    }
+    const hasSelectedWorkflow = workflows.some(workflow => String(workflow.id) === selectedId);
+    PivotSafeHtml.setHtml(fields, `
+        ${item && !hasSelectedWorkflow ? '<div class="agent-automation-resource-error" role="status">原工作流已无法使用，请选择其他已发布工作流。</div>' : ''}
+        <div class="agent-automation-resources-form-grid">
+            <label><span>触发器名称</span><input class="form-input" name="triggerName" type="text" required minlength="2" maxlength="80" value="${agentEscapeAttr(item?.name || '')}" placeholder="例如：ERP 订单变更"></label>
+            <label><span>已发布工作流</span><select class="form-input" name="workflowId" required ${contextId ? 'disabled' : ''}>${contextId ? '' : '<option value="">请选择已发布工作流</option>'}${workflows.map(workflow => `<option value="${agentEscapeAttr(workflow.id)}" ${String(workflow.id) === selectedId ? 'selected' : ''}>${agentEscape(workflow.name)} · 已发布版本 ${Number(workflow.published_version)}</option>`).join('')}</select></label>
+            <label><span>触发方式</span><select class="form-input" name="triggerType" ${item ? 'disabled' : ''}><option value="webhook" ${triggerType === 'webhook' ? 'selected' : ''}>入站 Webhook</option><option value="file" ${triggerType === 'file' ? 'selected' : ''}>文件落地</option><option value="database" ${triggerType === 'database' ? 'selected' : ''}>数据变更</option></select></label>
+            <label><span>状态</span><select class="form-input" name="status"><option value="active" ${item?.status !== 'paused' ? 'selected' : ''}>${item ? '启用' : '创建后立即启用'}</option><option value="paused" ${item?.status === 'paused' ? 'selected' : ''}>${item ? '暂停' : '创建后保持暂停'}</option></select></label>
+        </div>
+        <section class="agent-automation-resources-config">${agentAutomationTriggerConfigContent(triggerType, item?.config)}</section>
+        <div class="agent-automation-resources-editor-error" role="alert" hidden></div>
+        <div class="agent-automation-resources-editor-footer"><button type="submit" class="btn-primary">${item ? '保存触发器' : '创建触发器'}</button></div>`);
+    if (document.activeElement === back) editor.elements.triggerName?.focus();
+}
+
+function renderAgentAutomationResourceEditor(kind, item = null) {
+    if (kind === 'trigger') return openAgentAutomationTriggerEditor(item);
     const editor = document.getElementById('agent-automation-resources-editor');
     const subtitle = document.getElementById('agent-automation-resources-subtitle');
     if (!editor) return;
     clearAgentAutomationResourceNotice();
-    const isTrigger = kind === 'trigger';
     const isRotation = kind === 'credential-rotate';
-    const triggerType = draft.triggerType || item?.triggerType || 'webhook';
-    agentAutomationResourceEditorState = { kind, id: item?.id ? String(item.id) : '', triggerType };
+    agentAutomationResourceEditorState = { kind, id: item?.id ? String(item.id) : '' };
     setAgentAutomationResourceEditorVisible(true);
-    if (subtitle) subtitle.textContent = isTrigger
-        ? '触发器只会启动已发布工作流；运行权限和依赖配置仍由工作流自身控制。'
-        : (isRotation ? '新值将立即生效，当前值保留 24 小时，期间可撤销本次轮换。' : '凭据内容只会加密写入服务端，不会返回或再次显示。');
+    if (subtitle) subtitle.textContent = isRotation ? '新值将立即生效，当前值保留 24 小时，期间可撤销本次轮换。' : agentAutomationCredentialSubtitle;
     if (isRotation) {
         PivotSafeHtml.setHtml(editor, `
             <div class="agent-automation-resources-editor-head"><strong>轮换凭据：${agentEscape(item?.name || '')}</strong><button type="button" class="btn-secondary" data-agent-automation-resource-back>返回列表</button></div>
@@ -416,41 +464,25 @@ function renderAgentAutomationResourceEditor(kind, item = null, draft = {}) {
         requestAnimationFrame(() => editor.elements.secretValue?.focus());
         return;
     }
-    if (isTrigger) {
-        const config = agentAutomationTriggerConfig(triggerType, draft.config || item?.config || {});
-        const contextualWorkflowId = String(agentAutomationResourceWorkflowId || '');
-        const workflows = contextualWorkflowId
-            ? agentAutomationPublishedWorkflows(contextualWorkflowId).filter(workflow => String(workflow.id) === contextualWorkflowId)
-            : agentAutomationPublishedWorkflows(draft.workflowId || item?.workflowId || activeAgentWorkflowId);
-        const workflowId = contextualWorkflowId || String(draft.workflowId || item?.workflowId || activeAgentWorkflowId || '');
-        PivotSafeHtml.setHtml(editor, `
-            <div class="agent-automation-resources-editor-head"><strong>${item ? '编辑触发器' : '新建触发器'}</strong><button type="button" class="btn-secondary" data-agent-automation-resource-back>返回列表</button></div>
-            <div class="agent-automation-resources-form-grid">
-                <label><span>触发器名称</span><input class="form-input" name="name" type="text" required minlength="2" maxlength="80" value="${agentEscapeAttr(draft.name ?? item?.name ?? '')}" placeholder="例如：ERP 订单变更"></label>
-                <label><span>已发布工作流</span><select class="form-input" name="workflowId" required ${contextualWorkflowId ? 'disabled aria-disabled="true"' : ''}><option value="">请选择已发布工作流</option>${workflows.map(workflow => `<option value="${agentEscapeAttr(workflow.id)}" ${String(workflow.id) === workflowId ? 'selected' : ''}>${agentEscape(workflow.name)} · 已发布版本 ${Number(workflow.published_version || 0)}</option>`).join('')}</select></label>
-                <label><span>触发方式</span><select class="form-input" name="triggerType" ${item ? 'disabled' : ''}><option value="webhook" ${triggerType === 'webhook' ? 'selected' : ''}>入站 Webhook</option><option value="file" ${triggerType === 'file' ? 'selected' : ''}>文件落地</option><option value="database" ${triggerType === 'database' ? 'selected' : ''}>数据变更</option></select></label>
-                <label><span>状态</span><select class="form-input" name="status"><option value="active" ${(draft.status ?? item?.status ?? 'active') === 'active' ? 'selected' : ''}>创建后立即启用</option><option value="paused" ${(draft.status ?? item?.status) === 'paused' ? 'selected' : ''}>创建后保持暂停</option></select></label>
-            </div>
-            <section class="agent-automation-resources-config"><strong>${agentEscape(agentAutomationResourceTypeLabel(triggerType))} 配置</strong>${agentAutomationTriggerConfigFields(triggerType, config)}</section>
-            <div class="agent-automation-resources-editor-error" role="alert" hidden></div>
-            <div class="agent-automation-resources-editor-footer"><button type="button" class="btn-secondary" data-agent-automation-resource-back>取消</button><button type="submit" class="btn-primary">${item ? '保存触发器' : '创建触发器'}</button></div>`);
-        editor.elements.name?.focus();
-        return;
-    }
-    const scopeOptions = agentAutomationShareOptions || {};
+    const sharing = agentAutomationCredentialShareSettings(item);
+    agentAutomationResourceEditorState.sharing = sharing;
     PivotSafeHtml.setHtml(editor, `
         <div class="agent-automation-resources-editor-head"><strong>${item ? '编辑凭据' : '新建凭据'}</strong><button type="button" class="btn-secondary" data-agent-automation-resource-back>返回列表</button></div>
         <div class="agent-automation-resources-form-grid">
-            <label><span>凭据名称</span><input class="form-input" name="name" type="text" required maxlength="80" value="${agentEscapeAttr(draft.name ?? item?.name ?? '')}" placeholder="例如：ERP 生产环境 API"></label>
-            <label><span>引用名</span><input class="form-input" name="slug" type="text" required minlength="2" maxlength="64" pattern="[A-Za-z0-9_ -]+" value="${agentEscapeAttr(draft.slug ?? item?.slug ?? '')}" placeholder="例如：ERP_API_KEY" autocapitalize="characters"></label>
+            <label><span>凭据名称</span><input class="form-input" name="credentialName" type="text" required maxlength="80" value="${agentEscapeAttr(item?.name || '')}" placeholder="例如：ERP 生产环境 API"></label>
+            <label><span>引用名</span><input class="form-input" name="slug" type="text" required minlength="2" maxlength="64" pattern="[A-Za-z0-9_ -]+" value="${agentEscapeAttr(item?.slug || '')}" placeholder="例如：ERP_API_KEY" autocapitalize="characters"></label>
         </div>
-        <label><span>用途说明</span><input class="form-input" name="description" type="text" maxlength="500" value="${agentEscapeAttr(draft.description ?? item?.description ?? '')}" placeholder="说明凭据对应的系统和用途"></label>
+        <label><span>用途说明</span><input class="form-input" name="description" type="text" maxlength="500" value="${agentEscapeAttr(item?.description || '')}" placeholder="说明凭据对应的系统和用途"></label>
         ${!item ? '<label><span>凭据内容</span><textarea class="form-input" name="secretValue" rows="3" required maxlength="8192" autocomplete="new-password" placeholder="粘贴密钥、Token 或密码"></textarea><small>保存后内容会加密存储，页面不会再次显示。</small></label>' : ''}
-        ${agentAutomationCredentialShareFields(item, scopeOptions)}
+        <section class="agent-automation-resources-config" aria-label="可用范围">
+            <div class="agent-workflow-share-units-head">
+                <div><strong>可用范围</strong><span data-agent-automation-share-summary role="status">${agentEscape(agentAutomationResourceScopeText(sharing))}</span></div>
+                <div class="agent-workflow-share-target-actions"><button class="btn-secondary" type="button" aria-haspopup="dialog" data-agent-automation-open-share>设置共享</button></div>
+            </div>
+        </section>
         <div class="agent-automation-resources-editor-error" role="alert" hidden></div>
         <div class="agent-automation-resources-editor-footer"><button type="button" class="btn-secondary" data-agent-automation-resource-back>取消</button><button type="submit" class="btn-primary">${item ? '保存凭据' : '创建凭据'}</button></div>`);
-    editor.elements.name?.focus();
-    syncAgentAutomationResourceShareControls();
+    editor.elements.credentialName?.focus();
 }
 
 function setAgentAutomationResourceEditorError(message = '') {
@@ -458,19 +490,6 @@ function setAgentAutomationResourceEditorError(message = '') {
     if (!error) return;
     error.textContent = message;
     error.hidden = !message;
-}
-
-function syncAgentAutomationResourceShareControls() {
-    const editor = document.getElementById('agent-automation-resources-editor');
-    if (!editor) return;
-    const scope = editor.querySelector('input[name="credentialScope"]:checked')?.value || 'personal';
-    const section = editor.querySelector('[data-agent-automation-share-section]');
-    const all = editor.querySelector('[data-agent-automation-share-all]');
-    const disabled = scope !== 'shared' || all?.checked === true;
-    section?.classList.toggle('hidden', scope !== 'shared');
-    editor.querySelectorAll('[data-agent-automation-share-unit], [data-agent-automation-share-user]').forEach(input => {
-        input.disabled = disabled;
-    });
 }
 
 function parseAgentAutomationResourceObject(value, label) {
@@ -489,7 +508,7 @@ function readAgentAutomationTriggerEditor() {
     const editor = document.getElementById('agent-automation-resources-editor');
     const state = agentAutomationResourceEditorState;
     const type = state?.triggerType || 'webhook';
-    const name = String(editor?.elements.name?.value || '').trim();
+    const name = String(editor?.elements.triggerName?.value || '').trim();
     const workflowId = String(editor?.elements.workflowId?.value || '').trim();
     const status = editor?.elements.status?.value === 'paused' ? 'paused' : 'active';
     if (!name) throw new Error('请填写触发器名称。');
@@ -526,42 +545,61 @@ function readAgentAutomationTriggerEditor() {
     return { name, workflowId, status, triggerType: type, config };
 }
 
-function readAgentAutomationCredentialShare(editor) {
-    const scope = editor.querySelector('input[name="credentialScope"]:checked')?.value || 'personal';
-    if (scope !== 'shared') return { scope: 'personal', allowedUnits: [], allowedUserIds: [] };
-    const all = editor.querySelector('[data-agent-automation-share-all]');
-    if (all?.checked) return { scope, allowedUnits: [], allowedUserIds: [] };
-    const allowedUnits = [...editor.querySelectorAll('[data-agent-automation-share-unit]:checked')]
-        .map(input => input.dataset.agentAutomationShareUnit)
-        .filter(Boolean);
-    const allowedUserIds = [...editor.querySelectorAll('[data-agent-automation-share-user]:checked')]
-        .filter(input => !allowedUnits.includes(input.dataset.agentAutomationShareUserUnit || ''))
-        .map(input => Number(input.dataset.agentAutomationShareUser))
-        .filter(Number.isSafeInteger);
-    if (!allowedUnits.length && !allowedUserIds.length) throw new Error('共享时至少选择一个单位或一个个人；管理员也可以共享给全体成员。');
-    return { scope, allowedUnits, allowedUserIds };
-}
-
-function readAgentAutomationCredentialEditor() {
-    const editor = document.getElementById('agent-automation-resources-editor');
-    const name = String(editor?.elements.name?.value || '').trim();
+function readAgentAutomationCredentialEditor(editor, state) {
+    const name = String(editor.elements.credentialName?.value || '').trim();
     const slug = String(editor?.elements.slug?.value || '').trim();
     if (!name || !slug) throw new Error('请填写凭据名称和引用名。');
-    const share = readAgentAutomationCredentialShare(editor);
+    const secretValue = editor.elements.secretValue?.value || '';
+    if (!state.id && !secretValue.trim()) throw new Error('请填写凭据内容。');
     return {
         name,
         slug,
         description: String(editor.elements.description?.value || '').trim(),
-        secretValue: String(editor.elements.secretValue?.value || ''),
-        ...share
+        ...(!state.id ? { secretValue } : {}),
+        ...state.sharing
     };
 }
 
-async function loadAgentAutomationShareOptions() {
-    if (agentAutomationShareOptions) return agentAutomationShareOptions;
-    const response = await apiFetch(`${API_BASE}/agents/workflows/share-options`);
-    agentAutomationShareOptions = await readAgentAutomationResourceResponse(response, '共享范围加载失败');
-    return agentAutomationShareOptions;
+async function openAgentAutomationCredentialShare(button) {
+    const state = agentAutomationResourceEditorState;
+    if (state?.kind !== 'credential' || state.closeSharing) return;
+    const editor = button.form;
+    const owner = window.Pivot.legacy.currentUser;
+    const dialog = window.Pivot.moduleApi?.('share.collaborators');
+    setAgentAutomationResourceEditorError('');
+    try {
+        if (!dialog?.open) throw new Error('共享组件尚未就绪，请刷新页面后重试。');
+        const targets = await runAgentAutomationResourceAction(state, button, async () => {
+            const response = await apiFetch(`${API_BASE}/agents/workflows/share-options`);
+            return readAgentAutomationResourceResponse(response, '共享对象加载失败，请重试。');
+        });
+        if (!targets || state !== agentAutomationResourceEditorState || owner?.id !== window.Pivot.legacy.currentUser?.id) return;
+        if (editor.querySelector('button[type="submit"]')?.disabled) return;
+        const summary = editor.querySelector('[data-agent-automation-share-summary]');
+        state.closeSharing = dialog.open({
+            modalId: 'agent-automation-credential-share-modal',
+            title: '凭据协作者与共享',
+            subtitle: '接收方可在工作流中使用凭据。凭据内容仅供服务端调用。',
+            summaryTitle: editor.elements.credentialName?.value.trim() || '新建凭据',
+            summaryDesc: '共享范围将在创建或保存凭据时生效。',
+            parentModal: agentAutomationResourceModal(),
+            returnFocus: button,
+            owner,
+            users: targets.users,
+            units: targets.units,
+            roles: [{ value: 'viewer', label: '使用者（在工作流中引用）', shortLabel: '使用者' }],
+            sharing: { ...state.sharing, canShareAll: targets.canShareAll === true },
+            onSave: settings => {
+                state.sharing = settings;
+                summary.textContent = agentAutomationResourceScopeText(settings);
+            },
+            onClose: () => { state.closeSharing = null; }
+        });
+    } catch (error) {
+        if (state === agentAutomationResourceEditorState) {
+            setAgentAutomationResourceEditorError(error.message || '共享对象加载失败，请重试。');
+        }
+    }
 }
 
 async function runAgentAutomationResourceAction(key, button, task) {
@@ -592,7 +630,7 @@ async function saveAgentAutomationResource(event) {
     const state = agentAutomationResourceEditorState;
     const editor = document.getElementById('agent-automation-resources-editor');
     const submit = editor?.querySelector('button[type="submit"]');
-    if (!state || !editor || !submit) return;
+    if (!state || !editor || !submit || state.closeSharing) return;
     setAgentAutomationResourceEditorError('');
     try {
         await runAgentAutomationResourceAction(`${state.kind}:${state.id || 'new'}`, submit, async () => {
@@ -605,10 +643,16 @@ async function saveAgentAutomationResource(event) {
                     body: JSON.stringify(payload)
                 });
                 const data = await readAgentAutomationResourceResponse(response, state.id ? '触发器保存失败' : '触发器创建失败');
-                await loadAgentAutomationResources();
-                resetAgentAutomationResourceEditor();
-                if (data.token) showAgentAutomationWebhookNotice(data.token, data.trigger?.name || payload.name);
+                if (agentAutomationResourceEditorState === state) {
+                    resetAgentAutomationResourceEditor();
+                    if (data.token) showAgentAutomationWebhookNotice(data.token, data.trigger?.name || payload.name);
+                }
                 showToast(state.id ? '触发器已保存' : '触发器已创建', 'success');
+                try {
+                    await loadAgentAutomationResources();
+                } catch (_error) {
+                    showToast('触发器已保存，列表刷新失败。请重新打开管理抽屉。', 'warning');
+                }
                 return;
             }
             if (state.kind === 'credential-rotate') {
@@ -625,8 +669,7 @@ async function saveAgentAutomationResource(event) {
                 showToast('凭据已轮换，旧值将在 24 小时后自动失效', 'success');
                 return;
             }
-            const payload = readAgentAutomationCredentialEditor();
-            if (!state.id && !payload.secretValue.trim()) throw new Error('请填写凭据内容。');
+            const payload = readAgentAutomationCredentialEditor(editor, state);
             const endpoint = state.id ? `${API_BASE}/agents/credentials/${encodeURIComponent(state.id)}` : `${API_BASE}/agents/credentials`;
             const response = await apiFetch(endpoint, {
                 method: state.id ? 'PUT' : 'POST',
@@ -639,7 +682,9 @@ async function saveAgentAutomationResource(event) {
             showToast(state.id ? '凭据已保存' : '凭据已创建，内容已加密保存', 'success');
         });
     } catch (error) {
-        setAgentAutomationResourceEditorError(error.message || '保存失败，请稍后重试');
+        if (agentAutomationResourceEditorState === state) {
+            setAgentAutomationResourceEditorError(error.message || '保存失败，请稍后重试');
+        }
     }
 }
 
@@ -650,15 +695,7 @@ async function handleAgentAutomationResourceAction(button) {
     const credential = agentWorkflowCredentialsCache.find(item => String(item.id) === String(id));
     if (action === 'trigger-edit' && trigger) return renderAgentAutomationResourceEditor('trigger', trigger);
     if (action === 'trigger-events' && trigger) return renderAgentAutomationTriggerEvents(trigger);
-    if (action === 'credential-edit' && credential) {
-        try {
-            await loadAgentAutomationShareOptions();
-            renderAgentAutomationResourceEditor('credential', credential);
-        } catch (error) {
-            showToast(error.message || '共享范围加载失败', 'error');
-        }
-        return;
-    }
+    if (action === 'credential-edit' && credential) return renderAgentAutomationResourceEditor('credential', credential);
     if (action === 'credential-rotate' && credential) return renderAgentAutomationResourceEditor('credential-rotate', credential);
     if (action === 'trigger-toggle' && trigger) {
         await runAgentAutomationResourceAction(`trigger-toggle:${id}`, button, async () => {
@@ -758,15 +795,8 @@ function bindAgentAutomationResources() {
         const index = event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length - 1 : (current + (event.key === 'ArrowRight' ? 1 : -1) + tabs.length) % tabs.length;
         tabs[index]?.click();
     });
-    document.getElementById('agent-automation-resources-new-btn')?.addEventListener('click', async (event) => {
-        event?.preventDefault();
-        if (agentAutomationResourceTab === 'triggers') return renderAgentAutomationResourceEditor('trigger');
-        try {
-            await loadAgentAutomationShareOptions();
-            renderAgentAutomationResourceEditor('credential');
-        } catch (error) {
-            showToast(error.message || '共享范围加载失败', 'error');
-        }
+    document.getElementById('agent-automation-resources-new-btn')?.addEventListener('click', () => {
+        renderAgentAutomationResourceEditor(agentAutomationResourceTab === 'triggers' ? 'trigger' : 'credential');
     });
     document.getElementById('agent-automation-resources-list')?.addEventListener('click', event => {
         const button = event.target.closest('[data-agent-automation-resource-action]');
@@ -774,34 +804,35 @@ function bindAgentAutomationResources() {
     });
     document.getElementById('agent-automation-resources-editor')?.addEventListener('submit', saveAgentAutomationResource);
     document.getElementById('agent-automation-resources-editor')?.addEventListener('click', event => {
-        if (event.target.closest('[data-agent-automation-resource-back]')) return resetAgentAutomationResourceEditor();
+        const state = agentAutomationResourceEditorState;
+        if (event.target.closest('[data-agent-automation-resource-back]')) {
+            resetAgentAutomationResourceEditor();
+            if (state?.kind === 'trigger') document.getElementById('agent-automation-resources-new-btn')?.focus();
+            return;
+        }
+        if (state?.kind === 'trigger' && event.target.closest('[data-agent-automation-reload-workflows]')) {
+            return openAgentAutomationTriggerEditor(state.item);
+        }
+        const share = event.target.closest('[data-agent-automation-open-share]');
+        if (share) return openAgentAutomationCredentialShare(share);
         const replay = event.target.closest('[data-agent-trigger-event-replay]');
         if (replay) replayAgentAutomationTriggerEvent(replay.dataset.agentTriggerEventReplay).catch(error => showToast(error.message || '触发事件重放失败', 'error'));
     });
     document.getElementById('agent-automation-resources-editor')?.addEventListener('input', () => setAgentAutomationResourceEditorError(''));
     document.getElementById('agent-automation-resources-editor')?.addEventListener('change', event => {
-        const editor = event.currentTarget;
-        if (event.target.name === 'triggerType' && agentAutomationResourceEditorState?.kind === 'trigger') {
-            const draft = {
-                name: String(editor.elements.name?.value || ''),
-                workflowId: String(editor.elements.workflowId?.value || ''),
-                status: editor.elements.status?.value || 'active',
-                triggerType: event.target.value
-            };
-            renderAgentAutomationResourceEditor('trigger', null, draft);
-            return;
+        const state = agentAutomationResourceEditorState;
+        if (state?.kind !== 'trigger' || event.target.name !== 'triggerType' || event.target.disabled) return;
+        const type = event.target.value;
+        if (type === state.triggerType) return;
+        const current = event.currentTarget.querySelector('.agent-automation-resources-config');
+        state.configSections.set(state.triggerType, current);
+        let next = state.configSections.get(type);
+        if (!next) {
+            next = current.cloneNode(false);
+            PivotSafeHtml.setHtml(next, agentAutomationTriggerConfigContent(type));
         }
-        if (event.target.matches('input[name="credentialScope"], [data-agent-automation-share-all]')) {
-            syncAgentAutomationResourceShareControls();
-            return;
-        }
-        if (event.target.matches('[data-agent-automation-share-unit]')) {
-            const unit = event.target.dataset.agentAutomationShareUnit;
-            editor.querySelectorAll('[data-agent-automation-share-user-unit]').forEach(input => {
-                if (input.dataset.agentAutomationShareUserUnit !== unit) return;
-                if (!input.disabled) input.checked = event.target.checked;
-            });
-        }
+        current.replaceWith(next);
+        state.triggerType = type;
     });
 }
 
@@ -825,36 +856,17 @@ async function openAgentAutomationResources(options = {}) {
         : (options.tab === 'triggers' ? 'triggers' : 'credentials');
     resetAgentAutomationResourceEditor();
     const title = document.getElementById('agent-automation-resources-title');
-    const subtitle = document.getElementById('agent-automation-resources-subtitle');
-    const workflow = (typeof agentWorkflowsCache !== 'undefined' && Array.isArray(agentWorkflowsCache))
-        ? agentWorkflowsCache.find(item => String(item.id) === agentAutomationResourceWorkflowId)
-        : null;
     if (title) title.textContent = agentAutomationResourceWorkflowId ? '自动启动' : '安全凭据与自动化资源';
-    if (subtitle) subtitle.textContent = agentAutomationResourceWorkflowId
-        ? `为“${workflow?.name || `工作流 #${agentAutomationResourceWorkflowId}`}”配置事件触发方式。`
-        : '集中管理供工作流、Agent 工具、通知渠道及自动化回调调用的受控鉴权凭据与 API Key。';
-    renderAgentAutomationResourceTabs();
     setAgentAutomationResourcesModalVisible(true);
     try {
-        const tasks = [loadAgentAutomationResources({ showLoading: true })];
-        if (typeof loadAgentWorkflows === 'function' && (!Array.isArray(agentWorkflowsCache) || !agentWorkflowsCache.length)) {
-            tasks.push(loadAgentWorkflows());
-        }
-        await Promise.all(tasks);
-        if (agentAutomationResourceWorkflowId && subtitle && typeof agentWorkflowsCache !== 'undefined' && Array.isArray(agentWorkflowsCache)) {
-            const loadedWorkflow = agentWorkflowsCache.find(item => String(item.id) === agentAutomationResourceWorkflowId);
-            if (loadedWorkflow) subtitle.textContent = `为“${loadedWorkflow.name}”配置事件触发方式。`;
-        }
-        renderAgentAutomationResourceList();
+        const loaded = await loadAgentAutomationResources({ showLoading: true });
+        if (!loaded || !modal || modal.classList.contains('hidden') || agentAutomationResourceEditorState) return;
         if (options.action === 'create') {
-            renderAgentAutomationResourceEditor(agentAutomationResourceTab === 'triggers' ? 'trigger' : 'credential');
+            await renderAgentAutomationResourceEditor(agentAutomationResourceTab === 'triggers' ? 'trigger' : 'credential');
         } else if (options.action === 'edit' && options.id) {
             const item = (agentAutomationResourceTab === 'triggers' ? agentWorkflowTriggersCache : agentWorkflowCredentialsCache)
                 .find(entry => String(entry.id) === String(options.id));
-            if (item) {
-                if (agentAutomationResourceTab === 'credentials') await loadAgentAutomationShareOptions();
-                renderAgentAutomationResourceEditor(agentAutomationResourceTab === 'triggers' ? 'trigger' : 'credential', item);
-            }
+            if (item) await renderAgentAutomationResourceEditor(agentAutomationResourceTab === 'triggers' ? 'trigger' : 'credential', item);
         } else if (options.action === 'rotate' && options.id) {
             const item = agentWorkflowCredentialsCache.find(entry => String(entry.id) === String(options.id));
             if (item) renderAgentAutomationResourceEditor('credential-rotate', item);
