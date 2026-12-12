@@ -223,14 +223,16 @@ function executeWorkflowOutput(input = {}) {
                 : []);
         const normalizedRows = rows.filter(row => row && typeof row === 'object' && !Array.isArray(row)).slice(0, 500);
         const explicitColumns = Array.isArray(input.tableColumns)
-            ? input.tableColumns.map(column => String(column || '').trim()).filter(Boolean).slice(0, 50)
+            ? input.tableColumns.map(column => String(column || '').trim()).filter(Boolean)
             : [];
+        if (explicitColumns.length > 100) throw new Error('表格最多支持一百个指定字段，请减少所选列。');
         const columns = explicitColumns.length
             ? explicitColumns
             : [...new Set(normalizedRows.flatMap(row => Object.keys(row)))].slice(0, 50);
         result.table = {
             title: String(input.tableTitle || '').trim() || '工作流结果',
             columns,
+            explicitColumns: explicitColumns.length > 0,
             rows: normalizedRows,
             rowCount: normalizedRows.length,
             truncated: rows.length > normalizedRows.length

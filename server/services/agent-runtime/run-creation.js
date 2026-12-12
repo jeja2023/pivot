@@ -120,6 +120,7 @@ function createAgentRunFactory(deps = {}) {
         dedupeKey = null,
         requestDigest = null,
         commitScheduledOccurrence = null,
+        commitGoalOccurrence = null,
         skillId = null,
         skillName = null,
         skillReference: selectedSkillReference = null,
@@ -163,7 +164,7 @@ function createAgentRunFactory(deps = {}) {
             const existing = await getRunByDedupeKey(user.id, normalizedDedupeKey, dedupeOptions);
             if (existing) {
                 assertSameRunRequest(existing, requestDigest);
-                return existing;
+                return { ...existing, deduplicated: true };
             }
         }
         const normalizedToolPolicy = normalizeToolPolicy(toolPolicy);
@@ -183,6 +184,12 @@ function createAgentRunFactory(deps = {}) {
             runMetadata.chatBridge = { ...runMetadata.chatBridge };
             delete runMetadata.chatBridge.messageId;
             delete runMetadata.chatBridge.persistedAt;
+        }
+        if (parentRunId && runMetadata.source === 'goal' && runMetadata.goalId && runMetadata.goalVersion) {
+            delete runMetadata.goalOutcomeRecorded;
+            runMetadata.goalDeliveryPending = Boolean(runMetadata.goalDelivery?.bindingIds?.length);
+            commitGoalOccurrence = (trx, id) => require('../../repositories/agent-goal-dispatch')
+                .commitGoalRetry(trx, id, user.id, runMetadata, parentRunId);
         }
         delete runMetadata.taskVerification;
         delete runMetadata.taskTransactionId;
@@ -284,6 +291,7 @@ function createAgentRunFactory(deps = {}) {
                 }
                 const resolvedWorkflow = await resolveAgentWorkflowDependencyBindings(sourceWorkflow, user);
                 runMetadata.dagSpec = resolvedWorkflow.dagSpec;
+                if (normalizedScheduleId !== null) runMetadata.dagInputs = require('../workflow-schedule-inputs').scheduleInputs(resolvedWorkflow.dagSpec, normalizedDagInputs);
                 runMetadata.workflowId = resolvedWorkflow.workflow.id;
                 runMetadata.workflowName = resolvedWorkflow.workflow.name;
                 runMetadata.workflowVersion = resolvedWorkflow.version;
@@ -310,7 +318,7 @@ function createAgentRunFactory(deps = {}) {
                 if (existing) {
                     assertSameRunRequest(existing, requestDigest);
                     await commitScheduledOccurrence?.(trx, existing.id);
-                    return existing;
+                    return { ...existing, deduplicated: true };
                 }
             }
             if (parentRunId) {
@@ -419,6 +427,7 @@ function createAgentRunFactory(deps = {}) {
                 }
             }
             await commitScheduledOccurrence?.(trx, runId);
+            await commitGoalOccurrence?.(trx, runId);
             return null;
         });
         if (admitted) return admitted;

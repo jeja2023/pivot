@@ -945,8 +945,22 @@
       "verification": "tests/agent-verification-evidence.test.js 验证早期工具证据、跨Run接续、原文引用、重复操作保留和撤权拒绝。"
     },
     {
+      "file": "server/repositories/agent-goal-dispatch.js",
+      "count": 7,
+      "rationale": "在运行接纳事务内按目标所有者、版本和领取租约核对状态，串行确认目标推进、冷却和配额。结果到期只选择带独立保留期且无接续依赖的终态运行。",
+      "verification": "tests/automation-dispatch.test.js 覆盖调度改期、暂停、租约失效、重跑、冷却和保留期。",
+      "reviewedAt": "2026-12-12"
+    },
+    {
+      "file": "server/services/agent-channel-adapters.js",
+      "count": 16,
+      "rationale": "使用绑定参数和投递领取标识，在排队选择和发送前复核相同账号的启用渠道，失效时归还未发送消息。",
+      "verification": "tests/automation-dispatch.test.js 和 tests/agent-channel-delivery-reliability.test.js 验证暂停、恢复、删除和回收。",
+      "reviewedAt": "2026-12-12"
+    },
+    {
       "file": "server/services/agent-goals.js",
-      "count": 39,
+      "count": 33,
       "rationale": "文件扫描使用有界可回绕游标，游标只在目标仍活动、修订未变且 claim_token 相同条件下参数化推进；数据库水位线继续在创建幂等任务后提交。没有拼接请求输入为 SQL。 锁定所属运行与目标，投递和摘要同事务登记；有界查询待补发终态，按已存投递键恢复。",
       "verification": "tests/agent-execution-remediation.test.js 使用隔离 PostgreSQL 验证事务并发、暂停或断连恢复。",
       "reviewedAt": "2026-11-20"

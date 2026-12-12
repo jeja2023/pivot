@@ -107,9 +107,9 @@ function isValidCronExpression(expression) {
 }
 
 // 标准 cron 语义：日期和星期同时被限定时命中任意一个即可，否则只校验被限定的那个
-function matchesDay(parsed, date) {
-    const dayOfMonthHit = parsed.daysOfMonth.has(date.getDate());
-    const dayOfWeekHit = parsed.daysOfWeek.has(date.getDay());
+function matchesDay(parsed, date, utc) {
+    const dayOfMonthHit = parsed.daysOfMonth.has(utc ? date.getUTCDate() : date.getDate());
+    const dayOfWeekHit = parsed.daysOfWeek.has(utc ? date.getUTCDay() : date.getDay());
     if (parsed.restrictDayOfMonth && parsed.restrictDayOfWeek) return dayOfMonthHit || dayOfWeekHit;
     if (parsed.restrictDayOfMonth) return dayOfMonthHit;
     if (parsed.restrictDayOfWeek) return dayOfWeekHit;
@@ -120,33 +120,36 @@ function matchesDay(parsed, date) {
  * 计算下一次执行时间，返回 Date；一年内无法命中时返回 null。
  * 按分钟粒度推进，并在月、日、时不匹配时整体跳过，避免逐分钟空转。
  */
-function computeNextCronDate(expression, from = new Date()) {
+function computeNextCronDate(expression, from = new Date(), utc = false) {
     const parsed = parseCronExpression(expression);
     const cursor = new Date(from.getTime());
-    cursor.setSeconds(0, 0);
+    const readCalendarField = field => cursor['get' + (utc ? 'UTC' : '') + field]();
+    const writeCalendarField = (field, ...args) => cursor['set' + (utc ? 'UTC' : '') + field](...args);
+    writeCalendarField('Seconds', 0, 0);
     // 从下一分钟开始找，保证不会重复命中本分钟
-    cursor.setMinutes(cursor.getMinutes() + 1);
+    writeCalendarField('Minutes', readCalendarField('Minutes') + 1);
 
     const deadline = new Date(cursor.getTime());
-    deadline.setDate(deadline.getDate() + MAX_SEARCH_DAYS);
+    if (utc) deadline.setUTCDate(deadline.getUTCDate() + MAX_SEARCH_DAYS);
+    else deadline.setDate(deadline.getDate() + MAX_SEARCH_DAYS);
 
     while (cursor <= deadline) {
-        if (!parsed.months.has(cursor.getMonth() + 1)) {
-            cursor.setMonth(cursor.getMonth() + 1, 1);
-            cursor.setHours(0, 0, 0, 0);
+        if (!parsed.months.has(readCalendarField('Month') + 1)) {
+            writeCalendarField('Month', readCalendarField('Month') + 1, 1);
+            writeCalendarField('Hours', 0, 0, 0, 0);
             continue;
         }
-        if (!matchesDay(parsed, cursor)) {
-            cursor.setDate(cursor.getDate() + 1);
-            cursor.setHours(0, 0, 0, 0);
+        if (!matchesDay(parsed, cursor, utc)) {
+            writeCalendarField('Date', readCalendarField('Date') + 1);
+            writeCalendarField('Hours', 0, 0, 0, 0);
             continue;
         }
-        if (!parsed.hours.has(cursor.getHours())) {
-            cursor.setHours(cursor.getHours() + 1, 0, 0, 0);
+        if (!parsed.hours.has(readCalendarField('Hours'))) {
+            writeCalendarField('Hours', readCalendarField('Hours') + 1, 0, 0, 0);
             continue;
         }
-        if (!parsed.minutes.has(cursor.getMinutes())) {
-            cursor.setMinutes(cursor.getMinutes() + 1, 0, 0);
+        if (!parsed.minutes.has(readCalendarField('Minutes'))) {
+            writeCalendarField('Minutes', readCalendarField('Minutes') + 1, 0, 0);
             continue;
         }
         return cursor;

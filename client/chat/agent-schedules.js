@@ -153,6 +153,7 @@ function ensureAgentScheduleEditorModal() {
                         <span>发布版本</span>
                         <select id="agent-schedule-editor-version" class="form-input"></select>
                     </label>
+                    <div id="agent-schedule-editor-inputs" class="modal-form-field--wide agent-schedule-inputs hidden" aria-live="polite"></div>
                     <label id="agent-schedule-editor-skill-field" class="modal-form-field modal-form-field--wide">
                         <span>执行技能</span>
                         <select id="agent-schedule-editor-skill" class="form-input"></select>
@@ -216,9 +217,14 @@ function ensureAgentScheduleEditorModal() {
     modal.addEventListener('click', event => {
         if (event.target.closest('#agent-schedule-editor-close, #agent-schedule-editor-cancel')) close();
     });
-    modal.querySelector('#agent-schedule-editor-source')?.addEventListener('change', syncAgentScheduleEditorUi);
+    modal.querySelector('#agent-schedule-editor-source')?.addEventListener('change', () => {
+        syncAgentScheduleEditorUi();
+        refreshScheduleInputs();
+    });
+    modal.querySelector('#agent-schedule-editor-version')?.addEventListener('change', refreshScheduleInputs);
     modal.querySelector('#agent-schedule-editor-workflow')?.addEventListener('change', () => {
         setAgentScheduleWorkflowVersions();
+        refreshScheduleInputs();
     });
     modal.querySelector('#agent-schedule-editor-frequency')?.addEventListener('change', syncAgentScheduleEditorUi);
     modal.querySelector('#agent-schedule-editor-form')?.addEventListener('submit', event => {
@@ -286,6 +292,15 @@ function setAgentScheduleWorkflowVersions() {
     select.value = canKeep ? saved : 'published';
 }
 
+function refreshScheduleInputs() {
+    const source = document.getElementById('agent-schedule-editor-source').value;
+    const id = source === 'workflow' ? document.getElementById('agent-schedule-editor-workflow').value : '';
+    const config = activeAgentScheduleEditorConfig;
+    const previous = String(config.workflowId || config.workflow_id || '') === id ? (config.dagInputs || config.dag_inputs || {}) : {};
+    return window.Pivot.moduleApi('agent.workflowRunForm').loadSchedule(document.getElementById('agent-schedule-editor-inputs'),
+        id, document.getElementById('agent-schedule-editor-version').value, previous);
+}
+
 function openAgentScheduleEditor(scheduleId = '', options = {}) {
     const schedule = agentSchedulesCache.find(item => String(item.id) === String(scheduleId)) || null;
     const draft = options.draft && typeof options.draft === 'object' ? { ...options.draft } : {};
@@ -335,6 +350,7 @@ function openAgentScheduleEditor(scheduleId = '', options = {}) {
     syncAgentScheduleEditorUi();
     if (!modal.contains(document.activeElement)) agentScheduleEditorOpener = document.activeElement;
     setAgentScheduleEditorVisibility(true);
+    void refreshScheduleInputs();
 }
 
 function agentScheduleEditorPayload() {
@@ -381,13 +397,23 @@ function agentScheduleEditorPayload() {
         contextConfig: executionConfig.contextConfig || executionConfig.context_config || { mode: 'auto', notes: '' },
         workflowId: source === 'workflow' ? workflowId : null,
         workflowVersion: source === 'workflow' ? document.getElementById('agent-schedule-editor-version')?.value : null,
-        dagInputs: source === 'workflow' && !workflowChanged ? (base.dagInputs || base.dag_inputs || {}) : {}
+        dagInputs: {}
     };
+    if (source === 'workflow' && workflowId) {
+        const { runContext, dagInputs } = window.Pivot.moduleApi('agent.workflowRunForm')
+            .readSchedule(document.getElementById('agent-schedule-editor-inputs'), workflowId, payload.workflowVersion);
+        payload.dagInputs = dagInputs;
+        payload.workflowExpectedVersionId = runContext.versionId;
+    }
     return { payload, source, workflow };
 }
 
 async function saveAgentScheduleEditor() {
-    const { payload, source, workflow } = agentScheduleEditorPayload();
+    let input;
+    try { input = agentScheduleEditorPayload(); }
+    catch (error) { return setAgentScheduleEditorStatus(error.message, 'error'); }
+    const { payload, source, workflow } = input;
+    const original = activeAgentScheduleEditorConfig;
     if (!payload.name) return setAgentScheduleEditorStatus('请填写计划名称', 'error');
     if (source === 'free' && payload.goal.length < 4) return setAgentScheduleEditorStatus('请填写明确的任务目标', 'error');
     if (source === 'free' && !payload.modelId) return setAgentScheduleEditorStatus('请选择模型', 'error');
@@ -401,6 +427,7 @@ async function saveAgentScheduleEditor() {
     try {
         const preflight = await preflightAgentPayload({ ...payload, schedule: true });
         if (preflight.status === 'blocked') throw new Error(preflight.blockers?.[0] || '计划预检未通过，请检查任务或工作流配置');
+        if (original !== activeAgentScheduleEditorConfig || document.getElementById('agent-schedule-editor-modal').classList.contains('hidden')) return;
         const url = activeAgentScheduleEditorId
             ? `${API_BASE}/agents/schedules/${encodeURIComponent(activeAgentScheduleEditorId)}`
             : `${API_BASE}/agents/schedules`;

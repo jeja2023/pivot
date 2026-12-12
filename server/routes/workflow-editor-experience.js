@@ -14,6 +14,6 @@ function registerWorkflowEditorRoutes(router, authMiddleware) {
     router.get('/agents/workflow-editor/preferences', authMiddleware, asyncHandler(async (req, res) => res.json({ data: await repository.preferences(req.user.id) })));
     router.get('/agents/workflow-editor/recent-runs', authMiddleware, asyncHandler(async (req, res) => res.json({ data: await repository.recentRuns(req.user.id) })));
     router.patch('/agents/workflows/:id/preference', authMiddleware, asyncHandler(async (req, res) => res.json({ preference: await service.preference(req.user, req.params.id, req.body || {}) })));
-    router.get('/agents/workflows/:id/run-context', authMiddleware, asyncHandler(async (req, res) => res.json(await service.runContext(req.user, req.params.id))));
+    router.get('/agents/workflows/:id/run-context', authMiddleware, asyncHandler(async (req, res) => res.json(await service.runContext(req.user, req.params.id, req.query.scheduleVersion ?? null))));
 }
 module.exports = { registerWorkflowEditorRoutes };

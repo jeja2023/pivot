@@ -39,6 +39,7 @@ test('成功触发事件可重放为新运行，并保留原事件关联和新�
     let workflow = null;
     let triggerId = null;
     let replayRunId = null;
+    const sourceId = 'trigger-original-' + suffix;
     try {
         workflow = await createAgentWorkflow(user, {
             name: '触发重放工作流',
@@ -56,8 +57,15 @@ test('成功触发事件可重放为新运行，并保留原事件关联和新�
             INSERT INTO agent_workflow_trigger_events (id, trigger_id, event_type, status, dedupe_key, input_json, source_meta_json, goal, created_at, updated_at)
             VALUES (?, ?, 'webhook', 'dispatched', 'trigger:source', ?, '{"source":"test"}', '重放订单', NOW() AT TIME ZONE 'Asia/Shanghai', NOW() AT TIME ZONE 'Asia/Shanghai')
         `, [originalEventId, triggerId, JSON.stringify({ orderNo: 'A-002', accessToken: 'should-not-be-persisted-in-replay-audit' })]);
+        await assert.rejects(replayWorkflowTriggerEvent(originalEventId, user), /完整输入不可用/);
+        const dagInputs = { orderNo: 'A-002', accessToken: 'should-not-be-persisted-in-replay-audit', rows: Array.from({ length: 55 }, (_, id) => ({ id })) };
+        const metadata = { source: 'trigger', triggerId, triggerEventId: originalEventId, workflowId: workflow.id, workflowVersionId: workflow.current_version_id, dagInputs };
+        await execute("INSERT INTO agent_runs (id,user_id,goal,run_mode,status,metadata) VALUES (?,?,'原始订单','dag','completed',?)", [sourceId, user.id, JSON.stringify(metadata)]);
+        await execute('UPDATE agent_workflow_trigger_events SET run_id=?,source_meta_json=? WHERE id=?',
+            [sourceId, JSON.stringify({ inputDigest: require('node:crypto').createHash('sha256').update(require('../server/services/canonical-json').canonicalJson(dagInputs)).digest('hex') }), originalEventId]);
         configureAgentTriggers({
-            createAgentRun: async () => {
+            createAgentRun: async body => {
+                assert.deepEqual(body.dagInputs, dagInputs);
                 replayRunId = `trigger-replay-run-${suffix}`;
                 await execute(`
                     INSERT INTO agent_runs (id, user_id, goal, run_mode, status, created_at, updated_at)
@@ -76,6 +84,7 @@ test('成功触发事件可重放为新运行，并保留原事件关联和新�
         const replayInputs = typeof replayedEvent.input_json === 'string' ? JSON.parse(replayedEvent.input_json) : replayedEvent.input_json;
         assert.equal(replayInputs.accessToken, '[已脱敏]');
     } finally {
+        await execute('DELETE FROM agent_runs WHERE id = ?', [sourceId]);
         if (replayRunId) await execute('DELETE FROM agent_runs WHERE id = ?', [replayRunId]);
         if (triggerId) await execute('DELETE FROM agent_workflow_triggers WHERE id = ?', [triggerId]);
         if (workflow) await execute('DELETE FROM agent_workflows WHERE id = ?', [workflow.id]);

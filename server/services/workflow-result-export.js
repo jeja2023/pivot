@@ -9,7 +9,7 @@ function invalid(message, status = 422, code = 'WORKFLOW_EXPORT_INVALID') {
 function tableFromOutput(output) {
     let value = output, columns = null;
     if (value?.presentation === 'file') throw invalid('文件产物请使用已有下载入口。');
-    if (value?.presentation === 'table' && Array.isArray(value.table?.columns)) columns = value.table.columns;
+    if (value?.presentation === 'table' && value.table?.explicitColumns === true) columns = value.table.columns;
     if (value && typeof value === 'object' && Object.hasOwn(value, 'value') && value.name && value.format) value = value.value;
     if (value?.structuredContent && typeof value.structuredContent === 'object') value = value.structuredContent;
     if (value && !Array.isArray(value) && (value.truncated === true || value.__partial === true || value.complete === false || value.hasMore === true))
@@ -56,7 +56,14 @@ async function exportResult(user, runId, nodeId, format, deps = {}) {
     if (!node || node.tool_name !== 'workflow.output' || node.status !== 'completed') throw invalid('工作流输出节点不存在或尚未完成。', 404);
     const result = await runs.getDagNodeCompleteOutputForUser(run.id, node.node_key, user);
     if (!result?.complete || result.status !== 'completed') throw invalid('完整结果不可用或资料权限已变化，请重新运行后下载。', 409, 'WORKFLOW_EXPORT_INCOMPLETE');
-    const exported = buildExport(result.output, format);
+    // 历史预览没有显式选列标记，优先从这次运行固化的节点配置恢复选择。
+    const output = result.output;
+    if (output?.presentation === 'table' && output.table && output.table.explicitColumns == null) {
+        const spec = require('./agent-validators').parseJsonObject(run.metadata)?.dagSpec;
+        const selected = spec?.nodes?.find(item => item.id === node.node_key)?.input?.tableColumns;
+        if (Array.isArray(selected) && selected.length) output.table = { ...output.table, columns: selected, explicitColumns: true };
+    }
+    const exported = buildExport(output, format);
     await (deps.assertAccess || require('./knowledge-run-access').assertRunKnowledgeAccess)(run.id, user, { fresh: true });
     return exported;
 }

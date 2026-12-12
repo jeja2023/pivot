@@ -165,10 +165,11 @@ function createAgentControlPlaneRouter({ authMiddleware, logAction, automationLi
         res.status(201).json({ success: true, ...result });
     }));
     router.patch('/agents/goals/:id', authMiddleware, asyncHandler(async (req, res) => {
-        const goal = await updateAgentGoal(req.params.id, req.user, req.body || {});
+        let token;
+        const goal = await updateAgentGoal(req.params.id, req.user, req.body || {}, { onWebhookCreated: value => { token = value; } });
         if (!goal) return res.status(404).json({ error: '持续目标不存在或无权修改。', code: 'AGENT_GOAL_NOT_FOUND' });
         writeLog(req, '更新 Agent 持续目标', `目标ID: ${goal.id}，版本: ${goal.version}`);
-        res.json({ success: true, goal });
+        res.json({ success: true, goal, ...(token ? { token } : {}) });
     }));
     for (const [path, status, action] of [['pause', 'paused', '暂停'], ['resume', 'active', '恢复'], ['terminate', 'completed', '终止']]) {
         router.post(`/agents/goals/:id/${path}`, authMiddleware, asyncHandler(async (req, res) => {

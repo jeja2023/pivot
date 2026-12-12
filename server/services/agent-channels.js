@@ -106,7 +106,12 @@ async function updateAgentChannel(id, user, input = {}) {
 async function deleteAgentChannel(id, user) {
     const current = await queryOne('SELECT * FROM agent_channel_bindings WHERE id = ? AND user_id = ?', [String(id || ''), user.id]);
     if (!current) return null;
-    await execute("UPDATE agent_channel_bindings SET status = 'deleted', credential_ref = '', config = '{}'::jsonb, updated_at = ? WHERE id = ? AND user_id = ?", [getBeijingTimestamp(), current.id, user.id]);
+    await execute(`WITH removed AS (
+        UPDATE agent_channel_bindings SET status = 'deleted', credential_ref = '', config = '{}'::jsonb, updated_at = ?
+        WHERE id = ? AND user_id = ? RETURNING id
+    ) UPDATE agent_channel_deliveries SET status = 'dead_letter', dead_lettered_at = NOW(), updated_at = NOW(),
+        claim_token = NULL, claim_expires_at = NULL, last_error = '渠道已删除，投递已终止。'
+        WHERE binding_id IN (SELECT id FROM removed) AND status IN ('queued','delivering')`, [getBeijingTimestamp(), current.id, user.id]);
     return serializeBinding({ ...current, status: 'deleted', credential_ref: '', config: '{}', notification_policy: current.notification_policy });
 }
 

@@ -326,6 +326,11 @@ function formatTriggerEvent(row = {}, { includeInput = false } = {}) {
     };
 }
 
+function inputDigest(inputs) {
+    const json = require('./canonical-json').canonicalJson(JSON.parse(JSON.stringify(inputs)));
+    return crypto.createHash('sha256').update(json).digest('hex');
+}
+
 async function beginTriggerEvent(trigger, { eventType, inputs, goal, dedupeKey = '', watermarkBefore = '', watermarkAfter = '', sourceMeta = {}, replayOfEventId = '' } = {}) {
     const id = `te_${crypto.randomUUID().replace(/-/g, '')}`;
     const now = getBeijingTimestamp();
@@ -372,15 +377,25 @@ async function listWorkflowTriggerEvents(triggerId, user, options = {}) {
 async function createTriggerRun(trigger, user, { inputs, goal, dedupeKey, event = {} }) {
     const createRun = ensureCreateAgentRun();
     // 先确认工作流仍可访问且处于已发布状态，运行时会按同一版本再解析一次
-    await assertTriggerWorkflowAccess(trigger.workflow_id, user);
+    const resolved = await assertTriggerWorkflowAccess(trigger.workflow_id, user);
+    if (event.expectedVersionId && Number(resolved.version_id) !== Number(event.expectedVersionId)) {
+        throw invalid('原事件对应的工作流发布版本已变化，请核对输入后重新运行。', 409);
+    }
+    const dagInputs = normalizeDagInputsPayload(inputs || {});
+    if (inputDigest(dagInputs) !== inputDigest(inputs || {})) throw invalid('触发参数超过支持范围，请精简后重试。', 400);
     const effectiveGoal = goal || `由触发器「${trigger.name}」启动`;
-    const eventId = await beginTriggerEvent(trigger, { ...event, inputs, goal: effectiveGoal, dedupeKey });
+    const eventId = await beginTriggerEvent(trigger, { ...event, inputs: dagInputs, goal: effectiveGoal, dedupeKey,
+        sourceMeta: { ...event.sourceMeta, inputDigest: inputDigest(dagInputs), workflowVersionId: resolved.version_id } });
     try {
         const run = await createRun({
             user, goal: effectiveGoal, title: trigger.name, runMode: 'dag', workflowId: trigger.workflow_id,
-            workflowVersion: 'published', dagInputs: normalizeDagInputsPayload(inputs || {}), dedupeKey,
-            metadata: { source: 'trigger', triggerId: trigger.id, triggerName: trigger.name, triggerType: trigger.trigger_type, triggerEventId: eventId }
+            workflowVersion: 'published', dagInputs, dedupeKey,
+            metadata: { source: 'trigger', workflowExpectedVersionId: resolved.version_id, triggerId: trigger.id, triggerName: trigger.name, triggerType: trigger.trigger_type, triggerEventId: eventId }
         });
+        if (run.deduplicated) {
+            await finishTriggerEvent(eventId, { status: 'deduplicated', runId: run.id });
+            return run;
+        }
         const now = getBeijingTimestamp();
         await execute(`
             UPDATE agent_workflow_triggers
@@ -388,7 +403,7 @@ async function createTriggerRun(trigger, user, { inputs, goal, dedupeKey, event 
                 last_error = NULL, updated_at = ?
             WHERE id = ?
         `, [now, run.id, now, trigger.id]);
-        await finishTriggerEvent(eventId, { status: run.deduplicated ? 'deduplicated' : 'dispatched', runId: run.id })
+        await finishTriggerEvent(eventId, { status: 'dispatched', runId: run.id })
             .catch(error => logger.warn({ err: error.message, triggerId: trigger.id, eventId }, '触发事件终态审计写入失败，不影响已创建任务'));
         // 与计划任务保持一致：触发入队后写一条用户通知，便于在通知中心追溯来源
         try {
@@ -624,10 +639,24 @@ async function replayWorkflowTriggerEvent(eventId, user) {
     if (event.status !== 'dispatched' && event.status !== 'deduplicated') {
         throw invalid('只有已成功派发的触发事件可以重放。', 409);
     }
+    // 诊断快照只供查看。重放必须读取原运行的完整参数，不能把预览或脱敏文字当作业务输入。
+    const original = event.run_id && await require('./agent-runs').getRunForUser(event.run_id, user);
+    const meta = parseJson(original?.metadata, {});
+    const audit = parseJson(event.source_meta_json, {});
+    const inputs = meta.dagInputs || {};
+    if (!original || meta.source !== 'trigger' || String(meta.triggerId) !== String(event.trigger_id)
+        || String(meta.workflowId) !== String(event.workflow_id) || !meta.workflowVersionId
+        || (event.status === 'dispatched' && meta.triggerEventId !== event.id)
+        || (event.status === 'deduplicated' && (!event.dedupe_key || original.dedupe_key !== event.dedupe_key))
+        || (audit.workflowVersionId && Number(audit.workflowVersionId) !== Number(meta.workflowVersionId))
+        || (audit.inputDigest ? audit.inputDigest !== inputDigest(inputs) : inputDigest(inputs) !== inputDigest(parseJson(event.input_json, {})))) {
+        throw invalid('原运行或完整输入不可用，请核对来源后重新运行。', 409);
+    }
+    await require('./knowledge-run-access').assertRunKnowledgeAccess(original.id, user, { fresh: true });
     const replayKey = `trigger:${event.trigger_id}:replay:${event.id}:${crypto.randomUUID().slice(0, 12)}`;
     const trigger = { ...event, id: event.trigger_id, workflow_id: event.workflow_id, trigger_type: event.trigger_type };
     const run = await createTriggerRun(trigger, user, {
-        inputs: parseJson(event.input_json, {}),
+        inputs,
         goal: event.goal || `重放触发器「${event.name}」`,
         dedupeKey: replayKey,
         event: {
@@ -635,6 +664,7 @@ async function replayWorkflowTriggerEvent(eventId, user) {
             watermarkBefore: event.watermark_before,
             watermarkAfter: event.watermark_after,
             sourceMeta: { ...parseJson(event.source_meta_json, {}), replay: true },
+            expectedVersionId: meta.workflowVersionId,
             replayOfEventId: event.id
         }
     });
@@ -644,9 +674,10 @@ async function replayWorkflowTriggerEvent(eventId, user) {
 // 轮询入口，由自动化调度 tick 统一驱动
 async function runDuePollingTriggers({ executeTool } = {}) {
     const triggers = await query(`
-        SELECT * FROM agent_workflow_triggers
+        SELECT *, last_polled_at::text AS poll_stamp FROM agent_workflow_triggers
         WHERE status = 'active' AND deleted_at IS NULL AND trigger_type IN ('file', 'database')
-        ORDER BY COALESCE(last_triggered_at, created_at) ASC
+          AND (claim_token IS NULL OR claim_expires_at IS NULL OR claim_expires_at <= clock_timestamp())
+        ORDER BY last_polled_at ASC NULLS FIRST, id ASC
         LIMIT 50
     `);
     const created = [];
@@ -654,14 +685,16 @@ async function runDuePollingTriggers({ executeTool } = {}) {
         const claimToken = crypto.randomUUID();
         const now = getBeijingTimestamp();
         const claimExpiresAt = getBeijingTimestamp(new Date(Date.now() + POLL_LEASE_MS));
-        const changes = await execute(`
+        const claimed = await queryOne(`
             UPDATE agent_workflow_triggers
-            SET claim_token = ?, claim_expires_at = ?, updated_at = ?
+            SET claim_token = ?, claim_expires_at = ?, last_polled_at = clock_timestamp(), updated_at = ?
             WHERE id = ? AND status = 'active' AND deleted_at IS NULL
               AND (claim_token IS NULL OR claim_expires_at IS NULL OR claim_expires_at <= ?)
-        `, [claimToken, claimExpiresAt, now, trigger.id, now]);
-        if (!changes) continue;
-        trigger.claim_token = claimToken;
+              AND last_polled_at IS NOT DISTINCT FROM ?::timestamptz
+            RETURNING *
+        `, [claimToken, claimExpiresAt, now, trigger.id, now, trigger.poll_stamp]);
+        if (!claimed) continue;
+        Object.assign(trigger, claimed);
         try {
             if (trigger.trigger_type === 'file') {
                 created.push(...(await pollFileTrigger(trigger)));

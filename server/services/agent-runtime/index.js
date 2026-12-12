@@ -207,7 +207,10 @@ const createAgentNotification = createAgentNotificationFactory({
         const channelRun = notification.run_id
             ? await queryOne('SELECT metadata FROM agent_runs WHERE id = ?', [notification.run_id])
             : null;
-        const gatewayBindingId = parseJsonObject(channelRun?.metadata || '{}')?.channelGateway?.bindingId || '';
+        const notificationRun = parseJsonObject(channelRun?.metadata || '{}');
+        // 目标结果由专用出口去重和投递，通用状态通知只进入站内待办。
+        if (['goal', 'goal_preview'].includes(notificationRun?.source)) return;
+        const gatewayBindingId = notificationRun?.channelGateway?.bindingId || '';
         const bindings = await query('SELECT id FROM agent_channel_bindings WHERE user_id = ? AND status = \'active\'', [userId]);
         for (const binding of bindings) {
             // 双向会话的最终正文由 channel.agent_result 单独投递；同一绑定不再叠加一条泛通知。
@@ -865,16 +868,13 @@ configureAgentSchedules({
     // 数据变更触发需要执行只读查询，按触发器所属账号解析可用工具后走统一执行入口，
     // 继续保留工具治理、只读校验和连接归属检查
     runPollingTriggers: () => runDuePollingTriggers({
-        executeTool: async (toolName, input, triggerUser) => executeToolByName(
-            toolName,
-            input,
-            triggerUser,
-            await formatToolList(triggerUser, { toolPolicy: 'all' }),
-            { source: 'trigger' }
-        )
+        executeTool: (_name, input, user) => require('../agent-goal-sources').runSourceQuery(input.connectionId, input.sql, user, 'trigger')
     }),
     runApprovalTimeouts,
-    runProactiveGoals: () => runDueAgentGoals(),
+    runProactiveGoals: async () => {
+        await runDueAgentGoals();
+        await require('../agent-goal-retention').expireGoalResults(softDeleteAgentRun);
+    },
     runChannelDeliveries: () => dispatchChannelDeliveries(50, { onDeadLetter: delivery => createAgentInboxEvent({ id: delivery.user_id }, { eventKey: `channel.dead_letter:${delivery.id}`, eventType: 'channel.dead_letter', sourceId: String(delivery.id), title: '渠道消息进入死信', body: delivery.last_error || '渠道投递失败次数超过上限。', risk: 'high', payload: { deliveryId: delivery.id, attempts: delivery.attempts } }) }),
     runLearningJobs: async () => {
         const jobs = await processAgentLearningJobs({ limit: 2 });
@@ -887,7 +887,7 @@ configureAgentSchedules({
 configureAgentGoals({
     createAgentRun,
     createAgentNotification,
-    executeReadOnlyQuery: async (connectionId, sql, triggerUser) => executeToolByName('db.run_readonly_query', { connectionId, sql }, triggerUser, await formatToolList(triggerUser, { toolPolicy: 'builtin_only' }), { source: 'goal' })
+    executeReadOnlyQuery: require('../agent-goal-sources').runSourceQuery
 });
 
 configureAgentApprovalRequests({

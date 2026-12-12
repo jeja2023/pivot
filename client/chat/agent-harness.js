@@ -64,14 +64,24 @@
         return INBOX_TITLE_MAP[raw.toLowerCase()] || INBOX_TITLE_MAP[raw] || raw || '未命名通知';
     };
     const formatInboxBody = text => String(text || '-').replace(/任务状态：\s*([a-zA-Z_]+)/g, (_, s) => `任务状态：${window.Pivot?.moduleApi?.('agent.runUtils')?.statusLabel?.(s) || s}`);
-    const formatGoalTrigger = (spec = {}) => {
-        const type = spec?.type || spec?.trigger_type || 'timer';
-        if (type === 'timer') return `定时 ${spec?.timeOfDay || spec?.time || '09:00'}`;
-        if (type === 'webhook') return 'Webhook 外部调用';
-        if (type === 'file') return `文件变更 ${spec?.directory ? shortText(spec.directory, 20) : ''}`;
-        if (type === 'database') return '数据变更增量监控';
-        return '手动触发';
-    };
+    let goalOpener = null;
+    const runningGoals = new Set();
+    async function runGoal(id, button) {
+        if (runningGoals.has(id)) return;
+        const owner = getCurrentUser()?.id;
+        runningGoals.add(id);
+        button.disabled = true;
+        try {
+            const result = await apiJson(API_BASE + '/agents/goals/' + encodeURIComponent(id) + '/run', {
+                method: 'POST', headers: { 'Idempotency-Key': window.crypto?.randomUUID?.() || 'manual-' + Date.now() }
+            });
+            if (owner !== getCurrentUser()?.id || activeSubview !== 'goals') return;
+            await loadControlPlane();
+            if (result.run?.id && owner === getCurrentUser()?.id && activeSubview === 'goals') await window.Pivot.legacy.openAgentRun?.(result.run.id);
+        } catch (error) {
+            if (owner === getCurrentUser()?.id) setNotice(error.message || '目标运行失败，请稍后重试。', 'error');
+        } finally { runningGoals.delete(id); button.disabled = false; }
+    }
     function openGoalModal(goal = null, defaults = null) {
         const modal = document.getElementById('agent-goal-modal');
         if (!modal) return;
@@ -83,11 +93,16 @@
         const descEl = document.getElementById('agent-goal-modal-desc');
         const editIdInput = document.getElementById('agent-goal-edit-id');
         const submitBtn = document.getElementById('agent-goal-submit');
-        personalExperience.setGoalModalMode(goal);
+        goalOpener = document.activeElement;
+        document.getElementById('agent-goal-editor')?.reset();
+        personalExperience.setGoalModalMode(goal, defaults);
         const deliverySelect = document.getElementById('agent-goal-delivery-channel');
         if (deliverySelect) {
             const current = goal?.authorizationSpec?.deliveryBindingIds?.[0] || '';
             setMarkup(deliverySelect, `<option value="">仅在 Pivot 待办中心查看</option>${state.channels.map(channel => `<option value="${escapeAttr(channel.id)}">${escape(channel.channelType)} · ${escape(channel.channelKey)}</option>`).join('')}`);
+            if (current && !state.channels.some(channel => String(channel.id) === String(current))) {
+                deliverySelect.add(new Option('原渠道已停用或暂不可用，请重新选择', current));
+            }
             deliverySelect.value = current;
         }
         if (goal) {
@@ -97,15 +112,8 @@
             if (submitBtn) submitBtn.textContent = '保存修改';
             const titleInput = document.getElementById('agent-goal-title');
             const goalInput = document.getElementById('agent-goal-goal');
-            const triggerSelect = document.getElementById('agent-goal-trigger');
             if (titleInput) titleInput.value = goal.title || '';
             if (goalInput) goalInput.value = goal.goal || '';
-            const spec = goal.triggerSpec || {};
-            const type = spec.type || spec.trigger_type || 'timer';
-            if (triggerSelect) { triggerSelect.value = type; triggerSelect.dispatchEvent(new Event('change')); }
-            if (type === 'timer') { const el = document.getElementById('agent-goal-time'); if (el) el.value = spec.timeOfDay || spec.time || '09:00'; }
-            else if (type === 'file') { const el = document.getElementById('agent-goal-directory'); if (el) el.value = spec.directory || ''; }
-            else if (type === 'database') { const el = document.getElementById('agent-goal-query'); if (el) el.value = spec.query || ''; }
             const auth = goal.authorizationSpec || {};
             if (document.getElementById('agent-goal-kind')) document.getElementById('agent-goal-kind').value = goal.kind || 'scheduled_job';
             if (document.getElementById('agent-goal-timezone')) document.getElementById('agent-goal-timezone').value = auth.timezone || 'Asia/Shanghai';
@@ -116,25 +124,10 @@
             if (descEl) descEl.textContent = '配置由定时调度或外部事件源自动触发的自主 Agent 持续目标';
             if (editIdInput) editIdInput.value = '';
             if (submitBtn) submitBtn.textContent = '保存持续目标';
-            document.getElementById('agent-goal-editor')?.reset();
-            const triggerSelect = document.getElementById('agent-goal-trigger');
-            const titleInput = document.getElementById('agent-goal-title');
-            const goalInput = document.getElementById('agent-goal-goal');
-            const targetType = defaults?.triggerType || defaults?.triggerSpec?.type || 'timer';
-            if (triggerSelect) {
-                triggerSelect.value = targetType;
-                triggerSelect.dispatchEvent(new Event('change'));
-            }
-            if (defaults) {
-                if (defaults.title && titleInput) titleInput.value = defaults.title;
-                if (defaults.goal && goalInput) goalInput.value = defaults.goal;
-                if (targetType === 'timer' && defaults.time) {
-                    const timeInput = document.getElementById('agent-goal-time');
-                    if (timeInput) timeInput.value = defaults.time;
-                }
-            }
+            if (defaults?.title) document.getElementById('agent-goal-title').value = defaults.title;
+            if (defaults?.goal) document.getElementById('agent-goal-goal').value = defaults.goal;
         }
-        setTimeout(() => document.getElementById('agent-goal-title')?.focus(), 50);
+        document.getElementById('agent-goal-title')?.focus();
     }
     function closeGoalModal() {
         const modal = document.getElementById('agent-goal-modal');
@@ -142,6 +135,8 @@
         const editIdInput = document.getElementById('agent-goal-edit-id');
         if (editIdInput) editIdInput.value = '';
         personalExperience.resetGoalModal();
+        if (goalOpener?.isConnected) goalOpener.focus();
+        goalOpener = null;
         document.getElementById('agent-goal-editor')?.reset();
     }
     function renderAgentControlPlane() {
@@ -164,11 +159,6 @@
             state.goalsPage = currentPage;
             const startIndex = (currentPage - 1) * limit;
             const pageGoals = state.goals.slice(startIndex, startIndex + limit);
-            const goalStatusBadge = (status) => {
-                if (status === 'active') return `<span class="agent-inbox-type-badge badge-run">● 运行中</span>`;
-                if (status === 'paused') return `<span class="agent-inbox-type-badge badge-event">○ 已暂停</span>`;
-                return `<span class="agent-inbox-type-badge badge-event">${escape(status)}</span>`;
-            };
             const goalEmptyHero = `<div class="agent-goal-empty-hero">
                 <div class="agent-goal-empty-icon">
                     <svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"></circle><polyline points="12 6 12 12 16 14"></polyline></svg>
@@ -196,9 +186,7 @@
                     </div>
                 </div>
             </div>`;
-            setMarkup(goalsPanel, state.goals.length
-                ? `<div class="agent-goal-table-wrap"><table class="agent-goal-table"><thead><tr><th style="width:52px" class="text-center">序号</th><th style="width:90px" class="text-center">状态</th><th style="width:170px">目标名称</th><th style="width:120px">触发方式</th><th>目标内容</th><th style="width:170px" class="text-center">操作</th></tr></thead><tbody>${pageGoals.map((goal, index) => `<tr><td class="text-center">${startIndex + index + 1}</td><td class="text-center">${goalStatusBadge(goal.status)}</td><td title="${escapeAttr(goal.title)}">${escape(shortText(goal.title, 24))}</td><td>${escape(formatGoalTrigger(goal.triggerSpec))}</td><td title="${escapeAttr(goal.goal || '')}">${escape(shortText(goal.goal || '-', 80))}</td><td class="text-center"><div class="agent-goal-table-actions">${goal.status === 'active' ? `<button type="button" class="btn-secondary btn-xs" data-agent-goal-action="pause" data-agent-goal-id="${escapeAttr(goal.id)}">暂停</button>` : goal.status === 'paused' ? `<button type="button" class="btn-secondary btn-xs" data-agent-goal-action="resume" data-agent-goal-id="${escapeAttr(goal.id)}">恢复</button>` : ''}<button type="button" class="btn-secondary btn-xs" data-agent-goal-action="edit" data-agent-goal-id="${escapeAttr(goal.id)}">编辑</button><button type="button" class="btn-danger btn-xs" data-agent-goal-action="delete" data-agent-goal-id="${escapeAttr(goal.id)}">删除</button></div></td></tr>`).join('')}</tbody></table></div>`
-                : goalEmptyHero);
+            setMarkup(goalsPanel, pageGoals.length ? personalExperience.goalTable(pageGoals, startIndex) : goalEmptyHero);
             const paginationContainer = document.getElementById('agent-goals-pagination');
             if (paginationContainer) {
                 if (window.Pivot.legacy.renderWorkspacePagination) {
@@ -382,7 +370,7 @@
                 const forGoals = subview === 'goals';
                 const [channels, rows] = await Promise.all([
                     fetchChannelBindings(requestOptions).catch(() => []),
-                    read(forGoals ? 'goals?limit=50' : 'channels/deliveries?limit=20')
+                    read(forGoals ? 'goals?limit=100' : 'channels/deliveries?limit=20')
                 ]);
                 data = { channels, [forGoals ? 'goals' : 'deliveries']: asList(rows) };
             } else if (subview === 'quality') {
@@ -952,7 +940,9 @@
         document.querySelectorAll('#agent-goal-create, [data-agent-goal-create]').forEach(el => el.addEventListener('click', () => openGoalModal()));
         document.getElementById('agent-goal-cancel')?.addEventListener('click', closeGoalModal);
         document.getElementById('agent-goal-modal-close')?.addEventListener('click', closeGoalModal);
-        document.getElementById('agent-goal-modal')?.addEventListener('click', event => { if (event.target.id === 'agent-goal-modal') closeGoalModal(); });
+        document.getElementById('agent-goal-modal')?.addEventListener('keydown', event => {
+            if (event.key === 'Escape') { event.stopPropagation(); closeGoalModal(); }
+        });
         document.getElementById('agent-goal-editor')?.addEventListener('submit', event => personalExperience.saveGoal(event, { close: closeGoalModal, reload: loadControlPlane }));
         document.getElementById('agent-goal-preview')?.addEventListener('click', () => personalExperience.previewGoal({ close: closeGoalModal }));
         document.getElementById('agent-inbox-read-all')?.addEventListener('click', async () => {
@@ -1027,9 +1017,9 @@
                 if (key === 'daily-check') {
                     openGoalModal(null, { title: '每日晨间项目巡检', goal: '每日 09:00 自动检查项目进度、未完成事项与风险告警，生成待办清单。', triggerType: 'timer', time: '09:00' });
                 } else if (key === 'weekly-report') {
-                    openGoalModal(null, { title: '每周部门数据周报', goal: '每周五 17:30 自动汇集各模块运行成果与核心指标，整理部门工作周报。', triggerType: 'timer', time: '17:30' });
+                    openGoalModal(null, { title: '每周部门数据周报', goal: '每周五 17:30 自动汇集各模块运行成果与核心指标，整理部门工作周报。', triggerSpec: { type: 'timer', frequency: 'weekly', dayOfWeek: 5, timeOfDay: '17:30' } });
                 } else if (key === 'data-monitor') {
-                    openGoalModal(null, { title: '数据更新监控告警', goal: '监控关键业务数据表或文件的增量更新状态，出现写入停滞或报错时及时告警。', triggerType: 'database' });
+                    openGoalModal(null, { title: '数据更新监控告警', goal: '监控关键业务数据表或文件的增量更新状态，出现写入停滞或报错时及时告警。', triggerType: 'database', kind: 'monitor' });
                 }
                 return;
             }
@@ -1037,6 +1027,7 @@
             if (!button) return;
             const action = button.dataset.agentGoalAction;
             const id = button.dataset.agentGoalId;
+            if (action === 'run') return runGoal(id, button);
             if (action === 'edit') {
                 const goal = state.goals.find(g => String(g.id) === String(id));
                 if (goal) openGoalModal(goal);

@@ -33,8 +33,8 @@ async function getDraft(user, draftKey) {
     if (draft?.workflow_id && !(await getAgentWorkflowForUser(draft.workflow_id, user))?.can_edit) throw invalid('原工作流已不可编辑，不能读取关联草稿。', 403);
     return draft;
 }
-async function runContext(user, workflowId) {
-    const resolved = await resolveAgentWorkflowVersion(workflowId, user, 'published');
+async function runContext(user, workflowId, scheduledVersion = null) {
+    const resolved = await resolveAgentWorkflowVersion(workflowId, user, scheduledVersion || 'published', { publishedOnly: scheduledVersion !== null });
     if (!resolved) throw invalid('工作流不存在、无权访问或尚未发布。', 404);
     const bound = await resolveAgentWorkflowDependencyBindings(resolved, user, { enforce: false });
     const { sanitizeSharedDagSpec } = require('./agent-workflows');

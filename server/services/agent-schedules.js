@@ -28,7 +28,7 @@ const {
 const MAX_AGENT_SCHEDULES_PER_USER = 100;
 const MAX_DISPATCH_FAILURES = 5;
 const DISPATCH_PAUSE_CODES = new Set([
-    'SCHEDULE_WORKFLOW_RELEASE_REQUIRED', 'WORKFLOW_ROLLOUT_NOT_ASSIGNED', 'WORKFLOW_TOOL_RELEASE_STALE',
+    'SCHEDULE_WORKFLOW_RELEASE_REQUIRED', 'SCHEDULE_INPUT_INVALID', 'WORKFLOW_ROLLOUT_NOT_ASSIGNED', 'WORKFLOW_TOOL_RELEASE_STALE',
     'SKILL_REFERENCE_STALE', 'SKILL_RESOURCE_UNAVAILABLE', 'AGENT_SKILL_ROLLOUT_EXCLUDED',
     'AGENT_SKILL_SOURCE_REVOKED', 'AGENT_SKILL_FORBIDDEN'
 ]);
@@ -63,6 +63,7 @@ function normalizeMissedRunPolicy(policy) {
 }
 
 function parseBeijingDate(value) {
+    if (value instanceof Date && Number.isFinite(value.getTime())) return new Date(value.getTime());
     const text = String(value || '').replace(' ', 'T');
     const date = text ? new Date(text) : new Date();
     return Number.isNaN(date.getTime()) ? new Date() : date;
@@ -163,7 +164,8 @@ async function validateScheduleRunConfig(cfg, user, expectedVersionId) {
         if (expectedVersionId && Number(expectedVersionId) !== Number(resolved.version_id)) {
             throw Object.assign(invalid('发布版本已变化，请重新预检后保存计划。', 409), { code: 'WORKFLOW_RUN_VERSION_CHANGED' });
         }
-        await resolveAgentWorkflowDependencyBindings(resolved, user);
+        const bound = await resolveAgentWorkflowDependencyBindings(resolved, user);
+        require('./workflow-schedule-inputs').scheduleInputs(bound.dagSpec, cfg.dagInputs);
         cfg.workflowVersion = version === 'pin' ? String(resolved.version) : version;
     }
     if (cfg.skillId) {
@@ -208,7 +210,7 @@ function normalizeSchedulePayload(body = {}) {
     if (frequency === 'cron') {
         const next = computeNextCronDate(cronExpression, new Date());
         if (!next) {
-            throw invalid('Cron 表达式无效，请使用标准的 5 位或 6 位 Cron 格式（如 0 9 * * 1-5）。');
+            throw invalid('Cron 表达式无效，请使用标准的 五段式 Cron 格式（如 0 9 * * 1-5）。');
         }
     }
     const timeOfDayRaw = body.timeOfDay ?? body.time_of_day;
@@ -245,7 +247,7 @@ function normalizeSchedulePayload(body = {}) {
             toolPolicy: normalizeToolPolicy(body.toolPolicy || body.tool_policy),
             toolAllowlist: normalizeToolAllowlist(body.toolAllowlist || body.tool_allowlist),
             approvalPolicy: normalizeApprovalPolicy(body.approvalPolicy || body.approval_policy),
-            retryLimit: normalizePositiveInt(body.retryLimit || body.retry_limit, 1, 0, 5),
+            retryLimit: normalizePositiveInt(body.retryLimit ?? body.retry_limit, 1, 0, 5),
             maxTokenBudget: normalizePositiveInt(body.maxTokenBudget || body.max_token_budget, 0, 0, 10000000),
             contextConfig: normalizeNewRunContextConfig(body.contextConfig || body.context_config),
             modelRouter: normalizeStrategy(body.modelRouter || body.model_router),

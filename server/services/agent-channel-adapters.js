@@ -96,13 +96,15 @@ async function retryChannelDeliveryForUser(deliveryId, user) {
         throw error;
     }
     const now = getBeijingTimestamp();
-    await execute(`
+    const updated = await execute(`
         UPDATE agent_channel_deliveries
         SET status = 'queued', attempts = CASE WHEN status = 'dead_letter' THEN 0 ELSE attempts END,
             next_attempt_at = ?, last_error = '', dead_lettered_at = NULL,
             claim_token = NULL, claim_expires_at = NULL, updated_at = ?
-        WHERE id = ? AND user_id = ?
+        WHERE id = ? AND user_id = ? AND status IN ('dead_letter','queued')
+          AND EXISTS (SELECT 1 FROM agent_channel_bindings b WHERE b.id = agent_channel_deliveries.binding_id AND b.status = 'active')
     `, [now, now, id, user.id]);
+    if (!updated) throw Object.assign(new Error('投递状态已变化或渠道已停用，请刷新后重试。'), { status: 409 });
     const retry = await deliverChannelDelivery(id);
     return serializeChannelDelivery(retry || await queryOne('SELECT * FROM agent_channel_deliveries WHERE id = ? AND user_id = ?', [id, user.id]));
 }
@@ -326,6 +328,8 @@ async function claimChannelDelivery(deliveryId, claimToken = crypto.randomUUID()
         UPDATE agent_channel_deliveries
         SET status = 'delivering', claim_token = ?, claim_expires_at = ?, updated_at = ?
         WHERE id = ? AND status = 'queued' AND next_attempt_at <= NOW()
+          AND EXISTS (SELECT 1 FROM agent_channel_bindings b WHERE b.id = agent_channel_deliveries.binding_id
+              AND b.user_id = agent_channel_deliveries.user_id AND b.status = 'active')
         RETURNING *
     `, [token, getBeijingTimestamp(new Date(Date.now() + DELIVERY_CLAIM_LEASE_MS)), now, deliveryId]);
 }
@@ -334,7 +338,7 @@ async function deliverChannelDelivery(deliveryId, options = {}) {
     const claimToken = String(options.claimToken || crypto.randomUUID()).trim().slice(0, 128);
     const claimed = await claimChannelDelivery(deliveryId, claimToken);
     if (!claimed) return null;
-    const loadedDelivery = await queryOne('SELECT d.*, b.channel_type, b.channel_key, b.credential_ref, b.config, b.notification_policy FROM agent_channel_deliveries d JOIN agent_channel_bindings b ON b.id = d.binding_id WHERE d.id = ?', [claimed.id]);
+    const loadedDelivery = await queryOne('SELECT d.*, b.status AS binding_status, b.updated_at::text AS binding_stamp, b.channel_type, b.channel_key, b.credential_ref, b.config, b.notification_policy FROM agent_channel_deliveries d JOIN agent_channel_bindings b ON b.id = d.binding_id WHERE d.id = ?', [claimed.id]);
     // 外键正常情况下会保证 binding 存在；仍以认领行作为失败回写目标，避免
     // 历史脏数据或人工删除关联记录时留下永不回收的 delivering 状态。
     const delivery = loadedDelivery || claimed;
@@ -344,6 +348,15 @@ async function deliverChannelDelivery(deliveryId, options = {}) {
         if (!user) throw Object.assign(new Error('渠道投递所属用户已不存在。'), { code: 'CHANNEL_DELIVERY_USER_MISSING' });
         const analysisSource = parseJson(delivery.interaction, {}).analysisSource;
         const receipt = analysisSource && await require('./data-analysis/bi/tools').assertModelDelivery({ sender: user, runId: analysisSource.runId, recipientUserIds: analysisSource.recipientUserIds, channelType: delivery.channel_type });
+        const current = await queryOne(`SELECT b.status, b.updated_at = ?::timestamptz AS unchanged
+            FROM agent_channel_bindings b JOIN agent_channel_deliveries d ON d.binding_id = b.id AND d.user_id = b.user_id
+            WHERE d.id = ? AND d.claim_token = ? AND d.status = 'delivering' AND d.claim_expires_at > clock_timestamp()`,
+        [delivery.binding_stamp, delivery.id, claimToken]);
+        if (!current || !current.unchanged || current.status !== 'active' || delivery.binding_status !== 'active') {
+            await execute(`UPDATE agent_channel_deliveries SET status = 'queued', claim_token = NULL, claim_expires_at = NULL,
+                updated_at = NOW() WHERE id = ? AND claim_token = ? AND status = 'delivering'`, [delivery.id, claimToken]);
+            return null;
+        }
         if (delivery.channel_type === 'web') {
             const publish = () => publishUserEvent(delivery.user_id, 'agent.channel', { deliveryId: delivery.id, eventType: delivery.event_type, subject: delivery.subject, body: delivery.body, attachments: parseJson(delivery.attachments, []), interaction: parseJson(delivery.interaction, {}) });
             if (receipt) await require('./data-analysis/bi/delivery').consume(receipt, publish);
@@ -386,7 +399,9 @@ async function deliverChannelDelivery(deliveryId, options = {}) {
 
 async function dispatchChannelDeliveries(limit = 50, options = {}) {
     await reclaimExpiredChannelDeliveryClaims();
-    const rows = await query("SELECT id FROM agent_channel_deliveries WHERE status = 'queued' AND next_attempt_at <= NOW() ORDER BY created_at ASC LIMIT ?", [Math.max(1, Math.min(Number.parseInt(limit, 10) || 50, 200))]);
+    const rows = await query(`SELECT d.id FROM agent_channel_deliveries d JOIN agent_channel_bindings b
+        ON b.id = d.binding_id AND b.user_id = d.user_id AND b.status = 'active'
+        WHERE d.status = 'queued' AND d.next_attempt_at <= NOW() ORDER BY d.created_at, d.id LIMIT ?`, [Math.max(1, Math.min(Number.parseInt(limit, 10) || 50, 200))]);
     for (const row of rows) await deliverChannelDelivery(row.id, options);
     return { processed: rows.length };
 }

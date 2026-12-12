@@ -83,9 +83,11 @@ async function preflightAgentRun(user, body = {}) {
                 const version = body.workflowVersion || body.workflow_version || (body.schedule === true ? 'published' : 'current');
                 const resolved = await resolveAgentWorkflowVersion(workflowId, user, version === 'pin' && body.schedule === true ? 'published' : version, { publishedOnly: body.schedule === true });
                 if (resolved) {
-                    if (body.metadata?.workflowExpectedVersionId && Number(resolved.version_id) !== Number(body.metadata.workflowExpectedVersionId)) throw new Error('发布版本已变化，请重新载入参数并预检。');
+                    const expectedId = body.workflowExpectedVersionId ?? body.metadata?.workflowExpectedVersionId;
+                    if (expectedId && Number(resolved.version_id) !== Number(expectedId)) throw new Error('发布版本已变化，请重新载入参数并预检。');
                     const bound = await resolveAgentWorkflowDependencyBindings(resolved, user, { enforce: false });
                     workflowVersionId = resolved.version_id;
+                    if (body.schedule === true) require('./workflow-schedule-inputs').scheduleInputs(bound.dagSpec, body.dagInputs ?? body.dag_inputs);
                     dag = bound.dagSpec;
                     dependencyBinding = bound.dependency_binding;
                     blockers.push(...(dependencyBinding?.blockers || []));

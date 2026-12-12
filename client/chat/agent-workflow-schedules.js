@@ -106,6 +106,7 @@ function ensureAgentWorkflowScheduleModal() {
                             <option value="pin">固定当前可用发布版</option>
                         </select>
                     </label>
+                    <div id="agent-workflow-schedule-inputs" class="agent-schedule-inputs" aria-live="polite"></div>
                     <div class="agent-workflow-schedule-form-meta">
                         <span id="agent-workflow-schedule-input-summary">使用发布版运行</span>
                         <strong id="agent-workflow-schedule-form-status" aria-live="polite"></strong>
@@ -127,6 +128,10 @@ function ensureAgentWorkflowScheduleModal() {
         }
     });
     modal.querySelector('#agent-workflow-schedule-frequency')?.addEventListener('change', syncAgentWorkflowScheduleFrequencyUi);
+    modal.querySelector('#agent-workflow-schedule-version').addEventListener('change', () => {
+        window.Pivot.moduleApi('agent.workflowRunForm').loadSchedule(document.getElementById('agent-workflow-schedule-inputs'),
+            selectedAgentWorkflow()?.id, document.getElementById('agent-workflow-schedule-version').value);
+    });
     modal.querySelector('#agent-workflow-schedule-refresh')?.addEventListener('click', () => loadAgentWorkflowSchedules());
     modal.querySelector('#agent-workflow-schedule-form')?.addEventListener('submit', event => {
         event.preventDefault();
@@ -229,7 +234,7 @@ async function openAgentWorkflowSchedules() {
     const subtitle = document.getElementById('agent-workflow-schedule-subtitle');
     const name = document.getElementById('agent-workflow-schedule-name');
     const inputSummary = document.getElementById('agent-workflow-schedule-input-summary');
-    const inputs = window.Pivot.legacy.collectAgentDagInputs();
+
     if (subtitle) subtitle.textContent = `${workflow.name || '未命名工作流'} · 已发布版本 ${workflow.published_version}`;
     if (name) name.value = `${workflow.name || '工作流'}计划`.slice(0, 100);
     setAgentScheduleIntervalControls('agent-workflow-schedule', 60);
@@ -238,9 +243,8 @@ async function openAgentWorkflowSchedules() {
     document.getElementById('agent-workflow-schedule-version').value = 'published';
     const cron = document.getElementById('agent-workflow-schedule-cron');
     if (cron) cron.value = '';
-    if (inputSummary) inputSummary.textContent = Object.keys(inputs).length
-        ? `将当前填写的 ${Object.keys(inputs).length} 个输入变量固定到计划中`
-        : '使用发布版运行，无额外输入变量';
+    if (inputSummary) inputSummary.textContent = '本次填写的参数将保存到计划中';
+    void window.Pivot.moduleApi('agent.workflowRunForm').loadSchedule(document.getElementById('agent-workflow-schedule-inputs'), workflow.id, 'published');
     setAgentWorkflowScheduleFormStatus();
     syncAgentWorkflowScheduleFrequencyUi();
     if (!modal.contains(document.activeElement)) agentWorkflowScheduleEditorOpener = document.activeElement;
@@ -254,7 +258,14 @@ async function createAgentWorkflowSchedule() {
     const workflow = selectedAgentWorkflow();
     if (!workflow?.can_edit) return showToast('共享工作流不能由接收方管理计划任务', 'warning');
     if (!workflow?.published_version) return showToast('请先发布工作流，再创建生产计划', 'warning');
-    const payload = buildAgentWorkflowWorkbenchRunPayload('published', workflow);
+    const workflowVersion = document.getElementById('agent-workflow-schedule-version').value;
+    let input;
+    try {
+        input = window.Pivot.moduleApi('agent.workflowRunForm').readSchedule(document.getElementById('agent-workflow-schedule-inputs'), workflow.id, workflowVersion);
+    } catch (error) {
+        return setAgentWorkflowScheduleFormStatus(error.message, 'error');
+    }
+    const payload = buildAgentWorkflowWorkbenchRunPayload('published', workflow, input);
     if (payload._invalid) return;
     const name = document.getElementById('agent-workflow-schedule-name')?.value.trim() || '';
     if (!name) return setAgentWorkflowScheduleFormStatus('请填写计划名称', 'error');
@@ -268,7 +279,6 @@ async function createAgentWorkflowSchedule() {
     submit?.setAttribute('disabled', 'disabled');
     setAgentWorkflowScheduleFormStatus('正在检查发布版...', 'running');
     try {
-        const workflowVersion = document.getElementById('agent-workflow-schedule-version')?.value || 'published';
         const preflight = await preflightAgentPayload({ ...payload, workflowVersion, schedule: true });
         if (preflight.status === 'blocked') {
             setAgentWorkflowScheduleFormStatus(preflight.blockers?.[0] || '发布版预检未通过，请先处理阻断项', 'error');

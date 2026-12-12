@@ -299,8 +299,10 @@ function mergeConfirmedGoalDraftOverrides(goalInput, overrides = {}) {
     for (const key of ['modelId', 'modelRouter', 'timezone', 'deliveryBindingIds', 'resultRetentionDays']) {
         if (Object.prototype.hasOwnProperty.call(authorization, key)) allowed[key] = authorization[key];
     }
+    const kind = raw.kind ?? goalInput.kind ?? 'scheduled_job';
+    if (!['scheduled_job', 'monitor', 'goal'].includes(kind)) throw draftError('请选择有效的目标类型。', 'AGENT_GOAL_KIND_INVALID', 400);
     return {
-        ...goalInput,
+        ...goalInput, kind,
         authorizationSpec: { ...(goalInput.authorizationSpec || {}), ...allowed }
     };
 }

@@ -882,15 +882,29 @@ body.pivot-desktop-runtime:not(.auth-active) #agent-config-modal[data-agent-conf
 }
 
 @media (max-width: 640px) {
-    .agent-modal-header {
-        align-items: flex-start;
-        flex-direction: column;
+    .agent-workspace-view .agent-modal-header {
+        align-items: center;
+        flex: 0 0 auto;
+        flex-wrap: wrap;
+        height: auto;
+        max-height: none;
+        gap: 8px;
+        padding: 10px 14px;
+        background: var(--surface);
     }
 
-    .agent-modal-header-actions {
-        width: 100%;
-        justify-content: flex-start;
+    .agent-workspace-view .agent-modal-header h3 {
+        margin: 0;
+    }
+
+    .agent-workspace-view .agent-modal-header-actions {
+        max-width: 100%;
         flex-wrap: wrap;
+        gap: 6px;
+    }
+
+    .agent-workspace-view .agent-modal-header-actions > button {
+        white-space: nowrap;
     }
 
     .automation-primary-tabs {

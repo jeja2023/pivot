@@ -43,6 +43,67 @@
         });
         return values;
     }
+    function bindInputFields(panel) {
+        window.Pivot.moduleApi('agent.workflowDataFields')?.enhance(panel, '[data-product-input]');
+        panel.querySelectorAll('[data-product-file]').forEach(control => control.addEventListener('change', async () => {
+            const name = control.dataset.productFile;
+            const hidden = [...panel.querySelectorAll('[data-product-input]')].find(input => input.dataset.productInput === name);
+            const label = [...panel.querySelectorAll('[data-file-status]')].find(item => item.dataset.fileStatus === name);
+            await window.Pivot.moduleApi('agent.workflowAuthoring').uploadFile(control, hidden, label);
+        }));
+    }
+
+    const scheduleForms = new WeakMap();
+    async function loadSchedule(panel, workflowId, version, previous = {}) {
+        const state = { owner: bridge().userId(), workflowId: String(workflowId), version };
+        scheduleForms.set(panel, state);
+        panel.replaceChildren();
+        panel.classList.toggle('hidden', !workflowId);
+        if (!workflowId) return;
+        const current = () => scheduleForms.get(panel) === state && state.owner === bridge().userId();
+        panel.textContent = '正在读取发布版参数…';
+        try {
+            const requested = version === 'pin' ? 'published' : version;
+            const response = await bridge().request('/agents/workflows/' + encodeURIComponent(workflowId) + '/run-context?scheduleVersion=' + encodeURIComponent(requested));
+            const data = await response.json();
+            if (!current()) return;
+            if (!response.ok || !data.versionId) throw new Error(data.error || '无法读取已发布工作流。');
+            if (data.binding?.blockers?.length) throw new Error(data.binding.blockers[0]);
+            const markup = fields(data.dagSpec);
+            PivotSafeHtml.setHtml(panel, `<strong>发布版 V${escape(data.version)} · ${markup ? '运行参数' : '无需填写运行参数'}</strong>${markup}`);
+            panel.querySelectorAll('[data-product-input]').forEach(control => {
+                const key = control.dataset.productInput;
+                if (!Object.hasOwn(previous, key)) return;
+                const value = previous[key];
+                if (control.type === 'checkbox') control.checked = value === true;
+                else control.value = value == null ? '' : typeof value === 'object' ? JSON.stringify(value, null, 2) : String(value);
+                if (control.dataset.valueType === 'file') {
+                    const label = [...panel.querySelectorAll('[data-file-status]')].find(item => item.dataset.fileStatus === key);
+                    if (label) label.textContent = value?.name || '';
+                }
+            });
+            bindInputFields(panel);
+            state.data = data;
+        } catch (error) {
+            if (!current()) return;
+            panel.textContent = error.message || '发布版参数加载失败。';
+            const retry = document.createElement('button');
+            retry.type = 'button';
+            retry.className = 'btn-secondary btn-xs';
+            retry.textContent = '重新加载';
+            retry.addEventListener('click', () => loadSchedule(panel, workflowId, version, previous));
+            panel.append(retry);
+        }
+    }
+
+    function readSchedule(panel, workflowId, version) {
+        const state = scheduleForms.get(panel);
+        if (!state?.data || state.workflowId !== String(workflowId) || state.version !== version || state.owner !== bridge().userId()) {
+            throw new Error('请等待发布版参数加载完成，或重新加载。');
+        }
+        return { runContext: state.data, dagInputs: collect(panel, state.data.dagSpec) };
+    }
+
     async function open(workflow) {
         if (!workflow) return;
         const experience = window.Pivot.moduleApi('agent.workflowExperience');
@@ -66,14 +127,9 @@
             ${data.binding?.blockers?.length ? `<p role="alert">${escape(data.binding.blockers.join('；'))}</p><button class="btn-secondary" type="button" data-config-deps>配置运行依赖</button>` : ''}
             <form data-product-form>${fields(data.dagSpec)}<p>按当前账号权限读取资料并执行已发布步骤；模型调用可能消耗用量，写入或发送仍遵守原审批规则。</p><p data-input-error role="alert"></p><div class="workflow-product-row"><button class="btn-primary" type="submit">运行发布版</button><button class="btn-secondary" type="button" data-previous ${canReuse() ? '' : 'disabled'}>使用上次参数</button><button class="btn-secondary" type="button" data-close-form>关闭</button></div></form>`);
         panel.querySelector('[data-config-deps]')?.addEventListener('click', () => bridge().openDependencies(workflow.id));
-        window.Pivot.moduleApi('agent.workflowDataFields')?.enhance(panel, '[data-product-input]');
+        bindInputFields(panel);
         panel.querySelector('[data-edit-workflow]')?.addEventListener('click', () => { panel.hidden = true; document.getElementById('automation-editor-view').classList.remove('workflow-product-run-mode'); });
         panel.querySelector('[data-close-form]').addEventListener('click', () => { panel.hidden = true; document.getElementById('automation-editor-view').classList.remove('workflow-product-run-mode'); });
-        panel.querySelectorAll('[data-product-file]').forEach(control => control.addEventListener('change', async () => {
-            const field = control.dataset.productFile; const hidden = [...panel.querySelectorAll('[data-product-input]')].find(input => input.dataset.productInput === field);
-            const label = [...panel.querySelectorAll('[data-file-status]')].find(item => item.dataset.fileStatus === field);
-            await window.Pivot.moduleApi('agent.workflowAuthoring').uploadFile(control, hidden, label);
-        }));
         panel.querySelector('[data-previous]').addEventListener('click', event => {
             if (!canReuse()) { event.target.disabled = true; return; }
             panel.querySelectorAll('[data-product-input]').forEach(control => {
@@ -101,5 +157,5 @@
         experience.status(`已载入发布版本 V${data.version} 的参数。`);
     }
     function close() { requestSequence += 1; }
-    window.Pivot.registerModule('agent.workflowRunForm', { open, close, fields, collect, definitions });
+    window.Pivot.registerModule('agent.workflowRunForm', { open, close, fields, collect, definitions, loadSchedule, readSchedule });
 })();

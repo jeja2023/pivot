@@ -24,6 +24,7 @@ test('持续目标真实轮询越过一百个保留文件且回绕去重，数�
             await fs.writeFile(file, '待处理文件'); await fs.utimes(file, new Date('2020-01-01T00:00:00Z'), new Date('2020-01-01T00:00:00Z'));
         }));
         goals.configureAgentGoals({ createAgentNotification: async () => null,
+            resolveSourceTools: async id => assert.equal(id, 'synthetic'),
             executeReadOnlyQuery: async () => ({ rows: databaseRows }),
             createAgentRun: async body => {
                 const id = `poll_run_${crypto.randomUUID()}`;

@@ -29,83 +29,115 @@
                         <span id="agent-goal-modal-desc">配置由定时调度或外部事件源自动触发的自主 Agent 持续目标</span>
                     </div>
                 </div>
-                <form id="agent-goal-editor" class="agent-task-editor-body agent-goal-modal-form">
-                    <!-- 编辑模式隐藏字段 -->
-                    <input type="hidden" id="agent-goal-edit-id" value="">
-                    <input type="hidden" id="agent-goal-draft-token" value="">
-                    <section id="agent-goal-natural-panel" class="agent-goal-natural-panel" aria-labelledby="agent-goal-natural-title">
-                        <div class="agent-goal-natural-head">
-                            <strong id="agent-goal-natural-title">用一句话生成草案</strong>
-                            <span>先预览时间、权限和触发范围，确认后才会创建。</span>
+                <form id="agent-goal-editor" class="agent-goal-editor-shell">
+                    <div class="agent-task-editor-body agent-goal-modal-form">
+                        <!-- 编辑模式隐藏字段 -->
+                        <input type="hidden" id="agent-goal-edit-id" value="">
+                        <input type="hidden" id="agent-goal-draft-token" value="">
+                        <section id="agent-goal-natural-panel" class="agent-goal-natural-panel" aria-labelledby="agent-goal-natural-title">
+                            <div class="agent-goal-natural-head">
+                                <strong id="agent-goal-natural-title">用一句话生成草案</strong>
+                                <span>先预览时间、权限和触发范围，确认后才会创建。</span>
+                            </div>
+                            <div class="agent-goal-natural-row">
+                                <textarea id="agent-goal-natural-input" class="form-input" rows="2" maxlength="2000"
+                                    placeholder="例如：每个工作日 09:00 检查项目风险并通知我"></textarea>
+                                <button id="agent-goal-draft-parse" class="btn-secondary" type="button">生成草案</button>
+                            </div>
+                            <div id="agent-goal-draft-preview" class="agent-goal-draft-preview hidden" role="status" aria-live="polite"></div>
+                        </section>
+                        <label class="modal-form-field">
+                            <span>目标名称</span>
+                            <input id="agent-goal-title" class="form-input agent-title-input" maxlength="160"
+                                placeholder="例如：每日晨间项目风险与待办巡检" required>
+                        </label>
+                        <label class="modal-form-field agent-task-goal-field">
+                            <span>目标描述</span>
+                            <textarea id="agent-goal-goal" class="form-input agent-goal-input" rows="2" maxlength="12000"
+                                placeholder="清晰描述该持续目标每次被触发时需要执行的操作" required></textarea>
+                        </label>
+                        <div class="modal-form-grid modal-form-grid--3 agent-goal-trigger-grid">
+                            <label class="modal-form-field"><span>目标类型</span><select id="agent-goal-kind" class="form-input"><option value="scheduled_job">定时任务</option><option value="monitor">变化监控</option><option value="goal">完成即停止</option></select></label>
+                            <label class="modal-form-field">
+                                <span>触发方式</span>
+                                <select id="agent-goal-trigger" class="form-input">
+                                    <option value="timer">定时调度</option>
+                                    <option value="webhook">Webhook 外部调用</option>
+                                    <option value="file">受控文件目录变化</option>
+                                    <option value="database">数据库只读增量变化</option>
+                                    <option value="manual">仅手动触发</option>
+                                </select>
+                            </label>
+                            <label id="agent-goal-frequency-field" class="modal-form-field">
+                                <span>执行周期</span>
+                                <select id="agent-goal-frequency" class="form-input">
+                                    <option value="daily">每天</option>
+                                    <option value="weekdays">周一至周五</option>
+                                    <option value="weekly">每周</option>
+                                    <option value="interval">固定间隔</option>
+                                    <option value="cron">Cron（高级）</option>
+                                </select>
+                            </label>
+                            <label id="agent-goal-weekday-field" class="modal-form-field hidden">
+                                <span>星期</span>
+                                <select id="agent-goal-weekday" class="form-input">
+                                    <option value="1">周一</option><option value="2">周二</option><option value="3">周三</option>
+                                    <option value="4">周四</option><option value="5">周五</option><option value="6">周六</option><option value="0">周日</option>
+                                </select>
+                            </label>
+                            <label id="agent-goal-interval-field" class="modal-form-field hidden">
+                                <span>间隔分钟数</span><input id="agent-goal-interval" type="number" class="form-input" min="5" max="1440" value="60">
+                            </label>
+                            <label id="agent-goal-cron-field" class="modal-form-field hidden">
+                                <span>五段式 Cron</span><input id="agent-goal-cron" class="form-input" placeholder="0 9 * * 1-5" maxlength="120">
+                            </label>
+                            <label id="agent-goal-time-field" class="modal-form-field">
+                                <span>执行时间</span>
+                                <input id="agent-goal-time" class="form-input" type="time" value="09:00">
+                            </label>
+                            <label id="agent-goal-zone-field" class="modal-form-field"><span>执行时区</span><input id="agent-goal-timezone" class="form-input" value="Asia/Shanghai" maxlength="80"></label>
                         </div>
-                        <div class="agent-goal-natural-row">
-                            <textarea id="agent-goal-natural-input" class="form-input" rows="2" maxlength="2000"
-                                placeholder="例如：每个工作日 09:00 检查项目风险并通知我"></textarea>
-                            <button id="agent-goal-draft-parse" class="btn-secondary" type="button">生成草案</button>
+                        <div id="agent-goal-database-fields" class="modal-form-grid modal-form-grid--3 hidden">
+                            <label class="modal-form-field"><span>数据库连接</span><select id="agent-goal-connection" class="form-input"></select></label>
+                            <label class="modal-form-field"><span>水位字段</span><input id="agent-goal-watermark-field" class="form-input" value="updated_at" maxlength="120"></label>
+                            <label class="modal-form-field"><span>起始水位</span><input id="agent-goal-watermark" class="form-input" maxlength="255" placeholder="如 2026-01-01 或 0"></label>
                         </div>
-                        <div id="agent-goal-draft-preview" class="agent-goal-draft-preview hidden" role="status" aria-live="polite"></div>
-                    </section>
-                    <label class="modal-form-field">
-                        <span>目标名称</span>
-                        <input id="agent-goal-title" class="form-input agent-title-input" maxlength="160"
-                            placeholder="例如：每日晨间项目风险与待办巡检" required>
-                    </label>
-                    <label class="modal-form-field agent-task-goal-field">
-                        <span>目标描述</span>
-                        <textarea id="agent-goal-goal" class="form-input agent-goal-input" rows="2" maxlength="12000"
-                            placeholder="清晰描述该持续目标每次被触发时需要执行的操作" required></textarea>
-                    </label>
-                    <div class="modal-form-grid modal-form-grid--3 agent-goal-trigger-grid">
-                        <label class="modal-form-field"><span>目标类型</span><select id="agent-goal-kind" class="form-input"><option value="scheduled_job">定时任务</option><option value="monitor">变化监控</option><option value="goal">完成即停止</option></select></label>
-                        <label class="modal-form-field">
-                            <span>触发方式</span>
-                            <select id="agent-goal-trigger" class="form-input">
-                                <option value="timer">定时调度 (每天固定时间)</option>
-                                <option value="webhook">Webhook 外部调用</option>
-                                <option value="file">受控文件目录变化</option>
-                                <option value="database">数据库只读增量变化</option>
-                                <option value="manual">仅手动触发</option>
-                            </select>
+                        <label id="agent-goal-query-field" class="modal-form-field hidden">
+                            <span>只读增量 SQL 查询</span>
+                            <input id="agent-goal-query" class="form-input" maxlength="12000" placeholder="请输入包含 {{watermark}} 的只读增量查询">
+                            <small>水位随运行推进。仅在需要重设起点时修改，回退水位可能再次读取旧数据。</small>
                         </label>
-                        <label id="agent-goal-time-field" class="modal-form-field">
-                            <span>每日执行时间</span>
-                            <input id="agent-goal-time" class="form-input" type="time" value="09:00">
+                        <label id="agent-goal-directory-field" class="modal-form-field hidden">
+                            <span>服务器监听目录</span>
+                            <input id="agent-goal-directory" class="form-input" placeholder="填写受控目录下的相对路径或完整目录">
                         </label>
+                        <div class="modal-form-grid modal-form-grid--2">
+                            <label class="modal-form-field">
+                                <span>执行模型</span>
+                                <select id="agent-goal-model" class="form-input" required aria-describedby="agent-goal-model-hint">
+                                    <option value="">请选择执行模型</option>
+                                </select>
+                                <span id="agent-goal-model-hint" class="agent-goal-hint">测试运行和每次触发执行都会调用模型并消耗 Token。</span>
+                            </label>
+                            <label class="modal-form-field">
+                                <span>模型策略</span>
+                                <select id="agent-goal-model-router" class="form-input">
+                                    <option value="fixed">固定（默认）</option>
+                                    <option value="auto-context">上下文匹配</option>
+                                    <option value="auto-cost">成本优先</option>
+                                    <option value="auto-load">负载均衡</option>
+                                    <option value="auto-quality">质量优先</option>
+                                </select>
+                            </label>
+                        </div>
+                        <div class="modal-form-grid modal-form-grid--2">
+                            <label class="modal-form-field"><span>结果投递渠道</span><select id="agent-goal-delivery-channel" class="form-input"><option value="">仅在 Pivot 待办中心查看</option></select></label>
+                            <label class="modal-form-field"><span>运行记录保留天数</span><input id="agent-goal-retention-days" class="form-input" type="number" min="1" max="3650" value="30"></label>
+                        </div>
+                        <small class="agent-goal-hint">到期后从运行记录移除。待核对或接续的任务暂时保留，另存的产物、渠道消息和审计记录单独管理。</small>
+                        <p id="agent-goal-form-error" class="agent-goal-notice hidden" role="alert"></p>
+                        <div id="agent-goal-token-notice" class="agent-goal-notice hidden" role="status"></div>
                     </div>
-                    <div class="modal-form-grid modal-form-grid--2">
-                        <label class="modal-form-field">
-                            <span>执行模型</span>
-                            <select id="agent-goal-model" class="form-input" required aria-describedby="agent-goal-model-hint">
-                                <option value="">请选择执行模型</option>
-                            </select>
-                            <span id="agent-goal-model-hint" class="agent-goal-hint">测试运行和每次触发执行都会调用模型并消耗 Token。</span>
-                        </label>
-                        <label class="modal-form-field">
-                            <span>模型策略</span>
-                            <select id="agent-goal-model-router" class="form-input">
-                                <option value="fixed">固定（默认）</option>
-                                <option value="auto-context">上下文匹配</option>
-                                <option value="auto-cost">成本优先</option>
-                                <option value="auto-load">负载均衡</option>
-                                <option value="auto-quality">质量优先</option>
-                            </select>
-                        </label>
-                    </div>
-                    <div class="modal-form-grid modal-form-grid--3">
-                        <label class="modal-form-field"><span>时区</span><input id="agent-goal-timezone" class="form-input" value="Asia/Shanghai" maxlength="80"></label>
-                        <label class="modal-form-field"><span>结果投递渠道（可选）</span><select id="agent-goal-delivery-channel" class="form-input"><option value="">仅在 Pivot 待办中心查看</option></select></label>
-                        <label class="modal-form-field"><span>结果保留天数</span><input id="agent-goal-retention-days" class="form-input" type="number" min="1" max="3650" value="30"></label>
-                    </div>
-                    <label id="agent-goal-directory-field" class="modal-form-field hidden">
-                        <span>监听目录路径</span>
-                        <input id="agent-goal-directory" class="form-input" placeholder="请输入受控目录根内的相对路径">
-                    </label>
-                    <label id="agent-goal-query-field" class="modal-form-field hidden">
-                        <span>只读增量 SQL 查询</span>
-                        <input id="agent-goal-query" class="form-input"
-                            placeholder="SELECT id, updated_at FROM my_table WHERE updated_at > '{{watermark}}'">
-                    </label>
-                    <div id="agent-goal-token-notice" class="agent-goal-notice hidden" role="status"></div>
                     <div class="agent-task-editor-footer">
                         <span class="agent-goal-hint">后台自动监听并生成独立审计记录</span>
                         <div>
@@ -455,8 +487,8 @@
                 <section class="agent-cp-card" aria-labelledby="agent-goals-card-title">
                     <div class="agent-cp-card-head">
                         <div>
-                            <h4 id="agent-goals-card-title">自动目标</h4>
-                            <span>配置由定时调度、外部 Webhook 或数据库文件变更自动触发的常驻 Agent 目标</span>
+                            <h4 id="agent-goals-card-title">我的目标</h4>
+                            <span>按时间、目录变化、数据更新或外部事件触发，也可手动运行。</span>
                         </div>
                         <div class="agent-cp-card-actions">
                             <button id="agent-goal-create" class="btn-primary btn-xs" type="button">新建自动目标</button>

@@ -3,7 +3,7 @@ const { looksLikeCorruptTitle } = require('../agent-validators');
 const { getAgentRunTitle, isPreviewAgentRun } = require('./metadata');
 
 function createAgentNotificationFactory({ getTimestamp, publishUserEvent, deliverNotification }) {
-    return async function createAgentNotification(userId, runId, type, title, body = '') {
+    return async function createAgentNotification(userId, runId, type, title, body = '', { inboxOnly = false } = {}) {
         if (!userId || !title) return null;
         const run = runId
             ? await queryOne('SELECT title, goal, metadata FROM agent_runs WHERE id = ?', [runId])
@@ -27,7 +27,7 @@ function createAgentNotificationFactory({ getTimestamp, publishUserEvent, delive
         const notification = await queryOne('SELECT * FROM agent_notifications WHERE id = ?', [row?.id]);
         if (notification) {
             publishUserEvent(userId, 'agent.notification', { notification });
-            try { await deliverNotification?.(userId, notification); } catch (_) {}
+            try { if (!inboxOnly) await deliverNotification?.(userId, notification); } catch (_) {}
         }
         return notification;
     };

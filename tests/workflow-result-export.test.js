@@ -19,6 +19,21 @@ test('用户按需导出完整数据，CSV 防止公式注入且 Excel 保持文
     assert.equal(XLSX.utils.sheet_to_json(sheet, { header: 1 }).length, 502);
 });
 
+test('自动列依据全部记录导出，显式选列保留顺序，超过上限必须提示', () => {
+    const { executeWorkflowOutput } = require('../server/services/agent-tools-workflow-nodes');
+    const rows = Array.from({ length: 501 }, (_, i) => ({ id: i }));
+    Object.assign(rows[0], Object.fromEntries(Array.from({ length: 50 }, (_, i) => ['c' + i, i])));
+    rows[500].last = '末行';
+    const output = tableColumns => executeWorkflowOutput({ presentation: 'table', value: rows, tableColumns });
+    const csv = buildExport(output(), 'csv').buffer.toString('utf8');
+    assert.match(csv.split('\r\n')[0], /"c49","last"$/);
+    const sheet = XLSX.read(buildExport(output(), 'xlsx').buffer).Sheets['工作流结果'];
+    assert.equal(sheet.AZ502.v, '末行');
+    assert.match(buildExport(output(['last', 'id']), 'csv').buffer.toString('utf8'), /^\ufeff"last","id"\r\n/);
+    rows.push(Object.fromEntries(Array.from({ length: 49 }, (_, i) => ['z' + i, i])));
+    assert.throws(() => buildExport(output(), 'csv'), /一百列/);
+});
+
 test('上游截断、无表格、行数和格式越界时拒绝导出', () => {
     for (const output of [{ rows: [{ a: 1 }], truncated: true }, { structuredContent: { rows: [{ a: 1 }], __partial: true } }, { text: '报告' }, { rows: [] }, { rows: Array(10001).fill({ a: 1 }) }])
         assert.throws(() => buildExport(output, 'csv'));

@@ -223,7 +223,8 @@ const migrationModules = [
     require('./knowledge-full-reindex'),
     require('./tool-library-integrity'),
     require('./chat-history-workflows'),
-    require('./model-user-agent')
+    require('./model-user-agent'),
+    require('./automation-dispatch')
 ];
 
 module.exports = migrationModules

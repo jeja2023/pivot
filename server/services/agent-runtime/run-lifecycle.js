@@ -423,11 +423,15 @@ async function resumeAgentRun(runId, user) {
     });
 }
 
-async function softDeleteAgentRun(runId, user, reason = '') {
+async function softDeleteAgentRun(runId, user, reason = '', { expiredGoal = false } = {}) {
     if (!user?.id) return null;
     const now = getBeijingTimestamp();
     const deleted = await runTransaction(async trx => {
-        const run = await trx.queryOne('SELECT id, status FROM agent_runs WHERE id = ? AND user_id = ? AND deleted_at IS NULL FOR UPDATE', [runId, user.id]);
+        const run = await trx.queryOne(`SELECT id, status FROM agent_runs WHERE id = ? AND user_id = ? AND deleted_at IS NULL
+            AND (NOT ?::boolean OR (goal_retention_days IS NOT NULL AND metadata->>'source' = 'goal'
+                AND metadata->>'goalDeliveryPending' IS DISTINCT FROM 'true'
+                AND COALESCE(completed_at, updated_at) + goal_retention_days * INTERVAL '1 day' <= clock_timestamp()))
+            FOR UPDATE`, [runId, user.id, expiredGoal]);
         if (!run) return false;
         if (ACTIVE_STATUSES.has(run.status)) {
             const err = new Error('正在执行的任务不能删除。');

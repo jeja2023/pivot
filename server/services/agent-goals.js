@@ -5,7 +5,9 @@ const { selectNextWatermark, scanFileBatch } = require('./automation-source-curs
 const { query, queryOne, execute, transaction } = require('../db/client');
 const { getBeijingTimestamp } = require('../time');
 const { getPrimaryTenantId } = require('./enterprise-access');
-const { computeNextScheduleRun } = require('./agent-schedules');
+const { computeNextGoalRun } = require('./agent-goal-time');
+const { goalDirectory, assertGoalSource, databaseTools } = require('./agent-goal-sources');
+const { commitGoalRun, finishPoll } = require('../repositories/agent-goal-dispatch');
 const { normalizeStrategy: normalizeModelRouterStrategy } = require('./model-router');
 const { getRunnableModelForUserAsync } = require('./models');
 const { enqueueChannelDelivery } = require('./agent-channel-adapters');
@@ -34,9 +36,11 @@ const GOAL_CLAIM_RENEW_INTERVAL_MS = Math.min(
 
 let createAgentRunCallback = null;
 let createAgentNotificationCallback = () => null;
-let goalDataRunner = null;
+let goalDataRunner = require('./agent-goal-sources').runSourceQuery;
+let resolveDatabaseTools = databaseTools;
 
-function configureAgentGoals({ createAgentRun, createAgentNotification, executeReadOnlyQuery } = {}) {
+function configureAgentGoals({ createAgentRun, createAgentNotification, executeReadOnlyQuery, resolveSourceTools } = {}) {
+    if (typeof resolveSourceTools === 'function') resolveDatabaseTools = resolveSourceTools;
     if (typeof createAgentRun === 'function') createAgentRunCallback = createAgentRun;
     if (typeof createAgentNotification === 'function') createAgentNotificationCallback = createAgentNotification;
     if (typeof executeReadOnlyQuery === 'function') goalDataRunner = executeReadOnlyQuery;
@@ -62,13 +66,19 @@ function normalizeTriggerSpec(raw = {}) {
     if (type === 'timer') {
         const frequency = String(input.frequency || 'daily').trim().toLowerCase();
         if (!['daily', 'weekly', 'weekdays', 'interval', 'cron'].includes(frequency)) throw invalid('持续目标定时周期无效。');
+        const timeOfDay = String(input.timeOfDay || input.time_of_day || '09:00').trim();
+        if (!/^(?:[01]?\d|2[0-3]):[0-5]\d$/.test(timeOfDay)) throw invalid('请填写有效的运行时分。');
+        const interval = Number(input.intervalMinutes ?? input.interval_minutes ?? 60);
+        const day = Number(input.dayOfWeek ?? input.day_of_week ?? 1);
+        if (frequency === 'weekly' && (!Number.isInteger(day) || day < 0 || day > 6)) throw invalid('请选择每周执行的星期。');
+        if (frequency === 'interval' && (!Number.isInteger(interval) || interval < 5 || interval > 1440)) throw invalid('执行间隔应为 5 至 1440 分钟。');
         const intervalMinutes = normalizePositiveInt(input.intervalMinutes ?? input.interval_minutes, 60, 5, 24 * 60);
         const cronExpression = String(input.cronExpression || input.cron_expression || '').trim().slice(0, 120);
         if (frequency === 'cron' && !cronExpression) throw invalid('Cron 定时目标必须填写 cronExpression。');
         return {
             type,
             frequency,
-            timeOfDay: /^\d{1,2}:\d{2}$/.test(String(input.timeOfDay || input.time_of_day || '09:00')) ? String(input.timeOfDay || input.time_of_day) : '09:00',
+            timeOfDay: timeOfDay.padStart(5, '0'),
             dayOfWeek: normalizePositiveInt(input.dayOfWeek ?? input.day_of_week, 1, 0, 6),
             intervalMinutes,
             cronExpression
@@ -196,6 +206,7 @@ function parseRow(row) {
         cooldownSeconds: Number(row.cooldown_seconds || 0),
         maxFailures: Number(row.max_failures || 0),
         failureCount: Number(row.failure_count || 0),
+        dispatchFailures: Number(row.dispatch_failures || 0),
         nextRunAt: row.next_run_at || null,
         lastRunId: row.last_run_id || null,
         lastTriggerKey: row.last_trigger_key || null,
@@ -206,32 +217,6 @@ function parseRow(row) {
         createdAt: row.created_at || null,
         updatedAt: row.updated_at || null
     };
-}
-
-function computeNextGoalRun(triggerSpec, from = getBeijingTimestamp()) {
-    if (['file', 'database'].includes(triggerSpec?.type)) return getBeijingTimestamp(new Date(Date.now() + 60000));
-    if (triggerSpec?.type !== 'timer') return null;
-    if (triggerSpec.frequency === 'weekdays') {
-        let cursor = new Date(String(from).replace(' ', 'T'));
-        if (Number.isNaN(cursor.getTime())) cursor = new Date();
-        for (let i = 0; i < 8; i += 1) {
-            const candidate = computeNextScheduleRun('daily', triggerSpec.timeOfDay, 1, cursor, '', 0);
-            if (!candidate) return null;
-            const day = new Date(candidate.replace(' ', 'T')).getDay();
-            if (day >= 1 && day <= 5) return candidate;
-            cursor = new Date(new Date(candidate.replace(' ', 'T')).getTime() + 60 * 1000);
-        }
-        return null;
-    }
-    const frequency = triggerSpec.frequency === 'weekdays' ? 'weekly' : triggerSpec.frequency;
-    return computeNextScheduleRun(
-        frequency,
-        triggerSpec.timeOfDay,
-        triggerSpec.frequency === 'weekdays' ? 1 : triggerSpec.dayOfWeek,
-        from,
-        triggerSpec.cronExpression,
-        triggerSpec.intervalMinutes
-    );
 }
 
 async function getAgentGoal(id, user) {
@@ -261,11 +246,13 @@ async function createAgentGoal(user, body = {}, options = {}) {
     const token = bodyTrigger.type === 'webhook' && !bodyTrigger.token && !bodyTrigger.tokenHash && !bodyTrigger.token_hash ? generateGoalToken() : null;
     const data = normalizeGoalInput(token ? { ...body, triggerSpec: { ...bodyTrigger, token } } : body);
     await assertGoalModel(user, data.authorizationSpec);
+    await assertGoalSource(data.triggerSpec, user, resolveDatabaseTools);
     await assertGoalDeliveryBindings(user, data.authorizationSpec.deliveryBindingIds);
     const tenantId = options.tenantId || user.tenant_id || await getPrimaryTenantId(user.id);
     const now = getBeijingTimestamp();
     const id = `goal_${crypto.randomUUID()}`;
-    const nextRunAt = data.status === 'active' ? computeNextGoalRun(data.triggerSpec, now) : null;
+    const next = computeNextGoalRun(data.triggerSpec, now, data.authorizationSpec.timezone);
+    const nextRunAt = data.status === 'active' ? next : null;
     await execute(`
         INSERT INTO agent_goals (id, user_id, tenant_id, title, goal, goal_kind, priority, status, trigger_spec, authorization_spec, budget_spec, cooldown_seconds, max_failures, next_run_at, version, created_at, updated_at)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?::timestamptz, 1, ?::timestamptz, ?::timestamptz)
@@ -273,25 +260,46 @@ async function createAgentGoal(user, body = {}, options = {}) {
     return { goal: parseRow(await queryOne('SELECT * FROM agent_goals WHERE id = ?', [id])), token };
 }
 
-async function updateAgentGoal(id, user, body = {}) {
+async function updateAgentGoal(id, user, body = {}, { onWebhookCreated } = {}) {
     const current = await queryOne('SELECT * FROM agent_goals WHERE id = ? AND user_id = ? AND status != \'deleted\'', [String(id || ''), user.id]);
     if (!current) return null;
+    const previousTrigger = parseJson(current.trigger_spec, {});
+    const triggerPatch = body.triggerSpec || body.trigger_spec || {};
+    const type = triggerPatch.type || previousTrigger.type;
+    const triggerSpec = { ...(type === previousTrigger.type ? previousTrigger : {}), ...triggerPatch, type };
+    const token = type === 'webhook' && type !== previousTrigger.type && !triggerSpec.token && !triggerSpec.tokenHash && !triggerSpec.token_hash
+        ? generateGoalToken() : null;
+    if (token) triggerSpec.token = token;
+    if (type === 'database' && previousTrigger.type === type && !Object.hasOwn(triggerPatch, 'watermark')
+        && (triggerSpec.query !== previousTrigger.query || triggerSpec.connectionId !== previousTrigger.connectionId
+            || triggerSpec.watermarkField !== previousTrigger.watermarkField)) {
+        throw invalid('数据库来源已变化，请明确填写新的起始水位。');
+    }
+    if (type === 'file' && triggerSpec.directory !== previousTrigger.directory) triggerSpec.watermark = '';
+    if (body.version != null && Number(body.version) !== Number(current.version)) throw invalid('目标已在其他页面修改，请刷新后重试。', 409);
     const authorizationPatch = body.authorizationSpec || body.authorization_spec || {};
     // 局部编辑保留原授权；先统一字段别名，避免旧字段覆盖新选择的模型。
     const authorizationOverrides = Object.fromEntries(Object.entries(authorizationPatch).map(([key, value]) => [key === 'time_zone' ? 'timezone' : key.replace(/_([a-z])/g, (_, letter) => letter.toUpperCase()), value]));
     const data = normalizeGoalInput({
         ...parseRow(current),
         ...body,
-        triggerSpec: body.triggerSpec || body.trigger_spec || parseJson(current.trigger_spec, {}),
+        triggerSpec,
         authorizationSpec: { ...parseJson(current.authorization_spec, {}), ...authorizationOverrides },
         budgetSpec: body.budgetSpec || body.budget_spec || parseJson(current.budget_spec, {})
     });
     await assertGoalModel(user, data.authorizationSpec);
+    await assertGoalSource(data.triggerSpec, user, resolveDatabaseTools);
     await assertGoalDeliveryBindings(user, data.authorizationSpec.deliveryBindingIds);
     const now = getBeijingTimestamp();
-    const nextRunAt = data.status === 'active' ? computeNextGoalRun(data.triggerSpec, now) : null;
-    await execute(`UPDATE agent_goals SET title = ?, goal = ?, goal_kind = ?, priority = ?, status = ?, trigger_spec = ?, authorization_spec = ?, budget_spec = ?, cooldown_seconds = ?, max_failures = ?, next_run_at = ?::timestamptz, failure_count = 0, last_error = '', version = version + 1, paused_at = CASE WHEN ? = 'paused' THEN ?::timestamptz ELSE NULL END, updated_at = ?::timestamptz WHERE id = ? AND user_id = ?`, [data.title, data.goal, data.kind, data.priority, data.status, JSON.stringify(data.triggerSpec), JSON.stringify(data.authorizationSpec), JSON.stringify(data.budgetSpec), data.cooldownSeconds, data.maxFailures, nextRunAt, data.status, data.status === 'paused' ? now : null, now, current.id, user.id]);
-    return parseRow(await queryOne('SELECT * FROM agent_goals WHERE id = ?', [current.id]));
+    if (current.status === 'completed' && body.status == null) data.status = 'completed';
+    const next = computeNextGoalRun(data.triggerSpec, now, data.authorizationSpec.timezone);
+    const nextRunAt = data.status === 'active' ? next : null;
+    const updated = await queryOne(`UPDATE agent_goals SET title = ?, goal = ?, goal_kind = ?, priority = ?, status = ?, trigger_spec = ?, authorization_spec = ?, budget_spec = ?, cooldown_seconds = ?, max_failures = ?, next_run_at = ?::timestamptz, failure_count = 0, dispatch_failures = 0, last_error = '', last_result_digest = '',
+        claim_token = NULL, claim_expires_at = NULL, version = version + 1, paused_at = CASE WHEN ? = 'paused' THEN ?::timestamptz ELSE NULL END, updated_at = ?::timestamptz WHERE id = ? AND user_id = ? AND version = ? AND status = ?
+        AND trigger_spec = ?::jsonb RETURNING *`, [data.title, data.goal, data.kind, data.priority, data.status, JSON.stringify(data.triggerSpec), JSON.stringify(data.authorizationSpec), JSON.stringify(data.budgetSpec), data.cooldownSeconds, data.maxFailures, nextRunAt, data.status, data.status === 'paused' ? now : null, now, current.id, user.id, current.version, current.status, JSON.stringify(previousTrigger)]);
+    if (!updated) throw invalid('目标或来源进度已变化，请刷新后重试。', 409);
+    if (token) onWebhookCreated?.(token);
+    return parseRow(updated);
 }
 
 async function assertGoalModel(user, authorization = {}) {
@@ -312,9 +320,24 @@ async function setAgentGoalStatus(id, user, status) {
     const current = await queryOne('SELECT * FROM agent_goals WHERE id = ? AND user_id = ? AND status != \'deleted\'', [String(id || ''), user.id]);
     if (!current) return null;
     const now = getBeijingTimestamp();
-    const next = status === 'active' ? computeNextGoalRun(parseJson(current.trigger_spec, {}), now) : null;
-    await execute('UPDATE agent_goals SET status = ?, next_run_at = ?::timestamptz, paused_at = CASE WHEN ? = \'paused\' THEN ?::timestamptz ELSE paused_at END, ended_at = CASE WHEN ? IN (\'completed\', \'deleted\') THEN ?::timestamptz ELSE ended_at END, updated_at = ?::timestamptz, version = version + 1 WHERE id = ? AND user_id = ?', [status, next, status, now, status, now, now, current.id, user.id]);
-    return parseRow(await queryOne('SELECT * FROM agent_goals WHERE id = ?', [current.id]));
+    const auth = parseJson(current.authorization_spec, {});
+    const trigger = parseJson(current.trigger_spec, {});
+    if (status === 'active') {
+        await assertGoalModel(user, auth);
+        await assertGoalSource(trigger, user, resolveDatabaseTools);
+        await assertGoalDeliveryBindings(user, auth.deliveryBindingIds);
+    }
+    const next = status === 'active' ? computeNextGoalRun(trigger, now, auth.timezone) : null;
+    const updated = await queryOne(`UPDATE agent_goals SET status = ?, next_run_at = ?::timestamptz,
+        paused_at = CASE WHEN ? = 'paused' THEN ?::timestamptz ELSE NULL END,
+        ended_at = CASE WHEN ? IN ('completed','deleted') THEN ?::timestamptz ELSE NULL END,
+        claim_token = NULL, claim_expires_at = NULL, updated_at = ?::timestamptz, version = version + 1,
+        failure_count = CASE WHEN ? = 'active' THEN 0 ELSE failure_count END,
+        dispatch_failures = 0, last_error = CASE WHEN ? = 'active' THEN '' ELSE last_error END
+        WHERE id = ? AND user_id = ? AND version = ? AND status <> 'deleted' RETURNING *`,
+    [status, next, status, now, status, now, now, status, status, current.id, user.id, current.version]);
+    if (!updated) throw invalid('目标已变化，请刷新后重试。', 409);
+    return parseRow(updated);
 }
 
 function ensureCreateRun() {
@@ -335,7 +358,7 @@ function startGoalClaimRenewal(goalId, claimToken) {
             await execute(`
                 UPDATE agent_goals
                 SET claim_expires_at = ?, updated_at = ?::timestamptz
-                WHERE id = ? AND status = 'active' AND claim_token = ?
+                WHERE id = ? AND status = 'active' AND claim_token = ? AND claim_expires_at > clock_timestamp()
             `, [getBeijingTimestamp(new Date(Date.now() + GOAL_CLAIM_LEASE_MS)), getBeijingTimestamp(), goalId, claimToken]);
         } catch (error) {
             // 续租失败不放宽权限；当前处理完成后仍会用 token 条件释放/提交，
@@ -348,15 +371,16 @@ function startGoalClaimRenewal(goalId, claimToken) {
     return () => clearInterval(timer);
 }
 
-async function claimAgentGoal(goalId, claimToken = crypto.randomUUID()) {
+async function claimAgentGoal(goalId, claimToken = crypto.randomUUID(), version = null, scheduledAt = null) {
     const token = String(claimToken || '').trim().slice(0, 128);
     if (!token) return false;
     const changes = await execute(`
         UPDATE agent_goals
         SET claim_token = ?, claim_expires_at = ?, updated_at = ?::timestamptz
-        WHERE id = ? AND status = 'active' AND next_run_at IS NOT NULL AND next_run_at <= NOW()
+        WHERE id = ? AND version = COALESCE(?::integer, version) AND status = 'active' AND next_run_at IS NOT NULL AND next_run_at <= NOW()
+          AND next_run_at = COALESCE(?::timestamptz, next_run_at)
           AND (claim_token IS NULL OR claim_expires_at IS NULL OR claim_expires_at <= NOW())
-    `, [token, getBeijingTimestamp(new Date(Date.now() + GOAL_CLAIM_LEASE_MS)), getBeijingTimestamp(), goalId]);
+    `, [token, getBeijingTimestamp(new Date(Date.now() + GOAL_CLAIM_LEASE_MS)), getBeijingTimestamp(), goalId, version, scheduledAt]);
     return changes === 1 ? token : false;
 }
 
@@ -365,8 +389,8 @@ async function runAgentGoalNow(goal, user, options = {}) {
     const run = ensureCreateRun();
     const budget = parseJson(goal.budget_spec ?? goal.budgetSpec, {});
     if (auth.expiresAt && new Date(auth.expiresAt).getTime() <= Date.now()) throw invalid('持续目标授权已过期。', 403);
-    const triggerKey = String(options.triggerKey || `goal:${goal.id}:${options.scheduledFor || Date.now()}`).slice(0, 256);
-    const existing = await queryOne('SELECT id, status, metadata FROM agent_runs WHERE user_id = ? AND dedupe_key = ? AND deleted_at IS NULL', [user.id, triggerKey]);
+    const triggerKey = String(options.triggerKey || `goal:${goal.id}:${options.scheduledFor || Date.now()}`).slice(0, 240);
+    const existing = await queryOne('SELECT id, status, metadata FROM agent_runs WHERE user_id = ? AND dedupe_key = ? AND (deleted_at IS NULL OR goal_retention_days IS NOT NULL)', [user.id, triggerKey]);
     if (existing) {
         const metadata = parseJson(existing.metadata, {});
         if (options.triggerType === 'database') {
@@ -379,6 +403,7 @@ async function runAgentGoalNow(goal, user, options = {}) {
         }
         return { id: existing.id, deduped: true, status: existing.status };
     }
+    const goalContinuation = await require('./agent-goal-context').selectGoalContinuation(goal, user);
     const maxRuns = Number(budget.maxRunsPerWindow || budget.max_runs_per_window || 0);
     if (maxRuns > 0) {
         const windowSeconds = Number(budget.windowSeconds || budget.window_seconds || 86400);
@@ -387,13 +412,17 @@ async function runAgentGoalNow(goal, user, options = {}) {
         if (Number(count?.count || 0) >= maxRuns) throw invalid('持续目标已达到运行窗口配额。', 429);
     }
     const triggerSpec = parseJson(goal.trigger_spec ?? goal.triggerSpec, {});
-    if (!options.triggerType && triggerSpec.type === 'timer' && goal.last_run_id && goal.cooldown_seconds) {
-        const recent = await queryOne('SELECT created_at FROM agent_runs WHERE id = ? AND created_at >= ?', [goal.last_run_id, new Date(Date.now() - Number(goal.cooldown_seconds) * 1000).toISOString()]);
+    const manual = !options.triggerType || options.triggerType === 'manual';
+    const lastRunId = goal.last_run_id || goal.lastRunId;
+    const cooldown = goal.cooldown_seconds ?? goal.cooldownSeconds;
+    if (manual && triggerSpec.type === 'timer' && lastRunId && cooldown) {
+        const recent = await queryOne('SELECT created_at FROM agent_runs WHERE id = ? AND created_at >= ?', [lastRunId, new Date(Date.now() - Number(cooldown) * 1000).toISOString()]);
         if (recent) throw invalid('持续目标仍在冷却时间内。', 429);
     }
     await assertGoalModel(user, auth);
-    const goalContinuation = await require('./agent-goal-context').selectGoalContinuation(goal, user);
+    const occurrence = { claimToken: options.claimToken || null, nextRunAt: options.nextRunAt || null, triggerKey, manual };
     const created = await run({
+        commitGoalOccurrence: (trx, id) => commitGoalRun(trx, id, goal, user, occurrence),
         user,
         goal: goal.goal,
         title: goal.title,
@@ -433,10 +462,7 @@ async function runAgentGoalNow(goal, user, options = {}) {
             triggerInputs: options.metadata || {}
         }
     });
-    const now = getBeijingTimestamp();
-    const claimToken = String(options.claimToken || '').trim();
-    const claimClause = claimToken ? ' AND claim_token = ?' : '';
-    await execute(`UPDATE agent_goals SET last_run_id = ?, last_trigger_key = ?, next_run_at = ?::timestamptz, updated_at = ?::timestamptz WHERE id = ? AND user_id = ?${claimClause}`, [created.id, triggerKey, options.nextRunAt || goal.next_run_at || null, now, goal.id, user.id, ...(claimToken ? [claimToken] : [])]);
+    if (created.deduplicated) return { ...created, deduped: true };
     if (String(goal.goal_kind || goal.goalKind || goal.kind || 'scheduled_job') !== 'monitor') {
         try { await createAgentNotificationCallback(user.id, created.id, 'goal', '持续目标已启动', goal.title); } catch (_) {}
     }
@@ -449,8 +475,8 @@ async function deliverGoalRunResult(runId, status = '') {
         const metadata = parseJson(run?.metadata, {});
         if (!run || metadata.source !== 'goal' || metadata.goalDeliveryPending === false) return [];
         const finalStatus = status || run.status;
-        const goal = await trx.queryOne('SELECT id, goal_kind, last_result_digest FROM agent_goals WHERE id = ? AND user_id = ? FOR UPDATE', [metadata.goalId, run.user_id]);
-        if (!goal) {
+        const goal = await trx.queryOne('SELECT id, status, version, goal_kind, last_result_digest, authorization_spec FROM agent_goals WHERE id = ? AND user_id = ? FOR UPDATE', [metadata.goalId, run.user_id]);
+        if (!goal || goal.status === 'deleted' || (metadata.goalVersion && Number(goal.version) !== Number(metadata.goalVersion))) {
             await trx.execute(`UPDATE agent_runs SET metadata = metadata || '{"goalDeliveryPending":false}'::jsonb WHERE id = ?`, [run.id]);
             return [];
         }
@@ -463,6 +489,7 @@ async function deliverGoalRunResult(runId, status = '') {
         if (!monitor || String(goal.last_result_digest || '').trim() !== digest) {
             const user = { id: run.user_id, tenant_id: run.tenant_id || null };
             for (const bindingId of normalizeStringList(metadata.goalDelivery?.bindingIds, 10, 128)) {
+                if (!(goal.authorization_spec.deliveryBindingIds || []).includes(bindingId)) continue;
                 const delivery = await enqueueChannelDelivery(user, {
                     bindingId, eventType: 'goal.result', runId: run.id, sourceId: run.id,
                     idempotencyKey: 'goal-run:' + run.id + ':' + bindingId,
@@ -495,7 +522,11 @@ async function recoverGoalRunDeliveries(limit = 20) {
  * 用户可先审阅真实工具、审批和结果，再决定是否保存为持续目标。
  */
 async function previewAgentGoal(user, body = {}) {
-    const data = normalizeGoalInput({ ...(body || {}), status: 'paused' });
+    const trigger = body.triggerSpec || body.trigger_spec || {};
+    const data = normalizeGoalInput({ ...body, status: 'paused', triggerSpec: trigger.type === 'webhook'
+        ? { ...trigger, token: generateGoalToken() } : trigger });
+    if (data.triggerSpec.type === 'timer') computeNextGoalRun(data.triggerSpec, new Date(), data.authorizationSpec.timezone);
+    await assertGoalSource(data.triggerSpec, user, resolveDatabaseTools);
     const run = ensureCreateRun();
     const auth = data.authorizationSpec;
     await assertGoalModel(user, auth);
@@ -530,46 +561,43 @@ async function previewAgentGoal(user, body = {}) {
     });
 }
 
-function isGoalPathAllowed(directory) {
-    const roots = String(process.env.AGENT_GOAL_FILE_ROOTS || process.env.AGENT_REPORT_ROOTS || '').split(',').map(item => item.trim()).filter(Boolean).map(item => path.resolve(item));
-    const target = path.resolve(directory);
-    return roots.length > 0 && roots.some(root => target === root || target.startsWith(`${root}${path.sep}`));
-}
-
 async function pollFileGoal(row, user) {
     const trigger = parseJson(row.trigger_spec, {});
-    if (!isGoalPathAllowed(trigger.directory)) return [];
-    let entries;
-    try { entries = await scanFileBatch(trigger.directory, { cursor: trigger.watermark, extensions: trigger.extensions, limit: 100 }); }
-    catch (error) { if (error.code === 'ENOENT') return []; throw error; }
+    const directory = await goalDirectory(trigger.directory);
+    const entries = await scanFileBatch(directory, { cursor: trigger.watermark, extensions: trigger.extensions, limit: 100 });
     const created = [];
     let cursor = '';
     try {
         for (const entry of entries) {
             cursor = entry.name;
-            const filePath = path.join(trigger.directory, entry.name);
+            const filePath = path.join(directory, entry.name);
             let stat;
             try { stat = await fs.promises.stat(filePath); } catch (error) { if (error.code === 'ENOENT') continue; throw error; }
             if (Date.now() - stat.mtimeMs < Number(trigger.stableSeconds || 5) * 1000) continue;
             const fingerprint = `${entry.name}:${stat.size}:${stat.mtimeMs}`;
             const key = `goal:${row.id}:file:${crypto.createHash('sha256').update(fingerprint).digest('hex').slice(0, 32)}`;
             const run = await runAgentGoalNow(row, user, { triggerType: 'file', claimToken: row.claim_token, triggerKey: key, metadata: { [trigger.inputName || 'filePath']: filePath, fileName: entry.name, fileSize: stat.size, modifiedAt: getBeijingTimestamp(new Date(stat.mtimeMs)) } });
-            if (!run?.deduped) created.push(run);
+            if (!run?.deduped) {
+                created.push(run);
+                if (row.goal_kind === 'goal') break;
+            }
         }
     } finally {
-        if (cursor) await execute("UPDATE agent_goals SET trigger_spec = jsonb_set(trigger_spec, '{watermark}', to_jsonb(?::text)), updated_at = ?::timestamptz WHERE id = ? AND claim_token = ? AND version = ? AND status = 'active'", [cursor, getBeijingTimestamp(), row.id, row.claim_token, row.version]);
+        if (cursor) await execute("UPDATE agent_goals SET trigger_spec = jsonb_set(trigger_spec, '{watermark}', to_jsonb(?::text)), updated_at = ?::timestamptz WHERE id = ? AND claim_token = ? AND version = ? AND status = 'active' AND claim_expires_at > clock_timestamp()", [cursor, getBeijingTimestamp(), row.id, row.claim_token, row.version]);
     }
     return created;
 }
 
 async function pollDatabaseGoal(row, user) {
-    if (typeof goalDataRunner !== 'function') return [];
+    if (typeof goalDataRunner !== 'function') throw invalid('数据库查询服务不可用，请稍后重试。', 503);
     const trigger = parseJson(row.trigger_spec, {});
     const watermark = String(trigger.watermark || '');
     const sql = trigger.query.replace(/\{\{watermark\}\}/g, watermark.replace(/'/g, "''"));
     const result = await goalDataRunner(trigger.connectionId, sql, user);
     const rows = Array.isArray(result?.rows) ? result.rows : Array.isArray(result) ? result : Array.isArray(result?.structuredContent?.rows) ? result.structuredContent.rows : [];
     if (!rows.length) return [];
+    if (rows.some(item => !String(item?.[trigger.watermarkField] ?? '').trim())) throw invalid('查询结果缺少有效水位字段，请检查增量查询。');
+    if (Buffer.byteLength(JSON.stringify(rows)) > 63 * 1024) throw invalid('本次监控数据超过容量，请缩小查询批次。');
     const nextWatermark = selectNextWatermark(rows.map(item => item?.[trigger.watermarkField]), watermark);
     const key = `goal:${row.id}:database:${crypto.createHash('sha256').update(`${nextWatermark}:${rows.length}`).digest('hex').slice(0, 32)}`;
     const run = await runAgentGoalNow(row, user, { triggerType: 'database', claimToken: row.claim_token, triggerKey: key, metadata: { [trigger.inputName || 'rows']: rows, watermark: nextWatermark, rowCount: rows.length } });
@@ -582,7 +610,7 @@ async function pollDatabaseGoal(row, user) {
 
 async function runDueAgentGoals(limit = 20) {
     const due = await query(`
-        SELECT g.*, u.username, u.nickname, u.unit, u.role, g.tenant_id AS tenant_id
+        SELECT g.*, u.username, u.nickname, u.unit, u.role, g.next_run_at::text AS scheduled_at
         FROM agent_goals g JOIN users u ON u.id = g.user_id
         WHERE g.status = 'active' AND g.next_run_at IS NOT NULL AND g.next_run_at <= NOW()
           AND u.deleted_at IS NULL AND COALESCE(u.status, 'active') != 'disabled'
@@ -592,7 +620,7 @@ async function runDueAgentGoals(limit = 20) {
     const created = [];
     for (const row of due) {
         const claimToken = crypto.randomUUID();
-        if (!(await claimAgentGoal(row.id, claimToken))) continue;
+        if (!(await claimAgentGoal(row.id, claimToken, row.version, row.scheduled_at))) continue;
 
         // 只有拿到 claim_token 的实例可以推进水位线、下次执行时间和失败熔断状态。
         // Agent Run 的 dedupe key 仍保留，作为第二道幂等保护。
@@ -603,24 +631,35 @@ async function runDueAgentGoals(limit = 20) {
         const scheduledFor = String(row.next_run_at || '');
         try {
             const triggerType = trigger.type || 'timer';
-            if (triggerType === 'file') {
-                created.push(...await pollFileGoal(claimedRow, user));
-                await execute('UPDATE agent_goals SET next_run_at = ?::timestamptz, updated_at = ?::timestamptz WHERE id = ? AND claim_token = ?', [getBeijingTimestamp(new Date(Date.now() + 60000)), getBeijingTimestamp(), row.id, claimToken]);
+            if (triggerType === 'file' || triggerType === 'database') {
+                const poll = triggerType === 'file' ? pollFileGoal : pollDatabaseGoal;
+                created.push(...await poll(claimedRow, user));
+                await finishPoll(claimedRow, computeNextGoalRun(trigger));
                 continue;
             }
-            if (triggerType === 'database') {
-                created.push(...await pollDatabaseGoal(claimedRow, user));
-                await execute('UPDATE agent_goals SET next_run_at = ?::timestamptz, updated_at = ?::timestamptz WHERE id = ? AND claim_token = ?', [getBeijingTimestamp(new Date(Date.now() + 60000)), getBeijingTimestamp(), row.id, claimToken]);
-                continue;
-            }
-            const run = await runAgentGoalNow(claimedRow, user, { triggerType: 'timer', scheduledFor, claimToken, triggerKey: `goal:${row.id}:${scheduledFor}`, nextRunAt: computeNextGoalRun(trigger, getBeijingTimestamp()) });
-            await execute('UPDATE agent_goals SET next_run_at = ?::timestamptz, failure_count = 0, last_error = \'\', updated_at = ?::timestamptz WHERE id = ? AND claim_token = ?', [computeNextGoalRun(trigger, getBeijingTimestamp()), getBeijingTimestamp(), row.id, claimToken]);
-            created.push(run);
+            const nextRunAt = computeNextGoalRun(trigger, new Date(), row.authorization_spec?.timezone);
+            const run = await runAgentGoalNow(claimedRow, user, { triggerType: 'timer', scheduledFor, claimToken,
+                triggerKey: `goal:${row.id}:${scheduledFor}`, nextRunAt });
+            if (run.deduped) await finishPoll(claimedRow, nextRunAt);
+            else created.push(run);
         } catch (error) {
-            const failureCount = Number(row.failure_count || 0) + 1;
+            if (error.code === 'GOAL_OCCURRENCE_CHANGED') continue;
+            if (error.code === 'AGENT_GOAL_ALREADY_RUNNING') {
+                await finishPoll(claimedRow, getBeijingTimestamp(new Date(Date.now() + 60000)));
+                continue;
+            }
+            const failureCount = Number(row.dispatch_failures || 0) + 1;
             const paused = failureCount >= Number(row.max_failures || 5);
-            await execute('UPDATE agent_goals SET failure_count = ?, status = CASE WHEN ? THEN \'paused\' ELSE status END, next_run_at = CASE WHEN ? THEN NULL ELSE next_run_at END, last_error = ?, updated_at = ?::timestamptz WHERE id = ? AND claim_token = ?', [failureCount, paused, paused, String(error.message || '目标调度失败').slice(0, 1000), getBeijingTimestamp(), row.id, claimToken]);
-            try { await createAgentNotificationCallback(row.user_id, null, paused ? 'error' : 'warning', paused ? '持续目标已熔断' : '持续目标调度失败', `${row.title}: ${error.message}`); } catch (_) {}
+            const changed = await execute(`UPDATE agent_goals SET dispatch_failures = ?, status = CASE WHEN ? THEN 'paused' ELSE status END,
+                next_run_at = CASE WHEN ? THEN NULL ELSE clock_timestamp() + INTERVAL '1 minute' END,
+                paused_at = CASE WHEN ? THEN clock_timestamp() ELSE paused_at END, last_error = ?, updated_at = clock_timestamp()
+                WHERE id = ? AND claim_token = ? AND version = ? AND status = 'active' AND claim_expires_at > clock_timestamp()
+                  AND next_run_at = ?::timestamptz`,
+            [failureCount, paused, paused, paused, String(error.message || '目标调度失败').slice(0, 1000), row.id, claimToken, row.version, row.scheduled_at]);
+            if (changed) {
+                try { await createAgentNotificationCallback(row.user_id, null, paused ? 'error' : 'warning',
+                    paused ? '持续目标已暂停' : '持续目标调度失败', row.title + '，' + error.message, { inboxOnly: true }); } catch (_) {}
+            }
         } finally {
             stopClaimRenewal();
             await execute('UPDATE agent_goals SET claim_token = NULL, claim_expires_at = NULL, updated_at = ?::timestamptz WHERE id = ? AND claim_token = ?', [getBeijingTimestamp(), row.id, claimToken]);
@@ -661,7 +700,7 @@ async function dispatchAgentGoalWebhook(token, payload = {}, meta = {}) {
 
 async function recordAgentGoalRunOutcome(runId, outcome) {
     return await transaction(async trx => {
-        const run = await trx.queryOne("SELECT id, user_id, status, metadata FROM agent_runs WHERE id = ? AND metadata->>'goalId' IS NOT NULL FOR UPDATE", [String(runId || '')]);
+        const run = await trx.queryOne("SELECT id, user_id, status, error_message, metadata FROM agent_runs WHERE id = ? AND metadata->>'goalId' IS NOT NULL FOR UPDATE", [String(runId || '')]);
         if (!run) return null;
         const metadata = parseJson(run.metadata, {});
         const goal = await trx.queryOne('SELECT * FROM agent_goals WHERE id = ? AND user_id = ? FOR UPDATE', [metadata.goalId, run.user_id]);
@@ -674,7 +713,14 @@ async function recordAgentGoalRunOutcome(runId, outcome) {
         const paused = !success && failures >= Number(goal.max_failures || 5);
         const completedGoal = success && String(goal.goal_kind || '') === 'goal';
         const now = getBeijingTimestamp();
-        await trx.execute("UPDATE agent_goals SET failure_count = ?, status = CASE WHEN ? THEN 'completed' WHEN ? THEN 'paused' ELSE status END, next_run_at = CASE WHEN ? OR ? THEN NULL ELSE next_run_at END, ended_at = CASE WHEN ? THEN ?::timestamptz ELSE ended_at END, last_error = CASE WHEN ? THEN '' ELSE last_error END, updated_at = ?::timestamptz WHERE id = ?", [failures, completedGoal, paused, completedGoal, paused, completedGoal, now, success, now, goal.id]);
+        await trx.execute(`UPDATE agent_goals SET failure_count = ?,
+            status = CASE WHEN ? THEN 'completed' WHEN ? THEN 'paused' ELSE status END,
+            next_run_at = CASE WHEN ? THEN NULL ELSE next_run_at END,
+            ended_at = CASE WHEN ? THEN ?::timestamptz ELSE ended_at END,
+            paused_at = CASE WHEN ? THEN ?::timestamptz ELSE paused_at END,
+            last_error = ?, updated_at = ?::timestamptz WHERE id = ?`,
+        [failures, completedGoal, paused, completedGoal || paused, completedGoal, now, paused, now,
+            success ? '' : String(run.error_message || '本次运行未通过验收，请查看运行记录。').slice(0, 1000), now, goal.id]);
         await trx.execute("UPDATE agent_runs SET metadata = COALESCE(metadata, '{}'::jsonb) || ?::jsonb WHERE id = ?", [JSON.stringify({ goalOutcomeRecorded: true }), run.id]);
         return { goalId: goal.id, failureCount: failures, paused };
     });

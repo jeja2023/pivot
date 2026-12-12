@@ -938,9 +938,48 @@ body.dark-mode .agent-workflow-diff-row strong,
     max-height: calc(100vh - 108px);
     flex-direction: column;
     gap: 12px;
-    overflow: hidden;
+    overflow: auto;
     padding: 12px;
     background: var(--surface);
+}
+
+.agent-schedule-inputs {
+    display: grid;
+    grid-column: 1 / -1;
+    gap: 8px;
+    min-width: 0;
+    color: var(--text-main);
+    overflow-wrap: anywhere;
+}
+
+.agent-schedule-inputs .workflow-product-field {
+    min-width: 0;
+    display: grid;
+    gap: 4px;
+}
+
+.agent-schedule-inputs textarea.form-input {
+    height: auto;
+    min-height: 72px;
+    resize: vertical;
+}
+
+.agent-schedule-inputs .form-input {
+    max-width: 100%;
+    min-width: 0;
+}
+
+@media (max-width: 720px) {
+    .agent-workflow-schedule-body .agent-workflow-schedule-form,
+    .agent-schedule-editor-form .modal-form-grid {
+        grid-template-columns: minmax(0, 1fr);
+    }
+
+    .agent-workflow-schedule-form .agent-workflow-schedule-form-meta,
+    .agent-schedule-editor-form .agent-schedule-editor-footer {
+        flex-wrap: wrap;
+        grid-column: 1 / -1;
+    }
 }
 
 .agent-workflow-schedule-form {
@@ -1014,7 +1053,6 @@ body.dark-mode .agent-workflow-diff-row strong,
 
 .agent-workflow-schedule-form > .btn-primary {
     grid-column: -2 / -1;
-    grid-row: 2;
     height: 32px;
     padding: 0 13px;
     border-radius: 8px;
@@ -1188,7 +1226,7 @@ body.dark-mode .agent-workflow-diff-row strong,
     gap: 16px;
     overflow: auto;
     padding: 16px;
-    background: #fff;
+    background: var(--surface);
 }
 
 .agent-schedule-editor-form .modal-form-field > span {

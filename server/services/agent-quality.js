@@ -9,7 +9,7 @@ async function getAgentQualityDashboard(user, options = {}) {
     const cutoff = getBeijingTimestamp(new Date(Date.now() - days * 86400000));
     const isAdmin = ['admin', 'root'].includes(String(user.role || '').toLowerCase());
     const [runs, verifications, approvals, tools, deliveries, goals, promptCache] = await Promise.all([
-        queryOne('SELECT COUNT(*) AS total, COUNT(*) FILTER (WHERE status IN (\'completed\', \'completed_with_errors\', \'partial\')) AS terminal, COUNT(*) FILTER (WHERE status = \'completed\') AS completed, COUNT(*) FILTER (WHERE status IN (\'error\', \'failed\')) AS failed, AVG(EXTRACT(EPOCH FROM (COALESCE(completed_at, updated_at) - created_at))) AS avg_seconds FROM agent_runs WHERE created_at >= ? AND (tenant_id IS NULL OR tenant_id = ?) AND (? = true OR user_id = ?)', [cutoff, tenantId, isAdmin, user.id]),
+        queryOne('SELECT COUNT(*) AS total, COUNT(*) FILTER (WHERE status = ANY(?::text[])) AS terminal, COUNT(*) FILTER (WHERE status = \'completed\') AS completed, COUNT(*) FILTER (WHERE status IN (\'error\', \'failed\')) AS failed, AVG(EXTRACT(EPOCH FROM (COALESCE(completed_at, updated_at) - created_at))) AS avg_seconds FROM agent_runs WHERE deleted_at IS NULL AND status <> \'deleted\' AND created_at >= ? AND (tenant_id IS NULL OR tenant_id = ?) AND (? = true OR user_id = ?)', [[...require('./agent-runtime/state-machine').TERMINAL_STATUSES], cutoff, tenantId, isAdmin, user.id]),
         queryOne(`SELECT COUNT(*) AS total,
             COUNT(*) FILTER (WHERE v.outcome_status = 'verified') AS verified,
             COUNT(*) FILTER (WHERE v.outcome_status = 'partial') AS partial,
@@ -54,7 +54,7 @@ async function getAgentQualityDashboard(user, options = {}) {
             needsInput: Number(verifications?.needs_input || 0),
             verifiedRate: verificationTotal ? Number(verifications?.verified || 0) / verificationTotal : null
         },
-        approvals: { total: Number(approvals?.total || 0), approved: Number(approvals?.approved || 0), approvalRate: Number(approvals?.total || 0) ? Number(approvals.approved || 0) / Number(approvals.total) : null, medianSeconds: Number(approvals?.total || 0) ? Number(approvals?.median_seconds || 0) : null },
+        approvals: { total: Number(approvals?.total || 0), approved: Number(approvals?.approved || 0), approvalRate: Number(approvals?.total || 0) ? Number(approvals.approved || 0) / Number(approvals.total) : null, medianSeconds: approvals?.median_seconds == null ? null : Number(approvals.median_seconds) },
         tools: { total: Number(tools?.total || 0), success: Number(tools?.success || 0), errors: Number(tools?.errors || 0), errorRate: Number(tools?.total || 0) ? Number(tools.errors || 0) / Number(tools.total) : null },
         promptCache,
         deliveries: { total: Number(deliveries?.total || 0), delivered: Number(deliveries?.delivered || 0), deadLetter: Number(deliveries?.dead_letter || 0) },
