@@ -530,7 +530,7 @@
                         <p id="user-records-title" class="model-modal-desc"></p>
                     </div>
                     <div class="user-records-toolbar">
-                        <select id="user-record-session-select" class="form-input">
+                        <select id="user-record-session-select" class="form-input" aria-label="筛选会话">
                             <option value="">全部会话</option>
                         </select>
                         <label class="user-records-check">
@@ -538,6 +538,7 @@
                             <span>包含已删除</span>
                         </label>
                         <button id="user-record-refresh-btn" class="btn-secondary">刷新</button>
+                        <button type="button" id="user-record-export-btn" class="btn-secondary" title="导出当前筛选下的全部记录">导出 CSV</button>
                         <button type="button" class="btn-danger-outline user-records-header-close"
                             data-static-action="close-user-records" title="关闭弹窗">关闭</button>
                     </div>
@@ -546,6 +547,7 @@
                     <table class="data-table compact-table user-records-table">
                         <thead>
                             <tr>
+                                <th class="col-index text-center">序号</th>
                                 <th class="col-time">时间</th>
                                 <th class="col-session">会话</th>
                                 <th class="col-model">模型</th>
@@ -557,7 +559,7 @@
                         </thead>
                         <tbody id="user-records-body">
                             <tr>
-                                <td colspan="7" class="text-center">请选择用户查看记录</td>
+                                <td colspan="8" class="text-center">请选择用户查看记录</td>
                             </tr>
                         </tbody>
                     </table>
@@ -565,6 +567,17 @@
                 <div id="pagination-userRecords" class="pagination"></div>
             </div>
         </div>
+        <section id="user-record-preview" class="workspace-modal user-record-preview hidden" role="dialog" aria-labelledby="user-record-preview-title">
+            <div class="workspace-modal-header">
+                <h3 id="user-record-preview-title"></h3>
+                <div class="workspace-toolbar">
+                    <button type="button" class="btn-secondary" id="user-record-preview-copy">复制全文</button>
+                    <button type="button" class="btn-secondary btn-danger-outline" id="user-record-preview-close">关闭</button>
+                </div>
+            </div>
+            <div id="user-record-preview-text" class="workspace-modal-body" tabindex="0"></div>
+            <div id="user-record-preview-status" role="status"></div>
+        </section>
     </div>
 
     <!-- 图片全屏查看器 (点击图片看大图) -->

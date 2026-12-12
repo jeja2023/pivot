@@ -144,6 +144,8 @@ const ROUTE_NAME_MAP = {
     '/api/admin/users/import': '批量导入用户数据',
     '/api/admin/users/:id': '更新/删除指定用户',
     '/api/admin/users/:id/password': '管理员重置用户密码',
+    '/api/admin/users/:id/messages': '查询用户输入输出记录',
+    '/api/admin/users/:id/messages/export': '导出用户输入输出记录 CSV',
     '/api/admin/logs': '全量审计日志检索',
     '/api/admin/logs/export': '导出全量审计 CSV',
     '/api/stats/admin/usage': '全局多维度用量汇总',

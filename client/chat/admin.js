@@ -210,6 +210,7 @@ const adminFeatureScripts = [
     '/chat/models.js',
     '/chat/models-actions.js',
     '/chat/users.js',
+    '/chat/user-record-preview.js',
     '/chat/stats.js',
     '/chat/stats-monitor-utils.js',
     '/chat/monitor-dashboard.js',

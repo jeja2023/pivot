@@ -4,6 +4,7 @@
 
 | Area | Regression | Evidence |
 | --- | --- | --- |
+| 用户输入输出记录 | 系统管理员权限、切换用户后的旧响应隔离、单行全文查看与复制、筛选导出及审计范围 | `tests/admin-user-records-client.test.js#切换用户时立即请求新用户的全部会话，迟到响应不能回填旧记录`<br>`tests/admin-user-records-browser.test.js#用户记录保持单行，悬停或点击可操作全文并按筛选条件导出`<br>`tests/admin-user-records-http.test.js#用户记录导出受系统管理员权限保护，跨批保留原文、筛选和编号，审计不记录正文` |
 | 会话菜单与收件箱 | 编辑、按菜单目标会话操作、跨账号提醒、全选和跨页选择、单条回复与变更拦截 | `tests/e2e/chat-history-navigation.spec.js#会话编辑弹窗在桌面和窄屏支持重命名、修改标签和取消`<br>`tests/e2e/chat-history-navigation.spec.js#会话菜单定位未打开的会话，收件箱独立显示并清除新分享提示`<br>`tests/chat-history-workflows-http.test.js#整场、跨页轮次与单条回复在分享和沉淀中范围一致，变更后拒绝使用旧选择` |
 | 输入栏与本机附件 | 模型切换、触屏和键盘移除、发送前不上传、取消后复用及错误重发 | `tests/e2e/chat-task-execution.spec.js#模型选择只显示名称和能力图标，仍能切换思考档位和模型`<br>`tests/e2e/chat-task-execution.spec.js#轻点缩略图显示移除按钮，上传失败可重试且不显示图片文件名`<br>`tests/e2e/chat-attachment.spec.js#附件处理和本机工具检查区分发送状态，取消后复用已上传的附件` |
 | 中断提示 | 主动停止、过期处理记录、轮询去重、刷新和重试 | `tests/chat-stream-final-snapshot.test.js#重试提示限最新意外中断，旧回合仍可核对，主动停止和过期处理记录不提醒`<br>`tests/e2e/chat-history-workflows.spec.js#中断提示可关闭，输入、加附件和超时都收起，轮询和刷新不重复提醒` |

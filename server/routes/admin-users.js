@@ -13,6 +13,8 @@ const {
 const { getBeijingTimestamp } = require('../time');
 const { getAuditActionFilterValues, localizeAuditLogRow } = require('../audit-actions');
 const { buildComplianceAuditPackage } = require('../services/compliance-package');
+const { listUserRecords } = require('../repositories/admin-user-records');
+const { exportUserRecordsCsv } = require('../services/admin-user-records');
 const { archiveDeletedUsernameAsync } = require('../services/user-identity');
 const { hashPasswordsOffThread, hashPasswordOffThread } = require('../services/password-hasher');
 const {
@@ -368,65 +370,42 @@ function createAdminUsersRouter({
         res.json({ data: sessions });
     }));
 
+    function userRecordFilters(req) {
+        const userId = Number(req.params.id);
+        const { sessionId = '', includeDeleted = 'false' } = req.query;
+        if (!/^[1-9]\d*$/.test(req.params.id) || !Number.isSafeInteger(userId)
+            || typeof sessionId !== 'string' || sessionId.length > 128 || sessionId.includes('\0')
+            || (sessionId && !sessionId.trim()) || !['true', 'false'].includes(includeDeleted)) return null;
+        return { userId, sessionId: sessionId.trim(), includeDeleted: includeDeleted === 'true' };
+    }
+
     router.get('/admin/users/:id/messages', authMiddleware, adminMiddleware, asyncHandler(async (req, res) => {
         if (!requireSuperAdmin(req, res)) return;
-        const targetUserId = parseInt(req.params.id, 10);
-        const sessionId = String(req.query.sessionId || '').trim();
-        const includeDeleted = req.query.includeDeleted === 'true';
-        const page = Math.max(parseInt(req.query.page, 10) || 1, 1);
-        const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 15, 1), 100);
-        const offset = (page - 1) * limit;
+        const filters = userRecordFilters(req);
+        if (!filters) return res.status(400).json({ error: '筛选条件无效，请重新选择用户和会话。' });
+        res.json(await listUserRecords(filters, normalizePage(req.query.page), normalizeLimit(req.query.limit, 15)));
+    }));
 
-        let where = "WHERE m.user_id = ? AND m.role = 'user'";
-        const params = [targetUserId];
-        if (sessionId) {
-            where += ' AND m.session_id = ?';
-            params.push(sessionId);
+    router.get('/admin/users/:id/messages/export', authMiddleware, adminMiddleware, requireCapability('exportAudit'), asyncHandler(async (req, res) => {
+        if (!requireSuperAdmin(req, res)) return;
+        const filters = userRecordFilters(req);
+        if (!filters) return res.status(400).json({ error: '筛选条件无效，请重新选择用户和会话。' });
+        res.setHeader('Cache-Control', 'private, no-store');
+        res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+        res.setHeader('Content-Disposition', `attachment; filename=user_records_${filters.userId}.csv`);
+        const scope = `用户 ID ${filters.userId}，${filters.sessionId ? '指定会话' : '全部会话'}，${filters.includeDeleted ? '包含' : '排除'}已删除`;
+        try {
+            const count = await exportUserRecordsCsv(filters, res);
+            logAction(req, '导出用户输入输出记录', `${scope}，共 ${count} 条`);
+            res.end();
+        } catch (error) {
+            logAction(req, '导出用户输入输出记录', `${scope}，导出中断`);
+            // 已发送的数据不能作为成功的残缺文件交付。
+            if (res.headersSent) return res.destroy();
+            res.removeHeader('Content-Disposition');
+            res.removeHeader('Content-Type');
+            throw error;
         }
-        if (!includeDeleted) where += ' AND m.deleted_at IS NULL';
-
-        const totalRow = await queryOne(`SELECT COUNT(*) AS count FROM messages m ${where}`, params);
-        const total = Number(totalRow?.count || 0);
-
-        const userMessages = await query(`
-            SELECT m.*, s.title AS session_title, md.name AS model_name
-            FROM messages m
-            LEFT JOIN sessions s ON s.id = m.session_id
-            LEFT JOIN models md ON md.id = m.model_id
-            ${where}
-            ORDER BY m.created_at DESC, m.id DESC
-            LIMIT ? OFFSET ?
-        `, [...params, limit, offset]);
-
-        // 逐条并行查询对应的 assistant 消息
-        const records = await Promise.all(userMessages.map(async message => {
-            const assistant = await queryOne(`
-                SELECT m.content, m.token_count, m.deleted_at, md.name AS model_name
-                FROM messages m
-                LEFT JOIN models md ON md.id = m.model_id
-                WHERE m.user_id = ?
-                  AND m.session_id = ?
-                  AND m.role = 'assistant'
-                  AND m.id > ?
-                  ${includeDeleted ? '' : 'AND m.deleted_at IS NULL'}
-                ORDER BY m.id ASC
-                LIMIT 1
-            `, [targetUserId, message.session_id, message.id]);
-            return {
-                id: message.id,
-                session_id: message.session_id,
-                session_title: message.session_title,
-                model_name: message.model_name || assistant?.model_name || '',
-                created_at: message.created_at,
-                deleted_at: message.deleted_at || assistant?.deleted_at || '',
-                user_content: message.content,
-                assistant_content: assistant?.content || '',
-                input_tokens: message.token_count || 0,
-                output_tokens: assistant?.token_count || 0
-            };
-        }));
-
-        res.json({ data: records, total, page, limit });
     }));
 
     router.get('/admin/users/:id/attachments', authMiddleware, adminMiddleware, asyncHandler(async (req, res) => {

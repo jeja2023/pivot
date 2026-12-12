@@ -6,6 +6,13 @@
   "verification": "npm run test:all",
   "entries": [
     {
+      "file": "server/repositories/admin-user-records.js",
+      "count": 4,
+      "rationale": "用户输入输出列表与导出复用账号、会话和删除状态筛选。用户输入均参数绑定，排序仅由固定枚举决定，导出通过事务内只读游标分批读取。",
+      "verification": "tests/admin-user-records-http.test.js 覆盖权限、筛选、分页、跨批次导出和回复归属。",
+      "reviewedAt": "2026-12-12"
+    },
+    {
       "file": "server/services/connection-oauth.js",
       "count": 5,
       "rationale": "授权请求和令牌写入共用账户修订、登记端点、连接器配置及行锁，撤销时先关闭本地访问。状态、令牌和关联标识使用参数绑定。",

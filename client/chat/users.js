@@ -278,6 +278,23 @@ window.Pivot.legacy.exportUsers = () => {
 let userRecordsTarget = null;
 let userRecordsEventsBound = false;
 
+function renderUserRecordContent(value, label, number) {
+    if (!value) return '<td>-</td>';
+    return `<td class="user-record-content"><button type="button" class="btn-secondary user-record-text"
+        aria-haspopup="dialog" aria-controls="user-record-preview" aria-expanded="false"
+        aria-label="第 ${number} 条 · ${label}">${escapeHtml(value)}</button></td>`;
+}
+
+function getUserRecordParams(pagination = {}) {
+    const params = new URLSearchParams({
+        includeDeleted: String(document.getElementById('user-record-include-deleted')?.checked === true),
+        ...pagination
+    });
+    const sessionId = document.getElementById('user-record-session-select')?.value;
+    if (sessionId) params.set('sessionId', sessionId);
+    return params;
+}
+
 function scrollUserRecordsToBottom(isCurrent) {
     const wrapper = document.querySelector('.user-records-table-wrap');
     if (!wrapper) return;
@@ -297,6 +314,17 @@ async function reloadUserRecords(page) {
 function bindUserRecordsEvents() {
     if (userRecordsEventsBound) return;
     userRecordsEventsBound = true;
+    document.getElementById('user-record-export-btn')?.addEventListener('click', async event => {
+        if (!userRecordsTarget || !isSuperAdminUser()) return;
+        const button = event.currentTarget;
+        const { id } = userRecordsTarget;
+        button.disabled = true;
+        try {
+            await downloadFileByFetch(`${API_BASE}/admin/users/${id}/messages/export?${getUserRecordParams()}`, `user_records_${id}.csv`);
+        } finally {
+            button.disabled = false;
+        }
+    });
     document.getElementById('user-record-session-select')?.addEventListener('change', () => {
         pageState.userRecords = 1;
         window.Pivot.legacy.loadUserRecordMessages(1);
@@ -330,6 +358,8 @@ window.Pivot.legacy.openUserRecords = async (user) => {
 
 window.Pivot.legacy.closeUserRecordsModal = () => {
     document.getElementById('user-records-modal')?.classList.add('hidden');
+    window.Pivot.moduleApi?.('settings.userRecordPreview')?.close?.();
+    document.getElementById('user-records-body')?.replaceChildren();
     setUserRecordSessionOptions(document.getElementById('user-record-session-select'));
     const pagination = document.getElementById('pagination-userRecords');
     if (pagination) PivotSafeHtml.setHtml(pagination, '');
@@ -362,49 +392,48 @@ window.Pivot.legacy.loadUserRecordMessages = async (page = 1) => {
     const target = userRecordsTarget;
     const body = document.getElementById('user-records-body');
     if (!target || !body) return;
-    const select = document.getElementById('user-record-session-select');
-    const deletedCheckbox = document.getElementById('user-record-include-deleted');
-    const sessionId = select?.value || '';
-    const includeDeleted = deletedCheckbox?.checked === true;
+    const limit = pageState.limit || 15;
+    const params = getUserRecordParams({ page, limit });
+    const sessionId = params.get('sessionId');
     const request = ++target.messageRequest;
     const isCurrent = () => target === userRecordsTarget && request === target.messageRequest
-        && sessionId === (select?.value || '') && includeDeleted === (deletedCheckbox?.checked === true);
+        && params.toString() === getUserRecordParams({ page, limit }).toString();
     pageState.userRecords = page;
-    renderTableMessage(body, 7, '正在加载记录...');
-    const limit = pageState.limit || 15;
-    const params = new URLSearchParams({ includeDeleted: String(includeDeleted), page, limit });
-    if (sessionId) params.set('sessionId', sessionId);
+    window.Pivot.moduleApi?.('settings.userRecordPreview')?.close?.();
+    renderTableMessage(body, 8, '正在加载记录...');
     const res = await apiFetch(`${API_BASE}/admin/users/${target.id}/messages?${params.toString()}`, { headers: authHeaders() }).catch(() => null);
     const result = res?.ok ? await res.json().catch(() => null) : null;
     if (!isCurrent()) return;
     if (!Array.isArray(result?.data)) {
-        renderTableMessage(body, 7, '记录加载失败');
+        renderTableMessage(body, 8, '记录加载失败，请刷新后重试');
         renderPagination('userRecords', 0, 1);
         return;
     }
     const { data = [], total = 0 } = result;
     if (!data.length) {
-        renderTableMessage(body, 7, '暂无输入输出记录');
+        renderTableMessage(body, 8, '暂无输入输出记录');
         renderPagination('userRecords', total, page);
         return;
     }
     const displayData = sessionId ? data.slice().reverse() : data;
-    PivotSafeHtml.setHtml(body, displayData.map(record => {
-        const userContent = escapeHtml(record.user_content || '');
-        const assistantContent = escapeHtml(record.assistant_content || '');
+    // 单个会话从最近一页回看，按时间正序编号，与导出中的行号一致。
+    const offset = sessionId ? total - (page - 1) * limit - data.length : (page - 1) * limit;
+    PivotSafeHtml.setHtml(body, displayData.map((record, index) => {
+        const number = offset + index + 1;
         const sessionTitle = escapeHtml(record.session_title || '未命名会话');
         const deleted = record.deleted_at ? '<span class="record-deleted">已删除</span>' : '';
         const inputTokens = Number(record.input_tokens || 0);
         const outputTokens = Number(record.output_tokens || 0);
         return `
             <tr>
+                <td class="text-center">${number}</td>
                 <td title="${escapeHtml(formatDateToCN(record.created_at))}">${escapeHtml(formatDateToCN(record.created_at))}</td>
                 <td title="${sessionTitle}">${sessionTitle}${deleted}</td>
                 <td title="${escapeHtml(record.model_name || '')}">${escapeHtml(record.model_name || '-')}</td>
                 <td class="text-center" title="${inputTokens.toLocaleString()}">${escapeHtml(formatTokenCount(inputTokens))}</td>
                 <td class="text-center" title="${outputTokens.toLocaleString()}">${escapeHtml(formatTokenCount(outputTokens))}</td>
-                <td class="user-record-content" title="${userContent}">${userContent || '-'}</td>
-                <td class="user-record-content" title="${assistantContent}">${assistantContent || '-'}</td>
+                ${renderUserRecordContent(record.user_content, '用户输入', number)}
+                ${renderUserRecordContent(record.assistant_content, '模型输出', number)}
             </tr>
         `;
     }).join(''));
