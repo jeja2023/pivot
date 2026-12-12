@@ -358,6 +358,12 @@ body.dark-mode .desktop-app-menu-separator {
     flex-shrink: 0;
     color: var(--text-muted);
 }
+.sidebar-inbox-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--danger);
+}
 .sidebar-tool-btn:hover svg,
 .sidebar-tool-btn.active svg {
     color: var(--primary);
@@ -588,7 +594,7 @@ body.pivot-desktop-runtime .session-list.scrollbar-visible::-webkit-scrollbar-th
     text-align: right;
     transition: opacity 0.14s ease;
 }
-.session-item:hover .session-list-time {
+.session-item:is(:hover, :focus-within) .session-list-time {
     opacity: 0;
 }
 .session-meta {
@@ -666,28 +672,54 @@ body.pivot-desktop-runtime .session-list.scrollbar-visible::-webkit-scrollbar-th
     transition: 0.14s ease;
     pointer-events: none;
 }
-.session-item:hover .session-more {
+.session-item:is(:hover, :focus-within) .session-more {
     opacity: 1;
     pointer-events: auto;
+}
+@media (hover: none), (max-width: 720px) {
+    .session-item .session-side { gap: 4px; max-width: none; }
+    .session-item .session-list-time { opacity: 1; }
+    .session-item .session-more { position: static; transform: none; opacity: 1; pointer-events: auto; }
+    .session-item .more-btn, .session-search-result .more-btn { width: 32px; height: 32px; }
 }
 .more-btn { background: none; border: none; color: var(--text-muted); cursor: pointer; padding: 3px; border-radius: 4px; display: flex; align-items: center; justify-content: center; transition: 0.2s; }
 .more-btn:hover { background: var(--bg-side); color: var(--text-main); }
 
-/* 会话右键菜单样式 */
+/* 会话操作菜单 */
 .session-dropdown {
-    position: fixed; background: white; border: 1px solid var(--border);
+    position: fixed; background: var(--surface); border: 1px solid var(--border);
     border-radius: var(--radius-md); box-shadow: var(--shadow-lg);
-    z-index: 5600; min-width: 120px; padding: 6px;
+    z-index: 5600; width: min(176px, calc(100vw - 16px)); padding: 6px;
+    box-sizing: border-box;
+    max-height: calc(100dvh - 16px);
+    overflow-y: auto;
+    overscroll-behavior: contain;
     animation: menuFadeIn 0.2s cubic-bezier(0.4, 0, 0.2, 1);
 }
+.session-dropdown hr {
+    border: 0;
+    border-top: 1px solid var(--border);
+    margin: 4px 8px;
+}
+.session-dropdown .menu-item {
+    width: 100%;
+    border: 0;
+    background: transparent;
+    text-align: left;
+}
+.session-dropdown .menu-item:focus-visible {
+    outline: 2px solid var(--primary);
+    outline-offset: -2px;
+}
+.session-dropdown .menu-item.danger { color: var(--danger); }
 @keyframes menuFadeIn { from { opacity: 0; transform: translateY(-5px); } to { opacity: 1; transform: translateY(0); } }
 .menu-item {
     padding: 8px 12px; font-size: 0.85rem; color: var(--text-main);
     cursor: pointer; border-radius: 4px; display: flex; align-items: center; gap: 10px;
     transition: 0.2s;
 }
-.menu-item:hover { background: var(--bg-main); color: var(--primary); }
-.menu-item.danger:hover { background: #fee2e2; color: var(--danger); }
+.menu-item:is(:hover, :focus-visible) { background: var(--bg-main); color: var(--primary); }
+.menu-item.danger:is(:hover, :focus-visible) { background: color-mix(in srgb, var(--danger) 10%, var(--surface)); color: var(--danger); }
 
 .session-item.pinned {
     background: rgba(16, 185, 129, 0.03);

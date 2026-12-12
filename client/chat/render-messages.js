@@ -285,7 +285,7 @@ function appendMessage(role, content, id = null, stats = null, mountOptions = nu
                 <button class="action-btn" data-message-action="copy" title="复制">${ICONS.copy}</button>
                 ${role === 'assistant' ? `<button type="button" class="action-btn btn-secondary" data-message-action="handoff-apps" title="带着这段内容打开应用（PPT / 思维导图 / 公文写作）"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"></rect><rect x="14" y="3" width="7" height="7" rx="1.5"></rect><rect x="3" y="14" width="7" height="7" rx="1.5"></rect><path d="M14 17.5h7M17.5 14v7"></path></svg></button>` : ''}
                 ${role === 'user' && id ? `<button type="button" class="action-btn btn-secondary" data-message-action="edit" data-message-id="${id}" title="编辑并重新发送">${ICONS.edit}</button>` : ''}
-                ${id ? `<button class="action-btn" data-message-action="fork" data-message-id="${id}" title="从这里分叉">${ICONS.fork}</button>` : ''}
+                ${id ? `<button class="action-btn btn-secondary" data-message-action="fork" data-message-id="${id}" title="从这里创建分支" aria-label="从这里创建分支">${ICONS.fork}</button>` : ''}
                 ${role === 'assistant' && id ? `<button class="action-btn" data-message-action="regenerate" data-message-id="${id}" title="重新回答"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="1 4 1 10 7 10"/><polyline points="23 20 23 14 17 14"/><path d="M20.49 9A9 9 0 0 0 5.64 5.64L1 10M23 14l-4.64 4.36A9 9 0 0 1 3.51 15"/></svg></button>` : ''}
                 ${id ? `<button class="action-btn" data-message-action="delete" data-message-id="${id}" title="删除">${ICONS.delete}</button>` : ''}
                 ${role === 'assistant' && Number(stats?.replyRevision) > 0 ? '<button type="button" class="btn-secondary btn-xs chat-reply-version-trigger" data-reply-versions>回答版本</button>' : ''}
@@ -380,11 +380,12 @@ function setMessageActionId(messageContent, id) {
 
     if (!actions.querySelector('[data-message-action="fork"]')) {
         const forkButton = document.createElement('button');
-        forkButton.className = 'action-btn';
+        forkButton.className = 'action-btn btn-secondary';
         forkButton.type = 'button';
         forkButton.dataset.messageAction = 'fork';
         forkButton.dataset.messageId = String(messageId);
-        forkButton.title = '从这里分叉';
+        forkButton.title = '从这里创建分支';
+        forkButton.setAttribute('aria-label', forkButton.title);
         PivotSafeHtml.setHtml(forkButton, ICONS.fork);
         const anchor = actions.querySelector('[data-message-action="edit"]') || copyButton;
         anchor.insertAdjacentElement('afterend', forkButton);
@@ -418,57 +419,6 @@ function setMessageActionId(messageContent, id) {
 
 window.Pivot.legacy.setMessageActionId = setMessageActionId;
 
-/* Legacy attachment renderer kept as a compatibility reference. The modern renderer below is canonical.
-function renderAttachmentPreviews() {
-    if (typeof renderAttachmentPreviewsModern === 'function') return renderAttachmentPreviewsModern();
-    const previewArea = document.getElementById('attachment-preview');
-    if (pendingAttachments.length === 0) {
-        previewArea.classList.add('hidden');
-        PivotSafeHtml.setHtml(previewArea, '');
-        previewArea.title = '';
-        previewArea.removeAttribute('aria-label');
-        return;
-    }
-    const maxAttachments = typeof window.getMaxPendingAttachments === 'function'
-        ? window.getMaxPendingAttachments()
-        : (window.MAX_PENDING_ATTACHMENTS || 5);
-    if (pendingAttachments.length > maxAttachments) pendingAttachments.splice(maxAttachments);
-    if (typeof window.syncPendingAttachmentsGlobal === 'function') window.syncPendingAttachmentsGlobal();
-    previewArea.classList.remove('hidden');
-    const hasImage = pendingAttachments.some(file => typeof window.isChatImageAttachment === 'function' ? window.isChatImageAttachment(file) : String(file.type || '').startsWith('image/'));
-    const imageCount = pendingAttachments.filter(file => typeof window.isChatImageAttachment === 'function' ? window.isChatImageAttachment(file) : String(file.type || '').startsWith('image/')).length;
-    const fileCount = Math.max(0, pendingAttachments.length - imageCount);
-    const summaryItems = [
-        `附件 ${pendingAttachments.length}`,
-        `图片 ${imageCount}`,
-        `文件 ${fileCount}`
-    ];
-    if (hasImage) summaryItems.push('图片解析数量受模型上限限制');
-    previewArea.title = summaryItems.join(' · ');
-    previewArea.setAttribute('aria-label', previewArea.title);
-    const removeButton = index => `
-        <button type="button" class="remove-preview" data-remove-attachment="${index}" aria-label="移除附件" title="移除附件">
-            <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false">
-                <path d="M4.5 4.5l7 7M11.5 4.5l-7 7"></path>
-            </svg>
-        </button>
-    `;
-    PivotSafeHtml.setHtml(previewArea, pendingAttachments.map((file, index) => {
-        const isImage = typeof window.isChatImageAttachment === 'function' ? window.isChatImageAttachment(file) : String(file.type || '').startsWith('image/');
-        const isLocal = file?.kind === 'local' || file?.status === 'local';
-        const previewUrl = isLocal ? String(file.previewUrl || '') : String(file.url || '');
-        const icon = isImage
-            ? `<div class="file-icon file-icon-image"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="3"></rect><circle cx="9" cy="9" r="1.5"></circle><path d="M21 16l-5-5-4 4-2-2-5 5"></path></svg></div>`
-            : `<div class="file-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg></div>`;
-        const badge = isLocal ? '<span class="preview-state-badge">待上传</span>' : '';
-        if (isImage && previewUrl) {
-            return `<div class="preview-card preview-card-local"><img src="${escapeAttrValue(previewUrl)}" alt="${escapeAttrValue(file.name)}">${badge}${removeButton(index)}</div>`;
-        }
-        return `<div class="preview-card file-card preview-card-local">${icon}<div class="file-main"><div class="file-name">${escapeCodeHtml(file.name)}</div>${badge}</div>${removeButton(index)}</div>`;
-    }).join(''));
-}
-
-*/
 function renderAttachmentPreviews() {
     const previewArea = document.getElementById('attachment-preview');
     if (!previewArea) return;
@@ -509,24 +459,21 @@ function renderAttachmentPreviews() {
         </button>
     `;
     const imageIcon = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="3"></rect><circle cx="9" cy="9" r="1.5"></circle><path d="M21 16l-5-5-4 4-2-2-5 5"></path></svg>';
-    const resolveBadgeText = (file, isLocal) => {
-        if (file?.status === 'uploading') return '上传中';
-        if (file?.status === 'error') return '上传失败';
-        return isLocal ? '待上传' : '已上传';
-    };
     const retryButton = (file, index) => {
         if (file?.status !== 'error') return '';
-        const errorDetail = escapeAttrValue(file.errorMessage || '重试上传');
-        return `<button type="button" class="btn-secondary btn-xs preview-retry-btn" data-retry-attachment="${index}" aria-label="重试上传" title="重试上传：${errorDetail}">重试</button>`;
+        return `<button type="button" class="btn-secondary btn-xs preview-retry-btn" data-retry-attachment="${index}" title="重新发送当前提问和附件">重新发送</button>`;
     };
     const renderImageCard = (file, index, previewUrl, isLocal) => {
         const name = String(file?.name || '图片');
         const hasPreviewUrl = Boolean(previewUrl);
         const fallbackTitle = hasPreviewUrl ? '正在读取图片' : (isLocal ? '图片待发送' : '图片预览不可用');
         const fallbackDetail = hasPreviewUrl ? '预览加载中' : (isLocal ? '发送时上传' : '可打开原文件');
-        const stateBadge = resolveBadgeText(file, isLocal);
+        const failed = file.status === 'error';
+        const progress = file.status === 'uploading'
+            ? `<div class="upload-progress-ring" data-image-upload="${index}" role="progressbar" aria-label="正在上传图片" aria-valuenow="0"><span>0%</span></div>`
+            : '';
         return `
-            <div class="preview-card image-card preview-card-local${file?.status === 'error' ? ' is-error' : ''}" data-image-preview-card data-preview-local="${isLocal ? 'true' : 'false'}" data-preview-state="${hasPreviewUrl ? 'loading' : 'empty'}" title="${escapeAttrValue(file?.errorMessage || name)}">
+            <div class="preview-card image-card preview-card-local${failed ? ' is-error' : ''}" data-image-preview-card data-preview-local="${isLocal ? 'true' : 'false'}" data-preview-state="${hasPreviewUrl ? 'loading' : 'empty'}" role="group" tabindex="-1" aria-label="图片附件：${escapeAttrValue(name)}" title="${escapeAttrValue(file.errorMessage)}">
                 <div class="preview-image-frame${hasPreviewUrl ? ' is-loading' : ' is-empty'}" data-preview-image-frame>
                     ${hasPreviewUrl ? `<img class="preview-image" data-preview-image data-preview-src="${escapeAttrValue(previewUrl)}" alt="" decoding="async">` : ''}
                     <div class="preview-image-fallback" data-preview-fallback aria-live="polite">
@@ -537,21 +484,25 @@ function renderAttachmentPreviews() {
                         </span>
                     </div>
                 </div>
-                <div class="file-main">
-                    <div class="file-name">${escapeCodeHtml(name)}</div>
-                    <span class="preview-state-badge">${stateBadge}</span>
-                    ${retryButton(file, index)}
-                </div>
+                ${progress}
+                ${failed ? `<div class="preview-image-error"><span role="alert">上传失败</span>${retryButton(file, index)}</div>` : ''}
                 ${removeButton(index)}
             </div>
         `;
     };
-    const renderFileCard = (file, index, isLocal) => {
+    const renderFileCard = (file, index) => {
         const icon = `<div class="file-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg></div>`;
         const name = String(file?.name || '附件');
-        const stateBadge = resolveBadgeText(file, isLocal);
+        const stateBadge = file.status === 'uploading' ? '上传中' : file.status === 'error' ? '上传失败' : '';
         const videoNote = window.Pivot.legacy.isChatVideoAttachment?.(file) ? '<span class="preview-state-badge">仅分析画面</span>' : '';
-        return `<div class="preview-card file-card preview-card-local${file?.status === 'error' ? ' is-error' : ''}" title="${escapeAttrValue(file?.errorMessage || name)}">${icon}<div class="file-main"><div class="file-name">${escapeCodeHtml(name)}</div>${videoNote}${(isLocal || file?.status === 'error' || file?.status === 'uploading') ? `<span class="preview-state-badge">${stateBadge}</span>` : ''}${retryButton(file, index)}</div>${removeButton(index)}</div>`;
+        return `<div class="preview-card file-card preview-card-local${file.status === 'error' ? ' is-error' : ''}" role="group" tabindex="-1" aria-label="文件附件：${escapeAttrValue(name)}" title="${escapeAttrValue(file.errorMessage || name)}">
+            ${icon}<div class="file-main">
+                <div class="file-name">${escapeCodeHtml(name)}</div>
+                ${videoNote}
+                ${stateBadge ? `<span class="preview-state-badge" role="status">${stateBadge}</span>` : ''}
+                ${retryButton(file, index)}
+            </div>${removeButton(index)}
+        </div>`;
     };
 
     PivotSafeHtml.setHtml(previewArea, window.Pivot.legacy.pendingAttachments.map((file, index) => {
@@ -560,7 +511,7 @@ function renderAttachmentPreviews() {
             : String(file.type || '').startsWith('image/');
         const isLocal = file?.kind === 'local' || file?.status === 'local';
         const previewUrl = isLocal ? String(file.previewUrl || '') : String(file.url || '');
-        return isImage ? renderImageCard(file, index, previewUrl, isLocal) : renderFileCard(file, index, isLocal);
+        return isImage ? renderImageCard(file, index, previewUrl, isLocal) : renderFileCard(file, index);
     }).join(''));
 
     previewArea.querySelectorAll('[data-preview-image]').forEach(image => {

@@ -34,7 +34,8 @@ function decisionAudit(value = {}) {
     return Object.fromEntries(keys.filter(key => value[key] !== undefined).map(key => [key, value[key]]));
 }
 
-async function claimTurn({ userId, sessionId, requestKey, inputHash, content, modelId, existingUserMessageId = null, usageRecordedSeparately = false }) {
+async function claimTurn({ userId, sessionId, requestKey, inputHash, content, modelId, existingUserMessageId = null, editMessageId = null,
+    usageRecordedSeparately = false, resumable = false }) {
     return transaction(async trx => {
         // 会话锁使消息落库与幂等认领原子化；服务进程重启后仍只保留一条用户消息。
         const session = await trx.queryOne('SELECT id FROM sessions WHERE id = ? AND user_id = ? AND deleted_at IS NULL FOR UPDATE', [sessionId, userId]);
@@ -45,17 +46,22 @@ async function claimTurn({ userId, sessionId, requestKey, inputHash, content, mo
         const row = await trx.queryOne(`SELECT t.*, (SELECT m.id FROM messages m WHERE m.conversation_turn_id = t.id AND m.role = 'assistant' AND m.user_id = t.user_id AND m.deleted_at IS NULL LIMIT 1) AS persisted_assistant_id
             FROM chat_conversation_turns t WHERE user_id = ? AND session_id = ? AND request_key = ? FOR UPDATE`, [userId, sessionId, requestKey]);
         if (row.input_hash !== inputHash) throw Object.assign(new Error('同一请求标识不能用于不同内容，请重新发送。'), { code: 'CHAT_REQUEST_CONFLICT' });
-        if (row.run_id || row.assistant_message_id || row.persisted_assistant_id) return { ...row, assistant_message_id: row.assistant_message_id || row.persisted_assistant_id, replay: true };
+        if (row.run_id || row.assistant_message_id || row.persisted_assistant_id || row.outcome?.candidateId) return { ...row, assistant_message_id: row.assistant_message_id || row.persisted_assistant_id, replay: true };
         if (row.lease_until && Date.parse(row.lease_until) > Date.now()) return { ...row, busy: true };
-        let messageId = row.user_message_id || (Number.isSafeInteger(Number(existingUserMessageId)) && Number(existingUserMessageId) > 0 ? Number(existingUserMessageId) : null);
+        const editBase = editMessageId ? await require('./chat-edited-turns').captureEditBase(trx, sessionId, userId, editMessageId) : null;
+        if (row.pending_edit && row.pending_edit.base !== editBase) throw Object.assign(new Error('编辑后的会话历史已变化，请重新打开原提问。'), { code: 'CHAT_EDIT_CHANGED' });
+        let messageId = row.user_message_id || editMessageId || (Number.isSafeInteger(Number(existingUserMessageId)) && Number(existingUserMessageId) > 0 ? Number(existingUserMessageId) : null);
         if (!messageId) {
             const tokenCount = estimateTokens(content);
             const contextTokenCount = getStoredMessageContextTokens({ role: 'user', content, token_count: tokenCount });
             const message = await trx.queryOne(`INSERT INTO messages (session_id,user_id,role,content,token_count,context_token_count,model_id,usage_recorded_separately,created_at) VALUES (?,?,'user',?,?,?,?,?,NOW()) RETURNING id`, [sessionId, userId, content, tokenCount, contextTokenCount, modelId, usageRecordedSeparately]);
             messageId = message.id;
         }
-        await trx.execute(`UPDATE chat_conversation_turns SET user_message_id = ?, status = 'processing', lease_token = ?, lease_until = NOW() + INTERVAL '2 minutes', updated_at = NOW() WHERE id = ?`, [messageId, token, row.id]);
-        return { ...row, user_message_id: messageId, lease_token: token, decision: parseTurnDecision(row.decision) };
+        await trx.execute(`UPDATE chat_conversation_turns SET user_message_id = ?, status = 'processing', lease_token = ?,
+            lease_until = NOW() + INTERVAL '2 minutes', updated_at = NOW(), resumable = ?, stop_requested = FALSE,
+            pending_edit = ?::jsonb WHERE id = ?`,
+        [messageId, token, resumable, editBase ? JSON.stringify({ base: editBase, content }) : null, row.id]);
+        return { ...row, user_message_id: messageId, lease_token: token, resumable, editBase, status: 'processing', decision: parseTurnDecision(row.decision) };
     });
 }
 
@@ -97,6 +103,83 @@ async function replayTurn(turn, user = { id: turn.user_id }) {
     if (!row) return null;
     if (row.snapshot) Object.assign(row, row.snapshot);
     return (await require('../services/chat-knowledge-history').presentKnowledgeMessages([row], user))[0];
+}
+
+function getTurnStatus(sessionId, userId, requestKey) {
+    return queryOne(`SELECT t.request_key, u.id AS user_message_id, a.id AS assistant_message_id, t.run_id,
+        CASE WHEN t.status = 'processing' AND (t.lease_until IS NULL OR t.lease_until <= NOW()) AND a.id IS NULL THEN 'interrupted'
+            WHEN t.status = 'processing' AND a.id IS NOT NULL THEN 'completed' ELSE t.status END AS status,
+        CASE WHEN a.conversation_turn_id <> t.id THEN 'superseded' ELSE t.outcome->>'status' END AS outcome_status
+        FROM chat_conversation_turns t
+        JOIN sessions s ON s.id = t.session_id AND s.user_id = t.user_id AND s.deleted_at IS NULL
+        LEFT JOIN messages u ON u.id = t.user_message_id AND u.user_id = t.user_id AND u.session_id = t.session_id AND u.deleted_at IS NULL
+        LEFT JOIN messages a ON (a.id = t.assistant_message_id OR a.conversation_turn_id = t.id)
+            AND a.user_id = t.user_id AND a.session_id = t.session_id AND a.role = 'assistant' AND a.deleted_at IS NULL
+        WHERE t.session_id = ? AND t.user_id = ? AND t.request_key = ? ORDER BY a.id DESC LIMIT 1`,
+    [sessionId, userId, requestKey]);
+}
+
+function listResumableTurns(sessionId, userId) {
+    // 保留旧回合用于核对结果，但只有最新提问的意外中断才需要在输入区提醒。
+    return query(`SELECT t.request_key, t.user_message_id, t.assistant_message_id,
+        CASE WHEN t.status = 'processing' AND (t.lease_until IS NULL OR t.lease_until <= NOW()) THEN 'interrupted' ELSE t.status END AS status,
+        t.outcome->>'status' AS outcome_status,
+        (NOT t.stop_requested AND COALESCE(t.outcome->>'status', '') <> 'awaiting_consent' AND
+        CASE WHEN t.status = 'processing' THEN t.lease_until IS NULL OR t.lease_until <= NOW()
+             ELSE t.status = 'interrupted' OR COALESCE(t.outcome->>'status', '') IN ('error', 'interrupted')
+        END AND NOT EXISTS (
+            SELECT 1 FROM messages newer
+            LEFT JOIN chat_conversation_turns source ON source.id = newer.conversation_turn_id
+                AND source.session_id = t.session_id AND source.user_id = t.user_id
+            WHERE newer.session_id = t.session_id AND newer.user_id = t.user_id AND newer.deleted_at IS NULL
+                AND newer.id > u.id AND COALESCE(newer.is_summary, 0) = 0
+                AND (newer.role = 'user' OR (t.assistant_message_id IS NULL AND newer.role = 'assistant'
+                    AND (source.user_message_id IS NULL OR source.user_message_id = u.id)))
+        )) AS retry_eligible
+        FROM chat_conversation_turns t
+        JOIN sessions s ON s.id = t.session_id AND s.user_id = t.user_id AND s.deleted_at IS NULL
+        JOIN messages u ON u.id = t.user_message_id AND u.user_id = t.user_id AND u.session_id = t.session_id AND u.deleted_at IS NULL
+        LEFT JOIN messages a ON a.id = t.assistant_message_id AND a.user_id = t.user_id AND a.session_id = t.session_id AND a.deleted_at IS NULL
+        WHERE t.session_id = ? AND t.user_id = ? AND t.resumable AND t.run_id IS NULL
+            AND (t.assistant_message_id IS NULL OR (a.id IS NOT NULL AND (a.conversation_turn_id IS NULL OR a.conversation_turn_id = t.id)))
+            AND (t.updated_at > NOW() - INTERVAL '15 minutes'
+                OR (t.status = 'processing' AND t.lease_until > NOW() - INTERVAL '15 minutes'))
+        ORDER BY t.updated_at DESC LIMIT 30`, [sessionId, userId]);
+}
+
+function requestTurnStop(sessionId, userId, requestKey) {
+    return execute(`UPDATE chat_conversation_turns t SET stop_requested = TRUE
+        FROM sessions s WHERE t.session_id = ? AND t.user_id = ? AND t.request_key = ?
+            AND s.id = t.session_id AND s.user_id = t.user_id AND s.deleted_at IS NULL
+            AND t.status = 'processing' AND t.resumable AND t.lease_until > NOW()`, [sessionId, userId, requestKey]);
+}
+
+function readTurnStopRequest(turn) {
+    return queryOne(`SELECT t.stop_requested FROM chat_conversation_turns t
+        JOIN sessions s ON s.id = t.session_id AND s.deleted_at IS NULL
+        JOIN users u ON u.id = t.user_id AND u.deleted_at IS NULL AND COALESCE(u.status, 'active') = 'active'
+        WHERE t.id = ? AND t.lease_token = ?`, [turn.id, turn.lease_token]);
+}
+
+function saveClaimedReply(turn, message, { interrupted = false, signal } = {}) {
+    return transaction(async trx => {
+        const session = await trx.queryOne('SELECT id FROM sessions WHERE id = ? AND user_id = ? AND deleted_at IS NULL FOR UPDATE',
+            [turn.session_id, turn.user_id]);
+        const lease = session && await trx.queryOne(`SELECT t.id, t.stop_requested FROM chat_conversation_turns t
+            JOIN messages m ON m.id = t.user_message_id AND m.session_id = t.session_id AND m.user_id = t.user_id AND m.deleted_at IS NULL
+            WHERE t.id = ? AND t.lease_token = ? AND t.status = 'processing' AND t.lease_until > NOW() FOR UPDATE OF t`, [turn.id, turn.lease_token]);
+        if (!lease) throw Object.assign(new Error('原提问已变化，请刷新会话。'), { code: 'CHAT_REQUEST_CHANGED' });
+        if (!interrupted) {
+            signal?.throwIfAborted();
+            if (lease.stop_requested) throw Object.assign(new Error('生成已中止'), { code: 'CHAT_CANCELLED' });
+        }
+        const result = await require('./sessions').insertMessage({ ...message, role: 'assistant' }, trx);
+        if (!result.lastInsertRowid) throw new Error('无法保存回复');
+        await trx.execute(`UPDATE chat_conversation_turns SET status = 'completed', assistant_message_id = ?, updated_at = NOW(),
+            outcome = ?::jsonb WHERE id = ?`,
+        [result.lastInsertRowid, JSON.stringify(interrupted ? { status: 'interrupted', partial: true } : {}), turn.id]);
+        return result;
+    });
 }
 
 async function listSessionTasks(sessionId, userId, { activeOnly = false } = {}) {
@@ -188,4 +271,6 @@ async function getExecutionMetrics(userId, { admin = false, days = 30 } = {}) {
         GROUP BY 1,2,3 ORDER BY 1,2,3`, [admin, userId, Math.max(1, Math.min(Number(days) || 30, 90))]);
 }
 
-module.exports = { latestKnowledgeScope, claimTurn, updateTurn, updateTurnDecision, releaseTurn, renewTurn, replayTurn, listSessionTasks, findTaskContinuation, requeueWaitingTask, recordRunOutcome, readyRunArtifacts, currentExecutionScope, readTaskSource, getExecutionMetrics };
+module.exports = { latestKnowledgeScope, claimTurn, updateTurn, updateTurnDecision, releaseTurn, renewTurn, replayTurn, getTurnStatus,
+    listResumableTurns, requestTurnStop, readTurnStopRequest, saveClaimedReply, listSessionTasks, findTaskContinuation, requeueWaitingTask, recordRunOutcome,
+    readyRunArtifacts, currentExecutionScope, readTaskSource, getExecutionMetrics };

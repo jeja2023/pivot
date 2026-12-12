@@ -1,4 +1,4 @@
-const { queryOne } = require('../db/client');
+const { getOwnedAttachmentByFilePath, attachmentFileTarget } = require('../repositories/attachments');
 const { imageFileToDataUrl, getMaxImagesPerMessage } = require('../image-safety');
 const { resolveUploadUrlPath, toProjectRelativePath } = require('../security');
 
@@ -6,14 +6,10 @@ async function getImageDataUrl(uploadUrl, userId, sessionId) {
     const target = resolveUploadUrlPath(uploadUrl);
     const filePath = target ? toProjectRelativePath(target) : '';
     if (!filePath) return null;
-    const attachment = await queryOne(`
-        SELECT id FROM attachments
-        WHERE user_id = ? AND session_id = ? AND file_path = ?
-          AND deleted_at IS NULL
-          AND (expires_at IS NULL OR expires_at > NOW())
-    `, [userId, sessionId, filePath]);
-    if (!attachment) return null;
-    return imageFileToDataUrl(target);
+    const attachment = await getOwnedAttachmentByFilePath(filePath, userId, sessionId);
+    const physical = attachmentFileTarget(attachment);
+    if (!physical || (attachment.expires_at && Date.parse(attachment.expires_at) <= Date.now())) return null;
+    return imageFileToDataUrl(physical);
 }
 
 async function buildVisionHistory(history, origin, userId, sessionId, { requireComplete = false } = {}) {
@@ -109,7 +105,7 @@ async function handleUnsupportedChatVision({ state, modelCfg, application, user,
     const { modelSupportsVision, contentContainsVisionInput } = require('./models');
     if (['ocr', 'pdf-tools'].includes(application) || !contentContainsVisionInput(state.modelContent) || modelSupportsVision(modelCfg)) return false;
     const assistantContent = buildVisionUnsupportedMessage(modelCfg);
-    if (state.replyTarget) {
+    if (state.replyTarget || state.editMessageId) {
         const code = 'CHAT_VISION_UNSUPPORTED';
         await require('./chat-turn-ledger').releaseChatTurn(turn, log, { status: 'error', code });
         writeSse(JSON.stringify({ error: assistantContent, code }));

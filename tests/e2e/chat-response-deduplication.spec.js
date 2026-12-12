@@ -2,6 +2,7 @@
 const { test, expect } = require('@playwright/test');
 
 test('Responses 结束快照不重复正文，流式完成和刷新历史均只显示一次', async ({ page }) => {
+    test.setTimeout(60_000);
     const login = await page.request.post('/api/auth/login', { data: { username: 'admin', password: process.env.DEFAULT_ADMIN_PASSWORD || 'E2eAdmin123' } });
     expect(login.ok()).toBeTruthy();
     const csrf = (await page.context().cookies()).find(cookie => cookie.name === 'pivot_csrf_token')?.value;
@@ -98,14 +99,26 @@ test('Responses 结束快照不重复正文，流式完成和刷新历史均只�
         const answers = history.messages.filter(message => message.role === 'assistant');
         expect(answers).toHaveLength(1);
         expect(answers[0].content).toBe(expected);
+        // 历史消息可能先于模型列表呈现。延迟模型列表，确保重答等待选择器就绪。
+        let releaseModels;
+        const gate = new Promise(resolve => { releaseModels = resolve; });
+        await page.route(url => url.pathname === '/api/models', async route => {
+            await gate;
+            await route.continue();
+        }, { times: 1 });
         await page.reload({ waitUntil: 'domcontentloaded' });
-        await page.waitForFunction(() => Boolean(window.Pivot?.legacy?.selectSession));
+        await page.waitForFunction(() => Boolean(window.Pivot?.legacy?.currentUser && window.Pivot.legacy.selectSession));
         await page.evaluate(id => window.Pivot.legacy.selectSession(id), session.id);
         await expect(page.locator('#message-container .message.assistant .text-body')).toHaveText(expected);
 
         await page.locator('#user-input').fill('保留未发送的后续草稿');
         const originalReply = page.locator(`.message.assistant[data-message-id="${answers[0].id}"]`);
-        await originalReply.locator('[data-message-action="regenerate"]').click();
+        const resubmit = page.waitForRequest(req => new URL(req.url()).pathname === '/api/chat');
+        try {
+            await expect(page.locator('#model-selector')).toHaveValue('');
+            await originalReply.locator('[data-message-action="regenerate"]').click();
+        } finally { releaseModels(); }
+        expect(Number((await resubmit).postDataJSON().modelId)).toBe(Number(model.id));
         await expect(originalReply.getByRole('button', { name: '回答版本' })).toBeVisible();
         await expect(page.locator('#user-input')).toHaveValue('保留未发送的后续草稿');
         await expect(page.locator('.message.assistant')).toHaveCount(1);

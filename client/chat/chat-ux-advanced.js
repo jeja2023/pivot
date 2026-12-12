@@ -4,6 +4,8 @@
 
     let searchMatches = [];
     let searchCursor = -1;
+    let searchRequest = null;
+    let searchTimer = null;
     let outlineFilter = 'all';
     let activeActionPopover = null;
     const memoryStarredSets = new Map();
@@ -22,10 +24,6 @@
 
     function resolveApiBase() {
         return window.Pivot?.legacy?.API_BASE || (typeof globalThis.API_BASE === 'string' ? globalThis.API_BASE : '/api');
-    }
-
-    function resolveAuthHeaders() {
-        return window.Pivot?.legacy?.authHeaders?.() || (typeof globalThis.authHeaders === 'function' ? globalThis.authHeaders() : {});
     }
 
     function starredStorageKey() {
@@ -116,7 +114,10 @@ function readStarredSet() {
     function updateSearchStatus() {
         const countEl = document.getElementById('chat-in-session-search-count');
         if (!countEl) return;
-        countEl.textContent = searchMatches.length ? `${searchCursor + 1} / ${searchMatches.length}` : '0 / 0';
+        const total = searchMatches.length;
+        countEl.textContent = searchRequest?.loading ? '查找中…'
+            : searchRequest?.failed ? '查找失败，按回车重试'
+                : total ? `${searchCursor + 1} / ${total}${searchRequest?.next ? '+' : ''}` : '0 / 0';
     }
 
     function sanitizeChatSummary(raw, options) {
@@ -143,26 +144,70 @@ function readStarredSet() {
     }
 
     function runInSessionSearch(keyword) {
-        const query = String(keyword || '').trim().toLowerCase();
+        clearTimeout(searchTimer);
+        searchRequest?.controller.abort();
+        searchRequest = null;
+        const query = String(keyword || '').trim().slice(0, 200);
+        const sessionId = currentSessionKey();
         searchMatches = [];
         searchCursor = -1;
-        if (!query) {
-            updateSearchStatus();
-            return;
-        }
-        searchMatches = getSessionMessageEntries().filter(item => sanitizeChatSummary(item.content).toLowerCase().includes(query));
-        if (searchMatches.length) {
-            searchCursor = 0;
-            scrollToMessageEntry(searchMatches[0]);
+        if (query && sessionId) {
+            const request = { query, sessionId, controller: new AbortController(), next: '0', loading: true };
+            searchRequest = request;
+            searchTimer = setTimeout(() => void fetchSearchPage(request), 180);
         }
         updateSearchStatus();
     }
 
-    function stepInSessionSearch(delta) {
+    async function fetchSearchPage(request) {
+        const current = () => request === searchRequest && request.sessionId === currentSessionKey();
+        request.loading = true;
+        updateSearchStatus();
+        try {
+            const initialCount = searchMatches.length;
+            do {
+                const params = new URLSearchParams({ keyword: request.query, afterId: request.next });
+                const response = await resolveApiFetch()(`${resolveApiBase()}/sessions/${encodeURIComponent(request.sessionId)}/message-search?${params}`,
+                    { signal: request.controller.signal });
+                if (!response.ok) throw new Error('查找会话失败');
+                const page = await response.json();
+                if (!current()) return;
+                request.next = page.nextAfterId ? String(page.nextAfterId) : '';
+                searchMatches.push(...(page.matches || []));
+            } while (request.next && searchMatches.length === initialCount);
+            if (searchCursor < 0 && searchMatches.length) {
+                searchCursor = 0;
+                await locateSearchMatch();
+            }
+        } catch (error) {
+            if (current() && error.name !== 'AbortError') request.failed = true;
+        } finally {
+            request.loading = false;
+            if (current()) updateSearchStatus();
+        }
+    }
+
+    async function locateSearchMatch() {
+        const entry = searchMatches[searchCursor];
+        if (!entry) return;
+        const state = searchRequest;
+        if (!getSessionMessageEntries().some(row => row.id === String(entry.id))) {
+            await window.Pivot.legacy.selectSession?.(state.sessionId, undefined, { targetMessageId: entry.id });
+        }
+        if (state === searchRequest && entry === searchMatches[searchCursor]) scrollToMessageEntry(entry);
+    }
+
+    async function stepInSessionSearch(delta) {
+        const state = searchRequest;
+        if (!state || state.loading) return;
+        if (state.failed) { state.failed = false; await fetchSearchPage(state); return; }
+        if (!searchMatches.length) return;
+        if (delta > 0 && searchCursor === searchMatches.length - 1 && state.next) await fetchSearchPage(state);
+        if (state !== searchRequest || state.failed) return;
         if (!searchMatches.length) return;
         searchCursor = (searchCursor + delta + searchMatches.length) % searchMatches.length;
-        scrollToMessageEntry(searchMatches[searchCursor]);
         updateSearchStatus();
+        await locateSearchMatch();
     }
 
     function setInSessionSearchOpen(open) {
@@ -178,9 +223,7 @@ function readStarredSet() {
             input.select();
             if (input.value.trim()) runInSessionSearch(input.value);
         } else {
-            searchMatches = [];
-            searchCursor = -1;
-            updateSearchStatus();
+            runInSessionSearch('');
         }
     }
 
@@ -422,35 +465,6 @@ function readStarredSet() {
         window.Pivot?.legacy?.showToast?.('已导出为 Markdown 文件');
     }
 
-    async function saveMessagesToKnowledge(sessionId, title, messageIds = []) {
-        const sid = String(sessionId || currentSessionKey() || '').trim();
-        if (!sid) {
-            window.Pivot?.legacy?.showToast?.('当前没有可沉淀的会话', 'warning');
-            return;
-        }
-        const customTitle = await window.Pivot?.legacy?.showInputPrompt?.({
-            title: '沉淀至知识库草稿',
-            message: '将所选对话内容保存为知识库草稿文档，后续可在知识库工作台编辑与发布。',
-            placeholder: '输入知识文档标题',
-            value: String(title || document.getElementById('current-title')?.textContent || '对话知识草稿').trim(),
-            required: true,
-            okText: '保存到知识库'
-        });
-        if (!customTitle) return;
-        try {
-            const res = await resolveApiFetch()(`${resolveApiBase()}/knowledge/drafts/from-chat`, {
-                method: 'POST',
-                headers: { ...resolveAuthHeaders(), 'Content-Type': 'application/json' },
-                body: JSON.stringify({ sessionId: sid, title: customTitle, messageIds })
-            });
-            const data = await res.json().catch(() => ({}));
-            if (!res.ok) throw new Error(data.error || '保存到知识库失败');
-            window.Pivot?.legacy?.showToast?.('已沉淀为知识库草稿，可在知识库工作台查看');
-        } catch (error) {
-            window.Pivot?.legacy?.showToast?.(error?.message || '保存到知识库失败', 'error');
-        }
-    }
-
     function openModelRegeneratePopover(trigger, messageId) {
         const models = (window.Pivot?.legacy?._cachedModels || []).filter(model =>
             window.Pivot?.moduleApi?.('chat.ui')?.isSelectableModelForCurrentUser?.(model) !== false
@@ -496,7 +510,7 @@ function readStarredSet() {
             moreBtn.type = 'button';
             moreBtn.className = 'action-btn btn-secondary';
             moreBtn.dataset.uxAdvAction = 'more';
-            moreBtn.title = '更多回复操作（换模型重答 / 富文本复制 / 收藏 / 存知识库）';
+            moreBtn.title = '更多回复操作（换模型重答 / 复制 / 收藏 / 分享 / 存知识库）';
             moreBtn.setAttribute('aria-label', '更多回复操作');
             moreBtn.setAttribute('aria-haspopup', 'menu');
             moreBtn.setAttribute('aria-expanded', 'false');
@@ -541,6 +555,7 @@ function readStarredSet() {
         document.addEventListener('pivot:chat-session-changing', () => {
             closeActionPopover();
             setOutlineOpen(false, { restoreFocus: false });
+            setInSessionSearchOpen(false);
         });
         document.querySelectorAll('[data-outline-filter]').forEach(btn => {
             btn.addEventListener('click', () => {
@@ -590,15 +605,19 @@ function readStarredSet() {
                 const menuItems = [];
                 if (hasId && !contentEl.dataset.chatAgentRunId) {
                     menuItems.push({ label: '换模型重新回答', hint: '›', onClick: () => openModelRegeneratePopover(advBtn, msgId) });
+                    menuItems.push({ label: '双模型候选', onClick: () => window.Pivot.moduleApi('chat.replyVersions')?.openCandidates?.(advBtn) });
                 }
                 menuItems.push(
                     { label: '复制为富文本（Word/邮件）', onClick: () => void copyMessageAsRichText(contentEl) },
                     { label: '导出单条为 Markdown', onClick: () => exportSingleMessageMarkdown(contentEl) }
                 );
                 if (hasId) {
+                    const sessionId = currentSessionKey();
+                    const title = document.getElementById('current-title')?.textContent?.trim();
                     menuItems.push(
                         { label: starredNow ? '取消收藏回复' : '收藏这条回复', onClick: () => toggleMessageStar(msgId, msgEl) },
-                        { label: '沉淀至知识库草稿', onClick: () => void saveMessagesToKnowledge(currentSessionKey(), '', [msgId]) }
+                        { label: '分享这条回复', onClick: () => window.Pivot.moduleApi('chat.history').openShares(advBtn, sessionId, title, msgId) },
+                        { label: '沉淀至知识库草稿', onClick: () => window.Pivot.moduleApi('chat.history').openKnowledge(advBtn, sessionId, title, msgId) }
                     );
                 }
                 openPositionedPopover(advBtn, '回复扩展操作', menuItems);
@@ -616,7 +635,8 @@ function readStarredSet() {
 
         document.addEventListener('pivot:chat-session-updated', () => {
             closeActionPopover();
-            setInSessionSearchOpen(false);
+            // 历史定位会重新加载同一会话，保留搜索词和当前匹配序号。
+            if (searchRequest && searchRequest.sessionId !== currentSessionKey()) setInSessionSearchOpen(false);
             enhanceAssistantActionBars();
             renderOutlineList();
         });
@@ -634,7 +654,6 @@ function readStarredSet() {
         closeActionPopover,
         openInSessionSearch: () => setInSessionSearchOpen(true),
         renderOutlineList,
-        saveSessionToKnowledge: (sessionId, title) => saveMessagesToKnowledge(sessionId, title, []),
         setOutlineOpen,
     });
 })();

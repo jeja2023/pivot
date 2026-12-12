@@ -6,6 +6,7 @@
     const session = () => String(window.Pivot.legacy.currentSessionId || '');
     const owned = entry => Boolean(entry && !entry.discarded && entry.userId === owner());
     const active = id => [...entries].reverse().find(entry => owned(entry) && !entry.finished && entry.sessionId === String(id));
+    const forRequest = (id, requestId) => [...entries].find(entry => owned(entry) && entry.sessionId === String(id) && entry.requestId === requestId);
 
     function syncControls() {
         for (const entry of entries) if (!owned(entry)) discard(entry);
@@ -31,10 +32,22 @@
         entries.delete(entry);
     }
 
+    function forget(entry, removeUser = false, retainAssistant = false) {
+        entries.delete(entry);
+        if (!retainAssistant) entry.assistant?.closest('.message')?.remove();
+        if (removeUser) entry.user?.closest('.message')?.remove();
+    }
+
     function createAbortController() {
         if (typeof window !== 'undefined' && typeof window.AbortController === 'function') return new window.AbortController();
         if (typeof AbortController === 'function') return new AbortController();
         return null;
+    }
+    function stopEntry(entry) {
+        if (entry.remoteStop && entry.requestId) {
+            void window.Pivot.moduleApi('chat.continuity')?.stopTurn?.(entry.sessionId, entry.requestId);
+        }
+        entry.controller?.abort();
     }
 
     async function run(operation) {
@@ -43,22 +56,24 @@
         const entry = { userId: owner(), sessionId: session(), phase: 'preparing', finished: false, superseded: false, stopped: false, controller: createAbortController() };
         if (prior) {
             prior.superseded = true;
-            if (prior.controller) { prior.controller.pivotSupersededBySend = true; prior.controller.abort(); }
+            if (prior.controller) prior.controller.pivotSupersededBySend = true;
+            stopEntry(prior);
         }
         entries.add(entry);
         syncControls();
         entry.task = (async () => {
             if (prior?.task) { try { await prior.task; } catch (_) {} }
             if (!owned(entry) || entry.superseded || entry.stopped) return;
-            await operation(entry);
+            return await operation(entry);
         })();
         try { return await entry.task; }
         finally {
             entry.finished = true;
             if (!entry.assistant || entry.controller?.pivotAgentRunId || entry.ephemeralVoice || !owned(entry)) entries.delete(entry);
-            const completed = [...entries].filter(item => item.finished);
+            const completed = [...entries].filter(item => item.finished && !item.consentMessageId);
             for (const old of completed.slice(0, Math.max(0, completed.length - 20))) entries.delete(old);
-            syncControls();
+            if (!entry.discarded) syncControls();
+            if (entry.needsReconciliation && owned(entry)) window.Pivot.moduleApi('chat.continuity')?.recheckTurn?.(entry.sessionId);
         }
     }
 
@@ -78,14 +93,14 @@
         let prepared = false;
         for (const entry of entries) {
             if (!owned(entry) || entry.sessionId !== String(sessionId) || !entry.assistant || entry.ephemeralVoice || entry.controller?.pivotAgentRunId) continue;
-            const assistantId = entry.assistant.dataset.messageId;
+            const assistantId = String(entry.confirmedAssistantId || entry.assistant.dataset.messageId || '');
             const sourceId = String(entry.user?.dataset.messageId || entry.userMessageId || '');
             const sourceIndex = sourceId ? records.findIndex(record => record.role === 'user' && String(record.id) === sourceId) : -1;
             const following = sourceIndex < 0 || entry.regenerate ? [] : records.slice(sourceIndex + 1);
             const nextUser = following.findIndex(record => record.role === 'user');
             // 保存通知与历史请求可乱序；原用户消息之后已有助手记录时，优先保留服务端正文。
             const persisted = following.slice(0, nextUser < 0 ? following.length : nextUser).some(record => record.role === 'assistant');
-            if (persisted) { if (entry.finished) entries.delete(entry); continue; }
+            if (persisted && !entry.consentMessageId) { if (entry.finished) entries.delete(entry); continue; }
             if (entry.finished && assistantId && (ids.has(assistantId) || latestId >= Number(assistantId))) { entries.delete(entry); continue; }
             if (!prepared) { window.Pivot.moduleApi('chat.messageVirtualizer').prepareForLiveAppend?.(); prepared = true; }
             for (const content of [entry.user, entry.assistant].filter(Boolean)) {
@@ -113,14 +128,46 @@
 
     function discardSession(id) {
         for (const entry of entries) if (entry.sessionId === String(id)) discard(entry);
+        window.Pivot.moduleApi('chat.uxComposer')?.discardQueue?.(id);
+        void window.Pivot.moduleApi('chat.sendRecovery')?.remove?.({ ownerId: owner(), sessionId: String(id) });
         syncControls();
     }
+
+    function reconcile(id, turn) {
+        const entry = forRequest(id, turn.request_key);
+        if (!entry?.finished || !entry.needsReconciliation) return false;
+        if (turn.user_message_id) {
+            entry.userMessageId = turn.user_message_id;
+            window.Pivot.moduleApi('chat.sendState')?.acknowledge?.(entry);
+        }
+        if (!turn.assistant_message_id) return false;
+        entry.confirmedAssistantId = turn.assistant_message_id;
+        entry.needsReconciliation = false;
+        return true;
+    }
+
+    function finishConsent(id, messageId) {
+        for (const entry of entries) {
+            if (owned(entry) && entry.sessionId === id && entry.consentMessageId === messageId) forget(entry);
+        }
+    }
     function clear() { for (const entry of entries) discard(entry); syncControls(); }
-    window.addEventListener('pagehide', clear);
-    window.Pivot.exposeModule('chat.generations', { run, bind, restore, owned, syncControls, discardSession, clear,
+    // 页面即将销毁时不要发出空闲通知，避免把待发队列误当成可提交的请求。
+    window.addEventListener('pagehide', () => { for (const entry of entries) discard(entry); });
+    window.addEventListener('pageshow', event => { if (event.persisted) syncControls(); });
+    window.Pivot.exposeModule('chat.generations', { run, bind, restore, owned, syncControls, discardSession, clear, forget,
         busy: () => Boolean(active(session())), phase: () => active(session())?.phase || '',
         controller: () => active(session())?.controller || null,
-        stop() { const entry = active(session()); if (entry) { entry.stopped = true; entry.controller?.abort(); } },
+        hasLocalRequest(requestId, id = session()) {
+            const entry = forRequest(id, requestId);
+            return Boolean(entry && !entry.finished);
+        },
+        pendingSend: snapshot => [...entries].find(entry => owned(entry) && entry.pendingDraft &&
+            window.Pivot.moduleApi('chat.sendState').sameDraft(snapshot, entry.pendingDraft)),
+        pendingDraft: () => active(session())?.pendingDraft,
+        waitingForConsent: () => [...entries].some(entry => owned(entry) && entry.sessionId === session() && entry.consentMessageId),
+        reconcile, finishConsent,
+        stop() { const entry = active(session()); if (entry) { entry.stopped = true; stopEntry(entry); } },
         stopVoiceRequest(id) { if (id) for (const entry of entries) if (owned(entry) && entry.controller?.pivotVoiceRequestId === id) entry.controller.abort(); }
     });
 })();

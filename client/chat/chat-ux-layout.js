@@ -304,19 +304,14 @@
         enhanceTables(root);
     }
 
-    async function handleHeaderAction(action) {
+    async function editSessionPrompt() {
         const sessionId = String(window.Pivot?.legacy?.currentSessionId || '').trim();
         const title = String(document.getElementById('current-title')?.textContent || '').trim();
         if (!sessionId) {
             window.Pivot?.legacy?.showToast?.('请先选择或发起一个对话', 'warning');
             return;
         }
-        const actionsApi = window.Pivot?.moduleApi?.('chat.sessionActions');
-        if (action === 'system-prompt') {
-            await actionsApi?.setSessionSystemPrompt?.(sessionId, title);
-        } else if (action === 'save-knowledge') {
-            await window.Pivot?.moduleApi?.('chat.uxAdvanced')?.saveSessionToKnowledge?.(sessionId, title);
-        }
+        await window.Pivot?.moduleApi?.('chat.sessionActions')?.setSessionSystemPrompt?.(sessionId, title);
     }
 
     function bindEvents() {
@@ -366,17 +361,9 @@
             window.Pivot?.moduleApi?.('chat.sessionActions')?.renameSession?.(sessionId, title);
         });
 
-        document.getElementById('chat-header-prompt-badge')?.addEventListener('click', () => {
-            void handleHeaderAction('system-prompt');
-        });
+        document.getElementById('chat-header-prompt-badge')?.addEventListener('click', editSessionPrompt);
 
         document.addEventListener('click', event => {
-            const headerAction = event.target.closest?.('[data-chat-header-action]');
-            if (headerAction) {
-                event.preventDefault();
-                void handleHeaderAction(headerAction.dataset.chatHeaderAction);
-                return;
-            }
             const codeBtn = event.target.closest?.('[data-code-ux]');
             if (codeBtn) {
                 const block = codeBtn.closest('.code-block');

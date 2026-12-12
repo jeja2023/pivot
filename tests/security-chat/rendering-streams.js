@@ -686,22 +686,117 @@ test('聊天图表 SSE 捕获会存储图表事件且不向前转发', () => {
     assert.deepEqual(forwarded, [notice]);
 });
 
-test('chat send waits for explicit MCP authorization and can continue the original message', () => {
-    const engine = fs.readFileSync(path.resolve(__dirname, '..', '..', 'client', 'chat', 'engine.js'), 'utf8');
-    const streaming = fs.readFileSync(path.resolve(__dirname, '..', '..', 'client', 'chat', 'engine-streaming.js'), 'utf8');
+function createChatMcpSendHarness() {
+    const sandbox = createChatRenderSandbox();
+    const { Pivot, document } = sandbox;
+    const input = { value: '请使用工具库查询订单状态', addEventListener() {}, dispatchEvent() {} };
+    const localValues = new Map([['pivot_chat_mcp_enabled', 'true']]);
+    const sessionValues = new Map();
+    const requests = [];
+    const bridgeSignals = [];
+    const elements = { 'user-input': input, 'model-selector': { value: 'test-model' } };
+    document.getElementById = id => elements[id] || null;
+    document.body.contains = () => true;
+    Object.assign(sandbox, {
+        AbortController,
+        Event: class {},
+        API_BASE: '/api',
+        currentSessionId: 'test-chat',
+        localStorage: { getItem: key => localValues.get(key), setItem: (key, value) => localValues.set(key, value) },
+        sessionStorage: { getItem: key => sessionValues.get(key), setItem: (key, value) => sessionValues.set(key, value) },
+        appendMessage: () => ({ querySelector: () => null }),
+        clearPendingAttachments() {},
+        showToast(message, type) { assert.notEqual(type, 'error', message); },
+        async syncChatLocalMcpBridgeBeforeSend(signal) { bridgeSignals.push(signal); },
+        async apiFetch(url, { method, body }) {
+            assert.equal(url, '/api/chat');
+            assert.equal(method, 'POST');
+            requests.push(JSON.parse(body));
+            return { ok: true, headers: { get: () => 'application/json' }, json: async () => ({ content: '已回复' }) };
+        }
+    });
+    const { legacy } = Pivot;
+    Object.assign(legacy, { currentSessionId: sandbox.currentSessionId, pendingAttachments: [] });
+    for (const filename of ['chat-generations.js', 'engine-mcp-tools.js', 'chat-auto-route.js', 'engine-send-state.js', 'engine.js', 'engine-streaming.js']) {
+        const file = path.resolve(__dirname, '..', '..', 'client', 'chat', filename);
+        vm.runInContext(fs.readFileSync(file, 'utf8'), sandbox, { filename });
+    }
+    Pivot.exposeModule('chat.inputMenu', { enableMcpFromRouteTrace: Pivot.moduleApi('chat.autoRoute').enableMcpFromRouteTrace });
 
-    assert.doesNotMatch(engine, /shouldAutoEnableMcpForPrompt\s*\(/);
-    assert.doesNotMatch(engine, /activateChatMcpToggle\s*\(/);
-    assert.match(engine, /if \(mcpEnabled\) \{\s*mcpConfirmed = mcpConfirmed \|\| await window\.Pivot\.legacy\.ensureChatMcpConsent\(\);/s);
-    assert.match(engine, /continueMcpRouteMessage/);
-    assert.match(engine, /regenerateMessageId/);
-    assert.match(engine, /resumeRouteOverrides/);
-    assert.match(streaming, /type === 'mcp_consent_required'/);
-    assert.match(streaming, /允许并继续/);
-    assert.match(streaming, /直接回答/);
-    assert.match(streaming, /excludeTools: true/);
-    assert.match(streaming, /chatTraceRouteOverrides/);
-    assert.match(streaming, /continueMcpRouteMessage\?\.\(messageId,/);
+    function clickRouteAction(kind, messageId, routeOverrides) {
+        const action = {
+            dataset: { chatTraceAction: kind, chatTraceUserMessageId: String(messageId), chatTraceRouteOverrides: JSON.stringify(routeOverrides) },
+            closest: () => null
+        };
+        const target = { closest: selector => selector === '[data-chat-trace-action]' ? action : null };
+        return sandbox.handleAssistantTraceAction({ target, preventDefault() {} });
+    }
+    return { legacy, input, requests, bridgeSignals, clickRouteAction };
+}
+
+test('chat send waits for explicit MCP authorization and can continue the original message', async t => {
+    await t.test('浏览器保存的工具开关不能代替授权，确认后续接原消息', async () => {
+        const { legacy, requests, bridgeSignals, clickRouteAction } = createChatMcpSendHarness();
+        legacy.showConfirm = () => assert.fail('普通发送不应自动弹出工具授权确认');
+        await legacy.sendMessage();
+        assert.equal(requests.length, 1);
+        assert.equal(requests[0].mcpEnabled, false);
+        assert.equal(requests[0].mcpConfirmed, false);
+
+        let respondToPrompt;
+        legacy.showConfirm = () => new Promise(resolve => { respondToPrompt = resolve; });
+        const routeOverrides = { tools: ['mcp.7.orders.read_status'] };
+        const continuing = clickRouteAction('mcp-consent', 77, routeOverrides);
+        assert.equal(typeof respondToPrompt, 'function');
+        assert.equal(requests.length, 1);
+        assert.equal(bridgeSignals.length, 0);
+        respondToPrompt(true);
+        await continuing;
+
+        assert.equal(requests.length, 2);
+        assert.equal(requests[1].sessionId, requests[0].sessionId);
+        assert.equal(requests[1].regenerate, true);
+        assert.equal(requests[1].regenerateMessageId, 77);
+        assert.equal(requests[1].continuationKind, 'mcp_authorized');
+        assert.deepEqual(requests[1].routeOverrides, routeOverrides);
+        assert.equal(requests[1].mcpEnabled, true);
+        assert.equal(requests[1].mcpConfirmed, true);
+        assert.equal(bridgeSignals.length, 1);
+    });
+
+    await t.test('发送前等待授权复核，拒绝后保留草稿', async () => {
+        const { legacy, input, requests, bridgeSignals } = createChatMcpSendHarness();
+        legacy.showConfirm = async () => true;
+        assert.equal(await legacy.ensureChatMcpConsent(), true);
+        let resolveConsent;
+        legacy.ensureChatMcpConsent = () => new Promise(resolve => { resolveConsent = resolve; });
+
+        const draft = input.value;
+        const sending = legacy.sendMessage();
+        assert.equal(typeof resolveConsent, 'function');
+        assert.equal(requests.length, 0);
+        assert.equal(bridgeSignals.length, 0);
+        resolveConsent(false);
+        await sending;
+        assert.equal(requests.length, 0);
+        assert.equal(bridgeSignals.length, 0);
+        assert.equal(input.value, draft);
+    });
+
+    await t.test('直接回答续接原消息并排除工具', async () => {
+        const { legacy, requests, bridgeSignals, clickRouteAction } = createChatMcpSendHarness();
+        legacy.showConfirm = () => assert.fail('直接回答无需弹出授权确认');
+        await clickRouteAction('mcp-skip', 77, { excludeRag: true });
+
+        assert.equal(requests.length, 1);
+        assert.equal(requests[0].regenerate, true);
+        assert.equal(requests[0].regenerateMessageId, 77);
+        assert.equal(requests[0].continuationKind, 'mcp_skipped');
+        assert.deepEqual(requests[0].routeOverrides, { excludeRag: true, excludeTools: true });
+        assert.equal(requests[0].mcpEnabled, false);
+        assert.equal(requests[0].mcpConfirmed, false);
+        assert.equal(bridgeSignals.length, 0);
+    });
 });
 
 test('viewing a session record scrolls to bottom', () => {

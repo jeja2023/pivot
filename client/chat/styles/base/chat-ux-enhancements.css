@@ -133,24 +133,6 @@
     box-shadow: var(--shadow-sm);
 }
 
-.chat-header-actions .chat-header-knowledge-btn {
-    height: 32px;
-    min-height: 32px;
-    padding: 0 11px;
-    border-radius: 9px;
-    border: 1px solid color-mix(in srgb, var(--primary) 32%, var(--border));
-    background: color-mix(in srgb, var(--primary) 8%, var(--surface));
-    color: var(--primary);
-    font-weight: 600;
-}
-
-.chat-header-actions .chat-header-knowledge-btn:hover {
-    background: color-mix(in srgb, var(--primary) 15%, var(--surface));
-    border-color: var(--primary);
-    color: var(--primary);
-    box-shadow: var(--shadow-sm);
-}
-
 .chat-header-action-btn svg {
     width: 14px;
     height: 14px;
@@ -1693,6 +1675,266 @@
     display: none;
 }
 
+.chat-history-dialog.workspace-modal {
+    width: min(calc(100vw - 28px), 38rem);
+    height: fit-content;
+    max-height: min(90dvh, calc(100dvh - 24px));
+    overflow: hidden;
+    color: var(--text-main);
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+    box-shadow: var(--shadow-lg);
+    margin: auto;
+    padding: 0;
+}
+
+.chat-history-dialog .workspace-modal-body {
+    flex: 0 1 auto;
+    background: var(--surface);
+    padding: 16px 20px 18px;
+    overscroll-behavior: contain;
+}
+
+.chat-history-dialog.workspace-modal [hidden],
+.chat-history-dialog > [role="status"]:empty {
+    display: none;
+}
+
+.chat-history-dialog .tab-switcher-mini {
+    margin-bottom: 18px;
+    padding: 3px;
+    background: var(--bg-side);
+    border-color: var(--border);
+}
+
+.chat-history-dialog .tab-btn-mini {
+    height: 32px;
+    font-size: 0.84rem;
+    color: var(--text-muted);
+}
+
+.chat-history-dialog .tab-btn-mini.active {
+    color: var(--primary);
+    background: var(--surface);
+    box-shadow: var(--shadow-sm);
+}
+
+.chat-history-dialog > [role="status"] {
+    padding: 0 20px 14px;
+    font-size: 0.85rem;
+    overflow-wrap: anywhere;
+    margin: 0;
+}
+
+.chat-history-dialog .chat-history-panel,
+.chat-content-picker {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 14px;
+    min-width: 0;
+}
+
+.chat-history-dialog .chat-history-title {
+    margin: 0 0 12px;
+    color: var(--text-muted);
+    font-size: 0.875rem;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    overflow: hidden;
+}
+
+.chat-scope-options {
+    border: 0;
+    padding: 0;
+    margin: 0;
+    display: flex;
+    gap: 24px;
+    flex-wrap: wrap;
+    min-width: 0;
+}
+
+.chat-scope-options legend {
+    color: var(--text-muted);
+    font-size: 0.78rem;
+    font-weight: 600;
+    margin-bottom: 8px;
+}
+
+.chat-content-picker label:not(.modal-form-field) {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    cursor: pointer;
+    font-size: 0.875rem;
+    line-height: 1.55;
+}
+
+.chat-content-picker input:is([type="radio"], [type="checkbox"]) {
+    margin: 0;
+    flex-shrink: 0;
+    accent-color: var(--primary);
+}
+
+.chat-scope-preview,
+.chat-round-list {
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+    max-height: min(32dvh, 18rem);
+    overflow: auto;
+    overflow-wrap: anywhere;
+}
+
+.chat-scope-preview {
+    font-size: 0.875rem;
+    line-height: 1.6;
+    background: var(--bg-side);
+    white-space: pre-wrap;
+    padding: 12px;
+}
+
+.chat-round-list label {
+    padding: 12px;
+}
+
+.chat-round-list label + label,
+.chat-share-list li + li {
+    border-top: 1px solid var(--border);
+}
+
+.chat-round-list label span:first-of-type {
+    white-space: nowrap;
+    color: var(--text-muted);
+    font-size: 0.8rem;
+}
+
+.chat-round-list label:hover {
+    background: var(--bg-side);
+}
+
+.chat-round-list label:has(:checked) {
+    background: color-mix(in srgb, var(--primary) 7%, var(--surface));
+}
+
+.chat-round-list label:has(:disabled) {
+    color: var(--text-muted);
+    cursor: not-allowed;
+}
+
+.chat-round-list [data-picker-more]:not([hidden]) {
+    display: block;
+    margin: 8px auto;
+}
+
+.chat-picker-footer,
+.chat-share-toolbar,
+.chat-share-list li {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+}
+
+.chat-picker-footer {
+    border-top: 1px solid var(--border);
+    padding-top: 14px;
+}
+
+.chat-picker-footer [role="status"],
+.chat-share-state,
+.chat-share-record small,
+.chat-share-empty p {
+    color: var(--text-muted);
+    font-size: 0.81rem;
+    line-height: 1.55;
+}
+
+.chat-picker-footer .btn-primary {
+    flex-shrink: 0;
+    min-height: 36px;
+}
+
+.chat-picker-footer .btn-primary:disabled {
+    opacity: 0.55;
+    cursor: not-allowed;
+}
+
+.chat-share-empty {
+    text-align: center;
+    padding: 28px 0;
+    font-size: 0.93rem;
+}
+
+.chat-share-empty p {
+    margin: 6px 0 0;
+}
+
+.chat-share-list {
+    list-style: none;
+    padding: 0;
+    margin: 0;
+}
+
+.chat-share-list li {
+    padding: 8px 0;
+}
+
+.chat-share-list .chat-share-record {
+    display: grid;
+    gap: 5px;
+    padding: 6px;
+    text-align: left;
+    white-space: normal;
+    border: 0;
+    min-width: 0;
+    height: auto;
+}
+
+.chat-share-record span,
+.chat-share-heading {
+    overflow-wrap: anywhere;
+    font-weight: 600;
+    font-size: 0.9rem;
+}
+
+.chat-share-list li > :last-child {
+    flex-shrink: 0;
+}
+
+@media (max-width: 540px) {
+    .chat-history-dialog .workspace-modal-body { padding: 14px; }
+    .chat-round-list label { padding: 10px 8px; }
+    .chat-picker-footer { flex-wrap: wrap; gap: 8px; }
+    .chat-picker-footer .btn-primary { margin-left: auto; }
+}
+
+.chat-history-dialog .chat-history-list {
+    padding-inline-start: 1.25em;
+    overflow-wrap: anywhere;
+}
+
+.chat-history-dialog .chat-history-list button {
+    white-space: normal;
+    max-width: 100%;
+    height: auto;
+    margin: 2px;
+    overflow-wrap: anywhere;
+}
+
+.chat-history-dialog .chat-history-list [aria-current="page"] {
+    color: var(--primary);
+    border-color: currentColor;
+}
+
+@media (max-width: 480px) {
+    .chat-header-actions {
+        gap: 2px;
+    }
+    .chat-header-actions .chat-header-action-btn {
+        padding-inline: 6px;
+    }
+}
+
 .chat-reply-versions-dialog {
     position: fixed;
     inset: var(--reply-versions-top, 0px) var(--reply-versions-right, 0px) var(--reply-versions-bottom, 0px) var(--reply-versions-left, 0px);
@@ -2285,7 +2527,7 @@
     pointer-events: none;
 }
 
-/* 上层输入正文：修正字号倒挂、支持展开大编辑框 */
+/* 输入正文随内容增高，超过上限后在框内滚动。 */
 .chat-workspace-view .input-wrapper textarea {
     min-height: 50px;
     height: 50px;
@@ -2306,11 +2548,6 @@
     opacity: 0.74;
 }
 
-.chat-workspace-view .input-wrapper.is-composer-expanded textarea {
-    min-height: 180px;
-    max-height: min(52vh, 420px);
-}
-
 /* 下层工作台微分隔底栏 */
 .chat-workspace-view .input-actions {
     min-height: 44px;
@@ -2321,6 +2558,7 @@
 }
 
 .chat-workspace-view .input-actions.left {
+    min-width: max-content;
     padding-left: 11px;
     padding-right: 6px;
     border-bottom-left-radius: 15px;
@@ -2347,8 +2585,7 @@
 }
 
 .chat-workspace-view .input-actions.left .chat-composer-add-btn {
-    border-color: var(--border);
-    background: var(--surface);
+    border: 0;
     color: var(--text-main);
 }
 
@@ -2366,6 +2603,11 @@
     border-color: color-mix(in srgb, var(--primary) 45%, var(--border));
     background: color-mix(in srgb, var(--primary) 12%, var(--surface));
     color: var(--primary);
+}
+
+.chat-workspace-view .input-actions.left .chat-composer-add-btn:focus-visible {
+    outline: 2px solid var(--primary);
+    outline-offset: 2px;
 }
 
 .chat-composer-divider {
@@ -2393,6 +2635,10 @@
 .chat-composer-meta.is-active {
     color: var(--text-secondary);
     opacity: 1;
+}
+
+.input-actions .chat-composer-meta:empty {
+    display: none;
 }
 
 .chat-composer-send-status {
@@ -2425,30 +2671,18 @@
     box-shadow: none;
 }
 
-/* 模型选择器统一为工作台等高圆角方钮 + 下拉箭头 */
+/* 模型名称与思考档位共用无边框触发区。 */
 .chat-workspace-view .input-model-selector {
     max-width: 260px;
 }
 
 .chat-workspace-view .input-model-selector .model-selector-trigger {
     height: 32px;
-    max-width: 260px;
-    padding: 0 10px;
+    max-width: 100%;
+    padding: 0 6px;
     gap: 5px;
     border-radius: 8px;
-    border: 1px solid var(--border);
-    background: var(--surface);
-    color: var(--text-main);
     font-size: 0.78rem;
-    font-weight: 500;
-}
-
-.chat-workspace-view .input-model-selector .model-selector-trigger:hover,
-.chat-workspace-view .input-model-selector.is-open .model-selector-trigger,
-.chat-workspace-view .input-model-selector.is-thinking-open .model-selector-trigger {
-    border-color: color-mix(in srgb, var(--primary) 42%, var(--border));
-    background: var(--surface);
-    color: var(--text-main);
 }
 
 .chat-workspace-view .thinking-effort-inline {
@@ -2459,18 +2693,6 @@
     font-size: 0.71rem;
     font-weight: 600;
     line-height: 1.2;
-}
-
-.model-selector-chevron {
-    flex: 0 0 12px;
-    color: var(--text-muted);
-    transition: transform 0.16s ease, color 0.16s ease;
-}
-
-.input-model-selector.is-open .model-selector-chevron,
-.input-model-selector.is-thinking-open .model-selector-chevron {
-    transform: rotate(180deg);
-    color: var(--primary);
 }
 
 /* 发送与停止按钮：保持 34x34 主操作尺寸与工作台圆角几何统一，空态去高亮弱化 */
@@ -2559,9 +2781,36 @@
     .input-actions .chat-composer-meta {
         display: none;
     }
-    .chat-workspace-view .input-model-selector,
-    .chat-workspace-view .input-model-selector .model-selector-trigger {
+    .chat-workspace-view .input-model-selector {
         max-width: 155px;
+    }
+}
+
+/* 侧栏展开时也按输入区实际宽度收紧间距，给模型名称留出截断空间。 */
+@container chat-composer (max-width: 480px) {
+    .chat-workspace-view .input-actions.left,
+    .chat-workspace-view .input-actions.right {
+        gap: 2px;
+        padding-inline: 4px;
+    }
+    .chat-workspace-view .input-actions .chat-composer-meta,
+    .chat-workspace-view .chat-composer-divider {
+        display: none;
+    }
+    .chat-workspace-view .input-model-selector .model-selector-trigger {
+        padding-inline: 3px;
+        gap: 3px;
+    }
+    .input-model-selector .model-dropdown-list,
+    .input-model-selector .thinking-effort-menu {
+        max-width: calc(100cqi - 52px);
+    }
+}
+
+@container chat-composer (max-width: 345px) {
+    .chat-workspace-view .input-actions.left .chat-tools-menu-trigger {
+        width: 28px;
+        min-width: 28px;
     }
 }
 
@@ -2573,7 +2822,6 @@
     .chat-scroll-bottom-btn,
     .chat-context-progress-fill,
     .message-actions,
-    .model-selector-chevron,
     .chat-workspace-view .input-wrapper #send-btn {
         transition: none;
     }

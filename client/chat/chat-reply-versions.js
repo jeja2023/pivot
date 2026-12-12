@@ -26,7 +26,7 @@
         return element;
     }
 
-    async function open(trigger) {
+    async function open(trigger, showCandidates = false) {
         const message = trigger.closest('.message.assistant');
         const sessionId = String(window.Pivot.legacy.currentSessionId || '');
         if (!sessionId || !message?.dataset.messageId) return;
@@ -86,13 +86,30 @@
             if (activeDialog !== dialog) return;
             const versions = data.versions || [];
             if (!versions.length) throw new Error('当前回复暂无可用版本。');
-            renderVersions(body, versions, loadPage, data.nextBeforeRevision);
+            const openCandidates = () => renderCandidates(body, sessionId, message.dataset.messageId, abort.signal,
+                () => renderVersions(body, versions, loadPage, data.nextBeforeRevision, {}, openCandidates));
+            if (showCandidates) openCandidates();
+            else renderVersions(body, versions, loadPage, data.nextBeforeRevision, {}, openCandidates);
         } catch (error) {
             if (activeDialog === dialog) status.textContent = error.message || '读取回答版本失败，请稍后重试。';
         }
     }
 
-    function renderVersions(body, versions, loadPage, nextBeforeRevision, selection = {}) {
+    function renderComparisonPanels(panels, entries, label, action = () => null) {
+        panels.classList.toggle('is-comparing', entries.length > 1);
+        panels.replaceChildren(...entries.map(entry => {
+            const article = node('article', 'chat-reply-version-panel');
+            const content = node('div', 'message-content');
+            const text = String(entry.content || '').replace(/<(thought|think|thinking)\b[^>]*>[\s\S]*?(?:<\/\1>|$)/gi, '').trim();
+            window.Pivot.legacy.PivotSafeHtml.setHtml(content, window.Pivot.legacy.renderMarkdown(text));
+            article.append(node('h3', '', label(entry)), content);
+            const control = action(entry);
+            if (control) article.append(control);
+            return article;
+        }));
+    }
+
+    function renderVersions(body, versions, loadPage, nextBeforeRevision, selection = {}, openCandidates) {
         const controls = node('div', 'modal-form-grid chat-reply-version-controls');
         const displayedVersion = node('select', 'form-input');
         displayedVersion.setAttribute('aria-label', '选择回答版本');
@@ -123,7 +140,7 @@
                     if (!body.isConnected) return;
                     const merged = new Map([...versions, ...next.versions].map(item => [item.revision, item]));
                     renderVersions(body, [...merged.values()].sort((a, b) => a.revision - b.revision), loadPage, next.nextBeforeRevision,
-                        { primary: displayedVersion.value, comparison: comparisonVersion.value });
+                        { primary: displayedVersion.value, comparison: comparisonVersion.value }, openCandidates);
                     body.querySelector('select')?.focus();
                 } catch (error) {
                     if (body.isConnected) window.Pivot.legacy.showToast(error.message || '无法加载更早版本。', 'error');
@@ -133,27 +150,115 @@
             });
             controls.appendChild(more);
         }
+        const candidates = node('button', 'btn-secondary btn-sm', '双模型候选');
+        candidates.type = 'button';
+        candidates.addEventListener('click', openCandidates);
+        controls.append(candidates);
         const panels = node('div', 'chat-reply-version-panels');
         const render = () => {
             const primary = versions.find(version => String(version.revision) === displayedVersion.value);
             for (const option of comparisonVersion.options) option.disabled = option.value === displayedVersion.value;
             if (comparisonVersion.value === displayedVersion.value) comparisonVersion.value = '';
             const compared = versions.find(version => String(version.revision) === comparisonVersion.value);
-            panels.classList.toggle('is-comparing', Boolean(compared));
-            panels.replaceChildren(...[primary, compared].filter(Boolean).map(version => {
-                const article = node('article', 'chat-reply-version-panel');
-                const content = node('div', 'message-content');
-                // 历史预览只渲染正文。引用的可见性已在服务端随版本重新核验。
-                const text = String(version.content || '').replace(/<(thought|think|thinking)\b[^>]*>[\s\S]*?(?:<\/\1>|$)/gi, '').trim();
-                window.Pivot.legacy.PivotSafeHtml.setHtml(content, window.Pivot.legacy.renderMarkdown(text));
-                article.append(node('h3', '', label(version)), content);
-                return article;
-            }));
+            renderComparisonPanels(panels, [primary, compared].filter(Boolean), label);
         };
         displayedVersion.addEventListener('change', render);
         comparisonVersion.addEventListener('change', render);
         body.replaceChildren(controls, panels);
         render();
+    }
+
+    function renderCandidates(body, sessionId, messageId, signal, back) {
+        const legacy = window.Pivot.legacy;
+        const models = (legacy._cachedModels || []).filter(model => Number(model.is_enabled ?? 1)
+            && window.Pivot.moduleApi('chat.ui')?.isSelectableModelForCurrentUser?.(model) !== false);
+        const api = `${legacy.API_BASE || '/api'}/sessions/${encodeURIComponent(sessionId)}/messages/${messageId}/candidates`;
+        const top = node('div', 'modal-form-grid chat-reply-version-controls');
+        const status = node('p', '', '正在读取候选…');
+        status.setAttribute('role', 'status');
+        const panels = node('div', 'chat-reply-version-panels');
+        const choices = [0, 1].map(index => {
+            const field = node('label', 'modal-form-field');
+            const select = node('select', 'form-input');
+            for (const model of models) select.append(new Option(model.name || model.model_name, model.id));
+            select.selectedIndex = Math.min(index, models.length - 1);
+            field.append(node('span', 'modal-form-label', `模型 ${index + 1}`), select);
+            top.append(field);
+            return select;
+        });
+        const generate = node('button', 'btn-primary btn-sm', '生成两份候选');
+        const returnButton = node('button', 'btn-secondary btn-sm', '回答版本');
+        generate.type = returnButton.type = 'button';
+        generate.disabled = models.length < 2;
+        returnButton.addEventListener('click', back);
+        top.append(generate, returnButton);
+        body.replaceChildren(top, status, panels);
+        const visible = () => !signal.aborted && panels.isConnected && String(legacy.currentSessionId) === sessionId;
+        let refreshId = 0;
+
+        function showCandidates(rows) {
+            const button = candidate => {
+                const use = node('button', 'btn-primary btn-sm', '采用这份回答');
+                use.type = 'button';
+                use.disabled = !candidate.available;
+                use.addEventListener('click', async () => {
+                    use.disabled = true;
+                    try {
+                        const response = await legacy.apiFetch(`${api}/${encodeURIComponent(candidate.id)}/select`, { method: 'POST', signal });
+                        const data = await response.json();
+                        if (!response.ok) throw new Error(data.error || '无法采用候选回答。');
+                        if (!visible()) return;
+                        close();
+                        await legacy.selectSession(sessionId, undefined, { targetMessageId: messageId });
+                    } catch (error) {
+                        if (visible()) status.textContent = error.message || '应用候选失败，请重试。';
+                        use.disabled = !candidate.available;
+                    }
+                });
+                return use;
+            };
+            renderComparisonPanels(panels, rows, candidate => candidate.modelName || '候选回答', button);
+        }
+
+        async function refresh(selectedIds = []) {
+            const current = ++refreshId;
+            const response = await legacy.apiFetch(api, { signal });
+            const data = await response.json();
+            if (!visible() || current !== refreshId) return;
+            if (!response.ok) throw new Error(data.error || '读取候选失败。');
+            const candidates = data.candidates || [];
+            const shown = selectedIds.length ? selectedIds.map(id => candidates.find(row => row.id === id)).filter(Boolean) : candidates.slice(0, 2);
+            showCandidates(shown);
+            status.textContent = shown.length ? '选择一份候选作为当前回复。' : (models.length < 2 ? '需要两个可用模型才能生成候选。' : '请选择两个不同模型。');
+        }
+
+        generate.addEventListener('click', async () => {
+            const modelIds = choices.map(select => select.value);
+            if (modelIds[0] === modelIds[1]) { status.textContent = '请选择两个不同模型。'; return; }
+            if (window.Pivot.moduleApi('chat.generations')?.busy?.()) { status.textContent = '请等待当前回答结束。'; return; }
+            refreshId++;
+            generate.disabled = returnButton.disabled = true;
+            panels.replaceChildren();
+            choices.forEach(item => { item.disabled = true; });
+            try {
+                const savedIds = [];
+                for (const [index, modelId] of modelIds.entries()) {
+                    if (!visible()) return;
+                    status.textContent = `正在生成模型 ${index + 1} 的候选…`;
+                    const id = await legacy.sendMessage({ regenerate: true, replaceReplyId: messageId, overrideModelId: modelId, candidateReply: true });
+                    if (id) savedIds.push(id);
+                }
+                if (!visible()) return;
+                await refresh(savedIds);
+                if (savedIds.length < 2) status.textContent = `已保存 ${savedIds.length} 份新候选，生成失败的模型可重试。`;
+            } catch (error) {
+                if (visible()) status.textContent = error.message || '生成候选失败，请重试。';
+            } finally {
+                generate.disabled = returnButton.disabled = false;
+                choices.forEach(item => { item.disabled = false; });
+            }
+        });
+        void refresh().catch(error => { if (visible()) status.textContent = error.message; });
     }
 
     document.addEventListener('click', event => {
@@ -163,5 +268,5 @@
     document.addEventListener('pivot:chat-session-changing', close);
     document.addEventListener('pivot:app-shown', close);
     window.addEventListener('pagehide', close);
-    window.Pivot.exposeModule('chat.replyVersions', { finishRegeneration });
+    window.Pivot.exposeModule('chat.replyVersions', { finishRegeneration, openCandidates: trigger => open(trigger, true) });
 })();

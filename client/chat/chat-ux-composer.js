@@ -53,6 +53,7 @@
     let slashPromptsLoading = null;
     let slashSelectedIndex = 0;
     const queuedMessagesBySession = new Map();
+    const restored = new Set();
 
     function currentUserId() {
         return String(window.Pivot?.legacy?.currentUser?.id || 'anonymous');
@@ -199,9 +200,92 @@
     }
 
     function getSessionQueue(sessionId = currentSessionKey()) {
-        const key = String(sessionId || '__new__');
+        const key = JSON.stringify([currentUserId(), sessionId]);
         if (!queuedMessagesBySession.has(key)) queuedMessagesBySession.set(key, []);
         return queuedMessagesBySession.get(key);
+    }
+
+    function removeEntry(queue, entry) {
+        const index = queue.indexOf(entry);
+        if (index < 0) return;
+        queue.splice(index, 1);
+        if (entry.consent && entry.snapshot.ownerId === currentUserId()) {
+            window.Pivot.moduleApi('chat.generations')?.finishConsent?.(entry.snapshot.sessionId, entry.consent.messageId);
+        }
+        void window.Pivot.moduleApi('chat.sendRecovery')?.remove?.(entry.snapshot);
+    }
+
+    function discardQueue(id) {
+        const key = JSON.stringify([currentUserId(), String(id)]);
+        queuedMessagesBySession.delete(key);
+        restored.delete(key);
+    }
+
+    async function restoreQueue() {
+        const id = currentSessionKey();
+        const owner = currentUserId();
+        const recovery = window.Pivot.moduleApi('chat.sendRecovery');
+        const key = JSON.stringify([owner, id]);
+        if (!id || !recovery?.read || restored.has(key)) return;
+        restored.add(key);
+        const queue = getSessionQueue(id);
+        const generations = window.Pivot.moduleApi('chat.generations');
+        const current = () => owner === currentUserId() && id === currentSessionKey() && queuedMessagesBySession.get(key) === queue;
+        const state = window.Pivot.moduleApi('chat.sendState');
+        const revision = state.revision();
+        for (const row of await recovery.read(owner, id)) {
+            const { snapshot, requestId, consent } = row;
+            if (!current()) { restored.delete(key); return; }
+            if (queue.some(item => item.snapshot.requestId === requestId) || generations.hasLocalRequest?.(requestId, id)
+                || generations.pendingSend?.(snapshot)) continue;
+            let turn;
+            try {
+                const result = await resolveApiFetch()(`${resolveApiBase()}/chat/turns/${encodeURIComponent(requestId)}?sessionId=${encodeURIComponent(id)}`);
+                if (result.ok) turn = (await result.json()).turn;
+            } catch (_) { /* 离线时保留原请求标识，等待用户重试。 */ }
+            if (!current()) { restored.delete(key); return; }
+            if (!row.queued) snapshot.inputRevision = revision;
+            if (turn?.user_message_id && !row.queued) state.consume(snapshot);
+            if (turn && (!turn.user_message_id || turn.run_id || turn.assistant_message_id ||
+                (turn.status === 'processing' && !row.queued))) {
+                void recovery.remove(snapshot);
+                continue;
+            }
+            const waiting = (!turn || turn.outcome_status === 'awaiting_consent') ? consent : null;
+            queue.push({ snapshot, consent: waiting, restored: true, direct: !row.queued, failed: !waiting });
+        }
+        if (current()) {
+            queue.sort((a, b) => a.snapshot.createdAt - b.snapshot.createdAt);
+            renderQueueBar();
+        } else restored.delete(key);
+    }
+
+    function waitForConsent(generation, data) {
+        if (generation.userId !== currentUserId()) return;
+        const entry = getSessionQueue(generation.sessionId).find(item => item.snapshot.requestId === generation.requestId);
+        if (!entry) return;
+        entry.consent = { messageId: Number(data.userMessageId), routeOverrides: data.routeOverrides || {} };
+        void window.Pivot.moduleApi('chat.sendRecovery')?.save?.(entry.snapshot, true, entry.consent);
+        renderQueueBar();
+    }
+
+    function finishConsent(id, messageId) {
+        const queue = getSessionQueue(id);
+        const entry = queue[0];
+        if (entry?.consent?.messageId === messageId) removeEntry(queue, entry);
+        if (currentSessionKey() === id) {
+            renderQueueBar();
+            void flushNextQueuedMessage();
+        }
+    }
+
+    function confirmQueuedRequest(id, requestId) {
+        const queue = getSessionQueue(id);
+        const entry = queue[0];
+        if (!entry || entry.sending || entry.snapshot.requestId !== requestId) return;
+        removeEntry(queue, entry);
+        renderQueueBar();
+        if (currentSessionKey() === id) void flushNextQueuedMessage();
     }
 
     function renderQueueBar() {
@@ -218,35 +302,59 @@
         const head = document.createElement('div');
         head.className = 'chat-send-queue-head';
         const label = document.createElement('span');
-        label.textContent = `待发送队列（${queue.length} 条，当前回复完成后自动发出）`;
+        const status = queue[0].consent ? '等待选择' : queue[0].failed ? '等待重试' : '当前回复完成后自动发出';
+        label.textContent = `待发送队列（${queue.length} 条，${status}）`;
         const clearBtn = document.createElement('button');
         clearBtn.type = 'button';
         clearBtn.className = 'btn-secondary btn-xs';
         clearBtn.textContent = '清空队列';
         clearBtn.addEventListener('click', () => {
-            queue.length = 0;
+            for (const entry of [...queue]) removeEntry(queue, entry);
             renderQueueBar();
         });
         head.append(label, clearBtn);
         bar.appendChild(head);
 
-        queue.forEach((text, index) => {
+        queue.forEach((entry, index) => {
             const row = document.createElement('div');
             row.className = 'chat-send-queue-item';
             const span = document.createElement('span');
             span.className = 'chat-send-queue-item-text';
-            span.textContent = `${index + 1}. ${text}`;
-            span.title = text;
+            const preview = [entry.snapshot.content, ...entry.snapshot.attachments.map(item => item.name)].filter(Boolean).join(' · ');
+            span.textContent = entry.consent ? '等待工具授权 · ' + preview : preview;
+            span.title = preview;
 
             const cancelBtn = document.createElement('button');
             cancelBtn.type = 'button';
             cancelBtn.className = 'btn-secondary btn-xs';
             cancelBtn.textContent = '取消';
             cancelBtn.addEventListener('click', () => {
-                queue.splice(index, 1);
+                removeEntry(queue, entry);
                 renderQueueBar();
+                if (!index) void flushNextQueuedMessage();
             });
-            row.append(span, cancelBtn);
+            row.append(span);
+            if (entry.consent && entry.restored) {
+                row.dataset.chatTraceItem = 'mcp-consent';
+                for (const [action, label] of [['mcp-consent', '允许并继续'], ['mcp-skip', '直接回答']]) {
+                    const button = document.createElement('button');
+                    button.type = 'button';
+                    button.className = 'btn-secondary btn-xs';
+                    button.textContent = label;
+                    button.dataset.chatTraceAction = action;
+                    button.dataset.chatTraceUserMessageId = String(entry.consent.messageId);
+                    button.dataset.chatTraceRouteOverrides = JSON.stringify(entry.consent.routeOverrides);
+                    row.append(button);
+                }
+            } else if (entry.failed && !index) {
+                const retry = document.createElement('button');
+                retry.type = 'button';
+                retry.className = 'btn-secondary btn-xs';
+                retry.textContent = '重新发送';
+                retry.addEventListener('click', () => { entry.failed = false; void flushNextQueuedMessage(); });
+                row.append(retry);
+            }
+            row.append(cancelBtn);
             bar.appendChild(row);
         });
 
@@ -254,36 +362,74 @@
         window.Pivot?.moduleApi?.('chat.uxInteractions')?.syncComposerBarsVisibility?.();
     }
 
-    function enqueuePendingMessage(text) {
-        const clean = String(text || '').trim();
-        if (!clean) return false;
+    async function enqueuePendingMessage(text) {
+        if (!currentSessionKey()) return false;
+        const sendState = window.Pivot.moduleApi('chat.sendState');
+        const snapshot = sendState.capture?.({ rawText: text });
+        const pending = window.Pivot.moduleApi('chat.generations')?.pendingDraft?.();
+        if (snapshot && pending) {
+            const ids = new Set(pending.attachments.map(item => item.id));
+            snapshot.attachments = snapshot.attachments.filter(item => !ids.has(item.id));
+            if (snapshot.inputRevision === pending.inputRevision && snapshot.inputValue === pending.inputValue) {
+                if (!snapshot.attachments.length) return false;
+                snapshot.inputValue = snapshot.content = snapshot.quote = '';
+            }
+        }
+        if (!snapshot || (!snapshot.content && !snapshot.attachments.length)) return false;
         const queue = getSessionQueue();
         if (queue.length >= 5) {
             window.Pivot?.legacy?.showToast?.('待发送队列最多保留 5 条消息', 'warning');
             return false;
         }
-        queue.push(clean);
+        if (queue.some(entry => entry.storing)) return false;
+        const entry = { snapshot, storing: true };
+        queue.push(entry);
+        window.Pivot.moduleApi('chat.continuity')?.rememberDraft?.(snapshot);
+        const recovery = window.Pivot.moduleApi('chat.sendRecovery');
+        if (recovery?.save && !await recovery.save(snapshot, true)) {
+            removeEntry(queue, entry);
+            renderQueueBar();
+            return false;
+        }
+        if (!queue.includes(entry)) return false;
+        entry.storing = false;
+        sendState.consume(snapshot);
         renderQueueBar();
         window.Pivot?.legacy?.showToast?.('已加入待发送队列，当前回复完成后将自动发送', 'info');
+        if (queue === getSessionQueue() && !window.Pivot.moduleApi('chat.generations').busy?.()) void flushNextQueuedMessage();
         return true;
     }
 
-    function flushNextQueuedMessage() {
-        if (window.Pivot?.moduleApi?.('chat.generations')?.busy?.()) return;
+    function retryRestored(snapshot) {
+        const next = getSessionQueue()[0];
+        if (!next?.direct || !next.failed || !window.Pivot.moduleApi('chat.sendState').sameDraft(snapshot, next.snapshot)) return;
+        next.failed = false;
+        return flushNextQueuedMessage();
+    }
+
+    async function flushNextQueuedMessage() {
+        const generations = window.Pivot.moduleApi('chat.generations');
+        if (generations.busy?.() || generations.waitingForConsent?.()) return;
         const queue = getSessionQueue();
-        if (!queue.length) return;
-        const nextText = queue.shift();
+        const next = queue[0];
+        if (!next || next.sending || next.failed || next.storing || next.consent) return;
+        next.sending = true;
+        let saved;
+        try {
+            saved = next.retry ? await next.retry() : await window.Pivot.legacy.sendMessage?.({
+                snapshot: next.snapshot,
+                recoverDraft: next.direct,
+                onRequest: retry => { next.retry = retry; }
+            });
+        } catch (error) {
+            window.Pivot.legacy.showToast?.(error.message, 'warning');
+        }
+        next.sending = false;
+        if (saved) removeEntry(queue, next);
+        else if (!next.consent) next.failed = true;
         renderQueueBar();
-        const input = document.getElementById('user-input');
-        if (!input || !nextText) return;
-        input.value = nextText;
-        input.dispatchEvent(new Event('input', { bubbles: true }));
-        window.Pivot?.legacy?.resizeUserInput?.();
-        window.setTimeout(() => {
-            if (!window.Pivot?.moduleApi?.('chat.generations')?.busy?.()) {
-                window.Pivot?.legacy?.sendMessage?.();
-            }
-        }, 60);
+        if (saved && queue === getSessionQueue()) void flushNextQueuedMessage();
+        return saved;
     }
 
     function countPendingAttachments() {
@@ -302,24 +448,15 @@
         const shortcuts = document.getElementById('chat-scene-shortcuts');
         const raw = String(input?.value || '');
         const trimmedLength = raw.trim().length;
-        const attachmentCount = countPendingAttachments();
-        const isEmpty = trimmedLength === 0 && attachmentCount === 0;
+        const isEmpty = trimmedLength === 0 && countPendingAttachments() === 0;
 
         sendBtn?.classList.toggle('is-send-empty', isEmpty);
         const statusText = SEND_PHASE_LABELS.get(window.Pivot?.moduleApi?.('chat.generations')?.phase?.()) || '';
         if (status && status.textContent !== statusText) status.textContent = statusText;
 
         if (meta) {
-            if (isEmpty) {
-                meta.textContent = 'Enter 发送';
-                meta.classList.remove('is-active');
-            } else {
-                const parts = [];
-                if (attachmentCount > 0) parts.push(`${attachmentCount} 份附件`);
-                if (trimmedLength > 0) parts.push(`${trimmedLength} 字`);
-                meta.textContent = parts.join(' · ');
-                meta.classList.add('is-active');
-            }
+            meta.textContent = trimmedLength ? `${trimmedLength} 字` : isEmpty ? 'Enter 发送' : '';
+            meta.classList.toggle('is-active', trimmedLength > 0);
         }
 
         if (shortcuts) {
@@ -330,29 +467,9 @@
     function resizeComposerInput() {
         const input = document.getElementById('user-input');
         if (!input) return;
-        const expanded = Boolean(input.closest('.input-wrapper')?.classList.contains('is-composer-expanded'));
-        const minHeight = expanded ? 180 : 50;
-        const maxHeight = expanded ? Math.min(Math.round((window.innerHeight || 900) * 0.52), 420) : 240;
         input.style.height = 'auto';
-        const sh = input.scrollHeight;
-        input.style.height = `${sh > minHeight ? Math.min(sh, maxHeight) : minHeight}px`;
+        input.style.height = `${Math.min(Math.max(input.scrollHeight, 50), 240)}px`;
         syncComposerState();
-    }
-
-    function setComposerExpanded(expanded) {
-        const wrapper = document.querySelector('.chat-workspace-view .input-wrapper') || document.querySelector('.input-wrapper');
-        const btn = document.getElementById('chat-composer-expand-btn');
-        if (!wrapper) return false;
-        const next = Boolean(expanded);
-        wrapper.classList.toggle('is-composer-expanded', next);
-        if (btn) {
-            btn.setAttribute('aria-pressed', next ? 'true' : 'false');
-            const label = next ? '收起大编辑框' : '展开大编辑框';
-            btn.setAttribute('aria-label', label);
-            btn.title = label;
-        }
-        window.Pivot?.legacy?.resizeUserInput?.();
-        return next;
     }
 
     function toggleMentionTrigger() {
@@ -419,11 +536,7 @@
                     event.preventDefault();
                     event.stopImmediatePropagation();
                     const phase = generations.phase?.();
-                    if ((phase === 'sending' || phase === 'generating') && enqueuePendingMessage(input.value)) {
-                        input.value = '';
-                        input.dispatchEvent(new Event('input', { bubbles: true }));
-                        window.Pivot?.legacy?.resizeUserInput?.();
-                    }
+                    if (phase === 'sending' || phase === 'generating') enqueuePendingMessage(input.value);
                 }
             }
         }, true);
@@ -441,13 +554,6 @@
             }
             window.Pivot?.moduleApi?.('chat.autoRoute')?.closeMentionMenu?.();
             void renderSlashMenu({ force: true });
-            input?.focus();
-        });
-
-        document.getElementById('chat-composer-expand-btn')?.addEventListener('click', () => {
-            const wrapper = document.querySelector('.chat-workspace-view .input-wrapper') || document.querySelector('.input-wrapper');
-            const isExpanded = Boolean(wrapper?.classList.contains('is-composer-expanded'));
-            setComposerExpanded(!isExpanded);
             input?.focus();
         });
 
@@ -476,16 +582,7 @@
         document.addEventListener('keydown', event => {
             if (event.key !== 'Escape') return;
             const slashMenu = document.getElementById('chat-slash-menu');
-            const mentionMenu = document.getElementById('chat-route-mention-menu');
-            if (slashMenu && !slashMenu.hidden) {
-                closeSlashMenu();
-                return;
-            }
-            if (mentionMenu && !mentionMenu.hidden) return;
-            const wrapper = document.querySelector('.chat-workspace-view .input-wrapper') || document.querySelector('.input-wrapper');
-            if (wrapper?.classList.contains('is-composer-expanded')) {
-                setComposerExpanded(false);
-            }
+            if (slashMenu && !slashMenu.hidden) closeSlashMenu();
         });
 
         document.addEventListener('click', event => {
@@ -503,10 +600,10 @@
         });
 
         document.addEventListener('pivot:chat-session-updated', () => {
+            void restoreQueue();
             closeSlashMenu();
-            setComposerExpanded(false);
             renderQueueBar();
-            syncComposerState();
+            resizeComposerInput();
         });
 
         document.addEventListener('pivot:chat-generation-state', event => {
@@ -526,11 +623,11 @@
     }
 
     window.Pivot?.exposeModule?.('chat.uxComposer', {
+        discardQueue, waitForConsent, finishConsent, confirmQueuedRequest, retryRestored,
         closeSlashMenu,
         enqueuePendingMessage,
         renderQueueBar,
         resizeComposerInput,
-        setComposerExpanded,
         syncComposerState,
         toggleMentionTrigger
     });

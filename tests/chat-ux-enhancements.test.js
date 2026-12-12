@@ -51,6 +51,7 @@ async function createChatHarness(width = 1440, colorScheme = 'light') {
         'client/chat/voice-text.js',
         'client/chat/reply-read-aloud.js',
         'client/chat/engine-streaming.js',
+        'client/chat/engine-send-state.js',
         'client/chat/chat-auto-route.js',
         'client/chat/chat-ux-layout.js',
         'client/chat/chat-ux-interactions.js',
@@ -72,6 +73,7 @@ async function createChatHarness(width = 1440, colorScheme = 'light') {
             { id: 1, name: 'Qwen-Max', supports_reasoning: 1, status: 'active' },
             { id: 2, name: 'DeepSeek-V3', supports_reasoning: 0, status: 'active' }
         ];
+        window.Pivot.legacy.pendingAttachments = [];
         window.Pivot.exposeModule('chat.ui', {
             getContextUsageMeta: () => ({ activeTokens: 11800, totalTokens: 12000, threshold: 32000, effectiveThreshold: 16000, percent: 75, status: 'warn', archivedCount: 4, summaryCount: 1 }),
             isSelectableModelForCurrentUser: () => true
@@ -86,6 +88,7 @@ async function createChatHarness(width = 1440, colorScheme = 'light') {
                 input: document.getElementById('user-input')?.value || '',
                 opts: opts || null
             });
+            return true;
         };
     });
     return page;
@@ -110,7 +113,7 @@ test('P0 布局：空对话迎宾态、居中阅读轨道、宽屏切换、取�
                 viewportHeight,
                 searchHidden: getComputedStyle(document.getElementById('chat-in-session-search-btn')).display === 'none',
                 outlineHidden: getComputedStyle(document.getElementById('chat-outline-toggle-btn')).display === 'none',
-                saveKnowledgeHidden: getComputedStyle(document.getElementById('chat-save-knowledge-btn')).display === 'none',
+                headerActions: [...document.querySelectorAll('#chat-header-actions button')].map(button => button.textContent.trim()),
                 hasDuplicateMoreMenu: Boolean(document.getElementById('chat-header-more-menu'))
             };
         });
@@ -120,7 +123,7 @@ test('P0 布局：空对话迎宾态、居中阅读轨道、宽屏切换、取�
         assert.ok(emptyCheck.viewportHeight - emptyCheck.composerBottom <= 40, `空对话输入框应保持在底部原位，实际距底 ${emptyCheck.viewportHeight - emptyCheck.composerBottom}px`);
         assert.equal(emptyCheck.searchHidden, true);
         assert.equal(emptyCheck.outlineHidden, true);
-        assert.equal(emptyCheck.saveKnowledgeHidden, true);
+        assert.deepEqual(emptyCheck.headerActions, ['页内查找', '目录', '宽屏']);
         assert.equal(emptyCheck.hasDuplicateMoreMenu, false);
         if (process.env.CHAT_UX_SHOT_DIR) {
             fs.mkdirSync(process.env.CHAT_UX_SHOT_DIR, { recursive: true });
@@ -669,7 +672,8 @@ test('会话内搜索、目录历史加载、服务器版本对比、快捷模�
             window.Pivot.legacy.apiFetch = async url => ({ ok: true, json: async () => String(url).endsWith('/102/versions') ? { versions: [
                 { revision: 0, modelName: 'Qwen-Max', content: '优先建立复合索引并覆盖高频查询。' },
                 { revision: 1, modelName: 'DeepSeek-V3', content: '使用部分索引与 BRIN 降低写入开销。' }
-            ] } : [] });
+            ] } : { matches: new URL(String(url), 'http://test.local').searchParams.get('keyword') === '索引'
+                ? [{ id: 100, role: 'user' }, { id: 102, role: 'assistant' }] : [] } });
             window.appendMessage('user', '第一轮问题：如何优化数据库索引？', 100);
             window.appendMessage('assistant', '## 新版索引方案\n\n使用部分索引与 BRIN 降低写入开销。', 102, { modelName: 'DeepSeek-V3', replyRevision: 1 });
         });
@@ -735,6 +739,7 @@ test('会话内搜索、目录历史加载、服务器版本对比、快捷模�
         // 2. 会话内查找（右上角悬浮胶囊）
         await page.locator('#chat-in-session-search-btn').click();
         await page.locator('#chat-in-session-search-input').fill('索引');
+        await page.waitForFunction(() => document.getElementById('chat-in-session-search-count').textContent === '1 / 2');
         assert.equal(await page.locator('#chat-in-session-search-count').textContent(), '1 / 2');
         const searchBox = await page.locator('#chat-in-session-search').boundingBox();
         assert.ok(searchBox.width <= 420 && searchBox.x > 600, `页内查找应悬浮在右上角胶囊位置，实际：${JSON.stringify(searchBox)}`);
@@ -749,6 +754,7 @@ test('会话内搜索、目录历史加载、服务器版本对比、快捷模�
             window.appendMessage('user', '[附件: 8.pdf](/uploads/1/99999999-aaaa-bbbb-cccc.pdf)', 31);
         });
         await page.locator('#chat-in-session-search-input').fill('c45c6aaf');
+        await page.waitForFunction(() => document.getElementById('chat-in-session-search-count').textContent === '0 / 0');
         assert.equal(await page.locator('#chat-in-session-search-count').textContent(), '0 / 0', '页内查找不应误命中隐藏的 /uploads/ 路径');
         await page.locator('#chat-in-session-search-close').click();
 
@@ -813,7 +819,8 @@ test('会话内搜索、目录历史加载、服务器版本对比、快捷模�
         });
         await page.waitForFunction(() => (window.Pivot.legacy._sentCalls || []).length === 1);
         const sent = await page.evaluate(() => window.Pivot.legacy._sentCalls[0]);
-        assert.equal(sent.input, '下一条排队追问');
+        assert.equal(sent.opts.snapshot.content, '下一条排队追问');
+        assert.equal(sent.input, '');
     } finally {
         await page.close();
     }
@@ -982,7 +989,7 @@ test('流式生成期间用户向上滚动不被拉回底部，点击回到最�
     }
 });
 
-test('P3 输入框深度改版：双层微分隔工作台态、空态弱化、快捷触发、大编辑框与场景芯片', async () => {
+test('聊天输入栏保留自动增高和快捷触发，简化模型、附件和输入提示', async () => {
     const page = await createChatHarness(1440, 'dark');
     try {
         // 1. 初始空态：发送按钮弱化、场景芯片显示、元信息提示 Enter 发送
@@ -991,12 +998,16 @@ test('P3 输入框深度改版：双层微分隔工作台态、空态弱化、�
             metaText: document.getElementById('chat-composer-meta').textContent.trim(),
             shortcutsVisible: !document.getElementById('chat-scene-shortcuts').hidden
                 && getComputedStyle(document.getElementById('chat-scene-shortcuts')).display === 'flex',
-            hasChevron: Boolean(document.querySelector('#model-selector-btn .model-selector-chevron'))
+            hasChevron: Boolean(document.querySelector('#model-selector-btn .model-selector-chevron')),
+            hasExpand: Boolean(document.getElementById('chat-composer-expand-btn')),
+            borders: ['chat-tools-menu-btn', 'model-selector-btn'].map(id => getComputedStyle(document.getElementById(id)).borderTopWidth)
         }));
         assert.equal(initial.sendEmpty, true);
         assert.equal(initial.metaText, 'Enter 发送');
         assert.equal(initial.shortcutsVisible, true);
-        assert.equal(initial.hasChevron, true);
+        assert.equal(initial.hasChevron, false);
+        assert.equal(initial.hasExpand, false);
+        assert.deepEqual(initial.borders, ['0px', '0px']);
 
         if (process.env.CHAT_UX_SHOT_DIR) {
             fs.mkdirSync(process.env.CHAT_UX_SHOT_DIR, { recursive: true });
@@ -1023,27 +1034,39 @@ test('P3 输入框深度改版：双层微分隔工作台态、空态弱化、�
         await page.waitForFunction(() => !document.getElementById('chat-route-mention-menu').hidden);
         assert.equal(await page.evaluate(() => document.getElementById('chat-slash-menu').hidden), true);
 
-        // 关闭 mention 菜单后测试大编辑框展开与 Esc 收起
+        // 只有附件时也允许发送，但输入栏只统计文字。
         await page.locator('#chat-mention-trigger-btn').click();
-        await page.locator('#chat-composer-expand-btn').click();
-        const expandedState = await page.evaluate(() => ({
-            expanded: document.querySelector('.input-wrapper').classList.contains('is-composer-expanded'),
-            pressed: document.getElementById('chat-composer-expand-btn').getAttribute('aria-pressed')
-        }));
-        assert.equal(expandedState.expanded, true);
-        assert.equal(expandedState.pressed, 'true');
-
-        if (process.env.CHAT_UX_SHOT_DIR) {
-            await page.screenshot({ path: path.join(process.env.CHAT_UX_SHOT_DIR, 'chat-composer-dark-expanded.png') });
-        }
-
-        await page.keyboard.press('Escape');
-        const collapsedState = await page.evaluate(() => ({
-            expanded: document.querySelector('.input-wrapper').classList.contains('is-composer-expanded'),
-            pressed: document.getElementById('chat-composer-expand-btn').getAttribute('aria-pressed')
-        }));
-        assert.equal(collapsedState.expanded, false);
-        assert.equal(collapsedState.pressed, 'false');
+        const composer = await page.evaluate(() => {
+            const api = window.Pivot.moduleApi('chat.uxComposer');
+            const input = document.getElementById('user-input');
+            const meta = document.getElementById('chat-composer-meta');
+            window.Pivot.legacy.pendingAttachments = [{ name: '材料.pdf' }, { name: '截图.png' }];
+            input.value = '';
+            api.resizeComposerInput();
+            const result = {
+                onlyFiles: meta.textContent,
+                startHeight: input.offsetHeight,
+                sendEmpty: document.getElementById('send-btn').classList.contains('is-send-empty'),
+                shortcutsHidden: document.getElementById('chat-scene-shortcuts').hidden
+            };
+            input.value = '分析附件';
+            api.resizeComposerInput();
+            result.withText = meta.textContent;
+            input.value = '自动增高\n'.repeat(24);
+            api.resizeComposerInput();
+            result.maxHeight = input.offsetHeight;
+            input.value = '';
+            api.resizeComposerInput();
+            result.minHeight = input.offsetHeight;
+            return result;
+        });
+        assert.equal(composer.onlyFiles, '');
+        assert.equal(composer.sendEmpty, false);
+        assert.equal(composer.shortcutsHidden, true);
+        assert.equal(composer.withText, '4 字');
+        assert.equal(composer.maxHeight, 240);
+        assert.ok(composer.startHeight >= 50 && composer.startHeight < composer.maxHeight);
+        assert.equal(composer.minHeight, composer.startHeight);
     } finally {
         await page.close();
     }

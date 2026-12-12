@@ -171,7 +171,12 @@ test('对话「＋」仅保留文件与打开应用入口，普通发送始终�
     let request;
     await page.route('**/api/chat', route => {
         request = route.request().postDataJSON();
-        return route.fulfill({ contentType: 'text/event-stream', body: `data: ${JSON.stringify({ content: '已按普通对话回答。' })}\n\ndata: [DONE]\n\n` });
+        const events = [
+            { type: 'message_saved', role: 'user', requestId: request.clientRequestId, messageId: 71 },
+            { content: '已按普通对话回答。' },
+            { type: 'message_saved', role: 'assistant', messageId: 72, content: '已按普通对话回答。', costTime: 1, tps: 1 }
+        ];
+        return route.fulfill({ contentType: 'text/event-stream', body: events.map(event => 'data: ' + JSON.stringify(event) + '\n\n').join('') + 'data: [DONE]\n\n' });
     });
     await openSession(page, session.id);
     await page.waitForFunction(() => Boolean(document.getElementById('model-selector')?.value));
@@ -188,6 +193,122 @@ test('对话「＋」仅保留文件与打开应用入口，普通发送始终�
     await page.locator('#user-input').press('Enter');
     await expect.poll(() => request?.chatMode).toBe('normal');
     await expect(page.locator('.message.assistant .text-body').last()).toContainText('已按普通对话回答。');
+    await expect(page.locator('#user-input')).toHaveValue('');
+});
+
+test('模型选择只显示名称和能力图标，仍能切换思考档位和模型', async ({ page }) => {
+    test.skip(process.env.PIVOT_E2E_ISOLATED !== 'true', '需要隔离测试环境');
+    const { session, headers } = await loginAndSession(page, '模型选择样式');
+    const name = '图文推理' + Date.now();
+    expect((await page.request.post('/api/models', { headers, data: {
+        name, url: process.env.E2E_MODEL_URL, model_name: 'chat-vision-test', supports_vision: 1, supports_reasoning: 1
+    } })).ok()).toBeTruthy();
+    await openSession(page, session.id);
+    const trigger = page.locator('#model-selector-btn');
+    const option = page.locator('#model-dropdown-list .model-item').filter({ hasText: name });
+    await expect(option).toHaveCount(1);
+    await trigger.press('ArrowDown');
+    await expect(option).toBeVisible();
+    await expect(option).not.toContainText(/视觉输入|思考模型|chat-vision-test/);
+    await expect(option).toHaveAccessibleName(/视觉输入.*思考模型/);
+    await expect(option.locator('.cap-icon')).toHaveCount(3);
+    await expect(trigger).toHaveCSS('border-top-width', '0px');
+    await option.click();
+    await expect(trigger).toContainText(name);
+    await expect(trigger.locator('#thinking-effort-label')).toBeVisible();
+    await trigger.click();
+    await page.locator('#thinking-effort-menu [data-thinking-effort="low"]').click();
+    await expect(trigger.locator('#thinking-effort-label')).toHaveText('低');
+    await page.locator('#thinking-effort-model-link').click();
+    await expect(option).toHaveAttribute('aria-selected', 'true');
+    for (const width of [320, 390]) {
+        await page.setViewportSize({ width, height: 844 });
+        await expect(page.locator('#model-dropdown-list')).toBeInViewport({ ratio: 1 });
+        const bounds = await page.evaluate(() => {
+            const box = id => document.getElementById(id).getBoundingClientRect();
+            return { voice: box('chat-realtime-voice').right, context: box('context-usage-pill').left };
+        });
+        expect(bounds.voice).toBeLessThanOrEqual(bounds.context);
+    }
+    await option.click();
+    await page.locator('#chat-tools-menu-btn').click();
+    await expect(page.locator('#chat-tools-menu-btn')).toHaveCSS('border-top-width', '0px');
+    await expect(page.locator('#chat-tools-menu-panel')).toBeVisible();
+    await expect(page.locator('#send-btn')).toBeInViewport();
+});
+
+test.describe('触屏图片附件', () => {
+    test.use({ hasTouch: true, viewport: { width: 390, height: 844 } });
+
+    test('轻点缩略图显示移除按钮，上传失败可重试且不显示图片文件名', async ({ page }) => {
+        test.skip(process.env.PIVOT_E2E_ISOLATED !== 'true', '需要隔离测试环境');
+        const { session, headers } = await loginAndSession(page, '图片缩略图');
+        const name = '缩略图视觉模型' + Date.now();
+        expect((await page.request.post('/api/models', { headers, data: {
+            name, url: process.env.E2E_MODEL_URL, model_name: 'e2e-real-model', supports_vision: 1
+        } })).ok()).toBeTruthy();
+        await openSession(page, session.id);
+        await page.waitForFunction(label => window.Pivot.legacy._cachedModels?.some(item => item.name === label), name);
+        await page.evaluate(label => window.Pivot.legacy.selectDropdownModel(window.Pivot.legacy._cachedModels.find(item => item.name === label).id), name);
+        const requests = [];
+        let uploads = 0;
+        page.on('request', req => {
+            const endpoint = new URL(req.url()).pathname;
+            if (endpoint === '/api/upload') uploads++;
+            if (endpoint === '/api/chat' && req.method() === 'POST') requests.push(req.postDataJSON());
+        });
+        const image = await require('sharp')({ create: { width: 96, height: 48, channels: 3, background: '#10a37f' } }).png().toBuffer();
+        const sample = { name: '待发样本.png', mimeType: 'image/png', buffer: image };
+        const pending = page.locator('#attachment-preview');
+        await page.locator('#file-input').setInputFiles([sample, { name: '文件.txt', mimeType: 'text/plain', buffer: Buffer.from('文档') }]);
+        const file = pending.locator('.file-card');
+        const removeFile = file.getByRole('button', { name: '移除附件' });
+        const thumbnail = pending.locator('[data-image-preview-card]');
+        const remove = thumbnail.getByRole('button', { name: '移除附件' });
+        await expect(removeFile).toHaveCSS('opacity', '0');
+        await file.tap();
+        await expect(removeFile).toHaveCSS('opacity', '1');
+        await expect(remove).toHaveCSS('opacity', '0');
+        await removeFile.tap();
+        await expect(file).toHaveCount(0);
+        await expect(thumbnail).toHaveAttribute('data-preview-state', 'ready');
+        await expect(remove).toHaveCSS('opacity', '0');
+        await thumbnail.tap();
+        await expect(remove).toHaveCSS('opacity', '1');
+        await remove.tap();
+        await expect(pending).toBeHidden();
+        await page.locator('#file-input').setInputFiles(sample);
+        await page.locator('#user-input').fill('请描述图片。');
+        await expect(thumbnail).toHaveAttribute('data-preview-state', 'ready');
+        await expect(remove).toHaveCSS('opacity', '0');
+        expect(uploads).toBe(0);
+        let release;
+        const gate = new Promise(resolve => { release = resolve; });
+        await page.route(url => url.pathname === '/api/upload', async route => {
+            await gate;
+            await route.fulfill({ status: 500, json: { error: '请重试' } });
+        }, { times: 1 });
+        await page.locator('#send-btn').tap();
+        try {
+            await expect(thumbnail.getByRole('progressbar')).toBeVisible();
+            await expect(pending).not.toContainText(/待发样本\.png|待上传/);
+            await expect(pending.locator('.upload-progress-card')).toHaveCount(0);
+        } finally {
+            release();
+        }
+        await expect(thumbnail.getByRole('alert')).toHaveText('上传失败');
+        await expect(page.locator('#user-input')).toHaveValue('请描述图片。');
+        expect(requests).toHaveLength(0);
+        await page.locator('#user-input').fill('请描述图片中的颜色。');
+        await thumbnail.getByRole('button', { name: '重新发送' }).tap();
+        await expect.poll(() => requests.length).toBe(1);
+        expect(uploads).toBe(2);
+        expect(requests[0].displayContent).toContain('请描述图片中的颜色。');
+        expect(requests[0].displayContent).toContain('待发样本.png');
+        await expect(pending).toBeHidden();
+        await expect(page.locator('#user-input')).toHaveValue('');
+        await expect(page.locator('.message.user')).toContainText('请描述图片中的颜色。');
+    });
 });
 
 test('待发图片和 PDF 不显示工具入口，发出后仍可从预览带入 PDF 工具', async ({ page }) => {
@@ -209,18 +330,36 @@ test('待发图片和 PDF 不显示工具入口，发出后仍可从预览带入
     ]);
     const pending = page.locator('#attachment-preview');
     await expect(pending).toContainText('例会纪要.pdf');
-    await expect(pending).toContainText('例会截图.png');
-    await expect(pending.locator('[data-image-preview-card][data-preview-state="ready"]')).toBeVisible();
+    await expect(pending.locator('.file-card')).not.toContainText(/待上传|已上传/);
+    const thumbnail = pending.locator('[data-image-preview-card][data-preview-state="ready"]');
+    await expect(thumbnail).toBeVisible();
+    await expect(thumbnail).toHaveAccessibleName('图片附件：例会截图.png');
+    await expect(thumbnail).not.toContainText(/例会截图\.png|待上传|已上传/);
+    await expect(thumbnail.locator('.file-main, .file-name, .preview-state-badge')).toHaveCount(0);
+    const removeImage = thumbnail.getByRole('button', { name: '移除附件' });
+    await page.mouse.move(0, 0);
+    await expect(removeImage).toHaveCSS('opacity', '0');
+    await expect(removeImage).toHaveCSS('pointer-events', 'none');
+    await thumbnail.hover();
+    await expect(removeImage).toHaveCSS('opacity', '1');
+    await page.mouse.move(0, 0);
+    await expect(removeImage).toHaveCSS('opacity', '0');
+    await page.locator('#user-input').focus();
+    await page.keyboard.press('Shift+Tab');
+    await expect(removeImage).toBeFocused();
+    await expect(removeImage).toHaveCSS('opacity', '1');
+    await page.locator('#user-input').focus();
     await expect(pending.locator('[data-handoff-app], [data-handoff-batch-app]')).toHaveCount(0);
     await expect(pending).not.toContainText(/文字识别|PDF 工具/u);
 
     const desktopViewport = page.viewportSize();
     await page.setViewportSize({ width: 390, height: 844 });
-    const removeImage = pending.locator('.image-card').getByRole('button', { name: '移除附件' });
     await expect(pending).not.toContainText(/文字识别|PDF 工具/u);
+    await thumbnail.hover();
     await expect(removeImage).toBeInViewport();
     await removeImage.click();
-    await expect(pending).not.toContainText('例会截图.png');
+    await expect(pending.locator('.image-card')).toHaveCount(0);
+    await expect(pending).toContainText('例会纪要.pdf');
     await expect(pending).not.toContainText(/文字识别|PDF 工具/u);
     await page.setViewportSize(desktopViewport);
 

@@ -86,6 +86,7 @@ function renderSessionSearchResults(sessions) {
             title,
             isPinned: Number(s.is_pinned || 0),
             isArchived: Number(s.is_archived || 0),
+            hasBranches: Boolean(s.has_branches),
             tags: String(s.tags || '')
         });
         const rawTime = s.updated_at || s.created_at;
@@ -120,7 +121,7 @@ function renderSessionSearchResults(sessions) {
                     <span class="session-search-time" title="${sessionEscapeAttr(timeTitle)}">${sessionEscapeHtml(timeText)}</span>
                 </button>
                 <div class="session-search-more">
-                    <button class="more-btn" type="button" data-session-menu-id="${sessionEscapeAttr(sessionId)}" aria-label="会话操作">
+                    <button class="more-btn btn-secondary" type="button" data-session-menu-id="${sessionEscapeAttr(sessionId)}" aria-label="会话操作" aria-expanded="false">
                         <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5"><circle cx="12" cy="5" r="1.5"/><circle cx="12" cy="12" r="1.5"/><circle cx="12" cy="19" r="1.5"/></svg>
                     </button>
                 </div>

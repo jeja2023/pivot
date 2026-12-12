@@ -186,17 +186,17 @@
     },
     {
       "file": "server/repositories/chat-context-compaction.js",
-      "count": 5,
-      "rationale": "按账号和会话读取压缩候选。提交时锁定会话并核对消息内容版本与当前摘要集合，摘要和原文归档使用同一事务。所有动态值由参数绑定。",
-      "verification": "tests/chat-context-compaction.test.js 覆盖分批、旧摘要合并、写入失败回滚和竞态。",
-      "reviewedAt": "2026-12-10"
+      "count": 8,
+      "rationale": "按账号和会话读取压缩候选。提交时锁定会话并核对消息内容版本与当前摘要集合，摘要和原文归档使用同一事务。所有动态值由参数绑定。 摘要保存时记录合并的原文依赖。在持有会话锁的删改事务中按用户和会话检查摘要来源，失效时只恢复未删除原文。",
+      "verification": "tests/chat-context-compaction.test.js 覆盖分批、旧摘要合并、写入失败回滚和竞态。 tests/chat-context-compaction.test.js 覆盖合并、来源变更和回滚。",
+      "reviewedAt": "2026-12-12"
     },
     {
       "file": "server/repositories/chat-reply-versions.js",
-      "count": 10,
-      "rationale": "使用参数绑定查询会话归属、重答目标和原用户消息。在会话、回合与回复行锁内检查请求租约和旧版本号，原子保存历史并更新当前回复。历史版本通过当前会话归属和知识依据复核后读取。",
-      "verification": "tests/chat-reply-versions-http.test.js 覆盖成功写入、失败保留、幂等重放、跨账号拒绝和历史定位。",
-      "reviewedAt": "2026-12-09"
+      "count": 15,
+      "rationale": "使用参数绑定查询会话归属、重答目标和原用户消息。在会话、回合与回复行锁内检查请求租约和旧版本号，原子保存历史并更新当前回复。历史版本通过当前会话归属和知识依据复核后读取。 锁定归属明确的原回复和提问，按版本检查并发替换。候选按原回复版本查询，采用前复核资料权限并在同一事务存档和换版。",
+      "verification": "tests/chat-reply-versions-http.test.js 覆盖成功写入、失败保留、幂等重放、跨账号拒绝和历史定位。 tests/chat-reply-versions-http.test.js 覆盖并发、跨账号读取、并排候选和手动采用。",
+      "reviewedAt": "2026-12-12"
     },
     {
       "file": "server/repositories/knowledge-run-evidence.js",
@@ -406,10 +406,10 @@
     },
     {
       "file": "server/repositories/chat-conversation-turns.js",
-      "count": 19,
-      "rationale": "2026-11-03：沿用会话消息幂等与执行范围读取，新增按所属用户、会话、未删除来源消息和本轮之前的消息ID读取最后一次明确知识选择；仅返回专题/标签ID，不读取其他用户资料。全部参数绑定，不接受动态排序或表名。 活动任务控制共用归属查询并在数据库按状态过滤，消除历史页容量影响。",
-      "verification": "tests/knowledge-chain-postgres.test.js验证选择持久化和跨用户隔离；tests/chat-conversation-product.test.js验证消息幂等、续接、删除来源与运行中撤权。 tests/chat-routing-remediation.test.js验证停用模型、额度耗尽、多任务选中与较早活动任务。",
-      "reviewedAt": "2026-11-20"
+      "count": 26,
+      "rationale": "2026-11-03：沿用会话消息幂等与执行范围读取，新增按所属用户、会话、未删除来源消息和本轮之前的消息ID读取最后一次明确知识选择；仅返回专题/标签ID，不读取其他用户资料。全部参数绑定，不接受动态排序或表名。 活动任务控制共用归属查询并在数据库按状态过滤，消除历史页容量影响。 请求认领与回复写入校验会话归属、有效提问和租约。续接与停止按账号、会话和请求标识绑定参数，写入前复核停止标记。",
+      "verification": "tests/knowledge-chain-postgres.test.js验证选择持久化和跨用户隔离；tests/chat-conversation-product.test.js验证消息幂等、续接、删除来源与运行中撤权。 tests/chat-routing-remediation.test.js验证停用模型、额度耗尽、多任务选中与较早活动任务。 tests/chat-send-order-http.test.js 和 tests/e2e/chat-history-workflows.spec.js 覆盖并发、重放、断线与停止。",
+      "reviewedAt": "2026-12-12"
     },
     {
       "file": "server/repositories/agent-learning-evaluation.js",
@@ -1165,6 +1165,48 @@
       "rationale": "仅系统管理员提交全库重建。事务型任务游标和索引子任务原子推进，限定固定范围、资料状态和活动队列。",
       "verification": "knowledge-maintenance-recovery 验证 2,002 份资料覆盖、任务去重和中断恢复。",
       "reviewedAt": "2026-12-11"
+    },
+    {
+      "file": "server/repositories/chat-edited-turns.js",
+      "count": 7,
+      "rationale": "锁定当前账号的会话并比对编辑起点、历史版本和回合租约。旧轮次截断和新问答写入在同一事务完成。",
+      "verification": "tests/chat-reply-versions-http.test.js 覆盖编辑失败、流中断、成功后重试。",
+      "reviewedAt": "2026-12-12"
+    },
+    {
+      "file": "server/services/chat-history-search.js",
+      "count": 1,
+      "rationale": "按当前账号、会话和消息游标做字面匹配，限制单批行数，复核资料权限并只返回可见正文的片段。",
+      "verification": "tests/chat-history-workflows-http.test.js 覆盖分页、特殊字符、隐藏内容和越权读取。",
+      "reviewedAt": "2026-12-12"
+    },
+    {
+      "file": "server/services/chat-session-drafts.js",
+      "count": 3,
+      "rationale": "读取草稿和附件限定用户、会话与有效期。写入以会话归属和现有版本号为条件，拒绝过期提交。",
+      "verification": "tests/chat-history-workflows-http.test.js 覆盖并发写、冲突返回、附件过期和账号隔离。",
+      "reviewedAt": "2026-12-12"
+    },
+    {
+      "file": "server/services/chat-content-selection.js",
+      "count": 2,
+      "rationale": "按用户和会话读取有界的有效问答，校验所选消息归属、回复版本、全选摘要和资料权限。排序仅按服务端既定范围选择正序或倒序。",
+      "verification": "tests/chat-history-workflows-http.test.js 覆盖跨页全选、版本冲突、单条回复、越权和无效范围。",
+      "reviewedAt": "2026-12-12"
+    },
+    {
+      "file": "server/services/chat-session-shares.js",
+      "count": 11,
+      "rationale": "选择轮次时核对消息归属并锁定会话。以参数绑定指定接收账号和快照，读取时复核来源及双方权限，撤销限创建者。新分享提示按接收人读取和更新，限有界的本页分享编号。",
+      "verification": "tests/chat-history-workflows-http.test.js 覆盖只读分享、接收人提示隔离、越权拒绝、撤销及原消息删除。",
+      "reviewedAt": "2026-12-12"
+    },
+    {
+      "file": "server/services/storage-gc.js",
+      "count": 12,
+      "rationale": "清理任务在事务级锁内按保留期锁定一批已删除附件，存在批次外引用的文件继续保留，删除失败时保留记录供重试。",
+      "verification": "tests/chat-history-workflows-http.test.js 覆盖跨分支文件复用和末次引用清理。",
+      "reviewedAt": "2026-12-12"
     }
   ]
 }

@@ -242,6 +242,7 @@ window.Pivot.legacy.logout = async () => {
     window.Pivot.moduleApi('chat.mcpTools')?.clearChatMcpConsent?.();
     window.Pivot.moduleApi('chat.autoRoute')?.resetAccountCache?.();
     window.Pivot.moduleApi('chat.generations').clear?.();
+    await window.Pivot.moduleApi('chat.sendRecovery')?.remove?.({ ownerId: String(window.Pivot.legacy.currentUser?.id) });
     await window.Pivot?.moduleApi?.('apps.officialWriting')?.flush?.();
     window.Pivot?.moduleApi?.('apps.officialWriting')?.reset?.();
     await window.Pivot.moduleApi('apps.mindmaps').logout?.();

@@ -101,6 +101,44 @@
     background: #f8fafc;
 }
 
+.modal.session-edit-dialog {
+    width: min(28rem, calc(100vw - 32px));
+    max-height: calc(100dvh - 32px);
+    margin: auto;
+    padding: clamp(16px, 4vw, 22px);
+    text-align: left;
+    color: var(--text-main);
+}
+
+.session-edit-dialog .input-prompt-header {
+    margin-bottom: 14px;
+    flex-wrap: wrap;
+}
+
+.session-edit-dialog h3 {
+    margin: 0;
+    font-size: 1.08rem;
+    line-height: 1.35;
+}
+
+.session-edit-dialog .modal-instructions {
+    margin: 2px 0 0;
+    font-size: 0.8rem;
+}
+
+.session-edit-dialog .input-prompt-error-msg {
+    margin: 8px 0 0;
+}
+
+.session-edit-dialog .input-prompt-error-msg:empty {
+    display: none;
+}
+
+.session-edit-dialog .input-prompt-actions {
+    padding-top: 20px;
+    flex-wrap: wrap;
+}
+
 /* 会话搜索样式 */
 .session-search-modal {
     background: rgba(15, 23, 42, 0.42);
@@ -333,7 +371,7 @@
     cursor: pointer;
     text-align: left;
 }
-.session-search-result:hover .session-search-time {
+.session-search-result:is(:hover, :focus-within) .session-search-time {
     opacity: 0;
 }
 .session-search-more {
@@ -345,9 +383,13 @@
     pointer-events: none;
     transition: 0.14s ease;
 }
-.session-search-result:hover .session-search-more {
+.session-search-result:is(:hover, :focus-within) .session-search-more {
     opacity: 1;
     pointer-events: auto;
+}
+@media (hover: none), (max-width: 720px) {
+    .session-search-result .session-search-time { visibility: hidden; min-width: 32px; }
+    .session-search-result .session-search-more { opacity: 1; pointer-events: auto; }
 }
 .session-search-results.session-batch-mode .session-search-open-result {
     cursor: default;

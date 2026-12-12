@@ -283,17 +283,17 @@ test('softDeleteMessageTurn 支持单删与编辑重发级联截断后续轮次'
     const executed = [];
     const mockTrx = {
         queryOne: async () => ({ id: 10, session_id: 's-edit' }),
-        query: async () => [{ id: 10 }, { id: 11 }, { id: 12 }],
+        query: async (sql, params) => sql.includes('FOR UPDATE') ? (params[3] ? [{ id: 10 }, { id: 11 }, { id: 12 }] : [{ id: 10 }]) : [],
         execute: async (sql, params) => {
             executed.push({ sql, params });
-            return sql.includes('id >= ?') ? 3 : 1;
+            return sql.includes('deleted_by_user') ? params[3].length : 0;
         }
     };
     const single = await softDeleteMessageTurn(mockTrx, { messageId: 10, userId: 7, cascadeAfter: false, now: '2026-12-07 12:00:00' });
     assert.deepEqual(single, { deletedIds: [10], changes: 1 });
     const cascade = await softDeleteMessageTurn(mockTrx, { messageId: 10, userId: 7, cascadeAfter: true, now: '2026-12-07 12:00:00' });
     assert.deepEqual(cascade, { deletedIds: [10, 11, 12], changes: 3 });
-    assert.ok(executed.some(item => item.sql.includes('id >= ?')));
+    assert.deepEqual(executed.filter(item => item.sql.includes('deleted_by_user')).map(item => item.params[3]), [[10], [10, 11, 12]]);
 });
 
 test('浏览器验证 Mermaid 防裁切与防误触发灯箱、移动端侧栏抽屉、暗色浅页可读性、流式卡片保活与虚拟列表删除不复活', async () => {
@@ -579,11 +579,13 @@ test('浏览器验证 Mermaid 防裁切与防误触发灯箱、移动端侧栏�
             const hasRetryAttachmentBtn = Boolean(document.querySelector('[data-retry-attachment="0"]'));
 
             let retriedArgs = null;
-            window.Pivot.legacy.sendMessage = async (args) => { retriedArgs = args || { sent: true }; };
+            window.Pivot.legacy.sendMessage = async args => { retriedArgs = args; return true; };
             const errBody = document.createElement('div');
             document.getElementById('message-container').appendChild(errBody);
             window.Pivot.moduleApi('chat.streaming').renderRetryableChatError(errBody, '连接意外断开', { sessionId: 's1', regenerateMessageId: 77, retryable: true });
             errBody.querySelector('[data-chat-retry-session-id]').click();
+            await Promise.resolve();
+            const retryRequest = retriedArgs;
 
             // 暗色模式图表选项应读取深色语义变量
             document.body.classList.remove('light-mode');
@@ -600,12 +602,14 @@ test('浏览器验证 Mermaid 防裁切与防误触发灯箱、移动端侧栏�
             const actionsPosition = getComputedStyle(sampleMsg.querySelector('.message-actions')).position;
 
             // 用户消息编辑重发流程
-            let deleteUrl = '';
+            let deleted = false;
             window.apiFetch = async (url, init) => {
-                if (init?.method === 'DELETE') deleteUrl = String(url);
+                if (init?.method === 'DELETE') deleted = true;
                 return { ok: true, json: async () => ({ success: true, deletedIds: [88, 89] }) };
             };
             window.Pivot.legacy.selectSession = async () => {};
+            const composer = document.getElementById('user-input');
+            composer.value = '另一个尚未发送的草稿';
             const userMsgContent = window.appendMessage('user', '原始提问内容', 88);
             const editBtn = userMsgContent.querySelector('[data-message-action="edit"]');
             editBtn.click();
@@ -618,11 +622,11 @@ test('浏览器验证 Mermaid 防裁切与防误触发灯箱、移动端侧栏�
             return {
                 switchedCritical,
                 hasRetryAttachmentBtn,
-                retryRegenId: retriedArgs?.regenerateMessageId ?? null,
+                retryRequest, editRequest: retriedArgs,
                 darkChartColorOk,
                 actionsPosition,
                 editorOpened,
-                deleteCascaded: deleteUrl.includes('/messages/88?cascadeAfter=1'),
+                deleted,
                 editedInputValue: document.getElementById('user-input').value
             };
         });
@@ -631,8 +635,10 @@ test('浏览器验证 Mermaid 防裁切与防误触发灯箱、移动端侧栏�
         assert.equal(uxHardening.darkChartColorOk, true);
         assert.equal(uxHardening.actionsPosition, 'static');
         assert.equal(uxHardening.editorOpened, true);
-        assert.equal(uxHardening.deleteCascaded, true);
-        assert.equal(uxHardening.editedInputValue, '修改后的新提问');
+        assert.equal(uxHardening.deleted, false);
+        assert.deepEqual(uxHardening.retryRequest, { regenerate: true, regenerateMessageId: 77 });
+        assert.deepEqual(uxHardening.editRequest, { editMessageId: '88', editedText: '修改后的新提问' });
+        assert.equal(uxHardening.editedInputValue, '另一个尚未发送的草稿');
     } finally {
         await browser.close();
     }

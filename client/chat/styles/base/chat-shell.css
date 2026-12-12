@@ -504,12 +504,13 @@ body.dark-mode .thinking-effort-thumb,
 
 .model-item {
     display: flex;
-    flex-direction: column;
+    align-items: center;
+    justify-content: space-between;
     padding: 10px 12px;
     border-radius: 8px;
     cursor: pointer;
     transition: 0.2s;
-    gap: 2px;
+    gap: 8px;
 }
 
 .model-item:hover {
@@ -523,13 +524,6 @@ body.dark-mode .thinking-effort-thumb,
 .model-item.is-keyboard-active {
     outline: 2px solid rgba(16, 163, 127, 0.4);
     background: rgba(16, 163, 127, 0.08);
-}
-
-.model-item-header {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
 }
 
 .model-item-name {
@@ -547,15 +541,8 @@ body.dark-mode .thinking-effort-thumb,
 
 .model-item-caps {
     display: flex;
+    flex-shrink: 0;
     gap: 4px;
-}
-
-.model-item-meta {
-    font-size: 0.7rem;
-    color: var(--text-muted);
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
 }
 
 .cap-icon,

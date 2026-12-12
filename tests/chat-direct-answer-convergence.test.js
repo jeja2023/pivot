@@ -414,10 +414,10 @@ test('失败任务转普通问答重试：快照透出原用户消息 ID、预�
     assert.doesNotMatch(panel.innerHTML, /data-task-action="retry-direct"/);
 
     // 任务失败转普通问答重试不触碰输入框暂存附件，也不清空未发草稿
-    const engineSource = readClient('client/chat/engine.js');
-    assert.match(engineSource, /const ignorePendingAttachments = Boolean\(replaceReplyId\) \|\| continuationKind === 'task_fallback_direct';/);
-    assert.match(engineSource, /if \(!ignorePendingAttachments && window\.Pivot\.legacy\.pendingAttachments\.length > 0\)/);
-    assert.match(engineSource, /if \(!replaceReplyId && continuationKind !== 'task_fallback_direct'\)/);
+    const engineSource = readClient('client/chat/engine-send-state.js');
+    assert.match(engineSource, /const preserveComposer = shouldRegenerate/);
+    assert.match(engineSource, /includeComposer: !preserveComposer/);
+    assert.match(readClient('client/chat/engine.js'), /!shouldRegenerate && !staged && !await sendState\.prepareDraft/);
 });
 
 test('存量库一次性迁移正确注册且仅收敛 chat_auto_execution_enabled', async () => {

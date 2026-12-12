@@ -11,6 +11,7 @@ window.Pivot.legacy.pendingAttachments = pendingAttachments;
 
 function syncPendingAttachmentsGlobal() {
     window.Pivot.legacy.pendingAttachments = pendingAttachments;
+    window.Pivot.moduleApi('chat.continuity')?.composerChanged?.();
 }
 
 function normalizeMaxPendingAttachments(value) {
@@ -65,12 +66,13 @@ function createUploadedAttachmentRecord(sourceItem, data, sessionId) {
     const type = data?.type || sourceItem?.type || '';
     return {
         id: sourceItem?.id || `uploaded-${Date.now()}-${++pendingAttachmentCounter}`,
+        attachmentId: data?.attachmentId,
         kind: 'uploaded',
         status: 'uploaded',
         name,
         url,
         type,
-        size: sourceItem?.size || 0,
+        size: data?.size || sourceItem?.size || 0,
         sessionId: data?.sessionId || sessionId || sourceItem?.sessionId || '',
         extractedText: data?.extractedText || '',
         markdown: buildAttachmentMarkdown(name, url, isChatImageAttachment({ name, url, type }))
@@ -83,6 +85,7 @@ function createUploadedVisionAttachmentRecord(item, sessionId, fallbackSessionId
     const type = item?.type || 'image/png';
     return {
         id: `vision-${Date.now()}-${++pendingAttachmentCounter}`,
+        attachmentId: item?.attachmentId,
         kind: 'uploaded',
         status: 'uploaded',
         name,
@@ -144,9 +147,16 @@ async function uploadChatFile(file, uploadSessionId, password = '', onProgress =
     });
 }
 
+function requestAttachmentPassword(name) {
+    return window.Pivot.legacy.showInputPrompt({
+        title: '文档密码', message: '文档「' + name + '」已加密，请输入文档密码。', type: 'password',
+        placeholder: '文档密码', autocomplete: 'off', trim: false
+    });
+}
+
 async function uploadPendingAttachmentItem(item, uploadSessionId, signal = null) {
     const uploadOnce = async (password = '') => {
-        const progress = createUploadProgress(item.name);
+        const progress = createUploadProgress(item);
         try {
             return await uploadChatFile(item.file, uploadSessionId, password, percent => progress.update(percent), item.relativePath || '', signal);
         } finally {
@@ -159,14 +169,7 @@ async function uploadPendingAttachmentItem(item, uploadSessionId, signal = null)
         data = await uploadOnce('');
     } catch (uploadErr) {
         if (uploadErr.data?.passwordRequired) {
-            const password = await window.Pivot.legacy.showInputPrompt({
-                title: '文档密码',
-                message: `文档 ${item.name} 已加密，请输入文档密码。`,
-                type: 'password',
-                placeholder: '文档密码',
-                autocomplete: 'off',
-                trim: false
-            });
+            const password = await requestAttachmentPassword(item.name);
             if (!password) return { aborted: true };
             data = await uploadOnce(password);
         } else {
@@ -182,7 +185,38 @@ async function uploadPendingAttachmentItem(item, uploadSessionId, signal = null)
     return { uploadedItem, extraItems };
 }
 
-async function preparePendingAttachmentsForSend(uploadSessionId, { signal = null } = {}) {
+const pendingAttachmentUploads = new Map();
+
+async function readRestoredAttachment(item, sessionId, signal) {
+    const read = async password => {
+        const response = await apiFetch(API_BASE + '/attachments/' + encodeURIComponent(item.attachmentId) + '/text', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ sessionId, password }), signal
+        });
+        return { ok: response.ok, ...await response.json() };
+    };
+    let result = await read();
+    if (result.passwordRequired) {
+        const password = await requestAttachmentPassword(item.name);
+        if (!password || signal?.aborted) return false;
+        result = await read(password);
+    }
+    if (!result.ok) throw new Error(result.error || '无法读取同步附件。');
+    item.extractedText = result.extractedText || '';
+    item.restoreText = false;
+    return true;
+}
+
+function sharedAttachmentUpload(item, sessionId, signal) {
+    const live = pendingAttachments.find(attachment => attachment.id === item.id);
+    if (live?.kind === 'uploaded') return Promise.resolve({ uploadedItem: live, extraItems: live.convertedImages || [] });
+    if (!pendingAttachmentUploads.has(item.id)) {
+        const upload = uploadPendingAttachmentItem(item, sessionId, signal).finally(() => pendingAttachmentUploads.delete(item.id));
+        pendingAttachmentUploads.set(item.id, upload);
+    }
+    return pendingAttachmentUploads.get(item.id);
+}
+
+async function preparePendingAttachmentsForSend(uploadSessionId, { signal = null, items = pendingAttachments.slice(), documentApp = false } = {}) {
     const sessionId = String(uploadSessionId || '').trim();
     if (!sessionId) throw new Error('缺少会话 ID，请先创建或选择会话');
 
@@ -190,50 +224,66 @@ async function preparePendingAttachmentsForSend(uploadSessionId, { signal = null
     let uploadedCount = 0;
     let skippedCount = 0;
 
-    for (let index = 0; index < pendingAttachments.length; index += 1) {
+    for (let index = 0; index < items.length; index += 1) {
         if (signal?.aborted) return { aborted: true, uploadedCount, skippedCount };
         if (String(currentSessionId || '') !== sessionId) {
             throw new Error('会话已切换，附件无法继续发送');
         }
-        const item = pendingAttachments[index];
+        const item = items[index];
+        if (item?.restoreText && !documentApp && !await readRestoredAttachment(item, sessionId, signal)) {
+            return { aborted: true, uploadedCount, skippedCount };
+        }
         if (!item || item.kind === 'uploaded' || !item.file) continue;
 
+        const pending = pendingAttachments.find(attachment => attachment.id === item.id && attachment.kind === 'local');
+        if (pending) { pending.status = 'uploading'; pending.errorMessage = ''; }
         item.status = 'uploading';
         item.errorMessage = '';
         renderAttachmentPreviews();
 
         let result;
         try {
-            result = await uploadPendingAttachmentItem(item, sessionId, signal);
+            result = await sharedAttachmentUpload(item, sessionId, signal);
         } catch (err) {
             if (err?.name === 'AbortError' || signal?.aborted) {
                 item.status = 'local';
+                if (pending) pending.status = 'local';
                 renderAttachmentPreviews();
                 return { aborted: true, uploadedCount, skippedCount };
             }
             item.status = 'error';
             item.errorMessage = err?.message || '上传失败';
+            if (pending) Object.assign(pending, { status: item.status, errorMessage: item.errorMessage });
             renderAttachmentPreviews();
             throw new Error(`附件「${item.name || '未命名文件'}」上传失败：${err?.message || '请稍后重试'}`);
         }
-        if (result.aborted) {
+        if (result.aborted || signal?.aborted || String(currentSessionId || '') !== sessionId) {
             item.status = 'local';
+            if (pending) pending.status = 'local';
             renderAttachmentPreviews();
             return { aborted: true, uploadedCount, skippedCount };
         }
 
-        revokeAttachmentPreview(item);
-        pendingAttachments[index] = result.uploadedItem;
+        result.uploadedItem.convertedImages = result.extraItems;
+        items[index] = result.uploadedItem;
+        const liveIndex = pendingAttachments.findIndex(attachment => attachment.id === item.id && attachment.kind === 'local');
+        if (liveIndex !== -1) {
+            revokeAttachmentPreview(pendingAttachments[liveIndex]);
+            pendingAttachments[liveIndex] = result.uploadedItem;
+        }
         uploadedCount += 1;
 
-        const selectedDocApp = ['ocr', 'pdf'].includes(String(window.Pivot?.moduleApi?.('chat.inputApp')?.getCommand?.() || '').trim().toLowerCase())
-            || /^\s*\/(?:ocr|pdf)(?:\s|$)/i.test(document.getElementById('user-input')?.value || '');
-        if (!selectedDocApp && result.extraItems.length > 0) {
-            const slotsLeft = Math.max(0, maxAttachments - pendingAttachments.length);
-            const extras = result.extraItems.slice(0, slotsLeft);
-            skippedCount += result.extraItems.length - extras.length;
+        if (!documentApp && result.extraItems.length > 0) {
+            const existing = new Set(items.map(attachment => attachment.id));
+            const newImages = result.extraItems.filter(attachment => !existing.has(attachment.id));
+            const slotsLeft = Math.max(0, maxAttachments - items.length);
+            const extras = newImages.slice(0, slotsLeft);
+            skippedCount += newImages.length - extras.length;
             if (extras.length > 0) {
-                pendingAttachments.splice(index + 1, 0, ...extras);
+                if (liveIndex !== -1) {
+                    pendingAttachments.splice(liveIndex + 1, 0, ...extras.slice(0, Math.max(0, maxAttachments - pendingAttachments.length)));
+                }
+                items.splice(index + 1, 0, ...extras);
                 index += extras.length;
             }
         }
@@ -242,15 +292,38 @@ async function preparePendingAttachmentsForSend(uploadSessionId, { signal = null
         renderAttachmentPreviews();
     }
 
-    if (pendingAttachments.length > maxAttachments) {
-        const overflow = pendingAttachments.splice(maxAttachments);
-        overflow.forEach(revokeAttachmentPreview);
+    if (items.length > maxAttachments) {
+        const overflow = items.splice(maxAttachments);
         skippedCount += overflow.length;
         syncPendingAttachmentsGlobal();
         renderAttachmentPreviews();
     }
 
-    return { uploadedCount, skippedCount };
+    return { uploadedCount, skippedCount, items };
+}
+
+function removeSentAttachments(items) {
+    const ids = new Set(items.map(item => item.id));
+    const uploaded = new Set(items.filter(item => item.attachmentId).map(item => String(item.attachmentId)));
+    pendingAttachments = pendingAttachments.filter(item => {
+        if (!ids.has(item.id) && !uploaded.has(String(item.attachmentId))) return true;
+        revokeAttachmentPreview(item);
+        return false;
+    });
+    syncPendingAttachmentsGlobal();
+    renderAttachmentPreviews();
+}
+
+function restoreDraftAttachments(items, sessionId) {
+    pendingAttachments = pendingAttachments.filter(item => item.kind !== 'uploaded');
+    const slots = Math.max(0, getMaxPendingAttachments() - pendingAttachments.length);
+    for (const item of items.slice(0, slots)) {
+        const record = createUploadedAttachmentRecord(null, item, sessionId);
+        record.restoreText = !isChatImageAttachment(record) && !isChatVideoAttachment(record);
+        pendingAttachments.push(record);
+    }
+    syncPendingAttachmentsGlobal();
+    renderAttachmentPreviews();
 }
 
 function isChatImageAttachment(item = {}) {
@@ -311,30 +384,35 @@ function clearPendingAttachments(message = '') {
 }
 
 
-function createUploadProgress(label) {
+function createUploadProgress(item) {
     const area = document.getElementById('attachment-preview');
     if (!area) return { update() {}, close() {} };
-    area.classList.remove('hidden');
-
-    const card = document.createElement('div');
-    card.className = 'upload-progress-card';
-    PivotSafeHtml.setHtml(card, `
-        <div class="upload-progress-ring" style="--progress:0">
-            <span>0%</span>
-        </div>
-        <div class="upload-progress-name">${escapeChatStatusHtml(label)}</div>
-    `);
-    area.prepend(card);
+    let card = null;
+    if (!isChatImageAttachment(item)) {
+        area.classList.remove('hidden');
+        card = document.createElement('div');
+        card.className = 'upload-progress-card';
+        PivotSafeHtml.setHtml(card, `
+            <div class="upload-progress-ring"><span>0%</span></div>
+            <div class="upload-progress-name">${escapeChatStatusHtml(item.name)}</div>
+        `);
+        area.prepend(card);
+    }
 
     return {
         update(percent) {
             const clamped = Math.max(0, Math.min(100, Math.round(percent)));
-            card.querySelector('.upload-progress-ring')?.style.setProperty('--progress', clamped);
-            const text = card.querySelector('.upload-progress-ring span');
+            // 增删附件会重绘缩略图，按原附件标识寻找当前的进度环。
+            const ring = card ? card.querySelector('.upload-progress-ring')
+                : area.querySelector(`[data-image-upload="${pendingAttachments.findIndex(file => file.id === item.id)}"]`);
+            if (!ring) return;
+            ring.style.setProperty('--progress', clamped);
+            if (!card) ring.setAttribute('aria-valuenow', clamped);
+            const text = ring.querySelector('span');
             if (text) text.textContent = `${clamped}%`;
         },
         close() {
-            card.remove();
+            card?.remove();
             if (pendingAttachments.length === 0) renderAttachmentPreviews();
         }
     };
@@ -546,46 +624,10 @@ function removeAttachment(index) {
     renderAttachmentPreviews();
 }
 
-async function retryPendingAttachment(index) {
+function retryPendingAttachment(index) {
     const item = pendingAttachments[index];
-    if (!item || item.kind === 'uploaded' || !item.file || item.status === 'uploading') return false;
-    let targetSessionId = String(currentSessionId || '').trim();
-    if (!targetSessionId) {
-        const created = await window.Pivot?.moduleApi?.('chat.sessions')?.createSession?.('新对话');
-        if (!created?.id) {
-            showToast('无法创建会话以重试上传', 'error');
-            return false;
-        }
-        currentSessionId = created.id;
-        targetSessionId = String(created.id);
-        window.Pivot.legacy.persistActiveChatSession?.(targetSessionId);
-        window.Pivot.legacy.loadSessions?.();
-    }
-    item.status = 'uploading';
-    item.errorMessage = '';
-    renderAttachmentPreviews();
-    try {
-        const result = await uploadPendingAttachmentItem(item, targetSessionId);
-        if (result.aborted) {
-            item.status = 'local';
-            renderAttachmentPreviews();
-            return false;
-        }
-        const currentIdx = pendingAttachments.indexOf(item);
-        if (currentIdx === -1) return false;
-        revokeAttachmentPreview(item);
-        pendingAttachments[currentIdx] = result.uploadedItem;
-        syncPendingAttachmentsGlobal();
-        renderAttachmentPreviews();
-        showToast(`附件「${item.name}」已重新上传`, 'success');
-        return true;
-    } catch (err) {
-        item.status = 'error';
-        item.errorMessage = err?.message || '上传失败';
-        renderAttachmentPreviews();
-        showToast(`附件「${item.name}」重试失败：${item.errorMessage}`, 'error');
-        return false;
-    }
+    if (item?.status !== 'error' || !item.file || window.Pivot.moduleApi('chat.generations')?.busy?.()) return false;
+    return window.Pivot.legacy.sendMessage();
 }
 
 function isPresentationMaterialFile(item) {
@@ -690,6 +732,8 @@ window.Pivot.exposeModule('chat.attachments', {
     isChatVideoAttachment,
     queueChatAttachmentFiles,
     preparePendingAttachmentsForSend,
+    removeSentAttachments,
+    restoreDraftAttachments,
     removeAttachment,
     retryPendingAttachment,
     setMaxPendingAttachments,

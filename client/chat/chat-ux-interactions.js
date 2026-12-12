@@ -14,7 +14,8 @@
         const quoteHidden = document.getElementById('chat-quote-bar')?.hidden !== false;
         const mentionHidden = document.getElementById('chat-mention-chips')?.hidden !== false;
         const queueHidden = document.getElementById('chat-send-queue-bar')?.hidden !== false;
-        bars.hidden = quoteHidden && mentionHidden && queueHidden;
+        const continuityHidden = document.getElementById('chat-continuity-bar')?.hidden !== false;
+        bars.hidden = quoteHidden && mentionHidden && queueHidden && continuityHidden;
     }
 
     /* ------------------------------------------------------------------------
@@ -548,6 +549,7 @@
        4. @ 显式引用胶囊栏
        ------------------------------------------------------------------------ */
     function syncMentionChips() {
+        window.Pivot.moduleApi('chat.continuity')?.composerChanged?.();
         const host = document.getElementById('chat-mention-chips');
         const autoRoute = window.Pivot?.moduleApi?.('chat.autoRoute');
         if (!host || typeof autoRoute?.getSelections !== 'function') return;

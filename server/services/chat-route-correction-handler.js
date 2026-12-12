@@ -47,7 +47,8 @@ async function applyChatRouteCorrection({ correction, intentPrompt, sessionId, u
     }
     let evidence = [];
     try {
-        history = (await sessionsRepository.listMessages(sessionId, userId)).filter(item => Number(item.id) !== Number(userMessageId));
+        history = (await sessionsRepository.listMessages(sessionId, userId, { maxMessageId: userMessageId }))
+            .filter(item => Number(item.id) !== Number(userMessageId));
         if (signal?.aborted) throw signal.reason;
         if (correction.routeOverrides.forceRag) correction.retrievalQuery = correctionRetrievalQuery(intentPrompt, history);
         evidence = await (deps.recordChatRouteCorrection || recordChatRouteCorrection)({ correction, history, tasks, prompt: intentPrompt, userId, sessionId, userMessageId, applied });

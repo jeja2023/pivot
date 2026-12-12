@@ -147,7 +147,8 @@ async function assembleChatContext({
     let historyKnowledgeEvidence = null;
     let historyMetrics = {};
     const historyStartedAt = Date.now();
-    let history = await getContext(sessionId, userId, modelCfg, { user: req.user, signal, maxMessageId, session, restoreArchivedHistory: state.regenerate,
+    let history = await getContext(sessionId, userId, modelCfg, { user: req.user, signal, maxMessageId, session,
+        restoreArchivedHistory: state.regenerate || Boolean(state.editMessageId), draftUserMessage: state.editMessageId ? modelContent : '',
         onCompacted() { contextCompacted = true; },
         onHistoryWindow({ priorSourceLength: sourceLength, knowledgeEvidence, ...metrics }) {
             priorSourceLength = sourceLength;
@@ -175,7 +176,7 @@ async function assembleChatContext({
             }
             const canUseKnowledge = typeof isRagEnabled === 'function' && isRagEnabled();
             if (resolved.unresolvedReference && (resolved.unresolvedMention || catalogQuestion || overviewQuestion)) {
-                return { catalogAnswer: '无法确定所指的知识库专题，请通过 @ 选择一个当前账号可访问的专题后重试。', routePlan: null };
+                return { catalogAnswer: '无法确定所指的知识库专题，请通过 @ 选择一个当前账号可访问的专题后重试。', catalogUnavailable: true, routePlan: null };
             }
             if (catalogQuestion && (hasKnowledgeReference || resolved.scope.collectionIds.length) && canUseKnowledge && !state.routeOverrides?.tools?.length) {
                 const catalogAnswer = await buildKnowledgeCatalogAnswer({ user: req.user, scope: resolved.scope });
@@ -184,7 +185,7 @@ async function assembleChatContext({
             }
         } catch (error) {
             req.log.warn({ sessionId, userId, err: error.message }, '读取知识库专题或目录失败');
-            if (catalogQuestion || overviewQuestion || /^\s*@/u.test(modelContent)) return { catalogAnswer: '知识库专题或文档目录暂时无法读取，请稍后重试。', routePlan: null };
+            if (catalogQuestion || overviewQuestion || /^\s*@/u.test(modelContent)) return { catalogAnswer: '知识库专题或文档目录暂时无法读取，请稍后重试。', catalogUnavailable: true, routePlan: null };
         }
     }
     const agentProfile = await (profilePromise || loadProfile());
@@ -404,7 +405,7 @@ async function assembleChatContext({
             message: '本轮问题需要知识库依据，但当前没有可用的知识库检索结果，将拒绝无来源补答。',
             reason: ragEnabled ? 'rag_not_selected' : 'rag_disabled'
         }));
-        return { catalogAnswer: '知识库当前不可用或未选择可用的检索范围，无法核实本次问题。请检查知识库设置后重试。', routePlan };
+        return { catalogAnswer: '知识库当前不可用或未选择可用的检索范围，无法核实本次问题。请检查知识库设置后重试。', catalogUnavailable: true, routePlan };
     }
 
     if (memoryQuery) {
@@ -490,7 +491,7 @@ async function assembleChatContext({
             if (requiresKnowledgeEvidence || explicitRagScope || state.routeOverrides?.forceRag === true) {
                 return { catalogAnswer: retrievalFailed
                     ? '知识库检索暂时不可用，请稍后重试。'
-                    : '知识库中未找到足够依据，请检查所选专题、文档索引状态或补充具体问题后重试。', routePlan };
+                    : '知识库中未找到足够依据，请检查所选专题、文档索引状态或补充具体问题后重试。', catalogUnavailable: true, routePlan };
             }
         }
     }
@@ -523,7 +524,7 @@ async function assembleChatContext({
         if (modelContent) {
             req.log.info({ sessionId }, '执行补救措施：将丢失的用户消息存入数据库并加入当前上下文');
             try {
-                await saveUserMessage({ sessionId, userId, content: modelContent, modelId });
+                if (!state.editMessageId) await saveUserMessage({ sessionId, userId, content: modelContent, modelId });
             } catch (dbErr) {
                 req.log.error({ err: dbErr.message }, '补救消息入库失败');
             }

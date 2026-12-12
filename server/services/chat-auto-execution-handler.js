@@ -98,7 +98,8 @@ async function decideWithinIntentBudget({
     }
     writeSse?.(JSON.stringify({ type: 'route', status: 'understanding', message: '正在理解任务并安排处理' }));
     void intentAudit.resolveTenant().catch(() => {});
-    const history = (await deps.budget.run('history', () => sessionsRepository.listMessages(sessionId, userId))).filter(item => Number(item.id) !== Number(userMessageId));
+    const history = (await deps.budget.run('history', () => sessionsRepository.listMessages(sessionId, userId, { maxMessageId: userMessageId })))
+        .filter(item => Number(item.id) !== Number(userMessageId));
     requestScope = resolveChatRequestScope(modelContent, { ...(suppliedScope || {}), providedSources, routeOverrides, history });
     if (requestScope.directSourceAnswer) return (deps.resolveChatIntent || resolveChatIntent)({ prompt: intentPrompt, history, providedSources, requestScope,
         sourceLength: modelContent.length, user, modelCfg, sessionId, userMessageId, signal });

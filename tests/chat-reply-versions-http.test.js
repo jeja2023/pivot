@@ -1,7 +1,7 @@
 'use strict';
 
 const { assert, test } = require('./security-helpers');
-const { execute, queryOne } = require('../server/db/client');
+const { execute, query, queryOne } = require('../server/db/client');
 const versions = require('../server/repositories/chat-reply-versions');
 const sessions = require('../server/repositories/sessions');
 const ledger = require('../server/repositories/chat-conversation-turns');
@@ -87,5 +87,125 @@ test('重答失败保留原回复，成功后原位置换版并按账号读取�
         await upstream.close();
         fixture.cleanup();
         other.cleanup();
+    }
+});
+
+test('编辑重发只在完整回答落库后替换旧轮次，失败与重试保持原请求身份', async () => {
+    let mode = 'unavailable';
+    const visibleUpstreamPrompts = [];
+    const upstream = await startFakeUpstream({ handler: (request, response) => {
+        let body = '';
+        request.setEncoding('utf8');
+        request.on('data', chunk => { body += chunk; });
+        request.on('end', () => {
+            const input = JSON.parse(body);
+            if (input.stream !== true) {
+                response.end(JSON.stringify({ choices: [{ message: { content: '测试会话标题' }, finish_reason: 'stop' }] }));
+                return;
+            }
+            visibleUpstreamPrompts.push(input.messages.map(message => message.content));
+            if (mode === 'unavailable') {
+                response.writeHead(503, { 'Content-Type': 'application/json' });
+                response.end(JSON.stringify({ error: { message: '临时不可用' } }));
+                return;
+            }
+            if (mode === 'complete') {
+                response.writeHead(200, { 'Content-Type': 'application/json' });
+                response.end(JSON.stringify({ choices: [{ message: { content: '编辑后的完整回答' }, finish_reason: 'stop' }] }));
+                return;
+            }
+            response.writeHead(200, { 'Content-Type': 'text/event-stream' });
+            response.write('data: ' + JSON.stringify({ choices: [{ delta: { content: '半截回答' } }] }) + '\n\n');
+            if (mode === 'length') response.write('data: {"choices":[{"finish_reason":"length"}]}\n\ndata: [DONE]\n\n');
+            if (mode === 'failed') response.write('data: {"type":"response.failed"}\n\ndata: {"type":"response.completed"}\n\n');
+            response.end();
+        });
+    } });
+    const fixture = createChatFixture({ prefix: 'edit_history', upstreamUrl: upstream.url });
+    const route = await startChatRouteServer({ fixture });
+    const active = async () => (await query('SELECT content FROM messages WHERE session_id = ? AND deleted_at IS NULL ORDER BY id', [fixture.sessionId])).map(row => row.content);
+    try {
+        const insert = (role, content) => queryOne('INSERT INTO messages (session_id,user_id,role,content,created_at) VALUES (?,?,?,?,NOW()) RETURNING id',
+            [fixture.sessionId, fixture.userId, role, content]);
+        await insert('user', '此前的提问');
+        const prompt = await insert('user', '原提问');
+        const reply = await insert('assistant', '原回答');
+        await insert('user', '不得进入新回复的后续轮次');
+        const before = await active();
+        const edit = { sessionId: fixture.sessionId, modelId: fixture.modelId, content: '修改后的提问', editMessageId: prompt.id,
+            ragEnabled: false, ragPreference: 'disabled', autoRouteEnabled: false, clientRequestId: 'edit-history-original-001' };
+        assert.ok((await postChat(route.port, edit)).errorEvent);
+        assert.deepEqual(await active(), before);
+
+        mode = 'cut';
+        const cut = await postChat(route.port, edit);
+        assert.equal(cut.errorEvent?.code, 'MODEL_STREAM_INTERRUPTED');
+        assert.deepEqual(await active(), before);
+        for (const [status, code] of [['length', 'MODEL_STREAM_INCOMPLETE'], ['failed', 'MODEL_STREAM_ERROR']]) {
+            mode = status;
+            const shortened = await postChat(route.port, { ...edit, content: '', editMessageId: undefined, regenerate: true,
+                replaceReplyId: reply.id, clientRequestId: 'replace-interrupted-' + status });
+            assert.equal(shortened.errorEvent?.code, code);
+            assert.deepEqual(await active(), before);
+        }
+
+        mode = 'complete';
+        const success = await postChat(route.port, edit);
+        assert.ok(success.findEvent(row => row.type === 'message_saved' && row.role === 'assistant'));
+        assert.deepEqual(await active(), ['此前的提问', '修改后的提问', '编辑后的完整回答']);
+        assert.ok(visibleUpstreamPrompts.some(messages => messages.includes('修改后的提问')));
+        assert.ok(visibleUpstreamPrompts.every(messages => !messages.includes('不得进入新回复的后续轮次')));
+        const turnCount = visibleUpstreamPrompts.length;
+        await postChat(route.port, edit);
+        assert.equal(visibleUpstreamPrompts.length, turnCount);
+        assert.equal((await ledger.getTurnStatus(fixture.sessionId, fixture.userId, edit.clientRequestId)).status, 'completed');
+    } finally {
+        await route.close();
+        await upstream.close();
+        fixture.cleanup();
+    }
+});
+
+test('两个模型候选分别生成，并且只有采用候选才会切换当前版本', async () => {
+    const selectedModels = [];
+    const upstream = await startFakeUpstream({ handler: (request, response) => {
+        let body = '';
+        request.on('data', chunk => { body += chunk; });
+        request.on('end', () => {
+            const { model } = JSON.parse(body);
+            selectedModels.push(model);
+            response.writeHead(200, { 'Content-Type': 'text/event-stream' });
+            response.end('data: ' + JSON.stringify({ choices: [{ delta: { content: '候选来自 ' + model }, finish_reason: 'stop' }] }) + '\n\n');
+        });
+    } });
+    const fixture = createChatFixture({ prefix: 'reply_candidates', upstreamUrl: upstream.url });
+    const route = await startChatRouteServer({ fixture });
+    let other;
+    try {
+        other = await queryOne("INSERT INTO models (user_id,name,url,model_name,status,created_at) VALUES (?,'另一模型',?,'second-candidate','active',NOW()) RETURNING id",
+            [fixture.userId, upstream.url]);
+        const insert = (role, content) => queryOne('INSERT INTO messages (session_id,user_id,role,content,created_at) VALUES (?,?,?,?,NOW()) RETURNING id',
+            [fixture.sessionId, fixture.userId, role, content]);
+        await insert('user', '解释一个概念');
+        const original = await insert('assistant', '当前版本');
+        const identity = { sessionId: fixture.sessionId, userId: fixture.userId, messageId: original.id, user: fixture.user };
+        const candidate = modelId => postChat(route.port, { sessionId: fixture.sessionId, modelId, regenerate: true,
+            replaceReplyId: original.id, candidateReply: true, ragEnabled: false, ragPreference: 'disabled', clientRequestId: 'candidate-model-' + modelId });
+        const first = (await candidate(fixture.modelId)).findByType('candidate_saved');
+        const second = (await candidate(other.id)).findByType('candidate_saved');
+        assert.ok(first?.candidateId && second?.candidateId);
+        assert.equal(selectedModels.length, 2);
+        assert.notEqual(selectedModels[0], selectedModels[1]);
+        assert.equal(readSessionMessages(fixture).at(-1).content, '当前版本');
+        assert.equal((await versions.listReplyCandidates(identity, fixture.user)).length, 2);
+        await versions.chooseReplyCandidate({ ...identity, candidateId: second.candidateId });
+        assert.equal(readSessionMessages(fixture).at(-1).content, '候选来自 second-candidate');
+        assert.equal((await versions.listReplyCandidates(identity, fixture.user)).length, 0);
+        assert.deepEqual((await versions.listReplyVersions(identity, fixture.user)).versions.map(row => row.content), ['当前版本', '候选来自 second-candidate']);
+    } finally {
+        await route.close();
+        await upstream.close();
+        if (other) await execute('DELETE FROM models WHERE id = ?', [other.id]);
+        fixture.cleanup();
     }
 });

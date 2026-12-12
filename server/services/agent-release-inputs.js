@@ -79,6 +79,5 @@ module.exports = {
     skillMemorySourceContent,
     normalizeScope,
     normalizeWorkflowReleaseNote,
-    normalizeIdList,
     normalizeRollout
 };

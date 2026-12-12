@@ -107,7 +107,7 @@
             listeners.forEach(listener => listener('realtime.resync', event));
             for (const entry of entries.values()) if (current(entry)) schedule(entry, 50);
         });
-        for (const type of ['agent.event', 'agent.run', 'agent.notification', 'agent.streaming', 'agent.channel', 'chat.session_title', 'chat.context_compacted',
+        for (const type of ['agent.event', 'agent.run', 'agent.notification', 'agent.streaming', 'agent.channel', 'chat.session_title', 'chat.context_compacted', 'chat.turn_state', 'chat.inbox_changed',
             'presentation.updated', 'presentation.comments', 'presentation.collaborators', 'presentation.access_revoked']) {
             realtime.addEventListener(type, event => {
                 if (source !== realtime) return;
@@ -479,6 +479,8 @@
         };
     }
 
+    // 首次登录前已订阅的收件箱和对话恢复事件也需要建立连接。
+    document.addEventListener('pivot:app-shown', syncSource);
     document.addEventListener('visibilitychange', () => {
         for (const entry of entries.values()) {
             clearTimeout(entry.timer);

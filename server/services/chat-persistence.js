@@ -24,6 +24,10 @@ async function persistAssistantTurn({
     usageRecordedSeparately = false,
     conversationTurnId = null,
     replyReplacement = null,
+    editedTurn = null,
+    turn = null,
+    interrupted = false,
+    signal = null,
     scheduleContextCompaction = false
 }) {
     // 继承本轮实际读取的历史证据。即使生成期间撤权，也保留引用，后续读取才能遮蔽旧正文。
@@ -41,12 +45,35 @@ async function persistAssistantTurn({
         routeMetadata: routeMetadata ? JSON.stringify(routeMetadata) : null,
         conversationTurnId
     };
-    const assistantMessageResult = replyReplacement
-        ? await require('../repositories/chat-reply-versions').replaceReply({
+    if (replyReplacement?.candidate) {
+        const candidateId = await require('../repositories/chat-reply-versions').saveReplyCandidate({
+            ...message, ...replyReplacement,
+            contextTokenCount: require('../llm').getStoredMessageContextTokens({ role: 'assistant', content: assistantContent, token_count: assistantTokens })
+        });
+        return { candidateId, assistantMessageId: null };
+    }
+    let assistantMessageResult;
+    if (editedTurn) {
+        assistantMessageResult = await require('../repositories/chat-edited-turns').commitEditedTurn({
+            ...message, ...editedTurn, createdAt: require('../time').getBeijingTimestamp(),
+            stats: { tokenCount: assistantTokens, costTime, tps,
+                contextTokenCount: require('../llm').getStoredMessageContextTokens({ role: 'assistant', content: assistantContent, token_count: assistantTokens }) }
+        });
+        userMessageId = assistantMessageResult.userMessageId;
+    } else if (replyReplacement) {
+        assistantMessageResult = await require('../repositories/chat-reply-versions').replaceReply({
             ...message, ...replyReplacement, createdAt: require('../time').getBeijingTimestamp(),
             contextTokenCount: require('../llm').getStoredMessageContextTokens({ role: 'assistant', content: assistantContent, token_count: assistantTokens })
-        })
-        : await saveAssistantMessage(message);
+        });
+    } else if (turn?.lease_token) {
+        const { getStoredMessageContextTokens } = require('../llm');
+        assistantMessageResult = await require('../repositories/chat-conversation-turns').saveClaimedReply(turn, {
+            ...message, createdAt: require('../time').getBeijingTimestamp(),
+            contextTokenCount: getStoredMessageContextTokens({ role: 'assistant', content: assistantContent, token_count: assistantTokens })
+        }, { interrupted, signal });
+    } else {
+        assistantMessageResult = await saveAssistantMessage(message);
+    }
     const assistantMessageId = Number(assistantMessageResult?.lastInsertRowid || 0) || null;
     if (scheduleContextCompaction && assistantMessageId && modelCfg.id) {
         require('./chat-context-compaction').scheduleCompaction(sessionId, userId, modelCfg, user);

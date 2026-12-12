@@ -344,65 +344,51 @@ async function handleAssistantTraceAction(event) {
     const target = action.dataset.chatTraceAction;
     if (target === 'rag') window.Pivot.moduleApi('workspaces.navigation').openKnowledgeWorkbench?.();
     if (target === 'mcp') window.Pivot.moduleApi('workspaces.navigation').openMcpWorkbench?.();
-    if (target === 'mcp-consent') {
-        const messageId = Number.parseInt(action.dataset.chatTraceUserMessageId, 10);
-        const targetSessionId = String(currentSessionId || '');
-        let routeOverrides = null;
-        try { routeOverrides = JSON.parse(action.dataset.chatTraceRouteOverrides || 'null'); } catch (_) {}
+    if (target === 'mcp-consent' || target === 'mcp-skip') {
+        const messageId = Number(action.dataset.chatTraceUserMessageId);
+        if (action.disabled) return;
         if (!Number.isSafeInteger(messageId) || messageId <= 0) {
             showToast('未找到可继续处理的原始消息。', 'error');
             return;
         }
-        const cardMsg = action.closest('.message');
-        action.disabled = true;
-        action.textContent = '正在授权…';
+        const authorize = target === 'mcp-consent';
+        const { legacy } = window.Pivot;
+        const owner = legacy.currentUser?.id;
+        const session = String(currentSessionId || '');
+        const generations = window.Pivot.moduleApi('chat.generations');
+        const card = action.closest('.message');
+        const buttons = action.closest('[data-chat-trace-item]')?.querySelectorAll?.('[data-chat-trace-action]') || [action];
+        const label = action.textContent;
+        let saved = false;
         try {
-            const enabled = await window.Pivot.moduleApi('chat.inputMenu').enableMcpFromRouteTrace?.();
-            if (!enabled || String(currentSessionId || '') !== targetSessionId) {
-                action.disabled = false;
-                action.textContent = '允许并继续';
-                return;
+            for (const button of buttons) button.disabled = true;
+            const overrides = JSON.parse(action.dataset.chatTraceRouteOverrides || 'null');
+            if (authorize) {
+                action.textContent = '正在授权…';
+                if (!await window.Pivot.moduleApi('chat.inputMenu').enableMcpFromRouteTrace?.()) return;
             }
+            if (legacy.currentUser?.id !== owner || String(currentSessionId || '') !== session) return;
+            if (generations.busy?.()) return showToast('请等当前发送结束后再继续。', 'info');
             action.textContent = '正在继续…';
-            cardMsg?.classList.add('hidden');
-            await window.Pivot.moduleApi('chat.execution')?.continueMcpRouteMessage?.(messageId, routeOverrides, 'mcp_authorized');
-            cardMsg?.remove();
-        } catch (error) {
-            cardMsg?.classList.remove('hidden');
-            action.disabled = false;
-            action.textContent = '允许并继续';
-            showToast(error.message || '开启工具库后继续处理失败', 'error');
-        }
-    }
-    if (target === 'mcp-skip') {
-        const messageId = Number.parseInt(action.dataset.chatTraceUserMessageId, 10);
-        const targetSessionId = String(currentSessionId || '');
-        let routeOverrides = {};
-        try { routeOverrides = JSON.parse(action.dataset.chatTraceRouteOverrides || '{}') || {}; } catch (_) {}
-        if (!Number.isSafeInteger(messageId) || messageId <= 0) {
-            showToast('未找到可继续处理的原始消息。', 'error');
-            return;
-        }
-        const cardMsg = action.closest('.message');
-        action.disabled = true;
-        action.textContent = '正在继续…';
-        try {
-            if (String(currentSessionId || '') !== targetSessionId) {
-                action.disabled = false;
-                action.textContent = '直接回答';
-                return;
+            card?.classList.add('hidden');
+            const kind = authorize ? 'mcp_authorized' : 'mcp_skipped';
+            saved = action._retryContinuation ? await action._retryContinuation()
+                : await window.Pivot.moduleApi('chat.execution').continueMcpRouteMessage(messageId,
+                    authorize ? overrides : { ...overrides, excludeTools: true }, kind,
+                    retry => { action._retryContinuation = retry; });
+            if (saved && legacy.currentUser?.id === owner) {
+                generations.finishConsent?.(session, messageId);
+                card?.remove();
+                window.Pivot.moduleApi('chat.uxComposer')?.finishConsent?.(session, messageId);
             }
-            cardMsg?.classList.add('hidden');
-            await window.Pivot.moduleApi('chat.execution')?.continueMcpRouteMessage?.(messageId, {
-                ...routeOverrides,
-                excludeTools: true
-            }, 'mcp_skipped');
-            cardMsg?.remove();
         } catch (error) {
-            cardMsg?.classList.remove('hidden');
-            action.disabled = false;
-            action.textContent = '直接回答';
-            showToast(error.message || '继续普通回答失败', 'error');
+            showToast(error.message || '继续处理失败，请重试。', 'error');
+        } finally {
+            if (!saved) {
+                card?.classList.remove('hidden');
+                for (const button of buttons) button.disabled = false;
+                action.textContent = label;
+            }
         }
     }
     if (target === 'memory') window.Pivot.moduleApi('chat.memoryActions').openChatMemoryManagement?.();
@@ -928,13 +914,22 @@ async function readChatErrorMessage(response) {
 }
 
 
-function renderRetryableChatError(textBody, message, { sessionId = '', regenerateMessageId = null, retryable = true } = {}) {
+function renderRetryableChatError(textBody, message, { sessionId = '', regenerateMessageId = null, retryable = true, retry = null, append = false } = {}) {
     if (!textBody) return;
     const safeMsg = escapeChatStatusHtml(message || '生成失败');
-    const retryBtn = retryable
-        ? `<div class="chat-error-actions"><button type="button" class="btn-secondary btn-sm" data-chat-retry-session-id="${escapeAttrValue(String(sessionId || ''))}" data-chat-retry-message-id="${escapeAttrValue(String(regenerateMessageId || ''))}">重新尝试</button></div>`
-        : '';
-    PivotSafeHtml.setHtml(textBody, `<div class="error-detail">${safeMsg}${retryBtn}</div>`);
+    if (!append) PivotSafeHtml.setHtml(textBody, `<div class="error-detail">${safeMsg}</div>`);
+    if (!retryable) return;
+    const actions = document.createElement('div');
+    actions.className = 'chat-error-actions';
+    const button = document.createElement('button');
+    button.className = 'btn-secondary btn-sm';
+    button.type = 'button';
+    button.dataset.chatRetrySessionId = sessionId;
+    button.dataset.chatRetryMessageId = String(regenerateMessageId || '');
+    button.textContent = '重新尝试';
+    button._retryChatRequest = retry;
+    actions.append(button);
+    textBody.append(actions);
 }
 
 if (typeof document !== 'undefined') {
@@ -946,12 +941,17 @@ if (typeof document !== 'undefined') {
             return;
         }
         const rawMsgId = Number.parseInt(retryBtn.dataset.chatRetryMessageId || '', 10);
+        const operation = retryBtn._retryChatRequest || (rawMsgId > 0
+            ? () => window.Pivot.legacy.sendMessage?.({ regenerate: true, regenerateMessageId: rawMsgId }) : null);
+        if (!operation) return;
         retryBtn.disabled = true;
-        retryBtn.closest?.('.message.assistant')?.remove();
-        void window.Pivot?.legacy?.sendMessage?.({
-            regenerate: true,
-            ...(Number.isSafeInteger(rawMsgId) && rawMsgId > 0 ? { regenerateMessageId: rawMsgId } : {})
-        });
+        void Promise.resolve().then(operation).then(saved => {
+            if (saved && retryBtn.isConnected) {
+                const bubble = retryBtn.closest('.message.assistant');
+                if (!bubble?.dataset.messageId) bubble?.remove();
+                else retryBtn.remove();
+            }
+        }).catch(error => window.Pivot.legacy.showToast?.(error.message, 'warning')).finally(() => { retryBtn.disabled = false; });
     });
 }
 

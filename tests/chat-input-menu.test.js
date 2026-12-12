@@ -150,7 +150,8 @@ test('聊天输入框默认使用智能自适应，并将资料和工具控制�
     assert.doesNotMatch(taskSuggestion, /apiFetch\(/);
     assert.match(taskSuggestion, /isChatGenericAgentEnabled/);
     assert.match(workspace, /isChatGenericAgentEnabled:\s*\(\)\s*=>\s*chatGenericAgentEnabled/);
-    assert.match(engine, /continuationKind === 'task_fallback_direct'\s*\?\s*'normal'/);
+    assert.match(fs.readFileSync(path.resolve(__dirname, '../client/chat/engine-send-state.js'), 'utf8'),
+        /continuationKind === 'task_fallback_direct'\s*\?\s*'normal'/);
     assert.doesNotMatch(engine, /chat\.inputApp'\)\?\.getCommand/);
     assert.doesNotMatch(engine, /chat\.inputApp'\)\?\.clear/);
     assert.match(engine, /const chatMode = ephemeralVoice \? 'normal' : requestedChatMode;/);
@@ -170,7 +171,9 @@ test('聊天输入框支持拖放和粘贴文件并复用附件队列', () => {
 
 test('发送后通过附件队列清理器移除预览，避免旧队列被同步回来', () => {
     const engine = fs.readFileSync(path.resolve(__dirname, '../client/chat/engine.js'), 'utf8');
-    assert.match(engine, /const sentAttachments = ignorePendingAttachments \? \[\] : window\.Pivot\.legacy\.pendingAttachments\.map\(item => \(\{ \.\.\.item \}\)\);[\s\S]*?clearPendingAttachments\(\);/);
+    const sendState = fs.readFileSync(path.resolve(__dirname, '../client/chat/engine-send-state.js'), 'utf8');
+    assert.match(engine, /data\.role === 'user'[\s\S]*?if \(data\.messageId\) sendState\.acknowledge\(generation\)/);
+    assert.match(sendState, /removeSentAttachments\?\.\(usedAttachments\)/);
     assert.doesNotMatch(engine, /window\.Pivot\.legacy\.pendingAttachments\s*=\s*\[\];/);
 });
 

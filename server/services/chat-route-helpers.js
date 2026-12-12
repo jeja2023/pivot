@@ -69,7 +69,8 @@ function extractModelTextFromRawResponse(rawText) {
         const data = JSON.parse(text);
         return {
             content: extractModelText(data),
-            usage: data?.usage || null
+            usage: data?.usage || null,
+            frame: data
         };
     } catch (_err) {
         return { content: '', usage: null };

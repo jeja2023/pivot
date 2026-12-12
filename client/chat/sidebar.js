@@ -205,6 +205,7 @@ async function loadSessions(append = false) {
                 title,
                 isPinned: Number(s.is_pinned || 0),
                 isArchived: Number(s.is_archived || 0),
+                hasBranches: Boolean(s.has_branches),
                 tags: String(s.tags || '')
             });
             const checked = selectedSessionIds.has(String(s.id)) ? 'checked' : '';
@@ -223,7 +224,7 @@ async function loadSessions(append = false) {
                 <div class="session-side">
                     <span class="session-list-time" title="${escapeAttrValue(sessionTimeTitle)}">${escapeHtml(sessionListTime)}</span>
                     <div class="session-more">
-                    <button class="more-btn" data-session-menu-id="${escapeAttrValue(String(s.id))}">
+                    <button class="more-btn btn-secondary" type="button" data-session-menu-id="${escapeAttrValue(String(s.id))}" aria-label="会话操作" aria-expanded="false">
                         <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5"><circle cx="12" cy="5" r="1.5"/><circle cx="12" cy="12" r="1.5"/><circle cx="12" cy="19" r="1.5"/></svg>
                     </button>
                     </div>
@@ -473,53 +474,90 @@ document.addEventListener('keydown', (event) => {
     }
 });
 
+let closeActiveSessionMenu = null;
 const toggleSessionMenu = (e, id, title, isPinned, isArchived, tags) => {
     e.stopPropagation();
-    document.querySelector('.session-dropdown')?.remove();
+    const button = e.target.closest('[data-session-menu-id]') || e.currentTarget;
+    const wasOpen = button.getAttribute('aria-expanded') === 'true';
+    closeActiveSessionMenu?.();
+    if (wasOpen) return;
+    const inSearch = Boolean(button.closest('#session-search-modal'));
     const menu = document.createElement('div');
     menu.className = 'session-dropdown';
+    menu.setAttribute('role', 'group');
+    menu.setAttribute('aria-label', '会话操作');
+    const controller = new AbortController();
+    const close = (restoreFocus = false) => {
+        controller.abort();
+        menu.remove();
+        button.setAttribute('aria-expanded', 'false');
+        closeActiveSessionMenu = null;
+        if (restoreFocus && button.isConnected) button.focus({ preventScroll: true });
+    };
+    closeActiveSessionMenu = close;
+    const divider = () => menu.appendChild(document.createElement('hr'));
     const makeItem = (label, className, handler) => {
-        const item = document.createElement('div');
+        const item = document.createElement('button');
+        item.type = 'button';
         item.className = className ? `menu-item ${className}` : 'menu-item';
         item.textContent = label;
         item.addEventListener('click', (event) => {
             event.stopPropagation();
-            menu.remove();
+            close(true);
             handler();
         });
         menu.appendChild(item);
+    };
+    const openDialog = (action) => {
+        if (inSearch) getSidebarSearchApi().close?.();
+        action(inSearch ? document.activeElement : button);
     };
     makeItem(isPinned ? '取消置顶' : '置顶对话', '', () => togglePinSession(id, isPinned));
     makeItem('重命名', '', () => renameSession(id, title));
     makeItem('编辑标签', '', () => editSessionTags(id, tags));
     makeItem('设置提示词', '', () => window.Pivot.moduleApi('chat.sessionActions')?.setSessionSystemPrompt?.(id, title));
-    makeItem(isArchived ? '恢复对话' : '归档对话', '', () => toggleArchiveSession(id, isArchived));
+    divider();
+    const history = window.Pivot.moduleApi('chat.history');
+    if (sessionMenuData.get(String(id))?.hasBranches) {
+        makeItem('查看分支', '', () => openDialog(trigger => history.openBranches(trigger, id)));
+    }
+    makeItem('分享对话', '', () => openDialog(trigger => history.openShares(trigger, id, title)));
+    makeItem('沉淀至知识库', '', () => openDialog(trigger => history.openKnowledge(trigger, id, title)));
+    divider();
     makeItem('导出为 Markdown', '', () => exportSession(id));
     makeItem('打印 / 导出 PDF', '', () => window.Pivot.legacy.printSession?.(id));
+    divider();
+    makeItem(isArchived ? '恢复对话' : '归档对话', '', () => toggleArchiveSession(id, isArchived));
     makeItem('删除', 'danger', () => deleteSession(id));
     document.body.appendChild(menu);
-
-    // 获取触发按钮的矩形区域
-    const button = e.target.closest('[data-session-menu-id]');
-    const rect = button ? button.getBoundingClientRect() : e.currentTarget.getBoundingClientRect();
-
-    // 计算初始位置
-    let top = rect.bottom + 5;
-    let left = rect.right - 130; // 菜单宽度约 130px
-
-    // 视口边界检查
-    const menuHeight = 240; // 预估高度
-    if (top + menuHeight > window.innerHeight) {
-        top = rect.top - menuHeight - 5;
-        if (top < 0) top = 10;
-    }
-    if (left < 10) left = 10;
-
-    menu.style.top = `${top}px`;
-    menu.style.left = `${left}px`;
-
-    const close = () => { menu.remove(); document.removeEventListener('click', close); };
-    setTimeout(() => document.addEventListener('click', close), 0);
+    button.setAttribute('aria-expanded', 'true');
+    const rect = button.getBoundingClientRect();
+    const maxTop = window.innerHeight - menu.offsetHeight - 8;
+    const fitsBelow = rect.bottom + 5 <= maxTop;
+    const fitsAbove = rect.top - menu.offsetHeight - 5 >= 8;
+    const top = fitsBelow ? rect.bottom + 5 : fitsAbove ? rect.top - menu.offsetHeight - 5 : rect.top;
+    const left = (fitsBelow || fitsAbove ? rect.right : rect.left - 5) - menu.offsetWidth;
+    menu.style.top = `${Math.max(8, Math.min(top, maxTop))}px`;
+    menu.style.left = `${Math.max(8, Math.min(left, window.innerWidth - menu.offsetWidth - 8))}px`;
+    const { signal } = controller;
+    document.addEventListener('click', event => {
+        if (!menu.contains(event.target) && !button.contains(event.target)) close();
+    }, { capture: true, signal });
+    document.addEventListener('keydown', event => {
+        if (event.key === 'Escape') {
+            event.preventDefault();
+            event.stopPropagation();
+            close(true);
+        } else if (event.key === 'Tab') {
+            // 菜单挂在页面末尾，离开菜单时应从触发按钮继续导航。
+            if ((event.shiftKey && document.activeElement === menu.firstElementChild)
+                || (!event.shiftKey && document.activeElement === menu.lastElementChild)) close(true);
+        }
+    }, { capture: true, signal });
+    window.addEventListener('resize', () => close(), { signal });
+    document.addEventListener('pivot:app-shown', () => close(), { signal });
+    document.addEventListener('pivot:chat-session-changing', () => close(), { signal });
+    menu.firstElementChild.focus({ preventScroll: true });
 };
 
 const CHAT_SIDEBAR_DRAWER_STORAGE_KEY = 'pivot_chat_sidebar_drawer_open';
@@ -548,7 +586,7 @@ function setChatSidebarDrawerOpen(open, { persist = true } = {}) {
 }
 
 document.addEventListener('keydown', (event) => {
-    if (event.key !== 'Escape') return;
+    if (event.key !== 'Escape' || event.defaultPrevented || event.target.closest?.('dialog[open]')) return;
     if (!window.matchMedia('(max-width: 720px)').matches) return;
     const sidebar = document.querySelector('.sidebar');
     if (sidebar && !sidebar.classList.contains('collapsed')) {

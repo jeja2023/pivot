@@ -81,6 +81,7 @@
         if (target === '__pending_rag_override__') {
             pendingRagOverride = null;
             window.Pivot?.moduleApi?.('chat.uxInteractions')?.syncMentionChips?.();
+            window.Pivot.moduleApi('chat.continuity')?.composerChanged?.();
             return;
         }
         selections = selections.filter(item => item.token !== target);
@@ -107,6 +108,7 @@
             .slice(0, 20);
         pendingRagOverride = { collections, docIds, tagNames };
         window.Pivot?.moduleApi?.('chat.uxInteractions')?.syncMentionChips?.();
+        window.Pivot.moduleApi('chat.continuity')?.composerChanged?.();
     };
     const mentionQuery = value => {
         const match = String(value || '').match(/(?:^|\s)@([^\s@]{0,80})$/u);

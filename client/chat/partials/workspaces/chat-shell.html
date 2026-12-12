@@ -1,3 +1,24 @@
+<template id="chat-content-picker">
+    <form class="chat-content-picker">
+        <label class="modal-form-field">
+            <span class="modal-form-label" data-picker-label></span>
+            <input class="form-input" type="text" autocomplete="off" required>
+        </label>
+        <fieldset class="chat-scope-options">
+            <legend>内容范围</legend>
+            <label><input type="radio" name="scope" value="all">全部会话</label>
+            <label><input type="radio" name="scope" value="rounds" checked>指定轮次</label>
+        </fieldset>
+        <div class="chat-scope-preview" hidden></div>
+        <div class="chat-round-list" role="group" aria-label="可选轮次" hidden>
+            <button type="button" class="btn-secondary btn-sm" data-picker-more hidden>加载更早轮次</button>
+        </div>
+        <footer class="chat-picker-footer">
+            <span role="status" aria-live="polite"></span>
+            <button type="submit" class="btn-primary" disabled></button>
+        </footer>
+    </form>
+</template>
 <div id="app" class="hidden">
         <aside class="sidebar">
             <div class="sidebar-header">
@@ -32,6 +53,14 @@
                             <line x1="21" y1="21" x2="16.65" y2="16.65" />
                         </svg>
                         <span>搜索会话</span>
+                    </button>
+                    <button id="chat-inbox-btn" class="sidebar-tool-btn btn-secondary" type="button" aria-haspopup="dialog">
+                        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true">
+                            <path d="M3 13 6 4h12l3 9v7H3z"></path>
+                            <path d="M3 13h5l2 3h4l2-3h5"></path>
+                        </svg>
+                        <span>收到的分享</span>
+                        <span class="sidebar-inbox-dot" aria-hidden="true" hidden></span>
                     </button>
                     <div class="sidebar-tools-collapsed hidden" aria-hidden="true" style="display: none !important;">
                         <button id="apps-workbench-btn" class="sidebar-tool-btn" data-workspace-view="apps" title="应用" tabindex="-1"><span>应用</span></button>
@@ -170,10 +199,6 @@
                             <span class="chat-header-action-label">宽屏</span>
                         </button>
                     </div>
-                    <button id="chat-save-knowledge-btn" class="btn-secondary chat-header-action-btn chat-header-knowledge-btn chat-header-requires-messages" type="button" data-chat-header-action="save-knowledge" title="将当前对话沉淀至知识库" aria-label="沉淀至知识库">
-                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"></path><path d="M4 4.5A2.5 2.5 0 0 1 6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5z"></path><path d="M12 7v6"></path><path d="M9 10h6"></path></svg>
-                        <span class="chat-header-action-label">沉淀知识库</span>
-                    </button>
                 </div>
             </header>
             <div id="chat-in-session-search" class="chat-in-session-search" role="search" aria-label="会话内查找" hidden>
@@ -241,6 +266,7 @@
                         </div>
                         <div id="chat-mention-chips" class="chat-mention-chips" aria-label="本轮已选引用" hidden></div>
                         <div id="chat-send-queue-bar" class="chat-send-queue-bar" aria-label="待发送队列" hidden></div>
+                        <div id="chat-continuity-bar" class="chat-send-queue-bar" aria-label="草稿同步和回答状态" hidden></div>
                     </div>
                     <!-- 附件预览区域 -->
                     <div id="attachment-preview" class="attachment-preview hidden"></div>
@@ -284,9 +310,6 @@
                                 <line x1="20" y1="10" x2="20" y2="14" class="wave-bar wave-bar-5"></line>
                             </svg>
                         </button>
-                        <button type="button" id="chat-composer-expand-btn" class="btn-secondary chat-tools-menu-trigger chat-composer-tool-btn" aria-label="展开大编辑框" aria-pressed="false" title="展开大编辑框">
-                            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="15 3 21 3 21 9"></polyline><polyline points="9 21 3 21 3 15"></polyline><line x1="21" y1="3" x2="14" y2="10"></line><line x1="3" y1="21" x2="10" y2="14"></line></svg>
-                        </button>
                         <div id="chat-route-override-state" hidden aria-hidden="true">
                             <select id="chat-rag-collection-scope" class="form-input" disabled tabindex="-1"><option value="">全部知识库</option></select>
                             <select id="chat-rag-tag-scope" class="form-input" disabled tabindex="-1"><option value="">全部标签</option></select>
@@ -303,7 +326,6 @@
                             <button id="model-selector-btn" class="model-selector-trigger" type="button" title="切换模型">
                                 <span id="selected-model-name">正在加载...</span>
                                 <span id="thinking-effort-label" class="thinking-effort-inline hidden"></span>
-                                <svg class="model-selector-chevron" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"></polyline></svg>
                             </button>
                             <div id="thinking-effort-menu" class="thinking-effort-menu hidden" role="dialog" aria-label="选择思考档位">
                                 <div class="thinking-effort-popover-head">
@@ -337,7 +359,7 @@
                                     <span data-effort-scale="xhigh">极高</span>
                                 </div>
                             </div>
-                            <div id="model-dropdown-list" class="model-dropdown-list hidden">
+                            <div id="model-dropdown-list" class="model-dropdown-list hidden" role="listbox" aria-label="选择模型">
                                 <!-- 动态填充模型列表 -->
                             </div>
                         </div>

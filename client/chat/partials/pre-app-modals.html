@@ -155,33 +155,41 @@
             </div>
         </div>
     </div>
-    <!-- 自定义重命名弹窗 -->
-    <div id="rename-container" class="modal-overlay hidden" style="z-index: 1100;">
-        <div class="modal" style="width: 320px;">
-            <h3>修改对话名称</h3>
-            <div class="form-group" style="margin-top: 15px;">
-                <input type="text" id="new-session-title" class="form-input" placeholder="请输入新名称">
+    <dialog id="rename-container" class="modal session-edit-dialog" aria-labelledby="session-rename-heading">
+        <form>
+            <header class="input-prompt-header">
+                <h3 id="session-rename-heading"><label for="new-session-title">修改对话名称</label></h3>
+                <span class="input-prompt-counter" id="session-rename-count"></span>
+            </header>
+            <div class="modal-form-field">
+                <input type="text" id="new-session-title" class="form-input" placeholder="请输入对话名称"
+                    autocomplete="off" maxlength="80" aria-describedby="session-rename-count" required>
             </div>
-            <div style="display: flex; gap: 10px; margin-top: 20px;">
-                <button id="modal-rename-cancel" class="btn-secondary" style="flex: 1;">取消</button>
-                <button id="modal-rename-save" class="btn-primary" style="flex: 1;">保存</button>
+            <p class="input-prompt-error-msg" role="alert"></p>
+            <footer class="input-prompt-actions">
+                <button id="modal-rename-cancel" type="button" class="btn-secondary">取消</button>
+                <button id="modal-rename-save" type="submit" class="btn-primary">保存</button>
+            </footer>
+        </form>
+    </dialog>
+    <dialog id="tags-container" class="modal session-edit-dialog" aria-labelledby="session-tags-heading">
+        <form>
+            <header class="input-prompt-header">
+                <h3 id="session-tags-heading"><label for="session-tags-input">编辑会话标签</label></h3>
+                <span class="input-prompt-counter" id="session-tags-count"></span>
+            </header>
+            <div class="modal-form-field">
+                <input type="text" id="session-tags-input" class="form-input" placeholder="工作, 灵感, 重要"
+                    autocomplete="off" aria-describedby="session-tags-hint session-tags-count">
+                <p id="session-tags-hint" class="modal-instructions">用英文逗号分隔，留空可清除全部标签。</p>
             </div>
-        </div>
-    </div>
-    <!-- 自定义标签编辑弹窗 -->
-    <div id="tags-container" class="modal-overlay hidden" style="z-index: 1100;">
-        <div class="modal" style="width: 340px;">
-            <h3>编辑会话标签</h3>
-            <p style="font-size: 0.8rem; color: var(--text-muted); margin-top: 5px;">多个标签请使用英文逗号分隔</p>
-            <div class="form-group" style="margin-top: 15px;">
-                <input type="text" id="session-tags-input" class="form-input" placeholder="例如: 工作, 灵感, 重要">
-            </div>
-            <div style="display: flex; gap: 10px; margin-top: 20px;">
-                <button id="modal-tags-cancel" class="btn-secondary" style="flex: 1;">取消</button>
-                <button id="modal-tags-save" class="btn-primary" style="flex: 1;">保存</button>
-            </div>
-        </div>
-    </div>
+            <p class="input-prompt-error-msg" role="alert"></p>
+            <footer class="input-prompt-actions">
+                <button id="modal-tags-cancel" type="button" class="btn-secondary">取消</button>
+                <button id="modal-tags-save" type="submit" class="btn-primary">保存</button>
+            </footer>
+        </form>
+    </dialog>
 
     <!-- 通用确认弹窗 -->
     <div id="confirm-container" class="modal-overlay hidden" role="alertdialog" aria-modal="true" aria-labelledby="confirm-title" aria-describedby="confirm-message">

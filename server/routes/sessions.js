@@ -3,12 +3,13 @@ const express = require('express');
 const { v4: uuidv4 } = require('uuid');
 const { query, queryOne, execute, transaction } = require('../db/client');
 const { asyncHandler } = require('../http');
-const { revokeMemoriesForSourceMessages, revokeMemoriesForSourceSession, cancelMemoryExtractionJobs } = require('../services/long-term-memory');
+const { revokeMemoriesForSourceSession, cancelMemoryExtractionJobs } = require('../services/long-term-memory');
 const { getBeijingTimestamp } = require('../time');
 const { buildFtsQuery } = require('../search');
 const { contextForSessionRequest, registerChatSessionContextRoutes } = require('./chat-session-context');
-const { encodeAttachmentUrl } = require('../security');
+const { referencedAttachmentPaths, rewriteChatAttachmentLinks } = require('../services/chat-attachment-links');
 const sessionsRepository = require('../repositories/sessions');
+const { visibleConversationMessages, visibleMessageContent } = require('../services/chat-visible-messages');
 const {
     listChatContextSnapshotsForUser,
     listChatContextWindowsForUser
@@ -56,6 +57,13 @@ const SESSION_SORT_DATE_EXPR = `substr(${SESSION_SORT_EXPR}::text, 1, 10)`;
 const SESSION_PINNED_EXPR = "COALESCE(s.is_pinned, 0)";
 
 const SESSION_ARCHIVED_EXPR = "COALESCE(s.is_archived, 0)";
+// 分支可跨分页和归档范围，只在同一账号还有其他有效会话时显示入口。
+const SESSION_HAS_BRANCHES_EXPR = `EXISTS (
+    SELECT 1 FROM sessions related
+    WHERE related.user_id = s.user_id AND related.deleted_at IS NULL AND related.id <> s.id
+      AND COALESCE(related.fork_root_session_id, related.parent_session_id, related.id)
+        = COALESCE(s.fork_root_session_id, s.parent_session_id, s.id)
+)`;
 
 function encodeSessionCursor(row) {
     if (!row) return null;
@@ -86,30 +94,7 @@ function decodeSessionCursor(value) {
 
 async function appendAttachmentTokens(messages, userId, sessionId) {
     const rows = await sessionsRepository.listAttachmentTokens(userId, sessionId, getBeijingTimestamp());
-    if (!rows || rows.length === 0) return messages;
-
-    const tokenEntries = rows.flatMap(row => {
-            const plainUrl = '/' + String(row.file_path || '').replace(/\\/g, '/');
-            const encodedUrl = encodeAttachmentUrl(row.file_path);
-            const tokenizedUrl = encodeAttachmentUrl(row.file_path, row.access_token);
-            if (!tokenizedUrl) return [];
-            return encodedUrl && encodedUrl !== plainUrl
-                ? [[plainUrl, tokenizedUrl], [encodedUrl, tokenizedUrl]]
-                : [[plainUrl, tokenizedUrl]];
-        });
-    // 每个附件 URL 的正则只编译一次；打开长会话时避免消息数 × 附件数重复构造。
-    const tokenByPattern = new Map(tokenEntries.map(([url, tokenizedUrl]) => [
-        new RegExp(`${url.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\w/?=&%.-])`, 'g'),
-        tokenizedUrl
-    ]));
-
-    return (messages || []).map(message => {
-        let content = String(message.content || '');
-        for (const [pattern, tokenizedUrl] of tokenByPattern.entries()) {
-            content = content.replace(pattern, tokenizedUrl);
-        }
-        return { ...message, content };
-    });
+    return rewriteChatAttachmentLinks(messages, rows, { useTokens: true });
 }
 
 function createSessionsRouter({
@@ -135,6 +120,7 @@ function createSessionsRouter({
             SELECT s.*,
             ${SESSION_SORT_DATE_EXPR} AS sort_day,
             ${SESSION_SORT_EXPR} AS sort_time,
+            ${SESSION_HAS_BRANCHES_EXPR} AS has_branches,
             (SELECT COUNT(*) FROM messages m WHERE m.session_id = s.id AND m.deleted_at IS NULL) as msg_count
             FROM sessions s
             WHERE s.user_id = ? AND ${SESSION_ARCHIVED_EXPR} = ? AND s.deleted_at IS NULL
@@ -342,6 +328,7 @@ function createSessionsRouter({
             .slice(0, 140);
         const sessions = await query(`
             SELECT s.*,
+            ${SESSION_HAS_BRANCHES_EXPR} AS has_branches,
             (SELECT COUNT(*) FROM messages m2 WHERE m2.session_id = s.id AND m2.deleted_at IS NULL) as msg_count,
             m.matched_message_id,
             m.snippet
@@ -399,7 +386,19 @@ function createSessionsRouter({
         res.json(page);
     }));
 
+    router.get('/sessions/:id/message-search', authMiddleware, asyncHandler(async (req, res) => {
+        const keyword = typeof req.query.keyword === 'string' ? req.query.keyword.trim() : '';
+        const afterId = req.query.afterId == null ? 0 : Number(req.query.afterId);
+        if (!keyword || keyword.length > 200 || !Number.isSafeInteger(afterId) || afterId < 0) {
+            return res.status(400).json({ error: '输入 1 至 200 个字符以查找会话。' });
+        }
+        if (!await sessionsRepository.getSessionIdForUser(req.params.id, req.user.id)) return res.status(404).json({ error: '会话不存在' });
+        res.setHeader('Cache-Control', 'private, no-store');
+        res.json(await require('../services/chat-history-search').searchChatHistory(req.params.id, req.user, keyword, afterId));
+    }));
+
     registerChatSessionContextRoutes(router, authMiddleware, logAction);
+    require('./chat-history-workflows').registerChatHistoryRoutes(router, { authMiddleware, logAction });
 
     router.get('/sessions/:id/context-windows', authMiddleware, asyncHandler(async (req, res) => {
         const session = await sessionsRepository.getSessionById(req.params.id, req.user.id);
@@ -450,20 +449,22 @@ function createSessionsRouter({
         const title = (baseTitle.startsWith('分支：') ? baseTitle : `分支：${baseTitle}`).slice(0, 80);
         const forkNote = String(req.body?.note || '').trim().slice(0, 500);
         const rootSessionId = source.fork_root_session_id || source.parent_session_id || source.id;
-        const history = await query(`
-            SELECT role, content, token_count, context_token_count, is_summary, context_archived, compressed_at, model_id, created_at, route_metadata, agent_run_id
-            FROM messages
-            WHERE session_id = ? AND user_id = ? AND deleted_at IS NULL AND id <= ?
-            ORDER BY id ASC
-        `, [source.id, req.user.id, forkedFromMessageId]);
-        const copiedMessages = history.filter(message => !Number(message.is_summary) || !Number(message.context_archived));
-
+        let copiedCount;
         await transaction(async trx => {
+            const locked = await trx.queryOne('SELECT id FROM sessions WHERE id = ? AND user_id = ? AND deleted_at IS NULL FOR UPDATE',
+                [source.id, req.user.id]);
+            if (!locked) return;
+            const history = await trx.query(`
+                SELECT id, role, content, token_count, context_token_count, model_id, created_at, route_metadata, agent_run_id
+                FROM messages WHERE session_id = ? AND user_id = ? AND deleted_at IS NULL AND id <= ?
+                AND COALESCE(is_summary, 0) = 0 ORDER BY id
+            `, [source.id, req.user.id, forkedFromMessageId]);
+            if (!history.some(row => Number(row.id) === forkedFromMessageId)) return;
             await trx.execute(`
                 INSERT INTO sessions (
                     id, user_id, title, tags, system_prompt, parent_session_id, forked_from_message_id,
-                    fork_root_session_id, fork_note, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    fork_root_session_id, fork_note, created_at, updated_at, fork_source_round
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             `, [
                 newSessionId,
                 req.user.id,
@@ -475,13 +476,17 @@ function createSessionsRouter({
                 rootSessionId,
                 forkNote,
                 now,
-                now
+                now,
+                history.filter(row => row.role === 'user').length
             ]);
 
-            const hasSummary = copiedMessages.some(message => Number(message.is_summary) === 1 && !Number(message.context_archived));
+            const refs = await sessionsRepository.cloneSessionAttachmentsForFork(trx, {
+                sourceSessionId: source.id, targetSessionId: newSessionId, userId: req.user.id, now,
+                paths: referencedAttachmentPaths(history)
+            });
+            const copiedMessages = rewriteChatAttachmentLinks(history, refs);
+            copiedCount = copiedMessages.length;
             for (const message of copiedMessages) {
-                const keepArchived = hasSummary ? (message.context_archived || 0) : 0;
-                const keepCompressedAt = hasSummary ? (message.compressed_at || null) : null;
                 await trx.execute(`
                     INSERT INTO messages (
                         session_id, user_id, role, content, token_count, context_token_count, is_summary, context_archived,
@@ -494,35 +499,30 @@ function createSessionsRouter({
                     message.content,
                     message.token_count || 0,
                     message.context_token_count,
-                    message.is_summary || 0,
-                    keepArchived,
-                    keepCompressedAt,
+                    0,
+                    0,
+                    null,
                     message.model_id || null,
                     message.created_at || now,
                     message.route_metadata || '{}',
                     message.agent_run_id || null
                 ]);
             }
-            await sessionsRepository.cloneSessionAttachmentsForFork(trx, {
-                sourceSessionId: source.id,
-                targetSessionId: newSessionId,
-                userId: req.user.id,
-                now
-            });
         });
+        if (!copiedCount) return res.status(409).json({ error: '分叉消息已变化，请刷新会话后重试。' });
 
         const forkedSession = await sessionsRepository.getSessionById(newSessionId, req.user.id);
         logAction(req, '分叉会话', `源会话ID: ${source.id}，新会话ID: ${newSessionId}，消息ID: ${forkedFromMessageId}`);
-        res.status(201).json({ success: true, session: forkedSession, copiedMessages: copiedMessages.length });
+        res.status(201).json({ success: true, session: forkedSession, copiedMessages: copiedCount });
     }));
 
     router.get('/sessions/:id/export', authMiddleware, asyncHandler(async (req, res) => {
         const session = await sessionsRepository.getSessionById(req.params.id, req.user.id);
         if (!session) return res.status(404).json({ error: '会话不存在' });
         const rawMessages = await sessionsRepository.listMessages(req.params.id, req.user.id);
-        const messages = await appendAttachmentTokens(rawMessages, req.user.id, req.params.id);
+        const messages = visibleConversationMessages(rawMessages);
 
-        let content = `# ${session.title}\n\n`;
+        let content = `# ${visibleMessageContent(session.title) || '会话记录'}\n\n`;
         content += `> 导出时间: ${getBeijingTimestamp()}\n\n`;
 
         for (const msg of messages) {
@@ -532,6 +532,7 @@ function createSessionsRouter({
 
         res.setHeader('Content-disposition', `attachment; filename="chat_${req.params.id.slice(0, 8)}.md"`);
         res.setHeader('Content-type', 'text/markdown; charset=utf-8');
+        res.setHeader('Cache-Control', 'private, no-store');
         res.send(content);
     }));
 
@@ -540,7 +541,7 @@ function createSessionsRouter({
         const session = await sessionsRepository.getSessionById(req.params.id, req.user.id);
         if (!session) return res.status(404).json({ error: '会话不存在' });
         const rawMessages = await sessionsRepository.listMessages(req.params.id, req.user.id);
-        const messages = await appendAttachmentTokens(rawMessages, req.user.id, req.params.id);
+        const messages = visibleConversationMessages(rawMessages);
 
         const escapeHtml = (value) => String(value ?? '')
             .replace(/&/g, '&amp;')
@@ -548,7 +549,7 @@ function createSessionsRouter({
             .replace(/>/g, '&gt;')
             .replace(/"/g, '&quot;');
 
-        const title = escapeHtml(session.title || '会话记录');
+        const title = escapeHtml(visibleMessageContent(session.title) || '会话记录');
         const exportedAt = getBeijingTimestamp();
         // 消息正文走浏览器侧渲染（marked + DOMPurify），故这里只输出占位容器，
         // 原始内容通过 <script type="application/json"> 数据岛传给前端，避免在 HTML 模板内做 markdown 渲染
@@ -642,15 +643,8 @@ function createSessionsRouter({
   <script src="/common/vendor/purify.min.js" nonce="${nonce}"></script>
   <script nonce="${nonce}">
     (function () {
-      // 移除 AI 思考过程标签（<thought>/<thinking>/<think> 及其未闭合片段），导出版默认不保留
-      function stripThoughtBlocks(text) {
-        return String(text || '')
-          .replace(/<(thought|thinking|think)\\b[^>]*>[\\s\\S]*?<\\/\\1>/gi, '')
-          .replace(/<(thought|thinking|think)\\b[^>]*>[\\s\\S]*$/gi, '')
-          .replace(/^[ \\t]*\\n/gm, '');
-      }
       function safeMarkdownToHtml(text) {
-        var cleaned = stripThoughtBlocks(text);
+        var cleaned = String(text || '');
         if (window.marked && typeof window.marked.parse === 'function') {
           try {
             var html = window.marked.parse(cleaned, { breaks: true, gfm: true });
@@ -815,9 +809,6 @@ function createSessionsRouter({
             });
             deletedIds = result.deletedIds;
             msgDeleted = result.changes;
-            if (!deletedIds.length) return;
-            await revokeMemoriesForSourceMessages(req.user.id, deletedIds, { reason: 'source_message_deleted' }, { executor: trx });
-            await cancelMemoryExtractionJobs(req.user.id, { messageIds: deletedIds, reason: 'SOURCE_MESSAGE_DELETED' }, { execute: trx.execute });
         });
         if (msgDeleted > 0) logAction(req, cascadeAfter ? '编辑重发截断消息' : '删除消息', `消息ID: ${id}${cascadeAfter ? ` (共 ${deletedIds.length} 条)` : ''}`);
         res.json({ success: msgDeleted > 0, deletedIds });

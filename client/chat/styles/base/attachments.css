@@ -15,6 +15,18 @@
     display: none;
 }
 
+.attachment-preview:has(.image-card) {
+    align-items: center;
+    max-height: none;
+    min-width: 0;
+}
+
+.attachment-preview:has(.image-card):not(:has(.file-card, .upload-progress-card)) {
+    background: var(--surface);
+    border-bottom: 0;
+    padding: 12px var(--chat-reply-text-padding, 14px) 0;
+}
+
 #attachment-user-header.hidden {
     display: none;
 }
@@ -69,6 +81,7 @@
 }
 
 .preview-card {
+    --preview-remove-size: 24px;
     position: relative;
     width: 74px;
     height: 56px;
@@ -81,12 +94,41 @@
 }
 
 .preview-card.file-card {
-    width: 120px;
+    width: calc(104px + var(--preview-remove-size));
     height: 56px;
-    padding: 6px 8px;
+    padding: 6px calc(8px + var(--preview-remove-size)) 6px 8px;
     display: flex;
     align-items: center;
     gap: 8px;
+}
+
+.preview-card.file-card.is-error {
+    width: min(210px, 100%);
+    height: auto;
+    min-height: 62px;
+}
+
+.file-card.is-error .file-main {
+    display: grid;
+    grid-template-columns: auto 1fr;
+    align-items: center;
+}
+
+.file-card.is-error .file-name {
+    grid-column: 1 / -1;
+}
+
+.file-card.is-error .preview-state-badge[role="status"] {
+    color: var(--danger);
+    background: var(--surface);
+    align-self: center;
+}
+
+.file-card.is-error .preview-retry-btn {
+    grid-column: 2;
+    grid-row: 2 / span 2;
+    margin: 0;
+    justify-self: start;
 }
 
 .preview-card img {
@@ -111,7 +153,6 @@
     overflow: hidden;
     text-overflow: ellipsis;
     min-width: 0;
-    padding-right: 12px;
     line-height: 1.15;
 }
 
@@ -130,23 +171,18 @@
 }
 
 .preview-card.image-card {
-    width: 164px;
-    height: 64px;
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    padding: 6px 8px;
+    --thumbnail-size: clamp(84px, 16dvh, 120px);
+    width: var(--thumbnail-size);
+    height: var(--thumbnail-size);
+    background: var(--bg-side);
+    border-radius: var(--radius-md);
 }
 
 .preview-image-frame {
     position: relative;
-    flex: 0 0 52px;
-    width: 52px;
-    height: 52px;
+    width: 100%;
+    height: 100%;
     overflow: hidden;
-    border: 1px solid rgba(148, 163, 184, 0.26);
-    border-radius: 7px;
-    background: #f8fafc;
 }
 
 .preview-image {
@@ -177,8 +213,7 @@
 }
 
 .preview-image-frame.is-ready .preview-image-fallback {
-    opacity: 0;
-    pointer-events: none;
+    display: none;
 }
 
 .preview-image-frame.is-error .preview-image-fallback {
@@ -214,16 +249,37 @@
     line-height: 1.15;
 }
 
-.preview-card.image-card .file-main {
-    gap: 3px;
+.image-card .upload-progress-ring {
+    position: absolute;
+    inset: 0;
+    margin: auto;
+    width: 38px;
+    height: 38px;
+    box-shadow: var(--shadow-sm);
 }
 
-.preview-card.image-card .file-name {
-    padding-right: 14px;
+.image-card .preview-image-error {
+    position: absolute;
+    inset: auto 0 0;
+    display: flex;
+    align-items: center;
+    justify-content: space-evenly;
+    flex-wrap: wrap;
+    gap: 2px;
+    padding: 4px 0;
+    font-size: 0.75rem;
+    color: var(--danger);
+    background: var(--surface);
 }
 
-.preview-card.image-card .preview-state-badge {
-    align-self: flex-start;
+.image-card .preview-retry-btn {
+    margin: 0;
+}
+
+@media (max-width: 720px) {
+    .preview-card.image-card {
+        --thumbnail-size: 92px;
+    }
 }
 
 .preview-state-badge {
@@ -468,8 +524,10 @@
     position: absolute;
     top: 4px;
     right: 4px;
-    width: 20px;
-    height: 20px;
+    width: var(--preview-remove-size);
+    height: var(--preview-remove-size);
+    opacity: 0;
+    pointer-events: none;
     display: grid;
     place-items: center;
     cursor: pointer;
@@ -501,8 +559,27 @@
 }
 
 .remove-preview:focus-visible {
+    opacity: 1;
+    pointer-events: auto;
     outline: 2px solid rgba(239, 68, 68, 0.3);
     outline-offset: 2px;
+}
+
+@media (hover: hover) {
+    .preview-card:hover .remove-preview {
+        opacity: 1;
+        pointer-events: auto;
+    }
+}
+
+@media (hover: none) {
+    .preview-card {
+        --preview-remove-size: 32px;
+    }
+    .preview-card:focus-within .remove-preview {
+        opacity: 1;
+        pointer-events: auto;
+    }
 }
 
 @keyframes slideInUp {

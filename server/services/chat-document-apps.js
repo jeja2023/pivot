@@ -5,7 +5,7 @@ const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
 const { resolveUploadUrlPath, toProjectRelativePath } = require('../security');
-const { getActiveAttachmentByFilePath } = require('../repositories/attachments');
+const { getOwnedAttachmentByFilePath, attachmentFileTarget } = require('../repositories/attachments');
 const { readTaskSource } = require('../repositories/chat-conversation-turns');
 const jobs = require('../repositories/chat-document-jobs');
 const { isImageExtension, isPdfExtension } = require('./document-processing/constants');
@@ -32,9 +32,10 @@ async function resolveFiles(source, userId, sessionId) {
     const files = [];
     const seen = new Set();
     for (const link of links) {
-        const target = resolveUploadUrlPath(link);
-        const stored = target && await getActiveAttachmentByFilePath(toProjectRelativePath(target));
-        if (!stored || String(stored.user_id) !== String(userId) || String(stored.session_id) !== String(sessionId)
+        const logical = resolveUploadUrlPath(link);
+        const stored = logical && await getOwnedAttachmentByFilePath(toProjectRelativePath(logical), userId, sessionId);
+        const target = attachmentFileTarget(stored);
+        if (!target || !stored
             || (stored.expires_at && !(new Date(stored.expires_at).getTime() > Date.now()))) throw invalid('附件已失效或不属于当前会话，请重新上传。');
         const id = String(stored.id);
         if (!seen.has(id)) files.push({ id, target, name: stored.file_name, type: stored.file_type, size: Number(stored.file_size) });

@@ -194,9 +194,10 @@ function restoreSessionDraft(sessionId) {
     } catch (_) { /* 忽略存储异常 */ }
 }
 
-function clearSessionDraft(sessionId) {
+function clearSessionDraft(sessionId, expectedText) {
     try {
-        sessionStorage.removeItem(sessionDraftStorageKey(sessionId));
+        const key = sessionDraftStorageKey(sessionId);
+        if (expectedText === undefined || sessionStorage.getItem(key) === expectedText) sessionStorage.removeItem(key);
     } catch (_) { /* 忽略存储异常 */ }
 }
 
@@ -257,7 +258,10 @@ async function selectSession(id, title, options = {}) {
         clearPendingAttachments('已清空未发送附件，避免发送到错误会话');
     }
     currentSessionId = id;
-    if (previousSessionId !== requestedSessionId) restoreSessionDraft(requestedSessionId);
+    if (previousSessionId !== requestedSessionId) {
+        restoreSessionDraft(requestedSessionId);
+        window.Pivot.moduleApi('chat.continuity')?.activate?.();
+    }
     window.Pivot.moduleApi('chat.generations').syncControls?.();
     window.Pivot.legacy.persistActiveChatSession?.(id);
     window.Pivot.legacy.markActiveSessionInList?.(id);
@@ -273,6 +277,7 @@ async function selectSession(id, title, options = {}) {
         // 会话切换是异步的；旧请求晚返回时不能覆盖用户刚选中的会话。
         if (!isCurrentSelection()) return;
         if (!res.ok) {
+            if (options.reconcile && res.status !== 404) return false;
             messageVirtualizer?.stop?.();
             if (options.restore || res.status === 404) {
                 currentSessionId = null;
@@ -293,6 +298,7 @@ async function selectSession(id, title, options = {}) {
         data = await res.json();
     } catch (e) {
         if (e?.name === 'AbortError') return;
+        if (options.reconcile) return false;
         console.error('加载会话失败', e);
         if (!isCurrentSelection()) return;
         messageVirtualizer?.stop?.();
@@ -393,6 +399,7 @@ async function selectSession(id, title, options = {}) {
 window.Pivot.exposeModule('chat.sessions', {
     clearActiveChatSession,
     clearSessionDraft,
+    saveLocalDraft: saveSessionDraft,
     createSession,
     selectSession,
     attachChatAgentRunsForSession

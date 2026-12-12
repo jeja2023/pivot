@@ -182,7 +182,7 @@ test('等待输入保留已生成答案并停止轮询，继续同一任务时�
 });
 
 test('等待输入与验收状态不再显示成正在规划，答案与具体缺口同时展示', () => {
-    const sandbox = { window: { Pivot: { legacy: {}, exposeModule() {} } } };
+    const sandbox = { window: { Pivot: { legacy: {}, exposeModule() {}, moduleApi() { return {}; } } } };
     vm.createContext(sandbox);
     vm.runInContext(fs.readFileSync(path.join(__dirname, '../client/chat/engine.js'), 'utf8'), sandbox);
     const run = { status: 'needs_input', final_answer: '已有答案', error_message: '缺少量化标准' };

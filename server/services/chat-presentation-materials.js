@@ -4,7 +4,7 @@ const path = require('node:path');
 const { createHash } = require('node:crypto');
 const { extractDocumentText, extractPdfTextByPage, truncateExtractedText } = require('../document-text');
 const { resolveUploadUrlPath, toProjectRelativePath } = require('../security');
-const { getOwnedAttachmentByFilePath } = require('../repositories/attachments');
+const { getOwnedAttachmentByFilePath, attachmentFileTarget } = require('../repositories/attachments');
 const { getAttachmentContextLimit } = require('./resource-limits');
 
 const textDigest = value => createHash('sha256').update(value).digest('hex');
@@ -47,7 +47,7 @@ async function assertChatPresentationMaterials(content, userId, sessionId) {
         let coverage = attachment.pdf_text_coverage;
         // 旧附件仍可使用，按当前授权原件补验原生页覆盖。
         if (!coverage) {
-            try { coverage = (await readChatPdfText(target)).coverage; }
+            try { coverage = (await readChatPdfText(attachmentFileTarget(attachment))).coverage; }
             catch (_) { throw materialsError(`无法核对「${title}」的完整页数，请重新上传，或先用 OCR 生成可搜索 PDF。`); }
         }
         if (coverage.truncated) throw materialsError(`「${title}」的文字超过对话材料上限，请拆分文件后重新提交。`);

@@ -46,6 +46,7 @@ test('通过验证的模型可接收聊天 MP4，视频可在历史消息中播�
         { name: '重复.mp4', mimeType: 'video/mp4', buffer }
     ]);
     await expect(page.locator('#attachment-preview')).toContainText('仅分析画面');
+    await expect(page.locator('#attachment-preview')).not.toContainText(/待上传|已上传/);
     await expect(page.locator('#attachment-preview')).not.toContainText('重复.mp4');
     await page.locator('#user-input').fill('这段录屏先后显示了什么？');
     const uploadRequests = [];

@@ -142,6 +142,62 @@ test('空摘要、归档写入失败和压缩期间改动均保留原记录', { 
     } finally { respond?.(); await fixture.close(); }
 });
 
+test('普通发送按本轮截点自动压缩，晚写入的摘要不得混入后续提问', async () => {
+    const fixture = await fixtureWithHistory('compact_boundary', (_body, response) => answer(response),
+        { context_window_tokens: 5200, max_input_tokens: 3500, max_tokens: 350 });
+    try {
+        await addMessage(fixture, 'user', '早期问题' + '重要数字'.repeat(280));
+        await addMessage(fixture, 'assistant', '早期答复' + '合同事实'.repeat(220));
+        const current = await addMessage(fixture, 'user', '当前问题');
+        const options = { user: fixture.user, maxMessageId: current.id, restoreArchivedHistory: false };
+        const read = () => getContext(fixture.sessionId, fixture.userId, fixture.model, options);
+        const history = await read();
+        assert.ok(history.some(row => row.is_summary && row.content.includes('120 元')));
+        assert.equal(history.at(-1).content, '当前问题');
+        const future = await addMessage(fixture, 'user', '未来问题');
+        await execute('UPDATE messages SET route_metadata = ? WHERE session_id = ? AND is_summary = 1',
+            [JSON.stringify({ contextCompaction: { sources: { [future.id]: '后续轮次' } } }), fixture.sessionId]);
+        const bounded = await read();
+        assert.equal(bounded.at(-1).content, '当前问题');
+        assert.ok(!bounded.some(row => row.is_summary || row.content.includes('未来问题')));
+    } finally { await fixture.close(); }
+});
+
+test('换版或删除已压缩的回答后，下一次模型上下文不会沿用旧结论', async () => {
+    const repository = require('../server/repositories/chat-context-compaction');
+    const versions = require('../server/repositories/chat-reply-versions');
+    const ledger = require('../server/repositories/chat-conversation-turns');
+    const sessions = require('../server/repositories/sessions');
+    const fixture = createChatFixture({ prefix: 'summary_revision' });
+    const { sessionId, userId, modelId, user } = fixture;
+    const prompt = await addMessage(fixture, 'user', '首轮问题');
+    const reply = await addMessage(fixture, 'assistant', '过期答案');
+    await addMessage(fixture, 'user', '接着说');
+    const compact = async () => {
+        const rows = await repository.listCompactionMessages(sessionId, userId);
+        const saved = await repository.saveCompaction({ sessionId, userId, modelId, originals: rows.slice(0, 2),
+            summaries: [], summary: { content: '摘要中的旧结论', tokens: 8 }, signal: new AbortController().signal });
+        assert.equal(saved, true);
+        const active = await activeMessages(fixture);
+        assert.ok(active.some(row => row.content === '摘要中的旧结论'));
+    };
+    try {
+        await compact();
+        const identity = { sessionId, userId, messageId: reply.id };
+        const target = await versions.getReplyTarget(identity);
+        const turn = await ledger.claimTurn({ sessionId, userId, modelId, requestKey: 'compacted-reply',
+            inputHash: 'b'.repeat(64), existingUserMessageId: prompt.id });
+        await versions.replaceReply({ ...identity, turn, target, content: '替换后的新结论', modelId, tokenCount: 9,
+            contextTokenCount: 9, createdAt: new Date(), routeMetadata: '{}' });
+        const current = () => getContext(sessionId, userId, {}, { user });
+        assert.deepEqual((await current()).map(row => row.content), ['首轮问题', '替换后的新结论', '接着说']);
+        await compact();
+        await require('../server/db/client').transaction(trx => sessions.softDeleteMessageTurn(trx,
+            { messageId: reply.id, userId, now: new Date() }));
+        assert.deepEqual((await current()).map(row => row.content), ['首轮问题', '接着说']);
+    } finally { fixture.cleanup(); }
+});
+
 test('自动压缩只短等，后台完成后同一会话只归档一次', async () => {
     let respond;
     let calls = 0;

@@ -2,6 +2,7 @@
 
 const { query, transaction } = require('../db/client');
 const { getBeijingTimestamp } = require('../time');
+const { parseJsonObject } = require('../services/agent-validators');
 
 // 统计、显示 Token 补录和耗时更新不影响同一条消息的压缩资格。
 const revision = `md5(jsonb_build_array(m.role, m.content, m.route_metadata, m.agent_run_id,
@@ -30,10 +31,18 @@ function saveCompaction({ sessionId, userId, modelId, originals, summaries, summ
         if (rows.length !== ids.length || rows.some(row => expected.get(String(row.id)) !== row.revision)) return false;
         signal.throwIfAborted();
         const now = getBeijingTimestamp();
+        const dependencies = Object.fromEntries(originals.map(row => [String(row.id), row.revision]));
+        let completeDependencies = true;
+        for (const row of summaries) {
+            const inherited = parseJsonObject(row.route_metadata)?.contextCompaction?.sources;
+            if (!inherited || typeof inherited !== 'object') completeDependencies = false;
+            else Object.assign(dependencies, inherited);
+        }
+        const metadata = { ...summary.metadata, contextCompaction: { sources: completeDependencies ? dependencies : null } };
         await trx.execute(`INSERT INTO messages (session_id,user_id,role,content,token_count,context_token_count,is_summary,
             context_archived,model_id,created_at,route_metadata,usage_recorded_separately)
             VALUES (?,?,'system',?,?,?,1,0,?,?,?,TRUE)`,
-        [sessionId, userId, summary.content, summary.tokens, summary.tokens, modelId, now, JSON.stringify(summary.metadata)]);
+        [sessionId, userId, summary.content, summary.tokens, summary.tokens, modelId, now, JSON.stringify(metadata)]);
         const archived = await trx.execute(`UPDATE messages SET context_archived = 1, compressed_at = ?
             WHERE session_id = ? AND user_id = ? AND id = ANY(?::bigint[]) AND deleted_at IS NULL
             AND COALESCE(context_archived, 0) = 0`, [now, sessionId, userId, ids]);
@@ -43,4 +52,23 @@ function saveCompaction({ sessionId, userId, modelId, originals, summaries, summ
     });
 }
 
-module.exports = { listCompactionMessages, saveCompaction };
+// 调用方持有会话锁。旧摘要缺少依赖数据，变更归档消息时回退到有效原文。
+async function invalidateCompaction(trx, sessionId, userId, messages, now) {
+    if (!messages.length) return;
+    const summaries = await trx.query(`SELECT id, route_metadata FROM messages
+        WHERE session_id = ? AND user_id = ? AND deleted_at IS NULL AND is_summary = 1 AND COALESCE(context_archived, 0) = 0`,
+    [sessionId, userId]);
+    const invalid = summaries.filter(row => {
+        const sources = parseJsonObject(row.route_metadata)?.contextCompaction?.sources;
+        return sources ? messages.some(message => sources[String(message.id)])
+            : messages.some(message => Number(message.context_archived));
+    });
+    if (!invalid.length && !messages.some(message => Number(message.is_summary) && !Number(message.context_archived))) return;
+    // 当前压缩把上一份摘要和新增原文合并，归档范围需要整体恢复。
+    await trx.execute(`UPDATE messages SET deleted_at = ? WHERE session_id = ? AND user_id = ?
+        AND deleted_at IS NULL AND is_summary = 1`, [now, sessionId, userId]);
+    await trx.execute(`UPDATE messages SET context_archived = 0, compressed_at = NULL WHERE session_id = ? AND user_id = ?
+        AND deleted_at IS NULL AND context_archived <> 0`, [sessionId, userId]);
+}
+
+module.exports = { listCompactionMessages, saveCompaction, invalidateCompaction };

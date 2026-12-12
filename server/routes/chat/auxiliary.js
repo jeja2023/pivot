@@ -3,7 +3,7 @@
 const { asyncHandler } = require('../../http');
 const { getAgentVoiceSession, listAgentVoiceSessions, recordAgentVoiceEvent, startAgentVoiceSession } = require('../../services/agent-voice-sessions');
 const { controlVoiceSessionAgentRun } = require('./voice-task-control');
-const { getExecutionMetrics } = require('../../repositories/chat-conversation-turns');
+const { getExecutionMetrics, getTurnStatus, listResumableTurns, requestTurnStop } = require('../../repositories/chat-conversation-turns');
 const { isSuperAdmin } = require('../../permissions');
 const { updateLastAssistantStats } = require('../../services/chat-messages');
 const { getChatAutoRouteConfig, getChatExecutionPolicy } = require('../../services/chat-route-config');
@@ -14,6 +14,31 @@ function registerChatAuxiliaryRoutes(router, {
     readChatExecutionPolicy = () => getChatExecutionPolicy()
 }) {
     require('./voice-recognition').registerVoiceRecognitionRoutes(router, { authMiddleware });
+
+    router.get('/chat/turns', authMiddleware, asyncHandler(async (req, res) => {
+        const sessionId = typeof req.query.sessionId === 'string' ? req.query.sessionId : '';
+        if (!sessionId || sessionId.length > 128) return res.status(400).json({ error: '会话标识无效。' });
+        res.setHeader('Cache-Control', 'private, no-store');
+        res.json({ turns: await listResumableTurns(sessionId, req.user.id) });
+    }));
+
+    router.post('/chat/turns/:requestId/stop', authMiddleware, asyncHandler(async (req, res) => {
+        const sessionId = typeof req.body?.sessionId === 'string' ? req.body.sessionId : '';
+        if (!sessionId || sessionId.length > 128 || !/^[A-Za-z0-9_-]{8,128}$/.test(req.params.requestId)) {
+            return res.status(400).json({ error: '请求标识无效。' });
+        }
+        res.json({ success: Boolean(await requestTurnStop(sessionId, req.user.id, req.params.requestId)) });
+    }));
+
+    router.get('/chat/turns/:requestId', authMiddleware, asyncHandler(async (req, res) => {
+        const sessionId = typeof req.query.sessionId === 'string' ? req.query.sessionId.trim() : '';
+        if (!sessionId || sessionId.length > 128 || !/^[A-Za-z0-9_-]{8,128}$/.test(req.params.requestId)) {
+            return res.status(400).json({ error: '请求标识无效。' });
+        }
+        res.setHeader('Cache-Control', 'private, no-store');
+        const turn = await getTurnStatus(sessionId, req.user.id, req.params.requestId);
+        res.json({ turn: turn || null });
+    }));
 
     router.get('/chat/capabilities', authMiddleware, asyncHandler(async (_req, res) => {
         const autoRoute = getChatAutoRouteConfig();

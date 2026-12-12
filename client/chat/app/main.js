@@ -307,8 +307,8 @@ const regenerateMsg = async (id, btn = null, options = {}) => {
 const forkSessionFromMessage = async (messageId) => {
     if (!currentSessionId) return showToast('请先选择会话', 'error');
     const title = await window.Pivot.legacy.showInputPrompt({
-        title: '分叉会话',
-        message: '新会话会保留这条消息之前的上下文，可继续探索另一条路线。',
+        title: '从这里创建分支',
+        message: '新会话将保留这条消息和之前的对话，原会话保持不变。',
         placeholder: '分支标题',
         value: `分支：${document.getElementById('current-title')?.innerText || '新会话'}`,
         required: false
@@ -320,7 +320,7 @@ const forkSessionFromMessage = async (messageId) => {
         body: JSON.stringify({ messageId, title })
     });
     const data = await res.json().catch(() => ({}));
-    if (!res.ok) return showToast(data.error || '会话分叉失败', 'error');
+    if (!res.ok) return showToast(data.error || '创建分支失败，请稍后重试', 'error');
     await window.Pivot.legacy.loadSessions?.();
     await selectSession(data.session.id, data.session.title, { refreshSidebar: true });
     showToast(`已创建分支，复制 ${data.copiedMessages || 0} 条上下文`, 'success');
@@ -358,34 +358,77 @@ const printSession = (id) => {
     window.Pivot.legacy.openPrintWorkbench?.(id);
 };
 
-// --- 会话操作弹窗 ---
-let renamingSessionId = null;
-let editingTagsId = null;
+// 会话名称与标签共用表单交互，保存结果只更新发起请求的会话。
+function createSessionEditor(dialogId, field) {
+    const dialog = document.getElementById(dialogId);
+    if (!dialog) return {};
+    const form = dialog.querySelector('form');
+    const input = form.querySelector('input');
+    const counter = form.querySelector('.input-prompt-counter');
+    const error = form.querySelector('[role="alert"]');
+    const submit = form.querySelector('[type="submit"]');
+    const tags = field === 'tags';
+    const limit = tags ? 8 : input.maxLength;
+    let target = null;
 
-const renameSession = (id, oldTitle) => {
-    renamingSessionId = id;
-    document.getElementById('new-session-title').value = oldTitle;
-    document.getElementById('rename-container').classList.remove('hidden');
-};
-const closeRenameModal = () => document.getElementById('rename-container').classList.add('hidden');
-const saveSessionTitle = async () => {
-    const title = document.getElementById('new-session-title').value;
-    const res = await apiFetch(`${API_BASE}/sessions/${renamingSessionId}`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ title }) });
-    if (res.ok) { if (currentSessionId === renamingSessionId) document.getElementById('current-title').innerText = title; window.Pivot.legacy.loadSessions(); closeRenameModal(); }
-};
+    function update() {
+        const count = tags ? input.value.split(',').filter(tag => tag.trim()).length : input.value.length;
+        counter.textContent = `${count} / ${limit} ${tags ? '个标签' : '字'}`;
+        counter.classList.toggle('limit-reached', count > limit);
+        submit.disabled = input.readOnly || count > limit || (!tags && !input.value.trim());
+        error.textContent = count > limit ? (tags ? '最多保存 8 个标签，请减少标签数量。' : '名称过长，请缩短后保存。') : '';
+    }
+    function open(id, value) {
+        target = { id };
+        input.value = value || '';
+        input.readOnly = false;
+        update();
+        dialog.showModal();
+        if (!tags) input.select();
+    }
+    function close() {
+        dialog.close();
+    }
+    async function save() {
+        if (!dialog.open || submit.disabled) return;
+        const request = target;
+        const value = input.value.trim();
+        input.readOnly = submit.disabled = true;
+        error.textContent = '';
+        try {
+            const res = await apiFetch(`${API_BASE}/sessions/${encodeURIComponent(request.id)}${tags ? '/tags' : ''}`, {
+                method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ [field]: value })
+            });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok || !data.success) {
+                if (target === request) error.textContent = data.error || '保存失败，请刷新会话列表后重试。';
+                return;
+            }
+            if (!tags && currentSessionId === request.id) document.getElementById('current-title').textContent = value;
+            if (target === request && dialog.open) close();
+            window.Pivot.legacy.loadSessions();
+            if (tags) showToast('标签已保存');
+        } catch (_) {
+            if (target === request) error.textContent = '保存失败，请检查网络后重试。';
+        } finally {
+            if (target === request && dialog.open) {
+                input.readOnly = submit.disabled = false;
+                input.focus();
+            }
+        }
+    }
+    input.addEventListener('input', update);
+    form.addEventListener('submit', event => { event.preventDefault(); void save(); });
+    dialog.addEventListener('keydown', event => {
+        if (event.key === 'Escape' || event.key === 'Tab') event.stopPropagation();
+    });
+    document.addEventListener('pivot:app-shown', close);
+    document.addEventListener('pivot:chat-session-changing', close);
+    return { open, close, save };
+}
 
-// --- 标签管理 ---
-const editSessionTags = (id, tags) => {
-    editingTagsId = id;
-    document.getElementById('session-tags-input').value = tags;
-    document.getElementById('tags-container').classList.remove('hidden');
-};
-const closeTagsModal = () => document.getElementById('tags-container').classList.add('hidden');
-const saveSessionTags = async () => {
-    const tags = document.getElementById('session-tags-input').value;
-    const res = await apiFetch(`${API_BASE}/sessions/${editingTagsId}/tags`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ tags }) });
-    if (res.ok) { window.Pivot.legacy.loadSessions(); closeTagsModal(); showToast('标签已保存'); }
-};
+const { open: renameSession, close: closeRenameModal, save: saveSessionTitle } = createSessionEditor('rename-container', 'title');
+const { open: editSessionTags, close: closeTagsModal, save: saveSessionTags } = createSessionEditor('tags-container', 'tags');
 
 const setSessionSystemPrompt = async (id, title) => {
     let initialPrompt = '';
@@ -529,9 +572,7 @@ bind('session-archive-filter', () => window.Pivot.legacy.setArchiveFilter(true))
 
 // 会话弹窗
 bind('modal-rename-cancel', () => window.Pivot.legacy.closeRenameModal());
-bind('modal-rename-save', () => window.Pivot.legacy.saveSessionTitle());
 bind('modal-tags-cancel', () => window.Pivot.legacy.closeTagsModal());
-bind('modal-tags-save', () => window.Pivot.legacy.saveSessionTags());
 bind('report-query-btn', () => window.Pivot.legacy.loadReport());
 bind('report-days', () => window.Pivot.legacy.syncReportDateFilters?.(), 'change');
 bind('api-call-log-search', () => {
@@ -703,7 +744,7 @@ function startEditUserMessage(messageId, triggerBtn) {
     const textBody = messageEl?.querySelector?.('.text-body');
     if (!messageEl || !textBody) return;
     const originalHtml = textBody.innerHTML;
-    const rawSource = String(messageEl._rawMessageContent || messageEl.querySelector('.message-content')?._rawMessageContent || textBody.innerText || '').trim();
+    const rawSource = stripInternalReferenceText(String(messageEl._rawMessageContent || messageEl.querySelector('.message-content')?._rawMessageContent || textBody.innerText || '')).trim();
     editingMessageIds.add(key);
 
     const editor = document.createElement('div');
@@ -745,30 +786,22 @@ function startEditUserMessage(messageId, triggerBtn) {
             cancelEdit();
             return;
         }
+        if (window.Pivot.moduleApi('chat.generations')?.busy?.()) {
+            showToast('请等待当前回答结束后再提交编辑。', 'info');
+            return;
+        }
         submitBtn.disabled = true;
         cancelBtn.disabled = true;
         textarea.disabled = true;
         try {
-            const res = await apiFetch(`${API_BASE}/messages/${encodeURIComponent(key)}?cascadeAfter=1`, { method: 'DELETE' });
-            const data = await res.json().catch(() => ({}));
-            if (!res.ok || data.success === false) {
-                throw new Error(data.error || '截断原消息失败，请稍后重试');
-            }
-            editingMessageIds.delete(key);
-            if (String(window.Pivot.legacy.currentSessionId || currentSessionId || '') !== targetSessionId) return;
-            await window.Pivot.legacy.selectSession?.(targetSessionId);
-            if (String(window.Pivot.legacy.currentSessionId || currentSessionId || '') !== targetSessionId) return;
-            const input = document.getElementById('user-input');
-            if (input) {
-                input.value = edited;
-                input.dispatchEvent(new Event('input', { bubbles: true }));
-            }
-            await window.Pivot.legacy.sendMessage?.();
+            const saved = await window.Pivot.legacy.sendMessage?.({ editMessageId: key, editedText: edited });
+            if (saved || !textBody.isConnected) editingMessageIds.delete(key);
         } catch (err) {
+            showToast(err?.message || '编辑重发失败', 'error');
+        } finally {
             submitBtn.disabled = false;
             cancelBtn.disabled = false;
             textarea.disabled = false;
-            showToast(err?.message || '编辑重发失败', 'error');
         }
     };
 

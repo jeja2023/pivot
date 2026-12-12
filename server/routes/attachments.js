@@ -14,7 +14,8 @@ const { encodeAttachmentUrl, toProjectRelativePath } = require('../security');
 const { isSuperAdmin } = require('../permissions');
 const {
     getActiveAttachmentById,
-    getActiveAttachmentByFilePath
+    getActiveAttachmentByFilePath,
+    attachmentAccessPath, attachmentFileTarget, lookupAttachmentPath
 } = require('../repositories/attachments');
 const { readChatAttachmentText } = require('../services/chat-presentation-materials');
 const { clearDirSizeCache } = require('../services/dir-size-cache');
@@ -32,18 +33,6 @@ const projectRoot = path.resolve(__dirname, '../..');
 const uploadRoot = process.env.PIVOT_UPLOAD_DIR || process.env.UPLOAD_DIR
     ? path.resolve(process.env.PIVOT_UPLOAD_DIR || process.env.UPLOAD_DIR)
     : path.join(projectRoot, 'uploads');
-
-function getSafeUploadPath(userId, sessionId, filename) {
-    const safeUserId = String(userId).replace(/[^a-zA-Z0-9_-]/g, '');
-    const safeSessionId = String(sessionId).replace(/[^a-zA-Z0-9_-]/g, '');
-    const safeFilename = path.basename(filename);
-
-    const target = path.resolve(uploadRoot, safeUserId, safeSessionId, safeFilename);
-    if (!target.startsWith(uploadRoot + path.sep)) {
-        throw new Error('非法访问路径');
-    }
-    return { uploadRoot, target };
-}
 
 async function removeLocalFile(filePath, logContext = '上传文件删除失败') {
     if (!filePath) return false;
@@ -97,15 +86,7 @@ function createAttachmentsRouter({
             // 尝试通过 URL 中的 token 参数验证 (且校验过期时间)
             const requestedUserId = parseInt(req.params.userId, 10);
             const expectedPath = `uploads/${requestedUserId}/${req.params.sessionId}/${req.params.filename}`;
-            const attachment = await queryOne(`
-                SELECT user_id FROM attachments
-                WHERE access_token = ?
-                  AND user_id = ?
-                  AND session_id = ?
-                  AND file_path = ?
-                  AND deleted_at IS NULL
-                  AND (expires_at IS NULL OR expires_at > ?)
-            `, [token, requestedUserId, req.params.sessionId, expectedPath, getBeijingTimestamp()]);
+            const attachment = await lookupAttachmentPath(requestedUserId, req.params.sessionId, expectedPath, { token });
             if (attachment) {
                 const user = await queryOne('SELECT * FROM users WHERE id = ?', [attachment.user_id]);
                 if (user && user.status !== 'disabled') {
@@ -126,9 +107,7 @@ function createAttachmentsRouter({
         }
 
         const expectedPath = `uploads/${requestedUserId}/${sessionId}/${filename}`;
-        const attachment = await queryOne('SELECT id, file_name, file_type, deleted_at, expires_at FROM attachments WHERE user_id = ? AND session_id = ? AND file_path = ?', [
-            requestedUserId, sessionId, expectedPath
-        ]);
+        const attachment = await lookupAttachmentPath(requestedUserId, sessionId, expectedPath, { includeDeleted: isSuperAdmin(req.user) });
         if (!attachment || (attachment.deleted_at && !isSuperAdmin(req.user))) {
             return res.status(403).json({ error: '附件归属校验失败' });
         }
@@ -136,7 +115,8 @@ function createAttachmentsRouter({
             return res.status(404).json({ error: '视频附件已过期，请重新上传。' });
         }
 
-        const { target } = getSafeUploadPath(req.params.userId, req.params.sessionId, req.params.filename);
+        const target = attachmentFileTarget(attachment);
+        if (!target) return res.status(404).json({ error: '附件文件不存在' });
         try {
             await fs.promises.access(target, fs.constants.R_OK);
         } catch (_) {
@@ -248,12 +228,13 @@ function createAttachmentsRouter({
                             await fs.promises.writeFile(pagePath, page.data);
                             const pageRelativePath = toProjectRelativePath(pagePath);
                             const pageUrl = encodeAttachmentUrl(pageRelativePath, pageToken);
-                            await execute(`
+                            const pageAttachment = await queryOne(`
                                 INSERT INTO attachments (user_id, session_id, file_name, file_path, file_type, file_size, access_token, expires_at, created_at)
-                                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id
                             `, [userId, sessionId, `${originalName} 第 ${page.page} 页`, pageRelativePath, page.mimeType, page.data.length, pageToken, expiresAt, now]);
                             const safeVisionAlt = String(`${originalName} 第 ${page.page} 页`).replace(/([\\[\]])/g, '\\$1');
                             visionAttachments.push({
+                                attachmentId: pageAttachment.id,
                                 name: `${originalName} 第 ${page.page} 页`,
                                 url: pageUrl,
                                 type: page.mimeType,
@@ -267,14 +248,14 @@ function createAttachmentsRouter({
                 }
             }
 
-            await execute(`
+            const attachment = await queryOne(`
                 INSERT INTO attachments (user_id, session_id, file_name, file_path, file_type, file_size, access_token, expires_at, created_at, pdf_text_coverage)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb) RETURNING id
             `, [userId, sessionId, originalName, relativePath, imageOutput ? 'image/jpeg' : mimeType, req.file.size, accessToken, expiresAt, now, pdfTextCoverage && JSON.stringify(pdfTextCoverage)]);
 
             logAction(req, '上传附件', `上传附件: ${originalName} (会话: ${sessionId})`);
             clearDirSizeCache();
-            res.json({ url: isVideo ? publicUrl : `${publicUrl}?token=${accessToken}`, name: originalName, type: imageOutput ? 'image/jpeg' : mimeType, sessionId, extractedText, visionAttachments });
+            res.json({ attachmentId: attachment.id, url: isVideo ? publicUrl : `${publicUrl}?token=${accessToken}`, name: originalName, type: imageOutput ? 'image/jpeg' : mimeType, sessionId, extractedText, visionAttachments });
         } catch (e) {
             await removeLocalFile(req.file.path);
             await removeLocalFile(finalPath);
@@ -282,6 +263,30 @@ function createAttachmentsRouter({
                 return res.status(e.statusCode || 422).json({ error: e.message, code: e.code });
             }
             throw e; // 转发给全局错误处理器
+        }
+    }));
+
+    router.post('/api/attachments/:id/text', authMiddleware, uploadLimiter, asyncHandler(async (req, res) => {
+        const attachment = await getActiveAttachmentById(req.params.id);
+        if (!attachment || Number(attachment.user_id) !== Number(req.user.id) || attachment.session_id !== req.body?.sessionId
+            || !await queryOne('SELECT id FROM sessions WHERE id = ? AND user_id = ? AND deleted_at IS NULL', [attachment.session_id, req.user.id])
+            || (attachment.expires_at && new Date(attachment.expires_at).getTime() <= Date.now())) {
+            return res.status(404).json({ error: '同步的附件已失效，请重新上传。' });
+        }
+        res.setHeader('Cache-Control', 'private, no-store');
+        const target = attachmentFileTarget(attachment);
+        if (!target) return res.status(404).json({ error: '同步的附件已失效，请重新上传。' });
+        try {
+            const { text } = await readChatAttachmentText(target, {
+                mimeType: attachment.file_type, fileName: attachment.file_name,
+                password: typeof req.body?.password === 'string' ? req.body.password.trim() : undefined
+            });
+            res.json({ extractedText: text });
+        } catch (error) {
+            if (isPasswordError(error) || error.code === 'PASSWORD_UNSUPPORTED') {
+                return res.status(422).json({ error: '请校验同步文档的密码。', passwordRequired: true });
+            }
+            res.status(error.status === 413 ? 413 : 422).json({ error: '无法读取同步文档，请重新上传。' });
         }
     }));
 
@@ -352,7 +357,7 @@ function createAttachmentsRouter({
         `, [...params, limit, offset]);
         const data = rows.map(item => ({
             ...item,
-            url: encodeAttachmentUrl(item.file_path, item.access_token)
+            url: encodeAttachmentUrl(attachmentAccessPath(item), item.access_token)
         }));
         const countRow = await queryOne(`SELECT COUNT(*) AS count FROM attachments a LEFT JOIN sessions s ON s.id = a.session_id LEFT JOIN users u ON u.id = a.user_id ${where}`, params);
         const total = Number(countRow?.count || 0);
@@ -383,7 +388,8 @@ function createAttachmentsRouter({
         if (!attachment || (Number(attachment.user_id) !== Number(user.id) && !isSuperAdmin(user))) {
             return res.status(404).json({ error: '附件不可用或无权访问。' });
         }
-        const { target } = getSafeUploadPath(attachment.user_id, attachment.session_id, path.basename(attachment.file_path));
+        const target = attachmentFileTarget(attachment);
+        if (!target) return res.status(404).json({ error: '附件文件不存在' });
         try {
             await fs.promises.access(target, fs.constants.R_OK);
         } catch (_) {
@@ -421,7 +427,8 @@ function createAttachmentsRouter({
             return res.status(403).json({ error: '无权查看该附件。' });
         }
 
-        const { target } = getSafeUploadPath(attachment.user_id, attachment.session_id, path.basename(attachment.file_path));
+        const target = attachmentFileTarget(attachment);
+        if (!target) return res.status(404).json({ error: '附件文件不存在' });
         try {
             await fs.promises.access(target, fs.constants.R_OK);
         } catch (_) {

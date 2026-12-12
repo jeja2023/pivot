@@ -1,4 +1,4 @@
-const { query, execute } = require('../db/client');
+const { query, execute, transaction } = require('../db/client');
 const { logger } = require('../logger');
 const { removeAttachmentFilesAsync } = require('../security');
 const { expireOverdueObjects } = require('./agent-artifact-cas');
@@ -19,19 +19,25 @@ function normalizeBatchSize(limit) {
     return Math.min(value, 1000);
 }
 
-async function cleanupPurgedAttachmentRows(rows) {
-    if (rows.length === 0) return 0;
-    const ids = rows.map(r => r.id);
-    const placeholders = ids.map(() => '?').join(',');
-    await execute(`
-        UPDATE attachments
-        SET file_path = '',
-            file_size = 0,
-            access_token = NULL,
-            expires_at = NULL
-        WHERE id IN (${placeholders})
-    `, ids);
-    return rows.length;
+function purgeDeletedAttachments(retentionDays, limit) {
+    return transaction(async trx => {
+        await trx.queryOne("SELECT pg_advisory_xact_lock(hashtext('pivot.storage-gc.attachments'))");
+        const rows = await trx.query(`WITH batch AS (
+            SELECT id, file_path FROM attachments WHERE deleted_at IS NOT NULL
+                AND deleted_at < (now() AT TIME ZONE 'Asia/Shanghai' - (? || ' days')::interval)
+                AND file_path <> '' ORDER BY deleted_at, id LIMIT ? FOR UPDATE
+        ) SELECT b.*, EXISTS (SELECT 1 FROM attachments sibling
+            WHERE sibling.file_path = b.file_path AND NOT EXISTS (SELECT 1 FROM batch WHERE id = sibling.id)) AS retained
+            FROM batch b`, [String(retentionDays), limit]);
+        const files = [...new Map(rows.filter(row => !row.retained).map(row => [row.file_path, row])).values()];
+        const paths = new Map(files.map(row => [row.id, row.file_path]));
+        const results = await removeAttachmentFilesAsync(files);
+        const failedPaths = new Set(results.filter(result => result.ok === false).map(result => paths.get(result.id)));
+        const ids = rows.filter(row => !failedPaths.has(row.file_path)).map(row => row.id);
+        if (!ids.length) return 0;
+        return trx.execute(`UPDATE attachments SET file_path = '', file_size = 0, access_token = NULL, expires_at = NULL
+            WHERE id = ANY(?::bigint[])`, [ids]);
+    });
 }
 
 async function cleanupPurgedKnowledgeDocs(rows) {
@@ -127,17 +133,6 @@ async function cleanupSoftDeletedStorage({ retentionDays, limit } = {}) {
     const safeRetentionDays = normalizeRetentionDays(retentionDays ?? process.env.STORAGE_GC_RETENTION_DAYS);
     const safeLimit = normalizeBatchSize(limit ?? process.env.STORAGE_GC_BATCH_SIZE);
 
-    const attachments = await query(`
-        SELECT id, file_path
-        FROM attachments
-        WHERE deleted_at IS NOT NULL
-          AND deleted_at < (now() AT TIME ZONE 'Asia/Shanghai' - (? || ' days')::interval)
-          AND file_path IS NOT NULL
-          AND file_path != ''
-        ORDER BY deleted_at ASC
-        LIMIT ?
-    `, [String(safeRetentionDays), safeLimit]);
-
     const knowledgeDocs = await query(`
         SELECT id, source_path AS file_path
         FROM knowledge_docs
@@ -185,15 +180,13 @@ async function cleanupSoftDeletedStorage({ retentionDays, limit } = {}) {
         LIMIT ?
     `, [String(safeRetentionDays), safeLimit]);
 
-    const [attachmentCleanupResults, knowledgeDocCleanupResults, regulationCleanupResults] = await Promise.all([
-        removeAttachmentFilesAsync(attachments || []),
+    const [attachmentRows, knowledgeDocCleanupResults, regulationCleanupResults] = await Promise.all([
+        purgeDeletedAttachments(safeRetentionDays, safeLimit),
         removeAttachmentFilesAsync(knowledgeDocs || []),
         removeAttachmentFilesAsync(regulationVersions || [])
     ]);
-    const purgeableAttachments = filterRowsWithRemovedFiles(attachments || [], attachmentCleanupResults);
     const purgeableKnowledgeDocs = filterRowsWithRemovedFiles(knowledgeDocs || [], knowledgeDocCleanupResults);
 
-    const attachmentRows = await cleanupPurgedAttachmentRows(purgeableAttachments);
     const knowledgeDocRows = await cleanupPurgedKnowledgeDocs(purgeableKnowledgeDocs);
     const purgedRegulationVersionIds = regulationCleanupResults
         .filter(result => result.ok !== false && !result.skipped)

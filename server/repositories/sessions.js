@@ -40,18 +40,30 @@ function getRegenerationSource(sessionId, userId, messageId = null, { beforeMess
     `, [sessionId, userId, messageId || null, messageId || null, beforeMessageId, beforeMessageId]);
 }
 
-function listContextMessages(sessionId, userId, { maxMessageId = null, includeArchived = false } = {}) {
-    return query(`
+async function listContextMessages(sessionId, userId, { maxMessageId = null, includeArchived = false, checkNewSummaries = false } = {}) {
+    const rows = await query(`
         SELECT id, role,
                CASE WHEN ?::boolean OR COALESCE(context_archived, 0) = 0 THEN content ELSE NULL END AS content,
                token_count, context_token_count, is_summary, context_archived, agent_run_id,
-               CASE WHEN ${knowledgeMessageCandidate} THEN route_metadata ELSE NULL END AS route_metadata
+               CASE WHEN is_summary = 1 OR ${knowledgeMessageCandidate} THEN route_metadata ELSE NULL END AS route_metadata
         FROM messages
         WHERE session_id = ? AND user_id = ? AND deleted_at IS NULL
-          AND (?::bigint IS NULL OR id <= ?)
+          AND (?::bigint IS NULL OR id <= ? OR (?::boolean AND is_summary = 1 AND COALESCE(context_archived, 0) = 0))
           AND (?::boolean OR COALESCE(context_archived, 0) = 0 OR ${knowledgeMessageCandidate})
         ORDER BY id
-    `, [includeArchived, sessionId, userId, maxMessageId, maxMessageId, includeArchived]);
+    `, [includeArchived, sessionId, userId, maxMessageId, maxMessageId, checkNewSummaries, includeArchived]);
+    if (!checkNewSummaries || !maxMessageId) return rows;
+    // 压缩可能在本轮落库之后提交。只有来源全部早于本轮的摘要才能纳入，否则恢复截点前的原文。
+    for (const row of rows) {
+        if (Number(row.id) <= maxMessageId) continue;
+        const sources = require('../services/agent-validators').parseJsonObject(row.route_metadata)?.contextCompaction?.sources;
+        const ids = Object.keys(sources || {});
+        if (!ids.length || !ids.every(id => Number(id) > 0 && Number(id) < maxMessageId)) {
+            const originals = await listContextMessages(sessionId, userId, { maxMessageId, includeArchived: true });
+            return originals.filter(message => !Number(message.is_summary)).map(message => ({ ...message, context_archived: 0 }));
+        }
+    }
+    return rows;
 }
 
 function listMessageKnowledgeMetadataBatch(sessionIds, userId) {
@@ -63,14 +75,15 @@ function listMessageKnowledgeMetadataBatch(sessionIds, userId) {
     );
 }
 
-async function listMessages(sessionId, userId) {
+async function listMessages(sessionId, userId, { maxMessageId = null } = {}) {
     const rows = await query(`
         SELECT m.*, COALESCE(md.name, md.model_name, '') AS model_name, md.model_name AS model_api_name
         FROM messages m
         LEFT JOIN models md ON md.id = m.model_id
         WHERE m.session_id = ? AND m.user_id = ? AND m.deleted_at IS NULL
+          AND (?::bigint IS NULL OR m.id <= ?)
         ORDER BY m.id ASC
-    `, [sessionId, userId]);
+    `, [sessionId, userId, maxMessageId, maxMessageId]);
     return require('../services/chat-knowledge-history').presentKnowledgeMessages(rows, { id: userId });
 }
 
@@ -184,9 +197,9 @@ async function listMessagePage(sessionId, userId, { beforeId = null, aroundMessa
 
 function listAttachmentTokens(userId, sessionId, now) {
     return query(`
-        SELECT file_path, access_token
+        SELECT user_id, session_id, file_path, access_token
         FROM attachments
-        WHERE user_id = ? AND session_id = ? AND access_token IS NOT NULL AND access_token != ''
+        WHERE user_id = ? AND session_id = ? AND file_path <> ''
           AND deleted_at IS NULL
           AND (expires_at IS NULL OR expires_at > ?)
     `, [userId, sessionId, now]);
@@ -231,10 +244,9 @@ function updateSessionTitle(sessionId, userId, title) {
     );
 }
 
-async function insertMessage({ sessionId, userId, role, content, tokenCount, contextTokenCount = null, modelId, agentRunId = null, routeMetadata = null, conversationTurnId = null, createdAt, usageRecordedSeparately = false, costTime = null, tps = null }) {
-    const activeSession = await getSessionIdForUser(sessionId, userId);
-    if (!activeSession) return { changes: 0, lastInsertRowid: null };
-    const row = await queryOne(`
+async function insertMessage({ sessionId, userId, role, content, tokenCount, contextTokenCount = null, modelId, agentRunId = null, routeMetadata = null, conversationTurnId = null, createdAt, usageRecordedSeparately = false, costTime = null, tps = null }, trx = null) {
+    if (!trx && !await getSessionIdForUser(sessionId, userId)) return { changes: 0, lastInsertRowid: null };
+    const row = await (trx?.queryOne || queryOne)(`
         INSERT INTO messages (session_id, user_id, role, content, token_count, context_token_count, model_id, agent_run_id, route_metadata, conversation_turn_id, created_at, usage_recorded_separately, cost_time, tokens_per_sec)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT (conversation_turn_id) WHERE conversation_turn_id IS NOT NULL AND role = 'assistant'
@@ -244,13 +256,19 @@ async function insertMessage({ sessionId, userId, role, content, tokenCount, con
     return { changes: row ? 1 : 0, lastInsertRowid: row ? row.id : null };
 }
 
-async function cloneSessionAttachmentsForFork(trx, { sourceSessionId, targetSessionId, userId, now }) {
+async function cloneSessionAttachmentsForFork(trx, { sourceSessionId, targetSessionId, userId, now, paths }) {
+    const { attachmentAccessPath } = require('./attachments');
     const rows = await trx.query(`
-        SELECT file_name, file_path, file_type, file_size, expires_at, pdf_text_coverage
+        SELECT user_id, session_id, file_name, file_path, file_type, file_size, expires_at, pdf_text_coverage
         FROM attachments
         WHERE user_id = ? AND session_id = ? AND deleted_at IS NULL
-    `, [userId, sourceSessionId]);
-    for (const item of rows || []) {
+            AND (expires_at IS NULL OR expires_at > ?)
+        FOR SHARE
+    `, [userId, sourceSessionId, now]);
+    const copied = [];
+    for (const item of rows) {
+        const originalAccessPath = attachmentAccessPath(item);
+        if (!paths.has(item.file_path) && !paths.has(originalAccessPath)) continue;
         const accessToken = item.file_type === 'video/mp4' ? null : crypto.randomBytes(24).toString('hex');
         await trx.execute(`
             INSERT INTO attachments (user_id, session_id, file_name, file_path, file_type, file_size, access_token, expires_at, created_at, pdf_text_coverage)
@@ -269,33 +287,31 @@ async function cloneSessionAttachmentsForFork(trx, { sourceSessionId, targetSess
                 ? null
                 : (typeof item.pdf_text_coverage === 'string' ? item.pdf_text_coverage : JSON.stringify(item.pdf_text_coverage))
         ]);
+        copied.push({ ...item, session_id: targetSessionId, original_access_path: originalAccessPath });
     }
-    return (rows || []).length;
+    return copied;
 }
 
 async function softDeleteMessageTurn(trx, { messageId, userId, cascadeAfter = false, now }) {
     const source = await trx.queryOne(
-        'SELECT id, session_id FROM messages WHERE id = ? AND user_id = ? AND deleted_at IS NULL FOR UPDATE',
+        `SELECT m.id, m.session_id FROM messages m JOIN sessions s ON s.id = m.session_id AND s.user_id = m.user_id
+        WHERE m.id = ? AND m.user_id = ? AND m.deleted_at IS NULL AND s.deleted_at IS NULL FOR UPDATE OF s`,
         [messageId, userId]
     );
     if (!source) return { deletedIds: [], changes: 0 };
-    if (!cascadeAfter) {
-        const changes = await trx.execute(
-            'UPDATE messages SET deleted_at = ?, deleted_by_user = 1 WHERE id = ? AND user_id = ? AND deleted_at IS NULL',
-            [now, source.id, userId]
-        );
-        return { deletedIds: changes > 0 ? [source.id] : [], changes };
-    }
-    const rows = await trx.query(
-        'SELECT id FROM messages WHERE session_id = ? AND user_id = ? AND id >= ? AND deleted_at IS NULL ORDER BY id ASC FOR UPDATE',
-        [source.session_id, userId, source.id]
-    );
+    const rows = await trx.query(`SELECT id, is_summary, context_archived FROM messages WHERE session_id = ? AND user_id = ?
+        AND id >= ? AND (?::boolean OR id = ?) AND deleted_at IS NULL ORDER BY id FOR UPDATE`,
+    [source.session_id, userId, source.id, cascadeAfter, source.id]);
     const deletedIds = (rows || []).map(row => row.id);
     if (!deletedIds.length) return { deletedIds: [], changes: 0 };
     const changes = await trx.execute(
-        'UPDATE messages SET deleted_at = ?, deleted_by_user = 1 WHERE session_id = ? AND user_id = ? AND id >= ? AND deleted_at IS NULL',
-        [now, source.session_id, userId, source.id]
+        'UPDATE messages SET deleted_at = ?, deleted_by_user = 1 WHERE session_id = ? AND user_id = ? AND id = ANY(?::bigint[]) AND deleted_at IS NULL',
+        [now, source.session_id, userId, deletedIds]
     );
+    await require('./chat-context-compaction').invalidateCompaction(trx, source.session_id, userId, rows, now);
+    const memory = require('../services/long-term-memory');
+    await memory.revokeMemoriesForSourceMessages(userId, deletedIds, { reason: 'source_message_deleted' }, { executor: trx });
+    await memory.cancelMemoryExtractionJobs(userId, { messageIds: deletedIds, reason: 'SOURCE_MESSAGE_DELETED' }, { execute: trx.execute });
     return { deletedIds, changes };
 }
 
@@ -335,6 +351,26 @@ async function countVisibleConversationMessages(sessionId, userId) {
     return Number(row?.count || 0);
 }
 
+async function listSessionBranches(sessionId, user, after = null) {
+    const current = await queryOne(`SELECT id, COALESCE(fork_root_session_id, parent_session_id, id) AS root_id
+        FROM sessions WHERE id = ? AND user_id = ? AND deleted_at IS NULL`, [sessionId, user.id]);
+    if (!current) return null;
+    const cursor = typeof after === 'string' && /^[\w-]{1,128}$/.test(after) ? after : null;
+    const rows = await query(`SELECT s.id, s.title, s.parent_session_id, s.forked_from_message_id,
+        COALESCE(s.fork_source_round, (SELECT COUNT(*) FROM messages m WHERE m.session_id = s.parent_session_id
+            AND m.user_id = s.user_id AND m.role = 'user' AND m.deleted_at IS NULL AND m.id <= s.forked_from_message_id)) AS source_round,
+        EXISTS (SELECT 1 FROM sessions p JOIN messages origin ON origin.session_id = p.id AND origin.user_id = p.user_id
+            WHERE p.id = s.parent_session_id AND p.user_id = s.user_id AND p.deleted_at IS NULL
+            AND origin.id = s.forked_from_message_id AND origin.deleted_at IS NULL) AS source_active
+        FROM sessions s WHERE s.user_id = ? AND s.deleted_at IS NULL
+        AND COALESCE(s.fork_root_session_id, s.parent_session_id, s.id) = ?
+        AND (?::text IS NULL OR s.id > ?) ORDER BY s.id LIMIT 101`, [user.id, current.root_id, cursor, cursor]);
+    return {
+        branches: await require('../services/chat-knowledge-history').presentKnowledgeSessions(rows.slice(0, 100), user),
+        nextAfter: rows.length > 100 ? rows[99].id : null
+    };
+}
+
 module.exports = {
     getRegenerationSource,
     listContextMessages,
@@ -359,5 +395,6 @@ module.exports = {
     getLastAssistantMessage,
     updateMessageStats,
     updateOwnedMessageStats,
-    countVisibleConversationMessages
+    countVisibleConversationMessages,
+    listSessionBranches
 };

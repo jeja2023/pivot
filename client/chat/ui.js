@@ -140,6 +140,7 @@ function applyUploadRuntimeLimits(limits = {}) {
 };
 
 async function loadSelectableModels() {
+    const owner = currentUser?.id;
     const [modelRes, settingsRes] = await Promise.all([
         apiFetch(`${API_BASE}/models?page=1&limit=100`, { headers: authHeaders() }),
         apiFetch(`${API_BASE}/settings`, { headers: authHeaders() })
@@ -147,8 +148,9 @@ async function loadSelectableModels() {
     if (!modelRes.ok) throw new Error('加载可用模型列表失败');
 
     const { data = [] } = await modelRes.json();
-    window.Pivot.legacy._cachedModels = data;
     const settings = settingsRes.ok ? await settingsRes.json() : {};
+    if (currentUser?.id !== owner) return { models: [], defaultModelId: null, settings: {} };
+    window.Pivot.legacy._cachedModels = data;
     applyUploadRuntimeLimits(settings.uploadLimits);
     const defaultModelId = settings.personalDefaultModelId || settings.defaultModelId;
 
@@ -165,7 +167,27 @@ function setModelTriggerFallbackText(text) {
     syncThinkingEffortForModel(null);
 }
 
-async function refreshModelSelector() {
+let modelSelectorRefresh = null;
+
+function refreshModelSelector() {
+    const refresh = { owner: currentUser?.id };
+    modelSelectorRefresh = refresh;
+    refresh.promise = populateModelSelector(refresh).finally(() => {
+        if (modelSelectorRefresh === refresh) modelSelectorRefresh = null;
+    });
+    return refresh.promise;
+}
+
+async function ensureSelectedModel() {
+    const field = document.getElementById('model-selector');
+    if (!field || field.value) return field?.value || '';
+    const owner = currentUser?.id;
+    if (!owner) return '';
+    await (modelSelectorRefresh?.owner === owner ? modelSelectorRefresh.promise : refreshModelSelector());
+    return currentUser?.id === owner ? field.value : '';
+}
+
+async function populateModelSelector(refresh) {
     const hiddenInput = document.getElementById('model-selector');
     const triggerBtn = document.getElementById('model-selector-btn');
     const dropdownList = document.getElementById('model-dropdown-list');
@@ -173,6 +195,7 @@ async function refreshModelSelector() {
 
     try {
         const { models, defaultModelId } = await loadSelectableModels();
+        if (modelSelectorRefresh !== refresh || refresh.owner !== currentUser?.id) return;
 
         if (models.length === 0) {
             setModelTriggerFallbackText('暂无可用模型');
@@ -184,8 +207,9 @@ async function refreshModelSelector() {
 
         PivotSafeHtml.setHtml(dropdownList, models.map(model => {
             const hasVision = Number(model.supports_vision || 0) === 1;
+            const hasVideo = Number(model.supports_video || 0) === 1;
             const hasReasoning = Number(model.supports_reasoning || 0) === 1;
-            const meta = describeSelectorModel(model, false).split(' | ').slice(1).join(' | ');
+            const description = escapeSelectorText(describeSelectorModel(model));
 
             const textIcon = `
                 <div class="cap-icon text" title="文本模型">
@@ -196,20 +220,21 @@ async function refreshModelSelector() {
                 <div class="cap-icon vision" title="支持视觉输入">
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></svg>
                 </div>` : '';
+            const videoIcon = hasVideo ? `
+                <div class="cap-icon video" title="支持视频输入">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><rect x="2" y="5" width="13" height="14" rx="2"/><path d="m15 10 7-4v12l-7-4z"/></svg>
+                </div>` : '';
             const reasoningIcon = hasReasoning ? `
                 <div class="cap-icon reasoning" title="支持推理/思考">
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M9 18h6"/><path d="M10 22h4"/><path d="M15 14c.2-1 .7-1.7 1.5-2.5A5 5 0 1 0 7.5 11.5C8.3 12.3 8.8 13 9 14"/></svg>
                 </div>` : '';
             
             return `
-                <div class="model-item" data-id="${model.id}">
-                    <div class="model-item-header">
-                        <span class="model-item-name">${escapeSelectorText(model.name)}${model.user_id ? ' (个人)' : ''}</span>
-                        <div class="model-item-caps">
-                            ${textIcon}${visionIcon}${reasoningIcon}
-                        </div>
+                <div class="model-item" data-id="${model.id}" role="option" title="${description}" aria-label="${description}">
+                    <span class="model-item-name">${escapeSelectorText(model.name)}${model.user_id ? ' (个人)' : ''}</span>
+                    <div class="model-item-caps" aria-hidden="true">
+                        ${textIcon}${visionIcon}${videoIcon}${reasoningIcon}
                     </div>
-                    <div class="model-item-meta">${escapeSelectorText(meta)}</div>
                 </div>
             `;
         }).join(''));
@@ -224,6 +249,7 @@ async function refreshModelSelector() {
         selectDropdownModel(initialId, false);
         
     } catch (e) {
+        if (modelSelectorRefresh !== refresh || refresh.owner !== currentUser?.id) return;
         console.error('刷新模型列表失败:', e);
         setModelTriggerFallbackText('列表加载失败');
     }
@@ -272,8 +298,10 @@ function selectDropdownModel(id, shouldClose = true) {
     const hasVision = Number(model.supports_vision || 0) === 1;
 
     document.querySelectorAll('.model-item').forEach(el => {
-        el.classList.toggle('active', String(el.dataset.id) === String(id));
-        el.classList.toggle('is-keyboard-active', String(el.dataset.id) === String(id));
+        const selected = String(el.dataset.id) === String(id);
+        el.classList.toggle('active', selected);
+        el.classList.toggle('is-keyboard-active', selected);
+        el.setAttribute('aria-selected', String(selected));
     });
 
     // 更新上传按钮状态
@@ -604,6 +632,7 @@ window.Pivot.exposeModule('chat.ui', {
     isSelectableModelForCurrentUser,
     loadSelectableModels,
     refreshModelSelector,
+    ensureSelectedModel,
     renderWorkspacePagination,
     selectDropdownModel,
     updateContextUsage

@@ -63,8 +63,12 @@ function buildHint(userId, type, payload) {
     }
     if (type === 'agent.run' && run) return { user, type, payload: { run: { id: run } } };
     if (type === 'agent.notification') return { user, type, payload: { notification: { run_id: run } } };
+    if (type === 'chat.inbox_changed') return { user, type, payload: {} };
     if (type === 'chat.context_compacted' && /^[a-z0-9_-]{1,128}$/i.test(String(source.sessionId || ''))) {
         return { user, type, payload: { sessionId: String(source.sessionId) } };
+    }
+    if (type === 'chat.turn_state' && /^[\w-]{1,128}$/.test(String(source.sessionId || '')) && /^[\w-]{8,128}$/.test(String(source.requestId || ''))) {
+        return { user, type, payload: { sessionId: source.sessionId, requestId: source.requestId } };
     }
     if (['presentation.updated', 'presentation.comments', 'presentation.collaborators', 'presentation.access_revoked', 'presentation.remote'].includes(type) && presentation) {
         // 撤权提示触发授权查询，避免迟到的旧撤权事件关闭已重新授权的文稿。

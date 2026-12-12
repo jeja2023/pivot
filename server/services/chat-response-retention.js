@@ -10,12 +10,20 @@ function closeUnclosedThoughtTags(text = '') {
 }
 
 // 只保留已通过公开输出链路的正文；未核验的知识库回答、内部状态和工具参数不进入中止记录。
-function createRetainedChatResponse({ res, enabled = true, preserveThought = false, options, persist, log }) {
+function createRetainedChatResponse({ res, enabled = true, preserveThought = false, keepAfterDisconnect = () => false, options, persist, log }) {
     let chunks = [];
     let closed = false;
     let persistence = null;
     const write = input => {
-        if (!persistence) { chunks = []; persistence = Promise.resolve().then(() => persist(input)); }
+        if (!persistence) {
+            persistence = Promise.resolve().then(() => persist(input)).then(result => {
+                chunks = [];
+                return result;
+            }).catch(error => {
+                if (!input.interrupted && (error.code === 'CHAT_CANCELLED' || error.name === 'AbortError')) persistence = null;
+                throw error;
+            });
+        }
         return persistence;
     };
     const capture = (payload, parsedEvent) => {
@@ -33,6 +41,7 @@ function createRetainedChatResponse({ res, enabled = true, preserveThought = fal
         return keepThought ? closeUnclosedThoughtTags(cleaned) : cleaned;
     };
     const close = () => {
+        if (keepAfterDisconnect() && !res.writableEnded) return;
         closed = true;
         res.removeListener('finish', finish);
         if (!enabled || res.writableEnded || persistence) { chunks = []; return; }
@@ -46,7 +55,7 @@ function createRetainedChatResponse({ res, enabled = true, preserveThought = fal
             .catch(error => log?.warn?.({ sessionId: context.sessionId, userId: context.userId, code: error.code }, '中止回复保存失败，用户已收到的正文暂未写入历史'));
     };
     // 流式超时或传输中断时若已有部分正文，复用同一持久化通道单次落库，避免丢正文或双写。
-    const persistPartialOnError = async ({ reasonText = '连接中断，以上为已生成内容', code = 'MODEL_STREAM_ERROR', writeSse } = {}) => {
+    const persistPartialOnError = async ({ reasonText = '连接中断，以上为已生成内容', code = 'MODEL_STREAM_ERROR', retryable = true, writeSse } = {}) => {
         if (!enabled || persistence) return null;
         const content = readBufferedContent();
         chunks = [];
@@ -68,7 +77,7 @@ function createRetainedChatResponse({ res, enabled = true, preserveThought = fal
                 type: 'assistant_error',
                 error: reasonText,
                 code,
-                retryable: true,
+                retryable,
                 partial: true,
                 content: assistantContent,
                 messageId: saved?.assistantMessageId || saved?.assistantMessageResult?.lastInsertRowid || null,

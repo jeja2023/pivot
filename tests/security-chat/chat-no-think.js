@@ -429,7 +429,7 @@ test('思考档位配置与对话输入栏快捷切换前后端契约完整', ()
     const preAppModals = read('client/chat/partials/pre-app-modals.html');
     const chatShell = read('client/chat/partials/workspaces/chat-shell.html');
     const uiJs = read('client/chat/ui.js');
-    const engineJs = read('client/chat/engine.js');
+    const sendStateJs = read('client/chat/engine-send-state.js');
     const modelsRoute = read('server/routes/models.js');
     const migrationsIndex = read('server/db/migrations/index.js');
 
@@ -444,7 +444,7 @@ test('思考档位配置与对话输入栏快捷切换前后端契约完整', ()
     assert.match(uiJs, /const displayTier = normalized \|\| 'high';/);
     assert.doesNotMatch(uiJs, /'':\s*'默认'/);
     assert.match(uiJs, /exposeModule\('chat\.thinkingEffort'/);
-    assert.match(engineJs, /moduleApi\?\.\('chat\.thinkingEffort'\)\?\.getSelected\?\.\(\)/);
+    assert.match(sendStateJs, /moduleApi\?\.\('chat\.thinkingEffort'\)\?\.getSelected\?\.\(\)/);
     assert.match(modelsRoute, /thinking_effort/);
     assert.match(migrationsIndex, /model-thinking-effort/);
 });

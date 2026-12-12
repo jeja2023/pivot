@@ -498,15 +498,17 @@ async function loadContextAttachments(messages, userId, sessionId, allowances) {
             const url = match[1] || match[3];
             const path = resolveUploadUrlPath(url);
             const filePath = path && toProjectRelativePath(path);
-            if (filePath) locations.set(url, { path, filePath });
+            if (filePath) locations.set(url, filePath);
         }
     });
-    const filePaths = [...new Set([...locations.values()].map(item => item.filePath))];
+    const filePaths = [...new Set(locations.values())];
     const rows = await require('./repositories/attachments').listCurrentOwnedAttachments(filePaths, userId, sessionId);
-    const allowed = new Map(rows.map(row => [row.file_path, row]));
-    return new Map([...locations].flatMap(([url, { path, filePath }]) => {
+    const { attachmentFileTarget } = require('./repositories/attachments');
+    const allowed = new Map(rows.flatMap(row => [[row.file_path, row], [row.access_path, row]]));
+    return new Map([...locations].flatMap(([url, filePath]) => {
         const attachment = allowed.get(filePath);
-        return attachment ? [[url, { id: attachment.id, path, fileType: attachment.file_type || '' }]] : [];
+        const path = attachmentFileTarget(attachment);
+        return path ? [[url, { id: attachment.id, path, fileType: attachment.file_type || '' }]] : [];
     }));
 }
 
@@ -597,7 +599,8 @@ async function hydrateMessageContent(message, attachments, totalImageCounter, lo
 async function getContext(sessionId, userId, modelCfg, options = {}) {
     const maxMessageId = Number(options.maxMessageId || 0);
     const historical = maxMessageId > 0 && options.restoreArchivedHistory !== false;
-    const readOptions = { user: options.user, includeArchived: historical, maxMessageId: Number.isSafeInteger(maxMessageId) && maxMessageId > 0 ? maxMessageId : null };
+    const readOptions = { user: options.user, includeArchived: historical, checkNewSummaries: maxMessageId > 0 && !historical,
+        maxMessageId: Number.isSafeInteger(maxMessageId) && maxMessageId > 0 ? maxMessageId : null };
     const [session, rows] = await Promise.all([
         options.session || require('./repositories/sessions').getChatSessionContext(sessionId, userId),
         loadSessionMessages(sessionId, userId, readOptions)
@@ -610,7 +613,7 @@ async function getContext(sessionId, userId, modelCfg, options = {}) {
 
     const { getModelContextBudget, estimateMessageTokens } = require('./services/context-budget');
     const budget = getModelContextBudget(modelCfg);
-    if (!maxMessageId && contextMeta.totalTokens > contextMeta.effectiveThreshold) {
+    if (!historical && contextMeta.totalTokens > contextMeta.effectiveThreshold) {
         const result = await require('./services/chat-context-compaction').compactBeforeSend(sessionId, userId, modelCfg, { user: options.user });
         if (result?.compressed) {
             options.onCompacted?.();
@@ -620,6 +623,11 @@ async function getContext(sessionId, userId, modelCfg, options = {}) {
 
     // 历史重答使用截点前的原消息，避免新摘要代入后续轮次或遗漏已归档片段。
     const ordered = historical ? messages.filter(message => !Number(message.is_summary)) : orderMessagesForContext(messages);
+    if (options.draftUserMessage) {
+        const index = ordered.findIndex(message => Number(message.id) === maxMessageId);
+        if (index >= 0) ordered.splice(index, 1);
+        ordered.push({ role: 'user', content: options.draftUserMessage });
+    }
     const { hasInlineChatSource } = require('./services/chat-request-scope');
     const priorSource = ordered.findLast(message => message.role === 'user' && hasInlineChatSource(message.content));
     const latestUserText = require('./services/chat-video').stripChatVideoAttachments(ordered.findLast(message => message.role === 'user')?.content);

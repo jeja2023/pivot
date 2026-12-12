@@ -9,9 +9,8 @@ const { query, queryOne, execute } = require('../db/client');
 const { getBeijingTimestamp } = require('../time');
 const { isAdmin, isSuperAdmin } = require('../permissions');
 const { resolveAccessibleAnswerModelAsync } = require('../services/models');
-const sessionsRepository = require('../repositories/sessions');
+const { registerKnowledgeDraftRoutes } = require('./knowledge-drafts');
 const { getCollectionForUser } = require('../repositories/knowledge');
-const { getRunDetailForUser } = require('../services/agent-runs');
 const { callModelTextWithBudget } = require('../services/model-text-call');
 const { retrieveKnowledgeEvidence, materializeKnowledgeAnswerEvidence, isKnowledgeAnswerEvidenceCurrent } = require('../services/knowledge-answer-service');
 const { verifyKnowledgeAnswerWithRepair } = require('../services/knowledge-grounding');
@@ -119,16 +118,6 @@ function buildKnowledgeSearchScope(body = {}) {
         ...(body?.filters && typeof body.filters === 'object' ? body.filters : {})
     };
     return { ...base, filters };
-}
-
-function normalizeIdList(value, max = 50) {
-    const items = Array.isArray(value) ? value : String(value || '').split(/[,，\s]+/);
-    return [...new Set(items.map(normalizeId).filter(Boolean))].slice(0, max);
-}
-
-function clampKnowledgeDraftText(value, max = 200000) {
-    const text = String(value || '').trim();
-    return text.length > max ? `${text.slice(0, max)}\n\n（内容过长，已截断）` : text;
 }
 
 function publicSource(source = {}) {
@@ -573,60 +562,7 @@ function createKnowledgeRouter({ authMiddleware, logAction }) {
         });
     }));
 
-    router.post('/knowledge/drafts/from-chat', authMiddleware, asyncHandler(async (req, res) => {
-        const sessionId = String(req.body?.sessionId || '').trim().slice(0, 128);
-        const session = sessionId ? await sessionsRepository.getSessionById(sessionId, req.user.id) : null;
-        if (!session) return res.status(404).json({ error: '会话不存在或无权沉淀。' });
-        const requestedMessageIds = normalizeIdList(req.body?.messageIds, 50);
-        const messages = await sessionsRepository.listMessages(sessionId, req.user.id);
-        const selected = requestedMessageIds.length
-            ? messages.filter(message => requestedMessageIds.includes(Number(message.id)))
-            : messages.slice(-12);
-        if (!selected.length) return res.status(400).json({ error: '没有可沉淀的会话消息。' });
-        const content = clampKnowledgeDraftText(selected.map(message => {
-            const role = message.role === 'assistant' ? '助手' : message.role === 'user' ? '用户' : message.role;
-            return `### ${role}\n${message.content || ''}`;
-        }).join('\n\n'));
-        const created = await createKnowledgeArticle({
-            user: req.user,
-            title: String(req.body?.title || session.title || '对话知识草稿').trim().slice(0, 255),
-            content,
-            collectionId: req.body?.collectionId,
-            summary: `来源会话 ${sessionId}，消息 ${selected.length} 条。`
-        });
-        if (!created) return res.status(400).json({ error: '无法创建对话知识草稿。' });
-        logAction?.(req, '会话沉淀知识草稿', { sessionId, documentId: created.document.id, messageCount: selected.length });
-        return res.status(201).json({ success: true, draft: { documentId: created.document.id, versionId: created.version.id, citationKey: created.citationKey } });
-    }));
-
-    router.post('/knowledge/drafts/from-agent', authMiddleware, asyncHandler(async (req, res) => {
-        const runId = String(req.body?.runId || '').trim().slice(0, 128);
-        const detail = runId ? await getRunDetailForUser(runId, req.user) : null;
-        if (!detail?.run) return res.status(404).json({ error: 'Agent 运行不存在或无权沉淀。' });
-        const run = detail.run;
-        const finalAnswer = String(run.final_answer || '').trim();
-        const stepEvidence = (detail.steps || [])
-            .filter(step => step.status === 'success' && step.output)
-            .slice(-8)
-            .map(step => `### ${step.title || step.type || '执行步骤'}\n${step.output}`)
-            .join('\n\n');
-        const content = clampKnowledgeDraftText([
-            '## 任务目标', run.goal || '',
-            finalAnswer ? '\n## 最终结论\n' + finalAnswer : '',
-            stepEvidence ? '\n## 关键执行证据\n' + stepEvidence : ''
-        ].join('\n'));
-        if (!content.trim()) return res.status(400).json({ error: '该 Agent 运行尚无可沉淀内容。' });
-        const created = await createKnowledgeArticle({
-            user: req.user,
-            title: String(req.body?.title || run.title || `Agent 运行 ${runId}`).trim().slice(0, 255),
-            content,
-            collectionId: req.body?.collectionId,
-            summary: `来源 Agent 运行 ${runId}。`
-        });
-        if (!created) return res.status(400).json({ error: '无法创建 Agent 知识草稿。' });
-        logAction?.(req, 'Agent 运行沉淀知识草稿', { runId, documentId: created.document.id });
-        return res.status(201).json({ success: true, draft: { documentId: created.document.id, versionId: created.version.id, citationKey: created.citationKey } });
-    }));
+    registerKnowledgeDraftRoutes(router, { authMiddleware, logAction });
 
     router.post('/knowledge/versions/:id/submit-review', authMiddleware, asyncHandler(async (req, res) => {
         const result = await submitDocumentVersionForReview({

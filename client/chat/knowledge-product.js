@@ -505,13 +505,12 @@
     async function createDraftFromChat() {
         const sessionId = await window.Pivot.legacy.showInputPrompt?.({ title: '从会话沉淀知识', message: '输入需要沉淀的会话 ID', placeholder: '输入当前或历史会话 ID' });
         if (sessionId === null || !String(sessionId).trim()) return;
-        const title = await window.Pivot.legacy.showInputPrompt?.({ title: '从会话沉淀知识', message: '输入草稿标题（可选，留空使用会话标题）', placeholder: '留空使用会话标题', required: false });
-        if (title === null) return;
-        await fetchKnowledge('/knowledge/drafts/from-chat', {
-            method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ sessionId, ...(title ? { title } : {}) })
-        });
-        showToast('会话已沉淀为待审核知识草稿。');
-        await loadDocuments();
+        const id = String(sessionId).trim();
+        const { session } = await fetchKnowledge(`/sessions/${encodeURIComponent(id)}?messageLimit=1`);
+        window.Pivot.moduleApi('chat.history').openKnowledge(
+            document.getElementById('knowledge-product-draft-from-chat'), id, session.title, null,
+            () => void loadDocuments().catch(error => showToast(error.message || '请刷新知识库查看草稿。', 'error'))
+        );
     }
 
     async function createDraftFromAgent() {
