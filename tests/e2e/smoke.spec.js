@@ -2106,13 +2106,13 @@ test.describe('Pivot browser smoke', () => {
         await expect(page.locator('#send-btn')).toBeVisible();
         await expect(page.locator('.chat-task-suggestion-card')).toHaveCount(0);
 
-        const reportResponse = page.waitForResponse(response => new URL(response.url()).pathname === '/api/chat' && response.request().method() === 'POST');
+        const reportResponse = page.waitForResponse(response => new URL(response.url()).pathname === '/api/chat' && response.request().method() === 'POST').then(response => response.text());
         await page.locator('#user-input').fill('请汇总本周订单，核对异常并生成一份风险报告。');
         await page.locator('#send-btn').click();
         await expect.poll(() => requests.length).toBe(2);
         expect(requests[1].chatMode).toBe('normal');
         expect(requests[1].clientRequestId).not.toBe(requests[0].clientRequestId);
-        const reportStream = await (await reportResponse).text();
+        const reportStream = await reportResponse;
         expect(reportStream).not.toContain('"status":"automatic_execution"');
         expect(reportStream).not.toContain('"type":"agent_handoff"');
         expect(agentRunRequests).toHaveLength(0);
@@ -2120,20 +2120,20 @@ test.describe('Pivot browser smoke', () => {
         expect(requests).toHaveLength(2);
 
         await expect(page.locator('#send-btn')).toBeVisible();
-        const correctionResponse = page.waitForResponse(response => new URL(response.url()).pathname === '/api/chat' && response.request().method() === 'POST');
+        const correctionResponse = page.waitForResponse(response => new URL(response.url()).pathname === '/api/chat' && response.request().method() === 'POST').then(response => response.text());
         await page.locator('#user-input').fill('我只是问一下，不需要执行');
         await page.locator('#send-btn').click();
-        const correctionStream = await (await correctionResponse).text();
+        const correctionStream = await correctionResponse;
         expect(correctionStream).toContain('"status":"corrected"');
         expect(correctionStream).not.toContain('"status":"automatic_execution"');
         await expect(page.locator('.chat-route-feedback-form')).toHaveCount(0);
         expect(requests).toHaveLength(3);
 
         await expect(page.locator('#send-btn')).toBeVisible();
-        const knowledgeResponse = page.waitForResponse(response => new URL(response.url()).pathname === '/api/chat' && response.request().method() === 'POST');
+        const knowledgeResponse = page.waitForResponse(response => new URL(response.url()).pathname === '/api/chat' && response.request().method() === 'POST').then(response => response.text());
         await page.locator('#user-input').fill('我们公司婚假有几天？');
         await page.locator('#send-btn').click();
-        const knowledgeStream = await (await knowledgeResponse).text();
+        const knowledgeStream = await knowledgeResponse;
         expect(knowledgeStream).toContain('"type":"rag"');
         expect(knowledgeStream).not.toContain('"status":"automatic_execution"');
         expect(requests).toHaveLength(4);
