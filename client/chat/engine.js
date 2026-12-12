@@ -431,7 +431,7 @@ async function runSendMessage(shouldRegenerate, regenerateMessageId = null, opti
         if (acceptedId && userMsgEl) window.Pivot.legacy.setMessageActionId?.(userMsgEl, acceptedId);
     }
     if (options.retryView) generations.forget(options.retryView, options.retryView.user !== userMsgEl);
-    let aiMsgEl = appendMessage('assistant', '...', null, { createdAt: new Date(), modelName: assistantModelName },
+    let aiMsgEl = appendMessage('assistant', '', null, { createdAt: new Date(), modelName: assistantModelName },
         staged ? { target: document.createDocumentFragment(), deferRender: true, disableImagePinning: true } : null);
     const textBody = aiMsgEl.querySelector('.text-body');
     options.preview?.mount(aiMsgEl, textBody);
@@ -448,8 +448,9 @@ async function runSendMessage(shouldRegenerate, regenerateMessageId = null, opti
         if (aiMsgEl.dataset.chatAgentTaskManaged === 'true') return;
         if (!textBody) return;
         const cls = type === 'error' ? 'error-detail' : 'queue-detail';
-        PivotSafeHtml.setHtml(textBody, `<div class="${cls}">${escapeChatStatusHtml(message)}</div>`);
+        PivotSafeHtml.setHtml(textBody, `<div class="${cls}" role="status" aria-live="polite">${escapeChatStatusHtml(message)}</div>`);
     };
+    updateAssistantStatus('正在处理请求，请稍候…');
     let fullAiContent = '';
     let tokenCount = 0;
     let tokenUnits = 0;
@@ -728,7 +729,7 @@ async function runSendMessage(shouldRegenerate, regenerateMessageId = null, opti
                     return;
                 }
                 if (data.type === 'queue') {
-                    updateAssistantStatus(data.message || '正在排队，请稍候');
+                    updateAssistantStatus(data.message || (data.status === 'ready' ? '正在连接模型…' : '正在排队，请稍候'));
                     if (!hasShownQueueToast && data.status !== 'ready') {
                         showToast(data.message || '请求已进入排队', 'info');
                         hasShownQueueToast = true;
