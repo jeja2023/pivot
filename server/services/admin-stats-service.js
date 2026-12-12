@@ -227,6 +227,7 @@ module.exports = {
     summarizeModelEndpoints,
     clearModelEndpointsCache,
     getBeijingDayBounds,
+    shiftDayString,
     getBeijingDaysAgoStart,
     getBeijingDateExclusiveEnd,
     getBeijingMinutesAgoTimestamp,

@@ -1214,6 +1214,13 @@
       "rationale": "清理任务在事务级锁内按保留期锁定一批已删除附件，存在批次外引用的文件继续保留，删除失败时保留记录供重试。",
       "verification": "tests/chat-history-workflows-http.test.js 覆盖跨分支文件复用和末次引用清理。",
       "reviewedAt": "2026-12-12"
+    },
+    {
+      "file": "server/services/usage-overview.js",
+      "count": 1,
+      "rationale": "按北京时间限定最多两个等长的 90 天周期。日期、个人账号均绑定参数，只有超级管理员可读全平台，汇总后按模型名称合并并限制返回数量。",
+      "verification": "tests/usage-overview.test.js 验证个人范围、时区边界、跨日去重与两种用量来源，tests/e2e/smoke.spec.js 验证页面筛选。",
+      "reviewedAt": "2026-12-12"
     }
   ]
 }

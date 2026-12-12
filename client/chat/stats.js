@@ -254,7 +254,7 @@ function drawTrendChart(canvasId) {
 
     const ctx = canvas.getContext('2d');
     const width = parentWidth;
-    const height = Number(canvas.getAttribute('height')) || 150;
+    const height = state.logicalHeight ??= Number(canvas.getAttribute('height')) || 150;
     const ratio = window.devicePixelRatio || 1;
     canvas.width = Math.max(1, Math.round(width * ratio));
     canvas.height = Math.max(1, Math.round(height * ratio));
@@ -268,13 +268,15 @@ function drawTrendChart(canvasId) {
     const labels = chartData.map(d => String(d?.day || '').slice(5));
     const max = Math.max(...values, 1);
     const padLeft = 30;
-    const padRight = 18;
+    const padRight = 30;
     const padTop = height < 180 ? 16 : 28;
     const padBottom = height < 180 ? 24 : 42;
     const chartW = width - padLeft - padRight;
     const chartH = height - padTop - padBottom;
 
-    ctx.strokeStyle = '#e5e7eb';
+    const theme = window.getComputedStyle?.(canvas);
+    const color = key => theme?.getPropertyValue(key).trim();
+    ctx.strokeStyle = color('--border');
     ctx.lineWidth = 1;
     for (let i = 0; i <= 3; i++) {
         const y = padTop + chartH * (i / 3);
@@ -285,7 +287,7 @@ function drawTrendChart(canvasId) {
     }
 
     if (values.length === 0) {
-        ctx.fillStyle = '#6b7280';
+        ctx.fillStyle = color('--text-muted');
         ctx.font = '13px sans-serif';
         ctx.fillText('暂无趋势数据', padLeft, height / 2);
         canvas.style.visibility = 'visible';
@@ -293,7 +295,7 @@ function drawTrendChart(canvasId) {
     }
 
     const points = values.map((v, i) => ({
-        x: padLeft + (values.length === 1 ? chartW : chartW * i / (values.length - 1)),
+        x: padLeft + (values.length === 1 ? chartW / 2 : chartW * i / (values.length - 1)),
         y: padTop + chartH - (v / max) * chartH,
         label: labels[i],
         value: v
@@ -301,17 +303,19 @@ function drawTrendChart(canvasId) {
 
     ctx.beginPath();
     points.forEach((p, i) => i === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y));
-    ctx.strokeStyle = '#10a37f';
+    ctx.strokeStyle = color('--primary');
     ctx.lineWidth = 2;
     ctx.stroke();
     
-    ctx.fillStyle = 'rgba(16, 163, 127, 0.12)';
+    ctx.fillStyle = color('--primary');
     ctx.lineTo(points[points.length - 1].x, height - padBottom);
     ctx.lineTo(points[0].x, height - padBottom);
     ctx.closePath();
+    ctx.globalAlpha = 0.12;
     ctx.fill();
+    ctx.globalAlpha = 1;
 
-    ctx.fillStyle = '#10a37f';
+    ctx.fillStyle = color('--primary');
     points.forEach(p => {
         ctx.beginPath();
         ctx.arc(p.x, p.y, 3, 0, Math.PI * 2);
@@ -328,13 +332,13 @@ function drawTrendChart(canvasId) {
         const text = formatTokenCount(p.value);
         const y = Math.max(14, p.y - 7);
         const textWidth = ctx.measureText(text).width;
-        ctx.fillStyle = 'rgba(255, 255, 255, 0.88)';
+        ctx.fillStyle = color('--surface');
         ctx.fillRect(p.x - textWidth / 2 - 4, y - 12, textWidth + 8, 14);
-        ctx.fillStyle = '#047857';
+        ctx.fillStyle = color('--text-main');
         ctx.fillText(text, p.x, y);
     });
     const labelIndexes = buildTrendChartLabelIndexes(values.length, chartW, 110);
-    ctx.fillStyle = '#6b7280';
+    ctx.fillStyle = color('--text-muted');
     ctx.font = '11px sans-serif';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'top';
@@ -345,7 +349,7 @@ function drawTrendChart(canvasId) {
     });
     ctx.textAlign = 'left';
     ctx.textBaseline = 'alphabetic';
-    ctx.fillText(formatTokenCount(max), padLeft, 14);
+    if (canvasId !== 'usage-trend-chart') ctx.fillText(formatTokenCount(max), padLeft, 14);
     canvas.style.visibility = 'visible';
 }
 

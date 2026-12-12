@@ -1,25 +1,56 @@
-<!-- 运营概览 -->
-                    <section id="tab-content-ops" class="admin-tab-content hidden">
-                        <div class="ops-page-head">
-                            <div>
-                                <h3 id="ops-title">数据概览</h3>
-                                <p>系统规模、端点运行状态与近期 Token 趋势。</p>
-                            </div>
-                            <button id="ops-refresh-btn" type="button" class="btn-secondary">刷新</button>
-                        </div>
-                        <div id="ops-summary-grid" class="ops-grid"></div>
-                        <div class="stat-card ops-section-card">
-                            <div class="ops-section-title">
-                                <h4>模型端点状态</h4>
-                                <span>运行时监控</span>
-                            </div>
-                            <div id="ops-endpoint-list" class="monitor-list js-monitor-endpoint-list"></div>
-                        </div>
-                        <div class="stat-card trend-card ops-section-card">
-                            <div class="ops-section-title">
-                                <h4>近 30 天 Token 趋势</h4>
-                                <span>按日期汇总</span>
-                            </div>
-                            <canvas id="usage-trend-chart" height="260"></canvas>
-                        </div>
-                    </section>
+<!-- 使用概览 -->
+<section id="tab-content-ops" class="admin-tab-content hidden">
+    <header class="settings-page-head">
+        <div>
+            <h3 id="ops-title">数据概览</h3>
+            <p id="ops-period" role="status"></p>
+        </div>
+        <div class="settings-page-actions">
+            <select class="form-input" id="ops-days" aria-label="统计周期">
+                <option value="7">近 7 天</option>
+                <option value="30" selected>近 30 天</option>
+                <option value="custom">自定义</option>
+            </select>
+            <form id="ops-custom" class="hidden">
+                <input class="form-input" required type="date" aria-label="开始日期" id="ops-start">
+                <span>至</span>
+                <input class="form-input" required type="date" aria-label="结束日期" id="ops-end">
+                <button type="submit" class="btn-secondary">应用</button>
+            </form>
+            <button id="ops-refresh-btn" type="button" class="btn-secondary">刷新</button>
+        </div>
+    </header>
+    <div id="ops-analytics" class="hidden">
+        <div id="ops-summary-grid"></div>
+        <div class="ops-charts">
+            <section class="ops-panel">
+                <div class="ops-heading">
+                    <h4>每日使用趋势</h4>
+                    <select class="form-input" id="ops-metric" aria-label="趋势指标">
+                        <option value="tokens">Token 用量</option>
+                        <option value="messages">消息数</option>
+                        <option value="sessions">新增会话</option>
+                        <option value="active">活跃用户</option>
+                    </select>
+                </div>
+                <p id="ops-peak"></p>
+                <div><canvas id="usage-trend-chart" role="img" height="210"></canvas></div>
+            </section>
+            <section class="ops-panel">
+                <div class="ops-heading"><h4>模型用量排行</h4><span>按 Token 占比</span></div>
+                <div id="ops-models"></div>
+            </section>
+        </div>
+    </div>
+    <section class="ops-panel">
+        <div class="ops-heading">
+            <h4 id="ops-scope">累计数据</h4>
+            <span>不随统计周期变化</span>
+        </div>
+        <dl id="ops-totals"></dl>
+    </section>
+    <footer class="ops-heading">
+        <button type="button" id="ops-usage" class="btn-secondary">查看用量审计</button>
+        <button type="button" id="ops-monitor" class="btn-secondary">前往系统监控</button>
+    </footer>
+</section>

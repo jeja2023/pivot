@@ -11,3 +11,5 @@
 @import url("./styles/stats-monitor/stats-report.css");
 @import url("./styles/stats-monitor/stats-monitor-common.css");
 @import url("./styles/stats-monitor/stats-system-monitor.css");
+
+@import url("./styles/stats-monitor/usage-overview.css");

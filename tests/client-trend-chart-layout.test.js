@@ -43,7 +43,7 @@ test('趋势图首帧宽度为零时会在容器完成布局后重绘', () => {
     const canvas = {
         parentElement: parent,
         style: {},
-        getAttribute(name) { return name === 'height' ? '260' : null; },
+        getAttribute(name) { return name === 'height' ? String(this.height || 260) : null; },
         getContext() {
             return {
                 setTransform() {}, clearRect() {}, beginPath() {}, moveTo() {}, lineTo() {}, stroke() {}, closePath() {}, fill() {}, arc() {}, fillRect() {},
@@ -92,4 +92,12 @@ test('趋势图首帧宽度为零时会在容器完成布局后重绘', () => {
     resizeCallback([{ contentRect: { width: 840 } }]);
     flushFrames();
     assert.equal(canvas.width, 840);
+    window.devicePixelRatio = 2;
+    for (const width of [640, 420]) {
+        parent.clientWidth = width;
+        resizeCallback([{ contentRect: { width } }]);
+        flushFrames();
+        assert.equal(canvas.height, 520);
+        assert.equal(canvas.style.height, '260px');
+    }
 });

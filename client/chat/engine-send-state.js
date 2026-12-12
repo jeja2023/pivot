@@ -175,11 +175,20 @@
             const restored = window.Pivot.moduleApi('chat.uxComposer')?.retryRestored?.(snapshot);
             if (restored) return restored;
         }
-        return generations.run(generation => submit(shouldRegenerate, regenerateMessageId,
+        return generations.run(async generation => {
+            const previewOptions = { ...sendOptions, snapshot, generation };
+            const preview = !sendOptions.candidateReply && (editMessageId || sendOptions.replaceReplyId)
+                ? window.Pivot.moduleApi('chat.replyVersions')?.beginPreview?.(previewOptions) : null;
+            let saved = false;
+            try {
+                saved = await submit(shouldRegenerate, regenerateMessageId,
             { ephemeralVoice, voiceSessionId, voiceHistory: ephemeralVoice ? sendOptions.voiceHistory : [], continuationKind, chatMode, generation,
                 snapshot, preserveComposer, editMessageId, replayRequest: sendOptions.replayRequest, recoverDraft: sendOptions.recoverDraft,
                 retryView: sendOptions.retryView, acceptedUserId: sendOptions.acceptedUserId, onRequest: sendOptions.onRequest,
-                replaceReplyId: shouldRegenerate ? sendOptions.replaceReplyId : null, candidateReply: sendOptions.candidateReply === true }));
+                replaceReplyId: shouldRegenerate ? sendOptions.replaceReplyId : null, candidateReply: sendOptions.candidateReply === true, preview });
+                return saved;
+            } finally { preview?.finish(saved); }
+        });
     }
 
     async function prepareDraft(options, requestSessionId, canSubmit) {

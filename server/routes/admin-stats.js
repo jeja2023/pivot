@@ -2,6 +2,7 @@
 const express = require('express');
 const path = require('path');
 const os = require('os');
+const { overviewPeriod, loadOverview } = require('../services/usage-overview');
 const { query, queryOne } = require('../db/client');
 const { asyncHandler, normalizeLimit, normalizePage } = require('../http');
 const { getHttpMetricsSnapshot, getRagMetricsSnapshot } = require('../metrics');
@@ -391,7 +392,12 @@ function createAdminStatsRouter({
 
     router.get('/trend', authMiddleware, asyncHandler(async (req, res) => {
         const canViewAll = isSuperAdmin(req.user);
-        const cacheKey = canViewAll ? 'all' : `user:${req.user.id}`;
+        const period = req.query.overview === '1' ? overviewPeriod(req.query) : null;
+        if (req.query.overview !== undefined && !period) {
+            return res.status(400).json({ error: '请选择不晚于今天且不超过 90 天的有效日期范围。' });
+        }
+        const scope = canViewAll ? 'all' : `user:${req.user.id}`;
+        const cacheKey = period ? `${scope}:${period.start}:${period.end}` : scope;
         const cacheNow = Date.now();
         const forceRefresh = req.query?.refresh === '1' || req.query?.force === '1';
         if (!forceRefresh) {
@@ -403,26 +409,31 @@ function createAdminStatsRouter({
 
         const generation = statsCacheGeneration;
         const trendPromise = (async () => {
-        const innerConditions = [];
-        const innerParams = [];
-        const { conditions: dateConditions, params: dateParams } = buildDateRangeConditions(getBeijingDaysAgoStart(30), null);
-        innerConditions.push(...dateConditions);
-        innerParams.push(...dateParams);
+        let trend;
+        if (period) {
+            trend = await loadOverview(period, canViewAll ? null : req.user.id);
+        } else {
+            const innerConditions = [];
+            const innerParams = [];
+            const { conditions: dateConditions, params: dateParams } = buildDateRangeConditions(getBeijingDaysAgoStart(30), null);
+            innerConditions.push(...dateConditions);
+            innerParams.push(...dateParams);
 
-        if (!canViewAll) {
-            innerConditions.push('user_id = ?');
-            innerParams.push(req.user.id);
+            if (!canViewAll) {
+                innerConditions.push('user_id = ?');
+                innerParams.push(req.user.id);
+            }
+
+            const innerWhere = innerConditions.join(' AND ');
+            const dayExpr = dateGroupExpr('created_at');
+            trend = await query(
+                `SELECT usage.group_key AS day, SUM(usage.tokens) AS tokens
+                 FROM (${tokenUsageAggregateSubquery(dayExpr, innerWhere)}) usage
+                 GROUP BY usage.group_key
+                 ORDER BY day`,
+                [...innerParams, ...innerParams]
+            );
         }
-
-        const innerWhere = innerConditions.join(' AND ');
-        const dayExpr = dateGroupExpr('created_at');
-        const trend = await query(
-            `SELECT usage.group_key AS day, SUM(usage.tokens) AS tokens
-             FROM (${tokenUsageAggregateSubquery(dayExpr, innerWhere)}) usage
-             GROUP BY usage.group_key
-             ORDER BY day`,
-            [...innerParams, ...innerParams]
-        );
         if (generation === statsCacheGeneration) {
             setBoundedStatsCache(trendCache, cacheKey, { data: trend, expires: Date.now() + TREND_CACHE_TTL_MS });
         }
@@ -610,9 +621,10 @@ function createAdminStatsRouter({
 
     router.get('/ops-summary', authMiddleware, asyncHandler(async (req, res) => {
         const canViewAll = isSuperAdmin(req.user);
-        const requestHosts = getRequestHostAliases(req);
+        const includeEndpoints = req.query.endpoints !== '0';
+        const requestHosts = includeEndpoints ? getRequestHostAliases(req) : [];
         const requestHostKey = requestHosts.slice().sort().join(',');
-        const cacheKey = `${canViewAll ? 'all' : `user:${req.user.id}`}|${requestHostKey}`;
+        const cacheKey = `${canViewAll ? 'all' : `user:${req.user.id}`}|${includeEndpoints}|${requestHostKey}`;
         const cacheNow = Date.now();
         const forceRefresh = req.query?.refresh === '1' || req.query?.force === '1';
         if (!forceRefresh) {
@@ -649,7 +661,7 @@ function createAdminStatsRouter({
                 })(),
                 getCachedDirSize(uploadDir),
                 getCachedDirSize(dataDir),
-                summarizeModelEndpoints({ requestHosts, publicUrl })
+                includeEndpoints ? summarizeModelEndpoints({ requestHosts, publicUrl }) : undefined
             ]);
 
             const payload = {

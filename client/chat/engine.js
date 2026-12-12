@@ -289,18 +289,6 @@ async function createChatTaskDraft(options = {}) {
 }
 
 async function runSendMessage(shouldRegenerate, regenerateMessageId = null, options = {}) {
-    const preview = !options.candidateReply && (options.editMessageId || options.replaceReplyId)
-        ? window.Pivot.moduleApi('chat.replyVersions')?.beginPreview?.(options) : null;
-    let saved = false;
-    try {
-        saved = await executeSendMessage(shouldRegenerate, regenerateMessageId, { ...options, preview });
-        return saved;
-    } finally {
-        preview?.finish(saved);
-    }
-}
-
-async function executeSendMessage(shouldRegenerate, regenerateMessageId, options) {
     const generation = options.generation;
     const generations = window.Pivot.moduleApi('chat.generations');
     const sendSignal = generation.controller?.signal;

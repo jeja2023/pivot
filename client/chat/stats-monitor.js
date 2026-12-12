@@ -2,39 +2,28 @@ let opsSummaryLoadController = null;
 let opsSummaryLoadPromise = null;
 
 const loadOpsSummary = function(options = {}) {
+    const overview = window.Pivot.moduleApi('settings.overview');
+    const filter = overview.filters();
+    if (!filter) return;
     if (opsSummaryLoadPromise && !options.force && !options.refresh) return opsSummaryLoadPromise;
     opsSummaryLoadController?.abort();
     const controller = typeof AbortController === 'function' ? new AbortController() : null;
     const signalOptions = controller ? { signal: controller.signal, timeoutMs: 30000 } : {};
     const loadPromise = (async () => {
     try {
-        const [summaryRes, trendRes] = await Promise.all([
-            apiFetch(`${API_BASE}/stats/ops-summary`, { headers: authHeaders(), ...signalOptions }),
-            apiFetch(`${API_BASE}/stats/trend`, { headers: authHeaders(), ...signalOptions })
-        ]);
-        if (!summaryRes?.ok) {
-            throw new Error(`加载数据概览失败（HTTP ${summaryRes?.status || 500}）`);
-        }
-        const summary = await summaryRes.json().catch(() => ({}));
-        const trend = trendRes?.ok ? (await trendRes.json().catch(() => [])) : [];
-        const endpointCard = document.getElementById('ops-endpoint-list')?.closest('.stat-card');
-        if (endpointCard) endpointCard.classList.toggle('hidden', !!summary.isPersonal);
-        if (!summary.isPersonal) renderMonitorEndpointLists(summary.modelEndpoints || {});
-        const formatSize = (bytes) => {
-            const v = Number(bytes) || 0;
-            if (v > 1024**3) return `${(v / 1024**3).toFixed(1)} GB`;
-            if (v > 1024**2) return `${(v / 1024**2).toFixed(1)} MB`;
-            return `${(v / 1024).toFixed(1)} KB`;
+        overview.pending();
+        const refresh = options.refresh ? '&refresh=1' : '';
+        const fetchData = async path => {
+            const response = await apiFetch(`${API_BASE}/stats/${path}${refresh}`, { headers: authHeaders(), ...signalOptions });
+            if (!response.ok) throw new Error('数据概览加载失败，请刷新重试。');
+            return response.json();
         };
-        const cards = summary.isPersonal
-            ? [['会话', summary.sessions ?? 0], ['消息', summary.messages ?? 0], ['附件', summary.attachments ?? 0], ['模型', summary.models ?? 0], ['Token', formatTokenCount(summary.tokens ?? 0)]]
-            : [['用户', `${summary.activeUsers ?? 0}/${summary.users ?? 0}`], ['会话', summary.sessions ?? 0], ['消息', summary.messages ?? 0], ['附件', summary.attachments ?? 0], ['模型', summary.models ?? 0], ['Token', formatTokenCount(summary.tokens ?? 0)], ['占用', formatSize(summary.uploadsSize)], ['审计', summary.auditToday ?? 0]];
-        const gridEl = document.getElementById('ops-summary-grid');
-        if (gridEl) {
-            gridEl.style.gridTemplateColumns = 'repeat(auto-fit, minmax(132px, 1fr))';
-            PivotSafeHtml.setHtml(gridEl, cards.map(([l, v], index) => `<div class="ops-card ${index < 2 ? 'primary' : ''}"><span>${escapeHtml(l)}</span><strong>${escapeHtml(v)}</strong></div>`).join(''));
-        }
-        renderTrendChart('usage-trend-chart', Array.isArray(trend) ? trend : []);
+        const [summary, trend] = await Promise.allSettled([
+            fetchData('ops-summary?endpoints=0'),
+            fetchData(`trend?overview=1&${filter}`)
+        ]);
+        if (controller?.signal.aborted) return false;
+        overview.render(summary.value, trend.value);
         window.Pivot.legacy.scheduleSettingsWorkspaceScale?.();
     } catch (e) {
         if (e?.name === 'AbortError') return false;

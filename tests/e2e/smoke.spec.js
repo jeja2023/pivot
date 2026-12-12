@@ -811,20 +811,14 @@ test.describe('Pivot browser smoke', () => {
 
     test('数据概览首次进入后 Token 趋势按最终容器宽度绘制', async ({ page }) => {
         await ensureBrowserSession(page);
-        await page.route('**/api/stats/ops-summary', async route => route.fulfill({
-            contentType: 'application/json',
-            body: JSON.stringify({ isPersonal: true, sessions: 1, messages: 2, attachments: 0, models: 1, tokens: 3000 })
-        }));
-        await page.route('**/api/stats/trend', async route => route.fulfill({
-            contentType: 'application/json',
-            body: JSON.stringify(Array.from({ length: 30 }, (_item, index) => ({
-                day: `2026-09-${String(index + 1).padStart(2, '0')}`,
-                tokens: 1000 + index * 100
-            })))
-        }));
-
+        const overview = page.waitForResponse(response => response.url().includes('/api/stats/trend?overview=1'));
         await page.evaluate(() => window.Pivot.moduleApi('workspaces.navigation').openAdminPanel?.({ restore: false }));
         await expect(page.locator('#tab-content-ops')).toBeVisible({ timeout: 15_000 });
+        const response = await overview;
+        expect(response.status()).toBe(200);
+        expect((await response.json()).daily).toHaveLength(30);
+        await expect(page.locator('#ops-summary-grid .ops-stat')).toHaveCount(4);
+        await expect(page.locator('#tab-content-ops .js-monitor-endpoint-list')).toHaveCount(0);
         await expect.poll(() => page.evaluate(() => {
             const canvas = document.getElementById('usage-trend-chart');
             const parent = canvas?.parentElement;
@@ -844,6 +838,41 @@ test.describe('Pivot browser smoke', () => {
             const parent = canvas?.parentElement;
             return canvas?.width === Math.round((parent?.clientWidth || 0) * window.devicePixelRatio);
         })).toBe(true);
+        await page.route('**/api/stats/trend?overview=1&days=7', route => route.fulfill({
+            json: {
+                period: { start: '2026-01-01', end: '2026-01-07', length: 7 },
+                daily: [220, 480, 350, 630, 510, 740, 570].map((tokens, i) => ({
+                    day: `2026-01-0${i + 1}`, tokens, messages: i + 2, sessions: i % 3, active: i % 2
+                })),
+                current: { tokens: 3500, sessions: 6, messages: 35, active: 3 },
+                prior: { tokens: 2800, sessions: 10, messages: 30, active: 0 },
+                models: [{ name: '模型 A', tokens: 2100 }, { name: '模型 B', tokens: 1050 }, { name: '模型 C', tokens: 350 }]
+            }
+        }));
+        await page.locator('#ops-days').selectOption('7');
+        await expect(page.locator('#ops-period')).toContainText('此前 7 天');
+        await expect(page.locator('#ops-models circle')).toHaveCount(3);
+        await expect(page.locator('#ops-models li').first()).toContainText('60.0%');
+        await expect(page.locator('#ops-summary-grid small').first()).toContainText('25.0%');
+        await page.locator('#ops-metric').selectOption('messages');
+        await expect(page.locator('#usage-trend-chart')).toHaveAttribute('aria-label', /消息数/);
+        await page.locator('#ops-days').selectOption('custom');
+        await page.locator('#ops-start').fill('2025-01-01');
+        await page.locator('#ops-end').fill('2025-01-01');
+        await page.locator('#ops-custom button').click();
+        await expect(page.locator('#ops-period')).toContainText('此前 1 天');
+        for (const width of [1440, 390]) {
+            await page.setViewportSize({ width, height: 900 });
+            await expect.poll(() => page.locator('#tab-content-ops').evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+        }
+        await page.route('**/api/stats/trend?overview=1&*refresh=1', route => route.fulfill({ status: 503 }), { times: 1 });
+        await page.locator('#ops-refresh-btn').click();
+        await expect(page.locator('#ops-period')).toContainText('周期数据加载失败');
+        await expect(page.locator('#ops-totals dt').first()).toBeVisible();
+        await page.locator('#ops-refresh-btn').click();
+        await expect(page.locator('#ops-period')).toContainText('此前 1 天');
+        await page.locator('#ops-monitor').click();
+        await expect(page.locator('#tab-content-monitor')).toBeVisible();
     });
 
     test('工作区样式资源短暂失败时，知识库仍会挂载并保持关闭控件可点击', async ({ page }) => {

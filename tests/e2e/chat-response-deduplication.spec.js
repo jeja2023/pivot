@@ -176,7 +176,7 @@ test('Responses 结束快照不重复正文，流式完成和刷新历史均只�
             const preview = page.locator('.reply-preview .text-body');
             await preview.evaluate(el => { el.style.minHeight = '2400px'; });
             await expect.poll(distance).toBeLessThanOrEqual(2);
-            await container.evaluate(el => { el.scrollTop -= 500; });
+            await container.evaluate(el => { el.dispatchEvent(new WheelEvent('wheel', { deltaY: -500, bubbles: true })); el.scrollTop -= 500; });
             await page.waitForFunction(() => window.Pivot.moduleApi('chat.scroll').isAutoFollowPaused());
             await preview.evaluate(el => { el.style.minHeight = '3200px'; });
             await expect.poll(distance).toBeGreaterThan(1000);

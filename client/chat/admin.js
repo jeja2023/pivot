@@ -214,6 +214,7 @@ const adminFeatureScripts = [
     '/chat/stats.js',
     '/chat/stats-monitor-utils.js',
     '/chat/monitor-dashboard.js',
+    '/chat/usage-overview.js',
     '/chat/stats-monitor.js',
     '/chat/settings-quality.js',
     '/chat/decision-feedback-review.js',

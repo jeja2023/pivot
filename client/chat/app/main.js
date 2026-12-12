@@ -642,7 +642,7 @@ function bindMountedWorkspaceControls(name) {
         button.addEventListener('click', () => window.Pivot?.modules['settings.usage']?.switchSubtab?.(button.dataset.usageSubtab));
     });
     bind('admin-modal-close', (e) => { e?.currentTarget?.blur?.(); window.Pivot.legacy.closeModal(); });
-    bind('ops-refresh-btn', () => window.Pivot.legacy.loadOpsSummary());
+    bind('ops-refresh-btn', () => window.Pivot.legacy.loadOpsSummary({ refresh: true }));
     bind('monitor-refresh-btn', () => window.Pivot.legacy.refreshMonitorSummary());
     bind('monitor-auto-refresh', () => window.Pivot.legacy.loadMonitorSummary(), 'change');
     bind('observability-webhook-save', () => window.Pivot.legacy.saveObservabilityWebhook?.());
@@ -697,7 +697,7 @@ document.addEventListener('click', async (event) => {
 });
 
 // 管理操作
-bind('ops-refresh-btn', () => window.Pivot.legacy.loadOpsSummary());
+bind('ops-refresh-btn', () => window.Pivot.legacy.loadOpsSummary({ refresh: true }));
 bind('monitor-refresh-btn', () => window.Pivot.legacy.refreshMonitorSummary());
 bind('monitor-auto-refresh', () => window.Pivot.legacy.loadMonitorSummary(), 'change');
 bind('observability-webhook-save', () => window.Pivot.legacy.saveObservabilityWebhook?.());
