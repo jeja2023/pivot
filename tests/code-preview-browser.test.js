@@ -345,7 +345,7 @@ test('内网离线沙箱：纯脚本 Three.js 页默认展示提示遮罩，点�
     assert.equal(hudText, 'THREE_OK:1:ORBIT:function:ISOLATED:true');
     assert.equal(await page.frameLocator('.code-preview-frame-interactive').locator('#hud').getAttribute('data-example'),
         "<link rel='stylesheet' href='https://unpkg.com/leaflet@1.9.4/dist/leaflet.css'>");
-    assert.match(await page.locator('.code-preview-banner').textContent(), /内网离线库映射.*Three\.js/);
+    assert.match(await page.locator('.code-preview-banner').textContent(), /已使用内置库.*Three\.js/);
     assert.equal(await page.locator('.code-preview-banner.is-error').count(), 0);
     assert.deepEqual(outbound, [], '离线沙箱运行 Three.js 与 OrbitControls 不得产生任何外网请求');
 
@@ -391,9 +391,34 @@ test('内网离线沙箱：纯脚本 Three.js 页默认展示提示遮罩，点�
     await page.locator('.code-preview-actions [data-code-sandbox="run"]').click();
     const chartText = await page.frameLocator('.code-preview-frame-interactive').locator('#res').textContent({ timeout: 15000 });
     assert.equal(chartText, 'CHART:function');
-    assert.match(await page.locator('.code-preview-banner').textContent(), /内网环境已拦截未内置外网资源.*unbundled-widget\.js/);
+    assert.match(await page.locator('.code-preview-banner').textContent(), /预览未加载以下外部资源.*unbundled-widget\.js/);
     assert.deepEqual(outbound, [], '未内置外网脚本必须被拦截，不得发起任何外网请求');
     assert.deepEqual(errors, []);
+}));
+
+test('交互画布按实际尺寸适配桌面及手机，保留边距且无双向滚动条', { timeout: 60000 }, async () => fixture(async ({ page }) => {
+    await page.evaluate(() => { document.getElementById('answer').style.width = 'min(810px,100%)'; });
+    await show(page, 'html', '<!doctype html><style>body{padding:10px 16px;display:flex;justify-content:center}</style><canvas width="960" height="600"></canvas><script>document.querySelector("canvas").getContext("2d")</script>');
+    await page.getByRole('button', { name: '离线沙箱运行', exact: true }).click();
+    const canvas = page.frameLocator('.code-preview-frame-interactive').locator('canvas');
+    await canvas.waitFor();
+    assert.equal(await page.locator('.code-preview-status').textContent(), '交互预览运行中');
+    for (const width of [1280, 390, 1280]) {
+        await page.setViewportSize({ width, height: 844 });
+        await page.waitForFunction(() => {
+            const stage = document.querySelector('.code-preview-stage');
+            const frame = stage.querySelector('iframe');
+            return frame.clientWidth === 992 && frame.clientHeight === 620
+                && Math.abs(stage.clientHeight - stage.clientWidth * 620 / 992) < 1;
+        });
+        assert.equal(await canvas.evaluate(el => {
+            const root = el.ownerDocument.documentElement;
+            return root.scrollWidth <= root.clientWidth && root.scrollHeight <= root.clientHeight
+                && el.getBoundingClientRect().left >= 0;
+        }), true);
+    }
+    await canvas.evaluate(el => { el.height = 300; });
+    await page.waitForFunction(() => document.querySelector('.code-preview-frame-interactive').clientHeight === 320);
 }));
 
 test('离线沙箱全屏脱离消息容器裁剪，退出保留运行状态并恢复内嵌尺寸', { timeout: 60000 }, async () => fixture(async ({ page }) => {
@@ -448,7 +473,7 @@ test('离线沙箱将源码语法错误与已映射的库分开提示，保留�
     const banner = page.locator('.code-preview-banner.is-error');
     const feedback = await banner.textContent({ timeout: 15000 });
     assert.match(feedback, /HTML 脚本语法错误.*missing \) after argument list.*请查看源码/);
-    assert.match(feedback, /内网离线库映射.*Chart\.js/);
+    assert.match(feedback, /已使用内置库.*Chart\.js/);
     assert.doesNotMatch(feedback, /Failed to execute 'write'/);
     assert.equal(await page.getByRole('button', { name: '重新运行' }).isVisible(), true);
     await page.getByRole('button', { name: '源码', exact: true }).click();

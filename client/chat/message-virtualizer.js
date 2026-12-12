@@ -206,6 +206,7 @@
             let scrollAdjustment = 0;
             const containerTop = activeState.container.getBoundingClientRect().top;
             entries.forEach(entry => {
+                if (entry.target.classList.contains('reply-suspended')) return;
                 const key = entry.target.dataset.virtualMessageKey;
                 const height = Math.ceil(entry.contentRect.height) + MESSAGE_GAP_PX;
                 const record = recordMap.get(key);
@@ -280,7 +281,7 @@
 
         // 先移除淘汰节点，避免重排时移动仍然在正确相对位置的 iframe 祖先。
         for (const node of children) {
-            if (node === topSpacer || node === bottomSpacer || reusedNodes.has(node)) continue;
+            if (node === topSpacer || node === bottomSpacer || node === state.editPreview?.row || reusedNodes.has(node)) continue;
             window.Pivot.legacy.teardownPivotCharts?.(node);
             node.remove();
         }
@@ -305,6 +306,7 @@
             }
             message.classList.toggle('hidden', !visible);
             mountedRecords.set(message, record);
+            if (message === state.editPreview?.target) anchor = state.editPreview.row;
             if (message.parentNode !== container || message.nextElementSibling !== anchor) {
                 container.insertBefore(message, anchor);
             }
@@ -316,6 +318,14 @@
     function renderWindow(force = false) {
         if (!state?.active) return;
         const nextRange = computeRange();
+        // 重发期间保留编辑所在窗口，向上翻阅时仍可挂载更早的消息。
+        if (state.editPreview) {
+            const index = state.records.findIndex(record => String(record.id) === state.editPreview.target.dataset.messageId);
+            if (index >= 0) {
+                nextRange.start = Math.min(nextRange.start, index);
+                nextRange.end = index + 1 + state.editPreview.tail;
+            }
+        }
         if (!force && nextRange.start === state.range.start && nextRange.end === state.range.end) return;
         captureMountedState();
 
@@ -558,6 +568,22 @@
         return true;
     }
 
+    function trackEditPreview(target, row) {
+        if (!state?.active || !state.mountedRecords.has(target)) return;
+        const active = state;
+        const index = active.records.findIndex(record => String(record.id) === target.dataset.messageId);
+        if (index < 0) return;
+        const spacer = active.container.querySelector('.message-virtual-spacer-bottom');
+        if (spacer) spacer.hidden = true;
+        active.editPreview = { target, row, tail: active.range.end - index - 1 };
+        return () => {
+            if (spacer) spacer.hidden = false;
+            if (state !== active) return;
+            delete active.editPreview;
+            scheduleRender();
+        };
+    }
+
     function prepareForLiveAppend() {
         if (!state?.active) return;
         const end = state.records.length;
@@ -577,6 +603,7 @@
         loadRunningMessagesOutsidePage,
         forgetTaskContent,
         prepareForLiveAppend,
+        trackEditPreview,
         removeRecord,
         scrollToMessage,
         start,

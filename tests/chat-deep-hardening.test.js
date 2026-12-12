@@ -521,6 +521,28 @@ test('浏览器验证 Mermaid 防裁切与防误触发灯箱、移动端侧栏�
         });
         assert.deepEqual(virtualDeleteOk, { removed: true, stillThere: false, appendedOk: true, updated: true, remaining: 3 });
 
+        const retained = await page.evaluate(async () => {
+            const v = window.Pivot.moduleApi('chat.messageVirtualizer');
+            const container = document.getElementById('message-container');
+            v.start({ sessionId: 's1', records: Array.from({ length: 80 }, (_, i) => ({
+                id: i + 1, role: i % 2 ? 'assistant' : 'user', content: String(i)
+            })), page: { hasMore: false } });
+            const question = container.querySelector('.message[data-message-id="79"]');
+            const preview = document.createElement('div');
+            preview.style.height = '3200px';
+            question.after(preview);
+            const release = v.trackEditPreview(question, preview);
+            container.scrollTop = container.scrollHeight;
+            v.updateRecord(78, { content: '触发列表重绘' });
+            await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+            const mounted = preview.isConnected && question.nextElementSibling === preview;
+            release();
+            const restored = !container.querySelector('.message-virtual-spacer-bottom').hidden;
+            v.stop();
+            return { mounted, restored };
+        });
+        assert.deepEqual(retained, { mounted: true, restored: true });
+
         // 7. 移动端窄屏（<= 720px）侧边栏抽屉可正常打开并可通过 Escape 关闭
         await page.setViewportSize({ width: 390, height: 844 });
         const mobileSidebar = await page.evaluate(() => {

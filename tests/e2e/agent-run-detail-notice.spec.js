@@ -8,6 +8,8 @@ test('任务详情只展示一个可操作的完整记录提示，失败可重�
     expect(login.ok()).toBeTruthy();
     const runs = ['detail-a', 'detail-b', 'detail-c', 'detail-d'].map(id => ({ id, title: `任务 ${id}`, goal: `目标 ${id}`, status: 'cancelled', run_mode: 'standard', tool_policy: 'builtin_only', metadata: {}, created_at: '2026-11-17 10:00:00' }));
     let fullRequests = 0, failFull = true, failOverview = true;
+    let releaseFull;
+    const fullGate = new Promise(resolve => { releaseFull = resolve; });
     await page.route(/\/api\/agents\/runs\?.*$/, route => route.fulfill({ json: { data: runs, total: runs.length, page: 1, limit: 20 } }));
     await page.route(/\/api\/agents\/runs\/detail-[abcd](?:\?.*)?$/, async route => {
         const url = new URL(route.request().url()), id = url.pathname.split('/').at(-1), run = runs.find(item => item.id === id);
@@ -17,7 +19,7 @@ test('任务详情只展示一个可操作的完整记录提示，失败可重�
         if (!overview) {
             fullRequests++;
             if (failFull) { failFull = false; return route.fulfill({ status: 503, json: { error: '完整记录暂不可用' } }); }
-            await new Promise(resolve => setTimeout(resolve, 500));
+            await fullGate;
         }
         return route.fulfill({ json: { run, steps: [{ id: 1, step_index: 1, type: 'plan', title: overview ? '最近记录' : '完整记录', status: 'success' }],
             dagNodes: [], progress: { stepCount: 1, roundCount: 1, maxSteps: 30 }, trace: null, checkpoints: { total: 0 },
@@ -48,9 +50,12 @@ test('任务详情只展示一个可操作的完整记录提示，失败可重�
     await expect(detail.locator('#agent-detail-breadcrumb')).toBeVisible();
     await expect(notice.getByRole('button', { name: '重试加载完整记录' })).toBeEnabled();
     await notice.getByRole('button', { name: '重试加载完整记录' }).click();
-    await page.evaluate(() => window.Pivot.legacy.openAgentRun('detail-a', { silent: true }));
+    try {
+        await expect.poll(() => fullRequests).toBe(2);
+        await page.evaluate(() => window.Pivot.legacy.openAgentRun('detail-a', { silent: true }));
+        expect(fullRequests).toBe(2);
+    } finally { releaseFull(); }
     await expect(notice).toHaveCount(0);
-    await expect.poll(() => fullRequests).toBe(2);
     await detail.getByRole('tab', { name: /执行步骤/ }).click();
     await expect(detail.locator('#agent-pane-steps')).toContainText('完整记录');
     await page.evaluate(() => { window.detailReruns = 0; window.Pivot.legacy.rerunAgentRun = () => { window.detailReruns++; }; });
@@ -61,6 +66,7 @@ test('任务详情只展示一个可操作的完整记录提示，失败可重�
     await expect(detail.locator('#agent-pane-overview')).toContainText('目标 detail-b');
     await expect(detail.locator('#agent-pane-overview')).not.toContainText('目标 detail-a');
     await page.evaluate(() => window.Pivot.legacy.openAgentRun('detail-c'));
+    await page.evaluate(() => window.Pivot.legacy.openAgentRun('detail-c', { silent: true }));
     await expect(detail.locator('#agent-pane-overview')).toContainText('详情暂不可用');
     await expect(detail.locator('#agent-detail-breadcrumb')).toBeVisible();
     await expect(detail.locator('#agent-pane-overview')).not.toContainText('目标 detail-b');

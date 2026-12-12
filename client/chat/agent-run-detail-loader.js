@@ -1,5 +1,5 @@
 (function () {
-    let sequence = 0, pendingFetch = null, pendingRun = '', pendingFull = false, shell = null;
+    let sequence = 0, pendingFetch = null, pendingRun = '', failedOverview = '', shell = null;
     const fullViews = new Set();
     function ensureVisible() {
         const modal = document.getElementById('agent-run-detail-modal');
@@ -43,12 +43,14 @@
         } finally { clearTimeout(timer); }
     }
 
-    function cancel() { pendingFetch?.abort(); pendingFetch = null; pendingRun = ''; pendingFull = false; }
-    function isFullLoading(runId) { return Boolean(pendingFetch && pendingFull && pendingRun === String(runId)); }
+    function cancel() { pendingFetch?.abort(); pendingFetch = null; pendingRun = ''; failedOverview = ''; }
+    function deferRefresh(runId) {
+        return pendingRun === String(runId) || failedOverview === String(runId);
+    }
     async function read(runId, full = false) {
         cancel();
         const controller = new AbortController(); pendingFetch = controller;
-        pendingRun = String(runId); pendingFull = full;
+        pendingRun = String(runId);
         const timer = setTimeout(() => controller.abort(), 12000);
         try {
             const response = await apiFetch(`${API_BASE}/agents/runs/${encodeURIComponent(runId)}${full || fullViews.has(runId) ? '' : '?view=overview'}`, { cache: 'no-store', signal: controller.signal });
@@ -60,7 +62,7 @@
         } catch (error) {
             if (controller.signal.aborted) throw new Error('任务详情请求已取消或超过等待时间，请重试。');
             throw error;
-        } finally { clearTimeout(timer); if (pendingFetch === controller) { pendingFetch = null; pendingRun = ''; pendingFull = false; } }
+        } finally { clearTimeout(timer); if (pendingFetch === controller) { pendingFetch = null; pendingRun = ''; } }
     }
 
     function showFailure(container, error, retry, preserve = false, full = false) {
@@ -129,8 +131,15 @@
 
     async function readOrShowFailure(runId, options, container, isCurrent) {
         try { return await read(runId, options.full === true); }
-        catch (error) { if (isCurrent()) showFailure(container, error, () => window.Pivot.legacy.openAgentRun(runId, options), (options.full === true || options.silent === true) && container?.dataset.detailRunId === String(runId), options.full === true); return null; }
+        catch (error) {
+            if (!isCurrent()) return null;
+            const preserve = (options.full === true || options.silent === true) && container?.dataset.detailRunId === String(runId);
+            // 首次加载失败时保留重试入口，避免列表刷新抢先替用户重试。
+            if (!preserve) failedOverview = String(runId);
+            showFailure(container, error, () => window.Pivot.legacy.openAgentRun(runId, { ...options, silent: preserve }), preserve, options.full === true);
+            return null;
+        }
     }
 
-    window.Pivot.exposeModule('agent.detailLoader', { cancel, read, readOrShowFailure, openFromChat, offerFull, showFailure, ensureVisible, clearNotice, isFullLoading, showWorkbenchLoading, retainNotice });
+    window.Pivot.exposeModule('agent.detailLoader', { cancel, read, readOrShowFailure, openFromChat, offerFull, showFailure, ensureVisible, clearNotice, deferRefresh, showWorkbenchLoading, retainNotice });
 })();

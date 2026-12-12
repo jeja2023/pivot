@@ -1,6 +1,6 @@
 # Pivot (智枢) —— AI 智能中枢管理系统
 
-![版本](https://img.shields.io/badge/%E7%89%88%E6%9C%AC-0.7.277-%2310b981)
+![版本](https://img.shields.io/badge/%E7%89%88%E6%9C%AC-0.7.278-%2310b981)
 ![授权](https://img.shields.io/badge/%E6%8E%88%E6%9D%83-%E5%85%A8%E6%A0%88%E7%89%88-blue)
 ![Node.js](https://img.shields.io/badge/Node.js-20%20%7C%2022%20%7C%2024-339933)
 ![PostgreSQL](https://img.shields.io/badge/PostgreSQL-pgvector-4169e1)
@@ -368,4 +368,4 @@ pivot/
 
 ---
 
-**当前版本** v0.7.277（源码）。聊天模型支持自定义 User-Agent、远端模型标识回填和视频验证进度提示。升级时服务启动会自动应用模型表迁移。 [v0.7.277 发布说明](docs/releases/v0.7/v0.7.277-模型端点配置与附件链接修复.md) · [完整更新日志](CHANGELOG.md)
+**当前版本** v0.7.278（源码）。优化聊天重发反馈、滚动跟随和 HTML 交互预览，并修复设置页与任务详情问题。 [v0.7.278 发布说明](docs/releases/v0.7/v0.7.278-聊天重发与交互预览优化.md) · [完整更新日志](CHANGELOG.md)

@@ -116,7 +116,13 @@ test('Responses 结束快照不重复正文，流式完成和刷新历史均只�
         const resubmit = page.waitForRequest(req => new URL(req.url()).pathname === '/api/chat');
         try {
             await expect(page.locator('#model-selector')).toHaveValue('');
+            await page.locator('.message.user [data-message-action="edit"]').click();
+            await expect(page.locator('.message-inline-editor')).toBeVisible();
             await originalReply.locator('[data-message-action="regenerate"]').click();
+            await expect(page.locator('.message-inline-editor')).toHaveCount(0);
+            await expect(originalReply).toBeHidden();
+            await expect(page.locator('.reply-progress')).toHaveText('正在生成回答…');
+            await expect(page.locator('.reply-skeleton')).toBeVisible();
         } finally { releaseModels(); }
         expect(Number((await resubmit).postDataJSON().modelId)).toBe(Number(model.id));
         await expect(originalReply.getByRole('button', { name: '回答版本' })).toBeVisible();
@@ -145,6 +151,67 @@ test('Responses 结束快照不重复正文，流式完成和刷新历史均只�
         await expect(page.locator('#model-selector')).toHaveValue(String(model.id));
         const versions = await (await page.request.get(`/api/sessions/${session.id}/messages/${answers[0].id}/versions`)).json();
         expect(versions.versions.map(version => version.modelName)).toEqual([name, name, alternateName]);
+        await page.setViewportSize({ width: 390, height: 844 });
+        const question = page.locator('.message.user').last();
+        const originalQuestion = await question.locator('.text-body').textContent();
+        await question.locator('[data-message-action="edit"]').click();
+        const editor = question.locator('textarea');
+        await editor.fill('修改后再发送');
+        let releaseEdit;
+        const editGate = new Promise(resolve => { releaseEdit = resolve; });
+        await page.route('**/api/chat', async route => {
+            await editGate;
+            await route.fulfill({ status: 503, json: { error: '模拟重发失败' } });
+        });
+        try {
+            await page.evaluate(() => window.Pivot.moduleApi('chat.scroll').pauseAutoFollow());
+            await question.getByText('保存并重发').click();
+            await expect(editor).toBeHidden();
+            await expect(question.locator('.text-body')).toHaveText('修改后再发送');
+            await expect(originalReply).toBeHidden();
+            await expect(page.locator('.reply-preview-header')).toBeInViewport();
+            expect(await page.locator('.reply-preview').evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+            const container = page.locator('#message-container');
+            const distance = () => container.evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop);
+            const preview = page.locator('.reply-preview .text-body');
+            await preview.evaluate(el => { el.style.minHeight = '2400px'; });
+            await expect.poll(distance).toBeLessThanOrEqual(2);
+            await container.evaluate(el => { el.scrollTop -= 500; });
+            await page.waitForFunction(() => window.Pivot.moduleApi('chat.scroll').isAutoFollowPaused());
+            await preview.evaluate(el => { el.style.minHeight = '3200px'; });
+            await expect.poll(distance).toBeGreaterThan(1000);
+            await page.locator('#chat-scroll-bottom-btn').click();
+            await expect.poll(distance).toBeLessThanOrEqual(2);
+        } finally { releaseEdit(); }
+        await expect(originalReply).toBeVisible();
+        await expect(page.locator('.reply-preview')).toHaveCount(0);
+        await expect(editor).toHaveCount(0);
+        await expect(question.locator('.text-body')).toHaveText(originalQuestion);
+        await question.locator('[data-message-action="edit"]').click();
+        await expect(editor).toHaveValue('修改后再发送');
+        await page.unroute('**/api/chat');
+        let releaseStop;
+        const stopGate = new Promise(resolve => { releaseStop = resolve; });
+        await page.route('**/api/chat', async route => {
+            await stopGate;
+            await route.abort();
+        }, { times: 1 });
+        try {
+            const pending = page.waitForRequest('**/api/chat');
+            await question.getByText('保存并重发').click();
+            await pending;
+            await page.locator('.reply-preview').getByRole('button', { name: '停止生成' }).click();
+            await expect(originalReply).toBeVisible();
+            await expect(editor).toHaveCount(0);
+            await expect(question.locator('.text-body')).toHaveText(originalQuestion);
+        } finally { releaseStop(); }
+        await question.locator('[data-message-action="edit"]').click();
+        await expect(editor).toHaveValue('修改后再发送');
+        await question.getByText('保存并重发').click();
+        await expect(page.locator('.reply-preview')).toHaveCount(0);
+        await expect(question.locator('.text-body')).toHaveText('修改后再发送');
+        await expect(originalReply).toHaveCount(0);
+        await expect(page.locator('.message.assistant[data-message-id]')).toHaveCount(1);
     } finally {
         if (originalDefault?.id) {
             await page.request.put('/api/settings/default-model', { headers, data: { default_model_id: originalDefault.id } }).catch(() => {});

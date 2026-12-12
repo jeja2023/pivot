@@ -26,6 +26,15 @@ test('模型与应用服务独立导航，直接展示全部服务，现有弹�
     await page.setViewportSize({ width: 390, height: 844 });
     const dimensions = await page.locator('#tab-content-app-services').evaluate(element => ({ scroll: element.scrollWidth, width: element.clientWidth })); expect(dimensions.scroll).toBeLessThanOrEqual(dimensions.width + 1);
     await page.locator('#tab-content-app-services').screenshot({ path: path.join(evidence, 'mobile.png') });
+    const overflow = await page.locator('#tab-content-app-services').evaluate(panel => {
+        const status = panel.querySelector('[data-ocr-vl-status-text]');
+        const original = status.textContent;
+        try {
+            status.textContent = '文档解析（VL）已配置 · https://example.test/' + 'service/'.repeat(12);
+            return panel.scrollWidth - panel.clientWidth;
+        } finally { status.textContent = original; }
+    });
+    expect(overflow).toBeLessThanOrEqual(1);
     await page.locator('[data-ppt-service-config-open]').click(); await expect(page.locator('#ppt-master-endpoint')).toBeEnabled(); await page.locator('[data-ppt-service-close]').click();
     await page.reload({ waitUntil: 'domcontentloaded' }); await page.waitForFunction(() => Boolean(window.Pivot?.moduleApi('workspaces.navigation')?.openAdminPanel));
     await page.evaluate(() => window.Pivot.moduleApi('workspaces.navigation').openAdminPanel({ restore: true }));

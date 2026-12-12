@@ -294,7 +294,6 @@ const regenerateMsg = async (id, btn = null, options = {}) => {
     regeneratingSessions.add(targetSessionId);
     if (btn) btn.disabled = true;
     try {
-        showToast('正在重新回答，当前回复可继续查看。', 'info');
         await window.Pivot.legacy.sendMessage({ regenerate: true, replaceReplyId, overrideModelId: options.overrideModelId || '' });
     } catch (_e) {
         showToast('重新生成失败，请稍后重试', 'error');
@@ -735,24 +734,25 @@ bind('compliance-export-btn', () => window.Pivot.legacy.exportCompliancePackage?
 bind('details-export-btn', () => window.Pivot.legacy.exportDetails());
 
 // 用户消息行内编辑并截断后续轮次重发
-const editingMessageIds = new Set();
+const messageEditors = new WeakMap();
+const messageEditDrafts = new Map();
 function startEditUserMessage(messageId, triggerBtn) {
     const key = String(messageId || '');
     const targetSessionId = String(window.Pivot.legacy.currentSessionId || currentSessionId || '');
-    if (!key || !targetSessionId || editingMessageIds.has(key)) return;
+    if (!key || !targetSessionId) return;
     const messageEl = triggerBtn?.closest?.('.message.user') || document.querySelector(`.message.user[data-message-id="${key}"]`);
     const textBody = messageEl?.querySelector?.('.text-body');
-    if (!messageEl || !textBody) return;
-    const originalHtml = textBody.innerHTML;
+    if (!messageEl || !textBody || messageEditors.has(messageEl) || messageEl.classList.contains('is-resending')) return;
+    const original = Array.from(textBody.childNodes);
+    const draftKey = JSON.stringify([window.Pivot.legacy.currentUser?.id, targetSessionId, key]);
     const rawSource = stripInternalReferenceText(String(messageEl._rawMessageContent || messageEl.querySelector('.message-content')?._rawMessageContent || textBody.innerText || '')).trim();
-    editingMessageIds.add(key);
 
     const editor = document.createElement('div');
     editor.className = 'message-inline-editor';
     const textarea = document.createElement('textarea');
     textarea.className = 'message-edit-textarea';
-    textarea.value = rawSource;
-    textarea.rows = Math.min(8, Math.max(2, rawSource.split('\n').length + 1));
+    textarea.value = messageEditDrafts.get(draftKey) ?? rawSource;
+    textarea.rows = Math.min(8, Math.max(2, textarea.value.split('\n').length + 1));
     textarea.setAttribute('aria-label', '编辑消息内容');
     const actionsRow = document.createElement('div');
     actionsRow.className = 'message-inline-editor-actions';
@@ -770,10 +770,17 @@ function startEditUserMessage(messageId, triggerBtn) {
     textarea.focus();
     textarea.setSelectionRange(textarea.value.length, textarea.value.length);
 
-    const cancelEdit = () => {
-        editingMessageIds.delete(key);
-        if (textBody.isConnected) PivotSafeHtml.setHtml(textBody, originalHtml);
+    const closeEdit = (keepDraft = false) => {
+        messageEditors.delete(messageEl);
+        messageEditDrafts.delete(draftKey);
+        if (keepDraft && textarea.value !== rawSource) {
+            messageEditDrafts.set(draftKey, textarea.value);
+            if (messageEditDrafts.size > 20) messageEditDrafts.delete(messageEditDrafts.keys().next().value);
+        }
+        textBody.replaceChildren(...original);
     };
+    messageEditors.set(messageEl, closeEdit);
+    const cancelEdit = () => closeEdit();
 
     const submitEdit = async () => {
         const edited = textarea.value.trim();
@@ -790,18 +797,12 @@ function startEditUserMessage(messageId, triggerBtn) {
             showToast('请等待当前回答结束后再提交编辑。', 'info');
             return;
         }
-        submitBtn.disabled = true;
-        cancelBtn.disabled = true;
-        textarea.disabled = true;
+        closeEdit(true);
         try {
             const saved = await window.Pivot.legacy.sendMessage?.({ editMessageId: key, editedText: edited });
-            if (saved || !textBody.isConnected) editingMessageIds.delete(key);
+            if (saved) messageEditDrafts.delete(draftKey);
         } catch (err) {
             showToast(err?.message || '编辑重发失败', 'error');
-        } finally {
-            submitBtn.disabled = false;
-            cancelBtn.disabled = false;
-            textarea.disabled = false;
         }
     };
 
@@ -819,7 +820,14 @@ function startEditUserMessage(messageId, triggerBtn) {
 }
 
 window.Pivot?.exposeModule?.('chat.messageEdit', {
-    startEdit: startEditUserMessage
+    startEdit: startEditUserMessage,
+    closeForReply(reply) {
+        for (let item = reply.previousElementSibling; item; item = item.previousElementSibling) {
+            if (!item.matches('.message.user')) continue;
+            messageEditors.get(item)?.(true);
+            break;
+        }
+    }
 });
 
 // 其他：仅点击遮罩或关闭按钮时关闭图片查看器，避免点击图片本身误关

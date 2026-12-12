@@ -289,6 +289,18 @@ async function createChatTaskDraft(options = {}) {
 }
 
 async function runSendMessage(shouldRegenerate, regenerateMessageId = null, options = {}) {
+    const preview = !options.candidateReply && (options.editMessageId || options.replaceReplyId)
+        ? window.Pivot.moduleApi('chat.replyVersions')?.beginPreview?.(options) : null;
+    let saved = false;
+    try {
+        saved = await executeSendMessage(shouldRegenerate, regenerateMessageId, { ...options, preview });
+        return saved;
+    } finally {
+        preview?.finish(saved);
+    }
+}
+
+async function executeSendMessage(shouldRegenerate, regenerateMessageId, options) {
     const generation = options.generation;
     const generations = window.Pivot.moduleApi('chat.generations');
     const sendSignal = generation.controller?.signal;
@@ -434,6 +446,7 @@ async function runSendMessage(shouldRegenerate, regenerateMessageId = null, opti
     let aiMsgEl = appendMessage('assistant', '...', null, { createdAt: new Date(), modelName: assistantModelName },
         staged ? { target: document.createDocumentFragment(), deferRender: true, disableImagePinning: true } : null);
     const textBody = aiMsgEl.querySelector('.text-body');
+    options.preview?.mount(aiMsgEl, textBody);
     let serverPlanOnly = false;
     const showTaskPromotionForResponse = () => {
         if (serverPlanOnly || !shouldOfferTaskPromotion || !isRequestMessageVisible()) return;
@@ -561,6 +574,7 @@ async function runSendMessage(shouldRegenerate, regenerateMessageId = null, opti
         const appendStreamContent = (content) => {
             if (!content) return;
             fullAiContent += content;
+            options.preview?.stream(fullAiContent);
             if (ephemeralVoice) window.Pivot?.moduleApi?.('chat.realtimeVoice')?.handleAssistantDelta?.(content, voiceSessionId);
             tokenUnits += estimateStreamingTokenUnits(content);
             tokenCount = Math.ceil(tokenUnits / 2);
@@ -791,7 +805,7 @@ async function runSendMessage(shouldRegenerate, regenerateMessageId = null, opti
                     if (data.role === 'assistant') {
                         savedAssistantMessageId = Number.parseInt(data.messageId, 10) || null;
                         if (savedAssistantMessageId) sendState.acknowledge(generation);
-                        window.Pivot.legacy.setMessageActionId?.(aiMsgEl, data.messageId);
+                        if (!staged) window.Pivot.legacy.setMessageActionId?.(aiMsgEl, data.messageId);
                         window.Pivot.legacy.setMessageModelName?.(aiMsgEl, data.modelName || data.model_name || '');
                         renderPersistedAssistantContent(data.content);
                         if (data.routeMetadata) window.Pivot.legacy.renderAssistantRouteMetadata?.(aiMsgEl, data.routeMetadata);
@@ -868,7 +882,7 @@ async function runSendMessage(shouldRegenerate, regenerateMessageId = null, opti
                 break;
             }
             sseParser.write(decoder.decode(value, { stream: true }));
-            if (isViewingRequestSession()) window.Pivot.moduleApi('chat.scroll')?.followBottomIfPinned?.(48);
+            if (!staged && isViewingRequestSession()) window.Pivot.moduleApi('chat.scroll')?.followBottomIfPinned?.(48);
         }
         await waitForLocalReplay();
         if (agentRunId) {
@@ -934,7 +948,10 @@ async function runSendMessage(shouldRegenerate, regenerateMessageId = null, opti
         localReplayTimer = null;
         renderTimer = null;
         if (myController.signal.aborted) {
-            if (staged) return false;
+            if (staged) {
+                options.preview?.stop(fullAiContent + remainingStreamContent);
+                return false;
+            }
             if (remainingStreamContent) {
                 fullAiContent += remainingStreamContent;
                 tokenUnits += estimateStreamingTokenUnits(remainingStreamContent);
@@ -953,7 +970,7 @@ async function runSendMessage(shouldRegenerate, regenerateMessageId = null, opti
             const retryable = !ephemeralVoice && !staged && !options.onRequest && e.retryable !== false && !['FORBIDDEN', 'INVALID_API_KEY', 'CONTENT_FILTERED'].includes(e.code);
             const renderRetry = window.Pivot.moduleApi('chat.streaming')?.renderRetryableChatError;
             const retryOptions = { sessionId: requestSessionId, retryable, retry };
-            if (e.messageId) window.Pivot.legacy.setMessageActionId?.(aiMsgEl, e.messageId);
+            if (!staged && e.messageId) window.Pivot.legacy.setMessageActionId?.(aiMsgEl, e.messageId);
             if (e.persistedContent) {
                 fullAiContent = e.persistedContent;
                 if (textBody && isRequestMessageVisible()) {

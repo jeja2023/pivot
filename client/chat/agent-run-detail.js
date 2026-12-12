@@ -522,7 +522,7 @@ async function resolveUncertainAgentTaskEffect(effectId, runId) {
 }
 
 window.Pivot.legacy.openAgentRun = async function (runId, options = {}) {
-    if (options.silent && !options.full && activeAgentRunId === runId && window.Pivot.moduleApi('agent.detailLoader')?.isFullLoading(runId)) return currentRunDetailRecord;
+    if (options.silent && !options.full && activeAgentRunId === runId && window.Pivot.moduleApi('agent.detailLoader')?.deferRefresh(runId)) return currentRunDetailRecord;
     const previousRunId = activeAgentRunId;
     const requestId = ++agentRunDetailRequestId;
     activeAgentRunId = runId;

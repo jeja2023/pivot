@@ -9,6 +9,7 @@
     const SANDBOX_CANVAS_MAX_HEIGHT = 760;
     const MAX_PREVIEW_HEIGHT = 2400;
     const MAX_SCALE_SOURCE_WIDTH = 1800;
+    const MAX_CANVAS_WIDTH = 4096;
     const MIN_FIT_SCALE = 0.45;
     const HEIGHT_SAFETY_BUFFER = 24;
     const PREVIEW_BASE_STYLE = '<style>:where(html,body){box-sizing:border-box;}:where(img,svg){max-width:100%;height:auto;}</style>';
@@ -226,19 +227,21 @@
                 SANDBOX_CANVAS_MIN_HEIGHT,
                 Math.min(SANDBOX_CANVAS_MAX_HEIGHT, Math.round(availableWidth * 0.6))
             );
-            let targetHeight;
-            if (state.sandboxFullViewport || (state.analysis?.hasCanvasOrWebgl && (!state.sandboxMeasuredHeight || state.sandboxMeasuredHeight < 220))) {
-                targetHeight = preferredCanvasHeight;
-            } else if (state.sandboxMeasuredHeight > 0) {
-                targetHeight = Math.min(MAX_PREVIEW_HEIGHT, Math.max(SANDBOX_MIN_HEIGHT, state.sandboxMeasuredHeight + HEIGHT_SAFETY_BUFFER));
-            } else {
-                targetHeight = state.analysis?.hasCanvasOrWebgl ? preferredCanvasHeight : DEFAULT_PREVIEW_HEIGHT;
+            if (state.sandboxContainerWidth !== availableWidth) {
+                state.sandboxContainerWidth = availableWidth;
+                state.sandboxMeasuredWidth = 0;
             }
-            state.stage.style.height = `${targetHeight}px`;
-            state.frame.style.width = '100%';
-            state.frame.style.height = `${targetHeight}px`;
-            state.frame.style.transform = '';
-            state.frame.style.transformOrigin = '';
+            const width = Math.max(availableWidth, state.sandboxMeasuredWidth || 0);
+            const scale = availableWidth / width;
+            const canvas = state.analysis?.hasCanvasOrWebgl;
+            const naturalHeight = state.sandboxMeasuredHeight || (canvas ? preferredCanvasHeight : DEFAULT_PREVIEW_HEIGHT);
+            const height = Math.min(Math.floor(MAX_PREVIEW_HEIGHT / scale),
+                Math.max(canvas ? MIN_PREVIEW_HEIGHT : SANDBOX_MIN_HEIGHT, naturalHeight));
+            state.stage.style.height = `${Math.ceil(height * availableWidth / width)}px`;
+            state.frame.style.width = `${width}px`;
+            state.frame.style.height = `${height}px`;
+            state.frame.style.transform = scale < 1 ? `scale(${scale})` : '';
+            state.frame.style.transformOrigin = 'top left';
             return;
         }
 
@@ -320,7 +323,7 @@
             const names = [...new Set(state.mappedLibraries.map(item => item.name))];
             const mappedEl = document.createElement('div');
             mappedEl.className = 'code-preview-banner-line';
-            mappedEl.textContent = `内网离线库映射：${names.join('、')}`;
+            mappedEl.textContent = `已使用内置库：${names.join('、')}`;
             parts.push(mappedEl);
         }
         if (state.unmappedExternalUrls?.length) {
@@ -329,7 +332,7 @@
             const extra = state.unmappedExternalUrls.length > 3 ? ` 等 ${state.unmappedExternalUrls.length} 项` : '';
             const warnEl = document.createElement('div');
             warnEl.className = 'code-preview-banner-line';
-            warnEl.textContent = `内网环境已拦截未内置外网资源：${previewUrls}${extra}（建议改用原生实现或 Pivot 内置离线库）`;
+            warnEl.textContent = `预览未加载以下外部资源：${previewUrls}${extra}（建议改用原生实现或 Pivot 内置离线库）`;
             parts.push(warnEl);
         }
 
@@ -380,9 +383,9 @@
         const desc = document.createElement('p');
         desc.className = 'code-preview-script-notice-desc';
         const libs = analysis.detectedLibraries?.length
-            ? `已识别内网内置库：${analysis.detectedLibraries.join('、')}。`
+            ? `已识别内置库：${analysis.detectedLibraries.join('、')}。`
             : '';
-        desc.textContent = `${libs}可在隔离的离线沙箱中运行脚本。`;
+        desc.textContent = `${libs}点击“离线沙箱运行”查看交互效果。`;
 
         const actionRow = document.createElement('div');
         actionRow.className = 'code-preview-script-notice-actions';
@@ -403,7 +406,7 @@
         state.sandboxToken = '';
         state.sandboxError = '';
         state.sandboxMeasuredHeight = 0;
-        state.sandboxFullViewport = false;
+        state.sandboxMeasuredWidth = 0;
         state.mappedLibraries = [];
         state.unmappedExternalUrls = [];
         exitPreviewFullscreen(card)?.catch(() => {});
@@ -453,10 +456,11 @@
         state.mode = 'sandbox';
         state.sandboxToken = token;
         state.sandboxHtml = built.html;
+        state.sandboxHeightDelta = 0;
         state.sandboxDelivered = false;
         state.sandboxError = '';
         state.sandboxMeasuredHeight = 0;
-        state.sandboxFullViewport = Boolean(state.analysis?.hasCanvasOrWebgl);
+        state.sandboxMeasuredWidth = 0;
         state.mappedLibraries = built.mappedLibraries || [];
         state.unmappedExternalUrls = built.unmappedExternalUrls || [];
 
@@ -477,7 +481,7 @@
         state.stage = stage;
         state.frame = frame;
         state.lastWidth = 0;
-        if (status) status.textContent = '正在启动离线交互沙箱…';
+        if (status) status.textContent = '正在启动交互预览…';
         updateActionBar(card, state);
         updateBanner(card, state);
         applyPreviewLayout(card, state);
@@ -547,7 +551,7 @@
                 sandboxToken: '',
                 sandboxError: '',
                 sandboxMeasuredHeight: 0,
-                sandboxFullViewport: false,
+                sandboxMeasuredWidth: 0,
                 mappedLibraries: [],
                 unmappedExternalUrls: []
             };
@@ -652,7 +656,7 @@
                     html: state.sandboxHtml || ''
                 }, '*');
                 const status = card.querySelector('.code-preview-status');
-                if (status) status.textContent = '离线沙箱运行中，已隔离主页面权限并禁止外网请求。';
+                if (status) status.textContent = '交互预览运行中';
                 scheduleLayout(card, state, true);
                 break;
             }
@@ -676,13 +680,21 @@
                     updateBanner(card, state);
                 }
             } else if (data.kind === 'resize') {
-                const height = Number(data.height) || 0;
-                const isFullViewport = Boolean(data.isFullViewport);
-                const changed = isFullViewport !== state.sandboxFullViewport
-                    || Math.abs(height - (state.sandboxMeasuredHeight || 0)) >= 12;
-                state.sandboxFullViewport = isFullViewport;
-                if (height > 0) state.sandboxMeasuredHeight = height;
-                if (changed) scheduleLayout(card, state, true);
+                if (state.fullscreen || data.viewportWidth !== state.frame.clientWidth || data.viewportHeight !== state.frame.clientHeight) break;
+                const { width, height } = data;
+                if (!Number.isFinite(width) || !Number.isFinite(height) || height <= 0) break;
+                // 每个容器宽度只扩展一次，避免 100vw 加固定边距导致无限放大。
+                const maxWidth = state.analysis?.hasCanvasOrWebgl ? MAX_CANVAS_WIDTH : MAX_SCALE_SOURCE_WIDTH;
+                const expand = !state.sandboxMeasuredWidth && width > data.viewportWidth && width <= maxWidth;
+                if (expand) state.sandboxMeasuredWidth = Math.ceil(width);
+                // 100vh 加工具栏等布局会随视口同步增长，避免反复拉高预览。
+                const delta = height - data.viewportHeight;
+                if (!expand && delta > 0 && delta === state.sandboxHeightDelta && state.sandboxMeasuredHeight === data.viewportHeight) break;
+                state.sandboxHeightDelta = delta;
+                if (expand || height !== state.sandboxMeasuredHeight) {
+                    state.sandboxMeasuredHeight = Math.ceil(height);
+                    scheduleLayout(card, state, true);
+                }
             }
             break;
         }

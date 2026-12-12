@@ -19,11 +19,99 @@
         activeDialog = null;
     }
 
-    function node(tag, className, content) {
+    function node(tag, className = '', content) {
         const element = document.createElement(tag);
         if (className) element.className = className;
         if (content) element.textContent = content;
         return element;
+    }
+
+    function beginPreview({ editMessageId, replaceReplyId, snapshot, generation }) {
+        const id = Number(editMessageId || replaceReplyId);
+        if (!Number.isSafeInteger(id)) return;
+        const target = document.querySelector(`#message-container .message.${editMessageId ? 'user' : 'assistant'}[data-message-id="${id}"]`);
+        if (!target) return;
+        if (replaceReplyId) window.Pivot.moduleApi('chat.messageEdit')?.closeForReply?.(target);
+        const body = editMessageId && target.querySelector('.text-body');
+        const original = body && Array.from(body.childNodes);
+        const hidden = [];
+        // 编辑成功会替换该提问之后的整个分支，提交前只暂时隐藏。
+        if (body) {
+            body.textContent = snapshot.content;
+            target.classList.add('is-resending');
+            for (let item = target.nextElementSibling; item; item = item.nextElementSibling) {
+                if (item.matches('.message')) hidden.push(item);
+            }
+        } else hidden.push(target);
+        hidden.forEach(item => item.classList.add('reply-suspended'));
+        const row = node('div', 'message assistant reply-preview');
+        const shell = node('div', 'message-content');
+        const status = node('div', 'reply-progress');
+        status.setAttribute('role', 'status');
+        const label = node('span', '', '正在生成回答…');
+        const stop = node('button', 'btn-secondary btn-sm', '停止生成');
+        stop.type = 'button';
+        stop.onclick = () => {
+            if (generation.sessionId === String(window.Pivot.legacy.currentSessionId)) {
+                window.Pivot.moduleApi('chat.generations').stop();
+            }
+        };
+        status.append(node('span', 'workspace-style-gate-spinner'), label);
+        const header = node('div', 'reply-preview-header');
+        header.append(status, stop);
+        const lines = node('div', 'reply-skeleton');
+        lines.setAttribute('aria-hidden', 'true');
+        lines.append(node('i'), node('i'), node('i'));
+        shell.append(header, lines);
+        row.append(shell);
+        if (body) target.after(row);
+        else target.before(row);
+        let follow;
+        let releasePreview;
+        if (body) {
+            releasePreview = window.Pivot.moduleApi('chat.messageVirtualizer')?.trackEditPreview?.(target, row);
+            window.Pivot.legacy.scrollMessagesToBottom?.({ duration: 0 });
+            // 首段正文、思考区或代码预览可能一次撑高数屏。用户主动上滑后由共享滚动模块暂停跟随。
+            if (typeof ResizeObserver === 'function') {
+                follow = new ResizeObserver(() => {
+                    if (row.isConnected && generation.sessionId === String(window.Pivot.legacy.currentSessionId)) {
+                        window.Pivot.moduleApi('chat.scroll')?.pinBottomNow?.();
+                    }
+                });
+                follow.observe(row);
+            }
+        } else header.scrollIntoView({ block: 'nearest' });
+        let partial = '';
+        let started = false;
+        return {
+            mount(content, text) {
+                text.replaceChildren();
+                content.prepend(header, lines);
+                shell.replaceWith(content);
+            },
+            stream(text) {
+                if (!started) {
+                    lines.remove();
+                    started = true;
+                }
+                const title = /^\s*<(think|thought|thinking)\b/i.test(text) && !/<\/(think|thought|thinking)>/i.test(text)
+                    ? '正在思考…' : '正在生成回答…';
+                if (label.textContent !== title) label.textContent = title;
+            },
+            stop(text) { partial = text; },
+            finish(saved) {
+                follow?.disconnect();
+                releasePreview?.();
+                hidden.forEach(item => item.classList.remove('reply-suspended'));
+                target.classList.remove('is-resending');
+                if (body && !saved) body.replaceChildren(...original);
+                if (!saved && partial.trim() && generation.stopped && row.isConnected) {
+                    const details = node('details', 'reply-interrupted');
+                    details.append(node('summary', '', '已停止生成，查看未保存的内容'), node('div', 'text-body', partial));
+                    row.replaceWith(details);
+                } else row.remove();
+            }
+        };
     }
 
     async function open(trigger, showCandidates = false) {
@@ -268,5 +356,5 @@
     document.addEventListener('pivot:chat-session-changing', close);
     document.addEventListener('pivot:app-shown', close);
     window.addEventListener('pagehide', close);
-    window.Pivot.exposeModule('chat.replyVersions', { finishRegeneration, openCandidates: trigger => open(trigger, true) });
+    window.Pivot.exposeModule('chat.replyVersions', { beginPreview, finishRegeneration, openCandidates: trigger => open(trigger, true) });
 })();

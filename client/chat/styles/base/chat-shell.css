@@ -1634,3 +1634,33 @@ body.dark-mode .knowledge-wiki-space-card .space-config-btn,
     color: var(--text-muted, #94a3b8);
 }
 
+
+.message.reply-suspended,
+.message.is-resending .message-actions,
+.message.reply-preview .message-actions,
+.message.reply-preview .message-footer { display: none !important; }
+.is-resending .text-body,
+.reply-interrupted .text-body { white-space: pre-wrap; overflow-wrap: anywhere; }
+.reply-preview-header, .reply-progress {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+.reply-preview-header { justify-content: space-between; margin-bottom: 8px; }
+.reply-progress { color: var(--text-main); font-weight: 600; }
+.reply-progress .workspace-style-gate-spinner { width: 16px; height: 16px; }
+.reply-skeleton { display: grid; gap: 10px; padding-block: 8px; }
+.reply-skeleton i {
+    height: 0.65em;
+    border-radius: 1em;
+    background: linear-gradient(100deg, var(--border) 35%, var(--surface) 50%, var(--border) 65%);
+    background-size: 250% 100%;
+    animation: replyShimmer 1.6s linear infinite;
+}
+.reply-skeleton i:nth-child(2) { width: 78%; }
+.reply-skeleton i:last-child { width: 50%; }
+@keyframes replyShimmer { to { background-position: -170% 0; } }
+@media (prefers-reduced-motion: reduce) {
+    .reply-skeleton i, .reply-progress .workspace-style-gate-spinner { animation: none; }
+}

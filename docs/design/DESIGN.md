@@ -4,7 +4,7 @@
 
 - Status: Active
 - Last refreshed: 2026-12-12
-- Release baseline: v0.7.277（源码，制品以各自构建版本为准）
+- Release baseline: v0.7.278（源码，制品以各自构建版本为准）
 - Primary product surfaces: 个人工作台、对话、专业应用、自动化。知识库、工具库、设置和帮助提供支持。
 - Evidence reviewed:
   - 模型配置在桌面端按关联字段分栏，窄屏保留底部操作。端点标识仅向有管理权限的账号回显。远端选项与当前连接配置绑定，手填名称优先。视频验证使用已保存的端点配置，修改 User-Agent 后须重新验证。 [v0.7.277 发布说明](../releases/v0.7/v0.7.277-模型端点配置与附件链接修复.md)
