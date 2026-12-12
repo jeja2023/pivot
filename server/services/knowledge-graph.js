@@ -199,7 +199,7 @@ function hasGraphScope(scope) {
     return normalized.docIds.length > 0 || normalized.collectionIds.length > 0 || normalized.tagNames.length > 0;
 }
 
-const { cleanEntityName, extractEntitiesFromText, extractKnowledgeGraph, extractRelationsFromText, normalizeEntityName, parseEntityAliases, relationStatusForConfidence } = require('./knowledge-graph-extraction');
+const { cleanEntityName, extractEntitiesFromText, extractKnowledgeGraph, extractRelationsFromText, normalizeEntityName, relationStatusForConfidence } = require('./knowledge-graph-extraction');
 async function upsertEntity({ userId, name, type = 'concept', confidence = 0.7, sourceDocId = null, description = '', origin = 'auto' }, deps = {}) {
     const normalized = normalizeEntityName(name);
     if (!normalized) return null;

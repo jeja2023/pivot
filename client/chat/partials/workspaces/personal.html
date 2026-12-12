@@ -106,7 +106,6 @@
                             <h3 id="personal-shortcuts-title">常用入口</h3>
                             <div class="personal-shortcut-actions">
                                 <button class="btn-secondary personal-card-link" type="button" data-personal-action="edit-shortcuts">自定义</button>
-                                <button class="btn-secondary personal-card-link" type="button" data-personal-action="open-app-catalog">全部应用</button>
                             </div>
                         </header>
                         <div id="personal-shortcuts-list" class="personal-shortcuts"></div>
@@ -138,7 +137,6 @@
                                     <button type="button" class="btn-secondary personal-recent-tab" role="tab" aria-selected="false" data-personal-recent-filter="session">对话</button>
                                     <button type="button" class="btn-secondary personal-recent-tab" role="tab" aria-selected="false" data-personal-recent-filter="artifact">文稿</button>
                                 </div>
-                                <button class="btn-secondary personal-card-link" type="button" data-personal-action="open-search">搜索历史</button>
                             </div>
                         </header>
                         <div id="personal-recent-list" class="personal-list"></div>
@@ -155,12 +153,23 @@
         </div>
     </div>
     <div id="personal-shortcuts-modal" class="modal-overlay personal-shortcuts-modal hidden" role="dialog" aria-modal="true" aria-labelledby="personal-shortcuts-modal-title">
-        <div class="modal personal-shortcuts-dialog">
-            <h3 id="personal-shortcuts-modal-title">自定义常用入口</h3>
-            <p>最多保留 6 个入口。新选择的入口会添加到末尾。</p>
-            <div id="personal-shortcuts-options" class="personal-shortcuts-options"></div>
+        <div class="modal workspace-modal personal-shortcuts-dialog">
+            <header class="workspace-modal-header personal-shortcuts-head">
+                <div>
+                    <h3 id="personal-shortcuts-modal-title">自定义常用入口</h3>
+                    <p>最多保留 6 个入口，新选择的入口会添加到末尾。</p>
+                </div>
+                <button id="personal-shortcuts-cancel" class="btn-secondary workspace-modal-close" type="button">关闭</button>
+            </header>
+            <div class="workspace-modal-body personal-shortcuts-body">
+                <div class="personal-shortcuts-status">
+                    <strong>选择常用入口</strong>
+                    <span id="personal-shortcuts-count" aria-live="polite"></span>
+                </div>
+                <div id="personal-shortcuts-options" class="personal-shortcuts-options" role="group" aria-label="常用入口" aria-describedby="personal-shortcuts-error"></div>
+                <p id="personal-shortcuts-error" class="personal-shortcuts-error" role="status" aria-live="polite"></p>
+            </div>
             <div class="personal-shortcuts-dialog-actions">
-                <button id="personal-shortcuts-cancel" class="btn-secondary" type="button">取消</button>
                 <button id="personal-shortcuts-save" class="btn-primary" type="button">保存</button>
             </div>
         </div>

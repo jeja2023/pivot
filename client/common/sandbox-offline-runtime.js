@@ -1,4 +1,5 @@
 /* 内网离线 HTML 沙箱运行时：CDN/ImportMap 本地重定向、离线 CSP 注入与独立离线文件打包。 */
+/* global require -- Node 环境下加载共享遥测模块。 */
 (function (scope) {
     'use strict';
 

@@ -57,7 +57,9 @@ for (const width of [1366, 390]) {
         await expect(workbench.getByRole('button', { name: '知识库', exact: true })).toBeVisible();
         await expect(workbench.getByRole('button', { name: '工具库', exact: true })).toBeVisible();
         await expect(workbench.locator('[data-personal-shortcut]')).toHaveCount(6);
-        await expect(workbench.getByRole('button', { name: '全部应用' })).toBeVisible();
+        await expect(workbench.getByRole('button', { name: '全部应用' })).toHaveCount(0);
+        await expect(workbench.getByRole('button', { name: '搜索历史' })).toHaveCount(0);
+        await expect(workbench.locator('[data-personal-action="open-search"]')).toBeVisible();
         await expect(workbench.getByRole('button', { name: /请核对周报结果/ })).toContainText('待提交');
         await expect(workbench.getByRole('button', { name: /查看每周经营周报上次运行/ })).toHaveText('上次：已完成');
         await expect(workbench.locator('.personal-card-assistant')).toHaveCount(0);
@@ -73,6 +75,44 @@ for (const width of [1366, 390]) {
         await expect(page.locator('#user-input')).toHaveValue(prompt);
         await expect(page.locator('#user-input')).toBeFocused();
         await expect(page.locator('#message-container .message')).toHaveCount(0);
+    });
+}
+
+for (const width of [1366, 390]) {
+    test(`常用入口弹窗在 ${width}px 提示数量限制并允许调整后保存`, async ({ page }) => {
+        await page.setViewportSize({ width, height: 700 });
+        if (width === 390) await page.emulateMedia({ colorScheme: 'dark' });
+        let saved = null;
+        let failSave = true;
+        await page.route('**/api/agents/workbench/shortcuts', async route => {
+            if (failSave) {
+                failSave = false;
+                return route.fulfill({ status: 503, json: { error: '保存失败，请重试。' } });
+            }
+            saved = route.request().postDataJSON().shortcuts;
+            await route.fulfill({ json: { shortcuts: saved } });
+        });
+        await openHome(page);
+        const workbench = page.locator('#personal-workbench-modal');
+        await workbench.getByRole('button', { name: '自定义' }).click();
+        const modal = page.locator('#personal-shortcuts-modal');
+        await expect(modal).toBeVisible();
+        await expect(modal.locator('#personal-shortcuts-count')).toHaveText('已选择 6 / 6');
+        await modal.getByLabel('法规查询').check();
+        await expect(modal.locator('#personal-shortcuts-error')).toContainText('最多可保留 6 个常用入口');
+        await modal.getByRole('button', { name: '保存' }).click();
+        expect(saved).toBeNull();
+        await expect(modal).toBeVisible();
+        await modal.getByLabel('PPT 制作').uncheck();
+        await expect(modal.locator('#personal-shortcuts-error')).toBeEmpty();
+        await expect(modal.locator('#personal-shortcuts-count')).toHaveText('已选择 6 / 6');
+        await expect.poll(() => modal.locator('.personal-shortcuts-dialog').evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+        await modal.getByRole('button', { name: '保存' }).click();
+        await expect(modal.locator('#personal-shortcuts-error')).toHaveText('保存失败，请重试。');
+        await modal.getByRole('button', { name: '保存' }).click();
+        await expect(modal).toBeHidden();
+        expect(saved).toEqual(['official-writing', 'data-analysis', 'ocr', 'pdf-tools', 'workflows', 'regulations']);
+        await expect(workbench.getByRole('button', { name: '自定义' })).toBeFocused();
     });
 }
 

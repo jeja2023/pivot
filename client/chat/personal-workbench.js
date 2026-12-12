@@ -43,6 +43,7 @@
     };
 
     const defaultShortcuts = ['presentations', 'official-writing', 'data-analysis', 'ocr', 'pdf-tools', 'workflows'];
+    const MAX_SHORTCUTS = 6;
     const DISPLAY_LIMITS = {
         attention: 8,
         recentWork: 8,
@@ -601,10 +602,10 @@
             option.append(checkbox, copy);
             options.appendChild(option);
         }
+        updateShortcutSelection();
         modal.classList.remove('hidden');
         options.querySelector('input')?.focus();
     }
-
     function closeShortcutEditor({ restoreFocus = true } = {}) {
         const modal = document.getElementById('personal-shortcuts-modal');
         if (!modal || modal.classList.contains('hidden')) return;
@@ -612,16 +613,19 @@
         if (restoreFocus) document.querySelector('[data-personal-action="edit-shortcuts"]')?.focus();
     }
 
-    async function saveShortcuts() {
+    function updateShortcutSelection(showEmptyError = false) {
         const shortcuts = [...document.querySelectorAll('#personal-shortcuts-options input:checked')].map(input => input.value);
-        if (!shortcuts.length) {
-            window.Pivot.legacy.showToast?.('请至少保留一个常用入口', 'warning');
-            return;
-        }
-        if (shortcuts.length > 6) {
-            window.Pivot.legacy.showToast?.('最多可保留 6 个常用入口。', 'warning');
-            return;
-        }
+        const count = document.getElementById('personal-shortcuts-count');
+        const error = document.getElementById('personal-shortcuts-error');
+        if (count) count.textContent = `已选择 ${shortcuts.length} / ${MAX_SHORTCUTS}`;
+        if (error) error.textContent = shortcuts.length > MAX_SHORTCUTS
+            ? `最多可保留 ${MAX_SHORTCUTS} 个常用入口，请先取消 ${shortcuts.length - MAX_SHORTCUTS} 个。`
+            : showEmptyError && !shortcuts.length ? '请至少保留一个常用入口。' : '';
+        return shortcuts;
+    }
+    async function saveShortcuts() {
+        const shortcuts = updateShortcutSelection(true);
+        if (!shortcuts.length || shortcuts.length > MAX_SHORTCUTS) return;
         const userId = getCurrentUser()?.id;
         const originalOrder = state.dashboard?.shortcuts || defaultShortcuts;
         const ordered = [...new Set([...originalOrder.filter(key => shortcuts.includes(key)), ...shortcuts])];
@@ -984,9 +988,11 @@
     });
 
     document.getElementById('personal-shortcuts-cancel')?.addEventListener('click', closeShortcutEditor);
-    document.getElementById('personal-shortcuts-save')?.addEventListener('click', () => {
-        saveShortcuts().catch(error => window.Pivot.legacy.showToast?.(error.message || '常用入口保存失败', 'error'));
-    });
+    document.getElementById('personal-shortcuts-options')?.addEventListener('change', () => updateShortcutSelection());
+    document.getElementById('personal-shortcuts-save')?.addEventListener('click', () => saveShortcuts().catch(error => {
+        const message = document.getElementById('personal-shortcuts-error');
+        if (message) message.textContent = error.message || '常用入口保存失败，请重试。';
+    }));
     renderSearchShortcutLabel();
     window.Pivot?.exposeModule?.('workspaces.personal', { loadPersonalWorkbench, reset: resetPersonalWorkbench });
     window.Pivot?.exposeModule?.('workspaces.implementations', { openPersonalWorkbench });

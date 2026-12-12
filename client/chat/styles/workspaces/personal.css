@@ -904,22 +904,37 @@ body.dark-mode .personal-shortcut-icon-workflows,
 }
 
 /* 常用入口弹窗 */
-.personal-shortcuts-dialog {
-    width: min(480px, calc(100vw - 32px));
-    padding: 22px;
+.workspace-modal.personal-shortcuts-dialog {
+    width: min(560px, calc(100vw - 32px));
+    height: auto;
+    max-height: calc(100dvh - 32px);
+    padding: 0;
+    border-radius: var(--radius-sm);
 }
 
-.personal-shortcuts-dialog h3 {
-    margin: 0;
+.personal-shortcuts-head {
+    flex: 0 0 auto;
+    background: var(--surface);
+}
+
+.personal-shortcuts-dialog .personal-shortcuts-body {
+    padding: 16px 18px 8px;
+    background: var(--surface);
+}
+
+.personal-shortcuts-status {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 12px;
     color: var(--text-main);
-    font-size: 1rem;
+    font-size: 0.82rem;
 }
 
-.personal-shortcuts-dialog > p {
-    margin: 7px 0 16px;
+.personal-shortcuts-status span {
     color: var(--text-muted);
     font-size: 0.78rem;
-    line-height: 1.5;
 }
 
 .personal-shortcuts-options {
@@ -944,8 +959,19 @@ body.dark-mode .personal-shortcut-icon-workflows,
     background: var(--bg-side);
 }
 
+.personal-shortcuts-option:has(input:checked) {
+    border-color: var(--primary);
+    background: color-mix(in srgb, var(--primary) 6%, var(--surface));
+}
+
+.personal-shortcuts-option:has(input:focus-visible) {
+    outline: 2px solid var(--primary);
+    outline-offset: 2px;
+}
+
 .personal-shortcuts-option input {
     margin-top: 2px;
+    accent-color: var(--primary);
 }
 
 .personal-shortcuts-option-title,
@@ -969,7 +995,16 @@ body.dark-mode .personal-shortcut-icon-workflows,
     display: flex;
     justify-content: flex-end;
     gap: 8px;
-    margin-top: 18px;
+    padding: 12px 18px;
+    border-top: 1px solid var(--border);
+}
+
+.personal-shortcuts-error {
+    min-height: 1.4em;
+    margin: 10px 0 0;
+    color: var(--danger);
+    font-size: 0.78rem;
+    line-height: 1.4;
 }
 
 .personal-shortcuts-dialog-actions .btn-primary,

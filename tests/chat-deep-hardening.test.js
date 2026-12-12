@@ -534,7 +534,7 @@ test('浏览器验证 Mermaid 防裁切与防误触发灯箱、移动端侧栏�
             const release = v.trackEditPreview(question, preview);
             container.scrollTop = container.scrollHeight;
             v.updateRecord(78, { content: '触发列表重绘' });
-            await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+            await new Promise(resolve => window.requestAnimationFrame(() => window.requestAnimationFrame(resolve)));
             const mounted = preview.isConnected && question.nextElementSibling === preview;
             release();
             const restored = !container.querySelector('.message-virtual-spacer-bottom').hidden;
