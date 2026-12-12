@@ -704,7 +704,7 @@ function createChatMcpSendHarness() {
         currentSessionId: 'test-chat',
         localStorage: { getItem: key => localValues.get(key), setItem: (key, value) => localValues.set(key, value) },
         sessionStorage: { getItem: key => sessionValues.get(key), setItem: (key, value) => sessionValues.set(key, value) },
-        appendMessage: () => ({ querySelector: () => null }),
+        appendMessage: () => ({ dataset: {}, querySelector: () => null }),
         clearPendingAttachments() {},
         showToast(message, type) { assert.notEqual(type, 'error', message); },
         async syncChatLocalMcpBridgeBeforeSend(signal) { bridgeSignals.push(signal); },
