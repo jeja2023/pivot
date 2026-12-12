@@ -9,6 +9,7 @@ const {
     RUNTIME_SETTING_DEFINITIONS,
     RUNTIME_SETTING_KEYS,
     getRuntimeDefaultValue,
+    resolveRuntimeDefault,
     normalizeRuntimeSettingValue
 } = require('./runtime-settings-defs');
 
@@ -34,7 +35,8 @@ function buildRuntimeConfigSnapshot() {
     const values = {};
     const items = RUNTIME_SETTING_DEFINITIONS.map(definition => {
         const row = getSettingRow(definition.key);
-        const defaultValue = getRuntimeDefaultValue(definition);
+        const fallback = resolveRuntimeDefault(definition);
+        const validDefault = fallback.value >= definition.min && fallback.value <= definition.max;
         const value = getRuntimeSettingValue(definition.key);
         values[definition.prop] = value;
         return {
@@ -47,7 +49,10 @@ function buildRuntimeConfigSnapshot() {
             min: definition.min,
             max: definition.max,
             value,
-            defaultValue,
+            valueType: definition.valueType || 'integer',
+            defaultValue: validDefault ? fallback.value : definition.defaultValue,
+            defaultEnv: validDefault ? fallback.env : null,
+            builtInDefault: definition.defaultValue,
             source: row ? 'settings' : 'env',
             updatedAt: row?.updated_at || null,
             updatedBy: row?.updated_by || null

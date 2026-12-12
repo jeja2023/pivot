@@ -408,15 +408,19 @@ function parseRuntimeSettingRawValue(definition, value) {
     return parseHumanInt(value);
 }
 
-function getRuntimeDefaultValue(definition) {
+function resolveRuntimeDefault(definition) {
     const envNames = Array.isArray(definition.env) ? definition.env : [definition.env];
     for (const envName of envNames) {
         if (envName && process.env[envName] !== undefined && String(process.env[envName]).trim() !== '') {
             const parsed = parseRuntimeSettingRawValue(definition, process.env[envName]);
-            if (Number.isFinite(parsed)) return parsed;
+            if (Number.isFinite(parsed)) return { value: parsed, env: envName };
         }
     }
-    return definition.defaultValue;
+    return { value: definition.defaultValue, env: null };
+}
+
+function getRuntimeDefaultValue(definition) {
+    return resolveRuntimeDefault(definition).value;
 }
 
 function normalizeRuntimeSettingValue(key, value, options = {}) {
@@ -443,6 +447,7 @@ module.exports = {
     RUNTIME_SETTING_DEFINITIONS,
     RUNTIME_SETTING_KEYS,
     getRuntimeDefaultValue,
+    resolveRuntimeDefault,
     normalizeRuntimeSettingValue,
     parseHumanInt
 };

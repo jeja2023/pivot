@@ -1,10 +1,25 @@
 /* 客户端独占隐身模式管理模块 */
 (function() {
+    let loadSequence = 0;
+    function clearSecret() {
+        loadSequence++;
+        const input = document.getElementById('runtime-setting-stealth-secret');
+        if (!input) return;
+        input.type = 'password';
+        input.value = '';
+        document.getElementById('runtime-setting-stealth-secret-toggle').textContent = '显示密钥';
+    }
     async function loadStealthSettings() {
         const toggle = document.getElementById('runtime-setting-stealth-mode-enabled');
         const statusLabel = document.getElementById('runtime-setting-stealth-mode-status-label');
         const secretInput = document.getElementById('runtime-setting-stealth-secret');
         if (!toggle) return;
+        clearSecret();
+        const sequence = loadSequence;
+        const owner = window.Pivot.legacy.currentUser?.id;
+        const refresh = document.getElementById('runtime-setting-stealth-secret-refresh');
+        toggle.disabled = refresh.disabled = true;
+        statusLabel.textContent = '正在读取…';
         const isSuperAdmin = typeof isSuperAdminUser === 'function' ? isSuperAdminUser() : Boolean(window.Pivot?.permissions?.isSuperAdminUser?.());
         if (!isSuperAdmin) return;
 
@@ -12,9 +27,10 @@
             const apiBase = window.Pivot.legacy.API_BASE || '/api';
             const apiFetchFn = window.Pivot.legacy.apiFetch || fetch;
             const res = await apiFetchFn(`${apiBase}/settings/stealth`);
-            if (!res.ok) return;
+            if (!res.ok) throw new Error('终端访问配置读取失败');
             const data = await res.json();
-
+            if (sequence !== loadSequence || owner !== window.Pivot.legacy.currentUser?.id) return;
+            toggle.disabled = refresh.disabled = false;
             toggle.checked = Boolean(data.enabled);
             if (statusLabel) {
                 statusLabel.textContent = data.enabled ? '已开启（隐身中）' : '已关闭';
@@ -29,7 +45,9 @@
                     statusLabel.textContent += '（受环境变量覆盖）';
                 }
             }
-        } catch (_) {}
+        } catch (_) {
+            if (sequence === loadSequence) statusLabel.textContent = '读取失败，请刷新重试';
+        }
     }
 
     async function updateStealthMode(enabled) {
@@ -80,6 +98,8 @@
     }
 
     async function regenerateStealthSecret() {
+        const sequence = loadSequence;
+        const owner = window.Pivot.legacy.currentUser?.id;
         const confirmed = window.confirm(
             '重新生成密钥后，已连接的远程桌面客户端需要同步更新密钥配置方可继续访问，确定重新生成吗？'
         );
@@ -98,6 +118,7 @@
                 throw new Error(data.error || '重新生成密钥失败');
             }
             const secretInput = document.getElementById('runtime-setting-stealth-secret');
+            if (sequence !== loadSequence || owner !== window.Pivot.legacy.currentUser?.id) return;
             if (secretInput) secretInput.value = data.secret || '';
             if (typeof showToast === 'function') {
                 showToast('密钥已重新生成', 'success');
@@ -166,6 +187,7 @@
     }
 
     window.Pivot?.exposeModule?.('settings.stealth', {
+        clearSecret,
         loadStealthSettings,
         updateStealthMode,
         regenerateStealthSecret

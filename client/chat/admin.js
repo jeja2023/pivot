@@ -218,6 +218,7 @@ const adminFeatureScripts = [
     '/chat/stats-monitor.js',
     '/chat/settings-quality.js',
     '/chat/decision-feedback-review.js',
+    '/chat/admin-runtime-settings.js',
     '/chat/admin-settings.js',
     '/chat/admin-settings-memory.js',
     '/chat/admin-stealth.js',
@@ -356,7 +357,10 @@ async function openAdminPanel(options = {}) {
 }
 window.Pivot.exposeModule('workspaces.implementations', { openAdminPanel });
 
-window.Pivot.legacy.closeModal = () => {
+window.Pivot.legacy.closeModal = async () => {
+    const runtime = window.Pivot.moduleApi('settings.runtime');
+    if (runtime.isDirty?.() && !await runtime.confirmDiscard()) return;
+    runtime.clearPrivateInputs?.();
     window.Pivot.moduleApi('settings.applicationServices', {}).leave?.();
     const adminContainer = document.getElementById('admin-container');
     if (document.activeElement && (adminContainer?.contains(document.activeElement) || document.activeElement.id === 'admin-modal-close')) {
@@ -379,6 +383,8 @@ window.Pivot.legacy.switchTab = async (tab, options = {}) => {
         return false;
     }
     const requestedTab = String(tab || '').trim();
+    const currentTab = document.querySelector('.admin-tab.active')?.id?.replace(/^tab-/, '');
+    if (currentTab === 'global-params' && window.Pivot.moduleApi('settings.runtime').isBusy?.()) return false;
     tab = normalizeSettingsTab(requestedTab, options.subtab);
     if (tab === 'monitor') {
         // 用户可能在设置工作区首进尚未完成时立即点击“系统监控”。
@@ -396,7 +402,6 @@ window.Pivot.legacy.switchTab = async (tab, options = {}) => {
         window.Pivot.legacy.cancelMonitorSummaryLoad?.();
         window.Pivot.legacy.clearMonitorRefreshTimer?.();
     }
-    const currentTab = document.querySelector('.admin-tab.active')?.id?.replace(/^tab-/, '');
     if (!options.skipDirtyCheck && currentTab && currentTab !== tab && window.Pivot.legacy.settingsHasUnsavedChanges?.()) {
         const confirmed = await (window.Pivot.legacy.showConfirm?.(
             '放弃未保存修改？',
@@ -405,6 +410,7 @@ window.Pivot.legacy.switchTab = async (tab, options = {}) => {
         if (!confirmed) return false;
         window.Pivot.legacy.clearSettingsDirty?.();
     }
+    if (currentTab === 'global-params' && tab !== currentTab) window.Pivot.moduleApi('settings.runtime').clearPrivateInputs?.();
     const tabs = SETTINGS_TABS;
     if (tab !== 'app-services') window.Pivot.moduleApi('settings.applicationServices', {}).leave?.();
     tabs.forEach(t => document.getElementById(`tab-content-${t}`)?.classList.add('hidden'));
@@ -435,6 +441,11 @@ window.Pivot.legacy.switchTab = async (tab, options = {}) => {
         if (options.page) pageState[usageSubtab] = Math.max(parseInt(options.page, 10) || 1, 1);
     }
     window.Pivot.moduleApi('settings.quality').prepare(tab, options.subtab);
+    if (tab === 'logs' && options.runtimeHistory) {
+        document.querySelectorAll('#tab-content-logs [id^="log-filter-"]').forEach(input => {
+            input.value = input.id === 'log-filter-action' ? '修改系统运行配置' : '';
+        });
+    }
     const content = document.querySelector('.settings-workspace-view .admin-content');
     if (content) content.scrollTop = 0;
     const scaleApi = window.Pivot?.moduleApi?.('settings.scale');
@@ -496,8 +507,11 @@ async function loadTabDataInternal(tab, page = 1) {
             if (tab === 'userRecords' && window.Pivot.legacy.loadUserRecordMessages) await window.Pivot.legacy.loadUserRecordMessages(page);
             if (tab === 'global-params' && window.Pivot.legacy.loadSettings) {
                 await window.Pivot.legacy.loadSettings();
-                await window.Pivot?.moduleApi?.('settings.skillSigning')?.load?.();
-                await window.Pivot?.moduleApi?.('settings.stealth')?.loadStealthSettings?.();
+                if (loadSequence !== settingsTabLoadSequence || document.getElementById('admin-container')?.classList.contains('hidden')) return false;
+                await Promise.all([
+                    window.Pivot.moduleApi('settings.skillSigning').load?.(),
+                    window.Pivot.moduleApi('settings.stealth').loadStealthSettings?.()
+                ]);
             }
             if (tab === 'keys' && window.Pivot.legacy.loadApiKeys) {
                 await window.Pivot.legacy.loadApiKeys();

@@ -233,6 +233,10 @@ test('设置接口仅向管理员返回全局运行参数', async () => {
     await runExpressHandlers(route.route.stack.map(layer => layer.handle), adminReq, adminRes);
     assert.equal(adminRes.statusCode, 200);
     assert.ok(adminRes.body.runtimeConfig?.items?.length > 0);
+    const items = adminRes.body.runtimeConfig.items;
+    assert.equal(items.find(item => item.key === 'sampling_temperature').valueType, 'float');
+    assert.equal(items.find(item => item.key === 'chat_auto_execution_enabled').valueType, 'boolean');
+    assert.equal(items.find(item => item.key === 'context_reserved_output_tokens').builtInDefault, 2048);
     assert.equal(adminRes.body.uploadLimits?.maxAttachmentsPerMessage, getUploadRuntimeConfig().maxAttachmentsPerMessage);
 });
 

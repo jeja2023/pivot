@@ -302,6 +302,7 @@ async function checkLogin(hasRetried = false) {
 }
 
 function handleUnauthorized() {
+    window.Pivot?.moduleApi?.('settings.runtime')?.resetAccount?.();
     window.Pivot?.moduleApi?.('apps.policyReview')?.reset?.();
     window.Pivot?.moduleApi?.('apps.officialWriting')?.reset?.();
     currentUser = null;

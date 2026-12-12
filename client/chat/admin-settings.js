@@ -9,12 +9,14 @@ function setSettingsInitialValues(selector = '') {
 }
 
 function settingsHasUnsavedChanges() {
+    if (window.Pivot.moduleApi('settings.runtime').isDirty?.()) return true;
     return [...document.querySelectorAll('[data-settings-initial]')].some(input => (
         (input.type === 'checkbox' ? String(input.checked === true) : String(input.value ?? '')) !== input.dataset.settingsInitial
     ));
 }
 
 function clearSettingsDirty() {
+    window.Pivot.moduleApi('settings.runtime').discard?.();
     document.querySelectorAll('[data-settings-initial]').forEach(input => {
         input.dataset.settingsInitial = input.type === 'checkbox'
             ? String(input.checked === true)
@@ -63,6 +65,7 @@ function setSettingsTabState(state = '', message = '', { retry = false, tab = ''
 }
 
 async function loadSettings() {
+    const accountId = window.Pivot.legacy.currentUser?.id;
     const requestId = ++settingsLoadSequence;
     settingsLoadController?.abort();
     const controller = typeof AbortController === 'function' ? new AbortController() : null; settingsLoadController = controller;
@@ -71,7 +74,11 @@ async function loadSettings() {
         const res = await apiFetch(`${API_BASE}/settings`, controller ? { signal: controller.signal, timeoutMs: 30000 } : {});
         const data = await res.json().catch(() => ({}));
         if (!res.ok) throw new Error(data.error || `系统设置加载失败（HTTP ${res.status}）`);
-        if (requestId !== settingsLoadSequence) return false;
+        if (requestId !== settingsLoadSequence || accountId !== window.Pivot.legacy.currentUser?.id) return false;
+        const runtime = window.Pivot.moduleApi('settings.runtime');
+        if (runtime.isRefreshing?.() && !runtime.containsLoadedFields(data.runtimeConfig)) {
+            throw new Error('未取得全局参数，已保留输入，请重新刷新');
+        }
         const scoreInput = document.getElementById('setting-rag-score-threshold');
         const topKInput = document.getElementById('setting-rag-top-k');
         const candidateInput = document.getElementById('setting-rag-candidate-limit');
@@ -85,7 +92,7 @@ async function loadSettings() {
         updateRagChunkOverlapLimit();
         setSettingsInitialValues('#setting-rag-score-threshold, #setting-rag-top-k, #setting-rag-candidate-limit, #setting-rag-chunk-size, #setting-rag-chunk-overlap');
         window.Pivot.legacy.applyUploadRuntimeLimits?.(data.uploadLimits);
-        updateRuntimeSettingsForm(data.runtimeConfig);
+        updateRuntimeSettingsForm(data.runtimeConfig, runtime.isRefreshing?.());
         updateApiAccessState(data.apiAccessEnabled === true);
         updateEmbeddingSettingsForm(data.retrievalModelConfig || data.embeddingConfig, data.rerankConfig);
         (window.Pivot.getModule?.('models.retrieval')?.renderRetrievalModelServices || window.Pivot.legacy.renderRetrievalModelServices)?.(data);
@@ -152,17 +159,36 @@ function validateRagSettings() {
     if (!Number.isInteger(overlap) || overlap < 0 || overlap > Math.floor(chunkSize / 2)) throw new Error('重叠字符数不能超过分块长度的一半');
 }
 
-function runtimeItemsByKey(runtimeConfig = {}) {
-    const map = {};
-    (runtimeConfig.items || []).forEach(item => {
-        if (item?.key) map[item.key] = item;
-    });
-    return map;
-}
-
 function getRuntimeItemHint(item) {
     const hintMap = {
-        max_concurrent_ai_requests: '同时处理的聊天请求数，过大可能影响响应稳定性。', max_ai_queue_size: '请求排队上限，队列满后会拒绝新的请求。', ai_queue_timeout_ms: '请求在队列里等待多久后自动超时。', model_endpoint_default_concurrency: '单个模型端点默认并发量。', model_endpoint_queue_size: '单个模型端点的排队长度。', model_endpoint_queue_timeout_ms: '模型端点排队等待超时时间。', model_context_window_tokens: '没有单独配置上下文时使用的全局默认窗口。', context_reserved_output_tokens: '为输出预留的 token 数，避免把回答空间压得太小。', memory_threshold: '会话活跃 token 超过此值时触发自动压缩提炼。', sampling_temperature: '温度越高越发散，越低越稳定。', sampling_top_p: '采样概率上限，常和温度配合调节。', sampling_presence_penalty: '减少反复提同一内容的倾向。', sampling_frequency_penalty: '减少高频重复词的倾向。', upload_attachment_max_bytes: '聊天附件的总上传上限。', knowledge_upload_max_bytes: '知识库文件的总上传上限。', image_upload_max_bytes: '单张图片在上传阶段的大小上限。', image_context_max_bytes: '图片进入模型上下文前允许携带的大小上限。', max_attachments_per_message: '用户输入框中一条消息最多保留的待发送附件数量。', max_images_per_message: '一条消息允许注入的图片数量上限。', attachment_context_max_chars: '附件抽取文本写入上下文时的字符上限。', knowledge_extract_max_chars: '知识库文件抽取文本时的字符上限。', rag_top_k_max: '每次检索最多返回多少条结果。', rag_candidate_limit_max: '候选片段池的最大数量。', rag_chunk_size_max: '检索切片的最大字符数。', rag_context_budget_percent: 'RAG 在上下文中可占用的大致比例。', rag_index_max_concurrent: '同时执行多少个知识库索引任务。', agent_max_concurrent_runs: '同一时间允许多少个智能体任务运行。', agent_dag_node_concurrency: '工作流 DAG 节点的并发执行数。',
+        max_concurrent_ai_requests: '同时处理的聊天请求数，过大可能影响响应稳定性。',
+        max_ai_queue_size: '请求排队上限，队列满后会拒绝新的请求。',
+        ai_queue_timeout_ms: '请求在队列里等待多久后自动超时。',
+        model_endpoint_default_concurrency: '单个模型端点默认并发量。',
+        model_endpoint_queue_size: '单个模型端点的排队长度。',
+        model_endpoint_queue_timeout_ms: '模型端点排队等待超时时间。',
+        model_context_window_tokens: '模型未单独配置时使用，填 0 表示不设全局窗口。',
+        context_reserved_output_tokens: '为模型回答保留的 Token 数，预留越多，可用输入空间越少。',
+        memory_threshold: '会话活跃 Token 达到阈值时触发自动压缩。',
+        sampling_temperature: '温度越高越发散，越低越稳定。',
+        sampling_top_p: '采样概率上限，常和温度配合调节。',
+        sampling_presence_penalty: '减少反复提同一内容的倾向。',
+        sampling_frequency_penalty: '减少高频重复词的倾向。',
+        upload_attachment_max_bytes: '单个聊天附件允许上传的最大容量。',
+        knowledge_upload_max_bytes: '单个知识库文件允许上传的最大容量。',
+        image_upload_max_bytes: '单张图片在上传阶段的大小上限。',
+        image_context_max_bytes: '图片进入模型上下文前允许携带的大小上限。',
+        max_attachments_per_message: '用户输入框中一条消息最多保留的待发送附件数量。',
+        max_images_per_message: '一条消息允许注入的图片数量上限。',
+        attachment_context_max_chars: '附件抽取文本写入上下文时的字符上限。',
+        knowledge_extract_max_chars: '知识库文件抽取文本时的字符上限。',
+        rag_top_k_max: '每次检索最多返回多少条结果。',
+        rag_candidate_limit_max: '候选片段池的最大数量。',
+        rag_chunk_size_max: '检索切片的最大字符数。',
+        rag_context_budget_percent: 'RAG 在上下文中可占用的大致比例。',
+        rag_index_max_concurrent: '同时执行多少个知识库索引任务。',
+        agent_max_concurrent_runs: '同一时间允许多少个智能体任务运行。',
+        agent_dag_node_concurrency: '工作流 DAG 节点的并发执行数。',
         chat_auto_agent_enabled: '控制聊天内专用应用（PPT、思维导图、公文、OCR/PDF）的任务执行权限；关闭后仅保留普通回答与独立自动化工作台。',
         chat_auto_execution_enabled: '默认关闭。关闭后普通发送始终直接回答并跳过前置任务意图模型，同时收起聊天内通用任务入口；不影响专用应用、资料检索与工具权限。',
         memory_compression_max_concurrent: '后台同时压缩多少个记忆任务。'
@@ -170,112 +196,47 @@ function getRuntimeItemHint(item) {
     return hintMap[item?.key] || '';
 }
 
-const RUNTIME_HUMAN_INT_KEYS = new Set(['model_context_window_tokens', 'context_reserved_output_tokens', 'memory_threshold', 'upload_attachment_max_bytes', 'knowledge_upload_max_bytes', 'image_upload_max_bytes', 'image_context_max_bytes', 'attachment_context_max_chars', 'knowledge_extract_max_chars', 'rag_candidate_limit_max', 'rag_chunk_size_max']);
-function isRuntimeHumanIntKey(key) { return RUNTIME_HUMAN_INT_KEYS.has(key); }
-
-function updateRuntimeStatusMirrors(text = '') {
-    document.querySelectorAll('[data-runtime-status]').forEach(el => {
-        el.innerText = text;
-    });
-}
-
-function updateRuntimeEditState() {
-    const canEdit = isSuperAdminUser();
-    document.querySelectorAll('[data-runtime-key]').forEach(input => {
-        input.disabled = !canEdit;
-    });
-    [
-        document.getElementById('runtime-settings-page-save')
-    ].filter(Boolean).forEach(btn => {
-        btn.classList.toggle('hidden', !canEdit);
-        btn.disabled = !canEdit;
-        btn.title = canEdit ? '' : '只有 admin 权限层级可以修改全局参数';
-    });
-}
-
-function getRuntimeSettingsFormRoot(source = null) {
-    const sourceEl = source?.currentTarget || source?.target || source || document.activeElement;
-    return sourceEl?.closest?.('#tab-content-global-params')
-        || document.getElementById('tab-content-global-params')
-        || document;
-}
-
 function collectRuntimeSettingsPayload(source = null) {
-    const root = getRuntimeSettingsFormRoot(source);
-    const payload = {};
-    Array.from(root.querySelectorAll('[data-runtime-key]')).forEach(input => {
-        const key = input.dataset.runtimeKey;
-        if (!key || Object.prototype.hasOwnProperty.call(payload, key)) return;
-        if (input.type === 'checkbox') {
-            payload[key] = input.checked === true ? 1 : 0;
-            return;
-        }
-        const rawValue = String(input.value || '').trim();
-        payload[key] = isRuntimeHumanIntKey(key) ? parseTokenAmount(rawValue) : Number(rawValue);
-    });
-    return payload;
+    const sourceEl = source?.currentTarget || source?.target || source || document.activeElement;
+    const panel = sourceEl?.closest?.('#tab-content-global-params') || document.getElementById('tab-content-global-params');
+    return window.Pivot.moduleApi('settings.runtime').collect(panel);
 }
 
-function updateRuntimeSettingsForm(runtimeConfig = {}) {
-    window.Pivot.legacy.currentRuntimeConfig = runtimeConfig || {};
-    if (runtimeConfig?.values) {
+function updateRuntimeSettingsForm(runtimeConfig = {}, force = false) {
+    window.Pivot.legacy.currentRuntimeConfig = runtimeConfig;
+    if (runtimeConfig.values) {
         window.Pivot.legacy.applyUploadRuntimeLimits?.({
             maxAttachmentsPerMessage: runtimeConfig.values.maxAttachmentsPerMessage,
             maxImagesPerMessage: runtimeConfig.values.maxImagesPerMessage
         });
     }
-    const byKey = runtimeItemsByKey(runtimeConfig);
-    document.querySelectorAll('[data-runtime-key]').forEach(input => {
-        const key = input.dataset.runtimeKey;
-        if (!input.id && key) input.id = `runtime-setting-${key}`;
-        const formItem = input.closest('.form-item');
-        const label = formItem?.querySelector('label');
-        const hintEl = formItem?.querySelector('.runtime-key-note');
-        if (label && input.id) label.htmlFor = input.id;
-        if (hintEl && input.id) {
-            if (!hintEl.id) hintEl.id = `${input.id}-hint`;
-            input.setAttribute('aria-describedby', hintEl.id);
-        }
-        const item = byKey[key];
-        if (!item) return;
-        input.min = item.min ?? input.min;
-        input.max = item.max ?? input.max;
-        if (input.type === 'checkbox') {
-            input.checked = Number(item.value) === 1;
-            input.dataset.settingsInitial = String(input.checked === true);
-        } else {
-            input.value = isRuntimeHumanIntKey(key) ? formatTokenInputValue(item.value) : String(item.value ?? '');
-            input.dataset.settingsInitial = String(input.value ?? '');
-        }
-        const hint = getRuntimeItemHint(item);
-        const sourceHint = item.source === 'settings' ? `当前值已由系统设置保存，环境变量 ${Array.isArray(item.env) ? item.env.join(' / ') : item.env} 仅用于首次初始化` : `当前值来自环境变量 ${Array.isArray(item.env) ? item.env.join(' / ') : item.env} 或默认值`;
-        if (hintEl) hintEl.textContent = [hint, sourceHint].filter(Boolean).join('；');
-        input.title = hint ? `${item.label}。${hint} 范围 ${item.min} - ${item.max}` : `${item.label}，范围 ${item.min} - ${item.max}`;
-    }); const updated = (runtimeConfig.items || []).map(item => item.updatedAt).filter(Boolean).sort().pop();
-    updateRuntimeEditState();
-    const readOnlyHint = !isSuperAdminUser() && runtimeConfig?.items?.length ? '仅 admin 权限层级可修改' : '';
-    const updatedText = updated ? `最近保存：${updated}` : '';
-    updateRuntimeStatusMirrors([updatedText, readOnlyHint].filter(Boolean).join(' · '));
+    window.Pivot.moduleApi('settings.runtime').render?.(runtimeConfig, getRuntimeItemHint, force);
 }
 
+async function refreshRuntimeSettings() {
+    const runtime = window.Pivot.moduleApi('settings.runtime');
+    if (runtime.isBusy()) return;
+    if (runtime.isDirty() && !await window.Pivot.legacy.showConfirm('刷新全局参数？', '刷新成功后将放弃所有分类中未保存的更改。')) return;
+    runtime.setBusy('refresh');
+    try {
+        await Promise.all([
+            window.Pivot.legacy.loadSettings(),
+            window.Pivot.moduleApi('settings.skillSigning').load?.(),
+            window.Pivot.moduleApi('settings.stealth').loadStealthSettings?.()
+        ]);
+    } finally {
+        runtime.setBusy('');
+    }
+}
 
 window.Pivot.legacy.saveRuntimeSettings = async function (source = null) {
-    if (!isSuperAdminUser()) {
-        const message = '只有 admin 权限层级可以修改全局参数';
-        updateRuntimeStatusMirrors(message);
-        showToast(message, 'error');
-        return;
-    }
-    const saveButtons = [
-        document.getElementById('runtime-settings-page-save')
-    ].filter(Boolean);
-    const oldTexts = new Map(saveButtons.map(btn => [btn, btn.innerText]));
+    if (!isSuperAdminUser()) return showToast('仅系统最高管理员可修改全局参数', 'error');
+    const runtime = window.Pivot.moduleApi('settings.runtime');
     const payload = collectRuntimeSettingsPayload(source);
-    saveButtons.forEach(btn => {
-        btn.disabled = true;
-        btn.innerText = '正在保存...';
-    });
-    updateRuntimeStatusMirrors('');
+    const keys = Object.keys(payload);
+    if (!keys.length) return;
+    const accountId = window.Pivot.legacy.currentUser?.id;
+    runtime.setBusy('save');
     try {
         const res = await apiFetch(`${API_BASE}/admin/settings/runtime`, {
             method: 'PUT',
@@ -283,20 +244,20 @@ window.Pivot.legacy.saveRuntimeSettings = async function (source = null) {
             body: JSON.stringify(payload)
         });
         const data = await res.json().catch(() => ({}));
-        if (!res.ok) throw new Error(data.error || '运行时配置保存失败');
-        updateRuntimeSettingsForm(data.runtimeConfig);
-        showToast('并发与上下文配置已保存');
+        if (accountId !== window.Pivot.legacy.currentUser?.id || !isSuperAdminUser()) return;
+        if (!res.ok) throw new Error(data.error || '全局参数保存失败，请重试');
+        if (!runtime.containsLoadedFields(data.runtimeConfig) ||
+            !keys.every(key => data.runtimeConfig.items.some(item => item.key === key && item.value === payload[key]))) {
+            throw new Error('未能确认保存结果，请刷新核对');
+        }
+        updateRuntimeSettingsForm(data.runtimeConfig, true);
+        showToast(`已保存 ${keys.length} 项全局参数`);
         if (window.Pivot.legacy.refreshMonitorSummary) window.Pivot.legacy.refreshMonitorSummary({ force: true });
         else window.Pivot.legacy.loadMonitorSummary?.({ force: true });
     } catch (e) {
-        const message = e.message || '运行时配置保存失败';
-        updateRuntimeStatusMirrors(message);
-        showToast(message, 'error');
+        if (accountId === window.Pivot.legacy.currentUser?.id) showToast(e.message || '全局参数保存失败，请重试', 'error');
     } finally {
-        saveButtons.forEach(btn => {
-            btn.innerText = oldTexts.get(btn) || '保存配置';
-            btn.disabled = false;
-        });
+        runtime.setBusy('');
     }
 };
 
@@ -373,7 +334,8 @@ async function reloadSettingsMemories(page = 1) {
 
 window.Pivot.moduleApi('settings.events').registerAdminSettingsEvents(() => {
     document.getElementById('runtime-settings-page-save')?.addEventListener('click', event => window.Pivot.legacy.saveRuntimeSettings?.(event));
-    document.getElementById('runtime-settings-page-refresh')?.addEventListener('click', () => window.Pivot.legacy.loadSettings?.());
+    document.getElementById('runtime-settings-page-refresh')?.addEventListener('click', refreshRuntimeSettings);
+    document.getElementById('runtime-history')?.addEventListener('click', () => window.Pivot.legacy.switchTab('logs', { runtimeHistory: true }));
     document.getElementById('memory-merge-suggestions-btn')?.addEventListener('click', async () => {
         try { await callSettingsMemoryAction('openMemoryMergeSuggestionsModal'); } catch (error) { showToast(error.message || '合并建议加载失败', 'error'); }
     });

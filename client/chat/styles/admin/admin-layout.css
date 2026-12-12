@@ -1710,11 +1710,6 @@ body.dark-mode #memory-evaluations-modal .highlight-icon,
         min-height: 0;
         padding: 14px;
     }
-    .global-params-tab .global-params-list,
-    .global-params-tab .global-params-row,
-    .global-params-tab .global-params-context-row {
-        grid-template-columns: 1fr;
-    }
     .settings-workspace-view .memory-metrics-strip {
         overflow-x: auto;
         -webkit-overflow-scrolling: touch;
@@ -1791,17 +1786,6 @@ body.dark-mode .settings-workspace-view .admin-tab.active,
     background: color-mix(in srgb, var(--primary) 18%, var(--surface));
     border-color: color-mix(in srgb, var(--primary) 30%, transparent);
     color: var(--primary);
-}
-body.dark-mode .global-params-tab .global-params-section,
-.dark-mode .global-params-tab .global-params-section {
-    background: #172033;
-    border-color: rgba(148, 163, 184, 0.2);
-}
-body.dark-mode .global-params-tab .global-params-section-desc,
-.dark-mode .global-params-tab .global-params-section-desc,
-body.dark-mode .global-params-tab .form-item label,
-.dark-mode .global-params-tab .form-item label {
-    color: #cbd5e1;
 }
 body.dark-mode .settings-state,
 .dark-mode .settings-state {

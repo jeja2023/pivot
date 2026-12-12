@@ -50,17 +50,20 @@
                 el.history.appendChild(chip);
             });
         }
-        const locked = Boolean(status.environmentManaged || !status.encryptionReady);
-        [el.generate, el.disable, el.importButton].filter(Boolean).forEach(button => { button.disabled = locked; });
+        const locked = Boolean(status.environmentManaged || !status.encryptionReady || !isSuperAdminUser());
+        [el.generate, el.disable, el.importButton, el.importKeyId, el.importPrivateKey].filter(Boolean).forEach(button => { button.disabled = locked; });
     }
 
     async function load() {
         const el = elements();
         if (!el.status) return null;
+        const owner = window.Pivot.legacy.currentUser?.id;
+        [el.generate, el.disable, el.importButton, el.importKeyId, el.importPrivateKey].filter(Boolean).forEach(button => { button.disabled = true; });
         const isAdmin = typeof isAdminUser === 'function' ? isAdminUser() : Boolean(window.Pivot?.permissions?.isAdminUser?.());
         if (!isAdmin) return null;
         try {
             const data = await request('/settings/skill-signing');
+            if (owner !== window.Pivot.legacy.currentUser?.id) return null;
             render(data);
             return data;
         } catch (error) {
@@ -92,6 +95,7 @@
         const el = elements();
         const privateKey = String(el.importPrivateKey?.value || '').trim();
         if (!privateKey) return toast('请粘贴要导入的 RSA 私钥 PEM。', 'warning');
+        if (!await window.Pivot.legacy.showConfirm('导入并启用组织签名？', '新发布的共享 Skill 将使用导入的密钥签名。')) return;
         try {
             const data = await request('/settings/skill-signing/import', {
                 method: 'POST',
