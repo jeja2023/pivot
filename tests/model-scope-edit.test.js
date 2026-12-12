@@ -4,6 +4,7 @@ const { queryOne, execute } = require('../server/db/client');
 const { createModelsRouter } = require('../server/routes/models');
 const { getUserRunnableModelsAsync } = require('../server/services/models');
 const { encryptSecret, decryptSecret } = require('../server/security');
+const { getModelVideoEndpoint, updateModelVideoInput } = require('../server/repositories/model-video-input');
 
 async function updateModel(user, id, body) {
     const router = createModelsRouter({ authMiddleware: (req, _res, next) => { req.user = user; next(); }, logAction: () => {}, normalizePage: value => Number(value) || 1, normalizeLimit: value => Number(value) || 20 });
@@ -60,9 +61,22 @@ test('最高管理员可以切换模型可用范围，并清除无权使用者�
             assert.equal(unauthorized.statusCode, 403);
             const invalid = await updateModel(reader, own.id, { ...body, scope: 'unexpected' });
             assert.equal(invalid.statusCode, 400);
+            assert.equal((await updateModel(reader, own.id, { ...body, user_agent: 'A\rB' })).statusCode, 400);
+            assert.equal((await updateModel(reader, own.id, { ...body, user_agent: ' Client/1.0 ' })).statusCode, 200);
+            const endpoint = await getModelVideoEndpoint(own.id);
+            assert.equal(endpoint.user_agent, 'Client/1.0');
+            assert.equal(await updateModelVideoInput(endpoint, true), 1);
             const legacy = await updateModel(reader, own.id, body);
             assert.equal(legacy.statusCode, 200);
-            assert.equal(Number((await queryOne('SELECT user_id FROM models WHERE id = ?', [own.id])).user_id), Number(reader.id));
+            const saved = await getModelVideoEndpoint(own.id);
+            assert.equal(Number(saved.user_id), Number(reader.id));
+            assert.equal(saved.user_agent, 'Client/1.0');
+            assert.equal(Number(saved.supports_video), 1);
+            assert.equal((await updateModel(reader, own.id, { ...body, user_agent: '' })).statusCode, 200);
+            const cleared = await getModelVideoEndpoint(own.id);
+            assert.equal(cleared.user_agent, '');
+            assert.equal(Number(cleared.supports_video), 0);
+            assert.equal(await updateModelVideoInput(endpoint, true), 0);
         } finally { await execute('DELETE FROM models WHERE id = ?', [own.id]); }
     } finally {
         await execute('UPDATE users SET default_model_id = NULL WHERE default_model_id = ?', [model.id]);

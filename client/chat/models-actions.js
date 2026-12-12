@@ -59,6 +59,7 @@ window.Pivot.legacy.addModel = async () => {
         url: document.getElementById('m-url').value,
         model_name: document.getElementById('m-model').value,
         api_key: document.getElementById('m-key').value,
+        user_agent: document.getElementById('m-user-agent').value,
         daily_token_limit: parseTokenAmount(document.getElementById('m-daily-limit').value),
         allowed_units: document.getElementById('m-units').value,
         temperature: document.getElementById('m-temp') ? document.getElementById('m-temp').value : undefined,

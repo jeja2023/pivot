@@ -3,7 +3,8 @@
 const { encodeAttachmentUrl } = require('../security');
 const { attachmentAccessPath } = require('../repositories/attachments');
 
-const uploadLink = /\/uploads\/[^\s)<>"'\]]+/g;
+// Markdown 目标允许文件名含空格和成对括号，裸链接仍以空白为界。
+const uploadLink = /(?<=\]\()\/uploads\/(?:[^\r\n()<>"'\]]|\([^()\r\n]*\))+(?=\))|\/uploads\/[^\s)<>"'\]]+/g;
 
 function attachmentLinkPath(value) {
     try { return decodeURIComponent(value.split(/[?#]/)[0]).slice(1); }

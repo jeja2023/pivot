@@ -251,20 +251,29 @@
     </div>
 
     <div id="model-modal-container" class="modal-overlay hidden" style="z-index: 200;">
-        <div class="modal model-modal model-config-modal">
+        <div class="modal model-modal model-config-modal" role="dialog" aria-modal="true" aria-labelledby="model-modal-title">
             <div class="model-modal-header">
-                <h3 id="model-modal-title">添加新模型</h3>
-                <p class="model-modal-desc">配置 OpenAI 兼容格式的大模型接口</p>
+                <div>
+                    <h3 id="model-modal-title">添加新模型</h3>
+                    <p class="model-modal-desc">OpenAI 兼容接口</p>
+                </div>
+                <div class="model-enabled-control">
+                    <label for="m-status-enabled">启用模型</label>
+                    <label class="switch" title="停用后保留配置，对话与应用将无法调用该模型">
+                        <input type="checkbox" id="m-status-enabled" checked>
+                        <span class="switch-slider"></span>
+                    </label>
+                </div>
             </div>
             <form class="model-form" onsubmit="return false;" autocomplete="off">
                 <div class="model-form-scroll">
                     <input type="hidden" id="m-id">
                     <div class="form-item">
-                        <label>接口地址（Endpoint，服务入口）</label>
+                        <label for="m-url">接口地址（Endpoint）</label>
                         <input type="text" id="m-url" class="form-input" placeholder="例如: https://api.deepseek.com/v1">
                     </div>
                     <div class="form-item">
-                        <label>接口密钥（API Key，可选）</label>
+                        <label for="m-key">接口密钥（API Key，可选）</label>
                         <div style="position: relative;">
                             <input type="password" id="m-key" name="model_key" autocomplete="off" class="form-input" placeholder="若无需则留空"
                                 style="padding-right: 45px;">
@@ -278,15 +287,20 @@
                         </div>
                     </div>
                     <div class="form-item">
-                        <label>模型展示名称</label>
+                        <label for="m-user-agent">客户端标识（User-Agent，可选）</label>
+                        <input type="text" id="m-user-agent" class="form-input" maxlength="512" spellcheck="false"
+                            placeholder="留空使用 Pivot-AI-Client/1.0">
+                    </div>
+                    <div class="form-item">
+                        <label for="m-name">模型展示名称</label>
                         <input type="text" id="m-name" class="form-input" placeholder="例如: DeepSeek-V3">
                     </div>
                     <div class="form-item">
-                        <label>模型标识（Model ID）</label>
+                        <label for="m-model">模型标识（Model ID）</label>
                         <div style="display: flex; gap: 8px;">
                             <input type="text" id="m-model" class="form-input" placeholder="例如: deepseek-chat"
                                 style="flex: 1;">
-                            <button type="button" data-static-action="fetch-remote-models" class="btn-secondary" title="从接口获取模型列表">
+                            <button type="button" data-static-action="fetch-remote-models" class="btn-secondary" title="从接口获取模型列表" aria-label="获取模型列表" aria-controls="m-model-select">
                                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor"
                                     stroke-width="2">
                                     <path
@@ -295,10 +309,14 @@
                                 </svg>
                             </button>
                         </div>
-                        <div id="m-model-select-container" class="hidden" style="margin-top: 8px;">
-                            <select id="m-model-select" class="form-input"
-                                style="font-size: 0.85rem; height: 32px; padding: 4px 10px;"></select>
+                        <div id="m-model-select-container" class="hidden">
+                            <select id="m-model-select" class="form-input" aria-label="选择获取到的模型"></select>
                         </div>
+                    </div>
+                    <div class="form-item">
+                        <label for="m-monitor-url">远端健康检查地址（URL）</label>
+                        <input type="text" id="m-monitor-url" class="form-input"
+                            placeholder="例如: http://10.0.0.8:8000/health">
                     </div>
                     <div class="model-scope-units-row model-full-row">
                         <div class="form-item super-admin-only hidden" id="m-scope-wrap">
@@ -309,40 +327,40 @@
                             </select>
                         </div>
                         <div class="form-item" id="m-units-wrap">
-                            <label>可见部门</label>
+                            <label for="m-units">可见部门</label>
                             <input type="text" id="m-units" class="form-input" placeholder="多个部门用逗号分隔">
                         </div>
                     </div>
                     <div class="model-form-row model-limits-row">
                         <div class="form-item">
-                            <label>每日额度（Token，用量单位）</label>
+                            <label for="m-daily-limit">每日额度（Token）</label>
                             <input type="text" id="m-daily-limit" class="form-input"
                                 placeholder="0 表示不限，可填 8K / 1M">
                         </div>
                         <div class="form-item">
-                            <label>温度（Temperature）</label>
+                            <label for="m-temp">温度</label>
                             <input type="number" id="m-temp" class="form-input" min="0" max="2" step="0.1"
                                 placeholder="留空使用默认">
                         </div>
                         <div class="form-item">
-                            <label>端点并发上限</label>
+                            <label for="m-max-concurrent">端点并发上限</label>
                             <input type="number" id="m-max-concurrent" class="form-input" min="0" step="1"
                                 placeholder="0 使用系统默认">
                         </div>
                     </div>
                     <div class="model-form-row model-cost-row">
                         <div class="form-item">
-                            <label>输入单价（每百万 Token）</label>
+                            <label for="m-input-price">输入单价（每百万 Token）</label>
                             <input type="number" id="m-input-price" class="form-input" min="0" step="0.000001"
                                 placeholder="0 表示不统计成本">
                         </div>
                         <div class="form-item">
-                            <label>输出单价（每百万 Token）</label>
+                            <label for="m-output-price">输出单价（每百万 Token）</label>
                             <input type="number" id="m-output-price" class="form-input" min="0" step="0.000001"
                                 placeholder="0 表示不统计成本">
                         </div>
                         <div class="form-item">
-                            <label>计价币种</label>
+                            <label for="m-price-currency">计价币种</label>
                             <select id="m-price-currency" class="form-input">
                                 <option value="人民币">人民币</option>
                                 <option value="美元">美元</option>
@@ -355,43 +373,27 @@
                     </div>
                     <div class="model-form-row model-context-row">
                         <div class="form-item">
-                            <label>输入上限（Token）</label>
+                            <label for="m-max-input-tokens">输入上限（Token）</label>
                             <input type="text" id="m-max-input-tokens" class="form-input"
                                 placeholder="留空使用默认，可填 128K">
                         </div>
                         <div class="form-item">
-                            <label>输出上限（Token）</label>
+                            <label for="m-max-tokens">输出上限（Token）</label>
                             <input type="text" id="m-max-tokens" class="form-input"
                                 placeholder="留空使用默认，可填 8K">
                         </div>
                         <div class="form-item">
-                            <label>上下文窗口（Token，总窗口）</label>
+                            <label for="m-context-window-tokens">上下文窗口（Token）</label>
                             <input type="text" id="m-context-window-tokens" class="form-input"
                                 placeholder="如 32K；留空使用全局默认"
                                 title="模型实际总上下文窗口，例如 32K；留空时使用并发治理中的全局上下文设置">
                         </div>
                     </div>
                     <div class="model-form-row">
-                        <div class="form-item">
-                            <label>远端健康检查地址（URL）</label>
-                            <input type="text" id="m-monitor-url" class="form-input"
-                                placeholder="例如: http://10.0.0.8:8000/health">
-                        </div>
-                        <div class="form-item">
-                            <label>Agent 原生工具调用</label>
-                            <select id="m-tool-call-mode" class="form-input">
-                                <option value="auto">自动探测（推荐）</option>
-                                <option value="enabled">强制启用</option>
-                                <option value="disabled">禁用，使用 JSON 规划</option>
-                            </select>
-                            <small id="m-tool-call-probe-status">自动模式会在首次 Agent 调用中探测端点能力；不支持时自动回退。</small>
-                        </div>
-                    </div>
-                    <div class="model-form-row">
                         <div class="form-item model-capability-row">
                             <div>
-                                <label>思考模型</label>
-                                <small>开启后，该模型会在列表与选择器中标记为支持推理/思考输出。</small>
+                                <label for="m-supports-reasoning">思考模型</label>
+                                <small>在模型列表中标记为支持推理。</small>
                             </div>
                             <label class="switch" title="思考模型">
                                 <input type="checkbox" id="m-supports-reasoning">
@@ -400,8 +402,8 @@
                         </div>
                         <div class="form-item model-capability-row">
                             <div>
-                                <label>聊天中开启思考</label>
-                                <small>仅对思考模型生效；关闭时按下方「关闭思考控制方式」抑制并隐藏思考过程。</small>
+                                <label for="m-chat-thinking-enabled">聊天中开启思考</label>
+                                <small>仅对思考模型生效，关闭时按所选方式控制并隐藏思考过程。</small>
                             </div>
                             <label class="switch" title="聊天中开启思考">
                                 <input type="checkbox" id="m-chat-thinking-enabled">
@@ -418,7 +420,7 @@
                                 <option value="high">高（high · 深度思考）</option>
                                 <option value="xhigh">超高（xhigh · 极致推理）</option>
                             </select>
-                            <small>开启思考时按此档位下发推理强度（适用于 Qwen4-35B 等支持 low / high / xhigh 的模型）；对话输入框可随时临时切换。</small>
+                            <small>支持分档的模型可在对话中临时切换。</small>
                         </div>
                         <div class="form-item">
                             <label for="m-thinking-control-mode">思考参数控制方式</label>
@@ -430,14 +432,23 @@
                                 <option value="soft_switch">仅软开关（/no_think + 隐藏思考输出）</option>
                                 <option value="none">不发送控制参数（仅隐藏思考输出）</option>
                             </select>
-                            <small>控制关闭思考及下发思考档位的上游协议；更换新模型或自定义别名可直接选择，无需改代码。</small>
+                            <small>指定关闭思考和设置档位时使用的接口参数。</small>
+                        </div>
+                        <div class="form-item">
+                            <label for="m-tool-call-mode">Agent 原生工具调用</label>
+                            <select id="m-tool-call-mode" class="form-input" aria-describedby="m-tool-call-probe-status">
+                                <option value="auto">自动探测（推荐）</option>
+                                <option value="enabled">强制启用</option>
+                                <option value="disabled">禁用，使用 JSON 规划</option>
+                            </select>
+                            <small id="m-tool-call-probe-status">首次调用时自动探测，不支持时回退到 JSON 规划。</small>
                         </div>
                     </div>
                     <div class="model-form-row">
                         <div class="form-item model-capability-row">
                             <div>
-                                <label>视觉输入（图片/扫描件）</label>
-                                <small>开启后，图片附件和扫描件兜底图片会发送给视觉模型；普通文档会先抽取文本。</small>
+                                <label for="m-supports-vision">视觉输入（图片/扫描件）</label>
+                                <small>将图片和扫描件画面发送给模型，普通文档优先提取文本。</small>
                             </div>
                             <label class="switch" title="视觉输入（图片/扫描件）">
                                 <input type="checkbox" id="m-supports-vision">
@@ -449,24 +460,13 @@
                                 <label>视频输入</label>
                                 <small id="modal-model-video-status" role="status">保存模型后可用测试视频验证。</small>
                             </div>
-                            <button id="modal-model-video" type="button" class="btn-secondary" aria-describedby="modal-model-video-status" disabled>验证并启用</button>
-                        </div>
-                        <div class="form-item model-capability-row">
-                            <div>
-                                <label>启用该模型</label>
-                                <small>关闭后模型将停用，保留所有配置但不在对话与应用中提供调用。</small>
-                            </div>
-                            <label class="switch" title="启用状态">
-                                <input type="checkbox" id="m-status-enabled" checked>
-                                <span class="switch-slider"></span>
-                            </label>
+                            <button id="modal-model-video" type="button" class="btn-secondary btn-sm" aria-describedby="modal-model-video-status" disabled>验证并启用</button>
                         </div>
                     </div>
                 </div>
                 <div class="model-modal-actions">
                     <button id="modal-model-cancel" type="button" class="btn-secondary">取消</button>
-                    <button id="modal-model-test" type="button" class="btn-secondary"
-                        style="border-color: var(--primary); color: var(--primary); width: auto; padding: 0 15px;">测试连接</button>
+                    <button id="modal-model-test" type="button" class="btn-secondary">测试连接</button>
                     <button id="m-submit-btn" type="button" class="btn-primary">保存配置</button>
                 </div>
             </form>

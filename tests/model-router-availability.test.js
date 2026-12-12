@@ -73,7 +73,8 @@ test('自动初选和降级均能把存储凭据解析为可用模型，损坏�
     const accepted = [];
     const server = http.createServer((request, response) => {
         request.resume();
-        const valid = request.headers.authorization === 'Bearer ' + auth && request.headers['x-api-key'] === auth;
+        const valid = request.headers.authorization === 'Bearer ' + auth && request.headers['x-api-key'] === auth
+            && request.headers['user-agent'] === 'Pivot-Test/2.0';
         accepted.push(valid);
         response.writeHead(valid ? 200 : 401, { 'Content-Type': 'application/json' });
         response.end(JSON.stringify({ choices: [{ message: { content: '合成请求已认证' } }] }));
@@ -81,7 +82,7 @@ test('自动初选和降级均能把存储凭据解析为可用模型，损坏�
     await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
     const endpoint = 'http://127.0.0.1:' + server.address().port + '/v1';
     const fixture = createChatFixture({ prefix: 'route_credential', upstreamUrl: endpoint,
-        modelColumns: { api_key: encryptSecret(auth, 'models.api_key'), max_input_tokens: 12000 } });
+        modelColumns: { api_key: encryptSecret(auth, 'models.api_key'), user_agent: 'Pivot-Test/2.0', max_input_tokens: 12000 } });
     try {
         await execute(`INSERT INTO models (user_id, name, url, model_name, status, api_key) VALUES (?,?,?,?,?,?)`,
             [fixture.userId, '模拟损坏凭据', endpoint, 'broken-fixture', 'active', encryptSecret(auth, 'fixture.invalid_context')]);

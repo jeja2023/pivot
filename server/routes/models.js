@@ -30,6 +30,7 @@ const { getEmbeddingConfigAsync } = require('../services/rag-config');
 const { getBeijingTimestamp } = require('../time');
 const { isAdmin, isSuperAdmin } = require('../permissions');
 const { safeJsonGet } = require('../services/safe-http-client');
+const { buildModelAuthHeaders, normalizeModelUserAgent } = require('../services/model-adapter');
 const { exactCsvTokenSql } = require('../services/unit-visibility');
 
 function normalizeModelTemperature(raw) {
@@ -175,6 +176,9 @@ function createModelsRouter({ authMiddleware, logAction, normalizePage, normaliz
     router.post('/models/fetch-remote', authMiddleware, probeLimiter, asyncHandler(async (req, res) => {
         let { url, api_key, id } = req.body;
         if (!url) return res.status(400).json({ error: '请填写接口地址' });
+        const agent = normalizeModelUserAgent(req.body.user_agent);
+        if (agent.error) return res.status(400).json({ success: false, error: agent.error });
+        let userAgent = agent.value;
 
         url = String(url || '').trim();
         if (api_key) api_key = String(api_key).trim();
@@ -215,6 +219,12 @@ function createModelsRouter({ authMiddleware, logAction, normalizePage, normaliz
                 return res.status(400).json({ success: false, error: '接口地址已变更，请重新输入 API Key 后再获取模型列表' });
             }
             api_key = storedModel.api_key;
+            userAgent ??= storedModel.user_agent;
+        } else if (id && userAgent === undefined) {
+            const storedModel = await getModelForStatusManagement(id);
+            if (canManageModel(storedModel, req.user) && buildModelsListUrl(url) === buildModelsListUrl(storedModel.url)) {
+                userAgent = storedModel.user_agent;
+            }
         }
 
         // 尝试自动补全 /v1
@@ -223,11 +233,7 @@ function createModelsRouter({ authMiddleware, logAction, normalizePage, normaliz
         try {
             const response = await safeJsonGet(modelsUrl, {
                 user: req.user,
-                headers: {
-                    'Authorization': api_key ? `Bearer ${api_key}` : undefined,
-                    'x-api-key': api_key || undefined,
-                    'User-Agent': 'Pivot-AI-Client/1.0'
-                },
+                headers: buildModelAuthHeaders({ api_key, user_agent: userAgent }),
                 timeout: 10000
             });
             const rawModels = response.data.data || [];
@@ -241,6 +247,9 @@ function createModelsRouter({ authMiddleware, logAction, normalizePage, normaliz
 
     router.post('/models/test', authMiddleware, probeLimiter, asyncHandler(async (req, res) => {
         let { id, url, api_key, model_name, source } = req.body;
+        const agent = normalizeModelUserAgent(req.body.user_agent);
+        if (agent.error) return res.status(400).json({ success: false, error: agent.error });
+        let userAgent = agent.value;
         if ([url, api_key, model_name, source].some(value => value != null && typeof value !== 'string')) {
             return res.status(400).json({ error: '模型地址、密钥、名称和来源必须是文本。' });
         }
@@ -262,7 +271,12 @@ function createModelsRouter({ authMiddleware, logAction, normalizePage, normaliz
                 return res.json({ success: false, requestId: testId, error: `${storedModel.secret_error}，请重新保存该模型的 API Key` });
             }
             // 允许请求中的新值覆盖数据库值，除非请求值为掩码或空
-            if (!url || url === '********' || (!isAdmin(req.user) && !storedModel.user_id)) url = storedModel.url;
+            if (!canManageModel(storedModel, req.user)) {
+                url = storedModel.url;
+                userAgent = storedModel.user_agent;
+            }
+            if (!url || url === '********') url = storedModel.url;
+            if (url === storedModel.url) userAgent ??= storedModel.user_agent;
             if (!api_key || api_key === '********') api_key = storedModel.api_key;
             if (!model_name) model_name = storedModel.model_name;
         }
@@ -300,11 +314,7 @@ function createModelsRouter({ authMiddleware, logAction, normalizePage, normaliz
             await assertSafeOutboundUrl(testUrl, req.user);
             await safeJsonGet(testUrl, {
                 user: req.user,
-                headers: {
-                    'Authorization': api_key ? `Bearer ${api_key}` : undefined,
-                    'x-api-key': api_key || undefined,
-                    'User-Agent': 'Pivot-AI-Client/1.0'
-                },
+                headers: buildModelAuthHeaders({ api_key, user_agent: userAgent }),
                 timeout: 10000
             });
             req.log.info(`模型测试成功: ${testLabel} (ID: ${testId})`);
@@ -366,7 +376,7 @@ function createModelsRouter({ authMiddleware, logAction, normalizePage, normaliz
                     WHEN m.user_id = ? THEN m.url
                     ELSE '********'
                 END) as url,
-                m.model_name, m.is_default, COALESCE(m.status, 'active') as status, 
+                m.user_agent, m.model_name, m.is_default, COALESCE(m.status, 'active') as status,
                 m.daily_token_limit, m.allowed_units, m.created_at,
                 m.temperature, m.max_input_tokens, m.max_tokens, m.context_window_tokens, m.monitor_url, m.max_concurrent, m.supports_vision, m.supports_video, m.supports_reasoning, m.chat_thinking_enabled, m.thinking_control_mode, m.thinking_effort, m.supports_tool_calls, m.tool_call_mode, m.tool_call_probe_status, m.tool_call_probe_protocol, m.tool_call_probe_error, m.tool_call_probed_at,
                 m.input_price_per_million, m.output_price_per_million, m.price_currency,
@@ -381,6 +391,7 @@ function createModelsRouter({ authMiddleware, logAction, normalizePage, normaliz
         const models = (await query(sql, [isSA, req.user.id, ...filterParams, limit, offset]))
             .map(model => ({
                 ...model,
+                user_agent: canManageModel(model, req.user) ? model.user_agent : undefined,
                 thinking_control_mode: normalizeThinkingControlMode(model.thinking_control_mode),
                 thinking_effort: normalizeThinkingEffort(model.thinking_effort),
                 price_currency: normalizePriceCurrency(model.price_currency)
@@ -397,6 +408,8 @@ function createModelsRouter({ authMiddleware, logAction, normalizePage, normaliz
     }));
 
     router.post('/models', authMiddleware, asyncHandler(async (req, res) => {
+        const agent = normalizeModelUserAgent(req.body.user_agent);
+        if (agent.error) return res.status(400).json({ error: agent.error });
         const { name, url, api_key, model_name, temperature, max_input_tokens, max_tokens, context_window_tokens, monitor_url } = req.body;
         if (!name || !url) return res.status(400).json({ error: '模型名称和接口地址不能为空' });
         validateModelUrl(url, req.user);
@@ -427,8 +440,8 @@ function createModelsRouter({ authMiddleware, logAction, normalizePage, normaliz
         const status = req.body.status === 'disabled' ? 'disabled' : 'active';
 
         await execute(
-            'INSERT INTO models (user_id, name, url, api_key, model_name, status, daily_token_limit, allowed_units, created_at, temperature, max_input_tokens, max_tokens, context_window_tokens, monitor_url, max_concurrent, supports_vision, supports_reasoning, chat_thinking_enabled, thinking_control_mode, thinking_effort, supports_tool_calls, tool_call_mode, input_price_per_million, output_price_per_million, price_currency) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-            [targetUserId, name, url, encryptSecret(api_key, 'models.api_key'), model_name, status, dailyLimit, allowedUnits, getBeijingTimestamp(), temp, maxInputTokens, maxTokens, contextWindowTokens, monitor_url || '', maxConcurrent, supportsVision, supportsReasoning, chatThinkingEnabled, thinkingControlMode, thinkingEffort, 0, toolCallMode, inputPricePerMillion, outputPricePerMillion, priceCurrency]
+            'INSERT INTO models (user_id, name, url, api_key, user_agent, model_name, status, daily_token_limit, allowed_units, created_at, temperature, max_input_tokens, max_tokens, context_window_tokens, monitor_url, max_concurrent, supports_vision, supports_reasoning, chat_thinking_enabled, thinking_control_mode, thinking_effort, supports_tool_calls, tool_call_mode, input_price_per_million, output_price_per_million, price_currency) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+            [targetUserId, name, url, encryptSecret(api_key, 'models.api_key'), agent.value ?? '', model_name, status, dailyLimit, allowedUnits, getBeijingTimestamp(), temp, maxInputTokens, maxTokens, contextWindowTokens, monitor_url || '', maxConcurrent, supportsVision, supportsReasoning, chatThinkingEnabled, thinkingControlMode, thinkingEffort, 0, toolCallMode, inputPricePerMillion, outputPricePerMillion, priceCurrency]
         );
 
         logAction(req, '添加模型', `添加${targetUserId === null ? '全局' : '个人'}模型: ${name}`);
@@ -444,6 +457,9 @@ function createModelsRouter({ authMiddleware, logAction, normalizePage, normaliz
         const existing = await queryOne('SELECT * FROM models WHERE id = ?', [req.params.id]);
         if (!canManageModel(existing, req.user)) return res.status(403).json({ error: '无权操作或模型不存在' });
 
+        const agent = normalizeModelUserAgent(req.body.user_agent);
+        if (agent.error) return res.status(400).json({ error: agent.error });
+        const userAgent = agent.value ?? existing.user_agent;
         const nextApiKey = (api_key === undefined || api_key === '********')
             ? require('../security').preserveEncryptedSecret(existing.api_key, 'models.api_key')
             : encryptSecret(api_key, 'models.api_key');
@@ -482,8 +498,8 @@ function createModelsRouter({ authMiddleware, logAction, normalizePage, normaliz
         if (isSuperAdmin(req.user)) {
             changed = await transaction(async trx => {
                 const updated = await trx.execute(
-                    'UPDATE models SET user_id = ?, is_default = CASE WHEN ? = \'personal\' OR ? = \'disabled\' THEN 0 ELSE is_default END, status = ?, name = ?, supports_video = CASE WHEN url IS NOT DISTINCT FROM ? AND api_key IS NOT DISTINCT FROM ? AND model_name IS NOT DISTINCT FROM ? AND user_id IS NOT DISTINCT FROM ? THEN supports_video ELSE 0 END, url = ?, api_key = ?, model_name = ?, daily_token_limit = ?, allowed_units = ?, temperature = ?, max_input_tokens = ?, max_tokens = ?, context_window_tokens = ?, monitor_url = ?, max_concurrent = ?, supports_vision = ?, supports_reasoning = ?, chat_thinking_enabled = ?, thinking_control_mode = ?, thinking_effort = ?, tool_call_mode = ?, tool_call_probe_status = CASE WHEN tool_call_mode = ? THEN tool_call_probe_status ELSE \'unknown\' END, tool_call_probe_error = CASE WHEN tool_call_mode = ? THEN tool_call_probe_error ELSE \'\' END, input_price_per_million = ?, output_price_per_million = ?, price_currency = ? WHERE id = ? AND user_id IS NOT DISTINCT FROM ?',
-                    [nextUserId, nextScope, requestedStatus, requestedStatus, name, url, nextApiKey, model_name, nextUserId, url, nextApiKey, model_name, dailyLimit, allowedUnits, temp, maxInputTokens, maxTokens, contextWindowTokens, monitor_url || '', maxConcurrent, supportsVision, supportsReasoning, chatThinkingEnabled, thinkingControlMode, thinkingEffort, toolCallMode, toolCallMode, toolCallMode, inputPricePerMillion, outputPricePerMillion, priceCurrency, req.params.id, existing.user_id]
+                    'UPDATE models SET user_id = ?, is_default = CASE WHEN ? = \'personal\' OR ? = \'disabled\' THEN 0 ELSE is_default END, status = ?, name = ?, supports_video = CASE WHEN url IS NOT DISTINCT FROM ? AND api_key IS NOT DISTINCT FROM ? AND user_agent = ? AND model_name IS NOT DISTINCT FROM ? AND user_id IS NOT DISTINCT FROM ? THEN supports_video ELSE 0 END, url = ?, api_key = ?, user_agent = ?, model_name = ?, daily_token_limit = ?, allowed_units = ?, temperature = ?, max_input_tokens = ?, max_tokens = ?, context_window_tokens = ?, monitor_url = ?, max_concurrent = ?, supports_vision = ?, supports_reasoning = ?, chat_thinking_enabled = ?, thinking_control_mode = ?, thinking_effort = ?, tool_call_mode = ?, tool_call_probe_status = CASE WHEN tool_call_mode = ? THEN tool_call_probe_status ELSE \'unknown\' END, tool_call_probe_error = CASE WHEN tool_call_mode = ? THEN tool_call_probe_error ELSE \'\' END, input_price_per_million = ?, output_price_per_million = ?, price_currency = ? WHERE id = ? AND user_id IS NOT DISTINCT FROM ?',
+                    [nextUserId, nextScope, requestedStatus, requestedStatus, name, url, nextApiKey, userAgent, model_name, nextUserId, url, nextApiKey, userAgent, model_name, dailyLimit, allowedUnits, temp, maxInputTokens, maxTokens, contextWindowTokens, monitor_url || '', maxConcurrent, supportsVision, supportsReasoning, chatThinkingEnabled, thinkingControlMode, thinkingEffort, toolCallMode, toolCallMode, toolCallMode, inputPricePerMillion, outputPricePerMillion, priceCurrency, req.params.id, existing.user_id]
                 );
                 if (!updated) return 0;
                 if ((nextScope === 'personal' || requestedStatus === 'disabled') && currentScope === 'global') {
@@ -497,8 +513,8 @@ function createModelsRouter({ authMiddleware, logAction, normalizePage, normaliz
             if (changed && (nextScope === 'personal' || requestedStatus === 'disabled') && currentScope === 'global') await require('../services/app-settings').refreshAppSettingsCache().catch(() => {});
         } else {
             changed = await execute(
-                'UPDATE models SET status = ?, is_default = CASE WHEN ? = \'disabled\' THEN 0 ELSE is_default END, name = ?, supports_video = CASE WHEN url IS NOT DISTINCT FROM ? AND api_key IS NOT DISTINCT FROM ? AND model_name IS NOT DISTINCT FROM ? THEN supports_video ELSE 0 END, url = ?, api_key = ?, model_name = ?, daily_token_limit = ?, temperature = ?, max_input_tokens = ?, max_tokens = ?, context_window_tokens = ?, monitor_url = ?, max_concurrent = ?, supports_vision = ?, supports_reasoning = ?, chat_thinking_enabled = ?, thinking_control_mode = ?, thinking_effort = ?, tool_call_mode = ?, tool_call_probe_status = CASE WHEN tool_call_mode = ? THEN tool_call_probe_status ELSE \'unknown\' END, tool_call_probe_error = CASE WHEN tool_call_mode = ? THEN tool_call_probe_error ELSE \'\' END, input_price_per_million = ?, output_price_per_million = ?, price_currency = ? WHERE id = ? AND user_id = ?',
-                [requestedStatus, requestedStatus, name, url, nextApiKey, model_name, url, nextApiKey, model_name, dailyLimit, temp, maxInputTokens, maxTokens, contextWindowTokens, monitor_url || '', maxConcurrent, supportsVision, supportsReasoning, chatThinkingEnabled, thinkingControlMode, thinkingEffort, toolCallMode, toolCallMode, toolCallMode, inputPricePerMillion, outputPricePerMillion, priceCurrency, req.params.id, req.user.id]
+                'UPDATE models SET status = ?, is_default = CASE WHEN ? = \'disabled\' THEN 0 ELSE is_default END, name = ?, supports_video = CASE WHEN url IS NOT DISTINCT FROM ? AND api_key IS NOT DISTINCT FROM ? AND user_agent = ? AND model_name IS NOT DISTINCT FROM ? THEN supports_video ELSE 0 END, url = ?, api_key = ?, user_agent = ?, model_name = ?, daily_token_limit = ?, temperature = ?, max_input_tokens = ?, max_tokens = ?, context_window_tokens = ?, monitor_url = ?, max_concurrent = ?, supports_vision = ?, supports_reasoning = ?, chat_thinking_enabled = ?, thinking_control_mode = ?, thinking_effort = ?, tool_call_mode = ?, tool_call_probe_status = CASE WHEN tool_call_mode = ? THEN tool_call_probe_status ELSE \'unknown\' END, tool_call_probe_error = CASE WHEN tool_call_mode = ? THEN tool_call_probe_error ELSE \'\' END, input_price_per_million = ?, output_price_per_million = ?, price_currency = ? WHERE id = ? AND user_id = ?',
+                [requestedStatus, requestedStatus, name, url, nextApiKey, userAgent, model_name, url, nextApiKey, userAgent, model_name, dailyLimit, temp, maxInputTokens, maxTokens, contextWindowTokens, monitor_url || '', maxConcurrent, supportsVision, supportsReasoning, chatThinkingEnabled, thinkingControlMode, thinkingEffort, toolCallMode, toolCallMode, toolCallMode, inputPricePerMillion, outputPricePerMillion, priceCurrency, req.params.id, req.user.id]
             );
         }
 

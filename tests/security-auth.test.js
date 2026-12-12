@@ -720,8 +720,8 @@ test('visible global models can be tested by permitted users without exposing ow
     const normalUser = { id: Number(userInfo.lastInsertRowid), username: `global_test_user_${suffix}`, role: 'user', unit: 'OPS' };
     const unauthUser = { id: Number(unauthInfo.lastInsertRowid), username: `global_test_unauth_${suffix}`, role: 'user', unit: 'HR' };
     const modelInfo = db.prepare(`
-        INSERT INTO models (user_id, name, url, api_key, model_name, allowed_units, created_at)
-        VALUES (NULL, ?, ?, ?, ?, ?, datetime('now', '+8 hours'))
+        INSERT INTO models (user_id, name, url, api_key, model_name, allowed_units, user_agent, created_at)
+        VALUES (NULL, ?, ?, ?, ?, ?, 'Global/1.0', datetime('now', '+8 hours'))
     `).run(`Visible Global ${suffix}`, 'https://192.0.2.20/v1', encryptSecret(`global-secret-${suffix}`), 'global-visible-chat', 'OPS');
 
     const makeRouter = user => createModelsRouter({
@@ -740,6 +740,7 @@ test('visible global models can be tested by permitted users without exposing ow
     try {
         const seenAuthHeaders = [];
         axios.get = async (_url, options = {}) => {
+            assert.equal(options.headers['User-Agent'], 'Global/1.0');
             seenAuthHeaders.push(options.headers?.Authorization || '');
             return { data: { data: [{ id: 'global-visible-chat' }] }, status: 200 };
         };
@@ -759,7 +760,7 @@ test('visible global models can be tested by permitted users without exposing ow
         const userTestRoute = userRouter.stack.find(layer => layer.route?.path === '/models/test');
         const userTestRes = makeRes();
         await runExpressHandlers(userTestRoute.route.stack.map(layer => layer.handle), {
-            body: { id: String(modelInfo.lastInsertRowid), source: 'manual' },
+            body: { id: String(modelInfo.lastInsertRowid), source: 'manual', user_agent: 'Other/1.0' },
             user: normalUser,
             log: { debug() {}, info() {}, error() {}, warn() {} }
         }, userTestRes);

@@ -520,51 +520,6 @@ async function loadTabDataInternal(tab, page = 1) {
 }
 window.Pivot.legacy.loadTabData = loadTabData;
 
-// 智能获取远程模型列表
-window.Pivot.legacy.fetchRemoteModels = async function() {
-    const url = document.getElementById('m-url').value;
-    const apiKey = document.getElementById('m-key').value;
-    const id = document.getElementById('m-id').value;
-    const selectContainer = document.getElementById('m-model-select-container');
-    const selectEl = document.getElementById('m-model-select');
-
-    if (!url) return showToast('请先填写接口地址', 'error');
-
-    try {
-        showToast('正在获取模型列表...', 'info');
-        const res = await apiFetch(`${API_BASE}/models/fetch-remote`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ url, api_key: apiKey, id })
-        });
-        const data = await res.json().catch(() => ({}));
-
-        if (!res.ok || !data.success) throw new Error(data.error || `获取模型列表失败（HTTP ${res.status}）`);
-        if (!data.models || data.models.length === 0) throw new Error('未获取到可用模型');
-
-        // 填充下拉框
-        PivotSafeHtml.setHtml(selectEl, '<option value="">-- 请选择获取到的模型 --</option>' +
-            data.models.map(m => `<option value="${escapeHtml(m)}">${escapeHtml(m)}</option>`).join(''));
-
-        selectContainer.classList.remove('hidden');
-        showToast(`成功获取 ${data.models.length} 个模型`);
-
-        // 绑定选择事件
-        selectEl.onchange = (e) => {
-            if (e.target.value) {
-                document.getElementById('m-model').value = e.target.value;
-                // 尝试自动填充显示名称 (如果是空的)
-                const nameInput = document.getElementById('m-name');
-                if (!nameInput.value) {
-                    nameInput.value = e.target.value;
-                }
-            }
-        };
-    } catch (e) {
-        showToast(e.message, 'error');
-    }
-};
-
 document.addEventListener('keydown', event => {
     const current = event.target?.closest?.('.admin-sidebar [role="tab"]');
     if (!current) return;

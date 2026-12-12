@@ -135,6 +135,12 @@ test('模型支持关闭与开启：停用模型不删除配置、自动清除�
         assert.equal(reopenGlobal.statusCode, 200);
         assert.equal(reopenGlobal.body.status, 'active');
         assert.equal((await queryOne('SELECT status FROM models WHERE id = ?', [globalModel.id])).status, 'active');
+        await execute('UPDATE models SET user_agent = ? WHERE id = ?', ['Global/1.0', globalModel.id]);
+        const shared = (await getModels(user)).body.data.find(item => item.id === globalModel.id);
+        assert.ok(shared);
+        assert.equal(shared.user_agent, undefined);
+        const managed = (await getModels(admin)).body.data.find(item => item.id === globalModel.id);
+        assert.equal(managed.user_agent, 'Global/1.0');
 
         // 10. PUT /models/:id 支持编辑时开启/关闭模型
         const editDisable = await updateModel(user, personalModel.id, {
@@ -191,7 +197,7 @@ test('模型配置前端隐藏未开启模型的测试按钮并阻止测试请�
     };
 
     const elementIds = [
-        'model-list-body', 'retrieval-model-services-body', 'm-id', 'm-scope', 'm-name', 'm-url', 'm-model', 'm-key',
+        'model-list-body', 'retrieval-model-services-body', 'm-id', 'm-scope', 'm-name', 'm-url', 'm-model', 'm-key', 'm-user-agent',
         'm-daily-limit', 'm-units', 'm-temp', 'm-max-tokens', 'm-max-input-tokens', 'm-context-window-tokens',
         'm-max-concurrent', 'm-monitor-url', 'm-tool-call-mode', 'm-tool-call-probe-status', 'm-supports-vision',
         'modal-model-video', 'modal-model-video-status', 'm-supports-reasoning', 'm-chat-thinking-enabled',

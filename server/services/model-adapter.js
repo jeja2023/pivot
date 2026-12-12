@@ -36,12 +36,26 @@ function shouldUseResponsesApi(modelName, modelCfg = {}) {
     return RESPONSES_API_MODEL_PATTERN.test(name);
 }
 
-function buildModelHeaders(modelCfg, options = {}) {
-    const headers = {
+function normalizeModelUserAgent(raw) {
+    if (raw === undefined) return { value: undefined };
+    if (typeof raw !== 'string' || raw.length > 512 || /[^\x20-\x7e]/.test(raw)) {
+        return { error: 'User-Agent 仅支持最多 512 个可打印 ASCII 字符，请去掉换行或其他特殊字符。' };
+    }
+    return { value: raw.trim() };
+}
+
+function buildModelAuthHeaders(modelCfg) {
+    return {
         'Authorization': modelCfg?.api_key ? `Bearer ${modelCfg.api_key}` : undefined,
         'x-api-key': modelCfg?.api_key || undefined,
-        'Content-Type': 'application/json',
-        'User-Agent': 'Pivot-AI-Client/1.0'
+        'User-Agent': normalizeModelUserAgent(modelCfg?.user_agent).value || 'Pivot-AI-Client/1.0'
+    };
+}
+
+function buildModelHeaders(modelCfg, options = {}) {
+    const headers = {
+        ...buildModelAuthHeaders(modelCfg),
+        'Content-Type': 'application/json'
     };
     if (options.acceptJson) headers.Accept = 'application/json';
     return headers;
@@ -99,7 +113,9 @@ function isDeepSeekApi(value) {
 module.exports = {
     isDeepSeekApi,
     buildChatCompletionsUrl,
+    buildModelAuthHeaders,
     buildModelHeaders,
+    normalizeModelUserAgent,
     buildResponsesUrl,
     assertSafeModelRuntimeUrl,
     createSafeModelHttpAgents,

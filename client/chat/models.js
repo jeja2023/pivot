@@ -308,6 +308,84 @@ async function checkSingleModelStatus(id, source = 'manual') {
     }
 }
 
+const remoteModelSelect = document.getElementById('m-model-select');
+const remoteModelList = document.getElementById('m-model-select-container');
+const fetchModelsButton = document.querySelector('[data-static-action="fetch-remote-models"]');
+let remoteModelRequest = null;
+
+function resetRemoteModelList() {
+    remoteModelRequest?.abort();
+    remoteModelRequest = null;
+    if (fetchModelsButton) fetchModelsButton.disabled = false;
+    remoteModelSelect?.replaceChildren();
+    remoteModelList?.classList.add('hidden');
+}
+
+function applyRemoteModelSelection() {
+    const modelId = remoteModelSelect.value;
+    if (!modelId) return;
+    document.getElementById('m-model').value = modelId;
+    const name = document.getElementById('m-name');
+    if (!name.value.trim() || name.value === name.dataset.autoName) {
+        name.value = modelId;
+        name.dataset.autoName = modelId;
+    }
+}
+
+remoteModelSelect?.addEventListener('change', applyRemoteModelSelection);
+document.getElementById('m-name')?.addEventListener('input', event => delete event.target.dataset.autoName);
+document.getElementById('m-model')?.addEventListener('input', event => {
+    if (remoteModelSelect) remoteModelSelect.value = event.target.value;
+});
+for (const field of ['m-url', 'm-key', 'm-user-agent']) {
+    document.getElementById(field)?.addEventListener('input', resetRemoteModelList);
+}
+
+window.Pivot.legacy.fetchRemoteModels = async () => {
+    const url = document.getElementById('m-url').value.trim();
+    if (!url) return showToast('请先填写接口地址', 'error');
+    if (remoteModelRequest) return;
+    const request = new AbortController();
+    remoteModelRequest = request;
+    fetchModelsButton.disabled = true;
+    try {
+        showToast('正在获取模型列表…', 'info');
+        const res = await apiFetch(`${API_BASE}/models/fetch-remote`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            signal: request.signal,
+            body: JSON.stringify({
+                id: document.getElementById('m-id').value,
+                url,
+                api_key: document.getElementById('m-key').value,
+                user_agent: document.getElementById('m-user-agent').value
+            })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (request.signal.aborted) return;
+        if (!res.ok || !data.success) throw new Error(data.error || `获取模型列表失败（HTTP ${res.status}）`);
+        const ids = Array.isArray(data.models) ? data.models.filter(id => typeof id === 'string' && id.trim()) : [];
+        if (!ids.length) throw new Error('未获取到可用模型，请检查接口地址和密钥。');
+
+        const current = document.getElementById('m-model').value.trim();
+        remoteModelSelect.replaceChildren(new Option('请选择模型', ''), ...ids.map(id => new Option(id, id)));
+        if (ids.includes(current)) remoteModelSelect.value = current;
+        if (!current && ids.length === 1) {
+            remoteModelSelect.value = ids[0];
+            applyRemoteModelSelection();
+        }
+        remoteModelList.classList.remove('hidden');
+        showToast(`成功获取 ${ids.length} 个模型`);
+    } catch (error) {
+        if (!request.signal.aborted) showToast(error.message, 'error');
+    } finally {
+        if (remoteModelRequest === request) {
+            remoteModelRequest = null;
+            fetchModelsButton.disabled = false;
+        }
+    }
+};
+
 window.Pivot.legacy.openModelModal = () => {
     ensureModelCostFields();
     window.Pivot.legacy.resetModelForm();
@@ -315,7 +393,10 @@ window.Pivot.legacy.openModelModal = () => {
     window.Pivot.legacy.updateModelScopeControls?.();
     document.getElementById('model-modal-container').classList.remove('hidden');
 };
-window.Pivot.legacy.closeModelModal = () => document.getElementById('model-modal-container').classList.add('hidden');
+window.Pivot.legacy.closeModelModal = () => {
+    resetRemoteModelList();
+    document.getElementById('model-modal-container').classList.add('hidden');
+};
 
 function syncModelVideoControl(model = {}) {
     const button = document.getElementById('modal-model-video');
@@ -324,6 +405,7 @@ function syncModelVideoControl(model = {}) {
     const enabled = Number(model.supports_video) === 1;
     button.dataset.modelId = model.id || '';
     button.dataset.enabled = enabled ? 'true' : 'false';
+    button.ariaBusy = 'false';
     button.disabled = !model.id || (!enabled && model.status === 'disabled');
     button.textContent = enabled ? '停用视频输入' : '验证并启用';
     status.textContent = enabled ? '端点已通过视频验证。' : '以已保存的配置向端点发送测试视频。';
@@ -336,7 +418,10 @@ document.getElementById('modal-model-video')?.addEventListener('click', async ev
     const { modelId, enabled } = button.dataset;
     if (!modelId || button.disabled) return;
     const status = document.getElementById('modal-model-video-status');
+    const idleLabel = button.textContent;
     button.disabled = true;
+    button.ariaBusy = 'true';
+    button.textContent = enabled === 'true' ? '停用中…' : '验证中…';
     status.textContent = enabled === 'true' ? '正在停用视频输入…' : '正在验证已保存的模型端点…';
     try {
         const res = await apiFetch(`${API_BASE}/models/${encodeURIComponent(modelId)}/video-input`, {
@@ -346,16 +431,21 @@ document.getElementById('modal-model-video')?.addEventListener('click', async ev
         });
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || '视频配置更新失败');
-        if (button.dataset.modelId === modelId) syncModelVideoControl({ id: modelId, supports_video: data.supports_video });
+        if (button.dataset.modelId === modelId) {
+            syncModelVideoControl({ id: modelId, status: document.getElementById('m-id').dataset.savedStatus, supports_video: data.supports_video });
+        }
         if (data.usage?.inputTokens && button.dataset.modelId === modelId) {
             status.textContent += `测试输入 ${data.usage.inputTokens.toLocaleString()} Tokens。`;
         }
         window.Pivot.legacy.loadModels?.(pageState.models || 1);
         window.Pivot.legacy.refreshModelSelector?.();
     } catch (error) {
-        if (button.dataset.modelId === modelId) status.textContent = error.message || '视频配置更新失败';
-    } finally {
-        if (button.dataset.modelId === modelId) button.disabled = false;
+        if (button.dataset.modelId === modelId) {
+            button.ariaBusy = 'false';
+            button.disabled = false;
+            button.textContent = idleLabel;
+            status.textContent = error.message || '视频配置更新失败，请重试。';
+        }
     }
 });
 
@@ -376,6 +466,8 @@ document.getElementById('m-status-enabled')?.addEventListener('change', () => {
 
 window.Pivot.legacy.prepareEditModel = (model) => {
     ensureModelCostFields();
+    resetRemoteModelList();
+    delete document.getElementById('m-name').dataset.autoName;
     const idEl = document.getElementById('m-id');
     idEl.value = model.id;
     idEl.dataset.savedStatus = (model.status || 'active') === 'disabled' ? 'disabled' : 'active';
@@ -385,6 +477,7 @@ window.Pivot.legacy.prepareEditModel = (model) => {
     document.getElementById('m-url').value = model.url;
     document.getElementById('m-model').value = model.model_name;
     document.getElementById('m-key').value = model.api_key || '';
+    document.getElementById('m-user-agent').value = model.user_agent || '';
     document.getElementById('m-daily-limit').value = formatTokenInputValue(model.daily_token_limit);
     document.getElementById('m-units').value = model.allowed_units || '';
     const tempEl = document.getElementById('m-temp');
@@ -478,7 +571,7 @@ async function testConnection(url, api_key, model_name, id = null) {
         const res = await apiFetch('/api/models/test', {
             method: 'POST',
             headers: authHeaders({ 'Content-Type': 'application/json' }),
-            body: JSON.stringify({ id, url, api_key, model_name, source: 'manual' })
+            body: JSON.stringify({ id, url, api_key, model_name, user_agent: document.getElementById('m-user-agent').value, source: 'manual' })
         });
         const duration = Date.now() - startTime;
         const data = await res.json().catch(() => ({}));
@@ -506,7 +599,9 @@ async function testConnection(url, api_key, model_name, id = null) {
 // refreshModelSelector 已在 ui.js 中定义
 window.Pivot.legacy.resetModelForm = () => {
     ensureModelCostFields();
-    ['m-id', 'm-name', 'm-url', 'm-model', 'm-key', 'm-daily-limit', 'm-units', 'm-temp', 'm-max-input-tokens', 'm-max-tokens', 'm-context-window-tokens', 'm-max-concurrent', 'm-monitor-url', 'm-input-price', 'm-output-price'].forEach(id => {
+    resetRemoteModelList();
+    delete document.getElementById('m-name').dataset.autoName;
+    ['m-id', 'm-name', 'm-url', 'm-model', 'm-key', 'm-user-agent', 'm-daily-limit', 'm-units', 'm-temp', 'm-max-input-tokens', 'm-max-tokens', 'm-context-window-tokens', 'm-max-concurrent', 'm-monitor-url', 'm-input-price', 'm-output-price'].forEach(id => {
         const el = document.getElementById(id);
         if (el) el.value = '';
     });
@@ -515,7 +610,7 @@ window.Pivot.legacy.resetModelForm = () => {
     const toolCallModeEl = document.getElementById('m-tool-call-mode');
     if (toolCallModeEl) toolCallModeEl.value = 'auto';
     const toolCallProbeEl = document.getElementById('m-tool-call-probe-status');
-    if (toolCallProbeEl) toolCallProbeEl.textContent = '自动模式会在首次 Agent 调用中探测端点能力；不支持时自动回退。';
+    if (toolCallProbeEl) toolCallProbeEl.textContent = '首次调用时自动探测，不支持时回退到 JSON 规划。';
     const scopeEl = document.getElementById('m-scope');
     if (scopeEl) scopeEl.value = 'personal';
     const supportsVisionEl = document.getElementById('m-supports-vision');
