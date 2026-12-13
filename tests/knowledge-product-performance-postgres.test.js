@@ -38,7 +38,9 @@ test('PostgreSQL 真实候选查询使用 HNSW 且保留用户范围', { timeout
     const owner = await createOwner('kb_plan_vector_owner');
     const other = await createOwner('kb_plan_vector_other');
     const profile = 'release-fixture';
-    const vector = Array.from({ length: 16 }, (_, i) => Math.sin(i + 1));
+    // 背景向量沿连续角流形分布（夹角 ≥ 0.35 rad），既保持 16 维 HNSW 图可导航，
+    // 又避免高频正弦函数在特定 doc_id 下与目标向量偶然碰撞导致近似检索漏召回。
+    const vector = Array.from({ length: 16 }, (_, i) => (i === 0 ? 1 : 0));
     await execute(`
         WITH documents AS (
             INSERT INTO knowledge_docs (user_id, name, status, is_enabled, chunk_count, created_at, updated_at)
@@ -47,8 +49,13 @@ test('PostgreSQL 真实候选查询使用 HNSW 且保留用户范围', { timeout
         )
         INSERT INTO knowledge_chunks (doc_id, chunk_index, content, embedding, embedding_dimensions, embedding_profile)
         SELECT d.id, n, d.name || '-' || n, array(
-            SELECT CASE WHEN n = 1 AND (d.user_id = ? OR d.name IN ('release-plan-1', 'release-plan-2'))
-                THEN sin(i) ELSE sin(i * n + d.id) END FROM generate_series(1, 16) i
+            SELECT CASE
+                WHEN n = 1 AND (d.user_id = ? OR d.name IN ('release-plan-1', 'release-plan-2'))
+                    THEN CASE WHEN i = 1 THEN 1.0 ELSE 0.0 END
+                WHEN i = 1 THEN cos(0.35 + ((n - 1)::double precision / 360.0) * 2.5)
+                WHEN i = 2 THEN sin(0.35 + ((n - 1)::double precision / 360.0) * 2.5) * cos(d.id * 0.17)
+                WHEN i = 3 THEN sin(0.35 + ((n - 1)::double precision / 360.0) * 2.5) * sin(d.id * 0.17)
+                ELSE 0.05 * sin(i * n + d.id) END FROM generate_series(1, 16) i
         )::vector, 16, ?
         FROM documents d CROSS JOIN generate_series(1, 360) n
     `, [owner.id, other.id, other.id, profile]);
