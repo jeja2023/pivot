@@ -51,3 +51,17 @@ logs/
 /assets/fonts/official/*.[tT][tT][fF]
 /assets/fonts/official/*.[tT][tT][cC]
 /assets/fonts/official/*.[oO][tT][fF]
+
+# 内部过程报告、评估基线与逐版本历史归档（不纳入公开 GitHub 仓库）
+docs/reports/
+docs/references/
+docs/evaluations/
+docs/releases/
+docs/changelog/
+docs/审计整改与客户端发布验收说明-*.md
+docs/审计整改验证记录-*.md
+docs/审计线索修复状态与后续计划.md
+docs/应用全面检查与升级执行计划-*.md
+docs/知识库功能优化评估-*.md
+docs/智能路由持续学习实施验收清单.md
+docs/decision-evaluation-set.*.json

@@ -84,9 +84,10 @@ function ensureDefaultDistributionConfig(rootDir) {
         baseConfig = JSON.parse(fs.readFileSync(devConfigPath, 'utf8'));
     } catch (_) {}
 
+    const defaultRemoteUrl = String(process.env.PIVOT_DESKTOP_DEFAULT_REMOTE_URL || 'http://192.168.10.20:3000/').trim();
     const targetRemoteUrl = !isLocalhostUrl(baseConfig.remoteUrl)
         ? baseConfig.remoteUrl
-        : 'http://50.64.150.51:9006/';
+        : defaultRemoteUrl;
     const needsInsecureHttp = targetRemoteUrl.startsWith('http://');
     const shouldRegenerate = !existingConfig
         || isLocalhostUrl(existingConfig.remoteUrl)

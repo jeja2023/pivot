@@ -1,4 +1,5 @@
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
 const { pathToFileURL } = require('node:url');
@@ -45,10 +46,10 @@ test('desktop update policy requires HTTPS unless HTTP is explicitly enabled', (
         normalizeUpdateFeedUrl('https://updates.example.com/pivot', { required: true }),
         'https://updates.example.com/pivot/'
     );
-    assert.throws(() => normalizeUpdateFeedUrl('http://50.64.150.51:9006/downloads', { required: true }), /HTTPS/);
+    assert.throws(() => normalizeUpdateFeedUrl('http://192.168.10.20:9006/downloads', { required: true }), /HTTPS/);
     assert.equal(
-        normalizeUpdateFeedUrl('http://50.64.150.51:9006/downloads', { required: true, allowInsecureHttp: true }),
-        'http://50.64.150.51:9006/downloads/'
+        normalizeUpdateFeedUrl('http://192.168.10.20:9006/downloads', { required: true, allowInsecureHttp: true }),
+        'http://192.168.10.20:9006/downloads/'
     );
     assert.throws(
         () => assertAllowedUpdateFeedUrl('ftp://updates.example.com/pivot'),
@@ -62,8 +63,8 @@ test('desktop update policy allows HTTP feeds including local development loopba
         'http://127.0.0.1:9000/releases/'
     );
     assert.equal(
-        assertAllowedUpdateFeedUrl('http://50.64.150.51:9006/downloads', { allowInsecureHttp: true }),
-        'http://50.64.150.51:9006/downloads/'
+        assertAllowedUpdateFeedUrl('http://192.168.10.20:9006/downloads', { allowInsecureHttp: true }),
+        'http://192.168.10.20:9006/downloads/'
     );
 });
 
@@ -273,15 +274,15 @@ test('desktop config supports HTTP feeds when automatic updates are enabled', ()
     assert.equal(config.autoUpdate.url, 'http://192.168.10.20:3000/downloads/');
 });
 
-test('bundled desktop config preserves remote bootstrap and update settings without a secret', () => {
-    const bundledConfig = require('../config.json');
+test('bundled desktop config template preserves remote bootstrap and update settings without a secret', () => {
+    const exampleConfig = require('../config.example.json');
     const packageManifest = require('../package.json');
-    const config = normalizeConfig(bundledConfig, {}, {});
+    const config = normalizeConfig(exampleConfig, {}, {});
 
     assert.equal(config.mode, 'remote');
-    assert.ok(['Development machine', 'Pivot Production', '生产环境'].includes(config.environmentName));
-    assert.ok(['http://127.0.0.1:3000/', 'http://50.64.150.51:9006/'].includes(config.remoteUrl));
-    assert.ok(['persist:pivot-development', 'persist:pivot-client', 'persist:pivot-production'].includes(config.partition));
+    assert.ok(config.environmentName.length > 0);
+    assert.ok(/^https?:\/\//.test(config.remoteUrl));
+    assert.ok(config.partition.startsWith('persist:pivot-'));
     assert.equal(config.stealthSecret, '');
     assert.equal(config.autoUpdate.enabled, false);
     assert.equal(config.autoUpdate.url, '');
@@ -290,6 +291,12 @@ test('bundled desktop config preserves remote bootstrap and update settings with
     assert.equal(packageManifest.build.extraResources.some(item => item.from === 'config.json' && item.to === 'config.json'), true);
     assert.equal(packageManifest.build.extraFiles.some(item => item.from === 'config.json' && item.to === 'config.json'), false);
     assert.equal(packageManifest.build.extraResources.some(item => item.from === 'config.example.json' && item.to === 'config.example.json'), true);
+
+    const localConfigPath = path.join(__dirname, '..', 'config.json');
+    if (fs.existsSync(localConfigPath)) {
+        const localConfig = normalizeConfig(JSON.parse(fs.readFileSync(localConfigPath, 'utf8')), {}, {});
+        assert.equal(localConfig.stealthSecret, '');
+    }
 });
 
 test('desktop renderer policy supports LAN HTTP origins without trusting redirects', () => {

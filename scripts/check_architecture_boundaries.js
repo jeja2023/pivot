@@ -88,7 +88,6 @@ assert(/module\.exports\s*=\s*\{\s*artifacts,\s*goals,\s*monitoring,\s*notificat
     'docs/design/DESIGN.md',
     'docs/design/工具库数据接入与本机能力设计方案.md',
     'docs/design/文档处理底座与OCR_PDF工具应用分阶段开发方案.md',
-    'docs/reports/项目汇报.md',
     'docs/standards/打包与推送说明.md',
     'scripts/bat/打包成安装包.bat',
     'scripts/bat/推送至GitHub.bat'

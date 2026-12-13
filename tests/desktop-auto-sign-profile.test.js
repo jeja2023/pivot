@@ -22,7 +22,7 @@ test('ensureDefaultDistributionConfig 生成包含 autoUpdate 开启的生产默
         assert.equal(parsed.autoUpdate?.path, '/downloads/');
         assert.equal(parsed.autoUpdate?.autoDownload, true);
         assert.equal(parsed.autoUpdate?.installOnQuit, false);
-        assert.equal(parsed.remoteUrl, 'http://50.64.150.51:9006/');
+        assert.equal(parsed.remoteUrl, 'http://192.168.10.20:3000/');
     } finally {
         fs.rmSync(root, { recursive: true, force: true });
     }
@@ -102,7 +102,7 @@ test('ensureDefaultDistributionConfig 在缺少 allowInsecureHttp 时自动重�
         fs.mkdirSync(tmpDir, { recursive: true });
         const staleConfig = {
             mode: 'remote',
-            remoteUrl: 'http://50.64.150.51:9006/',
+            remoteUrl: 'http://192.168.10.20:3000/',
             autoUpdate: {
                 enabled: true,
                 publisherName: 'Pivot Local Dev'

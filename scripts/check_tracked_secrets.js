@@ -18,8 +18,8 @@ for (const relative of tracked) {
     } catch (_) {
         continue;
     }
-    if (relative === 'config.json' && /"stealthSecret"\s*:\s*"[^"\s]+"/i.test(text)) {
-        violations.push(`${relative}: config.json 不得包含 stealthSecret`);
+    if (relative === 'config.json') {
+        violations.push(`${relative}: 本地桌面部署配置 config.json 禁止纳入 Git 跟踪，请改用 config.example.json`);
     }
     const isFixture = /^(tests[\\/]|docs[\\/]|scripts[\\/](run_|setup_|check_))/i.test(relative);
     if (secretKeyPattern.test(text) && !isFixture && !relative.endsWith('.example') && !relative.endsWith('.example.json')) {

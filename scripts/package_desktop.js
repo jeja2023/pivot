@@ -90,7 +90,6 @@ function cleanBuildOutputs() {
 
 function prepareBundledDesktopConfig(options = {}) {
     const configPath = path.join(root, 'config.json');
-    const original = fs.readFileSync(configPath, 'utf8');
     const envFile = path.join(root, '.env');
     const parsedEnv = fs.existsSync(envFile) ? dotenv.parse(fs.readFileSync(envFile, 'utf8')) : {};
     const secret = String(
@@ -105,7 +104,10 @@ function prepareBundledDesktopConfig(options = {}) {
     const distribution = loadDistributionDesktopConfig(root, process.env, {
         required: options.requireDistributionConfig === true
     });
-    const config = distribution.config || JSON.parse(original);
+    if (!distribution.config && !fs.existsSync(configPath)) {
+        throw new Error('缺少本地桌面配置 config.json，请先从 config.example.json 复制并填写目标服务地址，或通过 PIVOT_DISTRIBUTION_CONFIG 指定发布配置。');
+    }
+    const config = distribution.config || JSON.parse(fs.readFileSync(configPath, 'utf8'));
     delete config.stealthSecret;
     config.stealthSecret = secret;
     if (options.windowsTarget) {
