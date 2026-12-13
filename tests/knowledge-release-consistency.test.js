@@ -366,8 +366,13 @@ test('Wiki 编译取消后，迟到的响应不能创建页面或覆写终态', 
         claims: [{ sectionAnchor: '核验', statement: '应核验发票和时限。', sourceRefs: articles.map(item => ({ documentId: item.document.id,
             versionId: item.version.id, blockId: item.block.id, chunkId: item.chunk.id, supportType: 'supports' })) }] }] }) };
     const job = await create();
-    const entered = Promise.withResolvers();
-    const delayed = Promise.withResolvers();
+    const createDeferred = () => {
+        let resolve, reject;
+        const promise = new Promise((res, rej) => { resolve = res; reject = rej; });
+        return { promise, resolve, reject };
+    };
+    const entered = createDeferred();
+    const delayed = createDeferred();
     const running = runWikiCompile({ runId: job.run.id, user }, { modelCfg: model, callModelTextWithBudget() { entered.resolve(); return delayed.promise; } });
     await Promise.race([entered.promise, running]);
     assert.equal((await cancelWikiCompileRun({ runId: job.run.id, user })).status, 'cancelled');

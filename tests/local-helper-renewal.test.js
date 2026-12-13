@@ -41,6 +41,12 @@ function invalidPair() {
     return Response.json({ code: 'LOCAL_HELPER_PAIR_INVALID' }, { status: 403 });
 }
 
+function createDeferred() {
+    let resolve, reject;
+    const promise = new Promise((res, rej) => { resolve = res; reject = rej; });
+    return { promise, resolve, reject };
+}
+
 test('续期遇到网络、限流或服务错误时保留配对，恢复在线后继续续期', async () => {
     const { api, listeners, route, requests, saved } = fixture();
     const pair = await api.create();
@@ -67,7 +73,7 @@ test('续期遇到网络、限流或服务错误时保留配对，恢复在线�
 test('旧续期的明确失效响应不能删除重配记录，当前配对失效时才清理', async () => {
     const { api, route, saved } = fixture();
     await api.create();
-    const pending = Promise.withResolvers();
+    const pending = createDeferred();
     route.touch = () => pending.promise;
     const oldTouch = api.touch();
     const fresh = await api.create();
@@ -82,7 +88,7 @@ test('旧续期的明确失效响应不能删除重配记录，当前配对失�
 test('迟到的撤销响应只移除发起撤销时的配对', async () => {
     const { api, route, saved } = fixture();
     await api.create();
-    const pending = Promise.withResolvers();
+    const pending = createDeferred();
     route.revoke = () => pending.promise;
     const revoking = api.revoke();
     const fresh = await api.create();

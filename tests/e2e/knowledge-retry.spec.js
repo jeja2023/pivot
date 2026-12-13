@@ -21,8 +21,13 @@ for (const width of [1366, 390]) test(`知识治理在 ${width} 像素下筛选�
         const next = params.get('cursor') === 'next';
         await route.fulfill({ json: { data: [{ id: next ? 2 : 1, title: `${params.get('search') || '全部'} ${next ? '第二页资料' : '第一页资料'}`, lifecycle_status: 'published' }], nextCursor: next ? null : 'next' } });
     });
-    const firstStarted = Promise.withResolvers();
-    const releaseFirst = Promise.withResolvers();
+    const createDeferred = () => {
+        let resolve, reject;
+        const promise = new Promise((res, rej) => { resolve = res; reject = rej; });
+        return { promise, resolve, reject };
+    };
+    const firstStarted = createDeferred();
+    const releaseFirst = createDeferred();
     let currentFilters, submittedAnswer;
     await page.route('**/api/knowledge/search', async route => {
         const { query, filters } = route.request().postDataJSON();
@@ -519,7 +524,12 @@ test('资料版本请求迟到时保留当前资料，退出治理后不再打�
         { id: 101, title: '复核资料甲', lifecycle_status: 'published' },
         { id: 102, title: '复核资料乙', lifecycle_status: 'published' }
     ] } }));
-    const alphaStarted = Promise.withResolvers(), releaseAlpha = Promise.withResolvers(), alphaFinished = Promise.withResolvers();
+    const createDeferred = () => {
+        let resolve, reject;
+        const promise = new Promise((res, rej) => { resolve = res; reject = rej; });
+        return { promise, resolve, reject };
+    };
+    const alphaStarted = createDeferred(), releaseAlpha = createDeferred(), alphaFinished = createDeferred();
     let holdAlpha = true;
     const versions = Array.from({ length: 60 }, (_, index) => ({
         id: 600 - index, version_no: 60 - index, status: index === 0 ? 'draft' : 'published',
@@ -575,7 +585,7 @@ test('资料版本请求迟到时保留当前资料，退出治理后不再打�
     await close.click();
     await page.setViewportSize({ width: 1280, height: 900 });
     holdAlpha = false;
-    const requested = Promise.withResolvers(), resume = Promise.withResolvers(), finished = Promise.withResolvers();
+    const requested = createDeferred(), resume = createDeferred(), finished = createDeferred();
     await page.route('**/api/knowledge/documents/101/versions', async route => {
         requested.resolve();
         await resume.promise;
