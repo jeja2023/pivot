@@ -38,26 +38,30 @@ test('PostgreSQL 真实候选查询使用 HNSW 且保留用户范围', { timeout
     const owner = await createOwner('kb_plan_vector_owner');
     const other = await createOwner('kb_plan_vector_other');
     const profile = 'release-fixture';
-    // 背景向量沿连续角流形分布（夹角 ≥ 0.35 rad），既保持 16 维 HNSW 图可导航，
-    // 又避免高频正弦函数在特定 doc_id 下与目标向量偶然碰撞导致近似检索漏召回。
+    // 背景向量使用与 d.id 无关的 doc_rank 沿无断层连续螺旋分布，避免大角度断层在
+    // 不同自增主键偏移下被 HNSW 启发式剪枝孤立，同时保持目标向量严格唯一最高分。
     const vector = Array.from({ length: 16 }, (_, i) => (i === 0 ? 1 : 0));
     await execute(`
         WITH documents AS (
             INSERT INTO knowledge_docs (user_id, name, status, is_enabled, chunk_count, created_at, updated_at)
             SELECT CASE WHEN n <= 24 THEN ?::bigint ELSE ?::bigint END, 'release-plan-' || n, 'ready', 1, 360, NOW(), NOW()
             FROM generate_series(1, 32) n RETURNING id, user_id, name
+        ),
+        ranked AS (
+            SELECT id, user_id, name, row_number() OVER (ORDER BY id) AS doc_rank
+            FROM documents
         )
         INSERT INTO knowledge_chunks (doc_id, chunk_index, content, embedding, embedding_dimensions, embedding_profile)
         SELECT d.id, n, d.name || '-' || n, array(
             SELECT CASE
                 WHEN n = 1 AND (d.user_id = ? OR d.name IN ('release-plan-1', 'release-plan-2'))
                     THEN CASE WHEN i = 1 THEN 1.0 ELSE 0.0 END
-                WHEN i = 1 THEN cos(0.35 + ((n - 1)::double precision / 360.0) * 2.5)
-                WHEN i = 2 THEN sin(0.35 + ((n - 1)::double precision / 360.0) * 2.5) * cos(d.id * 0.17)
-                WHEN i = 3 THEN sin(0.35 + ((n - 1)::double precision / 360.0) * 2.5) * sin(d.id * 0.17)
-                ELSE 0.05 * sin(i * n + d.id) END FROM generate_series(1, 16) i
+                WHEN i = 1 THEN cos(0.02 + (((n - 1) * 32 + d.doc_rank)::double precision / 11520.0) * 2.5)
+                WHEN i = 2 THEN sin(0.02 + (((n - 1) * 32 + d.doc_rank)::double precision / 11520.0) * 2.5) * cos(d.doc_rank * 0.37 + n * 0.13)
+                WHEN i = 3 THEN sin(0.02 + (((n - 1) * 32 + d.doc_rank)::double precision / 11520.0) * 2.5) * sin(d.doc_rank * 0.37 + n * 0.13)
+                ELSE 0.005 * sin(i * n + d.doc_rank) END FROM generate_series(1, 16) i
         )::vector, 16, ?
-        FROM documents d CROSS JOIN generate_series(1, 360) n
+        FROM ranked d CROSS JOIN generate_series(1, 360) n
     `, [owner.id, other.id, other.id, profile]);
     const expectedIndex = indexNameForProfile(16, profile);
     const index = await ensureKnowledgeVectorIndex(16, profile);
