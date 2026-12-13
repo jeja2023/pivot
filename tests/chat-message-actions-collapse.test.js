@@ -414,7 +414,7 @@ test('用户气泡超长文本自动折叠，支持展开/收起、编辑暂停�
     assert.ok(attachToggle, '展开按钮应位于文本气泡内部');
 });
 
-test('仅思考无正文的助手回复保留折叠思考过程、展示原因提示并支持一键重答或降档重答', () => {
+test('仅思考无正文的助手回复保留折叠思考过程、展示原因提示并支持一键重答或降档重答', async () => {
     const { context, documentStub, MockElement, pivot } = loadChatUiModules();
 
     // 流式思考过程中不提前显示无正文提示
@@ -452,10 +452,20 @@ test('仅思考无正文的助手回复保留折叠思考过程、展示原因�
     assert.match(filteredHtml, /按内容策略停止生成/);
     assert.doesNotMatch(filteredHtml, /data-thought-retry=/);
 
-    // 验证点击“重新回答”和“调低思考档位重答”的参数传递
+    // 验证点击“重新回答”和“调低思考档位重答”的参数传递、连续逐级降档与状态提示
     const calls = [];
-    let selectedEffort = 'high';
-    pivot.exposeModule('chat.thinkingEffort', { getSelected: () => selectedEffort });
+    const syncedEfforts = [];
+    let selectedEffort = 'xhigh';
+    const labels = { off: '无', low: '低', high: '高', xhigh: '极高' };
+    pivot.exposeModule('chat.thinkingEffort', {
+        getSelected: () => selectedEffort,
+        setSelected: value => {
+            selectedEffort = value;
+            syncedEfforts.push(value);
+            return value;
+        },
+        getLabel: value => labels[value] || ''
+    });
     pivot.legacy.regenerateMsg = (id, btn, options = {}) => { calls.push({ id, btn, options }); };
 
     const msg = new MockElement('div');
@@ -471,18 +481,37 @@ test('仅思考无正文的助手回复保留折叠思考过程、展示原因�
     assert.equal(calls.length, 1);
     assert.equal(calls[0].id, 88);
     assert.equal(calls[0].options.overrideThinkingEffort, undefined);
+    assert.equal(calls[0].options.statusHint, '正在重新生成回答…');
+    assert.deepEqual(syncedEfforts, []);
+
+    // 连续点击“调低思考档位重答”应同步输入区档位并逐级降档：xhigh -> high -> low -> off
+    documentStub.dispatchClick(lowerBtn);
+    assert.equal(calls[1].options.overrideThinkingEffort, 'high');
+    assert.match(calls[1].options.statusHint, /调低至「高」/);
 
     documentStub.dispatchClick(lowerBtn);
-    assert.equal(calls.length, 2);
-    assert.equal(calls[1].options.overrideThinkingEffort, 'low');
+    assert.equal(calls[2].options.overrideThinkingEffort, 'low');
+    assert.match(calls[2].options.statusHint, /调低至「低」/);
 
-    selectedEffort = 'xhigh';
-    documentStub.dispatchClick(lowerBtn);
-    assert.equal(calls[2].options.overrideThinkingEffort, 'high');
-
-    selectedEffort = 'low';
     documentStub.dispatchClick(lowerBtn);
     assert.equal(calls[3].options.overrideThinkingEffort, 'off');
+    assert.match(calls[3].options.statusHint, /已关闭思考/);
+    assert.deepEqual(syncedEfforts, ['high', 'low', 'off']);
+
+    // 未落库回复的兜底重试也应传递降档参数与状态提示
+    selectedEffort = 'xhigh';
+    const unsavedMsg = new MockElement('div');
+    unsavedMsg.className = 'message assistant';
+    const unsavedLowerBtn = new MockElement('button');
+    unsavedLowerBtn.dataset.thoughtRetry = 'lower-effort';
+    const fallbackCalls = [];
+    unsavedLowerBtn._retryChatRequest = opts => { fallbackCalls.push(opts); };
+    unsavedMsg.append(unsavedLowerBtn);
+    documentStub.dispatchClick(unsavedLowerBtn);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(fallbackCalls.length, 1);
+    assert.equal(fallbackCalls[0].overrideThinkingEffort, 'high');
+    assert.match(fallbackCalls[0].statusHint, /调低至「高」/);
 });
 
 test('代码块与 HTML 预览顶栏统一为纯图标并折叠低频操作至更多菜单，表格采用悬停悬浮图标胶囊', () => {

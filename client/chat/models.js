@@ -231,9 +231,7 @@ window.Pivot.legacy.loadModels = async function(page = 1) {
             <td class="text-center">
                 <div style="display: flex; gap: 4px; justify-content: center; align-items: center;">
                     ${!isModelDisabled && canTestModelConnection(m) ? `<button class="btn-secondary" data-model-action="test" data-model="${encodeActionArg(m)}">测试</button>` : ''}
-                    ${!isModelDisabled && canEdit ? `<button class="btn-secondary" data-model-action="capability" data-model-id="${m.id}">能力验证</button>` : ''}
-                    ${!isModelDisabled && canEdit ? `<button class="btn-secondary" data-model-action="planning-capability" data-model-id="${m.id}">规划验证</button>` : ''}
-                    ${canEdit ? `<button class="btn-secondary" data-model-action="invalidate-capability" data-model-id="${m.id}" title="模型部署更新后作废已有评测">作废评测</button>` : ''}
+                    ${canEdit ? `<button class="btn-secondary" data-model-action="capability" data-model-id="${m.id}" data-model-name="${escapeHtml(m.name)}" data-model-disabled="${isModelDisabled ? '1' : '0'}" title="查看、运行或作废模型能力评测">能力验证</button>` : ''}
                     ${defaultBtn}
                     ${toggleStatusBtn}
                     ${canEdit ? `<button class="btn-secondary" data-model-action="edit" data-model="${encodeActionArg(m)}">编辑</button>` : ''}
@@ -260,44 +258,13 @@ document.getElementById('model-list-body')?.addEventListener('click', async (eve
     const model = button.dataset.model ? JSON.parse(decodeURIComponent(button.dataset.model)) : null;
 
     if (action === 'test' && model) return window.Pivot.legacy.testExistingModel(model);
-    if (['capability', 'planning-capability', 'invalidate-capability'].includes(action) && modelId) {
-        const endpoint = `/api/models/${encodeURIComponent(modelId)}/capability-evidence`;
-        const planning = action === 'planning-capability';
-        const invalidate = action === 'invalidate-capability';
-        const label = button.textContent;
-        const userId = currentUser?.id;
-        const stateLabels = { passed: '通过', failed: '未通过', unavailable: '请求未完成', stale: '需重新验证', unverified: '尚未验证' };
-        const display = data => (data.items || []).map(item => [
-            `${item.label} · ${stateLabels[item.status] || stateLabels.unverified}`,
-            item.expiresAt && item.status === 'passed' ? `有效至 ${formatDateToCN(item.expiresAt)}` : item.reason
-        ].filter(Boolean).join('，')).join('\n');
-        button.disabled = true;
-        try {
-            const current = await apiFetch(endpoint);
-            const previous = await current.json();
-            if (userId !== currentUser?.id) return;
-            if (!current.ok) throw new Error(previous.error || '无法读取模型能力记录。');
-            const description = invalidate
-                ? '作废后，使用此模型的拟稿、工作流或自主任务可能需要重新验证。确认继续？'
-                : `${planning ? '评测两个月报样例的计划、工具选择和交付判断，最多请求模型四次。' : '运行三个基础样例，验证中文问答、JSON 输出和工具参数。'}验证会消耗所选模型的用量。是否开始？`;
-            if (!await window.Pivot.legacy.showConfirm(label, `${display(previous)}\n\n${description}`)) return;
-            if (userId !== currentUser?.id) return;
-            button.setAttribute('aria-busy', 'true');
-            button.textContent = invalidate ? '作废中…' : '验证中…';
-            const response = await apiFetch(endpoint, invalidate ? { method: 'DELETE' } : { method: 'POST', headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ profile: planning ? 'planning' : 'basic' }) });
-            const data = await response.json();
-            if (userId !== currentUser?.id) return;
-            if (!response.ok) throw new Error(data.error || `${label}失败。`);
-            await window.Pivot.legacy.showAlert(invalidate ? '原评测已作废' : '模型能力验证结果', display(data));
-        } catch (error) {
-            if (userId === currentUser?.id) showToast(error.message || `${label}失败。`, 'error');
-        } finally {
-            button.disabled = false;
-            button.removeAttribute('aria-busy');
-            button.textContent = label;
-        }
-        return;
+    if (action === 'capability' && modelId) {
+        return window.Pivot?.getModule?.('models.capability')?.openModelCapabilityModal?.({
+            modelId,
+            modelName: button.dataset.modelName || `模型 #${modelId}`,
+            isDisabled: button.dataset.modelDisabled === '1',
+            triggerBtn: button
+        });
     }
     if (action === 'edit' && model) return window.Pivot.legacy.prepareEditModel(model);
     if (action === 'delete' && modelId) return window.Pivot.legacy.deleteModel(modelId);

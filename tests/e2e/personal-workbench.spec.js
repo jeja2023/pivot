@@ -172,7 +172,7 @@ test('首页快捷入口直达 PDF 应用，工作流和计划打开对应记录
     await workbench.getByRole('button', { name: /^每周经营周报/ }).click();
     await expect(page.locator('#automation-schedules-panel')).toBeVisible();
     await expect(page.locator('#agent-schedule-editor-name')).toHaveValue('每周经营周报');
-    await page.locator('#agent-schedule-editor-close').click();
+    await page.locator('#agent-schedule-editor-cancel').click();
     await page.evaluate(() => window.Pivot.moduleApi('workspaces.navigation').returnFromWorkspace());
     await workbench.getByRole('button', { name: /^经营周报工作流/ }).click();
     await expect(page.locator('#automation-editor-view')).toBeVisible();

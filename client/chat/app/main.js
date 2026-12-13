@@ -298,7 +298,8 @@ const regenerateMsg = async (id, btn = null, options = {}) => {
             regenerate: true,
             replaceReplyId,
             overrideModelId: options.overrideModelId || '',
-            overrideThinkingEffort: options.overrideThinkingEffort || ''
+            overrideThinkingEffort: options.overrideThinkingEffort || '',
+            statusHint: options.statusHint || ''
         });
     } catch (_e) {
         showToast('重新生成失败，请稍后重试', 'error');

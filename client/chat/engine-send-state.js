@@ -109,11 +109,16 @@
         };
     }
 
-    async function retry(request, generation, onRequest) {
+    async function retry(request, generation, onRequest, retryOverrides = null) {
         const { legacy } = window.Pivot;
         const generations = window.Pivot.moduleApi('chat.generations');
         const stillViewing = () => generations.owned(generation) && String(legacy.currentSessionId || '') === request.sessionId;
         if (!stillViewing() || generations.busy?.()) return false;
+        const overrideEffort = ['off', 'low', 'high', 'xhigh'].includes(String(retryOverrides?.overrideThinkingEffort || '').trim().toLowerCase())
+            ? String(retryOverrides.overrideThinkingEffort).trim().toLowerCase()
+            : '';
+        const statusHint = String(retryOverrides?.statusHint || '').trim();
+        const effectiveRequest = overrideEffort ? { ...request, thinkingEffort: overrideEffort } : request;
         const path = `/chat/turns/${encodeURIComponent(request.clientRequestId)}?sessionId=${encodeURIComponent(request.sessionId)}`;
         const response = await legacy.apiFetch(`${legacy.API_BASE || '/api'}${path}`);
         if (!response.ok) throw new Error('暂时无法确认原请求，请稍后重试。');
@@ -128,18 +133,18 @@
         }
         if (turn && !turn.user_message_id) throw new Error('原提问已移除，无法重新尝试。');
         if (!turn?.assistant_message_id || request.editMessageId || request.replaceReplyId) {
-            return legacy.sendMessage({ ...request, replayRequest: request, retryView: generation,
-                acceptedUserId: turn?.user_message_id, onRequest });
+            return legacy.sendMessage({ ...effectiveRequest, replayRequest: effectiveRequest, retryView: generation,
+                acceptedUserId: turn?.user_message_id, onRequest, statusHint });
         }
         // 工具续接已有失败记录时，用户再次选择同一操作会创建新的续接回合，不能与原位换版混用。
         if (request.continuationKind?.startsWith('mcp_')) {
-            const continuation = { ...request, clientRequestId: newRequestId() };
-            return legacy.sendMessage({ ...continuation, replayRequest: continuation, onRequest });
+            const continuation = { ...effectiveRequest, clientRequestId: newRequestId() };
+            return legacy.sendMessage({ ...continuation, replayRequest: continuation, onRequest, statusHint });
         }
-        const replacement = { ...request, clientRequestId: newRequestId(), resumeOnDisconnect: false,
+        const replacement = { ...effectiveRequest, clientRequestId: newRequestId(), resumeOnDisconnect: false,
             regenerate: true, regenerateMessageId: turn.user_message_id, replaceReplyId: turn.assistant_message_id, mcpEnabled: false };
         generations.forget(generation, false, true);
-        return legacy.sendMessage({ ...replacement, replayRequest: replacement, onRequest });
+        return legacy.sendMessage({ ...replacement, replayRequest: replacement, onRequest, statusHint });
     }
 
     async function continueMcpRouteMessage(messageId, routeOverrides = null, continuationKind = 'mcp_authorized', onRequest) {
@@ -181,7 +186,8 @@
             if (restored) return restored;
         }
         return generations.run(async generation => {
-            const previewOptions = { ...sendOptions, snapshot, generation };
+            const statusHint = String(sendOptions.statusHint || '').trim();
+            const previewOptions = { ...sendOptions, snapshot, generation, statusHint };
             const preview = !sendOptions.candidateReply && (editMessageId || sendOptions.replaceReplyId)
                 ? window.Pivot.moduleApi('chat.replyVersions')?.beginPreview?.(previewOptions) : null;
             let saved = false;
@@ -190,7 +196,7 @@
             { ephemeralVoice, voiceSessionId, voiceHistory: ephemeralVoice ? sendOptions.voiceHistory : [], continuationKind, chatMode, generation,
                 snapshot, preserveComposer, editMessageId, replayRequest: sendOptions.replayRequest, recoverDraft: sendOptions.recoverDraft,
                 retryView: sendOptions.retryView, acceptedUserId: sendOptions.acceptedUserId, onRequest: sendOptions.onRequest,
-                replaceReplyId: shouldRegenerate ? sendOptions.replaceReplyId : null, candidateReply: sendOptions.candidateReply === true, preview });
+                replaceReplyId: shouldRegenerate ? sendOptions.replaceReplyId : null, candidateReply: sendOptions.candidateReply === true, preview, statusHint });
                 return saved;
             } finally { preview?.finish(saved); }
         });

@@ -36,11 +36,12 @@ test('任务详情立即显示加载、失败可重试、切换或关闭后迟�
         assert.equal(await page.locator('body').getAttribute('data-run'), null);
         await page.evaluate(() => { window.loader.openFromChat('current'); });
         await page.waitForFunction(() => document.body.dataset.run === 'current');
-        const summary = await page.evaluate(async () => (await window.loader.read('current')).data.detailLevel);
+        const defaultFull = await page.evaluate(async () => (await window.loader.read('current')).data.detailLevel);
+        assert.equal(defaultFull, '完整');
+        const summary = await page.evaluate(async () => (await window.loader.read('current', false)).data.detailLevel);
         assert.equal(summary, 'overview');
-        const full = await page.evaluate(async () => (await window.loader.read('current', true)).data.detailLevel);
-        assert.equal(full, '完整');
-        assert.equal(await page.evaluate(async () => (await window.loader.read('current')).data.detailLevel), '完整');
+        const explicitFull = await page.evaluate(async () => (await window.loader.read('current', true)).data.detailLevel);
+        assert.equal(explicitFull, '完整');
         await page.evaluate(async () => {
             const previous = window.loader.readOrShowFailure('slow', {}, document.getElementById('output'), () => false);
             await window.loader.read('new'); await previous;

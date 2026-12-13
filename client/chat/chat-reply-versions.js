@@ -26,7 +26,7 @@
         return element;
     }
 
-    function beginPreview({ editMessageId, replaceReplyId, snapshot, generation }) {
+    function beginPreview({ editMessageId, replaceReplyId, snapshot, generation, statusHint = '' }) {
         const id = Number(editMessageId || replaceReplyId);
         if (!Number.isSafeInteger(id)) return;
         const target = document.querySelector(`#message-container .message.${editMessageId ? 'user' : 'assistant'}[data-message-id="${id}"]`);
@@ -48,7 +48,8 @@
         const shell = node('div', 'message-content');
         const status = node('div', 'reply-progress');
         status.setAttribute('role', 'status');
-        const label = node('span', '', '正在生成回答…');
+        const initialTitle = String(statusHint || '').trim() || '正在生成回答…';
+        const label = node('span', '', initialTitle);
         const stop = node('button', 'btn-secondary btn-sm', '停止生成');
         stop.type = 'button';
         stop.onclick = () => {
@@ -68,8 +69,18 @@
         else target.before(row);
         let follow;
         let releasePreview;
-        if (body) {
-            releasePreview = window.Pivot.moduleApi('chat.messageVirtualizer')?.trackEditPreview?.(target, row);
+        const virtualizer = window.Pivot.moduleApi('chat.messageVirtualizer');
+        // 原位重新生成也需要向虚拟列表登记预览行，否则滚动或窗口重排会误删预览节点。
+        releasePreview = body
+            ? virtualizer?.trackEditPreview?.(target, row, { placement: 'after', hideTail: true })
+            : virtualizer?.trackEditPreview?.(target, row, { placement: 'before', hideTail: false });
+        const hasLaterMessage = !body && Boolean((() => {
+            for (let item = target.nextElementSibling; item; item = item.nextElementSibling) {
+                if (item.matches('.message')) return true;
+            }
+            return false;
+        })());
+        if (body || !hasLaterMessage) {
             window.Pivot.legacy.scrollMessagesToBottom?.({ duration: 0 });
             // 首段正文、思考区或代码预览可能一次撑高数屏。用户主动上滑后由共享滚动模块暂停跟随。
             if (typeof ResizeObserver === 'function') {
@@ -88,6 +99,12 @@
                 text.replaceChildren();
                 content.prepend(header, lines);
                 shell.replaceWith(content);
+            },
+            status(message) {
+                const next = String(message || '').trim();
+                if (!next || started) return;
+                if (statusHint && next === '正在处理请求，请稍候…') return;
+                if (label.textContent !== next) label.textContent = next;
             },
             stream(text) {
                 if (!started) {

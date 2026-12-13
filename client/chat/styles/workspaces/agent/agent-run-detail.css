@@ -11,21 +11,37 @@
     flex: 0 0 auto;
     flex-wrap: wrap;
     gap: 8px 12px;
-    padding: 8px 16px;
-    border-bottom: 1px solid var(--border);
-    background: var(--surface);
-    color: var(--text-muted);
+    padding: 8px 12px;
+    margin: 0 0 10px;
+    border: 1px solid color-mix(in srgb, var(--warning) 30%, var(--border));
+    border-radius: 10px;
+    background: color-mix(in srgb, var(--warning) 8%, var(--surface));
+    color: var(--text-main);
+    font-size: 0.78rem;
+    line-height: 1.45;
+}
+
+#agent-tasks-detail-container > .agent-run-detail-notice {
+    margin: 8px 16px 0;
 }
 
 .agent-run-detail-notice p {
     flex: 1 1 220px;
     min-width: 0;
     margin: 0;
+    font-size: inherit;
+    line-height: inherit;
     overflow-wrap: anywhere;
-    color: inherit;
+    color: var(--text-muted);
 }
 
-.agent-run-detail-notice button { flex: 0 0 auto; }
+.agent-run-detail-notice button {
+    flex: 0 0 auto;
+    height: 28px;
+    padding: 0 10px;
+    font-size: 0.75rem;
+    border-radius: 7px;
+}
 
 .agent-run-detail {
     flex: 1;

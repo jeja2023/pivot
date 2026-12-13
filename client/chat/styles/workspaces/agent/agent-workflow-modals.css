@@ -1195,6 +1195,8 @@ body.dark-mode .agent-workflow-diff-row strong,
     padding: 0;
     overflow: hidden;
     text-align: left;
+    font-family: inherit;
+    font-size: 0.84rem;
 }
 
 .agent-schedule-editor-modal .agent-config-modal-head > div {
@@ -1205,6 +1207,12 @@ body.dark-mode .agent-workflow-diff-row strong,
 
 .agent-schedule-editor-modal .agent-config-modal-head h3 {
     padding: 0;
+    margin: 0;
+    font-family: inherit;
+    font-size: 1rem;
+    font-weight: 700;
+    line-height: 1.3;
+    color: var(--text-main);
     text-align: left;
 }
 
@@ -1213,8 +1221,10 @@ body.dark-mode .agent-workflow-diff-row strong,
     margin-top: 3px;
     overflow: hidden;
     color: var(--text-muted);
-    font-size: 0.7rem;
-    font-weight: 600;
+    font-family: inherit;
+    font-size: 0.76rem;
+    font-weight: 400;
+    line-height: 1.4;
     text-overflow: ellipsis;
     white-space: nowrap;
 }
@@ -1223,17 +1233,74 @@ body.dark-mode .agent-workflow-diff-row strong,
     display: flex;
     max-height: calc(100vh - 106px);
     flex-direction: column;
-    gap: 16px;
+    gap: 14px;
     overflow: auto;
-    padding: 16px;
+    padding: 16px 20px;
     background: var(--surface);
+    font-family: inherit;
 }
 
 .agent-schedule-editor-form .modal-form-field > span {
     color: var(--text-muted);
-    font-size: 0.74rem;
-    font-weight: 700;
-    line-height: 1.2;
+    font-family: inherit;
+    font-size: 0.78rem;
+    font-weight: 600;
+    line-height: 1.3;
+}
+
+.agent-schedule-editor-form .modal-form-field > .form-input,
+.agent-schedule-editor-form .agent-schedule-interval-control .form-input {
+    font-family: inherit;
+    font-size: 0.84rem;
+    font-weight: 400;
+    color: var(--text-main);
+    height: 36px;
+    padding: 0 12px;
+}
+
+.agent-schedule-editor-form .modal-form-field > select.form-input {
+    padding-right: 32px;
+}
+
+.agent-schedule-editor-form .modal-form-field > textarea.form-input {
+    height: auto;
+    min-height: 82px;
+    padding: 8px 12px;
+    line-height: 1.5;
+}
+
+.agent-schedule-editor-form .modal-form-field > small {
+    margin-top: 3px;
+    color: var(--text-muted);
+    font-family: inherit;
+    font-size: 0.72rem;
+    font-weight: 400;
+    line-height: 1.4;
+}
+
+.agent-schedule-editor-run-config,
+#agent-schedule-editor-run-config {
+    margin: 0;
+    padding: 7px 10px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm, 6px);
+    background: var(--bg-side);
+    color: var(--text-muted);
+    font-family: inherit;
+    font-size: 0.76rem;
+    line-height: 1.45;
+}
+
+#agent-schedule-editor-run-config:empty {
+    display: none;
+}
+
+.agent-schedule-editor-form .modal-form-check {
+    min-height: 28px;
+    color: var(--text-main);
+    font-family: inherit;
+    font-size: 0.8rem;
+    font-weight: 500;
 }
 
 .agent-schedule-editor-footer {
@@ -1252,11 +1319,20 @@ body.dark-mode .agent-workflow-diff-row strong,
     gap: 8px;
 }
 
+.agent-schedule-editor-footer button {
+    font-family: inherit;
+    font-size: 0.8rem;
+    font-weight: 600;
+    height: 34px;
+    padding: 0 14px;
+}
+
 .agent-schedule-editor-footer strong {
     min-width: 0;
     color: var(--text-muted);
-    font-size: 0.72rem;
-    font-weight: 700;
+    font-family: inherit;
+    font-size: 0.76rem;
+    font-weight: 600;
 }
 
 .agent-schedule-editor-footer strong.error {

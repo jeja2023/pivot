@@ -538,17 +538,32 @@ document.addEventListener('click', (event) => {
         const mode = thoughtRetryButton.dataset.thoughtRetry;
         const msgEl = thoughtRetryButton.closest('.message.assistant');
         const messageId = Number.parseInt(msgEl?.dataset.messageId || '', 10);
+        let overrideThinkingEffort = '';
+        let statusHint = '正在重新生成回答…';
+        if (mode === 'lower-effort') {
+            const thinkingApi = window.Pivot.moduleApi?.('chat.thinkingEffort');
+            const currentEffort = thinkingApi?.getSelected?.() || 'high';
+            overrideThinkingEffort = resolveLowerThinkingEffort(currentEffort);
+            thinkingApi?.setSelected?.(overrideThinkingEffort, { persist: true });
+            const tierLabel = thinkingApi?.getLabel?.(overrideThinkingEffort)
+                || ({ off: '无', low: '低', high: '高', xhigh: '极高' }[overrideThinkingEffort] || overrideThinkingEffort);
+            statusHint = overrideThinkingEffort === 'off'
+                ? (String(currentEffort || '').trim().toLowerCase() === 'off'
+                    ? '当前已关闭思考，正在重新生成回答…'
+                    : '已关闭思考，正在重新生成回答…')
+                : `已将思考档位调低至「${tierLabel}」，正在重新生成回答…`;
+        }
         if (Number.isSafeInteger(messageId) && messageId > 0) {
-            if (mode === 'lower-effort') {
-                const currentEffort = window.Pivot.moduleApi?.('chat.thinkingEffort')?.getSelected?.() || 'high';
-                const overrideThinkingEffort = resolveLowerThinkingEffort(currentEffort);
-                window.Pivot.legacy.regenerateMsg?.(messageId, thoughtRetryButton, { overrideThinkingEffort });
-            } else {
-                window.Pivot.legacy.regenerateMsg?.(messageId, thoughtRetryButton);
-            }
+            const retryOptions = mode === 'lower-effort'
+                ? { overrideThinkingEffort, statusHint }
+                : { statusHint };
+            window.Pivot.legacy.regenerateMsg?.(messageId, thoughtRetryButton, retryOptions);
         } else if (typeof thoughtRetryButton._retryChatRequest === 'function') {
             thoughtRetryButton.disabled = true;
-            void Promise.resolve().then(() => thoughtRetryButton._retryChatRequest()).catch(error => {
+            const retryOverrides = mode === 'lower-effort'
+                ? { overrideThinkingEffort, statusHint }
+                : { statusHint };
+            void Promise.resolve().then(() => thoughtRetryButton._retryChatRequest(retryOverrides)).catch(error => {
                 window.Pivot.legacy.showToast?.(error?.message || '重试失败，请稍后重试。', 'warning');
             }).finally(() => {
                 if (thoughtRetryButton.isConnected) thoughtRetryButton.disabled = false;

@@ -923,8 +923,11 @@ function startAgentWorkflowPreviewPolling(runId, isPreview = false) {
         if (agentRunDetailRefreshInFlight) return;
         agentRunDetailRefreshInFlight = true;
         try {
-            const run = await window.Pivot.legacy.openAgentRun(runId, { workflowPreview: isPreview, silent: true });
-            if (run && !isAgentRunActive(run.status)) stopAgentWorkflowPreviewPolling();
+            const run = await window.Pivot.legacy.openAgentRun(runId, { workflowPreview: isPreview, silent: true, overview: true, suppressDeferredNotice: true });
+            if (run && !isAgentRunActive(run.status)) {
+                stopAgentWorkflowPreviewPolling();
+                await window.Pivot.legacy.openAgentRun(runId, { workflowPreview: isPreview, silent: true, full: true });
+            }
         } catch (e) { } finally {
             agentRunDetailRefreshInFlight = false;
         }

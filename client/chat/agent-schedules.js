@@ -122,7 +122,6 @@ function ensureAgentScheduleEditorModal() {
                     <h3 id="agent-schedule-editor-title">新建计划</h3>
                     <span id="agent-schedule-editor-source-hint"></span>
                 </div>
-                <button id="agent-schedule-editor-close" class="btn-secondary" type="button">关闭</button>
             </div>
             <form id="agent-schedule-editor-form" class="agent-schedule-editor-form">
                 <div class="modal-form-grid modal-form-grid--3">
@@ -159,7 +158,7 @@ function ensureAgentScheduleEditorModal() {
                         <select id="agent-schedule-editor-skill" class="form-input"></select>
                     </label>
                     <div id="agent-schedule-skill-parameters" class="modal-form-field--wide hidden"></div>
-                    <p id="agent-schedule-editor-run-config" class="modal-form-field--wide"></p>
+                    <p id="agent-schedule-editor-run-config" class="agent-schedule-editor-run-config modal-form-field--wide"></p>
                     <label class="modal-form-field">
                         <span>执行周期</span>
                         <select id="agent-schedule-editor-frequency" class="form-input">
@@ -215,7 +214,14 @@ function ensureAgentScheduleEditorModal() {
     document.body.appendChild(modal);
     const close = () => setAgentScheduleEditorVisibility(false);
     modal.addEventListener('click', event => {
-        if (event.target.closest('#agent-schedule-editor-close, #agent-schedule-editor-cancel')) close();
+        if (event.target.closest('#agent-schedule-editor-cancel')) close();
+    });
+    modal.addEventListener('keydown', event => {
+        if (event.key === 'Escape') {
+            event.preventDefault();
+            event.stopPropagation();
+            close();
+        }
     });
     modal.querySelector('#agent-schedule-editor-source')?.addEventListener('change', () => {
         syncAgentScheduleEditorUi();

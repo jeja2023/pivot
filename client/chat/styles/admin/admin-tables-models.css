@@ -1,6 +1,7 @@
 /* 拆自 admin.css。 */
 /* 管理端通用表格、用户/模型/附件列与模型弹窗样式。 */
 @import url("./admin-retrieval-modals.css");
+@import url("./admin-model-capability-modal.css");
 .table-container {
     flex: 1;
     overflow: auto;

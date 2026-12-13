@@ -618,8 +618,18 @@ function closeImageViewer() {
     document.getElementById('viewer-img').src = '';
 }
 
+function setSelectedThinkingEffort(value, { persist = true } = {}) {
+    if (!activeThinkingModel) return '';
+    const normalized = String(value || '').trim().toLowerCase();
+    if (!THINKING_EFFORT_STOPS.includes(normalized)) return '';
+    applyThinkingEffortSelection(normalized, { persist });
+    return normalized;
+}
+
 window.Pivot.exposeModule('chat.thinkingEffort', {
     getSelected: getSelectedThinkingEffort,
+    setSelected: setSelectedThinkingEffort,
+    getLabel: value => THINKING_EFFORT_LABELS[String(value || '').trim().toLowerCase()] || '',
     syncForModel: syncThinkingEffortForModel
 });
 

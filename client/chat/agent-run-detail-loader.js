@@ -1,6 +1,5 @@
 (function () {
     let sequence = 0, pendingFetch = null, pendingRun = '', failedOverview = '', shell = null;
-    const fullViews = new Set();
     function ensureVisible() {
         const modal = document.getElementById('agent-run-detail-modal');
         if (modal && modal.parentElement !== document.body) document.body.appendChild(modal);
@@ -47,17 +46,17 @@
     function deferRefresh(runId) {
         return pendingRun === String(runId) || failedOverview === String(runId);
     }
-    async function read(runId, full = false) {
+    async function read(runId, full = true) {
         cancel();
         const controller = new AbortController(); pendingFetch = controller;
         pendingRun = String(runId);
         const timer = setTimeout(() => controller.abort(), 12000);
         try {
-            const response = await apiFetch(`${API_BASE}/agents/runs/${encodeURIComponent(runId)}${full || fullViews.has(runId) ? '' : '?view=overview'}`, { cache: 'no-store', signal: controller.signal });
+            const useFull = full !== false;
+            const response = await apiFetch(`${API_BASE}/agents/runs/${encodeURIComponent(runId)}${useFull ? '' : '?view=overview'}`, { cache: 'no-store', signal: controller.signal });
             const data = await response.json();
             if (!response.ok) throw new Error(data.error || '任务详情暂时无法读取，请重试。');
             if (controller.signal.aborted || pendingFetch !== controller) throw new Error('任务详情请求已取消或超过等待时间，请重试。');
-            if (full && response.ok) fullViews.add(runId);
             return { response, data };
         } catch (error) {
             if (controller.signal.aborted) throw new Error('任务详情请求已取消或超过等待时间，请重试。');
@@ -122,21 +121,23 @@
     }
     function offerFull(container, runId, data, options = {}) {
         if (!container) return;
+        if (options.suppressDeferredNotice && data.diagnosticsDeferred) return;
         if (!data.diagnosticsDeferred && !data.warnings?.length) { clearNotice(container); return; }
-        const copy = data.diagnosticsDeferred ? '已显示任务和最近执行记录，完整日志与诊断按需加载。' : '部分诊断暂时无法加载，已有状态和记录已保留，可重试。';
+        const copy = data.diagnosticsDeferred ? '当前仅显示最近执行记录，完整日志与诊断可按需加载。' : '部分诊断暂时无法加载，已有状态和记录已保留，可重试。';
         const identity = `${runId}:${data.diagnosticsDeferred ? 'overview' : 'partial'}:${options.workflowPreview === true}`;
         if (container.querySelector('[data-agent-detail-notice]')?.dataset.noticeIdentity === identity) return;
-        setNotice(container, copy, () => window.Pivot.legacy.openAgentRun(runId, { ...options, full: true, silent: true }), data.diagnosticsDeferred ? '加载完整记录与诊断' : '重试加载完整记录', identity);
+        setNotice(container, copy, () => window.Pivot.legacy.openAgentRun(runId, { ...options, overview: false, full: true, silent: true }), data.diagnosticsDeferred ? '加载完整记录与诊断' : '重试加载完整记录', identity);
     }
 
     async function readOrShowFailure(runId, options, container, isCurrent) {
-        try { return await read(runId, options.full === true); }
+        const useFull = options.overview === true ? false : options.full !== false;
+        try { return await read(runId, useFull); }
         catch (error) {
             if (!isCurrent()) return null;
             const preserve = (options.full === true || options.silent === true) && container?.dataset.detailRunId === String(runId);
             // 首次加载失败时保留重试入口，避免列表刷新抢先替用户重试。
             if (!preserve) failedOverview = String(runId);
-            showFailure(container, error, () => window.Pivot.legacy.openAgentRun(runId, { ...options, silent: preserve }), preserve, options.full === true);
+            showFailure(container, error, () => window.Pivot.legacy.openAgentRun(runId, { ...options, silent: preserve }), preserve, useFull);
             return null;
         }
     }

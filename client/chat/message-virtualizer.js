@@ -307,6 +307,17 @@
             }
             message.classList.toggle('hidden', !visible);
             mountedRecords.set(message, record);
+            if (message === state.editPreview?.target && state.editPreview.placement === 'before') {
+                if (message.parentNode !== container || message.nextElementSibling !== anchor) {
+                    container.insertBefore(message, anchor);
+                }
+                const previewRow = state.editPreview.row;
+                if (previewRow.parentNode !== container || previewRow.nextElementSibling !== message) {
+                    container.insertBefore(previewRow, message);
+                }
+                anchor = previewRow;
+                continue;
+            }
             if (message === state.editPreview?.target) anchor = state.editPreview.row;
             if (message.parentNode !== container || message.nextElementSibling !== anchor) {
                 container.insertBefore(message, anchor);
@@ -319,12 +330,14 @@
     function renderWindow(force = false) {
         if (!state?.active) return;
         const nextRange = computeRange();
-        // 重发期间保留编辑所在窗口，向上翻阅时仍可挂载更早的消息。
+        // 重发或重新生成期间保留目标消息及预览节点，避免虚拟列表重排时把预览行移除。
         if (state.editPreview) {
             const index = state.records.findIndex(record => String(record.id) === state.editPreview.target.dataset.messageId);
             if (index >= 0) {
                 nextRange.start = Math.min(nextRange.start, index);
-                nextRange.end = index + 1 + state.editPreview.tail;
+                nextRange.end = state.editPreview.hideTail
+                    ? index + 1 + state.editPreview.tail
+                    : Math.max(nextRange.end, index + 1);
             }
         }
         if (!force && nextRange.start === state.range.start && nextRange.end === state.range.end) return;
@@ -571,14 +584,16 @@
         return true;
     }
 
-    function trackEditPreview(target, row) {
+    function trackEditPreview(target, row, options = {}) {
         if (!state?.active || !state.mountedRecords.has(target)) return;
         const active = state;
         const index = active.records.findIndex(record => String(record.id) === target.dataset.messageId);
         if (index < 0) return;
-        const spacer = active.container.querySelector('.message-virtual-spacer-bottom');
+        const placement = options.placement === 'before' ? 'before' : 'after';
+        const hideTail = options.hideTail !== undefined ? Boolean(options.hideTail) : placement === 'after';
+        const spacer = hideTail ? active.container.querySelector('.message-virtual-spacer-bottom') : null;
         if (spacer) spacer.hidden = true;
-        active.editPreview = { target, row, tail: active.range.end - index - 1 };
+        active.editPreview = { target, row, placement, hideTail, tail: active.range.end - index - 1 };
         return () => {
             if (spacer) spacer.hidden = false;
             if (state !== active) return;

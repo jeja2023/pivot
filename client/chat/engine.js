@@ -366,7 +366,8 @@ async function runSendMessage(shouldRegenerate, regenerateMessageId = null, opti
 
     const messageVirtualizer = window.Pivot?.modules?.['chat.messageVirtualizer'];
     const resumeVirtualizerAfterReply = Boolean(messageVirtualizer?.isActive?.());
-    if (!staged) messageVirtualizer?.prepareForLiveAppend?.();
+    const mountInFragment = Boolean(options.preview || options.candidateReply);
+    if (!mountInFragment) messageVirtualizer?.prepareForLiveAppend?.();
 
     let userMsgEl = null;
     if (!shouldRegenerate && !staged) {
@@ -378,7 +379,7 @@ async function runSendMessage(shouldRegenerate, regenerateMessageId = null, opti
     }
     if (options.retryView) generations.forget(options.retryView, options.retryView.user !== userMsgEl);
     let aiMsgEl = appendMessage('assistant', '', null, { createdAt: new Date(), modelName: assistantModelName },
-        staged ? { target: document.createDocumentFragment(), deferRender: true, disableImagePinning: true } : null);
+        mountInFragment ? { target: document.createDocumentFragment(), deferRender: true, disableImagePinning: true } : null);
     const textBody = aiMsgEl.querySelector('.text-body');
     options.preview?.mount(aiMsgEl, textBody);
     let serverPlanOnly = false;
@@ -392,11 +393,12 @@ async function runSendMessage(shouldRegenerate, regenerateMessageId = null, opti
     };
     const updateAssistantStatus = (message, type = 'queue') => {
         if (aiMsgEl.dataset.chatAgentTaskManaged === 'true') return;
+        if (type !== 'error') options.preview?.status?.(message);
         if (!textBody) return;
         const cls = type === 'error' ? 'error-detail' : 'queue-detail';
         PivotSafeHtml.setHtml(textBody, `<div class="${cls}" role="status" aria-live="polite">${escapeChatStatusHtml(message)}</div>`);
     };
-    updateAssistantStatus('正在处理请求，请稍候…');
+    updateAssistantStatus(options.statusHint || '正在处理请求，请稍候…');
     let fullAiContent = '';
     let tokenCount = 0;
     let tokenUnits = 0;
@@ -437,7 +439,7 @@ async function runSendMessage(shouldRegenerate, regenerateMessageId = null, opti
         regenerateMessageId, replaceReplyId, editMessageId, continuationKind, autoRouteEnabled, ragPreference,
         routeOverrides, ragEnabled, mcpConfirmed, localMcpBridgeDebug });
     generations.bind(generation, { requestId: request.clientRequestId, remoteStop: request.resumeOnDisconnect });
-    const retry = () => sendState.retry(request, generation, options.onRequest);
+    const retry = (retryOverrides = null) => sendState.retry(request, generation, options.onRequest, retryOverrides);
     generation.retry = retry;
     options.onRequest?.(retry);
     try {
@@ -890,7 +892,8 @@ async function runSendMessage(shouldRegenerate, regenerateMessageId = null, opti
         renderTimer = null;
         if (myController.signal.aborted) {
             if (staged) {
-                options.preview?.stop(fullAiContent + remainingStreamContent);
+                if (options.preview) options.preview.stop(fullAiContent + remainingStreamContent);
+                else if (!options.candidateReply) aiMsgEl.closest('.message')?.remove();
                 return false;
             }
             if (remainingStreamContent) {
