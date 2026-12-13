@@ -97,6 +97,7 @@ function readStarredSet() {
         const virtualizer = window.Pivot?.moduleApi?.('chat.messageVirtualizer');
         const numericId = Number(entry.id);
         const locate = el => {
+            if (el.classList.contains('user')) expandUserMessage(el);
             const heading = headingIndex == null ? null : Array.from(el.querySelectorAll('.text-body h1, .text-body h2, .text-body h3, .text-body h4, .text-body h5, .text-body h6'))
                 .filter(node => !node.closest('.thought-block, pre, .code-block'))[headingIndex];
             const target = heading || el;
@@ -424,7 +425,7 @@ function readStarredSet() {
         const body = messageContent?.querySelector('.text-body');
         if (!body) return;
         const clone = body.cloneNode(true);
-        clone.querySelectorAll('.thought-block, .code-toolbar, .table-toolbar, .code-collapse-footer').forEach(el => el.remove());
+        clone.querySelectorAll('.thought-block, .code-toolbar, .code-more-menu, .mermaid-toolbar, .mermaid-more-menu, .chat-chart-toolbar, .table-toolbar, .code-collapse-footer').forEach(el => el.remove());
         const html = clone.innerHTML;
         const plain = clone.innerText || '';
         try {
@@ -482,6 +483,84 @@ function readStarredSet() {
         })));
     }
 
+    const USER_COLLAPSE_THRESHOLD_PX = 280;
+    const USER_COLLAPSE_CHEVRON_SVG = '<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"></polyline></svg>';
+
+    function resolveUserCollapseParts(msgEl) {
+        if (!msgEl || !msgEl.classList?.contains('user') || !msgEl.isConnected) return null;
+        if (msgEl.classList.contains('is-resending') || msgEl.querySelector('.message-inline-editor')) return null;
+        const contentEl = msgEl.querySelector('.message-content');
+        if (!contentEl) return null;
+        const attachmentTextEl = contentEl.querySelector('.message-user-text');
+        if (attachmentTextEl) {
+            const bodyEl = attachmentTextEl.querySelector('.user-message-text-body');
+            return bodyEl ? { bodyEl, toggleHost: attachmentTextEl, insertBefore: null } : null;
+        }
+        const bodyEl = contentEl.querySelector('.text-body');
+        if (!bodyEl) return null;
+        return { bodyEl, toggleHost: contentEl, insertBefore: contentEl.querySelector('.message-actions') || null };
+    }
+
+    function updateUserCollapseToggle(button, expanded) {
+        const nextState = String(Boolean(expanded));
+        if (button.dataset.expanded === nextState) return;
+        button.dataset.expanded = nextState;
+        button.setAttribute('aria-expanded', nextState);
+        button.classList.toggle('is-expanded', Boolean(expanded));
+        const label = expanded ? '收起' : '展开全部';
+        window.Pivot?.legacy?.PivotSafeHtml?.setHtml?.(button, `<span>${label}</span>${USER_COLLAPSE_CHEVRON_SVG}`);
+    }
+
+    function syncUserMessageCollapse(msgEl) {
+        const parts = resolveUserCollapseParts(msgEl);
+        if (!parts) return;
+        const { bodyEl, toggleHost, insertBefore } = parts;
+        const fullHeight = bodyEl.scrollHeight;
+        if (!fullHeight) return;
+        const existingToggle = toggleHost.querySelector(':scope > [data-user-collapse-toggle]');
+        if (fullHeight <= USER_COLLAPSE_THRESHOLD_PX) {
+            bodyEl.classList.remove('user-message-collapsible', 'is-collapsed', 'is-expanded');
+            existingToggle?.remove();
+            delete msgEl.dataset.userCollapseState;
+            return;
+        }
+        const expanded = msgEl.dataset.userCollapseState === 'expanded';
+        bodyEl.classList.add('user-message-collapsible');
+        bodyEl.classList.toggle('is-collapsed', !expanded);
+        bodyEl.classList.toggle('is-expanded', expanded);
+        let toggleBtn = existingToggle;
+        if (!toggleBtn) {
+            toggleBtn = document.createElement('button');
+            toggleBtn.type = 'button';
+            toggleBtn.className = 'btn-secondary user-message-collapse-toggle';
+            toggleBtn.dataset.userCollapseToggle = '1';
+            if (insertBefore && insertBefore.parentElement === toggleHost) toggleHost.insertBefore(toggleBtn, insertBefore);
+            else toggleHost.appendChild(toggleBtn);
+        }
+        updateUserCollapseToggle(toggleBtn, expanded);
+    }
+
+    function syncUserMessageCollapses() {
+        const container = document.getElementById('message-container');
+        if (!container) return;
+        container.querySelectorAll('.message.user').forEach(syncUserMessageCollapse);
+    }
+
+    function expandUserMessage(msgEl) {
+        const parts = resolveUserCollapseParts(msgEl);
+        if (!parts || !parts.bodyEl.classList.contains('is-collapsed')) return;
+        msgEl.dataset.userCollapseState = 'expanded';
+        syncUserMessageCollapse(msgEl);
+    }
+
+    function suspendUserMessageCollapse(msgEl) {
+        if (!msgEl || !msgEl.classList?.contains('user')) return;
+        msgEl.querySelectorAll('.user-message-collapsible').forEach(el => {
+            el.classList.remove('user-message-collapsible', 'is-collapsed', 'is-expanded');
+        });
+        msgEl.querySelectorAll('[data-user-collapse-toggle]').forEach(el => el.remove());
+    }
+
     function enhanceAssistantActionBars() {
         const container = document.getElementById('message-container');
         if (!container) return;
@@ -503,7 +582,7 @@ function readStarredSet() {
             ttsBtn.setAttribute('aria-pressed', 'false');
             window.Pivot?.legacy?.PivotSafeHtml?.setHtml?.(
                 ttsBtn,
-                '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon><path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path><path d="M19.07 4.93a10 10 0 0 1 0 14.14"></path></svg>'
+                '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon><path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path><path d="M19.07 4.93a10 10 0 0 1 0 14.14"></path></svg>'
             );
 
             const moreBtn = document.createElement('button');
@@ -516,10 +595,14 @@ function readStarredSet() {
             moreBtn.setAttribute('aria-expanded', 'false');
             window.Pivot?.legacy?.PivotSafeHtml?.setHtml?.(
                 moreBtn,
-                '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="5" r="1.4"></circle><circle cx="12" cy="12" r="1.4"></circle><circle cx="12" cy="19" r="1.4"></circle></svg>'
+                '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="5" r="1.4"></circle><circle cx="12" cy="12" r="1.4"></circle><circle cx="12" cy="19" r="1.4"></circle></svg>'
             );
 
-            actions.append(ttsBtn, moreBtn);
+            // 朗读置于删除按钮之前，更多按钮始终排在最后
+            const deleteBtn = actions.querySelector('[data-message-action="delete"]');
+            if (deleteBtn) actions.insertBefore(ttsBtn, deleteBtn);
+            else actions.appendChild(ttsBtn);
+            actions.appendChild(moreBtn);
         });
     }
 
@@ -584,6 +667,16 @@ function readStarredSet() {
         });
 
         document.addEventListener('click', event => {
+            const collapseBtn = event.target.closest?.('[data-user-collapse-toggle]');
+            if (collapseBtn) {
+                const userMsg = collapseBtn.closest('.message.user');
+                if (userMsg) {
+                    const expanded = userMsg.dataset.userCollapseState === 'expanded';
+                    userMsg.dataset.userCollapseState = expanded ? 'collapsed' : 'expanded';
+                    syncUserMessageCollapse(userMsg);
+                }
+                return;
+            }
             if (activeActionPopover && !activeActionPopover.pop.contains(event.target) && !event.target.closest?.('[data-ux-adv-action="more"]')) {
                 closeActionPopover();
             }
@@ -628,6 +721,7 @@ function readStarredSet() {
         if (container && typeof window.MutationObserver === 'function') {
             const observer = new window.MutationObserver(() => {
                 enhanceAssistantActionBars();
+                syncUserMessageCollapses();
                 renderOutlineList();
             });
             observer.observe(container, { childList: true, subtree: true });
@@ -638,10 +732,12 @@ function readStarredSet() {
             // 历史定位会重新加载同一会话，保留搜索词和当前匹配序号。
             if (searchRequest && searchRequest.sessionId !== currentSessionKey()) setInSessionSearchOpen(false);
             enhanceAssistantActionBars();
+            syncUserMessageCollapses();
             renderOutlineList();
         });
 
         enhanceAssistantActionBars();
+        syncUserMessageCollapses();
     }
 
     if (document.readyState === 'loading') {
@@ -652,8 +748,11 @@ function readStarredSet() {
 
     window.Pivot?.exposeModule?.('chat.uxAdvanced', {
         closeActionPopover,
+        expandUserMessage,
         openInSessionSearch: () => setInSessionSearchOpen(true),
         renderOutlineList,
         setOutlineOpen,
+        suspendUserMessageCollapse,
+        syncUserMessageCollapse,
     });
 })();

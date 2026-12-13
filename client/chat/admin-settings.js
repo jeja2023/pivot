@@ -190,7 +190,7 @@ function getRuntimeItemHint(item) {
         agent_max_concurrent_runs: '同一时间允许多少个智能体任务运行。',
         agent_dag_node_concurrency: '工作流 DAG 节点的并发执行数。',
         chat_auto_agent_enabled: '控制聊天内专用应用（PPT、思维导图、公文、OCR/PDF）的任务执行权限；关闭后仅保留普通回答与独立自动化工作台。',
-        chat_auto_execution_enabled: '默认关闭。关闭后普通发送始终直接回答并跳过前置任务意图模型，同时收起聊天内通用任务入口；不影响专用应用、资料检索与工具权限。',
+        chat_auto_execution_enabled: '开放聊天内显式通用任务入口。普通对话直接回答，历史自动派发由站点兼容配置控制。',
         memory_compression_max_concurrent: '后台同时压缩多少个记忆任务。'
     };
     return hintMap[item?.key] || '';

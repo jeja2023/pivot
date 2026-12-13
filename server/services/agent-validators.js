@@ -349,6 +349,12 @@ function normalizeDagSpec(value) {
     const nodes = rawNodes.map((node, index) => {
         const key = String(node.id || node.key || `node_${index + 1}`).trim().replace(/[^\w.-]/g, '_').slice(0, 60) || `node_${index + 1}`;
         const tool = String(node.tool || node.toolName || node.tool_name || '').trim();
+        if ((node.optionalCommentary !== undefined && typeof node.optionalCommentary !== 'boolean')
+            || (node.optionalCommentary && (tool !== 'agent.llm' || (node.onError || node.on_error) !== 'fallback'
+                || typeof (node.fallbackOutput ?? node.fallback_output)?.text !== 'string'
+                || !(node.fallbackOutput ?? node.fallback_output).text.trim()))) {
+            throw Object.assign(new Error(`「${key}」只有设置了备用说明的大模型简评才能标为可选。`), { status: 400 });
+        }
         const inputAndUi = normalizeDagNodeInputAndUi(node, tool);
         const dependsOn = Array.isArray(node.dependsOn || node.depends_on)
             ? (node.dependsOn || node.depends_on).map(item => String(item || '').trim()).filter(Boolean)
@@ -368,6 +374,7 @@ function normalizeDagSpec(value) {
             title: String(node.title || key).trim().slice(0, 120),
             tool,
             input: inputAndUi.input,
+            ...(node.optionalCommentary === true ? { optionalCommentary: true } : {}),
             ...(inputAndUi.ui ? { ui: inputAndUi.ui } : {}),
             inputSchema: normalizeJsonSchema(node.inputSchema || node.input_schema || {}),
             outputSchema: normalizeJsonSchema(node.outputSchema || node.output_schema || {}),

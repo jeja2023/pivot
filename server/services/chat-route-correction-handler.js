@@ -3,6 +3,7 @@
 const { getConversationTasks } = require('./chat-task-continuation');
 const { recordChatRouteCorrection, correctionRetrievalQuery } = require('./chat-route-correction');
 const { PAUSABLE_STATUSES } = require('./agent-validators');
+const { applyContinuationKnowledgeScope } = require('./chat-task-knowledge-scope');
 
 async function applyChatRouteCorrection({ correction, intentPrompt, sessionId, userId, user, userMessageId, signal, sessionsRepository, log, writeSse }, deps = {}) {
     let history = [];
@@ -10,27 +11,38 @@ async function applyChatRouteCorrection({ correction, intentPrompt, sessionId, u
     const applied = { pausedRunIds: [], restrictedRunIds: [], status: 'applied' };
     try {
         // 纠正属于当前用户的控制权，不受自动执行开关和新建任务权限影响。
-        tasks = await (deps.budget ? deps.budget.run('correctionTasks', () => (deps.getConversationTasks || getConversationTasks)(sessionId, userId, { activeOnly: true }))
-            : (deps.getConversationTasks || getConversationTasks)(sessionId, userId, { activeOnly: true }));
+        const listTasks = () => (deps.getConversationTasks || getConversationTasks)(sessionId, userId, { activeOnly: true, includeToolScope: true });
+        tasks = await (deps.budget ? deps.budget.run('correctionTasks', listTasks) : listTasks());
         if (signal?.aborted) throw signal.reason;
         const active = tasks.filter(task => task.active);
         if (active.length > 1) return { action: 'clarify', reasonCode: 'multiple_correction_targets',
             question: '当前有多项任务，请指出需要调整的任务名称。', correction, constraints: [correction.constraint] };
         for (const task of active) {
             if (signal?.aborted) throw signal.reason;
-            await (deps.updateMetadata || require('./agent-run-metadata-patch').updateAgentRunMetadataWithRetry)(task.id, metadata => ({ ...metadata,
-                ...(correction.pauseExecution ? { capabilityConstraints: { ...(metadata.capabilityConstraints || {}), present: true, capabilities: [], authorizationRef: `user_message:${userMessageId}`, sourceMessageId: userMessageId } } : {}),
-                ...(!correction.pauseExecution ? { capabilityConstraints: { ...(metadata.capabilityConstraints || {}),
-                    ...(correction.routeOverrides.excludeRag ? { excludeKnowledge: true } : {}), ...(correction.routeOverrides.excludeWeb ? { excludeWeb: true } : {}), ...(correction.routeOverrides.excludeData ? { excludeData: true } : {}),
-                    authorizationRef: `user_message:${userMessageId}`, sourceMessageId: userMessageId } } : {}),
-                ...(correction.routeOverrides.excludeRag ? { chatBridge: { ...metadata.chatBridge, ragEnabled: false, ragContext: '' } } : {}),
-                taskContract: { ...(metadata.taskContract || {}), constraints: [...new Set([...(metadata.taskContract?.constraints || []), correction.constraint])].slice(-24) },
-                routeCorrection: { kind: correction.kind, sourceMessageId: userMessageId, routeOverrides: correction.routeOverrides }
-            }), { userId });
+            const revokeKnowledge = correction.kind === 'exclude_rag' || (correction.sourceRevocation && correction.routeOverrides.excludeRag);
+            const clearedScope = revokeKnowledge ? { collectionIds: [], tagNames: [], cleared: true } : null;
+            const updated = await (deps.updateMetadata || require('./agent-run-metadata-patch').updateAgentRunMetadataWithRetry)(task.id, metadata => {
+                const next = { ...metadata,
+                    capabilityConstraints: {
+                        ...metadata.capabilityConstraints,
+                        ...(correction.pauseExecution ? { present: true, capabilities: [] } : {}),
+                        ...(correction.routeOverrides.excludeRag ? { excludeKnowledge: true } : {}),
+                        ...(correction.routeOverrides.excludeWeb ? { excludeWeb: true } : {}),
+                        ...(correction.routeOverrides.excludeData ? { excludeData: true } : {}),
+                        authorizationRef: `user_message:${userMessageId}`, sourceMessageId: userMessageId
+                    },
+                    ...(correction.routeOverrides.excludeRag ? { chatBridge: { ...metadata.chatBridge, ragEnabled: false, ragContext: '' } } : {}),
+                    taskContract: { ...(metadata.taskContract || {}), constraints: [...new Set([...(metadata.taskContract?.constraints || []), correction.constraint])].slice(-24) },
+                    routeCorrection: { kind: correction.kind, sourceMessageId: userMessageId, routeOverrides: correction.routeOverrides }
+                };
+                return clearedScope ? applyContinuationKnowledgeScope(next, { scope: clearedScope }, { run: task, userMessageId }) : next;
+            }, { userId, updateToolScope: revokeKnowledge });
+            if (updated === null) throw new Error('当前任务已不可用');
             if (signal?.aborted) throw signal.reason;
             if (!correction.pauseExecution) {
                 await (deps.sendAgentControlMessage || require('./agent-control').sendAgentControlMessage)({ user, toRunId: task.id, type: 'steer',
-                    idempotencyKey: `chat-correction:${sessionId}:${userMessageId}`, payload: { instruction: correction.constraint, source: 'chat', sourceMessageId: userMessageId } });
+                    idempotencyKey: `chat-correction:${sessionId}:${userMessageId}`, payload: { instruction: correction.constraint, source: 'chat', sourceMessageId: userMessageId,
+                        ...(clearedScope ? { knowledgeScope: clearedScope } : {}) } });
                 continue;
             }
             applied.restrictedRunIds.push(task.id);
@@ -43,7 +55,8 @@ async function applyChatRouteCorrection({ correction, intentPrompt, sessionId, u
         if (signal?.aborted) throw error;
         log?.warn?.({ sessionId, userId, code: error.code }, '当前任务纠正未能完整应用');
         return { action: 'clarify', reasonCode: 'correction_apply_failed', correction,
-            question: '本轮已限制处理方式，但当前任务的暂停尚未确认，请在任务详情查看状态后重试。', constraints: [correction.constraint] };
+            question: correction.pauseExecution ? '当前任务的暂停尚未确认，请在任务详情查看状态后重试。'
+                : '来源限制未能完整确认，请在任务详情核对后重试。', constraints: [correction.constraint] };
     }
     let evidence = [];
     try {

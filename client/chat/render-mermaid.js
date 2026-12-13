@@ -2,11 +2,62 @@
     'use strict';
     const states = new Map();
     let viewer = null;
+    let activeMoreMenu = null;
     let observer = null;
     let scheduled = false;
     const roots = new Set();
     const user = () => String(window.Pivot?.legacy?.currentUser?.id || 'current-page');
     const escape = value => window.Pivot.legacy.PivotSafeHtml.escapeHtml(value);
+
+    function restoreMoreMenu(menu, card) {
+        menu.hidden = true;
+        menu.classList.remove('is-open');
+        menu.style.left = '';
+        menu.style.top = '';
+        delete menu._mermaidCard;
+        if (card?.isConnected) {
+            const toolbar = card.querySelector(':scope > .mermaid-toolbar');
+            if (toolbar) toolbar.after(menu);
+            else card.prepend(menu);
+        } else {
+            menu.remove();
+        }
+    }
+
+    function closeMoreMenu({ restoreFocus = false } = {}) {
+        if (!activeMoreMenu) return;
+        const { menu, card, trigger } = activeMoreMenu;
+        activeMoreMenu = null;
+        restoreMoreMenu(menu, card);
+        if (trigger) trigger.setAttribute('aria-expanded', 'false');
+        if (restoreFocus && trigger?.isConnected) trigger.focus({ preventScroll: true });
+    }
+
+    function openMoreMenu(trigger, card) {
+        if (!trigger || !card) return;
+        if (activeMoreMenu?.trigger === trigger) {
+            closeMoreMenu({ restoreFocus: true });
+            return;
+        }
+        closeMoreMenu();
+        const menu = card.querySelector(':scope > .mermaid-more-menu');
+        if (!menu) return;
+        menu._mermaidCard = card;
+        document.body.appendChild(menu);
+        menu.hidden = false;
+        menu.classList.add('is-open');
+        const triggerRect = trigger.getBoundingClientRect();
+        const menuRect = menu.getBoundingClientRect();
+        const left = Math.max(12, Math.min(window.innerWidth - menuRect.width - 12, triggerRect.right - menuRect.width));
+        const below = triggerRect.bottom + 6;
+        const fitsBelow = below + menuRect.height <= window.innerHeight - 12;
+        const top = fitsBelow ? below : Math.max(12, triggerRect.top - menuRect.height - 6);
+        menu.style.left = `${Math.round(left)}px`;
+        menu.style.top = `${Math.round(top)}px`;
+        activeMoreMenu = { menu, card, trigger };
+        trigger.setAttribute('aria-expanded', 'true');
+        menu.querySelector('button:not(:disabled)')?.focus({ preventScroll: true });
+    }
 
     function markup(source, { pending = false, resultFiles = false, language = 'mermaid' } = {}) {
         const svg = language === 'svg';
@@ -14,12 +65,15 @@
         const label = svg ? 'SVG 图形' : '流程图 · Mermaid';
         const saveTitle = svg ? '将矢量图形及受支持的动画保存到本机授权目录' : '将 Mermaid 源码保存为 TXT 文件';
         const saveLabel = svg ? '保存到本机' : '保存源码';
-        if (resultFiles) return `<details class="mermaid-card code-block mermaid-supplement" data-mermaid-card data-mermaid-source-only="true" data-code-language="${language}" aria-label="补充图形源码"><summary>补充图形源码</summary><div class="mermaid-toolbar"><span class="mermaid-label">图形预览、下载和保存请使用上方“结果文件”。</span><div class="mermaid-actions"><button type="button" class="btn-secondary btn-sm" data-mermaid-action="copy-source">复制源码</button></div></div><div class="mermaid-source"><pre><code class="language-${language}">${escape(source)}</code></pre></div></details>`;
+        if (resultFiles) return `<details class="mermaid-card code-block mermaid-supplement" data-mermaid-card data-mermaid-source-only="true" data-code-language="${language}" aria-label="补充图形源码"><summary>补充图形源码</summary><div class="mermaid-toolbar"><span class="mermaid-label">图形预览、下载和保存请使用上方“结果文件”。</span><div class="mermaid-actions"><button type="button" class="btn-secondary mermaid-icon-btn" data-mermaid-action="copy-source" title="复制源码" aria-label="复制源码"><span class="sr-only">复制源码</span></button></div></div><div class="mermaid-source"><pre><code class="language-${language}">${escape(source)}</code></pre></div></details>`;
         return `<section class="mermaid-card code-block" data-mermaid-card data-code-language="${language}" data-mermaid-pending="${pending ? 'true' : 'false'}" aria-label="${label}">
             <div class="mermaid-toolbar"><strong class="mermaid-label">${label}</strong>
-                <div class="mermaid-tabs" role="tablist" aria-label="图形显示方式"><button type="button" class="btn-secondary btn-sm" role="tab" aria-selected="true" data-mermaid-action="preview">预览</button><button type="button" class="btn-secondary btn-sm" role="tab" aria-selected="false" data-mermaid-action="source">源码</button></div>
-                <div class="mermaid-actions"><button type="button" class="btn-secondary btn-sm" data-mermaid-action="expand" disabled>放大查看</button><button type="button" class="btn-secondary btn-sm" data-mermaid-action="download-svg" disabled>下载 SVG</button><button type="button" class="btn-secondary btn-sm" data-mermaid-action="copy-source" title="复制图形源码">复制源码</button><button type="button" class="btn-secondary btn-sm" data-mermaid-action="save-source" title="${saveTitle}">${saveLabel}</button></div>
+                <div class="mermaid-controls">
+                    <div class="mermaid-tabs" role="tablist" aria-label="图形显示方式"><button type="button" class="btn-secondary mermaid-icon-btn" role="tab" aria-selected="true" data-mermaid-action="preview" title="预览" aria-label="预览"><span class="sr-only">预览</span></button><button type="button" class="btn-secondary mermaid-icon-btn" role="tab" aria-selected="false" data-mermaid-action="source" title="源码" aria-label="源码"><span class="sr-only">源码</span></button></div>
+                    <div class="mermaid-actions"><button type="button" class="btn-secondary mermaid-icon-btn" data-mermaid-action="expand" title="放大查看" aria-label="放大查看" disabled><span class="sr-only">放大查看</span></button><button type="button" class="btn-secondary mermaid-icon-btn" data-mermaid-action="copy-source" title="复制源码" aria-label="复制源码"><span class="sr-only">复制源码</span></button><button type="button" class="btn-secondary mermaid-icon-btn mermaid-more-btn" data-mermaid-more="1" title="更多操作" aria-label="更多操作" aria-haspopup="menu" aria-expanded="false"><span class="sr-only">更多操作</span></button></div>
+                </div>
             </div>
+            <div class="mermaid-more-menu code-more-menu" role="menu" aria-label="更多图形操作" hidden><button type="button" class="btn-secondary code-more-item" role="menuitem" data-mermaid-action="download-svg" title="下载 SVG 矢量文件" disabled><span>下载 SVG</span></button><button type="button" class="btn-secondary code-more-item" role="menuitem" data-mermaid-action="save-source" title="${saveTitle}"><span>${saveLabel}</span></button></div>
             <div class="mermaid-preview" role="tabpanel" aria-label="图形预览"><p class="mermaid-status" role="status">${pending ? '正在接收图形源码，完整后显示预览。' : '正在准备图形预览…'}</p><img class="mermaid-image hidden" alt="${label}预览"><button type="button" class="btn-secondary btn-sm mermaid-retry hidden" data-mermaid-action="retry">重新渲染</button></div>
             <div class="mermaid-source hidden" role="tabpanel" aria-label="图形源码"><pre><code class="language-${language}">${escape(source)}</code></pre></div>
         </section>`;
@@ -40,6 +94,7 @@
     function dispose(card) {
         const state = states.get(card);
         if (!state) return;
+        if (activeMoreMenu?.card === card) closeMoreMenu();
         if (viewer?.card === card) closeViewer();
         if (state.url) URL.revokeObjectURL(state.url);
         states.delete(card);
@@ -160,14 +215,33 @@
                 try { if (!document.execCommand('copy')) throw new Error('复制未成功'); }
                 finally { buffer.remove(); trigger.focus(); }
             }
-            trigger.textContent = '已复制源码'; setTimeout(() => { trigger.textContent = '复制源码'; }, 2000);
+            const labelEl = trigger.querySelector('.sr-only') || trigger;
+            if (trigger._copyResetTimer) clearTimeout(trigger._copyResetTimer);
+            labelEl.textContent = '已复制源码';
+            trigger.classList.add('copied');
+            window.Pivot.legacy.showToast?.('图形源码已复制到剪贴板');
+            trigger._copyResetTimer = setTimeout(() => {
+                labelEl.textContent = '复制源码';
+                trigger.classList.remove('copied');
+                trigger._copyResetTimer = null;
+            }, 2000);
         } catch (_) { window.Pivot.legacy.showToast?.('复制失败，请切换到源码并手动复制。', 'error'); }
     }
 
     document.addEventListener('click', event => {
-        const trigger = event.target.closest?.('[data-mermaid-action]');
-        const card = trigger?.closest('[data-mermaid-card]');
+        const moreBtn = event.target?.closest?.('[data-mermaid-more]');
+        if (moreBtn) {
+            event.preventDefault();
+            openMoreMenu(moreBtn, moreBtn.closest('[data-mermaid-card]'));
+            return;
+        }
+        if (activeMoreMenu && !activeMoreMenu.menu.contains(event.target)) {
+            closeMoreMenu();
+        }
+        const trigger = event.target?.closest?.('[data-mermaid-action]');
+        const card = trigger?.closest('[data-mermaid-card]') || trigger?.closest('.mermaid-more-menu')?._mermaidCard;
         if (!card) return;
+        if (trigger.closest('.mermaid-more-menu')) closeMoreMenu();
         if (card.dataset.mermaidUser && card.dataset.mermaidUser !== user()) { cleanup(); return; }
         const action = trigger.dataset.mermaidAction;
         if (action === 'source' || action === 'preview') switchView(card, action === 'source');
@@ -178,6 +252,11 @@
         if (action === 'save-source') void window.Pivot.moduleApi('chat.codeDelivery').saveCodeBlockToDesktop(trigger);
     });
     document.addEventListener('keydown', event => {
+        if (event.key === 'Escape' && activeMoreMenu) {
+            event.preventDefault();
+            closeMoreMenu({ restoreFocus: true });
+            return;
+        }
         if (!viewer) return;
         if (event.key === 'Escape') { event.preventDefault(); closeViewer(); }
         else if (event.key === 'Tab') {
@@ -187,6 +266,12 @@
             else if (!event.shiftKey && index === buttons.length - 1) { event.preventDefault(); buttons[0].focus(); }
         }
     });
+    document.addEventListener('pivot:chat-session-changing', () => closeMoreMenu());
+    document.addEventListener('pivot:app-shown', () => closeMoreMenu());
+    window.addEventListener('resize', () => closeMoreMenu());
+    document.addEventListener('scroll', event => {
+        if (activeMoreMenu && event.target !== activeMoreMenu.menu) closeMoreMenu();
+    }, true);
 
     function start() {
         observer = new window.MutationObserver(changes => {

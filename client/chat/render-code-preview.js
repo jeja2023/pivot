@@ -7,6 +7,8 @@
     const SANDBOX_MIN_HEIGHT = 360;
     const SANDBOX_CANVAS_MIN_HEIGHT = 520;
     const SANDBOX_CANVAS_MAX_HEIGHT = 760;
+    const SANDBOX_CANVAS_STAGE_MAX_HEIGHT = 820;
+    const SANDBOX_STAGE_MAX_HEIGHT = 1200;
     const MAX_PREVIEW_HEIGHT = 2400;
     const MAX_SCALE_SOURCE_WIDTH = 1800;
     const MAX_CANVAS_WIDTH = 4096;
@@ -234,8 +236,13 @@
             const width = Math.max(availableWidth, state.sandboxMeasuredWidth || 0);
             const scale = availableWidth / width;
             const canvas = state.analysis?.hasCanvasOrWebgl;
+            const viewportCap = Math.max(
+                SANDBOX_CANVAS_MAX_HEIGHT,
+                Math.min(SANDBOX_CANVAS_STAGE_MAX_HEIGHT, Math.round((window.innerHeight || 900) * 0.78))
+            );
+            const maxStageHeight = canvas ? viewportCap : SANDBOX_STAGE_MAX_HEIGHT;
             const naturalHeight = state.sandboxMeasuredHeight || (canvas ? preferredCanvasHeight : DEFAULT_PREVIEW_HEIGHT);
-            const height = Math.min(Math.floor(MAX_PREVIEW_HEIGHT / scale),
+            const height = Math.min(Math.floor(maxStageHeight / scale),
                 Math.max(canvas ? MIN_PREVIEW_HEIGHT : SANDBOX_MIN_HEIGHT, naturalHeight));
             state.stage.style.height = `${Math.ceil(height * availableWidth / width)}px`;
             state.frame.style.width = `${width}px`;
@@ -291,12 +298,31 @@
         });
     }
 
+    const SANDBOX_ACTION_ICONS = Object.freeze({
+        run: '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="6 4 20 12 6 20 6 4"></polygon></svg>',
+        static: '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2"></rect></svg>',
+        rerun: '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="23 4 23 10 17 10"></polyline><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"></path></svg>',
+        fullscreen: '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="15 3 21 3 21 9"></polyline><polyline points="9 21 3 21 3 15"></polyline><line x1="21" y1="3" x2="14" y2="10"></line><line x1="3" y1="21" x2="10" y2="14"></line></svg>',
+        exitFullscreen: '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="4 14 10 14 10 20"></polyline><polyline points="20 10 14 10 14 4"></polyline><line x1="14" y1="10" x2="21" y2="3"></line><line x1="3" y1="21" x2="10" y2="14"></line></svg>'
+    });
+
     function createActionButton(action, label, extraClass = '') {
         const btn = document.createElement('button');
         btn.type = 'button';
-        btn.className = `code-preview-btn${extraClass ? ` ${extraClass}` : ''}`;
+        btn.className = `btn-primary code-preview-btn${extraClass ? ` ${extraClass}` : ''}`;
         btn.dataset.codeSandbox = action;
         btn.textContent = label;
+        return btn;
+    }
+
+    function createIconActionButton(action, label, iconKey = action, extraClass = '') {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = `btn-secondary code-preview-icon-btn${extraClass ? ` ${extraClass}` : ''}`;
+        btn.dataset.codeSandbox = action;
+        btn.title = label;
+        btn.setAttribute('aria-label', label);
+        safeHtml()?.setHtml?.(btn, SANDBOX_ACTION_ICONS[iconKey] || '');
         return btn;
     }
 
@@ -346,28 +372,35 @@
 
     function updateActionBar(card, state) {
         const actions = card.querySelector('.code-preview-actions');
+        const runtime = sandboxOffline();
+        const hasOfflineLibs = Boolean(runtime && state.analysis?.hasScript && (
+            state.mode === 'static'
+                ? state.analysis.detectedLibraries?.length
+                : (state.mappedLibraries?.length || state.analysis.detectedLibraries?.length)
+        ));
+        card.dataset.codeOfflineReady = hasOfflineLibs ? '1' : '0';
+        const offlineBtn = card.querySelector('.code-download-offline-btn');
+        if (offlineBtn) offlineBtn.hidden = !hasOfflineLibs;
+
         if (!actions) return;
         actions.replaceChildren();
 
-        const runtime = sandboxOffline();
         if (!runtime || !state.analysis?.hasScript) return;
 
         if (state.mode === 'static') {
             if (!state.analysis.isScriptDrivenEmpty) {
-                actions.appendChild(createActionButton('run', '离线沙箱运行', 'code-preview-btn-primary'));
-            }
-            if (state.analysis.detectedLibraries?.length) {
-                actions.appendChild(createActionButton('download-offline', '下载离线版'));
+                actions.appendChild(createIconActionButton('run', '离线沙箱运行', 'run', 'code-preview-icon-btn-primary'));
             }
             return;
         }
 
-        actions.appendChild(createActionButton('static', '切回静态'));
-        actions.appendChild(createActionButton('rerun', '重新运行'));
-        actions.appendChild(createActionButton('fullscreen', state.fullscreen ? '退出全屏' : '全屏'));
-        if (state.mappedLibraries?.length || state.analysis.detectedLibraries?.length) {
-            actions.appendChild(createActionButton('download-offline', '下载离线版'));
-        }
+        actions.appendChild(createIconActionButton('static', '切回静态', 'static'));
+        actions.appendChild(createIconActionButton('rerun', '重新运行', 'rerun'));
+        actions.appendChild(createIconActionButton(
+            'fullscreen',
+            state.fullscreen ? '退出全屏' : '全屏',
+            state.fullscreen ? 'exitFullscreen' : 'fullscreen'
+        ));
     }
 
     function buildScriptOverlay(analysis) {
@@ -461,6 +494,11 @@
         state.sandboxError = '';
         state.sandboxMeasuredHeight = 0;
         state.sandboxMeasuredWidth = 0;
+        state.sandboxGrowthCount = 0;
+        state.sandboxLastExpandFrom = 0;
+        state.sandboxLastExpandHadMeasured = false;
+        state.sandboxHeightLocked = false;
+        state.sandboxStableHeight = 0;
         state.mappedLibraries = built.mappedLibraries || [];
         state.unmappedExternalUrls = built.unmappedExternalUrls || [];
 
@@ -490,9 +528,10 @@
     async function downloadStandaloneOfflineFile(card, state, button) {
         const runtime = sandboxOffline();
         if (!runtime || !button || button.disabled) return;
-        const originalText = button.textContent;
+        const labelEl = button.querySelector('span') || button;
+        const originalText = labelEl.textContent;
         button.disabled = true;
-        button.textContent = '正在打包…';
+        labelEl.textContent = '正在打包…';
         try {
             const packaged = await runtime.buildStandaloneOfflineHtml(state.source, async (assetUrl) => {
                 const res = await window.fetch(assetUrl);
@@ -522,7 +561,7 @@
         } finally {
             if (button.isConnected) {
                 button.disabled = false;
-                button.textContent = originalText;
+                labelEl.textContent = originalText;
             }
         }
     }
@@ -590,7 +629,7 @@
     document.addEventListener('click', event => {
         const sandboxTrigger = event.target.closest?.('[data-code-sandbox]');
         if (sandboxTrigger) {
-            const card = sandboxTrigger.closest('[data-code-preview]');
+            const card = sandboxTrigger.closest('[data-code-preview]') || sandboxTrigger.closest('.code-more-menu')?._codeBlock;
             if (!card) return;
             cleanup();
             const state = cards.get(card);
@@ -687,12 +726,41 @@
                 const maxWidth = state.analysis?.hasCanvasOrWebgl ? MAX_CANVAS_WIDTH : MAX_SCALE_SOURCE_WIDTH;
                 const expand = !state.sandboxMeasuredWidth && width > data.viewportWidth && width <= maxWidth;
                 if (expand) state.sandboxMeasuredWidth = Math.ceil(width);
-                // 100vh 加工具栏等布局会随视口同步增长，避免反复拉高预览。
-                const delta = height - data.viewportHeight;
-                if (!expand && delta > 0 && delta === state.sandboxHeightDelta && state.sandboxMeasuredHeight === data.viewportHeight) break;
-                state.sandboxHeightDelta = delta;
-                if (expand || height !== state.sandboxMeasuredHeight) {
-                    state.sandboxMeasuredHeight = Math.ceil(height);
+                if (data.viewportLocked) {
+                    if (expand) scheduleLayout(card, state, true);
+                    break;
+                }
+                const nextHeight = Math.ceil(height);
+                const prevViewport = data.viewportHeight;
+                const isGrowing = nextHeight > prevViewport + 2;
+                // 视口联动检测：若上次撑高后新视口下页面仍继续溢高（如 100vh/innerHeight 舞台叠字幕或控制栏），
+                // 立即锁定高度增长并回退至撑高前稳定高度，避免播放交互期间将预览区不断拉高。
+                if (!expand && isGrowing) {
+                    if (state.sandboxHeightLocked) break;
+                    const bouncedAfterGrow = state.sandboxLastExpandFrom > 0 && prevViewport > state.sandboxLastExpandFrom + 2;
+                    if (bouncedAfterGrow) {
+                        state.sandboxHeightLocked = true;
+                        state.sandboxMeasuredHeight = state.sandboxLastExpandHadMeasured
+                            ? (state.sandboxStableHeight || state.sandboxLastExpandFrom)
+                            : 0;
+                        state.sandboxLastExpandFrom = 0;
+                        scheduleLayout(card, state, true);
+                        break;
+                    }
+                    if (state.sandboxGrowthCount >= 2) {
+                        state.sandboxHeightLocked = true;
+                        break;
+                    }
+                    if (!state.sandboxStableHeight) state.sandboxStableHeight = prevViewport;
+                    state.sandboxLastExpandFrom = prevViewport;
+                    state.sandboxLastExpandHadMeasured = state.sandboxMeasuredHeight > 0;
+                    state.sandboxGrowthCount += 1;
+                } else if (!isGrowing) {
+                    state.sandboxLastExpandFrom = 0;
+                    if (nextHeight <= prevViewport) state.sandboxStableHeight = nextHeight;
+                }
+                if (expand || nextHeight !== state.sandboxMeasuredHeight) {
+                    state.sandboxMeasuredHeight = nextHeight;
                     scheduleLayout(card, state, true);
                 }
             }

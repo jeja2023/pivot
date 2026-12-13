@@ -6,10 +6,11 @@ const {
     localDesktopControlToolDefinitions,
     normalizeDesktopControlTask
 } = require('../server/services/local-desktop-control-tools');
-const { desktopControlEnvironment, runLocalDesktopControlTask, runPowerShell } = require('../desktop/local-desktop-control');
+const { DESKTOP_FOREGROUND_WAIT_MS, desktopControlEnvironment, runLocalDesktopControlTask, runPowerShell } = require('../desktop/local-desktop-control');
 const { WINDOWS_ACCESSIBILITY_SCRIPT } = require('../desktop/local-desktop-control');
 
 const grant = { windowTitle: 'Pivot Fixture', processName: 'pivot-fixture.exe', label: 'Fixture App' };
+const fixtureWindow = { handle: 11, processId: 12 };
 
 test('native desktop control is limited to accessibility actions and rejects absent grants', () => {
     assert.deepEqual(localDesktopControlToolDefinitions().map(tool => tool.name), ['desktop.inspect', 'desktop.screenshot', 'desktop.click', 'desktop.type', 'desktop.wait']);
@@ -52,7 +53,13 @@ test('native desktop control requires confirmation and delegates only a typed ac
         platform: 'win32',
         confirmAction: async detail => { calls.push(detail); return true; },
         runner: async (_script, request) => {
+            if (request.action === 'await_foreground') {
+                assert.equal(request.timeoutMs, DESKTOP_FOREGROUND_WAIT_MS);
+                assert.equal(request.grant.windowTitle, grant.windowTitle);
+                return { ok: true, result: fixtureWindow };
+            }
             assert.equal(request.action, 'desktop.click');
+            assert.deepEqual(request.expectedWindow, fixtureWindow);
             assert.equal(request.target.automationId, 'save-button');
             assert.equal(request.grant.processName, 'pivot-fixture.exe');
             return { ok: true, result: { action: 'desktop.click', invoked: true } };
@@ -63,6 +70,7 @@ test('native desktop control requires confirmation and delegates only a typed ac
     const screenshot = await runLocalDesktopControlTask({
         toolName: 'desktop.screenshot', input: {}, grant, platform: 'win32', confirmAction: async () => true,
         runner: async (_script, request) => {
+            if (request.action === 'await_foreground') return { ok: true, result: fixtureWindow };
             assert.equal(request.action, 'desktop.screenshot');
             return { ok: true, result: { action: 'desktop.screenshot', screenshot: { mimeType: 'image/jpeg', sha256: 'a'.repeat(64), dataBase64: 'AA==' } } };
         }
@@ -105,4 +113,41 @@ test('本机确认期间授权被撤销时不启动驱动', async () => {
         assertAuthorization: () => { if (!authorized) throw Object.assign(new Error('授权已撤销'), { code: 'LOCAL_DESKTOP_CONTROL_GRANT_CHANGED' }); },
         runner: async () => { called = true; return { ok: true }; } }), { code: 'LOCAL_DESKTOP_CONTROL_GRANT_CHANGED' });
     assert.equal(called, false);
+});
+
+test('等到前台窗口后重新检查授权，等待期间撤权不能执行原生操作', async () => {
+    const calls = [];
+    let authorized = true;
+    await assert.rejects(runLocalDesktopControlTask({
+        toolName: 'desktop.click', input: { target: { name: '保存' } }, grant, platform: 'win32',
+        confirmAction: async () => true,
+        assertAuthorization: () => {
+            calls.push('授权复核');
+            if (!authorized) throw Object.assign(new Error('授权已撤销'), { code: 'LOCAL_DESKTOP_CONTROL_GRANT_CHANGED' });
+        },
+        runner: async (_script, request) => {
+            calls.push(request.action);
+            authorized = false;
+            return { ok: true, result: fixtureWindow };
+        }
+    }), { code: 'LOCAL_DESKTOP_CONTROL_GRANT_CHANGED' });
+    assert.deepEqual(calls, ['授权复核', 'await_foreground', '授权复核']);
+});
+
+test('前台等待超时不发出操作，失焦后不重试操作', async () => {
+    for (const [phase, code] of [
+        ['await_foreground', 'LOCAL_DESKTOP_CONTROL_FOREGROUND_TIMEOUT'],
+        ['desktop.click', 'LOCAL_DESKTOP_CONTROL_FOREGROUND_LOST']
+    ]) {
+        const calls = [];
+        await assert.rejects(runLocalDesktopControlTask({
+            toolName: 'desktop.click', input: { target: { name: '保存' } }, grant, platform: 'win32',
+            confirmAction: async () => true,
+            runner: async (_script, request) => {
+                calls.push(request.action);
+                return request.action === phase ? { error: { code, message: '请切回授权应用' } } : { ok: true, result: fixtureWindow };
+            }
+        }), { code, status: 409 });
+        assert.deepEqual(calls, phase === 'await_foreground' ? ['await_foreground'] : ['await_foreground', 'desktop.click']);
+    }
 });

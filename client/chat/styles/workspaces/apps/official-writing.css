@@ -1,7 +1,6 @@
 .official-writing-panel[data-official-writing-screen="library"] .official-writing-detail-header,
 .official-writing-panel[data-official-writing-screen="library"] .official-writing-toolbar,
-.official-writing-panel[data-official-writing-screen="library"] .official-writing-workbench,
-.official-writing-panel[data-official-writing-screen="library"] .official-writing-diff-modal {
+.official-writing-panel[data-official-writing-screen="library"] .official-writing-workbench {
     display: none;
 }
 

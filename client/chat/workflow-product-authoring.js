@@ -81,6 +81,13 @@
         const isNew = Boolean(target.closest('#workflow-product-start'));
         const owner = bridge().userId();
         const isModal = target.classList.contains('workflow-authoring-modal');
+        const modelOptions = models.map(model => {
+            const required = ['chinese_qa', 'json_output'];
+            const missing = (model.modelEvidence?.items || []).filter(item => required.includes(item.capability) && item.status !== 'passed');
+            const verified = required.every(item => model.modelEvidence?.verifiedCapabilities?.includes(item));
+            const evidence = verified ? '已验证拟稿能力' : missing.length ? `待验证 ${missing.map(item => item.label).join('、')}` : '拟稿能力待验证';
+            return `<option value="${escape(model.id)}">${escape(model.name)} · ${escape(evidence)}</option>`;
+        }).join('');
         if (isModal) {
             PivotSafeHtml.setHtml(target, `
                 <div class="workflow-authoring-head">
@@ -92,7 +99,7 @@
                 <div class="workflow-authoring-body">
                     <label class="workflow-product-field">
                         <span>文本模型</span>
-                        <select class="form-input workflow-authoring-select" data-author-model>${models.map(model => `<option value="${escape(model.id)}">${escape(model.name)}</option>`).join('')}</select>
+                        <select class="form-input workflow-authoring-select" data-author-model>${modelOptions}</select>
                     </label>
                     <label class="workflow-product-field">
                         <span>目标或修改要求</span>
@@ -109,7 +116,7 @@
             `);
             target.querySelectorAll('[data-author-close]').forEach(btn => btn.addEventListener('click', () => { target.hidden = true; }));
         } else {
-            PivotSafeHtml.setHtml(target, `<div class="workflow-product-start-ai-head"><div><h3>用自然语言生成或修改草稿</h3><p class="workflow-authoring-subtitle">将调用所选模型并消耗用量。结果先展示变更计划，应用后可以撤销，不会运行或发布。</p></div><button type="button" class="btn-secondary btn-xs" data-author-inline-close>收起</button></div><div class="workflow-product-start-ai-fields"><label class="workflow-product-field"><span>文本模型</span><select class="form-input workflow-authoring-select" data-author-model>${models.map(model => `<option value="${escape(model.id)}">${escape(model.name)}</option>`).join('')}</select></label><label class="workflow-product-field"><span>目标或修改要求</span><textarea class="form-input workflow-product-start-ai-prompt" rows="3" data-author-prompt placeholder="例如：根据订单记录生成异常分析报告"></textarea></label></div><div class="workflow-product-row"><button type="button" class="btn-primary" data-author-propose ${models.length ? '' : 'disabled'}>生成变更计划</button></div><div data-author-plan role="status"></div>`);
+            PivotSafeHtml.setHtml(target, `<div class="workflow-product-start-ai-head"><div><h3>用自然语言生成或修改草稿</h3><p class="workflow-authoring-subtitle">将调用所选模型并消耗用量。结果先展示变更计划，应用后可以撤销，不会运行或发布。</p></div><button type="button" class="btn-secondary btn-xs" data-author-inline-close>收起</button></div><div class="workflow-product-start-ai-fields"><label class="workflow-product-field"><span>文本模型</span><select class="form-input workflow-authoring-select" data-author-model>${modelOptions}</select></label><label class="workflow-product-field"><span>目标或修改要求</span><textarea class="form-input workflow-product-start-ai-prompt" rows="3" data-author-prompt placeholder="例如：根据订单记录生成异常分析报告"></textarea></label></div><div class="workflow-product-row"><button type="button" class="btn-primary" data-author-propose ${models.length ? '' : 'disabled'}>生成变更计划</button></div><div data-author-plan role="status"></div>`);
             target.querySelector('[data-author-inline-close]')?.addEventListener('click', () => {
                 target.replaceChildren();
                 const toggle = target.closest('#workflow-product-start')?.querySelector('[data-start-ai]');
@@ -127,7 +134,8 @@
                 const proposal = await response.json();
                 if (isNew && (!target.isConnected || target.closest('#workflow-product-start')?.hidden || owner !== bridge().userId())) return;
                 if (!response.ok) throw new Error(proposal.error || '无法生成，请使用模板或手工编排。');
-                PivotSafeHtml.setHtml(output, `<p>${escape(proposal.plan)}</p>${(proposal.issues || []).map(issue => `<p>${escape(issue)}</p>`).join('')}<details><summary>查看变更范围</summary><pre>${escape(JSON.stringify({ before: current, proposed: proposal.spec }, null, 2))}</pre></details><button type="button" class="btn-secondary" data-author-apply>应用为可撤销草稿</button>`);
+                const pending = (proposal.modelEvidence || []).filter(item => item.status !== 'passed').map(item => item.label);
+                PivotSafeHtml.setHtml(output, `<p>${escape(proposal.plan)}</p>${pending.length ? `<p>模型暂无有效评测证据：${escape(pending.join('、'))}。请核对生成的草稿。</p>` : ''}${(proposal.issues || []).map(issue => `<p>${escape(issue)}</p>`).join('')}<details><summary>查看变更范围</summary><pre>${escape(JSON.stringify({ before: current, proposed: proposal.spec }, null, 2))}</pre></details><button type="button" class="btn-secondary" data-author-apply>应用为可撤销草稿</button>`);
                 output.querySelector('[data-author-apply]').addEventListener('click', () => {
                     if (isNew && (!target.isConnected || target.closest('#workflow-product-start')?.hidden || owner !== bridge().userId())) return;
                     if (!isNew && editorIdentity !== bridge().editor()) { output.textContent = '当前编辑流程已切换，请在目标流程重新生成方案。'; return; }

@@ -320,8 +320,12 @@ window.Pivot.legacy.createWorkflowDraftFromAgentRun = async function(runId) {
         const data = await res.json().catch(() => ({}));
         if (!res.ok) throw new Error(data.error || '生成工作流草稿失败');
         const result = data.job?.resultSummary || {};
-        if (!result.workflowId) throw new Error('本次任务没有足够的安全步骤可生成工作流草稿。');
-        showToast('已生成受控工作流草稿，请预览、评测后再发布。', 'success');
+        const excluded = (result.excludedTools || []).map(name => ({
+            'chat_document.ocr': '文字识别', 'chat_document.pdf': 'PDF 处理', 'official_writing.create': '公文起草'
+        })[name]).filter(Boolean).join('、');
+        const notice = excluded ? `已排除仅对话可用的步骤（${excluded}）。` : '';
+        if (!result.workflowId) throw new Error(notice + '本次任务没有足够的安全步骤可生成工作流草稿。');
+        showToast(notice + '已生成受控工作流草稿，请预览、评测后再发布。', excluded ? 'warning' : 'success');
         window.Pivot.legacy.closeAgentRunDetailModal();
         await window.Pivot.moduleApi('workspaces.navigation').openAgentDagWorkbench?.({ workflowId: result.workflowId, editor: true });
     } catch (e) {

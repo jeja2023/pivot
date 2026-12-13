@@ -8,10 +8,11 @@ const { updateAgentRunMetadataWithRetry } = require('../agent-run-metadata-patch
 const { parseJsonObject } = require('../agent-validators');
 const { formatDecimal, parseDecimal } = require('./bi/decimal');
 const { canonicalJson } = require('./bi/canonical');
+const monthlyTabularTool = require('./monthly-tabular-tool');
 
 const REPORT_TOOLS = ['analysis.datasetReport', 'analysis.modelReport', 'analysis.financeReport'];
 const REPORT_CAPABILITIES = ['data.dataset.read', 'document.render'];
-const ANALYSIS_TOOLS = [...REPORT_TOOLS, ...toolDefinitions().map(tool => tool.name)];
+const ANALYSIS_TOOLS = [...REPORT_TOOLS, monthlyTabularTool.definition.name, ...toolDefinitions().map(tool => tool.name)];
 const paragraph = text => ({ type: 'paragraph', text });
 const heading = text => ({ type: 'heading', level: 1, text });
 const table = (header, rows) => ({ type: 'table', header, rows });
@@ -115,6 +116,8 @@ async function assertReportSources(sources, user) {
                 if (serializeDataset(row).sourceVersion !== source.version) throw invalid('数据集版本已变化，请重新生成报告。');
                 await require('./governance').assertDatasetFieldsAccessible(actor, row, source.fields, executor);
             });
+        } else if (source.kind === 'workflow_file') {
+            await require('./tabular-reference').readTabularAttachment(user, source);
         } else if (source.kind === 'model') {
             const result = await currentModelResult(source.id, user);
             if (result.manifestId !== source.manifestId || result.publishedVersion !== source.version) throw invalid('模型结果来源已变化，请重新生成报告。');
@@ -152,6 +155,13 @@ async function executeReportTool(name, input, user, context = {}) {
         ir = require('./transaction-report').ir(result);
     }
     await assertReportSources([source], user);
+    await recordReportSource(run, user, source);
+    const output = await executeArtifactTool('artifact.render', { format: input.format || 'docx', ir }, user, context);
+    await assertReportSources([source], user);
+    return { ...output, reportSource: source };
+}
+
+async function recordReportSource(run, user, source) {
     const sourceKey = canonicalJson(source);
     const updated = await updateAgentRunMetadataWithRetry(run.id, current => {
         const sources = current.analysisReportSources || [];
@@ -161,17 +171,15 @@ async function executeReportTool(name, input, user, context = {}) {
     }, { userId: user.id });
     if (!updated) throw invalid('当前任务不可用，请重新运行。');
     run.metadata = updated;
-    const output = await executeArtifactTool('artifact.render', { format: input.format || 'docx', ir }, user, context);
-    await assertReportSources([source], user);
-    return { ...output, reportSource: source };
 }
 
 function analysisToolDefinitions() {
-    return [...toolDefinitions(), ...reportDefinitions()];
+    return [...toolDefinitions(), ...reportDefinitions(), monthlyTabularTool.definition];
 }
 
 function executeAnalysisTool(name, input, user, context) {
+    if (name === monthlyTabularTool.definition.name) return monthlyTabularTool.execute(input, user, context);
     return REPORT_TOOLS.includes(name) ? executeReportTool(name, input, user, context) : executeModelTool(name, input, user, context);
 }
 
-module.exports = { ANALYSIS_TOOLS, analysisToolDefinitions, executeAnalysisTool, assertReportSources };
+module.exports = { ANALYSIS_TOOLS, analysisToolDefinitions, executeAnalysisTool, assertReportSources, recordReportSource };

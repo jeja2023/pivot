@@ -79,6 +79,7 @@ function normalizeToolContract(definition = {}) {
     const inputSchema = enforceStrictInputSchema(normalizeJsonSchema(definition.input_schema || definition.inputSchema || definition.parameters || { type: 'object', properties: {} }), true);
     const timeout = definition.timeout && typeof definition.timeout === 'object' ? definition.timeout : {};
     const toolName = String(definition.name || '');
+    const executionScope = source === 'builtin' ? require('./workflow-tool-scope').toolExecutionScope(toolName) : null;
     const sideEffect = Boolean((definition.side_effect ?? definition.sideEffect) || /(?:write|upload|delete|export|send|message|http|insert|update|upsert|replace|publish)/i.test(toolName));
     const approvalRequired = Boolean((definition.approval_required ?? definition.approvalRequired ?? definition.requiresApproval ?? definition.alwaysRequiresApproval) || riskLevel >= 5);
     // Read-only tools are safe to replay after a worker crash unless a tool
@@ -90,6 +91,7 @@ function normalizeToolContract(definition = {}) {
         title: String(definition.title || definition.name || '').slice(0, 255),
         description: String(definition.description || '').slice(0, 2000),
         source,
+        ...(executionScope ? { executionScope } : {}),
         ...(definition.databaseTool === true ? { databaseTool: true, databaseConnections: Array.isArray(definition.databaseConnections) ? definition.databaseConnections : [] } : {}),
         capabilities: resolveToolContractCapabilities(definition, toolName, source),
         risk_level: riskLevel,

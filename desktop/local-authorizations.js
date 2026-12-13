@@ -335,7 +335,8 @@ function createLocalAuthorizationManager(options = {}) {
             });
         }
         if (/^desktop\./.test(toolName)) {
-            const runLocalDesktopControlTask = options.runLocalDesktopControlTask || require('./local-desktop-control').runLocalDesktopControlTask;
+            const control = require('./local-desktop-control');
+            const runLocalDesktopControlTask = options.runLocalDesktopControlTask || control.runLocalDesktopControlTask;
             const grant = readLocalAuthorizations().grants.local_desktop_control;
             const grantSnapshot = JSON.stringify(grant || null);
             const mainWindow = getMainWindow();
@@ -353,7 +354,8 @@ function createLocalAuthorizationManager(options = {}) {
                     const response = await dialog.showMessageBox(mainWindow || undefined, {
                         type: 'warning', title: String(details.title || '确认原生桌面应用操作'),
                         message: String(details.message || '确认继续？'),
-                        detail: `${details.application || ''}\n${details.target?.name || details.target?.automationId || ''}${details.text ? '\n填写内容：'+details.text : ''}`.slice(0, 4600),
+                        detail: `${details.windowTitle || details.application || ''}\n${details.target?.name || details.target?.automationId || ''}${details.text ? '\n填写内容：'+details.text : ''}`.slice(0, 4600) +
+                            `\n继续后请切回授权窗口并保持在前台，最多等待 ${control.DESKTOP_FOREGROUND_WAIT_MS / 1000} 秒。`,
                         buttons: ['继续', '取消'], defaultId: 1, cancelId: 1, noLink: true
                     });
                     return response.response === 0;

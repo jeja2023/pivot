@@ -68,6 +68,7 @@ window.Pivot.legacy.showAuth = () => {
     window.Pivot.moduleApi('chat.taskActions')?.closeResultPreview?.();
     window.Pivot.moduleApi('chat.mcpTools')?.clearChatMcpConsent?.();
     window.Pivot.moduleApi('chat.autoRoute')?.resetAccountCache?.();
+    window.Pivot.moduleApi('agent.workflowLauncher')?.reset?.();
     window.Pivot.moduleApi('agent.workflowExperience')?.closeStart?.({ restoreFocus: false });
     window.Pivot?.moduleApi?.('apps.policyReview')?.reset?.();
     const input = document.getElementById('user-input');

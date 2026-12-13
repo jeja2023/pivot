@@ -24,6 +24,16 @@ test('PPT 应用在应用中心、按需脚本和受控模块 API 之间完整�
     assert.match(registry, /showPresentationsAppFromRegistry/);
     assert.match(registry, /apps-workbench-presentations\.js/);
     assert.match(workspace, /id="presentations-view"/);
+    const totalDivOpens = (workspace.match(/<div\b[^>]*>/gi) || []).length;
+    const totalDivCloses = (workspace.match(/<\/div>/gi) || []).length;
+    assert.equal(totalDivOpens, totalDivCloses, 'apps.html 中 <div> 与 </div> 必须成对闭合，避免子应用视图脱离工作台主体');
+    const beforePresentations = workspace.slice(
+        workspace.indexOf('<section id="apps-workbench-modal"'),
+        workspace.indexOf('<div id="presentations-view"')
+    );
+    const presentationsDepth = (beforePresentations.match(/<div\b[^>]*>/gi) || []).length
+        - (beforePresentations.match(/<\/div>/gi) || []).length;
+    assert.equal(presentationsDepth, 2, '#presentations-view 必须位于 .apps-workspace-modal > .apps-workspace-body 内，否则打开 PPT 会显示空白');
     assert.match(workspace, /id="presentation-export-pptx-btn"/);
     assert.match(workspace, /id="presentation-template-package-input"/);
     assert.match(workspace, /.pptx/);

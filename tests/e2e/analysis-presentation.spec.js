@@ -10,13 +10,17 @@ test('分析图表直接生成可编辑汇报，刷新恢复并下载原生PPTX�
     test.skip(process.env.PIVOT_E2E_ISOLATED !== 'true', '需要隔离测试环境');
     const errors = []; page.on('pageerror', error => errors.push(error.message));
     await page.setViewportSize({ width: 1440, height: 1000 });
+    expect((await page.request.post('/api/auth/login', {
+        data: { username: 'admin', password: process.env.DEFAULT_ADMIN_PASSWORD || 'E2eAdmin123' }
+    })).ok()).toBeTruthy();
     await page.goto('/chat');
-    await page.locator('#username').fill('admin');
-    await page.locator('#password').fill(process.env.DEFAULT_ADMIN_PASSWORD || 'E2eAdmin123');
-    await page.locator('#auth-submit').click();
-    await expect(page.locator('#auth-container')).toBeHidden();
+    await page.waitForFunction(() => !!window.Pivot?.moduleApi('workspaces.navigation'));
+    await expect(page.locator('#auth-container')).toBeHidden({ timeout: 20_000 });
     await page.evaluate(() => window.Pivot.moduleApi('workspaces.navigation').openAppsWorkbench({ app: 'data-analysis' }));
+    const ingestion = page.waitForResponse(response => response.url().endsWith('/api/apps/data-analysis/datasets') && response.request().method() === 'POST');
     await page.locator('#data-analysis-file').setInputFiles({ name: '区域销售汇报.csv', mimeType: 'text/csv', buffer: Buffer.from('区域,收入\n华东,120\n华南,180\n华东,30\n', 'utf8') });
+    const imported = await ingestion;
+    expect(imported.ok(), await imported.text()).toBeTruthy();
     await expect(page.locator('#data-analysis-dataset-table-body')).toContainText('区域销售汇报');
     await page.locator('[data-data-analysis-tab="chart"]').click();
     await page.locator('#data-analysis-chart-dataset').selectOption({ label: '区域销售汇报' });

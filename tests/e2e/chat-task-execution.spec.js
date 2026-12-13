@@ -374,8 +374,21 @@ test('待发图片和 PDF 不显示工具入口，发出后仍可从预览带入
     await expect(page.locator('#pdf-tools-view')).toBeVisible({ timeout: 15000 });
     await expect(page.locator('#pdf-handoff-banner')).toContainText('例会纪要.pdf');
     await expect(page.locator('#pdf-handoff-return-btn')).toBeVisible();
+    await page.locator('#pdf-operation-select').selectOption('extract_text');
+    const created = page.waitForResponse(response => response.url().endsWith('/api/apps/pdf-tools/jobs') && response.request().method() === 'POST');
+    await page.locator('#pdf-submit-btn').click();
+    const creation = await created;
+    expect(creation.ok(), await creation.text()).toBeTruthy();
+    const job = (await creation.json()).job;
+    await expect.poll(async () => (await (await page.request.get(`/api/apps/pdf-tools/jobs/${job.id}`)).json()).job?.status,
+        { timeout: 30000 }).toBe('succeeded');
     await page.locator('#pdf-handoff-return-btn').click();
     await expect(page.locator('#user-input')).toBeVisible({ timeout: 10000 });
+    await page.evaluate(() => window.Pivot.moduleApi('workspaces.navigation').openPersonalWorkbench());
+    const workItem = page.locator(`[data-personal-job-app="pdf-tools"][data-personal-job-id="${job.id}"]`);
+    await expect(workItem).toContainText('例会纪要.pdf');
+    await workItem.click();
+    await expect(page.locator('#pdf-detail-panel')).toContainText('例会纪要.pdf');
 });
 
 test('审批卡不被模型流覆盖，明确绑定决定并在断线时保留最后确认状态', async ({ page }) => {

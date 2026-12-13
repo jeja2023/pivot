@@ -16,6 +16,7 @@ const { recordPlannerModelEvent } = require('./planning-lifecycle');
 const { resolveApprovalKey } = require('../agent-approval-grants');
 const { prepareExecutionBudget, beginPlanningRound } = require('./execution-budget');
 const { knowledgeScopeRevision } = require('../chat-knowledge-revision');
+const { PLANNING_CAPABILITIES, assertModelCapabilities, modelGateEnabled, missingModelCapabilities, isPlanningModelEligible } = require('../model-capability-gates');
 
 function createAgentRunner(deps = {}) {
 const {
@@ -180,6 +181,8 @@ const {
             }
         }
         const initialModelCfg = await getRunnableModelForUserAsync(run.model_id, user);
+        const planningGate = !dagRun && modelGateEnabled('planning');
+        const isEligible = model => !planningGate || isPlanningModelEligible(model);
         // run.model_router 控制初始模型是固定使用、预先路由，还是后续升级。
         let modelCfg = initialModelCfg;
         modelCfgForSummary = modelCfg;
@@ -196,6 +199,7 @@ const {
                         ...parseJsonObject(run.context_config)
                     }),
                     endpointStatusGetter: getModelEndpointRuntimeStatus,
+                    isEligible,
                     taskType: inferTaskType(run)
                 });
                 if (!routed?.model) {
@@ -245,6 +249,7 @@ const {
         }
 
         if (!dagRun && (!modelCfg || modelCfg.secret_error)) throw new Error(modelCfg?.secret_error || '当前智能体运行无可用的模型端点。');
+        if (!dagRun) assertModelCapabilities('planning', modelCfg, PLANNING_CAPABILITIES, '自主规划');
         if (!dagRun && modelCfg) {
             await updateRun(runId, { chosen_model_id: modelCfg.id });
             run.chosen_model_id = modelCfg.id;
@@ -307,7 +312,7 @@ const {
         });
         plannerChatContext.goalContext = await require('../agent-goal-context').resolveGoalRunContext(run, user);
         const escalateAnswer = routerStrategy === 'auto-escalate' ? createFinalAnswerEscalator({ run, user, budget: taskBudget, signal: runController.signal,
-            assessConfidence, pickEscalationModel, endpointStatusGetter: getModelEndpointRuntimeStatus, synthesizeFinalAnswer,
+            assessConfidence, pickEscalationModel, endpointStatusGetter: getModelEndpointRuntimeStatus, synthesizeFinalAnswer, isEligible,
             withTimeout, remainingModelRequestMs, assertRunNotCancelled, recordAgentTraceSpan, logger, minOutputTokens: AGENT_ANSWER_MIN_MAX_TOKENS }) : null;
         const verifyOutcome = preparation.createOutcomeVerifier({
             runId, run, user, getTaskContract: () => taskContract, getObservations: () => observations, signal: runController.signal, budget: taskBudget
@@ -336,7 +341,7 @@ const {
             0
         );
         let stopReason = '';
-        if (isStreamingToolsEnabled(modelCfg)) {
+        if (isStreamingToolsEnabled(modelCfg) && (!planningGate || !missingModelCapabilities(modelCfg, ['tool_arguments']).length)) {
             const streamingDeps = getAgentRuntimeDeps(runController.signal, taskBudget);
             if (chatBridge || longTermMemoryContext || plannerChatContext.goalContext || plannerChatContext.projectContextPack || plannerChatContext.skillInstructions) {
                 streamingDeps.synthesizeFinalAnswer = (streamModelCfg, streamGoal, streamObservations, streamUser, streamRunId, options = {}) => (
@@ -593,6 +598,7 @@ const {
                     isRecoverableModelProviderFailure,
                     modelProviderFailureReason,
                     pickFailoverModel,
+                    isEligible,
                     onModelChosen: fallback => {
                         modelCfg = fallback;
                         modelCfgForSummary = fallback;

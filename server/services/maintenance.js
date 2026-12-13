@@ -633,6 +633,19 @@ function startMaintenanceTasks() {
     tasks.every(DOCUMENT_JOB_RECOVERY_INTERVAL_MS, recoverDocumentProcessingJobs,
         err => logger.warn({ err: err.message }, '文档处理任务恢复轮询失败'),
         { immediate: true, initialOnError: err => logger.warn({ err: err.message }, '文档处理任务恢复失败') });
+    tasks.every(60 * 1000, async () => {
+        const { reconcileWorkItems } = require('../repositories/user-work-item-reconciliation');
+        let changes = 0;
+        let firstPass = false;
+        for (let index = 0; index < 8; index++) {
+            const batch = await reconcileWorkItems();
+            if (!batch) break;
+            changes += batch.changes;
+            firstPass ||= batch.firstPass;
+            if (batch.completed) break;
+        }
+        if (changes || firstPass) logger.info({ changes, firstPass }, '工作项投影对账已更新');
+    }, error => logger.warn({ code: error.code }, '工作项投影对账失败'), { immediate: true });
     tasks.every(60 * 60 * 1000, () => require('../repositories/presentation-outline-jobs').cleanup(),
         error => logger.warn({ code: error.code }, '过期 PPT 大纲任务清理失败'), { immediate: true });
     tasks.every(5 * 60 * 1000, () => require('./data-analysis/bi/integrity').reconcileAnalysisObjects(),

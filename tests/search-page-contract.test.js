@@ -29,7 +29,9 @@ test('工作流搜索接口支持服务端关键词过滤并返回计数', () =>
     const route = read('server/routes/agents.js');
     const service = read('server/services/agent-workflows.js');
 
-    assert.match(route, /listAgentWorkflows\(req\.user, \{ query: req\.query\.query \}\)/);
+    assert.match(route, /const query = req\.query\.query/);
+    assert.match(route, /const publishedOnly = req\.query\.view === 'published'/);
+    assert.match(route, /listAgentWorkflows\(req\.user, \{ query, publishedOnly \}\)/);
     assert.match(route, /res\.json\(\{ data, total: data\.length \}\)/);
     assert.match(service, /const searchText = String\(options\.query \|\| ''\)\.trim\(\)\.toLowerCase\(\)/);
     assert.match(service, /\.includes\(searchText\)/);

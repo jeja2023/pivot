@@ -83,7 +83,6 @@ test('三个应用的 AI 请求均使用应用内模型选择器，而不读取�
     const dataAnalysis = read('client/chat/data-analysis/ai.js');
     const regulations = read('client/chat/regulations/core.js');
     const officialEditor = read('client/chat/apps-workbench-library-ui.js');
-    const officialRewrite = read('client/chat/apps-workbench-rewrite.js');
     const dataView = read('client/chat/data-analysis/view.js');
     const regulationsShell = read('client/chat/regulations/render-shell.js');
     const appsPartial = read('client/chat/partials/workspaces/apps.html');
@@ -107,7 +106,7 @@ test('三个应用的 AI 请求均使用应用内模型选择器，而不读取�
     assert.match(officialWriting, /review: \['official-writing-review', 'official-writing-review-model'\]/);
     assert.match(officialWriting, /selection: \['official-writing-selection', 'official-writing-selection-model'\]/);
     assert.match(officialEditor, /refresh\?\.\('official-writing-draft', 'official-writing-draft-model'\)/);
-    assert.match(officialRewrite, /runOfficialWritingAiTask\('rewrite_stream'/);
+    assert.match(officialWriting, /action === 'rewrite-diff'.*runOfficialWritingAiTask\('rewrite_stream'/);
     assert.match(dataView, /id="data-analysis-ai-model"/);
     assert.match(regulationsShell, /id="regulations-ai-model"/);
 });

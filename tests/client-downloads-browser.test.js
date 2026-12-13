@@ -49,6 +49,33 @@ async function fixture({ preloadDownloads = true } = {}) {
         close: async () => { await browser.close(); server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); await fs.rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); } };
 }
 
+test('独立助手只引导授权原生桌面，浏览器授权由完整客户端提供', { timeout: 15000 }, async () => {
+    const value = await fixture();
+    try {
+        await value.page.evaluate(() => {
+            document.getElementById('auth-container').classList.add('hidden');
+            document.body.classList.remove('auth-active');
+            renderMcpLocalAuthorizationCenter({
+                provider: 'helper', available: true, supportedTypes: ['local_desktop_control'], grants: {}
+            });
+        });
+        const body = value.page.locator('#mcp-local-auth-body');
+        await body.getByRole('button', { name: '授权本机浏览器自动化' }).click();
+        const browserGrant = body.locator('[data-mcp-local-auth-item="local_browser"]');
+        await browserGrant.getByText(/完整 Pivot 桌面客户端/).waitFor();
+        assert.equal(await browserGrant.locator('[data-mcp-local-browser-origins], [data-mcp-local-grant]').count(), 0);
+        await body.getByRole('button', { name: '授权原生桌面应用控制' }).click();
+        await body.getByText('请在 Windows 独立助手中授权目标应用。').waitFor();
+
+        await value.page.evaluate(() => renderMcpLocalAuthorizationCenter({
+            provider: 'desktop', available: true, supportedTypes: ['local_browser'], grants: {}
+        }));
+        await body.getByRole('button', { name: '授权本机浏览器自动化' }).click();
+        assert.equal(await browserGrant.getByRole('button', { name: '选择浏览器并授权' }).isEnabled(), true);
+        assert.equal(await browserGrant.locator('[data-mcp-local-browser-origins]').count(), 1);
+    } finally { await value.close(); }
+});
+
 test('下载窗口区分助手与完整客户端，真实下载保留版本和开发验证标识', { timeout: 30000 }, async () => {
     const value = await fixture();
     try {

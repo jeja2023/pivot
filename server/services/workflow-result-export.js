@@ -1,6 +1,7 @@
 'use strict';
 
 const { escapeCsvCell } = require('../csv');
+const { incompleteData, inspectDeliveries } = require('./workflow-delivery');
 
 function invalid(message, status = 422, code = 'WORKFLOW_EXPORT_INVALID') {
     return Object.assign(new Error(message), { status, code, expose: true });
@@ -12,7 +13,7 @@ function tableFromOutput(output) {
     if (value?.presentation === 'table' && value.table?.explicitColumns === true) columns = value.table.columns;
     if (value && typeof value === 'object' && Object.hasOwn(value, 'value') && value.name && value.format) value = value.value;
     if (value?.structuredContent && typeof value.structuredContent === 'object') value = value.structuredContent;
-    if (value && !Array.isArray(value) && (value.truncated === true || value.__partial === true || value.complete === false || value.hasMore === true))
+    if (incompleteData(output))
         throw invalid('上游数据已截断或未完整返回，请调整查询范围后重新运行。', 409, 'WORKFLOW_EXPORT_INCOMPLETE');
     const rows = Array.isArray(value) ? value : value?.rows ?? value?.data ?? value?.items;
     if (!Array.isArray(rows) || !rows.length) throw invalid('当前结果没有可导出的表格数据。');
@@ -51,11 +52,14 @@ async function exportResult(user, runId, nodeId, format, deps = {}) {
     const runs = deps.runs || require('./agent-runs');
     const run = await runs.getRunForUser(runId, user);
     if (!run || run.run_mode !== 'dag') throw invalid('工作流运行不存在或无权访问。', 404);
-    if (run.status !== 'completed') throw invalid('请等待工作流成功完成后再下载结果。', 409);
-    const node = (await runs.listDagNodes(run.id)).find(item => String(item.node_key) === String(nodeId));
+    if (!['completed', 'partial'].includes(run.status)) throw invalid('请等待工作流成功完成后再下载结果。', 409);
+    const nodes = await runs.listDagNodes(run.id);
+    const node = nodes.find(item => String(item.node_key) === String(nodeId));
     if (!node || node.tool_name !== 'workflow.output' || node.status !== 'completed') throw invalid('工作流输出节点不存在或尚未完成。', 404);
     const result = await runs.getDagNodeCompleteOutputForUser(run.id, node.node_key, user);
     if (!result?.complete || result.status !== 'completed') throw invalid('完整结果不可用或资料权限已变化，请重新运行后下载。', 409, 'WORKFLOW_EXPORT_INCOMPLETE');
+    const decisions = await inspectDeliveries(run, nodes, user, { ...deps, nodeId: node.node_key });
+    if (decisions.get(node.node_key) !== '') throw invalid(decisions.get(node.node_key) || '请检查该输出是否完整。', 409, 'WORKFLOW_EXPORT_INCOMPLETE');
     // 历史预览没有显式选列标记，优先从这次运行固化的节点配置恢复选择。
     const output = result.output;
     if (output?.presentation === 'table' && output.table && output.table.explicitColumns == null) {
@@ -63,7 +67,15 @@ async function exportResult(user, runId, nodeId, format, deps = {}) {
         const selected = spec?.nodes?.find(item => item.id === node.node_key)?.input?.tableColumns;
         if (Array.isArray(selected) && selected.length) output.table = { ...output.table, columns: selected, explicitColumns: true };
     }
-    const exported = buildExport(output, format);
+    let exported;
+    if (format === 'md') {
+        if (!output?.deliveryEvidence?.formats?.includes('md') || typeof output.value !== 'string' || !output.value.trim()) {
+            throw invalid('当前输出没有可交付的月报正文。');
+        }
+        const buffer = Buffer.from(output.value);
+        if (buffer.length > 10 * 1024 * 1024) throw invalid('正文超过十 MiB，请缩小数据范围后重试。', 413, 'WORKFLOW_EXPORT_LIMIT');
+        exported = { buffer, type: 'text/markdown; charset=utf-8', rowCount: output.value.split('\n').length };
+    } else exported = buildExport(output, format);
     await (deps.assertAccess || require('./knowledge-run-access').assertRunKnowledgeAccess)(run.id, user, { fresh: true });
     return exported;
 }

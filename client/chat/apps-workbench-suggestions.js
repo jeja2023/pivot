@@ -11,7 +11,7 @@ function renderOfficialWritingSuggestions() {
         const original = item.original ? `<p class="official-writing-suggestion-original">${escapeAppsHtml(item.original)}</p>` : '';
         const replacement = item.replacement ? `<p class="official-writing-suggestion-text">${escapeAppsHtml(item.replacement)}</p>` : '';
         const primary = apply
-            ? '<button class="btn-primary" type="button" data-suggestion-action="replace">采纳修改</button><button class="btn-secondary" type="button" data-suggestion-action="preview">预览</button>'
+            ? '<button class="btn-primary" type="button" data-suggestion-action="preview">预览修改</button>'
             : '<button class="btn-secondary" type="button" data-suggestion-action="comment">转为批注</button>';
         const actions = pending ? `<div class="official-writing-suggestion-actions">${primary}<button class="btn-secondary" type="button" data-suggestion-action="reject">忽略</button></div>` : '';
         return `<article class="official-writing-suggestion-item" data-suggestion-id="${escapeAppsHtml(item.id)}"><div><strong>${escapeAppsHtml(item.title || '审校意见')}</strong><span>${labels[item.status] || '待处理'}</span></div>${original}<p>${escapeAppsHtml(item.detail || '')}</p>${replacement}${actions}</article>`;

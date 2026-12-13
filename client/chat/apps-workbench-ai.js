@@ -1,6 +1,7 @@
 // AI 结果属于发起文档的正文快照，生成只创建预览，用户采纳才修改正文。
 let officialWritingActiveTask = null;
 let officialWritingPreviewId = '';
+let officialWritingVersionPreview = null;
 
 function formatOfficialWritingAiErrorMessage(data, status) {
     return String(data?.error?.message || data?.error || `AI 请求失败（${status}）`);
@@ -120,8 +121,14 @@ async function runOfficialWritingAiTask(mode, { selection, action, instruction }
     syncOfficialWritingStateFromInputs();
     const doc = getActiveOfficialWritingDoc();
     if (!doc?._loaded) return;
-    const target = selection?.target || 'draft';
-    const original = selection?.text || doc.state.draft;
+    const localEdit = mode === 'selection' || mode === 'rewrite_stream';
+    const target = localEdit && selection?.target === 'source' ? 'source' : 'draft';
+    if (localEdit && (!selection?.text?.trim() || selection.docId !== doc.id || selection.owner !== getOfficialWritingOwner()
+        || doc.state[target].slice(selection.start, selection.end) !== selection.text
+        || officialWritingDocument.digest(doc.state[target]) !== selection.digest)) {
+        return showToast('选中的片段已变化，请重新选择后生成', 'warning');
+    }
+    const original = localEdit ? selection.text : doc.state.draft;
     if (!original.trim() && mode !== 'draft') return showToast('请先输入正文或选中片段', 'warning');
     const context = { docId: doc.id, owner: getOfficialWritingOwner(), state: doc.state, original, baseText: doc.state[target],
         digest: officialWritingDocument.digest(doc.state[target]), target, start: selection?.start || 0, end: selection?.end ?? doc.state.draft.length };
@@ -132,15 +139,19 @@ async function runOfficialWritingAiTask(mode, { selection, action, instruction }
     const modelId = getOfficialWritingTaskModelId(mode === 'draft' ? 'draft' : mode === 'review' ? 'review' : 'selection');
     if (mode !== 'review') openOfficialWritingResultPreview('', original, '正在生成，完成后可预览采纳');
     try {
-        const result = await requestOfficialWritingAi({ mode, action, instruction, title: doc.title, docType: doc.state.docType, standard: doc.state.standard,
-            requirements: doc.state.requirements, comments: buildOfficialWritingComments(),
-            source: doc.state.source, draft: doc.state.draft, selection: selection ? { text: selection.text } : null },
+        const result = await requestOfficialWritingAi({ mode, action, instruction, docType: doc.state.docType, standard: doc.state.standard,
+            ...(localEdit ? { selection: { text: original } } : { title: doc.title, requirements: doc.state.requirements,
+                comments: buildOfficialWritingComments(), source: doc.state.source, draft: doc.state.draft }) },
         { stream: mode !== 'review', signal: abortController?.signal, modelId,
-            onDelta(full) { if (officialWritingActiveTask === context && officialWritingLibrary.activeId === context.docId) setText('official-writing-result-text', full); } });
+            onDelta(full) { if (officialWritingActiveTask === context && !officialWritingVersionPreview && officialWritingLibrary.activeId === context.docId) setText('official-writing-result-text', full); } });
         if (context.owner !== getOfficialWritingOwner() || officialWritingDeletedDocumentIds.has(context.docId)) return;
         let text = String(result?.content || '').trim();
-        if (selection && text) text = (context.original.match(/^\s*/)?.[0] || '') + text + (context.original.match(/\s*$/)?.[0] || '');
-        if (!text && mode !== 'review') { if (!result?.aborted) showToast(officialWritingNoContentMessage(result), 'warning'); closeOfficialWritingResultPreview(); return; }
+        if (localEdit && text) text = (context.original.match(/^\s*/)?.[0] || '') + text + (context.original.match(/\s*$/)?.[0] || '');
+        if (!text && mode !== 'review') {
+            if (!result?.aborted) showToast(officialWritingNoContentMessage(result), 'warning');
+            if (!officialWritingVersionPreview && officialWritingLibrary.activeId === context.docId) closeOfficialWritingResultPreview();
+            return;
+        }
         if (mode === 'review') {
             const items = Array.isArray(result.items) ? result.items : [];
             context.state.review = { status: result.status || 'error', digest: officialWritingDocument.digest(context.original), checkedAt: new Date().toISOString(), error: result.error || '' };
@@ -161,10 +172,10 @@ async function runOfficialWritingAiTask(mode, { selection, action, instruction }
         // 任务开始后的任何编辑都不能改变本次结果的原文锚点。
         Object.assign(anchor, { original: context.original, digest: context.digest });
         const [suggestion] = addOfficialWritingTaskSuggestions(context, [{ ...anchor, type: mode === 'draft' ? '初稿预览' : '改写预览',
-            title: mode === 'draft' ? 'AI 全文初稿' : 'AI 改写结果', target, wholeDocument: !selection,
+            title: mode === 'draft' ? 'AI 全文初稿' : 'AI 改写结果', target, wholeDocument: !localEdit, sentenceReview: mode === 'rewrite_stream',
             replacement: text, detail: complete ? '预览后采纳，采纳前会核对原文是否变化。' : result.error || '生成未完成，部分结果仅供参考',
             canApply: complete, partial: !complete }]);
-        if (suggestion && officialWritingLibrary.activeId === context.docId) openOfficialWritingResultPreview(suggestion.id, original, suggestion.detail);
+        if (suggestion && !officialWritingVersionPreview && officialWritingLibrary.activeId === context.docId) openOfficialWritingResultPreview(suggestion.id, original, suggestion.detail);
     } finally {
         if (officialWritingActiveTask === context) {
             officialWritingActiveTask = null;
@@ -177,7 +188,21 @@ async function runOfficialWritingAiTask(mode, { selection, action, instruction }
 
 async function generateOfficialWritingSuggestion(mode = getOfficialWritingMode()) { return runOfficialWritingAiTask(mode); }
 
-function applySuggestionAction(suggestionId, action) {
+function rebaseOfficialWritingSuggestions({ target, suggestionId, before, after, start, end, replacement }) {
+    const digest = officialWritingDocument.digest(before);
+    const delta = replacement.length - (end - start);
+    for (const item of officialWritingState.suggestions) {
+        if (item.id === suggestionId || item.status !== 'pending' || item.wholeDocument || item.target !== target
+            || item.digest !== digest || !item.original || !Number.isInteger(item.start) || !Number.isInteger(item.end)
+            || before.slice(item.start, item.end) !== item.original) continue;
+        if (item.end > start && item.start < end) continue;
+        const offset = item.start >= end ? delta : 0;
+        const anchor = officialWritingDocument.anchor(after, item.start + offset, item.end + offset);
+        if (anchor.original === item.original) Object.assign(item, anchor);
+    }
+}
+
+function applySuggestionAction(suggestionId, action, replacement = null) {
     const suggestion = officialWritingState.suggestions.find(item => item.id === suggestionId);
     if (!suggestion || suggestion.status !== 'pending') return;
     const textarea = getOfficialWritingTextarea(suggestion.target || 'draft');
@@ -187,14 +212,18 @@ function applySuggestionAction(suggestionId, action) {
         syncOfficialWritingStateFromInputs();
         const range = suggestion.wholeDocument
             ? (officialWritingDocument.digest(textarea.value) === suggestion.digest ? { start: 0, end: textarea.value.length } : null)
-            : officialWritingDocument.locate(textarea.value, suggestion);
+            : officialWritingDocument.locate(textarea.value, suggestion, { requireContext: true });
         if (!range) {
             suggestion.status = 'stale'; saveOfficialWritingState(); renderOfficialWritingWorkspace();
             return showToast('原文已变化或无法唯一定位，请核对后重新生成', 'warning');
         }
         recordOfficialWritingAutoSave({ force: true });
-        replaceTextareaRange(textarea, action === 'insert' ? range.end : range.start, range.end,
-            action === 'insert' ? `\n${suggestion.replacement}` : suggestion.replacement);
+        const before = textarea.value;
+        const start = action === 'insert' ? range.end : range.start;
+        const next = action === 'insert' ? `\n${suggestion.replacement}` : (replacement ?? suggestion.replacement);
+        replaceTextareaRange(textarea, start, range.end, next);
+        rebaseOfficialWritingSuggestions({ target: suggestion.target || 'draft', suggestionId, before, after: textarea.value,
+            start, end: range.end, replacement: next });
         suggestion.status = 'accepted';
         showToast('已采纳，可撤销本次修改');
     } else if (action === 'comment') {
@@ -204,31 +233,50 @@ function applySuggestionAction(suggestionId, action) {
     else if (action === 'preview') { openOfficialWritingResultPreview(suggestion.id, suggestion.original, suggestion.detail); return; }
     else return;
     suggestion.resolvedAt = new Date().toISOString();
-    saveOfficialWritingState(); renderOfficialWritingWorkspace(); closeOfficialWritingResultPreview();
+    saveOfficialWritingState({ immediate: true, saveReason: ['replace', 'accept', 'insert'].includes(action) ? 'ai_apply' : undefined });
+    renderOfficialWritingWorkspace(); closeOfficialWritingResultPreview();
 }
 
-function openOfficialWritingResultPreview(id, original = '', message = '') {
-    officialWritingPreviewId = id;
-    const suggestion = officialWritingState.suggestions.find(item => item.id === id);
-    setText('official-writing-result-original', original);
-    setText('official-writing-result-text', suggestion?.replacement || '');
-    setText('official-writing-result-status', message);
-    const apply = document.getElementById('official-writing-result-apply-btn');
-    if (apply) apply.disabled = !suggestion?.canApply || suggestion?.status !== 'pending';
+function renderOfficialWritingResultDifference(original, after) {
     const difference = document.getElementById('official-writing-result-diff');
-    if (difference && suggestion?.replacement) {
-        const after = suggestion?.replacement || '';
+    if (difference) difference.onchange = null;
+    if (difference && (original || after)) {
         let prefix = 0, suffix = 0;
         while (prefix < original.length && prefix < after.length && original[prefix] === after[prefix]) prefix++;
         while (suffix < original.length - prefix && suffix < after.length - prefix && original[original.length - 1 - suffix] === after[after.length - 1 - suffix]) suffix++;
         PivotSafeHtml.setHtml(difference, `<h4>修改对照</h4><pre>${escapeAppsHtml(original.slice(0, prefix))}<del>${escapeAppsHtml(original.slice(prefix, original.length - suffix))}</del><ins>${escapeAppsHtml(after.slice(prefix, after.length - suffix))}</ins>${escapeAppsHtml(suffix ? original.slice(-suffix) : '')}</pre>`);
     } else if (difference) PivotSafeHtml.setHtml(difference, '');
+}
+
+function openOfficialWritingResultPreview(id, original = '', message = '') {
+    officialWritingVersionPreview = null;
+    officialWritingPreviewId = id;
+    const suggestion = officialWritingState.suggestions.find(item => item.id === id);
+    const canApply = suggestion?.canApply && suggestion.status === 'pending';
+    setText('official-writing-result-title', 'AI 结果预览');
+    setText('official-writing-result-original-title', '原文');
+    setText('official-writing-result-text-title', '生成结果');
+    setText('official-writing-result-original', original);
+    setText('official-writing-result-text', suggestion?.replacement || '');
+    setText('official-writing-result-status', message);
+    const apply = document.getElementById('official-writing-result-apply-btn');
+    if (apply) {
+        apply.textContent = suggestion?.target === 'source' ? '采纳到原文' : '采纳到正文';
+        apply.disabled = !canApply;
+    }
+    if (canApply && suggestion.sentenceReview) renderOfficialWritingSentenceChoices(suggestion);
+    else renderOfficialWritingResultDifference(suggestion ? original : '', suggestion?.replacement || '');
     showOfficialWritingModal('official-writing-result-modal');
+    const drawer = document.getElementById('official-writing-drawer');
+    if (drawer) drawer.inert = true;
 }
 
 function closeOfficialWritingResultPreview() {
+    const drawer = document.getElementById('official-writing-drawer');
+    if (drawer) drawer.inert = false;
     hideOfficialWritingModal('official-writing-result-modal');
     officialWritingPreviewId = '';
+    officialWritingVersionPreview = null;
 }
 
 async function promptOfficialWritingSelectionCustom(selection) {
@@ -240,10 +288,12 @@ async function runOfficialWritingSelectionAi(action, selection) { return runOffi
 
 function applySelectionAction(action) {
     syncOfficialWritingStateFromInputs();
-    const selection = getBestOfficialWritingSelection();
-    if (!selection.text.trim()) return showToast('请先选中正文片段', 'warning');
+    const range = getBestOfficialWritingSelection();
+    const doc = getActiveOfficialWritingDoc();
+    if (!doc?._loaded || !range.text.trim()) return showToast('请先选中正文片段', 'warning');
+    const selection = { ...range, docId: doc.id, owner: getOfficialWritingOwner(), digest: officialWritingDocument.digest(doc.state[range.target]) };
     if (action === 'custom') return promptOfficialWritingSelectionCustom(selection);
     if (action === 'comment') { captureSelection(`official-writing-${selection.target}`, 'official-writing-comment-anchor'); return; }
-    if (action === 'rewrite-diff') return runOfficialWritingStreamRewrite(selection);
+    if (action === 'rewrite-diff') return runOfficialWritingAiTask('rewrite_stream', { selection });
     return runOfficialWritingSelectionAi(action, selection);
 }

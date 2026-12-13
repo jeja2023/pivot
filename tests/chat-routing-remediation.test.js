@@ -99,7 +99,11 @@ test('影子判断成功或故障都保留用户显式检索，真实来源排�
     const requests = [];
     const upstream = await startFakeUpstream({ handler: (req, res) => replyToChat(req, res, { intent: directIntent, intentStatus, track: request => requests.push(request) }) });
     const fixture = createChatFixture({ prefix: 'route_shadow', upstreamUrl: upstream.url });
-    const server = await startChatRouteServer({ fixture, isRagEnabled: () => true, retrieveContext: async () => { lookups++; return { text: '', hits: [] }; } });
+    const common = { fixture, autoAgent: true, isRagEnabled: () => true,
+        retrieveContext: async () => { lookups++; return { text: '', hits: [] }; },
+        agentRunFactory: () => assert.fail('观察模式不能创建任务') };
+    const server = await startChatRouteServer({ ...common, legacyAutomationEnabled: true });
+    const isolated = await startChatRouteServer({ ...common, legacyAutomationEnabled: false });
     try {
         for (const testCase of [{ mode: 'shadow', status: 200 }, { mode: 'shadow', status: 401 }, { mode: 'active', status: 401, shadow: true }]) {
             process.env.PIVOT_CHAT_INTENT_MODE = testCase.mode;
@@ -112,6 +116,12 @@ test('影子判断成功或故障都保留用户显式检索，真实来源排�
             assert.ok(lookups > before);
         }
         assert.equal(requests.filter(kind => kind === 'intent').length, 3);
+        const beforeIsolation = lookups;
+        const direct = await postChat(isolated.port, { sessionId: fixture.sessionId, modelId: fixture.modelId,
+            content: '请依据公司资料查找审核要求。', ragPreference: 'enabled', routeOverrides: { forceRag: true } });
+        assert.equal(direct.errorEvent, undefined);
+        assert.ok(lookups > beforeIsolation);
+        assert.equal(requests.filter(kind => kind === 'intent').length, 3);
         const before = lookups;
         await postChat(server.port, { sessionId: fixture.sessionId, modelId: fixture.modelId, content: '不要检索知识库。',
             ragPreference: 'enabled', routeOverrides: { forceRag: true } });
@@ -119,7 +129,7 @@ test('影子判断成功或故障都保留用户显式检索，真实来源排�
     } finally {
         if (originalMode === undefined) delete process.env.PIVOT_CHAT_INTENT_MODE; else process.env.PIVOT_CHAT_INTENT_MODE = originalMode;
         if (originalRouteShadow === undefined) delete process.env.PIVOT_CHAT_ROUTE_SHADOW_MODE; else process.env.PIVOT_CHAT_ROUTE_SHADOW_MODE = originalRouteShadow;
-        await server.close(); await upstream.close(); await flushPendingDecisionObservability(); fixture.cleanup();
+        await isolated.close(); await server.close(); await upstream.close(); await flushPendingDecisionObservability(); fixture.cleanup();
     }
 });
 

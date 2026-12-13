@@ -201,6 +201,7 @@ function createSubworkflowRuntime({ executeDagNodeWithPolicy, buildDagErrorInfo,
         if (!sourceWorkflow) throw new Error(`子工作流不存在或无权访问：${workflowId}`);
         const resolved = await resolveWorkflowBindings(sourceWorkflow, user);
         const dagSpec = normalizeDagSpec(resolved.dagSpec), topology = inspectDagTopology(dagSpec);
+        require('./workflow-tool-scope').assertWorkflowTools(dagSpec);
         if (topology.blockers.length) throw new Error(`子工作流结构无效：${topology.blockers[0]}`);
         assertWorkflowLlmNodesConfigured(dagSpec);
         if (invocation.iterationMode === true) {
@@ -258,6 +259,7 @@ function createSubworkflowRuntime({ executeDagNodeWithPolicy, buildDagErrorInfo,
                     }
                     const selectedTool = findAgentToolByName(node.tool, toolList);
                     if (!selectedTool) throw new Error(`子工作流节点工具不可用：${node.tool || '-'}`);
+                    require('./workflow-delivery').assertCompleteInputs(node, dagSpec, states);
                     assertPreviewToolAllowed(run, selectedTool);
                     const resolvedInput = normalizeToolInput(node.tool, resolveDagNodeInput(node, { strictReferences: true, goal: childRun.goal, inputs: dagInputs, states, nodeMap }), { ...childRun, model_id: childRun.model_id ?? modelCfg?.id, chosen_model_id: childRun.chosen_model_id ?? modelCfg?.id });
                     const approvalKey = invocationNodeKey(node);
@@ -326,6 +328,12 @@ function createSubworkflowRuntime({ executeDagNodeWithPolicy, buildDagErrorInfo,
                 error.code = 'AGENT_SUBWORKFLOW_NODE_FAILED'; error.nodeId = failed.id;
                 error.failedNodes = failedNodes.map(node => ({ id: node.id, title: node.title || node.id, error: states.get(node.id)?.error || '' }));
                 throw error;
+            }
+            // 无显式输出时同样核对实际末端，防止将截断摘要作为完整子流程结果。
+            if (!Object.keys(outputs).length) {
+                const upstream = new Set(dagSpec.nodes.flatMap(node => node.dependsOn || []));
+                const terminalIds = dagSpec.nodes.filter(node => !upstream.has(node.id) && states.get(node.id)?.status === 'completed').map(node => node.id);
+                require('./workflow-delivery').assertCompleteInputs({ tool: 'workflow.output', dependsOn: terminalIds }, dagSpec, states);
             }
             const fallback = buildDagFallbackFinalAnswer(dagSpec, states), outputNames = Object.keys(outputs);
             const output = outputNames.length === 1 ? outputs[outputNames[0]] : (outputNames.length ? outputs : fallback);

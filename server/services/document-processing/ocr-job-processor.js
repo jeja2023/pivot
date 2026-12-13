@@ -98,7 +98,9 @@ function createOcrJobProcessor(deps) {
             }
             await touchProgress(job.id, 35 + Math.floor(((index + 1) / Math.max(pages.length, 1)) * 50), { processedPages: recognizedPages.length, failedPages: failedPages.length }, Number(job.execution_epoch));
         }
-        const [freshJob, allPages] = await Promise.all([getJobRow(job.id), getPages(job.id)]);
+        // 作业锁内的读取共享一个 PostgreSQL 客户端。
+        const freshJob = await getJobRow(job.id);
+        const allPages = await getPages(job.id);
         const pageNumbers = rows => rows.map(page => Number(page.page_number));
         const coverage = await updateJobCoverage(job.id, {
             sourcePageCount: Number(freshJob?.source_page_count || allPages.length),
@@ -117,7 +119,9 @@ function createOcrJobProcessor(deps) {
             const errorMessage = firstErr ? `所有页面解析失败：${firstErr.slice(0, 180)}` : '所有页面解析失败，请查看页面错误后重试。';
             return { status: JOB_STATUSES.FAILED, progress: 100, errorMessage, result: { failedPages: recognized.failedPages, coverage: recognized.coverage } };
         }
-        const [finalPages, blocks, currentJob] = await Promise.all([getPages(job.id), getBlocks(job.id), getJobRow(job.id)]);
+        const finalPages = await getPages(job.id);
+        const blocks = await getBlocks(job.id);
+        const currentJob = await getJobRow(job.id);
         const outputs = await createTextOutputs({ userId: job.user_id, file, job: currentJob, pages: finalPages, blocks });
         const needsReview = finalPages.some(page => page.ocr_status === JOB_STATUSES.NEEDS_REVIEW);
         return { status: recognized.failedPages.length ? JOB_STATUSES.PARTIAL_SUCCESS : (needsReview ? JOB_STATUSES.NEEDS_REVIEW : JOB_STATUSES.SUCCEEDED), progress: 100, result: { textLength: pagesToText(finalPages).length, outputs, lowConfidence: needsReview, failedPages: recognized.failedPages, coverage: recognized.coverage, truncated: false } };

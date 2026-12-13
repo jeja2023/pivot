@@ -67,7 +67,7 @@
         persist: options => saveAgentWorkflowToLibrary(options), publish: options => publishSelectedAgentWorkflow(options?.targetVersion || 'current', options),
         focus: id => focusAgentDagNode(id), refreshInputs: () => refreshAgentDagInputsPanel(),
         reload: () => loadAgentWorkflows(), workflows: () => agentWorkflowsCache,
-        openDependencies: id => window.Pivot.moduleApi('agent.automation').openWorkflowDependencies?.(id),
+        openDependencies: (id, options) => window.Pivot.moduleApi('agent.automation').openWorkflowDependencies?.(id, options),
         openTriggers: id => window.Pivot.moduleApi('agent.automationResources').open?.({ tab: 'triggers', workflowId: id })
     });
 })();

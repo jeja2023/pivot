@@ -22,9 +22,28 @@ function renderDagInspectorChannelBindingField({ fieldName = 'bindingId', label 
     return `<label class="pivot-dag-inline-field pivot-dag-inline-channel-binding"><span>${safeHtml(label)}</span><select class="form-input" data-pivot-dag-input-field="${safeAttr(fieldName)}" ${active.length || current ? '' : 'disabled aria-disabled="true"'}>${options}</select><small>平台由所选绑定自动确定；可在通知设置中新增或启用渠道。</small></label>`;
 }
 
+function renderDagInspectorModelOptions(tool, input) {
+    const models = workflowModelOptions();
+    const configured = String(input.model || input.modelId || input.model_id || '').trim();
+    const selected = models.find(model => [String(model.id), model.model_name].includes(configured));
+    const selectedId = String(selected?.id || configured);
+    const definition = window.Pivot?.moduleApi?.('agent.dagDefinition');
+    const required = definition?.workflowModelCapabilities(tool, input);
+    const placeholder = configured && !selected
+        ? `<option value="${dagEscapeAttr(configured)}" selected>${dagEscapeHtml(`当前配置（不可用）：${configured}`)}</option>`
+        : '<option value="">请选择节点模型</option>';
+    return placeholder + models.map(model => {
+        const evidence = definition?.modelEvidenceLabel(model.modelEvidence, required);
+        const label = [model.name || model.model_name || model.id, evidence].filter(Boolean).join(' · ');
+        return `<option value="${dagEscapeAttr(model.id)}" ${String(model.id) === selectedId ? 'selected' : ''}>${dagEscapeHtml(label)}</option>`;
+    }).join('');
+}
+
 const DAG_INSPECTOR_QUICK_FIELD_GROUPS = {
     'workflow.input': ['name', 'label', 'defaultValue'],
     'agent.llm': ['model', 'prompt'],
+    'agent.content_review': ['model'],
+    'agent.delegate': ['model'],
     'agent.http': ['method', 'url'],
     'workflow.condition': ['value', 'operator', 'compareTo'],
     'agent.merge': ['fields'],

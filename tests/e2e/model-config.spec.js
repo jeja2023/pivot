@@ -141,6 +141,32 @@ test('模型连接测试不保存或关闭弹窗，保存一次并可编辑可�
     await expect.poll(() => table.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
     await expect(row.locator('[data-model-action="delete"]')).toBeInViewport({ ratio: 0.99 });
     await expect(row).toContainText('仅本人');
+    await page.route('**/api/models/*/capability-evidence', route => {
+        if (route.request().method() === 'GET') return route.continue();
+        if (route.request().postDataJSON().profile === 'planning') return route.fulfill({ json: {
+            verifiedCapabilities: ['multi_step_planning'], items: [{ label: '多步业务规划', status: 'passed' }]
+        } });
+        return route.fulfill({ json: {
+            verifiedCapabilities: ['chinese_qa'], items: [
+                { label: '中文问答', status: 'passed' }, { label: 'JSON 结构化输出', status: 'failed' },
+                { label: '原生工具参数', status: 'unavailable' }
+            ]
+        } });
+    });
+    const capability = row.getByRole('button', { name: '能力验证' });
+    await capability.click();
+    await expect(page.locator('#confirm-message')).toContainText('中文问答 · 尚未验证');
+    await page.locator('#confirm-ok-btn').click();
+    await expect(page.locator('#alert-message')).toContainText('中文问答 · 通过');
+    await expect(page.locator('#alert-message')).toContainText('JSON 结构化输出 · 未通过');
+    await expect(page.locator('#alert-message')).toContainText('原生工具参数 · 请求未完成');
+    await page.locator('#modal-alert-ok').click();
+    await expect(capability).toBeEnabled();
+    await row.getByRole('button', { name: '规划验证' }).click();
+    await expect(page.locator('#confirm-message')).toContainText('最多请求模型四次');
+    await page.locator('#confirm-ok-btn').click();
+    await expect(page.locator('#alert-message')).toContainText('多步业务规划 · 通过');
+    await page.locator('#modal-alert-ok').click();
     await row.locator('[data-model-action="edit"]').click();
     await expect(remote).toBeHidden();
     await expect(video).toBeEnabled();

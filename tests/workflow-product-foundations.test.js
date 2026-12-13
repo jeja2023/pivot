@@ -95,11 +95,24 @@ test('工作流日期和文件参数校验类型并保留有效值', () => {
     assert.throws(() => coerceWorkflowInput({ name: 'x', url: 'file:///secret' }, 'file', 'file'));
 });
 
-test('三个业务模板使用真实工具结构，参数与运行输出引用保持一致', () => {
+test('业务模板使用真实工具结构，纯程序月报只在明确选择时附加简评', () => {
     let templates;
     vm.runInNewContext(source('client/chat/workflow-product-templates.js'), { window: { Pivot: { registerModule: (_name, api) => { templates = api; } } } });
-    assert.equal(templates.templates.length, 3);
+    assert.deepEqual(Array.from(templates.templates, item => item.id).sort(), ['knowledge', 'monthly', 'review', 'table']);
     for (const item of templates.templates) {
+        if (item.id === 'monthly') {
+            const tool = 'mcp.123.data.monthly_summary';
+            const pure = normalizeDagSpec(templates.instantiate(item.id).spec);
+            assert.ok(pure.nodes.some(n => n.tool === 'analysis.monthlySummary'));
+            assert.ok(!pure.nodes.some(n => n.tool === 'agent.llm'));
+            const reference = normalizeDagSpec(templates.instantiate(item.id, '', { reference: true }).spec);
+            assert.equal(reference.nodes.find(n => n.id === 'source').input.type, 'object');
+            assert.ok(normalizeDagSpec(templates.instantiate(item.id, 7, { tool }).spec).nodes.some(n => n.tool === tool));
+            const ai = normalizeDagSpec(templates.instantiate(item.id, 7, { tool, commentary: true }).spec);
+            assert.equal(ai.nodes.find(n => n.tool === 'agent.llm').optionalCommentary, true);
+            assert.deepEqual(Array.from(ai.nodes.find(n => n.id === 'table').dependsOn), ['summary']);
+            continue;
+        }
         const instantiated = templates.instantiate(item.id, 7);
         const spec = normalizeDagSpec(instantiated.spec);
         assert.ok(spec.nodes.find(node => ['agent.llm', 'agent.content_review'].includes(node.tool)).input.model);

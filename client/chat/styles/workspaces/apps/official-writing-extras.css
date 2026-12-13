@@ -244,193 +244,23 @@
     margin: 0;
 }
 
-/* ===== 逐句改写对比弹窗 ===== */
-.official-writing-diff-modal {
-    position: absolute;
-    inset: 0;
-    z-index: 20;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    padding: 20px;
-    background: rgba(15, 23, 42, 0.4);
-}
-
-.official-writing-diff-modal.hidden {
-    display: none;
-}
-
-.official-writing-diff-dialog {
-    width: min(820px, 96%);
-    max-height: 88%;
-    display: flex;
-    flex-direction: column;
-    background: #fff;
-    border-radius: 12px;
-    box-shadow: 0 24px 60px rgba(15, 23, 42, 0.3);
-    overflow: hidden;
-}
-
-.official-writing-diff-head {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 10px;
-    padding: 12px 16px;
-    border-bottom: 1px solid rgba(148, 163, 184, 0.2);
-    background: #f8fafc;
-}
-
-.official-writing-diff-head h4 {
-    margin: 0;
-    font-size: 0.92rem;
-}
-
-.official-writing-diff-head span {
-    font-size: 0.72rem;
-    color: #64748b;
-}
-
-.official-writing-diff-stream {
-    padding: 16px;
-    overflow-y: auto;
-}
-
-.official-writing-diff-stream-hint {
-    margin: 0 0 8px;
-    font-size: 0.74rem;
-    color: #2563eb;
-}
-
-.official-writing-diff-stream-preview {
-    white-space: pre-wrap;
-    word-break: break-word;
-    font-family: inherit;
-    font-size: 0.8rem;
-    line-height: 1.7;
-    color: #334155;
-    margin: 0;
-}
-
-.official-writing-diff-review {
-    display: flex;
-    flex-direction: column;
-    min-height: 0;
-    flex: 1 1 auto;
-}
-
-.official-writing-diff-review.hidden,
-.official-writing-diff-stream.hidden {
-    display: none;
-}
-
-.official-writing-diff-review-tools {
-    display: flex;
-    gap: 8px;
-    padding: 10px 16px;
-    border-bottom: 1px solid rgba(148, 163, 184, 0.16);
-}
-
+/* 逐句选择复用结果预览弹窗，正文与采纳控件保持同一阅读顺序。 */
 .official-writing-diff-rows {
-    overflow-y: auto;
-    padding: 12px 16px;
-    display: flex;
-    flex-direction: column;
-    gap: 10px;
+    display: grid;
+    gap: var(--space-sm, 8px);
 }
 
 .official-writing-diff-pair {
-    border: 1px solid rgba(148, 163, 184, 0.22);
+    display: grid;
+    gap: var(--space-xs, 4px);
+    padding: var(--space-sm, 8px);
+    border: 1px solid var(--border);
     border-radius: 8px;
-    padding: 8px 10px;
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-}
-
-.official-writing-diff-pair.is-same {
-    background: #f8fafc;
-    opacity: 0.85;
-}
-
-.official-writing-diff-pair.is-rejected .official-writing-diff-cell.is-new {
-    opacity: 0.4;
-}
-
-.official-writing-diff-pair.is-accepted .official-writing-diff-cell.is-old {
-    opacity: 0.5;
 }
 
 .official-writing-diff-cell {
-    font-size: 0.78rem;
-    line-height: 1.6;
-}
-
-.official-writing-diff-cell span {
-    display: inline-block;
-    font-size: 0.64rem;
-    font-weight: 800;
-    padding: 1px 6px;
-    border-radius: 4px;
-    margin-bottom: 2px;
-}
-
-.official-writing-diff-cell.is-old {
-    color: #b91c1c;
-}
-
-.official-writing-diff-cell.is-old span {
-    background: rgba(239, 68, 68, 0.12);
-    color: #b91c1c;
-}
-
-.official-writing-diff-cell.is-old p {
-    margin: 0;
-    text-decoration: line-through;
-    text-decoration-color: rgba(185, 28, 28, 0.5);
-}
-
-.official-writing-diff-cell.is-new {
-    color: #15803d;
-}
-
-.official-writing-diff-cell.is-new span {
-    background: rgba(34, 197, 94, 0.14);
-    color: #15803d;
-}
-
-.official-writing-diff-cell.is-new p {
-    margin: 0;
-}
-
-.official-writing-diff-pair-actions {
-    display: flex;
-    gap: 6px;
-}
-
-.official-writing-diff-pair-actions button {
-    border: 1px solid rgba(148, 163, 184, 0.3);
-    border-radius: 6px;
-    background: #fff;
-    color: #475569;
-    font-size: 0.7rem;
-    padding: 3px 9px;
-    cursor: pointer;
-}
-
-.official-writing-diff-pair-actions button.active {
-    border-color: rgba(37, 99, 235, 0.5);
-    background: rgba(37, 99, 235, 0.1);
-    color: #2563eb;
-    font-weight: 700;
-}
-
-.official-writing-diff-foot {
-    display: flex;
-    justify-content: flex-end;
-    gap: 8px;
-    padding: 12px 16px;
-    border-top: 1px solid rgba(148, 163, 184, 0.2);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
 }
 
 /* ===== 简化编辑详情：正文优先，辅助能力弹窗化 ===== */
@@ -1255,6 +1085,10 @@ body.dark-mode .official-writing-stat-detail,
 body.dark-mode .official-writing-stat-detail b,
 .dark-mode .official-writing-stat-detail b {
     color: var(--text-dark-head, #f8fafc);
+}
+
+#official-writing-result-modal {
+    z-index: 1801;
 }
 
 .official-writing-preview-modal {

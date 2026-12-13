@@ -82,3 +82,26 @@ test('agent queue status is derived from persistent queued runs rather than stal
     assert.equal(status.oldestQueuedRunId, 'actual-queued-run');
     assert.ok(status.oldestQueuedAgeMs >= 0);
 });
+
+test('队列查不到任务期间新到的月报在本轮结束后继续领取，重复唤醒只补查一次', async () => {
+    const scheduled = [];
+    const { createAgentQueue } = loadAgentQueueModule(fn => scheduled.push(fn));
+    let finish;
+    const waiting = new Promise(resolve => { finish = resolve; });
+    let attempts = 0;
+    const queue = createAgentQueue({
+        instanceId: 'workflow-queue', maxConcurrent: 1,
+        getTimestamp: () => '2026-12-12 09:00:00',
+        dbRunner: { async query() { if (++attempts === 1) await waiting; return []; } }
+    });
+    const pending = queue.processQueue();
+    queue.enqueueRun('monthly-report');
+    queue.enqueueRun('monthly-report');
+    while (scheduled.length) await scheduled.shift()();
+    finish();
+    await pending;
+    assert.equal(scheduled.length, 1);
+    await scheduled.shift()();
+    assert.equal(attempts, 2);
+    assert.equal(scheduled.length, 0);
+});

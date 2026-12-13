@@ -1,12 +1,20 @@
 // --- UI 渲染模块 Render (完整功能版) ---
-/* exported appendMessage, renderAttachmentPreviews, rememberThoughtStateBeforeRender, restoreThoughtStateAfterRender, setMessageModelName */
+/* exported appendMessage, rememberThoughtStateBeforeRender, restoreThoughtStateAfterRender, setMessageModelName -- 供对话消息与流式渲染使用 */
 const ICONS = {
     user: `<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="white" stroke-width="2.5"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>`,
     ai: `<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="white" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m12 3-1.9 5.8a2 2 0 0 1-1.3 1.3L3 12l5.8 1.9a2 2 0 0 1 1.3 1.3L12 21l1.9-5.8a2 2 0 0 1 1.3-1.3L21 12l-5.8-1.9a2 2 0 0 1-1.3-1.3Z"/></svg>`,
-    copy: `<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.5"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>`,
-    edit: `<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 1 1 3 3L7 19l-4 1 1-4Z"/></svg>`,
-    delete: `<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><line x1="10" y1="11" x2="10" y2="17"/><line x1="14" y1="11" x2="14" y2="17"/></svg>`,
-    fork: `<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.25" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="5" r="3"/><circle cx="5" cy="19" r="3"/><circle cx="19" cy="19" r="3"/><path d="M12 8v3m-7 5v-2a3 3 0 0 1 3-3h8a3 3 0 0 1 3 3v2"/></svg>`,
+    copy: `<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>`,
+    copyIcon: `<svg class="icon-copy" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>`,
+    checkIcon: `<svg class="icon-check" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>`,
+    codePreview: `<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6-10-6-10-6Z"/><circle cx="12" cy="12" r="3"/></svg>`,
+    codeSource: `<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>`,
+    moreVertical: `<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="5" r="1.4"/><circle cx="12" cy="12" r="1.4"/><circle cx="12" cy="19" r="1.4"/></svg>`,
+    handoffApps: `<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><path d="M14 17.5h7M17.5 14v7"/></svg>`,
+    edit: `<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 1 1 3 3L7 19l-4 1 1-4Z"/></svg>`,
+    delete: `<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><line x1="10" y1="11" x2="10" y2="17"/><line x1="14" y1="11" x2="14" y2="17"/></svg>`,
+    fork: `<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="5" r="3"/><circle cx="5" cy="19" r="3"/><circle cx="19" cy="19" r="3"/><path d="M12 8v3m-7 5v-2a3 3 0 0 1 3-3h8a3 3 0 0 1 3 3v2"/></svg>`,
+    regenerate: `<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="1 4 1 10 7 10"/><polyline points="23 20 23 14 17 14"/><path d="M20.49 9A9 9 0 0 0 5.64 5.64L1 10M23 14l-4.64 4.36A9 9 0 0 1 3.51 15"/></svg>`,
+    replyVersions: `<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l3 2"/></svg>`,
     time: `<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>`,
     model: `<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2 3 7l9 5 9-5-9-5Z"/><path d="m3 12 9 5 9-5"/><path d="m3 17 9 5 9-5"/></svg>`,
     token: `<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/><polyline points="3.27 6.96 12 12.01 20.73 6.96"/><line x1="12" y1="22.08" x2="12" y2="12"/></svg>`,
@@ -516,16 +524,20 @@ customRenderer.code = (code, infostring, _escaped) => {
             <div class="code-toolbar">
                 <span class="code-language">${escapeCodeHtml(languageLabel)}</span>
                 <div class="code-toolbar-actions">
-                    ${preview?.markup ? '<button type="button" class="btn-secondary" data-code-view="preview" aria-pressed="true">预览</button><button type="button" class="btn-secondary" data-code-view="source" aria-pressed="false">源码</button>' : ''}
-                    <button type="button" class="btn-secondary code-copy-btn" title="复制代码">
-                        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2"><rect x="9" y="9" width="13" height="13" rx="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>
-                        <span>复制</span>
+                    ${preview?.markup ? `<button type="button" class="btn-secondary code-icon-btn" data-code-view="preview" aria-pressed="true" title="预览" aria-label="预览">${ICONS.codePreview}</button><button type="button" class="btn-secondary code-icon-btn" data-code-view="source" aria-pressed="false" title="源码" aria-label="源码">${ICONS.codeSource}</button>` : ''}
+                    <button type="button" class="btn-secondary code-icon-btn code-copy-btn" title="复制代码" aria-label="复制代码">
+                        ${ICONS.copyIcon}${ICONS.checkIcon}
                     </button>
-                    <button type="button" class="btn-secondary code-download-btn" title="下载源码文件"><span>${preview?.markup ? '下载源码' : '下载文件'}</span></button>
-                    <button type="button" class="btn-secondary code-save-local-btn" title="保存到本机授权目录">
-                        <span>保存到本机</span>
+                    <button type="button" class="btn-secondary code-icon-btn code-more-btn" data-code-more="1" title="更多操作" aria-label="更多操作" aria-haspopup="menu" aria-expanded="false">
+                        ${ICONS.moreVertical}
                     </button>
                 </div>
+            </div>
+            <div class="code-more-menu" role="menu" aria-label="更多代码操作" hidden>
+                <button type="button" class="btn-secondary code-more-item" role="menuitem" data-code-ux="wrap" aria-pressed="false"${preview?.markup ? ' hidden' : ''}><span>自动换行</span><small class="code-more-hint"></small></button>
+                <button type="button" class="btn-secondary code-more-item code-download-btn" role="menuitem" title="下载源码文件"><span>${preview?.markup ? '下载源码' : '下载文件'}</span></button>
+                ${preview?.markup ? '<button type="button" class="btn-secondary code-more-item code-download-offline-btn" role="menuitem" data-code-sandbox="download-offline" title="打包内置库并下载可离线运行的 HTML" hidden><span>下载离线版</span></button>' : ''}
+                <button type="button" class="btn-secondary code-more-item code-save-local-btn" role="menuitem" title="保存到本机授权目录"><span>保存到本机</span></button>
             </div>
             ${preview?.markup ? preview.markup(pending) : ''}
             <pre${preview?.markup ? ' class="code-preview-source hidden"' : ''}><code class="hljs ${language ? `language-${escapeAttrValue(language)}` : ''}">${codeHtml}</code></pre>
@@ -869,8 +881,8 @@ function renderMarkdown(content, options = {}) {
 
     // 为生成的表格统一包裹外部滚动容器，彻底规避 marked 渲染器 API 版本兼容性问题
     rawHtml = rawHtml.replace(/<table>/g, '<div class="table-wrapper"><table>').replace(/<\/table>/g, '</table></div>');
-    // 为表格滚动容器补充快捷复制工具栏（TSV 格式，可直接粘贴到 Excel）
-    rawHtml = rawHtml.replace(/<div class="table-wrapper">/g, '<div class="table-wrapper"><div class="table-toolbar"><button type="button" class="btn-secondary btn-xs table-copy-btn" title="复制表格数据"><span>复制表格</span></button></div>');
+    // 为表格滚动容器补充悬停悬浮图标工具栏（TSV 复制可直接粘贴到 Excel）
+    rawHtml = rawHtml.replace(/<div class="table-wrapper">/g, `<div class="table-wrapper"><div class="table-toolbar" role="toolbar" aria-label="表格操作"><button type="button" class="btn-secondary table-icon-btn table-copy-btn" title="复制表格" aria-label="复制表格">${ICONS.copyIcon}${ICONS.checkIcon}</button></div>`);
 
     // 所有调用方通过 PivotSafeHtml.setHtml/prependHtml 写入 DOM；在那里只消毒
     // 一次，且与 Markdown 的 MathML/详情白名单使用同一配置。

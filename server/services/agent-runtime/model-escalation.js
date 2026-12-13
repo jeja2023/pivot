@@ -5,7 +5,7 @@ const { knowledgeScopeRevision } = require('../chat-knowledge-revision');
 const { isExecutionControlError } = require('../agent-execution-control');
 const { inferTaskType, modelQualityIdentity } = require('../agent-model-quality');
 
-function createFinalAnswerEscalator({ run, user, budget, signal, assessConfidence, pickEscalationModel, endpointStatusGetter,
+function createFinalAnswerEscalator({ run, user, budget, signal, assessConfidence, pickEscalationModel, endpointStatusGetter, isEligible = () => true,
     synthesizeFinalAnswer, withTimeout, remainingModelRequestMs, assertRunNotCancelled, recordAgentTraceSpan, logger, minOutputTokens }) {
     let attempted = false;
     return async ({ answer, finishReason, modelCfg, observations, context, plannedKnowledgeRevision }) => {
@@ -20,8 +20,8 @@ function createFinalAnswerEscalator({ run, user, budget, signal, assessConfidenc
             const upgraded = await withTimeout(async attemptSignal => {
                 const { messages } = buildFinalAnswerPrompt(run.goal, observations, context);
                 const model = await pickEscalationModel({ user, currentModel: modelCfg, messages, endpointStatusGetter,
-                    taskType: inferTaskType(run), budgetOptions: { minOutputTokens } });
-                if (!model || attemptSignal.aborted) return null;
+                    taskType: inferTaskType(run), budgetOptions: { minOutputTokens }, isEligible });
+                if (!model || !isEligible(model) || attemptSignal.aborted) return null;
                 const content = await synthesizeFinalAnswer(model, run.goal, observations, user, run.id, {
                     ...context, signal: attemptSignal, budget, timeoutMs, requireComplete: true
                 });

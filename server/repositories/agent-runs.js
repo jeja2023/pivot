@@ -322,6 +322,7 @@ async function updateAgentRunTitleAndGoal(runId, userId, { title, goal } = {}) {
 }
 
 module.exports = {
+    previewRunFilterSql,
     getRunById,
     getRunForUser,
     getRunByDedupeKey,

@@ -13,13 +13,14 @@ async function resolveAutomaticModelFailover({
     currentModel,
     messages,
     endpointStatusGetter,
+    isEligible = () => true,
     isRecoverableModelProviderFailure = () => false,
     modelProviderFailureReason = item => String(item?.code || 'provider_failure'),
     pickFailoverModel = async () => null
 } = {}) {
     if (routerStrategy === 'fixed' || !isRecoverableModelProviderFailure(error)) return null;
-    const model = await pickFailoverModel({ user, currentModel, messages, endpointStatusGetter, error });
-    return model ? { model, reason: modelProviderFailureReason(error) } : null;
+    const model = await pickFailoverModel({ user, currentModel, messages, endpointStatusGetter, error, isEligible });
+    return model && isEligible(model) ? { model, reason: modelProviderFailureReason(error) } : null;
 }
 
 async function executeAutomaticModelFailover(options = {}) {

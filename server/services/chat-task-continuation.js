@@ -12,13 +12,14 @@ const { prepareContinuationKnowledgeScope, applyContinuationKnowledgeScope } = r
 
 const parseConversationRunMetadata = value => typeof value === 'string' ? JSON.parse(value) : value || {};
 
-async function getConversationTasks(sessionId, userId, { activeOnly = false } = {}) {
+async function getConversationTasks(sessionId, userId, { activeOnly = false, includeToolScope = false } = {}) {
     return (await turns.listSessionTasks(sessionId, userId, { activeOnly })).map(run => {
         const metadata = parseConversationRunMetadata(run.metadata);
         return { id: run.id, status: run.status, goal: String(run.goal).slice(0, 1600), conversationTaskId: metadata.conversationTaskId || run.id, active: ACTIVE_STATUSES.has(run.status),
             requestScope: { excludeKnowledge: metadata.capabilityConstraints?.excludeKnowledge === true, excludeWeb: metadata.capabilityConstraints?.excludeWeb === true, excludeData: metadata.capabilityConstraints?.excludeData === true, sourceOnly: metadata.capabilityConstraints?.sourceOnly === true },
             constraints: metadata.taskContract?.constraints || [], businessScope: metadata.taskContract?.businessScope || {}, deliverables: metadata.taskContract?.deliverables || [], acceptance: metadata.taskContract?.acceptance || {},
-            requiredCapabilities: metadata.capabilityConstraints?.capabilities || [], decisionId: metadata.automaticExecution?.decisionId || null };
+            requiredCapabilities: metadata.capabilityConstraints?.capabilities || [], decisionId: metadata.automaticExecution?.decisionId || null,
+            ...(includeToolScope ? { tool_policy: run.tool_policy, tool_allowlist: run.tool_allowlist, network_policy: run.network_policy } : {}) };
     });
 }
 

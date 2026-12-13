@@ -324,10 +324,17 @@ document.addEventListener('click', async (event) => {
         return;
     }
 
+    if (event.target.closest('[data-global-search-tasks-more]')) {
+        await getSidebarSearchApi().loadMoreTasks?.();
+        return;
+    }
+
     const taskSearchResult = event.target.closest('[data-global-search-task-id]');
     if (taskSearchResult) {
         const runId = taskSearchResult.dataset.globalSearchTaskId;
         getSidebarSearchApi().close?.();
+        const app = taskSearchResult.dataset.globalSearchJobApp;
+        if (app) return window.Pivot.moduleApi('workspaces.workItems').openJob(app, runId);
         await window.Pivot.moduleApi('workspaces.navigation').openAgentWorkbench?.();
         await window.Pivot.legacy.openAgentRun?.(runId);
         return;

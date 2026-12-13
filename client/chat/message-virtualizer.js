@@ -167,7 +167,8 @@
 
     function setProgrammaticScrollTop(container, top) {
         if (!state) return;
-        const targetTop = Math.max(0, Math.round(top));
+        const maxScrollTop = Math.max(0, container.scrollHeight - container.clientHeight);
+        const targetTop = Math.max(0, Math.min(maxScrollTop, Math.round(top)));
         if (Math.abs(container.scrollTop - targetTop) <= 1) return;
         const activeState = state;
         activeState.isProgrammaticScroll = true;
@@ -407,12 +408,14 @@
             state.isProgrammaticScroll = false;
             return;
         }
-        if (state.pinBottom) {
-            const distanceFromBottom = state.container.scrollHeight - state.container.clientHeight - state.container.scrollTop;
-            if (distanceFromBottom > 48) {
-                cancelBottomPinRelease(state);
-                state.pinBottom = false;
-            }
+        const distanceFromBottom = state.container.scrollHeight - state.container.clientHeight - state.container.scrollTop;
+        if (state.pinBottom && distanceFromBottom > 48) {
+            cancelBottomPinRelease(state);
+            state.pinBottom = false;
+        } else if (!state.pinBottom && !state.page?.hasNewer && distanceFromBottom <= 1) {
+            // 用户回到最新消息后，窗口重建与测量期间也需要保持贴底。
+            state.pinBottom = true;
+            pinToBottomUntilStable();
         }
         if (state.container.scrollTop < 500) loadOlderMessages();
         scheduleRender();

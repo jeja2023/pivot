@@ -22,10 +22,15 @@ async function getRunForUser(runId, user, options = {}) {
 async function listRuns(user, options = {}) {
     const result = await runRepository.listRuns(user?.id, options);
     const rows = Array.isArray(result) ? result : result.runs || result.items || result.data;
-    if (Array.isArray(rows)) for (let index = 0; index < rows.length; index++) {
-        rows[index].title = taskDisplayTitle(rows[index].title);
-        const access = await require('./knowledge-run-access').inspectRunKnowledgeAccess(rows[index].id, user);
-        if (!access.current) rows[index] = require('./knowledge-run-access').blockedRunDetail(rows[index], access).run;
+    if (Array.isArray(rows) && rows.length) {
+        const { batchInspectRunKnowledgeAccess, blockedRunDetail } = require('./knowledge-run-access');
+        const checks = await batchInspectRunKnowledgeAccess(rows.map(row => row.id), user);
+        for (let index = 0; index < rows.length; index++) {
+            const row = rows[index];
+            row.title = taskDisplayTitle(row.title);
+            const access = checks.get(String(row.id));
+            if (!access.current) rows[index] = { ...blockedRunDetail(row, access).run, knowledgeAccess: access };
+        }
     }
     return result;
 }
@@ -158,8 +163,9 @@ function contentReviewOutputSchema() {
 
 function buildWorkflowDraftFromRun(run, steps = []) {
     const used = new Set();
+    const { workflowToolIssue } = require('./workflow-tool-scope');
     const toolSteps = steps
-        .filter(step => step.type === 'tool' && step.tool_name && step.status !== 'error')
+        .filter(step => step.type === 'tool' && step.tool_name && step.status !== 'error' && !workflowToolIssue({ tool: step.tool_name }))
         .slice(0, 12);
     const toolNodes = toolSteps.map((step, index) => {
         const id = uniqueWorkflowNodeId(used, step.tool_name || step.title, `tool_${index + 1}`);
@@ -422,11 +428,23 @@ async function getRunDetailForUser(runId, user, options = {}) {
     if (typeof metadata === 'string') {
         try { metadata = JSON.parse(metadata); } catch (_) { metadata = {}; }
     }
+    const presented = await require('./knowledge-tool-results').presentKnowledgeSteps(effectiveDagNodes, user);
+    if (run.run_mode === 'dag' && ['completed', 'partial'].includes(run.status)) {
+        const decisions = await require('./workflow-delivery').inspectDeliveries(run, effectiveDagNodes, user, {
+            getTransaction: async id => transactions?.find(item => item.id === id)
+        }).catch(() => null);
+        for (const node of presented) {
+            if (node.tool_name !== 'workflow.output' || node.status !== 'completed') continue;
+            const issue = decisions?.get(node.node_key) ?? '暂时无法核对交付条件，请刷新重试。';
+            const definition = metadata?.dagSpec?.nodes?.find(item => item.id === node.node_key);
+            node.delivery = { allowed: !issue, issue, ...(definition?.input?.deliveryFormat === 'md' ? { formats: ['md'] } : {}) };
+        }
+    }
     return {
         run,
         warnings: parts.warnings,
         steps: await require('./knowledge-tool-results').presentKnowledgeSteps(steps, user),
-        dagNodes: await require('./knowledge-tool-results').presentKnowledgeSteps(effectiveDagNodes, user),
+        dagNodes: presented,
         invocations: invocations || [],
         iterationItems: iterationItems || [],
         progress: getRunProgress(run, steps || []),

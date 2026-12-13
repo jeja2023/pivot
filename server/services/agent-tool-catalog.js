@@ -119,6 +119,7 @@ async function formatToolList(user, options = {}) {
                 ...(tool.output_schema ? { output_schema: tool.output_schema } : {}),
                 ...(Array.isArray(tool.capabilities) ? { capabilities: tool.capabilities } : {}),
                 source: 'mcp',
+                serverType: tool.serverType,
                 risk: Math.max(normalizeRisk(tool.risk, 1), normalizeRisk(tool.governance?.riskLevel, tool.localBrowserConnector === true ? 4 : 1)),
                 approvalRequired: Boolean(tool.requiresApproval || tool.localBrowserConnector === true || tool.localWorkspaceConnector === true || tool.localDesktopControl === true || tool.governance?.approvalRequired || tool.governance?.riskLevel === 'high' || !tool.governance),
                 governance: tool.governance || {},
@@ -155,6 +156,7 @@ async function formatToolList(user, options = {}) {
             // can appear saveable and fail only after it is run.
             input_schema: contract.input_schema,
             version: contract.version,
+            ...(contract.executionScope ? { executionScope: contract.executionScope } : {}),
             capabilities: contract.capabilities,
             risk_level: contract.risk_level,
             idempotent: contract.idempotent,

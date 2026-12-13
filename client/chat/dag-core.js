@@ -159,6 +159,7 @@ function ensureDefaults(spec) {
             title: String(n.title || n.id || '').trim() || '未命名',
             tool: String(n.tool || '').trim(),
             input: inputAndUi.input,
+            ...(n.optionalCommentary === true ? { optionalCommentary: true } : {}),
             ...(inputAndUi.ui ? { ui: inputAndUi.ui } : {}),
             inputSchema: n.inputSchema && typeof n.inputSchema === 'object'
                 ? n.inputSchema
@@ -217,7 +218,7 @@ function ensureDefaults(spec) {
     }
 
 function serialize(spec) {
-        const nodes = spec.nodes.map(({ id, title, tool, input, ui, inputSchema, outputSchema, dependsOn, condition, when, retryLimit, timeoutMs, onError, fallbackOutput, cache, joinMode }) => {
+        const nodes = spec.nodes.map(({ id, title, tool, input, ui, inputSchema, outputSchema, dependsOn, condition, when, retryLimit, timeoutMs, onError, optionalCommentary, fallbackOutput, cache, joinMode }) => {
             const inputAndUi = normalizeDagNodeInputAndUi({ tool, input, ui });
             const node = {
                 id,
@@ -232,6 +233,7 @@ function serialize(spec) {
                 retryLimit: Number(retryLimit || 0),
                 timeoutMs: Number(timeoutMs || 0),
                 onError: onError || 'skip_dependents',
+                ...(optionalCommentary === true ? { optionalCommentary: true } : {}),
                 ...(fallbackOutput !== undefined ? { fallbackOutput } : {}),
                 cache: cache !== false,
                 joinMode: joinMode === 'any_active' ? 'any_active' : 'all'

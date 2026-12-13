@@ -14,11 +14,14 @@ function dependencies(output) {
 
 test('AI 方案只返回有计划的草稿，工具目录与用量记账使用既有边界', async () => {
     const deps = dependencies(candidate);
+    const prior = deps.tools;
+    deps.tools = async () => [...await prior(), { name: 'chat_document.ocr' }, { name: 'official_writing.create' }];
     const result = await propose(user, { prompt: '生成结果输出', modelId: 2 }, deps);
     assert.equal(result.executed, false); assert.equal(result.source, 'ai_draft');
     assert.equal(result.spec.nodes[0].tool, 'workflow.output');
     const sent = JSON.parse(deps.calls[0].messages[1].content);
     assert.equal(sent.tools.some(item => item.name === 'send'), false);
+    assert.deepEqual(sent.tools.map(item => item.name), ['workflow.output']);
     assert.equal(deps.calls[1].usage[0].id, user.id);
     assert.equal(deps.calls[1].usage[4], 'workflow_authoring');
 });

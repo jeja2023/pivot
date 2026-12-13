@@ -80,10 +80,24 @@ async function show(page, text = source, streaming = false, diagramResultFiles =
     }, { text, streaming, diagramResultFiles });
 }
 
+async function waitMermaidReady(page, timeout = 30000) {
+    await page.locator('[data-mermaid-action="expand"]:enabled').waitFor({ timeout });
+    await page.waitForFunction(() => {
+        const downloadBtn = document.querySelector('[data-mermaid-action="download-svg"]');
+        return Boolean(downloadBtn && !downloadBtn.disabled);
+    }, { timeout });
+}
+
+async function clickMermaidMoreItem(page, action) {
+    await page.locator('[data-mermaid-more]').click();
+    await page.locator('.mermaid-more-menu.is-open').waitFor({ state: 'visible' });
+    await page.locator(`.mermaid-more-menu.is-open [data-mermaid-action="${action}"]`).click();
+}
+
 test('截图流程图默认预览，源码切换、复制、下载 SVG 与源码保存分别工作', { timeout: 90000 }, async () => fixture(async ({ page, calls }) => {
     const errors = []; page.on('pageerror', error => errors.push(error.message));
     await show(page, '流程图已生成\n\n```mermaid\n' + source + '\n```');
-    await page.locator('[data-mermaid-action="download-svg"]:enabled').waitFor({ timeout: 30000 });
+    await waitMermaidReady(page, 30000);
     assert.equal(await page.locator('.mermaid-image').isVisible(), true);
     assert.equal(await page.locator('.mermaid-source').isVisible(), false);
     assert.equal(await page.locator('iframe.mermaid-render-host').getAttribute('sandbox'), 'allow-scripts');
@@ -102,14 +116,14 @@ test('截图流程图默认预览，源码切换、复制、下载 SVG 与源码
     assert.match(await page.locator('[data-mermaid-action="copy-source"]').textContent(), /已复制/);
     await page.locator('[data-mermaid-action="preview"]').click();
     const downloading = page.waitForEvent('download');
-    await page.locator('[data-mermaid-action="download-svg"]').click();
+    await clickMermaidMoreItem(page, 'download-svg');
     const download = await downloading;
     const svg = await fs.readFile(await download.path(), 'utf8');
     assert.match(svg, /<svg/); assert.match(svg, /用户登录/); assert.match(svg, /验证账号/); assert.match(svg, /开始/);
     assert.doesNotMatch(svg, /foreignObject|<script|onload=|href="https?:/i);
     const filenameInput = answerInputPrompt(page, '流程图源码.txt');
     const saved = page.waitForResponse(response => response.url().endsWith('/api/agents/deliveries'));
-    await page.locator('[data-mermaid-action="save-source"]').click();
+    await clickMermaidMoreItem(page, 'save-source');
     await saved;
     await filenameInput;
     await page.waitForFunction(() => !document.querySelector('[data-mermaid-action="save-source"]').disabled);
@@ -145,7 +159,7 @@ test('截图流程图默认预览，源码切换、复制、下载 SVG 与源码
     const lightSource = await page.locator('.mermaid-image').getAttribute('src');
     await page.emulateMedia({ colorScheme: 'dark' });
     await page.waitForFunction(previous => document.querySelector('.mermaid-image').src !== previous && !document.querySelector('[data-mermaid-action="download-svg"]').disabled, lightSource);
-    await page.locator('[data-mermaid-action="download-svg"]:enabled').waitFor({ timeout: 20000 });
+    await waitMermaidReady(page, 20000);
     await page.screenshot({ path: path.resolve('output/mermaid-preview/dark-mobile.png'), fullPage: true, animations: 'disabled' });
     assert.deepEqual(errors, []);
 }));
@@ -158,7 +172,7 @@ test('绘图资源失败立即显示错误，重试重新加载并完成预览',
     assert.equal(await page.locator('[data-mermaid-action="download-svg"]').isDisabled(), true);
     await page.unroute('**/common/mermaid-assets/runtime.js');
     await page.locator('[data-mermaid-action="retry"]').click();
-    await page.locator('[data-mermaid-action="download-svg"]:enabled').waitFor({ timeout: 30000 });
+    await waitMermaidReady(page, 30000);
     assert.equal(await page.locator('.mermaid-image').isVisible(), true);
 }));
 
@@ -184,7 +198,7 @@ test('已有 SVG 结果时正文只保留折叠源码和复制，展开也不恢
     assert.ok(bounds.content <= bounds.width + 2);
     await page.screenshot({ path: path.resolve('output/mermaid-preview/result-file-source-mobile.png'), fullPage: true, animations: 'disabled' });
     await show(page, '```mermaid\n' + source + '\n```');
-    await page.locator('[data-mermaid-action="download-svg"]:enabled').waitFor();
+    await waitMermaidReady(page);
     assert.equal(await page.locator('.mermaid-supplement').count(), 0);
 }));
 
@@ -210,7 +224,7 @@ test('真实任务呈现保留结果文件入口，文件就绪或失效时同�
         window.diagramTaskEntry.state.artifacts = [];
         window.Pivot.moduleApi('chat.tasks').renderEntry(window.diagramTaskEntry);
     });
-    await page.locator('[data-mermaid-action="download-svg"]:enabled').waitFor({ timeout: 30000 });
+    await waitMermaidReady(page, 30000);
     assert.equal(await page.locator('.mermaid-supplement').count(), 0);
 }));
 
@@ -219,7 +233,7 @@ test('流式未闭合代码等待完成，语法失败可以重试，切换账�
     assert.equal(await page.locator('[data-mermaid-card]').getAttribute('data-mermaid-pending'), 'true');
     assert.equal(await page.locator('iframe.mermaid-render-host').count(), 0);
     await show(page, '```mermaid\n' + source + '\n```', true);
-    await page.locator('[data-mermaid-action="download-svg"]:enabled').waitFor({ timeout: 30000 });
+    await waitMermaidReady(page, 30000);
     await show(page, '```mermaid\nflowchart TD\nA[未闭合\n```');
     await page.locator('.mermaid-retry:not(.hidden)').waitFor({ timeout: 20000 });
     assert.match(await page.locator('.mermaid-status').textContent(), /语法|失败/);
@@ -227,7 +241,7 @@ test('流式未闭合代码等待完成，语法失败可以重试，切换账�
     await page.locator('.mermaid-retry:not(.hidden)').waitFor({ timeout: 20000 });
     assert.equal(await page.locator('[data-mermaid-action="download-svg"]').isDisabled(), true);
     await show(page, '```mermaid\n' + source + '\n```');
-    await page.locator('[data-mermaid-action="download-svg"]:enabled').waitFor({ timeout: 20000 });
+    await waitMermaidReady(page, 20000);
     await page.evaluate(() => {
         window.revoked = []; const original = URL.revokeObjectURL.bind(URL);
         URL.revokeObjectURL = url => { window.revoked.push(url); original(url); };
@@ -236,7 +250,7 @@ test('流式未闭合代码等待完成，语法失败可以重试，切换账�
     await page.waitForFunction(() => window.revoked.length > 0);
     assert.equal(await page.locator('.mermaid-card').count(), 0);
     await show(page, '```mermaid\n' + source + '\n```');
-    await page.locator('[data-mermaid-action="download-svg"]:enabled').waitFor();
+    await waitMermaidReady(page);
     await page.evaluate(() => { window.Pivot.legacy.currentUser = { id: 2 }; document.body.classList.add('changed-account'); });
     await page.waitForFunction(() => document.querySelector('.mermaid-card').textContent.includes('账号已切换'));
     assert.equal(await page.locator('.mermaid-image').count(), 0);
@@ -252,7 +266,7 @@ test('图形安全检查拒绝外链和动态 SVG，自定义指令不能扩大�
     });
     assert.ok(rejected.every(value => !value.includes('https://example.com')));
     await show(page, '```mermaid\n%%{init: {"securityLevel":"loose","themeCSS":"@import url(https://example.com/evil.css)"}}%%\n' + source + '\n```');
-    await page.locator('[data-mermaid-action="download-svg"]:enabled').waitFor({ timeout: 30000 });
+    await waitMermaidReady(page, 30000);
     assert.deepEqual(outbound, []);
     assert.equal(await page.locator('#answer svg').count(), 0);
 }));
@@ -278,7 +292,7 @@ test('SVG 小白兔默认安全预览，支持源码、下载、本机保存和�
     const rabbit = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 400"><title>小白兔</title><g fill="white" stroke="#999"><ellipse cx="170" cy="95" rx="25" ry="65"/><ellipse cx="230" cy="95" rx="25" ry="65"/><ellipse cx="200" cy="285" rx="90" ry="85"/><circle cx="200" cy="200" r="70"/></g><g fill="black"><circle cx="178" cy="190" r="6"/><circle cx="222" cy="190" r="6"/></g><ellipse cx="200" cy="218" rx="8" ry="6" fill="pink"/></svg>';
     const errors = []; page.on('pageerror', error => errors.push(error.message));
     await show(page, '```SVG\n' + rabbit + '\n```');
-    await page.locator('[data-mermaid-action="download-svg"]:enabled').waitFor();
+    await waitMermaidReady(page);
     assert.equal(await page.locator('.mermaid-image').isVisible(), true);
     assert.equal(await page.locator('#answer svg, iframe.mermaid-render-host').count(), 0);
     await page.locator('[data-mermaid-action="source"]').click();
@@ -287,14 +301,14 @@ test('SVG 小白兔默认安全预览，支持源码、下载、本机保存和�
     await page.waitForFunction(() => document.querySelector('[data-mermaid-action="copy-source"]').textContent.includes('已复制'));
     await page.locator('[data-mermaid-action="preview"]').click();
     const downloading = page.waitForEvent('download');
-    await page.locator('[data-mermaid-action="download-svg"]').click();
+    await clickMermaidMoreItem(page, 'download-svg');
     const downloaded = await downloading;
     assert.equal(downloaded.suggestedFilename(), '图形.svg');
     const svg = await fs.readFile(await downloaded.path(), 'utf8');
     assert.match(svg, /小白兔/); assert.match(svg, /width="400"/);
     const filenameInput = answerInputPrompt(page, '小白兔.svg', '图形.svg');
     const saved = page.waitForResponse(response => response.url().endsWith('/api/agents/deliveries'));
-    await page.locator('[data-mermaid-action="save-source"]').click();
+    await clickMermaidMoreItem(page, 'save-source');
     await saved;
     await filenameInput;
     assert.equal(calls[0].body.language, 'svg'); assert.equal(calls[0].body.filename, '小白兔.svg');
@@ -332,9 +346,9 @@ test('SVG 支持固定宽高、流式等待、结果文件去重并释放旧图�
     assert.equal(await page.locator('[data-mermaid-card]').getAttribute('data-mermaid-pending'), 'true');
     assert.equal(await page.locator('.mermaid-image').getAttribute('src'), null);
     await show(page, '```svg\n' + svg + '\n```', true);
-    await page.locator('[data-mermaid-action="download-svg"]:enabled').waitFor();
+    await waitMermaidReady(page);
     const downloading = page.waitForEvent('download');
-    await page.locator('[data-mermaid-action="download-svg"]').click();
+    await clickMermaidMoreItem(page, 'download-svg');
     const preview = await fs.readFile(await (await downloading).path(), 'utf8');
     assert.match(preview, /viewBox="0 0 200 100"/); assert.match(preview, /xmlns="http:\/\/www.w3.org\/2000\/svg"/);
     await page.evaluate(() => {
@@ -367,7 +381,7 @@ test('非法或含危险动态属性的 SVG 保留源码和错误反馈，不能
         assert.equal(await page.locator('code').textContent(), svg);
         assert.equal(await page.locator('#answer svg').count(), 0);
         const filenameInput = answerInputPrompt(page, '图形.svg');
-        await page.locator('[data-mermaid-action="save-source"]').click();
+        await clickMermaidMoreItem(page, 'save-source');
         await filenameInput;
         await page.waitForFunction(() => !document.querySelector('[data-mermaid-action="save-source"]').disabled);
     }
@@ -380,7 +394,7 @@ test('声明式 SVG 动画在隔离图片中持续播放，下载和受控保存
     page.on('request', request => { if (!request.url().startsWith(new URL(page.url()).origin) && !request.url().startsWith('blob:')) outbound.push(request.url()); });
     const svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 120"><defs><path id="track" d="M 30 100 L 210 100"/></defs><rect width="240" height="120" fill="white"/><style>@keyframes drift{from{transform:translateX(0px)}to{transform:translateX(30px)}}.cloud{animation:drift 1s linear infinite alternate}</style><circle class="cloud" cx="60" cy="20" r="8" fill="blue"/><g><animateTransform attributeName="transform" type="translate" values="0 0;0 8;0 0" dur="1s" repeatCount="indefinite"/><circle cx="20" cy="70" r="12" fill="red"><animate attributeName="cx" values="20;220;20" dur="1.4s" repeatCount="indefinite"/></circle></g><circle r="5"><set attributeName="fill" to="green" begin="0s"/><animateMotion dur="2s" repeatCount="indefinite"><mpath href="#track"/></animateMotion></circle></svg>';
     await show(page, '```svg\n' + svg + '\n```');
-    await page.locator('[data-mermaid-action="download-svg"]:enabled').waitFor();
+    await waitMermaidReady(page);
     const image = page.locator('.mermaid-image');
     assert.equal(await page.locator('#answer svg').count(), 0);
     const first = await image.screenshot({ animations: 'allow' });
@@ -388,7 +402,7 @@ test('声明式 SVG 动画在隔离图片中持续播放，下载和受控保存
     const second = await image.screenshot({ animations: 'allow' });
     assert.equal(first.equals(second), false, '两个时刻应呈现不同的动画画面');
     const downloading = page.waitForEvent('download');
-    await page.locator('[data-mermaid-action="download-svg"]').click();
+    await clickMermaidMoreItem(page, 'download-svg');
     const downloaded = await fs.readFile(await (await downloading).path(), 'utf8');
     assert.match(downloaded, /<animateTransform/);
     assert.match(downloaded, /attributeName="transform"/);
@@ -398,7 +412,7 @@ test('声明式 SVG 动画在隔离图片中持续播放，下载和受控保存
     assert.match(downloaded, /<set\b[^>]*attributeName="fill"/);
     const input = answerInputPrompt(page, '骑行动画.svg', '图形.svg');
     const saved = page.waitForResponse(response => response.url().endsWith('/api/agents/deliveries'));
-    await page.locator('[data-mermaid-action="save-source"]').click();
+    await clickMermaidMoreItem(page, 'save-source');
     await input; await saved;
     assert.match(calls[0].normalized.content, /<animateTransform/);
     assert.match(calls[0].normalized.content, /repeatCount="indefinite"/);

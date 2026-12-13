@@ -1010,8 +1010,8 @@ test('agent DAG editor exposes LLM as an optional ordinary workflow node', () =>
     assert.match(tools, /fitMessagesToContextBudget\(messages, modelCfg/);
     assert.match(tools, /source = 'agent_llm_node'/);
     assert.doesNotMatch(dagRunConfig, /inferDagLlmRuntimeSettings|primaryLlmNodeId/);
-    assert.match(runtime, /assertWorkflowLlmNodesConfigured\(runMetadata\.dagSpec\)/);
-    assert.match(runtime, /if \(!modelCfg && normalizedRunMode !== 'dag'\)/);
+    assert.match(runtime, /assertWorkflowLlmNodesConfigured\(runMetadata\.dagSpec, \{ requireDelegateModel: !requestedWorkflowId \}\)/);
+    assert.match(runtime, /if \(normalizedRunMode !== 'dag'\) \{[\s\S]*?assertPlanningModelAdmission\(user, modelCfg, normalizedRouter\)/);
     assert.match(runtime, /runAgentDag\(\{ run, user, modelCfg, toolList, deadline, assertRunWithinBudget, taskTransactionId \}, getAgentRuntimeDeps\(runController\.signal\)\)/);
     assert.match(dagRuntime, /const executeDagTool = deps\.executeToolByName \|\| executeToolByName/);
     assert.match(dagRuntime, /executeDagTool\(node\.tool, resolvedInput, user, toolList, \{ run, modelCfg, node, \.\.\.executionContext, signal \}\)/);
@@ -1020,6 +1020,9 @@ test('agent DAG editor exposes LLM as an optional ordinary workflow node', () =>
 });
 
 test('agent workflow allows no LLM and validates configured LLM node inputs', () => {
+    const delegate = { id: 'delegate', title: '委派核对', tool: 'agent.delegate', input: { task: '核对结果' } };
+    assert.throws(() => assertWorkflowLlmNodesConfigured({ nodes: [delegate] }), /委派核对.*需要填写节点模型/);
+    assert.doesNotThrow(() => assertWorkflowLlmNodesConfigured({ nodes: [delegate] }, { requireDelegateModel: false }));
     assert.doesNotThrow(() => assertWorkflowLlmNodesConfigured({
         nodes: [{ id: 'models', title: '列出模型', tool: 'models.list', input: {}, dependsOn: [] }]
     }));
@@ -1510,7 +1513,7 @@ test('agent runs can be cancelled and rerun from an existing run', async () => {
     assert.equal((await listRuns(user, { limit: 30, includePreview: true })).data.some(item => item.id === previewRun.id), true);
     assert.equal((await listAgentNotifications(user, 50)).some(item => item.run_id === previewRun.id), false);
 
-    db.prepare(`
+    const draftOnlyStep = db.prepare(`
         INSERT INTO agent_steps (
             run_id, step_index, type, title, tool_name, input, output, status, duration_ms,
             started_at, completed_at, created_at
@@ -1527,6 +1530,9 @@ test('agent runs can be cancelled and rerun from an existing run', async () => {
     assert.match(draft.dagSpec.nodes[1].input.prompt, new RegExp(`\\{\\{nodes\\.${draft.dagSpec.nodes[0].id}\\.output\\}\\}`));
     assert.equal(draft.dagSpec.nodes[2].tool, 'workflow.output');
     assert.deepEqual(draft.dagSpec.nodes[2].dependsOn, [draft.dagSpec.nodes[1].id]);
+    // 旧检索结果没有可复核来源，只能用来提取草稿结构，不能作为历史重跑依据。
+    await assert.rejects(rerunAgentRun(run.id, user), { code: 'KNOWLEDGE_SOURCE_UNAVAILABLE' });
+    await require('../server/db/client').execute('DELETE FROM agent_steps WHERE id=? AND run_id=?', [draftOnlyStep.lastInsertRowid, run.id]);
 
     const workflowRun = await createAgentRun({
         user,

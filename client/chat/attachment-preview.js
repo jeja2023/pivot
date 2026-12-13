@@ -43,6 +43,8 @@ function setAttachmentPreviewMeta(modal, title, url, kind, mimeType) {
     const downloadBtn = modal.querySelector('#attachment-preview-download') || modal.querySelector('#attachment-preview-open');
     const ocrBtn = modal.querySelector('#attachment-preview-handoff-ocr');
     const pdfBtn = modal.querySelector('#attachment-preview-handoff-pdf');
+    const workflowBtn = modal.querySelector('#attachment-preview-workflow');
+    workflowBtn?.classList.toggle('hidden', !(/^\/uploads\//.test(url) && /\.(csv|xlsx?)$/i.test(cleanTitle)));
     if (titleEl) {
         titleEl.textContent = cleanTitle || '附件预览';
         titleEl.title = String(title || cleanTitle || '附件预览');
@@ -414,6 +416,11 @@ document.addEventListener('click', (event) => {
 function bindAttachmentPreviewEvents() {
     document.getElementById('attachment-preview-close')?.addEventListener('click', closeAttachmentPreview);
     document.getElementById('attachment-preview-download')?.addEventListener('click', downloadCurrentAttachment);
+    document.getElementById('attachment-preview-workflow')?.addEventListener('click', () => {
+        const source = { kind: 'attachment', url: currentAttachmentUrl, name: currentAttachmentName };
+        closeAttachmentPreview();
+        void window.Pivot.moduleApi('agent.workflowLauncher').open({ from: 'chat', source });
+    });
     document.getElementById('attachment-preview-open')?.addEventListener('click', (event) => {
         event.preventDefault();
         downloadCurrentAttachment();

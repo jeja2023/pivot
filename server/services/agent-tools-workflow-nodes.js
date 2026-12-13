@@ -205,6 +205,23 @@ function executeWorkflowTemplate(input = {}) {
     };
 }
 
+function workflowOutputDefinition(asJsonSchema) {
+    return {
+        name: 'workflow.output', title: '工作流输出',
+        description: '声明工作流最终输出，便于调用方按名称读取交付结果。',
+        input_schema: asJsonSchema({
+            name: { type: 'string', default: 'result' },
+            value: { description: '要作为最终结果返回的值。' },
+            format: { type: 'string', enum: ['markdown', 'text', 'json'], default: 'markdown' },
+            presentation: { type: 'string', enum: ['default', 'table', 'file'], default: 'default', description: '可选的交付增强方式，底层仍返回 JSON 数据或文件引用。' },
+            deliveryFormat: { type: 'string', enum: ['md'], description: '为具备地区月报覆盖证据的正文启用 Markdown 文件交付。' },
+            tableTitle: { type: 'string', description: '表格标题。' },
+            tableColumns: { type: 'array', items: { type: 'string' }, description: '表格列名；留空时从首行自动推断。' },
+            fileRef: { type: 'object', description: '文件引用，可包含 id、name、mimeType、url 或 downloadUrl。' }
+        }, ['name', 'value'])
+    };
+}
+
 function executeWorkflowOutput(input = {}) {
     const name = String(input.name || 'result').trim() || 'result';
     const value = input.value;
@@ -555,6 +572,7 @@ module.exports = {
     executeWorkflowNotify,
     executeWorkflowTemplate,
     executeWorkflowOutput,
+    workflowOutputDefinition,
     executeWorkflowLinkCard,
     getWorkflowPresentationToolDefinitions,
     executeWorkflowEmbedCode,

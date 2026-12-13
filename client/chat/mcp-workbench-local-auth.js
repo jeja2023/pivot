@@ -130,7 +130,7 @@ function mcpLocalAuthFallbackStatus(message = '') {
         provider: 'web',
         mode: 'web',
         deviceName: '网页端',
-        supportedTypes: MCP_LOCAL_AUTH_TYPES.map(item => item.type),
+        supportedTypes: [],
         grants: {
             local_database: { type: 'local_database', authorized: false },
             local_report_dir: { type: 'local_report_dir', authorized: false },
@@ -148,6 +148,7 @@ function mcpLocalAuthNormalizeStatus(status) {
     return {
         ...fallback,
         ...(status || {}),
+        supportedTypes: status?.supportedTypes || (status?.provider === 'desktop' ? MCP_LOCAL_AUTH_TYPES.map(item => item.type) : []),
         grants: {
             local_database: grants.local_database || fallback.grants.local_database,
             local_report_dir: grants.local_report_dir || fallback.grants.local_report_dir,
@@ -182,16 +183,29 @@ function mcpLocalGrant(status, type) {
     return status?.grants?.[type] || { type, authorized: false };
 }
 
+function mcpLocalAuthSupports(status, type) {
+    return Array.isArray(status?.supportedTypes)
+        ? status.supportedTypes.includes(type)
+        : status?.provider === 'desktop';
+}
+
+function mcpLocalAuthDeviceHint(status, type) {
+    if (type !== 'local_desktop_control') return '请在完整 Pivot 桌面客户端的本机授权中心授权。';
+    if (status?.provider === 'helper') return '请在 Windows 独立助手中授权目标应用。';
+    return '请打开 Pivot 桌面客户端，或配对 Windows 独立助手后在助手中授权目标应用。';
+}
+
 function mcpLocalAuthBadge(status, type) {
     const grant = mcpLocalGrant(status, type);
-    if (!status?.available) return '需客户端';
+    if (!status?.available || !mcpLocalAuthSupports(status, type)) return '需客户端';
     return grant.authorized ? '已授权' : '待授权';
 }
 
 function mcpLocalAuthCardStatusText(status, type) {
     const grant = mcpLocalGrant(status, type);
-    if (!status?.available) return '使用桌面客户端或安装本地助手后授权';
+    if (!status?.available || !mcpLocalAuthSupports(status, type)) return mcpLocalAuthDeviceHint(status, type);
     if (grant.authorized) return `${grant.label || '已授权资源'} · ${status.deviceName || grant.deviceName || '当前设备'}`;
+    if (status.provider === 'helper') return mcpLocalAuthDeviceHint(status, type);
     if (type === 'local_database') return '打开授权中心选择本机 SQLite 文件';
     if (type === 'local_browser') return '选择浏览器并填写允许访问的站点';
     if (type === 'local_workspace') return '打开授权中心选择本机 Git 工作区';
@@ -214,7 +228,7 @@ function decorateMcpLocalActionCards(cards = [], status = null) {
             disabled: false,
             action: 'local-auth',
             badge: mcpLocalAuthBadge(status, card.type),
-            actionLabel: grant.authorized ? '管理授权' : '授权',
+            actionLabel: grant.authorized && mcpLocalAuthSupports(status, card.type) ? '管理授权' : '授权',
             statusText: mcpLocalAuthCardStatusText(status, card.type)
         };
     });
@@ -230,14 +244,15 @@ function mcpLocalAuthFormatTime(value) {
 function renderMcpLocalAuthGrant(type, status) {
     const config = mcpLocalAuthConfig(type);
     const grant = mcpLocalGrant(status, type);
-    const available = Boolean(status?.available);
-    const canGrant = available && status.provider !== 'helper';
-    const authorized = Boolean(grant.authorized);
+    const supported = mcpLocalAuthSupports(status, type);
+    const available = Boolean(status?.available && supported);
+    const canGrant = available && status.provider === 'desktop';
+    const authorized = available && Boolean(grant.authorized);
     const stateClass = !available ? 'is-unavailable' : (authorized ? 'is-authorized' : 'is-pending');
-    const stateText = !available ? '需要客户端' : (authorized ? '已授权' : '未授权');
+    const stateText = !supported ? '需要客户端' : !available ? '待连接' : authorized ? '已授权' : '未授权';
     const pathText = authorized
         ? `${grant.label || '已授权资源'}${grant.pathHint ? ` · ${grant.pathHint}` : ''}`
-        : '尚未选择本机资源。';
+        : canGrant ? '尚未选择本机资源。' : mcpLocalAuthDeviceHint(status, type);
     const timeText = authorized ? mcpLocalAuthFormatTime(grant.updatedAt || grant.grantedAt) : '';
     const browserDetails = type === 'local_browser' ? `
         <div class="mcp-local-browser-grant">
@@ -268,13 +283,11 @@ function renderMcpLocalAuthGrant(type, status) {
                 <strong>${mcpEscape(pathText)}</strong>
                 <span>${timeText ? `授权时间：${mcpEscape(timeText)}` : '本机路径只保存在桌面客户端或本地助手，不上传到服务器。'}</span>
             </div>
-            ${browserDetails}
-            ${workspaceDetails}
-            ${desktopDetails}
-            <footer>
-                <button class="btn-primary" type="button" data-mcp-local-grant="${mcpEscape(type)}" ${canGrant ? '' : 'disabled'}>${mcpEscape(status.provider === 'helper' ? '请在独立助手中授权' : authorized ? '重新授权' : config.grantLabel)}</button>
-                <button class="btn-secondary" type="button" data-mcp-local-revoke="${mcpEscape(type)}" ${canGrant && authorized ? '' : 'disabled'}>撤销</button>
-            </footer>
+            ${canGrant ? `${browserDetails}${workspaceDetails}${desktopDetails}
+                <footer>
+                    <button class="btn-primary" type="button" data-mcp-local-grant="${mcpEscape(type)}">${mcpEscape(authorized ? '重新授权' : config.grantLabel)}</button>
+                    <button class="btn-secondary" type="button" data-mcp-local-revoke="${mcpEscape(type)}" ${authorized ? '' : 'disabled'}>撤销</button>
+                </footer>` : ''}
         </article>
     `;
 }
@@ -376,7 +389,7 @@ async function refreshMcpLocalAuthorizationCenter(options = {}) {
 
 async function requestMcpLocalAuthorization(type, options = {}) {
     const bridge = mcpLocalAuthBridge();
-    if (!bridge) return showToast('请使用桌面客户端打开，或安装本地助手后再授权本机资源。', 'warning');
+    if (!bridge) return showToast(mcpLocalAuthDeviceHint(mcpLocalAuthorizationStatusCache, type), 'warning');
     if (type === 'local_browser' && typeof window.pivotDesktop?.syncLocalMcpConnector !== 'function') {
         return showToast('当前桌面客户端缺少浏览器连接器同步能力，请升级桌面客户端后再授权。', 'warning');
     }

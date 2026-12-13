@@ -13,13 +13,14 @@
         }
         return [...values.values()];
     }
-    function fields(spec) {
+    function fields(spec, supplied = {}) {
         return definitions(spec).map(field => {
             const attributes = `data-product-input="${escape(field.name)}" data-value-type="${escape(field.type || 'text')}"`;
-            const value = typeof field.defaultValue === 'object' ? JSON.stringify(field.defaultValue, null, 2) : String(field.defaultValue ?? '');
+            const initial = Object.hasOwn(supplied, field.name) ? supplied[field.name] : field.defaultValue;
+            const value = typeof initial === 'object' ? JSON.stringify(initial, null, 2) : String(initial ?? '');
             let control;
             if (field.type === 'file') control = `<input class="form-input" type="file" data-product-file="${escape(field.name)}"><input type="hidden" ${attributes}><span data-file-status="${escape(field.name)}"></span>`;
-            else if (field.type === 'boolean') control = `<input type="checkbox" ${attributes} ${field.defaultValue === true ? 'checked' : ''}>`;
+            else if (field.type === 'boolean') control = `<input type="checkbox" ${attributes} ${initial === true ? 'checked' : ''}>`;
             else if (['array', 'object', 'text'].includes(field.type || 'text')) control = `<textarea class="form-input" rows="3" ${attributes} ${field.required ? 'required' : ''}>${escape(value)}</textarea>`;
             else control = `<input class="form-input" type="${field.type === 'number' ? 'number' : field.type === 'date' ? 'date' : 'text'}" ${attributes} value="${escape(value)}" ${field.required ? 'required' : ''}>`;
             return `<label class="workflow-product-field"><span>${escape(field.label || field.name)}${field.required ? ' · 必填' : ''}</span>${control}</label>`;
@@ -27,7 +28,7 @@
     }
     function collect(root, spec) {
         if (root.querySelector('[data-upload-pending="1"]')) throw new Error('资料仍在上传，请完成后再运行。');
-        const values = {};
+        const values = Object.create(null);
         const defs = definitions(spec);
         root.querySelectorAll('[data-product-input]').forEach(control => {
             const name = control.dataset.productInput;
@@ -54,7 +55,7 @@
     }
 
     const scheduleForms = new WeakMap();
-    async function loadSchedule(panel, workflowId, version, previous = {}) {
+    async function loadSchedule(panel, workflowId, version, previous = {}, previousFollow = '') {
         const state = { owner: bridge().userId(), workflowId: String(workflowId), version };
         scheduleForms.set(panel, state);
         panel.replaceChildren();
@@ -83,6 +84,25 @@
                 }
             });
             bindInputFields(panel);
+            const sourceName = window.Pivot.moduleApi('agent.workflowTabularFields')?.inputName(data.dagSpec);
+            const source = [...panel.querySelectorAll('[data-product-input]')].find(control => control.dataset.productInput === sourceName);
+            if (source) {
+                const policy = document.createElement('div');
+                PivotSafeHtml.setHtml(policy, '<label><input type="checkbox" data-follow-dataset>每次使用该数据集的当前版本</label><p>每次运行会重新核对来源权限并记录实际版本。月份、币种和来源列沿用本计划填写的值。</p>');
+                const checkbox = policy.querySelector('input');
+                checkbox.checked = previousFollow === sourceName;
+                const refreshPolicy = () => {
+                    let isDataset = false;
+                    try { isDataset = Boolean(JSON.parse(source.value)?.datasetRef?.id); } catch (_) { /* 原始输入仍可继续编辑。 */ }
+                    policy.hidden = checkbox.disabled = !isDataset;
+                    if (!isDataset) checkbox.checked = false;
+                };
+                source.addEventListener('input', refreshPolicy);
+                source.addEventListener('change', refreshPolicy);
+                panel.append(policy);
+                refreshPolicy();
+                state.followDatasetInput = () => checkbox.checked && !checkbox.disabled ? sourceName : '';
+            }
             state.data = data;
         } catch (error) {
             if (!current()) return;
@@ -91,7 +111,7 @@
             retry.type = 'button';
             retry.className = 'btn-secondary btn-xs';
             retry.textContent = '重新加载';
-            retry.addEventListener('click', () => loadSchedule(panel, workflowId, version, previous));
+            retry.addEventListener('click', () => loadSchedule(panel, workflowId, version, previous, previousFollow));
             panel.append(retry);
         }
     }
@@ -101,35 +121,75 @@
         if (!state?.data || state.workflowId !== String(workflowId) || state.version !== version || state.owner !== bridge().userId()) {
             throw new Error('请等待发布版参数加载完成，或重新加载。');
         }
-        return { runContext: state.data, dagInputs: collect(panel, state.data.dagSpec) };
+        return { runContext: state.data, dagInputs: collect(panel, state.data.dagSpec), followDatasetInput: state.followDatasetInput?.() || '' };
     }
 
-    async function open(workflow) {
+    async function launchPrefill(spec, source) {
+        if (!source) return {};
+        const fields = window.Pivot.moduleApi('agent.workflowTabularFields');
+        const name = fields.inputName(spec);
+        if (!name) throw new Error('此发布版没有唯一的月报表格输入，可返回后选择带表格引用的工作流。');
+        if (source.kind === 'dataset') return { [name]: fields.datasetReference(source) };
+        const response = await bridge().request('/attachments/tabular-version', { method: 'POST', body: JSON.stringify({ url: source.url }) });
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.error || '附件版本读取失败，请返回附件后重试。');
+        return { [name]: fields.fileReference(data) };
+    }
+
+    async function open(workflow, launch) {
         if (!workflow) return;
         const experience = window.Pivot.moduleApi('agent.workflowExperience');
         experience.mount();
         if (document.getElementById('automation-editor-view')?.classList.contains('hidden') || String(bridge().current()?.id) !== String(workflow.id)) bridge().openEditor(workflow.id, { readOnly: !workflow.can_edit });
         const sequence = ++requestSequence;
+        const userId = bridge().userId();
+        const current = () => sequence === requestSequence && bridge().userId() === userId;
         const panel = document.getElementById('workflow-product-run-form');
         panel.hidden = true;
         experience.status('正在读取发布版本和运行依赖…');
-        let data;
+        let data, supplied = {}, sourceError = '';
         try {
             const response = await bridge().request(`/agents/workflows/${workflow.id}/run-context`);
             data = await response.json();
-            if (sequence !== requestSequence) return;
+            if (!current()) return;
             if (!response.ok) throw new Error(data.error || '无法读取发布版本。');
-        } catch (error) { if (sequence === requestSequence) experience.status(error.message, 'error'); return; }
-        const canReuse = () => lastInputs && lastInputs.userId === bridge().userId() && lastInputs.versionId === data.versionId && Date.now() - lastInputs.createdAt < 900000;
+        } catch (error) { if (current()) experience.status(error.message, 'error'); return; }
+        try { supplied = await launchPrefill(data.dagSpec, launch?.source); }
+        catch (error) { sourceError = error.message; }
+        if (!current()) return;
+        const canReuse = () => !launch?.source && lastInputs && lastInputs.userId === userId && lastInputs.versionId === data.versionId && Date.now() - lastInputs.createdAt < 900000;
         panel.hidden = false;
         document.getElementById('automation-editor-view').classList.add('workflow-product-run-mode');
         PivotSafeHtml.setHtml(panel, `<h3>${escape(workflow.name)} · 已发布 V${data.version}</h3><p>${escape(workflow.description || '填写参数并获取本次业务结果。')}</p><p>以下参数属于本次发布版本，草稿修改不会参与运行。</p>${workflow.can_edit ? '<button type="button" class="btn-secondary" data-edit-workflow>编辑编排</button>' : ''}
             ${data.binding?.blockers?.length ? `<p role="alert">${escape(data.binding.blockers.join('；'))}</p><button class="btn-secondary" type="button" data-config-deps>配置运行依赖</button>` : ''}
-            <form data-product-form>${fields(data.dagSpec)}<p>按当前账号权限读取资料并执行已发布步骤；模型调用可能消耗用量，写入或发送仍遵守原审批规则。</p><p data-input-error role="alert"></p><div class="workflow-product-row"><button class="btn-primary" type="submit">运行发布版</button><button class="btn-secondary" type="button" data-previous ${canReuse() ? '' : 'disabled'}>使用上次参数</button><button class="btn-secondary" type="button" data-close-form>关闭</button></div></form>`);
-        panel.querySelector('[data-config-deps]')?.addEventListener('click', () => bridge().openDependencies(workflow.id));
+            ${sourceError ? `<p role="alert">${escape(sourceError)}</p>` : launch?.source ? `<p>已带入 ${escape(launch.source.name)}，请核对来源列和统计范围。</p>` : ''}
+            <form data-product-form>${fields(data.dagSpec, supplied)}<p>按当前账号权限读取资料并执行已发布步骤；模型调用可能消耗用量，写入或发送仍遵守原审批规则。</p><p data-input-error role="alert"></p><div class="workflow-product-row"><button class="btn-primary" type="submit" ${sourceError ? 'disabled' : ''}>运行发布版</button><button class="btn-secondary" type="button" data-previous ${canReuse() ? '' : 'disabled'}>使用上次参数</button><button class="btn-secondary" type="button" data-close-form>${launch ? '返回来源' : '关闭'}</button></div></form>`);
+        const dependencyButton = panel.querySelector('[data-config-deps]');
+        dependencyButton?.addEventListener('click', () => bridge().openDependencies(workflow.id, { onSaved: async () => {
+            if (!current()) return;
+            try {
+                const response = await bridge().request(`/agents/workflows/${encodeURIComponent(workflow.id)}/run-context`);
+                const updated = await response.json();
+                if (!current()) return;
+                if (!response.ok) throw new Error(updated.error || '无法刷新发布版依赖。');
+                if (updated.versionId !== data.versionId) throw new Error('发布版本已变化，请重新打开运行表单。');
+                if (updated.binding?.blockers?.length) throw new Error(updated.binding.blockers[0]);
+                data = updated;
+                dependencyButton.previousElementSibling?.remove();
+                dependencyButton.remove();
+                experience.status('已更新当前账号的运行依赖，可继续运行。');
+            } catch (error) {
+                if (current()) experience.status(error.message, 'error');
+            }
+        } }));
         bindInputFields(panel);
         panel.querySelector('[data-edit-workflow]')?.addEventListener('click', () => { panel.hidden = true; document.getElementById('automation-editor-view').classList.remove('workflow-product-run-mode'); });
-        panel.querySelector('[data-close-form]').addEventListener('click', () => { panel.hidden = true; document.getElementById('automation-editor-view').classList.remove('workflow-product-run-mode'); });
+        panel.querySelector('[data-close-form]').addEventListener('click', () => {
+            close();
+            panel.hidden = true;
+            document.getElementById('automation-editor-view').classList.remove('workflow-product-run-mode');
+            if (launch) window.Pivot.moduleApi('workspaces.navigation').showMainWorkspace(launch.from);
+        });
         panel.querySelector('[data-previous]').addEventListener('click', event => {
             if (!canReuse()) { event.target.disabled = true; return; }
             panel.querySelectorAll('[data-product-input]').forEach(control => {
@@ -142,14 +202,19 @@
         });
         panel.querySelector('form').addEventListener('submit', async event => {
             event.preventDefault();
+            if (!current() || sourceError) return;
             const button = event.target.querySelector('[type="submit"]');
             button.disabled = true;
             try {
                 const values = collect(panel, data.dagSpec);
-                if (!definitions(data.dagSpec).some(field => field.type === 'file' || field.sensitive) && !/password|token|secret|authorization|api.?key/i.test(JSON.stringify(Object.keys(values)))) lastInputs = { values, userId: bridge().userId(), versionId: data.versionId, createdAt: Date.now() };
-                else lastInputs = null;
                 panel.querySelector('[data-input-error]').textContent = '';
-                await bridge().run('published', { workflow, runContext: data, dagInputs: values, inline: true });
+                const run = await bridge().run('published', { workflow, runContext: data, dagInputs: values, inline: true, ...(launch ? { sessionId: launch.sessionId } : {}) });
+                if (run && current()) {
+                    const hasSensitive = launch?.source || definitions(data.dagSpec).some(field => field.type === 'file' || field.sensitive)
+                        || /"[^"\n]*(?:password|token|secret|authorization|api.?key|attachmentId|datasetRef)[^"\n]*"\s*:/i.test(JSON.stringify(values));
+                    lastInputs = hasSensitive ? null : { values, userId, versionId: data.versionId, createdAt: Date.now() };
+                    panel.querySelector('[data-previous]').disabled = !canReuse();
+                }
             } catch (error) { panel.querySelector('[data-input-error]').textContent = error.message; }
             finally { button.disabled = false; }
         });

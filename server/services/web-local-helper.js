@@ -75,7 +75,20 @@ async function channel(req) {
 }
 async function touchBrowser(user,req,input) {
     const row = await repository.heartbeat(user.id,helperBrowserKey(req,user),id(input.id),hash(input.binding || ''));
-    if (!row) throw error('助手配对已过期或不属于当前浏览器。');
+    if (!row) throw invalidBrowserPair();
     return row;
 }
-module.exports = { create,offer,exchange,challenge,channel,channelPayload,touchBrowser,hash,helperBrowserKey,repository,error };
+
+function invalidBrowserPair() {
+    return Object.assign(error('助手配对已失效或不属于当前浏览器，请重新配对。'), { code: 'LOCAL_HELPER_PAIR_INVALID' });
+}
+
+async function revokeBrowser(user, req, input) {
+    const browserKey = helperBrowserKey(req, user);
+    if (!browserKey) throw invalidBrowserPair();
+    const revoked = await repository.revoke(user.id, { id: id(input.id), browserKey });
+    if (!revoked) throw invalidBrowserPair();
+    return { revoked };
+}
+
+module.exports = { create,offer,exchange,challenge,channel,channelPayload,touchBrowser,revokeBrowser,hash,helperBrowserKey,repository,error };

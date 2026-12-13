@@ -6,6 +6,13 @@
   "verification": "npm run test:all",
   "entries": [
     {
+      "file": "server/repositories/model-capability-evidence.js",
+      "count": 2,
+      "rationale": "模型验证结束后按模型主键加行锁，复核状态、凭据、能力配置指纹及证据时间再合并结果。主键和 JSON 值均参数绑定。",
+      "verification": "tests/model-capability-evidence.test.js 覆盖有权验证、越权拒绝、分项过期和实际模型协议。",
+      "reviewedAt": "2026-12-13"
+    },
+    {
       "file": "server/repositories/admin-user-records.js",
       "count": 4,
       "rationale": "用户输入输出列表与导出复用账号、会话和删除状态筛选。用户输入均参数绑定，排序仅由固定枚举决定，导出通过事务内只读游标分批读取。",
@@ -207,9 +214,24 @@
     },
     {
       "file": "server/repositories/knowledge-run-evidence.js",
-      "count": 3,
-      "rationale": "只读仓储聚合任务所有者、当前账号状态及知识来源信封；固定字段查询按任务和用户参数隔离，限制证据行数，不在服务或路由拼接 SQL。",
-      "verification": "knowledge-lineage-access、knowledge-graph-workflow-postgres 与剩余链路隔离数据库回归验证撤权和来源失效保护。"
+      "count": 5,
+      "rationale": "按所有者和参数化运行列表读取当前证据，保留逐运行 2001 行截断标记。列表批次共享账号，详情沿用即时按运行读取，校验失败屏蔽记录。",
+      "verification": "tests/user-work-items.test.js、tests/knowledge-lineage-access.test.js 验证批量读取、继承来源撤销和缺失证据阻断。",
+      "reviewedAt": "2026-12-13"
+    },
+    {
+      "file": "server/repositories/user-work-items.js",
+      "count": 4,
+      "rationale": "候选按账号、固定应用类型及参数化游标读取。展示前查询原作业、文件与运行证据，回退路径使用同一复核流程。",
+      "verification": "tests/user-work-items.test.js 覆盖按账号隔离、工作项分页、来源撤销、文件可用性和回退。",
+      "reviewedAt": "2026-12-13"
+    },
+    {
+      "file": "server/repositories/user-work-item-reconciliation.js",
+      "count": 5,
+      "rationale": "用数据库行锁分派一批账号工作项，通过已读来源修订检查避免覆盖并发业务状态。删除标记及游标与修复写入同事务提交。",
+      "verification": "tests/user-work-items.test.js 覆盖幂等回填、删除标记、错误回滚和修正旧投影。",
+      "reviewedAt": "2026-12-13"
     },
     {
       "file": "server/repositories/tool-approval-binding.js",

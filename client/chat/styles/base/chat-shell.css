@@ -808,7 +808,7 @@ body.dark-mode .chat-task-suggestion-dismiss:hover,
     max-width: 100%;
     min-width: 0;
     padding: 10px 14px;
-    border-radius: 16px 4px 16px 16px;
+    border-radius: 14px;
     background: linear-gradient(135deg, var(--primary) 0%, var(--primary-hover) 100%);
     color: var(--pwa-update-action-text);
     box-shadow: var(--shadow-sm);
@@ -920,7 +920,7 @@ body.dark-mode .chat-task-suggestion-dismiss:hover,
     padding: 10px 14px;
     background: linear-gradient(135deg, var(--primary) 0%, var(--primary-hover) 100%);
     color: var(--pwa-update-action-text);
-    border-radius: 16px 4px 16px 16px;
+    border-radius: 14px;
     box-shadow: var(--shadow-sm);
 }
 /* 含附件的用户消息将附件卡片与文本气泡分层排布，避免大块绿色底色吞没附件与操作按钮 */

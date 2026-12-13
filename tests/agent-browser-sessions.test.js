@@ -85,6 +85,15 @@ async function browserTestStep(label, operation, timeoutMs = 15000) {
     }
 }
 
+async function removeBrowserTestProfile(profileRoot) {
+    const directory = path.resolve(profileRoot);
+    if (path.dirname(directory) !== path.resolve(os.tmpdir()) || !path.basename(directory).startsWith('pivot-browser-')) {
+        throw new Error('浏览器测试目录超出临时工作区。');
+    }
+    // Windows 下浏览器子进程和原生文件句柄可能在上下文结束后短暂保留。
+    await fs.promises.rm(directory, { recursive: true, force: true, maxRetries: 15, retryDelay: 200 });
+}
+
 test('browser sessions preserve an authorized page across sequential Agent actions', { skip: !isAgentBrowserRuntimeAvailable() && '未检测到可用 Chromium' }, async () => {
     const user = await queryOne('SELECT id FROM users ORDER BY id LIMIT 1');
     assert.ok(user?.id);
@@ -278,7 +287,7 @@ test('browser sessions preserve an authorized page across sequential Agent actio
         await new Promise(resolve => fixture.server.close(resolve));
         if (previousSensitiveOutbound === undefined) delete process.env.ALLOW_SENSITIVE_OUTBOUND_URLS;
         else process.env.ALLOW_SENSITIVE_OUTBOUND_URLS = previousSensitiveOutbound;
-        fs.rmSync(profileRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+        await removeBrowserTestProfile(profileRoot);
     }
 });
 
@@ -313,7 +322,7 @@ test('受控浏览器下载只留下摘要证据并立即清理会话隔离临�
         await new Promise(resolve => fixture.server.close(resolve));
         await execute('DELETE FROM agent_runs WHERE id = ?', [run.id]);
         try {
-            await fs.promises.rm(profileRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+            await removeBrowserTestProfile(profileRoot);
         } finally {
             if (previousSensitiveOutbound === undefined) delete process.env.ALLOW_SENSITIVE_OUTBOUND_URLS;
             else process.env.ALLOW_SENSITIVE_OUTBOUND_URLS = previousSensitiveOutbound;
@@ -378,7 +387,7 @@ test('受控浏览器上传只接受已登记 rendition，并且不暴露正文�
         if (sessionId) await closeAgentBrowserSession(sessionId, user).catch(() => {});
         await new Promise(resolve => fixture.server.close(resolve));
         await execute('DELETE FROM agent_runs WHERE id = ?', [run.id]);
-        await fs.promises.rm(profileRoot, { recursive: true, force: true });
+        await removeBrowserTestProfile(profileRoot);
         if (previousSensitiveOutbound === undefined) delete process.env.ALLOW_SENSITIVE_OUTBOUND_URLS;
         else process.env.ALLOW_SENSITIVE_OUTBOUND_URLS = previousSensitiveOutbound;
     }
@@ -406,14 +415,26 @@ test('a browser close failure keeps the session available for manual recovery', 
             };
         }
         // 外层阶段覆盖内部十五秒关闭预算及数据库确认，仍要求返回真实 closed 状态。
-        const closed = await browserTestStep('再次确认关闭', () => closeAgentBrowserSession(created.session.id, user), 25000);
+        const confirmClose = () => closeAgentBrowserSession(created.session.id, user);
+        let closed;
+        try {
+            closed = await browserTestStep('再次确认关闭', confirmClose, 25000);
+        } catch (error) {
+            if (error.cause?.code !== 'AGENT_BROWSER_CLOSE_UNCERTAIN') throw error;
+            // 浏览器实际退出超过单次关闭时限时，仍须先保持待恢复状态。
+            const pending = await queryOne('SELECT status, mutation_pending_recovery FROM agent_browser_sessions WHERE id = ?', [created.session.id]);
+            assert.equal(pending.status, 'needs_user_recovery');
+            assert.equal(pending.mutation_pending_recovery, true);
+            await browserTestStep('等待旧浏览器进程退出', () => created.live.closePromise, 30000);
+            closed = await browserTestStep('进程退出后确认关闭', confirmClose, 25000);
+        }
         assert.equal(closed.status, 'closed');
     } finally {
         if (created?.session?.id) {
             await browserTestStep('清理关闭失败测试', () => closeAgentBrowserSession(created.session.id, user), 5000).catch(() => {});
             await execute('DELETE FROM agent_browser_sessions WHERE id = ?', [created.session.id]);
         }
-        fs.rmSync(profileRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+        await removeBrowserTestProfile(profileRoot);
     }
 });
 
@@ -481,7 +502,7 @@ test('a browser action cannot use an old lease after another process takes owner
         await execute('DELETE FROM agent_runs WHERE id = ?', [runId]);
         if (previousSensitiveOutbound === undefined) delete process.env.ALLOW_SENSITIVE_OUTBOUND_URLS;
         else process.env.ALLOW_SENSITIVE_OUTBOUND_URLS = previousSensitiveOutbound;
-        fs.rmSync(profileRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+        await removeBrowserTestProfile(profileRoot);
     }
 });
 
@@ -537,7 +558,7 @@ test('lease loss after the mutation barrier prevents the pending click', { skip:
         if (sessionId) await execute('DELETE FROM agent_browser_sessions WHERE id = ?', [sessionId]);
         if (previousSensitiveOutbound === undefined) delete process.env.ALLOW_SENSITIVE_OUTBOUND_URLS;
         else process.env.ALLOW_SENSITIVE_OUTBOUND_URLS = previousSensitiveOutbound;
-        fs.rmSync(profileRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+        await removeBrowserTestProfile(profileRoot);
     }
 });
 
@@ -576,7 +597,7 @@ test('an external write received before context failure is not automatically rep
         if (sessionId) await execute('DELETE FROM agent_browser_sessions WHERE id = ?', [sessionId]);
         if (previousSensitiveOutbound === undefined) delete process.env.ALLOW_SENSITIVE_OUTBOUND_URLS;
         else process.env.ALLOW_SENSITIVE_OUTBOUND_URLS = previousSensitiveOutbound;
-        fs.rmSync(profileRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+        await removeBrowserTestProfile(profileRoot);
     }
 });
 

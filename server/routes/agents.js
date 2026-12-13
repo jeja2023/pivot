@@ -374,7 +374,13 @@ function createAgentsRouter({ authMiddleware, logAction, automationLimiter, devi
     }));
 
     registerWorkflowEditorRoutes(router, authMiddleware); router.get('/agents/workflows', authMiddleware, asyncHandler(async (req, res) => {
-        const data = await listAgentWorkflows(req.user, { query: req.query.query });
+        const query = req.query.query;
+        if (query !== undefined && (typeof query !== 'string' || query.length > 120)) {
+            return res.status(400).json({ error: '工作流搜索词不能超过 120 个字符。' });
+        }
+        const publishedOnly = req.query.view === 'published';
+        if (publishedOnly) res.set('Cache-Control', 'private, no-store');
+        const data = await listAgentWorkflows(req.user, { query, publishedOnly });
         res.json({ data, total: data.length });
     }));
 

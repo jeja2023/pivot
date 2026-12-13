@@ -6,13 +6,16 @@
 
     const newRequestId = () => globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(36).slice(2)}`;
 
-    function capture({ rawText, includeComposer = true, routeOverrides, overrideModelId } = {}) {
+    function capture({ rawText, includeComposer = true, routeOverrides, overrideModelId, overrideThinkingEffort } = {}) {
         const inputValue = String(rawText ?? document.getElementById('user-input')?.value ?? '');
         const text = inputValue.trim();
         const inputMenu = window.Pivot.modules['chat.inputMenu'];
         const quote = includeComposer && text ? window.Pivot.moduleApi('chat.uxInteractions')?.getQuotePrefix?.() || '' : '';
+        const explicitEffort = ['off', 'low', 'high', 'xhigh'].includes(String(overrideThinkingEffort || '').trim().toLowerCase())
+            ? String(overrideThinkingEffort).trim().toLowerCase()
+            : '';
         const settings = JSON.parse(JSON.stringify({
-            thinkingEffort: window.Pivot.moduleApi?.('chat.thinkingEffort')?.getSelected?.() || undefined,
+            thinkingEffort: explicitEffort || window.Pivot.moduleApi?.('chat.thinkingEffort')?.getSelected?.() || undefined,
             autoRouteEnabled: inputMenu?.isAutoRouteAvailable?.() !== false && inputMenu?.getAutoRouteEnabled?.() !== false,
             ragPreference: inputMenu?.getRagPreference?.() || 'auto',
             routeOverrides: routeOverrides || inputMenu?.getRouteOverrides?.(text) || {},
@@ -160,7 +163,9 @@
         const preserveComposer = shouldRegenerate || Boolean(editMessageId || sendOptions.snapshot || sendOptions.replayRequest);
         const snapshot = sendOptions.snapshot || capture({ includeComposer: !preserveComposer,
             rawText: sendOptions.editedText ?? sendOptions.replayRequest?.content ?? (shouldRegenerate ? '' : undefined),
-            routeOverrides: resumeRouteOverrides, overrideModelId: sendOptions.replayRequest?.modelId ?? sendOptions.overrideModelId });
+            routeOverrides: resumeRouteOverrides,
+            overrideModelId: sendOptions.replayRequest?.modelId ?? sendOptions.overrideModelId,
+            overrideThinkingEffort: sendOptions.replayRequest?.thinkingEffort ?? sendOptions.overrideThinkingEffort });
         if (snapshot.ownerId !== String(window.Pivot.legacy.currentUser?.id || 'current-page') || snapshot.sessionId !== String(window.Pivot.legacy.currentSessionId || '')) return false;
         if (!shouldRegenerate && !snapshot.content && !snapshot.attachments.length) return false;
 

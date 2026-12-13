@@ -12,6 +12,7 @@ const {
 
 function listDataProcessingTools() {
     return [
+        require('./monthly-summary').definition,
         {
             name: 'data.profile_rows',
             title: '数据画像分析',
@@ -169,7 +170,15 @@ function validateAggregationMetrics(input = {}) {
     throw err;
 }
 
+function aggregationCoverage(sourceRows, includedRows, groupCount, returnedGroups) {
+    const limits = [];
+    if (includedRows < sourceRows) limits.push('input');
+    if (returnedGroups < groupCount) limits.push('output');
+    return { sourceRows, includedRows, excludedRows: sourceRows - includedRows, groupCount, returnedGroups, limits };
+}
+
 function executeDataProcessingTool(_server, name, input = {}) {
+    if (name === 'data.monthly_summary') return require('./monthly-summary').monthlySummary(input);
     if (name === 'data.profile_rows') {
         const requestedRows = Array.isArray(input.rows) ? input.rows.length : 0;
         const rows = normalizeInputRows(input.rows, input.limit || 1000);
@@ -230,6 +239,7 @@ function executeDataProcessingTool(_server, name, input = {}) {
             aggregation: firstMetric.aggregation,
             rowCount: 1,
             originalRowCount: requestedRows,
+            coverage: aggregationCoverage(requestedRows, rows.length, 1, 1),
             limitApplied: rows.length < requestedRows,
             warnings: rows.length < requestedRows ? ['输入行数超过工具上限，已截断。'] : [],
             rows: [resultRow]
@@ -284,6 +294,7 @@ function executeDataProcessingTool(_server, name, input = {}) {
                 aggregation: firstMetric.aggregation,
                 rowCount: Math.min(items.length, outputLimit),
                 originalRowCount: requestedRows,
+                coverage: aggregationCoverage(requestedRows, rows.length, items.length, Math.min(items.length, outputLimit)),
                 limitApplied: rows.length < requestedRows || items.length > outputLimit,
                 warnings: rows.length < requestedRows || items.length > outputLimit ? ['结果受输入或输出行数上限限制。'] : [],
                 rows: items.slice(0, outputLimit)
@@ -317,6 +328,7 @@ function executeDataProcessingTool(_server, name, input = {}) {
             valueField, aggregation,
             rowCount: Math.min(items.length, outputLimit),
             originalRowCount: requestedRows,
+            coverage: aggregationCoverage(requestedRows, rows.length, items.length, Math.min(items.length, outputLimit)),
             limitApplied: rows.length < requestedRows || items.length > outputLimit,
             warnings: rows.length < requestedRows || items.length > outputLimit ? ['结果受输入或输出行数上限限制。'] : [],
             rows: items.slice(0, outputLimit)

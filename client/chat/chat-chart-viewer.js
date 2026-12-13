@@ -34,20 +34,27 @@
         window.Pivot.legacy.renderPivotCharts(body);
     }
 
+    const CHART_ZOOM_ICON = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="15 3 21 3 21 9"></polyline><polyline points="9 21 3 21 3 15"></polyline><line x1="21" y1="3" x2="14" y2="10"></line><line x1="3" y1="21" x2="10" y2="14"></line></svg>';
+
     function addZoomButton(block, title) {
         if (!block.closest('#message-container') || block.querySelector('[data-chat-chart-expand]')) return;
         const toolbar = document.createElement('div');
         toolbar.className = 'chat-chart-toolbar';
+        const label = String(title || '图表').trim().slice(0, 120) || '图表';
+        const heading = document.createElement('span');
+        heading.className = 'chat-chart-toolbar-title';
+        heading.textContent = label;
+        heading.title = label;
         const button = document.createElement('button');
         button.type = 'button';
-        button.className = 'btn-secondary btn-xs';
+        button.className = 'btn-secondary chart-icon-btn';
         button.dataset.chatChartExpand = '';
-        const label = String(title || '图表').trim().slice(0, 120) || '图表';
+        button.title = '放大查看图表';
         button.setAttribute('aria-label', `放大图表 ${label}`);
         button.setAttribute('aria-haspopup', 'dialog');
-        button.textContent = '放大图表';
+        PivotSafeHtml.setHtml(button, CHART_ZOOM_ICON);
         button.addEventListener('click', () => open(block, button));
-        toolbar.appendChild(button);
+        toolbar.append(heading, button);
         block.prepend(toolbar);
     }
 

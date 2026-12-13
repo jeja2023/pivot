@@ -8,7 +8,12 @@ function registerAgentRoutingRoutes(router, dependencies = {}) {
     const { authMiddleware, automationGuard, logAction } = dependencies;
 
     router.get('/agents/tools', authMiddleware, asyncHandler(async (req, res) => {
-        res.json({ tools: await formatToolList(req.user) });
+        const { workflowToolIssue } = require('../services/workflow-tool-scope');
+        const tools = await formatToolList(req.user);
+        res.json({ tools: tools.map(tool => {
+            const issue = workflowToolIssue({ tool: tool.name, title: tool.title });
+            return issue ? { ...tool, workflowUnavailableReason: issue } : tool;
+        }) });
     }));
 
     router.post('/agents/workflow-recommendations', authMiddleware, automationGuard, asyncHandler(async (req, res) => {

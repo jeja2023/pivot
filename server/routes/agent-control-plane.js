@@ -16,6 +16,7 @@ const { createAgentChannel, deleteAgentChannel, listAgentChannels, updateAgentCh
 const { createChannelPairing, linkChannelGatewaySession, listChannelGatewaySessions, listChannelPairings, revokeChannelPairing } = require('../services/agent-channel-gateway');
 const { listAgentInbox, markInboxItem } = require('../services/agent-inbox');
 const { getPersonalWorkbench, updatePersonalWorkbenchShortcuts } = require('../services/personal-workbench');
+const { searchWorkItems } = require('../services/user-work-items');
 const { listToolReliability } = require('../services/agent-tool-reliability');
 const { deleteAgentPersonalData, exportAgentPersonalData } = require('../services/agent-data');
 const {
@@ -205,11 +206,13 @@ function createAgentControlPlaneRouter({ authMiddleware, logAction, automationLi
     router.get('/user/workbench-summary', authMiddleware, asyncHandler(async (req, res) => {
         res.json({ success: true, dashboard: await getPersonalWorkbench(req.user, { includeLegacy: false }) });
     }));
+    router.get('/user/work-items', authMiddleware, asyncHandler(async (req, res) => {
+        res.json({ success: true, ...(await searchWorkItems(req.user, req.query)) });
+    }));
     // 兼容已接入的旧工作台路径，后续前端统一使用 user/workbench-summary。
     router.get('/agents/workbench', authMiddleware, asyncHandler(sendWorkbenchSummary));
     router.put('/agents/workbench/shortcuts', authMiddleware, asyncHandler(async (req, res) => {
-        const shortcuts = await updatePersonalWorkbenchShortcuts(req.user, req.body?.shortcuts);
-        res.json({ success: true, shortcuts });
+        res.json({ success: true, ...(await updatePersonalWorkbenchShortcuts(req.user, req.body?.shortcuts)) });
     }));
     router.get('/agents/tools/reliability', authMiddleware, asyncHandler(async (req, res) => res.json({ success: true, ...(await listToolReliability(req.user, { days: req.query.days, scope: req.query.scope === 'tenant' && ['admin', 'root'].includes(String(req.user?.role || '').toLowerCase()) ? 'tenant' : 'user', persist: req.query.persist !== 'false' })) })));
     router.get('/agents/improvements', authMiddleware, asyncHandler(async (req, res) => res.json({ success: true, ...(await getAgentImprovementSuggestions(req.user, { days: req.query.days })) })));

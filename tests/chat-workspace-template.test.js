@@ -1,5 +1,6 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
+const vm = require('node:vm');
 const {
     lazyWorkspaceTemplates,
     loadChatHtmlTemplate,
@@ -183,5 +184,76 @@ test('工作区隐藏时具备焦点保护机制，杜绝子元素滞留焦点�
     assert.match(workspaces, /if\s*\(!panel\.contains\(document\.activeElement\)\)\s*\{\s*panel\.setAttribute\('aria-hidden',\s*'true'\);/);
     // 设置模态关闭时主动清理焦点
     assert.match(admin, /adminContainer\?\.contains\(document\.activeElement\)/);
+});
+
+test('应用中心按需挂载后，“使用已发布工作流”按钮可绑定且重复挂载不重复触发', () => {
+    const root = path.resolve(__dirname, '..');
+    const mainSource = fs.readFileSync(path.join(root, 'client', 'chat', 'app', 'main.js'), 'utf8');
+    const elements = new Map();
+    const documentListeners = new Map();
+    const openCalls = [];
+
+    const createButton = () => {
+        const listeners = new Map();
+        return {
+            dataset: {},
+            addEventListener(type, fn) {
+                if (!listeners.has(type)) listeners.set(type, []);
+                listeners.get(type).push(fn);
+            },
+            click() {
+                (listeners.get('click') || []).forEach(fn => fn({ target: this, currentTarget: this }));
+            }
+        };
+    };
+
+    const document = {
+        getElementById: id => elements.get(id) || null,
+        querySelector: () => null,
+        querySelectorAll: () => [],
+        addEventListener(type, fn) {
+            if (!documentListeners.has(type)) documentListeners.set(type, []);
+            documentListeners.get(type).push(fn);
+        },
+        dispatchEvent(event) {
+            (documentListeners.get(event.type) || []).forEach(fn => fn(event));
+        }
+    };
+
+    const window = {
+        matchMedia: () => ({ matches: false, addEventListener() {} }),
+        Pivot: {
+            legacy: {
+                resizeUserInput() {}
+            },
+            modules: {},
+            exposeModule() {},
+            moduleApi(name) {
+                if (name === 'agent.workflowLauncher') {
+                    return { open: options => openCalls.push({ ...options }) };
+                }
+                return {};
+            }
+        }
+    };
+
+    // 首屏加载时应用中心尚未挂载，#apps-published-workflows 不存在于 DOM
+    vm.runInNewContext(mainSource, {
+        window,
+        document,
+        localStorage: { getItem: () => null },
+        setTimeout,
+        clearTimeout,
+        console
+    });
+
+    // 模拟延迟挂载 apps 工作区并触发 pivot:workspace-mounted（连续触发两次验证幂等）
+    const button = createButton();
+    elements.set('apps-published-workflows', button);
+    document.dispatchEvent({ type: 'pivot:workspace-mounted', detail: { name: 'apps' } });
+    document.dispatchEvent({ type: 'pivot:workspace-mounted', detail: { name: 'apps' } });
+
+    button.click();
+    assert.deepEqual(openCalls, [{ from: 'apps' }]);
 });
 

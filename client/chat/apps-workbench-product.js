@@ -38,7 +38,13 @@ function bindOfficialWritingProductEvents(panel) {
     click('official-writing-clear-history-btn', () => { void clearOfficialWritingHistory(); });
     click('official-writing-result-close-btn', closeOfficialWritingResultPreview);
     click('official-writing-result-stop-btn', cancelOfficialWritingAiTask);
-    click('official-writing-result-apply-btn', () => applySuggestionAction(officialWritingPreviewId, 'replace'));
+    click('official-writing-result-apply-btn', () => {
+        if (officialWritingVersionPreview) return confirmOfficialWritingVersionRestore();
+        const suggestion = officialWritingState.suggestions.find(item => item.id === officialWritingPreviewId);
+        if (!suggestion) return;
+        const replacement = suggestion.sentenceReview ? getOfficialWritingSelectedRewrite(suggestion) : suggestion.replacement;
+        if (replacement !== null) applySuggestionAction(suggestion.id, 'replace', replacement);
+    });
     click('official-writing-result-copy-btn', () => { void copyAppsText(document.getElementById('official-writing-result-text')?.textContent || '').then(() => showToast('结果已复制')); });
     click('official-writing-export-close-btn', closeOfficialWritingExportPreview);
     click('official-writing-export-preview-btn', () => { void refreshOfficialWritingExportPreview(); });
@@ -79,7 +85,14 @@ function bindOfficialWritingProductEvents(panel) {
             }
         }
         if (event.key !== 'Escape') return;
-        closeOfficialWritingResultPreview(); closeOfficialWritingExportPreview();
+        const preview = ['official-writing-result-modal', 'official-writing-export-modal']
+            .some(id => document.getElementById(id)?.getAttribute('aria-hidden') === 'false');
+        if (preview) {
+            event.preventDefault();
+            event.stopImmediatePropagation();
+            closeOfficialWritingResultPreview();
+            closeOfficialWritingExportPreview();
+        }
     });
     window.addEventListener('beforeunload', event => {
         if (!getActiveOfficialWritingDoc()?._loaded) return;

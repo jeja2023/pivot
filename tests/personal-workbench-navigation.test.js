@@ -26,8 +26,9 @@ test('个人工作台快捷入口允许展示 presentations（PPT制作）', () 
     assert.deepEqual(list, ['presentations', 'official-writing', 'data-analysis']);
 
     const clientCode = read('client/chat/personal-workbench.js');
-    assert.match(clientCode, /presentations:\s*\{[\s\S]*?label:\s*'PPT 制作'/);
-    assert.match(clientCode, /Object\.hasOwn\(shortcutCatalog, key\)[^\n]*openAppsWorkbench\?\.\(\{ app: key \}\)/);
+    const catalog = read('server/services/app-availability.js');
+    assert.match(catalog, /presentations:\s*\{\s*name:\s*'PPT 制作'/);
+    assert.match(clientCode, /shortcutOptions\(\)\.some\(option => option\.id === key\)[^\n]*openAppsWorkbench\?\.\(\{ app: key \}\)/);
 });
 
 test('继续工作区域各类条目具备精准分流：未命名演示文稿直达 PPT 编辑器，不进入任务活动抽屉', () => {

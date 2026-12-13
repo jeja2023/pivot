@@ -649,6 +649,12 @@ async function showPdfToolsAppFromRegistry() {
     await window.Pivot.legacy.showPdfToolsApp?.();
 }
 
+async function showTranscriptionAppFromRegistry(options = {}, isCurrent = () => true) {
+    await window.Pivot.moduleApi('apps.availability').ensureEnabled('transcription');
+    await window.Pivot.loadScriptOnce('/chat/apps-workbench-transcription.js');
+    if (isCurrent()) return window.Pivot.moduleApi('apps.transcription').open(options);
+}
+
 async function showPresentationsAppFromRegistry(options = {}) {
     await window.Pivot.moduleApi?.('apps.availability')?.ensureEnabled?.('presentations');
     setStoredAppsActiveApp('presentations');
@@ -729,11 +735,7 @@ function openRegisteredApp(appId) {
             });
     }
     if (app.id === 'transcription') {
-        Promise.resolve(window.Pivot.moduleApi('apps.availability')?.ensureEnabled?.('transcription'))
-            .then(() => window.Pivot.loadScriptOnce('/chat/apps-workbench-transcription.js'))
-            .then(() => {
-                if (openEpoch === transcriptionOpenEpoch) return window.Pivot.moduleApi('apps.transcription').open();
-            })
+        showTranscriptionAppFromRegistry({}, () => openEpoch === transcriptionOpenEpoch)
             .then(() => { if (openEpoch === transcriptionOpenEpoch) setAppsWorkbenchState(); })
             .catch(error => { if (openEpoch === transcriptionOpenEpoch) handleFailure(error); });
     }
@@ -766,7 +768,8 @@ window.Pivot?.exposeModule?.('workspaces.apps', {
     showRegulationsAppFromRegistry,
     showPresentationsAppFromRegistry,
     showMindmapsAppFromRegistry,
-    showDataModelingAppFromRegistry
+    showDataModelingAppFromRegistry,
+    showTranscriptionAppFromRegistry
 }, [
     { globalName: 'getAppsSessionValue', exportName: 'getAppsSessionValue' },
     { globalName: 'setAppsSessionValue', exportName: 'setAppsSessionValue' },

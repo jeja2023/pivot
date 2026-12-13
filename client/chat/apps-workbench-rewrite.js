@@ -10,7 +10,7 @@ function splitOfficialWritingSentences(text) {
     return result.length ? result : (String(text || '').trim() ? [String(text).trim()] : []);
 }
 
-// 句子级 LCS 对齐，产出对比行：same / changed / removed / added。
+// 用相同句子作为锚点。两侧句数相同的改写逐句配对，合并或拆分句子时保留整段上下文。
 function buildOfficialWritingSentenceDiff(originalText, rewrittenText) {
     const a = splitOfficialWritingSentences(originalText);
     const b = splitOfficialWritingSentences(rewrittenText);
@@ -26,117 +26,55 @@ function buildOfficialWritingSentenceDiff(originalText, rewrittenText) {
     const rows = [];
     let i = 0;
     let j = 0;
-    while (i < n && j < m) {
-        if (a[i] === b[j]) {
-            rows.push({ type: 'same', original: a[i], rewritten: b[j] });
-            i += 1; j += 1;
-        } else if (dp[i + 1][j] >= dp[i][j + 1]) {
-            // 配对为“改写”：原句 i 与新句 j 视为一对（尽量两两对应）。
-            rows.push({ type: 'changed', original: a[i], rewritten: b[j] });
-            i += 1; j += 1;
+    let startA = 0, startB = 0;
+    function flushChange() {
+        if (i === startA && j === startB) return;
+        if (i - startA === j - startB) {
+            for (let offset = 0; offset < i - startA; offset++) {
+                rows.push({ type: 'changed', original: a[startA + offset], rewritten: b[startB + offset] });
+            }
         } else {
-            rows.push({ type: 'added', original: '', rewritten: b[j] });
-            j += 1;
+            rows.push({ type: 'changed', original: a.slice(startA, i).join(''), rewritten: b.slice(startB, j).join('') });
         }
     }
-    while (i < n) { rows.push({ type: 'removed', original: a[i], rewritten: '' }); i += 1; }
-    while (j < m) { rows.push({ type: 'added', original: '', rewritten: b[j] }); j += 1; }
+    while (i < n || j < m) {
+        if (i < n && j < m && a[i] === b[j]) {
+            flushChange();
+            rows.push({ type: 'same', original: a[i++], rewritten: b[j++] });
+            startA = i;
+            startB = j;
+        } else if (i < n && (j === m || dp[i + 1][j] >= dp[i][j + 1])) {
+            i++;
+        } else {
+            j++;
+        }
+    }
+    flushChange();
     return rows;
 }
 
-let officialWritingDiffState = null;
-
-async function runOfficialWritingStreamRewrite(selection) { return runOfficialWritingAiTask('rewrite_stream', { selection }); }
-
-function setOfficialWritingDiffStreaming(streaming) {
-    document.getElementById('official-writing-diff-stream')?.classList.toggle('hidden', !streaming);
-    document.getElementById('official-writing-diff-review')?.classList.toggle('hidden', streaming);
+function renderOfficialWritingSentenceChoices(suggestion) {
+    const host = document.getElementById('official-writing-result-diff');
+    const apply = document.getElementById('official-writing-result-apply-btn');
+    if (!host || !apply) return;
+    const rows = buildOfficialWritingSentenceDiff(suggestion.original, suggestion.replacement);
+    const changes = rows.filter(row => row.type !== 'same');
+    PivotSafeHtml.setHtml(host, changes.length ? `<h4>选择要采纳的改写</h4><div class="official-writing-diff-rows">${changes.map((row, index) => `
+        <label class="official-writing-diff-pair">
+            <span class="official-writing-diff-cell">原文<br>${escapeAppsHtml(row.original || '无')}</span>
+            <span class="official-writing-diff-cell">改写<br>${escapeAppsHtml(row.rewritten || '删除')}</span>
+            <span><input type="checkbox" data-official-writing-sentence-change="${index}"> 采纳第 ${index + 1} 处</span>
+        </label>`).join('')}</div>` : '<p>选区内容没有变化。</p>');
+    apply.disabled = true;
+    host.onchange = () => { apply.disabled = !host.querySelector('[data-official-writing-sentence-change]:checked'); };
 }
 
-function openOfficialWritingDiffModal(selection) {
-    const editor = getOfficialWritingTextarea(selection.target || 'draft');
-    officialWritingDiffState = { selection, documentId: officialWritingLibrary.activeId,
-        anchor: officialWritingDocument.anchor(editor?.value || '', selection.start, selection.end), rows: [], rewritten: '' };
-    const modal = document.getElementById('official-writing-diff-modal');
-    if (modal) {
-        modal.classList.remove('hidden');
-        modal.setAttribute('aria-hidden', 'false');
-    }
-    const preview = document.getElementById('official-writing-diff-stream-preview');
-    if (preview) preview.textContent = '';
-}
-
-function closeOfficialWritingDiffModal() {
-    const modal = document.getElementById('official-writing-diff-modal');
-    if (modal) {
-        modal.classList.add('hidden');
-        modal.setAttribute('aria-hidden', 'true');
-    }
-    officialWritingDiffState = null;
-}
-
-function renderOfficialWritingDiffRows() {
-    const list = document.getElementById('official-writing-diff-rows');
-    if (!list || !officialWritingDiffState) return;
-    const rows = officialWritingDiffState.rows;
-    PivotSafeHtml.setHtml(list, rows.map(row => {
-        if (row.type === 'same') {
-            return `<div class="official-writing-diff-pair is-same"><div class="official-writing-diff-cell"><p>${escapeAppsHtml(row.original)}</p></div></div>`;
-        }
-        const acceptedClass = row.accepted ? 'is-accepted' : 'is-rejected';
-        const original = row.original
-            ? `<div class="official-writing-diff-cell is-old"><span>原文</span><p>${escapeAppsHtml(row.original)}</p></div>`
-            : '';
-        const rewritten = row.rewritten
-            ? `<div class="official-writing-diff-cell is-new"><span>改写</span><p>${escapeAppsHtml(row.rewritten)}</p></div>`
-            : '';
-        return `
-            <div class="official-writing-diff-pair ${acceptedClass}" data-official-writing-diff-id="${escapeAppsHtml(row.id)}">
-                ${original}${rewritten}
-                <div class="official-writing-diff-pair-actions">
-                    <button type="button" data-official-writing-diff-accept="${escapeAppsHtml(row.id)}" class="${row.accepted ? 'active' : ''}">接受改写</button>
-                    <button type="button" data-official-writing-diff-reject="${escapeAppsHtml(row.id)}" class="${row.accepted ? '' : 'active'}">保留原文</button>
-                </div>
-            </div>`;
-    }).join('') || '<div class="official-writing-empty-note">无差异</div>');
-    const changed = rows.filter(r => r.type !== 'same').length;
-    const accepted = rows.filter(r => r.type !== 'same' && r.accepted).length;
-    setText('official-writing-diff-stat', `${changed} 处差异，已接受 ${accepted} 处`);
-}
-
-function setOfficialWritingDiffRowAccepted(rowId, accepted) {
-    if (!officialWritingDiffState) return;
-    const row = officialWritingDiffState.rows.find(item => item.id === rowId);
-    if (!row || row.type === 'same') return;
-    row.accepted = accepted;
-    renderOfficialWritingDiffRows();
-}
-
-// 根据逐句接受状态拼装最终文本：same 保留；changed 接受用改写否则原文；added 接受才纳入；removed 接受即删除（不纳入原文）。
-function assembleOfficialWritingDiffResult() {
-    if (!officialWritingDiffState) return '';
-    const pieces = [];
-    officialWritingDiffState.rows.forEach(row => {
-        if (row.type === 'same') pieces.push(row.original);
-        else if (row.type === 'changed') pieces.push(row.accepted ? row.rewritten : row.original);
-        else if (row.type === 'added') { if (row.accepted) pieces.push(row.rewritten); }
-        else if (row.type === 'removed') { if (!row.accepted) pieces.push(row.original); }
-    });
-    return pieces.join('');
-}
-
-function applyOfficialWritingDiffResult() {
-    if (!officialWritingDiffState) return;
-    const { selection, documentId, anchor } = officialWritingDiffState;
-    if (documentId !== officialWritingLibrary.activeId) return showToast('当前公文已切换，请返回原文档重新审改', 'warning');
-    const finalText = assembleOfficialWritingDiffResult();
-    const textarea = getOfficialWritingTextarea(selection.target || 'draft');
-    const range = officialWritingDocument.locate(textarea?.value || '', anchor);
-    if (!range) return showToast('原文已变化，请重新选择片段并生成改写', 'warning');
-    replaceTextareaRange(textarea, range.start, range.end, finalText);
-    renderOfficialWritingWorkspace();
-    closeOfficialWritingDiffModal();
-    showToast('已按逐句选择应用改写');
+function getOfficialWritingSelectedRewrite(suggestion) {
+    const choices = [...document.querySelectorAll('#official-writing-result-diff [data-official-writing-sentence-change]')];
+    if (!choices.some(choice => choice.checked)) return null;
+    let index = 0;
+    return buildOfficialWritingSentenceDiff(suggestion.original, suggestion.replacement)
+        .map(row => row.type !== 'same' && choices[index++]?.checked ? row.rewritten : row.original).join('');
 }
 
 function jumpOfficialWritingRange(target, start, end = start) {

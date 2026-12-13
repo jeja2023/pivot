@@ -1,4 +1,4 @@
-/* global renderDagInspectorChannelBindingField, DAG_INSPECTOR_QUICK_FIELD_GROUPS, DAG_INSPECTOR_QUICK_FIELD_LABELS, dagInspectorExprToTag, dagInspectorTagToExpr, bindDagInspectorVariablePickerTriggers -- DAG 检查器与 JSON 输入编辑器 */
+/* global renderDagFailureOptions, applyDagFailureOption, renderDagInspectorModelOptions, renderDagInspectorChannelBindingField, DAG_INSPECTOR_QUICK_FIELD_GROUPS, DAG_INSPECTOR_QUICK_FIELD_LABELS, dagInspectorExprToTag, dagInspectorTagToExpr, bindDagInspectorVariablePickerTriggers -- DAG 检查器与 JSON 输入编辑器 */
 function createDagInspectorController(ctx) {
     const inspector = ctx.inspector;
     const onNodeSelectionChange = ctx.onNodeSelectionChange;
@@ -69,9 +69,6 @@ function createDagInspectorController(ctx) {
             }
             return String(value);
         };
-        const modelOptions = key => key === 'model' && typeof workflowModelOptions === 'function'
-            ? `<option value="">自动选择</option>${workflowModelOptions().map(model => `<option value="${escape(model.id)}" ${String(model.id) === String(input[key] || '') ? 'selected' : ''}>${dagEscapeHtml(model.name || model.model_name || model.id)}</option>`).join('')}`
-            : '';
         if (toolName === 'agent.merge') {
             const fieldsValue = input.fields && typeof input.fields === 'object' && !Array.isArray(input.fields) ? input.fields : {};
             const entries = Object.entries(fieldsValue);
@@ -89,7 +86,7 @@ function createDagInspectorController(ctx) {
             const label = quickFieldLabels[key] || key;
             const type = key === 'trim' ? 'checkbox' : key === 'prompt' || key === 'template' || key === 'fields' || key === 'message' || key === 'markdown' || key === 'body' ? 'textarea' : 'text';
             if (type === 'checkbox') return `<label class="pivot-dag-inline-field pivot-dag-inline-check"><span>${label}</span><input class="form-input" type="checkbox" data-pivot-dag-input-field="${key}" ${value !== false ? 'checked' : ''}></label>`;
-            if (key === 'model') return `<label class="pivot-dag-inline-field"><span>${label}</span><select class="form-input" data-pivot-dag-input-field="${key}">${modelOptions(key)}</select></label>`;
+            if (key === 'model') return `<label class="pivot-dag-inline-field"><span>${label}</span><select class="form-input" data-pivot-dag-input-field="${key}">${renderDagInspectorModelOptions(toolName, input)}</select></label>`;
             if (key === 'method') return `<label class="pivot-dag-inline-field"><span>${label}</span><select class="form-input" data-pivot-dag-input-field="${key}">${['GET', 'POST', 'PUT', 'DELETE', 'PATCH'].map(item => `<option value="${item}" ${String(value || 'GET') === item ? 'selected' : ''}>${item}</option>`).join('')}</select></label>`;
             if (key === 'operator') {
                 const options = [['equals', '等于'], ['not_equals', '不等于'], ['contains', '包含'], ['not_contains', '不包含'], ['greater_than', '大于'], ['less_than', '小于'], ['is_empty', '为空'], ['not_empty', '不为空'], ['is_true', '为是'], ['is_false', '为否']];
@@ -719,14 +716,7 @@ function createDagInspectorController(ctx) {
             <details class="pivot-dag-runtime-settings">
                 <summary><strong>失败与重试</strong><span>一般无需修改</span></summary>
                 <div class="pivot-dag-inspector-row pivot-dag-inspector-row-runtime">
-                    <label><span>失败后</span>
-                        <select data-pivot-dag-field="onError">
-                            <option value="skip_dependents" ${node.onError === 'skip_dependents' ? 'selected' : ''}>跳过后续步骤</option>
-                            <option value="continue" ${node.onError === 'continue' ? 'selected' : ''}>继续执行其他步骤</option>
-                            <option value="fallback" ${node.onError === 'fallback' ? 'selected' : ''}>使用契约化兜底输出</option>
-                            <option value="stop" ${node.onError === 'stop' ? 'selected' : ''}>停止整个工作流</option>
-                        </select>
-                    </label>
+                    ${renderDagFailureOptions(node)}
                     <label><span>自动重试</span><input type="number" min="0" max="5" data-pivot-dag-field="retryLimit" value="${Number(node.retryLimit || 0)}" placeholder="0" title="失败后自动重试次数，0 表示不重试，最多 5 次"></label>
                     <label><span>单步最长等待（秒）</span><input type="number" min="0" max="600" step="1" data-pivot-dag-field="timeoutSeconds" value="${node.timeoutMs ? Math.round(Number(node.timeoutMs) / 1000) : 0}" placeholder="自动"></label>
                 </div>
@@ -880,6 +870,10 @@ function createDagInspectorController(ctx) {
                 }
                 if (key === 'prompt' || key === 'template') {
                     value = tagToExpr(value, ctx.spec?.nodes || []);
+                }
+                if (key === 'model') {
+                    delete node.input.modelId;
+                    delete node.input.model_id;
                 }
                 node.input[key] = value;
                 ctx.flushOut?.();
@@ -1050,6 +1044,7 @@ function createDagInspectorController(ctx) {
             ctx.recordHistory?.();
             const nextTool = String(input.value || '');
             node.tool = nextTool;
+            delete node.optionalCommentary;
             node.inputSchema = {};
             node.outputSchema = nextTool === 'agent.llm' ? { type: 'string' } : {};
             if (node.tool === 'agent.llm') {
@@ -1066,7 +1061,7 @@ function createDagInspectorController(ctx) {
             node.joinMode = input.value === 'any_active' ? 'any_active' : 'all';
         } else if (field === 'onError') {
             ctx.recordHistory?.();
-            node.onError = ['skip_dependents', 'continue', 'fallback', 'stop'].includes(input.value) ? input.value : 'skip_dependents';
+            applyDagFailureOption(node, input.value);
         } else if (field === 'fallbackOutput') {
             try {
                 const parsed = JSON.parse(input.value || 'null');

@@ -36,6 +36,7 @@ function createAgentQueue({
     const activeRunUsers = new Map();
     let processScheduled = false;
     let isProcessing = false;
+    let wakeAfterClaim = false;
     let retryWakeTimer = null;
     let safeMaxConcurrent = Number.isFinite(Number.parseInt(maxConcurrent, 10))
         ? Math.max(Number.parseInt(maxConcurrent, 10), 0)
@@ -51,6 +52,8 @@ function createAgentQueue({
     const lockExpiresAt = () => getTimestamp(new Date(Date.now() + safeLockMs));
 
     function scheduleProcessQueue() {
+        // 领取查询可能已取得空快照。保留查询期间到达的唤醒，避免新任务等到下一轮恢复巡检。
+        if (isProcessing) { wakeAfterClaim = true; return; }
         if (processScheduled) return;
         processScheduled = true;
         setImmediate(async () => {
@@ -88,8 +91,7 @@ function createAgentQueue({
             : '';
         const userExcludeParams = saturatedUsers.length > 0 ? saturatedUsers : [];
 
-        // 采用 PostgreSQL 原生 WITH ... FOR UPDATE SKIP LOCKED 原子认领，
-        // 彻底消除多进程或多 Worker 争抢同一批候选任务导致的行级锁竞争与空轮询。
+        // 认领只更新非键字段。保留消费者之间的互斥，允许首任务体验事件持有的外键引用锁。
         const claimedRows = await dbRunner.query(`
             WITH candidate_run AS (
                 SELECT id
@@ -105,7 +107,7 @@ function createAgentQueue({
                   ${userExcludeClause}
                 ORDER BY priority DESC, created_at ASC
                 LIMIT 1
-                FOR UPDATE SKIP LOCKED
+                FOR NO KEY UPDATE SKIP LOCKED
             )
             UPDATE agent_runs r
             SET status = 'running',
@@ -345,6 +347,10 @@ function createAgentQueue({
             }
         } finally {
             isProcessing = false;
+            if (wakeAfterClaim) {
+                wakeAfterClaim = false;
+                scheduleProcessQueue();
+            }
         }
     }
 

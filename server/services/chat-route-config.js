@@ -12,6 +12,7 @@ function getChatAutoRouteConfig(env = process.env) {
         autoRagEnabled: readTypedEnv('PIVOT_CHAT_AUTO_RAG_ENABLED', env),
         autoToolDiscoveryEnabled: readTypedEnv('PIVOT_CHAT_AUTO_TOOL_DISCOVERY_ENABLED', env),
         autoExecutionEnabled: readTypedEnv('PIVOT_CHAT_AUTO_EXECUTION_ENABLED', env),
+        legacyAutomationEnabled: readTypedEnv('PIVOT_CHAT_LEGACY_AUTOMATION_ENABLED', env),
         directPathEnabled: readTypedEnv('PIVOT_CHAT_DIRECT_PATH_ENABLED', env),
         shadowMode: readTypedEnv('PIVOT_CHAT_ROUTE_SHADOW_MODE', env),
         maxToolCandidates: readTypedEnv('PIVOT_CHAT_ROUTE_MAX_TOOL_CANDIDATES', env),
@@ -36,8 +37,12 @@ function getChatIntentConfig(overrides = {}) {
 
 function getChatExecutionPolicy(runtime = require('./runtime-settings').getChatAgentRuntimeConfig(), route = getChatAutoRouteConfig()) {
     const agentExecutionEnabled = runtime.agentExecutionEnabled === true;
-    const autoExecutionEnabled = route.enabled && !route.shadowMode && runtime.autoExecutionEnabled === true;
-    return { agentExecutionEnabled, autoExecutionEnabled, chatGenericAgentEnabled: agentExecutionEnabled && autoExecutionEnabled };
+    const requested = agentExecutionEnabled && runtime.autoExecutionEnabled === true;
+    const chatGenericAgentEnabled = requested && route.enabled && !route.shadowMode;
+    const legacyAutomationEnabled = requested && route.legacyAutomationEnabled === true
+        && !readTypedEnv('PIVOT_MODEL_GATE_PLANNING');
+    const autoExecutionEnabled = legacyAutomationEnabled && chatGenericAgentEnabled;
+    return { agentExecutionEnabled, autoExecutionEnabled, chatGenericAgentEnabled, legacyAutomationEnabled };
 }
 
 function chatIntentApplies(config, userId, sessionId) {

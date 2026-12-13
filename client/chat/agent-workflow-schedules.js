@@ -267,6 +267,7 @@ async function createAgentWorkflowSchedule() {
     }
     const payload = buildAgentWorkflowWorkbenchRunPayload('published', workflow, input);
     if (payload._invalid) return;
+    payload.followDatasetInput = input.followDatasetInput;
     const name = document.getElementById('agent-workflow-schedule-name')?.value.trim() || '';
     if (!name) return setAgentWorkflowScheduleFormStatus('请填写计划名称', 'error');
     const frequency = document.getElementById('agent-workflow-schedule-frequency')?.value || 'daily';

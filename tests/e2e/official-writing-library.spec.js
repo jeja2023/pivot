@@ -1,5 +1,5 @@
 'use strict';
-/* global window, runOfficialWritingAiTask */
+/* global window, document, runOfficialWritingAiTask, setTextareaSelection, handleOfficialWritingSelectionChange */
 const { test, expect } = require('@playwright/test');
 const fs = require('node:fs/promises');
 const JSZip = require('jszip');
@@ -118,6 +118,129 @@ test('公文 AI 经真实路由调用受控模型并保留流式完成标记', a
     expect(body).toContain('[DONE]');
     expect(body).not.toContain('<think>');
 });
+
+for (const width of [1366, 390]) {
+    test(`公文局部改写保留人工修改并确认恢复版本（${width} 像素）`, async ({ page }) => {
+        test.setTimeout(60_000);
+        await page.setViewportSize({ width, height: 860 });
+        const headers = await login(page);
+        const id = `phase4-${width}-${Date.now()}`;
+        const original = '第一处需要调整。第二处需要调整。';
+        const prefix = '甲'.repeat(43);
+        const suffix = '乙'.repeat(43);
+        const initial = prefix + original + suffix;
+        const expected = '人工补充' + prefix + original.replace('第一处需要调整', '第一处已经优化') + suffix;
+        const saved = await page.request.put(`/api/apps/official-writing/documents/${id}`, { headers,
+            data: { title: '选区协作', version: 0, manualTitle: true, state: { draft: initial, source: '内部材料', versions: [
+                { id: 'prior', name: '确认前版本', draft: '历史正文', source: '历史材料' },
+                { id: 'alternate', name: '另一版本', draft: '另一历史正文', source: '另一历史材料' }
+            ] } } });
+        expect(saved.ok(), await saved.text()).toBeTruthy();
+        await page.goto('/chat');
+        await page.waitForFunction(() => !!window.Pivot?.moduleApi('workspaces.navigation'));
+        await page.evaluate(docId => window.Pivot.moduleApi('workspaces.navigation').openAppsWorkbench({ app: 'official-writing', docId }), id);
+        const draft = page.locator('#official-writing-draft-surface');
+        await expect(draft).toHaveText(initial);
+        let receiveRequest;
+        let releaseRequest;
+        const received = new Promise(resolve => { receiveRequest = resolve; });
+        const release = new Promise(resolve => { releaseRequest = resolve; });
+        await page.route('**/api/apps/official-writing/ai', async route => {
+            receiveRequest(route.request().postDataJSON());
+            await release;
+            const payload = { choices: [{ delta: { content: '第一处已经优化。第二处也已优化。' }, finish_reason: 'stop' }] };
+            await route.fulfill({ status: 200, contentType: 'text/event-stream', body: `data: ${JSON.stringify(payload)}\n\ndata: [DONE]\n\n` });
+        });
+        try {
+            await page.evaluate(({ start, end }) => {
+                setTextareaSelection(document.getElementById('official-writing-draft'), start, end);
+                handleOfficialWritingSelectionChange();
+            }, { start: prefix.length, end: prefix.length + original.length });
+            await page.getByRole('button', { name: '逐句改写' }).click();
+            const request = await received;
+            expect(request.selection).toEqual({ text: original });
+            expect(request).not.toHaveProperty('draft');
+            expect(request).not.toHaveProperty('source');
+            await page.locator('#official-writing-result-close-btn').click();
+            await draft.fill('人工补充' + initial);
+            releaseRequest();
+            const preview = page.getByRole('dialog', { name: 'AI 结果预览' });
+            await expect(preview.locator('[data-official-writing-sentence-change]')).toHaveCount(2);
+            await expect(preview.getByRole('button', { name: '采纳到正文' })).toBeDisabled();
+            await preview.getByRole('checkbox', { name: /采纳第 1 处/ }).check();
+            await preview.getByRole('button', { name: '采纳到正文' }).click();
+        } finally { releaseRequest(); }
+        await expect(draft).toHaveText(expected);
+
+        await page.getByLabel('展开更多操作').click();
+        await page.getByRole('button', { name: '历史版本', exact: true }).click();
+        const withMaterials = width === 390;
+        if (withMaterials) await page.getByLabel('同时恢复所选版本的原材料').check();
+        const expectedSource = withMaterials ? '历史材料' : '内部材料';
+        await page.getByRole('button', { name: /确认前版本/ }).click();
+        const restore = page.getByRole('dialog', { name: '恢复版本预览' });
+        await expect(restore).toBeVisible();
+        await expect(draft).toHaveText(expected);
+        await expect(restore.locator('#official-writing-result-text')).toHaveText(withMaterials ? /历史正文[\s\S]*历史材料/ : '历史正文');
+        expect(await restore.evaluate(element => element.getBoundingClientRect().right <= window.innerWidth)).toBeTruthy();
+        let signalSave;
+        let continueSave;
+        const saving = new Promise(resolve => { signalSave = resolve; });
+        const released = new Promise(resolve => { continueSave = resolve; });
+        let attempts = 0;
+        await page.route(`**/api/apps/official-writing/documents/${id}`, async route => {
+            if (route.request().method() !== 'PUT' || route.request().postDataJSON().saveReason !== 'version_restore') return route.continue();
+            attempts++;
+            if (attempts === 1) {
+                signalSave(route.request().postDataJSON().state);
+                await released;
+                if (width === 1366) return route.fulfill({ status: 503, json: { error: '测试保存失败' } });
+            }
+            await route.continue();
+        });
+        const confirm = restore.getByRole('button', { name: '确认恢复' });
+        try {
+            await confirm.click();
+            const submitted = await saving;
+            expect(submitted.draft).toBe('历史正文');
+            expect(submitted.source).toBe(expectedSource);
+            expect(submitted.autoSaves.some(item => item.draft === expected)).toBe(true);
+            await expect(restore.getByRole('status')).toHaveText('正在保存恢复结果…');
+            await expect(confirm).toBeDisabled();
+            await expect(draft).toHaveText(expected);
+            await expect(page.getByText('已恢复所选版本', { exact: true })).toHaveCount(0);
+        } finally { continueSave(); }
+        if (width === 1366) {
+            await expect(restore.getByRole('status')).toContainText('当前稿已保留');
+            await expect(draft).toHaveText(expected);
+            await expect(page.getByText('已恢复所选版本', { exact: true })).toHaveCount(0);
+            await confirm.click();
+        }
+        await expect(restore).toBeHidden();
+        await expect(draft).toHaveText('历史正文');
+        await expect(page.getByText('已恢复所选版本', { exact: true })).toBeVisible();
+        await expect.poll(async () => {
+            const doc = (await (await page.request.get(`/api/apps/official-writing/documents/${id}`)).json()).document;
+            return [doc.state.draft, doc.state.source, doc.state.autoSaves.some(item => item.draft === expected)];
+        }).toEqual(['历史正文', expectedSource, true]);
+        if (width === 1366) {
+            await page.getByRole('button', { name: /另一版本/ }).click();
+            const documentUrl = `/api/apps/official-writing/documents/${id}`;
+            const latest = (await (await page.request.get(documentUrl)).json()).document;
+            const changed = await page.request.put(documentUrl, { headers, data: {
+                title: latest.title, manualTitle: latest.manualTitle, version: latest.version,
+                state: { ...latest.state, draft: '其他窗口的新正文' }
+            } });
+            expect(changed.ok(), await changed.text()).toBeTruthy();
+            await confirm.click();
+            await expect(restore.getByRole('status')).toContainText('公文已在其他窗口更新，当前稿已保留');
+            await expect(confirm).toBeDisabled();
+            await expect(draft).toHaveText('历史正文');
+            const persisted = (await (await page.request.get(documentUrl)).json()).document;
+            expect(persisted.state.draft).toBe('其他窗口的新正文');
+        }
+    });
+}
 
 test('公文真实导出预览、PDF 与 DOCX 下载保留发文要素且复用本篇产物', async ({ page }) => {
     test.setTimeout(90_000);

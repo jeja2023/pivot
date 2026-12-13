@@ -9,6 +9,11 @@ async function openHome(page, inbox = () => [pendingRun]) {
     await page.route('**/api/user/workbench-summary', route => route.fulfill({ json: {
         dashboard: {
             shortcuts: ['presentations', 'official-writing', 'data-analysis', 'ocr', 'pdf-tools', 'workflows'],
+            shortcutOptions: [
+                ['presentations', 'PPT 制作'], ['official-writing', '公文写作'], ['data-analysis', '数据分析'],
+                ['ocr', '文字识别'], ['pdf-tools', 'PDF 工具'], ['workflows', '工作流'], ['regulations', '法规查询']
+            ].map(([id, name]) => ({ id, name })),
+            shortcutCapacity: 6,
             inbox: inbox(),
             automation: {
                 plans: [{ id: 501, name: '每周经营周报', nextRunAt: new Date(Date.now() + 3600000).toISOString(), lastRunId: 'home-last-run', lastRunStatus: '已完成' }],
@@ -77,6 +82,33 @@ for (const width of [1366, 390]) {
         await expect(page.locator('#message-container .message')).toHaveCount(0);
     });
 }
+
+test('任务搜索分页继续追加已复核工作项，加载失败时可在同一页重试', async ({ page }) => {
+    let attempts = 0;
+    const task = title => ({ kind: 'run', id: title, title, meta: '工作流任务 · 已完成', target: { type: 'run', id: title } });
+    await page.route(/\/api\/user\/work-items\?/, route => {
+        const params = new URL(route.request().url()).searchParams;
+        if (params.get('query') !== '验收') return route.fulfill({ json: { data: [], nextCursor: null } });
+        if (!params.has('cursor')) return route.fulfill({ json: { data: [task('验收第一页')], nextCursor: 'fixture-page-two' } });
+        expect(params.get('cursor')).toBe('fixture-page-two');
+        if (++attempts === 1) return route.fulfill({ status: 503, json: { error: '稍后重试' } });
+        const duplicate = { ...task('验收第一页'), target: { type: 'job', app: 'ocr', id: '12' } };
+        return route.fulfill({ json: { data: [duplicate, task('验收第二页')], nextCursor: null } });
+    });
+    await openHome(page);
+    await page.locator('#personal-workbench-modal [data-personal-action="open-search"]').click();
+    const dialog = page.locator('#session-search-modal');
+    await dialog.getByRole('tab', { name: '任务' }).click();
+    await dialog.getByRole('searchbox').fill('验收');
+    const more = dialog.getByRole('button', { name: '加载更多任务' });
+    await more.click();
+    await expect(dialog.getByRole('status')).toHaveText('加载更多任务失败，请重试');
+    await expect(dialog.getByRole('button', { name: /验收第一页/ })).toBeVisible();
+    await more.click();
+    await expect(dialog.getByRole('button', { name: /验收第二页/ })).toBeFocused();
+    await expect(dialog.getByRole('status')).toHaveText('已显示 2 个任务');
+    await expect(more).toHaveCount(0);
+});
 
 for (const width of [1366, 390]) {
     test(`常用入口弹窗在 ${width}px 提示数量限制并允许调整后保存`, async ({ page }) => {

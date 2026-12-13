@@ -134,7 +134,7 @@ const extractMessageTextForClipboard = (messageContent) => {
     const body = messageContent.querySelector('.text-body') || messageContent;
     const temp = body.cloneNode(true);
 
-    temp.querySelectorAll('.code-toolbar, .thought-summary, .action-btn, [data-copy-ignore]').forEach(el => el.remove());
+    temp.querySelectorAll('.code-toolbar, .code-more-menu, .mermaid-toolbar, .mermaid-more-menu, .chat-chart-toolbar, .table-toolbar, .thought-summary, .action-btn, [data-copy-ignore]').forEach(el => el.remove());
 
     const thoughtBlocks = temp.querySelectorAll('.thought-block');
     if (thoughtBlocks.length > 0) {
@@ -294,7 +294,12 @@ const regenerateMsg = async (id, btn = null, options = {}) => {
     regeneratingSessions.add(targetSessionId);
     if (btn) btn.disabled = true;
     try {
-        await window.Pivot.legacy.sendMessage({ regenerate: true, replaceReplyId, overrideModelId: options.overrideModelId || '' });
+        await window.Pivot.legacy.sendMessage({
+            regenerate: true,
+            replaceReplyId,
+            overrideModelId: options.overrideModelId || '',
+            overrideThinkingEffort: options.overrideThinkingEffort || ''
+        });
     } catch (_e) {
         showToast('重新生成失败，请稍后重试', 'error');
     } finally {
@@ -560,6 +565,17 @@ bind('open-apps-choice', () => {
     window.Pivot.modules['chat.inputMenu']?.setOpen?.(false);
     window.Pivot.moduleApi('workspaces.navigation').openAppsWorkbench?.({ home: true });
 });
+bind('open-published-workflows-choice', () => {
+    window.Pivot.modules['chat.inputMenu']?.setOpen?.(false);
+    window.Pivot.moduleApi('agent.workflowLauncher').open({ from: 'chat' });
+});
+const bindAppsPublishedWorkflows = () => {
+    const button = document.getElementById('apps-published-workflows');
+    if (!button || button.dataset.workflowLauncherBound === '1') return;
+    button.dataset.workflowLauncherBound = '1';
+    button.addEventListener('click', () => window.Pivot.moduleApi('agent.workflowLauncher').open({ from: 'apps' }));
+};
+bindAppsPublishedWorkflows();
 bind('context-usage-pill', () => {
     const toggled = window.Pivot?.moduleApi?.('chat.uxInteractions')?.toggleContextPopover?.();
     if (!toggled) window.Pivot.legacy.compactCurrentSessionContext?.();
@@ -602,6 +618,10 @@ bind('print-modal-close', () => window.Pivot.legacy.closePrintWorkbench?.());
 bind('logout-btn', () => window.Pivot.legacy.logout());
 
 function bindMountedWorkspaceControls(name) {
+    if (name === 'apps') {
+        bindAppsPublishedWorkflows();
+        return;
+    }
     if (name === 'agent') {
         bind('agent-modal-close', () => window.Pivot.legacy.closeAgentWorkbench?.());
         bind('agent-refresh-btn', () => window.Pivot.legacy.refreshAgentWorkspace?.());
@@ -744,6 +764,7 @@ function startEditUserMessage(messageId, triggerBtn) {
     const textBody = messageEl?.querySelector?.('.text-body');
     if (!messageEl || !textBody || messageEditors.has(messageEl) || messageEl.classList.contains('is-resending')) return;
     const original = Array.from(textBody.childNodes);
+    window.Pivot?.moduleApi?.('chat.uxAdvanced')?.suspendUserMessageCollapse?.(messageEl);
     const draftKey = JSON.stringify([window.Pivot.legacy.currentUser?.id, targetSessionId, key]);
     const rawSource = stripInternalReferenceText(String(messageEl._rawMessageContent || messageEl.querySelector('.message-content')?._rawMessageContent || textBody.innerText || '')).trim();
 
@@ -778,6 +799,7 @@ function startEditUserMessage(messageId, triggerBtn) {
             if (messageEditDrafts.size > 20) messageEditDrafts.delete(messageEditDrafts.keys().next().value);
         }
         textBody.replaceChildren(...original);
+        window.Pivot?.moduleApi?.('chat.uxAdvanced')?.syncUserMessageCollapse?.(messageEl);
     };
     messageEditors.set(messageEl, closeEdit);
     const cancelEdit = () => closeEdit();

@@ -231,6 +231,8 @@ window.Pivot.legacy.loadModels = async function(page = 1) {
             <td class="text-center">
                 <div style="display: flex; gap: 4px; justify-content: center; align-items: center;">
                     ${!isModelDisabled && canTestModelConnection(m) ? `<button class="btn-secondary" data-model-action="test" data-model="${encodeActionArg(m)}">测试</button>` : ''}
+                    ${!isModelDisabled && canEdit ? `<button class="btn-secondary" data-model-action="capability" data-model-id="${m.id}">能力验证</button>` : ''}
+                    ${!isModelDisabled && canEdit ? `<button class="btn-secondary" data-model-action="planning-capability" data-model-id="${m.id}">规划验证</button>` : ''}
                     ${defaultBtn}
                     ${toggleStatusBtn}
                     ${canEdit ? `<button class="btn-secondary" data-model-action="edit" data-model="${encodeActionArg(m)}">编辑</button>` : ''}
@@ -257,6 +259,42 @@ document.getElementById('model-list-body')?.addEventListener('click', async (eve
     const model = button.dataset.model ? JSON.parse(decodeURIComponent(button.dataset.model)) : null;
 
     if (action === 'test' && model) return window.Pivot.legacy.testExistingModel(model);
+    if (['capability', 'planning-capability'].includes(action) && modelId) {
+        const endpoint = `/api/models/${encodeURIComponent(modelId)}/capability-evidence`;
+        const planning = action === 'planning-capability';
+        const label = planning ? '规划验证' : '能力验证';
+        const userId = currentUser?.id;
+        const stateLabels = { passed: '通过', failed: '未通过', unavailable: '请求未完成', stale: '需重新验证', unverified: '尚未验证' };
+        const display = data => (data.items || []).map(item => [
+            `${item.label} · ${stateLabels[item.status] || stateLabels.unverified}`,
+            item.expiresAt && item.status === 'passed' ? `有效至 ${formatDateToCN(item.expiresAt)}` : item.reason
+        ].filter(Boolean).join('，')).join('\n');
+        button.disabled = true;
+        try {
+            const current = await apiFetch(endpoint);
+            const previous = await current.json();
+            if (userId !== currentUser?.id) return;
+            if (!current.ok) throw new Error(previous.error || '无法读取模型能力记录。');
+            const description = planning ? '评测两个月报样例的计划、工具选择和交付判断，最多请求模型四次。' : '运行三个基础样例，验证中文问答、JSON 输出和工具参数。';
+            if (!await window.Pivot.legacy.showConfirm(label, `${display(previous)}\n\n${description}验证会消耗所选模型的用量。是否开始？`)) return;
+            if (userId !== currentUser?.id) return;
+            button.setAttribute('aria-busy', 'true');
+            button.textContent = '验证中…';
+            const response = await apiFetch(endpoint, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ profile: planning ? 'planning' : 'basic' }) });
+            const data = await response.json();
+            if (userId !== currentUser?.id) return;
+            if (!response.ok) throw new Error(data.error || '模型能力验证失败。');
+            await window.Pivot.legacy.showAlert('模型能力验证结果', display(data));
+        } catch (error) {
+            if (userId === currentUser?.id) showToast(error.message || '模型能力验证失败。', 'error');
+        } finally {
+            button.disabled = false;
+            button.removeAttribute('aria-busy');
+            button.textContent = label;
+        }
+        return;
+    }
     if (action === 'edit' && model) return window.Pivot.legacy.prepareEditModel(model);
     if (action === 'delete' && modelId) return window.Pivot.legacy.deleteModel(modelId);
     if (action === 'toggle-status' && modelId) {

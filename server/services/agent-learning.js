@@ -175,6 +175,7 @@ function isSafeLearningInstruction(value) {
 }
 
 function isSafeLearningCall(call = {}) {
+    if (require('./workflow-tool-scope').workflowToolIssue({ tool: call.tool_name || call.toolName || call.tool })) return false;
     const capabilities = resolveRegisteredToolCapabilities(call.tool_name || call.toolName || call.tool);
     const contract = normalizeToolContract({ name: call.tool_name || call.toolName || call.tool, idempotent: Boolean(call.idempotent) });
     return ['success', 'completed'].includes(String(call.status || ''))
@@ -328,7 +329,9 @@ async function processAgentLearningJob(row, options = {}) {
     if (candidate.kind === 'workflow') {
         const { createAgentWorkflow } = require('./agent-workflows');
         const draft = candidate.workflow || compileTraceToWorkflow(calls, { title: candidate.title, filterExploration: true });
-        if (!draft?.dagSpec?.nodes?.length) return setJobResult(row.id, { status: 'completed', resultSummary: { skipped: true, reason: 'workflow_no_nodes' } });
+        const { workflowToolIssue } = require('./workflow-tool-scope');
+        const excludedTools = [...new Set(calls.map(call => call.tool_name).filter(tool => workflowToolIssue({ tool })))];
+        if (!draft?.dagSpec?.nodes?.length) return setJobResult(row.id, { status: 'completed', resultSummary: { skipped: true, reason: 'workflow_no_nodes', excludedTools } });
         const proposal = await createEvolutionProposal(user, { _internal: true, kind: 'workflow', title: candidate.title, description: candidate.summary, proposedChange: { dagSpec: draft.dagSpec, applicability: candidate.applicability, permissionDiff: candidate.permissionDiff }, sourceRunId: run.id, sourceType: 'learning', evidenceSummary: { sourceRunId: run.id, tools: calls.map(call => call.tool_name).slice(0, 20) }, scope: 'personal', activationMode: 'user_confirmed', confidence: candidate.confidence, status: 'waiting_user_review', reviewReason: '工作流默认只创建草稿，需用户确认发布。', idempotencyKey: `learning:${row.id}` });
         const workflowName = `学习草稿-${String(row.id).slice(-24)}`;
         let workflow = proposal.artifactId
@@ -337,7 +340,7 @@ async function processAgentLearningJob(row, options = {}) {
         if (!workflow) workflow = await queryOne('SELECT w.id, v.version AS current_version, v.id AS version_id FROM agent_workflows w LEFT JOIN agent_workflow_versions v ON v.id = w.current_version_id WHERE w.user_id = ? AND w.name = ? AND w.deleted_at IS NULL ORDER BY w.id DESC LIMIT 1', [user.id, workflowName]);
         if (!workflow) workflow = await createAgentWorkflow(user, { name: workflowName, description: String(candidate.summary || '').slice(0, 400), dagSpec: draft.dagSpec, note: `由学习任务 ${row.id} 生成` });
         await updateEvolutionArtifact(proposal.id, user, { artifactType: 'workflow', artifactId: String(workflow.id), artifactVersionId: String(workflow.version_id || workflow.current_version || 1) });
-        return setJobResult(row.id, { status: 'completed', proposalId: proposal.id, resultSummary: { kind: 'workflow', proposalId: proposal.id, workflowId: workflow.id, confidence: candidate.confidence } });
+        return setJobResult(row.id, { status: 'completed', proposalId: proposal.id, resultSummary: { kind: 'workflow', proposalId: proposal.id, workflowId: workflow.id, confidence: candidate.confidence, excludedTools } });
     }
     const settings = await getAgentLearningSettings(row.user_id);
     if (candidate.tools.length < 2 || candidate.permissionDiff?.added?.length) return setJobResult(row.id, { status: 'completed', resultSummary: { skipped: true, reason: 'insufficient_safe_steps', tools: candidate.tools } });

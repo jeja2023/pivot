@@ -210,15 +210,15 @@
     transition: border-color 0.2s ease, background-color 0.2s ease;
 }
 
-/* AI 回复去重气泡化：保持明确实体底色以保障对比度，铺满居中阅读轨道，底部操作与统计合并单行 */
+/* AI 回复采用无边框透明纯阅读流，铺满居中阅读轨道并与输入框左边线对齐，避免与内部代码块和表格嵌套卡片 */
 .message.assistant .message-content {
     flex: 1 1 auto;
     width: 100%;
     max-width: 100%;
-    padding: 13px var(--chat-reply-text-padding, 16px) 10px;
-    border-radius: var(--radius-md);
-    background: var(--surface);
-    border: 1px solid color-mix(in srgb, var(--border) 68%, transparent);
+    padding: 6px var(--chat-reply-text-padding, 16px) 4px;
+    border-radius: 0;
+    background: transparent;
+    border: 1px solid transparent;
     box-shadow: none;
     color: var(--text-main);
     display: flex;
@@ -232,12 +232,17 @@
     min-width: 0;
 }
 
-/* 用户消息改为柔和浅主题色气泡，避免大面积高饱和绿块刺眼 */
+/* 用户消息改为柔和浅主题色气泡，操作栏外置底部且默认悬停显示，保持气泡紧凑 */
+.message.user {
+    --user-bubble-bg: color-mix(in srgb, var(--primary) 11%, var(--surface));
+    padding-bottom: 24px;
+}
+
 .message.user .message-content {
     max-width: min(82%, 640px);
-    padding: 10px 14px 8px;
-    border-radius: 14px 4px 14px 14px;
-    background: color-mix(in srgb, var(--primary) 11%, var(--surface));
+    padding: 10px 14px;
+    border-radius: 14px;
+    background: var(--user-bubble-bg);
     color: var(--text-main);
     border: 1px solid color-mix(in srgb, var(--primary) 26%, var(--border));
     box-shadow: none;
@@ -273,11 +278,77 @@
 }
 
 .message-user-text {
-    background: color-mix(in srgb, var(--primary) 11%, var(--surface));
+    background: var(--user-bubble-bg);
     color: var(--text-main);
     border: 1px solid color-mix(in srgb, var(--primary) 26%, var(--border));
     box-shadow: none;
-    border-radius: 14px 4px 14px 14px;
+    border-radius: 14px;
+}
+
+.user-message-text-body > :first-child {
+    margin-top: 0;
+}
+
+.user-message-text-body > :last-child {
+    margin-bottom: 0;
+}
+
+.user-message-collapsible.is-collapsed {
+    max-height: 240px;
+    overflow: hidden;
+    position: relative;
+}
+
+.user-message-collapsible.is-collapsed::after {
+    content: '';
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    height: 52px;
+    background: linear-gradient(180deg, transparent 0%, var(--user-bubble-bg) 88%);
+    pointer-events: none;
+}
+
+.message.user .user-message-collapse-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    margin-top: 6px;
+    padding: 2px 8px;
+    border-radius: var(--radius-sm);
+    border: 1px solid color-mix(in srgb, var(--primary) 24%, var(--border));
+    background: color-mix(in srgb, var(--surface) 78%, var(--user-bubble-bg));
+    color: var(--primary);
+    font-size: 0.75rem;
+    font-weight: 500;
+    line-height: 1.5;
+    cursor: pointer;
+    transition: background 0.16s ease, border-color 0.16s ease, color 0.16s ease;
+}
+
+.message.user .user-message-collapse-toggle:hover {
+    background: var(--surface);
+    border-color: color-mix(in srgb, var(--primary) 46%, var(--border));
+    color: var(--primary-hover);
+}
+
+.message.user .user-message-collapse-toggle:focus-visible {
+    outline: 2px solid var(--primary);
+    outline-offset: 2px;
+}
+
+.message.user .user-message-collapse-toggle svg {
+    flex-shrink: 0;
+    transition: transform 0.18s ease;
+}
+
+.message.user .user-message-collapse-toggle.is-expanded svg {
+    transform: rotate(180deg);
+}
+
+.message.user.is-resending .user-message-collapse-toggle {
+    display: none;
 }
 
 .message-user-text a {
@@ -295,70 +366,91 @@
     color: var(--text-muted);
 }
 
-/* 消息操作栏全断点统一至底部流，AI 回复中与统计时间合并为紧凑单行（左操作、右元信息） */
-.message.assistant .message-actions,
-.message.user .message-actions {
+/* 助手底栏：最新一条常驻，历史回复悬停/聚焦/交互态淡入且固定占位避免跳动 */
+.message.assistant .message-actions {
     position: static;
+    order: 10;
+    flex: 0 0 auto;
     margin: 10px 0 0;
-    padding-top: 8px;
+    padding: 8px 12px 0 0;
     border-top: 1px solid color-mix(in srgb, var(--border) 50%, transparent);
     display: flex;
     flex-wrap: wrap;
     align-items: center;
     gap: 3px;
-    opacity: 0.78;
+    opacity: 0;
     transform: none;
     transition: opacity 0.16s ease;
 }
 
-.message.assistant .message-actions {
-    order: 10;
-    flex: 0 0 auto;
-    padding-right: 12px;
-}
-
+/* 用户气泡操作栏移至气泡外正下方，紧贴底边无悬停死区，悬停或聚焦淡入 */
 .message.user .message-actions {
+    position: absolute;
+    top: 100%;
+    bottom: auto;
+    right: 0;
+    left: auto;
+    width: max-content;
+    max-width: calc(100vw - 24px);
+    margin: 0;
+    padding: 6px 0 0;
+    border-top: 0;
+    display: flex;
+    flex-wrap: nowrap;
+    align-items: center;
     justify-content: flex-end;
-    border-top-color: color-mix(in srgb, var(--primary) 18%, transparent);
+    gap: 3px;
+    white-space: nowrap;
+    z-index: 2;
+    opacity: 0;
+    transform: none;
+    transition: opacity 0.16s ease;
 }
 
 .message.user .message-actions .message-meta {
     margin-left: 6px;
     padding: 0 2px 0 8px;
-    border-left: 1px solid color-mix(in srgb, var(--primary) 22%, transparent);
-    color: color-mix(in srgb, var(--text-muted) 88%, transparent);
+    border-left: 1px solid color-mix(in srgb, var(--border) 85%, transparent);
+    color: var(--text-muted);
     font-size: 0.71rem;
     text-shadow: none;
 }
 
+.message.user:hover .message-actions,
+.message.user:focus-within .message-actions,
 .message.assistant:last-of-type .message-actions,
-.message-content:hover .message-actions,
-.message-content:focus-within .message-actions {
+.message.assistant:last-of-type .message-footer,
+.message.assistant:not(:has(~ .message.assistant)) .message-actions,
+.message.assistant:not(:has(~ .message.assistant)) .message-footer,
+.message.assistant:hover .message-actions,
+.message.assistant:hover .message-footer,
+.message.assistant:focus-within .message-actions,
+.message.assistant:focus-within .message-footer,
+.message.assistant:has(.chat-message-handoff-popover) .message-actions,
+.message.assistant:has(.chat-message-handoff-popover) .message-footer,
+.message.assistant:has([aria-expanded="true"]) .message-actions,
+.message.assistant:has([aria-expanded="true"]) .message-footer,
+.message.assistant:has(.action-btn.is-speaking) .message-actions,
+.message.assistant:has(.action-btn.is-speaking) .message-footer {
     opacity: 1;
     transform: none;
 }
 
-.message-actions .chat-reply-version-trigger {
-    height: 24px;
-    min-height: 24px;
-    margin-left: 4px;
-    padding: 0 8px;
-    border-radius: 6px;
-    font-size: 0.72rem;
-    font-weight: 500;
-}
-
 .message-actions .action-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 26px;
     min-width: 26px;
     height: 26px;
-    padding: 0 6px;
+    min-height: 26px;
+    padding: 0;
     border-radius: var(--radius-sm);
     border: 1px solid transparent;
     background: transparent;
     color: var(--text-muted);
     box-shadow: none;
-    gap: 4px;
-    font-size: 0.72rem;
+    font-size: 0;
 }
 
 .message-actions .action-btn:hover {
@@ -366,6 +458,12 @@
     border-color: var(--border);
     color: var(--primary);
     transform: none;
+}
+
+.message-actions .action-btn[data-message-action="delete"]:hover {
+    color: var(--danger);
+    background: color-mix(in srgb, var(--danger) 8%, var(--surface));
+    border-color: color-mix(in srgb, var(--danger) 30%, var(--border));
 }
 
 .message-actions .action-btn.is-active,
@@ -396,6 +494,8 @@
     font-size: 0.72rem;
     color: var(--text-muted);
     font-variant-numeric: tabular-nums;
+    opacity: 0;
+    transition: opacity 0.16s ease;
 }
 
 .message.assistant .message-footer.hidden {
@@ -404,12 +504,14 @@
 
 .message.assistant .message-footer.hover-time-only {
     display: flex;
-    opacity: 0.75;
-    transition: opacity 0.16s ease;
 }
 
-.message.assistant .message-content:hover .message-footer.hover-time-only {
-    opacity: 1;
+@media (max-width: 720px), (hover: none) {
+    .message.user .message-actions,
+    .message.assistant .message-actions,
+    .message.assistant .message-footer {
+        opacity: 1;
+    }
 }
 
 .message-stats {
@@ -534,6 +636,37 @@
     border-top-color: var(--border);
 }
 
+/* 仅思考无正文提示卡片：保留上方折叠思考块，清晰说明未产出正式回答并提供快捷重试 */
+.chat-thought-only-notice {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin-top: 2px;
+    padding: 10px 12px;
+    border: 1px solid color-mix(in srgb, var(--warning) 32%, var(--border));
+    border-left: 3px solid color-mix(in srgb, var(--warning) 76%, var(--border));
+    border-radius: var(--radius-md);
+    background: color-mix(in srgb, var(--warning) 6%, var(--surface));
+    color: var(--text-main);
+}
+
+.chat-thought-only-notice-text {
+    font-size: 0.84rem;
+    line-height: 1.55;
+    color: var(--text-muted);
+}
+
+.chat-thought-only-notice-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+}
+
+.chat-reply-version-panel .chat-thought-only-notice-actions {
+    display: none;
+}
+
 /* 修复深色模式下状态条、错误条、图表背景与输入区硬编码 */
 .queue-detail {
     color: var(--primary);
@@ -611,15 +744,42 @@
     border-bottom-color: var(--border);
 }
 
+.pivot-echart-block:has(> .chat-chart-toolbar) > .pivot-echart-title {
+    display: none;
+}
+
 .chat-chart-toolbar {
     display: flex;
     align-items: center;
-    justify-content: flex-end;
-    gap: 6px;
+    justify-content: space-between;
+    gap: 8px;
     min-height: 36px;
-    padding: 5px 10px;
+    padding: 5px 10px 5px 12px;
     border-bottom: 1px solid var(--border-subtle);
     background: var(--bg-side);
+}
+
+.chat-chart-toolbar-title {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--text-muted);
+    font-size: 0.72rem;
+    font-weight: 700;
+    line-height: 1.2;
+}
+
+.chat-chart-toolbar-title::before {
+    content: "";
+    width: 6px;
+    height: 6px;
+    flex: 0 0 6px;
+    border-radius: 50%;
+    background: var(--primary);
 }
 
 .chat-chart-viewer .workspace-modal-header button,
@@ -879,79 +1039,214 @@
 }
 
 /* 代码块、表格、图表与图形工具栏按钮统一轻量化规范 */
+.code-block .code-toolbar,
 .message-content .code-toolbar {
     min-height: 36px;
-    padding: 5px 10px;
+    padding: 5px 10px 5px 12px;
     background: var(--bg-side);
     border-bottom: 1px solid var(--border-subtle);
 }
 
+.code-block .code-toolbar-actions,
 .message-content .code-toolbar-actions {
     display: inline-flex;
     align-items: center;
-    gap: 5px;
+    gap: 3px;
 }
 
-.message-content .code-toolbar-actions > button,
-.message-content .table-toolbar > button,
-.message-content .chat-chart-toolbar > button,
-.message-content .mermaid-actions > button {
+/* 代码块、HTML 预览、图表与表格纯图标工具栏按钮（与消息底栏一致的 26×26 无边框轻量化视觉） */
+.code-preview-block .code-preview-header {
+    padding: 5px 10px 5px 12px;
+}
+
+.code-preview-block .code-preview-actions {
+    gap: 3px;
+}
+
+.code-toolbar-actions > button.code-icon-btn,
+.code-preview-actions > button.code-preview-icon-btn,
+.chat-chart-toolbar > button.chart-icon-btn,
+.table-toolbar > button.table-icon-btn {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    gap: 4px;
+    width: 26px;
+    min-width: 26px;
     height: 26px;
     min-height: 26px;
     margin: 0;
-    padding: 0 9px;
-    border: 1px solid color-mix(in srgb, var(--border) 78%, transparent);
-    border-radius: 6px;
-    background: var(--surface);
+    padding: 0;
+    border: 1px solid transparent;
+    border-radius: var(--radius-sm);
+    background: transparent;
     color: var(--text-muted);
-    font-size: 0.72rem;
-    font-weight: 500;
-    line-height: 1;
-    white-space: nowrap;
     box-shadow: none;
+    opacity: 1;
     transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
 }
 
-.message-content .code-toolbar-actions > button:hover,
-.message-content .table-toolbar > button:hover,
-.message-content .chat-chart-toolbar > button:hover,
-.message-content .mermaid-actions > button:hover {
-    background: color-mix(in srgb, var(--primary) 8%, var(--surface));
-    border-color: color-mix(in srgb, var(--primary) 36%, var(--border));
+.code-toolbar-actions > button.code-icon-btn:hover,
+.code-preview-actions > button.code-preview-icon-btn:hover:not(:disabled),
+.chat-chart-toolbar > button.chart-icon-btn:hover,
+.table-toolbar > button.table-icon-btn:hover {
+    background: color-mix(in srgb, var(--primary) 10%, transparent);
+    border-color: transparent;
     color: var(--primary);
     transform: none;
 }
 
-.message-content .code-toolbar-actions > button[aria-pressed="true"],
-.message-content .code-toolbar-actions > button.is-active {
-    background: color-mix(in srgb, var(--primary) 12%, var(--surface));
-    border-color: color-mix(in srgb, var(--primary) 42%, var(--border));
+.code-toolbar-actions > button.code-icon-btn:focus-visible,
+.code-preview-actions > button.code-preview-icon-btn:focus-visible,
+.chat-chart-toolbar > button.chart-icon-btn:focus-visible,
+.table-toolbar > button.table-icon-btn:focus-visible {
+    outline: 2px solid var(--primary);
+    outline-offset: 1px;
+}
+
+.code-preview-actions > button.code-preview-icon-btn.code-preview-icon-btn-primary {
+    background: color-mix(in srgb, var(--primary) 12%, transparent);
+    border-color: color-mix(in srgb, var(--primary) 26%, transparent);
     color: var(--primary);
-    font-weight: 600;
 }
 
-.message-content .code-toolbar-actions > button svg,
-.message-content .table-toolbar > button svg,
-.message-content .chat-chart-toolbar > button svg,
-.message-content .mermaid-actions > button svg {
-    width: 12px;
-    height: 12px;
-    flex: 0 0 12px;
+.code-preview-actions > button.code-preview-icon-btn.code-preview-icon-btn-primary:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--primary) 20%, transparent);
+    border-color: color-mix(in srgb, var(--primary) 42%, transparent);
+    color: var(--primary);
 }
 
-/* 代码块行数徽标、折叠与自动换行 */
-.code-line-count {
-    font-size: 0.68rem;
-    font-weight: 500;
-    color: var(--text-muted);
-    padding: 1px 7px;
-    border-radius: 999px;
+.code-toolbar-actions > button.code-icon-btn[aria-pressed="true"],
+.code-toolbar-actions > button.code-icon-btn[aria-expanded="true"],
+.code-toolbar-actions > button.code-icon-btn.is-active {
+    background: color-mix(in srgb, var(--primary) 12%, transparent);
+    border-color: color-mix(in srgb, var(--primary) 26%, transparent);
+    color: var(--primary);
+}
+
+.code-toolbar-actions > button.code-icon-btn.copied,
+.table-toolbar > button.table-icon-btn.copied {
+    background: color-mix(in srgb, var(--primary) 14%, transparent);
+    border-color: transparent;
+    color: var(--primary);
+}
+
+.code-toolbar-actions > button.code-icon-btn[data-code-view="source"] {
+    margin-right: 4px;
+}
+
+.code-toolbar-actions > button.code-icon-btn svg,
+.code-preview-actions > button.code-preview-icon-btn svg,
+.chat-chart-toolbar > button.chart-icon-btn svg,
+.table-toolbar > button.table-icon-btn svg {
+    width: 14px;
+    height: 14px;
+    flex: 0 0 14px;
+}
+
+.code-copy-btn .icon-check,
+.table-copy-btn .icon-check {
+    display: none;
+}
+
+.code-copy-btn.copied .icon-copy,
+.table-copy-btn.copied .icon-copy {
+    display: none;
+}
+
+.code-copy-btn.copied .icon-check,
+.table-copy-btn.copied .icon-check {
+    display: block;
+}
+
+/* 代码块「更多」下拉菜单 */
+.code-more-menu[hidden] {
+    display: none;
+}
+
+.code-more-menu {
+    position: fixed;
+    z-index: 1550;
+    min-width: 156px;
+    max-width: min(240px, calc(100vw - 24px));
+    padding: 5px;
+    border-radius: var(--radius-md);
+    border: 1px solid var(--border);
     background: var(--surface);
-    border: 1px solid var(--border-subtle);
+    box-shadow: var(--shadow-md);
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+}
+
+.code-more-menu .code-more-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    width: 100%;
+    height: 32px;
+    min-height: 32px;
+    margin: 0;
+    padding: 0 10px;
+    border: 0;
+    border-radius: var(--radius-sm);
+    background: transparent;
+    color: var(--text-main);
+    font-size: 0.78rem;
+    font-weight: 500;
+    line-height: 1;
+    text-align: left;
+    box-shadow: none;
+    white-space: nowrap;
+    cursor: pointer;
+    transition: background-color 0.14s ease, color 0.14s ease;
+}
+
+.code-more-menu .code-more-item[hidden] {
+    display: none;
+}
+
+.code-more-menu .code-more-item:hover:not(:disabled) {
+    background: var(--bg-hover);
+    border-color: transparent;
+    color: var(--primary);
+    transform: none;
+}
+
+.code-more-menu .code-more-item:focus-visible {
+    outline: 2px solid var(--primary);
+    outline-offset: -2px;
+}
+
+.code-more-menu .code-more-item:disabled {
+    opacity: 0.55;
+    cursor: wait;
+}
+
+.code-more-hint {
+    font-size: 0.7rem;
+    font-weight: 600;
+    color: var(--primary);
+}
+
+/* 代码块行数轻量文字、折叠与自动换行 */
+.code-line-count {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 0.7rem;
+    font-weight: 500;
+    text-transform: none;
+    color: var(--text-muted);
+    padding: 0;
+    border-radius: 0;
+    background: transparent;
+    border: 0;
+}
+
+.code-line-count::before {
+    content: '·';
+    opacity: 0.65;
 }
 
 .code-block.is-collapsed pre {
@@ -1001,27 +1296,56 @@
     color: var(--primary);
 }
 
-/* 表格吸顶表头与工具栏增强 */
-.message-content .table-wrapper {
+/* 表格吸顶表头与悬停右上角悬浮图标胶囊 */
+.message-content .table-wrapper,
+.text-body .table-wrapper {
+    position: relative;
     max-height: min(460px, 62vh);
     overflow: auto;
 }
 
-.message-content .table-toolbar {
+.message-content .table-toolbar,
+.text-body .table-toolbar {
     position: sticky;
-    left: 0;
-    top: 0;
-    z-index: 3;
-    min-height: 36px;
-    gap: 5px;
-    padding: 5px 10px;
-    background: var(--bg-side);
-    border-bottom: 1px solid var(--border-subtle);
+    top: 6px;
+    right: 6px;
+    z-index: 4;
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 2px;
+    width: fit-content;
+    min-height: 0;
+    height: 30px;
+    margin: 6px 6px -36px auto;
+    padding: 2px;
+    border-radius: var(--radius-sm);
+    border: 1px solid color-mix(in srgb, var(--border) 88%, transparent);
+    background: color-mix(in srgb, var(--surface) 92%, transparent);
+    box-shadow: var(--shadow-sm);
+    backdrop-filter: blur(6px);
+    opacity: 0;
+    transition: opacity 0.16s ease;
 }
 
-.message-content table thead th {
+.message-content .table-wrapper:hover .table-toolbar,
+.message-content .table-wrapper:focus-within .table-toolbar,
+.text-body .table-wrapper:hover .table-toolbar,
+.text-body .table-wrapper:focus-within .table-toolbar {
+    opacity: 1;
+}
+
+@media (max-width: 720px), (hover: none) {
+    .message-content .table-toolbar,
+    .text-body .table-toolbar {
+        opacity: 1;
+    }
+}
+
+.message-content table thead th,
+.text-body table thead th {
     position: sticky;
-    top: 36px;
+    top: 0;
     z-index: 2;
     background: var(--bg-side);
 }
@@ -2436,9 +2760,10 @@
     color: var(--text-main);
 }
 
-/* 收藏加星消息标识 */
+/* 收藏加星消息标识：无框阅读流下使用左侧柔和色条并保持正文左边线对齐 */
 .message.is-starred-message .message-content {
-    border-color: color-mix(in srgb, var(--warning) 48%, var(--border));
+    border-left: 3px solid color-mix(in srgb, var(--warning) 68%, var(--border));
+    padding-left: calc(var(--chat-reply-text-padding, 16px) - 3px);
 }
 
 /* ----------------------------------------------------------------------------
@@ -2482,24 +2807,116 @@
     transform: none;
 }
 
-.chat-scene-chip-mention {
-    color: var(--primary);
-    border-color: color-mix(in srgb, var(--primary) 34%, var(--border));
-    background: color-mix(in srgb, var(--primary) 6%, var(--surface));
+/* 渐变流光描边通透悬浮工作台外壳（方案 B） */
+.chat-workspace-view .input-wrapper {
+    position: relative;
+    border-radius: 20px;
+    border: 1px solid transparent;
+    background:
+        linear-gradient(
+            180deg,
+            color-mix(in srgb, var(--surface) 97%, var(--bg-side)) 0%,
+            var(--surface) 100%
+        ) padding-box,
+        linear-gradient(
+            135deg,
+            color-mix(in srgb, var(--primary) 26%, var(--border)) 0%,
+            color-mix(in srgb, var(--chart-blue) 20%, var(--border)) 50%,
+            color-mix(in srgb, var(--primary) 24%, var(--border)) 100%
+        ) border-box;
+    box-shadow:
+        0 8px 26px -10px color-mix(in srgb, var(--text-main) 12%, transparent),
+        0 2px 8px -2px color-mix(in srgb, var(--primary) 8%, transparent);
+    transition: box-shadow 0.22s ease, background 0.22s ease, transform 0.22s ease;
 }
 
-/* 双层微分隔工作台外壳 */
-.chat-workspace-view .input-wrapper {
-    border-radius: 16px;
-    border: 1px solid var(--border);
-    background: var(--surface);
-    box-shadow: 0 2px 10px color-mix(in srgb, var(--text-main) 6%, transparent), 0 1px 2px color-mix(in srgb, var(--text-main) 4%, transparent);
-    transition: border-color 0.18s ease, box-shadow 0.18s ease;
+.chat-workspace-view .input-wrapper:hover {
+    background:
+        linear-gradient(var(--surface), var(--surface)) padding-box,
+        linear-gradient(
+            135deg,
+            color-mix(in srgb, var(--primary) 42%, var(--border)) 0%,
+            color-mix(in srgb, var(--chart-blue) 34%, var(--border)) 50%,
+            color-mix(in srgb, var(--primary) 38%, var(--border)) 100%
+        ) border-box;
+    box-shadow:
+        0 10px 28px -10px color-mix(in srgb, var(--text-main) 14%, transparent),
+        0 3px 10px -2px color-mix(in srgb, var(--primary) 12%, transparent);
 }
 
 .chat-workspace-view .input-wrapper:focus-within {
-    border-color: var(--primary);
-    box-shadow: 0 4px 14px color-mix(in srgb, var(--text-main) 8%, transparent), 0 0 0 3px color-mix(in srgb, var(--primary) 15%, transparent);
+    border-color: transparent;
+    background:
+        linear-gradient(var(--surface), var(--surface)) padding-box,
+        linear-gradient(
+            120deg,
+            var(--primary) 0%,
+            var(--chart-blue) 50%,
+            var(--success) 100%
+        ) border-box;
+    box-shadow:
+        0 12px 32px -10px color-mix(in srgb, var(--primary) 24%, transparent),
+        0 0 0 3px color-mix(in srgb, var(--primary) 14%, transparent);
+}
+
+/* 大模型生成中：渐变流光描边循环流动 + 柔和呼吸光晕 */
+.chat-workspace-view .input-wrapper.is-generating {
+    border-color: transparent;
+    background:
+        linear-gradient(var(--surface), var(--surface)) padding-box,
+        linear-gradient(
+            120deg,
+            var(--primary) 0%,
+            var(--chart-blue) 34%,
+            var(--success) 68%,
+            var(--primary) 100%
+        ) border-box;
+    background-size: 100% 100%, 260% 260%;
+    animation:
+        chatComposerBorderFlow 2.6s linear infinite,
+        chatComposerGlowPulse 2.4s ease-in-out infinite;
+}
+
+.chat-workspace-view .input-wrapper.is-generating.is-thinking {
+    background:
+        linear-gradient(var(--surface), var(--surface)) padding-box,
+        linear-gradient(
+            120deg,
+            var(--chart-blue) 0%,
+            var(--primary) 45%,
+            var(--chart-blue) 100%
+        ) border-box;
+    background-size: 100% 100%, 260% 260%;
+}
+
+@keyframes chatComposerBorderFlow {
+    0% { background-position: 0 0, 0% 50%; }
+    50% { background-position: 0 0, 100% 50%; }
+    100% { background-position: 0 0, 0% 50%; }
+}
+
+@keyframes chatComposerGlowPulse {
+    0%, 100% {
+        box-shadow:
+            0 10px 28px -10px color-mix(in srgb, var(--primary) 24%, transparent),
+            0 0 0 2px color-mix(in srgb, var(--primary) 14%, transparent);
+    }
+    50% {
+        box-shadow:
+            0 14px 34px -8px color-mix(in srgb, var(--chart-blue) 28%, transparent),
+            0 0 0 4px color-mix(in srgb, var(--primary) 20%, transparent);
+    }
+}
+
+@keyframes chatComposerDotPulse {
+    0%, 100% { transform: scale(0.85); opacity: 0.55; }
+    50% { transform: scale(1.18); opacity: 1; }
+}
+
+@keyframes chatComposerStopPulse {
+    0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--danger) 42%, transparent); }
+    70% { box-shadow: 0 0 0 7px color-mix(in srgb, var(--danger) 0%, transparent); }
+    100% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--danger) 0%, transparent); }
 }
 
 /* 拖拽文件清晰引导态 */
@@ -2518,7 +2935,7 @@
     display: flex;
     align-items: center;
     justify-content: center;
-    border-radius: 11px;
+    border-radius: 14px;
     border: 1px dashed color-mix(in srgb, var(--primary) 60%, var(--border));
     background: color-mix(in srgb, var(--surface) 92%, var(--primary) 8%);
     color: var(--primary);
@@ -2532,10 +2949,11 @@
     min-height: 50px;
     height: 50px;
     max-height: 240px;
-    padding-top: 13px;
-    padding-bottom: 9px;
-    border-top-left-radius: 15px;
-    border-top-right-radius: 15px;
+    padding-top: 14px;
+    padding-bottom: 8px;
+    border-top-left-radius: 19px;
+    border-top-right-radius: 19px;
+    background: transparent;
     font-size: 0.9rem;
     line-height: 1.58;
     color: var(--text-main);
@@ -2548,12 +2966,12 @@
     opacity: 0.74;
 }
 
-/* 下层工作台微分隔底栏 */
+/* 取消硬分割线，底部操作区与正文融为一体 */
 .chat-workspace-view .input-actions {
     min-height: 44px;
-    padding: 7px 10px;
-    border-top: 1px solid var(--border-subtle);
-    background: color-mix(in srgb, var(--bg-side) 88%, var(--surface));
+    padding: 6px 10px 8px;
+    border-top: 0;
+    background: transparent;
     gap: 5px;
 }
 
@@ -2561,13 +2979,13 @@
     min-width: max-content;
     padding-left: 11px;
     padding-right: 6px;
-    border-bottom-left-radius: 15px;
+    border-bottom-left-radius: 19px;
 }
 
 .chat-workspace-view .input-actions.right {
     padding-left: 6px;
     padding-right: 11px;
-    border-bottom-right-radius: 15px;
+    border-bottom-right-radius: 19px;
     gap: 6px;
 }
 
@@ -2577,11 +2995,12 @@
     height: 32px;
     min-width: 32px;
     padding: 0;
-    border-radius: 8px;
+    border-radius: 10px;
     border: 1px solid transparent;
     background: transparent;
     color: var(--text-muted);
     box-shadow: none;
+    transition: background-color 0.16s ease, color 0.16s ease, border-color 0.16s ease;
 }
 
 .chat-workspace-view .input-actions.left .chat-composer-add-btn {
@@ -2591,8 +3010,8 @@
 
 .chat-workspace-view .input-actions.left .chat-tools-menu-trigger:hover,
 .chat-workspace-view .input-actions.left .chat-tools-menu-trigger:focus-visible {
-    border-color: color-mix(in srgb, var(--primary) 34%, var(--border));
-    background: var(--surface);
+    border-color: transparent;
+    background: color-mix(in srgb, var(--primary) 10%, transparent);
     color: var(--primary);
     box-shadow: none;
     transform: none;
@@ -2600,8 +3019,8 @@
 
 .chat-workspace-view .input-actions.left .chat-tools-menu-trigger[aria-pressed="true"],
 .chat-workspace-view .input-actions.left .chat-tools-menu.is-open .chat-tools-menu-trigger {
-    border-color: color-mix(in srgb, var(--primary) 45%, var(--border));
-    background: color-mix(in srgb, var(--primary) 12%, var(--surface));
+    border-color: color-mix(in srgb, var(--primary) 34%, transparent);
+    background: color-mix(in srgb, var(--primary) 12%, transparent);
     color: var(--primary);
 }
 
@@ -2612,16 +3031,17 @@
 
 .chat-composer-divider {
     width: 1px;
-    height: 16px;
+    height: 15px;
     margin: 0 2px;
-    background: var(--border);
+    background: color-mix(in srgb, var(--border) 85%, transparent);
     flex-shrink: 0;
 }
 
-/* 右侧实时状态微条 */
+/* 右侧实时状态微条（生成中切换为带脉动圆点的状态胶囊） */
 .chat-composer-meta {
     display: inline-flex;
     align-items: center;
+    gap: 6px;
     padding: 0 4px;
     color: var(--text-muted);
     font-size: 0.72rem;
@@ -2630,11 +3050,37 @@
     font-variant-numeric: tabular-nums;
     opacity: 0.8;
     user-select: none;
+    transition: color 0.18s ease, background-color 0.18s ease, padding 0.18s ease;
 }
 
 .chat-composer-meta.is-active {
     color: var(--text-secondary);
     opacity: 1;
+}
+
+.chat-composer-meta.is-generating-meta {
+    height: 24px;
+    padding: 0 9px;
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--primary) 11%, var(--surface));
+    color: var(--primary);
+    font-weight: 600;
+    opacity: 1;
+}
+
+.chat-composer-meta.is-generating-meta::before {
+    content: "";
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: currentColor;
+    flex-shrink: 0;
+    animation: chatComposerDotPulse 1.25s ease-in-out infinite;
+}
+
+.chat-workspace-view .input-wrapper.is-thinking .chat-composer-meta.is-generating-meta {
+    background: color-mix(in srgb, var(--chart-blue) 12%, var(--surface));
+    color: var(--chart-blue);
 }
 
 .input-actions .chat-composer-meta:empty {
@@ -2655,7 +3101,7 @@
     width: 30px;
     min-width: 30px;
     height: 30px;
-    border-radius: 8px;
+    border-radius: 9px;
     border: 1px solid transparent;
 }
 
@@ -2666,8 +3112,8 @@
 .chat-workspace-view .context-usage-btn:hover,
 .chat-workspace-view .context-usage-btn:focus-visible {
     opacity: 1;
-    border-color: color-mix(in srgb, var(--primary) 32%, var(--border));
-    background: var(--surface);
+    border-color: transparent;
+    background: color-mix(in srgb, var(--primary) 10%, transparent);
     box-shadow: none;
 }
 
@@ -2679,49 +3125,98 @@
 .chat-workspace-view .input-model-selector .model-selector-trigger {
     height: 32px;
     max-width: 100%;
-    padding: 0 6px;
+    padding: 0 8px;
     gap: 5px;
-    border-radius: 8px;
+    border: 0;
+    border-radius: 10px;
     font-size: 0.78rem;
+    transition: background-color 0.16s ease, color 0.16s ease;
+}
+
+.chat-workspace-view .input-model-selector .model-selector-trigger:hover {
+    background: color-mix(in srgb, var(--primary) 8%, transparent);
 }
 
 .chat-workspace-view .thinking-effort-inline {
     padding: 2px 6px;
-    border-radius: 5px;
-    background: color-mix(in srgb, var(--primary) 10%, var(--bg-side));
+    border-radius: 6px;
+    background: color-mix(in srgb, var(--primary) 12%, var(--bg-side));
     color: var(--primary);
     font-size: 0.71rem;
     font-weight: 600;
     line-height: 1.2;
 }
 
-/* 发送与停止按钮：保持 34x34 主操作尺寸与工作台圆角几何统一，空态去高亮弱化 */
+/* 发送与停止按钮：圆形主色渐变发送钮 + 圆形脉冲停止钮，与圆角矩形输入框形成几何区分 */
 .chat-workspace-view .input-wrapper #send-btn,
 .chat-workspace-view .input-wrapper #stop-btn {
     width: 34px;
     height: 34px;
     min-width: 34px;
     flex: 0 0 34px;
-    border-radius: 10px;
+    border-radius: 50%;
+    border: 0;
     box-shadow: none;
+    transition: transform 0.16s ease, box-shadow 0.18s ease, background 0.18s ease, color 0.16s ease;
 }
 
-.chat-workspace-view .input-wrapper #send-btn svg,
+.chat-workspace-view .input-wrapper #send-btn:not(.is-send-empty) {
+    background: linear-gradient(
+        135deg,
+        var(--primary) 0%,
+        color-mix(in srgb, var(--chart-blue) 28%, var(--primary)) 100%
+    );
+    color: var(--pwa-update-action-text);
+    box-shadow: 0 4px 12px -3px color-mix(in srgb, var(--primary) 46%, transparent);
+}
+
+.chat-workspace-view .input-wrapper #send-btn:not(.is-send-empty):hover {
+    transform: translateY(-1px);
+    box-shadow: 0 6px 16px -3px color-mix(in srgb, var(--primary) 54%, transparent);
+}
+
+.chat-workspace-view .input-wrapper #stop-btn {
+    background: linear-gradient(
+        135deg,
+        var(--danger) 0%,
+        color-mix(in srgb, var(--danger) 80%, var(--text-main)) 100%
+    );
+    color: var(--pwa-update-action-text);
+    animation: chatComposerStopPulse 1.8s ease-out infinite;
+}
+
+.chat-workspace-view .input-wrapper #stop-btn:hover {
+    transform: scale(1.04);
+}
+
+.chat-workspace-view .input-wrapper #send-btn svg {
+    width: 21px;
+    height: 21px;
+}
+
 .chat-workspace-view .input-wrapper #stop-btn svg {
-    width: 17px;
-    height: 17px;
+    width: 18px;
+    height: 18px;
 }
 
 .chat-workspace-view .input-wrapper #send-btn.is-send-empty {
-    background: color-mix(in srgb, var(--border) 68%, var(--surface));
+    background: color-mix(in srgb, var(--border) 62%, var(--surface));
     border-color: transparent;
     color: var(--text-muted);
 }
 
 .chat-workspace-view .input-wrapper #send-btn.is-send-empty:hover {
-    background: color-mix(in srgb, var(--border) 88%, var(--surface));
+    background: color-mix(in srgb, var(--border) 86%, var(--surface));
     color: var(--text-main);
     transform: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .chat-workspace-view .input-wrapper.is-generating,
+    .chat-composer-meta.is-generating-meta::before,
+    .chat-workspace-view .input-wrapper #stop-btn {
+        animation: none;
+    }
 }
 
 /* 响应式窄屏适配 */
@@ -2747,7 +3242,7 @@
         gap: 12px;
     }
     .message.assistant .message-content {
-        padding: 10px 12px 8px;
+        padding: 4px var(--chat-reply-text-padding, 12px) 2px;
         max-width: 100%;
         font-size: 0.88rem;
     }
@@ -2822,6 +3317,9 @@
     .chat-scroll-bottom-btn,
     .chat-context-progress-fill,
     .message-actions,
+    .message.assistant .message-footer,
+    .user-message-collapse-toggle,
+    .user-message-collapse-toggle svg,
     .chat-workspace-view .input-wrapper #send-btn {
         transition: none;
     }

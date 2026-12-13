@@ -416,6 +416,10 @@
     bottom: 14px;
     z-index: 5;
     display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    width: max-content;
+    max-width: calc(100% - 16px);
     align-items: center;
     gap: 5px;
     padding: 6px;

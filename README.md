@@ -1,100 +1,80 @@
-# Pivot (智枢) —— AI 智能中枢管理系统
+# Pivot（智枢）
 
-![版本](https://img.shields.io/badge/%E7%89%88%E6%9C%AC-0.7.281-%2310b981)
+![版本](https://img.shields.io/badge/%E7%89%88%E6%9C%AC-0.8.5-%2310b981)
 ![授权](https://img.shields.io/badge/%E6%8E%88%E6%9D%83-%E5%85%A8%E6%A0%88%E7%89%88-blue)
 ![Node.js](https://img.shields.io/badge/Node.js-20%20%7C%2022%20%7C%2024-339933)
 ![PostgreSQL](https://img.shields.io/badge/PostgreSQL-pgvector-4169e1)
 
-**Pivot（智枢）** 是面向组织内部的全场景智能协同与业务自动化中枢平台，专为私有化、离线化和企业内网场景设计。系统以统一的工作台连接智能对话、专业应用、知识库、工具库与自动化流程，覆盖从资料检索、内容生产、数据分析到多步骤任务执行、流程编排与结果沉淀的完整业务链路，同时提供多模型治理、审计日志、系统监控和企业级权限控制。
+Pivot 是面向企业内网和离线环境的办公与业务自动化平台。用户可以查询内部制度、核对业务数据、编写公文和制作汇报，也可以把反复执行的步骤保存成自己的工作流。
 
-> **快速入口**：普通用户操作手册见 [使用帮助](使用帮助.md)（站内直接访问 `/manual`）；产品设计源头见 [设计规范](docs/design/DESIGN.md)；工程落地约束见 [开发规范](开发规范.md)；完整发版历史见 [CHANGELOG.md](CHANGELOG.md)。
+> **正式架构基线 · 分层混合架构**
+>
+> **统一工作台 + 普通对话 + 专业应用 + 自动化，底层共享业务能力，AI 按需参与，智能体可选启用。**
 
----
+v0.8.0 确立此架构基线，并交付纯程序地区月报与独立表格验收；v0.8.3 优化对话输入流光、离线沙箱稳定性与各类回复显示框。 [v0.8.3 发布说明](docs/releases/v0.8/v0.8.3-对话输入框流光与图形沙箱体验优化.md) · [v0.8.0 发布说明](docs/releases/v0.8/v0.8.0-架构基线与工作流交付可靠性.md)
 
-## 核心能力一览
+[使用帮助](使用帮助.md) · [正式架构方案](docs/design/分层混合架构.md) · [发展路线图](docs/roadmap.md) · [本地快速启动](#本地快速启动) · [生产部署与升级](#生产部署与升级docker--离线内网) · [离线部署手册](docs/生产环境离线部署.md) · [更新日志](CHANGELOG.md)
 
-### 1. 个人工作台与智能对话
+## 项目定位
 
-- **整理与分享对话**　在最近会话或搜索结果的「⋯」菜单中查看分支、分享对话或保存知识库草稿。可选择整个会话、指定轮次，或从回复菜单只处理单条回复。左侧「收到的分享」集中查看其他账号发来的只读内容。
-- **个人工作台首页**：聚合快捷提问、全局搜索（会话 / 运行记录 / 工作流）、自定义常用入口、待处理审批与待办、继续工作记录、已发布工作流与近期计划，以及单位公告中心。
-- **多模型接入与思考档位**：支持 OpenAI 兼容的 Chat Completions / Responses 上游模型，按全局、部门和个人隔离可见性；提供能力图标、一键模型探测、端点并发排队与熔断保护，并支持思考/推理档位行内滑块调节（`无` / `低` / `高` / `极高`）。
-- **多模态与附件协同**：
-  - 选择、拖入或粘贴的附件先保留在本机。点击发送或按 Enter 后上传，上传成功才提交本轮提问。跨设备同步草稿时不会上传新选的本机文件。
-  - 图片：`png`、`jpg`、`jpeg`、`gif`、`webp`、`bmp`
-  - 文档：`pdf`、`txt`、`md`、`csv`、`doc`、`docx`、`xls`、`xlsx`（上传阶段自动抽取文本，扫描件支持视觉/OCR 兜底，加密文件提前提示）
-  - 短视频：`mp4`、`mkv`、`webm`、`mov`、`m4v`、`avi`（单轮 1 个、最长 60 秒、最大 20 MB，发送前抽帧并去除音轨，历史消息支持回看与下载）
-  - 支持从对话直接带入「文字识别」「PDF 工具」等应用处理，或将应用成果带回当前对话继续追问。
-- **深度阅读与交互体验**：居中阅读轨道、流式上滚自由回看、页内悬浮查找、提问目录与收藏筛选、划词引用追问、原文来源抽屉核验、同一消息多回答版本对比、行内编辑重发、会话分叉、表格放大/导出 CSV/制表符复制、图表独立放大、HTML 离线沙箱预览与打包下载，以及手动/自动上下文压缩整理。
-- **语音输入与实时语音**：支持网页端与桌面端语音转文字及实时语音对话；内置 Vosk 离线识别，支持在 **设置 → 应用服务 → 语音识别服务** 可视化切换独立 FunASR 中文双遍网关或内嵌模式，支持热词与参数加密保存。
-- **对外兼容接口**：提供 OpenAI 兼容的 `/v1/chat/completions` 与 `/v1/completions`（支持 `stream: true` SSE 流式返回），统一纳入 API Key 鉴权、调用留痕与每日 Token 额度治理。
+Pivot 面向需要私有化部署、资料使用可追溯、工作成果可复核的组织。即使没有公网连接、算力有限或自部署模型暂时不可用，用户也应能继续完成不依赖该模型的工作。
 
-### 2. 应用中心（专业业务工作台）
-
-| 业务应用 | 核心能力概述 |
+| 工作入口 | 主要用途 |
 | --- | --- |
-| **PPT 制作** | 支持「智能制作 PPT」（大纲确认、待核对事实定位、逐页 AI 精排与质量核验）、PPT Master 模板制稿、自由排版候选、在线协作与版本保护、演示者模式与远程投屏、导出 PPTX/PDF/PNG 及带旁白离线 MP4 |
-| **公文写作** | 多文种与规范库管理、参考材料解析与知识库引用溯源、AI 全文起草与划词润色、审校建议、红头/普通版式预览、发文要素设置、历史版本、整篇备份与 DOCX/PDF 导出 |
-| **数据分析** | Excel/CSV 及数据库导入（含大 CSV 后台分批断点续传）、非破坏性四步数据清洗与版本谱系、数据查询/透视/比对/图表/仪表盘、全量长文本语义分析、图表一键转汇报 PPT 与字段权限治理 |
-| **数据建模** | 独立全宽可视化 DuckDB 算子画布（输入、关联、筛选、计算、聚合、清洗、合并、只读 SQL），支持实时节点预览、维度指标定义、试算校验、版本发布与共享复核 |
-| **资金分析** | 银行流水自动字段匹配与收支口径确认、多币种与高精度金额/日期解析、前导零账号保留、待核验线索与无效行溯源、力导向资金关系图与多层流水追溯、报告与思维导图生成 |
-| **法规查询** | 版本化法规库、历史适用日期检索、条文级混合检索与原页定位、AI 依据问答、按制度逐条材料审查与修订后 Word 报告导出 |
-| **文字识别** | 图片与扫描 PDF 文字识别、原图并排校对与人工修订、导出纯文本与可搜索 PDF；支持「文档解析（VL）」处理多栏/复杂表格/公式并导出 Markdown |
-| **PDF 工具** | 合并、拆分、旋转、删页、重排、文字提取、可视化页面工作区，以及将敏感区域转为不可还原图像的永久脱敏（栅格化） |
-| **思维导图** | 空白/模板/AI 生成与多格式导入、大纲联动编辑、样式备注、历史版本恢复、协作共享与多格式/原生备份导出 |
-| **音视频转写** | 拖放上传音频与带声音视频（单文件上限 256 MB / 2 小时）、分段进度与断点重试、时间轴回听修订、个人/项目/共享三级纠错词表与 TXT/SRT/VTT 导出 |
+| **统一工作台** | 从个人首页开始工作，搜索会话、运行记录和工作流，处理待办，继续近期工作 |
+| **普通对话** | 日常问答、附件分析、知识库检索、文字起草和授权工具直调，将选定材料带入应用 |
+| **专业应用** | 制作 PPT、公文和思维导图，分析数据与资金流水，建立数据模型，查询法规，处理 OCR、PDF 和音视频转写 |
+| **自动化** | 编排和运行工作流，设置计划、事件触发和持续目标，查看运行记录，按需发起自主任务 |
 
-### 3. 知识库与长期记忆
+**普通用户可以自行创建、编排、测试、发布和定时运行个人工作流。** 接收者按授权使用已发布版本。共享流程不会将作者对知识库、工具、数据和本机资源的访问权转给接收者。
 
-- **知识治理工作台**：支持专题库与多标签分类、单位/个人共享目标树、SHA-256 重复文档检测、软删除审计与可恢复后台索引队列（重建向量期间始终保留关键词检索）。
-- **混合检索与重排序**：基于 PostgreSQL `pgvector` 与词法检索融合，支持 `Alibaba-NLP/gte-Qwen2-1.5B-instruct` 等兼容 `/v1/embeddings`、Ollama 接口的向量服务，并可选接入外部 Cross-Encoder（如 `BAAI/bge-reranker-v2-m3`，支持 TEI / llama.cpp 协议）精排。
-- **质量核验闭环**：提供「检索证据」有据问答、「召回测试」得分可视化与有用/无用反馈小样本调序，以及基于规则与质量信号的知识图谱辅助线索。
-- **长期记忆**：记录用户长期表达偏好与工作习惯，支持查看、修改、删除与开关控制；模型抽取失败时自动降级启发式规则并按模型冷却，避免阻塞主链路。
+## 架构基线
 
-### 4. 工具库、MCP 接入与本机协同
+以下原则是后续需求设计、开发和评审的共同依据。
 
-- **工具治理与目录契约**：兼容外部 MCP Server 与受控工具包（`pivot.toolkit.json` + RSA 签名审核），刷新生成不可变目录版本与冻结 Schema 契约；支持渐进式工具发现（`tools.search` → `tools.describe` → `tools.execute`）与 OAuth（PKCE）凭据隔离。
-- **内置业务工具集**：统一数据库只读连接（PostgreSQL、MySQL/MariaDB、SQL Server、SQLite、MongoDB，严格限制单语句只读 SQL）、局域网报表目录读取、图表与报告编排、局域网消息通知。
-- **桌面本机能力与 Windows 独立助手**：桌面客户端通过「本机授权中心」安全授权本地目录、数据库、浏览器与前台应用，执行时逐次确认；网页端支持通过短期一次性配对码绑定 Windows 独立本机助手（详见 [Windows 独立本机助手](docs/deployment/Windows独立本机助手.md)）。
+1. **普通对话默认直答。** 提问无需先经过通用智能体规划。保留资料检索、引用复核和用户授权的明确操作。
+2. **执行方式按需选择。** 单项操作直接调用业务服务，固定步骤使用确定性工作流。只有确需动态规划且具备模型与权限条件时，才由用户显式发起自主任务。
+3. **各入口复用业务能力。** 数据计算、文档处理、检索、模板和导出由领域服务负责。AI 按需参与起草、提取和解读，程序负责精确计算与可验证的业务规则。
+4. **以成果判断完成。** 分清委托、实际处理与交付。可选 AI 步骤失败时应保留独立有效的成果。必要校验、审批或来源复核未通过时，阻止受影响的交付。
 
-### 5. 自动化中心（工作流、计划任务、自主任务与技能）
+技术路线以 Node.js 模块化主服务、PostgreSQL 主业务库和按需部署的专业执行器为基础。长期优先保障内网业务稳定运行，逐步关联会话、专业作业、可编辑原稿与自动化记录，让用户能把已经验证的方法保存为自己的流程。接入新模型后，依据本地评测结果逐项扩展 AI 能力。
 
-- **可视化 DAG 工作流**：支持拖拽编排、条件分支、并行执行、聚合与内容校对、草稿保存、发布版本对比与历史回滚、单位/个人共享权限与接收者依赖绑定。
-- **计划任务与持续目标**：支持按日/周/间隔（5–1440 分钟）调度已发布工作流或单项任务；支持通过自然语言草案创建定时巡检、变化监控或完成即停止的持续目标。
-- **持久化自主 Agent**：按规划、执行、观察、审批、核验与提交阶段受控运行，支持 SSE 实时同步、6 种模型路由策略、轮次与 Token 预算治理、安全检查点断点续跑与幂等提交。
-- **技能与配套资料**：支持创建、导入带配套资料的声明式技能，在自主任务或定时计划中按当前账号权限复用工作规程与正式分析报告工具。
+## 文档分工
 
-### 6. 企业级安全、监控与审计
-
-- **权限与数据隔离**：仅内置 `admin` 具备系统级超级管理员权限；上传附件按用户与会话隔离并通过限时签名令牌访问；核心业务资产均采用软删除与审计留痕。
-- **纵深安全防护**：Helmet + CSP 加固、DOMPurify 渲染净化、出站 SSRF 与内网主机白名单防护、Office ZIP 解压上限防护、生产 JSON 日志自动脱敏。
-- **运行监控与端点保护**：内置系统监控面板、`/api/health` 与 `/api/health/details` 健康检查、受令牌保护的 `/api/metrics` Prometheus 指标、本机 GPU 显存动态并发保护，以及远端模型端点健康探针与熔断状态视图。
-
----
+| 要了解的问题 | 维护位置 |
+| --- | --- |
+| 为什么采用这套架构，新增能力放在哪一层 | [分层混合架构](docs/design/分层混合架构.md) · [现有模块索引](docs/design/分层混合架构.md#现有模块索引) |
+| 当前还有哪些差距，先做什么，怎样验收 | [发展路线图](docs/roadmap.md) · [验收口径](docs/roadmap.md#验收口径) |
+| 工作台索引、共享数据计算、输出交付和能力准入如何演进 | [分层混合架构演进契约](docs/design/分层混合架构演进契约.md) |
+| 页面、权限和交互如何设计，代码如何交付 | [设计规范](docs/design/DESIGN.md) · [开发规范](开发规范.md) · [新功能评审清单](docs/design/分层混合架构.md#新功能评审清单) |
+| 当前版本能用什么，如何操作 | [使用帮助](使用帮助.md)（站内 `/manual`） · [更新日志](CHANGELOG.md) · [发布说明](docs/releases/) |
 
 ## 技术栈与运行基线
 
 | 维度 | 说明 |
 | --- | --- |
 | **Node.js** | `>=20.19.0 <21 \|\| >=22.23.4 <23 \|\| >=24.0.0 <25`（标准容器固定 Node `22.23.4`） |
-| **Python** | `3.12`（见 `.python-version`，用于 Agent Python、内置语音及可选独立语音容器） |
-| **主业务数据库** | **PostgreSQL-only**（启用 `pgvector` 与 `pg_trgm`），启动自动执行增量 `upPg` 迁移 |
+| **Python** | `3.12`（见 [.python-version](.python-version)，用于 Agent Python、内置语音及可选独立语音容器） |
+| **主业务数据库** | **PostgreSQL-only**（启用 `vector` / pgvector 与 `pg_trgm` 扩展），启动自动执行增量 `upPg` 迁移 |
 | **分析计算引擎** | **DuckDB**（独立列式分析与可视化数据建模算子执行） |
 | **桌面客户端** | **Electron**（Windows NSIS / Linux deb & AppImage；SQLite 仅用于本机授权、局部状态与导入分析） |
 | **前端界面** | 模块化原生 JS + CSS 主题变量体系（支持浅/深色主题、移动端响应式与 PWA） |
 
----
-
 ## 本地快速启动
+
+准备满足运行基线的 [Node.js](package.json) 和独立的 [PostgreSQL 主库](docs/生产环境PostgreSQL主库运行与升级说明.md)（已启用 `vector` 和 `pg_trgm` 扩展）。
 
 ### 1. 安装依赖
 
 ```bash
-npm install
+npm ci
 ```
+
+无公网环境需预先备好依赖、内网软件源或离线镜像（日常开发也可使用 `npm install`）。
 
 ### 2. 配置环境变量
 
-复制配置模板并按需填写数据库连接与密钥：
+首次配置时复制环境变量模板（已有 `.env` 请保留，勿提交实际密钥或连接串）：
 
 ```bash
 # Windows
@@ -104,9 +84,19 @@ copy .env.example .env
 cp .env.example .env
 ```
 
-- 首次启动至少需要配置 `.env` 中的 `DATABASE_URL`、`JWT_SECRET`、`DATA_ENCRYPTION_KEY` 与 `PORT`（两项密钥须相互独立且至少 32 位强随机字符）。
+按 [启动校验](server/config.js) 至少完成以下基础配置：
+
+| 配置 | 要求 |
+| --- | --- |
+| `DATABASE_URL` | 可连接的 PostgreSQL 地址，包含实际数据库名和应用账号信息；容器中使用容器可达的主机地址 |
+| `PORT` | 源码启动默认 `3000`；标准 Compose 的容器内端口保持 `3000` |
+| `JWT_SECRET`、`DATA_ENCRYPTION_KEY` | 分别生成独立的高强度随机字符串，每项至少 32 个字符；升级和恢复时务必保留原数据加密密钥 |
+| `PIVOT_MEMORY_SOURCE_FINGERPRINT_SECRET` | 模板默认 `NODE_ENV=production`，生产模式必须另配独立密钥（建议至少 32 字节随机值的十六进制表示） |
+| `PIVOT_HOOK_AUDIT_FINGERPRINT_SECRET` | 生产环境开启 `PIVOT_AGENT_LIFECYCLE_HOOKS_ENABLED` 时另配独立密钥 |
+
 - 核心配置项由 [类型化配置注册表](docs/configuration-registry.md) 统一定义；修改注册表后运行 `npm run generate:config-docs` 同步模板与说明。
-- 局域网纯 HTTP 部署可将 `PUBLIC_URL` 留空、`COOKIE_SECURE=false`，并把内网模型/MCP/反代主机加入 `PIVOT_LOCAL_MODEL_HOSTS` 与 `MODEL_URL_ALLOWLIST`。
+- 局域网纯 HTTP 部署可将 `PUBLIC_URL` 留空、`COOKIE_SECURE=false`，并把内网模型、MCP、反代主机加入 `PIVOT_LOCAL_MODEL_HOSTS` 与 `MODEL_URL_ALLOWLIST`。
+- 普通问答需要可用的文本模型，历史任务自动派发默认隔离。聊天中的显式通用任务入口由「设置 → 全局参数」管理。模型准入按拟稿、节点和自主规划分项启用。 [站点启用与回退](docs/reports/professional-collaboration-phase4.md#站点启用)
 
 ### 3. 启动服务
 
@@ -121,7 +111,7 @@ npm run dev
 npm run desktop
 ```
 
-默认访问地址：`http://localhost:3000`。首次初始化会在 `data/initial-admin-password.txt` 生成一次性随机 `admin` 密码，请登录后立即修改密码并删除该文件。
+默认访问 [本地工作台](http://localhost:3000) 与 [健康检查](http://localhost:3000/api/health)。空库首次创建 `admin` 时，若未设置 `DEFAULT_ADMIN_PASSWORD`，一次性随机密码会写入 `DATA_DIR` 下的 `initial-admin-password.txt`（默认位于 `data/`），请登录后立即修改密码并删除该文件（或移除初始化密码配置）。
 
 ### 4. 可选本地环境准备
 
@@ -129,9 +119,11 @@ npm run desktop
 - **正式镜像公文字体准备**：首次构建正式镜像前，执行 `npm run prepare:official-fonts -- <已授权字体目录>` 与 `npm run check:official-fonts`，详见 [公文字体配置](assets/fonts/official/README.md)。
 - **清理开发与测试遗留物**：运行 `npm run clean:workspace` 预览、`npm run clean:workspace -- --yes` 执行（自动保护桌面打包输入与发布产物目录）。
 
----
+<a id="部署与维护"></a>
 
 ## 生产部署与升级（Docker / 离线内网）
+
+标准 [Compose 配置](docker-compose.yml) 默认映射宿主机端口 `9006` 到容器端口 `3000`，使用外部网络 `ai-bridge` 并启用 NVIDIA GPU。生产部署前请先按 [生产环境离线部署](docs/生产环境离线部署.md) 核对主机、字体、镜像与挂载目录。
 
 ### 1. 镜像构建与离线导出
 
@@ -150,12 +142,12 @@ docker network create ai-bridge
 docker compose up -d
 ```
 
-- 生产主 `docker-compose.yml` 已直接启用 NVIDIA GPU 透传（需宿主机安装 NVIDIA 驱动、NVIDIA Container Toolkit 及 Docker Compose 2.30.0+，不再需要额外 GPU 覆盖文件）。无 NVIDIA GPU 的主机移除 `gpus` 段及对应 NVIDIA 环境变量后启动即可。
+- 生产主 `docker-compose.yml` 已直接启用 NVIDIA GPU 透传（需宿主机安装 NVIDIA 驱动、NVIDIA Container Toolkit 及 Docker Compose 2.30.0+，不再需要额外 GPU 覆盖文件）；无 NVIDIA GPU 的主机移除 `gpus` 段及对应 NVIDIA 环境变量后启动即可。
 - 详细离线与数据库方案见 [生产环境离线部署](docs/生产环境离线部署.md) 与 [PostgreSQL 主库运行与升级说明](docs/生产环境PostgreSQL主库运行与升级说明.md)。
 
 ### 3. 升级已有部署
 
-升级前务必备份 PostgreSQL 及同一恢复点的 `uploads/` 与 `data/` 目录，离线环境只重建主服务容器：
+升级前务必备份同一恢复点的 PostgreSQL 数据库、`uploads/` 与 `data/` 目录并单独保管密钥，离线环境仅重建主服务容器：
 
 ```bash
 docker load -i pivot-image.tar
@@ -171,13 +163,28 @@ docker compose logs --tail=200 pivot
 - **PPT 独立渲染引擎**：优先按 [PPT Master 独立服务部署与更新](docs/deployment/PPTMaster独立服务部署与更新.md) 独立运行并在系统设置配置地址与密钥（旧直接执行维护方式见 [PPT 引擎一键离线更新](docs/deployment/PPT引擎一键离线更新.md)）。
 - **中文语音离线服务**：标准镜像默认 `PIVOT_VOICE_PROVIDER=local`（内置 Vosk）；需要 FunASR 中文双遍识别时按 [中文语音服务离线部署与验收](docs/deployment/中文语音服务离线部署与验收.md) 部署并切换 `gateway`。
 - **音视频转写服务**：部署与验收边界见 [音视频转写部署与发布验收](docs/deployment/音视频转写部署与发布验收.md)。
-- **远端模型端点保护**：若模型部署在独立 GPU 服务器，建议在「模型配置」中配置端点并发上限与远端健康检查 URL；同机不同域名/内网 IP 请加入 `PIVOT_LOCAL_MODEL_HOSTS` 或 `PIVOT_ADVERTISE_HOSTS`，以便监控页正确识别本地端点。
+- **远端模型端点保护**：若模型部署在独立 GPU 服务器，建议在「模型配置」中配置端点并发上限与远端健康检查 URL；同机不同域名或内网 IP 请加入 `PIVOT_LOCAL_MODEL_HOSTS` 或 `PIVOT_ADVERTISE_HOSTS`，以便监控页正确识别本地端点。
 
----
+<details>
+<summary>全部配套服务与运维手册索引</summary>
+
+| 按需部署 | 说明 |
+| --- | --- |
+| 文档处理 | [独立 OCR 服务协议](docs/OCR服务对接协议.md) · [离线办公增强](docs/deployment/离线办公增强部署与验收.md) · [ONLYOFFICE 预览](docs/deployment/ONLYOFFICE文档预览.md) |
+| PPT | [PPT Master 独立服务](docs/deployment/PPTMaster独立服务部署与更新.md) · [原稿编辑与离线视频](docs/deployment/PPT原稿编辑与视频离线部署.md) |
+| 语音和转写 | [中文语音服务](docs/deployment/中文语音服务离线部署与验收.md) · [音视频转写](docs/deployment/音视频转写部署与发布验收.md) |
+| 工具与桌面 | [离线工具服务](docs/deployment/离线工具服务部署与验收.md) · [工具包发布与签名](docs/工具包发布与签名规范.md) · [桌面远程模式](docs/远程模式部署说明.md) · [Windows 独立助手](docs/deployment/Windows独立本机助手.md) |
+| 数据与知识 | [BI 容器部署](docs/BI容器分析协调部署合同.md) · [独立安全日志](docs/BI安全日志与恢复授权核对.md) · [共同恢复](docs/BI共享数据库与文件共同恢复操作手册.md) · [知识库验收与恢复](docs/deployment/知识库生产验收与恢复演练.md) |
+| 构建与审计 | [公文字体](assets/fonts/official/README.md) · [审计日志保留与保全](docs/审计日志保留与保全.md) · [第三方声明](docs/licenses/THIRD_PARTY_NOTICES.md) |
+
+</details>
 
 ## 关键环境变量参考
 
-> 以下运行时业务参数仅作为首次初始化数据库 `app_settings` 的默认值；系统启动后若管理员在「系统设置 → 全局参数 / 用户管理 / 应用服务」修改并保存，将以数据库保存值为准。完整参数见 `.env.example` 与 [类型化配置注册表](docs/configuration-registry.md)。
+> 以下运行时业务参数仅作为首次初始化数据库 `app_settings` 的默认值；系统启动后若管理员在「系统设置 → 全局参数 / 用户管理 / 应用服务」修改并保存，将以数据库保存值为准。完整参数见 [.env.example](.env.example) 与 [类型化配置注册表](docs/configuration-registry.md)。
+
+<details>
+<summary>展开常用 .env 配置项示例</summary>
 
 ```env
 # 基础服务（最小启动集）
@@ -186,6 +193,7 @@ DATA_DIR=./data
 DATABASE_URL=postgresql://pivot:YOUR_PASSWORD@localhost:5432/pivot
 JWT_SECRET=替换为至少32位强随机字符串
 DATA_ENCRYPTION_KEY=替换为另一条至少32位强随机字符串
+PIVOT_MEMORY_SOURCE_FINGERPRINT_SECRET=替换为至少32字节随机十六进制字符串
 
 # 登录态与注册策略
 ACCESS_TOKEN_EXPIRES_MINUTES=480
@@ -286,9 +294,11 @@ GPU_VRAM_RECOVER_THRESHOLD=0.90
 
 > 法规库为共享资产，导入、重建与检索统一使用「系统设置」的向量服务配置。切换向量模型或维度后，请在法规分类执行「批量处理 → 重建全库向量」、在知识库执行「批量治理 → 全库重建向量」，重建期间关键词检索持续可用。
 
----
+</details>
 
 ## 验证、运维与打包命令
+
+Node 与浏览器回归须使用专用测试数据库（显式配置 `TEST_DATABASE_URL`，避免回退到业务库）；共用同一 PostgreSQL 数据库时串行运行回归，临时目录可用绝对路径 `PIVOT_TEST_TMP_ROOT` 指定。
 
 ### 代码门禁与自动化测试
 
@@ -310,26 +320,29 @@ npm run test:agent:quality
 npm run test:e2e
 ```
 
-### 运维检查与数据库备份
+### 运维检查、备份与配置同步
 
 ```bash
 # 数据库热备份（pg_dump 自定义格式，自动轮转）
 npm run backup
 
-# 外部链路配置体检（静态只读检查 .env）
-npm run check:external
+# 知识库迁移严格校验
+npm run verify:knowledge-migration -- --strict
 
-# 外部链路真实连通验收（模型目录 / Embedding / MCP / 只读数据库）
+# 外部链路配置体检（静态只读检查 .env）与真实连通验收
+npm run check:external
 npm run check:external:live
+
+# 修改类型化配置注册表后同步模板与说明；更新 CHANGELOG 后同步版本
+npm run generate:config-docs
+npm run version:sync
 ```
 
 ### 桌面客户端构建
 
 ```bash
-# Windows 内网发布安装包（NSIS）
+# Windows 内网发布安装包（NSIS） / 离线发布包 / 开发测试包
 npm run dist:win
-
-# Windows 离线发布包 / 开发测试包
 npm run dist:win:offline
 npm run dist:win:dev
 
@@ -338,9 +351,7 @@ npm run dist:linux:x64
 npm run dist:linux:arm64
 ```
 
-桌面端远程模式与企业托管配置详见 [远程模式部署说明](docs/远程模式部署说明.md)。
-
----
+桌面端远程模式、企业托管配置及制品发布流程见 [远程模式部署说明](docs/远程模式部署说明.md) 与 [打包与推送说明](docs/standards/打包与推送说明.md)。
 
 ## 目录结构
 
@@ -353,19 +364,9 @@ pivot/
 ├── assets/          # 字体与静态打包资源（如公文原字体目录）
 ├── scripts/         # 质量门禁、样式构建、数据库备份、版本同步与桌面打包脚本
 ├── tests/           # 单元测试、PostgreSQL 集成测试、安全回归与 Playwright E2E 测试
-├── docs/            # 产品设计规范、部署运维手册、安全协议与第三方许可声明
+├── docs/            # 架构方案、设计规范、路线图、部署运维手册、安全协议与第三方许可声明
 ├── data/            # 运行时状态、一次性初始化凭据与默认备份目录
 └── uploads/         # 用户附件隔离存储目录
 ```
 
----
-
-## 相关文档
-
-- **使用与设计**：[普通用户使用帮助](使用帮助.md) · [产品设计规范](docs/design/DESIGN.md) · [开发规范](开发规范.md)
-- **部署与运维**：[PostgreSQL 运行与升级](docs/生产环境PostgreSQL主库运行与升级说明.md) · [生产环境离线部署](docs/生产环境离线部署.md) · [桌面远程模式部署](docs/远程模式部署说明.md) · [类型化配置注册表](docs/configuration-registry.md)
-- **扩展与治理**：[工具包发布与签名规范](docs/工具包发布与签名规范.md) · [第三方声明](docs/licenses/THIRD_PARTY_NOTICES.md)
-
----
-
-**当前版本** v0.7.281（源码）。修复自动化调度、工作流输入与结果交付问题，优化持续目标表格。 [v0.7.281 发布说明](docs/releases/v0.7/v0.7.281-自动化调度与目标表格优化.md) · [完整更新日志](CHANGELOG.md)
+**当前版本** v0.8.5（源码） · [本版发布说明](docs/releases/v0.8/v0.8.5-月报交付、模型准入与公文恢复修复.md) · [完整更新日志](CHANGELOG.md)

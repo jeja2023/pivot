@@ -17,6 +17,43 @@
             let value;
             const commit = () => { raw.value = JSON.stringify(value); raw.dispatchEvent(new Event('input', { bubbles: true })); error.textContent = ''; };
             const button = (label, action) => { const control = document.createElement('button'); control.type = 'button'; control.className = 'btn-secondary btn-xs'; control.textContent = label; control.addEventListener('click', action); return control; };
+            let uploadingReference = false;
+            const tabular = window.Pivot.moduleApi('agent.workflowTabularFields');
+            function tabularAttachment(actions) {
+                const picker = document.createElement('input'); picker.type = 'file'; picker.accept = '.csv,.xlsx,.xls'; picker.className = 'form-input';
+                picker.setAttribute('aria-label', '选择月报 Excel 或 CSV');
+                picker.disabled = uploadingReference;
+                picker.addEventListener('change', async () => {
+                    const file = picker.files[0];
+                    if (!file || uploadingReference) return;
+                    picker.value = '';
+                    if (file.size > 32 * 1024 * 1024) { error.textContent = '文件超过 32 MiB，请先导入数据分析并使用数据集引用。'; return; }
+                    const bridge = window.Pivot.moduleApi('agent.workflowBridge');
+                    const userId = bridge.userId(), original = raw.value;
+                    const current = () => bridge.userId() === userId && container.isConnected && raw.value === original;
+                    uploadingReference = true;
+                    raw.dataset.uploadPending = '1';
+                    picker.disabled = true;
+                    error.textContent = '正在上传并固定文件版本…';
+                    try {
+                        const uploaded = await bridge.upload(file);
+                        if (!current()) return;
+                        const response = await bridge.request(`/attachments/${encodeURIComponent(uploaded.attachmentId)}/tabular-version`);
+                        const data = await response.json();
+                        if (!current()) return;
+                        if (!response.ok || !data.sha256) throw new Error(data.error || '无法确认文件版本。');
+                        value = tabular.fileReference(data, value.fileRef?.fields);
+                        commit(); render();
+                    } catch (failure) {
+                        if (current()) error.textContent = failure.message || '文件引用准备失败，请重试。';
+                    } finally {
+                        uploadingReference = false;
+                        delete raw.dataset.uploadPending;
+                        container.querySelector('[aria-label="选择月报 Excel 或 CSV"]')?.removeAttribute('disabled');
+                    }
+                });
+                actions.append(picker);
+            }
             function cell(parent, current, assign, label) {
                 const wrap = document.createElement('div'); wrap.className = 'workflow-product-data-cell';
                 const type = typeOf(current); const input = document.createElement('input'); input.className = 'form-input';
@@ -53,6 +90,17 @@
                     body.append(row);
                 });
                 const actions = document.createElement('div'); actions.className = 'workflow-product-row';
+                if (expected === 'object' && value.version === 1 && (value.datasetRef || value.fileRef) && tabular) {
+                    tabularAttachment(actions);
+                    const assignReference = next => { value = next; commit(); render(); };
+                    tabular.addDatasetPicker(actions, raw, value, assignReference);
+                    if (value.fileRef?.attachmentId) {
+                        tabular.addSaveDatasetButton(actions, raw, value.fileRef, assignReference);
+                        const hint = document.createElement('p');
+                        hint.textContent = '当前使用固定文件版本。用于计划时，每期均读取同一附件。';
+                        view.append(hint);
+                    }
+                }
                 if (expected === 'array') actions.append(button('添加记录', () => {
                     const sample = value[0];
                     value.push(isRecords ? keys.length ? Object.fromEntries(keys.map(key => [key, typeof sample?.[key] === 'number' ? 0 : typeof sample?.[key] === 'boolean' ? false : ''])) : { 内容: '' } : ''); commit(); render();

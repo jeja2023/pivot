@@ -26,6 +26,7 @@ const MCP_TOOL_PRESENTATIONS = Object.freeze({
     'data.filter_rows': { title: '筛选表格行', description: '按规则筛选表格数据行。' },
     'data.aggregate': { title: '数据汇总', description: '对全部数据计算一个或多个统计指标。' },
     'data.group_summary': { title: '表格分组汇总', description: '对上游表格行按字段分组后计算一个或多个统计指标。' },
+    'data.monthly_summary': { title: '地区月报汇总', description: '按地区核对同月、同币种记录，精确汇总金额并标明范围。' },
     'data.normalize_fields': { title: '规范化字段', description: '规范字段名称和表格内容。' },
     'format.to_markdown_table': { title: '转换 Markdown 表格', description: '将数据行转换为 Markdown 表格。' },
     'format.to_json': { title: '转换 JSON', description: '将输入内容转换为 JSON。' },

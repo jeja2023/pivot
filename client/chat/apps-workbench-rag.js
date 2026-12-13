@@ -347,19 +347,6 @@ function bindAppsWorkbenchEvents() {
     document.getElementById('official-writing-kb-history-query')?.addEventListener('keydown', event => {
         if (event.key === 'Enter') { event.preventDefault(); runOfficialWritingRagSearch('history'); }
     });
-    document.getElementById('official-writing-diff-close')?.addEventListener('click', closeOfficialWritingDiffModal);
-    document.getElementById('official-writing-diff-cancel')?.addEventListener('click', closeOfficialWritingDiffModal);
-    document.getElementById('official-writing-diff-apply')?.addEventListener('click', applyOfficialWritingDiffResult);
-    document.getElementById('official-writing-diff-accept-all')?.addEventListener('click', () => {
-        if (!officialWritingDiffState) return;
-        officialWritingDiffState.rows.forEach(row => { if (row.type !== 'same') row.accepted = true; });
-        renderOfficialWritingDiffRows();
-    });
-    document.getElementById('official-writing-diff-reject-all')?.addEventListener('click', () => {
-        if (!officialWritingDiffState) return;
-        officialWritingDiffState.rows.forEach(row => { if (row.type !== 'same') row.accepted = false; });
-        renderOfficialWritingDiffRows();
-    });
     // 发文要素输入：写回 state 并持久化（不触发整页重渲染，避免打断输入）。
     Object.values(OFFICIAL_WRITING_META_FIELD_IDS).forEach(id => {
         const el = document.getElementById(id);
@@ -512,16 +499,6 @@ function bindAppsWorkbenchEvents() {
             jumpOfficialWritingRange('draft', Number(proofJump.dataset.officialWritingProofStart || 0), Number(proofJump.dataset.officialWritingProofEnd || 0));
             return;
         }
-        const diffAccept = event.target.closest('[data-official-writing-diff-accept]');
-        if (diffAccept) {
-            setOfficialWritingDiffRowAccepted(diffAccept.dataset.officialWritingDiffAccept, true);
-            return;
-        }
-        const diffReject = event.target.closest('[data-official-writing-diff-reject]');
-        if (diffReject) {
-            setOfficialWritingDiffRowAccepted(diffReject.dataset.officialWritingDiffReject, false);
-            return;
-        }
     });
 
 
@@ -529,12 +506,6 @@ function bindAppsWorkbenchEvents() {
     panel.addEventListener('keydown', event => {
         if (document.getElementById('official-writing-view')?.classList.contains('hidden')) return;
         if (event.key === 'Escape') {
-            const diffModal = document.getElementById('official-writing-diff-modal');
-            if (diffModal && !diffModal.classList.contains('hidden')) {
-                event.preventDefault();
-                closeOfficialWritingDiffModal();
-                return;
-            }
             const draftModal = document.getElementById('official-writing-draft-modal');
             if (draftModal && !draftModal.classList.contains('hidden')) {
                 event.preventDefault();
@@ -579,6 +550,7 @@ async function openAppsWorkbench(options = {}) {
             showToast('该应用已关闭，请联系系统管理员。', 'warning');
         }
         showAppsHome();
+        if (options.jobId) throw new Error('应用暂不可用，请刷新后重试。');
         return;
     }
     if (targetApp !== 'official-writing') void window.Pivot.moduleApi('apps.officialWriting')?.suspend?.();
@@ -613,13 +585,21 @@ async function openAppsWorkbench(options = {}) {
         } else {
             showAppsHome();
         }
-    } else if (targetApp === 'ocr' || getStoredAppsActiveApp() === 'ocr') {
+    } else if (targetApp === 'transcription') {
+        try {
+            await window.Pivot.moduleApi('workspaces.apps').showTranscriptionAppFromRegistry(options,
+                () => navigationSequence === appsWorkbenchNavigationSequence);
+        } catch (error) {
+            if (navigationSequence === appsWorkbenchNavigationSequence && !options.jobId) showAppsHome();
+            if (options.jobId) throw error;
+        }
+    } else if (targetApp === 'ocr') {
         await showOcrAppFromRegistry().then(() => {
             if (navigationSequence !== appsWorkbenchNavigationSequence) return;
             if (options.handoff) window.Pivot.legacy.PivotOcr?.applyHandoff?.(options.handoff);
             if (options.jobId) return window.Pivot.legacy.PivotOcr?.loadDetail(options.jobId);
         }).catch(error => { if (options.jobId) throw error; showAppsHome(); });
-    } else if (targetApp === 'pdf-tools' || getStoredAppsActiveApp() === 'pdf-tools') {
+    } else if (targetApp === 'pdf-tools') {
         await showPdfToolsAppFromRegistry().then(() => {
             if (navigationSequence !== appsWorkbenchNavigationSequence) return;
             if (options.handoff) window.Pivot.legacy.PivotPdfTools?.applyHandoff?.(options.handoff);

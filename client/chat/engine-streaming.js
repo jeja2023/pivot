@@ -731,6 +731,11 @@ function renderStreamingAssistantContent(textBody, statsEl, content, tokenCount,
         rememberPlainStreamingText(textBody, content);
     }
     updateThoughtElapsedLabel(textBody, thoughtElapsed);
+    const nextThinkingState = hasOpenThought ? '1' : '0';
+    if (textBody.dataset.streamingThinking !== nextThinkingState) {
+        textBody.dataset.streamingThinking = nextThinkingState;
+        window.Pivot?.moduleApi?.('chat.uxComposer')?.syncComposerState?.();
+    }
 
     const elapsed = Math.max((Date.now() - startTime) / 1000, 0.001);
     // 速率按完整请求窗口计算，分子使用包含思考在内的总 token 数，避免只按可见答案导致虚高。

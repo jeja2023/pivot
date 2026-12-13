@@ -7,6 +7,7 @@ const vm = require('node:vm');
 function createRenderer() {
     const context = vm.createContext({
         window: {
+            addEventListener() {},
             Pivot: {
                 legacy: {
                     PivotSafeHtml: {

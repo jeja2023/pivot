@@ -1,5 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const vm = require('node:vm');
 const model = require('../client/common/official-writing-document');
 const { buildOfficialWritingMessages, parseOfficialWritingReviewResult } = require('../server/services/official-writing');
 const { createOfficialWritingTextFilter } = require('../server/services/official-writing-stream');
@@ -37,6 +39,35 @@ test('建议锚点支持前文插入，拒绝多处同文和原文被改', () =>
     assert.equal(model.locate('甲乙新丁', anchor), null);
     assert.equal(model.locate('重复重复', { original: '重复', start: 0, end: 2 }), null);
     assert.deepEqual(model.locate('前段重复后段与重复', { original: '重复', before: '前段', after: '后段' }), { start: 2, end: 4, contextual: true });
+});
+
+test('选区应用在文档有修订时复核定位，不能改写另一处同文片段', () => {
+    const before = `前段${'甲'.repeat(42)}片段${'乙'.repeat(42)}后段还有一处片段`;
+    const start = before.indexOf('片段');
+    const anchor = model.anchor(before, start, start + 2);
+    const option = { requireContext: true };
+    assert.equal(model.locate('人工增加的前缀' + before, anchor, option).start, start + 7);
+    assert.equal(model.locate(before.replace('片段', '人工修订'), anchor, option), null);
+    const repeated = before.slice(0, before.indexOf('后段')) + '分隔' + before;
+    const first = repeated.indexOf('片段');
+    const repeatedAnchor = model.anchor(repeated, first, first + 2);
+    assert.deepEqual(model.locate(repeated, repeatedAnchor, option), { start: first, end: first + 2 });
+    assert.equal(model.locate(repeated.replace('片段', '人工修订'), repeatedAnchor, option), null);
+});
+
+test('相邻改写句可以单独采纳，句子合并时保留整段选择', () => {
+    const choices = [{ checked: true }, { checked: false }];
+    const scope = vm.createContext({ document: { querySelectorAll: () => choices } });
+    vm.runInContext(fs.readFileSync(require.resolve('../client/chat/apps-workbench-rewrite.js'), 'utf8'), scope);
+    const suggestion = { original: '推进数字治理。完善管理制度。', replacement: '加快数字治理。健全管理制度。' };
+    assert.equal(scope.getOfficialWritingSelectedRewrite(suggestion), '加快数字治理。完善管理制度。');
+    choices[0].checked = false;
+    choices[1].checked = true;
+    assert.equal(scope.getOfficialWritingSelectedRewrite(suggestion), '推进数字治理。健全管理制度。');
+    const merged = scope.buildOfficialWritingSentenceDiff(suggestion.original, '推进治理并健全制度。');
+    assert.equal(merged.length, 1);
+    assert.equal(merged[0].original, suggestion.original);
+    assert.equal(merged[0].rewritten, '推进治理并健全制度。');
 });
 
 test('公文状态统一显示占位风险、审校快照与有效日期', () => {

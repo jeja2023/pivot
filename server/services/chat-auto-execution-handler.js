@@ -56,7 +56,7 @@ async function decideAutomaticChatExecution(options = {}, deps = {}) {
 
 async function decideWithinIntentBudget({
     regenerate = false, ephemeralVoice = false, chatMode = 'normal', agentExecutionAllowed = false,
-    autoExecutionEnabled = false, observeOnly = false, modelContent = '', maxGoalLength = 12000,
+    autoExecutionEnabled = false, legacyAutomationEnabled = true, observeOnly = false, modelContent = '', maxGoalLength = 12000,
     sessionId = '', userId = 0, user, userMessageId, modelCfg, signal, deadlineAt, intentDiagnostics, intentAudit, sessionsRepository, log, projectId, writeSse, routeOverrides = {}, mcpToolAllowlist = null, requestScope: suppliedScope = null
 } = {}, deps = {}) {
     const intentPrompt = currentUserText(modelContent);
@@ -78,8 +78,8 @@ async function decideWithinIntentBudget({
     if (isDirectConversation(intentPrompt)) return { ...initial, action: 'direct_answer' };
     const intentConfig = getChatIntentConfig(deps.config);
     const executionAllowed = Boolean(agentExecutionAllowed && autoExecutionEnabled);
-    const shadowObserving = intentConfig.mode === 'shadow'
-        || (observeOnly && intentConfig.mode === 'active' && Boolean(deps.shadowMode ?? getChatAutoRouteConfig().shadowMode));
+    const shadowObserving = legacyAutomationEnabled && (intentConfig.mode === 'shadow'
+        || (observeOnly && intentConfig.mode === 'active' && Boolean(deps.shadowMode ?? getChatAutoRouteConfig().shadowMode)));
     if (intentConfig.mode === 'disabled' || (!executionAllowed && !shadowObserving)) {
         const action = initial.action === 'plan_only' ? 'plan_only' : 'direct_answer';
         if (action === 'plan_only') writeSse?.(JSON.stringify({ type: 'route', status: 'plan_only', message: '本轮仅提供计划' }));
@@ -132,7 +132,7 @@ async function decideWithinIntentBudget({
 async function handleAutomaticTaskControl(options = {}, deps = {}) {
     const { decision, sessionId, userId, user, userMessageId, modelCfg, visibleContent,
         persistAssistantResponse, writeSse, finishChatTrace, log, turn, projectId, modelContent } = options;
-    if (!['control', 'memory', 'clarify', 'continue_run'].includes(decision?.action)) return { handled: false, decision };
+    if (!['control', 'memory', 'clarify', 'continue_run', 'acknowledge_correction'].includes(decision?.action)) return { handled: false, decision };
     let content = '';
     try {
         if (decision.action === 'continue_run') {
@@ -142,7 +142,7 @@ async function handleAutomaticTaskControl(options = {}, deps = {}) {
                 await ledger.updateTurn(turn, { run_id: result.run.id, conversation_task_id: result.conversationTaskId });
                 content = result.pendingApproval ? '已补充本次要求；当前任务仍在等待原有审批决定。' : '已将本次要求交给当前任务继续处理。';
             } else {
-                if (!result.previousRun) content = '没有找到可继续的当前任务，请说明需要处理的目标。';
+                if (decision.existingOnly || !result.previousRun) content = '当前任务已不能继续，请在任务卡查看状态。';
                 else {
                     const prior = typeof result.previousRun.metadata === 'string' ? JSON.parse(result.previousRun.metadata) : result.previousRun.metadata || {};
                     const priorApp = String(prior?.chatBridge?.application || '');
@@ -156,6 +156,11 @@ async function handleAutomaticTaskControl(options = {}, deps = {}) {
                         completedWork: { runId: result.previousRun.id, goal: result.previousRun.goal, answer: String(result.previousRun.final_answer || '').slice(0, 8000), workingState: prior.workingState || null }, reasonCode: 'completed_task_followup' } };
                 }
             }
+        }
+        if (decision.action === 'acknowledge_correction') {
+            const applied = await applyChatRouteCorrection({ correction: decision.correction, intentPrompt: currentUserText(modelContent),
+                sessionId, userId, user, userMessageId, sessionsRepository: options.sessionsRepository, signal: options.signal, log, writeSse }, deps);
+            content = applied.question || `已按本次要求更新来源限制。${decision.correction.constraint}`;
         }
         if (decision.action === 'control') {
             const tasks = await (deps.listSessionTasks || ledger.listSessionTasks)(sessionId, userId, { activeOnly: true });
@@ -189,8 +194,8 @@ async function handleAutomaticTaskControl(options = {}, deps = {}) {
     }
     const { assistantMessageResult, assistantMessageId } = await persistAssistantResponse({
         sessionId, userId, userMessageId, user, modelCfg, visibleContent, assistantContent: content, assistantTokens: estimateTokens(content),
-        skipMemoryExtraction: ['memory', 'control'].includes(decision.action),
-        skipTitleGeneration: decision.action === 'control',
+        skipMemoryExtraction: ['memory', 'control', 'continue_run', 'acknowledge_correction'].includes(decision.action),
+        skipTitleGeneration: ['control', 'continue_run', 'acknowledge_correction'].includes(decision.action),
         routeMetadata: { decisions: decision.decisionId ? [{ decisionId: decision.decisionId, scenario: 'chat.execution', selectedActionId: decision.action }] : [] }
     });
     if (decision.decisionId) recordDecisionOutcome({ decisionId: decision.decisionId, source: 'runtime', eventType: 'execution', status: 'partial', reasonCode: decision.reasonCode || decision.action, resultReference: String(assistantMessageId) });

@@ -17,16 +17,7 @@
         mindmap: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><circle cx="3" cy="6" r="2"/><circle cx="3" cy="18" r="2"/><circle cx="21" cy="6" r="2"/><circle cx="21" cy="18" r="2"/><path d="M5 6h4l3 6-3 6H5"/><path d="M19 6h-4l-3 6 3 6h4"/></svg>'
     };
 
-    const shortcutCatalog = {
-        presentations: { label: 'PPT 制作', hint: 'AI 生成与结构化演示文稿', iconSvg: ICONS.presentation },
-        'official-writing': { label: '公文写作', hint: '起草、润色与规范排版', iconSvg: ICONS['official-writing'] },
-        'data-analysis': { label: '数据分析', hint: '导入、透视与 AI 图表', iconSvg: ICONS['data-analysis'] },
-        ocr: { label: '文字识别', hint: '图片与扫描件高精提取', iconSvg: ICONS.ocr },
-        'pdf-tools': { label: 'PDF 工具', hint: '快速拆合、重排与提取', iconSvg: ICONS['pdf-tools'] },
-        mindmaps: { label: '思维导图', hint: '梳理大纲、方案与结构化脑图', iconSvg: ICONS.mindmap },
-        regulations: { label: '法规查询', hint: '条文分级与制度检索', iconSvg: ICONS.regulations },
-        workflows: { label: '工作流', hint: '编排可复用自动化', iconSvg: ICONS.workflows }
-    };
+    const shortcutIconNames = { presentations: 'presentation', mindmaps: 'mindmap', 'data-modeling': 'dataset' };
 
     const ARTIFACT_TYPE_LABELS = {
         presentation: 'PPT 演示文稿',
@@ -42,8 +33,7 @@
         chart: '图表成果'
     };
 
-    const defaultShortcuts = ['presentations', 'official-writing', 'data-analysis', 'ocr', 'pdf-tools', 'workflows'];
-    const MAX_SHORTCUTS = 6;
+    const shortcutOptions = () => state.dashboard?.shortcutOptions || [];
     const DISPLAY_LIMITS = {
         attention: 8,
         recentWork: 8,
@@ -344,14 +334,14 @@
                 button.className = 'personal-row personal-automation-run-row';
                 button.dataset.personalRecentId = run.id;
                 button.dataset.personalRecentKind = 'run';
+                setJobTarget(button, run.target);
                 const copy = document.createElement('span');
                 copy.className = 'personal-row-copy';
                 appendText(copy, 'strong', 'personal-row-title', sanitizeWorkbenchText(run.title) || '未命名运行');
                 appendText(copy, 'span', 'personal-row-meta', `${run.kind || '运行'} · ${formatRelativeTime(run.updatedAt)}`);
                 const tone = ['failed', 'error'].includes(String(run.status || '')) ? 'personal-pill-danger'
-                    : ['waiting_approval', 'approval_required', 'awaiting_commit', 'running', 'queued'].includes(String(run.status || '')) ? 'personal-pill-warning'
-                        : 'personal-pill-success';
-                const pill = appendText(button, 'span', `personal-pill-badge ${tone}`, run.statusText || '已完成');
+                    : run.status === 'completed' ? 'personal-pill-success' : 'personal-pill-warning';
+                const pill = appendText(button, 'span', `personal-pill-badge ${tone}`, run.statusText || '状态未知');
                 button.prepend(copy);
                 pill.setAttribute('aria-label', pill.textContent);
                 runSection.appendChild(button);
@@ -364,6 +354,12 @@
 
     function syncRecentFilterTabs() {
         syncFilterTabs('[data-personal-recent-filter]', 'personalRecentFilter', state.recentFilter);
+    }
+
+    function setJobTarget(row, target) {
+        if (target?.type !== 'job') return;
+        row.dataset.personalJobApp = target.app;
+        row.dataset.personalJobId = target.id;
     }
 
     function renderRecentWork(items = []) {
@@ -401,6 +397,7 @@
             const targetId = item.targetId || item.id || '';
             row.dataset.personalRecentKind = kind;
             row.dataset.personalRecentId = targetId;
+            setJobTarget(row, item.target);
             if (artifactType) row.dataset.personalRecentArtifactType = artifactType;
             if (item.targetId) row.dataset.personalRecentTargetId = item.targetId;
             if (item.runId) row.dataset.personalRecentRunId = item.runId;
@@ -448,34 +445,31 @@
         if (!container) return;
         clear(container);
 
-        const activeShortcuts = shortcuts.length ? shortcuts : defaultShortcuts;
-        const validShortcuts = activeShortcuts.filter(key => shortcutCatalog[key]).slice(0, 6);
+        const byId = new Map(shortcutOptions().map(option => [option.id, option]));
+        const validShortcuts = shortcuts.filter(key => byId.has(key));
         container.style.setProperty('--shortcut-cols', String(Math.max(1, Math.min(validShortcuts.length || 1, 6))));
 
         validShortcuts.forEach(key => {
-            const shortcut = shortcutCatalog[key];
+            const shortcut = byId.get(key);
             const button = document.createElement('button');
             button.type = 'button';
             button.className = 'btn-secondary personal-shortcut';
             button.dataset.personalShortcut = key;
 
-            // 功能分类图标容器
             const icon = document.createElement('span');
             icon.className = `personal-shortcut-icon personal-shortcut-icon-${key}`;
-            PivotSafeHtml.setHtml(icon, shortcut.iconSvg);
+            PivotSafeHtml.setHtml(icon, ICONS[shortcutIconNames[key] || key] || ICONS.fileText);
             icon.setAttribute('aria-hidden', 'true');
             button.appendChild(icon);
 
-            // 底部：入口标题与功能简介说明
             const info = document.createElement('div');
             info.className = 'personal-shortcut-info';
-            appendText(info, 'strong', 'personal-shortcut-title', shortcut.label);
-            appendText(info, 'span', 'personal-shortcut-hint', shortcut.hint);
+            appendText(info, 'strong', 'personal-shortcut-title', shortcut.name);
+            if (shortcut.hint) appendText(info, 'span', 'personal-shortcut-hint', shortcut.hint);
             button.appendChild(info);
 
             container.appendChild(button);
         });
-
     }
 
     function renderDashboard(dashboard = {}) {
@@ -561,10 +555,9 @@
         if (key === 'automation') return window.Pivot.moduleApi('workspaces.navigation').openAgentDagWorkbench?.({ tab: 'workflows' });
         if (key === 'tasks') return window.Pivot.moduleApi('workspaces.navigation').openAgentWorkbench?.({ tab: 'tasks' });
         if (key === 'apps') return window.Pivot.moduleApi('workspaces.navigation').openAppsWorkbench?.({ home: true });
-        if (key === 'official-writing') return window.Pivot.moduleApi('workspaces.navigation').openAppsWorkbench?.({ app: 'official-writing' });
         if (key === 'knowledge') return window.Pivot.moduleApi('workspaces.navigation').openKnowledgeWorkbench?.();
         if (key === 'workflows') return window.Pivot.moduleApi('workspaces.navigation').openAgentDagWorkbench?.({ tab: 'workflows' });
-        if (Object.hasOwn(shortcutCatalog, key)) return window.Pivot.moduleApi('workspaces.navigation').openAppsWorkbench?.({ app: key });
+        if (shortcutOptions().some(option => option.id === key)) return window.Pivot.moduleApi('workspaces.navigation').openAppsWorkbench?.({ app: key });
     }
 
     async function startConversation() {
@@ -585,10 +578,11 @@
         const modal = document.getElementById('personal-shortcuts-modal');
         const options = document.getElementById('personal-shortcuts-options');
         if (!modal || !options) return;
-        const selected = new Set(state.dashboard?.shortcuts || defaultShortcuts);
+        const selected = new Set(state.dashboard?.shortcuts || []);
+        const byId = new Map(shortcutOptions().map(option => [option.id, option]));
         clear(options);
-        for (const key of new Set([...selected, ...Object.keys(shortcutCatalog)])) {
-            const shortcut = shortcutCatalog[key];
+        for (const key of new Set([...selected, ...byId.keys()])) {
+            const shortcut = byId.get(key);
             if (!shortcut) continue;
             const option = document.createElement('label');
             option.className = 'personal-shortcuts-option';
@@ -597,8 +591,8 @@
             checkbox.value = key;
             checkbox.checked = selected.has(key);
             const copy = document.createElement('span');
-            appendText(copy, 'strong', 'personal-shortcuts-option-title', shortcut.label);
-            appendText(copy, 'small', 'personal-shortcuts-option-hint', shortcut.hint);
+            appendText(copy, 'strong', 'personal-shortcuts-option-title', shortcut.name);
+            if (shortcut.hint) appendText(copy, 'small', 'personal-shortcuts-option-hint', shortcut.hint);
             option.append(checkbox, copy);
             options.appendChild(option);
         }
@@ -617,17 +611,18 @@
         const shortcuts = [...document.querySelectorAll('#personal-shortcuts-options input:checked')].map(input => input.value);
         const count = document.getElementById('personal-shortcuts-count');
         const error = document.getElementById('personal-shortcuts-error');
-        if (count) count.textContent = `已选择 ${shortcuts.length} / ${MAX_SHORTCUTS}`;
-        if (error) error.textContent = shortcuts.length > MAX_SHORTCUTS
-            ? `最多可保留 ${MAX_SHORTCUTS} 个常用入口，请先取消 ${shortcuts.length - MAX_SHORTCUTS} 个。`
+        const capacity = state.dashboard?.shortcutCapacity || 0;
+        if (count) count.textContent = `已选择 ${shortcuts.length} / ${capacity}`;
+        if (error) error.textContent = shortcuts.length > capacity
+            ? `最多可保留 ${capacity} 个常用入口，请先取消 ${shortcuts.length - capacity} 个。`
             : showEmptyError && !shortcuts.length ? '请至少保留一个常用入口。' : '';
         return shortcuts;
     }
     async function saveShortcuts() {
         const shortcuts = updateShortcutSelection(true);
-        if (!shortcuts.length || shortcuts.length > MAX_SHORTCUTS) return;
+        if (!shortcuts.length || shortcuts.length > state.dashboard?.shortcutCapacity) return;
         const userId = getCurrentUser()?.id;
-        const originalOrder = state.dashboard?.shortcuts || defaultShortcuts;
+        const originalOrder = state.dashboard?.shortcuts || [];
         const ordered = [...new Set([...originalOrder.filter(key => shortcuts.includes(key)), ...shortcuts])];
         const response = await apiFetch(`${API_BASE}/agents/workbench/shortcuts`, {
             method: 'PUT',
@@ -639,6 +634,8 @@
         if (!response.ok) throw new Error(data.error || '常用入口保存失败');
         state.dashboard = state.dashboard || {};
         state.dashboard.shortcuts = data.shortcuts || ordered;
+        if (data.shortcutOptions) state.dashboard.shortcutOptions = data.shortcutOptions;
+        if (data.shortcutCapacity !== undefined) state.dashboard.shortcutCapacity = data.shortcutCapacity;
         renderShortcuts(state.dashboard.shortcuts);
         closeShortcutEditor();
         window.Pivot.legacy.showToast?.('常用入口已保存');
@@ -732,6 +729,9 @@
     }
 
     async function handleRecentWork(button) {
+        if (button.dataset.personalJobId) {
+            return window.Pivot.moduleApi('workspaces.workItems').openJob(button.dataset.personalJobApp, button.dataset.personalJobId);
+        }
         const kind = button.dataset.personalRecentKind;
         const id = button.dataset.personalRecentId;
         const artifactType = button.dataset.personalRecentArtifactType;

@@ -60,6 +60,10 @@ async function loadAgentModels() {
             const meta = [];
             meta.push(model.user_id ? '个人模型' : '全局模型');
             if (model.model_name && model.model_name !== model.name) meta.push(model.model_name);
+            if (model.modelEvidence) {
+                const passed = ['chinese_qa', 'json_output', 'multi_step_planning'].every(capability => model.modelEvidence.verifiedCapabilities?.includes(capability));
+                meta.push(passed ? '规划已验证' : '规划能力待验证');
+            }
             const title = typeof describeSelectorModel === 'function' ? describeSelectorModel(model, false) : model.name;
             return `
                 <button type="button" role="option" class="agent-model-option" data-agent-model-id="${agentEscape(model.id)}" title="${agentEscape(title)}">

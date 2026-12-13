@@ -92,7 +92,7 @@ test('全局参数只提交跨分类实际变更，保留精度并保护草稿',
     await field('memory_threshold').fill('16K');
     await search.fill('图片上传');
     await field('image_upload_max_bytes').fill('32.5');
-    await search.fill('跳过前置');
+    await search.fill('显式通用任务');
     await field('chat_auto_execution_enabled').check();
     await search.fill('');
     await page.locator('#runtime-changes').check();

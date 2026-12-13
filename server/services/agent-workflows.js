@@ -16,7 +16,8 @@ const {
     parseAllowedUserIds
 } = require('./unit-visibility');
 const { filterExistingShareUserIds, listShareTargets } = require('./share-targets');
-const { buildAgentWorkflowDependencyManifest } = require('./agent-workflow-dependencies');
+const { buildAgentWorkflowDependencyManifest, inspectAgentWorkflowDependencies } = require('./agent-workflow-dependencies');
+const { modelGateEnabled, workflowModelCapabilities } = require('./model-capability-gates');
 const { getPrimaryTenantId } = require('./enterprise-access');
 const { isTenantAdmin } = require('./agent-skill-access');
 const { persistWorkflowToolReleaseBindings } = require('./workflow-tool-releases');
@@ -74,9 +75,13 @@ function validateLlmNodePlacement(dagSpec) {
         .map(node => `${node.title || node.id} 缺少上游输入，请连接数据/检索节点，或在提示词中引用 {{goal}} / {{inputs.*}}。`);
 }
 
-function assertWorkflowLlmNodesConfigured(dagSpec) {
+function assertWorkflowLlmNodesConfigured(dagSpec, { requireDelegateModel = true } = {}) {
     const nodes = Array.isArray(dagSpec?.nodes) ? dagSpec.nodes : [];
-    const modelNodes = nodes.filter(node => ['agent.llm', 'agent.content_review'].includes(String(node?.tool || '').trim()));
+    const modelNodes = nodes.filter(node => {
+        const tool = String(node?.tool || '').trim();
+        // 门禁关闭期间，已保存版本可以沿用历史委派模型选择。新定义须显式绑定。
+        return (requireDelegateModel || tool !== 'agent.delegate') && workflowModelCapabilities(tool).length;
+    });
     const unconfiguredNode = modelNodes.find(node => !String(
         node?.input?.model || node?.input?.modelId || node?.input?.model_id || ''
     ).trim());
@@ -238,16 +243,21 @@ async function getAgentWorkflowForUser(workflowId, user) {
 
 async function listAgentWorkflows(user, options = {}) {
     const searchText = String(options.query || '').trim().toLowerCase();
-    const rows = await workflowRepository.listWorkflowsForUser(user.id, searchText ? 200 : 100, searchText);
+    const publishedOnly = options.publishedOnly === true;
+    const rows = await workflowRepository.listWorkflowsForUser(user.id, searchText || publishedOnly ? 200 : 100, searchText,
+        { publishedOnly, userUnit: String(user.unit || '').trim() });
     return (rows || [])
         .filter(row => assertWorkflowAccess(row, user, false))
-        .filter(row => !searchText || [row.name, row.description, row.current_version, row.published_version]
+        .filter(row => !searchText || [row.name, row.description, ...(publishedOnly ? [] : [row.current_version, row.published_version])]
             .filter(value => value !== undefined && value !== null)
             .join(' ')
             .toLowerCase()
             .includes(searchText))
         .slice(0, 100)
-        .map(row => formatAgentWorkflow(row, user));
+        .map(row => publishedOnly ? {
+            id: row.id, name: row.name, description: row.description, owner_name: row.owner_name,
+            can_edit: Number(row.user_id) === Number(user.id), published_version: Number(row.published_version)
+        } : formatAgentWorkflow(row, user));
 }
 
 async function listAgentWorkflowShareOptions(user) {
@@ -258,6 +268,7 @@ async function resolveAgentWorkflowVersion(workflowId, user, version = 'current'
     const normalizedWorkflowId = Number.parseInt(workflowId, 10);
     if (!normalizedWorkflowId) return null;
     const workflow = await workflowRepository.getWorkflowVersionContext(normalizedWorkflowId);
+    if (!workflow) return null;
     const tenantOverride = options.allowTenantAdmin === true && isTenantAdmin(user)
         && options.tenantId && Number(options.tenantId) === Number(await getPrimaryTenantId(workflow.user_id));
     if (!assertWorkflowAccess(workflow, user, false) && !tenantOverride) return null;
@@ -309,26 +320,25 @@ async function resolveAgentWorkflowVersion(workflowId, user, version = 'current'
         const pinnedVersionId = pinnedVersion?.id;
         const selectedRelease = releaseRows.find(release => isReleaseAvailable(release)
             && (!pinnedPublished || Number(release.workflow_version_id) === Number(pinnedVersionId)));
-        const fallbackRelease = releaseRows.find(release => release.id !== selectedRelease?.id && Number(release.rollout_percent || 0) >= 100);
         // 兼容早期已写入 published_version_id、但尚未建立 release 投影记录的历史工作流。
         let legacyPublishedVersionId = releaseRows.length === 0 ? workflow.published_version_id : null;
-        if (legacyPublishedVersionId && options.publishedOnly === true) {
+        if (legacyPublishedVersionId) {
             const projection = await workflowRepository.getWorkflowReleaseProjection(workflow.id, legacyPublishedVersionId);
             // 普通发布会留下个人发布投影，共享访问仍以工作流 ACL 为准。
             if (projection && !(projection.status === 'published' && projection.rollout_scope === 'personal'
-                && projection.tenant_id == null && Number(projection.published_by) === Number(workflow.user_id)
-                && !projection.tool_dependency_stale)) legacyPublishedVersionId = null;
+                && Number(projection.published_by) === Number(workflow.user_id) && Number(projection.rollout_percent) === 100
+                && !projection.tool_dependency_stale && isReleaseAvailable({ ...projection, id: legacyPublishedVersionId }))) legacyPublishedVersionId = null;
         }
         const fallbackVersionId = pinnedPublished
             ? selectedRelease?.workflow_version_id || (Number(pinnedVersionId) === Number(legacyPublishedVersionId) ? legacyPublishedVersionId : null)
-            : selectedRelease?.workflow_version_id || fallbackRelease?.workflow_version_id || legacyPublishedVersionId;
+            : selectedRelease?.workflow_version_id || legacyPublishedVersionId;
         if (!fallbackVersionId) {
             const error = new Error(pinnedPublished ? '固定的工作流版本尚未发布、已撤回或当前账号无权使用。' : '当前账号尚未进入该工作流灰度范围，且没有可用的稳定版本。');
             error.status = 409;
             error.code = pinnedPublished ? 'SCHEDULE_WORKFLOW_RELEASE_REQUIRED' : 'WORKFLOW_ROLLOUT_NOT_ASSIGNED';
             throw error;
         }
-        const effectiveRelease = selectedRelease || (!pinnedPublished && fallbackRelease) || null;
+        const effectiveRelease = selectedRelease || null;
         if (effectiveRelease?.tool_dependency_stale === true && options.allowStaleToolRelease !== true) {
             const error = new Error(effectiveRelease.tool_dependency_stale_reason || '工作流依赖的工具目录版本已变化，请所有者重新确认并发布工作流。');
             error.status = 409;
@@ -502,6 +512,7 @@ async function publishAgentWorkflowVersion(workflowId, user, version = 'current'
     if (!ownerAllowed && !tenantOverride) return null;
     const resolved = await resolveAgentWorkflowVersion(workflowId, user, version || 'current', { allowTenantAdmin: tenantOverride, tenantId: options.tenantId });
     if (!resolved) return null;
+    assertWorkflowLlmNodesConfigured(resolved.dagSpec);
     const topology = inspectDagTopology(resolved.dagSpec);
     if (topology.blockers.length) {
         const err = new Error(`发布前检查未通过：${topology.blockers[0]}`);
@@ -509,12 +520,21 @@ async function publishAgentWorkflowVersion(workflowId, user, version = 'current'
         err.details = { topology };
         throw err;
     }
-    const contractReport = inspectDagContracts(resolved.dagSpec, await formatToolList(user, { toolPolicy: 'all' }));
+    const toolList = await formatToolList(user, { toolPolicy: 'all' });
+    const contractReport = inspectDagContracts(resolved.dagSpec, toolList);
     if (contractReport.blockers.length) {
         const err = new Error(`发布前检查未通过：${contractReport.blockers[0]}`);
         err.status = 400;
         err.details = { contracts: contractReport };
         throw err;
+    }
+    if (modelGateEnabled('workflow')) {
+        const owner = ownerAllowed ? user : await require('../auth').getUserById(resolved.workflow.user_id);
+        if (!owner || owner.status === 'disabled') throw Object.assign(new Error('工作流所有者已不可用，无法确认发布依赖。'), { status: 409 });
+        const report = await inspectAgentWorkflowDependencies(resolved.dagSpec, owner, { toolList: ownerAllowed ? toolList : undefined });
+        const otherIssue = report.blockers.find(issue => !report.modelBlockers.includes(issue));
+        if (otherIssue) throw Object.assign(new Error(otherIssue), { status: 409, code: 'WORKFLOW_DEPENDENCY_REQUIRED' });
+        if (report.modelBlockers.length) throw Object.assign(new Error(report.modelBlockers[0]), { status: 409, code: 'MODEL_CAPABILITY_REQUIRED' });
     }
     if (normalizeShareScope((await findWorkflowRow(workflowId))?.scope) === 'shared') {
         const manifest = buildAgentWorkflowDependencyManifest(resolved.dagSpec);
@@ -626,6 +646,7 @@ function comparableWorkflowNode(node = {}) {
         retryLimit: node.retryLimit,
         timeoutMs: node.timeoutMs,
         onError: node.onError,
+        optionalCommentary: node.optionalCommentary === true,
         fallbackOutput: node.fallbackOutput ?? null,
         joinMode: node.joinMode || 'all',
         cache: node.cache !== false

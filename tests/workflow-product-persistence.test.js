@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const { queryOne, execute } = require('../server/db/client');
 const drafts = require('../server/services/workflow-editor-experience');
 const repository = require('../server/repositories/workflow-editor-drafts');
-const { createAgentWorkflow, updateAgentWorkflow } = require('../server/services/agent-workflows');
+const { createAgentWorkflow, updateAgentWorkflow, listAgentWorkflows, updateAgentWorkflowSharing } = require('../server/services/agent-workflows');
 const { publishWorkflowRelease } = require('../server/services/agent-releases');
 
 async function user(suffix) {
@@ -52,7 +52,12 @@ test('只读共享接收者不能改草稿，收藏和最近使用记录仅属�
     const owner = await user('owner'); const receiver = await user('receiver'); let workflow;
     try {
         workflow = await createAgentWorkflow(owner, { name: '共享只读', scope: 'shared', allowedUserIds: [receiver.id], dagSpec: { nodes: [{ id: 'out', tool: 'workflow.output', input: { name: 'result', value: 'ok' } }] } });
+        assert.deepEqual(await listAgentWorkflows(owner, { publishedOnly: true, query: '共享只读' }), []);
         await publishWorkflowRelease(workflow.id, owner, { version: 'current' });
+        const [listed] = await listAgentWorkflows(receiver, { publishedOnly: true, query: '共享只读' });
+        assert.equal(listed.id, workflow.id);
+        assert.equal(listed.can_edit, false);
+        assert.ok(!Object.hasOwn(listed, 'dag_spec'));
         await assert.rejects(drafts.saveDraft(receiver, 'forbidden', { workflowId: workflow.id, specText: '{}', expectedRevision: 0 }), error => error.status === 403);
         await drafts.preference(receiver, workflow.id, { favorite: true, used: true });
         assert.equal((await repository.preferences(receiver.id))[0].favorite, true);
@@ -60,6 +65,9 @@ test('只读共享接收者不能改草稿，收藏和最近使用记录仅属�
         const context = await drafts.runContext(receiver, workflow.id);
         assert.equal(context.version, 1);
         assert.equal(context.workflow.is_owner, false);
+        await updateAgentWorkflowSharing(workflow.id, owner, { scope: 'personal' });
+        assert.deepEqual(await listAgentWorkflows(receiver, { publishedOnly: true, query: '共享只读' }), []);
+        await assert.rejects(drafts.runContext(receiver, workflow.id), { status: 404 });
     } finally {
         if (workflow) await execute('DELETE FROM agent_workflows WHERE id = ?', [workflow.id]);
         await execute('DELETE FROM users WHERE id IN (?, ?)', [owner.id, receiver.id]);

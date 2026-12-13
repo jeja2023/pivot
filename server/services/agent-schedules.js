@@ -5,6 +5,7 @@ const { getBeijingTimestamp } = require('../time');
 const { getRunnableModelForUserAsync } = require('./models');
 const { resolveAgentWorkflowVersion, normalizeDagInputsPayload } = require('./agent-workflows');
 const { resolveAgentWorkflowDependencyBindings } = require('./agent-workflow-dependencies');
+const { assertPlanningModelAdmission, modelGateEnabled } = require('./model-capability-gates');
 const { assertTemplateAccess } = require('./agent-templates');
 const { computeNextCronDate } = require('./cron-expression');
 const { enqueueAuditLog } = require('./db-write-queue');
@@ -165,7 +166,9 @@ async function validateScheduleRunConfig(cfg, user, expectedVersionId) {
             throw Object.assign(invalid('发布版本已变化，请重新预检后保存计划。', 409), { code: 'WORKFLOW_RUN_VERSION_CHANGED' });
         }
         const bound = await resolveAgentWorkflowDependencyBindings(resolved, user);
-        require('./workflow-schedule-inputs').scheduleInputs(bound.dagSpec, cfg.dagInputs);
+        const { resolveScheduledInputs, assertWorkflowTabularSources } = require('./workflow-schedule-inputs');
+        const inputs = await resolveScheduledInputs(bound.dagSpec, cfg.dagInputs, user, cfg.followDatasetInput);
+        await assertWorkflowTabularSources(bound.dagSpec, inputs, user);
         cfg.workflowVersion = version === 'pin' ? String(resolved.version) : version;
     }
     if (cfg.skillId) {
@@ -256,6 +259,7 @@ function normalizeSchedulePayload(body = {}) {
             skillReference: body.skillReference ?? body.skill_reference ?? null,
             skillInputs: body.skillInputs,
             dagInputs: runMode === 'dag' ? normalizeDagInputsPayload(body.dagInputs || body.dag_inputs || {}) : {},
+            ...(runMode === 'dag' && body.followDatasetInput ? { followDatasetInput: require('./workflow-schedule-inputs').normalizeFollowDatasetInput(body.followDatasetInput) } : {}),
             workflowId,
             workflowVersion: String(body.workflowVersion ?? body.workflow_version ?? '').trim() || null
         }
@@ -299,7 +303,7 @@ async function createAgentSchedule(user, body = {}) {
     if (count >= MAX_AGENT_SCHEDULES_PER_USER) throw invalid(`每个账号最多创建 ${MAX_AGENT_SCHEDULES_PER_USER} 个自动化计划。`, 409);
     await assertScheduleTemplateAccess(data.templateId, user);
     const modelCfg = await getRunnableModelForUserAsync(data.modelId, user);
-    if (!modelCfg && data.runConfig.runMode !== 'dag') throw invalid('请选择当前账号可用的模型后再创建计划。');
+    await validateSchedulePlanningModel(data, modelCfg, user);
     await validateScheduleRunConfig(data.runConfig, user, body.workflowExpectedVersionId);
     const now = getBeijingTimestamp();
     const row = await queryOne(`
@@ -334,7 +338,7 @@ async function updateAgentSchedule(scheduleId, user, body = {}) {
     const data = normalizeSchedulePayload(body);
     await assertScheduleTemplateAccess(data.templateId, user);
     const modelCfg = await getRunnableModelForUserAsync(data.modelId, user);
-    if (!modelCfg && data.runConfig.runMode !== 'dag') throw invalid('请选择当前账号可用的模型后再更新计划。');
+    await validateSchedulePlanningModel(data, modelCfg, user);
     await validateScheduleRunConfig(data.runConfig, user, body.workflowExpectedVersionId);
     const now = getBeijingTimestamp();
     return await queryOne(`
@@ -353,6 +357,13 @@ async function updateAgentSchedule(scheduleId, user, body = {}) {
             : null,
         now, scheduleId, user.id
     ]);
+}
+
+async function validateSchedulePlanningModel(data, model, user) {
+    if (data.runConfig.runMode === 'dag') return;
+    if (data.status === 'active' && modelGateEnabled('planning')) {
+        await assertPlanningModelAdmission(user, model, data.runConfig.modelRouter, '计划的自主规划');
+    } else if (!model) throw invalid('请选择当前账号可用的模型后再保存计划。');
 }
 
 async function deleteAgentSchedule(scheduleId, user) {
@@ -394,6 +405,7 @@ async function dispatchScheduleRun(schedule, user, { scheduledFor, idempotencyKe
         scheduleId: schedule.id,
         contextConfig: cfg.contextConfig,
         dagInputs: cfg.dagInputs,
+        followDatasetInput: isWorkflow ? cfg.followDatasetInput : undefined,
         workflowId: isWorkflow ? cfg.workflowId : null,
         workflowVersion: isWorkflow ? (cfg.workflowVersion || 'published') : null,
         skillId: cfg.skillId,

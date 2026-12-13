@@ -5,6 +5,7 @@ const test = require('node:test');
 const vm = require('node:vm');
 
 const { getBuiltInToolDefinitions } = require('../server/services/agent-tools');
+const dagDefinition = require('../client/chat/dag-definition');
 
 function loadDagCore(modelState = {}) {
     const source = fs.readFileSync(path.join(__dirname, '..', 'client', 'chat', 'dag-core.js'), 'utf8');
@@ -90,7 +91,7 @@ test('content review wizard always renders a model selector and preserves unavai
     const render = loadWizardFieldRenderer(models);
     const selectedHtml = render('model', { type: 'string' }, 'review-upstream', true, [], { name: 'agent.content_review' }, []);
     assert.match(selectedHtml, /data-pivot-dag-model-select="1"/);
-    assert.match(selectedHtml, /value="2" selected/);
+    assert.match(selectedHtml, /<option\b[^>]*\bvalue="2"[^>]*\bselected\b/);
     assert.match(selectedHtml, /Review model · 上下文 8K/);
     assert.doesNotMatch(selectedHtml, /type="text"[^>]+data-pivot-dag-wizard-field="model"/);
 
@@ -100,6 +101,84 @@ test('content review wizard always renders a model selector and preserves unavai
     const emptyHtml = loadWizardFieldRenderer([])('model', { type: 'string' }, '', true, [], { name: 'agent.content_review' }, []);
     assert.match(emptyHtml, /暂无可用模型/);
     assert.match(emptyHtml, /disabled aria-disabled="true"/);
+});
+
+test('工作流模型选项和自由任务计划展示各自缺少的模型能力', () => {
+    const models = [
+        { id: 1, name: '文本模型', modelEvidence: { verifiedCapabilities: ['chinese_qa'] } },
+        { id: 2, name: '结构化模型', modelEvidence: { verifiedCapabilities: ['chinese_qa', 'json_output'] } },
+        { id: 3, name: '规划模型', modelEvidence: { verifiedCapabilities: dagDefinition.PLANNING_CAPABILITIES } }
+    ];
+    const fields = new Map();
+    const optionLists = new Map();
+    const sandbox = vm.createContext({
+        window: { Pivot: { legacy: { _cachedAgentModels: models }, moduleApi: () => dagDefinition, exposeModule() {} } },
+        document: { getElementById(id) { if (!fields.has(id)) fields.set(id, { id }); return fields.get(id); } },
+        workflowModelOptions: () => models,
+        dagEscapeAttr: String,
+        dagEscapeHtml: String,
+        agentEscape: String,
+        agentEscapeAttr: String,
+        agentSchedulesCache: [],
+        agentWorkflowsCache: []
+    });
+    for (const file of ['dag-inspector-special-fields.js', 'agent-workflow-library.js', 'agent-schedules.js']) {
+        vm.runInContext(fs.readFileSync(path.join(__dirname, '..', 'client', 'chat', file), 'utf8'), sandbox);
+    }
+    const options = sandbox.renderDagInspectorModelOptions('agent.llm', { model: '1', responseFormat: 'text' });
+    assert.match(options, /value="1" selected>文本模型 · 已验证/);
+    for (const tool of ['agent.content_review', 'agent.delegate']) {
+        const structured = sandbox.renderDagInspectorModelOptions(tool, { model: '1', outputSchema: { type: 'object' } });
+        assert.match(structured, /value="1" selected>文本模型 · 待验证 JSON 结构化输出/);
+        assert.match(structured, /结构化模型 · 已验证/);
+    }
+    const mapping = sandbox.dependencyGroupMarkup('models', '模型映射', [{ source: 'owner-model',
+        requiredCapabilities: ['chinese_qa', 'json_output'] }], models, { models: { 'owner-model': '2' } });
+    assert.match(mapping, /文本模型 · 待验证 JSON 结构化输出/);
+    assert.match(mapping, /value="2" selected>结构化模型 · 已验证/);
+
+    Object.assign(sandbox, {
+        ensureAgentScheduleEditorModal: () => ({ contains: () => true }),
+        replaceAgentScheduleOptions: (element, options) => optionLists.set(element.id, options),
+        loadScheduleSkillOptions() {}, setAgentScheduleWorkflowVersions() {}, setAgentScheduleIntervalControls() {},
+        setAgentScheduleEditorStatus() {}, syncAgentScheduleEditorUi() {}, setAgentScheduleEditorVisibility() {}, refreshScheduleInputs() {}
+    });
+    sandbox.openAgentScheduleEditor('', { draft: { modelId: '3' } });
+    const planOptions = optionLists.get('agent-schedule-editor-model');
+    assert.match(planOptions[1].label, /结构化模型 · 待验证 多步业务规划/);
+    assert.equal(planOptions[2].label, '规划模型 · 已验证');
+    assert.equal(fields.get('agent-schedule-editor-model').value, '3');
+
+    vm.runInContext(fs.readFileSync(path.join(__dirname, '..', 'client', 'chat', 'dag-wizard.js'), 'utf8'), sandbox);
+    const wizardOptions = [
+        { value: 'removed-model', textContent: '当前配置（不可用）：removed-model' },
+        { value: '1', textContent: '文本模型 · 上下文 8K' },
+        { value: '2', textContent: '结构化模型 · 上下文 16K' }
+    ];
+    const listeners = new Map();
+    const responseFormatControl = {
+        value: 'text',
+        addEventListener(event, fn) {
+            listeners.set(event, fn);
+        }
+    };
+    const syncWizard = sandbox.bindDagWizardModelEvidence(
+        { options: wizardOptions },
+        { tool: 'agent.llm' },
+        { responseFormat: 'text' },
+        new Map([['responseFormat', responseFormatControl]])
+    );
+    syncWizard();
+    assert.equal(wizardOptions[0].textContent, '当前配置（不可用）：removed-model');
+    assert.equal(wizardOptions[1].textContent, '文本模型 · 上下文 8K · 已验证');
+    assert.equal(wizardOptions[2].textContent, '结构化模型 · 上下文 16K · 已验证');
+    responseFormatControl.value = 'json';
+    listeners.get('change')();
+    assert.equal(wizardOptions[1].textContent, '文本模型 · 上下文 8K · 待验证 JSON 结构化输出');
+    assert.equal(wizardOptions[2].textContent, '结构化模型 · 上下文 16K · 已验证');
+    responseFormatControl.value = 'text';
+    listeners.get('change')();
+    assert.equal(wizardOptions[1].textContent, '文本模型 · 上下文 8K · 已验证');
 });
 
 test('content review wizard uses structured records input and numeric schema bounds', () => {

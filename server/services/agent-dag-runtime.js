@@ -354,6 +354,13 @@ async function runAgentDag({ run, user, modelCfg, toolList, deadline, assertRunW
     const nodeMap = new Map(dagSpec.nodes.map(node => [node.id, node]));
     const states = restoreDagStates(dagSpec.nodes, persistedDagNodes, reusedDagNodes);
     await assertDagKnowledgeCurrent(dagSpec.nodes, states, user, run, deps);
+    // 断点恢复必须使用完整值解析下游引用，不能把存储预览当作已取回的原件。
+    const { isPersistedDagOutputPartial, resolvePersistedDagOutput } = require('./agent-dag-output');
+    for (const state of states.values()) {
+        if (!isPersistedDagOutputPartial(state.output)) continue;
+        const full = await resolvePersistedDagOutput(state.output, { user });
+        if (full.complete) state.output = unpackKnowledgeOutput(full.value).value;
+    }
     for (const [nodeId, state] of states.entries()) {
         if (!Object.prototype.hasOwnProperty.call(reusedDagNodes, nodeId)) continue;
         const node = nodeMap.get(nodeId);
@@ -580,6 +587,7 @@ async function runAgentDag({ run, user, modelCfg, toolList, deadline, assertRunW
                     throw contractError;
                 }
                 if (!selectedTool) throw new Error(`节点工具不可用或无权访问：${node.tool || '-'}`);
+                require('./workflow-delivery').assertCompleteInputs(node, dagSpec, states);
                 let workflowApprovalResult = null;
                 let workflowDelayResult = null;
                 if (node.tool === 'workflow.approval') {
@@ -696,7 +704,7 @@ async function runAgentDag({ run, user, modelCfg, toolList, deadline, assertRunW
                     result.error.dagDurationMs = result.durationMs;
                     throw result.error;
                 }
-                const { output } = result;
+                const output = require('./workflow-delivery').attachTabularDeliveryEvidence(run, node, dagSpec, states, result.output);
                 const knowledgeEvidence = inheritDagEvidence(node, states, output, result.knowledgeEvidence);
                 await assertKnowledgeNodeOutput({ tool: node.tool, input: resolvedInput, output, knowledgeEvidence }, user, run, deps);
                 const outputContractIssues = schemaHasRules(outputSchema)
@@ -934,8 +942,10 @@ async function runAgentDag({ run, user, modelCfg, toolList, deadline, assertRunW
             : report.outcomeStatus === 'verified' ? 'completed' : report.outcomeStatus === 'partial' ? 'partial' : 'needs_input';
         const verificationError = status === 'completed' ? '' : status === 'awaiting_commit' ? '任务结果已验证，仍有外部副作用等待提交。'
             : '任务验收未通过：' + (report.hardFailures.join('、') || report.outcomeStatus);
+        const onlyCommentary = failedNodes.length && !incompleteResultNodes.length && failedNodes.every(node =>
+            node.optionalCommentary && states.get(node.id)?.status === 'continued_error');
         return { status, final_answer: answer,
-            error_message: failedNodes.length ? 'DAG 失败节点数：' + failedNodes.length
+            error_message: onlyCommentary ? 'AI 简评未完成。请查看各项结果，或从失败处重试。' : failedNodes.length ? 'DAG 失败节点数：' + failedNodes.length
                 : incompleteResultNodes.length ? 'DAG 未完整处理节点数：' + incompleteResultNodes.length : verificationError,
             ...(['needs_input', 'awaiting_commit'].includes(status) ? {} : { completed_at: getBeijingTimestamp() }) };
     };

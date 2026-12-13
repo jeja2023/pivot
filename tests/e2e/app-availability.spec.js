@@ -63,6 +63,9 @@ test('仅 admin 可在椭圆按钮开关全局应用，覆盖其他管理员、�
             await member.evaluate(() => window.Pivot.moduleApi('workspaces.navigation').openAppsWorkbench({ app: 'ocr' }));
             await expect(member.locator('#ocr-view')).toBeHidden();
             expect((await api(member, '/api/apps/ocr/jobs')).status).toBe(403);
+            await member.evaluate(() => window.Pivot.moduleApi('workspaces.navigation').openPersonalWorkbench());
+            await expect(member.locator('[data-personal-shortcut="workflows"]')).toBeVisible();
+            await expect(member.locator('[data-personal-shortcut="ocr"]')).toHaveCount(0);
         }
         await page.setViewportSize({ width: 390, height: 844 });
         await expect(page.locator('[data-app-toggle="ocr"]')).toBeVisible();
@@ -80,6 +83,8 @@ test('仅 admin 可在椭圆按钮开关全局应用，覆盖其他管理员、�
         await expect(page.locator('[data-app-toggle="ocr"]')).toHaveText('关闭');
         await members[0].evaluate(() => window.Pivot.moduleApi('workspaces.navigation').openAppsWorkbench({ home: true }));
         await expect(members[0].locator('[data-app-id="ocr"]')).toBeVisible();
+        await members[0].evaluate(() => window.Pivot.moduleApi('workspaces.navigation').openPersonalWorkbench());
+        await expect(members[0].locator('[data-personal-shortcut="ocr"]')).toBeVisible();
 
         await members[1].evaluate(() => window.Pivot.moduleApi('workspaces.navigation').openAppsWorkbench({ app: 'mindmaps' }));
         await expect(members[1].locator('#mindmaps-view')).toBeVisible({ timeout: 15000 });

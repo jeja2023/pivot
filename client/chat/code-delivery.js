@@ -76,7 +76,9 @@ async function queueRenditionToDesktop(rendition, targetFilename = '', current =
 }
 
 async function deliverCodeBlock(button, local) {
-    const block = button?.closest?.('.code-block');
+    const block = button?.closest?.('.code-block')
+        || button?.closest?.('.code-more-menu')?._codeBlock
+        || button?.closest?.('.mermaid-more-menu')?._mermaidCard;
     let code = block?.querySelector('code')?.textContent || '';
     const language = String(block?.dataset?.codeLanguage || '').trim().toLowerCase();
     if (!code.trim()) return codeDeliveryError('代码内容为空，无法保存。');

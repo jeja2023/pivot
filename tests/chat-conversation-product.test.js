@@ -11,6 +11,7 @@ const { handleChatMemoryRequest } = require('../server/services/chat-memory-acti
 const { retrieveLongTermMemories, listMemories, upsertMemory } = require('../server/services/long-term-memory');
 const { selectLearningExamples } = require('../server/services/agent-learning-evaluation');
 const { decideAutomaticChatExecution } = require('../server/services/chat-auto-execution-handler');
+const { createChatFixture, postChat, startChatRouteServer, startFakeUpstream } = require('./security-chat/chat-route-harness');
 const { buildToolExecutionPlan } = require('../server/services/agent-tool-execution-plan');
 const { getAgentLearningSettings, updateAgentLearningSettings } = require('../server/services/agent-learning');
 const learningRepository = require('../server/repositories/agent-learning-evaluation');
@@ -38,6 +39,48 @@ test('旧版多层续跑链只展示最新任务，验收状态也可恢复显�
     assert.deepEqual((await listChatAgentRunsForSession(sessionId, user.id)).map(run => run.id), [ids[2]]);
     assert.equal((await listChatAgentRunsForSession(sessionId, user.id + 99999)).length, 0);
     assert.equal(await ledger.findTaskContinuation(ids[0], user.id + 99999), null);
+});
+
+test('隔离历史派发后普通对话直答，旧任务仍可撤权、暂停、原运行续接及取消', async t => {
+    const upstream = await startFakeUpstream({ replyChunks: ['普通回答'] });
+    const chat = createChatFixture({ prefix: 'legacy_control', upstreamUrl: upstream.url });
+    const router = await startChatRouteServer({ fixture: chat, autoAgent: true, legacyAutomationEnabled: false,
+        agentRunFactory: () => assert.fail('普通发送及存量操作不能创建新任务') });
+    t.after(async () => { await router.close(); await upstream.close(); chat.cleanup(); });
+    const send = (content, modelId = undefined, clientRequestId = undefined) => postChat(router.port, { sessionId: chat.sessionId, content, modelId, clientRequestId });
+    const normal = await send('请帮我汇总本月地区记录并导出成表格。', chat.modelId);
+    assert.match(normal.sseText, /普通回答/);
+    assert.doesNotMatch(normal.sseText, /understanding|agent_handoff/);
+
+    const runId = `historical-${chat.sessionId}`;
+    const metadata = { chatBridge: { version: 1, sessionId: chat.sessionId, ragEnabled: true, ragScope: { collectionIds: [2] }, ragContext: '旧来源内容' },
+        capabilityConstraints: { present: true, capabilities: ['knowledge.search', 'data.query'] },
+        taskContract: { acceptance: {}, deliverables: ['摘要'], constraints: ['使用月报'] }, workingState: { evidence: [{ id: 'old' }], decisions: [] } };
+    await execute("INSERT INTO agent_runs (id,user_id,session_id,title,goal,status,metadata,created_at,updated_at) VALUES (?,?,?,?,?,'running',?::jsonb,NOW(),NOW())",
+        [runId, chat.user.id, chat.sessionId, '历史月报', '制作地区月报', JSON.stringify(metadata)]);
+    const readRun = () => queryOne('SELECT status,metadata FROM agent_runs WHERE id=?', [runId]);
+    assert.match((await send('不要检索知识库。', 99999999)).sseText, /已按本次要求更新来源限制/);
+    let run = await readRun();
+    assert.equal(run.metadata.chatKnowledgeScope.scope.cleared, true);
+    assert.deepEqual(run.metadata.capabilityConstraints.capabilities, ['data.query']);
+    assert.deepEqual(run.metadata.workingState.evidence, []);
+    assert.match((await send('暂停当前任务。', 99999999)).sseText, /暂停/);
+    assert.equal((await readRun()).status, 'needs_input');
+    const continued = await send('继续刚才的任务。', 99999999, 'phase4-continue');
+    assert.match(continued.sseText, /交给当前任务继续/);
+    run = await readRun();
+    // 验证重新排队仍走当前模型和授权；本样本的历史任务无绑定模型，可能被队列立即取走并失败。
+    assert.notEqual(run.status, 'needs_input');
+    assert.equal(run.metadata.chatKnowledgeScope.scope.cleared, true);
+    assert.equal((await query('SELECT id FROM agent_runs WHERE session_id=?', [chat.sessionId])).length, 1);
+    const cancelId = `${runId}-cancel`;
+    await execute("INSERT INTO agent_runs (id,user_id,session_id,title,goal,status,metadata,created_at,updated_at) VALUES (?,?,?,?,?,'running',?::jsonb,NOW(),NOW())",
+        [cancelId, chat.user.id, chat.sessionId, '待取消的历史任务', '制作另一份月报', JSON.stringify(metadata)]);
+    assert.match((await send('取消「待取消的历史任务」。', 99999999)).sseText, /已停止/);
+    assert.equal((await queryOne('SELECT status FROM agent_runs WHERE id=?', [cancelId])).status, 'cancelled');
+    const replay = await send('继续刚才的任务。', 99999999, 'phase4-continue');
+    assert.match(replay.sseText, /交给当前任务继续/);
+    assert.equal((await queryOne('SELECT status FROM agent_runs WHERE id=?', [cancelId])).status, 'cancelled');
 });
 
 test('并发请求、租约失效和内容冲突均保持用户消息幂等', async () => {

@@ -9,6 +9,7 @@ const { recordToolInvocationEvent } = require('./tool-invocation-events');
 const { acquire: acquireToolExecutionGuard } = require('./tool-execution-guard');
 const { acquireSharedToolLease } = require('./agent-shared-tool-guard');
 const { approvedOperationKey, completeApprovalInvocation } = require('./agent-approval-grants');
+const { setTimeout: wait } = require('node:timers/promises');
 
 const MAX_TOOL_CONTEXT_TOKENS = Math.max(4000, Math.min(
     Number.parseInt(process.env.AGENT_TOOL_CONTEXT_MAX_TOKENS || '120000', 10) || 120000,
@@ -133,6 +134,21 @@ function findAgentToolByName(name, toolList = []) {
     return (toolList || []).find(item => item.name === safeName) || findDatabaseCompatTool(safeName, toolList);
 }
 
+async function acquireDagToolSlot(acquire, guardInput, context) {
+    // 节点还未执行，允许短等一批并发调用释放名额。限流和熔断仍立即返回。
+    if (!context.node || context.run?.run_mode !== 'dag') return acquire(guardInput);
+    const { signal } = context;
+    const deadline = Date.now() + 5000;
+    for (;;) {
+        signal?.throwIfAborted();
+        try { return await acquire(guardInput); }
+        catch (error) {
+            if (!['TOOL_BULKHEAD_FULL', 'TOOL_SHARED_BULKHEAD_FULL'].includes(error.code) || Date.now() >= deadline) throw error;
+            await wait(Math.min(150, Math.max(1, deadline - Date.now())), undefined, { signal });
+        }
+    }
+}
+
 async function executeToolByName(name, input, user, toolList = [], context = {}) {
     if (context.run) await require('./agent-tool-discovery-scope').refreshDiscoveryScope(context.run, user);
     const safeName = String(name || '').trim();
@@ -176,22 +192,18 @@ async function executeToolByName(name, input, user, toolList = [], context = {})
         }
     });
     const executionPlan = policyEvaluation.executionPlan || await buildToolExecutionPlan({ run: policyRun, tool, input, user, context });
-    const guardLease = acquireToolExecutionGuard({
+    const guardInput = {
         toolName: safeName,
         connectionAccountId: policyEvaluation.connection?.id || null,
         serverId: policyEvaluation.serverId,
         env: context.env || process.env
-    });
+    };
+    const guardLease = await acquireDagToolSlot(acquireToolExecutionGuard, guardInput, context);
     let sharedLease;
     try {
-        sharedLease = await acquireSharedToolLease({
-            toolName: safeName,
-            connectionAccountId: policyEvaluation.connection?.id || null,
-            serverId: policyEvaluation.serverId,
-            env: context.env || process.env
-        });
+        sharedLease = await acquireDagToolSlot(acquireSharedToolLease, guardInput, context);
     } catch (error) {
-        guardLease.release({ error });
+        guardLease.release({ error: error.code === 'TOOL_SHARED_BULKHEAD_FULL' || context.signal?.aborted ? null : error });
         throw error;
     }
     let released = false;
@@ -202,6 +214,7 @@ async function executeToolByName(name, input, user, toolList = [], context = {})
         await sharedLease.release();
     };
     try {
+    context.signal?.throwIfAborted();
     let modelOutput = null;
     const output = await defaultToolOrchestrator.execute({
         run: policyRun,
@@ -290,8 +303,9 @@ async function executeToolByName(name, input, user, toolList = [], context = {})
         const current = modelOutput ? delivery.inherit(output, modelOutput) : await require('./data-analysis/bi/tools').executeModelTool(safeName, policyEvaluation.input, user, context);
         return delivery.consume(current, value => value);
     }
-    if (output?.reportSource && ['analysis.datasetReport', 'analysis.modelReport', 'analysis.financeReport'].includes(safeName)) {
+    if (output?.reportSource && ['analysis.datasetReport', 'analysis.modelReport', 'analysis.financeReport', 'analysis.monthlySummary'].includes(safeName)) {
         await require('./data-analysis/report-tools').assertReportSources([output.reportSource], user);
+        if (safeName === 'analysis.monthlySummary') await require('./data-analysis/report-tools').recordReportSource(context.run, user, output.reportSource);
     }
     return output;
     } catch (error) {

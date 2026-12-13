@@ -109,6 +109,10 @@ function renderAutomationAssetCenter() {
     const experience = window.Pivot.moduleApi('agent.workflowExperience');
     const prefs = experience?.preferences?.() || [];
     const preference = id => prefs.find(item => String(item.workflow_id) === String(id)) || {};
+    // 后台刷新会替换整张列表，按工作流标识恢复当前展开的操作菜单。
+    const opened = workflowList.querySelector?.('details.automation-dropdown[open]');
+    const openedId = opened?.querySelector('[data-automation-workflow-schedule]')?.dataset.automationWorkflowSchedule;
+    const restoreFocus = opened?.contains(document.activeElement);
     workflows.sort((a, b) => Number(Boolean(preference(b.id).favorite)) - Number(Boolean(preference(a.id).favorite)) || (Date.parse(preference(b.id).last_used_at) || 0) - (Date.parse(preference(a.id).last_used_at) || 0));
     PivotSafeHtml.setHtml(workflowList, workflows.length ? `
         <div class="automation-table-wrap">
@@ -192,7 +196,12 @@ function renderAutomationAssetCenter() {
         });
     });
     workflowList.querySelectorAll('.automation-dropdown').forEach(dropdown => {
+        if (openedId && dropdown.querySelector('[data-automation-workflow-schedule]')?.dataset.automationWorkflowSchedule === openedId) {
+            dropdown.open = true;
+            if (restoreFocus) dropdown.querySelector('summary')?.focus({ preventScroll: true });
+        }
         dropdown.addEventListener('toggle', () => {
+            if (!dropdown.isConnected) return;
             const tr = dropdown.closest('tr');
             const td = dropdown.closest('td');
             if (dropdown.open) {
@@ -384,8 +393,9 @@ async function openAgentDagWorkbench(options = {}) {
     const navigation = window.Pivot.moduleApi('workspaces.navigation');
     (navigation.showWorkspaceWithStyleGate || navigation.showMainWorkspace)?.('agent-dag');
     window.Pivot.legacy.initAgentRealtime?.();
-    const requestedWorkflowId = options.workflowId || '';
-    const incomingDraft = options.draft || pendingAgentWorkflowDraft || null;
+    const requestedWorkflowId = options.publishedWorkflow?.id || options.workflowId || '';
+    const ownerId = currentUser?.id;
+    const incomingDraft = options.publishedWorkflow ? null : (options.draft || pendingAgentWorkflowDraft || null);
     window.Pivot.legacy.bindUnifiedAutomationTabs?.();
     window.Pivot.legacy.bindAgentDagWorkbench?.();
     if (!incomingDraft && !requestedWorkflowId && !options.editor) showAutomationAssetCenter({ tab: options.tab });
@@ -400,7 +410,7 @@ async function openAgentDagWorkbench(options = {}) {
         if (openSequence === automationOpenSequence) showToast(error.message || '自动化资产加载失败', 'error');
         return false;
     }
-    if (openSequence !== automationOpenSequence || document.body?.dataset.activeWorkspace !== 'agent-dag') return;
+    if (openSequence !== automationOpenSequence || document.body?.dataset.activeWorkspace !== 'agent-dag' || currentUser?.id !== ownerId) return;
     if (incomingDraft) {
         pendingAgentWorkflowDraft = null;
         newAgentWorkflow({
@@ -414,6 +424,17 @@ async function openAgentDagWorkbench(options = {}) {
         renderAgentWorkflowLibrary();
         showAutomationWorkflowEditor('', { keepDraft: true });
         showToast('自主任务已转为工作流草稿，检查节点后可保存、发布或计划运行。', 'success');
+    } else if (options.publishedWorkflow) {
+        let workflow = agentWorkflowsCache.find(item => String(item.id) === String(requestedWorkflowId));
+        if (!workflow) {
+            const response = await apiFetch(`${API_BASE}/agents/workflows/${encodeURIComponent(requestedWorkflowId)}/editor-context`);
+            const data = await response.json();
+            if (openSequence !== automationOpenSequence || document.body?.dataset.activeWorkspace !== 'agent-dag' || currentUser?.id !== ownerId) return;
+            if (!response.ok) throw new Error(data.error || '暂时无法打开此工作流。');
+            workflow = data.workflow;
+            if (!agentWorkflowsCache.some(item => String(item.id) === String(workflow.id))) agentWorkflowsCache.push(workflow);
+        }
+        await window.Pivot.moduleApi('agent.workflowRunForm').open(workflow, options.launch);
     } else if (requestedWorkflowId) {
         const workflow = agentWorkflowsCache.find(item => String(item.id) === String(requestedWorkflowId));
         if (workflow) showAutomationWorkflowEditor(requestedWorkflowId, { readOnly: workflow.can_edit === false });

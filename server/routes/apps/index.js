@@ -451,6 +451,12 @@ function createAppsRouter({ authMiddleware, logAction, uploadLimiter, upload }) 
             throw e;
         }
     }));
+    router.post('/apps/data-analysis/datasets/from-workflow-attachment', authMiddleware, uploadLimiter, asyncHandler(async (req, res) => {
+        const { savePersonalDatasetFromAttachment } = require('../../services/data-analysis/tabular-reference');
+        const dataset = await savePersonalDatasetFromAttachment(req.user, req.body?.attachmentId, req.body?.sha256);
+        logAction(req, '数据分析-另存工作流附件', `数据集: ${dataset.id}，附件: ${Number(req.body.attachmentId)}`);
+        res.status(201).json({ dataset });
+    }));
     router.post('/apps/data-analysis/datasets/:id/increments', authMiddleware, uploadLimiter, dataAnalysisUpload.single('file'), dataAnalysisUploadSecurity, analysisDeliveryHandler(async (req, res) => {
         try {
             const result = await appendIncrementalDataset({ user: req.user, datasetId: req.params.id, file: req.file, input: { inputBatchId: req.body?.inputBatchId, expectedSourceRevision: req.body?.expectedSourceRevision } });

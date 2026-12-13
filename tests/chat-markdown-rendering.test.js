@@ -6,7 +6,7 @@ const vm = require('node:vm');
 
 function createRenderer() {
     const context = vm.createContext({
-        window: { Pivot: { legacy: {} } },
+        window: { Pivot: { legacy: {} }, addEventListener() {} },
         document: { addEventListener() {} }
     });
     for (const file of [

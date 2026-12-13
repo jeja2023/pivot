@@ -52,7 +52,10 @@ test('OCR 页面可处理部分失败并重试，已成功页保持不变', asyn
         await expect.poll(async () => (await getDetail()).job.status, { timeout: 45_000 }).toBe('partial_success');
         const partial = await getDetail();
         expect(partial.pages.find(item => item.pageNumber === 1).text).toBe('测试识别第1次');
-        await page.locator(`[data-ocr-job-open="${id}"]`).click();
+        await page.evaluate(() => window.Pivot.moduleApi('workspaces.navigation').openPersonalWorkbench());
+        const recent = page.locator(`[data-personal-job-app="ocr"][data-personal-job-id="${id}"]`);
+        await expect(recent).toContainText('部分完成');
+        await recent.click();
         await expect(page.locator(`[data-ocr-job-retry="${id}"]`)).toBeVisible();
         const retry = page.waitForResponse(response => response.url().endsWith(`/api/apps/ocr/jobs/${id}/retry`) && response.request().method() === 'POST');
         await page.locator(`[data-ocr-job-retry="${id}"]`).click();

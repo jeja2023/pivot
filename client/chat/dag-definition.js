@@ -1,5 +1,41 @@
 /* 流程表达式与执行定义的共用语义；视图和服务端使用同一套引用规则。 */
 (function () {
+    const CAPABILITY_LABELS = Object.freeze({
+        chinese_qa: '中文问答', json_output: 'JSON 结构化输出', tool_arguments: '原生工具参数',
+        multi_step_planning: '多步业务规划'
+    });
+    const AUTHORING_CAPABILITIES = Object.freeze(['chinese_qa', 'json_output']);
+    const PLANNING_CAPABILITIES = Object.freeze([...AUTHORING_CAPABILITIES, 'multi_step_planning']);
+    const MODEL_TOOLS = new Set(['agent.llm', 'agent.content_review', 'agent.delegate']);
+
+    function normalizeJsonSchema(value) {
+        try {
+            const schema = typeof value === 'string' ? JSON.parse(value) : value;
+            if (!schema || typeof schema !== 'object' || Array.isArray(schema)) return {};
+            const text = JSON.stringify(schema);
+            return text.length > 50000 ? {} : JSON.parse(text);
+        } catch (_) {
+            return {};
+        }
+    }
+
+    function schemaHasRules(schema) {
+        return Boolean(schema && typeof schema === 'object' && !Array.isArray(schema) && Object.keys(schema).length);
+    }
+
+    function workflowModelCapabilities(tool, input = {}) {
+        if (!MODEL_TOOLS.has(tool)) return [];
+        const requiresJson = tool === 'agent.content_review' || (input.responseFormat || input.response_format) === 'json'
+            || (tool === 'agent.delegate' && schemaHasRules(normalizeJsonSchema(input.outputSchema || input.output_schema)));
+        return requiresJson ? AUTHORING_CAPABILITIES : ['chinese_qa'];
+    }
+
+    function modelEvidenceLabel(evidence, required = []) {
+        const missing = required.filter(capability => !evidence?.verifiedCapabilities?.includes(capability));
+        if (missing.length) return `待验证 ${missing.map(capability => CAPABILITY_LABELS[capability] || capability).join('、')}`;
+        return required.length ? '已验证' : '';
+    }
+
     function stable(value) {
         if (value === undefined) return 'null';
         if (value === null || typeof value !== 'object') return JSON.stringify(value);
@@ -69,7 +105,8 @@
         }
         return issues;
     }
-    const api = { stable, executionSpec, references, rewrite, cloneSelection, inspectReferences };
+    const api = { stable, executionSpec, references, rewrite, cloneSelection, inspectReferences, normalizeJsonSchema, schemaHasRules,
+        workflowModelCapabilities, modelEvidenceLabel, CAPABILITY_LABELS, AUTHORING_CAPABILITIES, PLANNING_CAPABILITIES };
     if (typeof window !== 'undefined') window.Pivot?.registerModule('agent.dagDefinition', api);
     if (typeof module !== 'undefined') module.exports = api;
 })();

@@ -133,7 +133,7 @@ test('DOMPurify 不可用时 safe-html setHtml 会安全保留 SVG 和模板结�
 });
 
 test('聊天图片附件预览不会暴露浏览器破损图标', () => {
-    const renderMessages = fs.readFileSync(path.resolve(__dirname, '..', '..', 'client', 'chat', 'render-messages.js'), 'utf8');
+    const renderMessages = fs.readFileSync(path.resolve(__dirname, '..', '..', 'client', 'chat', 'render-attachment-previews.js'), 'utf8');
     const attachmentsCss = fs.readFileSync(path.resolve(__dirname, '..', '..', 'client', 'chat', 'styles', 'base', 'attachments.css'), 'utf8');
 
     assert.match(renderMessages, /data-preview-image/);
@@ -180,7 +180,7 @@ test('用户附件消息卡片不发生纵向拉伸、图片直接展示预览�
     const uiJs = fs.readFileSync(path.resolve(__dirname, '..', '..', 'client', 'chat', 'ui.js'), 'utf8');
     assert.match(uiJs, /closest\('\[data-mermaid-card\],\s*\[data-attachment-preview\]'\)/);
     assert.match(chatShellCss, /\.message\.user\s+\.message-content:has\(\.message-user-body\)/);
-    assert.match(chatShellCss, /\.message\.user\s+\.message-content\s*\{[^}]*border-radius:\s*16px\s+4px\s+16px\s+16px/);
+    assert.match(chatShellCss, /\.message\.user\s+\.message-content\s*\{[^}]*border-radius:\s*14px/);
 });
 
 test('知识库和工具库工作台入口保持可点击', () => {
@@ -361,7 +361,8 @@ test('应用中心入口支持恢复、存储降级和失败重试', () => {
     assert.match(appCore, /exposeModule\?\.\('workspaces\.apps'/);
     assert.match(appRag, /showRegulationsAppFromRegistry\(\)\.catch/);
     assert.match(appRag, /setAppsWorkbenchVisibility/);
-    assert.match(appRag, /getStoredAppsActiveApp\(\) === 'ocr'/);
+    assert.match(appRag, /const targetApp = options\?\.app \|\| getStoredAppsActiveApp\(\)/);
+    assert.match(appRag, /targetApp === 'ocr'[\s\S]*?PivotOcr\?\.loadDetail\(options\.jobId\)/);
     assert.match(appsPartial, /role="region"/);
     assert.match(appsPartial, /aria-hidden="true"/);
     assert.match(appsPartial, /apps-workbench-state/);

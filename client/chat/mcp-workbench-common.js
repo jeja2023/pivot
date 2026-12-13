@@ -60,7 +60,7 @@ const mcpSystemServices = [
         badge: '系统服务',
         description: '对表格行进行字段画像、筛选、聚合统计和字段标准化处理。',
         usage: '适合“统计总额”“按部门汇总”“筛选异常行”。',
-        tools: ['data.profile_rows', 'data.filter_rows', 'data.aggregate', 'data.group_summary', 'data.normalize_fields']
+        tools: ['data.profile_rows', 'data.filter_rows', 'data.aggregate', 'data.group_summary', 'data.monthly_summary', 'data.normalize_fields']
     },
     {
         type: 'format',

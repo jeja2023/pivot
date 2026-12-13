@@ -9,6 +9,7 @@ const { parsePositiveInt } = require('../number');
 const { buildChartSpec, buildTableBlock } = require('./builtin-mcp');
 const { isSuperAdmin } = require('../permissions');
 const { executeContentReview } = require('./agent-content-review');
+const { assertModelCapabilities, workflowModelCapabilities } = require('./model-capability-gates');
 const { fitMessagesToContextBudget, getModelContextBudget } = require('./context-budget');
 const { executeAgentHttp } = require('./agent-http-tool');
 const { executeAgentWebSearch, isAgentWebSearchAvailable } = require('./agent-web-search');
@@ -41,6 +42,7 @@ const {
     executeWorkflowTemplate,
     executeWorkflowLinkCard,
     executeWorkflowOutput,
+    workflowOutputDefinition,
     getWorkflowPresentationToolDefinitions,
     renderWorkflowValue
 } = require('./agent-tools-workflow-nodes');
@@ -381,20 +383,7 @@ function getBuiltInToolDefinitions(user) {
                 }
             }
         },
-        {
-            name: 'workflow.output',
-            title: '工作流输出',
-            description: '声明工作流最终输出，便于调用方按名称读取交付结果。',
-            input_schema: asJsonSchema({
-                name: { type: 'string', default: 'result' },
-                value: { description: '要作为最终结果返回的值。' },
-                format: { type: 'string', enum: ['markdown', 'text', 'json'], default: 'markdown' },
-                presentation: { type: 'string', enum: ['default', 'table', 'file'], default: 'default', description: '可选的交付增强方式，底层仍返回 JSON 数据或文件引用。' },
-                tableTitle: { type: 'string', description: '表格标题。' },
-                tableColumns: { type: 'array', items: { type: 'string' }, description: '表格列名；留空时从首行自动推断。' },
-                fileRef: { type: 'object', description: '文件引用，可包含 id、name、mimeType、url 或 downloadUrl。' }
-            }, ['name', 'value'])
-        },
+        workflowOutputDefinition(asJsonSchema),
         {
             name: 'workflow.condition',
             title: '条件路由',
@@ -669,7 +658,7 @@ async function getUserAccessibleModels(user) {
 }
 
 async function chooseAgentLlmModel(input = {}, user, context = {}) {
-    const requested = String(input.model || context.modelCfg?.id || context.run?.model_id || '').trim();
+    const requested = String(input.model || input.modelId || input.model_id || context.modelCfg?.id || context.run?.model_id || '').trim();
     if (requested) return await getRunnableModelForUserAsync(requested, user);
     const models = await getUserRunnableModelsAsync(user);
     const first = models.find(model => model.status !== 'usage_only');
@@ -751,10 +740,10 @@ async function executeAgentLlmNode(input = {}, user, context = {}) {
     const prompt = String(input.prompt || input.input || input.text || '').trim();
     if (!prompt) throw new Error('大模型节点需要填写提示词。');
     const modelCfg = await chooseAgentLlmModel(input, user, context);
-    if (!modelCfg) throw new Error('没有可用于大模型节点的模型，或当前用户无权访问指定模型。');
-    const responseFormat = ['markdown', 'text', 'json'].includes(String(input.responseFormat || input.response_format || 'markdown'))
-        ? String(input.responseFormat || input.response_format || 'markdown')
-        : 'markdown';
+    if (!modelCfg || modelCfg.secret_error) throw Object.assign(new Error('没有可用于大模型节点的模型，或当前用户无权访问指定模型。'), { status: 403, code: 'WORKFLOW_NODE_MODEL_UNAVAILABLE' });
+    assertModelCapabilities('workflow', modelCfg, workflowModelCapabilities('agent.llm', input), '大模型节点');
+    const requestedFormat = String(input.responseFormat || input.response_format || 'markdown');
+    const responseFormat = ['markdown', 'text', 'json'].includes(requestedFormat) ? requestedFormat : 'markdown';
     const systemPrompt = String(input.systemPrompt || input.system_prompt || '').trim()
         || '你是 Pivot 工作流中的大模型节点。请严格根据输入和上游结果完成本节点任务，输出使用中文，避免编造未提供的信息。';
     const formatGuide = responseFormat === 'json'
@@ -780,6 +769,9 @@ async function executeAgentLlmNode(input = {}, user, context = {}) {
         try {
             const answer = await callModelText(modelCfg, fit, { ...options, user, source, maxTokens: admission?.maxTokens ?? options.maxTokens });
             await recordAgentModelUsage(user, modelCfg, fit, answer, source, context.run?.id || context.runId || '', { usageRef: options.usageRef, budget });
+            if (context.node?.optionalCommentary && (options.usageRef?.truncated || !String(answer ?? '').trim())) {
+                throw Object.assign(new Error('简评为空或超过输出上限，请调整模型后重试。'), { code: 'AGENT_COMMENT_INCOMPLETE' });
+            }
             return answer;
         } finally { admission?.release(); }
     }
@@ -924,9 +916,7 @@ async function executeBuiltInTool(name, input = {}, user, context = {}) {
         return await executeAgentCode(input, user, context);
     }
     if (name === 'agent.content_review') return executeContentReview(input, user, context);
-    if (name === 'agent.delegate') {
-        return executeAgentDelegate(input, user, context);
-    }
+    if (name === 'agent.delegate') return executeAgentDelegate(input, user, context);
     if (name === 'agent.spawn') return await executeAgentSpawn(input, user, context);
     if (name === 'agent.wait') return await executeAgentWait(input, user, context);
     if (name === 'agent.message') return await executeAgentMessage(input, user, context);

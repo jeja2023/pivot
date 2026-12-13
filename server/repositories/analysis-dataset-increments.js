@@ -60,7 +60,8 @@ async function commit({ userId, datasetId, before, input, object, inputObject, b
             VALUES (?,?,?,?,'append',?,?,?,?::jsonb)`, [versionId, datasetId, userId, next.next, parquetPath, rowCount, columns.length,
             JSON.stringify({ inputBatchId: input.batchId, inputDigest: input.digest, inputBytes: String(input.bytes), inputObjectId: inputObject.id, appendedRows: Number(ingest.rowCount), objectId: object.id, digest: object.digest, sourceMetadata })]);
         const truncated = sourceMetadata.coverage === 'unknown' ? 2 : sourceMetadata.coverage === 'partial' ? 1 : 0;
-        await trx.execute(`UPDATE analysis_datasets SET source_path='',parquet_path=?,file_size=file_size+?,row_count=?,source_row_count=source_row_count+?,source_version=?,active_version=?,
+        // 早期通过内存行创建的数据集可能只存了 row_count，沿用实际已有行数作为累计下界。
+        await trx.execute(`UPDATE analysis_datasets SET source_path='',parquet_path=?,file_size=file_size+?,row_count=?,source_row_count=GREATEST(source_row_count,row_count)+?,source_version=?,active_version=?,
             truncated=?,truncation_reason=?,profile_json=?,preview_json=?,storage_mode='managed_fs',partition_root_path='',partition_field_key='',updated_at=NOW() WHERE id=?`,
         [parquetPath, input.bytes, rowCount, Number(ingest.sourceRowCount || ingest.rowCount), next.next, next.next, truncated, truncated ? '追加后的业务覆盖不是完整数据，请核对来源信息。' : '', JSON.stringify(profile), JSON.stringify(previewRows), datasetId]);
         await trx.execute('DELETE FROM analysis_dataset_partitions WHERE dataset_id=?', [datasetId]);

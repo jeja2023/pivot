@@ -176,12 +176,13 @@ function isRecoverableModelProviderFailure(error = {}) {
     return status === 429 || status >= 500;
 }
 
-async function pickFailoverModel({ user, currentModel, messages = [], candidateModels = null, endpointStatusGetter, error = null, budgetOptions } = {}) {
+async function pickFailoverModel({ user, currentModel, messages = [], candidateModels = null, endpointStatusGetter, error = null, budgetOptions, isEligible = () => true } = {}) {
     if (!user || !currentModel) return null;
     const visionRequired = messagesContainVisionInput(messages);
     const runtimeStatus = readEndpointStatus(endpointStatusGetter);
     const excludeFailedEndpoint = error && isRecoverableModelProviderFailure(error) && !isStructuredOutputIncompatibility(error);
     const candidates = (await listModelCandidates(user, candidateModels))
+        .filter(isEligible)
         .filter(model => Number(model.id) !== Number(currentModel.id))
         .filter(model => !visionRequired || modelSupportsVision(model))
         .filter(model => endpointAvailable(model, runtimeStatus)
@@ -200,22 +201,22 @@ async function pickFailoverModel({ user, currentModel, messages = [], candidateM
  * @param {function} [params.endpointStatusGetter] - 注入式：返回 getModelEndpointRuntimeStatus()，便于测试
  * @returns {{ model: object, strategy: string, reason: string, candidatesCount: number }|null}
  */
-async function chooseModel({ user, strategy, hintModelId, messages = [], endpointStatusGetter, qualityProfiles = null, taskType = 'general', candidateModels = null, budgetOptions }) {
+async function chooseModel({ user, strategy, hintModelId, messages = [], endpointStatusGetter, qualityProfiles = null, taskType = 'general', candidateModels = null, budgetOptions, isEligible = () => true }) {
     if (!user) return null;
     let normalized = normalizeStrategy(strategy);
 
     // fixed 策略：直接返回指定模型，不进行候选筛选
     if (normalized === 'fixed') {
         const fixed = hintModelId ? await getRunnableModelForUserAsync(hintModelId, user) : null;
-        if (fixed) return { model: fixed, strategy: 'fixed', reason: '固定模型', candidatesCount: 1 };
+        if (fixed && isEligible(fixed)) return { model: fixed, strategy: 'fixed', reason: '固定模型', candidatesCount: 1 };
         normalized = 'auto-context';
     }
 
     const runtimeStatus = readEndpointStatus(endpointStatusGetter);
-    const candidates = await listModelCandidates(user, candidateModels);
+    const candidates = (await listModelCandidates(user, candidateModels)).filter(isEligible);
     if (candidates.length === 0) {
         const fallback = hintModelId ? await getRunnableModelForUserAsync(hintModelId, user) : null;
-        return fallback && !fallback.secret_error && endpointAvailable(fallback, runtimeStatus) && hasUsableInputWindow(fallback, messages, budgetOptions)
+        return fallback && isEligible(fallback) && !fallback.secret_error && endpointAvailable(fallback, runtimeStatus) && hasUsableInputWindow(fallback, messages, budgetOptions)
             && (!messagesContainVisionInput(messages) || modelSupportsVision(fallback)) ? { model: fallback, strategy: 'fixed', reason: '无可用模型候选，回退到原模型', candidatesCount: 0 } : null;
     }
 
@@ -274,7 +275,7 @@ async function chooseModel({ user, strategy, hintModelId, messages = [], endpoin
     if (!chosen) {
         // 任何策略选不出时降级到 hint 指定模型
         const fallback = hintModelId ? await getRunnableModelForUserAsync(hintModelId, user) : null;
-        if (fallback && !fallback.secret_error && endpointAvailable(fallback, runtimeStatus) && hasUsableInputWindow(fallback, messages, budgetOptions) && (!hasVision || modelSupportsVision(fallback))) {
+        if (fallback && isEligible(fallback) && !fallback.secret_error && endpointAvailable(fallback, runtimeStatus) && hasUsableInputWindow(fallback, messages, budgetOptions) && (!hasVision || modelSupportsVision(fallback))) {
             return { model: fallback, strategy: 'fixed', reason: '路由未命中，回退到原模型', candidatesCount: candidates.length };
         }
         // 没有模型能同时满足自动策略、输入窗口与视觉能力时，宁可由调用方
@@ -305,11 +306,12 @@ function assessConfidence({ output = '', finishReason = '', minOutputChars = 20 
 }
 
 // 升级优先采用同类任务的有效质量证据；没有证据时仅允许扩大上下文容量。
-async function pickEscalationModel({ user, currentModel, messages = [], candidateModels = null, qualityProfiles = null, taskType = 'general', endpointStatusGetter, budgetOptions }) {
+async function pickEscalationModel({ user, currentModel, messages = [], candidateModels = null, qualityProfiles = null, taskType = 'general', endpointStatusGetter, budgetOptions, isEligible = () => true }) {
     if (!user || !currentModel) return null;
     const needsVision = messagesContainVisionInput(messages);
     const runtimeStatus = readEndpointStatus(endpointStatusGetter);
     const candidates = (await listModelCandidates(user, candidateModels))
+        .filter(isEligible)
         .filter(model => Number(model.id) !== Number(currentModel.id) && (!needsVision || modelSupportsVision(model))
             && endpointAvailable(model, runtimeStatus) && hasUsableInputWindow(model, messages, budgetOptions));
     if (!candidates.length) return null;

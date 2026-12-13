@@ -173,6 +173,7 @@ async function startChatRouteServer({
     autoAgent = false,
     agentExecutionEnabled,
     autoExecutionEnabled,
+    legacyAutomationEnabled = true,
     agentRunFactory
 } = {}) {
     const express = require('express');
@@ -196,6 +197,7 @@ async function startChatRouteServer({
         autoAgent,
         agentExecutionEnabled,
         autoExecutionEnabled: resolvedAutoExecutionEnabled,
+        legacyAutomationEnabled,
         agentRunFactory
     }));
     const server = http.createServer(app);

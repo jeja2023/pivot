@@ -536,7 +536,7 @@ test('客户端内置浏览器没有声音时，优先使用 Windows 原生朗�
 test('内网朗读按服务上限分段播放完整回复，缺少服务时提示可用条件', async () => {
     const page = await createChatHarness();
     try {
-        // 用浏览器实际解码可播放的合成静音样本，验证各段的结束事件会衔接下一段。
+        // 使用离线音频解码验证分段内容，结束事件由夹具触发以隔离系统音频输出。
         const samples = 1600;
         const wave = Buffer.alloc(44 + samples * 2);
         wave.write('RIFF', 0); wave.writeUInt32LE(wave.length - 8, 4); wave.write('WAVEfmt ', 8);
@@ -552,7 +552,20 @@ test('内网朗读按服务上限分段播放完整回复，缺少服务时提�
             };
             window.API_BASE = '/api';
             window._ttsRequests = [];
+            window._decodedTtsSegments = 0;
             window._ttsAvailable = true;
+            const decoder = new window.OfflineAudioContext(1, 1600, 16000);
+            window.Audio = class {
+                constructor(url) { this.src = url; }
+                pause() { this.paused = true; }
+                async play() {
+                    const bytes = await (await window.fetch(this.src)).arrayBuffer();
+                    const decoded = await decoder.decodeAudioData(bytes);
+                    if (decoded.length !== 1600) throw new Error('朗读样本解码长度不正确。');
+                    window._decodedTtsSegments++;
+                    window.setTimeout(() => { if (!this.paused) this.onended?.(); }, 0);
+                }
+            };
             window.apiFetch = async (_url, options) => {
                 if (options?.method === 'POST') {
                     window._ttsRequests.push(JSON.parse(options.body).text);
@@ -575,6 +588,7 @@ test('内网朗读按服务上限分段播放完整回复，缺少服务时提�
         await page.waitForFunction(() => window._ttsRequests.join('').endsWith('末段结束。') && document.querySelector('[data-ux-adv-action="tts"]').getAttribute('aria-pressed') === 'false');
         const requests = await page.evaluate(() => window._ttsRequests);
         assert.ok(requests.length > 1);
+        assert.equal(await page.evaluate(() => window._decodedTtsSegments), requests.length);
         assert.ok(requests.every(segment => segment.length <= 2000));
         assert.equal(requests.join(''), text);
         await page.evaluate(() => { window._holdSynthesis = true; });
@@ -1067,6 +1081,67 @@ test('聊天输入栏保留自动增高和快捷触发，简化模型、附件�
         assert.equal(composer.maxHeight, 240);
         assert.ok(composer.startHeight >= 50 && composer.startHeight < composer.maxHeight);
         assert.equal(composer.minHeight, composer.startHeight);
+
+        // 4. 生成态反馈：渐变流光描边 + 分阶段律动胶囊（连接模型 -> 深度思考 -> 生成回复 -> 排队输入 -> 恢复空闲）
+        const genStates = await page.evaluate(() => {
+            window.Pivot.legacy.pendingAttachments = [];
+            const wrapper = document.querySelector('.chat-workspace-view .input-wrapper');
+            const input = document.getElementById('user-input');
+            const meta = document.getElementById('chat-composer-meta');
+            const originalGenerations = window.Pivot.moduleApi('chat.generations');
+            let mockBusy = true;
+            let mockPhase = 'sending';
+            window.Pivot.exposeModule('chat.generations', {
+                ...originalGenerations,
+                busy: () => mockBusy,
+                phase: () => mockPhase
+            });
+            const snapshot = () => ({
+                isGenerating: wrapper.classList.contains('is-generating'),
+                isThinking: wrapper.classList.contains('is-thinking'),
+                metaGenerating: meta.classList.contains('is-generating-meta'),
+                metaText: meta.textContent.trim(),
+                placeholder: input.getAttribute('placeholder') || ''
+            });
+
+            document.dispatchEvent(new window.CustomEvent('pivot:chat-generation-state', { detail: { busy: true } }));
+            const sending = snapshot();
+
+            mockPhase = 'generating';
+            const assistantContent = window.appendMessage('assistant', '', 999);
+            const body = assistantContent.querySelector('.text-body');
+            const stats = assistantContent.querySelector('.message-stats') || document.createElement('div');
+            window.renderStreamingAssistantContent(body, stats, '<thought>分析问题中', 12, Date.now() - 500);
+            const thinking = snapshot();
+
+            window.renderStreamingAssistantContent(body, stats, '<thought>分析完成</thought>\n\n正式回复开始', 36, Date.now() - 900);
+            const answering = snapshot();
+
+            input.value = '追问一句';
+            window.Pivot.moduleApi('chat.uxComposer').syncComposerState();
+            const queueing = snapshot();
+
+            input.value = '';
+            mockBusy = false;
+            mockPhase = '';
+            document.dispatchEvent(new window.CustomEvent('pivot:chat-generation-state', { detail: { busy: false } }));
+            const idle = snapshot();
+            window.Pivot.exposeModule('chat.generations', originalGenerations);
+            return { sending, thinking, answering, queueing, idle };
+        });
+        assert.equal(genStates.sending.isGenerating, true);
+        assert.equal(genStates.sending.metaGenerating, true);
+        assert.equal(genStates.sending.metaText, '正在连接模型');
+        assert.match(genStates.sending.placeholder, /加入排队/);
+        assert.equal(genStates.thinking.isThinking, true);
+        assert.equal(genStates.thinking.metaText, '正在深度思考');
+        assert.equal(genStates.answering.isThinking, false);
+        assert.equal(genStates.answering.metaText, '正在生成回复');
+        assert.equal(genStates.queueing.metaText, '4 字 · Enter 排队');
+        assert.equal(genStates.idle.isGenerating, false);
+        assert.equal(genStates.idle.metaGenerating, false);
+        assert.equal(genStates.idle.metaText, 'Enter 发送');
+        assert.match(genStates.idle.placeholder, /输入消息/);
     } finally {
         await page.close();
     }

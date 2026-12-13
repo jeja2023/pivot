@@ -44,7 +44,7 @@ function getAgentWorkflowRunSettings(raw = getAgentWorkflowText()) {
         return { valid: false, error: e };
     }
     const nodes = Array.isArray(spec?.nodes) ? spec.nodes : [];
-    const llmNodes = nodes.filter(node => ['agent.llm', 'agent.content_review'].includes(String(node?.tool || '').trim()));
+    const llmNodes = nodes.filter(node => ['agent.llm', 'agent.content_review', 'agent.delegate'].includes(String(node?.tool || '').trim()));
     return {
         valid: true,
         llmNodes,
@@ -60,9 +60,9 @@ function getAgentWorkflowRunSettings(raw = getAgentWorkflowText()) {
     };
 }
 
-function validateAgentWorkflowRunSettings(settings) {
+function validateAgentWorkflowRunSettings(settings, { requireDelegateModel = true } = {}) {
     if (!settings?.valid) return '工作流配置格式不正确，无法读取节点配置';
-    const unconfiguredNode = settings.llmNodes.find(node => !String(
+    const unconfiguredNode = settings.llmNodes.find(node => (requireDelegateModel || node.tool !== 'agent.delegate') && !String(
         node?.input?.model || node?.input?.modelId || node?.input?.model_id || ''
     ).trim());
     if (unconfiguredNode) return `${unconfiguredNode.title || unconfiguredNode.id || '大模型节点'} 需要填写节点模型`;
@@ -84,10 +84,11 @@ function buildAgentWorkflowWorkbenchRunPayload(source = 'draft', workflowOverrid
         ? summarizeAgentDagSpec(options.specOverride || getAgentWorkflowText())
         : summarizeAgentDagSpec(options.runContext?.dagSpec || workflow?.dag_spec || { nodes: [] });
     const runSettings = getAgentWorkflowRunSettings(summaryForSettings.spec);
-    const goal = inferAgentWorkflowRunGoal();
+    const name = options.runContext?.workflow?.name || workflow?.name || currentAgentWorkflowName();
+    const goal = options.runContext ? `运行工作流「${name}」` : inferAgentWorkflowRunGoal();
     const payload = {
         goal,
-        title: `${agentWorkflowRunSourceLabel(sourceMode)}：${currentAgentWorkflowName()}`,
+        title: `${agentWorkflowRunSourceLabel(sourceMode)}：${name}`,
         modelId: runSettings.modelId,
         maxSteps: runSettings.maxSteps,
         runMode: 'dag',
@@ -98,7 +99,7 @@ function buildAgentWorkflowWorkbenchRunPayload(source = 'draft', workflowOverrid
         retryLimit: runSettings.retryLimit,
         toolAllowlist: runSettings.toolAllowlist,
         contextConfig: runSettings.contextConfig,
-        sessionId: window.Pivot.legacy.currentSessionId || null
+        sessionId: Object.hasOwn(options, 'sessionId') ? options.sessionId : (window.Pivot.legacy.currentSessionId || null)
     };
     if (!payload.goal) {
         showToast('请先填写任务目标或工作流名称', 'error');
@@ -150,7 +151,7 @@ function buildAgentWorkflowWorkbenchRunPayload(source = 'draft', workflowOverrid
             payload._invalid = true;
             return payload;
         }
-        const settingsError = validateAgentWorkflowRunSettings(runSettings);
+        const settingsError = validateAgentWorkflowRunSettings(runSettings, { requireDelegateModel: false });
         if (settingsError) {
             showToast(settingsError, 'error');
             payload._invalid = true;

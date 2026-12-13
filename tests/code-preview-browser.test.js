@@ -68,6 +68,16 @@ async function show(page, language, content, streaming = false) {
     }, { language, content, streaming });
 }
 
+async function openCodeMoreMenu(page) {
+    await page.locator('[data-code-more]').click();
+    await page.locator('.code-more-menu.is-open').waitFor({ state: 'visible' });
+}
+
+async function clickCodeMoreItem(page, selector) {
+    await openCodeMoreMenu(page);
+    await page.locator(`.code-more-menu.is-open ${selector}`).click();
+}
+
 test('HTML/HTM 静态预览隔离脚本、网络、表单和页面样式，保留原始源码下载及本机保存', { timeout: 60000 }, async () => fixture(async ({ page, calls }) => {
     const outbound = []; const errors = [];
     page.on('request', request => { if (!request.url().startsWith(new URL(page.url()).origin) && !request.url().startsWith('blob:')) outbound.push(request.url()); });
@@ -90,13 +100,13 @@ test('HTML/HTM 静态预览隔离脚本、网络、表单和页面样式，保�
     const filenameInput = answerInputPrompt(page, '页面.htm', '代码.html');
     const [downloaded] = await Promise.all([
         page.waitForEvent('download', { timeout: 30000 }),
-        page.locator('.code-download-btn').click()
+        clickCodeMoreItem(page, '.code-download-btn')
     ]);
     assert.equal(downloaded.suggestedFilename(), '页面.html');
     await filenameInput;
     assert.equal(await fs.readFile(await downloaded.path(), 'utf8'), source);
     const saveInput = answerInputPrompt(page, '页面.htm');
-    const saved = page.waitForResponse(response => response.url().endsWith('/api/agents/deliveries')); await page.locator('.code-save-local-btn').click(); await saved;
+    const saved = page.waitForResponse(response => response.url().endsWith('/api/agents/deliveries')); await clickCodeMoreItem(page, '.code-save-local-btn'); await saved;
     await saveInput;
     assert.equal(calls.at(-1).body.targetFilename, '页面.html'); assert.equal(calls.at(-1).body.targetDirGrant, 'code-dir');
     await page.locator('[data-code-view="preview"]').click();
@@ -119,12 +129,12 @@ test('CSV/TSV、配置和语言别名可原样下载，未知语言按 TXT 保�
     ]) {
         await show(page, language, source);
         assert.equal(await page.locator('.code-preview-frame').count(), 0);
-        await page.locator('.code-download-btn').waitFor({ state: 'visible' });
+        await page.locator('[data-code-more]').waitFor({ state: 'visible' });
         await page.waitForFunction(() => !document.querySelector('.code-download-btn')?.disabled);
         const filenameInput = answerInputPrompt(page, `结果.${extension}`, `代码.${extension}`);
         const [file] = await Promise.all([
             page.waitForEvent('download', { timeout: 30000 }),
-            page.locator('.code-download-btn').click()
+            clickCodeMoreItem(page, '.code-download-btn')
         ]);
         assert.equal(file.suggestedFilename(), `结果.${extension}`);
         await filenameInput;
@@ -132,7 +142,7 @@ test('CSV/TSV、配置和语言别名可原样下载，未知语言按 TXT 保�
     }
     await show(page, 'unknown', '原始源码');
     const before = calls.length; const invalidInput = answerInputPrompt(page, '危险.exe');
-    await page.locator('.code-save-local-btn').click(); await invalidInput; await page.waitForFunction(() => !document.querySelector('.code-save-local-btn').disabled);
+    await clickCodeMoreItem(page, '.code-save-local-btn'); await invalidInput; await page.waitForFunction(() => !document.querySelector('.code-save-local-btn').disabled);
     assert.equal(calls.length, before); assert.match(await page.locator('#notice').textContent(), /扩展名/);
 }));
 
@@ -151,7 +161,7 @@ test('HTML 流式等待与超限反馈保留源码，移除节点、切换账号
     await page.frameLocator('.code-preview-frame').locator('h1').waitFor();
     let release; const held = new Promise(resolve => { release = resolve; });
     await page.route('**/api/agents/code-renditions', async route => { await held; await route.continue(); });
-    const filenameInput = answerInputPrompt(page, '页面.html'); await page.locator('.code-download-btn').click(); await filenameInput;
+    const filenameInput = answerInputPrompt(page, '页面.html'); await clickCodeMoreItem(page, '.code-download-btn'); await filenameInput;
     await page.evaluate(() => { window.Pivot.legacy.currentUser = { id: 2 }; document.body.setAttribute('data-theme', 'dark'); });
     await page.waitForFunction(() => document.getElementById('answer').textContent.includes('账号已切换'));
     assert.equal(await page.locator('.code-preview-frame').count(), 0);
@@ -162,7 +172,7 @@ test('HTML 流式等待与超限反馈保留源码，移除节点、切换账号
 test('代码保存输入弹窗支持取消、多个授权目录和账号变化，不使用原生 prompt', { timeout: 60000 }, async () => fixture(async ({ page, calls }) => {
     await show(page, 'txt', '需要保存的内容');
     const canceled = answerInputPrompt(page, null);
-    await page.locator('.code-save-local-btn').click(); await canceled;
+    await clickCodeMoreItem(page, '.code-save-local-btn'); await canceled;
     await page.waitForFunction(() => !document.querySelector('.code-save-local-btn').disabled);
     assert.deepEqual(calls, []);
     await page.evaluate(() => {
@@ -173,11 +183,11 @@ test('代码保存输入弹窗支持取消、多个授权目录和账号变化�
         await answerInputPrompt(page, '2', '1');
     })();
     const saved = page.waitForResponse(response => response.url().endsWith('/api/agents/deliveries'));
-    await page.locator('.code-save-local-btn').click(); await selected; await saved;
+    await clickCodeMoreItem(page, '.code-save-local-btn'); await selected; await saved;
     assert.equal(calls.at(-1).body.targetDirGrant, 'second');
     await page.waitForFunction(() => !document.querySelector('.code-save-local-btn').disabled);
     const before = calls.length;
-    await page.locator('.code-save-local-btn').click();
+    await clickCodeMoreItem(page, '.code-save-local-btn');
     await page.locator('#input-prompt-field').waitFor({ state: 'visible' });
     await page.setViewportSize({ width: 390, height: 844 });
     const bounds = await page.locator('#input-prompt-container .modal').boundingBox();
@@ -190,7 +200,7 @@ test('代码保存输入弹窗支持取消、多个授权目录和账号变化�
     assert.equal(calls.length, before);
     await show(page, 'txt', '浏览器中的内容');
     await page.evaluate(() => { delete window.pivotDesktop; });
-    await page.locator('.code-save-local-btn').click();
+    await clickCodeMoreItem(page, '.code-save-local-btn');
     assert.match(await page.locator('#notice').textContent(), /手机或浏览器.*下载/);
     assert.equal(calls.length, before);
 }));
@@ -320,18 +330,19 @@ test('内网离线沙箱：纯脚本 Three.js 页默认展示提示遮罩，点�
     assert.equal(await staticFrame.evaluate(el => el.contentDocument), null);
     assert.equal(await page.locator('.code-preview-script-notice').isVisible(), true);
     const runButton = page.getByRole('button', { name: '离线沙箱运行', exact: true });
-    const downloadOffline = page.getByRole('button', { name: '下载离线版' });
     assert.equal(await runButton.count(), 1);
-    assert.equal(await page.getByRole('button', { name: '下载源码' }).isVisible(), true);
-    assert.equal(await page.getByRole('button', { name: '保存到本机' }).isVisible(), true);
+    assert.equal(await page.locator('.code-preview-actions [data-code-sandbox="download-offline"]').count(), 0);
+    await openCodeMoreMenu(page);
+    assert.equal(await page.getByRole('menuitem', { name: '下载源码' }).isVisible(), true);
+    assert.equal(await page.getByRole('menuitem', { name: '下载离线版' }).isVisible(), true);
+    assert.equal(await page.getByRole('menuitem', { name: '保存到本机' }).isVisible(), true);
+    await page.keyboard.press('Escape');
     for (const width of [390, 1280]) {
         await page.setViewportSize({ width, height: 844 });
         const bounds = await page.locator('.code-block').boundingBox();
         assert.ok(bounds.x >= 0 && bounds.x + bounds.width <= width + 1);
-        for (const button of [runButton, downloadOffline]) {
-            const action = await button.boundingBox();
-            assert.ok(action.x >= bounds.x && action.x + action.width <= bounds.x + bounds.width + 1);
-        }
+        const action = await runButton.boundingBox();
+        assert.ok(action.x >= bounds.x && action.x + action.width <= bounds.x + bounds.width + 1);
     }
 
     // 2. 用户显式点击「离线沙箱运行」
@@ -352,7 +363,7 @@ test('内网离线沙箱：纯脚本 Three.js 页默认展示提示遮罩，点�
     // 3. 下载独立离线版 HTML：外网 CDN 均已转为内联/data URI，可脱离服务端双击打开
     const [offlineDownload] = await Promise.all([
         page.waitForEvent('download', { timeout: 30000 }),
-        downloadOffline.click()
+        clickCodeMoreItem(page, '[data-code-sandbox="download-offline"]')
     ]);
     assert.equal(offlineDownload.suggestedFilename(), '离线页面.html');
     const standaloneText = await fs.readFile(await offlineDownload.path(), 'utf8');
@@ -478,4 +489,87 @@ test('离线沙箱将源码语法错误与已映射的库分开提示，保留�
     assert.equal(await page.getByRole('button', { name: '重新运行' }).isVisible(), true);
     await page.getByRole('button', { name: '源码', exact: true }).click();
     assert.equal(await page.locator('.code-preview-source code').textContent(), source);
+}));
+
+test('离线沙箱播放交互（100vh/innerHeight 舞台叠字幕与视口裁剪动画）不会把预览区不断拉高', { timeout: 60000 }, async () => fixture(async ({ page }) => {
+    await page.evaluate(() => { document.getElementById('answer').style.width = 'min(810px,100%)'; });
+
+    // 1. 模拟 3D 分镜/播放器：canvas 跟随 window.innerHeight，底部有控制栏，点击播放后字幕反复变化
+    const storyboardHtml = `<!doctype html><html><head><style>
+        html, body { margin: 0; padding: 0; background: #0b1020; color: #fff; font-family: sans-serif; }
+        #stage { width: 100%; height: 100vh; position: relative; }
+        canvas { display: block; width: 100%; height: 100%; }
+        #bar { padding: 14px 16px; background: #141b33; display: flex; gap: 12px; align-items: center; }
+        #sub { padding: 0 16px; line-height: 1.6; }
+    </style></head><body>
+        <div id="stage"><canvas id="c"></canvas></div>
+        <div id="bar"><button id="play" type="button">播放</button><span id="state">就绪</span></div>
+        <div id="sub"></div>
+        <script>
+            const c = document.getElementById('c');
+            const ctx = c.getContext('2d');
+            function syncCanvas() {
+                c.width = window.innerWidth;
+                c.height = window.innerHeight;
+                ctx.fillStyle = '#0f172a';
+                ctx.fillRect(0, 0, c.width, c.height);
+            }
+            window.addEventListener('resize', syncCanvas);
+            syncCanvas();
+            let tick = 0;
+            document.getElementById('play').addEventListener('click', () => {
+                tick += 1;
+                document.getElementById('state').textContent = '播放中 #' + tick;
+                document.getElementById('sub').innerHTML = tick % 2
+                    ? '<p>第一幕：画面推进中，显示两行字幕说明。<br>补充说明文字触发高度变化。</p>'
+                    : '<p>第二幕：单行字幕。</p>';
+            });
+        </script>
+    </body></html>`;
+
+    await show(page, 'html', storyboardHtml);
+    await page.getByRole('button', { name: '离线沙箱运行', exact: true }).click();
+    const frame = page.frameLocator('.code-preview-frame-interactive');
+    const playBtn = frame.locator('#play');
+    await playBtn.waitFor({ state: 'visible' });
+    await page.waitForTimeout(350);
+    const initialStageHeight = await page.locator('.code-preview-stage').evaluate(el => el.clientHeight);
+    assert.ok(initialStageHeight >= 480 && initialStageHeight <= 760, `初始画布舞台高度应稳定在合理区间，实际：${initialStageHeight}`);
+
+    for (let i = 0; i < 6; i += 1) {
+        await playBtn.click();
+        await page.waitForTimeout(120);
+    }
+    await page.waitForTimeout(250);
+    const afterPlayHeight = await page.locator('.code-preview-stage').evaluate(el => el.clientHeight);
+    assert.ok(afterPlayHeight <= 760, `多次点击播放后舞台高度不得被拉高，实际：${afterPlayHeight}`);
+    assert.ok(afterPlayHeight <= initialStageHeight + 40, `播放前后舞台高度不应出现棘轮式增长（初值 ${initialStageHeight}，播后 ${afterPlayHeight}）`);
+
+    // 2. 视口锁定（overflow: hidden; height: 100vh）舞台在播放时产生越界动画元素，舞台高度保持不变
+    const lockedHtml = `<!doctype html><html><head><style>
+        html, body { margin: 0; width: 100%; height: 100vh; overflow: hidden; background: #000; color: #fff; }
+        canvas { position: fixed; inset: 0; width: 100%; height: 100%; }
+        #play { position: fixed; left: 16px; bottom: 16px; z-index: 2; }
+        #offscreen { position: relative; margin-top: 1400px; height: 200px; display: none; }
+    </style></head><body>
+        <canvas id="c" width="640" height="360"></canvas>
+        <button id="play" type="button">播放</button>
+        <div id="offscreen">越界动画层</div>
+        <script>
+            document.getElementById('c').getContext('2d');
+            document.getElementById('play').addEventListener('click', () => {
+                document.getElementById('offscreen').style.display = 'block';
+            });
+        </script>
+    </body></html>`;
+    await show(page, 'html', lockedHtml);
+    await page.getByRole('button', { name: '离线沙箱运行', exact: true }).click();
+    const lockedPlay = page.frameLocator('.code-preview-frame-interactive').locator('#play');
+    await lockedPlay.waitFor({ state: 'visible' });
+    await page.waitForTimeout(250);
+    const beforeLockedHeight = await page.locator('.code-preview-stage').evaluate(el => el.clientHeight);
+    await lockedPlay.click();
+    await page.waitForTimeout(300);
+    const afterLockedHeight = await page.locator('.code-preview-stage').evaluate(el => el.clientHeight);
+    assert.equal(afterLockedHeight, beforeLockedHeight, '视口锁定舞台在播放越界动画元素时不得改变舞台高度');
 }));

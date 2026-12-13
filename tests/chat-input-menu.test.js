@@ -134,7 +134,8 @@ test('聊天输入框默认使用智能自适应，并将资料和工具控制�
     const taskDrafts = fs.readFileSync(path.resolve(__dirname, '../client/chat/chat-task-drafts.js'), 'utf8');
     const taskSuggestion = fs.readFileSync(path.resolve(__dirname, '../client/chat/chat-task-suggestion.js'), 'utf8');
     assert.match(workspace, /chat\.taskSuggestion'\)\.promoteFromInput/);
-    assert.match(engine, /async function createChatTaskDraft\(options = \{\}\)/);
+    assert.match(taskDrafts, /async function createChatTaskDraft\(options = \{\}\)/);
+    assert.match(engine, /createTaskDraft: options => window\.Pivot\.moduleApi\('chat\.taskDrafts'\)\.createChatTaskDraft/);
     assert.match(taskDrafts, /确认计划并开始执行/);
     assert.match(taskDrafts, /task-drafts\/\$\{encodeURIComponent\(draft\.id\)\}\/approve/);
     assert.match(taskDrafts, /task-drafts\/\$\{encodeURIComponent\(draft\.id\)\}\/start/);

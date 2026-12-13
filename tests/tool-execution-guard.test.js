@@ -3,8 +3,6 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const { createToolExecutionGuard, executeWithRetry, retryDelayMs } = require('../server/services/tool-execution-guard');
-const fs = require('node:fs');
-const path = require('node:path');
 
 test('工具执行守卫隔离并发、限流和熔断恢复探测', () => {
     let clock = 1_000;
@@ -35,8 +33,26 @@ test('只对临时失败执行指数退避重试，非临时失败立即返回',
     await assert.rejects(() => executeWithRetry(async () => { throw Object.assign(new Error('invalid'), { code: 'TOOL_OUTPUT_INVALID' }); }, { retryable: true, maxAttempts: 3, sleep: async () => {} }), /invalid/);
 });
 
-test('cross-instance guard acquisition is released if the shared lease cannot be acquired', () => {
-    const source = fs.readFileSync(path.resolve(__dirname, '../server/services/agent-tool-runtime.js'), 'utf8');
-    assert.match(source, /guardLease\.release\(\{ error \}\);/);
-    assert.match(source, /try \{\s*sharedLease = await acquireSharedToolLease/s);
+test('跨实例并发未取得共享租约时释放本进程名额，后续调用可执行', async t => {
+    const policy = require('../server/services/tool-policy-engine');
+    const shared = require('../server/services/agent-shared-tool-guard');
+    const orchestrator = require('../server/services/agent-tool-orchestrator').defaultToolOrchestrator;
+    const tool = { name: 'workflow.input' };
+    const saturated = Object.assign(new Error('测试共享并发已满'), { code: 'TOOL_SHARED_BULKHEAD_FULL', status: 503 });
+    let busy = true;
+    const release = t.mock.fn(async () => {});
+    const execution = t.mock.method(orchestrator, 'execute', async () => '执行成功');
+    t.mock.method(policy, 'evaluateToolInvocation', async () => ({ tool, input: {}, executionPlan: {} }));
+    t.mock.method(shared, 'acquireSharedToolLease', async () => {
+        if (busy) throw saturated;
+        return { release };
+    });
+    const runtime = require('../server/services/agent-tool-runtime');
+    const execute = () => runtime.executeToolByName(tool.name, {}, { id: 1 }, [tool], { env: { PIVOT_TOOL_MAX_CONCURRENT_PER_TOOL: '1' } });
+    await assert.rejects(execute, { code: saturated.code });
+    assert.equal(execution.mock.callCount(), 0);
+    busy = false;
+    assert.equal(await execute(), '执行成功');
+    assert.equal(execution.mock.callCount(), 1);
+    assert.equal(release.mock.callCount(), 1);
 });

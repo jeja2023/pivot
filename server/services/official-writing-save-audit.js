@@ -12,6 +12,7 @@ const EXPLICIT_SAVE_REASON_LABELS = Object.freeze({
     manual: '手动保存',
     version_snapshot: '保存版本',
     version_restore: '恢复版本',
+    ai_apply: '采纳 AI 修改',
     rename: '重命名',
     clear_history: '清理历史',
     export: '导出前保存'

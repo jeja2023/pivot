@@ -3,9 +3,13 @@ const { getBeijingTimestamp } = require('../time');
 const { formatToolList } = require('./agent-tool-catalog');
 const { getRunnableModelForUserAsync, getUserRunnableModelsAsync } = require('./models');
 const { listWorkflowCredentials, hasWorkflowCredentialAccess } = require('./workflow-credentials');
+const { capabilityEvidence } = require('./model-capability-evidence');
+const { modelGateEnabled, modelGateIssue, workflowModelCapabilities } = require('./model-capability-gates');
 
 const MANAGED_CREDENTIAL_PREFIX = 'managed:';
 const BOUND_CREDENTIAL_PREFIX = 'PIVOT_BOUND_CREDENTIAL_';
+const SUBWORKFLOW_TOOLS = new Set(['workflow.subworkflow', 'workflow.iteration']);
+const MAX_MODEL_DEPENDENCY_SUBWORKFLOWS = 100;
 
 function invalid(message, status = 400, details = null) {
     const error = new Error(message);
@@ -78,7 +82,9 @@ function findSensitiveHttpLiterals(node) {
 function addManifestItem(map, source, node) {
     if (!source) return;
     if (!map.has(source)) map.set(source, { source, nodes: [] });
-    map.get(source).nodes.push({ nodeId: String(node?.id || ''), title: dependencyTitle(node) });
+    const item = map.get(source);
+    item.nodes.push({ nodeId: String(node?.id || ''), title: dependencyTitle(node) });
+    return item;
 }
 
 function isConfigurableTool(tool) {
@@ -98,6 +104,11 @@ function dependencyToolSource(node) {
     return connectionId ? `${tool}#${connectionId}` : tool;
 }
 
+function hasOptionalCommentaryFallback(node) {
+    return node.tool === 'agent.llm' && node.optionalCommentary === true && node.onError === 'fallback'
+        && typeof node.fallbackOutput?.text === 'string' && Boolean(node.fallbackOutput.text.trim());
+}
+
 function buildAgentWorkflowDependencyManifest(dagSpec = {}) {
     const nodes = Array.isArray(dagSpec?.nodes) ? dagSpec.nodes : [];
     const models = new Map();
@@ -107,9 +118,14 @@ function buildAgentWorkflowDependencyManifest(dagSpec = {}) {
 
     nodes.forEach(node => {
         const tool = String(node?.tool || '').trim();
-        if (tool === 'agent.llm' || tool === 'agent.content_review') {
+        const required = workflowModelCapabilities(tool, node?.input);
+        if (required.length) {
             const model = String(node?.input?.model || node?.input?.modelId || node?.input?.model_id || '').trim();
-            addManifestItem(models, model, node);
+            const item = addManifestItem(models, model, node);
+            if (item) {
+                item.requiredCapabilities = [...new Set([...(item.requiredCapabilities || []), ...required])];
+                item.optionalCommentary = item.optionalCommentary !== false && hasOptionalCommentaryFallback(node);
+            }
         }
         if (isConfigurableTool(tool)) addManifestItem(tools, dependencyToolSource(node), node);
         if (tool === 'agent.http') {
@@ -152,7 +168,7 @@ function applyAgentWorkflowDependencyBindings(dagSpec, bindings, credentialTarge
     nodes.forEach(node => {
         const originalTool = String(node?.tool || '').trim();
         const input = node?.input && typeof node.input === 'object' && !Array.isArray(node.input) ? node.input : {};
-        if (originalTool === 'agent.llm' || originalTool === 'agent.content_review') {
+        if (workflowModelCapabilities(originalTool).length) {
             const source = String(input.model || input.modelId || input.model_id || '').trim();
             const target = String(normalized.models[source] || '').trim();
             if (target) setNodeModel(input, target);
@@ -183,23 +199,55 @@ async function inspectAgentWorkflowDependencies(dagSpec = {}, user = {}, options
     const toolList = options.toolList || (await formatToolList(user, { toolPolicy: 'all' }));
     const toolsByName = new Map(toolList.map(tool => [String(tool.name || ''), tool]));
     const models = [];
+    const modelTraversal = options.modelTraversal || { stack: [], visits: { count: 0 }, checkedModels: new Map() };
+    const { checkedModels } = modelTraversal;
+    const enforceModelGate = modelGateEnabled('workflow');
     const tools = [];
     const credentials = [];
     const blockers = [];
+    const modelBlockers = [];
+    function addModelBlockers(issues) {
+        modelBlockers.push(...issues);
+        blockers.push(...issues);
+    }
 
     for (const node of nodes) {
         const tool = String(node?.tool || '').trim();
         const title = dependencyTitle(node);
-        if (tool === 'agent.llm' || tool === 'agent.content_review') {
+        const contextIssue = require('./workflow-tool-scope').workflowToolIssue(node);
+        if (contextIssue) blockers.push(contextIssue);
+        const requiredCapabilities = workflowModelCapabilities(tool, node?.input);
+        if (requiredCapabilities.length) {
             const requestedModel = String(node?.input?.model || node?.input?.modelId || node?.input?.model_id || '').trim();
             if (requestedModel) {
-                const available = Boolean(await getRunnableModelForUserAsync(requestedModel, user));
-                models.push({ nodeId: node.id, title, requestedModel, available });
-                if (!available) blockers.push(`${title} 引用的模型「${requestedModel}」对当前账号不可用。`);
+                if (!checkedModels.has(requestedModel)) checkedModels.set(requestedModel, await getRunnableModelForUserAsync(requestedModel, user));
+                const model = checkedModels.get(requestedModel);
+                const available = Boolean(model && !model.secret_error);
+                const evidence = model ? capabilityEvidence(model).items.filter(item => requiredCapabilities.includes(item.capability)) : [];
+                const gateIssue = available ? modelGateIssue(model, requiredCapabilities, title) : '';
+                const optional = hasOptionalCommentaryFallback(node);
+                const unavailable = !available ? `${title} 引用的模型「${requestedModel}」对当前账号不可用。` : '';
+                const blocker = optional ? '' : unavailable || (enforceModelGate ? gateIssue : '');
+                const warning = optional && unavailable ? `${unavailable}该简评将使用备用说明。` : '';
+                models.push({ nodeId: node.id, title, requestedModel, available, requiredCapabilities, evidence, gateIssue, blocker, warning });
+                if (blocker) addModelBlockers([blocker]);
+            } else if (enforceModelGate) {
+                const blocker = `${title} 需要绑定当前账号可用且已验证的节点模型。`;
+                models.push({ nodeId: node.id, title, requestedModel, available: false, requiredCapabilities, evidence: [], blocker });
+                addModelBlockers([blocker]);
             }
+        }
+        if (enforceModelGate && SUBWORKFLOW_TOOLS.has(tool)) {
+            const child = await inspectChildWorkflowDependencies(node, user, toolList, modelTraversal);
+            const childMessage = issue => `${title}的子工作流：${issue}`;
+            blockers.push(...child.blockers.filter(issue => !child.modelBlockers.includes(issue)).slice(0, 1).map(childMessage));
+            addModelBlockers(child.modelBlockers.slice(0, 1).map(childMessage));
         }
         if (isConfigurableTool(tool)) {
             const available = toolsByName.has(tool);
+            if (monthlyTool.test(tool) && available && toolsByName.get(tool).serverType !== 'data') {
+                blockers.push(`${title} 需要内置数据处理服务，请重新选择服务。`);
+            }
             tools.push({ nodeId: node.id, title, requestedTool: tool, available });
             if (!available) blockers.push(`${title} 引用的工具「${tool}」对当前账号不可用。`);
         }
@@ -217,6 +265,7 @@ async function inspectAgentWorkflowDependencies(dagSpec = {}, user = {}, options
     return {
         status: blockers.length ? 'blocked' : 'ready',
         blockers,
+        modelBlockers,
         models,
         tools,
         credentials,
@@ -229,6 +278,31 @@ async function inspectAgentWorkflowDependencies(dagSpec = {}, user = {}, options
             unavailableCredentialCount: credentials.filter(item => !item.available).length
         }
     };
+}
+
+async function inspectChildWorkflowDependencies(node, user, toolList, traversal) {
+    const requestedId = String(node.input?.workflowId ?? node.input?.workflow_id ?? '').trim();
+    const version = String(node.input?.version || 'published').trim() || 'published';
+    const dependencyIssue = issue => ({ blockers: issue ? [issue] : [], modelBlockers: [] });
+    // 动态引用在运行时解析，子工作流执行入口仍会重新核对当前版本和绑定。
+    if (!/^\d+$/.test(requestedId) || version.includes('{{')) return dependencyIssue();
+    const workflowId = Number(requestedId);
+    if (!Number.isSafeInteger(workflowId) || workflowId <= 0) return dependencyIssue();
+    if (traversal.stack.includes(workflowId)) return dependencyIssue('存在循环引用。');
+    if (traversal.stack.length >= 3) return dependencyIssue('最多允许嵌套三层。');
+    if (++traversal.visits.count > MAX_MODEL_DEPENDENCY_SUBWORKFLOWS) return dependencyIssue('超出本次可核验的子工作流数量。');
+    try {
+        const { resolveAgentWorkflowVersion } = require('./agent-workflows');
+        const resolved = await resolveAgentWorkflowVersion(workflowId, user, version);
+        if (!resolved) return dependencyIssue('工作流版本不存在或当前账号无权使用。');
+        const evaluation = await evaluateBinding(resolved, user, { toolList, modelTraversal: {
+            ...traversal, stack: [...traversal.stack, workflowId]
+        } });
+        return { blockers: evaluation.dependencyBinding.blockers, modelBlockers: evaluation.modelBlockers };
+    } catch (error) {
+        if (error.status && error.status < 500) return dependencyIssue(error.message);
+        throw error;
+    }
 }
 
 async function getBindingRow(workflowId, userId) {
@@ -251,7 +325,8 @@ async function buildDependencyCandidates(user, manifest) {
             managed: true
         }));
     const toolList = await formatToolList(user, { toolPolicy: 'all' });
-    const toolCandidates = toolList.flatMap(tool => {
+    const { workflowToolIssue } = require('./workflow-tool-scope');
+    const toolCandidates = toolList.filter(tool => !workflowToolIssue({ tool: tool.name })).flatMap(tool => {
         if (!tool.databaseTool) {
             return [{
                 binding_value: tool.name,
@@ -259,6 +334,7 @@ async function buildDependencyCandidates(user, manifest) {
                 title: tool.title || tool.name,
                 description: tool.description || '',
                 source: tool.source || 'builtin',
+                server_type: tool.serverType,
                 server_name: tool.serverName || '',
                 connection_id: ''
             }];
@@ -279,7 +355,8 @@ async function buildDependencyCandidates(user, manifest) {
             id: String(model.id),
             name: model.name || model.model_name || `模型 ${model.id}`,
             model_name: model.model_name || '',
-            provider: model.provider || model.provider_type || ''
+            provider: model.provider || model.provider_type || '',
+            modelEvidence: capabilityEvidence(model)
         })),
         tools: toolCandidates,
         credentials: [
@@ -296,10 +373,11 @@ async function buildDependencyCandidates(user, manifest) {
     };
 }
 
-async function evaluateBinding(resolved, user, { includeCandidates = false } = {}) {
+async function evaluateBinding(resolved, user, { includeCandidates = false, toolList, modelTraversal } = {}) {
     const manifest = buildAgentWorkflowDependencyManifest(resolved.dagSpec);
     const isOwner = Number(resolved.workflow.user_id) === Number(user.id);
-    const candidates = await buildDependencyCandidates(user, manifest);
+    const candidates = isOwner && !includeCandidates && modelTraversal
+        ? { models: [], tools: [], credentials: [] } : await buildDependencyCandidates(user, manifest);
     const row = isOwner ? null : await getBindingRow(resolved.workflow.id, user.id);
     const bindings = parseBindings(row?.bindings_json);
     const blockers = [];
@@ -320,11 +398,12 @@ async function evaluateBinding(resolved, user, { includeCandidates = false } = {
         manifest.models.forEach(item => {
             const selected = String(bindings.models[item.source] || '');
             if (!selected) blockers.push(`模型「${item.source}」尚未映射。`);
-            else if (!modelIds.has(selected)) blockers.push(`模型「${item.source}」的目标模型已不可用，请重新选择。`);
+            else if (!modelIds.has(selected) && !item.optionalCommentary) blockers.push(`模型「${item.source}」的目标模型已不可用，请重新选择。`);
         });
         manifest.tools.forEach(item => {
             const selected = String(bindings.tools[item.source] || '');
             if (!selected) blockers.push(`工具「${item.source}」尚未映射。`);
+            else if (!validMonthlyBinding(item.source, selected, candidates.tools)) blockers.push('地区月报需要重新绑定内置数据处理服务的地区月报汇总工具。');
             else if (!toolNames.has(selected)) blockers.push(`工具「${item.source}」的目标工具已不可用，请重新选择。`);
         });
         manifest.credentials.forEach(item => {
@@ -343,13 +422,12 @@ async function evaluateBinding(resolved, user, { includeCandidates = false } = {
     const dagSpec = canApply && !isOwner
         ? applyAgentWorkflowDependencyBindings(resolved.dagSpec, bindings, credentialTargets, toolTargets)
         : cloneJson(resolved.dagSpec, { nodes: [] });
-    if (canApply) {
-        const report = await inspectAgentWorkflowDependencies(dagSpec, user, { toolList: await formatToolList(user, { toolPolicy: 'all' }) });
-        blockers.push(...report.blockers);
-    }
+    const report = canApply ? await inspectAgentWorkflowDependencies(dagSpec, user, { toolList, modelTraversal }) : null;
+    if (report) blockers.push(...report.blockers);
 
     return {
         dagSpec,
+        modelBlockers: report?.modelBlockers || [],
         dependencyBinding: {
             required: !isOwner && manifest.summary.totalCount > 0,
             can_configure: !isOwner,
@@ -398,6 +476,9 @@ async function saveAgentWorkflowDependencyConfiguration(resolved, user, payload 
     if (Number(resolved.workflow.user_id) === Number(user.id)) {
         throw invalid('工作流所有者使用原始依赖，无需配置接收者映射。', 403);
     }
+    if (payload.expectedVersionId !== undefined && String(payload.expectedVersionId) !== String(resolved.version_id)) {
+        throw invalid('发布版本已经变化，请重新打开依赖配置并核对。', 409);
+    }
     const manifest = buildAgentWorkflowDependencyManifest(resolved.dagSpec);
     const candidates = await buildDependencyCandidates(user, manifest);
     const requested = parseBindings(payload.bindings || payload);
@@ -413,6 +494,7 @@ async function saveAgentWorkflowDependencyConfiguration(resolved, user, payload 
     });
     manifest.tools.forEach(item => {
         const target = String(requested.tools[item.source] || '').trim();
+        if (!validMonthlyBinding(item.source, target, candidates.tools)) throw invalid('地区月报必须绑定内置数据处理服务的地区月报汇总工具。');
         if (!target || !toolNames.has(target)) throw invalid(`请为工具「${item.source}」选择当前账号可用的等价工具。`);
         bindings.tools[item.source] = target;
     });
@@ -433,6 +515,11 @@ async function saveAgentWorkflowDependencyConfiguration(resolved, user, payload 
             updated_at = excluded.updated_at
     `, [resolved.workflow.id, user.id, resolved.version_id, JSON.stringify(bindings), now, now]);
     return await getAgentWorkflowDependencyConfiguration(resolved, user);
+}
+
+const monthlyTool = /^mcp\.\d+\.data\.monthly_summary$/;
+function validMonthlyBinding(source, target, tools) {
+    return !monthlyTool.test(source) || (monthlyTool.test(target) && tools.some(item => item.binding_value === target && item.server_type === 'data'));
 }
 
 async function assertAgentWorkflowDependencies(dagSpec, user, options = {}) {

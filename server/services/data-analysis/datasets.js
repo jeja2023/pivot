@@ -271,7 +271,7 @@ async function importSqliteToParquet(sourcePath, parquetPath) {
 }
 // 持久化上传文件作为数据集源，并生成 Parquet、画像与预览数据
 // 调用方已使用 withAnalysisSlot 包装以管理 DuckDB 计算负载
-async function ingestUpload({ datasetDir, file, ext }) {
+async function ingestUpload({ datasetDir, file, ext, withPreview = true }) {
     const sourceName = path.basename(file.originalname || `dataset${ext}`).replace(/[<>:"/\\|?*\x00-\x1F]/g, '_').slice(0, 160);
     const sourcePath = resolveInside(datasetDir, sourceName);
     await moveUploadedFile(file.path, sourcePath);
@@ -314,8 +314,8 @@ async function ingestUpload({ datasetDir, file, ext }) {
         sheetName = parsed.sheetName || '';
         sourceType = parsed.sourceType;
     }
-    const profile = await profileViaSql(parquetPath, columns, rowCount);
-    const previewRows = await parquetToRows(parquetPath, { limit: MAX_PREVIEW_ROWS });
+    const profile = withPreview ? await profileViaSql(parquetPath, columns, rowCount) : [];
+    const previewRows = withPreview ? await parquetToRows(parquetPath, { limit: MAX_PREVIEW_ROWS }) : [];
     const fileSize = file.size || (await fs.promises.stat(sourcePath)).size;
     return {
         sourceName, sourcePath, parquetPath, columns, rowCount, sheetName, sourceType,
@@ -323,7 +323,7 @@ async function ingestUpload({ datasetDir, file, ext }) {
     };
 }
 
-async function importDataset({ user, file, name }) {
+async function importDataset({ user, file, name, beforeCommit }) {
     await ensureAnalysisDirs();
     if (!file?.path) {
         const err = new Error('未收到上传文件。');
@@ -344,6 +344,7 @@ async function importDataset({ user, file, name }) {
         // 导入分流由 ingestUpload 内部完成（CSV 走 DuckDB 快路径，XLSX/XLS 走 JS 解析），
         // 两路最终都把数据落成 c_N 列的 Parquet，并统一用 profileViaSql 计算画像（口径一致）。
         const ingest = await withAnalysisSlot(() => ingestUpload({ datasetDir, file, ext }), { userId: user.id });
+        await beforeCommit?.(ingest);
         const now = getBeijingTimestamp();
         const datasetName = normalizeDatasetName(ingest.sourceName, name);
         await execute(`
@@ -380,6 +381,19 @@ async function importDataset({ user, file, name }) {
     } catch (err) {
         if (!committed) await bestEffortRemove(datasetDir, { recursive: true });
         throw err;
+    }
+}
+
+async function withStagedWorkflowFile(source, operation) {
+    await ensureAnalysisDirs();
+    const directory = await fs.promises.mkdtemp(resolveInside(tempRoot, 'workflow-table-'));
+    try {
+        const staged = resolveInside(directory, 'upload.partial');
+        await fs.promises.writeFile(staged, source.bytes, { flag: 'wx' });
+        const file = { path: staged, originalname: source.name, size: source.bytes.length };
+        return await operation(file, directory);
+    } finally {
+        await bestEffortRemove(directory, { recursive: true });
     }
 }
 
@@ -665,8 +679,8 @@ async function createDatasetFromRows({ user, name, rows, sourceType = 'database'
         });
         return item;
     });
-    const sourceRowsCount = Number.isFinite(Number(sourceRowCount)) ? Number(sourceRowCount) : sourceRows.length;
-    const sourceColumnsCount = Number.isFinite(Number(sourceColumnCount)) ? Number(sourceColumnCount) : headerNames.length;
+    const sourceRowsCount = sourceRowCount != null && Number.isFinite(Number(sourceRowCount)) ? Number(sourceRowCount) : sourceRows.length;
+    const sourceColumnsCount = sourceColumnCount != null && Number.isFinite(Number(sourceColumnCount)) ? Number(sourceColumnCount) : headerNames.length;
     const truncatedRows = sourceRowsCount > dataRows.length || sourceRows.length > MAX_UPLOAD_ROWS;
     const truncatedColumns = sourceColumnsCount > columns.length;
     const datasetTruncated = !!truncated || truncatedRows || truncatedColumns;
@@ -749,6 +763,7 @@ module.exports = {
     importCsvToParquet,
     importSqliteToParquet,
     importDataset,
+    withStagedWorkflowFile,
     listDatasets,
     getDatasetSummary,
     getDatasetDetail,

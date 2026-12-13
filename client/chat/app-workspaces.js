@@ -666,7 +666,7 @@ const WORKSPACE_SCRIPT_GROUPS = {
         '/chat/agent-workflow-editor.js', '/chat/agent-workflow-core.js', '/chat/agent-workflow-runners.js', '/chat/agent-workflows.js',
         '/chat/agent-templates.js', '/chat/agent-schedules.js', '/chat/agent-workflow-schedules.js', '/chat/agent-artifacts.js',
         '/chat/agent-evaluations.js', '/chat/workflow-product-bridge.js', '/chat/workflow-product-templates.js',
-        '/chat/workflow-draft-store.js', '/chat/workflow-product-data-fields.js', '/chat/workflow-product-results.js', '/chat/workflow-product-run-form.js',
+        '/chat/workflow-draft-store.js', '/chat/workflow-tabular-fields.js', '/chat/workflow-product-data-fields.js', '/chat/workflow-product-results.js', '/chat/workflow-product-run-form.js',
         '/chat/workflow-product-release.js', '/chat/workflow-product-workspace.js', '/chat/workflow-product-authoring.js'
     ],
     knowledge: [

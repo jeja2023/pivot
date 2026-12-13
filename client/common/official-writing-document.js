@@ -132,22 +132,32 @@
     }
     function anchor(textValue, start, end) {
         const content = text(textValue);
-        return { original: content.slice(start, end), start, end, before: content.slice(Math.max(0, start - 40), start), after: content.slice(end, end + 40), digest: digest(content) };
+        const contextStart = Math.max(0, start - 40);
+        const original = content.slice(start, end);
+        const before = content.slice(contextStart, start);
+        const after = content.slice(end, end + 40);
+        const context = before + original + after;
+        const rebaseSafe = Boolean(original && (before || after) && content.indexOf(context) === contextStart
+            && content.indexOf(context, contextStart + 1) === -1);
+        return { original, start, end, before, after, rebaseSafe, digest: digest(content) };
     }
-    function locate(textValue, item) {
+    function locate(textValue, item, { requireContext = false } = {}) {
         const content = text(textValue), original = text(item.original);
         if (!original) return null;
         const start = Number(item.start), end = Number(item.end);
-        if (item.digest === digest(content) && content.slice(start, end) === original) return { start, end };
+        if (Number.isInteger(start) && Number.isInteger(end) && start >= 0 && end <= content.length
+            && end - start === original.length && item.digest === digest(content) && content.slice(start, end) === original) return { start, end };
+        if (requireContext && item.rebaseSafe !== true) return null;
         const matches = [];
         let index = content.indexOf(original);
         while (index !== -1 && matches.length < 1000) {
             const before = !item.before || content.slice(Math.max(0, index - item.before.length), index) === item.before;
             const after = !item.after || content.slice(index + original.length, index + original.length + item.after.length) === item.after;
             matches.push({ start: index, end: index + original.length, contextual: before && after });
-            index = content.indexOf(original, index + Math.max(1, original.length));
+            index = content.indexOf(original, index + 1);
         }
-        if (matches.length === 1) return matches[0];
+        if (index !== -1) return null;
+        if (!requireContext && matches.length === 1) return matches[0];
         const contextual = matches.filter(match => match.contextual);
         return contextual.length === 1 ? contextual[0] : null;
     }

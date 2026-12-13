@@ -17,6 +17,7 @@
             id: node.id, tool: node.tool, input: node.input || {},
             dependsOn: [...(node.dependsOn || [])].sort(), condition: node.condition || 'success',
             when: node.when || null, onError: node.onError || 'skip_dependents',
+            ...(node.optionalCommentary === true ? { optionalCommentary: true } : {}),
             cache: node.cache !== false, joinMode: node.joinMode || 'all',
             retryLimit: Number(node.retryLimit || 0), timeoutMs: Number(node.timeoutMs || 0),
             fallbackOutput: node.fallbackOutput ?? null

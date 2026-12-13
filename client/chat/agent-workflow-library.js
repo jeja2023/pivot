@@ -417,10 +417,11 @@ function setAgentWorkflowDependencyError(message = '') {
     error.hidden = !message;
 }
 
-function dependencyCandidateLabel(kind, item) {
+function dependencyCandidateLabel(kind, item, requiredCapabilities) {
     if (kind === 'models') {
         const detail = [item.model_name, item.provider].filter(Boolean).join(' · ');
-        return `${item.name || item.model_name || item.id}${detail ? `（${detail}）` : ''}`;
+        const evidence = window.Pivot?.moduleApi?.('agent.dagDefinition')?.modelEvidenceLabel(item.modelEvidence, requiredCapabilities);
+        return [`${item.name || item.model_name || item.id}${detail ? `（${detail}）` : ''}`, evidence].filter(Boolean).join(' · ');
     }
     if (kind === 'tools') {
         const detail = [item.server_name, item.source === 'mcp' ? '工具库' : '内置'].filter(Boolean).join(' · ');
@@ -444,6 +445,10 @@ function dependencyGroupMarkup(kind, title, items, candidates, bindings) {
             ${items.map(item => {
         const selected = String(bindings?.[kind]?.[item.source] || '');
         const nodeNames = (item.nodes || []).map(node => node.title).filter(Boolean).join('、');
+        const monthly = /^mcp\.\d+\.data\.monthly_summary$/;
+        const options = kind === 'tools' && monthly.test(item.source)
+            ? candidates.filter(target => target.server_type === 'data' && monthly.test(target.name))
+            : candidates;
         return `
                 <label class="agent-workflow-dependency-row">
                     <span class="agent-workflow-dependency-source">
@@ -451,10 +456,10 @@ function dependencyGroupMarkup(kind, title, items, candidates, bindings) {
                         <small>${agentEscape(nodeNames || '工作流依赖')}</small>
                     </span>
                     <select class="form-input" data-agent-dependency-kind="${agentEscapeAttr(kind)}" data-agent-dependency-source="${agentEscapeAttr(item.source)}">
-                        <option value="">请选择当前账号可用的等价资源</option>
-                        ${candidates.map(candidate => {
+                        <option value="">${options.length ? '请选择当前账号可用的等价资源' : '暂无匹配资源，请先检查授权或刷新目录'}</option>
+                        ${options.map(candidate => {
             const value = dependencyCandidateValue(kind, candidate);
-            return `<option value="${agentEscapeAttr(value)}" ${value === selected ? 'selected' : ''}>${agentEscape(dependencyCandidateLabel(kind, candidate))}</option>`;
+            return `<option value="${agentEscapeAttr(value)}" ${value === selected ? 'selected' : ''}>${agentEscape(dependencyCandidateLabel(kind, candidate, item.requiredCapabilities))}</option>`;
         }).join('')}
                     </select>
                 </label>`;
@@ -507,7 +512,7 @@ function bindAgentWorkflowDependencyModal() {
     document.getElementById('agent-workflow-dependency-save-btn')?.addEventListener('click', saveAgentWorkflowDependencies);
 }
 
-async function openAgentWorkflowDependencies(workflowId = '') {
+async function openAgentWorkflowDependencies(workflowId = '', { onSaved } = {}) {
     bindAgentWorkflowDependencyModal();
     const id = String(workflowId || activeAgentWorkflowId || selectedAgentWorkflow()?.id || '');
     const workflow = agentWorkflowsCache.find(item => String(item.id) === id);
@@ -518,7 +523,8 @@ async function openAgentWorkflowDependencies(workflowId = '') {
         showToast('请选择共享给你的已发布工作流', 'warning');
         return null;
     }
-    agentWorkflowDependencyState = { workflowId: id, configuration: null };
+    const state = { workflowId: id, configuration: null, ownerId: currentUser?.id, onSaved };
+    agentWorkflowDependencyState = state;
     setAgentWorkflowDependencyError('');
     PivotSafeHtml.setHtml(list, '<div class="agent-workflow-dependency-empty">正在加载可用依赖...</div>');
     save.disabled = true;
@@ -526,12 +532,14 @@ async function openAgentWorkflowDependencies(workflowId = '') {
     try {
         const res = await apiFetch(`${API_BASE}/agents/workflows/${encodeURIComponent(id)}/dependencies`);
         const data = await res.json().catch(() => ({}));
+        if (agentWorkflowDependencyState !== state || currentUser?.id !== state.ownerId) return null;
         if (!res.ok) throw new Error(data.error || '依赖配置加载失败');
         agentWorkflowDependencyState.configuration = data;
         renderAgentWorkflowDependencies(data);
         save.disabled = false;
         return data;
     } catch (error) {
+        if (agentWorkflowDependencyState !== state || currentUser?.id !== state.ownerId) return null;
         setAgentWorkflowDependencyError(error.message || '依赖配置加载失败');
         return null;
     }
@@ -540,9 +548,9 @@ async function openAgentWorkflowDependencies(workflowId = '') {
 async function saveAgentWorkflowDependencies() {
     const modal = document.getElementById('agent-workflow-dependency-modal');
     const save = document.getElementById('agent-workflow-dependency-save-btn');
-    const id = agentWorkflowDependencyState.workflowId;
-    const configuration = agentWorkflowDependencyState.configuration;
-    if (!modal || !save || !id || !configuration) return;
+    const state = agentWorkflowDependencyState;
+    const id = state.workflowId;
+    if (!modal || !save || !id || !state.configuration || currentUser?.id !== state.ownerId) return;
     const bindings = { models: {}, tools: {}, credentials: {} };
     modal.querySelectorAll('[data-agent-dependency-kind][data-agent-dependency-source]').forEach(select => {
         const kind = select.dataset.agentDependencyKind;
@@ -561,14 +569,16 @@ async function saveAgentWorkflowDependencies() {
         const res = await apiFetch(`${API_BASE}/agents/workflows/${encodeURIComponent(id)}/dependencies`, {
             method: 'PUT',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ bindings })
+            body: JSON.stringify({ bindings, expectedVersionId: state.configuration.version_id })
         });
         const data = await res.json().catch(() => ({}));
+        if (agentWorkflowDependencyState !== state || currentUser?.id !== state.ownerId) return null;
         if (!res.ok) throw new Error(data.error || '依赖映射保存失败');
         agentWorkflowDependencyState.configuration = data;
         renderAgentWorkflowDependencies(data);
         setAgentWorkflowLibraryModalVisibility(modal, false);
         showToast('工作流依赖映射已确认', 'success');
+        await state.onSaved?.();
         return data;
     } catch (error) {
         setAgentWorkflowDependencyError(error.message || '依赖映射保存失败');

@@ -443,6 +443,14 @@
                 await previewDataset(previewBtn.dataset.dataAnalysisActionPreview);
                 return;
             }
+            const workflowBtn = event.target.closest('[data-data-analysis-action-workflow]');
+            if (workflowBtn) {
+                const dataset = state.datasets.find(item => item.id === workflowBtn.dataset.dataAnalysisActionWorkflow);
+                if (dataset) await window.Pivot.moduleApi('agent.workflowLauncher').open({
+                    from: 'apps', source: { kind: 'dataset', id: dataset.id, version: dataset.sourceVersion, name: dataset.name, columns: dataset.columns }
+                });
+                return;
+            }
             // 数据集行内“编辑”按钮
             const rowEditBtn = event.target.closest('[data-data-analysis-action-edit]');
             if (rowEditBtn) {

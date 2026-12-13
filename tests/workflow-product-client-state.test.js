@@ -124,3 +124,110 @@ test('工作流结果轮询继续跟踪执行态，完成后退出轮询', async
     assert.equal(reads, 2);
     assert.equal(scheduled, null);
 });
+
+test('已发布工作流选择器以卡片列表呈现元数据并支持点击启动与遮罩关闭', async () => {
+    const createEl = tag => {
+        const listeners = new Map();
+        const attrs = new Map();
+        return {
+            tagName: tag.toUpperCase(),
+            className: '',
+            textContent: '',
+            title: '',
+            type: '',
+            value: '',
+            dataset: {},
+            children: [],
+            setAttribute(key, value) { attrs.set(key, String(value)); },
+            getAttribute(key) { return attrs.get(key) ?? null; },
+            append(...nodes) { this.children.push(...nodes); },
+            replaceChildren(...nodes) { this.children = [...nodes]; },
+            addEventListener(type, fn) {
+                if (!listeners.has(type)) listeners.set(type, []);
+                listeners.get(type).push(fn);
+            },
+            dispatch(type, event = {}) {
+                (listeners.get(type) || []).forEach(fn => fn({ target: this, preventDefault() {}, ...event }));
+            },
+            focus() {}
+        };
+    };
+
+    const input = createEl('input');
+    const search = createEl('form');
+    search.querySelector = selector => (selector === 'input' ? input : null);
+    const status = createEl('p');
+    const items = createEl('div');
+    const count = createEl('span');
+    const picker = createEl('dialog');
+    picker.open = false;
+    picker.showModal = () => { picker.open = true; };
+    picker.close = () => { picker.open = false; picker.dispatch('close'); };
+    picker.querySelector = selector => ({
+        '[data-published-workflow-search]': search,
+        '[role="status"]': status,
+        '[data-published-workflow-items]': items,
+        '[data-published-workflow-count]': count
+    })[selector] || null;
+
+    let launcher;
+    const opened = [];
+    vm.runInNewContext(source('workflow-launcher.js'), {
+        URLSearchParams,
+        setTimeout,
+        clearTimeout,
+        document: {
+            getElementById: id => (id === 'published-workflow-picker' ? picker : null),
+            createElement: createEl
+        },
+        window: {
+            Pivot: {
+                legacy: {
+                    currentUser: { id: 7 },
+                    async apiFetch() {
+                        return response({
+                            data: [{
+                                id: 'wf-1',
+                                name: 'table_account group_id 分布',
+                                description: '统计账号分组分布',
+                                can_edit: true,
+                                published_version: 2
+                            }]
+                        });
+                    }
+                },
+                registerModule(_name, api) { launcher = api; },
+                moduleApi(name) {
+                    if (name === 'workspaces.navigation') {
+                        return { async openAgentDagWorkbench(payload) { opened.push(payload); return true; } };
+                    }
+                    return {};
+                }
+            }
+        }
+    });
+
+    await launcher.open({ from: 'apps', source: { name: '地区月报.csv' } });
+    assert.equal(picker.open, true);
+    assert.equal(status.dataset.state, 'source');
+    assert.match(status.textContent, /待带入的来源：地区月报\.csv/);
+    assert.equal(count.textContent, '共 1 个已发布工作流');
+    assert.equal(items.children.length, 1);
+
+    const card = items.children[0];
+    assert.equal(card.className, 'published-workflow-card');
+    assert.equal(card.getAttribute('aria-label'), 'table_account group_id 分布');
+
+    // 点击卡片触发启动并关闭弹窗
+    await card.dispatch('click');
+    assert.equal(picker.open, false);
+    assert.equal(opened.length, 1);
+    assert.equal(opened[0].publishedWorkflow.id, 'wf-1');
+    assert.equal(opened[0].launch.from, 'apps');
+
+    // 重新打开后点击遮罩本身可关闭
+    await launcher.open({ from: 'apps' });
+    assert.equal(picker.open, true);
+    picker.dispatch('click', { target: picker });
+    assert.equal(picker.open, false);
+});

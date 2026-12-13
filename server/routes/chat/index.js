@@ -56,7 +56,7 @@ const { beginChatTurn, releaseChatTurn, settleChatTurnError } = require('../../s
 const conversationTurns = require('../../repositories/chat-conversation-turns');
 const { decideAutomaticChatExecution, handleAutomaticTaskControl, applyAutomaticExecutionDecision } = require('../../services/chat-auto-execution-handler');
 const { MAX_CHAT_AGENT_GOAL_LENGTH } = require('../../services/agent-validators');
-const { detectChatTaskControl } = require('../../services/chat-auto-execution');
+const { resolveExistingChatTaskAction } = require('../../services/chat-existing-task-control');
 const { getChatAutoRouteConfig, getChatExecutionPolicy } = require('../../services/chat-route-config');
 const sessionsRepository = require('../../repositories/sessions');
 const {
@@ -84,6 +84,7 @@ function createChatRouter({
     publicUrl = '',
     agentExecutionEnabled = undefined,
     autoExecutionEnabled = undefined,
+    legacyAutomationEnabled = undefined,
     autoAgent = undefined,
     agentRunFactory = createAgentRun
 }) {
@@ -97,7 +98,7 @@ function createChatRouter({
     const readChatExecutionPolicy = routeConfig => getChatExecutionPolicy({
         agentExecutionEnabled: readAgentExecutionEnabled(),
         autoExecutionEnabled: typeof autoExecutionEnabled === 'function' ? autoExecutionEnabled() : (autoExecutionEnabled ?? routeConfig.autoExecutionEnabled)
-    }, routeConfig);
+    }, { ...routeConfig, legacyAutomationEnabled: legacyAutomationEnabled ?? routeConfig.legacyAutomationEnabled });
 
     registerChatAuxiliaryRoutes(router, {
         authMiddleware,
@@ -133,7 +134,8 @@ function createChatRouter({
         const {
             agentExecutionEnabled: agentExecutionAllowed,
             autoExecutionEnabled: autoExecutionAllowed,
-            chatGenericAgentEnabled
+            chatGenericAgentEnabled,
+            legacyAutomationEnabled: legacyAutomationAllowed
         } = readChatExecutionPolicy(routeConfig);
         let regenerationUserMessageId = null;
         let userMessagePersisted = false;
@@ -309,7 +311,10 @@ function createChatRouter({
 
         // --- 业务逻辑检查 ---
         const hasVideo = hasChatVideoAttachment(modelContent);
-        const taskControl = !regenerate && !isEdit && !ephemeralVoice && chatMode !== 'agent' ? detectChatTaskControl(modelContent) : null;
+        const taskControl = !regenerate && !stagesHistoryChange && !ephemeralVoice && chatMode !== 'agent'
+            ? await resolveExistingChatTaskAction({ prompt: modelContent, sessionId, userId, requestKey: req.body?.clientRequestId,
+                legacyAutomationEnabled: autoExecutionAllowed && chatState.autoRouteEnabled })
+            : null;
         const preflight = await withObservabilitySpan(chatTrace, 'preflight', () => validateChatPreflight({
             state: chatState,
             taskControl: Boolean(taskControl),
@@ -406,7 +411,7 @@ function createChatRouter({
         let automaticExecution = taskControl || (stagesHistoryChange || chatVideo ? { action: 'direct_answer', reasonCode: stagesHistoryChange ? 'history_revision' : 'video_attachment' } : await decideAutomaticChatExecution({
             routeOverrides: chatState.routeOverrides, mcpToolAllowlist, requestScope: chatState.requestScope, getDecisionTenantId: chatState.getDecisionTenantId,
             regenerate, ephemeralVoice, chatMode, agentExecutionAllowed,
-            autoExecutionEnabled: chatState.autoRouteEnabled && autoExecutionAllowed, observeOnly, modelContent,
+            autoExecutionEnabled: chatState.autoRouteEnabled && autoExecutionAllowed, legacyAutomationEnabled: legacyAutomationAllowed, observeOnly, modelContent,
             maxGoalLength: MAX_CHAT_AGENT_GOAL_LENGTH, sessionId, userId,
             user: req.user, userMessageId, modelCfg, signal: abortController.signal,
             projectId: chatState.projectId, writeSse, sessionsRepository, log: req.log
@@ -445,6 +450,8 @@ function createChatRouter({
             turn: conversationTurn,
             projectId: chatState.projectId,
             modelContent,
+            sessionsRepository,
+            signal: abortController.signal,
             log: req.log
         });
         automaticExecution = controlResult.decision || automaticExecution;

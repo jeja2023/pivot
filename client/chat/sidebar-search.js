@@ -9,6 +9,7 @@ let globalSearchType = 'sessions';
 let globalSearchScope = 'sessions';
 let globalSearchRequestId = 0;
 let globalSearchAbortController = null;
+let taskSearchPage = null;
 // 搜索框输入防抖计时器由 sidebar.search 模块内部管理。
 let sessionSearchTimer = null;
 let lastSearchFocusElement = null;
@@ -218,46 +219,34 @@ function renderSearchState(message, { retry = false } = {}) {
     `);
 }
 
-function globalSearchStatusLabel(status) {
-    return {
-        awaiting_approval: '等待审批',
-        queued: '排队中',
-        running: '运行中',
-        approval_required: '待审批',
-        completed: '已完成',
-        error: '失败',
-        cancelled: '已停止'
-    }[status] || String(status || '未知');
-}
-
 function globalSearchTime(value) {
     if (!value) return '';
     if (typeof window.Pivot.legacy.formatChatDateTime === 'function') return window.Pivot.legacy.formatChatDateTime(value);
     return String(value);
 }
 
-function renderGlobalTaskResults(tasks) {
+function renderGlobalTaskResults(tasks, nextCursor) {
     const { results } = getSessionSearchEls();
     if (!results) return;
-    if (!tasks.length) {
+    if (!tasks.length && !nextCursor) {
         renderSearchState('没有找到匹配的任务');
         return;
     }
     PivotSafeHtml.setHtml(results, tasks.map(task => {
         const rawTitle = String(task.title || task.goal || '未命名任务');
         const title = window.Pivot?.moduleApi?.('chat.text')?.sanitizeMessageSummaryText?.(rawTitle) || rawTitle;
-        const taskType = task.run_mode === 'dag' ? '工作流任务' : '自主任务';
-        const model = task.model_name || (task.run_mode === 'dag' ? '工作流编排' : '未指定模型');
+        const target = task.target || {};
+        const jobApp = target.type === 'job' ? `data-global-search-job-app="${sessionEscapeAttr(target.app)}"` : '';
         return `
-            <button class="global-search-result" type="button" data-global-search-task-id="${sessionEscapeAttr(task.id)}">
+            <button class="btn-secondary global-search-result" type="button" data-global-search-task-id="${sessionEscapeAttr(target.id || task.id)}" ${jobApp}>
                 <span class="global-search-result-main">
                     <span class="global-search-result-title">${sessionEscapeHtml(title)}</span>
-                    <span class="global-search-result-meta">${sessionEscapeHtml(taskType)} · ${sessionEscapeHtml(model)} · ${sessionEscapeHtml(globalSearchStatusLabel(task.status))}</span>
+                    <span class="global-search-result-meta">${sessionEscapeHtml(task.meta)}</span>
                 </span>
-                <span class="global-search-result-side">${sessionEscapeHtml(globalSearchTime(task.updated_at || task.created_at))}</span>
+                <span class="global-search-result-side">${sessionEscapeHtml(globalSearchTime(task.updatedAt))}</span>
             </button>
         `;
-    }).join(''));
+    }).join('') + (nextCursor ? '<button class="btn-secondary" type="button" data-global-search-tasks-more>加载更多任务</button>' : ''));
 }
 
 function renderGlobalWorkflowResults(workflows) {
@@ -282,28 +271,57 @@ function renderGlobalWorkflowResults(workflows) {
     }).join(''));
 }
 
-async function loadGlobalTaskSearchResults() {
+async function loadGlobalTaskSearchResults({ more = false } = {}) {
     const { input, results } = getSessionSearchEls();
     if (!results) return;
-    const requestId = ++globalSearchRequestId;
     const query = String(input?.value || '').trim();
+    const userId = window.Pivot.legacy.currentUser?.id;
+    if (more && (!taskSearchPage?.nextCursor || taskSearchPage.query !== query || taskSearchPage.userId !== userId)) return;
+    const previous = more ? taskSearchPage : null;
+    const requestId = ++globalSearchRequestId;
+    const isCurrent = () => requestId === globalSearchRequestId && globalSearchType === 'tasks'
+        && query === String(input?.value || '').trim() && window.Pivot.legacy.currentUser?.id === userId;
+    if (more) results.querySelector('[data-global-search-tasks-more]')?.setAttribute('disabled', '');
+    else {
+        taskSearchPage = null;
+        renderSearchState('正在搜索…');
+    }
     setSessionSearchStatus('正在搜索...');
     setSearchBusy(true);
     try {
-        const params = new URLSearchParams({ page: '1', limit: '50' });
+        const params = new URLSearchParams({ limit: '20' });
         if (query) params.set('query', query);
-        const res = await apiFetch(`${API_BASE}/agents/runs?${params.toString()}`);
+        if (previous) params.set('cursor', previous.nextCursor);
+        const res = await apiFetch(`${API_BASE}/user/work-items?${params.toString()}`);
         const data = await res.json().catch(() => ({}));
         if (!res.ok) throw new Error(data.error || '任务搜索失败');
-        if (requestId !== globalSearchRequestId || globalSearchType !== 'tasks') return;
-        const tasks = data.data || [];
-        renderGlobalTaskResults(tasks);
-        setSessionSearchStatus(tasks.length ? `共找到 ${Number(data.total || tasks.length)} 个任务` : '未找到匹配的任务');
+        if (!isCurrent()) return;
+        const tasks = previous ? [...previous.tasks] : [];
+        const taskKey = task => `${task.kind}:${task.kind === 'job' ? task.target?.app || '' : ''}:${task.id}`;
+        const keys = new Set(tasks.map(taskKey));
+        for (const task of data.data || []) {
+            const key = taskKey(task);
+            if (!keys.has(key)) tasks.push(task);
+            keys.add(key);
+        }
+        const nextCursor = data.nextCursor || null;
+        taskSearchPage = { query, userId, tasks, nextCursor };
+        renderGlobalTaskResults(tasks, nextCursor);
+        setSessionSearchStatus(tasks.length ? `已显示 ${tasks.length} 个任务` : nextCursor ? '可继续查找任务' : '未找到匹配的任务');
+        if (more) (results.querySelectorAll('.global-search-result')[previous.tasks.length]
+            || results.querySelector('[data-global-search-tasks-more]') || input)?.focus();
     } catch (error) {
-        if (requestId !== globalSearchRequestId) return;
+        if (!isCurrent()) return;
         console.error('搜索任务失败:', error);
-        renderSearchState('任务搜索失败，请检查网络后重试', { retry: true });
-        setSessionSearchStatus('搜索未完成');
+        if (more) {
+            const button = results.querySelector('[data-global-search-tasks-more]');
+            button?.removeAttribute('disabled');
+            button?.focus();
+            setSessionSearchStatus('加载更多任务失败，请重试');
+        } else {
+            renderSearchState('任务搜索失败，请检查网络后重试', { retry: true });
+            setSessionSearchStatus('搜索未完成');
+        }
     } finally {
         if (requestId === globalSearchRequestId) setSearchBusy(false);
     }
@@ -368,7 +386,7 @@ function updateGlobalSearchUi() {
     if (input) {
         input.placeholder = {
             sessions: '搜索会话标题、消息内容，或输入 #标签',
-            tasks: '搜索任务名称或目标',
+            tasks: '搜索任务名称、目标或文件名',
             workflows: '搜索工作流名称、说明或版本'
         }[globalSearchType];
         input.setAttribute('aria-label', input.placeholder);
@@ -394,6 +412,7 @@ window.Pivot.exposeModule('sidebar.search', {
     close: closeSessionSearchModal,
     refresh: refreshSessionSearchResults,
     scheduleRefresh: scheduleSessionSearchResults,
+    loadMoreTasks: () => loadGlobalTaskSearchResults({ more: true }),
     setBatchMode: setSessionBatchMode,
     batchAction: runBatchTagAction
 });

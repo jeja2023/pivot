@@ -234,60 +234,6 @@ window.Pivot.exposeModule('chat.agentBridge', {
 
 window.Pivot.legacy.sendMessage = (options = false) => sendState.run(options, runSendMessage);
 
-// “生成计划”入口与普通发送完全分离：它只创建可审阅的持久化草案，
-// 不发送聊天消息，不进行 RAG/记忆检索，也不启动任何工具或 Agent Run。
-async function createChatTaskDraft(options = {}) {
-    if (activeTaskDraftCreation) return await activeTaskDraftCreation;
-    const task = (async () => {
-    if (window.Pivot.moduleApi('chat.inputMenu')?.isChatGenericAgentEnabled?.() !== true) {
-        showToast('聊天内通用任务入口已收口，请直接发送普通问答，或通过「＋ → 打开应用」与「自动化」工作台处理。', 'info');
-        return false;
-    }
-    if (window.Pivot.moduleApi('chat.generations').busy?.()) { showToast('请等待当前回复结束后再规划新任务。', 'warning'); return false; }
-    if (window.Pivot.legacy.pendingAttachments?.length) { showToast('任务规划当前只接收文本目标；请先发送附件，或在目标中说明附件用途。', 'warning'); return false; }
-    const rawGoal = String(options.goal ?? document.getElementById('user-input')?.value ?? '').trim();
-    const goal = rawGoal.replace(/^\/task\s+/i, '').trim();
-    if (!goal) { showToast('请先输入任务目标，再规划执行。', 'warning'); document.getElementById('user-input')?.focus(); return false; }
-    if (!currentSessionId) {
-        const data = await createSession(`${goal.slice(0, 15)}...`);
-        if (!data?.id) return false;
-        currentSessionId = data.id;
-        window.Pivot.legacy.loadSessions?.();
-        const titleNode = document.getElementById('current-title');
-        if (titleNode) titleNode.innerText = data.title;
-    }
-    const planner = window.Pivot.moduleApi('chat.taskDrafts');
-    if (typeof planner?.createAndOpen !== 'function') {
-        showToast('任务规划界面尚未准备好，请刷新后重试。', 'error');
-        return false;
-    }
-    try {
-        await planner.createAndOpen({
-            sessionId: String(currentSessionId),
-            goal,
-            modelId: document.getElementById('model-selector')?.value || ''
-        }, {
-            opener: options.opener || document.activeElement,
-            onRunCreated: (draft) => {
-                planner.mountInitialTaskMessage?.(draft, { clearInput: options.clearInput, sessionId: currentSessionId });
-            }
-        });
-        return true;
-    } catch (error) {
-        showToast(error.message || '创建任务草案失败。', 'error');
-        return false;
-    }
-    })();
-    activeTaskDraftCreation = task;
-    window.Pivot.moduleApi('chat.taskSuggestion')?.setPlanningBusy?.(true);
-    try {
-        return await task;
-    } finally {
-        if (activeTaskDraftCreation === task) activeTaskDraftCreation = null;
-        window.Pivot.moduleApi('chat.taskSuggestion')?.setPlanningBusy?.(false);
-    }
-}
-
 async function runSendMessage(shouldRegenerate, regenerateMessageId = null, options = {}) {
     const generation = options.generation;
     const generations = window.Pivot.moduleApi('chat.generations');
@@ -898,7 +844,13 @@ async function runSendMessage(shouldRegenerate, regenerateMessageId = null, opti
         }
         if (awaitingMcpConsent) return false;
         if (continuationKind.startsWith('mcp_') && !savedAssistantMessageId) throw new Error('续接未完成，请重试。');
-        if (!hasRenderedPersistedAssistantContent) flushStreamRender();
+        if (!hasRenderedPersistedAssistantContent) {
+            flushStreamRender();
+            if (fullAiContent && textBody && isRequestMessageVisible()
+                && window.Pivot.moduleApi('chat.thoughtNotice')?.inspect?.(fullAiContent)) {
+                applyAssistantMessageHtml(textBody, renderAiMessage(fullAiContent, false));
+            }
+        }
         if (ephemeralVoice) window.Pivot?.moduleApi?.('chat.realtimeVoice')?.flushAssistantSpeech?.(fullAiContent, voiceSessionId);
         if (isViewingRequestSession()) window.Pivot.moduleApi('chat.scroll')?.followBottomIfPinned?.(48);
 
@@ -947,12 +899,19 @@ async function runSendMessage(shouldRegenerate, regenerateMessageId = null, opti
                 tokenCount = Math.ceil(tokenUnits / 2);
             }
             // 被新消息打断时不追加提示文字，干净截断即可
+            const thoughtOnlyOnAbort = Boolean(!myController.pivotSupersededBySend
+                && window.Pivot.moduleApi('chat.thoughtNotice')?.inspect?.(fullAiContent));
             if (!myController.pivotSupersededBySend) {
                 const unclosedThought = fullAiContent.match(/<(thought|think|thinking)\b[^>]*>(?![\s\S]*<\/\1>)/i);
                 if (unclosedThought) fullAiContent += `</${unclosedThought[1]}>`;
-                fullAiContent += '\n\n[生成已中止，以上为未完成回复]';
+                if (!thoughtOnlyOnAbort) fullAiContent += '\n\n[生成已中止，以上为未完成回复]';
             }
-            if (textBody && isRequestMessageVisible()) applyAssistantMessageHtml(textBody, renderAiMessage(fullAiContent, false));
+            if (textBody && isRequestMessageVisible()) {
+                const abortRenderOptions = thoughtOnlyOnAbort
+                    ? { thoughtOnlyNotice: { code: 'USER_ABORTED', retryable: Boolean(savedAssistantMessageId) } }
+                    : {};
+                applyAssistantMessageHtml(textBody, renderAiMessage(fullAiContent, false, [], abortRenderOptions));
+            }
             if (isViewingRequestSession()) window.Pivot.moduleApi('chat.scroll')?.followBottomIfPinned?.(48);
         } else {
             generation.needsReconciliation = Boolean(request.resumeOnDisconnect && !e.messageId);
@@ -963,8 +922,18 @@ async function runSendMessage(shouldRegenerate, regenerateMessageId = null, opti
             if (e.persistedContent) {
                 fullAiContent = e.persistedContent;
                 if (textBody && isRequestMessageVisible()) {
-                    applyAssistantMessageHtml(textBody, renderAiMessage(fullAiContent, false));
-                    if (retryable) renderRetry?.(textBody, '', { ...retryOptions, append: true });
+                    const thoughtOnlyError = Boolean(window.Pivot.moduleApi('chat.thoughtNotice')?.inspect?.(fullAiContent));
+                    if (thoughtOnlyError) {
+                        applyAssistantMessageHtml(textBody, renderAiMessage(fullAiContent, false, [], {
+                            thoughtOnlyNotice: { reason: e.message, code: e.code, retryable }
+                        }));
+                        if (retryable && !e.messageId && typeof retry === 'function') {
+                            textBody.querySelectorAll('[data-thought-retry]').forEach(btn => { btn._retryChatRequest = retry; });
+                        }
+                    } else {
+                        applyAssistantMessageHtml(textBody, renderAiMessage(fullAiContent, false));
+                        if (retryable) renderRetry?.(textBody, '', { ...retryOptions, append: true });
+                    }
                 }
             } else {
                 terminalError = e.message || '生成失败';
@@ -991,5 +960,5 @@ window.Pivot.exposeModule('chat.execution', {
     stopVoiceRequest(id) { window.Pivot.moduleApi('chat.generations').stopVoiceRequest?.(id); },
     syncController() { currentAbortController = window.Pivot.moduleApi('chat.generations').controller?.() || null; },
     continueMcpRouteMessage: sendState.continueMcpRouteMessage,
-    createTaskDraft: createChatTaskDraft
+    createTaskDraft: options => window.Pivot.moduleApi('chat.taskDrafts').createChatTaskDraft(options)
 });

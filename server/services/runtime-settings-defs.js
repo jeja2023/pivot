@@ -134,7 +134,7 @@ const RUNTIME_SETTING_DEFINITIONS = Object.freeze([
     {
         key: RUNTIME_SETTING_KEYS.chatAutoExecutionEnabled,
         prop: 'chatAutoExecutionEnabled',
-        label: '聊天自动处理明确任务',
+        label: '聊天内显式通用任务',
         env: 'PIVOT_CHAT_AUTO_EXECUTION_ENABLED',
         defaultValue: 0,
         min: 0,

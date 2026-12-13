@@ -298,7 +298,8 @@ function refreshScheduleInputs() {
     const config = activeAgentScheduleEditorConfig;
     const previous = String(config.workflowId || config.workflow_id || '') === id ? (config.dagInputs || config.dag_inputs || {}) : {};
     return window.Pivot.moduleApi('agent.workflowRunForm').loadSchedule(document.getElementById('agent-schedule-editor-inputs'),
-        id, document.getElementById('agent-schedule-editor-version').value, previous);
+        id, document.getElementById('agent-schedule-editor-version').value, previous,
+        String(config.workflowId || config.workflow_id || '') === id ? config.followDatasetInput : '');
 }
 
 function openAgentScheduleEditor(scheduleId = '', options = {}) {
@@ -314,9 +315,14 @@ function openAgentScheduleEditor(scheduleId = '', options = {}) {
         : { ...config };
     void loadScheduleSkillOptions(activeAgentScheduleEditorConfig);
 
+    const modelDefinition = window.Pivot?.moduleApi?.('agent.dagDefinition');
     replaceAgentScheduleOptions(
         document.getElementById('agent-schedule-editor-model'),
-        (window.Pivot.legacy._cachedAgentModels || []).map(model => ({ value: model.id, label: model.name || model.title || `模型 ${model.id}` })),
+        (window.Pivot.legacy._cachedAgentModels || []).map(model => ({
+            value: model.id,
+            label: [model.name || model.title || `模型 ${model.id}`,
+                modelDefinition?.modelEvidenceLabel(model.modelEvidence, modelDefinition.PLANNING_CAPABILITIES)].filter(Boolean).join(' · ')
+        })),
         '选择模型'
     );
     replaceAgentScheduleOptions(
@@ -400,9 +406,10 @@ function agentScheduleEditorPayload() {
         dagInputs: {}
     };
     if (source === 'workflow' && workflowId) {
-        const { runContext, dagInputs } = window.Pivot.moduleApi('agent.workflowRunForm')
+        const { runContext, dagInputs, followDatasetInput } = window.Pivot.moduleApi('agent.workflowRunForm')
             .readSchedule(document.getElementById('agent-schedule-editor-inputs'), workflowId, payload.workflowVersion);
         payload.dagInputs = dagInputs;
+        payload.followDatasetInput = followDatasetInput;
         payload.workflowExpectedVersionId = runContext.versionId;
     }
     return { payload, source, workflow };

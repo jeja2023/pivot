@@ -7,6 +7,7 @@ const auth=require('../server/auth');
 const {runWithRequestContext}=require('../server/services/request-context');
 const helper=require('../server/services/web-local-helper');
 const connector=require('../server/services/agent-local-connector');
+const {activateLocalHelperFixture}=require('./helpers/local-helper-foreground');
 for(const remoteHttp of [false,true])test(`真实浏览器通过${remoteHttp?'远程 HTTP 直连':'本机 HTTP'}配对独立助手并完成 Windows 字段输入`,{skip:process.platform!=='win32'||!process.env.DATABASE_URL,timeout:60000},async()=>{
     const user=await queryOne('SELECT * FROM users ORDER BY id LIMIT 1'),csrf=crypto.randomBytes(24).toString('hex');
     const app=express();app.use(express.json());app.use((_req,_res,next)=>runWithRequestContext({},next));
@@ -30,7 +31,13 @@ for(const remoteHttp of [false,true])test(`真实浏览器通过${remoteHttp?'�
         await page.addScriptTag({path:path.resolve('client/chat/local-helper.js')});pair=await page.evaluate(()=>window.Pivot.moduleApi('local.helper').create());
         electron=await _electron.launch({args:[path.resolve('desktop/helper/main.js'),'--user-data-dir='+directory,...resolverArgs],timeout:25000});const ui=await electron.firstWindow();
         // 只在测试主进程替换原生确认；正式安装包仍使用本机确认弹窗。
-        await electron.evaluate(({dialog,BrowserWindow,app})=>{globalThis.pivotFixtureDialogs=[];dialog.showMessageBox=async options=>{globalThis.pivotFixtureDialogs.push(options);if(options.title==='确认原生桌面应用操作'){const target=BrowserWindow.getAllWindows().find(value=>value.getTitle()==='Pivot助手链路验收');if(target){target.setAlwaysOnTop(true);app.focus({steal:true});target.moveTop();target.focus();}}return {response:0};};});
+        await electron.evaluate(({dialog})=>{
+            globalThis.pivotFixtureDialogs=[];
+            dialog.showMessageBox=async options=>{
+                globalThis.pivotFixtureDialogs.push(options);
+                return {response:0};
+            };
+        });
         await ui.locator('#server').fill(origin);await ui.locator('#code').fill(pair.code);await ui.locator('#pair').click();await ui.locator('#authorize:not([disabled])').waitFor();
         assert.equal(await ui.evaluate(()=>window.pivotHelper.status()).then(value=>value.insecureTransport),remoteHttp);
         if(remoteHttp){const confirmations=await electron.evaluate(()=>globalThis.pivotFixtureDialogs);assert.equal(confirmations[0].title,'确认 HTTP 直连');assert.equal(confirmations[0].message,'服务地址：'+origin);await ui.getByText(/HTTP 明文直连 ·/).waitFor();}
@@ -42,10 +49,20 @@ for(const remoteHttp of [false,true])test(`真实浏览器通过${remoteHttp?'�
             await ui.screenshot({path:path.resolve('output/local-helper/remote-http-connected.png')});
         }
         const status=await page.evaluate(()=>window.Pivot.moduleApi('local.helper').status());deviceId=status.deviceId;assert.ok(deviceId);
-        await electron.evaluate(async({app,BrowserWindow})=>{app.setAccessibilitySupportEnabled(true);const target=new BrowserWindow({width:600,height:350,title:'Pivot助手链路验收'});await target.loadURL('data:text/html;charset=utf-8,'+encodeURIComponent('<title>Pivot助手链路验收</title><label>验收字段<input aria-label="验收字段"></label>'));target.setAlwaysOnTop(true);target.show();app.focus({steal:true});target.moveTop();target.focus();const focus=setInterval(()=>{if(!target.isDestroyed())target.focus();},100);target.on('closed',()=>clearInterval(focus));});
-        const target=electron.windows().find(value=>value!==ui);await target.bringToFront();
+        const windowEvent=electron.waitForEvent('window');
+        await electron.evaluate(async({app,BrowserWindow})=>{
+            app.setAccessibilitySupportEnabled(true);
+            const target=new BrowserWindow({width:600,height:350,title:'Pivot助手链路验收',show:false,alwaysOnTop:true});
+            await target.loadURL('data:text/html;charset=utf-8,'+encodeURIComponent('<title>Pivot助手链路验收</title><label>验收字段<input aria-label="验收字段"></label>'));
+        });
+        const target=await windowEvent;
         const task=await page.evaluate(async deviceId=>{const response=await window.apiFetch('/api/fixture-task',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({deviceId})});return response.json();},deviceId);
-        const result=await connector.waitForConnectorTask(task.id,user,12000);assert.ok(result.chars>0);
+        const resultPromise=connector.waitForConnectorTask(task.id,user,25000);resultPromise.catch(()=>{});
+        await ui.getByText(/等待切回授权窗口/).waitFor({timeout:15000});
+        // 模拟用户超过旧的三秒延时后才切回测试窗口。
+        await new Promise(resolve=>setTimeout(resolve,3500));
+        await activateLocalHelperFixture(electron,'Pivot助手链路验收');
+        const result=await resultPromise;assert.ok(result.chars>0);
         assert.equal(await target.locator('input').inputValue(),'浏览器到独立助手端到端验收');
         await page.evaluate(()=>window.Pivot.moduleApi('local.helper').revoke());
         assert.equal(await helper.repository.credential(helper.hash('invalid')),null);

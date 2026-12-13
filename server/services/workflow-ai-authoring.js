@@ -6,6 +6,8 @@ const { normalizeDagSpec, inspectDagTopology } = require('./agent-validators');
 const { inspectDagContracts } = require('./agent-dag-contracts');
 const { toolHasSideEffectsOrApproval } = require('./agent-dag-execution-guard');
 const { fitMessagesToContextBudget } = require('./context-budget');
+const { capabilityEvidence } = require('./model-capability-evidence');
+const { AUTHORING_CAPABILITIES, assertModelCapabilities } = require('./model-capability-gates');
 
 async function propose(user, body = {}, deps = {}) {
     const prompt = String(body.prompt || '').trim();
@@ -13,8 +15,10 @@ async function propose(user, body = {}, deps = {}) {
     if (Buffer.byteLength(JSON.stringify(body.spec || {})) > 512 * 1024) throw Object.assign(new Error('当前流程内容过大，请先缩小本次需要修改的范围。'), { status: 400 });
     const model = await (deps.getModel || getRunnableModelForUserAsync)(body.modelId, user);
     if (!model) throw Object.assign(new Error('请选择当前账号可用的文本模型。'), { status: 400 });
+    assertModelCapabilities('authoring', model, AUTHORING_CAPABILITIES, '工作流拟稿');
     const tools = await (deps.tools || formatToolList)(user, { toolPolicy: 'all' });
-    const allowed = tools.filter(tool => !toolHasSideEffectsOrApproval(tool)).slice(0, 100);
+    const { workflowToolIssue } = require('./workflow-tool-scope');
+    const allowed = tools.filter(tool => !workflowToolIssue({ tool: tool.name || tool.fullName }) && !toolHasSideEffectsOrApproval(tool)).slice(0, 100);
     const usageRef = {};
     const sanitized = require('./agent-workflows').sanitizeSharedDagSpec(body.spec || { nodes: [] });
     const messages = [
@@ -35,6 +39,8 @@ async function propose(user, body = {}, deps = {}) {
     if (topology.blockers.length) throw Object.assign(new Error(`生成草稿结构需修正：${topology.blockers[0]}`), { status: 422 });
     return { name: String(candidate.name || 'AI 工作流草稿').slice(0, 100), description: String(candidate.description || '').slice(0, 300),
         plan: String(candidate.plan || '检查参数与连接后再试运行。').slice(0, 4000), spec,
-        issues: inspectDagContracts(spec, allowed).blockers, source: 'ai_draft', executed: false };
+        issues: inspectDagContracts(spec, allowed).blockers,
+        modelEvidence: capabilityEvidence(model).items.filter(item => AUTHORING_CAPABILITIES.includes(item.capability)),
+        source: 'ai_draft', executed: false };
 }
 module.exports = { propose };

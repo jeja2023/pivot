@@ -1,31 +1,6 @@
+const { normalizeJsonSchema, schemaHasRules } = require('../../client/chat/dag-definition');
 const JSON_SCHEMA_TYPES = new Set(['object', 'array', 'string', 'number', 'integer', 'boolean', 'null']);
 const TEMPLATE_RE = /\{\{\s*[^{}]+\s*\}\}/;
-
-function cloneSchema(value) {
-    if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
-    try {
-        const text = JSON.stringify(value);
-        if (text.length > 50000) return {};
-        return JSON.parse(text);
-    } catch (e) {
-        return {};
-    }
-}
-
-function normalizeJsonSchema(value) {
-    if (typeof value === 'string') {
-        try {
-            return cloneSchema(JSON.parse(value));
-        } catch (e) {
-            return {};
-        }
-    }
-    return cloneSchema(value);
-}
-
-function schemaHasRules(schema) {
-    return Boolean(schema && typeof schema === 'object' && !Array.isArray(schema) && Object.keys(schema).length);
-}
 
 function schemaTypes(schema = {}) {
     const raw = Array.isArray(schema.type) ? schema.type : (schema.type ? [schema.type] : []);
@@ -185,7 +160,9 @@ function inspectDagContracts(dag = {}, toolList = []) {
         const inputBlockers = referenceIssues.filter(issue => issue.nodeId === node.id).map(issue => issue.message);
         const outputBlockers = [];
         const warnings = [];
-        if (!tool) blockers.push(`${node.title || node.id} 使用的工具不可用：${node.tool || '-'}。`);
+        const contextIssue = require('./workflow-tool-scope').workflowToolIssue(node);
+        if (contextIssue) blockers.push(contextIssue);
+        else if (!tool) blockers.push(`${node.title || node.id} 使用的工具不可用：${node.tool || '-'}。`);
         validateJsonSchemaDefinition(inputSchema, `${node.title || node.id} 输入契约`, inputBlockers);
         validateJsonSchemaDefinition(outputSchema, `${node.title || node.id} 输出契约`, outputBlockers);
         if (schemaHasRules(inputSchema)) {

@@ -5,9 +5,9 @@ const { classifyChatAutoExecution } = require('./chat-auto-execution');
 const { capabilitiesCoverTool } = require('./agent-capability-registry');
 const { requestedPresentationFormats } = require('./task-display-title');
 
-function explicitContinuationTarget(prompt, tasks = []) {
+function explicitContinuationUpdate(prompt) {
     const text = currentRequestText(prompt).replace(/[。！!，,\s]+$/u, '');
-    const confirmation = /^(?:请)?(?:继续|接着|继续(?:按|按照)(?:刚才|此前|上面)(?:的)?方案(?:处理|执行)|(?:好的[，,]?|好[，,]?)?就按(?:这个|刚才的方案)(?:办|处理|执行)|continue)$/iu.test(text);
+    const confirmation = /^(?:请)?(?:继续|接着|继续(?:刚才|此前|当前|原来)(?:的)?任务(?:[，,]\s*不要新建任务)?|继续(?:按|按照)(?:刚才|此前|上面)(?:的)?方案(?:处理|执行)|(?:好的[，,]?|好[，,]?)?就按(?:这个|刚才的方案)(?:办|处理|执行)|continue)$/iu.test(text);
     const update = {};
     const clauses = text.split(/[，,。；;\n]/u).map(clause => clause.trim()).filter(Boolean);
     const simpleUpdate = clauses.length > 0 && clauses.every(clause => {
@@ -17,11 +17,16 @@ function explicitContinuationTarget(prompt, tasks = []) {
         if (format) { update.format = format[1]; return true; }
         return /^(?:并)?保留(?:异常)?依据$/u.test(clause);
     }) && Object.keys(update).length > 0;
-    if (!confirmation && !simpleUpdate) return null;
+    return simpleUpdate ? update : confirmation ? {} : null;
+}
+
+function explicitContinuationTarget(prompt, tasks = [], { allowPaused = false } = {}) {
+    const continuationUpdate = explicitContinuationUpdate(prompt);
+    if (!continuationUpdate) return null;
     const active = tasks.filter(task => task.active === true);
     if (active.length !== 1 || (active[0].status && !['queued', 'planning', 'running', 'executing', 'observing', 'diagnosing', 'replanning', 'resuming',
-        'approval_required', 'waiting_approval', 'awaiting_approval', 'awaiting_commit', ...(simpleUpdate ? ['needs_input'] : [])].includes(active[0].status))) return null;
-    return { ...active[0], continuationUpdate: simpleUpdate ? update : {} };
+        'approval_required', 'waiting_approval', 'awaiting_approval', 'awaiting_commit', ...(allowPaused || Object.keys(continuationUpdate).length ? ['needs_input'] : [])].includes(active[0].status))) return null;
+    return { ...active[0], continuationUpdate };
 }
 
 function isStandaloneTextDraft(prompt, { history = [], tasks = [], providedSources = [] } = {}) {
@@ -60,4 +65,4 @@ function reconcileIntentAction(raw, prompt, { tasks = [], history = [] } = {}) {
         routing: { ...raw.routing, tools: 'task' }, acceptance: { ...raw.acceptance, artifactRequired: true } }, adjustments: ['explicit_artifact_task'] };
 }
 
-module.exports = { explicitContinuationTarget, reconcileIntentAction, isStandaloneTextDraft };
+module.exports = { explicitContinuationTarget, explicitContinuationUpdate, reconcileIntentAction, isStandaloneTextDraft };

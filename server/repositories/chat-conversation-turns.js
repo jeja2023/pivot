@@ -105,8 +105,9 @@ async function replayTurn(turn, user = { id: turn.user_id }) {
     return (await require('../services/chat-knowledge-history').presentKnowledgeMessages([row], user))[0];
 }
 
-function getTurnStatus(sessionId, userId, requestKey) {
+function getTurnStatus(sessionId, userId, requestKey, { includeTaskControl = false } = {}) {
     return queryOne(`SELECT t.request_key, u.id AS user_message_id, a.id AS assistant_message_id, t.run_id,
+        ${includeTaskControl ? "u.id IS NOT NULL AND u.model_id IS NULL AS task_control, t.decision->>'continuationOf' AS continuation_of," : ''}
         CASE WHEN t.status = 'processing' AND (t.lease_until IS NULL OR t.lease_until <= NOW()) AND a.id IS NULL THEN 'interrupted'
             WHEN t.status = 'processing' AND a.id IS NOT NULL THEN 'completed' ELSE t.status END AS status,
         CASE WHEN a.conversation_turn_id <> t.id THEN 'superseded' ELSE t.outcome->>'status' END AS outcome_status

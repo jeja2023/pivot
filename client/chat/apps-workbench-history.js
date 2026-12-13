@@ -54,22 +54,25 @@ function applyOfficialWritingHistory(direction) {
     }
 }
 
-function recordOfficialWritingAutoSave({ force = false } = {}) {
-    const draft = String(officialWritingState.draft || '');
-    if (!draft.trim()) return;
-    const last = officialWritingState.autoSaves?.[0];
-    if (last?.draft === draft) return;
+function recordOfficialWritingAutoSave({ force = false, state = officialWritingState } = {}) {
+    const draft = String(state.draft || '');
+    const source = String(state.source || '');
+    if (!draft.trim() && !(force && source.trim())) return true;
+    const last = state.autoSaves?.[0];
+    if (last?.draft === draft && (!force || resolveOfficialWritingVersionSource(last, state) === source)) return true;
     if (!force && last && Date.now() - Date.parse(last.createdAt) < 30000) return;
-    const entry = { id: `autosave-${Date.now()}`, name: `${getOfficialWritingDocType()}自动草稿`,
-        draft, source: officialWritingState.source, createdAt: new Date().toISOString() };
-    const compact = officialWritingDocument.normalize({ ...officialWritingState, autoSaves: [entry, ...(officialWritingState.autoSaves || [])] });
-    officialWritingState.autoSaves = compact.autoSaves;
-    officialWritingState.versions = compact.versions;
-    officialWritingState.materialVersions = compact.materialVersions;
+    const entry = { id: `autosave-${Date.now()}-${Math.random().toString(16).slice(2)}`, name: `${getOfficialWritingDocType()}自动草稿`,
+        draft, source, createdAt: new Date().toISOString() };
+    const compact = officialWritingDocument.normalize({ ...state, autoSaves: [entry, ...(state.autoSaves || [])] });
+    if (force && !compact.autoSaves.some(version => version.id === entry.id)) return false;
+    state.autoSaves = compact.autoSaves;
+    state.versions = compact.versions;
+    state.materialVersions = compact.materialVersions;
+    return true;
 }
 
-function resolveOfficialWritingVersionSource(version) {
-    return typeof version?.source === 'string' ? version.source : officialWritingState.materialVersions?.[version?.sourceRef] || '';
+function resolveOfficialWritingVersionSource(version, state = officialWritingState) {
+    return typeof version?.source === 'string' ? version.source : state.materialVersions?.[version?.sourceRef] || '';
 }
 
 async function clearOfficialWritingHistory() {

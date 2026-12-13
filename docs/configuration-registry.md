@@ -123,7 +123,8 @@
 | `PIVOT_CHAT_AUTO_ROUTE_ENABLED` | boolean | `true` | true / false | 是否启用对话的统一自适应路由总开关。关闭后保留原有 RAG 与 MCP 流程。 |
 | `PIVOT_CHAT_AUTO_RAG_ENABLED` | boolean | `true` | true / false | 是否在问题明确要求或确实依赖受控资料时，自动检索并缩小知识库 Collection 范围；普通问答不会触发检索。 |
 | `PIVOT_CHAT_AUTO_TOOL_DISCOVERY_ENABLED` | boolean | `true` | true / false | 是否在用户明确需要实时数据、本机文件、指定网页或外部操作时，自动发现受治理的 MCP 工具；普通回答不会触发授权。 |
-| `PIVOT_CHAT_AUTO_EXECUTION_ENABLED` | boolean | `false` | true / false | 是否开放聊天内通用任务入口（含普通对话自动转受控任务与任务草案）。默认关闭，普通对话始终直接回答且跳过任务意图模型；独立专业应用与自动化工作台不受影响。 |
+| `PIVOT_CHAT_AUTO_EXECUTION_ENABLED` | boolean | `false` | true / false | 是否开放聊天内显式通用任务入口。独立专业应用与自动化工作台不受影响。 |
+| `PIVOT_CHAT_LEGACY_AUTOMATION_ENABLED` | boolean | `false` | true / false | 兼容期回退选项。与显式通用任务开关同时启用时，恢复普通对话的历史自动派发；存量任务控制始终可用。 |
 | `PIVOT_CHAT_INTENT_MODE` | enum | `active` | active、shadow、disabled | 任务语义裁决模式。shadow 只记录建议；disabled 关闭语义调用和自动任务。 |
 | `PIVOT_CHAT_BACKGROUND_REVIEW_ENABLED` | boolean | `true` | true / false | 是否允许独立审查组件核对已知只读适配器的任务范围。不能放行策略拒绝、强制人工、写入、发送或权限变更；失败时回到原审批边界。 |
 | `PIVOT_CHAT_INTENT_TIMEOUT_MS` | integer | `30000` | 1000–120000 | 统一语义判断的总超时，包含排队；失败后仅提供文本回答，不创建任务、不调用工具或检索，不伪称实际操作或文件已完成。明确问候保留快速路径，其他请求使用同一次语义判断。 |
@@ -139,6 +140,14 @@
 | `PIVOT_CHAT_ROUTE_EMBEDDING_TIMEOUT_MS` | integer | `2500` | 100–30000 | 对话路由等待 Query Embedding 的最大时长；超时后安全降级。 |
 | `PIVOT_CHAT_PROMPT_CACHE_ENABLED` | boolean | `true` | true / false | 是否在 Responses API 的兼容模型上请求会话隔离的 Prompt Cache；不支持的端点会自动重试并降级。 |
 | `PIVOT_CHAT_PROMPT_CACHE_TTL` | enum | `30m` | 30m | Responses API Prompt Cache 的最短复用时间。 |
+
+## 模型能力准入
+
+| 环境变量 | 类型 | 默认值 | 校验 | 说明 |
+| --- | --- | --- | --- | --- |
+| `PIVOT_MODEL_GATE_AUTHORING` | boolean | `false` | true / false | 要求工作流 AI 拟稿模型通过中文问答和 JSON 结构化输出评测。 |
+| `PIVOT_MODEL_GATE_WORKFLOW` | boolean | `false` | true / false | 按节点用途核对已绑定模型的分项评测，覆盖发布、计划及实际节点执行。 |
+| `PIVOT_MODEL_GATE_PLANNING` | boolean | `false` | true / false | 要求自主规划模型通过中文问答、JSON 结构化输出和多步业务规划评测。 |
 
 ## 知识库问答
 

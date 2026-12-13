@@ -12,17 +12,41 @@
             + `function reportSize(){
                 const root=document.documentElement, body=document.body;
                 if(!body)return;
-                const rect=body.getBoundingClientRect(), bodyStyle=getComputedStyle(body);
+                const rootStyle=getComputedStyle(root), bodyStyle=getComputedStyle(body);
+                const rect=body.getBoundingClientRect();
+                const overflowLocked=rootStyle.overflowY==='hidden'||rootStyle.overflowY==='clip'
+                    ||bodyStyle.overflowY==='hidden'||bodyStyle.overflowY==='clip';
                 const canvas=body.querySelector('canvas');
                 const box=canvas?.getBoundingClientRect();
+                const canvasPos=canvas?getComputedStyle(canvas).position:'';
+                const canvasInFlow=!!box&&canvasPos!=='fixed'&&canvasPos!=='absolute';
                 const px=value=>parseFloat(value)||0;
                 const x=px(bodyStyle.paddingLeft)+px(bodyStyle.paddingRight)+px(bodyStyle.marginLeft)+px(bodyStyle.marginRight);
                 const y=px(bodyStyle.paddingTop)+px(bodyStyle.paddingBottom)+px(bodyStyle.marginTop)+px(bodyStyle.marginBottom);
-                // scrollHeight 至少等于视口高度，内容缩小时使用正文实际边界。
-                const height=Math.max(rect.bottom+px(bodyStyle.marginBottom), box ? box.height+y : 0,
-                    root.scrollHeight>root.clientHeight ? root.scrollHeight : 0);
-                const width=Math.max(root.scrollWidth, box ? box.width+x : 0);
-                send('resize',{width:Math.ceil(width),height:Math.ceil(height),viewportWidth:innerWidth,viewportHeight:innerHeight});
+                // 视口裁剪且高度贴合视口的交互页面（如 100vh 3D/动画舞台）不应向外请求继续撑高。
+                const viewportLocked=overflowLocked&&(
+                    (Math.abs(rect.height-innerHeight)<=4&&(!canvasInFlow||box.height<=innerHeight+4))
+                    ||(!!box&&Math.abs(box.height-innerHeight)<=4)
+                );
+                // scrollHeight 至少等于视口高度，内容缩小时使用正文实际边界；视口裁剪态不读取溢出 scrollHeight。
+                const height=viewportLocked
+                    ? innerHeight
+                    : Math.max(
+                        rect.bottom+px(bodyStyle.marginBottom),
+                        canvasInFlow?box.height+y:0,
+                        !overflowLocked&&root.scrollHeight>root.clientHeight?root.scrollHeight:0
+                    );
+                const width=Math.max(
+                    overflowLocked?innerWidth:root.scrollWidth,
+                    canvasInFlow?box.width+x:0
+                );
+                send('resize',{
+                    width:Math.ceil(width),
+                    height:Math.ceil(height),
+                    viewportWidth:innerWidth,
+                    viewportHeight:innerHeight,
+                    viewportLocked:viewportLocked
+                });
             }
             window.addEventListener('resize',reportSize);
             window.addEventListener('load',function(){

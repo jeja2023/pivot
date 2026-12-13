@@ -3,15 +3,71 @@
 
 
 
+function inspectThoughtOnlyAssistantContent(content) {
+    const raw = String(content || '');
+    if (!/<(thought|think|thinking)\b[^>]*>/i.test(raw)) return null;
+    const unclosed = /<(thought|think|thinking)\b[^>]*>(?![\s\S]*<\/\1>)/i.test(raw);
+    const visible = raw
+        .replace(/<(thought|think|thinking)\b[^>]*>[\s\S]*?<\/\1>/gi, '')
+        .replace(/<(thought|think|thinking)\b[^>]*>[\s\S]*$/gi, '')
+        .replace(/PIVOT_(WORLD_STATE|MCP_TOOL_RESULT|AGENT_CONTROL)_BEGIN[\s\S]*?PIVOT_\1_END/gi, '')
+        .replace(/PIVOT_(?:WORLD_STATE|MCP_TOOL_RESULT|AGENT_CONTROL)_BEGIN[\s\S]*$/gi, '')
+        .replace(/^\s*PIVOT_(?:WORLD_STATE|MCP_TOOL_RESULT|AGENT_CONTROL)_(?:BEGIN|END)\s*$/gim, '')
+        .trim();
+    return visible ? null : { unclosed };
+}
+
+function buildThoughtOnlyNoticeHtml(info, noticeOptions = {}) {
+    const code = String(noticeOptions?.code || '').trim();
+    const rawReason = String(noticeOptions?.reason || '').trim();
+    const retryable = noticeOptions?.retryable !== false && code !== 'CONTENT_FILTERED';
+    let message = '';
+    if (code === 'CONTENT_FILTERED') {
+        message = '模型在思考阶段按内容策略停止生成，未输出正式回答。';
+    } else if (code === 'MODEL_STREAM_INCOMPLETE') {
+        message = '模型在思考阶段达到最大输出长度，尚未生成正式回答。可展开上方查看思考过程，或调低思考档位重试。';
+    } else if (code === 'USER_ABORTED') {
+        message = '已停止生成，尚未输出正式回答。可展开上方查看已生成的思考内容。';
+    } else if (rawReason) {
+        message = rawReason.includes('正式回答')
+            ? rawReason
+            : `${rawReason.replace(/[。！!]+$/, '')}，尚未生成正式回答。可展开上方查看思考内容，或重新生成。`;
+    } else if (info?.unclosed) {
+        message = '模型在思考阶段中断，尚未生成正式回答。可展开上方查看已思考内容，或重新生成。';
+    } else {
+        message = '模型仅输出了思考过程，尚未生成正式回答。可展开上方查看思考内容，或调低思考档位重试。';
+    }
+    const actionsHtml = retryable ? `
+        <div class="chat-thought-only-notice-actions">
+            <button type="button" class="btn-secondary btn-sm" data-thought-retry="regenerate">重新回答</button>
+            <button type="button" class="btn-secondary btn-sm" data-thought-retry="lower-effort">调低思考档位重答</button>
+        </div>
+    ` : '';
+    return `<div class="chat-thought-only-notice" role="status" data-thought-only-notice="1"><div class="chat-thought-only-notice-text">${escapeCodeHtml(message)}</div>${actionsHtml}</div>`;
+}
+
+function resolveLowerThinkingEffort(current) {
+    const normalized = String(current || '').trim().toLowerCase();
+    if (normalized === 'xhigh') return 'high';
+    if (normalized === 'low') return 'off';
+    if (normalized === 'off') return 'off';
+    return 'low';
+}
+
 function renderAiMessage(content, _isStreaming = false, thoughtOpenStates = [], options = {}) {
     if (!content) return '';
     // 使用全局变量传递状态给 marked 渲染器
     window.Pivot.legacy._tempThoughtCounter = options.thoughtOffset || 0;
     window.Pivot.legacy._tempThoughtStates = thoughtOpenStates;
-    return renderMarkdown(content, {
+    const html = renderMarkdown(content, {
         deferPivotCharts: Boolean(_isStreaming), streaming: Boolean(_isStreaming), recoverEmphasis: true,
         diagramResultFiles: Boolean(options.diagramResultFiles), fragment: options.fragment === true
     });
+    if (!_isStreaming && !options.fragment && options.suppressThoughtOnlyNotice !== true) {
+        const thoughtOnly = inspectThoughtOnlyAssistantContent(content);
+        if (thoughtOnly) return `${html}${buildThoughtOnlyNoticeHtml(thoughtOnly, options.thoughtOnlyNotice)}`;
+    }
+    return html;
 }
 
 function hasAttachmentUrl(value = '') {
@@ -170,7 +226,7 @@ function buildUserMessageHtml(content, stats = null) {
     if (attachments.length === 0) return renderMarkdown(content);
 
     const textContent = stripSnapshotAttachmentMarkdown(userContent, attachments);
-    const textHtml = textContent ? `<div class="message-user-text">${renderMarkdown(textContent)}</div>` : '';
+    const textHtml = textContent ? `<div class="message-user-text"><div class="user-message-text-body">${renderMarkdown(textContent)}</div></div>` : '';
     const attachmentsHtml = renderMessageAttachmentTiles(attachments);
     return `<div class="message-user-body">${attachmentsHtml}${textHtml}</div>`;
 }
@@ -282,18 +338,19 @@ function appendMessage(role, content, id = null, stats = null, mountOptions = nu
             </div>
             ` : ''}
             <div class="message-actions">
-                <button class="action-btn" data-message-action="copy" title="复制">${ICONS.copy}</button>
-                ${role === 'assistant' ? `<button type="button" class="action-btn btn-secondary" data-message-action="handoff-apps" title="带着这段内容打开应用（PPT / 思维导图 / 公文写作）"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"></rect><rect x="14" y="3" width="7" height="7" rx="1.5"></rect><rect x="3" y="14" width="7" height="7" rx="1.5"></rect><path d="M14 17.5h7M17.5 14v7"></path></svg></button>` : ''}
-                ${role === 'user' && id ? `<button type="button" class="action-btn btn-secondary" data-message-action="edit" data-message-id="${id}" title="编辑并重新发送">${ICONS.edit}</button>` : ''}
-                ${id ? `<button class="action-btn btn-secondary" data-message-action="fork" data-message-id="${id}" title="从这里创建分支" aria-label="从这里创建分支">${ICONS.fork}</button>` : ''}
-                ${role === 'assistant' && id ? `<button class="action-btn" data-message-action="regenerate" data-message-id="${id}" title="重新回答"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="1 4 1 10 7 10"/><polyline points="23 20 23 14 17 14"/><path d="M20.49 9A9 9 0 0 0 5.64 5.64L1 10M23 14l-4.64 4.36A9 9 0 0 1 3.51 15"/></svg></button>` : ''}
-                ${id ? `<button class="action-btn" data-message-action="delete" data-message-id="${id}" title="删除">${ICONS.delete}</button>` : ''}
-                ${role === 'assistant' && Number(stats?.replyRevision) > 0 ? '<button type="button" class="btn-secondary btn-xs chat-reply-version-trigger" data-reply-versions>回答版本</button>' : ''}
+                <button type="button" class="action-btn btn-secondary" data-message-action="copy" title="复制" aria-label="复制">${ICONS.copy}</button>
+                ${role === 'assistant' ? `<button type="button" class="action-btn btn-secondary" data-message-action="handoff-apps" title="带着这段内容打开应用（PPT / 思维导图 / 公文写作）" aria-label="带着这段内容打开应用">${ICONS.handoffApps}</button>` : ''}
+                ${role === 'user' && id ? `<button type="button" class="action-btn btn-secondary" data-message-action="edit" data-message-id="${id}" title="编辑并重新发送" aria-label="编辑并重新发送">${ICONS.edit}</button>` : ''}
+                ${id ? `<button type="button" class="action-btn btn-secondary" data-message-action="fork" data-message-id="${id}" title="从这里创建分支" aria-label="从这里创建分支">${ICONS.fork}</button>` : ''}
+                ${role === 'assistant' && id ? `<button type="button" class="action-btn btn-secondary" data-message-action="regenerate" data-message-id="${id}" title="重新回答" aria-label="重新回答">${ICONS.regenerate}</button>` : ''}
+                ${role === 'assistant' && Number(stats?.replyRevision) > 0 ? `<button type="button" class="action-btn btn-secondary chat-reply-version-trigger" data-reply-versions title="回答版本" aria-label="回答版本">${ICONS.replyVersions}</button>` : ''}
+                ${id ? `<button type="button" class="action-btn btn-secondary" data-message-action="delete" data-message-id="${id}" title="删除" aria-label="删除">${ICONS.delete}</button>` : ''}
                 ${role === 'user' ? messageTimeHtml : ''}
             </div>
         </div>
     `);
     target.appendChild(div);
+    if (role === 'user') window.Pivot.moduleApi?.('chat.uxAdvanced')?.syncUserMessageCollapse?.(div);
     bindMessageAttachmentThumbnails(div);
     if (!mountOptions?.disableImagePinning) attachMessageImageLoadPinning(div);
     if (role === 'assistant') bindThoughtStateTracking(div.querySelector('.text-body'));
@@ -319,6 +376,7 @@ function appendMessage(role, content, id = null, stats = null, mountOptions = nu
         if (thoughtState) restoreThoughtStateAfterRender(body, thoughtState);
         if (!mountOptions?.disableImagePinning) attachMessageImageLoadPinning(body);
         if (role === 'assistant') window.Pivot.legacy.renderPivotCharts?.(body);
+        if (role === 'user') window.Pivot.moduleApi?.('chat.uxAdvanced')?.syncUserMessageCollapse?.(div);
     }).catch(() => {});
     if (!deferRender) {
         if (role === 'assistant') window.Pivot.legacy.renderPivotCharts(div);
@@ -374,6 +432,7 @@ function setMessageActionId(messageContent, id) {
         editButton.dataset.messageAction = 'edit';
         editButton.dataset.messageId = String(messageId);
         editButton.title = '编辑并重新发送';
+        editButton.setAttribute('aria-label', editButton.title);
         PivotSafeHtml.setHtml(editButton, ICONS.edit);
         copyButton.insertAdjacentElement('afterend', editButton);
     }
@@ -387,163 +446,44 @@ function setMessageActionId(messageContent, id) {
         forkButton.title = '从这里创建分支';
         forkButton.setAttribute('aria-label', forkButton.title);
         PivotSafeHtml.setHtml(forkButton, ICONS.fork);
-        const anchor = actions.querySelector('[data-message-action="edit"]') || copyButton;
+        const anchor = actions.querySelector('[data-message-action="edit"], [data-message-action="handoff-apps"]') || copyButton;
         anchor.insertAdjacentElement('afterend', forkButton);
     }
 
     if (role === 'assistant' && !messageContent.dataset.chatAgentRunId && !actions.querySelector('[data-message-action="regenerate"]')) {
         const regenerateButton = document.createElement('button');
-        regenerateButton.className = 'action-btn';
+        regenerateButton.className = 'action-btn btn-secondary';
         regenerateButton.type = 'button';
         regenerateButton.dataset.messageAction = 'regenerate';
         regenerateButton.dataset.messageId = String(messageId);
         regenerateButton.title = '重新回答';
-        PivotSafeHtml.setHtml(regenerateButton, '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="1 4 1 10 7 10"/><polyline points="23 20 23 14 17 14"/><path d="M20.49 9A9 9 0 0 0 5.64 5.64L1 10M23 14l-4.64 4.36A9 9 0 0 1 3.51 15"/></svg>');
+        regenerateButton.setAttribute('aria-label', regenerateButton.title);
+        PivotSafeHtml.setHtml(regenerateButton, ICONS.regenerate);
         const forkButton = actions.querySelector('[data-message-action="fork"]') || copyButton;
         forkButton.insertAdjacentElement('afterend', regenerateButton);
     }
 
     if (!actions.querySelector('[data-message-action="delete"]')) {
         const deleteButton = document.createElement('button');
-        deleteButton.className = 'action-btn';
+        deleteButton.className = 'action-btn btn-secondary';
         deleteButton.type = 'button';
         deleteButton.dataset.messageAction = 'delete';
         deleteButton.dataset.messageId = String(messageId);
         deleteButton.title = '删除';
+        deleteButton.setAttribute('aria-label', deleteButton.title);
         PivotSafeHtml.setHtml(deleteButton, ICONS.delete);
-        const metaEl = actions.querySelector('.message-meta');
-        if (metaEl) actions.insertBefore(deleteButton, metaEl);
+        // 统一让删除按钮位于末尾（用户消息在时间之前，助手消息在“更多”按钮之前）
+        const anchor = actions.querySelector('.message-meta, [data-ux-adv-action="more"]');
+        if (anchor) actions.insertBefore(deleteButton, anchor);
         else actions.appendChild(deleteButton);
     }
 }
 
 window.Pivot.legacy.setMessageActionId = setMessageActionId;
-
-function renderAttachmentPreviews() {
-    const previewArea = document.getElementById('attachment-preview');
-    if (!previewArea) return;
-    if (window.Pivot.legacy.pendingAttachments.length === 0) {
-        previewArea.classList.add('hidden');
-        PivotSafeHtml.setHtml(previewArea, '');
-        previewArea.title = '';
-        previewArea.removeAttribute('aria-label');
-        return;
-    }
-
-    const maxAttachments = typeof window.Pivot.legacy.getMaxPendingAttachments === 'function'
-        ? window.Pivot.legacy.getMaxPendingAttachments()
-        : (window.Pivot.legacy.MAX_PENDING_ATTACHMENTS || 5);
-    if (window.Pivot.legacy.pendingAttachments.length > maxAttachments) {
-        const overflowed = window.Pivot.legacy.pendingAttachments.splice(maxAttachments);
-        overflowed.forEach(item => {
-            const url = String(item?.previewUrl || '');
-            if (url.startsWith('blob:') && typeof URL?.revokeObjectURL === 'function') {
-                try { URL.revokeObjectURL(url); } catch (_) {}
-            }
-        });
-    }
-    if (typeof window.Pivot.legacy.syncPendingAttachmentsGlobal === 'function') window.Pivot.legacy.syncPendingAttachmentsGlobal();
-    previewArea.classList.remove('hidden');
-    const imageCount = window.Pivot.legacy.pendingAttachments.filter(file => typeof window.Pivot.legacy.isChatImageAttachment === 'function'
-        ? window.Pivot.legacy.isChatImageAttachment(file)
-        : String(file.type || '').startsWith('image/')).length;
-    const fileCount = Math.max(0, window.Pivot.legacy.pendingAttachments.length - imageCount);
-    previewArea.title = [`附件 ${window.Pivot.legacy.pendingAttachments.length}`, `图片 ${imageCount}`, `文件 ${fileCount}`].join(' · ');
-    previewArea.setAttribute('aria-label', previewArea.title);
-
-    const removeButton = index => `
-        <button type="button" class="remove-preview" data-remove-attachment="${index}" aria-label="移除附件" title="移除附件">
-            <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false">
-                <path d="M4.5 4.5l7 7M11.5 4.5l-7 7"></path>
-            </svg>
-        </button>
-    `;
-    const imageIcon = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="3"></rect><circle cx="9" cy="9" r="1.5"></circle><path d="M21 16l-5-5-4 4-2-2-5 5"></path></svg>';
-    const retryButton = (file, index) => {
-        if (file?.status !== 'error') return '';
-        return `<button type="button" class="btn-secondary btn-xs preview-retry-btn" data-retry-attachment="${index}" title="重新发送当前提问和附件">重新发送</button>`;
-    };
-    const renderImageCard = (file, index, previewUrl, isLocal) => {
-        const name = String(file?.name || '图片');
-        const hasPreviewUrl = Boolean(previewUrl);
-        const fallbackTitle = hasPreviewUrl ? '正在读取图片' : (isLocal ? '图片待发送' : '图片预览不可用');
-        const fallbackDetail = hasPreviewUrl ? '预览加载中' : (isLocal ? '发送时上传' : '可打开原文件');
-        const failed = file.status === 'error';
-        const progress = file.status === 'uploading'
-            ? `<div class="upload-progress-ring" data-image-upload="${index}" role="progressbar" aria-label="正在上传图片" aria-valuenow="0"><span>0%</span></div>`
-            : '';
-        return `
-            <div class="preview-card image-card preview-card-local${failed ? ' is-error' : ''}" data-image-preview-card data-preview-local="${isLocal ? 'true' : 'false'}" data-preview-state="${hasPreviewUrl ? 'loading' : 'empty'}" role="group" tabindex="-1" aria-label="图片附件：${escapeAttrValue(name)}" title="${escapeAttrValue(file.errorMessage)}">
-                <div class="preview-image-frame${hasPreviewUrl ? ' is-loading' : ' is-empty'}" data-preview-image-frame>
-                    ${hasPreviewUrl ? `<img class="preview-image" data-preview-image data-preview-src="${escapeAttrValue(previewUrl)}" alt="" decoding="async">` : ''}
-                    <div class="preview-image-fallback" data-preview-fallback aria-live="polite">
-                        <span class="preview-image-fallback-icon">${imageIcon}</span>
-                        <span class="preview-image-fallback-copy">
-                            <strong data-preview-fallback-title>${fallbackTitle}</strong>
-                            <small data-preview-fallback-detail>${fallbackDetail}</small>
-                        </span>
-                    </div>
-                </div>
-                ${progress}
-                ${failed ? `<div class="preview-image-error"><span role="alert">上传失败</span>${retryButton(file, index)}</div>` : ''}
-                ${removeButton(index)}
-            </div>
-        `;
-    };
-    const renderFileCard = (file, index) => {
-        const icon = `<div class="file-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg></div>`;
-        const name = String(file?.name || '附件');
-        const stateBadge = file.status === 'uploading' ? '上传中' : file.status === 'error' ? '上传失败' : '';
-        const videoNote = window.Pivot.legacy.isChatVideoAttachment?.(file) ? '<span class="preview-state-badge">仅分析画面</span>' : '';
-        return `<div class="preview-card file-card preview-card-local${file.status === 'error' ? ' is-error' : ''}" role="group" tabindex="-1" aria-label="文件附件：${escapeAttrValue(name)}" title="${escapeAttrValue(file.errorMessage || name)}">
-            ${icon}<div class="file-main">
-                <div class="file-name">${escapeCodeHtml(name)}</div>
-                ${videoNote}
-                ${stateBadge ? `<span class="preview-state-badge" role="status">${stateBadge}</span>` : ''}
-                ${retryButton(file, index)}
-            </div>${removeButton(index)}
-        </div>`;
-    };
-
-    PivotSafeHtml.setHtml(previewArea, window.Pivot.legacy.pendingAttachments.map((file, index) => {
-        const isImage = typeof window.Pivot.legacy.isChatImageAttachment === 'function'
-            ? window.Pivot.legacy.isChatImageAttachment(file)
-            : String(file.type || '').startsWith('image/');
-        const isLocal = file?.kind === 'local' || file?.status === 'local';
-        const previewUrl = isLocal ? String(file.previewUrl || '') : String(file.url || '');
-        return isImage ? renderImageCard(file, index, previewUrl, isLocal) : renderFileCard(file, index);
-    }).join(''));
-
-    previewArea.querySelectorAll('[data-preview-image]').forEach(image => {
-        const frame = image.closest('[data-preview-image-frame]');
-        const card = image.closest('[data-image-preview-card]');
-        const fallbackTitle = frame?.querySelector('[data-preview-fallback-title]');
-        const fallbackDetail = frame?.querySelector('[data-preview-fallback-detail]');
-        const setReady = () => {
-            if (!frame || !card) return;
-            frame.classList.remove('is-loading', 'is-error');
-            frame.classList.add('is-ready');
-            card.dataset.previewState = 'ready';
-        };
-        const setError = () => {
-            if (!frame || !card) return;
-            frame.classList.remove('is-loading', 'is-ready');
-            frame.classList.add('is-error');
-            card.dataset.previewState = 'error';
-            const isLocal = card.dataset.previewLocal === 'true';
-            if (fallbackTitle) fallbackTitle.textContent = isLocal ? '图片已添加' : '图片预览不可用';
-            if (fallbackDetail) fallbackDetail.textContent = isLocal ? '预览不可用，发送时上传' : '可打开原文件';
-        };
-        image.addEventListener('load', setReady, { once: true });
-        image.addEventListener('error', setError, { once: true });
-        const previewSrc = image.dataset.previewSrc || '';
-        if (previewSrc) image.src = previewSrc;
-        if (image.complete) {
-            if (Number(image.naturalWidth || 0) > 0) setReady();
-            else setError();
-        }
-    });
-}
+window.Pivot.exposeModule?.('chat.thoughtNotice', {
+    inspect: inspectThoughtOnlyAssistantContent,
+    resolveLowerThinkingEffort
+});
 
 function closeMessageHandoffPopover() {
     document.getElementById('chat-message-handoff-popover')?.remove();
@@ -593,6 +533,34 @@ document.addEventListener('click', (event) => {
     if (!event.target.closest('#chat-message-handoff-popover') && !event.target.closest('[data-message-action="handoff-apps"]')) {
         closeMessageHandoffPopover();
     }
+    const thoughtRetryButton = event.target.closest('[data-thought-retry]');
+    if (thoughtRetryButton) {
+        const mode = thoughtRetryButton.dataset.thoughtRetry;
+        const msgEl = thoughtRetryButton.closest('.message.assistant');
+        const messageId = Number.parseInt(msgEl?.dataset.messageId || '', 10);
+        if (Number.isSafeInteger(messageId) && messageId > 0) {
+            if (mode === 'lower-effort') {
+                const currentEffort = window.Pivot.moduleApi?.('chat.thinkingEffort')?.getSelected?.() || 'high';
+                const overrideThinkingEffort = resolveLowerThinkingEffort(currentEffort);
+                window.Pivot.legacy.regenerateMsg?.(messageId, thoughtRetryButton, { overrideThinkingEffort });
+            } else {
+                window.Pivot.legacy.regenerateMsg?.(messageId, thoughtRetryButton);
+            }
+        } else if (typeof thoughtRetryButton._retryChatRequest === 'function') {
+            thoughtRetryButton.disabled = true;
+            void Promise.resolve().then(() => thoughtRetryButton._retryChatRequest()).catch(error => {
+                window.Pivot.legacy.showToast?.(error?.message || '重试失败，请稍后重试。', 'warning');
+            }).finally(() => {
+                if (thoughtRetryButton.isConnected) thoughtRetryButton.disabled = false;
+            });
+        } else {
+            const fallbackRetry = msgEl?.querySelector?.('[data-chat-retry-session-id]');
+            if (fallbackRetry) fallbackRetry.click();
+            else window.Pivot.legacy.showToast?.('当前回复尚未保存，请重新发送提问。', 'info');
+        }
+        return;
+    }
+
     const messageButton = event.target.closest('[data-message-action]');
     if (messageButton) {
         const action = messageButton.dataset.messageAction;
@@ -751,9 +719,142 @@ if (typeof document !== 'undefined') {
     });
 }
 
-// --- 代码块与表格复制功能实现 ---
+// --- 代码块更多操作浮层与代码块/表格复制功能实现 ---
+let activeCodeMoreMenu = null;
+
+function restoreCodeMoreMenu(menu, block) {
+    menu.hidden = true;
+    menu.classList.remove('is-open');
+    menu.style.left = '';
+    menu.style.top = '';
+    delete menu._codeBlock;
+    if (block?.isConnected) {
+        const toolbar = block.querySelector(':scope > .code-toolbar');
+        if (toolbar) toolbar.after(menu);
+        else block.prepend(menu);
+    } else {
+        menu.remove();
+    }
+}
+
+function closeCodeMoreMenu({ restoreFocus = false } = {}) {
+    if (!activeCodeMoreMenu) return;
+    const { menu, block, trigger } = activeCodeMoreMenu;
+    activeCodeMoreMenu = null;
+    restoreCodeMoreMenu(menu, block);
+    if (trigger) trigger.setAttribute('aria-expanded', 'false');
+    if (restoreFocus && trigger?.isConnected) trigger.focus({ preventScroll: true });
+}
+
+function openCodeMoreMenu(trigger, block) {
+    if (!trigger || !block) return;
+    if (activeCodeMoreMenu?.trigger === trigger) {
+        closeCodeMoreMenu({ restoreFocus: true });
+        return;
+    }
+    closeCodeMoreMenu();
+    const menu = block.querySelector(':scope > .code-more-menu');
+    if (!menu) return;
+
+    const isPreviewBlock = block.classList.contains('code-preview-block');
+    const wrapBtn = menu.querySelector('[data-code-ux="wrap"]');
+    if (wrapBtn) {
+        const showWrap = !isPreviewBlock || !block.querySelector('.code-preview-source')?.classList.contains('hidden');
+        wrapBtn.hidden = !showWrap;
+        const wrapped = block.classList.contains('is-soft-wrap');
+        wrapBtn.setAttribute('aria-pressed', String(wrapped));
+        const hint = wrapBtn.querySelector('.code-more-hint');
+        if (hint) hint.textContent = wrapped ? '已开启' : '';
+    }
+    const offlineBtn = menu.querySelector('.code-download-offline-btn');
+    if (offlineBtn) {
+        offlineBtn.hidden = block.dataset.codeOfflineReady !== '1';
+    }
+
+    menu._codeBlock = block;
+    document.body.appendChild(menu);
+    menu.hidden = false;
+    menu.classList.add('is-open');
+
+    const triggerRect = trigger.getBoundingClientRect();
+    const menuRect = menu.getBoundingClientRect();
+    const left = Math.max(12, Math.min(window.innerWidth - menuRect.width - 12, triggerRect.right - menuRect.width));
+    const below = triggerRect.bottom + 6;
+    const fitsBelow = below + menuRect.height <= window.innerHeight - 12;
+    const top = fitsBelow ? below : Math.max(12, triggerRect.top - menuRect.height - 6);
+    menu.style.left = `${Math.round(left)}px`;
+    menu.style.top = `${Math.round(top)}px`;
+
+    activeCodeMoreMenu = { menu, block, trigger };
+    trigger.setAttribute('aria-expanded', 'true');
+    menu.querySelector('button:not([hidden])')?.focus({ preventScroll: true });
+}
+
+function flashCopyButtonState(btn, fallbackLabel) {
+    const isIconOnly = btn.classList.contains('code-icon-btn') || btn.classList.contains('table-icon-btn');
+    if (btn._copyResetTimer) clearTimeout(btn._copyResetTimer);
+    btn.classList.add('copied');
+    if (!isIconOnly) {
+        const span = btn.querySelector('span') || btn;
+        if (!btn.dataset.copyOriginalLabel) btn.dataset.copyOriginalLabel = span.textContent || fallbackLabel;
+        span.textContent = '已复制';
+    }
+    btn._copyResetTimer = setTimeout(() => {
+        if (!isIconOnly) {
+            const span = btn.querySelector('span') || btn;
+            span.textContent = btn.dataset.copyOriginalLabel || fallbackLabel;
+        }
+        btn.classList.remove('copied');
+        btn._copyResetTimer = null;
+    }, 2000);
+}
+
+document.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape' && activeCodeMoreMenu) {
+        event.preventDefault();
+        closeCodeMoreMenu({ restoreFocus: true });
+    }
+});
+document.addEventListener('pivot:chat-session-changing', () => closeCodeMoreMenu());
+document.addEventListener('pivot:app-shown', () => closeCodeMoreMenu());
+window.addEventListener('resize', () => closeCodeMoreMenu());
+document.addEventListener('scroll', (event) => {
+    if (activeCodeMoreMenu && event.target !== activeCodeMoreMenu.menu) closeCodeMoreMenu();
+}, true);
+
 document.addEventListener('click', async (e) => {
-    const diagramDownload = e.target.closest('[data-chat-svg-download]');
+    const target = e.target;
+    const moreBtn = target?.closest?.('[data-code-more]');
+    if (moreBtn) {
+        e.preventDefault();
+        openCodeMoreMenu(moreBtn, moreBtn.closest('.code-block'));
+        return;
+    }
+
+    const wrapItem = target?.closest?.('.code-more-menu [data-code-ux="wrap"]');
+    if (wrapItem) {
+        const block = wrapItem.closest('.code-block') || wrapItem.closest('.code-more-menu')?._codeBlock;
+        if (block) {
+            const next = !block.classList.contains('is-soft-wrap');
+            block.classList.toggle('is-soft-wrap', next);
+            wrapItem.setAttribute('aria-pressed', String(next));
+            const hint = wrapItem.querySelector('.code-more-hint');
+            if (hint) hint.textContent = next ? '已开启' : '';
+        }
+        closeCodeMoreMenu({ restoreFocus: true });
+        return;
+    }
+
+    if (target?.closest?.('.code-more-menu [data-code-sandbox="download-offline"]')) {
+        closeCodeMoreMenu();
+        return;
+    }
+
+    if (activeCodeMoreMenu && !activeCodeMoreMenu.menu.contains(target)) {
+        closeCodeMoreMenu();
+    }
+
+    const diagramDownload = target?.closest?.('[data-chat-svg-download]');
     if (diagramDownload) {
         const userId = window.Pivot.legacy.currentUser?.id;
         const current = () => diagramDownload.isConnected && window.Pivot.legacy.currentUser?.id === userId;
@@ -769,7 +870,7 @@ document.addEventListener('click', async (e) => {
         }
         return;
     }
-    const tableCopyBtn = e.target.closest('.table-copy-btn');
+    const tableCopyBtn = target?.closest?.('.table-copy-btn');
     if (tableCopyBtn) {
         const table = tableCopyBtn.closest('.table-wrapper')?.querySelector('table');
         if (!table) return;
@@ -783,35 +884,28 @@ document.addEventListener('click', async (e) => {
             const ok = await copyPlainTextToClipboard(tsv);
             if (!ok) throw new Error('复制表格失败');
             if (window.Pivot.legacy.showToast) showToast('表格已复制到剪贴板');
-            const span = tableCopyBtn.querySelector('span') || tableCopyBtn;
-            if (!tableCopyBtn.dataset.copyOriginalLabel) tableCopyBtn.dataset.copyOriginalLabel = span.textContent || '复制表格';
-            if (tableCopyBtn._copyResetTimer) clearTimeout(tableCopyBtn._copyResetTimer);
-            span.textContent = '已复制';
-            tableCopyBtn.classList.add('copied');
-            tableCopyBtn._copyResetTimer = setTimeout(() => {
-                span.textContent = tableCopyBtn.dataset.copyOriginalLabel || '复制表格';
-                tableCopyBtn.classList.remove('copied');
-                tableCopyBtn._copyResetTimer = null;
-            }, 2000);
+            flashCopyButtonState(tableCopyBtn, '复制表格');
         } catch (err) {
             console.error('复制表格失败:', err);
             if (window.Pivot.legacy.showToast) showToast('复制表格失败，请手动选择复制', 'error');
         }
         return;
     }
-    const downloadCodeButton = e.target.closest('.code-download-btn');
+    const downloadCodeButton = target?.closest?.('.code-download-btn');
     if (downloadCodeButton) {
         e.preventDefault();
+        closeCodeMoreMenu();
         await window.Pivot.moduleApi('chat.codeDelivery').downloadCodeBlock(downloadCodeButton);
         return;
     }
-    const saveCodeButton = e.target.closest('.code-save-local-btn');
+    const saveCodeButton = target?.closest?.('.code-save-local-btn');
     if (saveCodeButton) {
         e.preventDefault();
+        closeCodeMoreMenu();
         await window.Pivot.moduleApi('chat.codeDelivery').saveCodeBlockToDesktop(saveCodeButton);
         return;
     }
-    const btn = e.target.closest('.code-copy-btn');
+    const btn = target?.closest?.('.code-copy-btn');
     if (!btn) return;
 
     const codeBlock = btn.closest('.code-block');
@@ -853,21 +947,8 @@ document.addEventListener('click', async (e) => {
 
         if (window.Pivot.legacy.showToast) showToast('代码已复制到剪贴板');
 
-        // 按钮文字反馈（防止连续双击把“已复制”当成原始文案锁死）
-        const span = btn.querySelector('span');
-        if (span) {
-            if (!btn.dataset.copyOriginalLabel) {
-                btn.dataset.copyOriginalLabel = span.textContent || '复制';
-            }
-            if (btn._copyResetTimer) clearTimeout(btn._copyResetTimer);
-            span.textContent = '已复制';
-            btn.classList.add('copied');
-            btn._copyResetTimer = setTimeout(() => {
-                span.textContent = btn.dataset.copyOriginalLabel || '复制';
-                btn.classList.remove('copied');
-                btn._copyResetTimer = null;
-            }, 2000);
-        }
+        // 按钮状态反馈（纯图标切换勾选图标，兼容旧版文本按钮防连击锁死）
+        flashCopyButtonState(btn, '复制');
     } catch (err) {
         console.error('复制失败:', err);
         if (window.Pivot.legacy.showToast) showToast('复制失败，请手动选择复制', 'error');

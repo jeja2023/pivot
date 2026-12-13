@@ -2,6 +2,7 @@
 const {app,BrowserWindow,ipcMain,dialog,safeStorage,net} = require('electron');
 const fs=require('node:fs'),path=require('node:path'),os=require('node:os');
 const {createHelperRuntime}=require('./runtime');
+const { DESKTOP_FOREGROUND_WAIT_MS } = require('../local-desktop-control');
 app.setName('Pivot Local Helper');
 app.setPath('userData',app.commandLine.hasSwitch('user-data-dir')?path.resolve(app.commandLine.getSwitchValue('user-data-dir')):path.join(app.getPath('appData'),'PivotLocalHelper'));
 let window,runtime,closing=false,busy=false;
@@ -18,10 +19,8 @@ if(!app.requestSingleInstanceLock())app.quit();else{
         runtime=createHelperRuntime({request:(url,options)=>net.fetch(url,{...options,credentials:'omit'}),deviceName:os.hostname(),approve:async value=>{
             const action=value.title==='确认原生桌面应用操作';
             const http=value.kind==='http_transport';
-            const answer=await dialog.showMessageBox({type:http?'warning':'question',title:value.title,message:value.message,detail:value.detail+(action?'\n允许后请在3秒内切回授权应用；目标不匹配时操作会停止。':''),buttons:[http?'继续使用此 HTTP 地址':'允许','取消'],defaultId:1,cancelId:1,noLink:true});
-            if(answer.response!==0)return false;
-            if(action)await new Promise(resolve=>setTimeout(resolve,3000));
-            return true;
+            const answer=await dialog.showMessageBox({type:http?'warning':'question',title:value.title,message:value.message,detail:value.detail+(action?`\n允许后请切回授权窗口并保持在前台，助手最多等待 ${DESKTOP_FOREGROUND_WAIT_MS / 1000} 秒。`:''),buttons:[http?'继续使用此 HTTP 地址':'允许','取消'],defaultId:1,cancelId:1,noLink:true});
+            return answer.response===0;
         },changed:()=>{if(!window.isDestroyed())window.webContents.send('helper:changed');}});
         ipcMain.handle('helper:status',event=>{trusted(event);return runtime.status();});
         ipcMain.handle('helper:action',async(event,action,input={})=>{trusted(event);if(busy)return {error:'助手正在处理操作，请稍后重试。'};busy=true;try{

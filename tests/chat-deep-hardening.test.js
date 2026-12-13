@@ -312,6 +312,7 @@ test('浏览器验证 Mermaid 防裁切与防误触发灯箱、移动端侧栏�
         const markedJs = fs.readFileSync(path.join(ROOT, 'client/common/vendor/marked.min.js'), 'utf8');
         const renderJs = fs.readFileSync(path.join(ROOT, 'client/chat/render.js'), 'utf8');
         const renderMessagesJs = fs.readFileSync(path.join(ROOT, 'client/chat/render-messages.js'), 'utf8');
+        const renderAttachmentPreviewsJs = fs.readFileSync(path.join(ROOT, 'client/chat/render-attachment-previews.js'), 'utf8');
         const streamingJs = fs.readFileSync(path.join(ROOT, 'client/chat/engine-streaming.js'), 'utf8');
         const virtualizerJs = fs.readFileSync(path.join(ROOT, 'client/chat/message-virtualizer.js'), 'utf8');
         const sidebarSearchJs = fs.readFileSync(path.join(ROOT, 'client/chat/sidebar-search.js'), 'utf8');
@@ -449,6 +450,7 @@ test('浏览器验证 Mermaid 防裁切与防误触发灯箱、移动端侧栏�
         await page.addScriptTag({ content: markedJs });
         await page.addScriptTag({ content: renderJs });
         await page.addScriptTag({ content: renderMessagesJs });
+        await page.addScriptTag({ content: renderAttachmentPreviewsJs });
         await page.addScriptTag({ content: streamingJs });
         await page.addScriptTag({ content: virtualizerJs });
         await page.addScriptTag({ content: sidebarSearchJs });

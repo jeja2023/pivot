@@ -180,7 +180,7 @@ function toolGroupLabel(tool) {
 function renderToolOptions(tools, selectedValue) {
         const buckets = new Map();
         TOOL_GROUPS.forEach(group => buckets.set(group.label, []));
-        const list = Array.isArray(tools) ? tools : [];
+        const list = (Array.isArray(tools) ? tools : []).filter(tool => !tool.workflowUnavailableReason || toolValue(tool) === selectedValue);
         const resolvedSelectedValue = toolValue(resolveToolForNode(list, selectedValue)) || selectedValue;
         const shortNameCounts = list.reduce((counts, tool) => {
             const value = toolValue(tool);
@@ -207,12 +207,35 @@ function renderToolOptions(tools, selectedValue) {
         const value = toolValue(tool);
         const title = friendlyToolOptionTitle(tool, duplicateShortNames);
         const optionTitle = [friendlyToolDescription(tool), toolSourceLabel(tool), value].filter(Boolean).join(' · ');
+        if (tool.workflowUnavailableReason) return `<option selected disabled value="${dagEscapeAttr(value)}">${dagEscapeHtml(title)}（仅对话可用）</option>`;
         return `<option value="${dagEscapeAttr(value)}" ${resolvedSelectedValue === value ? 'selected' : ''} title="${dagEscapeAttr(optionTitle)}">${dagEscapeHtml(title)}</option>`;
     }).join('')}
             </optgroup>
         `).join('');
         return ['<option value="">— 选择工具 —</option>', optionGroups].join('');
     }
+
+function renderDagFailureOptions(node) {
+    const choices = [
+        ['skip_dependents', '跳过后续步骤'], ['continue', '继续执行其他步骤'],
+        ['fallback', '使用契约化兜底输出'], ['stop', '停止整个工作流']
+    ];
+    if (node.tool === 'agent.llm') choices.push(['comment', '可选简评，保留独立表格']);
+    const selected = node.optionalCommentary ? 'comment' : node.onError;
+    return `<label><span>失败后</span><select class="form-input" data-pivot-dag-field="onError">${choices.map(([value, title]) =>
+        `<option value="${value}" ${selected === value ? 'selected' : ''}>${title}</option>`).join('')}</select></label>`;
+}
+
+function applyDagFailureOption(node, choice) {
+    delete node.optionalCommentary;
+    if (choice === 'comment' && node.tool === 'agent.llm') {
+        node.optionalCommentary = true;
+        node.onError = 'fallback';
+        if (!node.fallbackOutput?.text) node.fallbackOutput = { text: 'AI 简评未生成。', content: 'AI 简评未生成。' };
+        return;
+    }
+    node.onError = ['skip_dependents', 'continue', 'fallback', 'stop'].includes(choice) ? choice : 'skip_dependents';
+}
 
 function renderSelectedToolMeta(tool) {
         if (!tool) {

@@ -1,6 +1,7 @@
 'use strict';
 /* global document, innerWidth, innerHeight */
 const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs/promises'),os=require('node:os'),path=require('node:path');
+const {activateLocalHelperFixture}=require('./helpers/local-helper-foreground');
 test('独立助手真实 Electron 窗口可以启动并显示配对、授权和换号入口',{skip:process.platform!=='win32',timeout:40000},async()=>{
     const root=await fs.mkdtemp(path.join(os.tmpdir(),'pivot-helper-ui-'));
     let app;
@@ -50,15 +51,16 @@ test('Windows驱动可读取、输入、点击并截取专用验收窗口',{skip
         const page=await app.firstWindow();await page.locator('#pair').waitFor();
         await app.evaluate(async({app,BrowserWindow})=>{
             app.setAccessibilitySupportEnabled(true);
-            const target=new BrowserWindow({width:600,height:400,title:'Pivot助手受控验收',webPreferences:{sandbox:true,contextIsolation:true,nodeIntegration:false}});
+            const target=new BrowserWindow({width:600,height:400,title:'Pivot助手受控验收',show:false,alwaysOnTop:true,webPreferences:{sandbox:true,contextIsolation:true,nodeIntegration:false}});
             await target.loadURL('data:text/html;charset=utf-8,'+encodeURIComponent('<title>Pivot助手受控验收</title><label>验收输入<input id="fixture-input" aria-label="验收输入"></label><button onclick="document.body.dataset.clicked=\'yes\'">记录测试</button>'));
-            target.setAlwaysOnTop(true);target.show();app.focus({steal:true});target.moveTop();target.focus();
         });
         const target=app.windows().find(item=>item!==page);await target.waitForLoadState();
-        await target.bringToFront();
         const {runLocalDesktopControlTask}=require('../desktop/local-desktop-control');
         const grant={windowTitle:'Pivot助手受控验收',processName:'electron.exe'};
-        const execute=(toolName,input)=>runLocalDesktopControlTask({toolName,input,grant,confirmAction:async()=>true});
+        const execute=(toolName,input)=>runLocalDesktopControlTask({toolName,input,grant,confirmAction:async()=>{
+            await activateLocalHelperFixture(app,grant.windowTitle);
+            return true;
+        }});
         await execute('desktop.inspect',{});
         await execute('desktop.type',{target:{name:'验收输入'},text:'独立助手真实驱动验收'});
         assert.equal(await target.locator('input').inputValue(),'独立助手真实驱动验收');

@@ -751,6 +751,7 @@
                         '<button class="btn-secondary data-analysis-table-btn" type="button" data-data-analysis-action-preview="' + esc(dataset.id) + '">\u9884\u89c8</button>' +
                         '<button class="btn-secondary data-analysis-table-btn" type="button" data-data-analysis-action-edit="' + esc(dataset.id) + '">\u7f16\u8f91</button>' +
                         '<button class="btn-secondary data-analysis-table-btn" type="button" data-data-analysis-action-export="' + esc(dataset.id) + '">\u5bfc\u51fa</button>' +
+                        (dataset.truncated || dataset.scopeUnknown || !Number(dataset.rowCount) ? '' : '<button class="btn-secondary data-analysis-table-btn" type="button" data-data-analysis-action-workflow="' + esc(dataset.id) + '">用于工作流</button>') +
                         '<button class="btn-secondary data-analysis-table-btn is-danger" type="button" data-data-analysis-action-delete="' + esc(dataset.id) + '">\u5220\u9664</button>' +
                     '</div></td>' +
                 '</tr>'

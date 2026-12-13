@@ -86,7 +86,11 @@ function parameterize(value, variables = {}) {
 }
 
 function compileTraceToWorkflow(toolCalls, options = {}) {
-    const normalized = normalizeTrace(toolCalls, options);
+    const { workflowToolIssue } = require('./workflow-tool-scope');
+    const calls = normalizeTrace(toolCalls, options);
+    const requiresOriginalChat = call => Boolean(workflowToolIssue({ tool: call.tool_name }));
+    const normalized = calls.filter(call => !requiresOriginalChat(call));
+    const excludedTools = [...new Set(calls.filter(requiresOriginalChat).map(call => call.tool_name))];
     const variables = options.variables && typeof options.variables === 'object' ? options.variables : {};
     const steps = extractSemanticSteps(normalized).map(step => ({ ...step, input: parameterize(step.input, variables) }));
     return {
@@ -94,6 +98,7 @@ function compileTraceToWorkflow(toolCalls, options = {}) {
         title: options.title || '由 Agent Trace 编译的工作流草稿',
         description: '由标准化工具执行轨迹生成，发布前必须人工审核。',
         draft: true,
+        ...(excludedTools.length ? { excludedTools } : {}),
         nodes: steps,
         dagSpec: { nodes: steps },
         yaml: yaml.dump({ version: '1.0', title: options.title || '由 Agent Trace 编译的工作流草稿', nodes: steps }, { noRefs: true, lineWidth: 120 }),

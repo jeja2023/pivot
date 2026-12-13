@@ -26,6 +26,9 @@ const {
 const { getModelForStatusManagement, updateModelStatus } = require('../repositories/model-status');
 const { getModelVideoEndpoint, updateModelVideoInput } = require('../repositories/model-video-input');
 const { verifyModelVideoInput } = require('../services/model-video-probe');
+const { capabilityEvidence } = require('../services/model-capability-evidence');
+const { getModelCapabilityEndpoint } = require('../repositories/model-capability-evidence');
+const { probeModelCapabilities } = require('../services/model-capability-probe');
 const { getEmbeddingConfigAsync } = require('../services/rag-config');
 const { getBeijingTimestamp } = require('../time');
 const { isAdmin, isSuperAdmin } = require('../permissions');
@@ -137,6 +140,7 @@ function createModelsRouter({ authMiddleware, logAction, normalizePage, normaliz
             supports_tool_calls: model.supports_tool_calls,
             tool_call_mode: normalizeToolCallMode(model.tool_call_mode),
             tool_call_probe_status: model.tool_call_probe_status || 'unknown',
+            modelEvidence: capabilityEvidence(model),
             input_price_per_million: model.input_price_per_million || 0,
             output_price_per_million: model.output_price_per_million || 0,
             price_currency: normalizePriceCurrency(model.price_currency),
@@ -376,6 +380,7 @@ function createModelsRouter({ authMiddleware, logAction, normalizePage, normaliz
                     WHEN m.user_id = ? THEN m.url
                     ELSE '********'
                 END) as url,
+                m.url AS evidence_url, m.capability_evidence,
                 m.user_agent, m.model_name, m.is_default, COALESCE(m.status, 'active') as status,
                 m.daily_token_limit, m.allowed_units, m.created_at,
                 m.temperature, m.max_input_tokens, m.max_tokens, m.context_window_tokens, m.monitor_url, m.max_concurrent, m.supports_vision, m.supports_video, m.supports_reasoning, m.chat_thinking_enabled, m.thinking_control_mode, m.thinking_effort, m.supports_tool_calls, m.tool_call_mode, m.tool_call_probe_status, m.tool_call_probe_protocol, m.tool_call_probe_error, m.tool_call_probed_at,
@@ -389,8 +394,9 @@ function createModelsRouter({ authMiddleware, logAction, normalizePage, normaliz
             LIMIT ? OFFSET ?
         `;
         const models = (await query(sql, [isSA, req.user.id, ...filterParams, limit, offset]))
-            .map(model => ({
+            .map(({ evidence_url, capability_evidence, ...model }) => ({
                 ...model,
+                modelEvidence: capabilityEvidence({ ...model, url: evidence_url, capability_evidence }),
                 user_agent: canManageModel(model, req.user) ? model.user_agent : undefined,
                 thinking_control_mode: normalizeThinkingControlMode(model.thinking_control_mode),
                 thinking_effort: normalizeThinkingEffort(model.thinking_effort),
@@ -530,6 +536,27 @@ function createModelsRouter({ authMiddleware, logAction, normalizePage, normaliz
             res.status(403).json({ error: '无权修改或模型不存在' });
         }
     }));
+
+    const withManagedModel = async (req, res, action) => {
+        const id = Number(req.params.id);
+        if (!Number.isSafeInteger(id) || id <= 0) return res.status(400).json({ error: '模型标识无效。' });
+        const model = await getModelCapabilityEndpoint(id);
+        if (!canManageModel(model, req.user) || !['active', 'disabled'].includes(model.status)) {
+            return res.status(403).json({ error: '无权管理该模型或模型不存在。' });
+        }
+        res.set('Cache-Control', 'private, no-store');
+        return action(model);
+    };
+    router.get('/models/:id/capability-evidence', authMiddleware, asyncHandler((req, res) => withManagedModel(req, res,
+        model => res.json(capabilityEvidence(model)))));
+    router.post('/models/:id/capability-evidence', authMiddleware, probeLimiter, asyncHandler((req, res) => withManagedModel(req, res, async model => {
+        if (model.status !== 'active') return res.status(400).json({ error: '请先启用该模型，再验证能力。' });
+        const profile = req.body?.profile ?? 'basic';
+        if (!['basic', 'planning'].includes(profile)) return res.status(400).json({ error: '模型评测类型无效。' });
+        const evidence = await probeModelCapabilities(model, req.user, profile);
+        logAction(req, '验证模型能力', `模型 ${model.id}，通过 ${evidence.verifiedCapabilities.length} 项`);
+        return res.json(evidence);
+    })));
 
     router.patch('/models/:id/video-input', authMiddleware, probeLimiter, asyncHandler(async (req, res) => {
         const id = Number(req.params.id);

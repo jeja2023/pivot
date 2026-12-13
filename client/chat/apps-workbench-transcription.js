@@ -938,7 +938,7 @@
         syncDictionaryTabs('');
     }
 
-    async function open() {
+    async function open({ jobId } = {}) {
         const root = get('view');
         if (!root) throw new Error('转写工作台没有加载，请刷新应用中心。');
         ensureModernLayout(root);
@@ -954,6 +954,14 @@
         document.getElementById('apps-back-btn')?.classList.remove('hidden');
         window.Pivot.moduleApi('workspaces.apps').setAppsTitle('音视频转写', '上传音视频，按时间回听和修订，导出文字或字幕。');
         await Promise.all([loadCapabilities(), loadJobs(1)]);
+        if (token !== generation || !visible()) return;
+        if (jobId) {
+            try { await openDetail(jobId); }
+            catch (error) {
+                if (token === generation && visible()) setView('list');
+                throw error;
+            }
+        }
         if (token !== generation || !visible()) return;
         timer = setInterval(async () => {
             if (owner !== userId()) { suspend(); return; }

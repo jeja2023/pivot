@@ -161,6 +161,11 @@ function inspectDagReadiness(nodes = [], tools = [], edges = []) {
             return name && (String(item?.fullName || item?.name || '') === String(node?.tool || '') || name === nodeName);
         });
         const schema = dagReadinessSchema(tool);
+        if (tool?.workflowUnavailableReason) dagReadinessIssue(issues, node, 'tool', tool.workflowUnavailableReason, 'chat_context_required');
+        if (node.optionalCommentary && (node.tool !== 'agent.llm' || node.onError !== 'fallback'
+            || typeof node.fallbackOutput?.text !== 'string' || !node.fallbackOutput.text.trim())) {
+            dagReadinessIssue(issues, node, 'fallbackOutput', '请为可选简评填写含 text 字段的兜底说明。');
+        }
         const input = node?.input && typeof node.input === 'object' && !Array.isArray(node.input) ? node.input : {};
         const properties = schema.properties && typeof schema.properties === 'object' ? schema.properties : {};
         (Array.isArray(schema.required) ? schema.required : []).forEach(field => {

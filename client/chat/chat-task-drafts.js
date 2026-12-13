@@ -367,5 +367,58 @@
         window.Pivot.legacy?.scrollMessagesToBottom?.();
     }
 
-    window.Pivot.exposeModule('chat.taskDrafts', { createAndOpen, open, close, render, mountInitialTaskMessage });
+    let activeTaskDraftCreation = null;
+
+    // “生成计划”入口与普通发送完全分离：它只创建可审阅的持久化草案，
+    // 不发送聊天消息，不进行 RAG/记忆检索，也不启动任何工具或 Agent Run。
+    async function createChatTaskDraft(options = {}) {
+        if (activeTaskDraftCreation) return await activeTaskDraftCreation;
+        const task = prepareTaskDraft(options);
+        activeTaskDraftCreation = task;
+        window.Pivot.moduleApi('chat.taskSuggestion')?.setPlanningBusy?.(true);
+        try {
+            return await task;
+        } finally {
+            if (activeTaskDraftCreation === task) activeTaskDraftCreation = null;
+            window.Pivot.moduleApi('chat.taskSuggestion')?.setPlanningBusy?.(false);
+        }
+    }
+
+    async function prepareTaskDraft(options) {
+        if (window.Pivot.moduleApi('chat.inputMenu')?.isChatGenericAgentEnabled?.() !== true) {
+            showToast('聊天内通用任务入口已收口，请直接发送普通问答，或通过「＋ → 打开应用」与「自动化」工作台处理。', 'info');
+            return false;
+        }
+        if (window.Pivot.moduleApi('chat.generations').busy?.()) { showToast('请等待当前回复结束后再规划新任务。', 'warning'); return false; }
+        if (window.Pivot.legacy.pendingAttachments?.length) { showToast('任务规划当前只接收文本目标；请先发送附件，或在目标中说明附件用途。', 'warning'); return false; }
+        const rawGoal = String(options.goal ?? document.getElementById('user-input')?.value ?? '').trim();
+        const goal = rawGoal.replace(/^\/task\s+/i, '').trim();
+        if (!goal) { showToast('请先输入任务目标，再规划执行。', 'warning'); document.getElementById('user-input')?.focus(); return false; }
+        if (!currentSessionId) {
+            const data = await createSession(`${goal.slice(0, 15)}...`);
+            if (!data?.id) return false;
+            currentSessionId = data.id;
+            window.Pivot.legacy.loadSessions?.();
+            const titleNode = document.getElementById('current-title');
+            if (titleNode) titleNode.innerText = data.title;
+        }
+        try {
+            await createAndOpen({
+                sessionId: String(currentSessionId),
+                goal,
+                modelId: document.getElementById('model-selector')?.value || ''
+            }, {
+                opener: options.opener || document.activeElement,
+                onRunCreated: (draft) => {
+                    mountInitialTaskMessage(draft, { clearInput: options.clearInput, sessionId: currentSessionId });
+                }
+            });
+            return true;
+        } catch (error) {
+            showToast(error.message || '创建任务草案失败。', 'error');
+            return false;
+        }
+    }
+
+    window.Pivot.exposeModule('chat.taskDrafts', { createChatTaskDraft, createAndOpen, open, close, render, mountInitialTaskMessage });
 }());

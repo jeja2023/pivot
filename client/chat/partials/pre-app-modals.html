@@ -237,6 +237,33 @@
         </div>
     </div>
 
+    <dialog id="published-workflow-picker" class="modal published-workflow-dialog" aria-labelledby="published-workflow-title">
+        <div class="published-workflow-header">
+            <div class="published-workflow-heading">
+                <h3 id="published-workflow-title">使用已发布工作流</h3>
+                <p class="published-workflow-subtitle">选择已发布的流程模板，进入运行表单填写参数后即可执行</p>
+            </div>
+            <form method="dialog" class="published-workflow-close-form">
+                <button class="btn-secondary workspace-modal-close">关闭</button>
+            </form>
+        </div>
+        <form data-published-workflow-search class="published-workflow-search">
+            <div class="published-workflow-search-field">
+                <svg class="published-workflow-search-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <circle cx="11" cy="11" r="8"></circle>
+                    <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+                </svg>
+                <input type="search" class="form-input" maxlength="120" aria-label="搜索工作流名称或简介" placeholder="搜索工作流名称或简介">
+            </div>
+            <button type="submit" class="btn-secondary published-workflow-search-btn">搜索</button>
+        </form>
+        <p data-published-workflow-status class="published-workflow-status" role="status"></p>
+        <div data-published-workflow-items class="published-workflow-items"></div>
+        <div class="published-workflow-footer">
+            <span data-published-workflow-count class="published-workflow-count"></span>
+        </div>
+    </dialog>
+
     <!-- 通用提示与详情弹窗 -->
     <div id="alert-container" class="modal-overlay hidden" aria-hidden="true">
         <div class="modal" role="dialog" aria-modal="true" aria-labelledby="alert-title">
@@ -597,6 +624,7 @@
                 <div class="attachment-preview-actions">
                     <button type="button" id="attachment-preview-handoff-ocr" class="btn-secondary hidden" data-handoff-app="ocr" title="带入文字识别应用处理">文字识别</button>
                     <button type="button" id="attachment-preview-handoff-pdf" class="btn-secondary hidden" data-handoff-app="pdf-tools" title="带入文档工具应用处理">PDF 工具</button>
+                    <button type="button" id="attachment-preview-workflow" class="btn-secondary hidden">用于工作流</button>
                     <button type="button" id="attachment-preview-download" class="btn-secondary attachment-preview-download-btn" title="下载附件">下载</button>
                     <button type="button" id="attachment-preview-close" class="btn-secondary btn-danger-outline attachment-preview-close-btn" title="关闭预览">关闭</button>
                 </div>

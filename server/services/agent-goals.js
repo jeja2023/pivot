@@ -10,6 +10,7 @@ const { goalDirectory, assertGoalSource, databaseTools } = require('./agent-goal
 const { commitGoalRun, finishPoll } = require('../repositories/agent-goal-dispatch');
 const { normalizeStrategy: normalizeModelRouterStrategy } = require('./model-router');
 const { getRunnableModelForUserAsync } = require('./models');
+const { PLANNING_CAPABILITIES, assertModelCapabilities } = require('./model-capability-gates');
 const { enqueueChannelDelivery } = require('./agent-channel-adapters');
 const {
     normalizeApprovalPolicy,
@@ -245,7 +246,7 @@ async function createAgentGoal(user, body = {}, options = {}) {
     const bodyTrigger = body.triggerSpec || body.trigger_spec || {};
     const token = bodyTrigger.type === 'webhook' && !bodyTrigger.token && !bodyTrigger.tokenHash && !bodyTrigger.token_hash ? generateGoalToken() : null;
     const data = normalizeGoalInput(token ? { ...body, triggerSpec: { ...bodyTrigger, token } } : body);
-    await assertGoalModel(user, data.authorizationSpec);
+    await assertGoalModel(user, data.authorizationSpec, { execute: data.status === 'active' });
     await assertGoalSource(data.triggerSpec, user, resolveDatabaseTools);
     await assertGoalDeliveryBindings(user, data.authorizationSpec.deliveryBindingIds);
     const tenantId = options.tenantId || user.tenant_id || await getPrimaryTenantId(user.id);
@@ -287,11 +288,11 @@ async function updateAgentGoal(id, user, body = {}, { onWebhookCreated } = {}) {
         authorizationSpec: { ...parseJson(current.authorization_spec, {}), ...authorizationOverrides },
         budgetSpec: body.budgetSpec || body.budget_spec || parseJson(current.budget_spec, {})
     });
-    await assertGoalModel(user, data.authorizationSpec);
+    if (current.status === 'completed' && body.status == null) data.status = 'completed';
+    await assertGoalModel(user, data.authorizationSpec, { execute: data.status === 'active' });
     await assertGoalSource(data.triggerSpec, user, resolveDatabaseTools);
     await assertGoalDeliveryBindings(user, data.authorizationSpec.deliveryBindingIds);
     const now = getBeijingTimestamp();
-    if (current.status === 'completed' && body.status == null) data.status = 'completed';
     const next = computeNextGoalRun(data.triggerSpec, now, data.authorizationSpec.timezone);
     const nextRunAt = data.status === 'active' ? next : null;
     const updated = await queryOne(`UPDATE agent_goals SET title = ?, goal = ?, goal_kind = ?, priority = ?, status = ?, trigger_spec = ?, authorization_spec = ?, budget_spec = ?, cooldown_seconds = ?, max_failures = ?, next_run_at = ?::timestamptz, failure_count = 0, dispatch_failures = 0, last_error = '', last_result_digest = '',
@@ -302,9 +303,11 @@ async function updateAgentGoal(id, user, body = {}, { onWebhookCreated } = {}) {
     return parseRow(updated);
 }
 
-async function assertGoalModel(user, authorization = {}) {
+async function assertGoalModel(user, authorization = {}, { execute = false } = {}) {
     if (!authorization.modelId) throw invalid('请选择持续目标的执行模型后重试。');
-    if (!await getRunnableModelForUserAsync(authorization.modelId, user)) throw invalid('持续目标的执行模型不可用或无权使用，请重新选择模型。');
+    const model = await getRunnableModelForUserAsync(authorization.modelId, user);
+    if (!model) throw invalid('持续目标的执行模型不可用或无权使用，请重新选择模型。');
+    if (execute) assertModelCapabilities('planning', model, PLANNING_CAPABILITIES, '持续目标');
 }
 
 async function assertGoalDeliveryBindings(user, bindingIds = []) {
@@ -323,7 +326,7 @@ async function setAgentGoalStatus(id, user, status) {
     const auth = parseJson(current.authorization_spec, {});
     const trigger = parseJson(current.trigger_spec, {});
     if (status === 'active') {
-        await assertGoalModel(user, auth);
+        await assertGoalModel(user, auth, { execute: true });
         await assertGoalSource(trigger, user, resolveDatabaseTools);
         await assertGoalDeliveryBindings(user, auth.deliveryBindingIds);
     }
@@ -419,7 +422,7 @@ async function runAgentGoalNow(goal, user, options = {}) {
         const recent = await queryOne('SELECT created_at FROM agent_runs WHERE id = ? AND created_at >= ?', [lastRunId, new Date(Date.now() - Number(cooldown) * 1000).toISOString()]);
         if (recent) throw invalid('持续目标仍在冷却时间内。', 429);
     }
-    await assertGoalModel(user, auth);
+    await assertGoalModel(user, auth, { execute: true });
     const occurrence = { claimToken: options.claimToken || null, nextRunAt: options.nextRunAt || null, triggerKey, manual };
     const created = await run({
         commitGoalOccurrence: (trx, id) => commitGoalRun(trx, id, goal, user, occurrence),
@@ -529,7 +532,7 @@ async function previewAgentGoal(user, body = {}) {
     await assertGoalSource(data.triggerSpec, user, resolveDatabaseTools);
     const run = ensureCreateRun();
     const auth = data.authorizationSpec;
-    await assertGoalModel(user, auth);
+    await assertGoalModel(user, auth, { execute: true });
     const budget = data.budgetSpec;
     const previewId = `goal_preview_${crypto.randomUUID()}`;
     return await run({

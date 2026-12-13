@@ -11,10 +11,11 @@ const { formatAgentStatus } = require('./agent-validators');
 const { getAgentProfile } = require('./agent-profile');
 const { getMemorySummary, isLongTermMemoryEnabled } = require('./long-term-memory');
 const { getAgentLearningOverview } = require('./agent-learning');
+const { defaultAppPins, getAppAvailability, isPinnableApp } = require('./app-availability');
+const { getRunWorkProgress, loadRecentJobs } = require('./user-work-items');
 
 const SHORTCUT_SETTING_KEY = 'personal_workbench.shortcuts';
-const DEFAULT_SHORTCUTS = ['presentations', 'official-writing', 'data-analysis', 'ocr', 'pdf-tools', 'workflows'];
-const ALLOWED_SHORTCUTS = new Set([...DEFAULT_SHORTCUTS, 'mindmaps', 'regulations']);
+const DEFAULT_SHORTCUTS = [...defaultAppPins, 'workflows'];
 const MAX_SHORTCUTS = 6;
 const WORKBENCH_LIMITS = Object.freeze({
     inboxFetch: 24,
@@ -63,12 +64,20 @@ function formatArtifactTypeLabel(type) {
     return '应用成果';
 }
 
-function normalizeShortcuts(value) {
+function normalizeShortcuts(value, fallback = DEFAULT_SHORTCUTS) {
     const input = Array.isArray(value) ? value : (() => {
         try { return JSON.parse(String(value || '[]')); } catch (_) { return []; }
     })();
-    const shortcuts = [...new Set((Array.isArray(input) ? input : []).map(item => String(item || '').trim()).filter(item => ALLOWED_SHORTCUTS.has(item)))];
-    return shortcuts.length ? shortcuts.slice(0, MAX_SHORTCUTS) : [...DEFAULT_SHORTCUTS];
+    const shortcuts = [...new Set((Array.isArray(input) ? input : []).map(item => String(item || '').trim()).filter(item => item === 'workflows' || isPinnableApp(item)))];
+    return shortcuts.length ? shortcuts.slice(0, MAX_SHORTCUTS) : [...fallback];
+}
+
+function shortcutView(stored, apps) {
+    const shortcutOptions = apps.filter(app => app.enabled && app.pinnable).map(({ id, name, hint }) => ({ id, name, hint }));
+    shortcutOptions.push({ id: 'workflows', name: '工作流', hint: '编排可复用自动化' });
+    const available = new Set(shortcutOptions.map(app => app.id));
+    const shortcuts = stored.filter(id => available.has(id));
+    return { shortcuts, shortcutOptions, shortcutCapacity: MAX_SHORTCUTS - (stored.length - shortcuts.length) };
 }
 
 async function safe(action, fallback) {
@@ -129,14 +138,14 @@ function toRecentWork(kind, record, extra = {}) {
         };
     }
     const type = record.schedule_id ? '计划任务' : record.run_mode === 'dag' ? '工作流运行' : '任务运行';
+    const progress = extra.progress || { status: record.status, statusText: formatAgentStatus(record.status) };
     return {
         id: record.id,
         kind,
         title: sanitizeWorkbenchText(record.title || record.goal) || '未命名任务',
-        meta: `${type} · ${formatAgentStatus(record.status)}`,
-        statusText: formatAgentStatus(record.status),
-        status: record.status,
-        updatedAt: record.updated_at || record.created_at || null
+        meta: `${extra.app || type} · ${progress.statusText}`,
+        updatedAt: record.updated_at || record.created_at || null,
+        ...progress
     };
 }
 
@@ -342,7 +351,7 @@ async function resolveLiveArtifactsAndPresentations(user, artifacts = []) {
 
 async function getPersonalWorkbench(user, { includeLegacy = true } = {}) {
     const candidateFetchLimit = Math.max(WORKBENCH_LIMITS.recentSource * 3, 24);
-    const [inbox, artifacts, sessions, runPage, shortcutSetting, workflows, plans, legacy] = await Promise.all([
+    const [inbox, artifacts, sessions, runPage, shortcutSetting, workflows, plans, legacy, apps] = await Promise.all([
         safe(() => listAgentInbox(user, { limit: WORKBENCH_LIMITS.inboxFetch, actionableOnly: true }), null),
         safe(() => listAgentArtifacts(user, candidateFetchLimit), []),
         safe(() => query(`
@@ -357,7 +366,8 @@ async function getPersonalWorkbench(user, { includeLegacy = true } = {}) {
         safe(() => getUserSettingValueAsync(user.id, SHORTCUT_SETTING_KEY), ''),
         safe(() => listPublishedOwnedWorkflowSummaries(user.id, WORKBENCH_LIMITS.workflows), null),
         safe(() => listAgentSchedules(user, { upcomingLimit: WORKBENCH_LIMITS.plans }), null),
-        includeLegacy ? loadLegacyWorkbench(user) : null
+        includeLegacy ? loadLegacyWorkbench(user) : null,
+        safe(getAppAvailability, null)
     ]);
     const actionableInbox = selectAttention((inbox?.data || []).filter(Boolean));
     const [{ liveArtifacts, presentationMap }, liveRuns] = await Promise.all([
@@ -366,23 +376,32 @@ async function getPersonalWorkbench(user, { includeLegacy = true } = {}) {
     ]);
 
     const visibleArtifacts = liveArtifacts.slice(0, WORKBENCH_LIMITS.recentSource);
-    const visibleRuns = liveRuns.slice(0, WORKBENCH_LIMITS.recentSource);
+    const jobWork = await loadRecentJobs(user, liveRuns, apps, WORKBENCH_LIMITS.recentSource);
+    const runCandidates = [...liveRuns, ...jobWork.additionalRuns];
+    const progressByRun = new Map(runCandidates.map(record => [record.id, getRunWorkProgress({
+        ...record, metadata: parseRunMetadata(record.metadata)
+    }, jobWork.runs.get(record.id), jobWork.apps, jobWork.unavailable)]));
+    const runTime = record => Date.parse(progressByRun.get(record.id).updatedAt || record.updated_at || record.created_at) || 0;
+    const visibleRuns = runCandidates.sort((a, b) => runTime(b) - runTime(a)).slice(0, WORKBENCH_LIMITS.recentSource);
     const recentWork = [
         ...sessions.map(record => toRecentWork('session', record)),
         ...visibleArtifacts.map(record => toRecentWork('artifact', record, {
             presentationClientId: presentationMap.get(Number(record.id))
         })),
-        ...visibleRuns.map(record => toRecentWork('run', record))
+        ...visibleRuns.map(record => {
+            const progress = progressByRun.get(record.id);
+            return toRecentWork('run', record, { progress, app: jobWork.apps.get(progress.target?.app) });
+        }),
+        ...jobWork.jobs
     ]
-        .sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')))
+        .sort((a, b) => (Date.parse(b.updatedAt) || 0) - (Date.parse(a.updatedAt) || 0))
         .slice(0, WORKBENCH_LIMITS.recentWork);
-    const recentRuns = liveRuns.slice(0, WORKBENCH_LIMITS.recentRuns).map(record => ({
+    const recentRuns = visibleRuns.slice(0, WORKBENCH_LIMITS.recentRuns).map(record => ({
         id: record.id,
         title: sanitizeWorkbenchText(record.title || record.goal) || '未命名运行',
         kind: record.schedule_id ? '计划任务' : record.run_mode === 'dag' ? '工作流' : '自主任务',
-        status: record.status,
-        statusText: formatAgentStatus(record.status),
-        updatedAt: record.updated_at || record.created_at || null
+        updatedAt: record.updated_at || record.created_at || null,
+        ...progressByRun.get(record.id)
     }));
     const dashboard = {
         generatedAt: getBeijingTimestamp(),
@@ -400,7 +419,7 @@ async function getPersonalWorkbench(user, { includeLegacy = true } = {}) {
             recentRuns
         },
         recentWork,
-        shortcuts: normalizeShortcuts(shortcutSetting)
+        ...shortcutView(normalizeShortcuts(shortcutSetting), apps || [])
     };
     if (!legacy) return dashboard;
     const { goals, completedArtifactCount, profile, memorySummary, learning } = legacy;
@@ -430,9 +449,18 @@ async function getPersonalWorkbench(user, { includeLegacy = true } = {}) {
 }
 
 async function updatePersonalWorkbenchShortcuts(user, shortcuts) {
-    const normalized = normalizeShortcuts(shortcuts);
+    const [setting, apps] = await Promise.all([getUserSettingValueAsync(user.id, SHORTCUT_SETTING_KEY), getAppAvailability()]);
+    const stored = normalizeShortcuts(setting);
+    const view = shortcutView(stored, apps);
+    const available = new Set(view.shortcutOptions.map(app => app.id));
+    const chosen = normalizeShortcuts(shortcuts, []).filter(id => available.has(id));
+    if (!chosen.length || chosen.length > view.shortcutCapacity) {
+        throw Object.assign(new Error('可选入口已变化，请刷新工作台后重新选择。'), { status: 400 });
+    }
+    const pending = [...chosen];
+    const normalized = stored.map(id => available.has(id) ? pending.shift() : id).filter(Boolean).concat(pending);
     await setUserSettingAsync(user.id, SHORTCUT_SETTING_KEY, JSON.stringify(normalized));
-    return normalized;
+    return shortcutView(normalized, apps);
 }
 
 module.exports = { formatArtifactTypeLabel, getPersonalWorkbench, normalizeShortcuts, sanitizeWorkbenchText, updatePersonalWorkbenchShortcuts };

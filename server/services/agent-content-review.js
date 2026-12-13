@@ -2,6 +2,7 @@ const parse5 = require('parse5');
 const { estimateTokens } = require('../llm');
 const { callModelText, recordAgentModelUsage } = require('./agent-model');
 const { getRunnableModelForUserAsync } = require('./models');
+const { assertModelCapabilities, modelGateEnabled, AUTHORING_CAPABILITIES } = require('./model-capability-gates');
 const { fitMessagesToContextBudget, getModelContextBudget } = require('./context-budget');
 const { createOrUpdateRunArtifact } = require('./agent-artifacts');
 
@@ -336,8 +337,10 @@ function reportSummary(records, stats, artifact, maxChars, reportTitle) {
 async function executeContentReview(input = {}, user, context = {}, injectedDeps = {}) {
     const deps = { callModelText, recordAgentModelUsage, createOrUpdateRunArtifact, ...injectedDeps };
     const modelId = String(input.model ?? input.modelId ?? input.model_id ?? context.modelCfg?.id ?? context.run?.model_id ?? context.run?.modelId ?? '').trim();
-    const modelCfg = (await getRunnableModelForUserAsync(modelId, user)) || context.modelCfg;
+    const resolvedModel = await getRunnableModelForUserAsync(modelId, user);
+    const modelCfg = resolvedModel || (modelGateEnabled('workflow') ? null : context.modelCfg);
     if (!modelCfg) throw new Error('内容校对节点需要选择当前用户可用的模型。');
+    assertModelCapabilities('workflow', modelCfg, AUTHORING_CAPABILITIES, '内容校对节点');
     const rawRecords = input.records ?? input.rows ?? input.data ?? input.items ?? input.content ?? input.text ?? input.articles ?? input.news_list ?? input.results;
     const allRows = rowsFromReviewInput(rawRecords);
     const inputMetadata = reviewInputMetadata(rawRecords);

@@ -12,6 +12,7 @@
     const escape = text => window.Pivot.legacy.PivotSafeHtml.escapeHtml(String(text ?? ''));
     const el = id => document.getElementById(id);
     function startTemplateIcon(id) {
+        if (id === 'monthly') return startTemplateIcon('table');
         if (id === 'knowledge') return '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"></path><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"></path></svg>';
         if (id === 'table') return '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"></rect><line x1="3" y1="9" x2="21" y2="9"></line><line x1="9" y1="21" x2="9" y2="9"></line></svg>';
         return '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 11l3 3L22 4"></path><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"></path></svg>';
@@ -278,8 +279,26 @@
         const content = el('workflow-product-start-content');
         PivotSafeHtml.setHtml(content, `<div class="workflow-product-start-toolbar"><div class="workflow-product-start-section-head"><h3>从要完成的工作开始</h3><p>挑选预设场景查看示例结果，生成后可在画布中自由编排</p></div></div><div class="workflow-product-templates">${templates.map(item => `<section class="workflow-product-template-card"><div class="workflow-product-template-head"><span class="workflow-product-template-icon workflow-product-template-icon--${escape(item.id)}" aria-hidden="true">${startTemplateIcon(item.id)}</span><h3>${escape(item.name)}</h3></div><p class="workflow-product-template-desc">${escape(item.description)}</p><small class="workflow-product-template-needs">需要：${escape(item.needs)}</small><details class="workflow-product-template-example"><summary>查看示例结果（非实际运行）</summary><p>${escape(item.example)}</p></details><div class="workflow-product-template-actions"><button type="button" class="btn-primary workflow-product-template-btn" data-template="${item.id}">使用模板</button></div></section>`).join('')}</div><div class="workflow-product-start-alt"><div class="workflow-product-start-alt-copy"><strong>其他构建方式</strong><span>从空画布手动编排节点，或通过一句话描述生成初始草稿</span></div><div class="workflow-product-row workflow-product-start-alt-actions"><button type="button" class="btn-secondary workflow-product-start-alt-btn" data-start-blank><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"></rect><line x1="12" y1="8" x2="12" y2="16"></line><line x1="8" y1="12" x2="16" y2="12"></line></svg><span>从空白开始</span></button><button type="button" class="btn-secondary workflow-product-start-alt-btn" data-start-ai aria-expanded="false"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l1.9 4.5L18.5 9.4l-4.6 1.9L12 16l-1.9-4.7-4.6-1.9 4.6-1.9L12 3z"></path><path d="M5 18l.8 1.8L7.5 20.5l-1.7.7L5 23l-.8-1.8-1.7-.7 1.7-.7L5 18z"></path></svg><span>用自然语言生成 / 修改草稿</span></button></div></div>${saved.length ? `<details class="workflow-product-start-drafts" open><summary><span class="workflow-product-start-drafts-title">继续已保存的草稿</span><span class="workflow-product-start-draft-count">${saved.length}</span></summary><div class="workflow-product-start-draft-list">${saved.map(item => `<button class="btn-secondary workflow-product-draft-item" type="button" data-open-draft="${escape(item.draft_key)}" title="${escape(item.name)} · ${escape(item.updated_at)}"><span class="workflow-product-draft-name">${escape(item.name)}</span><span class="workflow-product-draft-time"><span aria-hidden="true">· </span>${escape(item.updated_at)}</span></button>`).join('')}</div></details>` : ''}<div id="workflow-product-start-detail"></div>`);
         const models = bridge().models(); const chooser = document.createElement('label'); chooser.className = 'workflow-product-field workflow-product-start-model-field';
-        PivotSafeHtml.setHtml(chooser, `<span>模板使用的文本模型</span><select class="form-input workflow-authoring-select" data-template-model>${models.map(model => `<option value="${escape(model.id)}">${escape(model.name)}</option>`).join('')}<option value="">稍后配置，先查看示例与画布</option></select>${!models.length ? '<small class="workflow-product-start-model-hint">当前没有可用文本模型。示例结果可以直接查看，正式试运行前请在模型设置中配置授权模型。</small>' : ''}`);
+        PivotSafeHtml.setHtml(chooser, `<span>含 AI 步骤的模板使用的文本模型</span><select class="form-input workflow-authoring-select" data-template-model>${models.map(model => `<option value="${escape(model.id)}">${escape(model.name)}</option>`).join('')}<option value="">暂不选择模型</option></select>${!models.length ? '<small class="workflow-product-start-model-hint">当前没有可用文本模型。可使用纯程序月报或手动编排，运行 AI 步骤前需配置模型。</small>' : ''}`);
         content.querySelector('.workflow-product-start-toolbar').appendChild(chooser);
+        const monthlyButton = panel.querySelector('[data-template="monthly"]');
+        if (monthlyButton) {
+            const controls = document.createElement('div');
+            monthlyButton.closest('.workflow-product-template-actions').before(controls);
+            PivotSafeHtml.setHtml(controls, `<label class="workflow-product-field">数据来源<select class="form-input" data-monthly-source>
+                <option value="rows">逐行录入</option><option value="reference">数据集或文件引用</option></select></label>
+                <label><input type="checkbox" data-monthly-commentary> 附加 AI 简评（可选）</label><p role="status" data-monthly-message></p>`);
+            const update = () => {
+                const comment = controls.querySelector('[data-monthly-commentary]');
+                comment.disabled = !chooser.querySelector('select').value;
+                if (comment.disabled) comment.checked = false;
+                controls.querySelector('[data-monthly-message]').textContent = comment.checked
+                    ? '将调用所选模型解读汇总摘要，简评失败不影响已核验的表格。' : '仅执行程序计算，不调用模型。';
+            };
+            chooser.addEventListener('change', update);
+            controls.addEventListener('change', update);
+            update();
+        }
         if (listUnavailable) {
             const notice = document.createElement('div'); notice.className = 'workflow-product-notice workflow-product-start-notice';
             PivotSafeHtml.setHtml(notice, '<span role="status">服务器草稿暂时无法读取，仍可使用模板或本机草稿。</span> <button type="button" class="btn-secondary btn-xs" data-start-retry>重试读取</button>');
@@ -287,7 +306,11 @@
             notice.querySelector('[data-start-retry]').addEventListener('click', () => void start());
         }
         panel.querySelectorAll('[data-template]').forEach(button => button.addEventListener('click', async () => {
-            const value = window.Pivot.moduleApi('agent.workflowTemplates').instantiate(button.dataset.template, chooser.querySelector('select').value);
+            const options = {
+                reference: panel.querySelector('[data-monthly-source]')?.value === 'reference',
+                commentary: panel.querySelector('[data-monthly-commentary]')?.checked === true
+            };
+            const value = window.Pivot.moduleApi('agent.workflowTemplates').instantiate(button.dataset.template, chooser.querySelector('select').value, options);
             const owner = bridge().userId();
             const name = await chooseDraftName(value.name);
             if (!name || owner !== bridge().userId() || sequence !== startSequence || panel.hidden || !panel.getClientRects().length) return;

@@ -29,7 +29,7 @@ function createHelperRuntime({request = fetch, approve = async () => false, chan
         connection=null;grant=null;
         let revokeFailed=false;
         if(old&&revoke)await channel(old,'revoke').catch(()=>{revokeFailed=true;});
-        update({status:revokeFailed?'本机已停止；服务端撤销未确认，请在浏览器断开旧连接。':'未配对'});
+        update({status:revokeFailed?'本机已停止；服务端撤销未确认，请在浏览器断开旧连接。':'未配对', lastTaskError:''});
     }
     async function pair(server,code) {
         server=endpoint(server,{allowRemoteHttp:true});
@@ -60,19 +60,23 @@ function createHelperRuntime({request = fetch, approve = async () => false, chan
                     if(claimed.status==='claimed') {
                         const task=claimed.task,snapshot=JSON.stringify(grant);
                         if(!isLocalDesktopControlTool(task.toolName)||hash(JSON.stringify(task.input || {}))!==task.inputDigest)throw new Error('助手任务协议或摘要不匹配。');
-                        update({status:'正在处理：'+task.toolName});
+                        update({status:'正在处理：'+task.toolName,lastTaskError:''});
+                        let outcome;
                         try {
-                            const result=await execute({toolName:task.toolName,input:task.input,grant,signal,confirmAction:detail=>approve({title:detail.title,message:detail.message,detail:`账号：${c.account}\n服务：${c.server}${remoteHttp(c.server)?'（HTTP 明文直连）':''}\n应用：${detail.application}\n目标：${detail.target?.name || detail.target?.automationId || '授权窗口'}${detail.text ? '\n填写内容：'+detail.text : ''}`}),assertAuthorization:async()=>{
+                            const result=await execute({toolName:task.toolName,input:task.input,grant,signal,
+                                onWaitingForForeground:()=>update({status:'等待切回授权窗口'}),
+                                confirmAction:detail=>approve({title:detail.title,message:detail.message,detail:`账号：${c.account}\n服务：${c.server}${remoteHttp(c.server)?'（HTTP 明文直连）':''}\n窗口：${detail.windowTitle}\n目标：${detail.target?.name || detail.target?.automationId || '授权窗口'}${detail.text ? '\n填写内容：'+detail.text : ''}`}),assertAuthorization:async()=>{
                                 if(connection!==c||JSON.stringify(grant)!==snapshot)throw new Error('账号或本机授权已变化。');
                                 await channel(c,'preflight',{taskId:task.id,claimToken:claimed.claimToken},signal);
                             }});
-                            if(signal.aborted)break;
-                            await channel(c,'result',{taskId:task.id,claimToken:claimed.claimToken,success:true,result},signal);
+                            outcome={success:true,result};
                         } catch(error) {
                             if(signal.aborted)break;
-                            await channel(c,'result',{taskId:task.id,claimToken:claimed.claimToken,success:false,error:{message:error.message}},signal).catch(()=>{});
-                            update({status:error.message});
+                            update({lastTaskError:error.message});
+                            outcome={success:false,error:{code:error.code,message:error.message}};
                         }
+                        if(signal.aborted)break;
+                        await channel(c,'result',{taskId:task.id,claimToken:claimed.claimToken,...outcome},signal);
                     }
                 }
                 update({status:grant?'已连接，等待任务':'已连接，请授权应用'});
@@ -81,7 +85,7 @@ function createHelperRuntime({request = fetch, approve = async () => false, chan
         }
     }
     function start(){if(connection&&!loop){controller=new AbortController();loop=run(connection,controller.signal);}return status();}
-    async function revokeGrant(){controller?.abort();if(loop)await loop.catch(()=>{});loop=null;controller=null;grant=null;if(connection)await channel(connection,'heartbeat',{grants:{}}).catch(()=>{});update({status:'应用授权已撤销'});return status();}
+    async function revokeGrant(){controller?.abort();if(loop)await loop.catch(()=>{});loop=null;controller=null;grant=null;if(connection)await channel(connection,'heartbeat',{grants:{}}).catch(()=>{});update({status:'应用授权已撤销',lastTaskError:''});return status();}
     function snapshot(){return connection?{connection:{...connection},grant:grant?{...grant}:null}:null;}
     function restore(value){
         let restored=null;

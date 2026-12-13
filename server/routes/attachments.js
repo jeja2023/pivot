@@ -266,6 +266,17 @@ function createAttachmentsRouter({
         }
     }));
 
+    router.get('/api/attachments/:id/tabular-version', authMiddleware, uploadLimiter, asyncHandler(async (req, res) => {
+        const { issueAttachmentVersion } = require('../services/data-analysis/tabular-reference');
+        res.set('Cache-Control', 'private, no-store');
+        res.json(await issueAttachmentVersion(req.user, Number(req.params.id)));
+    }));
+    router.post('/api/attachments/tabular-version', authMiddleware, uploadLimiter, asyncHandler(async (req, res) => {
+        const { issueAttachmentVersionForUrl } = require('../services/data-analysis/tabular-reference');
+        res.set('Cache-Control', 'private, no-store');
+        res.json(await issueAttachmentVersionForUrl(req.user, req.body?.url));
+    }));
+
     router.post('/api/attachments/:id/text', authMiddleware, uploadLimiter, asyncHandler(async (req, res) => {
         const attachment = await getActiveAttachmentById(req.params.id);
         if (!attachment || Number(attachment.user_id) !== Number(req.user.id) || attachment.session_id !== req.body?.sessionId

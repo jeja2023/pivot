@@ -9,6 +9,16 @@
         ['sending', '正在发送']
     ]);
 
+    const BUSY_META_LABELS = new Map([
+        ['preparing', '正在准备发送'],
+        ['attachments', '正在处理附件'],
+        ['connector', '检查本机工具'],
+        ['sending', '正在连接模型'],
+        ['generating', '正在生成回复']
+    ]);
+
+    const BUSY_PLACEHOLDER = '回答生成中，输入内容按 Enter 可加入排队…';
+
     const BUILTIN_SLASH_TEMPLATES = Object.freeze([
         {
             command: '/总结',
@@ -440,8 +450,17 @@
         return preview.querySelectorAll('.attachment-chip, .attachment-item, [data-attachment-id]').length;
     }
 
+    function isLatestAssistantThinking() {
+        const container = document.getElementById('message-container');
+        if (!container) return false;
+        const assistants = container.querySelectorAll('.message.assistant');
+        const latest = assistants[assistants.length - 1];
+        return Boolean(latest?.querySelector('.thought-block.thinking'));
+    }
+
     function syncComposerState() {
         const input = document.getElementById('user-input');
+        const wrapper = input?.closest('.input-wrapper') || document.querySelector('.chat-workspace-view .input-wrapper');
         const sendBtn = document.getElementById('send-btn');
         const meta = document.getElementById('chat-composer-meta');
         const status = document.getElementById('chat-composer-send-status');
@@ -449,18 +468,47 @@
         const raw = String(input?.value || '');
         const trimmedLength = raw.trim().length;
         const isEmpty = trimmedLength === 0 && countPendingAttachments() === 0;
+        const generations = window.Pivot?.moduleApi?.('chat.generations');
+        const isBusy = Boolean(generations?.busy?.());
+        const phase = String(generations?.phase?.() || '');
+        const isThinking = isBusy && phase === 'generating' && isLatestAssistantThinking();
 
         sendBtn?.classList.toggle('is-send-empty', isEmpty);
-        const statusText = SEND_PHASE_LABELS.get(window.Pivot?.moduleApi?.('chat.generations')?.phase?.()) || '';
+        if (wrapper) {
+            wrapper.classList.toggle('is-generating', isBusy);
+            wrapper.classList.toggle('is-thinking', isThinking);
+            if (isBusy && phase) wrapper.dataset.generationPhase = phase;
+            else delete wrapper.dataset.generationPhase;
+        }
+        if (input) {
+            if (!input.dataset.defaultPlaceholder) {
+                input.dataset.defaultPlaceholder = input.getAttribute('placeholder') || '';
+            }
+            const nextPlaceholder = isBusy ? BUSY_PLACEHOLDER : input.dataset.defaultPlaceholder;
+            if (input.getAttribute('placeholder') !== nextPlaceholder) {
+                input.setAttribute('placeholder', nextPlaceholder);
+            }
+        }
+
+        const statusText = SEND_PHASE_LABELS.get(phase) || '';
         if (status && status.textContent !== statusText) status.textContent = statusText;
 
         if (meta) {
-            meta.textContent = trimmedLength ? `${trimmedLength} 字` : isEmpty ? 'Enter 发送' : '';
-            meta.classList.toggle('is-active', trimmedLength > 0);
+            if (isBusy) {
+                const liveLabel = isThinking
+                    ? '正在深度思考'
+                    : (BUSY_META_LABELS.get(phase) || '正在生成回复');
+                meta.textContent = trimmedLength ? `${trimmedLength} 字 · Enter 排队` : liveLabel;
+                meta.classList.add('is-active', 'is-generating-meta');
+            } else {
+                meta.textContent = trimmedLength ? `${trimmedLength} 字` : isEmpty ? 'Enter 发送' : '';
+                meta.classList.toggle('is-active', trimmedLength > 0);
+                meta.classList.remove('is-generating-meta');
+            }
         }
 
         if (shortcuts) {
-            shortcuts.hidden = !isEmpty;
+            shortcuts.hidden = !isEmpty || isBusy;
         }
     }
 

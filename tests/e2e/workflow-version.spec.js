@@ -1,7 +1,8 @@
+/* global window */
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const { test } = require('@playwright/test');
+const { test, expect } = require('@playwright/test');
 
 function initialAdminPassword() {
     if (String(process.env.DEFAULT_ADMIN_PASSWORD || '').trim()) {
@@ -41,7 +42,7 @@ async function call(api, method, url, token, data) {
     return { response, body };
 }
 
-test('receiver dependency mapping becomes stale after a newly published workflow version', async ({ request }) => {
+test('receiver dependency mapping becomes stale after a newly published workflow version', async ({ request, page }) => {
     const adminToken = await login(request, 'admin', initialAdminPassword());
     const suffix = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
     const receiverUsername = `e2e_receiver_${suffix}`;
@@ -129,7 +130,7 @@ test('receiver dependency mapping becomes stale after a newly published workflow
                         method: 'GET',
                         credentialSecret: 'OWNER_CREDENTIAL'
                     }
-                }]
+                }, { id: 'note', tool: 'workflow.input', input: { name: 'note', label: '备注', type: 'text' } }]
             }
         });
         assert.equal(updatedWorkflow.response.status(), 200, JSON.stringify(updatedWorkflow.body));
@@ -146,6 +147,28 @@ test('receiver dependency mapping becomes stale after a newly published workflow
         assert.equal(staleDependencies.body.stale, true);
         assert.equal(staleDependencies.body.status, 'blocked');
         assert.notEqual(Number(staleDependencies.body.bound_version_id), Number(staleDependencies.body.version_id));
+        const staleSave = await call(request, 'put', `/api/agents/workflows/${workflowId}/dependencies`, receiverToken, {
+            bindings: savedDependencies.body.bindings, expectedVersionId: savedDependencies.body.version_id
+        });
+        assert.equal(staleSave.response.status(), 409, JSON.stringify(staleSave.body));
+
+        await login(page.request, receiverUsername, receiverPassword);
+        await page.goto('/chat');
+        await page.waitForFunction(() => Boolean(window.Pivot?.moduleApi('agent.workflowLauncher')?.open));
+        await page.evaluate(() => window.Pivot.moduleApi('workspaces.navigation').showMainWorkspace('chat'));
+        await page.locator('#chat-tools-menu-btn').click();
+        await page.locator('#open-published-workflows-choice').click();
+        await page.locator('#published-workflow-picker').getByRole('button', { name: `E2E stale workflow ${suffix}` }).click();
+        const form = page.locator('#workflow-product-run-form');
+        const note = form.locator('[data-product-input="note"]');
+        await note.fill('保留接收者本次输入');
+        const configure = form.getByRole('button', { name: '配置运行依赖' });
+        await configure.click();
+        const dependencies = page.locator('#agent-workflow-dependency-modal');
+        await dependencies.locator('[data-agent-dependency-kind="credentials"]').selectOption(String(credentialId));
+        await dependencies.locator('#agent-workflow-dependency-save-btn').click();
+        await expect(configure).toHaveCount(0);
+        await expect(note).toHaveValue('保留接收者本次输入');
     } finally {
         if (workflowId) await call(request, 'delete', `/api/agents/workflows/${workflowId}`, adminToken);
         if (credentialId && receiverToken) await call(request, 'delete', `/api/agents/credentials/${credentialId}`, receiverToken);

@@ -1,5 +1,7 @@
 'use strict';
 
+const { assertModelCapabilities, workflowModelCapabilities } = require('./model-capability-gates');
+
 // 多 Agent 委派的结构化输出与一次修正逻辑独立于通用工具分派器，避免
 // agent-tools.js 持续同时承担目录、浏览器、HTTP 与协作协议职责。
 const DELEGATE_ROLE_LABELS = Object.freeze({
@@ -21,6 +23,7 @@ function createAgentDelegateExecutor(deps = {}) {
         if (!agentName) throw new Error('委派智能体需要填写名称。');
         const modelCfg = await chooseAgentLlmModel(input, user, context);
         if (!modelCfg) throw new Error('没有可用于委派智能体的模型，或当前用户无权访问指定模型。');
+        assertModelCapabilities('workflow', modelCfg, workflowModelCapabilities('agent.delegate', input), '委派节点');
         const outputSchema = normalizeJsonSchema(input.outputSchema || input.output_schema || {});
         const outputSchemaIssues = schemaHasRules(outputSchema) ? validateJsonSchemaDefinition(outputSchema, '委派输出契约', []) : [];
         if (outputSchemaIssues.length) {

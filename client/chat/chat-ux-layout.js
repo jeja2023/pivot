@@ -166,17 +166,6 @@
                 langEl.appendChild(countBadge);
             }
 
-            if (!block.classList.contains('code-preview-block') && !actions.querySelector('[data-code-ux="wrap"]')) {
-                const wrapBtn = document.createElement('button');
-                wrapBtn.type = 'button';
-                wrapBtn.className = 'btn-secondary';
-                wrapBtn.dataset.codeUx = 'wrap';
-                wrapBtn.setAttribute('aria-pressed', 'false');
-                wrapBtn.title = '切换代码自动换行';
-                wrapBtn.textContent = '换行';
-                actions.insertBefore(wrapBtn, actions.firstChild);
-            }
-
             if (!block.classList.contains('code-preview-block') && lineCount >= CODE_COLLAPSE_LINE_THRESHOLD && !block.querySelector('.code-collapse-footer')) {
                 block.classList.add('is-collapsed');
                 const footer = document.createElement('div');
@@ -273,6 +262,9 @@
         closeBtn.focus();
     }
 
+    const TABLE_ZOOM_ICON = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="15 3 21 3 21 9"></polyline><polyline points="9 21 3 21 3 15"></polyline><line x1="21" y1="3" x2="14" y2="10"></line><line x1="3" y1="21" x2="10" y2="14"></line></svg>';
+    const TABLE_CSV_ICON = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>';
+
     function enhanceTables(root) {
         if (!root?.querySelectorAll) return;
         root.querySelectorAll('.table-wrapper').forEach(wrapper => {
@@ -280,22 +272,23 @@
             if (!toolbar || toolbar.dataset.tableUxEnhanced === '1') return;
             toolbar.dataset.tableUxEnhanced = '1';
 
-            const csvBtn = document.createElement('button');
-            csvBtn.type = 'button';
-            csvBtn.className = 'btn-secondary btn-xs';
-            csvBtn.dataset.tableUx = 'csv';
-            csvBtn.title = '导出表格为 CSV 文件';
-            csvBtn.textContent = '导出 CSV';
-
             const zoomBtn = document.createElement('button');
             zoomBtn.type = 'button';
-            zoomBtn.className = 'btn-secondary btn-xs';
+            zoomBtn.className = 'btn-secondary table-icon-btn';
             zoomBtn.dataset.tableUx = 'zoom';
-            zoomBtn.title = '弹窗放大查看完整表格';
-            zoomBtn.textContent = '放大';
+            zoomBtn.title = '放大查看表格';
+            zoomBtn.setAttribute('aria-label', '放大查看表格');
+            window.Pivot?.legacy?.PivotSafeHtml?.setHtml?.(zoomBtn, TABLE_ZOOM_ICON);
 
-            toolbar.insertBefore(zoomBtn, toolbar.firstChild);
-            toolbar.insertBefore(csvBtn, toolbar.firstChild);
+            const csvBtn = document.createElement('button');
+            csvBtn.type = 'button';
+            csvBtn.className = 'btn-secondary table-icon-btn';
+            csvBtn.dataset.tableUx = 'csv';
+            csvBtn.title = '导出 CSV';
+            csvBtn.setAttribute('aria-label', '导出 CSV');
+            window.Pivot?.legacy?.PivotSafeHtml?.setHtml?.(csvBtn, TABLE_CSV_ICON);
+
+            toolbar.append(zoomBtn, csvBtn);
         });
     }
 
@@ -366,6 +359,7 @@
         document.addEventListener('click', event => {
             const codeBtn = event.target.closest?.('[data-code-ux]');
             if (codeBtn) {
+                if (codeBtn.closest('.code-more-menu')) return;
                 const block = codeBtn.closest('.code-block');
                 if (!block) return;
                 if (codeBtn.dataset.codeUx === 'wrap') {

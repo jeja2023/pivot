@@ -47,6 +47,7 @@ test('应用中心可实际上传、回听、修订和导出，在窄屏提交�
         const { job } = await response.json();
         await panel.locator(`button[data-transcription-action="open"][data-value="${job.id}"]`).click();
         await expect(panel.locator('#transcription-job-status')).toContainText('已完成', { timeout: 35_000 });
+        return job.id;
     }
 
     await submit('方言访谈.wav');
@@ -78,6 +79,15 @@ test('应用中心可实际上传、回听、修订和导出，在窄屏提交�
     await panel.getByRole('button', { name: '管理纠错词表', exact: true }).click();
     await expect(panel.getByRole('table', { name: '纠错词条' })).toContainText('龙泉驿区');
     await panel.getByRole('button', { name: '返回任务' }).click();
-    await submit('新录音.wav');
+    const jobId = await submit('新录音.wav');
+    await expect(panel.getByRole('table', { name: '转写片段' })).toContainText('在龙泉驿区开会。');
+
+    await page.evaluate(() => window.Pivot.moduleApi('workspaces.navigation').openPersonalWorkbench());
+    await page.locator('#personal-workbench-modal [data-personal-action="open-search"]').click();
+    const search = page.locator('#session-search-modal');
+    await search.getByRole('tab', { name: '任务' }).click();
+    await search.getByRole('searchbox').fill('新录音.wav');
+    await search.locator(`[data-global-search-job-app="transcription"][data-global-search-task-id="${jobId}"]`).click();
+    await expect(panel.locator('#transcription-detail-title')).toHaveText('新录音.wav');
     await expect(panel.getByRole('table', { name: '转写片段' })).toContainText('在龙泉驿区开会。');
 });

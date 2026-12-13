@@ -1,7 +1,13 @@
 const assert = require('node:assert/strict');
+const { randomUUID } = require('node:crypto');
 const test = require('node:test');
 const { db } = require('../server/db');
+const { execute, query, queryOne } = require('../server/db/client');
+const { getPgPool } = require('../server/db/pg-connection');
+const { runWithScopedSession } = require('../server/db/scoped-session');
+const { getBeijingTimestamp } = require('../server/time');
 const { createAgentQueue } = require('../server/services/agent-queue');
+const { recordFirstTaskCreated } = require('../server/services/agent-experience-events');
 const {
     monitoring: { getAgentQueue },
     runs: { recoverAgentRuns, revokeApprovedAgentTool }
@@ -22,6 +28,70 @@ function waitFor(promise, message, timeoutMs = 1000) {
         })
     ]).finally(() => clearTimeout(timer));
 }
+
+test('首任务体验事件持锁时仍可认领月报，提交后保留体验记录', async () => {
+    const runId = `first-monthly-${randomUUID()}`;
+    const user = await queryOne("INSERT INTO users(username,password_hash,role,status) VALUES (?,'hash','user','active') RETURNING id", [runId]);
+    const instanceId = 'monthly-audit-lock-worker';
+    const started = [];
+    let finish;
+    const holdRun = new Promise(resolve => { finish = resolve; });
+    let notifyRelease;
+    const released = new Promise(resolve => { notifyRelease = resolve; });
+    const queue = createAgentQueue({
+        instanceId,
+        maxConcurrent: 1,
+        getTimestamp: getBeijingTimestamp,
+        getRunUser: async id => {
+            assert.equal(id, runId);
+            return user;
+        },
+        runAgent: async (id, _user, { leaseEpoch }) => {
+            started.push({ id, leaseEpoch });
+            await holdRun;
+            await execute("UPDATE agent_runs SET status = 'completed' WHERE id = ?", [id]);
+        },
+        dbRunner: {
+            query,
+            queryOne,
+            async execute(sql, params) {
+                const changed = await execute(sql, params);
+                if (changed === 1 && params[0] === runId) notifyRelease();
+                return changed;
+            }
+        }
+    });
+
+    try {
+        await execute(`INSERT INTO agent_runs (id,user_id,title,goal,status,priority,run_mode)
+            VALUES (?,?,'地区月报','汇总地区月报','queued',2147483647,'dag')`, [runId, user.id]);
+        const auditConnection = await getPgPool().connect();
+        try {
+            await auditConnection.query('BEGIN');
+            const event = await runWithScopedSession(auditConnection, () => recordFirstTaskCreated(user, { id: runId, run_mode: 'dag' }));
+            assert.equal(event?.event_type, 'first_task_created');
+            // 先等领取完成，再提交体验事件，确保领取查询遇到真实的外键锁。
+            await queue.processQueue();
+            assert.deepEqual(started, [{ id: runId, leaseEpoch: '1' }]);
+            assert.deepEqual(await queryOne('SELECT status, locked_by FROM agent_runs WHERE id = ?', [runId]), {
+                status: 'running', locked_by: instanceId
+            });
+            await auditConnection.query('COMMIT');
+        } catch (error) {
+            await auditConnection.query('ROLLBACK');
+            throw error;
+        } finally {
+            auditConnection.release();
+        }
+        assert.equal((await queryOne('SELECT event_type FROM agent_experience_events WHERE run_id = ?', [runId])).event_type, 'first_task_created');
+    } finally {
+        queue.updateMaxConcurrent(0);
+        finish();
+        if (started.length) await waitFor(released, '月报执行结束后应释放队列租约', 10000);
+        await execute('DELETE FROM agent_runs WHERE id = ?', [runId]);
+        await execute('DELETE FROM users WHERE id = ?', [user.id]);
+    }
+});
 
 test('awaiting approval is a legal non-terminal run status transition', () => {
     const paused = transitionAgentRunStatus('running', 'awaiting_approval');

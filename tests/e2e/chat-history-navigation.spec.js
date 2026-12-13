@@ -79,8 +79,12 @@ test('会话编辑弹窗在桌面和窄屏支持重命名、修改标签和取�
     await (await openSessionMenu(page, id)).getByText('编辑标签').click();
     await expect(input).toHaveValue('工作,灵感,重要');
     await input.fill('');
+    const refreshed = page.waitForResponse(response => new URL(response.url()).pathname === '/api/sessions' && response.request().method() === 'GET');
     await input.press('Enter');
     await expect(tags).toBeHidden();
+    const response = await refreshed;
+    expect(response.ok(), await response.text()).toBeTruthy();
+    expect((await response.json()).data.find(session => session.id === id)?.tags).toBe('');
     await expect(row).not.toContainText('灵感');
 });
 

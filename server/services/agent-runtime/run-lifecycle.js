@@ -6,6 +6,7 @@ function createRunLifecycle(deps = {}) {
 const {
     activeRunControllers,
     ACTIVE_STATUSES,
+    assertRunKnowledgeAccess = require('../knowledge-run-access').assertRunKnowledgeAccess,
     buildAgentResumeContext,
     clampText,
     createAgentNotification,
@@ -195,7 +196,7 @@ async function rerunAgentRun(runId, user, { requestKey = '' } = {}) {
         const source = await require('../../repositories/chat-conversation-turns').readTaskSource(run.id, user.id);
         if (!source) throw Object.assign(new Error('原始资料已不可用，请重新上传并发起 PPT 制作。'), { code: 'CHAT_SOURCE_REVOKED', status: 409 });
         await require('../chat-presentation-materials').assertChatPresentationMaterials(source.content, user.id, run.session_id);
-    }
+    } else await assertRunKnowledgeAccess(run.id, user, { fresh: true });
     return await createChildRunFromExisting(run, user, { dedupeKey: requestKey ? `rerun:${run.id}:${requestKey}` : null, rereadSources: presentationTask });
 }
 
@@ -300,6 +301,7 @@ async function rerunAgentDagFromNode(runId, user, nodeId = '') {
         err.status = 400;
         throw err;
     }
+    await assertRunKnowledgeAccess(run.id, user, { fresh: true });
     const resume = await buildDagResumeSpec(run, nodeId, user);
     if (!resume || !resume.dagSpec.nodes.length) {
         const err = new Error('没有找到可重用的工作流节点。');
@@ -370,6 +372,7 @@ async function resumeAgentRun(runId, user) {
         err.status = 400;
         throw err;
     }
+    await assertRunKnowledgeAccess(run.id, user, { fresh: true });
     if (run.run_mode === 'dag') {
         const dagResume = await buildDagResumeSpec(run, '', user);
         if (dagResume?.dagSpec?.nodes?.length) return await rerunAgentDagFromNode(runId, user, '');

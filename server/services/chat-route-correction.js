@@ -31,6 +31,7 @@ function detectChatRouteCorrection(prompt = '', { includeMixed = false } = {}) {
         || /^(?:(?:这次|这轮|当前|请|现在|先)\s*)*(?:不要|不用|无需|无须|不需要|禁止|先别|别|不)[^，,。；;\n]{0,24}(?:知识库|资料库|文档库|联网|上网|访问网页|浏览网页|网络搜索|网络检索|网页搜索|网页检索|数据库|数据源|业务系统|业务数据)(?:了|吧|即可|就好)?$/u.test(clause)
         || /^(?:do\s+not|don't|without|no)\s+(?:(?:use|using|access|search|browse|the|any|external|internal)\s+){0,8}(?:knowledge\s*base|rag|internet|web\s*(?:search|browsing)|brows(?:e|ing)\s+the\s+web)[.!]?$/iu.test(clause));
     const continueUnderstanding = !answerOnly && !planOnly && !excludeTools && !forceRag && !pureSourceRestriction;
+    const sourceRevocation = !answerOnly && !planOnly && !forceRag && pureSourceRestriction && (excludeRag || excludeWeb || excludeData);
     if (continueUnderstanding && !includeMixed) return null;
     return {
         kind: answerOnly ? 'answer_only' : planOnly ? 'plan_only' : forceRag ? 'require_evidence' : excludeTools ? 'exclude_tools' : excludeRag ? 'exclude_rag' : excludeData ? 'exclude_data' : 'exclude_web',
@@ -38,6 +39,7 @@ function detectChatRouteCorrection(prompt = '', { includeMixed = false } = {}) {
         routeOverrides: { ...(excludeTools ? { excludeTools: true } : {}), ...(excludeRag ? { excludeRag: true } : {}), ...(excludeWeb ? { excludeWeb: true } : {}), ...(excludeData ? { excludeData: true } : {}), ...(forceRag ? { forceRag: true } : {}) },
         pauseExecution: Boolean(answerOnly || planOnly || excludeTools),
         ...(continueUnderstanding ? { continueUnderstanding: true } : {}),
+        ...(sourceRevocation ? { sourceRevocation: true } : {}),
         constraint: planOnly ? '本轮只提供方案，不执行操作。' : answerOnly ? '本轮只回答问题，不执行任务或调用工具。'
             : forceRag ? '本轮在已有授权范围内检索知识库依据后回答。' : excludeTools ? '本轮不调用工具。' : [excludeRag ? '本轮不检索知识库。' : '', excludeWeb ? '本轮不联网搜索或浏览网页。' : '', excludeData ? '本轮不查询数据库、数据源或业务系统。' : ''].filter(Boolean).join('')
     };

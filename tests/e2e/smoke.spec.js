@@ -1930,37 +1930,31 @@ test.describe('Pivot browser smoke', () => {
                 page: { hasMore: false, beforeId: 1 }
             });
         });
-        await page.waitForTimeout(500);
-
         const readWindow = () => page.locator('#message-container').evaluate(container => ({
             distanceFromBottom: container.scrollHeight - container.clientHeight - container.scrollTop,
             firstId: Number(container.querySelector('.message')?.dataset.virtualMessageKey?.split(':')[1] || 0),
             lastId: Number(Array.from(container.querySelectorAll('.message')).at(-1)?.dataset.virtualMessageKey?.split(':')[1] || 0)
         }));
 
+        await expect.poll(async () => (await readWindow()).lastId).toBe(140);
+        await expect.poll(async () => (await readWindow()).distanceFromBottom).toBeLessThanOrEqual(5);
         const initial = await readWindow();
-        expect(initial.lastId).toBe(140);
-        expect(initial.distanceFromBottom).toBeLessThanOrEqual(5);
 
         await page.locator('#message-container').evaluate(container => {
             container.scrollTop = Math.max(0, container.scrollTop - 5000);
             container.dispatchEvent(new Event('scroll'));
         });
-        await page.waitForTimeout(250);
-        const earlier = await readWindow();
-        expect(earlier.firstId).toBeLessThan(initial.firstId);
+        await expect.poll(async () => (await readWindow()).firstId).toBeLessThan(initial.firstId);
 
         await page.locator('#message-container').evaluate(container => {
             container.scrollTop = container.scrollHeight;
             container.dispatchEvent(new Event('scroll'));
         });
-        await page.waitForTimeout(250);
-        const newest = await readWindow();
-        expect(newest.lastId).toBe(140);
-        expect(newest.distanceFromBottom).toBeLessThanOrEqual(5);
+        await expect.poll(async () => (await readWindow()).lastId).toBe(140);
+        await expect.poll(async () => (await readWindow()).distanceFromBottom).toBeLessThanOrEqual(5);
     });
 
-    test('chat input defaults to adaptive routing and keeps the plus menu for attachments only', async ({ page }) => {
+    test('对话保持默认直答，加号菜单提供附件、应用与已发布工作流', async ({ page }) => {
         await page.setViewportSize({ width: 1024, height: 520 });
         await page.addInitScript(() => {
             window.localStorage.setItem('pivot_chat_mcp_tool_mode', 'manual');
@@ -2025,7 +2019,8 @@ test.describe('Pivot browser smoke', () => {
         await expect(page.locator('#upload-file-choice')).toBeVisible();
         await expect(page.locator('#upload-folder-choice')).toBeVisible();
         await expect(page.locator('#open-apps-choice')).toBeVisible();
-        await expect(page.locator('#chat-tools-menu-panel button:not([data-chat-app-command])')).toHaveCount(3);
+        await expect(page.locator('#open-published-workflows-choice')).toBeVisible();
+        await expect(page.locator('#chat-tools-menu-panel button:not([data-chat-app-command])')).toHaveCount(4);
         await expect(page.locator('#chat-tools-menu-panel button[data-chat-app-command]')).toHaveCount(0);
         const attachmentMenuBounds = await page.locator('#chat-tools-menu-panel').evaluate(panel => {
             const rect = panel.getBoundingClientRect();
@@ -2885,11 +2880,19 @@ test.describe('Pivot browser smoke', () => {
         const amountRow = page.locator('[data-analysis-governance-field="c_2"]');
         await amountRow.locator('[data-governance-input="displayName"]').fill('已确认销售额');
         await amountRow.locator('[data-governance-input="isMetric"]').check();
-        await page.locator('#data-analysis-governance-save').click();
+        const fieldsSaved = page.waitForResponse(response => response.url().endsWith('/fields') && response.request().method() === 'PUT');
+        const saveGovernance = page.locator('#data-analysis-governance-save');
+        await saveGovernance.click();
+        const savedFields = await fieldsSaved;
+        expect(savedFields.ok(), await savedFields.text()).toBeTruthy();
+        await expect(saveGovernance).toBeEnabled();
         await page.locator('#data-analysis-open-calc-modal').click();
         await page.locator('#data-analysis-calc-name').fill('含税销售额');
         await page.locator('#data-analysis-calc-expression').fill('{{c_2}} * 1.13');
+        const calculation = page.waitForResponse(response => response.url().endsWith('/calculated-fields/preview') && response.request().method() === 'POST');
         await page.locator('#data-analysis-calc-preview').click();
+        const preview = await calculation;
+        expect(preview.ok(), await preview.text()).toBeTruthy();
         await expect(page.locator('#data-analysis-calc-preview-result')).toContainText('calculated_value', { timeout: 15_000 });
         await page.locator('#data-analysis-calc-modal [data-analysis-modal-close="data-analysis-calc-modal"]').first().click();
         await expect(page.locator('#data-analysis-calc-modal')).toBeHidden();

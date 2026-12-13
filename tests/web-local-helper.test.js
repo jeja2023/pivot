@@ -19,10 +19,10 @@ test('浏览器配对到独立助手，签名任务可执行，其他浏览器�
     app.get('/normal',require('../server/auth').authMiddleware,(_req,res)=>res.json({ok:true}));
     require('../server/routes/mcp/local-connector').mountLocalConnectorRoutes(app,fixtureAuth);
     app.get('/fixture',(_req,res)=>res.send('<!doctype html><title>助手浏览器验收</title>'));
-    app.use((error,_req,res,_next)=>res.status(error.status||500).json({error:error.message}));
+    app.use((error,_req,res,_next)=>res.status(error.status||500).json({error:error.message,code:error.code}));
     const server=await new Promise(resolve=>{const s=app.listen(0,'127.0.0.1',()=>resolve(s));});
     const origin='http://127.0.0.1:'+server.address().port;
-    let deviceId,pair,connected,secondUser,secondPair,secondDevice,browser,page;
+    let deviceId,pair,connected,secondUser,secondPair,secondDevice,browser,page,taskError;
     try{
         browser=await require('playwright').chromium.launch({headless:true});page=await browser.newPage();
         await page.context().addCookies([{name:'pivot_device_id',value:cookie.slice('pivot_device_id='.length),url:origin}]);
@@ -34,7 +34,10 @@ test('浏览器配对到独立助手，签名任务可执行，其他浏览器�
         // 助手使用 /api 路径，测试装置保留相同路径语义。
         const originalFetch=fetch;
         const transport=(url,options)=>originalFetch(String(url).replace('/api/mcp/','/mcp/'),options);
-        connected=createHelperRuntime({request:transport,approve:async()=>true,execute:async()=>({controls:[],verified:true})});
+        connected=createHelperRuntime({request:transport,approve:async()=>true,execute:async()=>{
+            if(taskError)throw taskError;
+            return {controls:[],verified:true};
+        }});
         await connected.pair(origin,pair.code);deviceId=connected.status().deviceId;
         await assert.rejects(()=>helper.offer(pair.code));
         const scopedToken=connected.snapshot().connection.token;
@@ -53,8 +56,20 @@ test('浏览器配对到独立助手，签名任务可执行，其他浏览器�
         const task=await runWithRequestContext({},async()=>{getRequestContext().helperBrowserKey=browserKey;return connector.createConnectorTask('desktop.inspect',{deviceId},user);});
         const result=await connector.waitForConnectorTask(task.id,user,10000).catch(error=>{throw new Error(error.message+' 助手状态：'+connected.status().status);});assert.equal(result.verified,true);
         await assert.rejects(()=>connector.createConnectorTask('desktop.inspect',{deviceId},user),{code:'LOCAL_HELPER_BINDING_REQUIRED'});
+        taskError=Object.assign(new Error('测试授权窗口失焦'),{code:'LOCAL_DESKTOP_CONTROL_FOREGROUND_LOST'});
+        const failedTask=await runWithRequestContext({},async()=>{getRequestContext().helperBrowserKey=browserKey;return connector.createConnectorTask('desktop.inspect',{deviceId},user);});
+        await assert.rejects(connector.waitForConnectorTask(failedTask.id,user,10000),{message:taskError.message,code:taskError.code});
+        assert.equal(connected.status().lastTaskError,taskError.message);
+        await execute("UPDATE web_local_helper_pairs SET browser_seen_at=NOW()-INTERVAL '1 minute' WHERE id=?",[pair.id]);
+        assert.equal(await helper.repository.activeDevice(user.id,browserKey,deviceId),null);
+        await page.route('**/mcp/helper/touch',route=>route.fulfill({status:503,json:{error:'测试临时错误'}}),{times:1});
+        assert.equal(await page.evaluate(()=>window.Pivot.moduleApi('local.helper').touch()),false);
+        assert.ok(await page.evaluate(()=>window.Pivot.moduleApi('local.helper').touch()));
+        assert.ok(await helper.repository.activeDevice(user.id,browserKey,deviceId));
+        await execute("UPDATE web_local_helper_pairs SET browser_seen_at=NOW()-INTERVAL '1 minute' WHERE id=?",[pair.id]);
         await page.evaluate(()=>window.Pivot.moduleApi('local.helper').revoke());
         assert.equal(await helper.repository.activeDevice(user.id,browserKey,deviceId),null);
+        assert.equal((await fetch(origin+'/mcp/helper/touch',{method:'POST',headers:{cookie,'Content-Type':'application/json'},body:JSON.stringify({id:pair.id,binding:pair.binding})}).then(value=>value.json())).code,'LOCAL_HELPER_PAIR_INVALID');
         await connected.disconnect();
         assert.equal(connected.status().paired,false);assert.equal(connected.status().grant,null);
         assert.equal((await transport(origin+'/api/mcp/helper/challenge',{method:'POST',headers:{Authorization:'Bearer '+scopedToken,'Content-Type':'application/json'},body:'{}'})).status,403);

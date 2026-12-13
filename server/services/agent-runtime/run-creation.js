@@ -3,6 +3,7 @@ const { queryOne, transaction } = require('../../db/client');
 const { getBeijingTimestamp } = require('../../time');
 const { skillInstructionsForRuntime } = require('../agent-skill-import-provenance');
 const { getRunnableModelForUserAsync } = require('../models');
+const { assertPlanningModelAdmission, modelGateEnabled } = require('../model-capability-gates');
 const { normalizeStrategy: normalizeRouterStrategy } = require('../model-router');
 const { assertTemplateAccess } = require('../agent-templates');
 const {
@@ -114,6 +115,7 @@ function createAgentRunFactory(deps = {}) {
         metadata = {},
         dagSpec = null,
         dagInputs = null,
+        followDatasetInput,
         workflowId = null,
         workflowVersion = null,
         modelRouter = 'fixed',
@@ -291,7 +293,7 @@ function createAgentRunFactory(deps = {}) {
                 }
                 const resolvedWorkflow = await resolveAgentWorkflowDependencyBindings(sourceWorkflow, user);
                 runMetadata.dagSpec = resolvedWorkflow.dagSpec;
-                if (normalizedScheduleId !== null) runMetadata.dagInputs = require('../workflow-schedule-inputs').scheduleInputs(resolvedWorkflow.dagSpec, normalizedDagInputs);
+                if (normalizedScheduleId !== null) runMetadata.dagInputs = await require('../workflow-schedule-inputs').resolveScheduledInputs(resolvedWorkflow.dagSpec, normalizedDagInputs, user, followDatasetInput);
                 runMetadata.workflowId = resolvedWorkflow.workflow.id;
                 runMetadata.workflowName = resolvedWorkflow.workflow.name;
                 runMetadata.workflowVersion = resolvedWorkflow.version;
@@ -306,11 +308,15 @@ function createAgentRunFactory(deps = {}) {
             } else {
                 runMetadata.dagSpec = normalizeDagSpec(dagSpec || runMetadata.dagSpec || {});
             }
-            assertWorkflowLlmNodesConfigured(runMetadata.dagSpec);
+            assertWorkflowLlmNodesConfigured(runMetadata.dagSpec, { requireDelegateModel: !requestedWorkflowId });
+            await require('../workflow-schedule-inputs').assertWorkflowTabularSources(runMetadata.dagSpec, normalizedScheduleId !== null ? runMetadata.dagInputs : normalizedDagInputs, user);
             await assertAgentWorkflowDependencies(runMetadata.dagSpec, user);
         }
         const modelCfg = await getRunnableModelForUserAsync(effectiveModelId, user);
-        if (!modelCfg && normalizedRunMode !== 'dag') throw new Error('请选择当前账号可用的模型。');
+        if (normalizedRunMode !== 'dag') {
+            if (!modelCfg && !modelGateEnabled('planning')) throw new Error('请选择当前账号可用的模型。');
+            await assertPlanningModelAdmission(user, modelCfg, normalizedRouter);
+        }
         const admitted = await transaction(async trx => {
             if (normalizedDedupeKey) {
                 await trx.queryOne('SELECT pg_advisory_xact_lock(hashtextextended(?, 0))', ['agent-admission:' + user.id + ':' + normalizedDedupeKey]);

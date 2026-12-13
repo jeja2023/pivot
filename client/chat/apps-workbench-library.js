@@ -133,13 +133,14 @@ function officialWritingDocumentPayload(doc, { saveReason = 'auto' } = {}) {
     };
 }
 
-async function persistOfficialWritingDocument(doc, { saveReason = 'auto' } = {}) {
-    if (!doc?._loaded || (doc._owner && doc._owner !== getOfficialWritingOwner()) || officialWritingDeletedDocumentIds.has(doc.id)) return;
+async function persistOfficialWritingDocument(doc, { saveReason = 'auto', restoredState, expectedFingerprint } = {}) {
+    if (!doc?._loaded || (doc._owner && doc._owner !== getOfficialWritingOwner()) || officialWritingDeletedDocumentIds.has(doc.id)) return false;
     const owner = getOfficialWritingOwner();
-    const fingerprint = computeOfficialWritingDocFingerprint(doc);
-    if (doc.version && doc._savedFingerprint === fingerprint) return;
-    if (!doc.version && !doc.manualTitle && isOfficialWritingStateEmpty(doc.state)) return;
-    const payload = officialWritingDocumentPayload(doc, { saveReason });
+    if (restoredState && computeOfficialWritingDocFingerprint(doc) !== expectedFingerprint) return false;
+    const next = restoredState ? { ...doc, state: restoredState, title: doc.manualTitle ? doc.title : deriveOfficialWritingDocTitle(restoredState) } : doc;
+    const fingerprint = computeOfficialWritingDocFingerprint(next);
+    if (!restoredState && ((doc.version && doc._savedFingerprint === fingerprint) || (!doc.version && !doc.manualTitle && isOfficialWritingStateEmpty(doc.state)))) return true;
+    const payload = officialWritingDocumentPayload(next, { saveReason });
     if (officialWritingDocument.bytes(payload.state) > officialWritingDocument.MAX_STATE_BYTES) {
         throw new Error('单篇公文超过 4 MiB，请精简材料或清理历史后重试。');
     }
@@ -155,22 +156,30 @@ async function persistOfficialWritingDocument(doc, { saveReason = 'auto' } = {})
         error.status = res.status;
         throw error;
     }
-    if (owner !== getOfficialWritingOwner()) return;
+    if (owner !== getOfficialWritingOwner() || officialWritingDeletedDocumentIds.has(doc.id)) return false;
+    const canApplyRestore = restoredState && computeOfficialWritingDocFingerprint(doc) === expectedFingerprint;
+    if (canApplyRestore) {
+        doc.state = restoredState;
+        doc.title = next.title;
+        doc.summary = officialWritingDocument.summary(restoredState);
+    }
     doc.version = Number(data.document.version);
     doc.updatedAt = data.document.updatedAt;
     doc._savedFingerprint = fingerprint;
     doc._saveStatus = computeOfficialWritingDocFingerprint(doc) === fingerprint ? 'saved' : 'dirty';
     doc._saveError = '';
+    return !restoredState || Boolean(canApplyRestore);
 }
 
-function scheduleOfficialWritingDocumentSave(doc, { immediate = false, saveReason = 'auto' } = {}) {
-    if (!doc?._loaded || officialWritingDeletedDocumentIds.has(doc.id)) return Promise.resolve(true);
+function scheduleOfficialWritingDocumentSave(doc, { immediate = false, saveReason = 'auto', restoredState } = {}) {
+    if (!doc?._loaded || officialWritingDeletedDocumentIds.has(doc.id)) return Promise.resolve(!restoredState);
     if (doc._owner && doc._owner !== getOfficialWritingOwner()) return Promise.resolve(false);
     const owner = getOfficialWritingOwner();
-    const dirty = computeOfficialWritingDocFingerprint(doc) !== doc._savedFingerprint;
-    if (!dirty || (!doc.version && !doc.manualTitle && isOfficialWritingStateEmpty(doc.state))) return Promise.resolve(true);
+    const expectedFingerprint = computeOfficialWritingDocFingerprint(doc);
+    const dirty = expectedFingerprint !== doc._savedFingerprint;
+    if (!restoredState && (!dirty || (!doc.version && !doc.manualTitle && isOfficialWritingStateEmpty(doc.state)))) return Promise.resolve(true);
     const normalizedReason = String(saveReason || 'auto').trim() || 'auto';
-    if (normalizedReason !== 'auto' || !doc._pendingSaveReason) {
+    if (!restoredState && (normalizedReason !== 'auto' || !doc._pendingSaveReason)) {
         doc._pendingSaveReason = normalizedReason;
     }
     if (doc._saveStatus !== 'conflict') doc._saveStatus = 'dirty';
@@ -183,9 +192,9 @@ function scheduleOfficialWritingDocumentSave(doc, { immediate = false, saveReaso
         const task = (async () => {
             if (previous) await previous;
             if (owner !== getOfficialWritingOwner() || officialWritingDeletedDocumentIds.has(doc.id) || doc._saveStatus === 'conflict') return false;
-            const reasonToSend = doc._pendingSaveReason || 'auto';
-            doc._pendingSaveReason = 'auto';
-            try { await persistOfficialWritingDocument(doc, { saveReason: reasonToSend }); return true; }
+            const reasonToSend = restoredState ? normalizedReason : doc._pendingSaveReason || 'auto';
+            if (!restoredState) doc._pendingSaveReason = 'auto';
+            try { return await persistOfficialWritingDocument(doc, { saveReason: reasonToSend, restoredState, expectedFingerprint }); }
             catch (error) {
                 doc._saveStatus = error.status === 409 ? 'conflict' : 'error';
                 doc._saveError = error.message;

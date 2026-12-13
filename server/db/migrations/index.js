@@ -224,7 +224,9 @@ const migrationModules = [
     require('./tool-library-integrity'),
     require('./chat-history-workflows'),
     require('./model-user-agent'),
-    require('./automation-dispatch')
+    require('./automation-dispatch'),
+    require('./user-work-items'),
+    require('./model-capability-evidence')
 ];
 
 module.exports = migrationModules
