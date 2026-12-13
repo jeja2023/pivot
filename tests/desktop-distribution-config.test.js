@@ -5,7 +5,8 @@ const path = require('node:path');
 const test = require('node:test');
 const {
     assertProductionUpdateReleasePolicy,
-    loadDistributionDesktopConfig
+    loadDistributionDesktopConfig,
+    loadLocalOrTemplateDesktopConfig
 } = require('../scripts/desktop_distribution_config');
 
 test('正式桌面构建必须使用独立分发配置，而开发构建可使用仓库配置', () => {
@@ -73,4 +74,27 @@ test('Windows 自动更新发布必须显式启用更新并固定允许的更新
         () => assertProductionUpdateReleasePolicy({ ...config, autoUpdate: { ...config.autoUpdate, allowedOrigins: [] } }),
         /allowedOrigins/
     );
+});
+
+test('缺少本地 config.json 时，非正式构建回退至 config.example.json 模板', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pivot-desktop-template-fallback-'));
+    try {
+        fs.writeFileSync(path.join(root, 'config.example.json'), JSON.stringify({
+            mode: 'remote',
+            remoteUrl: 'http://192.168.10.20:3000/'
+        }));
+        const fromTemplate = loadLocalOrTemplateDesktopConfig(root);
+        assert.equal(fromTemplate.usedTemplate, true);
+        assert.equal(fromTemplate.config.remoteUrl, 'http://192.168.10.20:3000/');
+
+        fs.writeFileSync(path.join(root, 'config.json'), JSON.stringify({
+            mode: 'remote',
+            remoteUrl: 'http://192.168.10.99:3000/'
+        }));
+        const fromLocal = loadLocalOrTemplateDesktopConfig(root);
+        assert.equal(fromLocal.usedTemplate, false);
+        assert.equal(fromLocal.config.remoteUrl, 'http://192.168.10.99:3000/');
+    } finally {
+        fs.rmSync(root, { recursive: true, force: true });
+    }
 });

@@ -79,9 +79,23 @@ function loadDistributionDesktopConfig(rootDir, env = process.env, { required = 
     return { config, sourcePath };
 }
 
+function loadLocalOrTemplateDesktopConfig(rootDir) {
+    const root = path.resolve(rootDir || path.resolve(__dirname, '..'));
+    const localPath = path.join(root, 'config.json');
+    if (fs.existsSync(localPath)) {
+        return { config: JSON.parse(fs.readFileSync(localPath, 'utf8').replace(/^\uFEFF/, '')), sourcePath: localPath, usedTemplate: false };
+    }
+    const templatePath = path.join(root, 'config.example.json');
+    if (fs.existsSync(templatePath)) {
+        return { config: JSON.parse(fs.readFileSync(templatePath, 'utf8').replace(/^\uFEFF/, '')), sourcePath: templatePath, usedTemplate: true };
+    }
+    throw new Error('缺少本地桌面配置 config.json 与模板 config.example.json，请补齐配置或通过 PIVOT_DISTRIBUTION_CONFIG 指定发布配置。');
+}
+
 module.exports = {
     assertDistributionUpdatePolicy,
     assertProductionUpdateReleasePolicy,
     loadDistributionDesktopConfig,
+    loadLocalOrTemplateDesktopConfig,
     resolveDistributionUpdateUrl
 };
