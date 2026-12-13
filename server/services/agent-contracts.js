@@ -79,7 +79,7 @@ function normalizeToolContract(definition = {}) {
     const inputSchema = enforceStrictInputSchema(normalizeJsonSchema(definition.input_schema || definition.inputSchema || definition.parameters || { type: 'object', properties: {} }), true);
     const timeout = definition.timeout && typeof definition.timeout === 'object' ? definition.timeout : {};
     const toolName = String(definition.name || '');
-    const executionScope = source === 'builtin' ? require('./workflow-tool-scope').toolExecutionScope(toolName) : null;
+    const executionScope = require('./workflow-tool-scope').toolExecutionScope(toolName, source);
     const sideEffect = Boolean((definition.side_effect ?? definition.sideEffect) || /(?:write|upload|delete|export|send|message|http|insert|update|upsert|replace|publish)/i.test(toolName));
     const approvalRequired = Boolean((definition.approval_required ?? definition.approvalRequired ?? definition.requiresApproval ?? definition.alwaysRequiresApproval) || riskLevel >= 5);
     // Read-only tools are safe to replay after a worker crash unless a tool

@@ -58,7 +58,8 @@ async function exportResult(user, runId, nodeId, format, deps = {}) {
     if (!node || node.tool_name !== 'workflow.output' || node.status !== 'completed') throw invalid('工作流输出节点不存在或尚未完成。', 404);
     const result = await runs.getDagNodeCompleteOutputForUser(run.id, node.node_key, user);
     if (!result?.complete || result.status !== 'completed') throw invalid('完整结果不可用或资料权限已变化，请重新运行后下载。', 409, 'WORKFLOW_EXPORT_INCOMPLETE');
-    const decisions = await inspectDeliveries(run, nodes, user, { ...deps, nodeId: node.node_key });
+    const resolvedNodes = nodes.map(row => row === node ? { ...row, output: result.output } : row);
+    const decisions = await inspectDeliveries(run, resolvedNodes, user, { ...deps, nodeId: node.node_key });
     if (decisions.get(node.node_key) !== '') throw invalid(decisions.get(node.node_key) || '请检查该输出是否完整。', 409, 'WORKFLOW_EXPORT_INCOMPLETE');
     // 历史预览没有显式选列标记，优先从这次运行固化的节点配置恢复选择。
     const output = result.output;
@@ -68,7 +69,15 @@ async function exportResult(user, runId, nodeId, format, deps = {}) {
         if (Array.isArray(selected) && selected.length) output.table = { ...output.table, columns: selected, explicitColumns: true };
     }
     let exported;
-    if (format === 'md') {
+    if (format === 'docx') {
+        const { invalidReport, verifiedReportRendition } = require('./workflow-report-delivery');
+        const rendition = await verifiedReportRendition(output?.deliveryEvidence, user, deps);
+        if (!rendition) throw invalid(invalidReport, 409, 'WORKFLOW_EXPORT_INCOMPLETE');
+        await (deps.assertAccess || require('./knowledge-run-access').assertRunKnowledgeAccess)(run.id, user, { fresh: true });
+        const open = deps.openRendition || require('./agent-artifact-renditions').openRenditionContent;
+        const { stream } = await open(rendition, user);
+        return { stream, type: rendition.mime_type, byteSize: Number(rendition.byte_size), contentDigest: rendition.content_digest };
+    } else if (format === 'md') {
         if (!output?.deliveryEvidence?.formats?.includes('md') || typeof output.value !== 'string' || !output.value.trim()) {
             throw invalid('当前输出没有可交付的月报正文。');
         }

@@ -4,7 +4,7 @@ const { evaluateToolPolicy, normalizeAllowlist, resolveSkillPolicyContext } = re
 const { isDiscoveryMetaTool } = require('./agent-tool-progressive-discovery');
 const { narrowDatabaseConnections } = require('./agent-tool-identities');
 const INTERNAL_RENDER_TOOLS = new Set(['policy.review_report', 'presentation.create', 'presentation.from_analysis', 'presentation.export', 'presentation.relayout', 'presentation.review_deck', 'diagram.render_svg']);
-const { toolExecutionScope } = require('./workflow-tool-scope');
+const { runToolIssue } = require('./workflow-tool-scope');
 
 function runMetadata(run = {}) {
     if (run.metadata && typeof run.metadata === 'object') return run.metadata;
@@ -17,8 +17,7 @@ function filterRunToolCatalog(tools = [], run = {}, user = null) {
     const skill = resolveSkillPolicyContext(run);
     const allowlists = [normalizeAllowlist(run.tool_allowlist || run.toolAllowlist), ...(skill.present ? [skill.tools] : [])];
     return tools.map(tool => {
-        const scope = toolExecutionScope(tool.name);
-        if (scope && (!bridge || (scope.application && scope.application !== bridge.application))) return null;
+        if (runToolIssue(tool, run, metadata)) return null;
         if (isDiscoveryMetaTool(tool)) return tool;
         tool = narrowDatabaseConnections(tool, allowlists);
         if (!tool) return null;

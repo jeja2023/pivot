@@ -13,6 +13,8 @@ function fingerprint(model, capability) {
         Number(model.temperature ?? 0), Number(model.max_tokens || 0), Number(model.max_input_tokens || 0),
         Number(model.context_window_tokens || 0), model.thinking_control_mode || '', Number(model.chat_thinking_enabled || 0), model.thinking_effort || ''];
     if (capability === 'tool_arguments') values.push(normalizeToolCallMode(model.tool_call_mode));
+    const revision = model.capability_evidence?.deploymentRevision;
+    if (revision) values.push(revision);
     return createHash('sha256').update(JSON.stringify([CAPABILITY_VERSIONS[capability], capability, ...values])).digest('hex');
 }
 

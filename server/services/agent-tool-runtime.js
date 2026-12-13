@@ -162,6 +162,10 @@ async function executeToolByName(name, input, user, toolList = [], context = {})
         }
     }
     const tool = findAgentToolByName(safeName, toolList);
+    const { runToolIssue, toolScopeError } = require('./workflow-tool-scope');
+    const metadata = require('./agent-validators').parseJsonObject(context.run?.metadata);
+    const scopeIssue = runToolIssue({ ...(tool || { localDevice: { online: false } }), name: safeName }, context.run, metadata, context.entrypoint);
+    if (scopeIssue) throw toolScopeError(safeName, scopeIssue);
     if (!tool) {
         const err = new Error(`工具不可用或无权访问：${safeName || '-'}`);
         err.status = 403;

@@ -3,7 +3,8 @@ const http = require('node:http');
 const { randomUUID } = require('node:crypto');
 const { queryOne, execute } = require('../server/db/client');
 const { createModelsRouter } = require('../server/routes/models');
-const { capabilityEvidence } = require('../server/services/model-capability-evidence');
+const { capabilityEvidence, evidenceRecord } = require('../server/services/model-capability-evidence');
+const { saveModelCapabilityEvidence } = require('../server/repositories/model-capability-evidence');
 const { evaluateModel } = require('../server/services/model-capability-probe');
 
 async function modelRoute(user, id, method, body) {
@@ -71,6 +72,16 @@ test('固定样例走实际模型协议和用量路径，证据按账号与配�
         assert.equal(retained.items[2].status, 'stale');
         const stored = await queryOne('SELECT * FROM models WHERE id=?', [model.id]);
         assert.deepEqual(capabilityEvidence(stored, Date.now() + 31 * 86400000).verifiedCapabilities, []);
+        assert.equal((await modelRoute({ id: Number(owner.id) + 123, role: 'user' }, model.id, 'delete')).statusCode, 403);
+        const pending = { chinese_qa: evidenceRecord(stored, 'chinese_qa', { status: 'passed' }, Date.now() + 1000) };
+        const invalidated = await modelRoute(owner, model.id, 'delete');
+        assert.equal(invalidated.statusCode, 200);
+        assert.deepEqual(invalidated.body.verifiedCapabilities, []);
+        assert.equal(invalidated.body.items[0].status, 'stale');
+        assert.equal(await saveModelCapabilityEvidence(stored, pending), null);
+        const rechecked = await modelRoute(owner, model.id, 'post');
+        assert.deepEqual(rechecked.body.verifiedCapabilities, ['chinese_qa', 'json_output']);
+        assert.equal(rechecked.body.items[3].status, 'stale');
         await execute("UPDATE models SET model_name='updated-fixture' WHERE id=?", [model.id]);
         assert.deepEqual((await modelRoute(owner, model.id, 'get')).body.verifiedCapabilities, []);
     } finally {

@@ -148,3 +148,78 @@ test('普通工作流不能配置对话专属工具，只有文字简评允许�
     assert.deepEqual(compiled.excludedTools, ['chat_document.pdf']);
     assert.deepEqual(compiled.nodes.map(node => node.tool), ['workflow.template']);
 });
+
+test('工具目录与运行范围拒绝缺失的原始消息及无人值守的本机交互', async () => {
+    const { assertWorkflowTools, runToolIssue } = require('../server/services/workflow-tool-scope');
+    const { normalizeToolContract } = require('../server/services/agent-contracts');
+    const { executeToolByName } = require('../server/services/agent-tool-runtime');
+    const source = { name: 'chat.read_source' };
+    const run = { metadata: { chatBridge: {} } };
+    assert.match(runToolIssue(source, run, run.metadata), /原始消息/);
+    await assert.rejects(executeToolByName(source.name, {}, { id: 7 }, [source], { run }), { code: 'WORKFLOW_CHAT_CONTEXT_REQUIRED' });
+    run.metadata.chatBridge.userMessageId = 2;
+    assert.equal(runToolIssue(source, run, run.metadata), '');
+    const local = { name: 'mcp.0.workspace.read', source: 'mcp', localDevice: { online: false } };
+    assert.deepEqual(normalizeToolContract(local).executionScope.requiredContexts, ['online_local_device', 'human_interaction']);
+    assert.match(runToolIssue(local, run, run.metadata), /在线/);
+    assert.throws(() => assertWorkflowTools({ nodes: [{ tool: local.name }] }, 'unattended_schedule'), { code: 'WORKFLOW_LOCAL_CONTEXT_REQUIRED' });
+    assert.doesNotThrow(() => assertWorkflowTools({ nodes: [{ tool: 'mcp.0.db.query' }] }, 'unattended_schedule'));
+    assert.match(runToolIssue(local, { run_mode: 'dag' }, { source: 'trigger' }), /需要本机用户交互/);
+    await assert.rejects(executeToolByName(local.name, {}, { id: 7 }, [local], { run: { schedule_id: 2 } }), { code: 'WORKFLOW_LOCAL_CONTEXT_REQUIRED' });
+});
+
+test('正式报告交付复用同一核验结果，拒绝未完成审批和替换后的文件', async () => {
+    const { inspectDeliveries, attachWorkflowDeliveryEvidence } = require('../server/services/workflow-delivery');
+    const spec = { nodes: [
+        { id: 'review', tool: 'workflow.approval' },
+        { id: 'report', tool: 'analysis.modelReport', dependsOn: ['review'] },
+        { id: 'out', tool: 'workflow.output', input: { deliveryFormat: 'docx', value: '{{nodes.report.output}}' } }
+    ] };
+    const run = { id: 'report-run', run_mode: 'dag', status: 'completed', metadata: { dagSpec: spec, taskTransactionId: 'tx' } };
+    const report = { renditionId: 'docx', artifactId: 8, format: 'docx', reportCoverage: 'full', contentDigest: 'a'.repeat(64), irDigest: 'b'.repeat(64),
+        reportSource: { kind: 'model', id: 'analysis', version: 3, manifestId: 'source' } };
+    const nodes = spec.nodes.map(node => ({ node_key: node.id, tool_name: node.tool, status: 'completed' }));
+    nodes[0].output = { approved: true };
+    nodes[1].output = report;
+    nodes[2].output = attachWorkflowDeliveryEvidence(run, spec.nodes[2], spec, new Map([['report', nodes[1]]]), { value: report });
+    const rendition = { id: 'docx', artifact_id: 8, run_id: run.id, format: 'docx', status: 'ready',
+        content_digest: report.contentDigest, ir_digest: report.irDigest, mime_type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', byte_size: 4 };
+    const transaction = { id: 'tx', runId: run.id, status: 'committed', effects: [] };
+    const user = { id: 7 };
+    const deps = { getTransaction: async () => transaction, getRendition: async () => rendition, assertAccess: async () => {},
+        inspectObject: async () => ({ content_digest: report.contentDigest, byte_size: 4 }),
+        openRendition: async () => ({ stream: require('node:stream').Readable.from([Buffer.from('docx')]) }),
+        runs: { getRunForUser: async () => run, listDagNodes: async () => nodes,
+            getDagNodeCompleteOutputForUser: async () => ({ complete: true, status: 'completed', output: nodes[2].output }) } };
+    const check = () => inspectDeliveries(run, nodes, user, deps);
+    const download = () => exportResult(user, run.id, 'out', 'docx', deps);
+    assert.equal((await check()).get('out'), '');
+    assert.equal((await download()).contentDigest, report.contentDigest);
+    const originalInspect = deps.inspectObject;
+    deps.inspectObject = async () => { throw new Error('文件已清理'); };
+    assert.ok((await check()).get('out'));
+    await assert.rejects(download, { code: 'WORKFLOW_EXPORT_INCOMPLETE' });
+    deps.inspectObject = originalInspect;
+    const originalRead = deps.runs.getDagNodeCompleteOutputForUser;
+    deps.runs.getDagNodeCompleteOutputForUser = async () => ({ complete: true, status: 'completed', output: {
+        ...nodes[2].output, deliveryEvidence: { ...nodes[2].output.deliveryEvidence, nodeId: 'different-output' }
+    } });
+    await assert.rejects(download, { code: 'WORKFLOW_EXPORT_INCOMPLETE' });
+    deps.runs.getDagNodeCompleteOutputForUser = originalRead;
+    report.reportCoverage = 'partial';
+    assert.ok((await check()).get('out'));
+    report.reportCoverage = 'full';
+    transaction.effects.push({ status: 'executing' });
+    assert.ok((await check()).get('out'));
+    await assert.rejects(download, { code: 'WORKFLOW_EXPORT_INCOMPLETE' });
+    transaction.effects.pop();
+    nodes[0].status = 'waiting_approval';
+    assert.ok((await check()).get('out'));
+    nodes[0].status = 'completed';
+    rendition.content_digest = 'c'.repeat(64);
+    assert.ok((await check()).get('out'));
+    await assert.rejects(download, { code: 'WORKFLOW_EXPORT_INCOMPLETE' });
+    rendition.content_digest = report.contentDigest;
+    nodes[1].reused_from_run_id = 'old';
+    assert.ok((await check()).get('out'));
+});

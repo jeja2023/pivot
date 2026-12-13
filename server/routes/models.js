@@ -27,7 +27,7 @@ const { getModelForStatusManagement, updateModelStatus } = require('../repositor
 const { getModelVideoEndpoint, updateModelVideoInput } = require('../repositories/model-video-input');
 const { verifyModelVideoInput } = require('../services/model-video-probe');
 const { capabilityEvidence } = require('../services/model-capability-evidence');
-const { getModelCapabilityEndpoint } = require('../repositories/model-capability-evidence');
+const { getModelCapabilityEndpoint, invalidateModelCapabilityEvidence } = require('../repositories/model-capability-evidence');
 const { probeModelCapabilities } = require('../services/model-capability-probe');
 const { getEmbeddingConfigAsync } = require('../services/rag-config');
 const { getBeijingTimestamp } = require('../time');
@@ -549,6 +549,12 @@ function createModelsRouter({ authMiddleware, logAction, normalizePage, normaliz
     };
     router.get('/models/:id/capability-evidence', authMiddleware, asyncHandler((req, res) => withManagedModel(req, res,
         model => res.json(capabilityEvidence(model)))));
+    router.delete('/models/:id/capability-evidence', authMiddleware, asyncHandler((req, res) => withManagedModel(req, res, async model => {
+        const invalidated = await invalidateModelCapabilityEvidence(model);
+        if (!invalidated) return res.status(409).json({ error: '模型状态或归属已变化，请刷新后重试。' });
+        logAction(req, '作废模型能力评测', `模型 ${model.id}`);
+        return res.json(capabilityEvidence(invalidated));
+    })));
     router.post('/models/:id/capability-evidence', authMiddleware, probeLimiter, asyncHandler((req, res) => withManagedModel(req, res, async model => {
         if (model.status !== 'active') return res.status(400).json({ error: '请先启用该模型，再验证能力。' });
         const profile = req.body?.profile ?? 'basic';

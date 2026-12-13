@@ -213,7 +213,7 @@
     }
     function exportableNode(node) {
         if (node.tool_name !== 'workflow.output' || node.status !== 'completed') return false;
-        if (node.delivery?.formats?.includes('md')) return true;
+        if (node.delivery?.formats?.some(format => format === 'md' || format === 'docx')) return true;
         let value = node.output;
         if (value?.presentation === 'file') return false;
         if (value?.outputRef) return true;
@@ -223,7 +223,7 @@
         return Array.isArray(rows) && rows.length > 0 && rows.every(row => row && typeof row === 'object' && !Array.isArray(row));
     }
     function downloadButtons(node, index) {
-        const labels = { xlsx: '下载 Excel', csv: '下载 CSV', md: '下载 Markdown' };
+        const labels = { xlsx: '下载 Excel', csv: '下载 CSV', md: '下载 Markdown', docx: '下载 Word' };
         return (node.delivery?.formats || ['xlsx', 'csv']).filter(format => Object.hasOwn(labels, format)).map(format =>
             `<button type="button" class="btn-secondary" data-result-download="${index}" data-format="${format}">${labels[format]}</button>`).join('');
     }

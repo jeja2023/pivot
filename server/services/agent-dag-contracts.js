@@ -160,9 +160,16 @@ function inspectDagContracts(dag = {}, toolList = []) {
         const inputBlockers = referenceIssues.filter(issue => issue.nodeId === node.id).map(issue => issue.message);
         const outputBlockers = [];
         const warnings = [];
-        const contextIssue = require('./workflow-tool-scope').workflowToolIssue(node);
+        const contextIssue = require('./workflow-tool-scope').workflowToolIssue(node, 'workflow', { onlineLocalDevice: tool ? tool.localDevice?.online : false });
         if (contextIssue) blockers.push(contextIssue);
         else if (!tool) blockers.push(`${node.title || node.id} 使用的工具不可用：${node.tool || '-'}。`);
+        if (node.tool === 'workflow.output' && node.input?.deliveryFormat === 'docx') {
+            const reportId = require('./workflow-report-delivery').reportNodeId(node);
+            const report = nodes.find(item => item.id === reportId && item.tool === 'analysis.modelReport');
+            if (!report || (report.input?.format && report.input.format !== 'docx') || (node.input.presentation && node.input.presentation !== 'default')) {
+                blockers.push(`${node.title || node.id} 的 Word 交付须直接引用生成 Word 的正式模型报告节点，并使用默认输出模式。`);
+            }
+        }
         validateJsonSchemaDefinition(inputSchema, `${node.title || node.id} 输入契约`, inputBlockers);
         validateJsonSchemaDefinition(outputSchema, `${node.title || node.id} 输出契约`, outputBlockers);
         if (schemaHasRules(inputSchema)) {

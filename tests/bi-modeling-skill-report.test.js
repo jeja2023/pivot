@@ -3,6 +3,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
+const { setTimeout: delay } = require('node:timers/promises');
 const JSZip = require('jszip');
 const { queryOne, execute } = require('../server/db/client');
 const { fixture, checked, cleanupUser } = require('../scripts/test_support/bi_modeling');
@@ -40,7 +41,7 @@ test('订单周报技能经真实发布、模型统计、受控 Word 下载及�
     const report = await checked(user, draft);
     await jobs.publishModel({ user, modelId: model.id, body: { expectedVersion: draft.version, checkId: report.id, requestKey: crypto.randomUUID() } });
     const reader = await queryOne("INSERT INTO users(username,password_hash,unit) VALUES (?,'hash','QA') RETURNING *", [`bi_skill_${crypto.randomUUID()}`]);
-    let version, release, run, modelConfig;
+    let version, release, run, reportRun, modelConfig;
     try {
         await execute("UPDATE analysis_datasets SET scope='shared',allowed_units='QA' WHERE id=?", [fact.id]);
         await execute("UPDATE analysis_data_models SET scope='shared',allowed_units='QA' WHERE id=?", [model.id]);
@@ -102,12 +103,42 @@ test('订单周报技能经真实发布、模型统计、受控 Word 下载及�
         assert.ok(metrics.some(row => row[0] === '实付金额' && row[1] === '250.00'));
         assert.ok(metrics.some(row => row[0] === 'orders' && row[1] === '3'));
         assert.ok(generatedIr.blocks.some(block => block.runs?.some(item => item.text.includes(result.manifestId))));
+        // 夹具的技能任务由测试直接驱动，等待下一次来源检查时让出队列。
+        await execute("UPDATE agent_runs SET status='needs_input' WHERE id=?", [run.id]);
+        const { createAgentRun } = require('../server/services/agent-runtime').runs;
+        const { getRunDetailForUser } = require('../server/services/agent-runs');
+        const { exportResult } = require('../server/services/workflow-result-export');
+        reportRun = await createAgentRun({ user: reader, goal: '交付已核验的正式订单周报', runMode: 'dag', retryLimit: 0,
+            dagSpec: { nodes: [
+                { id: 'report', tool: 'analysis.modelReport', input: { analysisRunId: result.id, format: 'docx' } },
+                { id: 'out', tool: 'workflow.output', dependsOn: ['report'], input: {
+                    name: 'report', value: '{{nodes.report.output}}', deliveryFormat: 'docx'
+                } }
+            ] } });
+        let detail;
+        const deadline = Date.now() + 60_000;
+        const terminal = new Set(['completed', 'cancelled', 'failed', 'error', 'needs_input', 'partial', 'approval_required', 'awaiting_commit']);
+        do {
+            detail = await getRunDetailForUser(reportRun.id, reader);
+            if (terminal.has(detail?.run.status)) break;
+            await delay(100);
+        } while (Date.now() < deadline);
+        assert.equal(detail?.run.status, 'completed', JSON.stringify(detail?.dagNodes.map(node => [node.node_key, node.error_message])));
+        const output = detail.dagNodes.find(node => node.node_key === 'out');
+        assert.deepEqual(output.delivery, { allowed: true, issue: '', formats: ['docx'] });
+        const delivered = await exportResult(reader, reportRun.id, 'out', 'docx');
+        const reportBytes = [];
+        for await (const part of delivered.stream) reportBytes.push(part);
+        const deliveredXml = await (await JSZip.loadAsync(Buffer.concat(reportBytes))).file('word/document.xml').async('string');
+        assert.ok(deliveredXml.includes(result.manifestId));
+        assert.ok(deliveredXml.includes('250.00'));
         const priorTicket = await renditions.issueDownloadToken(reader, rendered.renditionId);
         await execute("UPDATE analysis_datasets SET scope='personal' WHERE id=?", [fact.id]);
         await assert.rejects(() => invoke('analysis.modelResult', { runId: job.id }, 'result'), { code: 'ANALYSIS_MODEL_SOURCE_UNAVAILABLE' });
         await assert.rejects(() => assertAgentKnowledgeCurrent({ run, user: reader }), { code: 'KNOWLEDGE_SOURCE_UNAVAILABLE' });
         assert.equal(await renditions.issueDownloadToken(reader, rendered.renditionId), null);
         assert.equal(await renditions.issueDownloadToken(reader, generated.renditionId), null);
+        await assert.rejects(exportResult(reader, reportRun.id, 'out', 'docx'), { code: 'WORKFLOW_EXPORT_INCOMPLETE' });
         await assert.rejects(() => renditions.consumeDownloadToken(reader, priorTicket.token), { code: 'ARTIFACT_NOT_FOUND' });
         await execute("UPDATE analysis_datasets SET scope='shared',allowed_units='QA' WHERE id=?", [fact.id]);
         assert.ok(await renditions.issueDownloadToken(reader, rendered.renditionId));
@@ -115,10 +146,10 @@ test('订单周报技能经真实发布、模型统计、受控 Word 下载及�
         await assert.rejects(() => assertAgentKnowledgeCurrent({ run, user: reader }), /撤回/);
         assert.equal(await renditions.issueDownloadToken(reader, rendered.renditionId), null);
     } finally {
-        if (run) {
-            await execute('DELETE FROM agent_artifact_delivery_events WHERE run_id=?', [run.id]);
-            await execute('DELETE FROM agent_artifacts WHERE run_id=?', [run.id]);
-            await execute('DELETE FROM agent_runs WHERE id=?', [run.id]);
+        for (const item of [reportRun, run].filter(Boolean)) {
+            await execute('DELETE FROM agent_artifact_delivery_events WHERE run_id=?', [item.id]);
+            await execute('DELETE FROM agent_artifacts WHERE run_id=?', [item.id]);
+            await execute('DELETE FROM agent_runs WHERE id=?', [item.id]);
         }
         if (release) await execute('DELETE FROM agent_skill_releases WHERE id=?', [release.id]);
         if (version) {

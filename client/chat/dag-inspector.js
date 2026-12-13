@@ -151,9 +151,13 @@ function createDagInspectorController(ctx) {
                 { value: 'text', label: '纯文本', hint: '适合继续拼接' },
                 { value: 'json', label: '结构化数据', hint: '适合接口消费' }
             ];
-        const presentation = isWorkflowOutput && ['default', 'table', 'file'].includes(String(input.presentation || 'default'))
-            ? String(input.presentation || 'default')
-            : 'default';
+        const presentation = input.deliveryFormat === 'docx' ? 'docx' : ['table', 'file'].includes(input.presentation) ? input.presentation : 'default';
+        const presentations = {
+            default: ['默认结果', '保留原始 JSON', '可继续使用 Markdown、纯文本或结构化数据格式。'],
+            table: ['表格', '按行列展示', '上游值可为数组，或包含 rows、data 或 items 的对象。'],
+            file: ['文件产物', '保留文件引用', '上游值需包含文件标识或链接。'],
+            docx: ['Word 报告', '验证后下载', '将输出值设为正式模型报告节点的完整输出。']
+        };
         const contract = schemaSummary(node.outputSchema || {});
         return `
             <section class="pivot-dag-output-panel">
@@ -172,15 +176,11 @@ function createDagInspectorController(ctx) {
                     `).join('')}
                 </div>
                 ${isWorkflowOutput ? `<div class="pivot-dag-output-presentation">
-                    <div class="pivot-dag-output-contract"><div><span>增强交付</span><strong>${presentation === 'table' ? '表格' : presentation === 'file' ? '文件产物' : '默认结果'}</strong></div></div>
+                    <div class="pivot-dag-output-contract"><div><span>增强交付</span><strong>${presentations[presentation][0]}</strong></div></div>
                     <div class="pivot-dag-output-presentation-modes" role="group" aria-label="增强交付">
-                        ${[
-                            { value: 'default', label: '默认结果', hint: '保留原始 JSON' },
-                            { value: 'table', label: '表格', hint: '按行列展示' },
-                            { value: 'file', label: '文件产物', hint: '保留文件引用' }
-                        ].map(option => `<button type="button" class="pivot-dag-output-mode ${option.value === presentation ? 'is-active' : ''}" data-pivot-dag-output-presentation="${option.value}" aria-pressed="${option.value === presentation ? 'true' : 'false'}"><strong>${option.label}</strong><span>${option.hint}</span></button>`).join('')}
+                        ${Object.entries(presentations).map(([value, [label, hint]]) => `<button type="button" class="btn-secondary pivot-dag-output-mode ${value === presentation ? 'is-active' : ''}" data-pivot-dag-output-presentation="${value}" aria-pressed="${value === presentation ? 'true' : 'false'}"><strong>${label}</strong><span>${hint}</span></button>`).join('')}
                     </div>
-                    <div class="pivot-dag-output-presentation-note">${presentation === 'table' ? '上游值可为数组，或包含 rows / data / items 的对象。' : presentation === 'file' ? '上游值需包含文件 id、URL、路径或存储键。' : '可继续使用 markdown、纯文本或结构化数据格式。'}</div>
+                    <div class="pivot-dag-output-presentation-note">${presentations[presentation][2]}</div>
                 </div>` : ''}
                 ${isLlm ? `<div class="pivot-dag-output-contract ${format === 'json' ? 'is-json' : ''}">
                     <div>
@@ -808,7 +808,9 @@ function createDagInspectorController(ctx) {
                 const presentation = button.dataset.pivotDagOutputPresentation || 'default';
                 ctx.recordHistory?.();
                 node.input = node.input && typeof node.input === 'object' ? node.input : {};
-                node.input.presentation = presentation;
+                node.input.presentation = presentation === 'docx' ? 'default' : presentation;
+                if (presentation === 'docx') node.input.deliveryFormat = 'docx';
+                else if (node.input.deliveryFormat === 'docx') delete node.input.deliveryFormat;
                 ctx.render?.();
                 ctx.flushOut?.();
             });

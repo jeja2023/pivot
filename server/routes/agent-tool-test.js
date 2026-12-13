@@ -11,9 +11,10 @@ function registerAgentToolTestRoute({ router, authMiddleware, logAction }) {
         const toolName = String(req.body?.tool || '').trim();
         const input = req.body?.input && typeof req.body.input === 'object' && !Array.isArray(req.body.input) ? req.body.input : {};
         const tools = await formatToolList(req.user); const tool = findAgentToolByName(toolName, tools);
+        const { runToolIssue, toolScopeError } = require('../services/workflow-tool-scope');
+        const issue = runToolIssue({ ...(tool || { localDevice: { online: false } }), name: toolName }, null, {}, 'manual_test');
+        if (issue) return res.status(400).json({ error: issue, code: toolScopeError(toolName, issue).code });
         if (!tool) return res.status(403).json({ error: '工具不可用或无权访问。' });
-        const issue = require('../services/workflow-tool-scope').workflowToolIssue({ tool: toolName, title: tool.title }, 'single_step_test');
-        if (issue) return res.status(400).json({ error: issue, code: 'WORKFLOW_CHAT_CONTEXT_REQUIRED' });
         if (['workflow.approval', 'workflow.delay', 'workflow.subworkflow', 'workflow.iteration'].includes(toolName)) {
             return res.status(400).json({ error: '人工审批、延时和子工作流节点需要在完整工作流中测试。' });
         }

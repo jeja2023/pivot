@@ -1,3 +1,4 @@
+const { randomUUID } = require('node:crypto');
 const { queryOne, transaction } = require('../db/client');
 const { fingerprint } = require('../services/model-capability-evidence');
 
@@ -15,10 +16,17 @@ async function saveModelCapabilityEvidence(model, evidence) {
             if (Date.parse(merged[capability]?.checkedAt) > Date.parse(row.checkedAt)) continue;
             merged[capability] = row;
         }
-        if (!Object.values(evidence).some(row => Object.values(merged).includes(row))) return null;
+        if (!Object.entries(evidence).some(([capability, row]) => merged[capability] === row)) return null;
         const saved = await trx.queryOne('UPDATE models SET capability_evidence = ?::jsonb WHERE id = ? RETURNING *', [JSON.stringify(merged), model.id]);
         return saved;
     });
 }
 
-module.exports = { getModelCapabilityEndpoint, saveModelCapabilityEvidence };
+function invalidateModelCapabilityEvidence(model) {
+    return queryOne(`UPDATE models SET capability_evidence = jsonb_set(COALESCE(capability_evidence, '{}'::jsonb),
+        '{deploymentRevision}', to_jsonb(?::text), true)
+        WHERE id = ? AND user_id IS NOT DISTINCT FROM ? AND status IN ('active', 'disabled') RETURNING *`,
+    [randomUUID(), model.id, model.user_id]);
+}
+
+module.exports = { getModelCapabilityEndpoint, invalidateModelCapabilityEvidence, saveModelCapabilityEvidence };

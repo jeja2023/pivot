@@ -200,10 +200,12 @@ async function listWorkflowTriggers(user) {
     return rows.map(formatTrigger);
 }
 
-async function assertTriggerWorkflowAccess(workflowId, user) {
+async function assertTriggerWorkflowAccess(workflowId, user, { active = true } = {}) {
     const resolved = await resolveAgentWorkflowVersion(workflowId, user, 'published');
     if (!resolved) throw invalid('工作流不存在、无权访问或尚未发布。', 404);
-    return await resolveAgentWorkflowDependencyBindings(resolved, user);
+    const bound = await resolveAgentWorkflowDependencyBindings(resolved, user);
+    if (active) require('./workflow-tool-scope').assertWorkflowTools(bound.dagSpec, 'unattended_schedule');
+    return bound;
 }
 
 async function createWorkflowTrigger(user, body = {}) {
@@ -211,7 +213,7 @@ async function createWorkflowTrigger(user, body = {}) {
     const countRow = await queryOne('SELECT COUNT(*) AS count FROM agent_workflow_triggers WHERE user_id = ? AND deleted_at IS NULL', [user.id]);
     const count = Number(countRow?.count || 0);
     if (count >= MAX_TRIGGERS_PER_USER) throw invalid(`每个账号最多创建 ${MAX_TRIGGERS_PER_USER} 个触发器。`, 409);
-    await assertTriggerWorkflowAccess(data.workflowId, user);
+    await assertTriggerWorkflowAccess(data.workflowId, user, { active: data.status === 'active' });
     // 创建阶段就校验目录授权，避免保存成功但每轮轮询都失败
     if (data.triggerType === 'file') await assertDirectoryWithinReportRoots(data.config.directory, user.id);
 
@@ -240,7 +242,7 @@ async function updateWorkflowTrigger(triggerId, user, body = {}) {
     const current = await queryOne('SELECT * FROM agent_workflow_triggers WHERE id = ? AND user_id = ? AND deleted_at IS NULL', [triggerId, user.id]);
     if (!current) return null;
     const data = normalizeTriggerPayload({ ...body, triggerType: current.trigger_type });
-    await assertTriggerWorkflowAccess(data.workflowId, user);
+    await assertTriggerWorkflowAccess(data.workflowId, user, { active: data.status === 'active' });
     const now = getBeijingTimestamp();
     await execute(`
         UPDATE agent_workflow_triggers

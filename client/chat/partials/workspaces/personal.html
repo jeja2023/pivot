@@ -68,9 +68,9 @@
                         <span>公告</span>
                         <span class="announcement-bell-dot hidden" id="personal-announcement-dot"></span>
                     </button>
-                    <button class="btn-secondary personal-top-search" type="button" data-personal-action="open-search" aria-label="搜索会话、运行记录和工作流">
+                    <button class="btn-secondary personal-top-search" type="button" data-personal-action="open-search" aria-label="搜索会话、任务和工作流">
                         <svg class="personal-search-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
-                        <span>搜索会话、运行记录和工作流</span>
+                        <span>搜索会话、任务和工作流</span>
                         <kbd id="personal-search-shortcut"></kbd>
                     </button>
                 </div>
@@ -136,7 +136,9 @@
                                     <button type="button" class="btn-secondary personal-recent-tab is-active" role="tab" aria-selected="true" data-personal-recent-filter="all">全部</button>
                                     <button type="button" class="btn-secondary personal-recent-tab" role="tab" aria-selected="false" data-personal-recent-filter="session">对话</button>
                                     <button type="button" class="btn-secondary personal-recent-tab" role="tab" aria-selected="false" data-personal-recent-filter="artifact">文稿</button>
+                                    <button type="button" class="btn-secondary personal-recent-tab" role="tab" aria-selected="false" data-personal-recent-filter="task">任务</button>
                                 </div>
+                                <button class="btn-secondary personal-card-link" type="button" data-personal-action="search-tasks">搜索任务</button>
                             </div>
                         </header>
                         <div id="personal-recent-list" class="personal-list"></div>

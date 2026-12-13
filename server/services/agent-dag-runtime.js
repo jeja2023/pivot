@@ -704,7 +704,7 @@ async function runAgentDag({ run, user, modelCfg, toolList, deadline, assertRunW
                     result.error.dagDurationMs = result.durationMs;
                     throw result.error;
                 }
-                const output = require('./workflow-delivery').attachTabularDeliveryEvidence(run, node, dagSpec, states, result.output);
+                const output = require('./workflow-delivery').attachWorkflowDeliveryEvidence(run, node, dagSpec, states, result.output);
                 const knowledgeEvidence = inheritDagEvidence(node, states, output, result.knowledgeEvidence);
                 await assertKnowledgeNodeOutput({ tool: node.tool, input: resolvedInput, output, knowledgeEvidence }, user, run, deps);
                 const outputContractIssues = schemaHasRules(outputSchema)

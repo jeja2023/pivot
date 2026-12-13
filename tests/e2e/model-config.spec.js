@@ -142,7 +142,7 @@ test('模型连接测试不保存或关闭弹窗，保存一次并可编辑可�
     await expect(row.locator('[data-model-action="delete"]')).toBeInViewport({ ratio: 0.99 });
     await expect(row).toContainText('仅本人');
     await page.route('**/api/models/*/capability-evidence', route => {
-        if (route.request().method() === 'GET') return route.continue();
+        if (route.request().method() !== 'POST') return route.continue();
         if (route.request().postDataJSON().profile === 'planning') return route.fulfill({ json: {
             verifiedCapabilities: ['multi_step_planning'], items: [{ label: '多步业务规划', status: 'passed' }]
         } });
@@ -166,6 +166,13 @@ test('模型连接测试不保存或关闭弹窗，保存一次并可编辑可�
     await expect(page.locator('#confirm-message')).toContainText('最多请求模型四次');
     await page.locator('#confirm-ok-btn').click();
     await expect(page.locator('#alert-message')).toContainText('多步业务规划 · 通过');
+    await page.locator('#modal-alert-ok').click();
+    await row.getByRole('button', { name: '作废评测' }).click();
+    await expect(page.locator('#confirm-message')).toContainText('可能需要重新验证');
+    const invalidation = page.waitForResponse(response => response.request().method() === 'DELETE' && response.url().endsWith('/capability-evidence'));
+    await page.locator('#confirm-ok-btn').click();
+    expect((await invalidation).ok()).toBeTruthy();
+    await expect(page.getByText('原评测已作废', { exact: true })).toBeVisible();
     await page.locator('#modal-alert-ok').click();
     await row.locator('[data-model-action="edit"]').click();
     await expect(remote).toBeHidden();

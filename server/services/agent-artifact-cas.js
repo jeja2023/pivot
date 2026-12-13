@@ -220,14 +220,24 @@ async function statObject(params = {}) {
     return row ? toPublicObject(row) : null;
 }
 
-/** 打开对象内容流。发送前比对文件大小与登记值，不发送残缺文件。 */
-async function openReadStream(params = {}) {
-    const { row, object } = await authorizeForRead(params);
+async function requireContentFile(row) {
     const stat = await store.statStorageFile(row.storage_key);
     if (!stat.exists) throw casError('产物对象内容已不可用。', 410, 'ARTIFACT_CAS_CONTENT_MISSING');
     if (stat.size !== Number(row.byte_size)) {
         throw casError('产物对象文件大小与登记值不一致，已拒绝读取。', 500, 'ARTIFACT_CAS_SIZE_MISMATCH');
     }
+}
+
+async function inspectReadableObject(params = {}) {
+    const { row, object } = await authorizeForRead(params);
+    await requireContentFile(row);
+    return object;
+}
+
+/** 打开对象内容流。发送前比对文件大小与登记值，不发送残缺文件。 */
+async function openReadStream(params = {}) {
+    const { row, object } = await authorizeForRead(params);
+    await requireContentFile(row);
     // 发送前完整重算摘要，避免“同长度文件被篡改”绕过仅元数据级校验。
     // CAS 文件应不可变；若发生外部篡改，宁可多一次顺序读取也不发送不可信字节。
     const hash = crypto.createHash('sha256');
@@ -481,6 +491,7 @@ module.exports = {
     deleteIfUnreferenced,
     expireOverdueObjects,
     incrementRefCount,
+    inspectReadableObject,
     maxObjectBytes,
     openReadStream,
     parseCasRef,

@@ -74,6 +74,15 @@ for (const width of [1366, 390]) {
         const hasOverflow = await workbench.locator('.personal-workbench-scroll').evaluate(node => node.scrollWidth > node.clientWidth + 1);
         expect(hasOverflow).toBe(false);
 
+        await workbench.getByRole('tab', { name: '任务', exact: true }).click();
+        await expect(workbench.locator('#personal-recent-list')).toContainText('经营周报运行');
+        await workbench.getByRole('button', { name: '搜索任务', exact: true }).click();
+        const search = page.locator('#session-search-modal');
+        await expect(search.getByRole('tab', { name: '任务', exact: true })).toHaveAttribute('aria-selected', 'true');
+        await page.keyboard.press('Escape');
+        await expect(search).toBeHidden();
+        await expect(workbench.getByRole('button', { name: '搜索任务', exact: true })).toBeFocused();
+
         const prompt = '请根据资料起草周报提纲';
         await workbench.locator('#personal-quick-task').fill(prompt);
         await workbench.getByRole('button', { name: '开始对话' }).click();

@@ -437,7 +437,8 @@ async function getRunDetailForUser(runId, user, options = {}) {
             if (node.tool_name !== 'workflow.output' || node.status !== 'completed') continue;
             const issue = decisions?.get(node.node_key) ?? '暂时无法核对交付条件，请刷新重试。';
             const definition = metadata?.dagSpec?.nodes?.find(item => item.id === node.node_key);
-            node.delivery = { allowed: !issue, issue, ...(definition?.input?.deliveryFormat === 'md' ? { formats: ['md'] } : {}) };
+            const format = definition?.input?.deliveryFormat;
+            node.delivery = { allowed: !issue, issue, ...(['md', 'docx'].includes(format) ? { formats: [format] } : {}) };
         }
     }
     return {

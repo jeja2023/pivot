@@ -214,7 +214,7 @@ function workflowOutputDefinition(asJsonSchema) {
             value: { description: '要作为最终结果返回的值。' },
             format: { type: 'string', enum: ['markdown', 'text', 'json'], default: 'markdown' },
             presentation: { type: 'string', enum: ['default', 'table', 'file'], default: 'default', description: '可选的交付增强方式，底层仍返回 JSON 数据或文件引用。' },
-            deliveryFormat: { type: 'string', enum: ['md'], description: '为具备地区月报覆盖证据的正文启用 Markdown 文件交付。' },
+            deliveryFormat: { type: 'string', enum: ['md', 'docx'], description: 'Markdown 用于地区月报正文。Word 须直接引用正式模型报告节点的完整输出。' },
             tableTitle: { type: 'string', description: '表格标题。' },
             tableColumns: { type: 'array', items: { type: 'string' }, description: '表格列名；留空时从首行自动推断。' },
             fileRef: { type: 'object', description: '文件引用，可包含 id、name、mimeType、url 或 downloadUrl。' }

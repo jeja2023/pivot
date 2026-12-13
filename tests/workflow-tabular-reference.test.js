@@ -165,7 +165,7 @@ test('版本化覆盖和未决副作用阻断正式表格，保留旧运行读�
     });
     assert.notEqual((await inspectWith('executing')).get('table'), '');
     assert.notEqual((await inspectWith('committed')).get('table'), '');
-    nodes[1].output = require('../server/services/workflow-delivery').attachTabularDeliveryEvidence(run, spec.nodes[1], spec,
+    nodes[1].output = require('../server/services/workflow-delivery').attachWorkflowDeliveryEvidence(run, spec.nodes[1], spec,
         new Map([['summary', nodes[0]]]), nodes[1].output);
     assert.equal((await inspectWith('committed')).get('table'), '');
     nodes[1].output.value = { ...value, summary: '已变化的输出' };

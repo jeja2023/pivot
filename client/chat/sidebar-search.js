@@ -449,7 +449,7 @@ function openSessionSearchModal(prefill = '', options = {}) {
     lastSearchFocusElement = document.activeElement && document.activeElement !== document.body
         ? document.activeElement
         : openButton;
-    globalSearchType = 'sessions';
+    globalSearchType = globalSearchScope === 'global' && opts.type === 'tasks' ? 'tasks' : 'sessions';
     sessionSearchArchived = false;
     globalSearchRequestId += 1;
     modal.classList.remove('hidden');

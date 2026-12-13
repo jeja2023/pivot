@@ -132,7 +132,7 @@ async function executeReportTool(name, input, user, context = {}) {
     const run = context.run;
     if (!run?.id) throw invalid('请在自主任务或工作流中运行分析报告。');
     const metadata = parseJsonObject(run.metadata) || {};
-    let source, ir;
+    let source, ir, reportCoverage;
     if (name === REPORT_TOOLS[0]) {
         const supplied = metadata.skillInputs || {};
         const fields = ['datasetId', 'dateField', 'amountField', 'start', 'end', 'previousStart', 'periodMode', 'currency', 'highAmount', 'variationPercent'];
@@ -147,6 +147,7 @@ async function executeReportTool(name, input, user, context = {}) {
     } else if (name === REPORT_TOOLS[1]) {
         const result = await currentModelResult(input.analysisRunId, user);
         source = { kind: 'model', id: result.id, version: result.publishedVersion, manifestId: result.manifestId };
+        reportCoverage = result.result.coverage || 'unknown';
         ir = modelDocument(result);
     } else {
         const result = await require('./transactions').get(user, input.analysisId);
@@ -158,7 +159,7 @@ async function executeReportTool(name, input, user, context = {}) {
     await recordReportSource(run, user, source);
     const output = await executeArtifactTool('artifact.render', { format: input.format || 'docx', ir }, user, context);
     await assertReportSources([source], user);
-    return { ...output, reportSource: source };
+    return { ...output, reportSource: source, ...(reportCoverage ? { reportCoverage } : {}) };
 }
 
 async function recordReportSource(run, user, source) {

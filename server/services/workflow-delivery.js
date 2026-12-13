@@ -5,6 +5,7 @@ const { parseJsonObject } = require('./agent-validators');
 const { resolvePersistedDagOutput, isPersistedDagOutputPartial } = require('./agent-dag-output');
 const { unpackKnowledgeOutput } = require('./knowledge-evidence-lineage');
 const { canonicalHash } = require('./data-analysis/bi/canonical');
+const { invalidReport, reportDeliveryEvidence, verifiedReportRendition } = require('./workflow-report-delivery');
 
 const incomplete = '上游数据已截断或未完整返回，请调整查询范围后重新运行。';
 const unverified = '不能确认该输出的必要步骤已完整执行，请检查执行记录。';
@@ -88,7 +89,16 @@ function hasValidDeliveryEvidence(run, row, node, output, required, states) {
     } catch (_) { return false; }
 }
 
-function attachTabularDeliveryEvidence(run, node, spec, states, output) {
+function attachWorkflowDeliveryEvidence(run, node, spec, states, output) {
+    if (node.tool === 'workflow.output' && node.input?.deliveryFormat === 'docx') {
+        const evidence = reportDeliveryEvidence(run, node, output, dependencies(node, spec), states);
+        if (!evidence) {
+            const coverage = output?.value?.reportCoverage;
+            const message = coverage && coverage !== 'full' ? '正式分析结果的来源覆盖不完整，请使用完整数据重新生成报告。' : invalidReport;
+            throw Object.assign(new Error(message), { code: 'WORKFLOW_REPORT_DELIVERY_INVALID', status: 409 });
+        }
+        return { ...output, deliveryEvidence: evidence };
+    }
     if (node.tool !== 'workflow.output' || (output?.presentation !== 'table' && node.input?.deliveryFormat !== 'md')
         || !spec.nodes.some(item => item.tool === 'analysis.monthlySummary')) return output;
     const evidence = tabularDeliveryEvidence(run, node, output, dependencies(node, spec), states);
@@ -113,7 +123,9 @@ function inspectDependencies(required, states, strict = false) {
             return incomplete;
         }
         if (source.tool === 'workflow.iteration' && state.output?.inputCount !== state.output?.processedCount) return incomplete;
-        if (strict && (state.status !== 'completed' || state.output == null)) return unverified;
+        if (strict && (state.status !== 'completed' || state.output == null ||
+            (source.tool === 'workflow.approval' && state.output.approved !== true) ||
+            (source.tool === 'agent.content_review' && state.output.reviewComplete === false))) return unverified;
     }
     return '';
 }
@@ -157,8 +169,9 @@ async function inspectDeliveries(run, nodes, user, deps = {}) {
     const spec = metadata.dagSpec;
     const states = new Map(nodes.map(n => [n.node_key, n]));
     const hasTabularPilot = spec?.nodes?.some(node => node.tool === 'analysis.monthlySummary');
-    if ((partial || hasTabularPilot) && metadata.pendingApproval) return reasons;
-    if (partial || (hasTabularPilot && metadata.taskTransactionId)) {
+    const hasReportDelivery = spec?.nodes?.some(node => node.tool === 'workflow.output' && node.input?.deliveryFormat === 'docx');
+    if ((partial || hasTabularPilot || hasReportDelivery) && metadata.pendingApproval) return reasons;
+    if (partial || ((hasTabularPilot || hasReportDelivery) && metadata.taskTransactionId)) {
         if (!metadata.taskTransactionId) return reasons;
         const getTransaction = deps.getTransaction || require('./agent-task-transactions').getTaskTransactionForUser;
         const transaction = await getTransaction(metadata.taskTransactionId, user);
@@ -189,6 +202,15 @@ async function inspectDeliveries(run, nodes, user, deps = {}) {
         if (partial && (!required || output?.presentation !== 'table' ||
             (!Array.isArray(output.table?.rows) && !Array.isArray(output.value)))) continue;
         const definition = definitions.get(row.node_key);
+        if (definition?.input?.deliveryFormat === 'docx') {
+            if (partial || row.reused_from_run_id) continue;
+            const issue = inspectDependencies(required, states, true);
+            const evidence = !issue && reportDeliveryEvidence(run, definition, output, required, states);
+            const rendition = evidence && canonicalHash(output.deliveryEvidence || null) === canonicalHash(evidence)
+                && await verifiedReportRendition(evidence, user, deps).catch(() => null);
+            reasons.set(row.node_key, issue || (rendition ? '' : invalidReport));
+            continue;
+        }
         const issue = required ? inspectDependencies(required, states, partial || definition.input?.deliveryFormat === 'md') : '';
         if (required && !hasValidDeliveryEvidence(run, row, definition, output, required, states)) {
             reasons.set(row.node_key, unverified);
@@ -199,4 +221,4 @@ async function inspectDeliveries(run, nodes, user, deps = {}) {
     return reasons;
 }
 
-module.exports = { incompleteData, assertCompleteInputs, attachTabularDeliveryEvidence, inspectDeliveries };
+module.exports = { incompleteData, assertCompleteInputs, attachWorkflowDeliveryEvidence, inspectDeliveries };

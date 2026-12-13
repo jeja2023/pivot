@@ -124,7 +124,7 @@ test('工具目录和执行策略拒绝被禁止的来源，仍允许读取用�
         { name: 'agent.http', capabilities: ['network.http_request'] },
         { name: 'chat.read_source', capabilities: ['conversation.read_source'] }
     ].map(tool => ({ ...tool, source: 'builtin', network: false, idempotent: true, risk: 'low', input_schema: { type: 'object' } }));
-    const run = { metadata: { chatBridge: { ragEnabled: false }, capabilityConstraints: { present: true, excludeKnowledge: true, excludeWeb: true,
+    const run = { metadata: { chatBridge: { userMessageId: 9, ragEnabled: false }, capabilityConstraints: { present: true, excludeKnowledge: true, excludeWeb: true,
         sourceOnly: true, capabilities: tools.flatMap(tool => tool.capabilities) } } };
     assert.deepEqual(filterRunToolCatalog(tools, run, user).map(tool => tool.name), ['chat.read_source']);
     for (const tool of tools.slice(0, -1)) assert.equal(evaluateToolPolicy({ run, user, tool, input: {}, allowApproval: true }).decision, 'denied', tool.name);

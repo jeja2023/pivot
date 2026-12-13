@@ -94,11 +94,15 @@ function registerAgentRunEvidenceRoutes(router, { authMiddleware, automationGuar
     router.get('/agents/runs/:id/dag/nodes/:nodeId/download', authMiddleware, asyncHandler(async (req, res) => {
         const format = String(req.query.format || '').toLowerCase();
         const file = await require('../services/workflow-result-export').exportResult(req.user, req.params.id, req.params.nodeId, format);
-        logAction(req, '下载工作流结果数据', `任务ID: ${req.params.id}，节点: ${req.params.nodeId}，格式: ${format}，行数: ${file.rowCount}`);
+        const size = file.stream ? `字节数: ${file.byteSize}` : `行数: ${file.rowCount}`;
+        logAction(req, '下载工作流结果', `任务ID: ${req.params.id}，节点: ${req.params.nodeId}，格式: ${format}，${size}`);
         res.setHeader('Content-Type', file.type);
         res.setHeader('Content-Disposition', `attachment; filename="workflow-result.${format}"`);
         res.setHeader('Cache-Control', 'no-store');
-        res.send(file.buffer);
+        if (!file.stream) return res.send(file.buffer);
+        res.setHeader('Content-Length', String(file.byteSize));
+        res.setHeader('X-Content-Digest', `sha256:${file.contentDigest}`);
+        await require('node:stream/promises').pipeline(file.stream, res);
     }));
     router.get('/agents/runs/:id/invocations', authMiddleware, asyncHandler(async (req, res) => {
         const invocations = await listWorkflowInvocationsForUser(req.params.id, req.user);

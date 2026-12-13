@@ -369,13 +369,11 @@
         syncRecentFilterTabs();
 
         const allItems = Array.isArray(items) ? items : [];
-        const filtered = state.recentFilter === 'session'
-            ? allItems.filter(item => (item.kind || 'session') === 'session')
-            : state.recentFilter === 'artifact'
-                ? allItems.filter(item => ['artifact', 'presentation'].includes(item.kind || ''))
-                : allItems;
+        const kinds = { session: ['session'], artifact: ['artifact', 'presentation'], task: ['run', 'job'] }[state.recentFilter];
+        const filtered = kinds ? allItems.filter(item => kinds.includes(item.kind || 'session')) : allItems;
         const list = filtered.slice(0, DISPLAY_LIMITS.recentWork);
         if (!list.length) {
+            if (state.recentFilter === 'task') return container.appendChild(createEmpty('暂无近期任务。可搜索历史作业和运行记录。', { iconSvg: ICONS.fileText }));
             const emptyMsg = state.recentFilter === 'session'
                 ? '暂无最近对话记录。'
                 : state.recentFilter === 'artifact'
@@ -877,9 +875,9 @@
                 await openShortcut('official-writing');
                 return document.getElementById('official-writing-create-doc-btn')?.click();
             }
-            if (action === 'open-search') {
+            if (action === 'open-search' || action === 'search-tasks') {
                 const searchApi = window.Pivot?.moduleApi ? window.Pivot.moduleApi('sidebar.search') : null;
-                if (searchApi?.open) return searchApi.open('', { scope: 'global' });
+                if (searchApi?.open) return searchApi.open('', { scope: 'global', type: action === 'search-tasks' ? 'tasks' : 'sessions' });
                 return document.getElementById('session-search-open')?.click();
             }
             if (action === 'open-apps' || action === 'open-app-catalog') return openShortcut('apps');
