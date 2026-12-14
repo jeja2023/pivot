@@ -68,6 +68,13 @@ const {
 } = require('../services/document-processing');
 const { OCR_MODES, normalizeOcrServiceUrl } = require('../services/document-processing/constants');
 
+const systemSettingsTabs = {
+    account: '账号安全', keys: 'API 接入', models: '模型配置', usage: '用量审计',
+    attachments: '附件库', memories: '长期记忆', users: '用户管理', announcements: '公告管理',
+    'app-services': '应用服务', 'tool-policy': '工具策略', 'global-params': '全局参数',
+    monitor: '系统监控', ops: '数据概览', logs: '审计日志'
+};
+
 function validateOcrSettingsUrl(value, user) {
     try {
         const url = normalizeOcrServiceUrl(value);
@@ -208,6 +215,20 @@ function createSettingsRouter({ authMiddleware, adminMiddleware, logAction }) {
     const router = express.Router();
     registerSpeechSettingsRoutes(router, { authMiddleware, logAction });
     registerPresentationMasterSettingsRoutes(router, { authMiddleware, logAction });
+
+    router.post('/admin/settings/visits', authMiddleware, adminMiddleware, (req, res) => {
+        const tab = req.body?.tab;
+        if (typeof tab !== 'string' || !Object.hasOwn(systemSettingsTabs, tab)) {
+            return res.status(400).json({ error: '设置菜单无效，请刷新页面后重试。' });
+        }
+        if (tab === 'tool-policy' && !isSuperAdmin(req.user)) {
+            return res.status(403).json({ error: '仅系统管理员可访问工具策略，请选择其他菜单。' });
+        }
+        logAction(req, '访问系统设置', systemSettingsTabs[tab], {
+            code: 'settings.visit', objectType: 'settings-tab', objectId: tab
+        });
+        res.json({ success: true });
+    });
 
     router.get('/settings', authMiddleware, asyncHandler(async (req, res) => {
         const settings = getSettings();

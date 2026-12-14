@@ -2,7 +2,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { randomUUID, createHash } = require('node:crypto');
+const { randomUUID, createHash, generateKeyPairSync, sign } = require('node:crypto');
 const express = require('express');
 const Papa = require('papaparse');
 const JSZip = require('jszip');
@@ -12,6 +12,8 @@ const { normalizePage, normalizeLimit } = require('../server/http');
 const { criticalWriteResponse } = require('../server/services/critical-write-response');
 const { auditRequests, logAction } = require('../server/services/operation-audit');
 const { createAdminUsersRouter } = require('../server/routes/admin-users');
+const { createSettingsRouter } = require('../server/routes/settings');
+const { createAgentDeliveryRouter } = require('../server/routes/agent-delivery');
 const { createSessionsRouter } = require('../server/routes/sessions');
 const { flushAllWrites, enqueueMcpCallLog } = require('../server/services/db-write-queue');
 const { SUPER_ADMIN_USERNAME } = require('../server/permissions');
@@ -38,7 +40,7 @@ async function fixture(t) {
         res.setHeader('X-Request-Id',req.id);
         runWithRequestContext({ requestId: req.id, userId: actor.id }, next);
     }, criticalWriteResponse, auditRequests);
-    app.use('/api', createSessionsRouter(deps), createAdminUsersRouter(deps));
+    app.use('/api', createSessionsRouter(deps), createAdminUsersRouter(deps), createSettingsRouter(deps), createAgentDeliveryRouter(deps));
     app.use((err, _req, res, _next) => res.status(err.status || 500).json({ error: err.message }));
     const server = await new Promise(resolve => {
         const listener = app.listen(0,'127.0.0.1',() => resolve(listener));
@@ -66,6 +68,58 @@ async function fixture(t) {
         }
     };
 }
+
+test('系统设置访问只接受有权打开的菜单，按服务端名称记录且可筛选、导出', async t => {
+    const { user, manager, admin, as, call } = await fixture(t);
+    const route = 'admin/settings/visits';
+    await call(route, 'POST', { tab: 'users' }, 403);
+    as(manager);
+    await call(route, 'POST', { tab: 'tool-policy' }, 403);
+    for (const tab of [undefined, ['users'], 'constructor', '未登记菜单', 'a'.repeat(200)]) {
+        await call(route, 'POST', { tab }, 400);
+    }
+    const visit = await call(route, 'POST', { tab: 'users', details: '不应入库', result: 'failed' });
+    const filters = new URLSearchParams({ username: user.username, module: 'settings', code: 'settings.visit' });
+    const list = (await call('admin/logs?' + filters)).json();
+    assert.equal(list.total, 1);
+    const [row] = list.data;
+    assert.equal(row.action, '访问系统设置');
+    assert.equal(row.details, '用户管理');
+    assert.equal(row.audit_meta.objectId, 'users');
+    assert.equal(row.audit_meta.requestId, visit.request);
+    assert.equal(row.audit_meta.result, 'success');
+    assert.equal(row.audit_meta.source, 'web');
+    const all = await records.listAuditRecords(admin, { username: user.username });
+    assert.equal(all.data.filter(r => r.audit_meta.result === 'denied').length, 2);
+    assert.doesNotMatch(JSON.stringify(all.data), /不应入库|未登记菜单/);
+    as(admin);
+    const csv = (await call('admin/logs/export?' + filters)).buffer.toString('utf8');
+    assert.match(csv, /访问系统设置.*用户管理/);
+});
+
+test('设备心跳成功不生成业务操作，注册、拒绝和失败仍有审计', async t => {
+    const { admin, user, call } = await fixture(t);
+    const deviceId = randomUUID();
+    const { publicKey, privateKey } = generateKeyPairSync('ed25519');
+    const devices = 'agents/local-devices';
+    const attest = devices + '/' + deviceId + '/attest';
+    async function proof(purpose) {
+        const { nonce } = (await call(devices + '/challenge', 'POST', { deviceId, purpose }, 201)).json();
+        const signature = sign(null, Buffer.from([purpose, nonce, deviceId].join(':')), privateKey).toString('base64');
+        return { nonce, signature };
+    }
+    await call(devices, 'POST', { deviceId, publicKeyPem: publicKey.export({ type: 'spki', format: 'pem' }), ...await proof('register') }, 201);
+    const heartbeat = await call(attest, 'POST', await proof('attest'));
+    assert.ok(heartbeat.json().device.last_attested_at);
+    const denied = await call(attest, 'POST', { ...await proof('attest'), signature: '' }, 403);
+    const failed = await call(attest, 'POST', {}, 400);
+    const list = await records.listAuditRecords(admin, { username: user.username });
+    assert.ok(list.data.some(row => row.action === '注册本机交付设备'));
+    const results = new Map(list.data.map(row => [row.audit_meta.requestId, row.audit_meta.result]));
+    assert.equal(results.has(heartbeat.request), false);
+    assert.equal(results.get(denied.request), 'denied');
+    assert.equal(results.get(failed.request), 'failed');
+});
 
 test('实际会话、拒绝、日志查阅与跨来源筛选，旧数据不伪造成功', async t => {
     const { user,manager,admin,as,call } = await fixture(t);
@@ -374,4 +428,66 @@ test('可续跑对话断开连接时延迟审计：后台完成不记 499，手�
     assert.equal(maxDurFallback.length, 1, '后台命中最大时长上限时应记录一条失败审计');
     assert.equal(maxDurFallback[0].audit_meta?.result, 'failed');
     assert.equal(maxDurFallback[0].audit_meta?.reason, 'MODEL_STREAM_MAX_DURATION');
+});
+
+test('子挂载路由保留完整前缀，且普通只读 GET 切页取消不记 499 噪音但敏感读取中断与 5xx 照常审计', async t => {
+    const http = require('node:http');
+    const { user, admin } = await fixture(t);
+    const app = express();
+    app.use((req, _res, next) => { req.id = randomUUID(); runWithRequestContext({ requestId: req.id }, next); });
+    app.use(criticalWriteResponse);
+    app.use(auditRequests);
+
+    const ocrRouter = express.Router();
+    ocrRouter.get('/capabilities', (req, res) => {
+        req.user = user;
+        if (req.query.fail === '1') return res.status(503).json({ error: 'OCR 服务不可用' });
+        // 模拟外部 OCR /health 探测耗时，等待客户端切页主动取消。
+    });
+    app.use('/api/apps/ocr', ocrRouter);
+
+    app.get('/api/admin/logs/export', (req, res) => {
+        req.user = user;
+        res.setHeader('Content-Disposition', 'attachment; filename="logs.csv"');
+        res.flushHeaders();
+        res.write('id\n');
+    });
+
+    const server = app.listen(0, '127.0.0.1');
+    await new Promise(resolve => server.once('listening', resolve));
+    t.after(() => new Promise(resolve => { server.closeAllConnections?.(); server.close(resolve); }));
+    const port = server.address().port;
+
+    const abortRequest = (urlPath, waitForData = false) => new Promise((resolve, reject) => {
+        const req = http.request({ host: '127.0.0.1', port, method: 'GET', path: urlPath }, res => {
+            if (waitForData) {
+                res.once('data', () => { req.destroy(); setTimeout(resolve, 60); });
+            }
+        });
+        req.on('error', err => {
+            if (err.code === 'ECONNRESET') return;
+            reject(err);
+        });
+        req.end();
+        if (!waitForData) setTimeout(() => { req.destroy(); setTimeout(resolve, 60); }, 40);
+    });
+
+    // 1. 普通只读 GET /api/apps/ocr/capabilities 切页取消 -> 不记 499 噪音
+    await abortRequest('/api/apps/ocr/capabilities', false);
+    // 2. 同一子挂载接口返回 503 -> 照常记 failed，且保留完整路径 /api/apps/ocr/capabilities 与 document 模块
+    const failRes = await fetch(`http://127.0.0.1:${port}/api/apps/ocr/capabilities?fail=1`);
+    assert.equal(failRes.status, 503);
+    // 3. 敏感导出接口中断 -> 照常记 interrupted
+    await abortRequest('/api/admin/logs/export', true);
+
+    await flushAllWrites();
+    const list = await records.listAuditRecords(admin, { username: user.username });
+    const ocrInterrupted = list.data.filter(r => String(r.details).includes('capabilities') && r.audit_meta?.result === 'interrupted');
+    const ocrFailed = list.data.filter(r => r.details === '/api/apps/ocr/capabilities' && r.audit_meta?.result === 'failed');
+    const exportInterrupted = list.data.filter(r => r.details === '/api/admin/logs/export' && r.audit_meta?.result === 'interrupted');
+
+    assert.equal(ocrInterrupted.length, 0, '普通只读 GET 探活被前端切页取消不应产生 499 中断审计噪音');
+    assert.equal(ocrFailed.length, 1, '子挂载接口 503 应保留完整前缀 /api/apps/ocr/capabilities');
+    assert.equal(ocrFailed[0].audit_meta?.module, 'document');
+    assert.equal(exportInterrupted.length, 1, '敏感导出下载中断应照常记录 interrupted');
 });

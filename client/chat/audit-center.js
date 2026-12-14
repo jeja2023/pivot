@@ -14,6 +14,19 @@
     const label = key => Object.hasOwn(labels, key) ? labels[key] : '未知';
     let request, account, boundary, applied = '', jobTimer, jobId, jobVersion = 0, activeTrigger = null;
     const fields = () => Array.from(document.querySelectorAll('#audit-filters [id^="log-filter-"]'));
+    async function recordVisit(tab) {
+        const current = owner();
+        try {
+            const response = await apiFetch(API_BASE + '/admin/settings/visits', {
+                method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ tab })
+            });
+            if (response.ok) return;
+        } catch (_) {
+            // 请求异常和服务端未确认写入都只提示，不阻断菜单加载。
+        }
+        if (current === owner()) showToast('设置访问记录未能确认，请检查网络或联系系统管理员。', 'warning');
+    }
+
     function filters() {
         const params = new URLSearchParams();
         for (const field of fields()) {
@@ -157,6 +170,7 @@
         workflows: '工作流',
         compliance: '合规包',
         settings: '系统设置',
+        'settings-tab': '设置菜单',
         knowledge: '知识库',
         attachments: '附件',
         keys: '接口密钥',
@@ -179,6 +193,7 @@
     };
 
     const actionCodeLabels = {
+        'settings.visit': '访问系统设置',
         'audit.read': '查阅审计日志',
         'audit.export': '导出审计日志',
         'chat.prompt.update': '更新会话提示词',
@@ -346,6 +361,7 @@
         if (byRoute) return byRoute;
 
         const code = String(m.code || '').trim().toLowerCase();
+        if (code === 'settings.visit' && record.details) return record.details;
         if (code.startsWith('audit.')) return '审计日志';
         if (code.startsWith('chat.')) return '智能对话';
         if (code.startsWith('rag.') || code.startsWith('knowledge.')) return '知识库';
@@ -733,5 +749,5 @@
         if (!$('audit-filters')?.reportValidity()) return;
         return pollJob(null, true);
     }
-    window.Pivot.exposeModule('settings.audit', { load, clear, download, createPackage, reset });
+    window.Pivot.exposeModule('settings.audit', { recordVisit, load, clear, download, createPackage, reset });
 })();

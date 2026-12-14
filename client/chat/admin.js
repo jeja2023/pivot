@@ -374,7 +374,7 @@ async function openAdminPanel(options = {}) {
     const content = document.querySelector('.settings-workspace-view .admin-content');
     if (content) content.scrollTop = 0;
 
-    await window.Pivot.legacy.switchTab(targetTab, { skipDirtyCheck: true, subtab: options.subtab });
+    await window.Pivot.legacy.switchTab(targetTab, { opening: true, skipDirtyCheck: true, subtab: options.subtab });
     if (openSequence !== settingsPanelOpenSequence) return;
 
     if (targetTab !== 'global-params' && window.Pivot.legacy.loadSettings) {
@@ -467,6 +467,10 @@ window.Pivot.legacy.switchTab = async (tab, options = {}) => {
         if (options.page) pageState[usageSubtab] = Math.max(parseInt(options.page, 10) || 1, 1);
     }
     window.Pivot.moduleApi('settings.quality').prepare(tab, options.subtab);
+    // 首次打开时已预选目标菜单，同页刷新和页内分区切换不重复计入访问。
+    if ((options.opening || currentTab !== tab) && isAdminUser() && document.body.dataset.activeWorkspace === 'settings') {
+        void window.Pivot.moduleApi('settings.audit').recordVisit(tab);
+    }
     if (tab === 'logs' && options.runtimeHistory) {
         document.querySelectorAll('#tab-content-logs [id^="log-filter-"]').forEach(input => {
             input.value = input.id === 'log-filter-action' ? '修改系统运行配置' : '';

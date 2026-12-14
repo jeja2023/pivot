@@ -32,6 +32,13 @@ const { getApiAccessSetting } = require('../services/api-access-settings');
 const { getBeijingTimestamp } = require('../time');
 const { getClientDownloads: readClientDownloads } = require('../services/client-downloads');
 
+const jwt = require('jsonwebtoken');
+
+function readTokenExpiresAtMs(token) {
+    const exp = Number(jwt.decode(String(token || ''))?.exp);
+    return Number.isFinite(exp) && exp > 0 ? exp * 1000 : null;
+}
+
 function createAuthRouter({
     authMiddleware,
     loginLimiter,
@@ -103,7 +110,8 @@ function createAuthRouter({
             
             res.json({ 
                 user: data.user,
-                csrfToken
+                csrfToken,
+                tokenExpiresAt: readTokenExpiresAtMs(data.accessToken)
             });
         } catch (e) {
             logAction(req, '登录失败', `账号: ${req.body?.username || '-'}，原因: ${e.message}`);
@@ -132,7 +140,7 @@ function createAuthRouter({
                 secure: process.env.COOKIE_SECURE === 'true',
                 maxAge: ACCESS_COOKIE_OPTIONS.maxAge
             });
-            res.json({ success: true, csrfToken });
+            res.json({ success: true, csrfToken, tokenExpiresAt: readTokenExpiresAtMs(data.accessToken) });
         } catch (e) {
             if (e.code !== 'REFRESH_TOKEN_INVALID') return res.status(503).json({ error: '认证服务暂时不可用，请稍后重试。', code: 'AUTH_SERVICE_UNAVAILABLE' });
             res.clearCookie(AUTH_COOKIE_NAME, CLEAR_COOKIE_OPTIONS);
@@ -157,7 +165,7 @@ function createAuthRouter({
             secure: process.env.COOKIE_SECURE === 'true',
             maxAge: ACCESS_COOKIE_OPTIONS.maxAge
         });
-        res.json({ authenticated: true, user: auth.user, csrfToken });
+        res.json({ authenticated: true, user: auth.user, csrfToken, tokenExpiresAt: readTokenExpiresAtMs(auth.token) });
     }));
 
     router.post('/auth/logout', asyncHandler(async (req, res) => {

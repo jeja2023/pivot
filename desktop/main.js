@@ -664,6 +664,18 @@ function getDeliveryController() {
         getTargetUrl: () => currentTargetUrl || runtimeConfig?.remoteUrl || '',
         getSession: () => mainWindow?.webContents?.session || session.defaultSession,
         getStealthSecret: targetUrl => resolveStealthSecret(runtimeConfig, targetUrl),
+        getUserAgent: () => mainWindow?.webContents?.getUserAgent?.() || `PivotDesktop/${app.getVersion()} Electron/${process.versions.electron || ''}`,
+        refreshAuth: async () => {
+            if (!mainWindow || mainWindow.isDestroyed()) return false;
+            try {
+                return Boolean(await mainWindow.webContents.executeJavaScript(
+                    'window.Pivot?.api?.refreshAccessToken ? window.Pivot.api.refreshAccessToken().then(() => true, () => false) : false',
+                    true
+                ));
+            } catch (_) {
+                return false;
+            }
+        },
         showDirectoryPicker: async () => {
             const result = await localAuthManager.showLocalAuthorizationDialog({ title: '选择 Pivot 文件输出目录', properties: ['openDirectory', 'createDirectory'] });
             return result?.canceled || !result?.filePaths?.[0] ? { canceled: true } : { directory: result.filePaths[0] };

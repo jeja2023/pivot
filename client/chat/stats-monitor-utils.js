@@ -177,6 +177,7 @@ const ROUTE_NAME_MAP = {
     '/api/health': '服务健康状态检测',
     '/api/metrics': '监控指标导出 (Prometheus)',
     '/api/settings': '系统与个人基础设置',
+    '/api/admin/settings/visits': '记录系统设置菜单访问',
     '/api/admin/settings': '修改系统全局策略',
     '/api/settings/password': '用户自主修改密码',
     '/api/settings/default-model': '设置个人默认模型',

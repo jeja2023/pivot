@@ -6,9 +6,13 @@
     const WAITING_POLL_MS = 8000;
     let source = null;
     let realtimeReady = false;
+    let realtimeRecovering = false;
+    let realtimeRecoveryTimer = null;
+    let realtimeRecoveryAttempts = 0;
     let channelSource = null;
     let channelRetryTimer = null;
     let channelFeedAvailable = false;
+    const isSourceClosed = target => Boolean(target && target.readyState === (window.EventSource?.CLOSED ?? 2));
     const recentChannelIds = new Map();
     const channelDeliveryKey = event => {
         try { return String(JSON.parse(event.data || '{}').deliveryId || ''); } catch (_) { return ''; }
@@ -46,7 +50,45 @@
             && (!model().isTerminal(entry.state.run.status) || hasPendingDelivery(entry)));
     }
 
+    function clearRealtimeRecovery() {
+        if (realtimeRecoveryTimer) clearTimeout(realtimeRecoveryTimer);
+        realtimeRecoveryTimer = null;
+        realtimeRecoveryAttempts = 0;
+    }
+
+    function scheduleRealtimeRecovery(delayOverride = null) {
+        if (!currentUser || !needsSource() || realtimeRecovering || realtimeRecoveryTimer) return;
+        const delay = typeof delayOverride === 'number'
+            ? Math.max(0, delayOverride)
+            : (realtimeRecoveryAttempts === 0 ? 150 : Math.min(30000, 1500 * Math.pow(2, Math.min(realtimeRecoveryAttempts - 1, 4))));
+        realtimeRecoveryTimer = setTimeout(async () => {
+            realtimeRecoveryTimer = null;
+            if (!currentUser || !needsSource()) { clearRealtimeRecovery(); return; }
+            realtimeRecovering = true;
+            realtimeRecoveryAttempts += 1;
+            let shouldRetry = false;
+            try {
+                if (typeof window.Pivot.api?.refreshAccessToken === 'function') {
+                    await window.Pivot.api.refreshAccessToken();
+                }
+                if (currentUser && needsSource()) {
+                    if (isSourceClosed(source)) { source?.close(); source = null; }
+                    if (isSourceClosed(channelSource)) { channelSource?.close(); channelSource = null; }
+                    syncSource();
+                    if (channelFeedAvailable && channelListeners.size && !channelSource) openChannelSource();
+                }
+            } catch (error) {
+                if (error?.sessionInvalid) clearRealtimeRecovery();
+                else shouldRetry = true;
+            } finally {
+                realtimeRecovering = false;
+            }
+            if (shouldRetry && currentUser && needsSource()) scheduleRealtimeRecovery();
+        }, delay);
+    }
+
     function closeSource() {
+        clearRealtimeRecovery();
         source?.close();
         source = null;
         realtimeReady = false;
@@ -84,16 +126,27 @@
             if (initialCursorPending) { if (heldEvents.length < 100) heldEvents.push(event); else { channelSource?.close(); channelSource = null; } return; }
             processChannel(event);
         });
+        channelSource.onerror = () => {
+            if (!isSourceClosed(channelSource)) return;
+            channelSource?.close();
+            channelSource = null;
+            scheduleRealtimeRecovery();
+        };
     }
 
     function syncSource() {
         if (!currentUser || !needsSource()) return closeSource();
+        if (isSourceClosed(source)) {
+            source.close();
+            source = null;
+        }
         if (source || !window.EventSource || !currentUser) return;
         const realtime = new EventSource(`${API_BASE}/events?channels=1`, { withCredentials: true });
         source = realtime;
         realtime.addEventListener('connected', event => {
             if (source !== realtime) return;
             realtimeReady = true;
+            clearRealtimeRecovery();
             try {
                 channelFeedAvailable = JSON.parse(event.data || '{}').channelFeed === true;
                 if (channelFeedAvailable) openChannelSource();
@@ -133,6 +186,12 @@
                 if (!current(entry) || entry.state.connection === 'forbidden' || model().isTerminal(entry.state.run.status)) continue;
                 // 实时连接断开时用 HTTP 确认状态，只有状态接口失败才显示连接异常。
                 if (!entry.timer && !entry.inFlight) schedule(entry, 2500);
+            }
+            // 浏览器在 401 等鉴权失败时会永久关闭 EventSource；此时主动走令牌续期并重建连接。
+            if (isSourceClosed(realtime)) {
+                realtime.close();
+                source = null;
+                scheduleRealtimeRecovery();
             }
         };
     }
@@ -481,7 +540,22 @@
 
     // 首次登录前已订阅的收件箱和对话恢复事件也需要建立连接。
     document.addEventListener('pivot:app-shown', syncSource);
+    document.addEventListener('pivot:auth-refreshed', () => {
+        if (!currentUser || !needsSource()) return;
+        clearRealtimeRecovery();
+        if (isSourceClosed(source)) { source.close(); source = null; }
+        if (!source) syncSource();
+        if (channelFeedAvailable && channelListeners.size && (!channelSource || isSourceClosed(channelSource))) {
+            channelSource?.close();
+            channelSource = null;
+            openChannelSource();
+        }
+    });
     document.addEventListener('visibilitychange', () => {
+        if (!document.hidden && currentUser && needsSource() && (!source || isSourceClosed(source))) {
+            if (isSourceClosed(source)) { source.close(); source = null; }
+            scheduleRealtimeRecovery(0);
+        }
         for (const entry of entries.values()) {
             clearTimeout(entry.timer);
             entry.timer = null;

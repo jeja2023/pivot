@@ -1,3 +1,16 @@
+## [v0.8.16] - 2026-12-14
+
+### 客户端令牌无感续期防断连、桌面主进程续期重试与审计路由精修
+
+**升级提示**　从 v0.8.15 升级无需新增数据库迁移、依赖或环境变量；更新服务端与前端静态资源并重启后，主动静默续期、实时推送自愈与审计精修立即生效；如需桌面主进程本机 MCP 连接器/文件交付支持 `401` 自动续期与「桌面」审计来源识别，须同步更新 `v0.8.16` 桌面客户端安装包。从 v0.8.8 或更早版本跨版升级时，仍须执行中间版本的 PostgreSQL 迁移。详见[升级与回退](docs/生产环境离线部署.md#当前版本升级)。
+
+- **访问令牌到期前主动静默续期**　`server/routes/auth.js` 在登录、刷新与 `/auth/me` 接口统一返回 `tokenExpiresAt`；`client/chat/config.js` 与 `client/chat/auth.js` 按令牌有效期提前 5 分钟（短令牌按 10%）静默调用 `refreshAccessToken({ proactive: true })`，并在系统休眠唤醒切回前台时补检续期；通过既有 `window.Pivot.authSession` 跨标签互斥锁复用其他页签已完成的续期，避免刷新令牌重放，续期成功后广播 `pivot:auth-refreshed` 事件。
+- **实时推送 `EventSource` 遇 `401` 自动续期与重建**　`client/chat/chat-task-controller.js` 与 `client/chat/agent-run-realtime.js` 在 `/api/events` 或 `/api/events/channels` 因令牌到期进入 `CLOSED` 状态时，不再永久断开，而是按退避策略触发单飞 `refreshAccessToken()` 并在成功后自动重建 SSE 连接，同时监听 `pivot:auth-refreshed` 与页面回到前台事件即时拉起断线通道。
+- **桌面主进程 `401` 自动续期与「桌面」来源标识**　`desktop/delivery/controller.js` 与 `desktop/main.js` 为桌面主进程本机 MCP 连接器与受控交付请求统一附带含 `Electron/` 的 `User-Agent`（审计日志准确归类为「桌面」来源）；遇到 `401 TOKEN_EXPIRED / AUTH_MISSING / TOKEN_INVALID` 或 `403 CSRF_INVALID` 时单飞刷新会话并重试一次（优先通过渲染层 `refreshAccessToken()` 共享跨标签锁，渲染层不可用时回退直调 `/api/auth/refresh` 并将轮换后的 `Set-Cookie` 回写至 Electron `session`）。
+- **审计路由前缀精修、普通只读 `GET` 切页去噪与设置访问审计**　`server/services/operation-audit.js` 补全 `/api/apps/*`（`ocr`、`pdf-tools`、`transcription`、`regulations` 等）及子路由静态挂载前缀识别，避免 `/api/apps/ocr/capabilities` 被截断为 `/api/capabilities` 并误归为「其他」模块；普通非敏感只读 `GET`（状态 `< 400`、非下载、非敏感读取）在切页被 `AbortController` 取消时不再产生红色 `499 CLIENT_CLOSED` 噪音，同时将本机设备心跳 `POST /api/agents/local-devices/:deviceId/attest` 归入高频成功免记清单（失败/拒绝照常审计）；`server/routes/settings.js` 新增 `POST /api/admin/settings/visits` 受控记录管理员设置菜单访问。
+
+**验证范围**　已通过 `node scripts/run_node_tests.js tests/audit-center.test.js`（11/11）、`node scripts/run_node_tests.js tests/auth-single-ip-session.test.js tests/realtime-session-http.test.js`（4/4）、`node --test tests/desktop-delivery-request.test.js tests/realtime-channel-client.test.js tests/desktop-delivery.test.js`（17/17），以及全部改动文件 ESLint、`check:text`、`check:env-example`、`check:config-registry`、`check:governance`、`check:architecture`、`check:dead-exports`、`check:safe-html`、`check:window-globals`、`check_development_standards.js --changed`、`check_chat_assets.js`、`check_syntax.js` 与 Windows 桌面端打包及签名/运行时校验。未在真实多机环境静置 8 小时实地复测。
+
 ## [v0.8.15] - 2026-12-14
 
 ### 审计误报收口、对话流式总时长保护与表单防原生提交修复

@@ -69,8 +69,7 @@
     }
 
     async function openChatMemoryManagement() {
-        await window.Pivot.moduleApi('workspaces.navigation').openAdminPanel?.({ restore: true });
-        await window.Pivot.legacy.switchTab?.('memories');
+        await window.Pivot.moduleApi('workspaces.navigation').openAdminPanel?.({ tab: 'memories' });
     }
 
     async function startChatVoiceInput() {

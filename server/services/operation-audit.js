@@ -22,7 +22,7 @@ const modules = [
     ['model', /\/(?:v1|models|stats)(?:\/|$)/],
     ['settings', /\/(?:admin|settings|announcements)(?:\/|$)/]
 ];
-const highFrequency = /\/(?:heartbeat|draft|presence|poll|progress|typing|refresh|renew|stream-tickets|claim|challenge|seen|read|dismiss|pin|shortcuts|next)$|\/apps\/official-writing\/documents\/:clientId$/;
+const highFrequency = /\/(?:heartbeat|draft|presence|poll|progress|typing|refresh|renew|stream-tickets|claim|challenge|seen|read|dismiss|pin|shortcuts|next)$|\/apps\/official-writing\/documents\/:clientId$|^\/api\/agents\/local-devices\/:deviceId\/attest$/;
 const significantRead = /\/(?:export|download|print|api-call-logs|logs|trace)(?:\/|$)|\/admin\/users\/:id\/(?:messages|attachments)|\/uploads\//;
 const passiveEventStream = /^\/api\/(?:events(?:\/channels)?|streaming\/[^/]+\/stream|agent\/runs\/[^/]+\/stream)$/;
 const methods = { POST: '提交', DELETE: '删除', PATCH: '调整', PUT: '更新', GET: '读取' };
@@ -35,7 +35,7 @@ function identifier(value) {
 function describeOperationRoute(req) {
     const pattern = typeof req.route?.path === 'string' ? req.route.path : '';
     // 只用注册的路由模板，跳过实际路径、查询参数和请求体。
-    const prefix = /^\/(?:api\/(?:stats|rag|artifacts|orchestration|evaluation|tools|planning|streaming)|api|v1)(?=\/|$)/.exec(req.baseUrl || '')?.[0] || '/api';
+    const prefix = /^\/(?:api\/(?:apps\/(?:ocr|pdf-tools|transcription|regulations(?:\/reviews)?|document-processing|data-analysis|mindmaps|presentations|official-writing)|stats|rag|artifacts|orchestration|evaluation|tools|planning|streaming|workflow-templates|workflow-instances|mcp\/helper)|api|v1)(?=\/|$)/.exec(req.baseUrl || '')?.[0] || '/api';
     const route = /^\/(?:api|v1|uploads)\//.test(pattern) ? pattern : prefix + pattern;
     const moduleName = modules.find(([, match]) => match.test(route))?.[0] || 'other';
     const params = req.params || {};
@@ -117,7 +117,9 @@ function finish(req, res, aborted) {
     const failed = ['failed', 'denied', 'interrupted'].includes(outcome);
     const method = methods[req.method];
     const download = Boolean(res.getHeader('content-disposition'));
-    const fallback = method && (req.route || req.user || [401, 403, 429].includes(status)) && (failed || download ||
+    const benignGetAbort = req.method === 'GET' && outcome === 'interrupted' && !context.failed && !context.interrupted
+        && status < 400 && !download && !significantRead.test(route.route);
+    const fallback = !benignGetAbort && method && (req.route || req.user || [401, 403, 429].includes(status)) && (failed || download ||
         (req.method === 'GET' ? significantRead.test(route.route) : !highFrequency.test(route.route)));
     if (!context.records.length && fallback && (!context.committedAction || failed) && (!context.explicit || failed)) {
         const label = download ? '下载文件' : method + '业务请求';

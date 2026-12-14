@@ -259,6 +259,16 @@ window.Pivot.legacy.initAgentRealtime = function() {
     agentRealtimeSource.onerror = () => {
         agentRealtimeConnected = false;
         updateAgentAutoRefresh();
+        const closedState = window.EventSource?.CLOSED ?? 2;
+        if (agentRealtimeSource && agentRealtimeSource.readyState === closedState) {
+            agentRealtimeSource.close();
+            agentRealtimeSource = null;
+            if (currentUser && typeof window.Pivot.api?.refreshAccessToken === 'function') {
+                window.Pivot.api.refreshAccessToken().then(() => {
+                    if (currentUser && !agentRealtimeSource) window.Pivot.legacy.initAgentRealtime();
+                }).catch(() => {});
+            }
+        }
     };
     updateAgentAutoRefresh();
 };

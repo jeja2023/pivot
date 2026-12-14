@@ -127,7 +127,7 @@ test('所有懒加载工作区缺少目标模板时回到标准入口，脚本�
     assert.match(workspaces, /const LAZY_WORKSPACE_OPENERS = Object\.freeze/);
     assert.match(workspaces, /delete workspaceLoadPromises\[scriptGroup\]/);
     assert.match(workspaces, /工作区 \$\{target\} 尚未挂载，已保留当前页面/);
-    assert.match(learning, /await window\.Pivot\.moduleApi\('workspaces\.navigation'\)\.openAdminPanel\?\.\(\{ restore: true \}\)/);
+    assert.match(learning, /await window\.Pivot\.moduleApi\('workspaces\.navigation'\)\.openAdminPanel\?\.\(\{ tab: 'memories' \}\)/);
 });
 
 test('知识库与工具库关闭按钮只由挂载控件绑定层处理一次', () => {

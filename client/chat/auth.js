@@ -217,6 +217,7 @@ document.getElementById('auth-submit')?.addEventListener('click', async (e) => {
         
         if (isLogin) {
             setCsrfToken(data.csrfToken || '');
+            if (data.tokenExpiresAt) window.Pivot.api?.scheduleProactiveTokenRefresh?.(data.tokenExpiresAt);
             currentUser = data.user;
             localStorage.removeItem('pivot_token');
             window.Pivot.legacy.showApp({ restoreWorkspace: false });
@@ -232,6 +233,7 @@ document.getElementById('auth-submit')?.addEventListener('click', async (e) => {
 });
 
 window.Pivot.legacy.logout = async () => {
+    window.Pivot.api?.clearProactiveTokenRefresh?.();
     if (await window.Pivot.moduleApi('apps.presentations')?.logout?.() === false) return;
     window.Pivot.ArtifactViewer?.close?.();
     window.Pivot.moduleApi('chat.voicePlatform')?.cancelLoad?.();
