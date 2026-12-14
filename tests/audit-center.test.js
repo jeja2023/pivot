@@ -55,6 +55,7 @@ async function fixture(t) {
         await execute('DELETE FROM mcp_call_logs WHERE user_id=?',[user.id]);
         await execute('DELETE FROM messages WHERE user_id=?',[user.id]);
         await execute('DELETE FROM sessions WHERE user_id=?',[user.id]);
+        await execute('DELETE FROM agent_runs WHERE user_id=?',[user.id]);
         await execute('DELETE FROM models WHERE user_id=?',[user.id]);
         await execute('DELETE FROM users WHERE id=?',[user.id]);
     });
@@ -279,19 +280,20 @@ test('升级不推测空时间和 IP，历史任务使用来源时间，真实�
     const old = await queryOne("SELECT timestamp,ip_address FROM audit_logs WHERE user_id=? AND action='知识库旧记录'",[user.id]);
     assert.equal(old.timestamp,null);
     assert.equal(old.ip_address,null);
-    t.after(async () => {
+    try {
+        await execute(`INSERT INTO agent_runs(id,user_id,goal,status,created_at)
+            VALUES (?,?,'时间核验','queued','2002-05-01 23:59:59+08')`,[id,user.id]);
+        await execute("UPDATE agent_runs SET status='completed',completed_at='2002-05-02 00:00:01+08' WHERE id=?",[id]);
+        const day = async date => (await records.listAuditRecords(admin,{runId:id,start:date,end:date})).data;
+        assert.deepEqual((await day('2002-05-01')).map(row=>row.timestamp),['2002-05-01 23:59:59']);
+        assert.deepEqual((await day('2002-05-02')).map(row=>row.timestamp),['2002-05-02 00:00:01']);
+        await execute("UPDATE agent_runs SET status='queued' WHERE id=?",[id]);
+        const recent = await queryOne("SELECT COUNT(*) AS n FROM audit_logs WHERE audit_meta->>'runId'=? AND timestamp>now()-interval '1 minute'",[id]);
+        assert.equal(recent.n,1);
+    } finally {
         await execute('DELETE FROM agent_runs WHERE id=?',[id]);
         await execute("DELETE FROM audit_logs WHERE audit_meta->>'runId'=?",[id]);
-    });
-    await execute(`INSERT INTO agent_runs(id,user_id,goal,status,created_at)
-        VALUES (?,?,'时间核验','queued','2002-05-01 23:59:59+08')`,[id,user.id]);
-    await execute("UPDATE agent_runs SET status='completed',completed_at='2002-05-02 00:00:01+08' WHERE id=?",[id]);
-    const day = async date => (await records.listAuditRecords(admin,{runId:id,start:date,end:date})).data;
-    assert.deepEqual((await day('2002-05-01')).map(row=>row.timestamp),['2002-05-01 23:59:59']);
-    assert.deepEqual((await day('2002-05-02')).map(row=>row.timestamp),['2002-05-02 00:00:01']);
-    await execute("UPDATE agent_runs SET status='queued' WHERE id=?",[id]);
-    const recent = await queryOne("SELECT COUNT(*) AS n FROM audit_logs WHERE audit_meta->>'runId'=? AND timestamp>now()-interval '1 minute'",[id]);
-    assert.equal(recent.n,1);
+    }
 });
 
 test('任务终态和操作记录与业务事务一致，回滚不留成功事件', async t => {
