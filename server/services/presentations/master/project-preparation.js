@@ -186,10 +186,48 @@ function pendingProjectValidation(state) {
     return current && current !== prep.validation?.signature ? { actions: [projectValidationAction(state.managedProject)] } : null;
 }
 
-function recoverProjectSpecs(state, execute) {
+function buildScaffoldSpecsTurn(state, prep) {
+    const plan = state.review?.approvals?.design?.plan;
+    const project = state.managedProject;
+    if (!plan?.pages?.length || !project || !state.templateSpec?.text) return null;
+    if (prep.scaffoldAppliedSignature === signature(prep.files)) return null;
+    const { designFromSpec, projectFiles } = require('./outline-layout');
+    const { paletteFor } = require('./outline-visual-contract');
+    const baseDesign = designFromSpec(state.templateSpec.text);
+    const palette = paletteFor(baseDesign, baseDesign.palette, state.request?.productionProfile);
+    const outlineLike = {
+        title: plan.summary || state.request?.title || '演示文稿',
+        template: { name: state.templateSpec?.name || state.request?.template?.id || '默认模板' },
+        productionProfile: state.request?.productionProfile,
+        pages: plan.pages.map((page, index) => ({
+            id: `slide_${String(index + 1).padStart(2, '0')}`,
+            page: index + 1,
+            title: page.title || `第 ${index + 1} 页`,
+            points: (page.keyPoints?.length ? page.keyPoints : (page.values || []).map(v => v.text)).filter(Boolean),
+            layoutHint: ''
+        }))
+    };
+    const generated = projectFiles(outlineLike, {
+        ...baseDesign, ...palette, palette,
+        productionProfile: state.request?.productionProfile,
+        totalPages: outlineLike.pages.length
+    });
+    const actions = Object.entries(generated).map(([name, text]) => ({ action: 'write', path: project + '/' + name, text }));
+    actions.push(projectValidationAction(project));
+    prep.scaffoldAppliedSignature = signature(prep.files);
+    return { actions, projectRepairSignature: signature(prep.files) };
+}
+
+async function recoverProjectSpecs(state, execute) {
     const prep = preparationFor(state);
     if (!prep || prep.validation?.signature !== signature(prep.files)) return null;
-    return recoverSavedSpecs(state, prep, state.managedProject, execute);
+    const repaired = await recoverSavedSpecs(state, prep, state.managedProject, execute);
+    if (repaired) return repaired;
+    // 当模型连续 2 轮仍未修通设计规范/执行锁且已加载模板规范时，由宿主按确定性脚手架补齐合规规范，避免耗尽首张轮次。
+    if (prep.validation?.exitCode && (prep.recoveryRounds || 0) >= 2) {
+        return buildScaffoldSpecsTurn(state, prep);
+    }
+    return null;
 }
 
 function blockedProject(prep) {

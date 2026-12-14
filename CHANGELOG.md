@@ -1,3 +1,17 @@
+## [v0.8.22] - 2026-12-14
+
+### PPT 制作提速、校验分级与稳定性优化
+
+**升级提示**　从 v0.8.21 升级无需新增数据库迁移或第三方依赖。新增可选环境变量 `PIVOT_PPT_MASTER_PAGE_CONCURRENCY`（默认 `3`）、`PIVOT_PPT_MASTER_PAGE_TIMEOUT_MS`（默认 `150000`）与独立服务 `PPT_MASTER_CONCURRENCY`（默认 `4`）。同步更新主服务和前端页面即可生效；容器侧冷启动优化、并发排队与批量单页动作需重建并重启 `ppt-master` 独立服务容器后完全生效（宿主侧已自动兼容旧版镜像）。[发布说明](docs/releases/v0.8/v0.8.22-PPT制作提速、校验分级与稳定性优化.md)
+
+- **执行器提速与并发排队**　`docker/ppt-master/runner.py` 收敛只读容器内逐动作重复解析 `manifest.json`、派生 `attribution_guard.py` 与冗余 `inventory()` 的开销至 `health` 及交付环节，并新增 `author_page_batch` 批量单页动作（合并写 SVG、矢量检查与写讲稿）；`service_jobs.py` / `service.py` 支持 `PPT_MASTER_CONCURRENCY`（默认 4）及槽位/文件锁有限退避排队；修复 `PPT_SERVICE_CAPACITY` 漏出临时错误白名单导致任务准备阶段被永久写死的问题，客户端对 429/409 增加指数退避重试与 30 秒 DNS 校验缓存。
+- **智能大纲流水线提速与降级**　解除跨页构图查重对并发生成的队头阻塞，默认单页 AI 精排并发提升至 3 路（可配置 1–6）；单页模型请求启用独立超时上限（默认 150 秒、首字 ≤90 秒）；全稿视觉规划非运行级故障自动降级回模板默认视觉系统；首张探测支持最多 2 次瞬态退避；SVG 可读性对比度采样降至 `640×360`，终稿预览拉取改为 4 路并发，并跳过全页通过后冗余子集快照。
+- **校验规则统一与 P0/P1 分级**　抽离共享闭集文本策略 `closed-text-policy.js`，统一 SVG 源稿与 PPTX 终稿对项目符号、句尾句号、结构编号与短英文眉标的放行口径；高密度页自适应放宽正文最小字号下限；对比度区分 P0 严重不可读（<3.0）与 P1 美学提示（3.0–4.45）；对比页兼容上下分栏多卡片；跨页构图相似与非严格明暗偏差降级为 P1 质量提示而非打回整稿重导；大纲证据核验支持 `standard`/`strict` 两档并补齐「暂无资料证明」「可以彻底消除」否定语境拦截。
+- **自主制作容错与过程可观测性**　模型预检缓存延长至 20 分钟；兼容降级重发与网络瞬态重试顺延阶段上限 1 轮避免误触 `PPT_MASTER_PHASE_LIMIT`；规范连续校验失败 2 轮后由宿主按已批准清单与模板自动生成合规脚手架；自主制作源稿快照按每 3 页节流；任务心跳改为轻量租约续期，前端轮询采用 2 秒至 3.5 秒平滑退避；「完整制作过程」面板透出分阶段耗时与折叠式版式优化提示。
+- **回归修复**　同步 `tests/security-chat/rendering-streams.js` 中已拆分至 `rag-documents-panels.js` 的「正在测试召回效果」文案断言。
+
+**验证范围**　通过新增 `tests/presentation-master-optimization.test.js`（4/4）在内的 15 套 PPT-Master 单元测试（175 通过、0 失败、2 跳过）、`tests/presentation-master.test.js`（24/24）、`tests/presentation-master-postgres.test.js`（14/14）、`tests/security-chat/rendering-streams.js`（39/39）、Python `py_compile` 与 `tests/ppt_deployment`（21/21）、改动文件 ESLint 及 `npm run check` 全套 25 项门禁。未在本地构建线上容器镜像或执行真实大模型压测。
+
 ## [v0.8.21] - 2026-12-14
 
 ### PPT 制作流程与编辑交付优化

@@ -41,14 +41,32 @@ function clean(value, maximum, name, required = false) {
     return cleaned;
 }
 
-function findEvidence(materials, claim, { wholeClause = false } = {}) {
+function qualitativeTextSupported(sentence, claim) {
+    const cleanText = text => String(text || '').normalize('NFKC')
+        .replace(/[\s，。、；：！？（）()【】《》“”"'·—–-]+/gu, '');
+    const target = cleanText(claim);
+    const source = cleanText(sentence);
+    if (!target || !source) return false;
+    if (source.includes(target)) return true;
+    // 对常规定性总结按二字词组核对原文覆盖度，避免合理精简措辞被逐字相等规则误杀。
+    if (target.length < 4) return false;
+    const grams = [];
+    for (let i = 0; i + 1 < target.length; i++) grams.push(target.slice(i, i + 2));
+    const unique = [...new Set(grams)];
+    const matched = unique.filter(gram => source.includes(gram)).length;
+    return matched >= 3 && (matched / unique.length) >= 0.65;
+}
+
+function findEvidence(materials, claim, { wholeClause = false, strictQualitative = false } = {}) {
     const matches = ({ text, contextStatus }) => evidenceScopes(text).some(sentence => compatibleEvidence(claim, sentence, contextStatus)
-        && (wholeClause ? sentence.split(materialClauseBoundary).some(part => part.trim() === claim)
+        && (wholeClause
+            ? (sentence.split(materialClauseBoundary).some(part => part.trim() === claim)
+                || (!strictQualitative && qualitativeTextSupported(sentence, claim)))
             : matchesDisplayedValue(sentence, claim)));
     for (const material of materials) {
         const line = material.lines.find(matches);
         if (!line) continue;
-        const quote = line.text.length <= 350 ? line.text : line.text.includes(claim) ? claim : '';
+        const quote = line.text.length <= 350 ? line.text : line.text.includes(claim) ? claim : line.text.slice(0, 350);
         if (quote) return { sourceId: material.id, title: material.title, locator: material.locator,
             line: line.line, sourceDigest: material.digest, quote };
     }
@@ -62,6 +80,8 @@ function indexEvidenceMaterials(materials) {
 
 function compileOutlineEvidence(input) {
     validateGenerationMaterials(input.materials);
+    const evidenceMode = input?.evidenceMode === 'strict' ? 'strict' : 'standard';
+    const strictQualitative = evidenceMode === 'strict';
     const materials = normalizeMaterials(input.materials);
     const indexed = indexEvidenceMaterials(materials);
     const title = clean(input.outline?.title, 120, '文稿名称', true);
@@ -78,7 +98,7 @@ function compileOutlineEvidence(input) {
         for (const outcome of outcomes) claims.add(outcome);
         for (const claim of claims) {
             const pendingMarker = evidenceMarker.test(claim);
-            const proof = pendingMarker ? null : findEvidence(indexed, claim, { wholeClause: outcomes.has(claim) });
+            const proof = pendingMarker ? null : findEvidence(indexed, claim, { wholeClause: outcomes.has(claim), strictQualitative });
             if (proof) evidence.push({ page, field, claim, ...proof });
             else issues.push({ page, ...(pageId ? { pageId } : {}), field, text: claim, original: text, replacement,
                 reason: pendingMarker ? '这段文字是制作核对提示，请改为实际内容。'
@@ -133,7 +153,8 @@ function compileOutlineEvidence(input) {
     }
     return { title: documentTitle, originalTitle: title, pages, issues: [...issues, ...visualIssues], evidence, materials,
         sources: materials.map(({ id, title }) => ({ id, title })),
-        needsCharts: input.needsCharts === true };
+        needsCharts: input.needsCharts === true,
+        evidenceMode };
 }
 
 function templateSnapshot(id = DEFAULT_TEMPLATE) {
@@ -234,7 +255,7 @@ function standardOutline(plan) {
 }
 
 function assertApprovedOutlineEvidence(plan) {
-    const result = compileOutlineEvidence({ outline: standardOutline(plan), materials: plan.materials });
+    const result = compileOutlineEvidence({ outline: standardOutline(plan), materials: plan.materials, evidenceMode: plan.evidenceMode });
     if (requiresOutlineReconfirmation(plan) || result.issues.some(issue => issue.field !== 'visual')) {
         throw error('已确认大纲含有未核证的数字、结果或核对提示，请重新打开大纲核对后制作。', 'PPT_MASTER_OUTLINE_EVIDENCE_REQUIRED', 409);
     }

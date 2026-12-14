@@ -280,7 +280,7 @@ test('知识库和工具库工作台入口保持可点击', () => {
     assert.match(ragPanels, /rag-debug-verdict/);
     assert.match(ragPanels, /带着资料去聊天/);
     assert.match(ragDocs, /正在上传并向量化文档/);
-    assert.match(ragDocs, /正在测试召回效果/);
+    assert.match(ragPanels, /正在测试召回效果/);
     assert.match(ragDocs, /暂无知识库文档/);
     assert.match(ragDocs, /Promise\.allSettled/);
     assert.match(ragDocs, /rag-workbench-state/);

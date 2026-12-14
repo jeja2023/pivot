@@ -1,12 +1,17 @@
 'use strict';
 
 const crypto = require('node:crypto');
+const { setTimeout: delay } = require('node:timers/promises');
 const { MAX_INPUT_FILE_BYTES, checkInputSize } = require('./input-snapshots');
 const { readTypedEnv } = require('../../../config/env-registry');
 const { pptMasterSettings } = require('./settings');
 const { safeJsonRequest } = require('../../safe-http-client');
 const { assertSafeMcpOutboundUrl, createSafeHttpAgents, isLoopbackHost } = require('../../../security');
 const sessions = new Map();
+const verifiedUrls = new Map();
+const DNS_VERIFY_TTL_MS = 30_000;
+const RETRYABLE_BUSY_CODES = new Set(['PPT_SERVICE_CAPACITY', 'PPT_SERVICE_BUSY']);
+const MAX_BUSY_RETRIES = 3;
 let cached = null;
 const error = (message, code = 'PPT_SERVICE_UNAVAILABLE', status = 503) => Object.assign(new Error(message), { code, status, statusCode: status, expose: true });
 function config(env = process.env) {
@@ -40,8 +45,13 @@ async function request(settings, route, { method = 'GET', body, signal, timeout 
         signal?.throwIfAborted();
         if (!settings) throw error('PPT制作服务已停用，标准PPT功能继续可用。');
         const target = settings.endpoint + route;
-        // 服务地址仅由最高管理员配置；执行时仍固定DNS并阻止敏感目标及重定向。
-        await assertSafeMcpOutboundUrl(target, { role: 'admin', username: 'admin' });
+        // 服务地址仅由最高管理员配置；执行时仍固定DNS并阻止敏感目标及重定向，同地址短时复用校验结果。
+        const now = Date.now();
+        if ((verifiedUrls.get(settings.endpoint) || 0) <= now) {
+            await assertSafeMcpOutboundUrl(target, { role: 'admin', username: 'admin' });
+            if (verifiedUrls.size >= 64) verifiedUrls.delete(verifiedUrls.keys().next().value);
+            verifiedUrls.set(settings.endpoint, now + DNS_VERIFY_TTL_MS);
+        }
         agents = createSafeHttpAgents({ blockPrivate: process.env.ALLOW_PRIVATE_MCP_URLS === 'false', allowExplicitLoopback: isLoopbackHost(new URL(target).hostname), failClosedDns: true });
         const headers = { Authorization: 'Bearer ' + settings.token, ...(body ? { 'Content-Type': Buffer.isBuffer(body) ? 'application/octet-stream' : 'application/json' } : {}) };
         const response = await safeJsonRequest({ method, url: target, headers, data: body && (Buffer.isBuffer(body) ? body : JSON.stringify(body)), signal: controller.signal, timeout,
@@ -123,20 +133,36 @@ async function session(user, id, env = process.env) {
     rememberSession(cacheKey, health);
     return { settings, key, health };
 }
+async function withBusyRetry(task, signal) {
+    for (let attempt = 0; ; attempt++) {
+        try {
+            return await task();
+        } catch (cause) {
+            if (!RETRYABLE_BUSY_CODES.has(cause?.code) || attempt >= MAX_BUSY_RETRIES || signal?.aborted) throw cause;
+            // 服务短时满载或同任务瞬时撞锁时执行有界指数退避，避免立刻失败。
+            await delay(600 * (2 ** attempt), undefined, { signal }).catch(() => { signal?.throwIfAborted(); });
+        }
+    }
+}
 async function execute(user, id, operation, { signal, env = process.env } = {}) {
     const { settings, key, health } = operation.action === 'inspect_export' ? await reviewSession(user, id, env) : await session(user, id, env);
-    const requestId = crypto.randomBytes(16).toString('hex');
-    let cancellation;
-    const cancel = () => cancellation ||= request(settings, '/v1/jobs/' + key + '/operations/' + requestId + '/cancel', { method: 'POST', body: {}, timeout: 4000 }).catch(() => {});
-    signal?.addEventListener('abort', cancel, { once: true });
-    try {
-        signal?.throwIfAborted();
-        let output;
-        try { output = await request(settings, '/v1/jobs/' + key + '/operations/' + requestId, { method: 'POST', body: { runtimeId: health.runtimeId, operation }, signal }); }
-        catch (cause) { await cancel(); throw cause; }
-        if (output.serviceProtocol !== 1 || output.runtimeId !== health.runtimeId) throw error('制作服务在任务中发生变化，请重新创建任务。', 'PPT_SERVICE_RUNTIME_CHANGED', 409);
-        return output;
-    } finally { signal?.removeEventListener('abort', cancel); }
+    return withBusyRetry(async () => {
+        const requestId = crypto.randomBytes(16).toString('hex');
+        let cancellation;
+        const cancel = () => cancellation ||= request(settings, '/v1/jobs/' + key + '/operations/' + requestId + '/cancel', { method: 'POST', body: {}, timeout: 4000 }).catch(() => {});
+        signal?.addEventListener('abort', cancel, { once: true });
+        try {
+            signal?.throwIfAborted();
+            let output;
+            try { output = await request(settings, '/v1/jobs/' + key + '/operations/' + requestId, { method: 'POST', body: { runtimeId: health.runtimeId, operation }, signal }); }
+            catch (cause) {
+                if (!RETRYABLE_BUSY_CODES.has(cause?.code)) await cancel();
+                throw cause;
+            }
+            if (output.serviceProtocol !== 1 || output.runtimeId !== health.runtimeId) throw error('制作服务在任务中发生变化，请重新创建任务。', 'PPT_SERVICE_RUNTIME_CHANGED', 409);
+            return output;
+        } finally { signal?.removeEventListener('abort', cancel); }
+    }, signal);
 }
 async function inputFile(user, id, name, buffer, env = process.env, signal) {
     if (!/^[A-Za-z0-9][A-Za-z0-9_.-]{0,120}$/.test(name) || !Buffer.isBuffer(buffer)) throw error('PPT输入文件名无效。', 'PPT_SERVICE_INPUT_INVALID', 400);
@@ -150,7 +176,7 @@ async function file(user, id, kind, name, maximum, env = process.env, signal) {
     if (!['inputs', 'outputs'].includes(kind) || !/^[A-Za-z0-9][A-Za-z0-9_.-]{0,120}$/.test(name)) throw error('PPT文件请求范围无效。', 'PPT_SERVICE_FILE_INVALID', 400);
     const { settings, key } = kind === 'outputs' && /^review-[a-f0-9]{64}-(?:[1-9]|[1-9]\d|100)\.png$/.test(name)
         ? await reviewSession(user, id, env) : await session(user, id, env);
-    return request(settings, '/v1/jobs/' + key + '/' + kind + '/' + name, { binary: true, maximum, signal });
+    return withBusyRetry(() => request(settings, '/v1/jobs/' + key + '/' + kind + '/' + name, { binary: true, maximum, signal }), signal);
 }
 async function reviewSession(user, id, env) {
     const { settings } = await connection(env);
@@ -177,5 +203,5 @@ async function identity(env = process.env, checkpoint) {
     }
     return current;
 }
-function reset() { cached = null; sessions.clear(); }
+function reset() { cached = null; sessions.clear(); verifiedUrls.clear(); }
 module.exports = { config, configured, compatible, info, execute, inputFile, file, cleanup, request, identity, reset };

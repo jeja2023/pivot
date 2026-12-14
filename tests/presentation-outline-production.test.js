@@ -1166,7 +1166,10 @@ test('最终画面检查拒绝空白和不符明暗的页面，跨用途相同�
     const blank = await sharp({ create: { width: 1280, height: 720, channels: 3, background: '#FFFFFF' } }).png().toBuffer();
     const dark = await sharp(Buffer.from('<svg width="1280" height="720"><rect width="1280" height="720" fill="#000000"/><rect x="90" y="100" width="350" height="120" fill="#FFFFFF"/></svg>')).png().toBuffer();
     await assert.rejects(reviewRenderedPage(blank, 'template', 2), /第 2 页.*空白/u);
-    await assert.rejects(reviewRenderedPage(dark, 'light', 3), /第 3 页.*配色/u);
+    const toneWarned = await reviewRenderedPage(dark, 'light', 3);
+    assert.equal(toneWarned.page, 3);
+    assert.ok(toneWarned.warnings?.some(item => item.code === 'RENDER_TONE_ADVISORY'), '非严格模式下明暗偏差应降级为告警而非阻断交付');
+    await assert.rejects(reviewRenderedPage(dark, 'light', 3, { strictTone: true }), /第 3 页.*配色/u);
     assert.equal((await reviewRenderedPage(dark, 'dark', 3)).page, 3);
     const slides = [{ page: 1, family: 'cover', signature: 'same', regions: 3 },
     { page: 2, family: 'cover', signature: 'same', regions: 3 },
@@ -1474,7 +1477,7 @@ test('全面质量优化：多行tspan抬字号自动重折行、单页构图预
     assert.equal(wrapDiff.unexpectedText, false);
     await assertReadableOutlineSvg(wrappedSvg, { page: wrapContract, profile, palette, totalPages: 4 });
 
-    // 3. 单页构图意图预检：并列对比页通过，纵向堆叠对比页提前拦截
+    // 3. 单页构图意图预检：并列与上下双卡对比均放行，单组混排全部对比项时提前拦截
     assertPageCompositionIntent(wrappedSvg, { page: 2, title: wrapContract.title, points: wrapContract.values.map(v => v.text), layoutHint: '双栏对比' }, 4);
     const stackedComparison = [
         '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720">',
@@ -1482,8 +1485,16 @@ test('全面质量优化：多行tspan抬字号自动重折行、单页构图预
         `<g id="b" data-pptx-bounds="80 340 1100 120"><text x="96" y="390" font-size="24">${wrapContract.values[1].text}</text></g>`,
         '</svg>'
     ].join('');
+    assert.doesNotThrow(
+        () => assertPageCompositionIntent(stackedComparison, { page: 2, title: wrapContract.title, points: wrapContract.values.map(v => v.text), layoutHint: '双栏对比' }, 4)
+    );
+    const mergedComparison = [
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720">',
+        `<g id="single" data-pptx-bounds="80 180 1100 300"><text x="96" y="230" font-size="24">${wrapContract.values[0].text}</text><text x="96" y="310" font-size="24">${wrapContract.values[1].text}</text></g>`,
+        '</svg>'
+    ].join('');
     assert.throws(
-        () => assertPageCompositionIntent(stackedComparison, { page: 2, title: wrapContract.title, points: wrapContract.values.map(v => v.text), layoutHint: '双栏对比' }, 4),
+        () => assertPageCompositionIntent(mergedComparison, { page: 2, title: wrapContract.title, points: wrapContract.values.map(v => v.text), layoutHint: '双栏对比' }, 4),
         { code: 'PPT_MASTER_OUTLINE_PAGE_COMPOSITION' }
     );
 
@@ -2077,7 +2088,8 @@ test('保底版式全用途零构图碰撞、AI SVG 变换底色与卡片分隔�
         }
     });
     assert.deepEqual(candidateOrder, [3, 2]);
-    assert.equal(sawDupFeedback, true, '跨用途同构图应在单页精排阶段被拦截并回传反馈');
+    assert.equal(sawDupFeedback, false, '跨用途同构图应记录为告警而非打断单页精排循环');
+    assert.ok(outlineProgress(dupState).some(p => p.warnings?.some(w => w.code === 'COMPOSITION_SIMILAR')), '跨用途同构图应产出 COMPOSITION_SIMILAR 提示');
     assert.deepEqual(outlineProgress(dupState).map(p => p.renderMode), ['ai', 'ai', 'ai']);
 });
 

@@ -367,8 +367,38 @@
         }
     }
 
+    function mountPhaseTimingsAndWarnings(panel, value, node) {
+        const timings = value?.phaseTimings;
+        if (timings && typeof timings === 'object') {
+            const labels = [
+                ['preparingMs', '准备'],
+                ['visualPlanMs', '视觉规划'],
+                ['aiModelMs', 'AI 精排'],
+                ['svgCheckMs', '矢量检查'],
+                ['finalCheckMs', '整稿检查'],
+                ['exportMs', '导出'],
+                ['deliveryReviewMs', '终稿核验']
+            ];
+            const parts = labels
+                .filter(([key]) => Number.isFinite(timings[key]) && timings[key] > 0)
+                .map(([key, label]) => `${label} ${formatDuration(timings[key])}`);
+            if (parts.length) {
+                panel.appendChild(node('p', 'presentation-master-task-summary', '阶段耗时：' + parts.join(' · ')));
+            }
+        }
+        const warnings = Array.isArray(value?.qualityWarnings) ? value.qualityWarnings : [];
+        if (warnings.length) {
+            const box = node('details', 'presentation-master-review-panel');
+            box.appendChild(node('summary', '', `版式优化提示（${warnings.length} 项，不影响正式交付）`));
+            for (const item of warnings.slice(0, 12)) {
+                box.appendChild(node('p', 'presentation-master-task-summary', item.message));
+            }
+            panel.appendChild(box);
+        }
+    }
+
     window.Pivot.exposeModule('apps.presentations.masterUsage', {
-        mountProductionSummary,
+        mountProductionSummary, mountPhaseTimingsAndWarnings,
         timingLabel, formatMetrics, formatModelError, preparationDiagnostic,
         observationStatus, contextLabel, citationDetailsOpen, mountCitationDetails, mountOutlineControls, mountHistory, mountTaskHeader
     });

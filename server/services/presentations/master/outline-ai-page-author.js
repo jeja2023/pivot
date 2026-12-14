@@ -3,6 +3,7 @@
 const runtime = require('./runtime');
 const { getRunnableModelForUserAsync, getModelDailyUsageAsync } = require('../../models');
 const { callModelJson, recordAgentModelUsage, AGENT_MODEL_REQUEST_TIMEOUT_MS } = require('../../agent-model');
+const { readTypedEnv } = require('../../../config/env-registry');
 const { normalizeChatError } = require('../../chat-errors');
 const { estimateMessagesTokens } = require('../../context-budget');
 const { estimateTokens } = require('../../../llm');
@@ -142,6 +143,13 @@ function outputCapacity(state, limits, inputEstimate, maxTokens) {
     return { window, remaining, maxTokens: Math.min(limits.outputLimit, maxTokens, window, remaining) };
 }
 
+function pageTimeoutLimits() {
+    const configured = Number(readTypedEnv('PIVOT_PPT_MASTER_PAGE_TIMEOUT_MS')) || 150_000;
+    const timeoutMs = Math.max(30_000, Math.min(configured, AGENT_MODEL_REQUEST_TIMEOUT_MS));
+    const firstResponseTimeoutMs = Math.max(20_000, Math.min(Math.floor(timeoutMs * 0.55), 90_000, timeoutMs));
+    return { timeoutMs, firstResponseTimeoutMs };
+}
+
 async function invokeModel({ user, state, messages, maxTokens, temperature, hooks, deps, modelCache }) {
     const tokenBudget = Number(state.request?.tokenBudget || 0);
     if (tokenBudget > 0 && Number(state.usedTokens || 0) >= tokenBudget) {
@@ -157,8 +165,10 @@ async function invokeModel({ user, state, messages, maxTokens, temperature, hook
     }
     if (capacity.window < 1024) throw runtime.error('当前提示与模板超出模型上下文窗口，请切换更大窗口的制作模型。', 'PPT_MASTER_UPSTREAM_CONTEXT_LIMIT', 422);
     const effectiveMaxTokens = capacity.maxTokens;
+    const { timeoutMs, firstResponseTimeoutMs } = pageTimeoutLimits();
 
     await hooks.ensureCurrent();
+    const startedAt = Date.now();
     const usageRef = {};
     let releaseQuota = () => {};
     let output;
@@ -167,7 +177,8 @@ async function invokeModel({ user, state, messages, maxTokens, temperature, hook
         user,
         signal: hooks.signal,
         maxTokens: effectiveMaxTokens,
-        firstResponseTimeoutMs: AGENT_MODEL_REQUEST_TIMEOUT_MS,
+        timeoutMs,
+        firstResponseTimeoutMs,
         temperature,
         usageRef,
         quotaManaged: true,
@@ -194,8 +205,9 @@ async function invokeModel({ user, state, messages, maxTokens, temperature, hook
     } catch (error) {
         releaseQuota();
         hooks.signal?.throwIfAborted();
-        throw normalizeModelError(error, AGENT_MODEL_REQUEST_TIMEOUT_MS);
+        throw normalizeModelError(error, timeoutMs);
     }
+    const durationMs = Date.now() - startedAt;
     try {
         const estimatedOut = estimateTokens(typeof output === 'string' ? output : JSON.stringify(output || ''));
         const { totalTokens: used } = require('../../token-accounting').resolveGenerationUsage(usageRef,
@@ -211,7 +223,7 @@ async function invokeModel({ user, state, messages, maxTokens, temperature, hook
     } finally {
         releaseQuota();
     }
-    return { output, usageRef, limits };
+    return { output, usageRef, limits, durationMs };
 }
 
 function buildVisualPlanPrompt() {

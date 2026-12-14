@@ -32,6 +32,8 @@ async function prepareDelivery(user, taskId, request, receipt, context = {}) {
                 exportPath: context.exportPath, checklist: context.checklist, digest: actualDigest,
                 outline: context.outline, composition, signal: context.signal
             });
+        } else if (composition?.warnings?.length) {
+            visualReview = { status: 'passed', pages: composition.pages, warnings: composition.warnings };
         }
     }
     const metadata = { engine: 'ppt-master', revision: context.engine?.revision || runtime.lock.revision, runtimeId: context.engine?.runtimeId || '', taskId, title: request.title, operation: request.operation,

@@ -674,10 +674,10 @@ function assertPageCompositionIntent(svg, pageData, totalPages) {
         modules.push({ x: parts[0] / 1280, y: parts[1] / 720, w: parts[2] / 1280, h: parts[3] / 720 });
     }
     if (family === 'comparison') {
-        const leftRight = modules.some(a => modules.some(b => b.x - (a.x + a.w) >= -0.025
-            && Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y) > 0.02));
-        if (!leftRight) {
-            throw runtime.error('对比页缺少在同一视区并列的比较对象，请将左右两栏卡片作为独立的顶层 <g> 并列排布。', 'PPT_MASTER_OUTLINE_PAGE_COMPOSITION', 422);
+        // 对比页允许左右并列或上下分区多卡片，只要至少拆分出两个独立顶层对比对象即可放行。
+        const distinctGroups = modules.length >= 2;
+        if (!distinctGroups) {
+            throw runtime.error('对比页缺少分开的比较对象，请将不同对比项拆为独立的顶层 <g> 卡片排布。', 'PPT_MASTER_OUTLINE_PAGE_COMPOSITION', 422);
         }
     } else if (family === 'process' && modules.length < 2) {
         throw runtime.error('流程页缺少分开的步骤对象，请将每个步骤卡片作为独立的顶层 <g> 依次排布。', 'PPT_MASTER_OUTLINE_PAGE_COMPOSITION', 422);

@@ -17,6 +17,7 @@ services:
       PPT_MASTER_TOKEN: ${PPT_MASTER_TOKEN:?Set PPT_MASTER_TOKEN in .env}
       PPT_MASTER_PORT: "8502"
       PPT_MASTER_DATA_DIR: /data/jobs
+      PPT_MASTER_CONCURRENCY: ${PPT_MASTER_CONCURRENCY:-4}
     expose: ["8502"]
     volumes:
       - ppt-master-data:/data

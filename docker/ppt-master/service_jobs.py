@@ -17,7 +17,7 @@ import time
 KEY = re.compile(r"[a-f0-9]{64}\Z")
 REQUEST = re.compile(r"[a-f0-9]{32}\Z")
 REVIEW_IMAGE = re.compile(r"review-[a-f0-9]{64}-(?:[1-9]|[1-9]\d|100)\.png\Z")
-ACTIONS = {"health", "read_runtime", "list", "read", "write", "run", "copy", "copy_template", "validate_template", "deliver_template", "deliver", "native_inspect", "native_patch", "native_video_prepare", "native_video_clip", "native_video_finish", "inspect_export", "capture_progress"}
+ACTIONS = {"health", "read_runtime", "list", "read", "write", "run", "copy", "copy_template", "validate_template", "deliver_template", "deliver", "native_inspect", "native_patch", "native_video_prepare", "native_video_clip", "native_video_finish", "inspect_export", "capture_progress", "author_page_batch"}
 PROGRESS_FILES = {"progress-sources.zip", "progress-review.pptx", "progress-passed.pptx"}
 WORKSPACE_RETENTION_SECONDS = 7 * 24 * 60 * 60
 
@@ -38,14 +38,16 @@ def atomic(file, value):
 
 
 class Jobs:
-    def __init__(self, root, runtime_id, concurrency=2, timeout=120):
+    def __init__(self, root, runtime_id, concurrency=4, timeout=120, *, slot_wait=15.0, lock_wait=5.0):
         supplied_root = Path(root)
         if supplied_root.is_symlink():
             raise RuntimeError("服务数据目录不能是链接。")
         self.root = supplied_root.resolve()
         self.root.mkdir(parents=True, exist_ok=True, mode=0o700)
         self.runtime_id, self.timeout = runtime_id, timeout
-        self.slots = threading.BoundedSemaphore(concurrency)
+        self.slot_wait = max(0.0, float(slot_wait))
+        self.lock_wait = max(0.0, float(lock_wait))
+        self.slots = threading.BoundedSemaphore(max(1, int(concurrency)))
         self.active, self.guard = {}, threading.Lock()
         self.stop = threading.Event()
         self.verified_health = None
@@ -63,7 +65,7 @@ class Jobs:
         return directory
 
     @contextlib.contextmanager
-    def locked(self, key, create=False, allow_old=False, *, touch=True, allow_uninitialized=False):
+    def locked(self, key, create=False, allow_old=False, *, touch=True, allow_uninitialized=False, wait_seconds=0.0):
         directory = self.directory(key, create)
         lock_path = directory / ".lock"
         try:
@@ -71,10 +73,16 @@ class Jobs:
         except FileNotFoundError:
             raise ServiceError("服务任务不存在，请重新创建。", 404, "PPT_SERVICE_JOB_MISSING") from None
         with handle:
-            try:
-                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError:
-                raise ServiceError("当前任务仍在执行，请等待或停止后重试。", 409, "PPT_SERVICE_BUSY") from None
+            # 同一任务瞬时并发（如预览或快照与主流程交错）允许短时退避等待，避免立刻返回忙碌失败。
+            deadline = time.monotonic() + max(0.0, float(wait_seconds))
+            while True:
+                try:
+                    fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    if time.monotonic() >= deadline or self.stop.is_set():
+                        raise ServiceError("当前任务仍在执行，请等待或停止后重试。", 409, "PPT_SERVICE_BUSY") from None
+                    time.sleep(0.08)
             try:
                 if not os.path.samestat(lock_path.stat(), os.fstat(handle.fileno())):
                     raise FileNotFoundError()
@@ -154,7 +162,7 @@ class Jobs:
         review = REVIEW_IMAGE.fullmatch(name) is not None
         if not review and name not in PROGRESS_FILES and name not in {"presentation.pptx", "project.zip", "manifest.json", "video.mp4", "video-first.png", "review-draft.pptx"} and not re.fullmatch(r"preview-(?:[1-9]|[1-3]\d|40)\.png", name):
             raise ServiceError("交付文件名无效。")
-        with self.locked(key, allow_old=review) as root:
+        with self.locked(key, allow_old=review, wait_seconds=self.lock_wait) as root:
             workspace = root / "workspace"
             if review:
                 file = workspace / ".pivot" / "review-preview" / name
@@ -182,10 +190,10 @@ class Jobs:
             raise ServiceError("制作服务身份已变化，请重新查询并创建任务。", 409, "PPT_SERVICE_RUNTIME_CHANGED")
         if not isinstance(operation, dict) or operation.get("action") not in ACTIONS:
             raise ServiceError("执行动作未登记。")
-        if not self.slots.acquire(blocking=False):
+        if not self.slots.acquire(blocking=self.slot_wait > 0, timeout=self.slot_wait if self.slot_wait > 0 else -1):
             raise ServiceError("制作服务繁忙，请稍后重试。", 429, "PPT_SERVICE_CAPACITY")
         try:
-            with self.locked(key, allow_old=operation["action"] == "inspect_export") as root:
+            with self.locked(key, allow_old=operation["action"] == "inspect_export", wait_seconds=self.lock_wait) as root:
                 work = root / "workspace"
                 if work.is_symlink():
                     raise ServiceError("任务目录已被重定向。", 409, "PPT_SERVICE_JOB_CHANGED")

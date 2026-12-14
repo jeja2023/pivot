@@ -15,7 +15,7 @@ const { phaseMessages } = require('./phase-context');
 const { ensureModelQuota } = require('../../model-daily-quota');
 const { getBeijingTimestamp } = require('../../../time');
 const { recordTurnDiagnostic } = require('./observations');
-const { assertWorkflowCapacity, recordWorkflowCall } = require('./workflow-progress');
+const { assertWorkflowCapacity, recordWorkflowCall, compensateTransientRetry } = require('./workflow-progress');
 const { countProjectRepairRound } = require('./project-preparation');
 const { hostGuidance, currentHostPrompt } = require('./host-protocol');
 const { citationId } = require('./citation-repair');
@@ -176,6 +176,7 @@ async function runModelTurn(user, id, state, model, hooks, deps, progressGuidanc
                 });
             } catch (error) {
                 if (!retry || hooks.signal?.aborted) throw error;
+                compensateTransientRetry(state);
                 const format = retry === 'format';
                 await hooks.checkpoint(state, { phase: 'authoring', message: format ? '正在调整模型的结构化输出方式。' : '模型服务暂时繁忙，即将重试。' });
                 if (format) json = false;

@@ -3,8 +3,14 @@
 const sharp = require('sharp');
 const { parse: parseReadableSvg, serialize } = require('../presentation-pptx-xml');
 const { error } = require('./runtime');
-const { isStructuralSlideToken } = require('./authoring-pages');
+const { isStructuralSlideToken } = require('./closed-text-policy');
 const { hex, minimumBodyPx } = require('./outline-visual-contract');
+
+const RENDER_WIDTH = 640;
+const RENDER_HEIGHT = 360;
+const CELL_SIZE = 16;
+const GRID_COLS = RENDER_WIDTH / CELL_SIZE;
+const GRID_ROWS = Math.ceil(RENDER_HEIGHT / CELL_SIZE);
 
 const paint = new Set(['rect', 'circle', 'ellipse', 'path', 'line', 'polyline', 'polygon']);
 const supported = new Set(['svg', 'g', 'text', 'tspan', 'defs', 'linearGradient', 'radialGradient',
@@ -96,12 +102,24 @@ function assertPalette(root, palette) {
 }
 
 const pixels = (xml, alpha) => {
-    const rendered = sharp(Buffer.from(xml), { limitInputPixels: 1280 * 720 });
+    const rendered = sharp(Buffer.from(xml), { limitInputPixels: 1280 * 720 })
+        .resize(RENDER_WIDTH, RENDER_HEIGHT, { fit: 'fill' });
     return (alpha ? rendered.ensureAlpha() : rendered.flatten({ background: '#FFFFFF' }).removeAlpha()).raw().toBuffer();
 };
 const luminance = (data, i) => linear[data[i]] * 0.2126 + linear[data[i + 1]] * 0.7152 + linear[data[i + 2]] * 0.0722;
 
+function adaptiveMinBodyPx(page, profile) {
+    const base = minimumBodyPx(profile);
+    // 显式要求大字号且要点不多时严守用户配置；高密度页（5条以上或总字数超160）按档位放宽下限，避免字号与画布边界死锁。
+    const values = Array.isArray(page?.values) ? page.values.filter(item => !item?.chart) : [];
+    const totalChars = values.reduce((sum, item) => sum + String(item?.text || '').length, 0);
+    if (values.length >= 7 || totalChars > 260) return Math.min(base, 18);
+    if (values.length >= 5 || totalChars > 160) return Math.min(base, 20);
+    return base;
+}
+
 async function assertReadableOutlineSvg(svg, { chart = false, page, profile, palette, totalPages = 0 } = {}) {
+    const warnings = [];
     const document = parseReadableSvg(svg), root = document.documentElement;
     assertInspectableSvg(root, chart);
     assertPalette(root, palette);
@@ -109,15 +127,25 @@ async function assertReadableOutlineSvg(svg, { chart = false, page, profile, pal
     const ink = Array.from(root.getElementsByTagName('text')).filter(visibleText);
     if (!ink.length) throw stageError('页面没有可核验的可见文字。');
     if (page) {
+        const bodyFloor = adaptiveMinBodyPx(page, profile);
+        const preferredFloor = minimumBodyPx(profile);
         for (const node of ink) {
             const value = node.textContent;
             const trimmedValue = value.trim();
             const label = isStructuralSlideToken(trimmedValue, { page: page.page, totalPages }) || page.extraText?.includes(trimmedValue);
-            const minimum = label ? 14 : Math.max(minimumBodyPx(profile),
-                value.replace(/\s+/gu, '') === page.title.replace(/\s+/gu, '') ? 28 : 20);
-            if ([node, ...Array.from(node.getElementsByTagName('tspan')).filter(visibleText)]
-                .some(run => fontSize(run) * effectiveScale(run) < minimum - 0.25)) {
+            const isTitle = value.replace(/\s+/gu, '') === page.title.replace(/\s+/gu, '');
+            const minimum = label ? 14 : isTitle ? Math.max(preferredFloor, 28) : Math.max(bodyFloor, 18);
+            const runs = [node, ...Array.from(node.getElementsByTagName('tspan')).filter(visibleText)];
+            const smallest = Math.min(...runs.map(run => fontSize(run) * effectiveScale(run)));
+            if (smallest < minimum - 0.25) {
                 throw stageError('页面文字低于当前版式的可读字号，请调整容器、合并装饰或拆页。');
+            }
+            if (!label && !isTitle && smallest < preferredFloor - 0.25) {
+                warnings.push({
+                    page: page.page,
+                    code: 'READABILITY_DENSE_FONT',
+                    message: `第 ${page.page} 页内容较密，正文字号已自适应放宽至 ${Math.round(smallest)}px 以避免文本溢出。`
+                });
             }
         }
     }
@@ -129,21 +157,34 @@ async function assertReadableOutlineSvg(svg, { chart = false, page, profile, pal
     for (const node of ink) node.setAttribute('display', 'none');
     const [rendered, underlay, glyphs] = await Promise.all([pixels(original), pixels(serialize(document)), pixels(serialize(mask), true)])
         .catch(() => { throw stageError('无法渲染页面以检查文字可读性，请简化页面元素后重试。'); });
-    if (rendered.length !== 1280 * 720 * 3 || underlay.length !== rendered.length || glyphs.length !== 1280 * 720 * 4) {
+    if (rendered.length !== RENDER_WIDTH * RENDER_HEIGHT * 3 || underlay.length !== rendered.length || glyphs.length !== RENDER_WIDTH * RENDER_HEIGHT * 4) {
         throw stageError('页面渲染尺寸与当前模板不一致。');
     }
-    const low = new Uint16Array(40 * 23), cores = new Uint16Array(low.length);
-    for (let n = 0; n < 1280 * 720; n++) {
-        if (glyphs[n * 4 + 3] < 253) continue;
-        const cell = Math.floor((n % 1280) / 32) + Math.floor(n / (1280 * 32)) * 40;
+    const severeLow = new Uint16Array(GRID_COLS * GRID_ROWS);
+    const mildLow = new Uint16Array(GRID_COLS * GRID_ROWS);
+    const cores = new Uint16Array(GRID_COLS * GRID_ROWS);
+    for (let n = 0; n < RENDER_WIDTH * RENDER_HEIGHT; n++) {
+        if (glyphs[n * 4 + 3] < 180) continue;
+        const cell = Math.floor((n % RENDER_WIDTH) / CELL_SIZE) + Math.floor(n / (RENDER_WIDTH * CELL_SIZE)) * GRID_COLS;
         cores[cell]++;
         const a = luminance(rendered, n * 3), b = luminance(underlay, n * 3);
-        if ((Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05) < 4.45) low[cell]++;
+        const ratio = (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+        // P0 硬阻断仅拦截严重不可辨识（对比度 < 3.0）；3.0~4.45 之间的轻微局部对比度不足转为 P1 美学提示，避免强调色或渐变压字误杀。
+        if (ratio < 3.0) severeLow[cell]++;
+        else if (ratio < 4.45) mildLow[cell]++;
     }
     if (!cores.some(value => value > 0)) throw stageError('页面文字无法在渲染后辨识，请检查字体和透明度。');
-    if (low.some((value, i) => value >= 10 && value / cores[i] > 0.16)) {
+    if (severeLow.some((value, i) => value >= 3 && value / cores[i] > 0.2)) {
         throw stageError('渲染发现文字与实际背景对比不足或被遮挡。请使用模板中的高对比正文颜色和纯色文字区。');
     }
+    if (mildLow.some((value, i) => value >= 8 && value / cores[i] > 0.25)) {
+        warnings.push({
+            page: page?.page || 0,
+            code: 'READABILITY_CONTRAST_ADVISORY',
+            message: `第 ${page?.page || ''} 页局部高亮文字对比度略低于 AA 标准，如需更清晰可单页重排。`.replace(/^第  页/u, '当前页')
+        });
+    }
+    return { warnings };
 }
 
 module.exports = { assertReadableOutlineSvg };

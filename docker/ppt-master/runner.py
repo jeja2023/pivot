@@ -318,7 +318,7 @@ def capture_progress(request):
     result = {"export": {**describe("progress-review.pptx", data), "passedPages": passed,
                          "pendingPages": [item["page"] for item in report["failedPages"]]},
               "originalDigest": original_digest}
-    if passed:
+    if passed and request.get("skipSubset") is not True:
         from native_subset import select_pages
         try:
             subset = select_pages(data, passed)
@@ -457,7 +457,7 @@ def deliver_presentation(request: dict) -> dict:
     return {"path": "delivery/presentation.pptx", **source, "sha256": content_hash, "byteSize": len(data), "packageCheck": report}
 
 
-def main(request: dict) -> dict:
+def verify_runtime_integrity() -> dict:
     manifest = json.loads((ENGINE / "manifest.json").read_text(encoding="utf-8"))
     lock = json.loads(Path("/runner/engine-lock.json").read_text(encoding="utf-8")) if Path("/runner/engine-lock.json").is_file() else json.loads((Path(__file__).resolve().parents[2] / "config/ppt-master-engine.json").read_text(encoding="utf-8"))
     computed = hashlib.sha256(json.dumps(manifest["files"], ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()
@@ -466,7 +466,49 @@ def main(request: dict) -> dict:
     integrity = run([str(SKILL / "scripts/attribution_guard.py")])
     if integrity["exitCode"]:
         raise ValueError("上游完整性门禁失败，请重新准备完整官方发行包。")
+    return manifest
+
+
+def write_workspace_text(path_value: str, source: str) -> dict:
+    file = relative_path(path_value, WORKSPACE)
+    if file.suffix not in TEXT_EXTENSIONS or not isinstance(source, str) or len(source.encode()) > MAX_TEXT or "\x00" in source:
+        raise ValueError("只能写入受限文稿文本，不能创建脚本或安装程序。")
+    if file.parts[len(WORKSPACE.parts)] in {"inputs", "delivery"}:
+        raise ValueError("输入快照与交付目录不能由模型覆盖。")
+    if file.suffix == ".svg":
+        validate_svg(source, file)
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_text(source, encoding="utf-8")
+    return {"path": path_value, "bytes": file.stat().st_size, "sha256": hashlib.sha256(file.read_bytes()).hexdigest()}
+
+
+def author_page_batch(request: dict) -> dict:
+    """将单页 SVG 写入、矢量检查与讲稿写入合并到同一次隔离进程，减少冷启动往返。"""
+    svg_path = request.get("svgPath")
+    svg_text = request.get("svgText")
+    check_args = request.get("checkArgs")
+    if not isinstance(svg_path, str) or not isinstance(svg_text, str) or not isinstance(check_args, list):
+        raise ValueError("单页批量制作参数无效。")
+    written = write_workspace_text(svg_path, svg_text)
+    args = command("check_svg", check_args, SKILL, WORKSPACE)
+    check = run(args)
+    result = {"written": written, "check": check}
+    if check["exitCode"] == 0 and request.get("notesPath") is not None:
+        notes_path = request.get("notesPath")
+        notes_text = request.get("notesText")
+        if not isinstance(notes_path, str) or not isinstance(notes_text, str):
+            raise ValueError("单页讲稿写入参数无效。")
+        result["notes"] = write_workspace_text(notes_path, notes_text)
+    inventory()
+    return result
+
+
+def main(request: dict) -> dict:
     action = request.get("action")
+    # 只读容器在启动时已完成全包完整性核验；常规读写与单页检查跳过每次重读 2.4MB 清单和派生归属检查子进程，
+    # 仅在 health、交付动作或显式开启逐动作复核时执行完整校验。
+    strict_verify = os.environ.get("PIVOT_MASTER_VERIFY_PER_ACTION") == "1"
+    manifest = verify_runtime_integrity() if (strict_verify or action in {"health", "deliver", "deliver_template"}) else None
     if action == "health":
         expected = {entry["path"]: entry for entry in manifest["files"]}
         actual = {file.relative_to(SKILL).as_posix(): file for file in SKILL.rglob("*") if file.is_file()}
@@ -475,8 +517,9 @@ def main(request: dict) -> dict:
         for name, file in actual.items():
             if file.is_symlink() or hashlib.sha256(file.read_bytes()).hexdigest() != expected[name]["sha256"]:
                 raise ValueError("完整发行包内容摘要不一致。")
-        return {"status": "ready", "revision": REVISION, "contentDigest": manifest["contentDigest"], "fileCount": len(actual), "tools": list(TOOLS), "textCalibrationRoles": 1, "managedProject": 1, "projectSpecReceipts": 1, "boundedSourceBundle": 1, "optionalSourcePackage": 1, "deliveryChecklist": 1, "checklistDisplayEquivalence": 1, "checklistGroupedValues": 1, "expandedChecklist": 1, "currentExport": 1, "pageRepair": 1, "progressSnapshots": 1, "selectedTemplateRecovery": 1, "network": "disabled", "license": "MIT", "pdfSourceBackend": "pivot", "offlineNativeProtocol": 1 if shutil.which("soffice") and shutil.which("pdftoppm") and shutil.which("ffmpeg") else 0}
-    inventory()
+        return {"status": "ready", "revision": REVISION, "contentDigest": manifest["contentDigest"], "fileCount": len(actual), "tools": list(TOOLS), "textCalibrationRoles": 1, "managedProject": 1, "projectSpecReceipts": 1, "boundedSourceBundle": 1, "optionalSourcePackage": 1, "deliveryChecklist": 1, "checklistDisplayEquivalence": 1, "checklistGroupedValues": 1, "expandedChecklist": 1, "currentExport": 1, "pageRepair": 1, "progressSnapshots": 1, "selectedTemplateRecovery": 1, "authorPageBatch": 1, "network": "disabled", "license": "MIT", "pdfSourceBackend": "pivot", "offlineNativeProtocol": 1 if shutil.which("soffice") and shutil.which("pdftoppm") and shutil.which("ffmpeg") else 0}
+    if action == "author_page_batch":
+        return author_page_batch(request)
     if action == "inspect_export":
         return inspect_export(request)
     if action == "capture_progress":
@@ -522,18 +565,9 @@ def main(request: dict) -> dict:
         length = max(1, min(int(request.get("length", 32_000)), 60_000))
         return {"path": request["path"], "text": source[offset:offset + length], "offset": offset, "nextOffset": offset + length if offset + length < len(source) else None, "totalChars": len(source)}
     if action == "write":
-        file = relative_path(request.get("path"), WORKSPACE)
-        source = request.get("text")
-        if file.suffix not in TEXT_EXTENSIONS or not isinstance(source, str) or len(source.encode()) > MAX_TEXT or "\x00" in source:
-            raise ValueError("只能写入受限文稿文本，不能创建脚本或安装程序。")
-        if file.parts[len(WORKSPACE.parts)] in {"inputs", "delivery"}:
-            raise ValueError("输入快照与交付目录不能由模型覆盖。")
-        if file.suffix == ".svg":
-            validate_svg(source, file)
-        file.parent.mkdir(parents=True, exist_ok=True)
-        file.write_text(source, encoding="utf-8")
+        written = write_workspace_text(request.get("path"), request.get("text"))
         inventory()
-        return {"path": request["path"], "bytes": file.stat().st_size, "sha256": hashlib.sha256(file.read_bytes()).hexdigest()}
+        return written
     if action == "run":
         args = command(request.get("tool"), request.get("args"), SKILL, WORKSPACE)
         previous_exports = {}

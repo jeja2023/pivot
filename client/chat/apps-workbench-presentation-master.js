@@ -545,7 +545,7 @@
             }
         }
     }
-    async function poll(id, sequence, wasWorking = false, failures = 0, previewOnOpen = false) {
+    async function poll(id, sequence, wasWorking = false, failures = 0, previewOnOpen = false, polls = 0) {
         if (!isProcessCurrent(sequence)) return;
         let data;
         try { data = await helpers.requestJson(API + '/tasks/' + encodeURIComponent(id)); }
@@ -556,8 +556,8 @@
             if (!warning) { warning = node('div', 'presentation-master-task-feedback'); warning.dataset.masterPollError = 'true'; warning.setAttribute('role', 'alert'); panel.appendChild(warning); }
             warning.replaceChildren(node('p', '', '状态暂时无法更新，后台任务可能仍在运行。'));
             const retry = node('button', 'btn-secondary', '重新查询状态'); retry.type = 'button';
-            retry.addEventListener('click', () => { retry.disabled = true; const retrySequence = ++epoch; void poll(id, retrySequence, wasWorking, 0, previewOnOpen).catch(error => showError(error, retrySequence)); }); warning.appendChild(retry);
-            if (failures < 3) window.setTimeout(() => poll(id, sequence, wasWorking, failures + 1, previewOnOpen).catch(error => showError(error, sequence)), 3000);
+            retry.addEventListener('click', () => { retry.disabled = true; const retrySequence = ++epoch; void poll(id, retrySequence, wasWorking, 0, previewOnOpen, 0).catch(error => showError(error, retrySequence)); }); warning.appendChild(retry);
+            if (failures < 3) window.setTimeout(() => poll(id, sequence, wasWorking, failures + 1, previewOnOpen, polls + 1).catch(error => showError(error, sequence)), 3000);
             return;
         }
         if (!isProcessCurrent(sequence)) return;
@@ -565,7 +565,9 @@
         renderTask(data.task);
         if (previewOnOpen) byId('presentation-master-status').querySelector('[data-master-document-preview]')?.click();
         if (newlyCompleted) void helpers.loadDocuments?.().catch(error => helpers.toast(errorText(error), 'error'));
-        if (data.task.status === 'working') window.setTimeout(() => poll(id, sequence, true).catch(error => showError(error, sequence)), 1500);
+        // 长任务期间平滑拉长轮询间隔（前 15 次 2 秒，随后 3.5 秒），降低后台状态接口压力。
+        const nextDelay = polls < 15 ? 2000 : 3500;
+        if (data.task.status === 'working') window.setTimeout(() => poll(id, sequence, true, 0, false, polls + 1).catch(error => showError(error, sequence)), nextDelay);
     }
     function renderTask(value) {
         const panel = byId('presentation-master-status');
@@ -584,6 +586,7 @@
         const diagBox = node('div', 'presentation-master-diagnostics');
         panel.appendChild(diagBox);
         if (!value.outlinePlanId) diagBox.appendChild(node('p', 'presentation-master-task-summary', `步骤 ${value.steps || 0}。已用约 ${Number(value.usedTokens || 0).toLocaleString('zh-CN')} 令牌。本任务累计预算 ${budgetText}。`));
+        usage?.mountPhaseTimingsAndWarnings?.(diagBox, value, node);
         diagnostics?.mountTaskDiagnostics(diagBox, value, node, panel);
         if (!diagBox.children.length) diagBox.remove();
         usage?.mountCitationDetails(panel, value.draftCitationIssues, citationDetailsOpen, node);

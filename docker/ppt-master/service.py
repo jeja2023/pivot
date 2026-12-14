@@ -172,7 +172,12 @@ def main():
     data_root = Path(os.environ.get("PPT_MASTER_DATA_DIR", "/data/jobs")).resolve()
     if data_root == Path('/tmp') or data_root.is_relative_to('/tmp'):
         raise RuntimeError('服务任务数据不能放入LibreOffice公共IPC目录/tmp。')
-    jobs = Jobs(data_root, runtime)
+    raw_concurrency = os.environ.get("PPT_MASTER_CONCURRENCY", "4").strip()
+    try:
+        concurrency = max(1, min(16, int(raw_concurrency)))
+    except ValueError:
+        concurrency = 4
+    jobs = Jobs(data_root, runtime, concurrency=concurrency)
     probe_key = "0" * 64
     jobs.open(probe_key)
     try:

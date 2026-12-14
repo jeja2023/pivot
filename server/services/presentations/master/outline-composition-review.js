@@ -99,17 +99,24 @@ function describeFinalComposition(tree, page, slideSize, profile, totalPages) {
     const leftRight = boxes.some(a => boxes.some(b => b.x - (a.x + a.w) >= -0.025
         && Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y) > 0.02));
     const minPt = profile ? Number(profile.minimumBodyFontPt || 18) : 15;
+    const hardMinPt = Math.min(minPt, 13.5);
     let issue = '';
-    if (regions.some(({ box }) => box.x < -0.012 || box.y < -0.012 || box.x + box.w > 1.012 || box.y + box.h > 1.012)) {
+    const warnings = [];
+    if (regions.some(({ box }) => box.x < -0.02 || box.y < -0.02 || box.x + box.w > 1.02 || box.y + box.h > 1.02)) {
         issue = '最终页面的内容对象超出画布';
-    } else if (fontTooSmall(tree, minPt, page, totalPages)) {
+    } else if (fontTooSmall(tree, hardMinPt, page, totalPages)) {
         issue = '最终页面的字号低于已确认的正文最小字号';
-    } else if (family === 'comparison' && page.points.length > 1 && !leftRight) {
-        issue = '对比页缺少在同一视区并列的比较对象';
-    } else if (family === 'process' && page.points.length > 1 && body.length < 2) {
-        issue = '流程页缺少分开的步骤对象';
+    } else {
+        if (fontTooSmall(tree, minPt, page, totalPages)) {
+            warnings.push(`第 ${page.page} 页存在略低于目标字号（${minPt}pt）的紧凑排版文字。`);
+        }
+        if (family === 'comparison' && page.points.length > 1 && !leftRight && body.length < 2) {
+            warnings.push(`第 ${page.page} 页对比项未拆分为并列或分栏卡片。`);
+        } else if (family === 'process' && page.points.length > 1 && body.length < 2) {
+            warnings.push(`第 ${page.page} 页流程步骤集中在单个区域，如需分段展示可单页重排。`);
+        }
     }
-    return { page: page.page, family, regions: regions.length, signature: geometrySignature(regions), issue };
+    return { page: page.page, family, regions: regions.length, signature: geometrySignature(regions), issue, warnings };
 }
 
 const compositionGroup = family => (family === 'grid' || family === 'content') ? 'body' : family;

@@ -70,6 +70,17 @@ function recordWorkflowCall(state) {
     state.workflowProgress = { ...saved, calls: progress.calls + 1 };
 }
 
+function compensateTransientRetry(state) {
+    const progress = progressFor(state);
+    if (!progress || !['design', 'first_page'].includes(progress.phase)) return;
+    const currentLimit = progress.limit;
+    // 兼容降级重发或网络瞬态重发仍如实计入 calls，但同步顺延 1 轮阶段上限，避免网关波动挤占正常业务步数。
+    const maxCap = phases[progress.phase].limit + 8;
+    const nextFinishBy = Math.min(maxCap, currentLimit + 1);
+    const { goal: _goal, limit: _limit, ...saved } = progress;
+    state.workflowProgress = { ...saved, finishBy: Math.max(saved.finishBy || 0, nextFinishBy) };
+}
+
 function workflowGuidance(state) {
     const progress = assertWorkflowCapacity(state);
     if (!progress) return '';
@@ -106,4 +117,4 @@ function recordFirstPageProgress(state) {
     }
 }
 
-module.exports = { assertWorkflowCapacity, recordWorkflowCall, workflowGuidance, progressFor, prepareManagedProject, recordFirstPageProgress };
+module.exports = { assertWorkflowCapacity, recordWorkflowCall, compensateTransientRetry, workflowGuidance, progressFor, prepareManagedProject, recordFirstPageProgress };

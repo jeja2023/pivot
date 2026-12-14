@@ -16,7 +16,8 @@ const { parsedOutput } = require('./actions');
 
 const successful = new Map();
 const probing = new Map();
-const TTL_MS = 90_000;
+// 缓存键已覆盖账号、模型标识、地址、密钥与窗口参数，延长 TTL 至 20 分钟避免每次创建任务阻塞探活。
+const TTL_MS = 20 * 60_000;
 
 async function sendCompatibilityProbe(user, model, vision, deps = {}) {
     const marker = 'PPT_MASTER_PREFLIGHT_V1';

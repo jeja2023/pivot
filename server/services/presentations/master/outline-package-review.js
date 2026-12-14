@@ -3,12 +3,10 @@
 const Zip = require('jszip');
 const { NS, all, parse, text, relationships } = require('../presentation-pptx-xml');
 const { inspectNativeChart } = require('../presentation-pptx-charts');
-const { isStructuralSlideToken } = require('./authoring-pages');
+const { exactVisibleText: key, matchesAllowedClosedText, isStructuralSlideToken } = require('./closed-text-policy');
 const { outlineNotes } = require('./outline-notes');
 const { error } = require('./runtime');
 const { describeFinalComposition, repeatedComposition } = require('./outline-composition-review');
-
-const key = value => String(value || '').normalize('NFKC').replace(/\s+/gu, '');
 
 async function xml(zip, path) {
     const file = zip.file(path);
@@ -38,13 +36,14 @@ function unapprovedText(shapeTree, page, pageCount) {
                 combined += piece;
                 prevPiece = piece;
                 indices.push(last);
-                if (allowed.has(combined)) {
+                if (matchesAllowedClosedText(combined, allowed)) {
                     for (const idx of indices) approved.add(idx);
                 }
             }
         }
         return shapes.some((shape, index) => shape.localName === 'grpSp' ? visit(shape)
-            : pieces[index] && !approved.has(index) && !isStructuralSlideToken(pieces[index], { page: page.page, totalPages: pageCount }));
+            : pieces[index] && !approved.has(index) && !matchesAllowedClosedText(pieces[index], allowed)
+                && !isStructuralSlideToken(pieces[index], { page: page.page, totalPages: pageCount }));
     }
     return visit(shapeTree);
 }
@@ -57,6 +56,7 @@ async function verifyOutlinePackage(buffer, outline) {
         const canvas = all(presentation, NS.p, 'sldSz')[0];
         const slideSize = { width: Number(canvas?.getAttribute('cx')), height: Number(canvas?.getAttribute('cy')) };
         const layouts = [];
+        const warnings = [];
         const ordered = all(presentation, NS.p, 'sldId').map(id => rels.get(id.getAttributeNS(NS.r, 'id'))?.target);
         if (ordered.length !== outline.pages.length || new Set(ordered).size !== ordered.length) throw new Error('放映页序与大纲不一致');
         const workbooks = new Map();
@@ -82,15 +82,19 @@ async function verifyOutlinePackage(buffer, outline) {
             if (outline.visualReviewVersion === 1) {
                 const layout = describeFinalComposition(tree, page, slideSize, outline.productionProfile, ordered.length);
                 if (layout.issue) throw new Error(layout.issue);
+                if (layout.warnings?.length) warnings.push(...layout.warnings.map(message => ({ page: page.page, code: 'COMPOSITION_ADVISORY', message })));
                 layouts.push(layout);
             }
         }
         const repeated = repeatedComposition(layouts);
         if (repeated) {
-            pageNumber = repeated.page;
-            throw new Error('与不同用途的第 ' + repeated.previousPage + ' 页重复使用相同构图');
+            warnings.push({
+                page: repeated.page,
+                code: 'COMPOSITION_SIMILAR',
+                message: `第 ${repeated.page} 页与不同用途的第 ${repeated.previousPage} 页构图较为接近，如需增强区分度可单页重排。`
+            });
         }
-        return { pages: layouts.map(({ page, family, regions }) => ({ page, family, regions })) };
+        return { pages: layouts.map(({ page, family, regions }) => ({ page, family, regions })), warnings };
     } catch (failure) {
         const known = ['放映页序与大纲不一致', '发现未确认的可见文字', '数据对象或图片与已确认页面不符',
             '原生图表或嵌入工作簿与已确认的数据不一致', '讲稿及来源未完整写入备注',

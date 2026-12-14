@@ -8,6 +8,7 @@ const { error } = require('./runtime');
 const { matchesPageCheck } = require('./tool-checks');
 const { blockedProject } = require('./project-preparation');
 const { pageItems } = require('./checklist-limits');
+const { exactVisibleText, matchesAllowedClosedText, isStructuralSlideToken } = require('./closed-text-policy');
 
 const SVG = 'http://www.w3.org/2000/svg';
 const pageDirectories = new Set(['svg_output', 'authoring-svg-flat', 'authoring-svg-layered']);
@@ -95,28 +96,6 @@ function appendGroupTitles(groupTitles, parts, groupRuns = null) {
 
 const decorativePrimitives = new Set(['rect', 'line', 'circle', 'ellipse', 'path', 'polyline', 'polygon']);
 
-function isStructuralSlideToken(rawValue, { page = 0, totalPages = 0 } = {}) {
-    const value = exactVisibleText(rawValue);
-    if (!value) return true;
-    if (/^[→←↑↓↗↘•·◆◇▸▹►▶✦✧/|—–-]+$/u.test(value)) return true;
-    if (/^(?:#?(?:0?[1-9]|[12]\d|30)[.:]?|[①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮⑯⑰⑱⑲⑳][.]?|(?:STEP|PART|PHASE|STAGE|NO\.?)(?:0?[1-9]|[12]\d|30)[.:]?|第?(?:0?[1-9]|[12]\d|30)(?:步|项|阶段)|第[一二三四五六七八九十](?:步|项|阶段)|步骤(?:0?[1-9]|[12]\d|30|[一二三四五六七八九十])|阶段[一二三四五六七八九十]|(?:方案|对比)?[A-H]|VS)$/iu.test(value)) {
-        return true;
-    }
-    if (Number.isInteger(page) && page > 0) {
-        const single = /^(?:P|PAGE)?0?(\d{1,2})页?$/iu.exec(value);
-        if (single && Number(single[1]) === page) return true;
-        const cnPage = /^第0?(\d{1,2})(?:\/0?(\d{1,2}))?页$/u.exec(value);
-        if (cnPage && Number(cnPage[1]) === page && (!cnPage[2] || (totalPages > 0 ? Number(cnPage[2]) === totalPages : Number(cnPage[2]) >= page && Number(cnPage[2]) <= 50))) {
-            return true;
-        }
-        const ratio = /^(?:P|PAGE)?0?(\d{1,2})\/0?(\d{1,2})$/iu.exec(value);
-        if (ratio && Number(ratio[1]) === page && (totalPages > 0 ? Number(ratio[2]) === totalPages : Number(ratio[2]) >= page && Number(ratio[2]) <= 50)) {
-            return true;
-        }
-    }
-    return false;
-}
-
 function visibleText(root, allowGroupTitles) {
     const fragments = [], tables = [], groupTitles = [], groupRuns = [];
     function collectSvgFragments(node, inText = false) {
@@ -149,8 +128,6 @@ function visibleText(root, allowGroupTitles) {
 function sourceError(message, page, kind) {
     return Object.assign(error(message, 'PPT_MASTER_PAGE_SOURCE_REVIEW_REQUIRED', 422), { pageCheck: { page, kind } });
 }
-
-const exactVisibleText = value => String(value ?? '').normalize('NFKC').replace(/\s+/gu, '');
 
 function confirmedGroupNodes(groupRuns, allowed) {
     const accepted = new Set();
@@ -191,9 +168,7 @@ function inspectPageSource(text, expected, engine = {}, { verifyClosedText = fal
         const confirmedNodes = groupedAllowed ? confirmedGroupNodes(groupRuns, allowed) : new Set();
         const isUnexpected = raw => {
             const value = exactVisibleText(raw);
-            // 项目符号和中文句号可随完整原文一起排版。各自最多一个，词句和数字仍必须匹配。
-            const withoutBullet = value.replace(/^[•●▪▸▹‣]/u, '');
-            return value && !allowed.has(value) && !allowed.has(withoutBullet) && !allowed.has(withoutBullet.replace(/。$/u, ''))
+            return value && !matchesAllowedClosedText(raw, allowed)
                 && !isStructuralSlideToken(raw, { page: expected.page, totalPages });
         };
         const unexpectedFragments = fragments.filter(item => !confirmedNodes.has(item.node) && isUnexpected(item.text));

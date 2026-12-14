@@ -22,7 +22,8 @@ function captureAction(state, action, result) {
     const project = approved?.plan?.project;
     if (project && !template && result.progressExport?.startsWith(project + '/exports/')) {
         const { checklist, checklistDigest } = exportReview(state, project);
-        return { action: 'capture_progress', project, export: result.progressExport, checklist, checklistDigest };
+        return { action: 'capture_progress', project, export: result.progressExport, checklist, checklistDigest,
+            ...(action.skipSubset === true ? { skipSubset: true } : {}) };
     }
     const pageProject = ['write', 'copy'].includes(action.action) && /^(.+)\/(?:svg_output|authoring-svg-flat)\/[^/]+\.svg$/i.exec(result.path || action.path);
     const templateChanged = template && project && ['write', 'copy', 'copy_template', 'run'].includes(action.action);

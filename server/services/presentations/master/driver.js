@@ -604,7 +604,18 @@ async function drive(user, id, state, hooks, deps = {}) {
             }
             state.messages[state.messages.length - 1].content = JSON.stringify([...observations, ...(observations.length < turn.actions.length ? [{ action: 'pending', error: '本轮余下动作尚未确认完成；恢复后先核对任务文件。' }] : [])]);
             await hooks.checkpoint(state, { phase: 'authoring', message: '已保存制作进度。' });
-            await hooks.captureProgress?.(state, action, result);
+            const isSlideWrite = ['write', 'copy'].includes(action.action)
+                && /\/(?:svg_output|authoring-svg-flat)\/[^/]+\.svg$/i.test(result?.path || action.path || '');
+            if (isSlideWrite) {
+                const writtenCount = Object.keys(state.authoringPages?.paths || {}).length;
+                const totalPages = state.review?.approvals?.design?.plan?.pages?.length || 0;
+                // 按每 3 页或末页节流保存源稿快照，避免每写一页都全盘打包压缩与传输。
+                if (writtenCount <= 1 || writtenCount % 3 === 0 || (totalPages > 0 && writtenCount >= totalPages)) {
+                    await hooks.captureProgress?.(state, action, result);
+                }
+            } else {
+                await hooks.captureProgress?.(state, action, result);
+            }
         }
         state.messages[state.messages.length - 1].content = JSON.stringify(observations);
         if (projectRepairSignature) state.projectPreparation.savedRepairSignature = projectRepairSignature;

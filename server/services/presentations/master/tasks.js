@@ -82,6 +82,26 @@ async function ensureAccess(user, request, { forCreation = false } = {}) {
     }
     return visionRequired;
 }
+function collectQualityWarnings(state) {
+    if (!state) return [];
+    const list = [
+        ...(Array.isArray(state.outlineProduction?.qualityWarnings) ? state.outlineProduction.qualityWarnings : []),
+        ...(state.outlineProduction?.pages || []).flatMap(page => Array.isArray(page?.warnings) ? page.warnings : []),
+        ...(Array.isArray(state.outlineProduction?.visualReview?.warnings) ? state.outlineProduction.visualReview.warnings : [])
+    ];
+    const seen = new Set();
+    const deduped = [];
+    for (const item of list) {
+        if (!item?.message) continue;
+        const key = `${item.page || 0}|${item.code || ''}|${item.message}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        deduped.push({ page: Number(item.page || 0), code: String(item.code || 'ADVISORY'), message: String(item.message) });
+        if (deduped.length >= 40) break;
+    }
+    return deduped;
+}
+
 function publicResult(row, task) {
     const data = row.result_json || {}, state = data.state;
     const hasPriorDelivery = Boolean(data.publishedRevision && data.publicResult?.files?.some(file => file.format === 'pptx'));
@@ -91,12 +111,15 @@ function publicResult(row, task) {
         question: '已保留当前制作进度，可以继续准备最终页面清单。' } : pending;
     const progress = continuing ? { ...data.progress, message: inputRequest.question } : data.progress;
     const paused = ['failed', 'expired'].includes(task.status) && citationPaused(state, task.error?.code);
+    const qualityWarnings = collectQualityWarnings(state);
     return { ...task, toolName: repository.TOOL, progress: progress || { phase: 'preparing', message: '正在准备完整制作引擎。' },
         request: state ? { title: state.request.title, operation: state.request.operation, profile: state.request.profile, presentationId: state.request.presentationId,
             pageCount: state.request.pageCount, modelId: state.request.modelId, maxSteps: state.request.maxSteps, tokenBudget: state.request.tokenBudget, productionProfile: state.request.productionProfile, template: state.request.template || null } : undefined,
         usedTokens: state?.usedTokens ?? data.usedTokens ?? 0, steps: state?.steps ?? data.steps ?? 0,
         actionSummary: actionSummary(state?.messages), inspectionDiagnostic: state?.inspectionDiagnostic,
         ...(state?.productionStats ? { productionStats: state.productionStats } : {}),
+        ...(state?.phaseTimings && Object.keys(state.phaseTimings).length ? { phaseTimings: state.phaseTimings } : {}),
+        ...(qualityWarnings.length ? { qualityWarnings } : {}),
         workflowProgress: state && progressFor(state),
         ...(['completed', 'failed', 'expired', 'cancelled'].includes(task.status) ? { checkpointProgress: checkpointProgressView(state, pending) } : {}),
         modelRequest: state?.modelRequest, milestones: state?.milestones,
@@ -216,7 +239,7 @@ async function run(id, user, deps = {}) {
     if (!claimed) { active.finish(id); return; }
     const controller = store.beginExecution(id), signal = controller.signal;
     let state, progress = { phase: 'preparing', message: '正在准备完整制作引擎。' }, renewing = false;
-    const ensureCurrent = async () => {
+    const ensureLeaseAlive = async () => {
         signal.throwIfAborted();
         const leased = repo.executionStatus ? await repo.executionStatus(user, id) : {
             ...await repo.read(user, id), status: (await store.getForUser(id, user))?.status
@@ -224,17 +247,21 @@ async function run(id, user, deps = {}) {
         if (leased?.status !== 'working') throw runtime.error('制作任务已停止或过期。', 'PPT_MASTER_STOPPED', 409);
         if ((leased.lease ?? leased.result_json?._lease) !== lease || Number(leased.leaseUntil ?? leased.result_json?._leaseUntil) < Date.now() / 1000) throw runtime.error('制作任务租约已被其他执行单元接管。', 'PPT_MASTER_LEASE_LOST', 409);
         if (!await (deps.parentActive || repository.parentActive)(state.request.runId, user)) throw runtime.error('所属任务已停止，制作引擎不再继续执行。', 'PPT_MASTER_PARENT_STOPPED', 409);
+    };
+    const ensureCurrent = async () => {
+        await ensureLeaseAlive();
         await (deps.ensureAccess || ensureAccess)(user, state.request);
     };
     const checkpoint = async (nextState, nextProgress) => {
-        await ensureCurrent(); state = nextState;
+        await ensureLeaseAlive(); state = nextState;
         progress = { ...nextProgress, steps: state.steps, maxSteps: state.request.maxSteps, usedTokens: state.usedTokens, tokenBudget: state.request.tokenBudget };
         if (!await repo.save(user, id, lease, state, progress)) throw runtime.error('制作任务租约已变化，旧执行已停止。', 'PPT_MASTER_LEASE_LOST', 409);
     };
     const heartbeat = setInterval(() => {
         if (renewing || !state) return;
         renewing = true;
-        ensureCurrent().then(() => repo.renew(user, id, lease)).then(saved => {
+        // 心跳仅做轻量级租约与运行态续期，避免每 10 秒重复查询全套模板与素材权限。
+        ensureLeaseAlive().then(() => repo.renew(user, id, lease)).then(saved => {
             if (!saved) throw runtime.error('制作任务租约已变化。', 'PPT_MASTER_LEASE_LOST', 409);
         }).catch(error => controller.abort(error)).finally(() => { renewing = false; });
     }, 10000);
@@ -302,9 +329,14 @@ async function run(id, user, deps = {}) {
             }
             if (state.outline && !deps.deliver) await checkpoint(state, { phase: 'delivery', message: '正在核对最终 PPTX 的逐页渲染与整稿构图。' });
             try {
+                const reviewStarted = Date.now();
                 prepared = deps.deliver ? null : await (deps.prepareDelivery || prepareDelivery)(user, id, state.request, result.receipt,
                     { signal, engine: state.engine, outline: state.outline, exportPath: state.lastExport?.path,
                         checklist: state.outline ? exportReview(state, state.deliveryReview.project).checklist : undefined });
+                if (!deps.deliver) {
+                    const timings = state.phaseTimings ||= {};
+                    timings.deliveryReviewMs = Math.round((timings.deliveryReviewMs || 0) + (Date.now() - reviewStarted));
+                }
                 break;
             } catch (reviewErr) {
                 const autoRepairs = Number(state.outlineProduction?.finalAutoRepairs || 0);
