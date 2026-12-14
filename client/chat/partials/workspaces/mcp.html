@@ -239,7 +239,7 @@
             <button id="mcp-edit-close-btn" class="btn-danger-outline workspace-modal-close" type="button"
                 aria-label="关闭工具服务配置">关闭</button>
         </div>
-        <form class="mcp-edit-form" onsubmit="return false;" autocomplete="off">
+        <form class="mcp-edit-form" data-prevent-native-submit="true" autocomplete="off">
             <input type="hidden" id="mcp-edit-id">
             <select id="mcp-edit-source-type" class="form-input" aria-label="工具服务类型" disabled>
                 <option value="external">外部工具服务（技术同事提供）</option>

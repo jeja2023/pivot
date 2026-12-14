@@ -155,8 +155,13 @@ function createChatRouter({
         const finishChatTrace = (status = 'closed', details = {}) => {
             chatTraceStatus = status;
             if (req.operationAudit && status === 'error') {
-                req.operationAudit.failed = true;
-                req.operationAudit.reason = details.code || 'CHAT_ERROR';
+                if (stopRequested || details.code === 'CHAT_CANCELLED') {
+                    req.operationAudit.interrupted = true;
+                    req.operationAudit.reason = 'USER_STOPPED';
+                } else {
+                    req.operationAudit.failed = true;
+                    req.operationAudit.reason = details.code || 'CHAT_ERROR';
+                }
             }
             return chatTrace.finish({
                 status,
@@ -181,6 +186,7 @@ function createChatRouter({
             if (conversationTurn?.lease_token && !conversationTurn.handled) await releaseChatTurn(conversationTurn, req.log);
             settleResponseResources();
             if (!res.destroyed && !res.writableEnded) res.end();
+            else req.operationAudit?.settle?.();
         };
         const completedTools = new Set();
         const persistAssistantResponse = createRetainedChatResponse({ res, enabled: !ephemeralVoice && !stagesHistoryChange, preserveThought: () => retainPreserveThought, keepAfterDisconnect: canDetach, log: req.log,
@@ -379,12 +385,14 @@ function createChatRouter({
             conversationTurn = await beginChatTurn({ req, res, state: chatState, modelCfg, writeSse, onStopRequested() {
                 if (abortController.signal.aborted) return;
                 stopRequested = true;
+                if (req.operationAudit) { req.operationAudit.interrupted = true; req.operationAudit.reason = 'USER_STOPPED'; }
                 if (stopActiveStream) void stopActiveStream();
                 onClientDisconnect();
             } });
             if (abortController.signal.aborted) return endResponse();
             if (conversationTurn?.id && req.operationAudit) {
                 req.operationAudit.operationId = conversationTurn.id;
+                req.operationAudit.deferOnDisconnect = canDetach;
                 require('../../services/request-context').getRequestContext().operationId = conversationTurn.id;
             }
             if (conversationTurn?.handled) return endResponse();
@@ -799,22 +807,20 @@ function createChatRouter({
                 return true;
             };
             stopActiveStream = () => { if (claimSettlement()) void endInterruptedStream(cancelled); };
-            // 上游把响应头发完之后再静默挂住时，axios 的 timeout 已经不起作用了——它只覆盖
-            // 「发出请求到收到响应头」这一段，不覆盖流体传输。此时既不会有 'end' 也不会有
-            // 'error'，于是 aiSemaphore 许可、模型端点许可和客户端 socket 会被永久持有，
-            // 只能靠重启进程释放。看门狗在「多久没收到任何字节」这个维度补上超时。
+            // 上游把响应头发完后静默挂住或持续慢速输出时，补齐空闲与总时长上限保护。
+            const abortStreamOnTimeout = (code, message, clientError, recordFailure) => {
+                if (!claimSettlement()) return;
+                const timeoutError = Object.assign(new Error(message), { code });
+                req.log.error({ sessionId, userId, modelId: modelCfg.id, code }, message);
+                if (recordFailure) recordModelFailure(modelCfg, timeoutError);
+                finishChatTrace('error', { phase: 'stream', error: message, code });
+                try { response.data?.destroy?.(); } catch (_) {}
+                try { abortController.abort(); } catch (_) {}
+                void endInterruptedStream({ error: clientError, code });
+            };
             const streamIdleWatchdog = createStreamIdleWatchdog({
-                onIdle: (idleMs) => {
-                    if (!claimSettlement()) return;
-                    const idleError = new Error(`上游模型流式响应空闲超过 ${Math.round(idleMs / 1000)} 秒`);
-                    idleError.code = 'MODEL_STREAM_IDLE_TIMEOUT';
-                    req.log.error({ sessionId, userId, modelId: modelCfg.id, idleMs }, '上游模型流长时间无数据，已主动中止');
-                    recordModelFailure(modelCfg, idleError);
-                    finishChatTrace('error', { phase: 'stream', error: idleError.message, code: idleError.code });
-                    try { response.data?.destroy?.(); } catch (_) {}
-                    try { abortController.abort(); } catch (_) {}
-                    void endInterruptedStream({ error: '模型响应超时中断，以上为已生成内容', code: idleError.code });
-                }
+                onIdle: idleMs => abortStreamOnTimeout('MODEL_STREAM_IDLE_TIMEOUT', `上游模型流式响应空闲超过 ${Math.round(idleMs / 1000)} 秒`, '模型响应超时中断，以上为已生成内容', true),
+                onMaxDuration: maxMs => abortStreamOnTimeout('MODEL_STREAM_MAX_DURATION', `上游模型流式生成总时长超过 ${Math.round(maxMs / 1000)} 秒`, '对话生成超过最大时长上限，以上为已生成内容', false)
             });
             activeWatchdog = streamIdleWatchdog;
 

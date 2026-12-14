@@ -292,7 +292,7 @@
                     </label>
                 </div>
             </div>
-            <form class="model-form" onsubmit="return false;" autocomplete="off">
+            <form class="model-form" data-prevent-native-submit="true" autocomplete="off">
                 <div class="model-form-scroll">
                     <input type="hidden" id="m-id">
                     <div class="form-item">
@@ -507,7 +507,7 @@
                 <h3 id="user-modal-title">添加用户</h3>
                 <p class="model-modal-desc">维护系统账号、角色与启用状态</p>
             </div>
-            <form class="model-form" onsubmit="return false;" autocomplete="off">
+            <form class="model-form" data-prevent-native-submit="true" autocomplete="off">
                 <input type="hidden" id="u-id">
                 <div class="form-item">
                     <label>用户名</label>
@@ -540,8 +540,8 @@
                     </select>
                 </div>
                 <div class="model-modal-actions">
-                    <button id="modal-user-cancel" class="btn-secondary">取消</button>
-                    <button id="modal-user-save" class="btn-primary">保存用户</button>
+                    <button id="modal-user-cancel" type="button" class="btn-secondary">取消</button>
+                    <button id="modal-user-save" type="button" class="btn-primary">保存用户</button>
                 </div>
             </form>
         </div>

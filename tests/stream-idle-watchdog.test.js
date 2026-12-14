@@ -3,9 +3,11 @@ const assert = require('node:assert/strict');
 
 const {
     DEFAULT_IDLE_TIMEOUT_MS,
+    DEFAULT_MAX_DURATION_MS,
     MIN_IDLE_TIMEOUT_MS,
     createStreamIdleWatchdog,
-    resolveStreamIdleTimeoutMs
+    resolveStreamIdleTimeoutMs,
+    resolveStreamMaxDurationMs
 } = require('../server/services/stream-idle-watchdog');
 
 test('空闲超时配置：缺省取默认值，显式 0 与非法值关闭看门狗，过小值抬到下限', () => {
@@ -179,4 +181,61 @@ test('上游正常结束时看门狗不介入，也不会在结束后再触发',
     assert.ok(!events.includes('idle'), '正常结束不得被判定为空闲');
     assert.ok(events.includes('end'));
     assert.equal(events.filter(item => item === 'release').length, 1);
+});
+
+test('最大总时长配置：缺省取默认值，0 与非法值关闭，过小值抬到下限', () => {
+    assert.equal(resolveStreamMaxDurationMs(undefined), DEFAULT_MAX_DURATION_MS);
+    assert.equal(resolveStreamMaxDurationMs(''), DEFAULT_MAX_DURATION_MS);
+    assert.equal(resolveStreamMaxDurationMs('0'), 0);
+    assert.equal(resolveStreamMaxDurationMs('bad'), 0);
+    assert.equal(resolveStreamMaxDurationMs('-5'), 0);
+    assert.equal(resolveStreamMaxDurationMs('100'), MIN_IDLE_TIMEOUT_MS);
+    assert.equal(resolveStreamMaxDurationMs('900000'), 900000);
+});
+
+test('持续有数据但超过最大总时长上限时触发 onMaxDuration 一次，且不触发 onIdle', () => {
+    const clock = createFakeClock();
+    const idleFires = [];
+    const maxFires = [];
+    const watchdog = createStreamIdleWatchdog({
+        idleMs: 10000,
+        maxDurationMs: 25000,
+        onIdle: ms => idleFires.push(ms),
+        onMaxDuration: ms => maxFires.push(ms),
+        now: clock.now,
+        setIntervalFn: clock.setIntervalFn,
+        clearIntervalFn: clock.clearIntervalFn
+    });
+    assert.equal(watchdog.enabled, true);
+    assert.equal(watchdog.maxDurationMs, 25000);
+    for (let i = 0; i < 6; i += 1) {
+        clock.advance(4000);
+        watchdog.touch();
+    }
+    assert.deepEqual(idleFires, []);
+    assert.deepEqual(maxFires, [], '总时长 24s 未达 25s 不得触发');
+    clock.advance(2000);
+    assert.deepEqual(idleFires, [], '持续有数据时不得误触发 onIdle');
+    assert.deepEqual(maxFires, [25000]);
+    clock.advance(60000);
+    assert.deepEqual(maxFires, [25000], 'onMaxDuration 只能触发一次');
+});
+
+test('空闲超时关闭但启用最大总时长时，仍能独立按总时长中止', () => {
+    const clock = createFakeClock();
+    const maxFires = [];
+    const watchdog = createStreamIdleWatchdog({
+        idleMs: 0,
+        maxDurationMs: 12000,
+        onIdle: () => { throw new Error('空闲超时已关闭'); },
+        onMaxDuration: ms => maxFires.push(ms),
+        now: clock.now,
+        setIntervalFn: clock.setIntervalFn,
+        clearIntervalFn: clock.clearIntervalFn
+    });
+    assert.equal(watchdog.enabled, true);
+    assert.equal(watchdog.idleMs, 0);
+    assert.equal(watchdog.maxDurationMs, 12000);
+    clock.advance(12000);
+    assert.deepEqual(maxFires, [12000]);
 });

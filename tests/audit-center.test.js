@@ -242,3 +242,136 @@ test('诊断默认只记元数据，临时留存按密钥编号和时限限制�
         await execute('DELETE FROM api_keys WHERE id=?',[key.id]);
     }
 });
+
+test('GET SSE 实时推送长连接正常断开不记中断误报，但鉴权拒绝与 POST 流式中断照常审计', async t => {
+    const http = require('node:http');
+    const { user, admin } = await fixture(t);
+    const app = express();
+    app.use((req, _res, next) => { req.id = randomUUID(); runWithRequestContext({ requestId: req.id }, next); });
+    app.use(criticalWriteResponse);
+    app.use(auditRequests);
+    app.get('/api/events', (req, res) => {
+        if (req.query.deny === '1') {
+            req.user = user;
+            return res.status(401).json({ error: '未登录' });
+        }
+        req.user = user;
+        res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+        res.flushHeaders();
+        res.write('event: connected\ndata: {}\n\n');
+    });
+    app.post('/api/chat', (req, res) => {
+        req.user = user;
+        res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+        res.flushHeaders();
+        res.write('data: {"delta":"hi"}\n\n');
+    });
+    const server = app.listen(0, '127.0.0.1');
+    await new Promise(resolve => server.once('listening', resolve));
+    t.after(() => new Promise(resolve => { server.closeAllConnections?.(); server.close(resolve); }));
+    const port = server.address().port;
+
+    const abortAfterHeaders = (method, urlPath) => new Promise((resolve, reject) => {
+        const req = http.request({ host: '127.0.0.1', port, method, path: urlPath }, res => {
+            res.once('data', () => {
+                req.destroy();
+                setTimeout(resolve, 60);
+            });
+        });
+        req.on('error', err => {
+            if (err.code === 'ECONNRESET') return;
+            reject(err);
+        });
+        req.end();
+    });
+
+    // 1. GET /api/events 正常建立 SSE 后由客户端断开 -> 不应产生中断误报
+    await abortAfterHeaders('GET', '/api/events');
+    // 2. GET /api/events 鉴权失败（401） -> 应照常记 denied 审计
+    const denied = await fetch(`http://127.0.0.1:${port}/api/events?deny=1`);
+    assert.equal(denied.status, 401);
+    // 3. POST /api/chat 业务流式输出被客户端中断 -> 应照常记 interrupted 审计
+    await abortAfterHeaders('POST', '/api/chat');
+
+    await flushAllWrites();
+    const list = await records.listAuditRecords(admin, { username: user.username });
+    const eventsInterrupted = list.data.filter(r => r.details === '/api/events' && r.audit_meta?.result === 'interrupted');
+    const eventsDenied = list.data.filter(r => r.details === '/api/events' && r.audit_meta?.result === 'denied');
+    const chatInterrupted = list.data.filter(r => r.details === '/api/chat' && r.audit_meta?.result === 'interrupted');
+
+    assert.equal(eventsInterrupted.length, 0, '正常关闭 GET /api/events 长连接不应写入中断审计日志');
+    assert.equal(eventsDenied.length, 1, 'GET /api/events 返回 401 时应保留拒绝审计记录');
+    assert.equal(chatInterrupted.length, 1, 'POST /api/chat 流式中断应继续写入中断审计记录');
+    assert.equal(chatInterrupted[0].audit_meta?.reason, 'CLIENT_CLOSED');
+});
+
+test('可续跑对话断开连接时延迟审计：后台完成不记 499，手动停止记 USER_STOPPED，超时记真实失败原因', async t => {
+    const http = require('node:http');
+    const { user, admin } = await fixture(t);
+    const app = express();
+    app.use((req, _res, next) => { req.id = randomUUID(); runWithRequestContext({ requestId: req.id }, next); });
+    app.use(criticalWriteResponse);
+    app.use(auditRequests);
+    app.post('/api/chat', (req, res) => {
+        req.user = user;
+        const mode = String(req.query.mode || 'complete');
+        const opId = `ct_${mode}_${randomUUID().slice(0, 8)}`;
+        req.operationAudit.operationId = opId;
+        req.operationAudit.deferOnDisconnect = () => true;
+        logAction(req, '发送消息', `发送消息到会话: s_${mode}`, {
+            result: 'accepted', objectType: 'sessions', objectId: `s_${mode}`, operationId: opId, immediate: true
+        });
+        res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+        res.flushHeaders();
+        res.write('data: {"delta":"working"}\n\n');
+        res.once('close', () => {
+            setTimeout(() => {
+                if (mode === 'stop') {
+                    req.operationAudit.settle({ interrupted: true, reason: 'USER_STOPPED' });
+                } else if (mode === 'max_duration') {
+                    req.operationAudit.settle({ failed: true, reason: 'MODEL_STREAM_MAX_DURATION' });
+                } else {
+                    req.operationAudit.settle();
+                }
+            }, 40);
+        });
+    });
+    const server = app.listen(0, '127.0.0.1');
+    await new Promise(resolve => server.once('listening', resolve));
+    t.after(() => new Promise(resolve => { server.closeAllConnections?.(); server.close(resolve); }));
+    const port = server.address().port;
+
+    const abortAfterChunk = (mode) => new Promise((resolve, reject) => {
+        const req = http.request({ host: '127.0.0.1', port, method: 'POST', path: `/api/chat?mode=${mode}` }, res => {
+            res.once('data', () => {
+                req.destroy();
+                setTimeout(resolve, 120);
+            });
+        });
+        req.on('error', err => {
+            if (err.code === 'ECONNRESET') return;
+            reject(err);
+        });
+        req.end();
+    });
+
+    await abortAfterChunk('complete');
+    await abortAfterChunk('stop');
+    await abortAfterChunk('max_duration');
+
+    await flushAllWrites();
+    const list = await records.listAuditRecords(admin, { username: user.username });
+    const fallbackChat = list.data.filter(r => r.details === '/api/chat');
+    const completeFallback = fallbackChat.filter(r => String(r.audit_meta?.operationId || '').startsWith('ct_complete_'));
+    const stopFallback = fallbackChat.filter(r => String(r.audit_meta?.operationId || '').startsWith('ct_stop_'));
+    const maxDurFallback = fallbackChat.filter(r => String(r.audit_meta?.operationId || '').startsWith('ct_max_duration_'));
+
+    assert.equal(completeFallback.length, 0, '分离续跑后台成功完成时不应写入 499 CLIENT_CLOSED 兜底错误');
+    assert.equal(stopFallback.length, 1, '用户主动停止时应记录一条中断审计');
+    assert.equal(stopFallback[0].audit_meta?.result, 'interrupted');
+    assert.equal(stopFallback[0].audit_meta?.reason, 'USER_STOPPED');
+    assert.equal(stopFallback[0].audit_meta?.httpStatus, 499);
+    assert.equal(maxDurFallback.length, 1, '后台命中最大时长上限时应记录一条失败审计');
+    assert.equal(maxDurFallback[0].audit_meta?.result, 'failed');
+    assert.equal(maxDurFallback[0].audit_meta?.reason, 'MODEL_STREAM_MAX_DURATION');
+});

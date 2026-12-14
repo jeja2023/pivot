@@ -37,7 +37,7 @@ for (const width of [1280, 390]) {
         for (const tab of ['logs', 'users', 'memories']) {
             await page.locator(`#tab-${tab}`).click();
             const pager = page.locator(`#pagination-${tab}`);
-            const lastPage = tab === 'users' ? 4 : 3;
+            const lastPage = tab === 'memories' ? 3 : 4;
             await expect(pager).toContainText(`第 1 / ${lastPage} 页`);
             for (const [label, target] of [['下一页', 2], ['末页', lastPage], ['上一页', lastPage - 1], ['首页', 1]]) {
                 const calls = pages[tab].length;

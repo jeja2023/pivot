@@ -517,7 +517,26 @@ window.Pivot?.exposeModule?.('chat.sessionActions', {
 ]);
 
 // --- 事件绑定 (集中管理以增强 CSP 安全性) ---
-const bind = (id, fn, event = 'click') => document.getElementById(id)?.addEventListener(event, fn);
+const boundControlEvents = new WeakMap();
+const bind = (id, fn, event = 'click') => {
+    const el = document.getElementById(id);
+    if (!el) return;
+    let events = boundControlEvents.get(el);
+    if (!events) {
+        events = new Set();
+        boundControlEvents.set(el, events);
+    }
+    if (events.has(event)) return;
+    events.add(event);
+    el.addEventListener(event, fn);
+};
+
+// 严格 CSP 禁用内联 onsubmit 属性，统一通过委托阻止声明式非提交表单触发整页刷新。
+document.addEventListener('submit', event => {
+    if (event.target?.tagName === 'FORM' && event.target.dataset?.preventNativeSubmit === 'true') {
+        event.preventDefault();
+    }
+});
 
 const sidebarViewportMedia = window.matchMedia('(max-width: 720px)');
 const syncSidebarForViewport = (media = sidebarViewportMedia) => {
@@ -671,8 +690,6 @@ function bindMountedWorkspaceControls(name) {
     bind('observability-webhook-save', () => window.Pivot.legacy.saveObservabilityWebhook?.());
     bind('model-add-btn', () => window.Pivot.legacy.openModelModal());
     bind('user-add-btn', () => window.Pivot.legacy.openUserModal());
-    bind('modal-user-cancel', () => window.Pivot.legacy.closeUserModal());
-    bind('modal-user-save', () => window.Pivot.legacy.saveUser());
     bind('user-template-btn', () => window.Pivot.legacy.downloadUserTemplate());
     bind('user-import-btn', () => document.getElementById('user-import-input')?.click());
     bind('user-import-input', () => window.Pivot.legacy.importUsers(), 'change');

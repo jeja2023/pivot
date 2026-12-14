@@ -234,7 +234,7 @@
                     <p class="model-modal-desc">设置法规库与知识库共用的文本向量模型与服务接口，用于语义检索与文档分块表征。</p>
                 </div>
             </div>
-            <form class="model-form retrieval-model-config-form" onsubmit="return false;" autocomplete="off">
+            <form class="model-form retrieval-model-config-form" data-prevent-native-submit="true" autocomplete="off">
                 <div class="retrieval-callout-card retrieval-callout-info">
                     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"></circle><line x1="12" y1="16" x2="12" y2="12"></line><line x1="12" y1="8" x2="12.01" y2="8"></line></svg>
                     <span><strong>全局共用规范</strong>：法规库与知识库使用同一系统向量模型。调整配置后，新文档切片将使用新模型，已有向量在重构前继续有效。</span>
@@ -311,7 +311,7 @@
                     <p class="model-modal-desc">设置 Cross-Encoder 精排服务，对初筛候选切片进行二次打分，仅作用于权限过滤后的候选集。</p>
                 </div>
             </div>
-            <form class="model-form retrieval-model-config-form" onsubmit="return false;" autocomplete="off">
+            <form class="model-form retrieval-model-config-form" data-prevent-native-submit="true" autocomplete="off">
                 <div class="retrieval-switch-card">
                     <div class="retrieval-switch-info">
                         <span class="retrieval-switch-title">启用外部重排序 (Cross-Encoder)</span>
@@ -405,7 +405,7 @@
                     <p class="model-modal-desc">调整语义过滤阈值、上下文注入命中数与知识库文档分块切片规则，法规库与知识库共用此策略。</p>
                 </div>
             </div>
-            <form class="model-form retrieval-model-config-form" onsubmit="return false;" autocomplete="off">
+            <form class="model-form retrieval-model-config-form" data-prevent-native-submit="true" autocomplete="off">
                 <section class="retrieval-config-section retrieval-config-policy" aria-labelledby="retrieval-policy-section-title">
                     <div class="retrieval-config-section-head"><h4 id="retrieval-policy-section-title">检索策略</h4><p>法规库与知识库共用此策略。</p></div>
                     
@@ -497,7 +497,7 @@
                     <p class="model-modal-desc">设置外部 OCR HTTP 服务地址，用于文档识别、页面版面分析及文字提取。服务需支持 GET /health 与 POST /ocr 协议。</p>
                 </div>
             </div>
-            <form class="model-form retrieval-model-config-form" onsubmit="return false;" autocomplete="off">
+            <form class="model-form retrieval-model-config-form" data-prevent-native-submit="true" autocomplete="off">
                 <section class="retrieval-config-section" aria-labelledby="ocr-service-section-title">
                     <div class="retrieval-config-section-head">
                         <h4 id="ocr-service-section-title">外部 OCR 服务</h4>

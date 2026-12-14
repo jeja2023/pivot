@@ -177,6 +177,12 @@ function normalizeChatError({ error, detail, statusCode, code } = {}) {
     }
 
     // 5.7 请求超时或连接中途重置
+    if (/MODEL_STREAM_MAX_DURATION/i.test(combinedText)) {
+        title = '对话生成超过最大时长上限';
+        finalCode = finalCode || 'MODEL_STREAM_MAX_DURATION';
+        detailText = '本次流式生成持续时间超过系统设定的最大总时长上限，已自动中止以释放并发资源。\n\n💡 建议解决方案：可精简问题拆分生成，或由管理员适当调高 MODEL_STREAM_MAX_DURATION_MS。';
+        return { title, detailText, statusCode: finalStatusCode, code: finalCode, retryable: true };
+    }
     if (/ECONNABORTED|timeout of \d+ms exceeded|MODEL_STREAM_IDLE_TIMEOUT/i.test(combinedText)) {
         title = '模型响应超时';
         finalCode = finalCode || 'UPSTREAM_TIMEOUT';

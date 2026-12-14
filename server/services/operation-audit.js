@@ -24,6 +24,7 @@ const modules = [
 ];
 const highFrequency = /\/(?:heartbeat|draft|presence|poll|progress|typing|refresh|renew|stream-tickets|claim|challenge|seen|read|dismiss|pin|shortcuts|next)$|\/apps\/official-writing\/documents\/:clientId$/;
 const significantRead = /\/(?:export|download|print|api-call-logs|logs|trace)(?:\/|$)|\/admin\/users\/:id\/(?:messages|attachments)|\/uploads\//;
+const passiveEventStream = /^\/api\/(?:events(?:\/channels)?|streaming\/[^/]+\/stream|agent\/runs\/[^/]+\/stream)$/;
 const methods = { POST: '提交', DELETE: '删除', PATCH: '调整', PUT: '更新', GET: '读取' };
 
 function identifier(value) {
@@ -95,14 +96,25 @@ logAction.inTransaction = async function (trx, req, action, details, options = {
     if (req.operationAudit) req.operationAudit.committedAction = true;
 };
 
+function isExpectedSseDisconnect(req, res, aborted, status, route, context) {
+    if (!aborted || context?.failed || req.method !== 'GET' || status >= 400) return false;
+    const contentType = String(res.getHeader?.('content-type') || '').toLowerCase();
+    return contentType.includes('text/event-stream') || passiveEventStream.test(route.route);
+}
+
 function finish(req, res, aborted) {
     const context = req.operationAudit;
     if (context.closed) return;
     context.closed = true;
     const status = res.statusCode;
-    const outcome = context.failed && status < 400 && !aborted ? 'failed' : resultFor(status, aborted);
-    const failed = ['failed', 'denied', 'interrupted'].includes(outcome);
     const route = describeOperationRoute(req);
+    const effectiveAborted = aborted && !isExpectedSseDisconnect(req, res, aborted, status, route, context);
+    const outcome = context.interrupted
+        ? 'interrupted'
+        : context.failed && status < 400 && !effectiveAborted
+            ? 'failed'
+            : resultFor(status, effectiveAborted);
+    const failed = ['failed', 'denied', 'interrupted'].includes(outcome);
     const method = methods[req.method];
     const download = Boolean(res.getHeader('content-disposition'));
     const fallback = method && (req.route || req.user || [401, 403, 429].includes(status)) && (failed || download ||
@@ -114,13 +126,13 @@ function finish(req, res, aborted) {
     for (const record of context.records) {
         const meta = record.auditMeta;
         meta.durationMs = Math.max(0, Date.now() - context.start);
-        meta.httpStatus = aborted ? 499 : status;
+        meta.httpStatus = effectiveAborted || (context.interrupted && (context.detached || res.destroyed)) ? 499 : status;
         meta.objectId ||= context.objectId;
         meta.runId ||= context.runId;
         if (meta.operationId === context.operationId) meta.operationId = meta.runId || context.jobId || context.operationId;
         if (failed || meta.result === 'unknown') meta.result = outcome;
         if (!failed && context.jobId && !context.committedAction && meta.result === 'success' && req.method === 'POST') meta.result = 'accepted';
-        if (failed) meta.reason ||= identifier(context.reason) || (aborted ? 'CLIENT_CLOSED' : status < 400 ? 'OPERATION_FAILED' : 'HTTP_' + status);
+        if (failed) meta.reason ||= identifier(context.reason) || (effectiveAborted ? 'CLIENT_CLOSED' : context.interrupted ? 'USER_STOPPED' : status < 400 ? 'OPERATION_FAILED' : 'HTTP_' + status);
         if (download) meta.phase = 'generated';
         trackAuditWrite(req, record);
     }
@@ -130,7 +142,17 @@ function finish(req, res, aborted) {
 function auditRequests(req, res, next) {
     const path = (req.originalUrl || '').split('?')[0];
     if (!/^\/(?:api|v1|uploads)\//.test(path)) return next();
-    const context = req.operationAudit = { records: [], start: Date.now(), operationId: randomUUID() };
+    const context = req.operationAudit = {
+        records: [],
+        start: Date.now(),
+        operationId: randomUUID(),
+        settle(options = {}) {
+            if (options.reason) context.reason = identifier(options.reason) || context.reason;
+            if (options.interrupted) context.interrupted = true;
+            if (options.failed) context.failed = true;
+            finish(req, res, Boolean(options.aborted));
+        }
+    };
     Object.assign(getRequestContext(), { operationId: context.operationId });
     const json = res.json;
     res.json = function (body) {
@@ -149,8 +171,13 @@ function auditRequests(req, res, next) {
         return end.apply(this, args);
     };
     require('./http-response-lifecycle').onResponseSettled(res, complete => {
-        if (!context.closed) finish(req, res, !complete);
-        else if (!complete && res.getHeader('content-disposition')) {
+        if (!context.closed) {
+            if (!complete && typeof context.deferOnDisconnect === 'function' && context.deferOnDisconnect()) {
+                context.detached = true;
+                return;
+            }
+            finish(req, res, !complete);
+        } else if (!complete && res.getHeader('content-disposition')) {
             logAction(req, '文件传输中断', '未确认完整发送', { result: 'interrupted' });
         }
     });

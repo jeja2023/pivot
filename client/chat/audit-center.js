@@ -196,6 +196,13 @@
 
     const reasonLabels = {
         CLIENT_CLOSED: '客户端主动断开连接',
+        USER_STOPPED: '用户主动停止生成',
+        CHAT_CANCELLED: '用户已中止本次生成',
+        MODEL_STREAM_IDLE_TIMEOUT: '模型流式响应空闲超时',
+        MODEL_STREAM_MAX_DURATION: '对话生成超过最大时长上限',
+        STREAM_INTERRUPTED: '上游模型流传输中断',
+        MODEL_REQUEST_ERROR: '上游模型请求异常',
+        CHAT_ERROR: '对话处理异常',
         OPERATION_FAILED: '业务操作执行失败',
         MODEL_EMPTY_RESPONSE: '模型未返回有效内容',
         EXPORT_TOO_LARGE: '导出范围过大',

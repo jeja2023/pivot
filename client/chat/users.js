@@ -192,7 +192,9 @@ window.Pivot.legacy.prepareEditUser = (user) => {
     document.getElementById('user-modal-container').classList.remove('hidden');
 };
 
+let savingUser = false;
 window.Pivot.legacy.saveUser = async () => {
+    if (savingUser) return;
     const id = document.getElementById('u-id').value;
     const payload = {
         username: document.getElementById('u-username').value,
@@ -206,16 +208,24 @@ window.Pivot.legacy.saveUser = async () => {
         const passwordError = userPasswordError(payload.password, '初始密码');
         if (passwordError) return showToast(passwordError, 'error');
     }
-    const res = await apiFetch(API_BASE + (id ? `/admin/users/${id}` : '/admin/users'), {
-        method: id ? 'PUT' : 'POST',
-        headers: authHeaders({ 'Content-Type': 'application/json' }),
-        body: JSON.stringify(payload)
-    });
-    const data = await res.json();
-    if (!res.ok) return showToast(data.error || '保存失败', 'error');
-    window.Pivot.legacy.closeUserModal();
-    window.Pivot.legacy.loadUsers(pageState.users);
-    showToast('用户已保存');
+    const saveBtn = document.getElementById('modal-user-save');
+    savingUser = true;
+    if (saveBtn) saveBtn.disabled = true;
+    try {
+        const res = await apiFetch(API_BASE + (id ? `/admin/users/${id}` : '/admin/users'), {
+            method: id ? 'PUT' : 'POST',
+            headers: authHeaders({ 'Content-Type': 'application/json' }),
+            body: JSON.stringify(payload)
+        });
+        const data = await res.json();
+        if (!res.ok) return showToast(data.error || '保存失败', 'error');
+        window.Pivot.legacy.closeUserModal();
+        window.Pivot.legacy.loadUsers(pageState.users);
+        showToast('用户已保存');
+    } finally {
+        savingUser = false;
+        if (saveBtn) saveBtn.disabled = false;
+    }
 };
 
 window.Pivot.legacy.resetUserPassword = async (id) => {

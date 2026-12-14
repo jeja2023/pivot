@@ -1,3 +1,17 @@
+## [v0.8.15] - 2026-12-14
+
+### 审计误报收口、对话流式总时长保护与表单防原生提交修复
+
+**升级提示**　从 v0.8.14 升级无需新增数据库迁移或第三方依赖；仅涉及服务端与 Web 前端静态资源，更新代码并重启服务、刷新页面即可生效（无需重新打包桌面端）。新增可选环境变量 `MODEL_STREAM_MAX_DURATION_MS`（默认 `600000` 毫秒即 10 分钟，不配置自动生效，设为 `0` 关闭总时长上限）。从 v0.8.8 或更早版本跨版升级时，仍须执行中间版本的 PostgreSQL 迁移。详见[升级与回退](docs/生产环境离线部署.md#当前版本升级)。
+
+- **消除被动 SSE 订阅正常断连审计误报**　在 `server/services/operation-audit.js` 中增加被动 `GET` 事件流识别（`text/event-stream` 及 `/api/events`、`/api/events/channels`、`/api/streaming/:sessionId/stream`、`/api/agent/runs/:runId/stream`），页面刷新/切换/退出导致的长连接正常断开不再误报为 `中断 / HTTP 499 / CLIENT_CLOSED`；同时保留鉴权拒绝（`401/403/429`）、服务端错误（`5xx`）与 `POST` 业务流中断审计。
+- **可续跑对话延迟审计与手动停止区分**　`server/services/operation-audit.js` 支持可分离续跑请求的 `deferOnDisconnect` 与 `settle()` 延迟结算，`server/routes/chat/index.js` 在 `resumeOnDisconnect` 对话断连转入后台续跑时不再立即误写红色 `499 CLIENT_CLOSED`：后台成功落库时不生成错误兜底记录，用户点击「停止生成」时明确记为 `interrupted / USER_STOPPED`，上游异常或超时记为真实失败原因；同步在 `client/chat/audit-center.js` 补齐相关原因码中文标签。
+- **对话流式最大总时长上限保护**　在 `server/services/stream-idle-watchdog.js` 新增 `MODEL_STREAM_MAX_DURATION_MS`（默认 `600000` 毫秒）与 `onMaxDuration` 回调，并在 `POST /api/chat` 接入总时长保护（`MODEL_STREAM_MAX_DURATION`），防止上游模型持续慢速吐字或重复生成长期占满并发槽位并触发反代硬断；该超时保留已生成正文并向用户返回友好提示（`server/services/chat-errors.js`），不触发模型端点熔断。
+- **修复用户编辑保存 499 中断与 CSP 表单提交隐患**　为 `client/chat/partials/pre-app-modals.html` 用户弹窗的「保存用户 / 取消」按钮补齐 `type="button"`；清理全站 8 处会被严格 CSP（`script-src-attr 'none'`）拦截的内联 `onsubmit="return false;"` 并统一改为 `data-prevent-native-submit="true"` 与文档级 `submit` 委托拦截；在 `client/chat/app/main.js` 对 `bind()` 增加基于 `WeakMap` 的幂等去重并移除重复绑定，在 `client/chat/users.js` 为 `saveUser()` 增加并发防重入与按钮禁用态，彻底解决点击「保存用户」瞬间整页刷新掐断 `PUT /api/admin/users/:id`（`65ms / 499 CLIENT_CLOSED`）的问题。
+- **E2E 分页预期同步**　将 `tests/e2e/settings-pagination.spec.js` 中审计日志总页数断言同步至每页 15 条（`60 / 15 = 4` 页）。
+
+**验证范围**　已通过 `node scripts/run_node_tests.js tests/audit-center.test.js tests/audit-health.test.js tests/stream-idle-watchdog.test.js tests/sse-response-lifecycle.test.js`（25/25）、`node --test tests/admin-user-records-client.test.js`（6/6）、`node --test tests/settings-page-contract.test.js`（15/15）、`node --test tests/env-registry.test.js`（4/4），以及改动文件 ESLint、`node scripts/check_chat_assets.js`、`node scripts/check_development_standards.js --changed`、`npm run check:governance`、`node scripts/check_syntax.js`、`npm run check:text`、`npm run check:env-example`。本机磁盘空间门槛导致未直接运行本地 Playwright `run_e2e_tests.js`，由 CI 完整复验。
+
 ## [v0.8.14] - 2026-12-14
 
 ### 审计日志重构与列扩展、桌面默认窗口自适应及治理界面中文化

@@ -12,7 +12,8 @@ function element(id) {
 
 function createSandbox(sessionsByUser, respond) {
     const elements = new Map(['user-record-session-select', 'user-record-include-deleted', 'user-record-refresh-btn', 'user-records-title',
-        'user-records-modal', 'user-records-body', 'pagination-userRecords'].map(id => [id, element(id)]));
+        'user-records-modal', 'user-records-body', 'pagination-userRecords',
+        'user-modal-container', 'u-id', 'u-username', 'u-password', 'u-nickname', 'u-unit', 'u-role', 'u-status', 'modal-user-save'].map(id => [id, element(id)]));
     const requests = [];
     const select = elements.get('user-record-session-select');
     const sandbox = {
@@ -44,7 +45,7 @@ function createSandbox(sessionsByUser, respond) {
     };
     vm.createContext(sandbox);
     vm.runInContext(fs.readFileSync(path.join(__dirname, '../client/chat/users.js'), 'utf8'), sandbox);
-    return { legacy: sandbox.window.Pivot.legacy, sandbox, requests, select, body: elements.get('user-records-body') };
+    return { legacy: sandbox.window.Pivot.legacy, sandbox, requests, select, body: elements.get('user-records-body'), elements };
 }
 
 test('管理员重新打开用户记录弹窗时默认显示全部会话，不沿用上次选择的会话', async () => {
@@ -102,4 +103,55 @@ test('非超级管理员打开用户记录时不发出查询', async () => {
     sandbox.isSuperAdminUser = () => false;
     await legacy.openUserRecords({ id: 1, username: 'test' });
     assert.deepEqual(requests, []);
+});
+
+test('用户编辑弹窗按钮声明 type="button" 且聊天模板不含被 CSP 拦截的内联 onsubmit', () => {
+    const chatDir = path.join(__dirname, '../client/chat');
+    const htmlFiles = [];
+    const walk = dir => {
+        for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+            const full = path.join(dir, entry.name);
+            if (entry.isDirectory()) walk(full);
+            else if (entry.isFile() && entry.name.endsWith('.html')) htmlFiles.push(full);
+        }
+    };
+    walk(chatDir);
+    assert.ok(htmlFiles.length > 0);
+    for (const file of htmlFiles) {
+        const html = fs.readFileSync(file, 'utf8');
+        assert.doesNotMatch(html, /\bonsubmit\s*=/i, `${path.relative(chatDir, file)} 不得使用会被 CSP script-src-attr 拦截的内联 onsubmit`);
+    }
+
+    const modals = fs.readFileSync(path.join(chatDir, 'partials/pre-app-modals.html'), 'utf8');
+    assert.match(modals, /<button[^>]*id="modal-user-cancel"[^>]*type="button"/);
+    assert.match(modals, /<button[^>]*id="modal-user-save"[^>]*type="button"/);
+
+    const mainJs = fs.readFileSync(path.join(chatDir, 'app/main.js'), 'utf8');
+    assert.match(mainJs, /preventNativeSubmit === 'true'/);
+    assert.match(mainJs, /boundControlEvents/);
+});
+
+test('saveUser 在保存请求未完成前禁用按钮并阻止并发重入', async () => {
+    let resolvePut;
+    const { legacy, requests, elements } = createSandbox({}, url => {
+        if (url === '/api/admin/users/1') {
+            return new Promise(resolve => { resolvePut = resolve; });
+        }
+    });
+    elements.get('u-id').value = '1';
+    elements.get('u-username').value = 'admin';
+    elements.get('u-nickname').value = '系统管理员';
+    elements.get('u-unit').value = '智枢系统管理员';
+    elements.get('u-role').value = 'admin';
+    elements.get('u-status').value = 'active';
+    const saveBtn = elements.get('modal-user-save');
+
+    const first = legacy.saveUser();
+    const second = legacy.saveUser();
+    assert.equal(saveBtn.disabled, true, '提交进行中应禁用保存按钮');
+    assert.equal(requests.filter(url => url === '/api/admin/users/1').length, 1, '并发重入不得重复发出 PUT /api/admin/users/1');
+
+    resolvePut({ ok: true, json: async () => ({ success: true }) });
+    await Promise.all([first, second]);
+    assert.equal(saveBtn.disabled, false, '保存结束后应恢复按钮可用状态');
 });
