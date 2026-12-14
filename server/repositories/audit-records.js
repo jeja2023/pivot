@@ -94,7 +94,7 @@ function auditQuery(user, filters = {}) {
     const from = `FROM (${projected}) l LEFT JOIN users u ON u.id = COALESCE(l.user_id,
         CASE WHEN l.audit_meta->>'initiatorId' ~ '^[0-9]{1,18}$' THEN (l.audit_meta->>'initiatorId')::bigint END)
         ${fields.length ? 'WHERE ' + fields.join(' AND ') : ''}`;
-    const sql = `SELECT l.*, COALESCE(NULLIF(u.deleted_username,''),u.username) AS username, u.nickname
+    const sql = `SELECT l.*, COALESCE(NULLIF(u.deleted_username,''),u.username) AS username, u.nickname, u.unit
         ${from} ORDER BY l.timestamp DESC NULLS LAST, l.dataset, l.audit_id DESC, l.id DESC`;
     return { sql, from, params, dataset };
 }

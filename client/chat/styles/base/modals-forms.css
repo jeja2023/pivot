@@ -1392,16 +1392,19 @@ input::-webkit-contacts-auto-fill-button {
 }
 
 #app { display: flex; height: 100vh; }
+body.pivot-desktop-runtime {
+    --pivot-desktop-titlebar-height: max(30px, env(titlebar-area-height, 30px));
+}
 body.pivot-desktop-runtime #app {
-    height: calc(100vh - 30px);
-    height: calc(100dvh - 30px);
-    margin-top: 30px;
+    height: calc(100vh - var(--pivot-desktop-titlebar-height, 30px));
+    height: calc(100dvh - var(--pivot-desktop-titlebar-height, 30px));
+    margin-top: var(--pivot-desktop-titlebar-height, 30px);
 }
 body.pivot-desktop-runtime:not(.auth-active) #app {
-    height: calc(100vh - 30px) !important;
-    height: calc(100dvh - 30px) !important;
-    max-height: calc(100vh - 30px) !important;
-    max-height: calc(100dvh - 30px) !important;
+    height: calc(100vh - var(--pivot-desktop-titlebar-height, 30px)) !important;
+    height: calc(100dvh - var(--pivot-desktop-titlebar-height, 30px)) !important;
+    max-height: calc(100vh - var(--pivot-desktop-titlebar-height, 30px)) !important;
+    max-height: calc(100dvh - var(--pivot-desktop-titlebar-height, 30px)) !important;
     min-height: 0 !important;
     border-top: 1px solid rgba(148, 163, 184, 0.16);
 }
@@ -1416,7 +1419,7 @@ body.pivot-desktop-runtime .desktop-window-drag-region {
     top: 0;
     left: 0;
     right: 0;
-    height: 30px;
+    height: var(--pivot-desktop-titlebar-height, 30px);
     display: flex;
     align-items: center;
     background: #ffffff;
@@ -1428,7 +1431,7 @@ body.pivot-desktop-runtime.auth-active .desktop-window-drag-region {
     display: none;
 }
 body.pivot-desktop-runtime:not(.auth-active) .modal-overlay {
-    inset: 30px 0 0;
+    inset: var(--pivot-desktop-titlebar-height, 30px) 0 0;
 }
 body.pivot-desktop-runtime .desktop-app-menu-trigger,
 body.pivot-desktop-runtime button,

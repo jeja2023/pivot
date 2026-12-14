@@ -267,16 +267,16 @@ test('API 接入与全局权限选择器严格隔离，杜绝跨面板解冻非�
     assert.match(adminJs, /\.super-admin-only:not\(\.admin-tab-content\)/);
 });
 
-test('长期记忆与审计日志数据表格默认按每页 20 条分页', () => {
+test('长期记忆默认按每页 20 条、审计日志默认按每页 15 条分页', () => {
     const adminJs = read('client/chat/admin.js');
     const memoryJs = read('client/chat/admin-settings-memory.js');
     const statsJs = read('client/chat/stats.js');
     const settingsJs = read('client/chat/admin-settings.js');
 
     assert.match(adminJs, /memoriesLimit:\s*20/);
-    assert.match(adminJs, /logsLimit:\s*20/);
+    assert.match(adminJs, /logsLimit:\s*15/);
     assert.match(memoryJs, /pageState\.memoriesLimit\s*\|\|\s*20/);
-    assert.match(statsJs, /pageState\.logsLimit\s*\|\|\s*20/);
+    assert.match(statsJs, /pageState\.logsLimit\s*\|\|\s*15/);
     assert.match(settingsJs, /tab === 'logs'/);
 });
 

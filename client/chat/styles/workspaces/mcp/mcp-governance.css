@@ -402,8 +402,7 @@
     white-space: nowrap;
 }
 
-.mcp-product-card-head em,
-.mcp-operation-row em {
+.mcp-product-card-head em {
     flex: 0 0 auto;
     padding: 2px 6px;
     border-radius: 999px;
@@ -440,41 +439,171 @@
 .mcp-operation-summary span {
     display: inline-flex;
     align-items: center;
+    gap: 4px;
     max-width: 100%;
-    padding: 2px 6px;
+    padding: 3px 8px;
     overflow: hidden;
-    border: 1px solid rgba(148, 163, 184, 0.18);
-    border-radius: 5px;
-    background: #f8fafc;
-    color: #475569;
-    font-size: 0.62rem;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    background: var(--bg-side);
+    color: var(--text-muted);
+    font-size: 0.72rem;
     text-overflow: ellipsis;
     white-space: nowrap;
 }
 
 .mcp-operation-summary {
-    padding: 8px;
-    border-radius: 8px;
-    background: #f8fafc;
+    padding: 8px 10px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+    background: var(--bg-side);
 }
 
-.mcp-operation-summary b { color: var(--text-main, #1e293b); }
-.mcp-product-empty { padding: 14px; color: var(--text-muted, #64748b); font-size: 0.72rem; text-align: center; }
+.mcp-operation-summary b {
+    color: var(--text-main);
+    font-variant-numeric: tabular-nums;
+}
+.mcp-product-empty { padding: 14px; color: var(--text-muted); font-size: 0.72rem; text-align: center; }
 
+.mcp-operation-list {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+}
 
-.mcp-operation-list { display: flex; flex-direction: column; gap: 5px; }
-.mcp-operation-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 10px; align-items: center; padding: 8px; border: 1px solid rgba(148, 163, 184, 0.16); border-radius: 8px; }
-.mcp-operation-row > div { display: flex; align-items: center; gap: 7px; min-width: 0; }
-.mcp-operation-row strong { overflow: hidden; color: var(--text-main, #1e293b); font-size: 0.72rem; text-overflow: ellipsis; white-space: nowrap; }
-.mcp-operation-row span,
-.mcp-operation-row small { color: var(--text-muted, #64748b); font-size: 0.64rem; }
-.mcp-operation-row small { grid-column: 1 / -1; color: #b91c1c; }
-.mcp-operation-row .status-success,
-.mcp-operation-row .status-completed { background: #ecfdf5; color: #047857; }
-.mcp-operation-row .status-error,
-.mcp-operation-row .status-failed,
-.mcp-operation-row .status-denied { background: #fef2f2; color: #b91c1c; }
-.mcp-operation-row .status-pending_approval { background: #fffbeb; color: #b45309; }
+.mcp-operations-table-wrap {
+    width: 100%;
+    overflow-x: auto;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+    background: var(--surface);
+}
+
+.mcp-operations-table {
+    width: 100%;
+    min-width: 820px;
+    margin: 0;
+    border-collapse: collapse;
+    table-layout: fixed;
+    font-size: 0.76rem;
+}
+
+.mcp-operations-table .col-index { width: 52px; }
+.mcp-operations-table .col-tool { width: 22%; }
+.mcp-operations-table .col-source { width: 12%; }
+.mcp-operations-table .col-policy { width: 11%; }
+.mcp-operations-table .col-status { width: 11%; }
+.mcp-operations-table .col-duration { width: 96px; }
+.mcp-operations-table .col-error { width: 20%; }
+.mcp-operations-table .col-time { width: 152px; }
+
+.mcp-operations-table th,
+.mcp-operations-table td {
+    padding: 7px 10px;
+    height: 36px;
+    line-height: 1.3;
+    border: 1px solid var(--border);
+    box-sizing: border-box;
+    vertical-align: middle;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.mcp-operations-table th {
+    background: var(--bg-side);
+    color: var(--text-muted);
+    font-size: 0.72rem;
+    font-weight: 700;
+    text-transform: none;
+    letter-spacing: 0;
+}
+
+.mcp-operations-table td {
+    color: var(--text-main);
+    background: var(--surface);
+}
+
+.mcp-operations-table tbody tr:hover td {
+    background: var(--bg-hover);
+}
+
+.mcp-operations-table .mcp-op-col-index,
+.mcp-operations-table .mcp-op-col-duration,
+.mcp-operations-table .mcp-op-col-time {
+    font-variant-numeric: tabular-nums;
+    color: var(--text-muted);
+}
+
+.mcp-operations-table .mcp-op-col-tool strong {
+    font-weight: 600;
+    color: var(--text-main);
+}
+
+.mcp-operations-table .mcp-op-col-error {
+    color: var(--text-muted);
+}
+
+.mcp-operations-table .mcp-op-col-error.is-error {
+    color: var(--danger);
+}
+
+.mcp-op-badge {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 2px 8px;
+    border-radius: 999px;
+    border: 1px solid transparent;
+    font-size: 0.68rem;
+    font-weight: 600;
+    line-height: 1.25;
+    white-space: nowrap;
+}
+
+.mcp-op-badge.status-success,
+.mcp-op-badge.policy-allow {
+    background: color-mix(in srgb, var(--success) 14%, transparent);
+    border-color: color-mix(in srgb, var(--success) 32%, transparent);
+    color: var(--success);
+}
+
+.mcp-op-badge.status-error,
+.mcp-op-badge.policy-denied {
+    background: color-mix(in srgb, var(--danger) 12%, transparent);
+    border-color: color-mix(in srgb, var(--danger) 30%, transparent);
+    color: var(--danger);
+}
+
+.mcp-op-badge.status-pending_approval,
+.mcp-op-badge.policy-approval {
+    background: color-mix(in srgb, var(--warning) 14%, transparent);
+    border-color: color-mix(in srgb, var(--warning) 34%, transparent);
+    color: var(--warning);
+}
+
+.mcp-op-badge.status-running {
+    background: color-mix(in srgb, var(--chart-blue) 12%, transparent);
+    border-color: color-mix(in srgb, var(--chart-blue) 30%, transparent);
+    color: var(--chart-blue);
+}
+
+.mcp-op-badge.status-unknown {
+    background: var(--bg-side);
+    border-color: var(--border);
+    color: var(--text-muted);
+}
+
+.mcp-operations-empty-row:hover td.mcp-operations-empty-cell {
+    background: var(--surface);
+}
+
+.mcp-operations-empty-cell {
+    padding: 22px 12px;
+    text-align: center;
+    color: var(--text-muted);
+    font-size: 0.76rem;
+}
 
 .mcp-workbench-state .btn-secondary {
     flex: 0 0 auto;

@@ -134,6 +134,9 @@ function installSessionListScrollFallback() {
         const style = document.createElement('style');
         style.id = styleId;
         style.textContent = `
+            :root {
+                --pivot-desktop-titlebar-height: max(30px, env(titlebar-area-height, 30px));
+            }
             html,
             body {
                 height: 100% !important;
@@ -141,8 +144,8 @@ function installSessionListScrollFallback() {
                 overflow: hidden !important;
             }
             #app {
-                height: calc(100vh - 30px) !important;
-                height: calc(100dvh - 30px) !important;
+                height: calc(100vh - var(--pivot-desktop-titlebar-height, 30px)) !important;
+                height: calc(100dvh - var(--pivot-desktop-titlebar-height, 30px)) !important;
                 min-height: 0 !important;
                 box-sizing: border-box !important;
             }

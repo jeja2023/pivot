@@ -1,56 +1,92 @@
 <!-- 审计日志 -->
 <div id="tab-content-logs" class="admin-tab-content audit-log-tab hidden">
-    <div class="settings-page-head">
-        <div><h3>审计日志</h3><p id="audit-summary" role="status">按操作、任务或请求追踪记录。</p></div>
+    <div class="settings-page-head audit-page-head">
+        <div class="audit-head-title">
+            <h3>审计日志</h3>
+            <p id="audit-summary" role="status">按操作、任务或请求追踪记录。</p>
+        </div>
         <div class="audit-actions super-admin-only hidden">
             <button id="audit-package-btn" type="button" class="btn-secondary">生成合规包</button>
             <button id="logs-export-btn" type="button" class="btn-secondary">导出日志</button>
         </div>
     </div>
-    <div class="audit-package super-admin-only hidden">
-        <span id="audit-package-status" role="status">合规包仅使用日期范围，覆盖全部用户的审计、会话和用量。</span>
-        <button type="button" class="btn-secondary hidden" id="audit-download">下载合规包</button>
-        <button type="button" class="btn-secondary hidden" id="audit-retry">重查状态</button>
+    <div class="audit-meta-bar">
+        <details class="audit-health" id="audit-health" hidden>
+            <summary id="audit-health-status"></summary>
+            <div id="audit-health-detail"></div>
+        </details>
+        <div class="audit-package super-admin-only hidden">
+            <span id="audit-package-status" role="status">合规包仅使用日期范围，覆盖全部用户的审计、会话和用量。</span>
+            <div class="audit-package-actions">
+                <button type="button" class="btn-secondary hidden" id="audit-download">下载合规包</button>
+                <button type="button" class="btn-secondary hidden" id="audit-retry">重查状态</button>
+            </div>
+        </div>
     </div>
-    <details class="audit-health" id="audit-health" hidden>
-        <summary id="audit-health-status"></summary>
-        <div id="audit-health-detail"></div>
-    </details>
     <form class="filter-bar audit-log-filter-bar" id="audit-filters" autocomplete="off">
-        <div class="filter-item filter-inline super-admin-only hidden"><label for="log-filter-dataset">记录</label><select id="log-filter-dataset" class="form-input"><option value="audit">通用审计</option><option value="all">全部来源</option><option value="agent">任务事件</option><option value="tools">任务工具调用</option><option value="analysis">分析审计</option><option value="delivery">文件交付</option><option value="api">接口调用</option><option value="mcp">工具调用</option><option value="usage">模型计量</option></select></div>
-        <div class="filter-item filter-inline"><label for="log-filter-module">模块</label><select id="log-filter-module" class="form-input"><option value="">全部模块</option><option value="account">账号</option><option value="chat">对话</option><option value="agent">自动化</option><option value="knowledge">知识库</option><option value="document">文档</option><option value="analysis">数据分析</option><option value="speech">语音</option><option value="tool">工具</option><option value="delivery">文件交付</option><option value="model">模型</option><option value="settings">设置</option><option value="audit">审计</option><option value="other">其他</option></select></div>
-        <div class="filter-item filter-inline"><label for="log-filter-source">来源</label><select id="log-filter-source" class="form-input"><option value="">全部来源</option><option value="web">网页</option><option value="desktop">桌面</option><option value="api">接口</option><option value="worker">后台</option><option value="mcp">工具</option><option value="usage">计量</option><option value="analysis">分析审计</option></select></div>
-        <div class="filter-item filter-inline"><label for="log-filter-result">结果</label><select id="log-filter-result" class="form-input"><option value="">全部结果</option><option value="accepted">已接纳</option><option value="success">成功</option><option value="failed">失败</option><option value="denied">拒绝</option><option value="cancelled">已取消</option><option value="interrupted">中断</option><option value="partial">部分完成</option><option value="pending">待处理</option><option value="skipped">已跳过</option><option value="unknown">未知</option></select></div>
-        <div class="filter-item filter-inline"><label for="log-filter-user">用户</label><input id="log-filter-user" class="form-input" maxlength="160" placeholder="用户名" type="text"></div>
-        <div class="filter-item filter-inline"><label for="log-filter-action">操作</label><input id="log-filter-action" class="form-input" maxlength="160" placeholder="操作名称" type="text"></div>
-        <div class="filter-item filter-inline"><label for="log-filter-start">开始日期</label><input id="log-filter-start" class="form-input" type="date"></div>
-        <div class="filter-item filter-inline"><label for="log-filter-end">结束日期</label><input id="log-filter-end" class="form-input" type="date"></div>
+        <div class="filter-item filter-inline filter-select super-admin-only hidden"><label for="log-filter-dataset">记录</label><select id="log-filter-dataset" class="form-input"><option value="audit">通用审计</option><option value="all">全部来源</option><option value="agent">任务事件</option><option value="tools">任务工具调用</option><option value="analysis">分析审计</option><option value="delivery">文件交付</option><option value="api">接口调用</option><option value="mcp">工具调用</option><option value="usage">模型计量</option></select></div>
+        <div class="filter-item filter-inline filter-select"><label for="log-filter-module">模块</label><select id="log-filter-module" class="form-input"><option value="">全部模块</option><option value="account">账号</option><option value="chat">对话</option><option value="agent">自动化</option><option value="knowledge">知识库</option><option value="document">文档</option><option value="analysis">数据分析</option><option value="speech">语音</option><option value="tool">工具</option><option value="delivery">文件交付</option><option value="model">模型</option><option value="settings">设置</option><option value="audit">审计</option><option value="other">其他</option></select></div>
+        <div class="filter-item filter-inline filter-select"><label for="log-filter-source">来源</label><select id="log-filter-source" class="form-input"><option value="">全部来源</option><option value="web">网页</option><option value="desktop">桌面</option><option value="api">接口</option><option value="worker">后台</option><option value="mcp">工具</option><option value="usage">计量</option><option value="analysis">分析审计</option></select></div>
+        <div class="filter-item filter-inline filter-select"><label for="log-filter-result">结果</label><select id="log-filter-result" class="form-input"><option value="">全部结果</option><option value="accepted">已接纳</option><option value="success">成功</option><option value="failed">失败</option><option value="denied">拒绝</option><option value="cancelled">已取消</option><option value="interrupted">中断</option><option value="partial">部分完成</option><option value="pending">待处理</option><option value="skipped">已跳过</option><option value="unknown">未知</option></select></div>
+        <div class="filter-item filter-inline filter-text"><label for="log-filter-user">用户</label><input id="log-filter-user" class="form-input" maxlength="160" placeholder="用户名" type="text"></div>
+        <div class="filter-item filter-inline filter-text"><label for="log-filter-action">操作</label><input id="log-filter-action" class="form-input" maxlength="160" placeholder="操作名称" type="text"></div>
+        <div class="filter-item filter-inline filter-date"><label for="log-filter-start">开始日期</label><input id="log-filter-start" class="form-input" type="date"></div>
+        <div class="filter-item filter-inline filter-date"><label for="log-filter-end">结束日期</label><input id="log-filter-end" class="form-input" type="date"></div>
+        <details class="audit-more">
+            <summary>更多筛选</summary>
+            <div class="audit-more-grid">
+                <div class="filter-item filter-inline filter-text"><label for="log-filter-details">详情</label><input id="log-filter-details" class="form-input" maxlength="256" placeholder="关键字" type="text"></div>
+                <div class="filter-item filter-inline filter-text"><label for="log-filter-ip">IP 地址</label><input id="log-filter-ip" class="form-input" maxlength="160" placeholder="IP 地址" type="text"></div>
+                <div class="filter-item filter-inline filter-text"><label for="log-filter-requestId">请求编号</label><input id="log-filter-requestId" class="form-input" maxlength="160" placeholder="精确匹配" type="text"></div>
+                <div class="filter-item filter-inline filter-text"><label for="log-filter-operationId">操作编号</label><input id="log-filter-operationId" class="form-input" maxlength="160" placeholder="跨请求关联" type="text"></div>
+                <div class="filter-item filter-inline filter-text"><label for="log-filter-runId">任务编号</label><input id="log-filter-runId" class="form-input" maxlength="160" placeholder="运行标识" type="text"></div>
+                <div class="filter-item filter-inline filter-text"><label for="log-filter-objectId">对象编号</label><input id="log-filter-objectId" class="form-input" maxlength="160" placeholder="资源标识" type="text"></div>
+                <div class="filter-item filter-inline filter-text"><label for="log-filter-objectType">对象类型</label><input id="log-filter-objectType" class="form-input" maxlength="160" placeholder="如 会话、模型" type="text"></div>
+                <div class="filter-item filter-inline filter-text"><label for="log-filter-code">操作码</label><input id="log-filter-code" class="form-input" maxlength="160" placeholder="精确匹配" type="text"></div>
+            </div>
+        </details>
         <div class="filter-item filter-actions">
             <button type="button" data-static-action="reset-logs" class="btn-secondary">重置</button>
             <button type="submit" class="btn-primary">查询</button>
         </div>
-        <details class="audit-more"><summary>更多筛选与关联追踪</summary>
-            <div class="audit-actions">
-                <div class="filter-item filter-inline"><label for="log-filter-details">详情</label><input id="log-filter-details" class="form-input" maxlength="256" placeholder="关键字" type="text"></div>
-                <div class="filter-item filter-inline"><label for="log-filter-ip">IP</label><input id="log-filter-ip" class="form-input" maxlength="160" placeholder="地址" type="text"></div>
-                <div class="filter-item filter-inline"><label for="log-filter-requestId">请求编号</label><input id="log-filter-requestId" class="form-input" maxlength="160" placeholder="精确匹配" type="text"></div>
-                <div class="filter-item filter-inline"><label for="log-filter-operationId">操作编号</label><input id="log-filter-operationId" class="form-input" maxlength="160" placeholder="跨请求关联" type="text"></div>
-                <div class="filter-item filter-inline"><label for="log-filter-runId">任务编号</label><input id="log-filter-runId" class="form-input" maxlength="160" placeholder="运行标识" type="text"></div>
-                <div class="filter-item filter-inline"><label for="log-filter-objectId">对象编号</label><input id="log-filter-objectId" class="form-input" maxlength="160" placeholder="资源标识" type="text"></div>
-                <div class="filter-item filter-inline"><label for="log-filter-objectType">对象类型</label><input id="log-filter-objectType" class="form-input" maxlength="160" placeholder="如 sessions" type="text"></div>
-                <div class="filter-item filter-inline"><label for="log-filter-code">操作码</label><input id="log-filter-code" class="form-input" maxlength="160" placeholder="精确匹配" type="text"></div>
-            </div>
-        </details>
     </form>
     <div class="table-container logs-table-wrap" tabindex="0" aria-label="审计记录，可横向滚动">
         <table class="data-table log-table audit-log-table">
             <colgroup>
-                <col class="col-index"><col class="col-time"><col class="col-user">
-                <col class="col-name"><col class="col-action"><col class="col-result"><col class="col-details">
+                <col class="col-index"><col class="col-time"><col class="col-user"><col class="col-nickname"><col class="col-unit"><col class="col-ip">
+                <col class="col-module"><col class="col-feature"><col class="col-source"><col class="col-action"><col class="col-result"><col class="col-details">
             </colgroup>
-            <thead><tr><th>序号</th><th>时间</th><th>用户</th><th>模块 / 来源</th><th>操作</th><th>结果</th><th>详情与追踪</th></tr></thead>
+            <thead>
+                <tr>
+                    <th class="text-center">序号</th>
+                    <th class="text-center">时间</th>
+                    <th>用户</th>
+                    <th>显示名</th>
+                    <th>部门</th>
+                    <th class="text-center">IP</th>
+                    <th class="text-center">模块</th>
+                    <th>功能</th>
+                    <th class="text-center">来源</th>
+                    <th>操作</th>
+                    <th class="text-center">结果</th>
+                    <th>详情</th>
+                </tr>
+            </thead>
             <tbody id="log-list-body"></tbody>
         </table>
     </div>
     <div id="pagination-logs" class="pagination"></div>
+    <div id="audit-detail-modal" class="modal-overlay audit-detail-overlay hidden" role="dialog" aria-modal="true" aria-hidden="true" aria-labelledby="audit-detail-title">
+        <div class="modal audit-detail-dialog">
+            <div class="audit-detail-header">
+                <div class="audit-detail-heading">
+                    <h3 id="audit-detail-title">审计日志详情</h3>
+                    <p id="audit-detail-subtitle"></p>
+                </div>
+                <button id="audit-detail-close" type="button" class="btn-danger-outline workspace-modal-close" aria-label="关闭审计详情">关闭</button>
+            </div>
+            <div class="audit-detail-body" id="audit-detail-content"></div>
+            <div class="audit-detail-footer" id="audit-detail-footer" hidden></div>
+        </div>
+    </div>
 </div>

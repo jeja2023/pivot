@@ -295,5 +295,67 @@ test('工具库目录卡片全面中文化且能力中文检索生效', () => {
     assert.equal(mcpProduct.serverDisplayName('visualization'), '图表服务');
     assert.equal(mcpProduct.sourceBadgeLabel('builtin'), '系统工具');
     assert.equal(mcpProduct.sourceBadgeLabel('mcp'), '工具服务');
+
+    const summaryHtml = mcpProduct.renderOperationSummary({
+        total: 12,
+        successRate: 0.9166,
+        p50_ms: 45,
+        p95_ms: 1250,
+        approval_count: 1
+    });
+    assert.match(summaryHtml, /总调用 <b>12<\/b> 次/);
+    assert.match(summaryHtml, /成功率 <b>91\.7%<\/b>/);
+    assert.match(summaryHtml, /中位耗时 <b>45 毫秒<\/b>/);
+    assert.match(summaryHtml, /95%分位耗时 <b>1\.25 秒<\/b>/);
+    assert.match(summaryHtml, /等待审批 <b>1<\/b> 次/);
+    assert.doesNotMatch(summaryHtml, /P50|P95|\bms\b/);
+
+    const tableHtml = mcpProduct.renderOperations([
+        {
+            tool_name: 'mcp.3.db.query',
+            source: 'mcp_manual',
+            policy_decision: 'allow',
+            status: 'success',
+            total_ms: 82,
+            created_at: '2026-12-14 14:10:00'
+        },
+        {
+            tool_name: 'knowledge.search',
+            source: 'agent',
+            policy_decision: 'require_approval',
+            status: 'denied',
+            total_ms: 1500,
+            error_code: 'AGENT_APPROVAL_REQUIRED',
+            error_class: 'approval',
+            created_at: '2026-12-14 14:12:30'
+        }
+    ]);
+    assert.match(tableHtml, /<table class="data-table mcp-operations-table"/);
+    assert.match(tableHtml, /<th class="text-center">序号<\/th>/);
+    assert.match(tableHtml, /<th>工具名称<\/th>/);
+    assert.match(tableHtml, /<th class="text-center">调用来源<\/th>/);
+    assert.match(tableHtml, /<th class="text-center">策略决定<\/th>/);
+    assert.match(tableHtml, /<th class="text-center">执行状态<\/th>/);
+    assert.match(tableHtml, /<th class="text-center">耗时<\/th>/);
+    assert.match(tableHtml, /<th>异常说明<\/th>/);
+    assert.match(tableHtml, /<th class="text-center">调用时间<\/th>/);
+    assert.match(tableHtml, /<td class="text-center mcp-op-col-index">1<\/td>/);
+    assert.match(tableHtml, /<td class="text-center mcp-op-col-index">2<\/td>/);
+    assert.match(tableHtml, /数据库查询/);
+    assert.match(tableHtml, /工具库手动执行/);
+    assert.match(tableHtml, /允许执行/);
+    assert.match(tableHtml, /执行成功/);
+    assert.match(tableHtml, /82 毫秒/);
+    assert.match(tableHtml, /知识库检索/);
+    assert.match(tableHtml, /智能体任务/);
+    assert.match(tableHtml, /需人工审批/);
+    assert.match(tableHtml, /已被拒绝/);
+    assert.match(tableHtml, /1\.5 秒/);
+    assert.match(tableHtml, /需经人工审批后方可执行/);
+    assert.doesNotMatch(tableHtml, /<article class="mcp-operation-row">/);
+
+    const emptyHtml = mcpProduct.renderOperations([]);
+    assert.match(emptyHtml, /<table class="data-table mcp-operations-table"/);
+    assert.match(emptyHtml, /暂无工具运行记录/);
 });
 

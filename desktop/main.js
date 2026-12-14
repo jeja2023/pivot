@@ -2,7 +2,7 @@ const crypto = require('crypto');
 const fs = require('fs');
 const net = require('net');
 const path = require('path');
-const { app, BrowserWindow, dialog, ipcMain, Menu, session, shell } = require('electron');
+const { app, BrowserWindow, dialog, ipcMain, Menu, screen, session, shell } = require('electron');
 const { installDesktopVoice } = require('./voice');
 
 // 提前初始化桌面环境基础路径，避免引入 server 模块时因 asar 路径导致 ENOTDIR
@@ -38,6 +38,7 @@ const { writeJsonAtomic } = require('./atomic-json');
 const { buildApplicationMenu } = require('./application-menu');
 const { installRendererPermissionPolicy } = require('./renderer-permissions');
 const { normalizeSessionListViewport, shouldForwardSessionListWheel } = require('./session-list-wheel');
+const { MAIN_WINDOW_TITLEBAR_HEIGHT, resolveMainWindowLayout } = require('./window-bounds');
 const {
     createWorkerApprovalStore,
     isSecureWorkerRendererUrl,
@@ -53,6 +54,7 @@ let updaterController = null;
 let aboutWindow = null;
 let serverConfigWindow = null;
 let deliveryController = null;
+let hasManualZoomAdjustment = false;
 const sessionListViewports = new Map();
 const localAuthManager = createLocalAuthorizationManager({
     app,
@@ -341,9 +343,9 @@ function runWindowAction(action) {
     if (!mainWindow || mainWindow.isDestroyed()) return false;
     const webContents = mainWindow.webContents;
     switch (action) {
-        case 'zoom-reset': webContents.setZoomLevel(0); return true;
-        case 'zoom-in': webContents.setZoomLevel(Math.min(webContents.getZoomLevel() + 0.5, 6)); return true;
-        case 'zoom-out': webContents.setZoomLevel(Math.max(webContents.getZoomLevel() - 0.5, -6)); return true;
+        case 'zoom-reset': hasManualZoomAdjustment = true; webContents.setZoomLevel(0); return true;
+        case 'zoom-in': hasManualZoomAdjustment = true; webContents.setZoomLevel(Math.min(webContents.getZoomLevel() + 0.5, 6)); return true;
+        case 'zoom-out': hasManualZoomAdjustment = true; webContents.setZoomLevel(Math.max(webContents.getZoomLevel() - 0.5, -6)); return true;
         case 'toggle-fullscreen': mainWindow.setFullScreen(!mainWindow.isFullScreen()); return true;
         case 'about': showAboutDialog(); return true;
         case 'server-config': showServerConfigDialog(); return true;
@@ -475,7 +477,17 @@ function updateSessionListViewport(event, payload) {
         return;
     }
     if (!mainWindow || mainWindow.isDestroyed() || event.sender !== mainWindow.webContents) return;
-    sessionListViewports.set(event.sender.id, normalizeSessionListViewport(payload));
+    const normalized = normalizeSessionListViewport(payload);
+    const zoomFactor = typeof event.sender?.getZoomFactor === 'function'
+        ? Number(event.sender.getZoomFactor()) || 1
+        : 1;
+    if (normalized.active && zoomFactor > 0 && zoomFactor !== 1) {
+        normalized.left *= zoomFactor;
+        normalized.top *= zoomFactor;
+        normalized.right *= zoomFactor;
+        normalized.bottom *= zoomFactor;
+    }
+    sessionListViewports.set(event.sender.id, normalized);
 }
 
 function installSessionListWheelBridge(window) {
@@ -542,18 +554,28 @@ function attachStealthHeaderInterceptor(targetSession) {
 }
 
 function createMainWindow(config) {
+    const workArea = typeof screen?.getPrimaryDisplay === 'function'
+        ? screen.getPrimaryDisplay()?.workArea
+        : null;
+    const windowLayout = resolveMainWindowLayout(workArea);
+    hasManualZoomAdjustment = false;
+    let initialZoomApplied = false;
+
     mainWindow = new BrowserWindow({
-        width: 1320,
-        height: 860,
-        minWidth: 1100,
-        minHeight: 720,
+        width: windowLayout.width,
+        height: windowLayout.height,
+        x: windowLayout.x,
+        y: windowLayout.y,
+        minWidth: windowLayout.minWidth,
+        minHeight: windowLayout.minHeight,
+        useContentSize: true,
         show: false,
         title: 'Pivot 智枢',
         titleBarStyle: 'hidden',
         titleBarOverlay: {
             color: 'rgba(0, 0, 0, 0)',
             symbolColor: '#334155',
-            height: 30
+            height: MAIN_WINDOW_TITLEBAR_HEIGHT
         },
         backgroundColor: '#ffffff',
         icon: path.join(__dirname, 'icon.ico'),
@@ -562,7 +584,20 @@ function createMainWindow(config) {
             nodeIntegration: false,
             sandbox: config.sandbox !== false,
             preload: path.join(__dirname, 'preload.js'),
-            partition: config.partition
+            partition: config.partition,
+            zoomFactor: windowLayout.zoomFactor
+        }
+    });
+
+    mainWindow.webContents.on('dom-ready', () => {
+        if (!mainWindow || mainWindow.isDestroyed() || initialZoomApplied || hasManualZoomAdjustment) return;
+        const loadedUrl = mainWindow.webContents.getURL();
+        if (!loadedUrl || loadedUrl === 'about:blank') return;
+        if (typeof mainWindow.webContents.setZoomFactor === 'function') {
+            mainWindow.webContents.setZoomFactor(windowLayout.zoomFactor);
+        }
+        if (/^https?:\/\//i.test(loadedUrl)) {
+            initialZoomApplied = true;
         }
     });
 

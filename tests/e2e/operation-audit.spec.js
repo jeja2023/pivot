@@ -24,8 +24,10 @@ test('审计中心按对象关联真实操作，切换窄屏，合规包异步�
     await panel.locator('#log-filter-objectId').fill(id);
     await panel.getByRole('button', { name: '查询', exact: true }).click();
     await expect(panel.locator('#log-list-body')).toContainText('创建对话');
-    await panel.locator('.audit-event summary').first().click();
-    await panel.getByRole('button', { name: '追踪请求' }).first().click();
+    await panel.locator('.audit-detail-trigger').first().click();
+    await expect(panel.locator('#audit-detail-modal')).toBeVisible();
+    await panel.locator('#audit-detail-modal').getByRole('button', { name: '追踪请求' }).click();
+    await expect(panel.locator('#audit-detail-modal')).toBeHidden();
     await expect(panel.locator('#log-filter-dataset')).toHaveValue('all');
     await expect(panel.locator('#log-filter-requestId')).not.toHaveValue('');
     await expect(panel.locator('#audit-summary')).toContainText('已提交记录');

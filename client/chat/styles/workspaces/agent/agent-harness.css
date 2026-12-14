@@ -5418,6 +5418,137 @@ body.dark-mode .agent-assistant-memory-panel .agent-memory-chip:has(input:checke
     text-overflow: ellipsis;
 }
 
+.agent-quality-stage-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    margin-top: 8px;
+}
+
+.agent-quality-stage-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 3px 8px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    background: var(--bg-side);
+    color: var(--text-muted);
+    font-size: 0.72rem;
+    line-height: 1.3;
+    white-space: nowrap;
+}
+
+.agent-quality-stage-chip b {
+    color: var(--text-main);
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+}
+
+.agent-quality-note,
+.agent-quality-empty-note,
+.agent-quality-footnote {
+    margin: 8px 0 0;
+    color: var(--text-muted);
+    font-size: 0.72rem;
+    line-height: 1.45;
+    text-align: left;
+}
+
+.agent-quality-table-section {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    margin-top: 10px;
+}
+
+.agent-quality-table-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    justify-content: flex-start;
+    gap: 8px;
+    text-align: left;
+}
+
+.agent-quality-table-head strong {
+    color: var(--text-main);
+    font-size: 0.8rem;
+    font-weight: 700;
+    line-height: 1.35;
+}
+
+.agent-quality-table-head span {
+    color: var(--text-muted);
+    font-size: 0.72rem;
+    line-height: 1.35;
+}
+
+.agent-quality-table-wrap {
+    width: 100%;
+    overflow-x: auto;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+    background: var(--surface);
+}
+
+.agent-quality-table {
+    width: 100%;
+    min-width: 720px;
+    margin: 0;
+    border-collapse: collapse;
+    table-layout: fixed;
+    font-size: 0.75rem;
+}
+
+.agent-quality-table .col-index { width: 52px; }
+.agent-quality-table .col-tool { width: 32%; }
+.agent-quality-table .col-samples { width: 76px; }
+.agent-quality-table .col-rate { width: 136px; }
+.agent-quality-table .col-errors { width: 168px; }
+.agent-quality-table .col-latency { width: 168px; }
+
+.agent-quality-table th,
+.agent-quality-table td {
+    padding: 7px 10px;
+    height: 36px;
+    line-height: 1.3;
+    border: 1px solid var(--border);
+    box-sizing: border-box;
+    vertical-align: middle;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.agent-quality-table th {
+    background: var(--bg-side);
+    color: var(--text-muted);
+    font-size: 0.72rem;
+    font-weight: 700;
+    text-transform: none;
+    letter-spacing: 0;
+}
+
+.agent-quality-table td {
+    color: var(--text-main);
+    background: var(--surface);
+}
+
+.agent-quality-table tbody tr:hover td {
+    background: var(--bg-hover);
+}
+
+.agent-quality-table .agent-quality-col-index,
+.agent-quality-table .agent-quality-col-num {
+    font-variant-numeric: tabular-nums;
+}
+
+.agent-quality-table .agent-quality-col-index {
+    color: var(--text-muted);
+}
+
 /* 持续目标模态弹窗：一屏完整呈现且消除垂直滚动条 */
 .agent-goal-modal-dialog {
     width: min(860px, calc(100vw - 32px));

@@ -126,3 +126,27 @@ test('成本升级的局部超时保留首次回答，任务取消继续传播',
     });
     await assert.rejects(cancel(input), error => error.code === 'AGENT_RUN_CANCELLED');
 });
+
+test('auto-load 在共享端点下优先避开模型级并发已满载的候选', async () => {
+    const sharedCandidates = [
+        { id: 201, url: 'https://shared-gateway.example/v1', model_name: 'heavy', max_input_tokens: 16000, input_price_per_million: 1 },
+        { id: 202, url: 'https://shared-gateway.example/v1', model_name: 'light', max_input_tokens: 16000, input_price_per_million: 1 }
+    ];
+    const sharedStatus = [{
+        key: 'https://shared-gateway.example',
+        models: [
+            { id: 201, max_concurrent: 1, concurrency: { active: 1, queued: 0, max: 1, rejectingNewRequests: false } },
+            { id: 202, max_concurrent: 0 }
+        ],
+        concurrency: { active: 1, queued: 0, max: 2, rejectingNewRequests: false },
+        circuitOpenMs: 0
+    }];
+    const picked = await chooseModel({
+        user: { id: 7 },
+        candidateModels: sharedCandidates,
+        messages: [{ role: 'user', content: '请汇总要点' }],
+        strategy: 'auto-load',
+        endpointStatusGetter: () => sharedStatus
+    });
+    assert.equal(picked.model.id, 202);
+});

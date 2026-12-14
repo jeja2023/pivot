@@ -424,7 +424,7 @@ window.Pivot.legacy.exportStats = () => {
 
 window.Pivot.legacy.loadLogs = async function(page = 1) {
     pageState.logs = page;
-    return window.Pivot.moduleApi('settings.audit').load(page, pageState.logsLimit || 20);
+    return window.Pivot.moduleApi('settings.audit').load(page, pageState.logsLimit || 15);
 };
 window.Pivot.legacy.resetLogFilters = () => window.Pivot.moduleApi('settings.audit').clear();
 window.Pivot.legacy.exportLogs = () => window.Pivot.moduleApi('settings.audit').download();

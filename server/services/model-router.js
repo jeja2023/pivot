@@ -92,10 +92,18 @@ function endpointForModel(model, runtimeStatus) {
         || entry.models?.some(item => item.id != null && model.id != null && String(item.id) === String(model.id)));
 }
 
+function modelStatusInEndpoint(model, endpoint) {
+    if (!endpoint || !Array.isArray(endpoint.models) || model?.id == null) return null;
+    return endpoint.models.find(item => item?.id != null && String(item.id) === String(model.id)) || null;
+}
+
 function endpointAvailable(model, runtimeStatus) {
     const endpoint = endpointForModel(model, runtimeStatus);
+    const modelStatus = modelStatusInEndpoint(model, endpoint);
     // 未采样的端点继续交给既有准入检查；明确熔断或拒绝准入不能被低负载排序重新选中。
-    return !(Number(endpoint?.circuitOpenMs) > 0 || endpoint?.concurrency?.rejectingNewRequests === true);
+    return !(Number(endpoint?.circuitOpenMs) > 0
+        || endpoint?.concurrency?.rejectingNewRequests === true
+        || modelStatus?.concurrency?.rejectingNewRequests === true);
 }
 
 function pickAutoLoad(candidates, runtimeStatus, budgetOptions) {
@@ -109,7 +117,12 @@ function pickAutoLoad(candidates, runtimeStatus, budgetOptions) {
         if (!entry) return 0;
         const active = Number(entry.concurrency?.active) || 0;
         const max = Math.max(1, Number(entry.concurrency?.max) || Number(entry.configuredMaxConcurrent) || 1);
-        return active / max;
+        const endpointLoad = active / max;
+        const modelConcurrency = modelStatusInEndpoint(model, entry)?.concurrency;
+        if (!modelConcurrency) return endpointLoad;
+        const modelActive = Number(modelConcurrency.active) || 0;
+        const modelMax = Math.max(1, Number(modelConcurrency.max) || 1);
+        return Math.max(endpointLoad, modelActive / modelMax);
     };
     return candidates.slice().sort((a, b) => loadFor(a) - loadFor(b))[0];
 }

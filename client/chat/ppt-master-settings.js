@@ -10,7 +10,7 @@
     function summary() { return config?.error || (!config?.enabled ? '完整制作服务已停用，标准PPT制作继续可用' : result?.message || (config?.configured ? '已配置，制作时通过内网服务连接' : '服务地址或访问密钥待配置')); }
     function body() {
         return `<strong>PPT Master制作服务</strong><span>${escapeHtml(config?.endpoint || '尚未配置独立服务')}</span><small>${escapeHtml(summary())}</small>
-            <div class="retrieval-model-service-actions">${config?.canManage ? '<button class="btn-secondary" type="button" data-ppt-service-test-card>测试</button><button class="btn-secondary" type="button" data-ppt-service-config-open>配置</button>' : '<small>由系统admin账号统一维护</small>'}</div>`;
+            <div class="retrieval-model-service-actions">${config?.canManage ? '<button class="btn-secondary" type="button" data-ppt-service-test-card>测试</button><button class="btn-secondary" type="button" data-ppt-service-config-open>配置</button>' : '<small>由系统管理员统一维护</small>'}</div>`;
     }
     function renderCard(value) {
         if (value && (!modal() || modal().classList.contains('hidden')) && !saving) { config = value; result = null; }

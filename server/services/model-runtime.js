@@ -53,6 +53,77 @@ function normalizeMaxConcurrent(modelCfg, runtimeConfig = getModelEndpointRuntim
     return parsePositiveInt(modelCfg?.max_concurrent, runtimeConfig.defaultConcurrency);
 }
 
+function parseExplicitModelMaxConcurrent(modelCfg) {
+    const parsed = Number.parseInt(modelCfg?.max_concurrent, 10);
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+}
+
+function normalizeModelRuntimeKey(modelCfg, fallbackIndex = null) {
+    if (modelCfg?.id !== null && modelCfg?.id !== undefined && String(modelCfg.id).trim() !== '') {
+        return String(modelCfg.id);
+    }
+    const inlineName = String(modelCfg?.model_name || modelCfg?.name || '').trim();
+    if (inlineName) return `inline:${inlineName}`;
+    return fallbackIndex !== null ? String(fallbackIndex) : 'inline:default';
+}
+
+function isSemaphoreIdle(semaphore) {
+    if (!semaphore || typeof semaphore.getStatus !== 'function') return true;
+    const status = semaphore.getStatus();
+    return (Number(status?.active) || 0) <= 0 && (Number(status?.queued) || 0) <= 0;
+}
+
+function retireModelSemaphore(runtime, modelKey, fallbackLimit = 1) {
+    const entry = runtime?.modelSemaphores?.get(modelKey);
+    if (!entry) return;
+    entry.retired = true;
+    const releaseLimit = Math.max(1, Number.parseInt(fallbackLimit, 10) || 1, Number(entry.configuredMaxConcurrent) || 1);
+    entry.semaphore.updateLimits({ maxConcurrent: releaseLimit });
+    if (isSemaphoreIdle(entry.semaphore)) {
+        runtime.modelSemaphores.delete(modelKey);
+    }
+}
+
+function cleanupRetiredModelSemaphore(runtime, modelKey, entry) {
+    if (!entry?.retired || !runtime?.modelSemaphores) return;
+    if (runtime.modelSemaphores.get(modelKey) === entry && isSemaphoreIdle(entry.semaphore)) {
+        runtime.modelSemaphores.delete(modelKey);
+    }
+}
+
+function syncModelSemaphore(runtime, modelCfg, runtimeConfig) {
+    const modelKey = normalizeModelRuntimeKey(modelCfg, runtime.models.size);
+    const explicitMax = parseExplicitModelMaxConcurrent(modelCfg);
+    if (explicitMax <= 0) {
+        retireModelSemaphore(runtime, modelKey, runtime.configuredMaxConcurrent);
+        return null;
+    }
+
+    let entry = runtime.modelSemaphores.get(modelKey);
+    if (!entry) {
+        entry = {
+            key: modelKey,
+            retired: false,
+            configuredMaxConcurrent: explicitMax,
+            semaphore: new ConcurrencySemaphore({
+                maxConcurrent: explicitMax,
+                maxQueueSize: runtimeConfig.queueSize,
+                queueTimeoutMs: runtimeConfig.queueTimeoutMs
+            })
+        };
+        runtime.modelSemaphores.set(modelKey, entry);
+    } else {
+        entry.retired = false;
+        entry.configuredMaxConcurrent = explicitMax;
+        entry.semaphore.updateLimits({
+            maxConcurrent: explicitMax,
+            maxQueueSize: runtimeConfig.queueSize,
+            queueTimeoutMs: runtimeConfig.queueTimeoutMs
+        });
+    }
+    return entry;
+}
+
 function resolveEndpointMaxConcurrent(models = [], runtimeConfig = getModelEndpointRuntimeConfig()) {
     const defaultConcurrency = parsePositiveInt(runtimeConfig.defaultConcurrency, 1);
     const modelLimits = models.map(model => normalizeMaxConcurrent(model, runtimeConfig));
@@ -85,6 +156,7 @@ function ensureRuntime(modelCfg, options = {}) {
             name: modelCfg?.name || key,
             host: '',
             models: new Map(),
+            modelSemaphores: new Map(),
             semaphore: new ConcurrencySemaphore({
                 maxConcurrent,
                 maxQueueSize: runtimeConfig.queueSize,
@@ -124,13 +196,15 @@ function ensureRuntime(modelCfg, options = {}) {
         maxQueueSize: runtimeConfig.queueSize,
         queueTimeoutMs: runtimeConfig.queueTimeoutMs
     });
-    runtime.models.set(String(modelCfg?.id || runtime.models.size), {
+    const modelKey = normalizeModelRuntimeKey(modelCfg, runtime.models.size);
+    runtime.models.set(modelKey, {
         id: modelCfg?.id,
         name: modelCfg?.name || '',
         monitor_url: modelCfg?.monitor_url || '',
         max_concurrent: modelCfg?.max_concurrent || 0,
         supports_vision: modelCfg?.supports_vision || 0
     });
+    syncModelSemaphore(runtime, modelCfg, runtimeConfig);
     return runtime;
 }
 
@@ -157,6 +231,9 @@ function syncConfiguredRuntimes(models = getActiveEndpointModels()) {
     for (const [key, runtime] of runtimes.entries()) {
         const activeModelIds = activeModelIdsByKey.get(key);
         if (!activeModelIds) {
+            for (const modelKey of Array.from(runtime.modelSemaphores.keys())) {
+                retireModelSemaphore(runtime, modelKey, runtime.configuredMaxConcurrent);
+            }
             runtimes.delete(key);
             continue;
         }
@@ -164,6 +241,7 @@ function syncConfiguredRuntimes(models = getActiveEndpointModels()) {
         for (const modelId of runtime.models.keys()) {
             if (!activeModelIds.has(modelId)) {
                 runtime.models.delete(modelId);
+                retireModelSemaphore(runtime, modelId, runtime.configuredMaxConcurrent);
             }
         }
 
@@ -190,8 +268,7 @@ function buildCircuitOpenMessage(retrySeconds, lastError = '') {
     return detail ? base + ' 上次错误：' + detail : base;
 }
 
-async function acquireModelSlot(modelCfg, options = {}) {
-    const runtime = ensureRuntime(modelCfg);
+function assertEndpointCircuitClosed(runtime) {
     const now = Date.now();
     if (runtime.circuitOpenUntil > now) {
         const retrySeconds = Math.ceil((runtime.circuitOpenUntil - now) / 1000);
@@ -200,14 +277,42 @@ async function acquireModelSlot(modelCfg, options = {}) {
             'AI_ENDPOINT_CIRCUIT_OPEN'
         );
     }
+}
 
-    await runtime.semaphore.acquire(options);
+async function acquireModelSlot(modelCfg, options = {}) {
+    const runtime = ensureRuntime(modelCfg);
+    assertEndpointCircuitClosed(runtime);
+
+    const modelKey = normalizeModelRuntimeKey(modelCfg);
+    const candidateModelEntry = runtime.modelSemaphores.get(modelKey);
+    const modelEntry = candidateModelEntry && !candidateModelEntry.retired ? candidateModelEntry : null;
+
+    // 固定按“模型级 -> 端点级”顺序申请、逆序释放：既避免共享端点下单个低并发模型把整条端点压低，
+    // 又保证单模型显式配置的上限严格生效，且不会在两层信号量间产生死锁。
+    if (modelEntry) {
+        await modelEntry.semaphore.acquire(options);
+        try {
+            assertEndpointCircuitClosed(runtime);
+            await runtime.semaphore.acquire(options);
+        } catch (err) {
+            modelEntry.semaphore.release();
+            cleanupRetiredModelSemaphore(runtime, modelKey, modelEntry);
+            throw err;
+        }
+    } else {
+        await runtime.semaphore.acquire(options);
+    }
+
     runtime.requestCount += 1;
     let released = false;
     return () => {
         if (released) return;
         released = true;
         runtime.semaphore.release();
+        if (modelEntry) {
+            modelEntry.semaphore.release();
+            cleanupRetiredModelSemaphore(runtime, modelKey, modelEntry);
+        }
     };
 }
 
@@ -238,10 +343,11 @@ function recordModelFailure(modelCfg, err, { signal = null } = {}) {
     runtime.lastFailureAt = getBeijingTimestamp();
     if (runtime.consecutiveFailures >= FAILURE_THRESHOLD && runtime.circuitOpenUntil <= Date.now()) {
         runtime.circuitOpenUntil = Date.now() + CIRCUIT_OPEN_MS;
-        runtime.semaphore.rejectQueuedRequests(
-            `模型端点连续失败，已熔断 ${Math.round(CIRCUIT_OPEN_MS / 1000)} 秒`,
-            'AI_ENDPOINT_CIRCUIT_OPEN'
-        );
+        const circuitReason = `模型端点连续失败，已熔断 ${Math.round(CIRCUIT_OPEN_MS / 1000)} 秒`;
+        runtime.semaphore.rejectQueuedRequests(circuitReason, 'AI_ENDPOINT_CIRCUIT_OPEN');
+        for (const entry of runtime.modelSemaphores.values()) {
+            entry.semaphore.rejectQueuedRequests(circuitReason, 'AI_ENDPOINT_CIRCUIT_OPEN');
+        }
         logger.warn({
             endpoint: runtime.key,
             failures: runtime.consecutiveFailures,
@@ -292,9 +398,14 @@ async function refreshEndpointMonitor(runtime) {
     return runtime.monitor;
 }
 
-async function refreshAllEndpointMonitorsCore() {
+async function syncActiveEndpointModelsAsync() {
     const models = await getActiveEndpointModelsAsync();
     syncConfiguredRuntimes(models);
+    return models;
+}
+
+async function refreshAllEndpointMonitorsCore() {
+    await syncActiveEndpointModelsAsync();
     const jobs = Array.from(runtimes.values()).map(refreshEndpointMonitor);
     await Promise.allSettled(jobs);
 }
@@ -356,7 +467,15 @@ function getModelEndpointRuntimeStatus(models) {
             key: runtime.key,
             host: runtime.host,
             name: runtime.name,
-            models: Array.from(runtime.models.values()),
+            models: Array.from(runtime.models.entries()).map(([modelKey, item]) => {
+                const modelEntry = runtime.modelSemaphores.get(modelKey);
+                const modelConcurrency = modelEntry && !modelEntry.retired
+                    ? modelEntry.semaphore.getStatus()
+                    : null;
+                return modelConcurrency
+                    ? { ...item, concurrency: modelConcurrency }
+                    : { ...item };
+            }),
             concurrency: status,
             configuredMaxConcurrent: runtime.configuredMaxConcurrent,
             consecutiveFailures: runtime.consecutiveFailures,
@@ -381,6 +500,7 @@ module.exports = {
     startModelEndpointMonitor,
     getModelEndpointRuntimeStatus,
     syncConfiguredRuntimes,
+    syncActiveEndpointModelsAsync,
     buildCircuitOpenMessage,
     normalizeCircuitErrorDetail
 };

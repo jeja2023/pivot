@@ -323,7 +323,7 @@ test('非 admin 管理员在应用服务页查看 OCR 服务时通过 capabiliti
         await expect(vlCard).toHaveClass(/is-ready/);
         await expect(vlCard.locator('[data-ocr-vl-status-text]')).toHaveText('文档解析（VL）可用');
         await expect(card).toContainText('********');
-        await expect(card).toContainText('由系统admin账号统一维护');
+        await expect(card).toContainText('由系统管理员统一维护');
         await expect(card.locator('[data-retrieval-model-config-open="ocr"]')).toHaveCount(0);
         await expect(card.locator('[data-retrieval-model-test="ocr-vl"]')).toHaveCount(0);
         const urls = await page.evaluate(() => window.fetchedUrls);

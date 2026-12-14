@@ -42,7 +42,7 @@ async function auditCsv(user, filters, output) {
             const l = localizeAuditLogRow(row), m = l.audit_meta || {};
             return [index,l.timestamp,l.username || (m.actorType === 'anonymous' ? '未登录' : '系统'),l.nickname,l.ip_address,
                 l.action,l.details,m.module,m.source,m.result || 'unknown',m.requestId,m.operationId,m.runId,m.objectType,
-                m.objectId,m.durationMs,m.reason,l.id,m.code,m.actorType,m.unit,l.dataset];
+                m.objectId,m.durationMs,m.reason,l.id,m.code,m.actorType,m.unit || l.unit,l.dataset];
         });
 }
 

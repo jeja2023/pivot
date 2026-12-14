@@ -5,7 +5,7 @@ const Module = require('node:module');
 const test = require('node:test');
 const vm = require('node:vm');
 
-function loadModelRuntimeHarness({ pendingFirstRequest = false, defaultConcurrency = 1, modelMaxConcurrent = 1, models = null } = {}) {
+function loadModelRuntimeHarness({ pendingFirstRequest = false, defaultConcurrency = 1, modelMaxConcurrent = 1, models = null, useRealSemaphore = false, queueSize = 1, queueTimeoutMs = 1000 } = {}) {
     const filename = path.resolve(__dirname, '../server/services/model-runtime.js');
     const source = fs.readFileSync(filename, 'utf8');
     const module = { exports: {} };
@@ -75,6 +75,19 @@ function loadModelRuntimeHarness({ pendingFirstRequest = false, defaultConcurren
                 };
             }
             if (request === './concurrency') {
+                if (useRealSemaphore) {
+                    const realConcurrency = localRequire('./concurrency');
+                    class TrackedSemaphore extends realConcurrency.ConcurrencySemaphore {
+                        constructor(options = {}) {
+                            super(options);
+                            semaphores.push(this);
+                        }
+                    }
+                    return {
+                        ConcurrencySemaphore: TrackedSemaphore,
+                        ConcurrencyLimitError: realConcurrency.ConcurrencyLimitError
+                    };
+                }
                 return {
                     ConcurrencySemaphore: class {
                         constructor(options = {}) {
@@ -122,8 +135,8 @@ function loadModelRuntimeHarness({ pendingFirstRequest = false, defaultConcurren
                 return {
                     getModelEndpointRuntimeConfig: () => ({
                         defaultConcurrency,
-                        queueSize: 1,
-                        queueTimeoutMs: 1000
+                        queueSize,
+                        queueTimeoutMs
                     })
                 };
             }
@@ -370,4 +383,131 @@ test('上游真实断流即使消息为 aborted，仍计为模型故障', () => 
     const status = runtime.getModelEndpointRuntimeStatus([model])[0];
     assert.equal(status.errorCount, 1);
     assert.equal(status.lastError, 'aborted');
+});
+
+test('共享端点默认并发为 2 时，单模型单独配置为 1 严格生效且不压低同端点默认模型', async () => {
+    const sharedDefaultModel = {
+        id: 1,
+        name: 'Model Default',
+        url: 'https://shared.example/v1',
+        monitor_url: '',
+        max_concurrent: 0,
+        supports_vision: 0,
+        status: 'active'
+    };
+    const singleModel = {
+        id: 2,
+        name: 'Model Single',
+        url: 'https://shared.example/v1',
+        monitor_url: '',
+        max_concurrent: 1,
+        supports_vision: 0,
+        status: 'active'
+    };
+    const activeModels = [sharedDefaultModel, singleModel];
+    const { runtime } = loadModelRuntimeHarness({
+        defaultConcurrency: 2,
+        queueSize: 4,
+        queueTimeoutMs: 60000,
+        models: activeModels,
+        useRealSemaphore: true
+    });
+
+    await runtime.refreshAllEndpointMonitors();
+
+    // 1. 单模型设为 1 时，同一模型的第 2 个请求必须等待第 1 个释放
+    const releaseSingle1 = await runtime.acquireModelSlot(singleModel);
+    let single2Acquired = false;
+    const single2Promise = runtime.acquireModelSlot(singleModel).then(release => {
+        single2Acquired = true;
+        return release;
+    });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(single2Acquired, false, '单独配置并发为 1 的模型不能同时放行第 2 个请求');
+
+    // 同时，同端点沿用默认并发 2 的另一模型仍可占用剩余 1 个共享端点槽位
+    const releaseDefault1 = await runtime.acquireModelSlot(sharedDefaultModel);
+    const statusDuringBusy = runtime.getModelEndpointRuntimeStatus()[0];
+    assert.equal(statusDuringBusy.concurrency.active, 2);
+    assert.equal(statusDuringBusy.concurrency.max, 2);
+    const singleStatus = statusDuringBusy.models.find(item => item.id === 2);
+    assert.equal(singleStatus.concurrency.active, 1);
+    assert.equal(singleStatus.concurrency.queued, 1);
+    assert.equal(singleStatus.concurrency.max, 1);
+
+    // 释放 single1 后，single2 立即接替执行
+    releaseSingle1();
+    const releaseSingle2 = await single2Promise;
+    assert.equal(single2Acquired, true);
+
+    releaseSingle2();
+    releaseDefault1();
+
+    // 2. 同端点默认模型本身仍支持并发 2
+    const releaseA1 = await runtime.acquireModelSlot(sharedDefaultModel);
+    const releaseA2 = await runtime.acquireModelSlot(sharedDefaultModel);
+
+    // 3. 共享端点已满载时，单模型拿到自身槽位但在端点层排队被取消时，必须释放自身模型槽位不泄漏
+    const cancelController = new AbortController();
+    const cancelledSinglePromise = runtime.acquireModelSlot(singleModel, { signal: cancelController.signal });
+    await new Promise(resolve => setImmediate(resolve));
+    cancelController.abort();
+    await assert.rejects(cancelledSinglePromise, err => err.code === 'REQUEST_ABORTED');
+
+    const statusAfterCancel = runtime.getModelEndpointRuntimeStatus()[0];
+    assert.equal(statusAfterCancel.models.find(item => item.id === 2).concurrency.active, 0, '端点层排队取消后必须释放已占用的模型级槽位');
+
+    releaseA1();
+    releaseA2();
+
+    // 4. 将单模型配置改回 0 后，正在模型级排队的请求应立即被放行，且不再保留单模型限流
+    const releaseHold = await runtime.acquireModelSlot(singleModel);
+    let waitingReleased = false;
+    const waitingPromise = runtime.acquireModelSlot(singleModel).then(release => {
+        waitingReleased = true;
+        return release;
+    });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(waitingReleased, false);
+
+    singleModel.max_concurrent = 0;
+    runtime.syncConfiguredRuntimes(activeModels);
+    const releaseWaiting = await waitingPromise;
+    assert.equal(waitingReleased, true);
+    releaseHold();
+    releaseWaiting();
+
+    const statusAfterReset = runtime.getModelEndpointRuntimeStatus()[0];
+    assert.equal(statusAfterReset.models.find(item => item.id === 2).concurrency, undefined);
+});
+
+test('端点熔断时同步清空该端点下模型级队列中的等待请求', async () => {
+    const singleModel = {
+        id: 2,
+        name: 'Model Circuit',
+        url: 'https://circuit-model.example/v1',
+        monitor_url: '',
+        max_concurrent: 1,
+        supports_vision: 0,
+        status: 'active'
+    };
+    const { runtime } = loadModelRuntimeHarness({
+        defaultConcurrency: 2,
+        queueSize: 4,
+        queueTimeoutMs: 60000,
+        models: [singleModel],
+        useRealSemaphore: true
+    });
+
+    await runtime.refreshAllEndpointMonitors();
+    const release1 = await runtime.acquireModelSlot(singleModel);
+    const queuedPromise = runtime.acquireModelSlot(singleModel);
+    await new Promise(resolve => setImmediate(resolve));
+
+    runtime.recordModelFailure(singleModel, { code: 'ETIMEDOUT', message: 'timeout 1' });
+    runtime.recordModelFailure(singleModel, { code: 'ETIMEDOUT', message: 'timeout 2' });
+    runtime.recordModelFailure(singleModel, { code: 'ETIMEDOUT', message: 'timeout 3' });
+
+    await assert.rejects(queuedPromise, err => err.code === 'AI_ENDPOINT_CIRCUIT_OPEN');
+    release1();
 });

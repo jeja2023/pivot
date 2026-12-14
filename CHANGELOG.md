@@ -1,3 +1,41 @@
+## [v0.8.14] - 2026-12-14
+
+### 审计日志重构与列扩展、桌面默认窗口自适应及治理界面中文化
+
+**升级提示**　从 v0.8.13 升级无需新增数据库迁移、依赖或环境变量；更新主服务与前端静态构建产物并重启服务、刷新客户端即可生效（桌面端窗口自适应需使用包含新版 `desktop/` 主进程的客户端）。从 v0.8.8 或更早版本跨版升级时，仍须执行中间版本的 PostgreSQL 迁移。详见[升级与回退](docs/生产环境离线部署.md#当前版本升级)。
+
+#### 审计日志深度优化与列扩展
+
+- **12 列完整业务视图**　将审计日志表格扩展为 `序号 | 时间 | 用户 | 显示名 | 部门 | IP | 模块 | 功能 | 来源 | 操作 | 结果 | 详情`（拆分原「模块 / 来源」合并列，新增「显示名」「部门」「IP」「功能」四列）；后端 `server/repositories/audit-records.js` 在查询中补充联表返回 `u.unit`，`server/services/audit-center.js` CSV 导出同步支持 `audit_meta.unit || u.unit` 回退，确保历史无元数据记录及跨来源日志均能展示用户所属部门。
+- **业务功能识别与全量中文化**　`client/chat/audit-center.js` 新增 `resolveAuditFeature` 与全站路由中文功能解析，为「提交业务请求」等通用审计记录直接标出具体业务功能（涵盖公文写作/比对、PPT 演示文稿/智能制作、思维导图、数据分析/建模、法规查询、OCR、PDF 工具、音视频转写、本机设备与交付、工作流、智能体、智能对话、知识库、工具库、模型管理、审计与监控等），详情列及弹窗操作类型/原因码/关联对象同步中文化，同时保留悬停与弹窗原始路径排障信息。
+- **单行表格、详情弹窗与紧凑筛选栏**　表格统一遵循全局 `36px` 行高与完整单元格边框，移除内部垂直滚动条和冗余行内「详情」按钮，点击详情文字直接弹出「审计日志详情」弹窗（支持一键复制、分组元信息与按实际跨表关联条件精简展示追踪按钮）；默认分页由每页 20 条调整为每页 15 条；头部改为精简状态胶囊与浮层详情，筛选条改为紧凑流式排版且展开「更多筛选」后自动将「重置 / 查询」移至扩展区下方，并修复页面受父容器影响居中的对齐问题。
+
+#### 桌面客户端默认窗口自适应
+
+- **按屏幕工作区比例完整呈现页面**　新增 `desktop/window-bounds.js`（`resolveMainWindowLayout`），以 `1600 × 960` 内容视口（含 `30px` 标题栏共 `1600 × 990`）为基准，在 `desktop/main.js` 中按主屏 `screen.getPrimaryDisplay().workArea` 居中计算默认窗口尺寸与初始 `zoomFactor`（1080p/2K 标准屏原生 `1.0` 比例；125%/150% DPI 缩放及小屏等比缩放并设置 `0.6` 可读下限），启用 `useContentSize: true` 避免窗口边框压缩内容高度，消除客户端默认尺寸启动时出现垂直滚动条的问题。
+- **缩放下标题栏与侧栏滚轮兼容**　在 `desktop/preload.js` 及前端样式（`modals-forms.css`、`workflow-product.css`、`artifact-viewer.css`）中引入 `--pivot-desktop-titlebar-height: max(30px, env(titlebar-area-height, 30px))` 对齐原生标题栏覆盖区，并在主进程 `updateSessionListViewport` 中按当前 `zoomFactor` 换算侧栏滚轮命中坐标。
+
+#### 工具库治理、运行质量与应用服务页面优化
+
+- **工具库「运行与治理」表格化与中文化**　将 `#mcp-tool-operations` 改造为带序号列与完整单元格边框的 8 列中文数据表，原单元格内换行混排的指标拆分为独立列，汇总栏与表头全面中文化。
+- **运行质量页面排版与中文化**　优化运行质量页面工具链路摘要与说明文案字号层级，将「我的工具调用质量」标题统一靠左对齐并为其表格补充序号列、完整边框与中文列名/状态。
+- **非管理员应用服务文案统一**　统一应用服务总页及 OCR、语音识别、PPT Master 等非管理员视图的维护提示文案为「由系统管理员统一维护」。
+
+**验证范围**　已通过 `npm run build:chat-css`、`node scripts/check_chat_assets.js`、`npm run check:safe-html`、`npm run check:window-globals`、`node scripts/check_syntax.js`、`node scripts/check_development_standards.js --changed` 及改动文件 ESLint；专项测试已通过 `node --test tests/desktop-window-bounds.test.js tests/desktop-session-list-wheel.test.js tests/desktop-about-ui.test.js tests/desktop-menu-updates.test.js tests/desktop-server-config.test.js`（26/26，含 Playwright 无头 Chromium 满载个人工作台无滚动条校验）、`node scripts/run_node_tests.js tests/personal-workbench.test.js`（15/15）、`node scripts/run_node_tests.js tests/audit-health.test.js tests/audit-center.test.js tests/settings-page-contract.test.js`（25/25）、`node scripts/run_node_tests.js tests/tool-library-control-plane.test.js tests/tool-library-integrity.test.js tests/ocr-browser.test.js tests/speech-settings-browser.test.js`（33/33）及 `node scripts/run_node_tests.js tests/tool-chain-quality-browser.test.js tests/agent-harness-management-contracts.test.js tests/automation-page-contract.test.js`（45/45）。未在真实多屏 Windows 桌面环境中启动打包后 Electron 二进制目视验收，亦未执行全仓全量回归与完整 E2E 套件。
+
+## [v0.8.13] - 2026-12-14
+
+### 模型级独立并发控制、配置即时生效与路由负载感知
+
+**升级提示**　从 v0.8.12 升级无需新增数据库迁移、依赖或环境变量；重启主服务并刷新前端静态资源即可生效。从 v0.8.8 或更早版本跨版升级时，仍须执行中间版本的 PostgreSQL 迁移。详见[升级与回退](docs/生产环境离线部署.md#当前版本升级)。
+
+- **模型级与端点级双层并发控制**　在 `server/services/model-runtime.js` 中，为单独配置了正整数并发上限（`max_concurrent > 0`）的模型建立独立模型级信号量，同时保留共享端点（`protocol://host`）的总并发上限、健康监控与熔断保护。请求统一按「模型级 → 端点级」顺序申请、逆序释放：即使多个模型共用同一网关或代理，单模型设为 `1` 时仍严格串行，且不会拉低同端点沿用全局默认并发的其他模型；端点层排队取消、排队失败或熔断时会立即释放已占用的模型槽位并清空模型级等待队列，避免槽位泄漏；将模型并发改回 `0` 时平滑退场并立即唤醒等待请求。
+- **模型配置变更即时同步运行时**　在 `server/routes/models.js` 新增、编辑、启停及删除模型成功后调用 `syncActiveEndpointModelsAsync`，使模型并发上限与启用状态立即刷新到内存运行时，无需等待 30 秒健康监控轮询。
+- **负载均衡路由感知单模型满载**　`getModelEndpointRuntimeStatus` 同步暴露单模型级 `concurrency` 状态，`server/services/model-router.js` 的 `auto-load` 策略与可用性检查取端点占比与模型占比的较大值，在共享端点下优先避开单模型已满载的候选。
+- **表单与配置说明对齐**　将模型配置弹窗中的字段文案由「端点并发上限 / 0 使用系统默认」明确为「模型并发上限 / 0 沿用端点默认」，并同步更新系统全局参数提示（`client/chat/admin-settings.js`）与 `.env.example` 中 `MODEL_ENDPOINT_DEFAULT_CONCURRENCY` 注释。
+
+**验证范围**　已通过 `node scripts/run_node_tests.js tests/security-model-runtime.test.js tests/model-router-availability.test.js tests/model-capability-gates.test.js tests/model-status.test.js tests/model-scope-edit.test.js`（25/25 含 PostgreSQL 集成测试）、`node --test --test-concurrency=1 tests/security-model-runtime.test.js tests/semantic-analysis-node.test.js tests/security-gpu-monitor.test.js`（25/25），以及 `check_env_example`、`check:config-registry`、`check_syntax`、`check:standards:changed`、`check:dead-exports` 与改动文件 ESLint。未执行全仓全量回归与浏览器 E2E 测试。
+
 ## [v0.8.12] - 2026-12-14
 
 ### 技能管理导航收敛、刷新按钮去重与全局焦点样式修复
@@ -410,7 +448,7 @@
 
 ## 历史版本归档
 
-根目录保留 `v0.7.265` 至 `v0.8.12` 最近 30 个版本的更新记录，更早的版本按版本段归档。
+根目录保留 `v0.7.265` 至 `v0.8.13` 最近 31 个版本的更新记录，更早的版本按版本段归档。
 
 | 版本段 | 版本范围 | 条目数 | 归档文件 |
 | --- | --- | ---: | --- |

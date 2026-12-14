@@ -26,7 +26,7 @@
             <div class="ocr-vl-inline-row ${vlReady === true ? 'is-ready' : vlReady === false ? 'is-warning' : ''}" data-ocr-vl-card>
                 <span class="ocr-vl-dot" aria-hidden="true"></span><small data-ocr-vl-status-text title="${escapeHtml(vlDetail)}">${escapeHtml(vlDetail)}</small>
             </div>
-            <div class="retrieval-model-service-actions">${manager ? `<button class="btn-secondary" type="button" data-retrieval-model-test="ocr">测试</button>${vlConfigured ? '<button class="btn-secondary" type="button" data-retrieval-model-test="ocr-vl">测试 VL</button>' : ''}<button class="btn-secondary" type="button" data-retrieval-model-config-open="ocr">配置</button>` : '<small>由系统admin账号统一维护</small>'}</div></article>`;
+            <div class="retrieval-model-service-actions">${manager ? `<button class="btn-secondary" type="button" data-retrieval-model-test="ocr">测试</button>${vlConfigured ? '<button class="btn-secondary" type="button" data-retrieval-model-test="ocr-vl">测试 VL</button>' : ''}<button class="btn-secondary" type="button" data-retrieval-model-config-open="ocr">配置</button>` : '<small>由系统管理员统一维护</small>'}</div></article>`;
     }
     const services = [
         { id: 'ocr', name: '文字识别 OCR', description: '扫描材料、图片和文档识别共用。', render: ocrCard },

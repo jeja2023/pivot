@@ -34,6 +34,7 @@ const { getBeijingTimestamp } = require('../time');
 const { isAdmin, isSuperAdmin } = require('../permissions');
 const { safeJsonGet } = require('../services/safe-http-client');
 const { buildModelAuthHeaders, normalizeModelUserAgent } = require('../services/model-adapter');
+const { syncActiveEndpointModelsAsync } = require('../services/model-runtime');
 const { exactCsvTokenSql } = require('../services/unit-visibility');
 
 function normalizeModelTemperature(raw) {
@@ -450,6 +451,7 @@ function createModelsRouter({ authMiddleware, logAction, normalizePage, normaliz
             [targetUserId, name, url, encryptSecret(api_key, 'models.api_key'), agent.value ?? '', model_name, status, dailyLimit, allowedUnits, getBeijingTimestamp(), temp, maxInputTokens, maxTokens, contextWindowTokens, monitor_url || '', maxConcurrent, supportsVision, supportsReasoning, chatThinkingEnabled, thinkingControlMode, thinkingEffort, 0, toolCallMode, inputPricePerMillion, outputPricePerMillion, priceCurrency]
         );
 
+        await syncActiveEndpointModelsAsync().catch(() => {});
         logAction(req, '添加模型', `添加${targetUserId === null ? '全局' : '个人'}模型: ${name}`);
         res.json({ success: true });
     }));
@@ -530,6 +532,7 @@ function createModelsRouter({ authMiddleware, logAction, normalizePage, normaliz
             if (!isSuperAdmin(req.user) && requestedStatus === 'disabled') {
                 await clearModelDefaultReferences(req.params.id);
             }
+            await syncActiveEndpointModelsAsync().catch(() => {});
             logAction(req, '修改模型', `更新模型: ${name} (ID: ${req.params.id})，可用范围: ${currentScope === 'global' ? '全局' : '个人'} → ${nextScope === 'global' ? '全局' : '个人'}`);
             res.json({ success: true });
         } else {
@@ -623,9 +626,11 @@ function createModelsRouter({ authMiddleware, logAction, normalizePage, normaliz
             if (existing.user_id === null) {
                 await require('../services/app-settings').refreshAppSettingsCache().catch(() => {});
             }
+            await syncActiveEndpointModelsAsync().catch(() => {});
             logAction(req, '停用模型', `关闭/停用模型: ${existing.name} (ID: ${existing.id})`);
             return res.json({ success: true, status: targetStatus, message: '模型已关闭（已停用）' });
         }
+        await syncActiveEndpointModelsAsync().catch(() => {});
         logAction(req, '启用模型', `开启/启用模型: ${existing.name} (ID: ${existing.id})`);
         return res.json({ success: true, status: targetStatus, message: '模型已开启（已启用）' });
     }));
@@ -643,6 +648,7 @@ function createModelsRouter({ authMiddleware, logAction, normalizePage, normaliz
         }
         if (changed > 0) {
             await clearModelDefaultReferences(req.params.id);
+            await syncActiveEndpointModelsAsync().catch(() => {});
             logAction(req, '删除模型', `删除模型ID: ${req.params.id}`);
             res.json({ success: true });
         } else {

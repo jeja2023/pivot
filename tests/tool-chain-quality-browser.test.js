@@ -16,10 +16,19 @@ test('质量面板显示样本和成功分母，窄屏可访问且工具名称�
         window.Pivot = { exposeModule: (_, api) => { window.metrics = api; } };
         window.renderFixture = () => {
             const escape = value => String(value ?? '').replace(/[&<>"']/g, char => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#039;'}[char]));
-            document.getElementById('result').innerHTML = window.metrics.render({ toolChain: {groups:[{tool:'<img src=x onerror=alert(1)>',entrypoint:'workflow',sampleCount:10,succeeded:4,denominator:10,invocationSuccessRate:.4,businessFailures:2,timeouts:1,denied:3,p50Ms:20,p95Ms:80}] } },escape,escape);
+            document.getElementById('result').innerHTML = window.metrics.render({
+                promptCache: { observationRate: 0.86, observedCalls: 2, cacheReadTokens: 120, cacheCreationTokens: 30 },
+                toolChain: {
+                    deliveryStages: [{ stage: 'download_responded', samples: 10 }],
+                    groups: [
+                        { tool: '<img src=x onerror=alert(1)>', entrypoint: 'workflow', sampleCount: 10, succeeded: 4, denominator: 10, invocationSuccessRate: 0.4, businessFailures: 2, timeouts: 1, denied: 3, p50Ms: 20, p95Ms: 80 },
+                        { tool: 'tools.search', entrypoint: 'agent', sampleCount: 8, succeeded: 8, denominator: 8, invocationSuccessRate: 1, businessFailures: 0, timeouts: 0, denied: 0, p50Ms: 12, p95Ms: 35 }
+                    ]
+                }
+            }, escape, escape);
         };
     `));
-    app.get('/', (_req, res) => res.send('<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><link rel="stylesheet" href="/common/styles/theme.css"><div id="result"></div><script src="/fixture.js"></script><script src="/chat/agent-quality-metrics.js"></script>'));
+    app.get('/', (_req, res) => res.send('<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><link rel="stylesheet" href="/common/styles/theme.css"><link rel="stylesheet" href="/chat/chat.workspace.agent.css"><div id="result"></div><script src="/fixture.js"></script><script src="/chat/agent-quality-metrics.js"></script>'));
     const service = http.createServer(app);
     await new Promise(resolve => service.listen(0, '127.0.0.1', resolve));
     let browser;
@@ -29,7 +38,15 @@ test('质量面板显示样本和成功分母，窄屏可访问且工具名称�
         await page.goto(`http://127.0.0.1:${service.address().port}/`);
         await page.evaluate(() => window.renderFixture());
         assert.match(await page.locator('#result').innerText(), /40%（4\/10）/);
+        assert.match(await page.locator('#result').innerText(), /提示词缓存已观测/);
+        assert.match(await page.locator('#result').innerText(), /检索可用工具 \/ 智能体任务/);
         assert.equal(await page.locator('#result img').count(), 0);
+        assert.equal(await page.getByRole('columnheader', { name: '序号', exact: true }).count(), 1);
+        assert.equal(await page.locator('#result tbody tr').first().locator('td').first().innerText(), '1');
+        assert.equal(await page.locator('#result tbody tr').nth(1).locator('td').first().innerText(), '2');
+        assert.equal(await page.locator('.agent-quality-table-head').evaluate(el => window.getComputedStyle(el).textAlign), 'left');
+        assert.ok(await page.locator('.agent-quality-stage-chip').evaluate(el => Number.parseFloat(window.getComputedStyle(el).fontSize)) <= 13);
+        assert.ok(await page.locator('.agent-quality-footnote').evaluate(el => Number.parseFloat(window.getComputedStyle(el).fontSize)) <= 13);
         await page.setViewportSize({ width: 390, height: 844 });
         assert.ok((await page.getByRole('table').boundingBox()).height > 0);
         assert.equal(await page.getByRole('cell', { name: '2 / 1 / 3', exact: true }).count(), 1);

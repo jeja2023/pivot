@@ -17,10 +17,10 @@
 
 body.pivot-desktop-runtime .chat-result-preview,
 .pivot-desktop-runtime .chat-result-preview {
-    top: 30px;
+    top: var(--pivot-desktop-titlebar-height, 30px);
     bottom: 0;
-    height: calc(100vh - 30px);
-    height: calc(100dvh - 30px);
+    height: calc(100vh - var(--pivot-desktop-titlebar-height, 30px));
+    height: calc(100dvh - var(--pivot-desktop-titlebar-height, 30px));
     border-top: 1px solid var(--border, rgba(148, 163, 184, 0.16));
 }
 
@@ -264,9 +264,9 @@ body.dark-mode .chat-result-preview-image {
 
 body.pivot-desktop-runtime .pivot-artifact-modal-overlay,
 .pivot-desktop-runtime .pivot-artifact-modal-overlay {
-    top: 30px;
-    height: calc(100vh - 30px);
-    height: calc(100dvh - 30px);
+    top: var(--pivot-desktop-titlebar-height, 30px);
+    height: calc(100vh - var(--pivot-desktop-titlebar-height, 30px));
+    height: calc(100dvh - var(--pivot-desktop-titlebar-height, 30px));
 }
 
 .pivot-artifact-modal-overlay.active {

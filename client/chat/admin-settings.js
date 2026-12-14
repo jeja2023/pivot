@@ -164,7 +164,7 @@ function getRuntimeItemHint(item) {
         max_concurrent_ai_requests: '同时处理的聊天请求数，过大可能影响响应稳定性。',
         max_ai_queue_size: '请求排队上限，队列满后会拒绝新的请求。',
         ai_queue_timeout_ms: '请求在队列里等待多久后自动超时。',
-        model_endpoint_default_concurrency: '单个模型端点默认并发量。',
+        model_endpoint_default_concurrency: '单个模型端点默认并发量；模型单独填写并发上限时，该模型优先受自身上限约束。',
         model_endpoint_queue_size: '单个模型端点的排队长度。',
         model_endpoint_queue_timeout_ms: '模型端点排队等待超时时间。',
         model_context_window_tokens: '模型未单独配置时使用，填 0 表示不设全局窗口。',
@@ -537,7 +537,7 @@ function getRetrievalConfigSection(section) {
 
 function openRetrievalModelConfigSection(section) {
     if (!isSuperAdminUser()) {
-        showToast('全站服务配置由系统admin账号统一维护', 'info');
+        showToast('全站服务配置由系统管理员统一维护', 'info');
         return false;
     }
     const safeSection = getRetrievalConfigSection(section);
@@ -940,7 +940,7 @@ function renderPagination(tab, total, currentPage) {
     const container = document.getElementById(`pagination-${tab}`);
     if (!container) return;
     const tabLimit = tab === 'logs'
-        ? Number(pageState.logsLimit || 20)
+        ? Number(pageState.logsLimit || 15)
         : (tab === 'memories' ? Number(pageState.memoriesLimit || 20) : Number(pageState.limit || 15));
     const renderWorkspacePagination = window.Pivot?.moduleApi?.('chat.ui', {})?.renderWorkspacePagination;
     renderWorkspacePagination?.(container, {

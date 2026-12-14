@@ -1652,10 +1652,10 @@ body.is-main-workspace-full #app {
 
 body.pivot-desktop-runtime:not(.auth-active).is-main-workspace-full #app,
 body.pivot-desktop-runtime:not(.auth-active) #app {
-    height: calc(100vh - 30px) !important;
-    height: calc(100dvh - 30px) !important;
-    max-height: calc(100vh - 30px) !important;
-    max-height: calc(100dvh - 30px) !important;
+    height: calc(100vh - var(--pivot-desktop-titlebar-height, 30px)) !important;
+    height: calc(100dvh - var(--pivot-desktop-titlebar-height, 30px)) !important;
+    max-height: calc(100vh - var(--pivot-desktop-titlebar-height, 30px)) !important;
+    max-height: calc(100dvh - var(--pivot-desktop-titlebar-height, 30px)) !important;
     min-height: 0 !important;
 }
 
