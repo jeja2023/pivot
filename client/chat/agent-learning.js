@@ -96,7 +96,7 @@
         const experiences = (Array.isArray(state.experiences) ? state.experiences : []).map(item => ({
             ...item,
             proposal: proposals.find(proposal => String(proposal.releaseId || '') === String(item.id || ''))
-                || proposals.find(proposal => String(proposal.artifactVersionId || '') === String(item.skill_version_id || ''))
+                || proposals.find(proposal => !proposal.releaseId && proposal.artifactVersionId && String(proposal.artifactVersionId) === String(item.skill_version_id))
                 || null
         }));
         if (!experiences.length && !proposals.length) {
@@ -114,7 +114,8 @@
         const statusLabel = status => ({ published: '已启用', personal_active: '已启用', paused: '已暂停', archived: '已归档', rolled_back: '已撤销', rejected: '已拒绝', candidate_created: '待确认', waiting_user_review: '待确认', versioned_draft: '待发布', validation_failed: '验证失败' }[status] || '学习中');
         setMarkup(list, `<div class="aht-wrap"><table class="aht"><thead><tr><th style="width:48px" class="tc">序号</th><th style="width:160px">经验名称</th><th style="width:75px" class="tc">类别</th><th style="width:80px" class="tc">状态</th><th style="width:80px" class="tc">使用次数</th><th style="width:75px" class="tc">成功率</th><th>提炼说明与方法</th><th style="width:230px" class="tc">操作</th></tr></thead><tbody>${rows.slice(start, start + state.limit).map((item, index) => {
             const proposal = item.proposal || (item.kind ? item : null);
-            const status = String(item.status === 'paused' ? 'paused' : proposal?.status || item.status || 'published');
+            const status = String(item.status === 'paused' && proposal?.status === 'archived' ? 'archived'
+                : ['paused', 'rolled_back'].includes(item.status) ? item.status : proposal?.status || item.status || 'published');
             const title = item.title || item.name || proposal?.title || '个人经验';
             const kind = item.kind || proposal?.kind || 'skill';
             const usesText = item.metrics?.uses != null ? `${item.metrics.uses} 次` : '-';

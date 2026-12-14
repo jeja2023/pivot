@@ -5,6 +5,7 @@ function normalizeKnowledgeUser(userOrId) {
         const id = Number(userOrId.id);
         return {
             id: Number.isSafeInteger(id) && id > 0 ? id : null,
+            username: String(userOrId.username || '').trim(),
             unit: String(userOrId.unit || '').trim(),
             role: String(userOrId.role || 'user').trim() || 'user',
             isSuperAdmin: isSuperAdmin(userOrId)
@@ -13,6 +14,7 @@ function normalizeKnowledgeUser(userOrId) {
     const id = Number(userOrId);
     return {
         id: Number.isSafeInteger(id) && id > 0 ? id : null,
+        username: '',
         unit: '',
         role: 'user',
         isSuperAdmin: false
@@ -43,9 +45,35 @@ function canReadKnowledgeResource(resource, user) {
     return normalized.isSuperAdmin || Number(resource.user_id) === normalized.id;
 }
 
+const VALID_KNOWLEDGE_STATUS_FILTERS = new Set(['ready', 'partial', 'lexical_ready', 'processing', 'error']);
+
+function normalizeKnowledgeStatusFilter(value) {
+    const normalized = String(value || '').trim().toLowerCase();
+    return VALID_KNOWLEDGE_STATUS_FILTERS.has(normalized) ? normalized : '';
+}
+
+function buildKnowledgePartialCondition(docAlias = 'd') {
+    return `(COALESCE(${docAlias}.extraction_coverage_json->>'complete', '') = 'false' OR COALESCE(${docAlias}.error_message, '') LIKE '正文未完整索引%')`;
+}
+
+function buildKnowledgeStatusCondition(status, docAlias = 'd') {
+    const normalized = normalizeKnowledgeStatusFilter(status);
+    if (!normalized) return '';
+    const partialCondition = buildKnowledgePartialCondition(docAlias);
+    if (normalized === 'partial') return `(${docAlias}.status IN ('ready', 'lexical_ready') AND ${partialCondition})`;
+    if (normalized === 'ready') return `(${docAlias}.status = 'ready' AND NOT ${partialCondition})`;
+    if (normalized === 'lexical_ready') return `(${docAlias}.status = 'lexical_ready' AND NOT ${partialCondition})`;
+    if (normalized === 'processing') return `${docAlias}.status = 'processing'`;
+    if (normalized === 'error') return `${docAlias}.status = 'error'`;
+    return '';
+}
+
 module.exports = {
     buildCollectionAccessFilter,
     buildDocumentAccessFilter,
+    buildKnowledgePartialCondition,
+    buildKnowledgeStatusCondition,
     canReadKnowledgeResource,
+    normalizeKnowledgeStatusFilter,
     normalizeKnowledgeUser
 };

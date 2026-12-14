@@ -110,7 +110,12 @@
         const button = document.createElement('button'); button.type = 'button'; button.className = 'btn-secondary'; button.textContent = label;
         button.addEventListener('click', () => {
             button.disabled = true; copy.textContent = '正在加载任务详情…';
-            Promise.resolve().then(action).catch(error => {
+            Promise.resolve().then(action).then(() => {
+                // 再次降级时提示条会复用原节点，恢复交互并保留焦点。
+                if (!notice.isConnected) return;
+                copy.textContent = text;
+                button.disabled = false;
+            }).catch(error => {
                 if (!notice.isConnected) return;
                 copy.textContent = error.message || '任务详情加载失败，请重试。'; button.disabled = false;
             });

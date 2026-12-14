@@ -14,7 +14,7 @@
         return learningModulePromise;
     }
     const state = {
-        skills: [], skillsPage: 1, skillsLimit: 8,
+        skills: [], skillsPage: 1, skillsLimit: 8, skillRequest: 0, historyCursor: null,
         residents: [], residentsPage: 1, residentsLimit: 8,
         profile: null, memoryPolicy: null,
         feedback: [], feedbackPage: 1, feedbackLimit: 15, feedbackSummary: null,
@@ -471,36 +471,33 @@
             const own = String(skill.user_id || '') === userId, status = String(skill.status || '').toLowerCase();
             const organizationCandidate = state.organizationCandidateByVersion.get(String(skill.versionId || skill.release?.skill_version_id || skill.id || ''));
             const scopeLabel = ({ user: '个人', shared: '共享', global: '全局' })[skill.scope] || skill.scope || '个人';
-            const statusBadge = organizationCandidate ? `<span class="agent-inbox-type-badge badge-approval">组织候选</span>` : status === 'enabled' ? `<span class="agent-inbox-type-badge badge-run">已启用</span>` : `<span class="agent-inbox-type-badge badge-event">已停用</span>`;
+            const statusBadge = window.Pivot.moduleApi('agent.skillManagement').statusBadge(skill, organizationCandidate);
             const description = organizationCandidate ? `来自个人经验 · ${organizationCandidate.status === 'pending_review' ? '待管理员审批' : organizationCandidate.status === 'approved' ? '已审批，待验证' : '验证/发布中'} · ${skill.description || '脱敏受控候选'}` : skill.description || '未填写说明';
-            return `<tr class="${status === 'disabled' ? 'is-muted' : ''}"><td class="tc">${startIndex + i + 1}</td><td title="${escapeAttr(skill.title || skill.name)}">${escape(shortText(skill.title || skill.name, 20))}</td><td class="tc">${escape(scopeLabel)}</td><td class="tc">${statusBadge}</td><td class="mono" title="${escapeAttr(`${skill.name} v${skill.version}`)}">${escape(shortText(`${skill.name || ''}`, 14))} · v${escape(skill.version || '')}</td><td title="${escapeAttr(description)}">${escape(shortText(description, 60))}</td><td class="tc">${escape(formatDate(skill.updated_at))}</td><td class="tc"><div class="aht-actions">${own ? `<button type="button" class="btn-secondary btn-xs" data-agent-skill-manage="${escapeAttr(skill.versionId || skill.release?.skill_version_id || skill.id)}" data-agent-skill-release="${escapeAttr(skill.releaseId || '')}">治理</button>` : ''}${own && status === 'enabled' ? `<button type="button" class="btn-secondary btn-xs" data-agent-harness-disable-skill="${escapeAttr(skill.releaseId)}">停用</button>` : ''}${own && ['draft', 'validated'].includes(status) ? `<button type="button" class="btn-secondary btn-xs" data-agent-skill-validate="${escapeAttr(skill.id)}">验证</button>` : ''}${own && status === 'validated' ? `<button type="button" class="btn-primary btn-xs" data-agent-skill-publish="${escapeAttr(skill.id)}">发布</button>` : ''}</div></td></tr>`;
+            return `<tr class="${status === 'disabled' ? 'is-muted' : ''}"><td class="tc">${startIndex + i + 1}</td><td title="${escapeAttr(skill.title || skill.name)}">${escape(shortText(skill.title || skill.name, 20))}</td><td class="tc">${escape(scopeLabel)}</td><td class="tc">${statusBadge}</td><td class="mono" title="${escapeAttr(`${skill.name} v${skill.version}`)}">${escape(shortText(`${skill.name || ''}`, 14))} · v${escape(skill.version || '')}</td><td title="${escapeAttr(description)}">${escape(shortText(description, 60))}</td><td class="tc">${escape(formatDate(skill.updated_at))}</td><td class="tc"><div class="aht-actions">${own ? window.Pivot.moduleApi('agent.skillManagement').rowActions(skill) : ''}</div></td></tr>`;
         }).join('')}</tbody></table></div>`);
 
         if (paginationContainer) { if (window.Pivot.legacy.renderWorkspacePagination) window.Pivot.legacy.renderWorkspacePagination(paginationContainer, { total, limit, page: currentPage, onPageChange: newPage => { state.skillsPage = newPage; renderSkills(); } }); else paginationContainer.replaceChildren(); }
-    }
-
-    function populateSkillSelect() {
-        window.Pivot.moduleApi('agent.skillParameters')?.populateRunSelect?.(state.skills);
+        window.Pivot.moduleApi('agent.skillManagement').renderHistoryButton(paginationContainer, state, renderSkills, getCurrentUser);
     }
 
     async function loadSkills() {
-        const [data, versions, releases, candidates] = await Promise.all([
+        const request = ++state.skillRequest, owner = getCurrentUser()?.id;
+        const [data, versions, candidates] = await Promise.all([
             apiJson(`${API_BASE}/agents/skills?includeDisabled=true`, { cache: 'no-store' }),
             apiJson(`${API_BASE}/agents/skills/versions?limit=100`, { cache: 'no-store' }).catch(() => ({ data: [] })),
-            apiJson(`${API_BASE}/agents/skills/releases?limit=100`, { cache: 'no-store' }).catch(() => ({ data: [] })),
             canReviewOrganizationExperience() ? apiJson(`${API_BASE}/agents/evolution/proposals?limit=100`, { cache: 'no-store' }).catch(() => ({ data: [] })) : Promise.resolve({ data: [] })
         ]);
+        if (request !== state.skillRequest || owner !== getCurrentUser()?.id) return [];
+        state.historyCursor = data.nextCursor;
         state.organizationCandidateByVersion = new Map((Array.isArray(candidates.data) ? candidates.data : [])
             .filter(item => item.scope === 'organization_candidate' && item.artifactType === 'skill')
             .map(item => [String(item.artifactVersionId || ''), item]));
         const published = Array.isArray(data.data) ? data.data : [];
-        const drafts = (Array.isArray(versions.data) ? versions.data : []).filter(version => !published.some(skill => String(skill.versionId) === String(version.id))).map(version => ({ ...version, title: version.name, scope: 'user', status: version.status === 'published' ? 'disabled' : version.status === 'validated' ? 'validated' : 'draft', user_id: version.created_by }));
-        state.skills = [...published, ...drafts].map(skill => {
-            const release = (Array.isArray(releases.data) ? releases.data : []).find(item => String(item.id) === String(skill.releaseId)) || (Array.isArray(releases.data) ? releases.data : []).find(item => String(item.skill_version_id) === String(skill.versionId || skill.id)) || null;
-            return { ...skill, release, releaseId: skill.releaseId || release?.id || null, versionId: skill.versionId || release?.skill_version_id || skill.id || null };
-        });
+        const drafts = (versions.data || []).filter(v => v.status !== 'published' && !published.some(s => String(s.versionId) === String(v.id)))
+            .map(v => ({ ...v, title: v.name, scope: 'user', status: v.status === 'validated' ? 'validated' : 'draft', user_id: v.created_by }));
+        state.skills = [...drafts, ...published];
         renderSkills();
-        populateSkillSelect();
+        window.Pivot.moduleApi('agent.skillParameters')?.populateRunSelect?.(published);
         personalExperience.loadCapabilityCatalog().catch(error => setNotice(error.message || '能力目录加载失败。', 'error'));
         return state.skills;
     }
@@ -541,12 +538,12 @@
         finally { if (input) { input.disabled = false; input.value = ''; } }
     }
 
-    async function disableSkill(releaseId) {
+    async function changeSkillState(releaseId, resume) {
         try {
-            await apiJson(`${API_BASE}/agents/skills/releases/${encodeURIComponent(releaseId)}/pause`, { method: 'POST' });
-            setNotice('所选技能发布已暂停。', 'success');
+            await apiJson(`${API_BASE}/agents/skills/releases/${encodeURIComponent(releaseId)}/${resume ? 'resume' : 'pause'}`, { method: 'POST' });
+            setNotice(resume ? '所选技能发布已恢复。' : '所选技能发布已暂停。', 'success');
             await loadSkills();
-        } catch (error) { setNotice(error.message || '技能包停用失败。', 'error'); }
+        } catch (error) { setNotice(error.message || '技能状态更新失败，请刷新后重试。', 'error'); }
     }
 
     async function validateSkillVersion(id) {
@@ -899,7 +896,9 @@
         ['agent-skill-advanced-modal-close-btn', 'agent-skill-advanced-modal-cancel'].forEach(id => document.getElementById(id)?.addEventListener('click', () => setSkillAdvancedModalVisibility(false))); document.getElementById('agent-skill-advanced-open-btn')?.addEventListener('click', () => setSkillAdvancedModalVisibility(true)); document.getElementById('agent-skill-advanced-modal')?.addEventListener('click', e => { if (e.target === e.currentTarget) setSkillAdvancedModalVisibility(false); });
         document.getElementById('agent-harness-skill-list')?.addEventListener('click', event => {
             const button = event.target.closest('[data-agent-harness-disable-skill]');
-            if (button) disableSkill(button.dataset.agentHarnessDisableSkill);
+            if (button) changeSkillState(button.dataset.agentHarnessDisableSkill, false);
+            const resume = event.target.closest('[data-agent-skill-resume]');
+            if (resume) changeSkillState(resume.dataset.agentSkillResume, true);
             const validate = event.target.closest('[data-agent-skill-validate]');
             if (validate) validateSkillVersion(validate.dataset.agentSkillValidate);
             const publish = event.target.closest('[data-agent-skill-publish]');

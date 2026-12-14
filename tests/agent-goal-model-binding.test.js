@@ -63,6 +63,48 @@ test('持续目标保存前拒绝缺失、停用、越权及格式非法的模�
     assert.equal(normalizeGoalInput(goalInput(String(firstModel))).authorizationSpec.modelId, firstModel);
 });
 
+test('非聊天任务的预检、保存、测试运行与执行遵守同一目标长度上限，超限不截断', async () => {
+    const { MAX_GOAL_LENGTH, normalizeAgentGoal } = require('../server/services/agent-validators');
+    const { preflightAgentRun } = require('../server/services/agent-preflight');
+    const { createAgentSchedule } = require('../server/services/agent-schedules');
+    const { createAgentTemplate } = require('../server/services/agent-templates');
+    const goal = '文'.repeat(MAX_GOAL_LENGTH);
+    const saved = await createBoundGoal({ ...goalInput(firstModel), goal });
+    assert.equal(saved.goal, normalizeAgentGoal(goal));
+    const input = { ...goalInput(firstModel), goal: goal + '末尾限制', name: '字数检查', modelId: firstModel };
+    const preflight = await preflightAgentRun(owner, input);
+    assert.equal(preflight.status, 'blocked');
+    assert.match(preflight.blockers.join(' '), /2000/);
+    for (const save of [createAgentGoal, previewAgentGoal, createAgentSchedule, createAgentTemplate]) {
+        await assert.rejects(save(owner, input), { status: 400, code: 'AGENT_GOAL_TOO_LONG' });
+    }
+    await assert.rejects(updateAgentGoal(saved.id, owner, input), { code: 'AGENT_GOAL_TOO_LONG' });
+    assert.equal((await getAgentGoal(saved.id, owner)).goal, goal);
+});
+
+test('任务模板保留指定模型和零重试，不可用模型要求重选，旧模板可以不绑定模型', async t => {
+    const templates = require('../server/services/agent-templates');
+    const body = { name: '每周总结', goalTemplate: '总结当周完成的事项', retryLimit: 0 };
+    const original = await templates.createAgentTemplate(owner, { ...body, modelId: String(firstModel), modelRouter: 'auto-load' });
+    const legacy = await templates.createAgentTemplate(owner, body);
+    t.after(() => execute('DELETE FROM agent_templates WHERE id IN (?, ?)', [original.id, legacy.id]));
+    assert.equal(original.model_id, firstModel);
+    assert.equal(original.model_router, 'auto-load');
+    assert.equal(original.retry_limit, 0);
+    assert.equal(legacy.model_id, null);
+    const edited = await templates.updateAgentTemplate(original.id, owner, { goalTemplate: body.goalTemplate, name: '改名后' });
+    assert.equal(edited.model_id, firstModel);
+    assert.equal(edited.model_router, 'auto-load');
+    assert.equal(edited.retry_limit, 0);
+    for (const modelId of [privateModel, disabledModel, true]) {
+        await assert.rejects(templates.createAgentTemplate(owner, { ...body, modelId }), { code: 'AGENT_TEMPLATE_MODEL_UNAVAILABLE' });
+    }
+    await execute("UPDATE agent_templates SET scope = 'shared' WHERE id = ?", [original.id]);
+    const shared = (await templates.listAgentTemplates(other)).find(row => row.id === original.id);
+    assert.equal(shared.model_id, null);
+    assert.equal(shared.model_unavailable, true);
+});
+
 test('持续目标编辑保留模型和既有授权，允许换模并拒绝无效修改', async () => {
     const goal = await createBoundGoal({ ...goalInput(firstModel), kind: 'monitor', authorizationSpec: {
         modelId: firstModel, toolPolicy: 'builtin_only', toolAllowlist: ['rag.search'],

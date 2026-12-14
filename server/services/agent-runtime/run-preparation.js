@@ -21,8 +21,7 @@ function createRunPreparation(deps = {}) {
     }
     function buildPlannerContext({ chatBridge, plannerChatHistory, plannerCurrentMessage, longTermMemoryContext, runtimeMetadata, taskWorkingState }) {
         const context = { longTermMemoryContext, agentProfileContext: runtimeMetadata.agentProfileContext || '', feedbackSignals: runtimeMetadata.feedbackSignals || null,
-            skillTitle: runtimeMetadata.skillTitle || '', skillInstructions: runtimeMetadata.skillInstructions || '',
-            skillInputMessage: require('../agent-skill-contract').skillInputMessage(runtimeMetadata.skillInputs),
+            ...require('../agent-skill-contract').skillPromptContext(runtimeMetadata),
             projectContextPack: runtimeMetadata.projectContextPack || null, taskWorkingState };
         return chatBridge ? { ...context, chatHistory: plannerChatHistory, chatAgent: { ...chatBridge, memoryContext: longTermMemoryContext, currentMessage: plannerCurrentMessage } } : context;
     }

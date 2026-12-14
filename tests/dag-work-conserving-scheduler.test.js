@@ -19,10 +19,32 @@ function fixture(nodes, execute, overrides = {}) {
             try { return await execute(input.template, context); } finally { events.push(`${input.template}:end`); active--; }
         }, ...overrides
     };
-    const start = () => runAgentDag({ run, user: { id: 1 }, modelCfg: null, toolList: [{ name: 'workflow.template' }, { name: 'workflow.approval' }, { name: 'workflow.delay' }], deadline: Date.now() + 10000, assertRunWithinBudget: overrides.assertRunWithinBudget || (() => {}) }, deps);
-    return { start, persisted, events, updates, peak: () => peak, active: () => active };
+    const start = () => runAgentDag({ run, user: { id: 1 }, modelCfg: null, toolList: [{ name: 'workflow.template', cacheable: true }, { name: 'workflow.approval' }, { name: 'workflow.delay' }], deadline: Date.now() + 10000, assertRunWithinBudget: overrides.assertRunWithinBudget || (() => {}) }, deps);
+    return { start, run, persisted, events, updates, peak: () => peak, active: () => active };
 }
 const node = (id, dependsOn = [], extra = {}) => ({ id, tool: 'workflow.template', input: { template: id }, dependsOn, retryLimit: 0, ...extra });
+
+test('普通运行复用可缓存节点，整项重跑重新执行并更新缓存', async () => {
+    let executions = 0;
+    const runOnce = async parentId => {
+        const current = fixture([node('summary')], async () => ({ text: String(++executions) }));
+        current.run.metadata.dagSpec.cacheEnabled = true;
+        if (parentId) {
+            current.run.parent_run_id = parentId;
+            current.run.metadata.fullRerunFromRunId = parentId;
+        }
+        await current.start();
+        return current;
+    };
+    const initial = await runOnce();
+    await runOnce();
+    assert.equal(executions, 1);
+    await runOnce(initial.run.id);
+    assert.equal(executions, 2);
+    const cached = await runOnce();
+    assert.equal(executions, 2);
+    assert.equal(cached.persisted.get('summary').output.text, '2');
+});
 
 test('快节点完成即启动下游，不等待同批慢支线，并且不超过并发上限', async () => {
     const slow = deferred(); const childStarted = deferred();

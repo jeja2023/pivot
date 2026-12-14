@@ -680,7 +680,9 @@ async function runAgentDag({ run, user, modelCfg, toolList, deadline, assertRunW
                         }
                     })
                     : null;
-                const cachedHit = cacheKey ? getCachedNodeOutput(cacheKey) : null;
+                // 用户明确整项重跑时重新计算，仍允许新结果更新缓存。
+                const fullRerun = metadata.fullRerunFromRunId && metadata.fullRerunFromRunId === run.parent_run_id;
+                const cachedHit = cacheKey && !fullRerun ? getCachedNodeOutput(cacheKey) : null;
                 if (cachedHit && cachedHit.hit) {
                     recordDagCacheResult('hit');
                     recordDagNodeResult({ tool: node.tool, status: 'cached' });

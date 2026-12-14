@@ -79,7 +79,7 @@ function createAgentRunErrorHandler(deps = {}) {
                         modelSignal => synthesizeFinalAnswer(modelCfgForSummary, runForSummary.goal, observations, user, runId, {
                             budget: taskBudget, signal: modelSignal,
                             allowBudgetExceeded: true,
-                            skillInstructions: getRunMetadata(runForSummary).skillInstructions || '',
+                            ...require('../agent-skill-contract').skillPromptContext(getRunMetadata(runForSummary)),
                             chatAgent: runForSummary ? getRunMetadata(runForSummary).chatBridge : null
                         }),
                         30000,

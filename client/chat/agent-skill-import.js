@@ -26,7 +26,7 @@
         const sel = document.getElementById('agent-skill-import-tools');
         if (!preview) return;
         const selected = sel ? [...sel.selectedOptions].map(o => o.value) : [];
-        if (badge) { badge.textContent = selected.length ? `已选 ${selected.length}` : ''; badge.className = 'agent-skill-tools-badge' + (selected.length ? ' has-selection' : ''); }
+        if (badge) { badge.hidden = !selected.length; badge.textContent = selected.length ? `已选 ${selected.length}` : ''; badge.className = 'agent-skill-tools-badge' + (selected.length ? ' has-selection' : ''); }
         if (!selected.length) { PivotSafeHtml.setHtml(preview, '<span class="agent-skill-tools-empty-hint">暂未选择工具（点击左侧按钮配置）</span>'); return; }
         PivotSafeHtml.setHtml(preview, selected.map(function(name) {
             const tool = cachedTools.find(function(t) { return t.name === name; });
@@ -120,9 +120,12 @@
         ++toolsGeneration;
         templateId = ''; templateToolNames = null; sourceText = ''; sourceFileName = ''; bundledResources = [];
         element('agent-skill-import-source').value = '';
+        const folder = element('agent-skill-import-folder');
+        if (folder) folder.value = '';
         element('agent-skill-import-title').value = '';
         element('agent-skill-import-description').value = '';
         updateFileDropzoneUI(null);
+        updateFolderDropzoneUI(null);
         renderToolOptions([]);
         if (toolsLoading) await toolsLoading;
         if (sequence !== fileGeneration) return;
@@ -189,22 +192,45 @@
             if (descEl) descEl.textContent = '支持 Markdown、JSON、YAML，大小不超过 272 KB';
         }
     }
-    async function readFile() {
-        invalidate();
-        const sequence = ++fileGeneration;
+    function updateFolderDropzoneUI(summary) {
+        const dropzone = element('agent-skill-folder-dropzone');
+        const titleEl = element('agent-skill-folder-title');
+        const descEl = element('agent-skill-folder-desc');
+        if (!dropzone) return;
+        if (summary) {
+            dropzone.classList.add('has-file');
+            if (titleEl) titleEl.textContent = summary.name;
+            if (descEl) descEl.textContent = `${summary.resourceCount} 个配套文件 · ${(summary.size / 1024).toFixed(1)} KB · 目录已就绪`;
+        } else {
+            dropzone.classList.remove('has-file');
+            if (titleEl) PivotSafeHtml.setHtml(titleEl, '点击选择技能目录（根目录含 <strong>SKILL.md</strong>）');
+            if (descEl) descEl.textContent = '支持 references、assets、templates 中的文本和图片，最多 32 个配套文件、合计 4 MiB；脚本和宿主行为需另行适配';
+        }
+    }
+    async function startUpload(sequence, otherInput) {
         const wasTemplate = Boolean(templateId || element('agent-skill-import-template')?.value);
         templateId = ''; templateToolNames = null;
+        sourceText = ''; bundledResources = []; sourceFileName = '';
+        if (otherInput) otherInput.value = '';
         if (element('agent-skill-import-template')) element('agent-skill-import-template').value = '';
         if (wasTemplate) {
             element('agent-skill-import-title').value = '';
             element('agent-skill-import-description').value = '';
-            await loadTools();
+            renderToolOptions([]);
+            if (toolsLoading) await toolsLoading;
             if (sequence !== fileGeneration) return;
+            await loadTools();
         }
+    }
+    async function readFile() {
+        if (busy || draftId || creationAttempted) return;
+        invalidate();
+        const sequence = ++fileGeneration;
+        await startUpload(sequence, element('agent-skill-import-folder'));
+        if (sequence !== fileGeneration) return;
         const file = element('agent-skill-import-source').files?.[0];
-        sourceText = ''; bundledResources = [];
-        sourceFileName = '';
         updateFileDropzoneUI(file);
+        updateFolderDropzoneUI(null);
         if (!file) return;
         if (file.size > 272 * 1024) { status('技能文件过大，请选择不超过 272 KB 的文件。'); return; }
         try {
@@ -227,8 +253,11 @@
         } catch (_) { if (sequence === fileGeneration) status('无法读取技能文件，请重新选择。'); }
     }
     async function readFolder() {
-        if(busy)return;invalidate();const generation=++fileGeneration;bundledResources=[];sourceText='';sourceFileName='';templateId='';templateToolNames=null;
-        if(element('agent-skill-import-template'))element('agent-skill-import-template').value='';
+        if (busy || draftId || creationAttempted) return;
+        invalidate();
+        const generation = ++fileGeneration;
+        await startUpload(generation, element('agent-skill-import-source'));
+        if (generation !== fileGeneration) return;
         const files=[...(element('agent-skill-import-folder')?.files||[])];
         try{
             if(!files.length||files.length>33)throw new Error('请选择包含SKILL.md和最多32个配套文件的技能目录。');
@@ -243,12 +272,14 @@
                 resources.push({path:item.path,encoding:'base64',content:window.btoa(binary)});
             }
             const markdown=await source.file.text();if(generation!==fileGeneration)return;
-            sourceText=markdown;sourceFileName='SKILL.md';bundledResources=resources;updateFileDropzoneUI({name:`技能目录（${resources.length}个配套文件）`,size:total+source.file.size});
+            sourceText=markdown;sourceFileName='SKILL.md';bundledResources=resources;
+            updateFileDropzoneUI(null);
+            updateFolderDropzoneUI({ name: root.replace(/\/$/, '') || '技能目录', resourceCount: resources.length, size: total + source.file.size });
             const inspected=await post(`${API_BASE}/agents/skills/import/inspect`,{markdown:sourceText,fileName:sourceFileName});if(generation!==fileGeneration)return;
             if(inspected.inspection?.identity?.title)element('agent-skill-import-title').value=inspected.inspection.identity.title;
             if(inspected.inspection?.identity?.description)element('agent-skill-import-description').value=inspected.inspection.identity.description.slice(0,800);
             status('目录已读取。请选择业务工具及两个“当前技能资源”只读工具，再预览完整指引和资源摘要。');
-        }catch(error){if(generation===fileGeneration){sourceText='';bundledResources=[];status(error.message||'目录读取失败，请重新选择。');}}
+        }catch(error){if(generation===fileGeneration){sourceText='';bundledResources=[];updateFolderDropzoneUI(null);status(error.message||'目录读取失败，请重新选择。');}}
     }
     function snapshot() {
         return JSON.stringify({ sourceText, sourceFileName, templateId, bundledResources, title: element('agent-skill-import-title').value.trim(), description: element('agent-skill-import-description').value.trim(), tools: [...element('agent-skill-import-tools').selectedOptions].map(option => option.value) });
@@ -363,13 +394,20 @@
                     throw error;
                 }
             }
+            if (templateId) {
+                renderToolOptions([]);
+                toolsFingerprint = '';
+            }
             draftId = ''; proposal = null; sourceText = ''; bundledResources = []; preparedSnapshot = '';
             templateId = ''; templateToolNames = null; sourceFileName = '';
             if (element('agent-skill-import-template')) element('agent-skill-import-template').value = '';
             publishAttempted = false;
             creationAttempted = false;
             element('agent-skill-import-source').value = '';
+            const folder = element('agent-skill-import-folder');
+            if (folder) folder.value = '';
             updateFileDropzoneUI(null);
+            updateFolderDropzoneUI(null);
             element('agent-skill-import-title').value = '';
             element('agent-skill-import-description').value = '';
             element('agent-skill-import-review').textContent = '';
@@ -411,7 +449,10 @@
         updateToolsPreview();
     }
     document.addEventListener('click', event => {
-        if (!event.target.closest?.('[data-agent-harness-nav="skills"], #agent-harness-skills-refresh')) return;
+        const isNavOrSkillsRefresh = Boolean(event.target.closest?.('[data-agent-harness-nav="skills"], #agent-harness-skills-refresh'));
+        const isWorkspaceRefresh = Boolean(event.target.closest?.('#agent-refresh-btn'))
+            && Boolean(document.querySelector('[data-agent-harness-section="skills"]:not(.hidden)'));
+        if (!isNavOrSkillsRefresh && !isWorkspaceRefresh) return;
         bind({ refresh: () => window.Pivot.moduleApi('agent.harness')?.loadAgentHarnessSkills?.() });
         void loadTools();
     });

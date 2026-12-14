@@ -227,7 +227,8 @@ const migrationModules = [
     require('./automation-dispatch'),
     require('./user-work-items'),
     require('./model-capability-evidence'),
-    require('./operation-audit')
+    require('./operation-audit'),
+    require('./agent-rerun-goal-template-model')
 ];
 
 module.exports = migrationModules

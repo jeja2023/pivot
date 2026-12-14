@@ -23,6 +23,7 @@
                 return;
             }
             field.value = dataset.id;
+            state.datasetPending = false;
             const columns = (dataset.columns || []).slice(0, 30).map(column => `${column.name}（${column.key}）`);
             status.textContent = `已导入 ${dataset.rowCount} 行。${columns.length ? ` 字段 ${columns.join('、')}。` : ''}`;
         } catch (error) {
@@ -35,7 +36,7 @@
     function show(host, option, values = {}, { allowUpload = false } = {}) {
         if (!host) return;
         const schema = option?.dataset.inputSchema ? JSON.parse(option.dataset.inputSchema) : null;
-        const state = { fields: [], uploading: false, release: option?.value };
+        const state = { fields: [], uploading: false, datasetPending: false };
         forms.set(host, state);
         host.replaceChildren();
         host.classList.toggle('hidden', !schema);
@@ -78,11 +79,21 @@
                 file.className = 'form-input';
                 const status = document.createElement('small');
                 status.setAttribute('role', 'status');
+                control.addEventListener('input', () => {
+                    if (state.uploading) return;
+                    if (control.value.trim()) state.datasetPending = false;
+                    status.textContent = '';
+                });
                 file.addEventListener('change', async () => {
                     if (!file.files?.[0] || state.uploading) return;
+                    // 一旦选择替代文件，旧标识不能继续作为本次确认的输入。
+                    control.value = '';
+                    control.disabled = true;
+                    state.datasetPending = true;
                     state.uploading = true;
                     file.disabled = true;
                     await uploadDataset(file.files[0], control, status, host, state);
+                    control.disabled = false;
                     file.disabled = false;
                     file.value = '';
                 });
@@ -95,6 +106,7 @@
     function read(host) {
         const state = forms.get(host);
         if (state?.uploading) throw new Error('请等数据集导入完成后再提交。');
+        if (state?.datasetPending) throw new Error('新文件尚未完整导入，请重新导入或手动确认有效的数据集标识。');
         return Object.fromEntries((state?.fields || []).filter(item => item.control.value.trim() !== '').map(({ name, field, choices, control }) => [
             name, choices ? choices[Number(control.value)] : field.type === 'string' ? control.value : Number(control.value)
         ]));

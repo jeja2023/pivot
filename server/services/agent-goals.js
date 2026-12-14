@@ -14,6 +14,7 @@ const { PLANNING_CAPABILITIES, assertModelCapabilities } = require('./model-capa
 const { enqueueChannelDelivery } = require('./agent-channel-adapters');
 const {
     normalizeApprovalPolicy,
+    normalizeAgentGoal,
     normalizePositiveInt,
     normalizeToolAllowlist,
     normalizeToolPolicy,
@@ -137,8 +138,8 @@ function generateGoalToken() {
 function normalizeGoalInput(body = {}, current = null) {
     const source = current ? { ...current, ...body } : body;
     const title = String(source.title || source.name || '').trim().slice(0, 160);
-    const goal = String(source.goal || '').trim().slice(0, 12000);
-    if (!title || goal.length < 4) throw invalid('请填写持续目标标题和明确目标。');
+    const goal = normalizeAgentGoal(source.goal);
+    if (!title) throw invalid('请填写持续目标标题。');
     const triggerSpec = normalizeTriggerSpec(source.triggerSpec || source.trigger_spec || {});
     const authorizationSpec = normalizeAuthorization(source.authorizationSpec || source.authorization_spec || {}, source);
     const budgetSpec = normalizeBudget(source.budgetSpec || source.budget_spec || {}, source);
@@ -326,6 +327,7 @@ async function setAgentGoalStatus(id, user, status) {
     const auth = parseJson(current.authorization_spec, {});
     const trigger = parseJson(current.trigger_spec, {});
     if (status === 'active') {
+        normalizeAgentGoal(current.goal);
         await assertGoalModel(user, auth, { execute: true });
         await assertGoalSource(trigger, user, resolveDatabaseTools);
         await assertGoalDeliveryBindings(user, auth.deliveryBindingIds);

@@ -126,6 +126,35 @@ test('旧聊天卡片继续时找到已存在的续跑任务，父额度已预�
     } finally { await current.cleanup(); }
 });
 
+test('整项重跑采用已核对的新目标并重建工作状态，保留原始验收约束和预算', skipWithoutDatabase, async () => {
+    const current = await fixture({
+        goal: '计算三加五的结果',
+        taskContract: { revision: 2, repairAttempts: 2, constraints: ['使用中文'] },
+        metadata: { autoPersonalSkill: false, resumeContext: { latestStepIndex: 9 }, resumedFromRunId: 'previous' }
+    });
+    try {
+        const { original, user, lifecycle } = current;
+        const goal = '计算九乘七的结果';
+        await execute("UPDATE agent_runs SET status = 'completed', final_answer = '八' WHERE id = ?", [original.id]);
+        const { updateAgentRunTitleAndGoalForUser } = require('../server/services/agent-runs');
+        await updateAgentRunTitleAndGoalForUser(original.id, user, { goal, expectedNextRunGoal: null });
+        await assert.rejects(lifecycle.rerunAgentRun(original.id, user, { expectedNextRunGoal: null }), { code: 'AGENT_RUN_EDIT_CONFLICT' });
+        const child = await lifecycle.rerunAgentRun(original.id, user, { expectedNextRunGoal: goal });
+        const metadata = getRunMetadata(child);
+        assert.equal(child.goal, goal);
+        assert.equal(child.next_run_goal, null);
+        assert.equal(child.max_token_budget, 1735413);
+        assert.equal(metadata.workingState.goal, goal);
+        assert.equal(metadata.taskContract.goal, goal);
+        assert.equal(metadata.taskContract.revision, 3);
+        assert.equal(metadata.taskContract.repairAttempts, 0);
+        assert.deepEqual(metadata.taskContract.constraints, ['使用中文']);
+        assert.equal(metadata.resumeContext, undefined);
+        assert.equal(metadata.resumedFromRunId, undefined);
+        assert.equal((await getRunForUser(original.id, user)).final_answer, '八');
+    } finally { await current.cleanup(); }
+});
+
 test('聊天终态重跑建立新的消息与验收关联，不能继承父任务的已回写标记', skipWithoutDatabase, async () => {
     const current = await fixture({ metadata: { autoPersonalSkill: false, chatBridge: { version: 1 } } });
     try {

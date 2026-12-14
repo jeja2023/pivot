@@ -124,6 +124,22 @@ test('异常标签在新建时拒绝，历史异常条目不会阻断自动匹�
     assert.equal(String((await skills.findBestPersonalSkill(owner, '财务核对')).id), String(goodRelease.id));
 });
 
+test('旧版结构化契约失效时只在管理列表展示，不能进入目录和自动匹配', async t => {
+    const f = await fixture(t), owner = await f.user(), name = 'legacy-' + crypto.randomUUID();
+    const manifest = JSON.stringify(f.manifest(name, { inputs: { required: ['department'] }, outputs: { requiredFormats: 'docx' } }));
+    const version = await queryOne(`INSERT INTO agent_skill_versions(skill_id,owner_key,name,version,digest,manifest_yaml,manifest_json,instructions_md,tenant_id,status,created_by)
+        VALUES(?,?,?,'1.0.0','sha256:legacy',?,?::jsonb,'旧版指引',1,'published',?) RETURNING id`,
+    [name, `user:${owner.id}`, name, manifest, manifest, owner.id]);
+    await execute("INSERT INTO agent_skill_releases(skill_version_id,owner_key,name,tenant_id,rollout_scope,status,published_by) VALUES(?,?,?,1,'personal','published',?)",
+        [version.id, `user:${owner.id}`, name, owner.id]);
+    assert.equal(await skills.findBestPersonalSkill(owner, name), null);
+    assert.ok(!(await skills.listAgentSkillsForUser(owner)).some(item => item.name === name));
+    const row = (await skills.listAgentSkillsForUser(owner, { includeDisabled: true })).find(item => item.name === name);
+    assert.equal(row.contractValid, false);
+    assert.equal(row.status, 'disabled');
+    await assert.rejects(releases.publishSkillVersion(version.id, owner), { code: 'SKILL_MANIFEST_INVALID' });
+});
+
 test('名称兼容停用只暂停当前命中的发布，精确发布操作不改变其他灰度版本', async t => {
     const f = await fixture(t), owner = await f.user(), other = await f.user();
     const first = await f.version(owner), firstRelease = await releases.publishSkillVersion(first.id, owner, { scope: 'personal' });

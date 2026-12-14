@@ -90,7 +90,19 @@ test('大目录、他人私有发布与历史灰度版本不挤掉合法技能�
         await execute(`INSERT INTO agent_skill_releases(skill_version_id,owner_key,name,tenant_id,rollout_scope,status,published_by)
             SELECT ?,?,?,?,'personal','published',? FROM generate_series(1,210)`, [current.id, `user:${other.id}`, name, tenant.tenantId, other.id]);
         await execute(`INSERT INTO agent_skill_releases(skill_version_id,owner_key,name,tenant_id,rollout_scope,status,published_by,rollout_percent)
-            SELECT ?,?,?,?,'personal','published',?,0 FROM generate_series(1,210)`, [current.id, owner, name, tenant.tenantId, user.id]);
+            SELECT ?,?,?,?,'personal','published',?,0 FROM generate_series(1,501)`, [current.id, owner, name, tenant.tenantId, user.id]);
+        const { getAgentSkillPage } = require('../server/services/agent-skills');
+        const page = await getAgentSkillPage(user, { includeDisabled: true });
+        // 套件中可能还有有权使用的组织发布，只断言本次技能的唯一可用版本。
+        const enabled = page.data.filter(row => row.status === 'enabled');
+        assert.deepEqual(enabled.filter(row => row.name === name).map(row => String(row.releaseId)), [String(latest.id)]);
+        assert.equal(page.data.length - enabled.length, 100);
+        assert.ok(page.nextCursor);
+        const next = await getAgentSkillPage(user, { includeDisabled: true, cursor: page.nextCursor });
+        assert.equal(next.data.length, 100);
+        assert.equal(new Set([...page.data, ...next.data].map(row => row.releaseId)).size, page.data.length + next.data.length);
+        assert.ok(next.data.every(row => row.status === 'disabled'));
+        await assert.rejects(getAgentSkillPage(user, { includeDisabled: true, cursor: '无效游标' }), { code: 'SKILL_CURSOR_INVALID' });
         const found = await searchSkillsForUser(user, { query: name });
         assert.equal(found.total, 1); assert.equal(found.candidates[0].reference.releaseId, String(latest.id));
         assert.equal((await describeSkillForUser(user, found.candidates[0].reference)).title, '发票校对');

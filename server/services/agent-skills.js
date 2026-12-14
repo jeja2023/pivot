@@ -210,7 +210,7 @@ async function getAgentSkillExecutionContext(user, reference, expectedMatch = nu
             releaseId: release.id,
             skillVersionId: release.skill_version_id,
             tenantId: release.tenant_id ?? null,
-            rolloutPercent: Number(release.rollout_percent || 100),
+            rolloutPercent: Number(release.rollout_percent ?? 100),
             skillConstraints: {
                 present: true,
                 reference: context.skillId,
@@ -237,6 +237,29 @@ async function getAgentSkillExecutionContext(user, reference, expectedMatch = nu
     throw error;
 }
 
+// 计划和任务在预检及实际接纳时都要重新解析当前发布，不信任前次预检的结果。
+async function resolveSkillSelection(user, selection, { schedule = false, automatic = false } = {}) {
+    const name = String(selection.skillId || selection.skill_id || selection.skillName || selection.skill_name
+        || (!schedule && (selection.metadata?.skillName || selection.metadata?.skillId)) || '').trim();
+    const reference = selection.skillReference ?? selection.skill_reference;
+    const { validateSkillInputs } = require('./agent-skill-contract');
+    if (!name) {
+        if (reference != null) throw Object.assign(new Error('请同时选择要使用的技能。'), { status: 400, code: 'SKILL_REFERENCE_REQUIRED' });
+        if (selection.skillInputs !== undefined) validateSkillInputs(null, selection.skillInputs);
+        return null;
+    }
+    if (reference != null && (!reference.releaseId || !reference.version
+        || (!reference.digest && (!schedule || reference.digest !== undefined)))) {
+        throw Object.assign(new Error('技能发布引用不完整，请重新选择技能。'), { status: 409, code: 'SKILL_REFERENCE_STALE' });
+    }
+    // 早期计划只保存发布编号与版本，匹配后补齐当前摘要。
+    const skill = await getAgentSkillExecutionContext(user, name, reference?.digest ? reference : null, { automatic });
+    if (reference && (String(skill.releaseId) !== String(reference.releaseId) || skill.skillVersion !== reference.version)) {
+        throw Object.assign(new Error('技能发布版本已变化，请重新选择技能。'), { status: 409, code: 'SKILL_REFERENCE_STALE' });
+    }
+    return { ...skill, skillInputs: validateSkillInputs(skill.inputSchema, selection.skillInputs) };
+}
+
 /**
  * 技能目录列表。
  * 落地方案 v1.2 阶段 1.3：共享范围（shared/global 投影值）必须叠加租户过滤，
@@ -244,29 +267,52 @@ async function getAgentSkillExecutionContext(user, reference, expectedMatch = nu
  * 企业访问开启且租户不可解析时，只返回本人技能，不返回任何共享技能。
  */
 async function listAgentSkillsForUser(user, options = {}) {
-    const includeDisabled = options.includeDisabled === true;
-    // agent_skills 只是 read model，不能以它自身的 scope/status 独立做授权。
-    // 展示字段直接取获准的发布版本，避免单行投影覆盖灰度用户的实际版本。
+    const page = await getAgentSkillPage(user, { includeDisabled: options.includeDisabled === true, historyLimit: 500 });
+    return page.data.slice(0, 500);
+}
+
+function historyCursor(value) {
+    if (!value) return null;
+    const [publishedAt, id, ...extra] = String(value).split('|');
+    if (extra.length || !/^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d(?:\.\d{1,6})?(?:[+-]\d\d(?::\d\d)?)?$/.test(publishedAt)
+        || !Number.isFinite(Date.parse(publishedAt)) || !/^[1-9]\d{0,18}$/.test(id || '') || BigInt(id) > 9223372036854775807n) {
+        throw Object.assign(new Error('技能历史分页位置无效，请刷新列表。'), { status: 400, code: 'SKILL_CURSOR_INVALID' });
+    }
+    return { publishedAt, id };
+}
+
+async function getAgentSkillPage(user, { includeDisabled = false, cursor, historyLimit = 100 } = {}) {
+    // 执行目录独立计算，历史版本只能占用自己的分页名额。
     const { listSkillCatalogForUser, listSkillReleasesForUser } = require('./agent-releases');
-    const releases = includeDisabled
-        ? await listSkillReleasesForUser(user, { limit: 500 })
-        : await listSkillCatalogForUser(user, { limit: 500, useOnly: true });
-    const usable = includeDisabled ? await listSkillCatalogForUser(user, { limit: 500, useOnly: true }) : releases;
-    const usableIds = new Set((usable || []).map(release => String(release.id)));
-    return (releases || []).map(release => {
-        let manifest = {};
-        try { manifest = parseSkillManifest(release.manifest_json || release.manifest_yaml || '{}'); } catch (_) {}
+    const position = includeDisabled ? historyCursor(cursor) : null;
+    const usable = await listSkillCatalogForUser(user, { limit: 500, useOnly: true });
+    const usableIds = new Set(usable.map(release => String(release.id)));
+    const history = includeDisabled ? await listSkillReleasesForUser(user, {
+        cursor: position, limit: historyLimit + 1, excludeIds: usableIds
+    }) : [];
+    const last = history[historyLimit - 1];
+    const nextCursor = history.length > historyLimit ? `${last.catalog_cursor}|${last.id}` : null;
+    const releases = [...(position ? [] : usable), ...history.slice(0, historyLimit)];
+    const data = releases.map(release => {
+        let manifest = {}, contractValid = true;
+        const contract = require('./agent-skill-contract');
+        try {
+            manifest = parseSkillManifest(release.manifest_json || release.manifest_yaml || '{}');
+            contractValid = !contract.contractIssues(manifest).length;
+        } catch (_) { contractValid = false; }
         return {
             id: `skill:${sha256(`${release.skill_id || manifest.id || release.name}:${release.owner_key}`).slice(0, 56)}`,
             name: release.name, version: release.version, title: String(manifest.title || release.name),
             description: String(manifest.description || ''), publisher: String(manifest.publisher || ''), digest: release.digest,
-            inputSchema: require('./agent-skill-contract').parameterSchema(manifest),
+            inputSchema: contractValid ? contract.parameterSchema(manifest) : null, contractValid,
             scope: toLegacyScope(release.rollout_scope), user_id: release.created_by, tenant_id: release.tenant_id,
             status: usableIds.has(String(release.id)) ? 'enabled' : 'disabled',
+            releaseStatus: release.status, sourceActive: release.source_active !== false,
             releaseId: release.id, versionId: release.skill_version_id,
             created_at: release.published_at, updated_at: release.published_at
         };
-    }).slice(0, 500);
+    });
+    return { data, nextCursor };
 }
 
 /** Select the user's best learned personal Skill for a goal without widening permissions. */
@@ -335,9 +381,11 @@ module.exports = {
     findBestPersonalSkill,
     listAgentSkillsForUser,
     getAgentSkillExecutionContext,
+    getAgentSkillPage,
     parseSkillManifest,
     projectSkillReadModel,
     registerAgentSkill,
+    resolveSkillSelection,
     sha256,
     skillInstructionsFromRelease,
     validateSkillManifest,

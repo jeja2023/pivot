@@ -164,12 +164,12 @@ function agentDagConditionLabel(condition) {
     return labels[raw] || condition;
 }
 
-function agentDagNodeMarkup(node, index = null, runId = null) {
+function agentDagNodeMarkup(node, index = null, runId = null, allowRerun = true) {
     const deps = Array.isArray(node.depends_on) ? node.depends_on : [];
     const input = node.input ? (typeof node.input === 'string' ? node.input : JSON.stringify(node.input, null, 2)) : '';
     const output = node.output ? (typeof node.output === 'string' ? node.output : JSON.stringify(node.output, null, 2)) : '';
     const readableOutput = agentDagNodeReadableOutputMarkup(node);
-    const canRerun = ['error', 'cancelled', 'continued_error'].includes(String(node.status || '').toLowerCase());
+    const canRerun = allowRerun && ['error', 'cancelled', 'continued_error'].includes(String(node.status || '').toLowerCase());
     const status = String(node.status || 'pending').toLowerCase();
     const statusLabel = {
         completed: '已完成',

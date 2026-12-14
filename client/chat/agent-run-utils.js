@@ -137,7 +137,7 @@ window.Pivot?.exposeModule?.('agent.runUtils', { statusLabel: agentStatusLabel }
 
 const AGENT_ACTIVE_STATUS_SET = new Set([
     'queued', 'running', 'planning', 'executing', 'observing', 'diagnosing', 'replanning', 'resuming',
-    'approval_required', 'awaiting_approval', 'waiting_approval', 'awaiting_commit'
+    'verifying', 'needs_input', 'approval_required', 'awaiting_approval', 'waiting_approval', 'awaiting_commit'
 ]);
 
 function isAgentRunActive(status) {

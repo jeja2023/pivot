@@ -195,9 +195,7 @@ function buildPlannerMessages(goal, toolList, observations, runMode = 'standard'
         }
     ];
     const fitted = modelCfg ? fitAgentMessages(messages, modelCfg, { taskWorkingState: contextConfig.taskWorkingState }) : messages;
-    if (contextConfig.skillInstructions && !fitted.some(message => String(message.content || '').includes(String(contextConfig.skillInstructions).trim()))) {
-        throw Object.assign(new Error('完整技能指引超过模型上下文容量，请选择更大上下文模型或精简技能后重试。'), { code: 'CONTEXT_LENGTH_EXCEEDED' });
-    }
+    require('../agent-skill-contract').assertSkillContextPreserved(contextConfig, fitted);
     return attachPromptManifest(fitted, manifestForSections(sections));
 }
 
@@ -228,6 +226,7 @@ function buildFinalAnswerPrompt(goal, observations, options = {}, activeSummaryC
         ...longTermMemoryContextMessages(finalContext),
         ...chatAgentContextMessages(finalContext),
         ...require('../agent-goal-context').goalContextMessages(finalContext.goalContext),
+        ...[options.skillInputMessage].filter(Boolean),
         ...observationMessages(observations),
         {
             role: 'user',
@@ -246,9 +245,7 @@ async function synthesizeFinalAnswer(modelCfg, goal, observations, user = null, 
     const { messages, sections } = buildFinalAnswerPrompt(goal, observations, options, activeSummaryCore);
     const maxOutputTokens = resolveAgentMaxTokens(modelCfg, { minMaxTokens: AGENT_ANSWER_MIN_MAX_TOKENS });
     const fitted = { messages: attachPromptManifest(fitAgentMessages(messages, modelCfg, { maxOutputTokens }), manifestForSections(sections)) };
-    if (options.skillInstructions && !fitted.messages.some(message => String(message.content || '').includes(String(options.skillInstructions).trim()))) {
-        throw Object.assign(new Error('完整技能指引超过总结模型容量，请更换模型或精简技能后重试。'), { code: 'CONTEXT_LENGTH_EXCEEDED' });
-    }
+    require('../agent-skill-contract').assertSkillContextPreserved(options, fitted.messages);
     if (user && runId) {
         try { await recordPromptInvocation({ runId, user, source: 'agent_summary', manifest: fitted.messages.promptManifest }); } catch (_) {}
     }

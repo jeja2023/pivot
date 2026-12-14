@@ -19,6 +19,9 @@ const { buildPdfPageSpans } = require('./knowledge-page-locator');
 const { listDuplicateKnowledgeDocuments, buildKnowledgeQualitySignals } = require('./rag-document-quality');
 const {
     buildDocumentAccessFilter,
+    buildKnowledgePartialCondition,
+    buildKnowledgeStatusCondition,
+    normalizeKnowledgeStatusFilter,
     normalizeKnowledgeUser
 } = require('./knowledge-access');
 const { isSuperAdmin } = require('../permissions');
@@ -202,11 +205,20 @@ function buildKnowledgeDocumentScopeFilter(scope = {}, docAlias = 'knowledge_doc
     const raw = scope && typeof scope === 'object' ? scope : {};
     const collectionId = normalizeKnowledgeCollectionId(raw.collectionId);
     const tagNames = readKnowledgeTagScope(raw);
+    const statusCondition = buildKnowledgeStatusCondition(raw.status, docAlias);
+    const uploaderId = Number.parseInt(raw.uploaderId, 10);
     const clauses = [];
     const params = [];
     if (collectionId) {
         clauses.push(`${docAlias}.collection_id = ?`);
         params.push(collectionId);
+    }
+    if (Number.isSafeInteger(uploaderId) && uploaderId > 0) {
+        clauses.push(`${docAlias}.user_id = ?`);
+        params.push(uploaderId);
+    }
+    if (statusCondition) {
+        clauses.push(statusCondition);
     }
     if (tagNames.length) {
         clauses.push(`EXISTS (
@@ -222,6 +234,10 @@ function buildKnowledgeDocumentScopeFilter(scope = {}, docAlias = 'knowledge_doc
         sql: clauses.length ? ` AND ${clauses.join(' AND ')}` : '',
         params
     };
+}
+
+async function listKnowledgeDocumentUploaders(user) {
+    return await knowledgeRepository.listDocumentUploaders(user);
 }
 
 async function listKnowledgeTags(user, { collectionId = null } = {}) {
@@ -561,26 +577,29 @@ async function batchDeleteKnowledgeDocuments({ userId, docIds }) {
 
 async function batchReindexKnowledgeDocuments({ userId, docIds, user = null }) {
     const ids = normalizeDocIds(docIds);
+    const actor = user || userId;
+    const affectedUserIds = new Set();
     let scheduled = 0;
     let skipped = 0;
     let alreadyProcessing = 0;
     const items = [];
     for (const id of ids) {
-        const doc = await getKnowledgeDocumentForUser(id, userId);
+        const doc = await getKnowledgeDocumentForUser(id, actor);
         if (!doc || !doc.source_path) {
             skipped += 1;
             items.push({ docId: id, status: 'skipped', reason: 'source_missing' });
             continue;
         }
-        const result = await scheduleKnowledgeDocumentIndexing({ docId: id, userId, user, force: true });
-        if (result.started) { scheduled += 1; items.push({ docId: id, status: 'queued' }); }
+        const ownerUserId = Number(doc.user_id) || userId;
+        const result = await scheduleKnowledgeDocumentIndexing({ docId: id, userId: ownerUserId, user: actor, force: true });
+        if (result.started) { scheduled += 1; affectedUserIds.add(ownerUserId); items.push({ docId: id, status: 'queued' }); }
         else {
             skipped += 1;
             if (result.reason === 'already_processing') alreadyProcessing += 1;
             items.push({ docId: id, status: 'skipped', reason: result.reason || 'not_queued' });
         }
     }
-    if (scheduled > 0) clearRagCacheForUser(userId);
+    for (const affectedUserId of affectedUserIds) clearRagCacheForUser(affectedUserId);
     return { requested: ids.length, scheduled, skipped, alreadyProcessing, items };
 }
 
@@ -720,18 +739,22 @@ async function getKnowledgeIndexQueueStatus(userId = null) {
 
 async function getKnowledgeDocumentSummaryForUser(userId, scope = {}) {
     const normalized = normalizeKnowledgeUser(userId);
-    const scopeFilter = buildKnowledgeDocumentScopeFilter(scope, 'd');
+    const effectiveScope = scope && typeof scope === 'object'
+        ? { ...scope, uploaderId: normalized.isSuperAdmin ? scope.uploaderId : null }
+        : {};
+    const scopeFilter = buildKnowledgeDocumentScopeFilter(effectiveScope, 'd');
     const access = buildDocumentAccessFilter(normalized, 'd', 'c');
     const fromSql = 'FROM knowledge_docs d LEFT JOIN knowledge_collections c ON c.id = d.collection_id AND c.deleted_at IS NULL';
     const wherePrefix = `${access.sql} AND d.deleted_at IS NULL AND d.index_stage_of IS NULL AND d.status <> 'source_staging'`;
     // is_enabled 以 BIGINT 0/1 存储，统一使用整数比较。
     const isEnabledCond = 'COALESCE(d.is_enabled, 1) != 0';
+    const partialCondition = buildKnowledgePartialCondition('d');
 
     const rows = await query(`
         SELECT
             d.status,
             COUNT(*) AS count,
-            SUM(CASE WHEN d.extraction_coverage_json->>'complete' = 'false' THEN 1 ELSE 0 END) AS partial_count,
+            SUM(CASE WHEN ${partialCondition} THEN 1 ELSE 0 END) AS partial_count,
             COALESCE(SUM(d.chunk_count), 0) AS chunks,
             COALESCE(SUM(d.source_size), 0) AS source_size
         ${fromSql}
@@ -936,7 +959,10 @@ module.exports = {
     getKnowledgeQualityReport,
     getRagFeedbackSummary,
     listDuplicateKnowledgeDocuments,
+    buildKnowledgeStatusCondition,
+    normalizeKnowledgeStatusFilter,
     listKnowledgeCollections,
+    listKnowledgeDocumentUploaders,
     listKnowledgeTags,
     markKnowledgeDocumentError,
     markKnowledgeDocumentProcessing,

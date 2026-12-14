@@ -60,6 +60,7 @@ async function revalidateMemorySource(userId, sourceKind, sourceRef, content, ve
 }
 
 async function markSkillReleaseMemoriesForReview(release, reason) {
+    if (Number(release?.rollout_percent) === 0) return { reviewed: 0, skipped: true };
     const source = release?.skill_id
         ? release
         : await queryOne('SELECT skill_id FROM agent_skill_versions WHERE id = ?', [release?.skill_version_id]);
@@ -97,7 +98,9 @@ async function resolvePublishedSkillMemorySource(skillId, user) {
     }, []);
     const accessible = await filterAccessibleReleases(rows, user, 'use');
     const release = chooseRolloutRelease(accessible, user, { teamIds });
-    if (!release) throw invalid('技能不存在、未发布或无权作为记忆来源。', 404, 'MEMORY_SKILL_SOURCE_NOT_FOUND');
+    if (!release || !await require('../repositories/agent-learning-evaluation').sourceIsActive(release.skill_version_id)) {
+        throw invalid('技能不存在、未发布或无权作为记忆来源。', 404, 'MEMORY_SKILL_SOURCE_NOT_FOUND');
+    }
     return {
         skillId: String(release.skill_id), name: String(release.version_name || release.name || ''),
         versionId: Number(release.skill_version_id), version: String(release.version || ''),
@@ -281,7 +284,10 @@ async function resolveReleaseTeam(user, tenantId, teamId) {
 async function publishSkillVersion(id, user, input = {}) {
     let version = await getSkillVersion(id, user, { action: 'write' });
     if (!version) return null;
-    skillInstructionsForRuntime(parseJson(version.manifest_json || version.manifest_yaml, {}), version.instructions_md);
+    const manifest = parseJson(version.manifest_json || version.manifest_yaml, {});
+    const issues = require('./agent-skill-contract').contractIssues(manifest);
+    if (issues.length) throw invalid(issues.join('；'), 422, 'SKILL_MANIFEST_INVALID');
+    skillInstructionsForRuntime(manifest, version.instructions_md);
     const validation = await queryOne('SELECT status FROM agent_skill_validations WHERE skill_version_id = ? ORDER BY version DESC, created_at DESC LIMIT 1', [version.id]);
     // 同一版本可以先发布给个人、再由管理员共享；个人发布会将版本状态标为 published，
     // 但不能因此丢失已通过的验证资格。仍以最近一次验证通过作为硬门禁。
@@ -302,7 +308,6 @@ async function publishSkillVersion(id, user, input = {}) {
     if (rollout.rolloutScope !== 'personal') {
         // 管理员可在共享发布操作中一并完成批准和组织签名；个人发布不需要组织签名。
         // 普通用户仍不能借此路径自签名，必须使用已获管理员批准的版本。
-        const manifest = parseJson(version.manifest_json || version.manifest_yaml, {});
         const signature = await verifyEnvelopeForVersion(version, { manifest, requireSignature: true, requireFullContent: true });
         if (!signature.verified) {
             if (!isTenantAdmin(user)) {
@@ -323,7 +328,7 @@ async function publishSkillVersion(id, user, input = {}) {
     const now = getBeijingTimestamp();
     const release = await transaction(async db => {
         await lockSkillProjection(db, ownerKey, version.name);
-        const previous = await db.queryOne("SELECT * FROM agent_skill_releases WHERE owner_key = ? AND name = ? AND status = 'published' ORDER BY published_at DESC, id DESC LIMIT 1", [ownerKey, version.name]);
+        const previous = await currentSkillProjectionRelease(db, ownerKey, version.name);
         const created = await db.queryOne(`
         INSERT INTO agent_skill_releases
             (skill_version_id, owner_key, name, tenant_id, team_id, rollout_scope, rollout_percent, rollout_secret_version,
@@ -354,7 +359,7 @@ async function publishSkillVersion(id, user, input = {}) {
         // 收件箱不可用不影响发布结果，发布事件仍在审计与 release 表中。
     }
     try {
-        await revalidateMemorySource(user.id, 'agent_skill', `agent_skill:${version.skill_id}`,
+        if (rollout.rolloutPercent > 0) await revalidateMemorySource(user.id, 'agent_skill', `agent_skill:${version.skill_id}`,
             skillMemorySourceContent(version),
             String(version.id), 'skill_version_published');
     } catch (_) {}
@@ -419,8 +424,12 @@ async function lockSkillProjection(db, ownerKey, name) {
     await db.queryOne('SELECT pg_advisory_xact_lock(hashtext(?), hashtext(?))', [ownerKey, name]);
 }
 
+function currentSkillProjectionRelease(db, ownerKey, name) {
+    return db.queryOne("SELECT * FROM agent_skill_releases WHERE owner_key = ? AND name = ? AND status = 'published' AND rollout_percent > 0 ORDER BY published_at DESC, id DESC LIMIT 1", [ownerKey, name]);
+}
+
 async function refreshSkillProjection(db, ownerKey, name, now) {
-    const current = await db.queryOne("SELECT * FROM agent_skill_releases WHERE owner_key = ? AND name = ? AND status = 'published' ORDER BY published_at DESC, id DESC LIMIT 1", [ownerKey, name]);
+    const current = await currentSkillProjectionRelease(db, ownerKey, name);
     if (!current) {
         await db.execute("UPDATE agent_skills SET status = 'disabled', updated_at = ? WHERE owner_key = ? AND name = ?", [now, ownerKey, name]);
         return null;
@@ -431,13 +440,14 @@ async function refreshSkillProjection(db, ownerKey, name, now) {
     return current;
 }
 
-async function transitionSkillRelease(release, from, to) {
+async function transitionSkillRelease(release, from, to, archiveReason = '') {
     const now = getBeijingTimestamp();
     return transaction(async db => {
         await lockSkillProjection(db, release.owner_key, release.name);
         const changed = await db.queryOne('UPDATE agent_skill_releases SET status = ?, rolled_back_at = ? WHERE id = ? AND status = ? RETURNING *',
             [to, to === 'published' ? null : now, release.id, from]);
         if (!changed) return null;
+        await require('../repositories/agent-learning-evaluation').syncPersonalSkillProposals(db, changed, now, archiveReason);
         const current = await refreshSkillProjection(db, release.owner_key, release.name, now);
         return { changed, current };
     });
@@ -464,8 +474,8 @@ async function pauseSkillRelease(id, user, reason = '') {
             eventKey: `skill.release.paused:${release.id}`,
             eventType: 'release.paused',
             sourceId: String(release.id),
-            title: 'Skill 发布已自动暂停',
-            body: `${release.name} 触发熔断阈值：${reason || '未说明'}。`,
+            title: '技能发布已暂停',
+            body: `${release.name} 已暂停使用。原因：${reason || '用户手动暂停'}`,
             risk: 'high',
             payload: { releaseId: release.id, reason }
         });
@@ -909,9 +919,9 @@ async function listSkillCatalogForUser(user, options = {}) {
  * 落地方案 v1.2 §6.3 第 5 条与阶段 4.3：熔断是平台的安全动作，不代表某个用户的意图，
  * 因此不走面向请求的权限判定，只由 agent-skill-breaker 的巡检调用。
  */
-async function pauseSkillReleaseBySystem(release, reason = '') {
+async function pauseSkillReleaseBySystem(release, reason = '', { archiveReason = '' } = {}) {
     if (!release?.id) return { action: 'skipped' };
-    const transition = await transitionSkillRelease(release, 'published', 'paused');
+    const transition = await transitionSkillRelease(release, 'published', 'paused', archiveReason);
     if (!transition) return { action: 'skipped' };
     try { await markSkillReleaseMemoriesForReview(release, 'skill_release_paused_by_system'); } catch (_) {}
     await notifyBreakerAction(release, 'release.paused', 'Skill 发布已自动暂停', reason);

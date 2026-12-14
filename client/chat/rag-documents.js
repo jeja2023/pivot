@@ -172,6 +172,7 @@ function syncRagCacheUser() {
     invalidateRagTagCache();
     updateRagCollectionControls();
     updateRagTagControls();
+    window.Pivot.getModule?.('knowledge.retrievalSummary')?.resetKnowledgeExtraFilters?.();
     syncRagSelectAllState();
 }
 
@@ -602,7 +603,6 @@ async function refreshRagStats(summaryUrl, requestSequence, controlsPromise = Pr
 
 window.Pivot.legacy.loadKnowledgeDocs = async (page = ragDocsPage, { background = false } = {}) => {
     syncRagCacheUser();
-    syncRagCacheUser();
     const requestUserId = ragCacheUserId;
     const requestSequence = background ? ragDocsLoadSequence : ++ragDocsLoadSequence;
     if (ragStatusRefreshTimer) {
@@ -613,20 +613,13 @@ window.Pivot.legacy.loadKnowledgeDocs = async (page = ragDocsPage, { background 
     if (!background) setKnowledgeWorkbenchState('loading', '正在加载知识库…');
     try {
         // 专题与标签控件在自身链路中保持依赖顺序，但不再阻塞文档表格首屏。
-        const controlsPromise = background ? Promise.resolve() : Promise.resolve(window.Pivot.legacy.loadKnowledgeCollections?.())
-            .then(() => window.Pivot.legacy.refreshRagTagControlsForSelectedCollections?.())
-            .catch(error => {
-            console.warn('知识库筛选控件加载失败，先显示文档列表：', error);
-        });
-        const activeCollectionId = normalizeRagCollectionId(document.getElementById('rag-collection-filter')?.value);
-        const activeTag = normalizeRagTag(document.getElementById('rag-tag-filter')?.value);
-        const collectionQuery = activeCollectionId ? `&collectionId=${encodeURIComponent(activeCollectionId)}` : '';
-        const tagQuery = activeTag ? `&tag=${encodeURIComponent(activeTag)}` : '';
-        const summaryQuery = new URLSearchParams();
-        if (activeCollectionId) summaryQuery.set('collectionId', activeCollectionId);
-        if (activeTag) summaryQuery.set('tag', activeTag);
-        const summaryUrl = `${API_BASE}/rag/summary${summaryQuery.toString() ? `?${summaryQuery.toString()}` : ''}`;
-        const docsPromise = fetchKnowledgeJson(`${API_BASE}/rag/docs?page=${ragDocsPage}&limit=${RAG_DOCS_PAGE_SIZE}${collectionQuery}${tagQuery}`, { headers: authHeaders() });
+        const controlsPromise = background ? Promise.resolve() : Promise.all([
+            Promise.resolve(window.Pivot.legacy.loadKnowledgeCollections?.()).then(() => window.Pivot.legacy.refreshRagTagControlsForSelectedCollections?.()),
+            window.Pivot.getModule?.('knowledge.retrievalSummary')?.loadKnowledgeUploaders?.()
+        ]).catch(error => console.warn('知识库筛选控件加载失败，先显示文档列表：', error));
+        const filterString = window.Pivot.getModule?.('knowledge.filters')?.buildQuery?.() || '';
+        const summaryUrl = `${API_BASE}/rag/summary${filterString ? `?${filterString}` : ''}`;
+        const docsPromise = fetchKnowledgeJson(`${API_BASE}/rag/docs?page=${ragDocsPage}&limit=${RAG_DOCS_PAGE_SIZE}${filterString ? `&${filterString}` : ''}`, { headers: authHeaders() });
         const [docsResult] = await Promise.allSettled([docsPromise]);
         if (requestSequence !== ragDocsLoadSequence || String(currentUser?.id ?? '') !== requestUserId) return;
         if (docsResult.status !== 'fulfilled') throw docsResult.reason || new Error('文档列表加载失败');
@@ -1194,19 +1187,9 @@ window.Pivot.legacy.debugRagQuery = async () => {
     }
 };
 
-window.Pivot.legacy.retryFailedKnowledgeDocs = async () => {
-    try {
-        const res = await apiFetch(`${API_BASE}/rag/docs/retry-failed`, {
-            method: 'POST',
-            headers: authHeaders()
-        });
-        const data = await res.json().catch(() => ({}));
-        if (!res.ok || data.error) throw new Error(data.error || '批量重试失败');
-        showToast(`已加入 ${data.scheduled || 0} 个重新索引任务`);
-        window.Pivot.legacy.loadKnowledgeDocs();
-    } catch (e) {
-        showToast(e.message || '批量重试失败', 'error');
-    }
+window.Pivot.legacy.retryFailedKnowledgeDocs = async (options = {}) => {
+    await (window.Pivot?.loadScriptOnce || window.Pivot?.legacy?.loadScriptOnce)?.('/chat/knowledge-retrieval-summary.js');
+    return window.Pivot.getModule?.('knowledge.retrievalSummary')?.retryFailedKnowledgeDocs?.(options);
 };
 
 // 批量上传前端约束：单次最多文件数、本次选择文件的总大小上限、并发上传数。

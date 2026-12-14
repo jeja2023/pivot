@@ -49,7 +49,7 @@ const { registerAgentTaskDraftRoutes } = require('./agent-task-drafts-routes');
 const { registerChatTaskFeedRoutes } = require('./chat-task-feed');
 const { registerAgentRunControlRoutes } = require('./agent-run-controls');
 const { compileTraceToWorkflow } = require('../services/agent-trace-compiler');
-const { disableAgentSkill, listAgentSkillsForUser } = require('../services/agent-skills');
+const { disableAgentSkill, getAgentSkillPage } = require('../services/agent-skills');
 const { describeSkillForUser, searchSkillsForUser } = require('../services/agent-skill-discovery');
 const { installSkillPackage, verifySkillPackage } = require('../services/agent-skill-packages');
 const { isRuntimePackConsoleEnabled, listRuntimePacks, syncRuntimePack } = require('../services/agent-runtime-packs');
@@ -156,7 +156,7 @@ function createAgentsRouter({ authMiddleware, logAction, automationLimiter, devi
     registerAgentTaskDraftRoutes(router, { authMiddleware, automationGuard, logAction, createAgentRun });
 
     router.get('/agents/skills', authMiddleware, asyncHandler(async (req, res) => {
-        res.json({ data: await listAgentSkillsForUser(req.user, { includeDisabled: req.query.includeDisabled === 'true' }) });
+        res.json(await getAgentSkillPage(req.user, { includeDisabled: req.query.includeDisabled === 'true', cursor: req.query.cursor }));
     }));
 
     router.get('/agents/skills/discovery', authMiddleware, asyncHandler(async (req, res) => {
@@ -764,7 +764,7 @@ function createAgentsRouter({ authMiddleware, logAction, automationLimiter, devi
             ,forkHistory: req.body?.forkHistory || req.body?.fork_history || 'none'
             ,skillId: req.body?.skillId || req.body?.skill_id
             ,skillName: req.body?.skillName || req.body?.skill_name
-            ,skillReference: req.body?.skillReference || null
+            ,skillReference: req.body?.skillReference ?? req.body?.skill_reference ?? null
             ,skillInputs: req.body?.skillInputs
         });
         logAction(req, '创建智能体任务', `任务ID: ${run.id}`, { runId: run.id, result: 'accepted' });
@@ -953,7 +953,7 @@ function createAgentsRouter({ authMiddleware, logAction, automationLimiter, devi
     router.post('/agents/runs/:id/rerun', authMiddleware, asyncHandler(async (req, res) => {
         const requestKey = req.get('Idempotency-Key') || '';
         if (requestKey && !/^[A-Za-z0-9_-]{8,128}$/.test(requestKey)) return res.status(400).json({ error: '重跑请求标识无效，请刷新后重试。' });
-        const run = await rerunAgentRun(req.params.id, req.user, { requestKey });
+        const run = await rerunAgentRun(req.params.id, req.user, { requestKey, expectedNextRunGoal: req.body?.expectedNextRunGoal });
         if (!run) return res.status(404).json({ error: '智能体任务不存在。' });
         logAction(req, '重新运行智能体任务', `任务ID: ${run.id}，来源任务ID: ${req.params.id}`);
         res.status(202).json({ success: true, run });
@@ -976,7 +976,8 @@ function createAgentsRouter({ authMiddleware, logAction, automationLimiter, devi
     router.patch('/agents/runs/:id', authMiddleware, asyncHandler(async (req, res) => {
         const run = await updateAgentRunTitleAndGoalForUser(req.params.id, req.user, {
             title: req.body?.title,
-            goal: req.body?.goal
+            goal: req.body?.goal,
+            expectedNextRunGoal: req.body?.expectedNextRunGoal
         });
         if (!run) return res.status(404).json({ error: '智能体任务不存在。' });
         logAction(req, '修改智能体任务目标与标题', `任务ID: ${run.id}`);

@@ -228,6 +228,11 @@ test('资源技能在治理界面保存新版本、验证发布并按精确发�
     expect((await paused).status()).toBe(200);
     await expect(page.locator(`#agent-skill-select option[value="${release.id}"]`)).toHaveCount(0);
     await expect(page.locator(`#agent-skill-select option[value="${repeated.data.release.id}"]`)).toHaveCount(1);
+    const resumed = page.waitForResponse(response => response.url().endsWith(`/api/agents/skills/releases/${release.id}/resume`));
+    await page.locator(`[data-agent-skill-resume="${release.id}"]`).click();
+    expect((await resumed).status()).toBe(200);
+    await expect(page.locator(`#agent-skill-select option[value="${release.id}"]`)).toHaveCount(1);
+    await expect(page.locator(`#agent-skill-select option[value="${repeated.data.release.id}"]`)).toHaveCount(0);
     const source = await page.request.get(`/api/agents/skills/versions/${saved.id}/source`);
     const parsed = parseSkillSourceMarkdown((await source.json()).markdown);
     expect(parsed.instructions).toContain('新增复核要求');

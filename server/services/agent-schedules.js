@@ -9,12 +9,12 @@ const { assertPlanningModelAdmission, modelGateEnabled } = require('./model-capa
 const { assertTemplateAccess } = require('./agent-templates');
 const { computeNextCronDate } = require('./cron-expression');
 const { enqueueAuditLog } = require('./db-write-queue');
-const { getAgentSkillExecutionContext } = require('./agent-skills');
+const { resolveSkillSelection } = require('./agent-skills');
 const { normalizeStrategy } = require('./model-router');
 const { normalizeNetworkPolicy, validateNetworkPolicyUrl } = require('./agent-network-policy');
 const { listDueScheduleOccurrences, claimScheduleOccurrence, finishScheduleOccurrence } = require('../repositories/agent-schedule-occurrences');
 const {
-    MAX_GOAL_LENGTH,
+    normalizeAgentGoal,
     parseJsonObject,
     normalizeOptionalMaxSteps,
     normalizeRunMode,
@@ -171,25 +171,18 @@ async function validateScheduleRunConfig(cfg, user, expectedVersionId) {
         await assertWorkflowTabularSources(bound.dagSpec, inputs, user);
         cfg.workflowVersion = version === 'pin' ? String(resolved.version) : version;
     }
-    if (cfg.skillId) {
-        const expected = cfg.skillReference;
-        const skill = await getAgentSkillExecutionContext(user, cfg.skillId, expected?.digest ? expected : null);
-        if (expected && (String(skill.releaseId) !== String(expected.releaseId) || skill.skillVersion !== expected.version)) {
-            throw Object.assign(invalid('技能发布版本已变化，请重新选择后保存计划。', 409), { code: 'SKILL_REFERENCE_STALE' });
-        }
+    const skill = await resolveSkillSelection(user, cfg, { schedule: true });
+    if (skill) {
+        cfg.skillId = skill.skillName;
         cfg.skillReference = { releaseId: String(skill.releaseId), version: skill.skillVersion, digest: skill.skillDigest };
-        cfg.skillInputs = require('./agent-skill-contract').validateSkillInputs(skill.inputSchema, cfg.skillInputs);
-    } else if (cfg.skillReference) {
-        throw invalid('请同时选择计划任务要使用的技能。');
-    } else if (cfg.skillInputs !== undefined) require('./agent-skill-contract').validateSkillInputs(null, cfg.skillInputs);
+        cfg.skillInputs = skill.skillInputs;
+    }
 }
 
 function normalizeSchedulePayload(body = {}) {
     const name = String(body.name || '').trim().slice(0, 80);
-    const goal = String(body.goal || '').trim();
-    if (!name || goal.length < 4) {
-        throw invalid('请填写计划名称和明确的任务目标。');
-    }
+    const goal = normalizeAgentGoal(body.goal);
+    if (!name) throw invalid('请填写计划名称。');
     if (body.frequency !== undefined && !SCHEDULE_FREQUENCIES.has(body.frequency)) {
         throw invalid('计划周期无效。');
     }
@@ -234,7 +227,7 @@ function normalizeSchedulePayload(body = {}) {
     const missedRunPolicy = normalizeMissedRunPolicy(body.missedRunPolicy || body.missed_run_policy);
     return {
         name,
-        goal: goal.slice(0, MAX_GOAL_LENGTH),
+        goal,
         frequency,
         timeOfDay: /^(\d{1,2}):(\d{2})$/.test(timeOfDay) ? timeOfDay : '09:00',
         dayOfWeek,

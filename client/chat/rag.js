@@ -361,7 +361,11 @@ document.addEventListener('click', async (event) => {
     }
 
     if (event.target.closest('#rag-retry-failed-btn')) {
-        window.Pivot.legacy.retryFailedKnowledgeDocs();
+        window.Pivot.legacy.retryFailedKnowledgeDocs({ mode: 'error' });
+        return;
+    }
+    if (event.target.closest('#rag-retry-partial-btn')) {
+        window.Pivot.legacy.retryFailedKnowledgeDocs({ mode: 'partial' });
         return;
     }
 
@@ -473,7 +477,7 @@ document.addEventListener('change', async (event) => {
         }
         return;
     }
-    if (event.target?.id === 'rag-tag-filter') {
+    if (['rag-tag-filter', 'rag-status-filter', 'rag-uploader-filter'].includes(event.target?.id)) {
         document.querySelectorAll('.rag-doc-check:checked').forEach(input => { input.checked = false; });
         window.Pivot.legacy.syncRagSelectAllState?.();
         window.Pivot.legacy.loadKnowledgeDocs(1);
@@ -524,5 +528,24 @@ document.addEventListener('keydown', (event) => {
         } else {
             loadGraphRelations().catch(e => showToast(e.message || '关系筛选失败', 'error'));
         }
+    }
+});
+
+window.Pivot?.exposeModule?.('knowledge.filters', {
+    buildQuery() {
+        const params = new URLSearchParams();
+        const parsePositiveId = (value) => {
+            const id = Number.parseInt(value, 10);
+            return Number.isSafeInteger(id) && id > 0 ? String(id) : '';
+        };
+        const collectionId = parsePositiveId(document.getElementById('rag-collection-filter')?.value);
+        const tag = String(document.getElementById('rag-tag-filter')?.value || '').trim().replace(/^#+/, '').replace(/\s+/g, ' ').slice(0, 40);
+        const status = String(document.getElementById('rag-status-filter')?.value || '').trim();
+        const uploaderId = isSuperAdminUser() ? parsePositiveId(document.getElementById('rag-uploader-filter')?.value) : '';
+        if (collectionId) params.set('collectionId', collectionId);
+        if (tag) params.set('tag', tag);
+        if (status) params.set('status', status);
+        if (uploaderId) params.set('uploaderId', uploaderId);
+        return params.toString();
     }
 });

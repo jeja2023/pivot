@@ -25,6 +25,16 @@ test('外部技能转换保留正文和来源元数据，运行时只使用用�
     assert.deepEqual(result.tools.map(tool => tool.name), ['rag.search']);
 });
 
+test('原生契约导入不可将非法声明静默替换为空对象', () => {
+    const convert = declaration => prepareSkillImport({ title: '原生配方', tools: ['rag.search'],
+        markdown: `---\nschemaVersion: 1\n${declaration}\n---\n按指定条件检索。` }, catalog);
+    for (const invalid of ['inputs: false', 'outputs: null', 'inputs: []']) {
+        assert.throws(() => convert(invalid), { code: 'SKILL_IMPORT_INVALID' });
+    }
+    assert.equal(convert('outputs: { requiredFormats: docx }').preview.valid, false);
+    assert.equal(convert('inputs: { required: [name] }').preview.valid, false);
+});
+
 test('导入工具只能来自当前目录，并覆盖声明式工具权限', () => {
     assert.equal(importTools(catalog).some(tool => tool.name === 'workspace.read'), false);
     const result = prepareSkillImport({ title: '网页', markdown: '# 浏览网页', tools: ['mcp.8.browser.click'] }, catalog);

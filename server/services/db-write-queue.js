@@ -252,6 +252,25 @@ function isUnrecoverableDbError(error) {
     return UNRECOVERABLE_DB_CODES.has(String(error?.code || '')) || UNRECOVERABLE_DB_ERRORS.test(String(error?.message || error || ''));
 }
 
+function isAuditUserForeignKeyError(queueName, error) {
+    if (queueName !== 'auditLogs') return false;
+    const code = String(error?.code || '');
+    const constraint = String(error?.constraint || '');
+    const message = String(error?.message || error || '');
+    return code === '23503' && (constraint === 'audit_logs_user_id_fkey' || /audit_logs_user_id_fkey/i.test(message));
+}
+
+function withOrphanedAuditUser(item) {
+    const baseMeta = item?.auditMeta && typeof item.auditMeta === 'object' && !Array.isArray(item.auditMeta)
+        ? item.auditMeta
+        : {};
+    return {
+        ...item,
+        userId: null,
+        auditMeta: { ...baseMeta, orphanedUserId: item.userId }
+    };
+}
+
 /**
  * 使用独立 client 执行队列写入，以便超时后销毁坏连接。
  * 测试桩可能只提供 pool.query，此时退回普通调用。
@@ -350,6 +369,7 @@ async function pgFlushQueue(queueName) {
 
     const conflict = criticalKinds.has(queueName) ? ' ON CONFLICT (delivery_id) DO NOTHING' : '';
     const sql = `INSERT INTO "${spec.table}" (${spec.columns.map(c => `"${c}"`).join(', ')}) VALUES ${rowPlaceholders.join(', ')}${conflict}`;
+    const singleSql = `INSERT INTO "${spec.table}" (${spec.columns.map(c => `"${c}"`).join(', ')}) VALUES (${spec.fields.map((_, i) => `$${i + 1}`).join(', ')})${conflict}`;
     let pool = null;
     let finishUsageWrite;
     if (queueName === 'modelUsageEvents') {
@@ -372,6 +392,41 @@ async function pgFlushQueue(queueName) {
         return batch.length;
     } catch (err) {
         const isUnrecoverable = isUnrecoverableDbError(err);
+        if (isAuditUserForeignKeyError(queueName, err)) {
+            let flushedCount = 0;
+            for (let index = 0; index < batch.length; index += 1) {
+                const item = batch[index];
+                try {
+                    const singleParams = spec.fields.map(f => sanitizeQueueValue(f, item[f]));
+                    await runPgWriteQuery(pool, singleSql, singleParams);
+                } catch (singleErr) {
+                    if (isAuditUserForeignKeyError(queueName, singleErr) && item.userId != null) {
+                        try {
+                            const preserved = withOrphanedAuditUser(item);
+                            const fallbackParams = spec.fields.map(f => sanitizeQueueValue(f, preserved[f]));
+                            await runPgWriteQuery(pool, singleSql, fallbackParams);
+                            logger.warn({ code: singleErr.code, queueName }, '审计记录关联用户已不存在，已将 user_id 置空并保留记录');
+                        } catch (fallbackErr) {
+                            queue.unshift(item, ...batch.slice(index + 1));
+                            markQueueError(queueName, fallbackErr);
+                            throw fallbackErr;
+                        }
+                    } else {
+                        queue.unshift(item, ...batch.slice(index + 1));
+                        markQueueError(queueName, singleErr);
+                        throw singleErr;
+                    }
+                }
+                await journal().remove(queueName, item.deliveryId).catch(error => {
+                    criticalRecoveryRequired = true;
+                    criticalRecoveryRevision++;
+                    logger.warn({ code: error.code, queueName }, '关键写入已提交，磁盘回执等待幂等恢复');
+                });
+                flushedCount += 1;
+            }
+            markQueueSuccess(queueName);
+            return flushedCount;
+        }
         if (criticalKinds.has(queueName)) {
             queue.unshift(...batch);
             markQueueError(queueName, err);
@@ -386,7 +441,6 @@ async function pgFlushQueue(queueName) {
         }
         // 多行批量失败时逐条降级，避免一条脏数据阻塞整批正常日志。
         if (batch.length > 1) {
-            const singleSql = `INSERT INTO "${spec.table}" (${spec.columns.map(c => `"${c}"`).join(', ')}) VALUES (${spec.fields.map((_, i) => `$${i + 1}`).join(', ')})`;
             for (let index = 0; index < batch.length; index += 1) {
                 const item = batch[index];
                 try {

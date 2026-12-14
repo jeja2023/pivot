@@ -30,13 +30,22 @@ test('进程退出后的加密消费记录可恢复，重复恢复不重复计�
         await Promise.all(Array.from({length:5},(_,index)=>queue.enqueueAuditLog({action:'并发满载_'+id,details:String(index)})));
         await queue.flushAllWrites();
         assert.equal((await queryOne('SELECT COUNT(*) AS n FROM audit_logs WHERE action=?',['并发满载_'+id])).n,5);
+        const orphanDeliveryId = crypto.randomUUID();
+        await journal.save('auditLogs', { deliveryId: orphanDeliveryId, userId: 987654329, action: '孤儿用户审计_' + id, details: 'deleted-user', timestamp: '2026-11-17 12:00:00' });
+        await queue.recoverCriticalWrites();
+        await queue.enqueueAuditLog({ action: '正常后续审计_' + id, details: 'ok' });
+        await queue.flushAllWrites();
+        const orphanRow = await queryOne('SELECT user_id, audit_meta FROM audit_logs WHERE delivery_id=?', [orphanDeliveryId]);
+        assert.ok(orphanRow);
+        if (orphanRow.user_id === null) assert.equal(orphanRow.audit_meta?.orphanedUserId, 987654329);
+        assert.equal((await queryOne('SELECT COUNT(*) AS n FROM audit_logs WHERE action=?', ['正常后续审计_' + id])).n, 1);
         assert.equal(queue.getQueueDiagnostics().auditLogs.dropped,0);
         await assert.rejects(fs.access(file));
     }finally{
         await queue.flushAllWrites();
         await execute('DELETE FROM model_usage_events WHERE delivery_id=?',[id]);
         await execute('DELETE FROM model_daily_consumption WHERE user_id=?',[record.userId]);
-        await execute('DELETE FROM audit_logs WHERE action IN (?,?)',['恢复回归_'+id,'并发满载_'+id]);
+        await execute('DELETE FROM audit_logs WHERE action IN (?,?,?,?)',['恢复回归_'+id,'并发满载_'+id,'孤儿用户审计_'+id,'正常后续审计_'+id]);
     }
 });
 

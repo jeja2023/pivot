@@ -11,6 +11,7 @@ const {
 } = require('./agent-workflow-dependencies');
 const {
     normalizeApprovalPolicy,
+    normalizeAgentGoal,
     normalizeDagSpec,
     inspectDagTopology,
     normalizeOptionalMaxSteps,
@@ -70,6 +71,12 @@ async function preflightAgentRun(user, body = {}) {
     `, [user.id])) || {};
     const warnings = [];
     const blockers = [];
+    try {
+        await require('./agent-skills').resolveSkillSelection(user, body, { schedule: body.schedule === true });
+    } catch (error) {
+        if (!(error.status >= 400 && error.status < 500) && error.code !== 'AGENT_SKILL_INVALID') throw error;
+        blockers.push(error.code === 'AGENT_SKILL_INVALID' ? '所选技能的配置已失效，请修订后重新发布。' : error.message);
+    }
     let dag = null;
     let contractReport = null;
     let dependencyReport = null;
@@ -102,7 +109,8 @@ async function preflightAgentRun(user, body = {}) {
     }
     const effectiveModelId = body.modelId || body.model_id || '';
     const modelCfg = await getRunnableModelForUserAsync(effectiveModelId, user);
-    if (goal.length < 4) blockers.push('任务目标过短，智能体无法稳定规划。');
+    try { normalizeAgentGoal(goal); }
+    catch (error) { blockers.push(error.message); }
     if (runMode !== 'dag') {
         if (modelGateEnabled('planning')) {
             const issue = await planningModelAdmissionIssue(user, modelCfg, body.modelRouter || body.model_router);

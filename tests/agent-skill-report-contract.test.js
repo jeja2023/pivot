@@ -39,6 +39,21 @@ test('原生报告配方按清单校验参数类型、未知字段与文件格�
     assert.equal(result.reason, 'artifact_format_missing');
 });
 
+test('技能预览区分描述式旧字段与错误的结构化声明，拒绝无法满足的约束', () => {
+    const { buildSkillSourceMarkdown } = require('../server/services/agent-skill-source');
+    const base = previewSkillSource(markdown).manifest;
+    const preview = (inputs, outputs = {}) => previewSkillSource(buildSkillSourceMarkdown({ ...base, inputs, outputs }, '核对报表。'));
+    assert.equal(preview({ goal: { type: 'string' } }, { answer: { type: 'string' } }).valid, true);
+    assert.equal(preview({ properties: { key: { type: 'string' } }, required: ['key'] }).valid, false);
+    assert.equal(preview({}, { requiredFormats: 'docx' }).valid, false);
+    for (const field of [
+        { type: 'integer', minimum: 2, maximum: 1 }, { type: 'integer', minimum: 1.1, maximum: 1.8 },
+        { type: 'number', minimum: '2' }, { type: 'boolean', minLength: 1 },
+        { type: 'string', minLength: -1 }, { type: 'string', minLength: 2, maxLength: 1 },
+        { type: 'string', enum: ['a', 'ab'], minLength: 2 }
+    ]) assert.equal(preview({ type: 'object', properties: { key: field } }).valid, false, JSON.stringify(field));
+});
+
 test('计划按北京时间选择最近完整周或月，起止跨年且排除当前未结束期间', () => {
     const created = new Date('2026-12-31T16:01:00Z');
     assert.deepEqual(resolveReportWindow({ periodMode: 'previous_month' }, created), { previousStart: '2026-11-01', start: '2026-12-01', end: '2027-01-01' });

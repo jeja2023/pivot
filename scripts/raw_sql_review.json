@@ -443,10 +443,10 @@
     },
     {
       "file": "server/repositories/knowledge.js",
-      "count": 26,
-      "rationale": "资料目录、检索和引用使用绑定参数。文档范围复查排除删除、停用、过期和内部暂存行；引用按实际账号和当前版本批量确认，旧向量走独立兼容召回。",
-      "verification": "chat-knowledge-catalog、knowledge-release-consistency、knowledge-chain-postgres 和 security-rag 回归。",
-      "reviewedAt": "2026-12-10"
+      "count": 29,
+      "rationale": "资料目录、上传用户汇总、可重试失败/部分就绪文档筛选、检索和引用使用绑定参数。文档范围复查排除删除、停用、过期和内部暂存行；上传用户列表与跨用户筛选仅 super_admin 可用；引用按实际账号和当前版本批量确认，旧向量走独立兼容召回。",
+      "verification": "chat-knowledge-catalog、knowledge-docs-filters、knowledge-release-consistency、knowledge-chain-postgres 和 security-rag 回归。",
+      "reviewedAt": "2026-12-14"
     },
     {
       "file": "server/repositories/mindmap-previews.js",
@@ -463,9 +463,9 @@
     },
     {
       "file": "server/repositories/agent-learning-evaluation.js",
-      "count": 11,
-      "rationale": "候选经验只用本人已获正面人工反馈的独立任务建立评测；发布证明绑定真实评测子运行的候选版本和内容摘要；来源撤销实时复校，个人灰度统计按 user_id 与 release_id 隔离；学习开关使用新鲜读取，关闭时与记忆修订栅栏同事务写入，并与自动发布共用设置行锁，固定为设置行先于记忆栅栏的加锁顺序；等待评测的学习作业以状态条件恢复。",
-      "verification": "tests/chat-conversation-product.test.js 独立样本筛选、关闭学习栅栏与隔离；tests/agent-evaluation-gates.test.js 冻结目标与质量门禁；tests/long-term-memory-skill-source.test.js 来源撤销。"
+      "count": 12,
+      "rationale": "候选经验只用本人已获正面人工反馈的独立任务建立评测。发布证明绑定真实评测子运行的候选版本和内容摘要。目录和执行共用任务、会话及消息撤回检查。个人灰度统计按 user_id 与 release_id 隔离。学习开关使用新鲜读取，关闭时与记忆修订栅栏同事务写入，并与自动发布共用设置行锁，固定为设置行先于记忆栅栏的加锁顺序。等待评测的学习作业以状态条件恢复。个人技能状态在发布事务内按所有者、发布编号及原状态参数化更新关联提议。",
+      "verification": "tests/chat-conversation-product.test.js、tests/agent-evaluation-gates.test.js、tests/long-term-memory-skill-source.test.js、tests/agent-skill-release-consistency.test.js"
     },
     {
       "file": "server/services/agent-browser-action-evidence.js",
@@ -529,7 +529,7 @@
     },
     {
       "file": "server/services/agent-releases.js",
-      "count": 47,
+      "count": 46,
       "rationale": "技能发布与投影按所有者和名称加事务锁，状态更新及投影刷新原子完成；查询参数化，调用方保留原有权限判定。工作流发布查询保持既有边界。",
       "verification": "node scripts/run_node_tests.js tests/agent-skill-release-consistency.test.js tests/agent-skill-discovery-integration.test.js tests/project-audit-skills.test.js"
     },
@@ -1038,7 +1038,7 @@
     {
       "file": "server/repositories/agent-skill-catalog.js",
       "count": 1,
-      "rationale": "受控发布目录的参数化键集分页；SQL先排除他人个人发布，服务层继续当前ACL与灰度检查。",
+      "rationale": "受控发布目录使用参数化键集分页。查询先排除他人个人发布，并批量判断来源有效性，服务层继续当前授权和灰度检查。",
       "verification": "node scripts/run_node_tests.js tests/project-audit-runtime.test.js tests/project-audit-skills.test.js"
     },
     {

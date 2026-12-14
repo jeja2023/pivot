@@ -437,9 +437,8 @@ async function archiveStalePersonalExperiences(options = {}) {
             tenant_id: row.release_tenant_id,
             published_by: row.published_by,
             previous_release_id: row.previous_release_id
-        }, `连续 ${days} 天未被使用，已归档个人经验。`);
+        }, `连续 ${days} 天未被使用，已归档个人经验。`, { archiveReason: `连续 ${days} 天未使用，已归档；可随时恢复。` });
         if (action.action !== 'paused') continue;
-        await execute("UPDATE agent_evolution_proposals SET status = 'archived', review_reason = ?, updated_at = ? WHERE id = ? AND user_id = ? AND status = 'personal_active'", [`连续 ${days} 天未使用，已归档；可随时恢复。`, getBeijingTimestamp(), row.id, row.user_id]);
         archived.push(row.id);
     }
     return { archived: archived.length, proposalIds: archived, days };

@@ -4,8 +4,8 @@
 .knowledge-summary-bar {
     display: flex;
     align-items: center;
-    justify-content: space-between;
-    gap: 12px;
+    justify-content: flex-start;
+    gap: 7px 10px;
     flex-wrap: wrap;
     margin: 0 0 8px;
     width: 100%;
@@ -42,7 +42,7 @@
 .knowledge-panel .rag-summary {
     display: inline-flex;
     align-items: center;
-    flex: 1 1 560px;
+    flex: 0 1 auto;
     margin: 0;
 }
 
@@ -82,6 +82,59 @@
     border-color: color-mix(in srgb, var(--danger) 35%, var(--border));
     background: color-mix(in srgb, var(--danger) 10%, var(--surface));
     color: var(--danger);
+}
+
+#rag-system-reindex-progress {
+    display: inline-flex;
+    align-items: center;
+    flex: 0 1 auto;
+    gap: 6px;
+    min-height: 28px;
+    box-sizing: border-box;
+    margin: 0 0 0 auto;
+    padding: 3px 10px;
+    border: 1px solid color-mix(in srgb, var(--primary) 26%, var(--border));
+    border-radius: 7px;
+    background: color-mix(in srgb, var(--primary) 7%, var(--surface));
+    color: var(--text-main);
+    font-family: inherit;
+    font-size: 0.72rem;
+    font-weight: 500;
+    line-height: 1.35;
+    font-variant-numeric: tabular-nums;
+    max-width: 100%;
+}
+
+#rag-system-reindex-progress::before {
+    content: "";
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    flex-shrink: 0;
+    background: var(--primary);
+}
+
+#rag-system-reindex-progress[hidden] {
+    display: none !important;
+}
+
+#rag-system-reindex-progress[data-status="completed"] {
+    border-color: color-mix(in srgb, var(--success) 28%, var(--border));
+    background: color-mix(in srgb, var(--success) 7%, var(--surface));
+}
+
+#rag-system-reindex-progress[data-status="completed"]::before {
+    background: var(--success);
+}
+
+#rag-system-reindex-progress[data-status="cancelled"] {
+    border-color: var(--border);
+    background: var(--bg-secondary);
+    color: var(--text-muted);
+}
+
+#rag-system-reindex-progress[data-status="cancelled"]::before {
+    background: var(--text-muted);
 }
 
 .knowledge-panel .rag-summary-items {
@@ -223,6 +276,8 @@
 
 .knowledge-collection-filter,
 .knowledge-tag-filter,
+.knowledge-status-filter,
+.knowledge-uploader-filter,
 .knowledge-upload-collection {
     height: 30px;
     margin: 0;
@@ -236,6 +291,14 @@
 
 .knowledge-tag-filter {
     width: 130px;
+}
+
+.knowledge-status-filter {
+    width: 112px;
+}
+
+.knowledge-uploader-filter {
+    width: 132px;
 }
 
 .knowledge-upload-meta {
@@ -477,7 +540,6 @@
     align-items: center;
     gap: 8px;
     margin: 0;
-    margin-left: auto;
     padding: 3px 10px;
     min-height: 28px;
     border-radius: 7px;
@@ -894,6 +956,11 @@
         justify-content: space-between;
     }
 
+    #rag-system-reindex-progress {
+        margin-left: 0;
+        width: 100%;
+    }
+
     .knowledge-toolbar-actions {
         justify-content: flex-start;
     }
@@ -910,7 +977,7 @@
     }
 
     .knowledge-toolbar-filters select {
-        flex: 1 1 0;
+        flex: 1 1 120px;
         width: auto;
     }
 

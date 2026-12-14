@@ -10,20 +10,21 @@ function agentRunActionMarkup(run = {}, options = {}) {
     const { isPreview = false, canCancel = false, canApprove = false, canRerun = false,
         canCreateWorkflowDraft = false, checkpoints = {}, isActive = false } = options;
     const actions = [];
-    const executionControlsAllowed = isActive && run.status !== 'awaiting_commit';
+    const executionControlsAllowed = isActive && !['awaiting_commit', 'verifying', 'needs_input'].includes(run.status);
     if (canCancel && run.status !== 'awaiting_commit') actions.push(`<button type="button" class="btn-danger-outline" data-agent-cancel="${agentEscape(run.id)}">停止任务</button>`);
     if (executionControlsAllowed) actions.push(`<button type="button" class="btn-secondary" data-agent-steer="${agentEscape(run.id)}">调整方向</button>`);
     if (executionControlsAllowed) actions.push(`<button type="button" class="btn-secondary" data-agent-delegate-batch="${agentEscape(run.id)}">并行委派</button>`);
     if (canApprove) actions.push(`<button type="button" class="btn-primary" data-agent-approve="${agentEscape(run.id)}">批准并继续</button>`);
     if (canApprove) actions.push(`<button type="button" class="btn-danger-outline" data-agent-reject="${agentEscape(run.id)}">拒绝工具</button>`);
-    if (canRerun) actions.push(`<button type="button" class="btn-primary" data-agent-rerun="${agentEscape(run.id)}">重新运行</button>`);
+    if (!isPreview && run.status === 'needs_input') actions.push(`<button type="button" class="btn-primary" data-agent-resume="${agentEscape(run.id)}">继续任务</button>`);
+    if (canRerun) actions.push(`<button type="button" class="btn-primary" data-agent-rerun="${agentEscape(run.id)}">${run.next_run_goal ? '按新目标运行' : '重新运行'}</button>`);
     if (!isPreview && !isActive && (run.final_answer || run.error_message)) {
         actions.push(`<button type="button" class="btn-secondary" data-agent-save-artifact="${agentEscape(run.id)}">保存结果</button>`);
     }
     if (!isPreview && !isActive) actions.push(`<button type="button" class="btn-secondary" data-agent-export-md="${agentEscape(run.id)}">导出结果</button>`);
     if (!isPreview && !isActive) actions.push(`<button type="button" class="btn-secondary" data-agent-export-bundle="${agentEscape(run.id)}" title="一键导出全景审计报告与证据清单">导出完整证据包</button>`);
     const secondary = [];
-    if (canRerun) {
+    if (canRerun && !run.next_run_goal) {
         secondary.push(`<button type="button" class="btn-secondary" data-agent-resume="${agentEscape(run.id)}">${Number(checkpoints.total || 0) ? '从检查点继续' : '从断点继续'}</button>`);
     }
     if (canCreateWorkflowDraft) secondary.push(`<button type="button" class="btn-secondary" data-agent-create-workflow-draft="${agentEscape(run.id)}">转为工作流</button>`);
@@ -367,7 +368,7 @@ function bindAgentRunDetailDomEvents(container, run, isPreview, approval) {
         button.addEventListener('click', () => window.Pivot.legacy.revokeAgentApproval(run.id, button.dataset.agentRevokeApproval || ''));
     });
     container.querySelectorAll('[data-agent-rerun]').forEach(btn => {
-        btn.addEventListener('click', () => window.Pivot.legacy.rerunAgentRun(btn.dataset.agentRerun || run.id));
+        btn.addEventListener('click', () => window.Pivot.legacy.rerunAgentRun(btn.dataset.agentRerun || run.id, run.next_run_goal ?? null));
     });
     container.querySelectorAll('[data-agent-resume]').forEach(btn => {
         btn.addEventListener('click', () => window.Pivot.legacy.resumeAgentRun(btn.dataset.agentResume || run.id));
@@ -606,6 +607,7 @@ window.Pivot.legacy.openAgentRun = async function (runId, options = {}) {
     const browserSessions = Array.isArray(data.browserSessions) ? data.browserSessions : [];
     const canCancel = isAgentRunActive(run.status);
     const canRerun = !isPreview && !isAgentRunActive(run.status);
+    const canRecover = canRerun && !run.next_run_goal && Number(checkpoints.total || 0) > 0;
     const canApprove = !isPreview && run.status === 'approval_required';
     const canCreateWorkflowDraft = !isPreview && run.run_mode !== 'dag';
     const tokenUsage = formatAgentTokenUsage(run);
@@ -617,6 +619,8 @@ window.Pivot.legacy.openAgentRun = async function (runId, options = {}) {
     }
     const displayTitle = run.title && !agentLooksLikeCorruptTitle(run.title) ? run.title : '自主任务';
     const goalText = String(run.goal || '').trim();
+    const nextGoalMarkup = canRerun && run.next_run_goal
+        ? `<div class="agent-run-goal-item"><strong>下次整项重跑目标（尚未执行）</strong><div class="agent-run-goal-body">${agentEscape(run.next_run_goal)}</div><p>当前结果和验收记录仅对应原目标。</p></div>` : '';
     const showDagNodeDetails = dagNodes.length > 0;
     const visualOutputs = renderAgentRunVisualOutputs(dagNodes, steps, run.final_answer, run.status);
     const title = document.getElementById('agent-run-detail-title');
@@ -643,6 +647,56 @@ window.Pivot.legacy.openAgentRun = async function (runId, options = {}) {
         checkpoints,
         isActive: isAgentRunActive(run.status)
     });
+    const overviewMarkup = `
+        <section class="agent-run-overview ${agentEscape(runStatus)}">
+            <div class="agent-run-overview-top">
+                <div class="agent-run-status-copy">
+                    <span class="agent-run-status-icon" aria-hidden="true"></span>
+                    <div class="agent-run-status-text">
+                        <span class="agent-run-kicker">${isPreview ? '工作流预览' : '任务执行'}</span>
+                        <h4>${agentEscape(statusLabel)}</h4>
+                    </div>
+                </div>
+                ${!isWorkbenchLayout && actionMarkup ? `<div class="agent-run-actions">${actionMarkup}</div>` : ''}
+            </div>
+            ${friendlySummary ? `<div class="agent-run-status-desc">${agentEscape(friendlySummary)}</div>` : ''}
+            <div class="agent-run-goal-box">
+                <div class="agent-run-meta-item">
+                    <span class="agent-run-meta-label">任务标题</span>
+                    <strong class="agent-run-title-val">${agentEscape(displayTitle)}</strong>
+                </div>
+                <div class="agent-run-meta-item agent-run-goal-item">
+                    <div class="agent-run-goal-head">
+                        <span class="agent-run-meta-label">任务目标</span>
+                        <div class="agent-run-goal-actions">
+                            ${goalText ? `<button type="button" class="btn-secondary btn-xs" data-agent-copy-goal="${agentEscapeAttr(goalText)}">复制目标</button>` : ''}
+                            <button type="button" class="btn-secondary btn-xs" data-agent-edit-run="${agentEscape(run.id)}">${isAgentRunActive(run.status) ? '修改标题' : '修改任务'}</button>
+                        </div>
+                    </div>
+                    <div class="agent-run-goal-body">${agentEscape(goalText || '-')}</div>
+                </div>
+                ${nextGoalMarkup}
+            </div>
+            <div class="agent-progress-bar" aria-label="执行进度"><span class="agent-progress-fill"></span></div>
+            <dl class="agent-run-key-metrics">
+                ${String(run.run_mode || '') === 'dag' ? `<div><dt>执行记录</dt><dd>${Number(progress.stepCount || 0)}</dd></div>` : `<div><dt>累计轮次</dt><dd>${agentRunRoundUsage(progress)}</dd></div>`}
+                <div><dt>总耗时</dt><dd>${agentEscape(durationLabel)}</dd></div>
+                <div><dt>异常数量</dt><dd class="${Number(progress.errorCount || 0) ? 'has-error' : ''}">${Number(progress.errorCount || 0)}</dd></div>
+            </dl>
+        </section>`;
+    const errorCardMarkup = run.error_message ? `
+        <div class="agent-run-error-card error-detail">
+            <div class="agent-run-error-head">
+                <strong>执行未能顺利完成</strong>
+                <span class="agent-run-error-badge">需关注</span>
+            </div>
+            <div class="agent-run-error-message">${agentEscape(run.error_message)}</div>
+            <div class="agent-run-error-actions">
+                ${canRerun ? `<button type="button" class="btn-primary btn-xs" data-agent-rerun="${agentEscapeAttr(run.id)}">${run.next_run_goal ? '按新目标运行' : '重试整项任务'}</button>` : ''}
+                ${canRecover ? `<button type="button" class="btn-secondary btn-xs" data-agent-resume="${agentEscapeAttr(run.id)}">从检查点恢复</button>` : ''}
+                <button type="button" class="btn-secondary btn-xs" data-agent-edit-run="${agentEscapeAttr(run.id)}">${isAgentRunActive(run.status) ? '修改标题' : '修改任务目标'}</button>
+            </div>
+        </div>` : '';
     const verificationMarkup = renderAgentVerification(verification);
     const evidenceMarkup = renderAgentEvidence(evidence);
     const transactionMarkup = renderAgentTaskTransaction(transactions[0] || null, String(run.status || ''));
@@ -722,7 +776,7 @@ window.Pivot.legacy.openAgentRun = async function (runId, options = {}) {
         // Pane 1: Overview
         const paneOverview = document.getElementById('agent-pane-overview');
         if (paneOverview) {
-            PivotSafeHtml.setHtml(paneOverview, `<section class="agent-run-overview ${agentEscape(runStatus)}"><div class="agent-run-overview-top"><div class="agent-run-status-copy"><span class="agent-run-status-icon" aria-hidden="true"></span><div class="agent-run-status-text"><span class="agent-run-kicker">${isPreview ? '工作流预览' : '任务执行'}</span><h4>${agentEscape(statusLabel)}</h4></div></div></div>${friendlySummary ? `<div class="agent-run-status-desc">${agentEscape(friendlySummary)}</div>` : ''}<div class="agent-run-goal-box"><div class="agent-run-meta-item"><span class="agent-run-meta-label">任务标题</span><strong class="agent-run-title-val">${agentEscape(displayTitle)}</strong></div><div class="agent-run-meta-item agent-run-goal-item"><div class="agent-run-goal-head"><span class="agent-run-meta-label">任务目标</span><div class="agent-run-goal-actions">${goalText ? `<button type="button" class="btn-secondary btn-xs" data-agent-copy-goal="${agentEscapeAttr(goalText)}">复制目标</button>` : ''}<button type="button" class="btn-secondary btn-xs" data-agent-edit-run="${agentEscape(run.id)}">修改任务</button></div></div><div class="agent-run-goal-body">${agentEscape(goalText || '-')}</div></div></div><div class="agent-progress-bar" aria-label="执行进度"><span class="agent-progress-fill"></span></div><dl class="agent-run-key-metrics">${String(run.run_mode || '') === 'dag' ? `<div><dt>执行记录</dt><dd>${Number(progress.stepCount || 0)}</dd></div>` : `<div><dt>累计轮次</dt><dd>${agentRunRoundUsage(progress)}</dd></div>`}<div><dt>总耗时</dt><dd>${agentEscape(durationLabel)}</dd></div><div><dt>异常数量</dt><dd class="${Number(progress.errorCount || 0) ? 'has-error' : ''}">${Number(progress.errorCount || 0)}</dd></div></dl></section>${run.final_answer ? renderAgentFinalAnswer(run.final_answer, run.id) : ''}${!isPreview && !isAgentRunActive(run.status) ? renderAgentFeedbackBlock(run) : ''}`);
+            PivotSafeHtml.setHtml(paneOverview, `${overviewMarkup}${run.final_answer ? renderAgentFinalAnswer(run.final_answer, run.id) : ''}${!isPreview && !isAgentRunActive(run.status) ? renderAgentFeedbackBlock(run) : ''}`);
             const progressFill = paneOverview.querySelector('.agent-progress-fill');
             if (progressFill) progressFill.style.width = `${progressPercent}%`;
             appendAgentVerificationViews(paneOverview, `${transactionMarkup}${workingMemoryMarkup}${promptProvenanceMarkup}${browserEvidenceMarkup}${verificationMarkup}${evidenceMarkup}`);
@@ -731,7 +785,7 @@ window.Pivot.legacy.openAgentRun = async function (runId, options = {}) {
         // Pane 2: Steps
         const paneSteps = document.getElementById('agent-pane-steps');
         if (paneSteps) {
-            PivotSafeHtml.setHtml(paneSteps, showDagNodeDetails ? `<div class="agent-dag-list">${renderAgentDagRunGraph(dagNodes)}<div class="agent-tool-section-head compact"><strong>步骤详情</strong><span>${dagNodes.length} 个步骤</span></div>${dagNodes.map((node, index) => agentDagNodeMarkup(node, index, run.id)).join('')}</div>` : `${buildAgentToolStatsMarkup(steps)}<div class="agent-step-list">${steps.map(step => agentStepMarkup(step, run.id)).join('') || '<div class="empty-state agent-empty-state">任务还没有执行步骤。</div>'}</div>`);
+            PivotSafeHtml.setHtml(paneSteps, showDagNodeDetails ? `<div class="agent-dag-list">${renderAgentDagRunGraph(dagNodes)}<div class="agent-tool-section-head compact"><strong>步骤详情</strong><span>${dagNodes.length} 个步骤</span></div>${dagNodes.map((node, index) => agentDagNodeMarkup(node, index, run.id, canRerun && !run.next_run_goal)).join('')}</div>` : `${buildAgentToolStatsMarkup(steps)}<div class="agent-step-list">${steps.map(step => agentStepMarkup(step, run.id)).join('') || '<div class="empty-state agent-empty-state">任务还没有执行步骤。</div>'}</div>`);
             if (showDagNodeDetails) appendAgentWorkflowRelations(paneSteps, { invocations, iterationItems });
         }
         // Pane 3: Logs
@@ -757,7 +811,7 @@ window.Pivot.legacy.openAgentRun = async function (runId, options = {}) {
                 approvalsHtml += `<div class="agent-approval-card agent-run-approval-card"><h4>已批准、尚未执行</h4><p>任务仍在队列中。撤销后将停止领取并要求重新审批。</p><div class="agent-run-approval-actions">${activeApprovalGrants.map(item => `<button type="button" class="btn-danger-outline btn-xs" data-agent-revoke-approval="${agentEscapeAttr(item.key)}">撤销 ${agentEscape(item.tool || '工具')} 授权</button>`).join('')}</div></div>`;
             }
             if (run.error_message) {
-                approvalsHtml += `<div class="error-detail agent-run-error-card"><strong>执行异常原因：</strong><div class="agent-run-error-message">${agentEscape(run.error_message)}</div><div class="agent-run-error-actions">${canRerun ? `<button type="button" class="btn-primary btn-xs" data-agent-rerun="${agentEscapeAttr(run.id)}">重试整项任务</button>` : ''}${Number(checkpoints?.total || 0) ? `<button type="button" class="btn-secondary btn-xs" data-agent-resume="${agentEscapeAttr(run.id)}">从检查点恢复</button>` : ''}<button type="button" class="btn-secondary btn-xs" data-agent-edit-run="${agentEscapeAttr(run.id)}">修改任务目标</button></div></div>`;
+                approvalsHtml += errorCardMarkup;
             }
             if (!run.error_message && run.status !== 'approval_required') {
                 approvalsHtml += `<div class="empty-state agent-empty-state"><p>当前任务无待处理的人工审批或执行异常。</p></div>`;
@@ -789,7 +843,7 @@ window.Pivot.legacy.openAgentRun = async function (runId, options = {}) {
         const emptyStepsHtml = '<div class="empty-state agent-empty-state">任务还没有执行步骤。</div>';
         const renderedSteps = steps.map(function (step) { return agentStepMarkup(step, run.id); }).join('');
         const fallbackStepsMarkup = showDagNodeDetails ? '' : (renderedSteps || emptyStepsHtml);
-        const fallbackDagMarkup = showDagNodeDetails ? `<div class="agent-dag-list">${renderAgentDagRunGraph(dagNodes)}<div class="agent-tool-section-head compact"><strong>步骤详情</strong><span>${dagNodes.length} 个步骤</span></div>${dagNodes.map(function (node, index) { return agentDagNodeMarkup(node, index, run.id); }).join('')}</div>` : '';
+        const fallbackDagMarkup = showDagNodeDetails ? `<div class="agent-dag-list">${renderAgentDagRunGraph(dagNodes)}<div class="agent-tool-section-head compact"><strong>步骤详情</strong><span>${dagNodes.length} 个步骤</span></div>${dagNodes.map(function (node, index) { return agentDagNodeMarkup(node, index, run.id, canRerun && !run.next_run_goal); }).join('')}</div>` : '';
         const fallbackToolStatsMarkup = showDagNodeDetails ? '' : buildAgentToolStatsMarkup(steps);
 
         // 若存在等待人工提交的事务，在主视图突出展示
@@ -812,57 +866,9 @@ window.Pivot.legacy.openAgentRun = async function (runId, options = {}) {
         });
         const legacyHarnessMarkup = window.Pivot?.legacy?.renderAgentHarnessDiagnosticMarkup?.(run.id) || '';
 
-        const errorCardMarkup = run.error_message ? `
-            <div class="agent-run-error-card error-detail">
-                <div class="agent-run-error-head">
-                    <strong>执行未能顺利完成</strong>
-                    <span class="agent-run-error-badge">需关注</span>
-                </div>
-                <div class="agent-run-error-message">${agentEscape(run.error_message)}</div>
-                <div class="agent-run-error-actions">
-                    ${canRerun ? `<button type="button" class="btn-primary btn-xs" data-agent-rerun="${agentEscapeAttr(run.id)}">重试整项任务</button>` : ''}
-                    ${Number(checkpoints?.total || 0) ? `<button type="button" class="btn-secondary btn-xs" data-agent-resume="${agentEscapeAttr(run.id)}">从检查点恢复</button>` : ''}
-                    <button type="button" class="btn-secondary btn-xs" data-agent-edit-run="${agentEscapeAttr(run.id)}">修改任务目标</button>
-                </div>
-            </div>` : '';
-
         const restoreNotice = window.Pivot.moduleApi('agent.detailLoader').retainNotice(detail, runId);
         PivotSafeHtml.setHtml(detail, `
-            <section class="agent-run-overview ${agentEscape(runStatus)}">
-                <div class="agent-run-overview-top">
-                    <div class="agent-run-status-copy">
-                        <span class="agent-run-status-icon" aria-hidden="true"></span>
-                        <div class="agent-run-status-text">
-                            <span class="agent-run-kicker">${isPreview ? '工作流预览' : '任务执行'}</span>
-                            <h4>${agentEscape(statusLabel)}</h4>
-                        </div>
-                    </div>
-                    ${actionMarkup ? `<div class="agent-run-actions">${actionMarkup}</div>` : ''}
-                </div>
-                ${friendlySummary ? `<div class="agent-run-status-desc">${agentEscape(friendlySummary)}</div>` : ''}
-                <div class="agent-run-goal-box">
-                    <div class="agent-run-meta-item">
-                        <span class="agent-run-meta-label">任务标题</span>
-                        <strong class="agent-run-title-val">${agentEscape(displayTitle)}</strong>
-                    </div>
-                    <div class="agent-run-meta-item agent-run-goal-item">
-                        <div class="agent-run-goal-head">
-                            <span class="agent-run-meta-label">任务目标</span>
-                            <div class="agent-run-goal-actions">
-                                ${goalText ? `<button type="button" class="btn-secondary btn-xs" data-agent-copy-goal="${agentEscapeAttr(goalText)}">复制目标</button>` : ''}
-                                <button type="button" class="btn-secondary btn-xs" data-agent-edit-run="${agentEscape(run.id)}">修改任务</button>
-                            </div>
-                        </div>
-                        <div class="agent-run-goal-body">${agentEscape(goalText || '-')}</div>
-                    </div>
-                </div>
-                <div class="agent-progress-bar" aria-label="执行进度"><span class="agent-progress-fill"></span></div>
-                <dl class="agent-run-key-metrics">
-                    ${String(run.run_mode || '') === 'dag' ? `<div><dt>执行记录</dt><dd>${Number(progress.stepCount || 0)}</dd></div>` : `<div><dt>累计轮次</dt><dd>${agentRunRoundUsage(progress)}</dd></div>`}
-                    <div><dt>总耗时</dt><dd>${agentEscape(durationLabel)}</dd></div>
-                    <div><dt>异常数量</dt><dd class="${Number(progress.errorCount || 0) ? 'has-error' : ''}">${Number(progress.errorCount || 0)}</dd></div>
-                </dl>
-            </section>
+            ${overviewMarkup}
 
             ${activeTransactionNotice}
             ${errorCardMarkup}

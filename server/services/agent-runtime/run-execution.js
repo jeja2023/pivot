@@ -343,7 +343,7 @@ const {
         let stopReason = '';
         if (isStreamingToolsEnabled(modelCfg) && (!planningGate || !missingModelCapabilities(modelCfg, ['tool_arguments']).length)) {
             const streamingDeps = getAgentRuntimeDeps(runController.signal, taskBudget);
-            if (chatBridge || longTermMemoryContext || plannerChatContext.goalContext || plannerChatContext.projectContextPack || plannerChatContext.skillInstructions) {
+            if (chatBridge || longTermMemoryContext || plannerChatContext.goalContext || plannerChatContext.projectContextPack || plannerChatContext.skillInstructions || plannerChatContext.skillInputMessage) {
                 streamingDeps.synthesizeFinalAnswer = (streamModelCfg, streamGoal, streamObservations, streamUser, streamRunId, options = {}) => (
                     synthesizeFinalAnswer(streamModelCfg, streamGoal, streamObservations, streamUser, streamRunId, {
                         ...options,
@@ -463,13 +463,10 @@ const {
             }
             const plannerContextConfig = {
                 ...(parseJsonObject(run.context_config) || {}),
+                ...plannerChatContext,
                 agentProfileContext: getRunMetadata(run).agentProfileContext || '',
                 feedbackSignals: getRunMetadata(run).feedbackSignals || null,
-                skillTitle: getRunMetadata(run).skillTitle || '',
-                skillInstructions: getRunMetadata(run).skillInstructions || '',
-                longTermMemoryContext,
                 projectContextPack: runtimeMetadata.projectContextPack,
-                goalContext: plannerChatContext.goalContext,
                 taskWorkingState,
                 chatHistory: plannerChatHistory,
                 chatAgent: runtimeMetadata.chatBridge

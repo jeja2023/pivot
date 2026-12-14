@@ -12,11 +12,13 @@ const { assertSafeOutboundUrl } = require('../security');
 const {
     batchDeleteKnowledgeDocuments,
     batchReindexKnowledgeDocuments,
+    buildKnowledgeStatusCondition,
     createKnowledgeCollection,
     createKnowledgeTag,
     createKnowledgeDocumentFromUpload,
     deleteKnowledgeDocument,
     listKnowledgeCollections,
+    listKnowledgeDocumentUploaders,
     listKnowledgeTags,
     getKnowledgeDocumentAuditList,
     getKnowledgeDocumentDetail,
@@ -26,7 +28,6 @@ const {
     getKnowledgeIndexQueueStatus,
     getRagFeedbackSummary,
     recordRagFeedback,
-    scheduleFailedKnowledgeDocumentsForUser,
     scheduleKnowledgeDocumentIndexing,
     setKnowledgeDocumentCollection,
     setKnowledgeDocumentTags,
@@ -67,6 +68,7 @@ const { isSuperAdmin } = require('../permissions');
 const { listRagDebugQueries, recordRagDebugQuery } = require('../services/rag-debug-history');
 const { recordObservabilityEvent, recordSlowRagRetrieval } = require('../services/observability');
 const { getKnowledgeGraphOntology } = require('../services/knowledge-graph-ontology');
+const { scheduleFailedKnowledgeDocuments } = require('../services/knowledge-failed-retry');
 
 const ragRouter = express.Router();
 const debugQueryLimiter = rateLimit({
@@ -95,13 +97,22 @@ ragRouter.get('/docs', authMiddleware, asyncHandler(async (req, res) => {
     const offset = (page - 1) * limit;
     const collectionId = Number.parseInt(req.query.collectionId, 10);
     const tag = String(req.query.tag || '').trim().replace(/^#+/, '').slice(0, 40);
+    const statusCondition = buildKnowledgeStatusCondition(req.query.status, 'd');
     const canViewUploadOwner = isSuperAdmin(req.user);
+    const uploaderId = canViewUploadOwner ? Number.parseInt(req.query.uploaderId, 10) : NaN;
     const access = buildDocumentAccessFilter(req.user, 'd', 'c');
     const filters = [access.sql, 'd.deleted_at IS NULL', 'd.index_stage_of IS NULL', "d.status <> 'source_staging'"];
     const params = [...access.params];
     if (Number.isSafeInteger(collectionId) && collectionId > 0) {
         filters.push('d.collection_id = ?');
         params.push(collectionId);
+    }
+    if (canViewUploadOwner && Number.isSafeInteger(uploaderId) && uploaderId > 0) {
+        filters.push('d.user_id = ?');
+        params.push(uploaderId);
+    }
+    if (statusCondition) {
+        filters.push(statusCondition);
     }
     if (tag) {
         filters.push('EXISTS (SELECT 1 FROM knowledge_doc_tags ft WHERE ft.doc_id = d.id AND ft.user_id = d.user_id AND ft.tag = ?)');
@@ -180,6 +191,13 @@ ragRouter.get('/tags', authMiddleware, asyncHandler(async (req, res) => {
     res.json({ data: await listKnowledgeTags(req.user, { collectionId: req.query.collectionId }) });
 }));
 
+ragRouter.get('/uploaders', authMiddleware, asyncHandler(async (req, res) => {
+    if (!isSuperAdmin(req.user)) {
+        return res.status(403).json({ error: '仅 admin 权限层级可按上传用户筛选知识库文档。' });
+    }
+    res.json({ data: await listKnowledgeDocumentUploaders(req.user) });
+}));
+
 ragRouter.get('/collections/share-options', authMiddleware, asyncHandler(async (req, res) => {
     if (!isSuperAdmin(req.user)) {
         return res.status(403).json({ error: '仅 admin 权限层级可管理共享专题库。' });
@@ -244,7 +262,9 @@ ragRouter.get('/summary', authMiddleware, asyncHandler(async (req, res) => {
     const summary = await getKnowledgeDocumentSummaryForUser(req.user, {
         collectionId: req.query.collectionId,
         tag: req.query.tag || req.query.tagName,
-        tagNames: req.query.tagNames
+        tagNames: req.query.tagNames,
+        status: req.query.status,
+        uploaderId: isSuperAdmin(req.user) ? req.query.uploaderId : null
     });
     summary.feedback = await getRagFeedbackSummary(req.user.id);
     res.json(summary);
@@ -534,10 +554,18 @@ ragRouter.post('/docs/:id/refresh-ocr-locations', authMiddleware, asyncHandler(a
 }));
 
 ragRouter.post('/docs/retry-failed', authMiddleware, asyncHandler(async (req, res) => {
-    const result = await scheduleFailedKnowledgeDocumentsForUser({ userId: req.user.id, limit: 50, user: req.user });
-    clearRagCacheForUser(req.user.id);
-    auditRagAction(req, '知识库失败文档重试', result);
-    req.log?.info(result, 'RAG 失败文档批量重试');
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+    const scope = {
+        collectionId: body.collectionId ?? req.query.collectionId,
+        tag: body.tag ?? body.tagName ?? req.query.tag ?? req.query.tagName,
+        tagNames: body.tagNames ?? req.query.tagNames,
+        uploaderId: isSuperAdmin(req.user) ? (body.uploaderId ?? req.query.uploaderId) : null
+    };
+    const mode = body.mode ?? req.query.mode ?? 'error';
+    const limit = body.limit ?? req.query.limit ?? 100;
+    const result = await scheduleFailedKnowledgeDocuments({ user: req.user, scope, mode, limit });
+    auditRagAction(req, mode === 'partial' ? '知识库部分就绪文档批量重建' : '知识库失败文档批量重建', { ...result, scope });
+    req.log?.info({ ...result, scope }, 'RAG 异常文档批量重建');
     return res.json({ success: true, ...result });
 }));
 

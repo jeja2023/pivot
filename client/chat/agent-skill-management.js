@@ -80,7 +80,7 @@
                 await readJson(`${API_BASE}/agents/skills/source`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ markdown: modal.querySelector('#agent-skill-management-source').value, sourceVersionId: versionId, sourceDigest: source.version.digest }) });
                 showToast('已创建新的技能草稿版本，请在列表中验证并发布。', 'success');
                 modal.classList.add('hidden');
-                document.getElementById('agent-harness-skills-refresh')?.focus();
+                (document.getElementById('agent-harness-skills-refresh') || document.getElementById('agent-refresh-btn'))?.focus();
                 window.Pivot?.moduleApi?.('agent.harness')?.loadAgentHarnessSkills?.();
             } catch (error) { showToast(error.message, 'error'); }
             finally { button.disabled = false; }
@@ -120,5 +120,51 @@
         };
     }
 
-    window.Pivot?.exposeModule?.('agent.skillManagement', { open });
+    function statusBadge(skill, candidate) {
+        const state = skill.sourceActive === false ? '来源已失效'
+            : skill.contractValid === false ? '契约需修订'
+            : skill.releaseStatus === 'paused' ? '已暂停' : skill.releaseStatus === 'rolled_back' ? '已撤回'
+                : candidate ? '组织候选' : ({ enabled: '已启用', draft: '草稿', validated: '已验证' })[skill.status] || '未命中';
+        const style = state === '已启用' ? 'badge-run' : state === '组织候选' ? 'badge-approval' : 'badge-event';
+        return `<span class="agent-inbox-type-badge ${style}">${agentEscape(state)}</span>`;
+    }
+
+    function rowActions(skill) {
+        const id = agentEscape(String(skill.versionId || skill.id));
+        const release = agentEscape(String(skill.releaseId || ''));
+        const buttons = [`<button type="button" class="btn-secondary btn-xs" data-agent-skill-manage="${id}" data-agent-skill-release="${release}">治理</button>`];
+        if (skill.status === 'enabled') buttons.push(`<button type="button" class="btn-secondary btn-xs" data-agent-harness-disable-skill="${release}">停用</button>`);
+        if (skill.releaseStatus === 'paused' && skill.sourceActive !== false && skill.contractValid !== false) {
+            buttons.push(`<button type="button" class="btn-secondary btn-xs" data-agent-skill-resume="${release}">恢复</button>`);
+        }
+        if (['draft', 'validated'].includes(skill.status)) buttons.push(`<button type="button" class="btn-secondary btn-xs" data-agent-skill-validate="${id}">验证</button>`);
+        if (skill.status === 'validated') buttons.push(`<button type="button" class="btn-primary btn-xs" data-agent-skill-publish="${id}">发布</button>`);
+        return buttons.join('');
+    }
+
+    function renderHistoryButton(container, state, renderSkills, getCurrentUser) {
+        if (!container || !state.historyCursor || state.skillsPage * state.skillsLimit < state.skills.length) return;
+        const more = document.createElement('button');
+        more.className = 'btn-secondary btn-xs';
+        more.type = 'button';
+        more.textContent = '加载更早发布';
+        more.onclick = async () => {
+            more.disabled = true;
+            const owner = getCurrentUser()?.id, request = state.skillRequest, cursor = state.historyCursor;
+            try {
+                const page = await readJson(`${API_BASE}/agents/skills?includeDisabled=true&cursor=${encodeURIComponent(cursor)}`, { cache: 'no-store' });
+                if (owner !== getCurrentUser()?.id || request !== state.skillRequest || cursor !== state.historyCursor) return;
+                const ids = new Set(state.skills.map(item => String(item.releaseId)));
+                state.skillsPage = Math.floor(state.skills.length / state.skillsLimit) + 1;
+                state.skills.push(...page.data.filter(item => !ids.has(String(item.releaseId))));
+                state.historyCursor = page.nextCursor;
+                renderSkills();
+            }
+            catch (error) { showToast(error.message || '历史发布加载失败，请重试。', 'error'); }
+            finally { more.disabled = false; }
+        };
+        container.append(more);
+    }
+
+    window.Pivot?.exposeModule?.('agent.skillManagement', { open, statusBadge, rowActions, renderHistoryButton });
 })();

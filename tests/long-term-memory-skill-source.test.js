@@ -64,6 +64,9 @@ test('技能发布新版本会使关联记忆待复核，并基于稳定技能 I
             packageRoot: root, publicKey: publicKeyPem, requireSignature: true
         });
         assert.equal((await validateSkillVersion(second.id, user, { publicKey: publicKeyPem, testTimeoutMs: 10000 })).passed, true);
+        await publishSkillVersion(second.id, user, { scope: 'personal', rolloutPercent: 0 });
+        assert.equal((await queryOne('SELECT status FROM memories WHERE id = ?', [memoryId])).status, 'active');
+        assert.equal((await resolvePublishedSkillMemorySource(skillId, user)).versionId, Number(first.id));
         await publishSkillVersion(second.id, user, { scope: 'personal' });
         assert.equal((await queryOne('SELECT status FROM memories WHERE id = ?', [memoryId])).status, 'review_required');
         await assert.rejects(

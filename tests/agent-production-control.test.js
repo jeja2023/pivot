@@ -15,7 +15,13 @@ test('channel delivery chunks bounded messages and keeps idempotency stable', ()
 test('release rollout is bounded and scoped', () => {
     // 落地方案 v1.2 §6.3：target_units 由 user.unit 字符串迁移为 team_id 引用，
     // 熔断阈值在发布时冻结并随灰度输入一起规范化。
-    const rollout = normalizeRollout({ scope: 'team', rolloutPercent: 125, targetUserIds: ['1', 1, 0], targetTeamIds: ['9', 9, 0, 'x'], teamId: '9' });
+    const rollout = normalizeRollout({ scope: 'team', rolloutPercent: 100, targetUserIds: ['1', 1, 0], targetTeamIds: ['9', 9, 0, 'x'], teamId: '9' });
+    assert.equal(normalizeRollout({}).rolloutPercent, 100);
+    assert.equal(normalizeRollout({ rolloutPercent: 0 }).rolloutPercent, 0);
+    assert.equal(normalizeRollout({ rollout_percent: '0' }).rolloutPercent, 0);
+    for (const rolloutPercent of [-1, 125, 1.1, '1x', null, false, '']) {
+        assert.throws(() => normalizeRollout({ rolloutPercent }), { code: 'AGENT_RELEASE_INVALID' });
+    }
     assert.equal(rollout.rolloutScope, 'team');
     assert.equal(rollout.rolloutPercent, 100);
     assert.deepEqual(rollout.targetUserIds, [1]);

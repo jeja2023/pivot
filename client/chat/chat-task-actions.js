@@ -360,7 +360,7 @@
             }
             if (action === 'rerun') {
                 entry.rerunRequestKey ||= globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(36).slice(2)}`;
-                const { run } = await request(entry.runId, '/rerun', {}, entry.rerunRequestKey);
+                const { run } = await request(entry.runId, '/rerun', { expectedNextRunGoal: null }, entry.rerunRequestKey);
                 if (!run?.id) throw new Error('未收到新任务标识，请重试。');
                 entry.rerunRequestKey = '';
                 if (entry.disposed || entry.state.connection === 'forbidden' || String(currentSessionId || '') !== entry.state.sessionId) return;

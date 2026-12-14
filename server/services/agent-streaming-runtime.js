@@ -347,9 +347,7 @@ async function tryRunAgentStreaming({ run, user, modelCfg, toolList, plannerTool
                 conversationForModel = fitMessagesToContextBudget(conversation, modelCfg, { contextWindowTokens: fallbackContextWindow });
             }
             conversationForModel = conversationForModel.messages;
-            if (chatContext.skillInstructions && !conversationForModel.some(message => String(message.content || '').includes(String(chatContext.skillInstructions).trim()))) {
-                throw Object.assign(new Error('完整技能指引超过模型上下文容量，请更换模型或精简技能后重试。'), { code: 'CONTEXT_LENGTH_EXCEEDED' });
-            }
+            require('./agent-skill-contract').assertSkillContextPreserved(chatContext, conversationForModel);
             require('./agent-goal-context').assertGoalContextPreserved(conversation, conversationForModel);
             const providerEvents = [];
             const remainingModelMs = Math.max(planningDeadline - Date.now(), 1_000);

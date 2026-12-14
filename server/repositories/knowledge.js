@@ -9,6 +9,7 @@ const { nowOffsetExpr, orderNocase } = require('../db/dialect');
 const {
     buildCollectionAccessFilter,
     buildDocumentAccessFilter,
+    buildKnowledgePartialCondition,
     normalizeKnowledgeUser
 } = require('../services/knowledge-access');
 
@@ -98,6 +99,111 @@ async function listAvailableKnowledgeDocumentIds(ids, user) {
           AND d.status <> 'source_staging' AND COALESCE(d.is_enabled, 1) = 1
           AND COALESCE(d.lifecycle_status, 'published') NOT IN ('archived', 'expired') AND ${access.sql}`, [ids, ...access.params]);
     return rows.map(row => Number(row.id));
+}
+
+async function listRetryableFailedDocuments(user, {
+    collectionId = null,
+    tag = '',
+    tagNames = [],
+    uploaderId = null,
+    mode = 'error',
+    limit = 100
+} = {}) {
+    const normalized = normalizeKnowledgeUser(user);
+    const access = buildDocumentAccessFilter(normalized, 'd', 'c');
+    const safeLimit = Math.min(Math.max(Number.parseInt(limit, 10) || 100, 1), 200);
+    const normalizedMode = mode === 'partial' || mode === 'all_incomplete' ? mode : 'error';
+    const partialCondition = buildKnowledgePartialCondition('d');
+    const statusClause = normalizedMode === 'partial'
+        ? `(d.status IN ('ready', 'lexical_ready') AND ${partialCondition})`
+        : normalizedMode === 'all_incomplete'
+            ? `(d.status = 'error' OR (d.status IN ('ready', 'lexical_ready') AND ${partialCondition}))`
+            : "d.status = 'error'";
+
+    const filters = [
+        access.sql,
+        'd.deleted_at IS NULL',
+        'd.index_stage_of IS NULL',
+        "d.status <> 'source_staging'",
+        "COALESCE(d.lifecycle_status, 'published') NOT IN ('archived', 'expired')",
+        'd.source_path IS NOT NULL',
+        "d.source_path <> ''",
+        "COALESCE(d.error_message, '') NOT LIKE '原始文件不存在%'",
+        statusClause
+    ];
+    const params = [...access.params];
+
+    const parsedCollectionId = Number.parseInt(collectionId, 10);
+    if (Number.isSafeInteger(parsedCollectionId) && parsedCollectionId > 0) {
+        filters.push('d.collection_id = ?');
+        params.push(parsedCollectionId);
+    }
+    const parsedUploaderId = normalized.isSuperAdmin ? Number.parseInt(uploaderId, 10) : NaN;
+    if (normalized.isSuperAdmin && Number.isSafeInteger(parsedUploaderId) && parsedUploaderId > 0) {
+        filters.push('d.user_id = ?');
+        params.push(parsedUploaderId);
+    }
+    const rawTags = [];
+    if (tag) rawTags.push(tag);
+    if (Array.isArray(tagNames)) rawTags.push(...tagNames);
+    else if (typeof tagNames === 'string' && tagNames.trim()) rawTags.push(...tagNames.split(','));
+    const normalizedTags = [...new Set(
+        rawTags.map(item => String(item || '').trim().replace(/^#+/, '').replace(/\s+/g, ' ').slice(0, 40)).filter(Boolean)
+    )].slice(0, 20);
+    if (normalizedTags.length) {
+        filters.push(`EXISTS (
+            SELECT 1 FROM knowledge_doc_tags ft
+            WHERE ft.doc_id = d.id AND ft.user_id = d.user_id
+              AND ft.tag IN (${normalizedTags.map(() => '?').join(',')})
+        )`);
+        params.push(...normalizedTags);
+    }
+
+    const fromSql = 'FROM knowledge_docs d LEFT JOIN knowledge_collections c ON c.id = d.collection_id AND c.deleted_at IS NULL';
+    const whereSql = filters.join(' AND ');
+    const countRow = await queryOne(`SELECT COUNT(*) AS total ${fromSql} WHERE ${whereSql}`, params);
+    const rows = await query(`
+        SELECT d.id, d.user_id
+        ${fromSql}
+        WHERE ${whereSql}
+        ORDER BY COALESCE(d.updated_at, d.processed_at, d.created_at) DESC, d.id DESC
+        LIMIT ?
+    `, [...params, safeLimit]);
+    return {
+        totalEligible: Number(countRow?.total || 0),
+        rows: rows.map(row => ({ id: Number(row.id), userId: Number(row.user_id) }))
+    };
+}
+
+async function listDocumentUploaders(user) {
+    const normalized = normalizeKnowledgeUser(user);
+    if (!normalized.isSuperAdmin) return [];
+    const rows = await query(`
+        SELECT
+            d.user_id AS id,
+            COALESCE(u.username, '') AS username,
+            COALESCE(u.nickname, '') AS nickname,
+            COUNT(*) AS doc_count
+        FROM knowledge_docs d
+        LEFT JOIN users u ON u.id = d.user_id
+        WHERE d.deleted_at IS NULL
+          AND d.index_stage_of IS NULL
+          AND d.status <> 'source_staging'
+        GROUP BY d.user_id, u.username, u.nickname
+        ORDER BY doc_count DESC, d.user_id ASC
+    `);
+    return rows.map(row => {
+        const id = Number(row.id) || 0;
+        const username = String(row.username || '').trim();
+        const nickname = String(row.nickname || '').trim();
+        return {
+            id,
+            username,
+            nickname,
+            displayName: nickname || username || (id ? `用户 #${id}` : '未知用户'),
+            docCount: Number(row.doc_count || 0)
+        };
+    }).filter(item => item.id > 0);
 }
 
 async function listDocumentTags(docId, user) {
@@ -439,6 +545,8 @@ module.exports = {
     upsertTags,
     getDocumentForUser,
     listAvailableKnowledgeDocumentIds,
+    listRetryableFailedDocuments,
+    listDocumentUploaders,
     listDocumentTags,
     listCollectionResourceDocuments,
     listChatKnowledgeCatalog,

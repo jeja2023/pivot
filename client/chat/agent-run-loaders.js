@@ -52,7 +52,7 @@ async function loadAgentModels() {
     if (select) {
         const previousId = select.value;
         PivotSafeHtml.setHtml(select, optionHtml);
-        select.value = nextModels.some(model => String(model.id) === String(previousId)) ? previousId : initialId;
+        select.value = select.dataset.requireSelection ? '' : nextModels.some(model => String(model.id) === String(previousId)) ? previousId : initialId;
     }
     const list = document.getElementById('agent-model-list');
     if (list) {
@@ -94,7 +94,7 @@ async function loadAgentModels() {
         select.dataset.agentCapsBound = '1';
         select.addEventListener('change', () => selectAgentModel(select.value, false));
     }
-    if (select) selectAgentModel(select.value || initialId, false);
+    if (select) selectAgentModel(select.value, false);
 }
 
 async function _loadAgentModelsLegacy() {
@@ -405,6 +405,7 @@ async function loadAgentRuns(page = agentRunsPage, options = {}) {
                     ${displayRuns.map((run, index) => {
         const title = run.title && !agentLooksLikeCorruptTitle(run.title) ? run.title : '一次性任务';
         const goalText = String(run.goal || '').trim();
+        const draftHint = run.next_run_goal ? ' · 已保存重跑目标' : '';
         const mode = agentRunModeLabel(run.run_mode);
         const isScheduled = Boolean(run.schedule_id);
         const runTypeLabel = isScheduled ? '计划执行' : (run.run_mode === 'dag' ? '工作流任务' : '一次性任务');
@@ -417,6 +418,7 @@ async function loadAgentRuns(page = agentRunsPage, options = {}) {
         const errorCount = Number(run.error_count || 0);
         const canDelete = !isAgentRunActive(run.status);
         const taskTooltip = buildAgentRunTaskTooltip(run, title, mode, { stepCount, toolCount, errorCount });
+        const goalTooltip = `${goalText || '-'}${draftHint}`;
         const modelLabel = run.model_name || (run.run_mode === 'dag' ? '工作流编排' : '-');
         return `
             <tr class="${run.id === activeAgentRunId ? 'active' : ''}" data-agent-run-id="${agentEscape(run.id)}">
@@ -425,7 +427,7 @@ async function loadAgentRuns(page = agentRunsPage, options = {}) {
                     <strong tabindex="0" aria-label="${agentEscapeAttr(taskTooltip)}" data-agent-run-title-full="${agentEscapeAttr(taskTooltip)}">${agentEscape(title)}</strong>
                 </td>
                 <td class="agent-runs-goal-cell">
-                    <span class="agent-runs-goal-text" tabindex="0" aria-label="${agentEscapeAttr(goalText || '-')}" data-agent-run-title-full="${agentEscapeAttr(goalText || '-')}">${agentEscape(goalText || '-')}</span>
+                    <span class="agent-runs-goal-text" tabindex="0" aria-label="${agentEscapeAttr(goalTooltip)}" data-agent-run-title-full="${agentEscapeAttr(goalTooltip)}">${agentEscape(goalText || '-')}${draftHint}</span>
                 </td>
                 <td><span class="agent-run-type ${runTypeClass}">${agentEscape(runTypeLabel)}</span></td>
                 <td>

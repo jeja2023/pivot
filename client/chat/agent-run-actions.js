@@ -248,10 +248,12 @@ window.Pivot.legacy.cancelAgentWorkflowPreviewRun = function(runId) {
     });
 };
 
-window.Pivot.legacy.rerunAgentRun = async function(runId) {
+window.Pivot.legacy.rerunAgentRun = async function(runId, expectedNextRunGoal = null) {
     if (!runId) return;
     await runAgentActionOnce(`rerun:${runId}`, runId, '[data-agent-rerun]', async () => {
-        const res = await apiFetch(`${API_BASE}/agents/runs/${encodeURIComponent(runId)}/rerun`, { method: 'POST' });
+        const res = await apiFetch(`${API_BASE}/agents/runs/${encodeURIComponent(runId)}/rerun`, {
+            method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ expectedNextRunGoal })
+        });
         const data = await res.json().catch(() => ({}));
         if (!res.ok) throw new Error(data.error || '重新运行失败');
         showToast('已创建新的自主任务', 'success');
@@ -266,7 +268,7 @@ window.Pivot.legacy.resumeAgentRun = async function(runId) {
         const res = await apiFetch(`${API_BASE}/agents/runs/${encodeURIComponent(runId)}/resume`, { method: 'POST' });
         const data = await res.json().catch(() => ({}));
         if (!res.ok) throw new Error(data.error || '断点续跑失败');
-        showToast('已从上次执行位置创建续跑任务', 'success');
+        showToast(data.run?.id === runId ? '已请求继续任务' : '已从上次执行位置创建续跑任务', 'success');
         if (typeof loadAgentRuns === 'function') await loadAgentRuns(1);
         if (data.run?.id) await window.Pivot.legacy.openAgentRun(data.run.id);
     }, '断点续跑失败');
@@ -408,8 +410,9 @@ async function saveTemplateFromAgentRun(runId, runData = null) {
             body: JSON.stringify({
                 name: String(value).trim().slice(0, 80),
                 goalTemplate: run.goal,
-                description: `从已成功运行的任务 #${run.id} 沉淀的模版。`,
+                description: `从任务 #${run.id} 保存的模板。`,
                 modelId: run.model_id,
+                modelRouter: run.model_router,
                 runMode: run.run_mode,
                 toolPolicy: run.tool_policy,
                 toolAllowlist: run.tool_allowlist,
@@ -603,8 +606,8 @@ function ensureAgentTaskEditModal() {
 
 async function openAgentTaskEditModal(runId) {
     if (!runId) return;
-    let run = (typeof agentRunsCache !== 'undefined' && Array.isArray(agentRunsCache) ? agentRunsCache.find(r => r.id === runId) : null)
-        || (typeof currentRunDetailRecord !== 'undefined' && currentRunDetailRecord?.id === runId ? currentRunDetailRecord : null);
+    let run = (typeof currentRunDetailRecord !== 'undefined' && currentRunDetailRecord?.id === runId ? currentRunDetailRecord : null)
+        || (typeof agentRunsCache !== 'undefined' && Array.isArray(agentRunsCache) ? agentRunsCache.find(r => r.id === runId) : null);
     if (!run) {
         try {
             const res = await apiFetch(`${API_BASE}/agents/runs/${encodeURIComponent(runId)}`);
@@ -626,10 +629,22 @@ async function openAgentTaskEditModal(runId) {
     const goalInput = modal.querySelector('#agent-task-edit-goal-input') || document.getElementById('agent-task-edit-goal-input');
     if (idInput) idInput.value = run.id;
     if (titleInput) titleInput.value = displayTitle;
-    if (goalInput) goalInput.value = run.goal || '';
+    const locked = isAgentRunActive(run.status);
+    modal.dataset.expectedNextRunGoal = run.next_run_goal || '';
+    if (goalInput) {
+        goalInput.value = run.next_run_goal || run.goal || '';
+        goalInput.readOnly = locked;
+        const label = goalInput.closest('label')?.querySelector('span');
+        const limit = Number(agentRunMetadata(run).chatBridge?.version) === 1 ? 12000 : 2000;
+        if (label) label.textContent = locked ? '本次任务目标（只读）' : `下次整项重跑目标（4 至 ${limit} 个字符）`;
+    }
+    const hint = modal.querySelector('.agent-config-modal-head span');
+    if (hint) hint.textContent = locked
+        ? '任务尚未结束，只能修改标题。请先处理当前步骤或停止任务。'
+        : '修改后的目标仅用于下次整项重跑。保存不会启动任务，原目标和验收记录保留。';
     modal.classList.remove('hidden');
     modal.setAttribute('aria-hidden', 'false');
-    setTimeout(() => goalInput?.focus(), 0);
+    setTimeout(() => (locked ? titleInput : goalInput)?.focus(), 0);
 }
 
 function closeAgentTaskEditModal() {
@@ -645,7 +660,8 @@ async function saveAgentTaskEdit() {
     const titleInput = (modal?.querySelector('#agent-task-edit-title-input')?.value || document.getElementById('agent-task-edit-title-input')?.value || '').trim();
     const goalInput = (modal?.querySelector('#agent-task-edit-goal-input')?.value || document.getElementById('agent-task-edit-goal-input')?.value || '').trim();
     if (!runId) return;
-    if (!goalInput) {
+    const locked = modal.querySelector('#agent-task-edit-goal-input')?.readOnly;
+    if (!locked && !goalInput) {
         if (typeof showToast === 'function') showToast('任务目标不能为空', 'error');
         return;
     }
@@ -653,17 +669,17 @@ async function saveAgentTaskEdit() {
         const res = await apiFetch(`${API_BASE}/agents/runs/${encodeURIComponent(runId)}`, {
             method: 'PATCH',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ title: titleInput, goal: goalInput })
+            body: JSON.stringify({ title: titleInput, ...(!locked ? { goal: goalInput, expectedNextRunGoal: modal.dataset.expectedNextRunGoal || null } : {}) })
         });
         const data = await res.json();
         if (!res.ok) {
             if (typeof showToast === 'function') showToast(data.error || '修改任务记录失败', 'error');
             return;
         }
-        if (typeof showToast === 'function') showToast('任务目标与标题已成功修改', 'success');
+        if (typeof showToast === 'function') showToast(data.run?.next_run_goal ? '已保存下次重跑目标，原任务结果保留。' : '已保存任务修改。', 'success');
         closeAgentTaskEditModal();
-        if (typeof loadAgentRuns === 'function') loadAgentRuns(typeof agentRunsPage !== 'undefined' ? agentRunsPage : 1);
-        if (typeof activeAgentRunId !== 'undefined' && activeAgentRunId === runId && typeof isAgentRunDetailModalOpen === 'function' && isAgentRunDetailModalOpen()) {
+        if (typeof loadAgentRuns === 'function') loadAgentRuns(typeof agentRunsPage !== 'undefined' ? agentRunsPage : 1, { skipAutoOpen: true });
+        if (typeof activeAgentRunId !== 'undefined' && activeAgentRunId === runId) {
             window.Pivot.legacy.openAgentRun(runId, { silent: true });
         }
     } catch (e) {

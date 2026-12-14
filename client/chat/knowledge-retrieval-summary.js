@@ -3,10 +3,76 @@
 
 (function() {
     let summaryLoadSequence = 0;
+    let uploaderLoadSequence = 0;
     let progressRequest = null;
     let progressTimer = null;
     let activeRun = false;
     const accountId = () => window.Pivot.legacy.currentUser?.id;
+
+    function resetKnowledgeExtraFilters() {
+        const statusSelect = document.getElementById('rag-status-filter');
+        if (statusSelect) statusSelect.value = '';
+        const uploaderSelect = document.getElementById('rag-uploader-filter');
+        if (uploaderSelect) {
+            const defaultOption = document.createElement('option');
+            defaultOption.value = '';
+            defaultOption.textContent = '全部上传用户';
+            uploaderSelect.replaceChildren(defaultOption);
+            uploaderSelect.value = '';
+        }
+    }
+
+    async function loadKnowledgeUploaders() {
+        const select = document.getElementById('rag-uploader-filter');
+        if (!select) return;
+        if (!isSuperAdminUser()) {
+            const defaultOption = document.createElement('option');
+            defaultOption.value = '';
+            defaultOption.textContent = '全部上传用户';
+            select.replaceChildren(defaultOption);
+            select.value = '';
+            return;
+        }
+        const requestId = ++uploaderLoadSequence;
+        const account = accountId();
+        try {
+            const response = await apiFetch(`${API_BASE}/rag/uploaders`, { headers: authHeaders(), timeoutMs: 30000 });
+            const payload = await response.json().catch(() => ({}));
+            if (!response.ok || payload.error) throw new Error(payload.error || `HTTP ${response.status}`);
+            if (requestId !== uploaderLoadSequence || accountId() !== account) return;
+            const list = Array.isArray(payload.data) ? payload.data : [];
+            const previousValue = String(select.value || '');
+            const fragment = document.createDocumentFragment();
+            const defaultOption = document.createElement('option');
+            defaultOption.value = '';
+            defaultOption.textContent = '全部上传用户';
+            fragment.appendChild(defaultOption);
+            for (const item of list) {
+                const id = String(item?.id || '').trim();
+                if (!id) continue;
+                const displayName = String(item?.displayName || item?.nickname || item?.username || `用户 #${id}`).trim();
+                const username = String(item?.username || '').trim();
+                const count = Number(item?.docCount || 0);
+                const label = username && displayName !== username
+                    ? `${displayName} (${username})`
+                    : displayName;
+                const option = document.createElement('option');
+                option.value = id;
+                option.textContent = count > 0 ? `${label} (${count})` : label;
+                option.title = label;
+                fragment.appendChild(option);
+            }
+            select.replaceChildren(fragment);
+            if (previousValue && Array.from(select.options).some(opt => opt.value === previousValue)) {
+                select.value = previousValue;
+            } else {
+                select.value = '';
+            }
+        } catch (error) {
+            if (requestId !== uploaderLoadSequence || accountId() !== account) return;
+            console.warn('加载知识库上传用户列表失败：', error);
+        }
+    }
 
     function showReindexProgress(run) {
         const label = document.getElementById('rag-system-reindex-progress');
@@ -14,6 +80,8 @@
         activeRun = ['queued', 'running'].includes(run?.status);
         const status = { queued: '等待调度', running: '正在调度', completed: '调度完成', cancelled: '已取消' };
         label.hidden = !run;
+        if (run?.status) label.dataset.status = String(run.status);
+        else delete label.dataset.status;
         const scanned = activeRun ? `${run?.scanned} / ${Math.max(run?.scanned, run?.total)}` : run?.scanned;
         label.textContent = run ? `全库重建${status[run.status]} · 已检查 ${scanned} 份 · 已入队 ${run.scheduled} 份 · 已有任务 ${run.alreadyProcessing} 份` : '';
         const button = document.getElementById('rag-system-reindex-btn');
@@ -51,6 +119,7 @@
 
     async function loadKnowledgeRetrievalModelSummary() {
         void loadReindexProgress();
+        void loadKnowledgeUploaders();
         const requestId = ++summaryLoadSequence;
         const label = document.querySelector('#knowledge-retrieval-model-summary span');
         if (label) label.textContent = '检索模型服务：正在加载…';
@@ -98,6 +167,83 @@
         window.setTimeout(() => document.querySelector('[data-retrieval-model-config-open="embedding"]')?.focus(), 0);
     }
 
+    function readActiveBatchRetryScope() {
+        const parsePositiveId = (value) => {
+            const id = Number.parseInt(value, 10);
+            return Number.isSafeInteger(id) && id > 0 ? id : null;
+        };
+        const collectionEl = document.getElementById('rag-collection-filter');
+        const tagEl = document.getElementById('rag-tag-filter');
+        const uploaderEl = document.getElementById('rag-uploader-filter');
+        const collectionId = parsePositiveId(collectionEl?.value);
+        const tag = String(tagEl?.value || '').trim().replace(/^#+/, '').replace(/\s+/g, ' ').slice(0, 40);
+        const uploaderId = isSuperAdminUser() ? parsePositiveId(uploaderEl?.value) : null;
+        const labels = [];
+        if (collectionId) labels.push(`专题库「${String(collectionEl?.selectedOptions?.[0]?.textContent || '').trim() || collectionId}」`);
+        if (tag) labels.push(`标签「${tag}」`);
+        if (uploaderId) labels.push(`上传用户「${String(uploaderEl?.selectedOptions?.[0]?.textContent || '').trim() || uploaderId}」`);
+        const scopeText = labels.length
+            ? labels.join(' · ')
+            : (isSuperAdminUser() ? '全库可访问范围' : '当前账号全部文档');
+        return { collectionId, tag, uploaderId, scopeText };
+    }
+
+    async function retryFailedKnowledgeDocs({ mode = 'error' } = {}) {
+        const isPartial = mode === 'partial';
+        const lockKey = isPartial ? 'retry-partial' : 'retry-failed';
+        const buttonId = isPartial ? 'rag-retry-partial-btn' : 'rag-retry-failed-btn';
+        const user = window.Pivot.legacy.currentUser || {};
+        if (ragActionLocks.has(lockKey)) return;
+        document.querySelectorAll('#knowledge-workbench-modal .knowledge-action-menu[open]')
+            .forEach(menu => menu.removeAttribute('open'));
+        const button = document.getElementById(buttonId);
+        const { collectionId, tag, uploaderId, scopeText } = readActiveBatchRetryScope();
+        const count = Number(button?.dataset?.retryableCount || 0);
+        const title = isPartial ? '批量重建部分就绪文档' : '批量重建失败文档';
+        const targetLabel = isPartial ? '部分就绪文档' : '可重试失败文档';
+        const countHint = count > 0 ? `当前检测到约 ${count} 份${targetLabel}（单批最多入队 100 份）。` : '单批最多入队 100 份。';
+        const confirmed = await ragConfirm(
+            title,
+            `作用范围：${scopeText}。${countHint}系统将依据原文件重新分块并生成向量，原索引在新索引就绪前继续服务。确认继续？`
+        );
+        if (!confirmed || accountId() !== user.id || document.body.dataset.activeWorkspace !== 'knowledge') return;
+        ragActionLocks.add(lockKey);
+        if (button) button.disabled = true;
+        try {
+            const payload = { mode: isPartial ? 'partial' : 'error', limit: 100 };
+            if (collectionId) payload.collectionId = collectionId;
+            if (tag) payload.tag = tag;
+            if (uploaderId) payload.uploaderId = uploaderId;
+            const res = await apiFetch(`${API_BASE}/rag/docs/retry-failed`, {
+                method: 'POST',
+                headers: { ...authHeaders(), 'Content-Type': 'application/json' },
+                body: JSON.stringify(payload)
+            });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok || data.error) throw new Error(data.error || `${title}失败`);
+            if (accountId() !== user.id || document.body.dataset.activeWorkspace !== 'knowledge') return;
+            const scheduled = Number(data.scheduled || 0);
+            const already = Number(data.alreadyProcessing || 0);
+            const remaining = Number(data.remaining || 0);
+            if (scheduled > 0) {
+                const extras = [];
+                if (already > 0) extras.push(`${already} 份已在队列中`);
+                if (remaining > 0) extras.push(`当前范围还有 ${remaining} 份可再次点击继续`);
+                showToast(`已加入 ${scheduled} 份${isPartial ? '部分就绪' : '失败'}文档重建任务${extras.length ? `（${extras.join('，')}）` : ''}`);
+            } else if (already > 0) {
+                showToast(`范围内 ${already} 份文档已在重建队列中`, 'info');
+            } else {
+                showToast(`当前范围内没有可重建的${targetLabel}`, 'info');
+            }
+            window.Pivot.legacy.loadKnowledgeDocs?.();
+        } catch (error) {
+            showToast(error.message || `${title}失败`, 'error');
+        } finally {
+            ragActionLocks.delete(lockKey);
+            if (button) button.disabled = !(Number(button.dataset?.retryableCount || 0) > 0);
+        }
+    }
+
     async function reindexAllKnowledgeDocs() {
         const user = window.Pivot.legacy.currentUser || {};
         if (!isSuperAdminUser()) return showToast('仅系统管理员可重建全部知识库向量', 'error');
@@ -135,9 +281,12 @@
 
     window.Pivot?.exposeModule?.('knowledge.retrievalSummary', {
         loadKnowledgeRetrievalModelSummary,
+        loadKnowledgeUploaders,
+        resetKnowledgeExtraFilters,
         renderKnowledgeRetrievalModelSummary,
         openRetrievalModelServices,
         closeReindexProgress,
+        retryFailedKnowledgeDocs,
         reindexAllKnowledgeDocs
     });
 })();

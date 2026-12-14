@@ -243,3 +243,39 @@ test('enqueueAuditLog normalizes ip and defaults missing timestamp', async () =>
     assert.equal(insert.params[3], '192.168.1.123');
     assert.match(insert.params[4], /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/);
 });
+
+test('审计批次遇到已删除用户的外键错误时保留记录并将 user_id 置空，不阻塞后续审计写入', async () => {
+    const inserted = [];
+    const { queue } = loadQueueModule({
+        failTimes: 0,
+        flushMs: 5,
+        batchSize: 5,
+        onQuery: async ({ sql, params }) => {
+            if (!sql.includes('INSERT INTO "audit_logs"')) return;
+            const cols = 7;
+            for (let i = 0; i < params.length; i += cols) {
+                if (params[i] === 987654329) {
+                    throw Object.assign(new Error('insert or update on table "audit_logs" violates foreign key constraint "audit_logs_user_id_fkey"'), {
+                        code: '23503',
+                        constraint: 'audit_logs_user_id_fkey'
+                    });
+                }
+            }
+            for (let i = 0; i < params.length; i += cols) {
+                inserted.push({ userId: params[i], action: params[i + 1], auditMeta: params[i + 6] ? JSON.parse(params[i + 6]) : null });
+            }
+        }
+    });
+    await queue.enqueueAuditLog({ userId: 987654329, action: '已删除用户操作', details: 'orphan', auditMeta: { module: 'account' } });
+    await queue.enqueueAuditLog({ userId: 1, action: '正常用户操作', details: 'ok', auditMeta: { module: 'chat' } });
+    await queue.flushAllWrites();
+
+    assert.equal(queue.getQueueStatus().auditLogs, 0);
+    assert.equal(queue.getQueueDiagnostics().auditLogs.dropped, 0);
+    assert.equal(inserted.length, 2);
+    assert.equal(inserted[0].userId, null);
+    assert.equal(inserted[0].action, '已删除用户操作');
+    assert.deepEqual(inserted[0].auditMeta, { module: 'account', orphanedUserId: 987654329 });
+    assert.equal(inserted[1].userId, 1);
+    assert.equal(inserted[1].action, '正常用户操作');
+});

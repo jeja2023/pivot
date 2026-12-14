@@ -60,9 +60,14 @@ function normalizeIdList(value, limit) {
  * 并在运行时经 team_members 实时校验；熔断阈值在发布时冻结。
  */
 function normalizeRollout(input = {}) {
+    const raw = input.rolloutPercent !== undefined ? input.rolloutPercent : input.rollout_percent;
+    const percent = raw === undefined ? 100 : typeof raw === 'string' && /^\d+$/.test(raw.trim()) ? Number(raw) : raw;
+    if (!Number.isInteger(percent) || percent < 0 || percent > 100) {
+        throw invalidInput('灰度比例须为 0 到 100 之间的整数，请核对后重新发布。');
+    }
     return {
         rolloutScope: normalizeScope(input.rolloutScope || input.rollout_scope || input.scope),
-        rolloutPercent: Math.max(1, Math.min(Number.parseInt(input.rolloutPercent ?? input.rollout_percent, 10) || 100, 100)),
+        rolloutPercent: percent,
         targetUserIds: normalizeIdList(input.targetUserIds || input.target_user_ids, 500),
         targetUnits: normalizeIdList(input.targetTeamIds || input.target_team_ids || input.targetUnits || input.target_units, 100),
         teamId: Number.parseInt(input.teamId ?? input.team_id, 10) || null,

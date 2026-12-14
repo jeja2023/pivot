@@ -39,8 +39,8 @@ const {
     AGENT_TOOL_TIMEOUT_MS,
     createRunId
 } = require('./runtime-env');
-const { getAgentSkillExecutionContext, findBestPersonalSkill } = require('../agent-skills');
-const { validateSkillInputs, withSkillFormats } = require('../agent-skill-contract');
+const { resolveSkillSelection, findBestPersonalSkill } = require('../agent-skills');
+const { withSkillFormats } = require('../agent-skill-contract');
 const { getAgentLearningSettings } = require('../agent-learning');
 
 /**
@@ -214,13 +214,14 @@ function createAgentRunFactory(deps = {}) {
         const normalizedForkHistory = normalizeForkHistory(forkHistory || runMetadata.forkHistory || runMetadata.fork_history || 'none');
         let inheritedRiskBudget = null;
         let effectiveChildTokenBudget = normalizePositiveInt(maxTokenBudget, 0, 0, 10000000);
-        let skillReference = skillId || skillName || runMetadata.skillId || runMetadata.skillName || '';
+        // 历史任务中的 skillId 是清单标识，发布解析按名称查询，两者允许不同。
+        let skillReference = skillId || skillName || runMetadata.skillName || runMetadata.skillId || '';
         // Skill 约束是 PEP 的判定输入，而 metadata 是调用方可写字段。
         // 因此先剥离调用方自报的全部 skill 相关键（尤其是 skillConstraints 与 legacy 兜底标记），
         // 再只由服务端解析结果写回，避免通过请求体关掉默认拒绝语义。
         SKILL_METADATA_KEYS.forEach(key => { delete runMetadata[key]; });
         const learningSettings = await getAgentLearningSettings(user.id).catch(() => ({ autoLearning: false }));
-        if (!skillReference && learningSettings.autoLearning !== false && runMetadata.autoPersonalSkill !== false && runMode !== 'dag') {
+        if (!skillReference && !selectedSkillReference && learningSettings.autoLearning !== false && runMetadata.autoPersonalSkill !== false && runMode !== 'dag') {
             const learned = await findBestPersonalSkill(user, goal, { minScore: 2, exposureKey: normalizedDedupeKey || createRunId() });
             if (learned?.name) {
                 skillReference = learned.name;
@@ -231,8 +232,10 @@ function createAgentRunFactory(deps = {}) {
                 runMetadata.skillMatchTerms = Array.isArray(learned.matchReason?.matchedTerms) ? learned.matchReason.matchedTerms.slice(0, 20) : [];
             }
         }
-        if (skillReference) {
-            const skillContext = await getAgentSkillExecutionContext(user, skillReference, runMetadata.matchedSkillReference || selectedSkillReference || null, { automatic: runMetadata.learnedSkillAuto === true });
+        const skillContext = await resolveSkillSelection(user, {
+            skillName: skillReference, skillReference: runMetadata.matchedSkillReference || selectedSkillReference, skillInputs
+        }, { automatic: runMetadata.learnedSkillAuto === true, schedule: normalizedScheduleId !== null });
+        if (skillContext) {
             runMetadata.skillId = skillContext.skillId;
             runMetadata.skillName = skillContext.skillName;
             runMetadata.skillVersion = skillContext.skillVersion;
@@ -245,12 +248,12 @@ function createAgentRunFactory(deps = {}) {
             runMetadata.skillConstraints = skillContext.skillConstraints;
             runMetadata.skillTitle = skillContext.skillTitle || skillContext.skillName;
             runMetadata.skillInstructions = skillContext.skillInstructions || '';
-            runMetadata.skillInputs = validateSkillInputs(skillContext.inputSchema, skillInputs);
+            runMetadata.skillInputs = skillContext.skillInputs;
             runMetadata.skillRequiredFormats = skillContext.requiredFormats;
             if (!runMetadata.skillMatchReason) {
                 runMetadata.skillMatchReason = { type: 'explicit_skill_selection', summary: '用户或流程明确选择了此已发布 Skill。' };
             }
-        } else if (skillInputs !== undefined) validateSkillInputs(null, skillInputs);
+        }
         if (evaluationSkillVersionId && runMetadata.evaluation) {
             const version = await require('../agent-releases').getSkillVersion(evaluationSkillVersionId, user, { action: 'write' });
             if (!version || version.status !== 'validated') throw new Error('候选经验尚未通过隔离验证，不能开始评测。');

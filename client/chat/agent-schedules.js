@@ -137,8 +137,8 @@ function ensureAgentScheduleEditorModal() {
                         <input id="agent-schedule-editor-name" class="form-input" maxlength="100" autocomplete="off">
                     </label>
                     <label id="agent-schedule-editor-goal-field" class="modal-form-field modal-form-field--span-2">
-                        <span>任务目标</span>
-                        <textarea id="agent-schedule-editor-goal" class="form-input" rows="4" maxlength="10000"></textarea>
+                        <span>任务目标（4 至 2000 个字符）</span>
+                        <textarea id="agent-schedule-editor-goal" class="form-input" rows="4"></textarea>
                     </label>
                     <label id="agent-schedule-editor-model-field" class="modal-form-field">
                         <span>模型</span>

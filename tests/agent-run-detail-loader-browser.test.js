@@ -56,6 +56,19 @@ test('任务详情立即显示加载、失败可重试、切换或关闭后迟�
         assert.equal(await page.locator('#output img').count(), 0);
         await page.evaluate(async () => { await window.loader.readOrShowFailure('failed', {}, document.getElementById('output'), () => true); });
         assert.match(await page.locator('#output').innerText(), /诊断服务暂时不可用/);
+        await page.evaluate(() => {
+            const host = document.getElementById('output');
+            const partial = { warnings: [{ code: 'DETAIL_SECTION_UNAVAILABLE' }] };
+            let count = 0;
+            window.Pivot.legacy.openAgentRun = async id => window.loader.offerFull(host, id, ++count === 1 ? partial : {});
+            window.loader.offerFull(host, 'partial', partial);
+        });
+        const retry = page.getByRole('button', { name: '重试加载完整记录' });
+        await retry.click();
+        assert.equal(await retry.isEnabled(), true);
+        assert.match(await page.locator('#output').innerText(), /部分诊断暂时无法加载/);
+        await retry.click();
+        assert.equal(await retry.count(), 0);
         await page.setViewportSize({ width: 390, height: 844 });
         assert.ok((await page.locator('#output').boundingBox()).width <= 390);
     } finally { await browser?.close(); service.closeAllConnections?.(); await new Promise(resolve => service.close(resolve)); }

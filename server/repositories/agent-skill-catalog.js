@@ -1,6 +1,7 @@
 'use strict';
 
 const { query } = require('../db/client');
+const { skillSourceActiveSql } = require('./agent-learning-evaluation');
 
 async function readSkillReleasePage({ ownerKey, tenantId, cursor, name = '', publishedOnly = false }) {
     const where = [tenantId == null
@@ -13,7 +14,7 @@ async function readSkillReleasePage({ ownerKey, tenantId, cursor, name = '', pub
         where.push('(r.published_at, r.id) < (?::timestamptz, ?)');
         params.push(cursor.publishedAt, cursor.id);
     }
-    return query(`SELECT r.*, r.published_at::text AS catalog_cursor,
+    return query(`SELECT r.*, r.published_at::text AS catalog_cursor, ${skillSourceActiveSql} AS source_active,
         v.version, v.skill_id, v.created_by, v.manifest_yaml, v.manifest_json, v.instructions_md, v.digest, v.content_digest
         FROM agent_skill_releases r JOIN agent_skill_versions v ON v.id = r.skill_version_id
         WHERE ${where.map(clause => `(${clause})`).join(' AND ')}

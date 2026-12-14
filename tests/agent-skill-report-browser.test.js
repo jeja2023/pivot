@@ -19,6 +19,7 @@ test('报告技能参数界面绑定真实选择、导入文件和不完整数�
             window.apiFetch = async (url, request) => {
                 const file = request.body instanceof FormData && request.body.get('file');
                 if (url !== '/api/apps/data-analysis/datasets' || request.method !== 'POST' || !file) throw new Error('未复用数据集导入入口。');
+                if (file.name === 'failure.csv') return new Response(JSON.stringify({ error: '解析失败' }), { status: 422 });
                 return new Response(JSON.stringify({ dataset: { id: file.name, rowCount: 4, truncated: file.name === 'partial.csv', columns: [{ name: '日期', key: 'c_1' }] } }));
             };
         });
@@ -36,6 +37,16 @@ test('报告技能参数界面绑定真实选择、导入文件和不完整数�
         await page.getByLabel('已确认').selectOption({ label: '否' });
         const selected = await page.evaluate(() => window.Pivot.moduleApi('agent.skillParameters').read(document.getElementById('agent-skill-parameters')));
         assert.deepEqual(selected, { datasetId: 'full.csv', confirm: false });
+        const read = () => page.evaluate(() => window.Pivot.moduleApi('agent.skillParameters').read(document.getElementById('agent-skill-parameters')));
+        const field = page.getByLabel('数据集（必填）', { exact: true });
+        for (const [name, notice] of [['partial.csv', '覆盖范围不完整'], ['failure.csv', '解析失败']]) {
+            await page.getByLabel('从 Excel 或 CSV 导入数据集').setInputFiles({ name, mimeType: 'text/csv', buffer: Buffer.from('日期\n') });
+            await expect(page.getByRole('status')).toContainText(notice);
+            await expect(field).toHaveValue('');
+            await assert.rejects(read, /尚未完整导入/);
+            await field.fill('重新确认的数据集');
+            assert.deepEqual(await read(), { datasetId: '重新确认的数据集', confirm: false });
+        }
         await page.locator('#agent-skill-select').selectOption('2');
         await expect(page.getByLabel('数据集（必填）', { exact: true })).toHaveCount(0);
     } finally { await browser.close(); }

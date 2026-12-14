@@ -7,6 +7,14 @@ function applyAgentTemplate(template) {
     if (goalInput) goalInput.value = template.goal_template || '';
     const titleInput = document.getElementById('agent-title-input');
     if (titleInput) titleInput.value = template.name || '';
+    const model = document.getElementById('agent-model-select');
+    let unavailable = Boolean(template.model_unavailable);
+    if (model && (template.model_id != null || unavailable)) {
+        const id = String(template.model_id ?? '');
+        unavailable = unavailable || ![...model.options].some(option => option.value === id && !option.disabled);
+        if (unavailable) model.dataset.requireSelection = 'true';
+        selectAgentModel(unavailable ? '' : id);
+    }
     const runMode = document.getElementById('agent-run-mode');
     const templateRunMode = ['standard', 'deep', 'audit'].includes(template.run_mode) ? template.run_mode : 'standard';
     if (runMode) runMode.value = templateRunMode;
@@ -23,7 +31,7 @@ function applyAgentTemplate(template) {
     const budget = document.getElementById('agent-token-budget');
     if (budget) budget.value = template.max_token_budget || '';
     const retry = document.getElementById('agent-retry-limit');
-    if (retry) retry.value = template.retry_limit || 1;
+    if (retry) retry.value = template.retry_limit ?? 1;
     const context = agentParsePayload(template.context_config || '{}') || {};
     const contextMode = document.getElementById('agent-context-mode');
     if (contextMode) contextMode.value = context.mode || 'auto';
@@ -38,7 +46,8 @@ function applyAgentTemplate(template) {
         input.checked = selectedTools.length === 0 ? true : selectedTools.includes(input.dataset.agentToolAllow);
     });
     closeAgentTemplateModal();
-    showToast('模板已应用', 'success');
+    if (unavailable) showToast('模板已应用，原模型不可用，请重新选择执行模型。', 'warning');
+    else showToast('模板已应用', 'success');
 }
 
 function openAgentTemplateModal() {
@@ -95,6 +104,7 @@ async function loadAgentTemplates() {
 async function saveCurrentAgentTemplate() {
     const payload = getAgentRunPayload();
     if (!payload.goal) return showToast('请先填写自主任务目标', 'error');
+    if (!payload.modelId && document.getElementById('agent-model-select')?.dataset.requireSelection) return showToast('请先重新选择执行模型。', 'warning');
     if (payload._invalid) return;
     try {
         const suggestedName = payload.goal.slice(0, 24);

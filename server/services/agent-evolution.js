@@ -424,20 +424,24 @@ async function pauseEvolutionProposal(user, id) {
         const { pauseSkillRelease } = require('./agent-releases');
         const release = await pauseSkillRelease(row.release_id, user, '用户暂停个人经验');
         if (!release) throw proposalError('个人 Skill 发布不可暂停。', 409);
+    } else {
+        await execute("UPDATE agent_evolution_proposals SET status = 'paused', updated_at = ? WHERE id = ? AND user_id = ?", [getBeijingTimestamp(), row.id, user.id]);
     }
-    await execute("UPDATE agent_evolution_proposals SET status = 'paused', updated_at = ? WHERE id = ? AND user_id = ?", [getBeijingTimestamp(), row.id, user.id]);
     return serializeProposal(await queryOne('SELECT * FROM agent_evolution_proposals WHERE id = ?', [row.id]));
 }
 
 async function restoreEvolutionProposal(user, id) {
     const row = await queryOne('SELECT * FROM agent_evolution_proposals WHERE id = ? AND user_id = ?', [String(id || ''), user.id]);
-    if (!row || !['paused', 'archived'].includes(row.status)) return null;
+    // 旧版从技能管理暂停时可能仅更新了发布，实际恢复仍须命中同一条已暂停发布。
+    const legacyPause = row?.kind === 'skill' && row.scope === 'personal' && row.release_id && ['personal_active', 'published'].includes(row.status);
+    if (!row || (!legacyPause && !['paused', 'archived'].includes(row.status))) return null;
     if (row.kind === 'skill' && row.release_id) {
         const { resumeSkillRelease } = require('./agent-releases');
         const release = await resumeSkillRelease(row.release_id, user);
         if (!release) throw proposalError('个人 Skill 发布不可恢复。', 409);
+    } else {
+        await execute("UPDATE agent_evolution_proposals SET status = 'personal_active', updated_at = ? WHERE id = ? AND user_id = ?", [getBeijingTimestamp(), row.id, user.id]);
     }
-    await execute("UPDATE agent_evolution_proposals SET status = 'personal_active', updated_at = ? WHERE id = ? AND user_id = ?", [getBeijingTimestamp(), row.id, user.id]);
     return serializeProposal(await queryOne('SELECT * FROM agent_evolution_proposals WHERE id = ?', [row.id]));
 }
 
@@ -449,8 +453,9 @@ async function revokePersonalEvolutionProposal(user, id) {
         const { rollbackSkillRelease } = require('./agent-releases');
         const release = await rollbackSkillRelease(row.release_id, user);
         if (!release) throw proposalError('个人经验当前不能撤销。', 409);
+    } else {
+        await execute("UPDATE agent_evolution_proposals SET status = 'rolled_back', updated_at = ? WHERE id = ? AND user_id = ? AND status = 'personal_active'", [getBeijingTimestamp(), row.id, user.id]);
     }
-    await execute("UPDATE agent_evolution_proposals SET status = 'rolled_back', updated_at = ? WHERE id = ? AND user_id = ? AND status = 'personal_active'", [getBeijingTimestamp(), row.id, user.id]);
     return serializeProposal(await queryOne('SELECT * FROM agent_evolution_proposals WHERE id = ?', [row.id]));
 }
 

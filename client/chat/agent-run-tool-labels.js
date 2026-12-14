@@ -34,6 +34,7 @@ function selectAgentModel(id, close = true) {
     const select = document.getElementById('agent-model-select');
     if (!select) return;
     select.value = id;
+    if (select.value) delete select.dataset.requireSelection;
     updateAgentModelCaps();
     document.querySelectorAll('[data-agent-model-id]').forEach(item => {
         const active = String(item.dataset.agentModelId) === String(id);

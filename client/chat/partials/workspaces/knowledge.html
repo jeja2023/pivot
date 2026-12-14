@@ -20,6 +20,17 @@
                         <select id="rag-tag-filter" class="form-input knowledge-tag-filter" title="按标签筛选" aria-label="按标签筛选">
                             <option value="">全部标签</option>
                         </select>
+                        <select id="rag-status-filter" class="form-input knowledge-status-filter" title="按状态筛选" aria-label="按状态筛选">
+                            <option value="">全部状态</option>
+                            <option value="ready">就绪</option>
+                            <option value="partial">部分就绪</option>
+                            <option value="lexical_ready">关键词就绪</option>
+                            <option value="processing">处理中</option>
+                            <option value="error">失败</option>
+                        </select>
+                        <select id="rag-uploader-filter" class="form-input knowledge-uploader-filter admin-root-only hidden" title="按上传用户筛选" aria-label="按上传用户筛选">
+                            <option value="">全部上传用户</option>
+                        </select>
                     </div>
                     <div id="knowledge-retrieval-model-summary" class="knowledge-retrieval-model-summary" aria-live="polite">
                         <span>检索模型服务：正在加载…</span>
@@ -49,19 +60,20 @@
                             <summary class="btn-secondary">批量治理</summary>
                             <div class="knowledge-action-menu-panel" role="menu" aria-label="批量治理">
                                 <button id="rag-batch-reindex-btn" class="btn-secondary" type="button" role="menuitem">批量重建</button>
+                                <button id="rag-retry-failed-btn" class="btn-secondary" type="button" role="menuitem" disabled>批量重建失败</button>
+                                <button id="rag-retry-partial-btn" class="btn-secondary" type="button" role="menuitem" disabled>批量重建部分就绪</button>
                                 <button id="rag-system-reindex-btn" class="btn-secondary admin-root-only hidden" type="button" role="menuitem">全库重建向量</button>
                                 <button id="rag-batch-delete-btn" class="btn-secondary" type="button" role="menuitem">批量删除</button>
-                                <button id="rag-retry-failed-btn" class="btn-secondary" type="button" role="menuitem">重试失败</button>
                                 <button id="rag-audit-btn" class="btn-secondary admin-root-only hidden" type="button" role="menuitem">删除审计</button>
                             </div>
                         </details>
                     </div>
                 </div>
                 <div id="rag-workbench-state" class="knowledge-workbench-state" role="status" aria-live="polite" aria-atomic="true" hidden></div>
-                <p id="rag-system-reindex-progress" class="muted-text" role="status" aria-atomic="true" hidden></p>
                 <div class="knowledge-summary-bar">
                     <div id="rag-summary" class="rag-summary"></div>
                     <div id="rag-quality-report" class="workspace-governance-panel"></div>
+                    <p id="rag-system-reindex-progress" class="knowledge-reindex-progress" role="status" aria-atomic="true" hidden></p>
                 </div>
                 <div class="table-container workspace-table-wrap">
                     <table class="data-table">

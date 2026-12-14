@@ -16,7 +16,9 @@ test('技能目录浏览器预览和发布携带资源内容，重新选文件�
                 const body = options.body ? JSON.parse(options.body) : null;
                 window.importRequests.push({ url, body });
                 if (url.endsWith('/import/tools'))
-                    return new Response(JSON.stringify({ tools, templates: [] }));
+                    return new Response(JSON.stringify({ tools, templates: [{ id: 'code-review', title: '代码变更审查' }] }));
+                if (url.endsWith('/templates/code-review'))
+                    return new Response(JSON.stringify({ template: { id: 'code-review', title: '代码变更审查', description: '只读', markdown: '# 模板' }, tools: [{ name: 'mcp.1.workspace.read' }] }));
                 if (url.endsWith('/inspect'))
                     return new Response(JSON.stringify({ inspection: { identity: { title: '目录技能', description: '带资料的技能' }, compatibility: { fields: [], requirements: [] } } }));
                 if (url.endsWith('/preview'))
@@ -34,6 +36,10 @@ test('技能目录浏览器预览和发布携带资源内容，重新选文件�
             api.bind({ refresh: async () => {
                 } });
             await api.loadTools();
+        });
+        await page.locator('#agent-skill-import-template').selectOption('code-review');
+        await expect(page.locator('#agent-skill-import-tools')).toHaveValues(['mcp.1.workspace.read']);
+        await page.evaluate(() => {
             const files = [['folder/SKILL.md', '---\nname: example\ndescription: 资料技能\n---\n阅读references/rules.md'], ['folder/references/rules.md', '不可丢失的业务依据']];
             const transfer = new DataTransfer();
             for (const [name, text] of files) {
@@ -46,6 +52,8 @@ test('技能目录浏览器预览和发布携带资源内容，重新选文件�
             input.dispatchEvent(new Event('change'));
         });
         await expect(page.locator('#agent-skill-import-status')).toContainText('目录已读取');
+        await expect(page.locator('#agent-skill-import-tools option:checked')).toHaveCount(0);
+        await expect(page.locator('#agent-skill-import-tools option')).toHaveCount(2);
         await page.locator('#agent-skill-import-tools').selectOption(['skill.resources', 'skill.read_resource']);
         await page.getByRole('button', { name: '预览', exact: true }).click();
         await expect(page.locator('#agent-skill-import-review')).toContainText('配套资料：已绑定内容摘要');

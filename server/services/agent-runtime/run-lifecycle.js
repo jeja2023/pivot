@@ -139,16 +139,23 @@ async function pauseAgentRun(runId, user) {
     return await getRunForUser(runId, user);
 }
 
-async function createChildRunFromExisting(run, user, { dedupeKey = null, rereadSources = false } = {}) {
+async function createChildRunFromExisting(run, user, { dedupeKey = null } = {}) {
     const metadata = { ...getRunMetadata(run) };
-    if (rereadSources) {
-        delete metadata.sourceReadProgress;
-        delete metadata.resumeContext;
-        delete metadata.resumedFromRunId;
+    // 整项重跑只继承配置与来源，不继承局部重跑的节点结果或断点进度。
+    for (const key of ['reusedDagNodes', 'rerunNodeIds', 'rerunFromRunId', 'rerunFromNodeId',
+        'sourceReadProgress', 'resumeContext', 'resumedFromRunId', 'failedSteps', 'autoContinuation']) delete metadata[key];
+    if (run.run_mode === 'dag') metadata.fullRerunFromRunId = run.id;
+    const contract = metadata.taskContract || metadata.task_contract || {};
+    const goal = run.next_run_goal || run.goal;
+    if (run.next_run_goal) {
+        metadata.taskContract = { ...contract, goal, revision: (Number(contract.revision) || 1) + 1, source: 'user_edit', repairAttempts: 0 };
+        delete metadata.task_contract;
+    } else if (contract.repairAttempts) {
+        metadata.taskContract = { ...contract, repairAttempts: 0 };
     }
     return await createAgentRun({
         user,
-        goal: run.goal,
+        goal,
         modelId: run.model_id,
         modelRouter: run.model_router,
         sessionId: run.session_id,
@@ -180,13 +187,16 @@ async function createChildRunFromExisting(run, user, { dedupeKey = null, rereadS
     });
 }
 
-async function rerunAgentRun(runId, user, { requestKey = '' } = {}) {
+async function rerunAgentRun(runId, user, { requestKey = '', expectedNextRunGoal } = {}) {
     const run = await getRunForUser(runId, user);
     if (!run) return null;
     if (ACTIVE_STATUSES.has(run.status)) {
         const err = new Error('当前任务仍在执行中，请停止或等待结束后再重新运行。');
         err.status = 400;
         throw err;
+    }
+    if (expectedNextRunGoal !== undefined && expectedNextRunGoal !== (run.next_run_goal ?? null)) {
+        throw Object.assign(new Error('重跑目标已变化，请刷新详情并核对后重新运行。'), { status: 409, code: 'AGENT_RUN_EDIT_CONFLICT' });
     }
     const metadata = getRunMetadata(run);
     const formats = metadata.taskContract?.acceptance?.requiredFormats;
@@ -197,7 +207,7 @@ async function rerunAgentRun(runId, user, { requestKey = '' } = {}) {
         if (!source) throw Object.assign(new Error('原始资料已不可用，请重新上传并发起 PPT 制作。'), { code: 'CHAT_SOURCE_REVOKED', status: 409 });
         await require('../chat-presentation-materials').assertChatPresentationMaterials(source.content, user.id, run.session_id);
     } else await assertRunKnowledgeAccess(run.id, user, { fresh: true });
-    return await createChildRunFromExisting(run, user, { dedupeKey: requestKey ? `rerun:${run.id}:${requestKey}` : null, rereadSources: presentationTask });
+    return await createChildRunFromExisting(run, user, { dedupeKey: requestKey ? `rerun:${run.id}:${requestKey}` : null });
 }
 
 async function buildDagResumeSpec(originalRun, startNodeId = '', user = null) {

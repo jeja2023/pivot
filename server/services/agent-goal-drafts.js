@@ -9,11 +9,10 @@
  */
 const crypto = require('crypto');
 const { canonicalJson } = require('./canonical-json');
-const { rejectRetiredProjectBinding } = require('./agent-validators');
+const { MAX_GOAL_LENGTH, rejectRetiredProjectBinding } = require('./agent-validators');
 
 const DRAFT_VERSION = 1;
 const DRAFT_TTL_MS = 15 * 60 * 1000;
-const MAX_PROMPT_LENGTH = 2000;
 const WEEKDAY_MAP = Object.freeze({
     '日': 0, '天': 0, '一': 1, '二': 2, '三': 3, '四': 4, '五': 5, '六': 6,
     sunday: 0, monday: 1, tuesday: 2, wednesday: 3, thursday: 4, friday: 5, saturday: 6
@@ -30,7 +29,7 @@ function draftError(message, code = 'AGENT_GOAL_DRAFT_INVALID', status = 400) {
 function normalizePrompt(value) {
     const prompt = String(value || '').replace(/\s+/g, ' ').trim();
     if (prompt.length < 4) throw draftError('请用一句话说明希望 Agent 持续完成的工作。');
-    if (prompt.length > MAX_PROMPT_LENGTH) throw draftError(`持续目标描述不能超过 ${MAX_PROMPT_LENGTH} 个字符。`);
+    if (prompt.length > MAX_GOAL_LENGTH) throw draftError(`持续目标描述不能超过 ${MAX_GOAL_LENGTH} 个字符。`);
     return prompt;
 }
 

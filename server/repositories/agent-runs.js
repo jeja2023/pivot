@@ -4,8 +4,8 @@
  */
 const { query, queryOne, execute } = require('../db/client');
 const { likeOperator } = require('../db/dialect');
-const { parseJsonObject } = require('../services/agent-validators');
-const { normalizeTaskContract } = require('../services/agent-verification');
+const { parseJsonObject, normalizeAgentGoal, MAX_CHAT_AGENT_GOAL_LENGTH } = require('../services/agent-validators');
+const { TERMINAL_STATUSES } = require('../services/agent-runtime/state-machine');
 
 function normalizeBooleanOption(value) {
     if (value === true) return true;
@@ -167,7 +167,7 @@ async function listRuns(userId, options = {}) {
 
     const data = await query(`
         WITH filtered_runs AS (
-            SELECT r.id, r.session_id, r.model_id, r.chosen_model_id, r.title, r.goal, r.status, r.final_answer, r.error_message,
+            SELECT r.id, r.session_id, r.model_id, r.chosen_model_id, r.title, r.goal, r.next_run_goal, r.status, r.final_answer, r.error_message,
                    r.max_steps, r.parent_run_id, r.priority, r.run_mode, r.tool_policy, r.tool_allowlist,
                    r.approval_policy, r.timeout_ms, r.tool_timeout_ms, r.retry_limit, r.retry_count, r.retry_after,
                    r.max_token_budget, r.export_count, r.template_id, r.schedule_id, r.context_config, r.resume_from_step,
@@ -300,24 +300,32 @@ async function listWorkflowIterationItems(runId) {
     }));
 }
 
-async function updateAgentRunTitleAndGoal(runId, userId, { title, goal } = {}) {
+async function updateAgentRunTitleAndGoal(runId, userId, { title, goal, expectedNextRunGoal } = {}) {
     const run = await getRunForUser(runId, userId);
     if (!run) return null;
-    const now = new Date().toISOString();
-    const newTitle = title !== undefined ? String(title || '').trim().slice(0, 200) : run.title;
-    const newGoal = goal !== undefined ? String(goal || '').trim().slice(0, 12000) : run.goal;
-    const metadata = parseJsonObject(run.metadata) || {};
-    const taskContract = normalizeTaskContract(metadata.taskContract || metadata.task_contract || {}, newGoal);
-    if (goal !== undefined && newGoal !== String(run.goal || '')) {
-        taskContract.goal = newGoal;
-        taskContract.revision = Math.max(1, Number(taskContract.revision || 1)) + 1;
-        taskContract.source = 'user_edit';
+    if (expectedNextRunGoal !== undefined && expectedNextRunGoal !== run.next_run_goal) {
+        throw Object.assign(new Error('重跑目标已变化，请刷新后重新修改。'), { status: 409, code: 'AGENT_RUN_EDIT_CONFLICT' });
     }
-    await execute(`
+    const newTitle = title === undefined ? run.title : String(title || '').trim().slice(0, 200);
+    let nextGoal = run.next_run_goal;
+    if (goal !== undefined && String(goal).trim() !== (nextGoal ?? run.goal)) {
+        if (!TERMINAL_STATUSES.has(run.status)) {
+            throw Object.assign(new Error('任务尚未结束，当前只能修改标题。请在任务详情中处理当前步骤或停止任务后再修改目标。'),
+                { status: 409, code: 'AGENT_RUN_GOAL_LOCKED' });
+        }
+        const chat = require('../services/chat-agent-bridge').isChatAgentRun(run);
+        const clean = normalizeAgentGoal(goal, chat ? { maxLength: MAX_CHAT_AGENT_GOAL_LENGTH } : {});
+        nextGoal = clean === run.goal ? null : clean;
+    }
+    // 执行目标、工作状态和验收记录属于同一次运行。只写下次重跑的草稿，避免覆盖并发提交的元数据。
+    const changed = await execute(`
         UPDATE agent_runs
-        SET title = ?, goal = ?, metadata = ?, updated_at = ?
+        SET title = ?, next_run_goal = ?, updated_at = clock_timestamp()
         WHERE id = ? AND user_id = ? AND deleted_at IS NULL
-    `, [newTitle, newGoal, JSON.stringify({ ...metadata, taskContract }), now, runId, userId]);
+          AND next_run_goal IS NOT DISTINCT FROM ?::text AND title IS NOT DISTINCT FROM ?::text
+          AND (next_run_goal IS NOT DISTINCT FROM ?::text OR status = ?)
+    `, [newTitle, nextGoal, runId, userId, run.next_run_goal, run.title, nextGoal, run.status]);
+    if (!changed) throw Object.assign(new Error('任务已变化，请刷新后重新修改。'), { status: 409, code: 'AGENT_RUN_EDIT_CONFLICT' });
     return getRunForUser(runId, userId);
 }
 

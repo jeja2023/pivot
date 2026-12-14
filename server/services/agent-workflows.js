@@ -309,11 +309,13 @@ async function resolveAgentWorkflowVersion(workflowId, user, version = 'current'
         const userId = Number(user?.id || 0);
         const userUnit = String(user?.unit || '').trim();
         const isReleaseAvailable = release => {
+            const percent = Number(release.rollout_percent ?? 100);
+            if (percent === 0) return false;
             if (isOwner && Number(release.published_by) === userId) return true;
             const ids = parseJsonObject(release.target_user_ids) || [];
             const units = parseJsonObject(release.target_units) || [];
             const bucket = computeRolloutBucket({ tenantId, releaseId: release.id, userId });
-            return (!ids.length || ids.includes(userId)) && (!units.length || units.includes(userUnit)) && bucket < Number(release.rollout_percent || 100);
+            return (!ids.length || ids.includes(userId)) && (!units.length || units.includes(userUnit)) && bucket < percent;
         };
         const pinnedVersion = pinnedPublished
             ? await workflowRepository.getWorkflowVersionByNumber(workflow.id, Number(requested)) : null;

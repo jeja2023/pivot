@@ -218,6 +218,14 @@ test('可选简评无效或超时保留独立下载，旧流程无明确声明�
                 assert.equal(retried.dagNodes.find(n => n.node_key === key).reused_from_run_id, run.id);
             }
             await verifyTable(user, retried);
+            const full = await runs.rerunAgentRun(retry.id, user);
+            const complete = await settled(full.id, user);
+            assert.equal(complete.run.status, 'completed', complete.run.error_message);
+            assert.ok(complete.dagNodes.every(node => !node.reused_from_run_id));
+            assert.ok(complete.steps.some(step => step.tool_name === 'analysis.monthlySummary'));
+            assert.equal(complete.run.metadata.fullRerunFromRunId, retry.id);
+            assert.equal(complete.steps.some(step => step.title.startsWith('[快取复用]')), false);
+            await verifyTable(user, complete);
         }
     }
 });

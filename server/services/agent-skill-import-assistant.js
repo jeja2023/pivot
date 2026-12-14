@@ -39,9 +39,12 @@ function prepareSkillImport(input, catalog) {
     const capabilities = normalizeCapabilityList(selected.flatMap(item => item.capabilities));
     const converted = { schemaVersion: 1, id, name: id, version: '1.0.0', title, description, tools: names, capabilities, inputs: {}, outputs: {}, importSource: provenance };
     if (report.format === 'pivot-v1') {
-        const original = inspected.manifest;
-        converted.inputs = original.inputs || {};
-        converted.outputs = original.outputs || {};
+        for (const key of ['inputs', 'outputs']) {
+            const value = inspected.manifest[key];
+            if (value === undefined) continue;
+            if (!value || typeof value !== 'object' || Array.isArray(value)) throw invalid(`技能 ${key} 必须是对象，请修正后重新预览。`);
+            converted[key] = value;
+        }
     }
     if (identity.license.trim()) converted.license = identity.license.trim().slice(0, 200);
     const resourceHelper=require('./agent-skill-resource-import');

@@ -31,6 +31,7 @@ async function remove(kind, deliveryId) {
 
 async function recover(accept) {
     await store.sweepTemporaryFiles();
+    let complete = true;
     for (const kind of kinds) {
         let directory;
         try { directory = await fs.opendir(path.join(root, kind)); }
@@ -43,10 +44,13 @@ async function recover(accept) {
             const text = await store.readStorageFile(`${kind}/${entry.name}`);
             const item = JSON.parse(decryptSecret(text.toString('utf8'), `pivot.critical-write:${kind}:${deliveryId}`));
             if (item.deliveryId !== deliveryId) throw new Error('关键写入身份不匹配，请检查存储。');
-            if (!await accept(kind, item)) return false;
+            if (!await accept(kind, item)) {
+                complete = false;
+                break;
+            }
         }
     }
-    return true;
+    return complete;
 }
 
 module.exports = { save, remove, recover };
