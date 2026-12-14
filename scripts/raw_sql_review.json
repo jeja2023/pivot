@@ -14,9 +14,9 @@
     },
     {
       "file": "server/repositories/audit-exports.js",
-      "count": 10,
-      "rationale": "按账号和有效期选择任务，数据库事务行锁串行认领，固定页长读取顺序分块。提交和下载独立核验角色。",
-      "verification": "tests/audit-center.test.js 覆盖合规包归属、失败恢复、过期、摘要和用量口径。",
+      "count": 12,
+      "rationale": "按账号和有效期选择任务，数据库事务行锁串行认领，固定页长读取顺序分块；删除仅按参数化 UUID 与本人账号删除非生成中任务并级联清理分卷。提交、下载和删除独立核验角色。",
+      "verification": "tests/audit-center.test.js 覆盖合规包归属、失败恢复、过期、删除权限与级联清理、摘要和用量口径。",
       "reviewedAt": "2026-12-14"
     },
     {
@@ -699,9 +699,15 @@
       "verification": "tests/data-analysis-list-visibility.test.js 与 tests/data-analysis.test.js 覆盖权限、统计和共享字段过滤。"
     },
     {
+      "file": "server/repositories/settings-updates.js",
+      "count": 7,
+      "rationale": "系统和个人配置按固定键序在事务内插入或锁定已有行，记录原值并与脱敏审计共同提交，个人配置限定当前账号。",
+      "verification": "tests/audit-center.test.js 验证批量配置、审计回滚、缓存和变更明细。"
+    },
+    {
       "file": "server/routes/models.js",
-      "count": 15,
-      "rationale": "最高管理员变更模型可用范围时在同一事务中更新模型归属并清除不再有权访问的默认模型引用，条件更新限制被修改对象。",
+      "count": 16,
+      "rationale": "模型修改时锁定受控记录并复核归属，在同一事务更新可用范围、默认引用和脱敏变更审计。创建时直接返回模型编号用于关联。",
       "verification": "tests/model-scope-edit.test.js 覆盖范围切换、默认引用清理、部门范围及非最高管理员权限。"
     },
     {
@@ -1225,10 +1231,17 @@
     },
     {
       "file": "server/services/knowledge-full-reindex.js",
-      "count": 10,
-      "rationale": "仅系统管理员提交全库重建。事务型任务游标和索引子任务原子推进，限定固定范围、资料状态和活动队列。",
+      "count": 6,
+      "rationale": "仅系统管理员提交全库重建。调度跳过已暂停的任务，游标与子任务在同一事务推进，限定固定范围、资料状态和活动队列。",
       "verification": "knowledge-maintenance-recovery 验证 2,002 份资料覆盖、任务去重和中断恢复。",
-      "reviewedAt": "2026-12-11"
+      "reviewedAt": "2026-12-14"
+    },
+    {
+      "file": "server/services/knowledge-reindex-runs.js",
+      "count": 14,
+      "rationale": "按文档所有者校验批次并原子入队。只允许发起人控制个人资料批次，系统管理员可跨用户管理。控制操作先锁定批次再撤销未完成任务的租约。",
+      "verification": "knowledge-reindex-control 和 knowledge-docs-filters 在隔离 PostgreSQL 验证暂停、恢复、终止、权限与并发写入隔离。",
+      "reviewedAt": "2026-12-14"
     },
     {
       "file": "server/repositories/chat-edited-turns.js",

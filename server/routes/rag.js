@@ -69,6 +69,7 @@ const { listRagDebugQueries, recordRagDebugQuery } = require('../services/rag-de
 const { recordObservabilityEvent, recordSlowRagRetrieval } = require('../services/observability');
 const { getKnowledgeGraphOntology } = require('../services/knowledge-graph-ontology');
 const { scheduleFailedKnowledgeDocuments } = require('../services/knowledge-failed-retry');
+const { listKnowledgeReindexRuns, controlKnowledgeReindexRun, enqueueKnowledgeReindexBatch } = require('../services/knowledge-reindex-runs');
 
 const ragRouter = express.Router();
 const debugQueryLimiter = rateLimit({
@@ -409,6 +410,11 @@ ragRouter.post('/graph/docs/:id/rebuild', authMiddleware, asyncHandler(async (re
     return res.json({ success: true, ...result });
 }));
 
+ragRouter.get('/docs/reindex-runs', authMiddleware, asyncHandler(async (req, res) => {
+    const runs = await listKnowledgeReindexRuns(req.user);
+    return res.json({ success: true, runs });
+}));
+
 ragRouter.get('/docs/:id', authMiddleware, asyncHandler(async (req, res) => {
     const detail = await getKnowledgeDocumentDetail({
         docId: req.params.id,
@@ -470,21 +476,29 @@ ragRouter.post('/docs/batch-delete', authMiddleware, asyncHandler(async (req, re
 
 ragRouter.post('/docs/batch-reindex', authMiddleware, asyncHandler(async (req, res) => {
     const result = await batchReindexKnowledgeDocuments({ userId: req.user.id, docIds: req.body?.docIds, user: req.user });
-    auditRagAction(req, '知识库文档批量重建索引', result);
+    auditRagAction(req, '知识库文档批量重建索引', result, { runId: result.run?.id });
     req.log?.info(result, 'RAG 文档批量重建索引');
     return res.json({ success: true, ...result });
 }));
 
+ragRouter.post('/docs/reindex-runs/:id/:action', authMiddleware, asyncHandler(async (req, res) => {
+    const { id, action } = req.params;
+    const run = await controlKnowledgeReindexRun(req.user, id, action);
+    const actions = { pause: '暂停', resume: '继续', cancel: '终止' };
+    auditRagAction(req, `知识库重建任务${actions[action]}`, { runId: run.id, kind: run.kind, status: run.status }, { runId: run.id });
+    return res.json({ success: true, run });
+}));
+
 ragRouter.get('/admin/docs/reindex-all', authMiddleware, asyncHandler(async (req, res) => {
     if (!isSuperAdmin(req.user)) return res.status(403).json({ error: '只有系统管理员可查看全库重建进度。' });
-    const run = await require('../services/knowledge-full-reindex').getLatestFullKnowledgeReindex();
-    return res.json({ success: true, run });
+    const runs = await listKnowledgeReindexRuns(req.user);
+    return res.json({ success: true, run: runs.find(run => run.kind === 'full') || null, runs });
 }));
 
 ragRouter.post('/admin/docs/reindex-all', authMiddleware, asyncHandler(async (req, res) => {
     if (!isSuperAdmin(req.user)) return res.status(403).json({ error: '只有 admin 权限层级可以重建全部知识库向量。' });
     const result = await require('../services/knowledge-full-reindex').requestFullKnowledgeReindex(req.user);
-    auditRagAction(req, '知识库全量重建索引', result);
+    auditRagAction(req, '知识库全量重建索引', result, { runId: result.run?.id });
     req.log?.info(result, '知识库全量重建索引');
     return res.status(202).json({ success: true, ...result });
 }));
@@ -514,14 +528,11 @@ ragRouter.post('/docs/:id/reindex', authMiddleware, asyncHandler(async (req, res
         return res.status(409).json({ error: '原始文件不存在，无法重新索引，请重新上传文档' });
     }
 
-    const result = await scheduleKnowledgeDocumentIndexing({ docId: doc.id, userId: req.user.id, user: req.user, force: true });
-    if (!result.started && result.reason === 'already_processing') {
-        return res.status(409).json({ error: '文档正在处理中，请稍后再试' });
-    }
-    clearRagCacheForUser(req.user.id);
-    auditRagAction(req, '知识库文档重新索引', { docId: doc.id });
+    const { run } = await enqueueKnowledgeReindexBatch({ actor: req.user, ids: [Number(doc.id)], kind: 'single' });
+    if (!run) return res.status(409).json({ error: '文档已有任务或暂时无法重建，请刷新后查看重建进度。' });
+    auditRagAction(req, '知识库文档重新索引', { docId: doc.id, runId: run.id }, { runId: run.id });
     req.log?.info({ docId: doc.id }, 'RAG 文档重新索引');
-    return res.json({ success: true, docId: doc.id, message: '已加入重新索引队列' });
+    return res.json({ success: true, docId: doc.id, run, message: '已加入重新索引队列' });
 }));
 
 ragRouter.post('/docs/:id/resume-ocr', authMiddleware, asyncHandler(async (req, res) => {
@@ -564,7 +575,7 @@ ragRouter.post('/docs/retry-failed', authMiddleware, asyncHandler(async (req, re
     const mode = body.mode ?? req.query.mode ?? 'error';
     const limit = body.limit ?? req.query.limit ?? 100;
     const result = await scheduleFailedKnowledgeDocuments({ user: req.user, scope, mode, limit });
-    auditRagAction(req, mode === 'partial' ? '知识库部分就绪文档批量重建' : '知识库失败文档批量重建', { ...result, scope });
+    auditRagAction(req, mode === 'partial' ? '知识库部分就绪文档批量重建' : '知识库失败文档批量重建', { ...result, scope }, { runId: result.run?.id });
     req.log?.info({ ...result, scope }, 'RAG 异常文档批量重建');
     return res.json({ success: true, ...result });
 }));

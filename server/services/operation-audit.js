@@ -7,6 +7,8 @@ const { normalizeAuditAction } = require('../audit-actions');
 const { enqueueAuditLog } = require('./db-write-queue');
 const { trackCriticalWrite } = require('./critical-write-response');
 const { getRequestContext } = require('./request-context');
+const { describeEvent } = require('./audit-catalog');
+const { isAdmin } = require('../permissions');
 
 const modules = [
     ['audit', /\/(?:logs|compliance|api-call-logs|observability)(?:\/|$)/],
@@ -14,16 +16,16 @@ const modules = [
     ['knowledge', /\/(?:rag|knowledge|wiki)(?:\/|$)/],
     ['delivery', /\/(?:deliveries|local-devices|renditions)(?:\/|$)/],
     ['agent', /\/(?:agents|workflows|workflow-templates)(?:\/|$)/],
-    ['chat', /\/(?:sessions|messages|chat|chat-shares)(?:\/|$)/],
+    ['chat', /\/(?:sessions|messages|chat|chat-shares|prompts)(?:\/|$)/],
     ['analysis', /\/(?:data-analysis|data-modeling)(?:\/|$)/],
-    ['tool', /\/(?:mcp|tools|tool-library)(?:\/|$)/],
+    ['tool', /\/(?:mcp|tools|tool-library)(?:\/|$)|^\/api\/capabilities\/packages(?:\/|$)/],
     ['speech', /\/(?:transcription|speech)(?:\/|$)/],
     ['document', /\/(?:apps|attachments|uploads|upload)(?:\/|$)/],
     ['model', /\/(?:v1|models|stats)(?:\/|$)/],
-    ['settings', /\/(?:admin|settings|announcements)(?:\/|$)/]
+    ['settings', /\/(?:admin|settings|announcements|memories)(?:\/|$)/]
 ];
 const highFrequency = /\/(?:heartbeat|draft|presence|poll|progress|typing|refresh|renew|stream-tickets|claim|challenge|seen|read|dismiss|pin|shortcuts|next)$|\/apps\/official-writing\/documents\/:clientId$|^\/api\/agents\/local-devices\/:deviceId\/attest$/;
-const significantRead = /\/(?:export|download|print|api-call-logs|logs|trace)(?:\/|$)|\/admin\/users\/:id\/(?:messages|attachments)|\/uploads\//;
+const significantRead = /\/(?:export|download|print|api-call-logs|logs|trace)(?:\/|$)|\/admin\/users\/:id\/(?:sessions|messages|attachments)|\/uploads\//;
 const passiveEventStream = /^\/api\/(?:events(?:\/channels)?|streaming\/[^/]+\/stream|agent\/runs\/[^/]+\/stream)$/;
 const methods = { POST: '提交', DELETE: '删除', PATCH: '调整', PUT: '更新', GET: '读取' };
 
@@ -41,7 +43,7 @@ function describeOperationRoute(req) {
     const params = req.params || {};
     const target = route.match(/\/([\w-]+)\/:([\w]+)(?:\/|$)/);
     const objectId = target && !/token|secret|key|path|name/i.test(target[2]) ? identifier(params[target[2]]) : undefined;
-    return { route, module: moduleName, objectType: target?.[1] || moduleName, objectId,
+    return { route, module: moduleName, objectType: target?.[1] || moduleName, objectId, ...describeEvent(route, req.method),
         runId: identifier(params.runId || (target?.[1] === 'runs' ? objectId : undefined)) };
 }
 
@@ -59,6 +61,7 @@ function buildAuditRecord(req, action, details, options = {}) {
     const context = req.operationAudit;
     const runId = identifier(options.runId) || route.runId || context?.runId;
     const requestId = identifier(req.id);
+    const visitId = req.headers?.['x-pivot-settings-visit'];
     const source = req.isApiKey ? 'api' : req.headers?.['user-agent']?.includes('Electron/') ? 'desktop' : 'web';
     return {
         userId, action: normalizeAuditAction(action),
@@ -66,6 +69,9 @@ function buildAuditRecord(req, action, details, options = {}) {
         ipAddress: getClientIp(req), timestamp: new Date().toISOString(),
         auditMeta: {
             code: options.code || req.method + ' ' + route.route,
+            feature: options.feature || route.feature,
+            visitId: isAdmin(req.user) && typeof visitId === 'string' && /^[a-f0-9]{32}$/.test(visitId) ? visitId : undefined,
+            changes: options.changes?.length ? options.changes : undefined,
             module: options.module || route.module, source, actorType: options.actorType || (userId ? 'user' : 'anonymous'),
             unit: String(req.user?.unit || '').slice(0, 96) || undefined,
             objectType: options.objectType || route.objectType,
@@ -117,12 +123,14 @@ function finish(req, res, aborted) {
     const failed = ['failed', 'denied', 'interrupted'].includes(outcome);
     const method = methods[req.method];
     const download = Boolean(res.getHeader('content-disposition'));
+    const auditedRead = significantRead.test(route.route) || route.auditRead ||
+        (route.detailRead && req.headers?.['x-pivot-app-view'] === 'detail');
     const benignGetAbort = req.method === 'GET' && outcome === 'interrupted' && !context.failed && !context.interrupted
-        && status < 400 && !download && !significantRead.test(route.route);
+        && status < 400 && !download && !auditedRead;
     const fallback = !benignGetAbort && method && (req.route || req.user || [401, 403, 429].includes(status)) && (failed || download ||
-        (req.method === 'GET' ? significantRead.test(route.route) : !highFrequency.test(route.route)));
+        (req.method === 'GET' ? auditedRead : route.auditWrite || !highFrequency.test(route.route)));
     if (!context.records.length && fallback && (!context.committedAction || failed) && (!context.explicit || failed)) {
-        const label = download ? '下载文件' : method + '业务请求';
+        const label = route.action || (download ? '下载文件' : method + '业务请求');
         context.records.push(buildAuditRecord(req, label, route.route));
     }
     for (const record of context.records) {
@@ -132,8 +140,9 @@ function finish(req, res, aborted) {
         meta.objectId ||= context.objectId;
         meta.runId ||= context.runId;
         if (meta.operationId === context.operationId) meta.operationId = meta.runId || context.jobId || context.operationId;
-        if (failed || meta.result === 'unknown') meta.result = outcome;
-        if (!failed && context.jobId && !context.committedAction && meta.result === 'success' && req.method === 'POST') meta.result = 'accepted';
+        if (failed || meta.result === 'unknown') {
+            meta.result = context.queued && outcome === 'success' && req.method === 'POST' ? 'accepted' : outcome;
+        }
         if (failed) meta.reason ||= identifier(context.reason) || (effectiveAborted ? 'CLIENT_CLOSED' : context.interrupted ? 'USER_STOPPED' : status < 400 ? 'OPERATION_FAILED' : 'HTTP_' + status);
         if (download) meta.phase = 'generated';
         trackAuditWrite(req, record);
@@ -162,6 +171,8 @@ function auditRequests(req, res, next) {
             context.reason = identifier(body.code) || context.reason;
             context.runId = identifier(body.run?.id ?? body.runId ?? body.intent?.run_id ?? body.job?.run_id);
             context.jobId = identifier(body.job?.id ?? body.jobId ?? body.intent?.id);
+            context.queued = Boolean((body.job?.id || body.jobId) &&
+                [undefined, 'queued', 'pending', 'processing', 'running'].includes(body.job?.status ?? body.status));
             context.objectId = identifier(body.id ?? body.attachmentId ?? body.artifact?.id ?? body.intent?.id ?? context.jobId ?? context.runId);
             if (body.success === false && res.statusCode < 400) context.failed = true;
         }

@@ -608,13 +608,16 @@
         get('playback').classList.remove('hidden');
     }
 
-    async function loadDetail(id, page = segmentsPage) {
+    async function loadDetail(id, page = segmentsPage, opening = false) {
         const token = ++requestId;
         const form = get('segment-filter');
         const query = filters(form, page);
         query.set('review', String(form.elements.namedItem('review').checked));
         const base = taskUrl(id);
-        const [{ job }, data] = await Promise.all([json(base), json(`${base}/segments?${query}`)]);
+        const [{ job }, data] = await Promise.all([
+            json(base, opening ? { headers: { 'X-Pivot-App-View': 'detail' } } : undefined),
+            json(`${base}/segments?${query}`)
+        ]);
         if (token !== requestId || view !== 'detail' || !visible()) return;
         if (!data.segments.length && page > 1) return loadDetail(id, Math.max(1, Math.ceil(data.total / data.limit)));
         currentJob = job;
@@ -664,7 +667,7 @@
         get('job-status').replaceChildren(metaPill('正在加载转写详情…'));
         get('segments').replaceChildren();
         get('segment-pages').replaceChildren();
-        await loadDetail(id, 1);
+        await loadDetail(id, 1, true);
         get('detail-title').focus();
     }
 

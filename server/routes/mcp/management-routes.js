@@ -1,3 +1,5 @@
+const { auditChange } = require('../../services/settings-audit');
+
 function mountMcpManagementRoutes(deps = {}) {
     const {
         router,
@@ -207,9 +209,9 @@ function mountMcpManagementRoutes(deps = {}) {
     }));
 
     router.put('/capabilities/packages/:key', authMiddleware, requireCapability('manageGlobalMcp'), asyncHandler(async (req, res) => {
-        const item = await setGlobalCapabilityPackageStatus(req.params.key, req.user, req.body?.status || (req.body?.enabled === false ? 'disabled' : 'enabled'));
+        const item = await setGlobalCapabilityPackageStatus(req.params.key, req.user, req.body?.status || (req.body?.enabled === false ? 'disabled' : 'enabled'),
+            auditChange(logAction, req, '更新工具包状态', `工具包：${req.params.key}`, { objectType: 'packages', objectId: req.params.key }));
         if (!item) return res.status(404).json({ error: '工具包不存在。' });
-        logAction(req, '更新工具包状态', `${item.package_key}: ${item.status}`);
         res.json({ success: true, item });
     }));
 
@@ -221,9 +223,9 @@ function mountMcpManagementRoutes(deps = {}) {
                 ? req.body.approvalRequired
                 : req.body?.approval_required,
             usage: req.body?.usage || req.body?.applicability
-        });
+        }, auditChange(logAction, req, '更新工具治理', `${req.params.key}: ${req.params.tool}`,
+            { objectType: 'tool-policy', objectId: req.params.key + ':' + req.params.tool }));
         if (!item) return res.status(404).json({ error: '工具包不存在。' });
-        logAction(req, '更新工具治理', `${item.packageKey}: ${item.toolName}`);
         res.json({ success: true, item });
     }));
 }

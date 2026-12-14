@@ -123,10 +123,11 @@ test('admin tool policy routes manage only global tool packages', async () => {
         status(code) { this.statusCode = code; return this; },
         json(body) { this.body = body; return this; }
     });
+    const audit = [];
     const router = createMcpRouter({
         authMiddleware: (req, _res, next) => { req.user = req.user || managerUser; next(); },
         adminMiddleware: (_req, _res, next) => next(),
-        logAction: () => {}
+        logAction: (_req, _action, _details, meta) => audit.push(meta)
     });
     const packagesRoute = router.stack.find(layer => layer.route?.path === '/capabilities/packages' && layer.route?.methods?.get);
     const toolsRoute = router.stack.find(layer => layer.route?.path === '/capabilities/packages/:key/tools' && layer.route?.methods?.get);
@@ -181,6 +182,9 @@ test('admin tool policy routes manage only global tool packages', async () => {
         assert.equal(saveRes.body.item.governance.enabled, false);
         assert.equal(saveRes.body.item.governance.riskLevel, 'high');
         assert.equal(saveRes.body.item.governance.approvalRequired, true);
+        assert.ok(audit.some(item => item?.changes?.some(change =>
+            change.label === '风险等级' && change.before === '中' && change.after === '高')));
+        assert.doesNotMatch(JSON.stringify(audit), /Only after admin approval/);
 
         const rereadRes = makeRes();
         await runExpressHandlers(toolsRoute.route.stack.map(layer => layer.handle), {

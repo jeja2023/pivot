@@ -49,6 +49,34 @@ test('进程退出后的加密消费记录可恢复，重复恢复不重复计�
     }
 });
 
+test('恢复历史审计沿用原时间或入队时间，缺失时间不取本轮恢复时间', async () => {
+    assert.match(process.env.PG_TEST_SCHEMA || '', /^pivot_test_/);
+    const queue = require('../server/services/db-write-queue');
+    const journal = require('../server/services/critical-write-journal');
+    const action = '恢复操作时间_' + crypto.randomUUID();
+    const queued = Date.parse('2002-04-30T16:01:02Z');
+    const samples = [
+        [{ timestamp:'2001-01-01 12:00:00', enqueuedAt: queued }, '2001-01-01 12:00:00'],
+        [{ createdAt:'2002-04-30 12:00:00', enqueuedAt: queued }, '2002-04-30 12:00:00'],
+        [{ enqueuedAt:queued }, '2002-05-01 00:01:02'],
+        [{}, null]
+    ];
+    try {
+        for (const [index, [fields, expected]] of samples.entries()) {
+            const deliveryId = crypto.randomUUID();
+            await journal.save('auditLogs',{...fields,action,deliveryId,details:String(index)});
+            await queue.recoverCriticalWrites();
+            await queue.flushAllWrites();
+            const row = await queryOne('SELECT timestamp,audit_meta FROM audit_logs WHERE delivery_id=?',[deliveryId]);
+            assert.equal(row.timestamp,expected);
+            if (index === 2) assert.equal(row.audit_meta.timeSource,'enqueued');
+            if (index === 3) assert.equal(row.audit_meta.timeSource,'unknown');
+        }
+    } finally {
+        await execute('DELETE FROM audit_logs WHERE action=?',[action]);
+    }
+});
+
 test('业务响应等待审计持久确认，失败时不返回成功正文', async () => {
     const {criticalWriteResponse,trackCriticalWrite}=require('../server/services/critical-write-response');
     for(const fail of [false,true]){

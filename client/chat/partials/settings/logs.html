@@ -6,7 +6,7 @@
             <p id="audit-summary" role="status">按操作、任务或请求追踪记录。</p>
         </div>
         <div class="audit-actions super-admin-only hidden">
-            <button id="audit-package-btn" type="button" class="btn-secondary">生成合规包</button>
+            <button id="audit-package-btn" type="button" class="btn-secondary" title="按日期范围汇总全站审计、会话和用量，生成可下载合规包">生成合规包</button>
             <button id="logs-export-btn" type="button" class="btn-secondary">导出日志</button>
         </div>
     </div>
@@ -15,11 +15,12 @@
             <summary id="audit-health-status"></summary>
             <div id="audit-health-detail"></div>
         </details>
-        <div class="audit-package super-admin-only hidden">
-            <span id="audit-package-status" role="status">合规包仅使用日期范围，覆盖全部用户的审计、会话和用量。</span>
+        <div id="audit-package" class="audit-package super-admin-only hidden" hidden>
+            <span id="audit-package-status" role="status"></span>
             <div class="audit-package-actions">
                 <button type="button" class="btn-secondary hidden" id="audit-download">下载合规包</button>
                 <button type="button" class="btn-secondary hidden" id="audit-retry">重查状态</button>
+                <button type="button" class="btn-danger-outline hidden" id="audit-package-delete" aria-label="删除服务端合规包">删除</button>
             </div>
         </div>
     </div>
@@ -39,6 +40,7 @@
                 <div class="filter-item filter-inline filter-text"><label for="log-filter-ip">IP 地址</label><input id="log-filter-ip" class="form-input" maxlength="160" placeholder="IP 地址" type="text"></div>
                 <div class="filter-item filter-inline filter-text"><label for="log-filter-requestId">请求编号</label><input id="log-filter-requestId" class="form-input" maxlength="160" placeholder="精确匹配" type="text"></div>
                 <div class="filter-item filter-inline filter-text"><label for="log-filter-operationId">操作编号</label><input id="log-filter-operationId" class="form-input" maxlength="160" placeholder="跨请求关联" type="text"></div>
+                <div class="filter-item filter-inline filter-text"><label for="log-filter-visitId">设置访问编号</label><input id="log-filter-visitId" class="form-input" maxlength="32" placeholder="精确匹配" type="text"></div>
                 <div class="filter-item filter-inline filter-text"><label for="log-filter-runId">任务编号</label><input id="log-filter-runId" class="form-input" maxlength="160" placeholder="运行标识" type="text"></div>
                 <div class="filter-item filter-inline filter-text"><label for="log-filter-objectId">对象编号</label><input id="log-filter-objectId" class="form-input" maxlength="160" placeholder="资源标识" type="text"></div>
                 <div class="filter-item filter-inline filter-text"><label for="log-filter-objectType">对象类型</label><input id="log-filter-objectType" class="form-input" maxlength="160" placeholder="如 会话、模型" type="text"></div>

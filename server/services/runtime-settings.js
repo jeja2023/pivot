@@ -1,7 +1,6 @@
-const { execute } = require('../db/client');
-const { getBeijingTimestamp } = require('../time');
 const {
     getAppSettingRow,
+    saveAppSettings,
     refreshAppSettingsCache
 } = require('./app-settings');
 const {
@@ -61,7 +60,7 @@ function buildRuntimeConfigSnapshot() {
     return { values, items };
 }
 
-async function saveRuntimeConfigAsync(updates = {}, userId = null) {
+async function saveRuntimeConfigAsync(updates = {}, userId = null, audit) {
     const entries = [];
     for (const definition of RUNTIME_SETTING_DEFINITIONS) {
         const candidates = [definition.key, definition.prop];
@@ -76,22 +75,12 @@ async function saveRuntimeConfigAsync(updates = {}, userId = null) {
         return { changed: [], config: buildRuntimeConfigSnapshot() };
     }
 
-    const now = getBeijingTimestamp();
-    for (const entry of entries) {
-        await execute(
-            `INSERT INTO app_settings (key, value, updated_at, updated_by)
-             VALUES (?, ?, ?, ?)
-             ON CONFLICT (key) DO UPDATE SET
-                value = EXCLUDED.value,
-                updated_at = EXCLUDED.updated_at,
-                updated_by = EXCLUDED.updated_by`,
-            [entry.key, String(entry.value), now, userId || null]
-        );
-    }
-    await refreshAppSettingsCache();
+    const saved = await saveAppSettings(entries.map(entry => ({
+        ...entry, fallback: getRuntimeDefaultValue(RUNTIME_SETTING_DEFINITION_BY_KEY[entry.key])
+    })), userId, audit);
 
     return {
-        changed: entries.map(entry => `${entry.key}=${entry.value}`),
+        changed: saved.map(entry => `${entry.key}=${entry.value}`),
         config: buildRuntimeConfigSnapshot()
     };
 }

@@ -86,46 +86,54 @@ const encodeActionArg = (value) => encodeURIComponent(JSON.stringify(value))
 
 const downloadFileByFetch = async (url, filename, { streamCsv = false, streamZip = false } = {}) => {
     const owner = window.Pivot.legacy.currentUser;
+    const isElectronClient = typeof navigator !== 'undefined' && /Electron\//i.test(navigator.userAgent || '');
     let target;
-    if ((streamCsv || streamZip) && typeof globalThis.showSaveFilePicker === 'function' && typeof globalThis.ReadableStream?.prototype.pipeTo === 'function') {
+    if (!isElectronClient && (streamCsv || streamZip) && typeof globalThis.showSaveFilePicker === 'function' && typeof globalThis.ReadableStream?.prototype.pipeTo === 'function') {
         try {
             target = await globalThis.showSaveFilePicker({
                 suggestedName: filename,
                 types: streamZip ? [{ description: '合规审计包', accept: { 'application/zip': ['.zip'] } }] : [{ description: 'CSV 表格', accept: { 'text/csv': ['.csv'] } }]
             });
         } catch (error) {
-            if (error.name === 'AbortError') return;
+            if (error.name === 'AbortError') return false;
             // 内嵌浏览器可能声明支持文件选择却限制调用，此时仍可使用原有下载方式。
         }
     }
-    if (owner !== window.Pivot.legacy.currentUser) return;
+    if (owner !== window.Pivot.legacy.currentUser) return false;
     try {
         showToast('正在准备导出文件...', 'info');
-        const res = await apiFetch(url);
+        const res = await apiFetch(url, { timeoutMs: 0 });
         if (!res.ok) throw new Error('下载失败');
-        if (target) {
-            if (owner !== window.Pivot.legacy.currentUser) { await res.body.cancel(); return; }
-            const writable = await target.createWritable().catch(async error => {
-                await res.body.cancel();
-                throw error;
-            });
-            await res.body.pipeTo(writable);
-            showToast('导出成功');
-            return;
+        if (target && res.body) {
+            if (owner !== window.Pivot.legacy.currentUser) { await res.body.cancel(); return false; }
+            let writable = null;
+            try {
+                writable = await target.createWritable();
+            } catch (_) {
+                writable = null;
+            }
+            if (writable) {
+                await res.body.pipeTo(writable);
+                showToast('导出成功');
+                return true;
+            }
         }
         const blob = await res.blob();
-        if (owner !== window.Pivot.legacy.currentUser) return;
+        if (owner !== window.Pivot.legacy.currentUser) return false;
         const downloadUrl = window.URL.createObjectURL(blob);
         const a = document.createElement('a');
         a.href = downloadUrl;
         a.download = filename || 'export.csv';
         document.body.appendChild(a);
         a.click();
-        window.URL.revokeObjectURL(downloadUrl);
+        if (typeof setTimeout === 'function') setTimeout(() => window.URL.revokeObjectURL(downloadUrl), 1000);
+        else window.URL.revokeObjectURL(downloadUrl);
         a.remove();
         showToast('导出成功');
+        return true;
     } catch (_) {
         showToast('导出失败，请检查保存位置或网络后重试。', 'error');
+        return false;
     }
 };
 
@@ -469,7 +477,7 @@ window.Pivot.legacy.switchTab = async (tab, options = {}) => {
     window.Pivot.moduleApi('settings.quality').prepare(tab, options.subtab);
     // 首次打开时已预选目标菜单，同页刷新和页内分区切换不重复计入访问。
     if ((options.opening || currentTab !== tab) && isAdminUser() && document.body.dataset.activeWorkspace === 'settings') {
-        void window.Pivot.moduleApi('settings.audit').recordVisit(tab);
+        void window.Pivot.moduleApi('settings.audit')?.recordVisit?.(tab);
     }
     if (tab === 'logs' && options.runtimeHistory) {
         document.querySelectorAll('#tab-content-logs [id^="log-filter-"]').forEach(input => {
@@ -481,7 +489,9 @@ window.Pivot.legacy.switchTab = async (tab, options = {}) => {
     const scaleApi = window.Pivot?.moduleApi?.('settings.scale');
     (scaleApi?.updateSettingsWorkspaceScale || window.Pivot?.legacy?.updateSettingsWorkspaceScale)?.();
     (scaleApi?.scheduleSettingsWorkspaceScale || window.Pivot?.legacy?.scheduleSettingsWorkspaceScale)?.();
-    await loadTabData(tab);
+    const visit = window.Pivot.moduleApi('settings.audit')?.startLoad?.(tab);
+    const loaded = await loadTabData(tab);
+    visit?.finish(loaded);
     setTimeout(() => (scaleApi?.scheduleSettingsWorkspaceScale || window.Pivot?.legacy?.scheduleSettingsWorkspaceScale)?.(), 0);
 };
 

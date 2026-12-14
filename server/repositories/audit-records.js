@@ -11,6 +11,9 @@ const projections = {
         jsonb_build_object('module','analysis','source','analysis','code',action,'runId',run_id,
             'objectType','analysis_model','objectId',model_id,'operationId',run_id,'reason',NULLIF(error_code,''),
             'result',CASE WHEN outcome IN ('success','succeeded','allowed') THEN 'success'
+                WHEN outcome IN ('cancelled','canceled') THEN 'cancelled'
+                WHEN outcome IN ('retry_wait','pending','cancelling') THEN 'pending'
+                WHEN outcome IN ('queued','running') THEN 'accepted'
                 WHEN outcome IN ('error','failed','failure') THEN 'failed' WHEN outcome IN ('blocked','denied') THEN 'denied'
                 ELSE 'unknown' END),NULL::text FROM analysis_audit_events`,
     tools: `SELECT t.id::text,r.user_id,'任务工具调用',t.tool_name,NULL::text,t.created_at,
@@ -23,10 +26,16 @@ const projections = {
     agent: `SELECT id,user_id,'任务事件',event_type,NULL::text,created_at,
         jsonb_build_object('module','agent','source','worker','code',event_type,'runId',run_id,
             'objectType','agent_runs','objectId',run_id,'operationId',run_id,'requestId',payload->>'requestId'),NULL::text FROM agent_events`,
-    delivery: `SELECT e.id,i.requested_by,'文件交付',e.event_type,NULL::text,e.created_at,
+    delivery: `SELECT e.id,i.requested_by,
+        CASE e.event_type WHEN 'delivered' THEN '确认文件交付' WHEN 'intent_created' THEN '创建产物交付意图'
+            WHEN 'claimed' THEN '领取交付任务' WHEN 'failed' THEN '文件交付失败' WHEN 'retry_wait' THEN '文件交付等待重试'
+            WHEN 'cancelled' THEN '取消文件交付' WHEN 'denied' THEN '交付被拒绝' WHEN 'digest_mismatch' THEN '交付摘要校验失败'
+            ELSE '文件交付' END,e.event_type,NULL::text,e.created_at,
         jsonb_build_object('module','delivery','source','worker','actorType',e.actor_type,'code',e.event_type,
             'objectType','delivery','objectId',e.intent_id::text,'runId',e.run_id,'operationId',e.run_id,
             'result',CASE e.event_type WHEN 'delivered' THEN 'success' WHEN 'denied' THEN 'denied'
+                WHEN 'intent_created' THEN 'accepted' WHEN 'claimed' THEN 'pending'
+                WHEN 'retry_wait' THEN 'pending' WHEN 'failed' THEN 'failed'
                 WHEN 'cancelled' THEN 'cancelled' WHEN 'digest_mismatch' THEN 'failed' ELSE 'unknown' END),NULL::text
         FROM agent_artifact_delivery_events e LEFT JOIN agent_artifact_delivery_intents i ON i.id=e.intent_id`,
     api: `SELECT id,user_id,'接口调用',concat('模型 ',model_id,' · ',total_tokens,' Token'),ip_address,created_at,
@@ -60,6 +69,12 @@ function dates(filters) {
     return { start, end };
 }
 
+// 后台任务把发起人写在元数据里，列表和两类导出共用同一个归属规则。
+function auditUserJoin(alias) {
+    return `LEFT JOIN users u ON u.id = COALESCE(${alias}.user_id,
+        CASE WHEN ${alias}.audit_meta->>'initiatorId' ~ '^[0-9]{1,18}$' THEN (${alias}.audit_meta->>'initiatorId')::bigint END)`;
+}
+
 function auditQuery(user, filters = {}) {
     const { start, end } = dates(filters);
     const dataset = text(filters.dataset) || 'audit';
@@ -85,14 +100,15 @@ function auditQuery(user, filters = {}) {
     if (ip) add('l.ip_address ILIKE ?', '%' + ip + '%');
     if (start) add("l.timestamp >= (?::date::timestamp AT TIME ZONE 'Asia/Shanghai')", start);
     if (end) add("l.timestamp < ((?::date + 1)::timestamp AT TIME ZONE 'Asia/Shanghai')", end);
-    for (const key of ['module', 'source', 'result', 'runId', 'requestId', 'operationId', 'objectId', 'objectType', 'code']) {
+    for (const key of ['module', 'source', 'result', 'runId', 'requestId', 'operationId', 'visitId', 'objectId', 'objectType', 'code']) {
         const value = text(filters[key]);
         if (!value) continue;
         if (value === 'unknown' && key === 'result') add("COALESCE(l.audit_meta->>'result','unknown') = 'unknown'");
-        else add(`l.audit_meta->>'${key}' = ?`, value);
+        else if (key === 'objectType' && ['delivery', 'deliveries', 'agent_artifact_delivery_intents'].includes(value)) {
+            add("l.audit_meta->>'objectType' IN ('delivery','deliveries','agent_artifact_delivery_intents')");
+        } else add(`l.audit_meta->>'${key}' = ?`, value);
     }
-    const from = `FROM (${projected}) l LEFT JOIN users u ON u.id = COALESCE(l.user_id,
-        CASE WHEN l.audit_meta->>'initiatorId' ~ '^[0-9]{1,18}$' THEN (l.audit_meta->>'initiatorId')::bigint END)
+    const from = `FROM (${projected}) l ${auditUserJoin('l')}
         ${fields.length ? 'WHERE ' + fields.join(' AND ') : ''}`;
     const sql = `SELECT l.*, COALESCE(NULLIF(u.deleted_username,''),u.username) AS username, u.nickname, u.unit
         ${from} ORDER BY l.timestamp DESC NULLS LAST, l.dataset, l.audit_id DESC, l.id DESC`;
@@ -144,4 +160,4 @@ async function insertAudit(trx, record) {
         record.timestamp,require('node:crypto').randomUUID(),JSON.stringify(record.auditMeta)]);
 }
 
-module.exports = { cleanupTools, expireCapture, insertAudit, auditQuery, listAuditRecords, readSnapshot, readCursor, dates };
+module.exports = { cleanupTools, expireCapture, insertAudit, auditQuery, auditUserJoin, listAuditRecords, readSnapshot, readCursor, dates };

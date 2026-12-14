@@ -1,8 +1,7 @@
 'use strict';
 
 const knowledgeRepository = require('../repositories/knowledge');
-const { clearRagCacheForUser } = require('./rag-cache');
-const { scheduleKnowledgeDocumentIndexing } = require('./rag-documents');
+const { enqueueKnowledgeReindexBatch } = require('./knowledge-reindex-runs');
 
 const VALID_RETRY_MODES = new Set(['error', 'partial', 'all_incomplete']);
 
@@ -23,29 +22,9 @@ async function scheduleFailedKnowledgeDocuments({ user, scope = {}, mode = 'erro
         limit: safeLimit
     });
 
-    let scheduled = 0;
-    let alreadyProcessing = 0;
-    const affectedUserIds = new Set();
-
-    for (const row of rows) {
-        if (!row.id || !row.userId) continue;
-        const result = await scheduleKnowledgeDocumentIndexing({
-            docId: row.id,
-            userId: row.userId,
-            user,
-            force: true
-        });
-        if (result.started) {
-            scheduled += 1;
-            affectedUserIds.add(row.userId);
-        } else if (result.reason === 'already_processing') {
-            alreadyProcessing += 1;
-        }
-    }
-
-    for (const affectedUserId of affectedUserIds) {
-        clearRagCacheForUser(affectedUserId);
-    }
+    const { run, scheduled, alreadyProcessing, affectedUsers } = await enqueueKnowledgeReindexBatch({
+        actor: user, ids: rows.map(row => row.id), kind: normalizedMode
+    });
 
     return {
         mode: normalizedMode,
@@ -54,7 +33,8 @@ async function scheduleFailedKnowledgeDocuments({ user, scope = {}, mode = 'erro
         scheduled,
         alreadyProcessing,
         remaining: Math.max(0, totalEligible - rows.length),
-        affectedUsers: affectedUserIds.size
+        affectedUsers,
+        run
     };
 }
 

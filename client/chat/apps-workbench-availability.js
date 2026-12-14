@@ -4,6 +4,7 @@
     let pending = null;
     let sequence = 0;
     let checkedAt = 0;
+    let visitedApp = '';
     let errorMessage = '';
     const saving = new Set();
     const identity = () => String(window.Pivot.legacy.currentUser?.id || '');
@@ -15,6 +16,7 @@
             catalog = null;
             pending = null;
             checkedAt = 0;
+            visitedApp = '';
             errorMessage = '';
             saving.clear();
             sequence += 1;
@@ -25,6 +27,23 @@
     function isEnabled(id) {
         syncOwner();
         return Boolean(catalog?.apps.some(app => app.id === id && app.enabled));
+    }
+
+    async function recordVisit(id) {
+        const account = syncOwner();
+        if (!id) { visitedApp = ''; return; }
+        if (!account || visitedApp === id || document.body.dataset.activeWorkspace !== 'apps' || !isEnabled(id)) return;
+        visitedApp = id;
+        try {
+            const response = await apiFetch(`${API_BASE}/apps/${encodeURIComponent(id)}/visits`, { method: 'POST' });
+            if (response.ok) return;
+        } catch (_) {
+            // 上报失败不阻断应用加载，也不在恢复网络后用新的时间重放访问。
+        }
+        if (identity() === account && visitedApp === id) {
+            visitedApp = '';
+            showToast('应用访问记录未能确认，请检查网络或联系管理员。', 'warning');
+        }
     }
 
     function visibleApps(apps) {
@@ -194,5 +213,5 @@
         const panel = document.getElementById('apps-workbench-modal');
         if (!document.hidden && panel && !panel.classList.contains('hidden')) void refresh();
     }, 15000);
-    window.Pivot.exposeModule('apps.availability', { render, refresh, isEnabled, visibleApps, ensureEnabled, syncRelatedEntrances });
+    window.Pivot.exposeModule('apps.availability', { render, refresh, isEnabled, visibleApps, ensureEnabled, syncRelatedEntrances, recordVisit });
 })();

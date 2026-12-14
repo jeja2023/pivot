@@ -8,6 +8,7 @@
  * 3. 本机写入必须同时满足「用户意图 + 设备身份 + 目录授权 + 一次性令牌」四条件，缺一即拒。
  */
 const express = require('express');
+const { deliveryReceipt } = require('../services/audit-catalog');
 const { asyncHandler } = require('../http');
 const { createStandaloneArtifact, getAgentArtifactForUser } = require('../services/agent-artifacts');
 const { createCodeRendition, normalizeCodeFile } = require('../services/agent-code-renditions');
@@ -314,7 +315,10 @@ function createAgentDeliveryRouter({ authMiddleware, logAction, automationLimite
 
     router.post('/agents/deliveries', authMiddleware, automationGuard, asyncHandler(async (req, res) => {
         const result = await createDeliveryIntent(req.user, req.body || {});
-        writeLog(req, '创建产物交付意图', `渲染产物ID: ${req.body?.renditionId}，通道: ${req.body?.channel}，复用: ${result.reused ? '是' : '否'}`);
+        const existingResult = { delivered: 'success', failed: 'failed', expired: 'failed', cancelled: 'cancelled', claimed: 'pending' };
+        writeLog(req, result.reused ? '复用产物交付意图' : '创建产物交付意图',
+            `渲染产物ID: ${result.intent.rendition_id}，通道: ${result.intent.channel}`,
+            { objectType: 'delivery', objectId: result.intent.id, result: existingResult[result.intent.state] || 'accepted' });
         res.status(result.reused ? 200 : 201).json({ success: true, intent: result.intent, reused: result.reused });
     }));
 
@@ -327,6 +331,9 @@ function createAgentDeliveryRouter({ authMiddleware, logAction, automationLimite
             signature: req.body?.signature
         });
         const result = await claimDeliveryIntent(req.user, req.body || {});
+        if (result.intent) writeLog(req, '领取交付任务', '交付编号 ' + result.intent.id, {
+            objectType: 'delivery', objectId: result.intent.id, actorType: 'device', result: 'pending'
+        });
         res.json({ success: true, ...result });
     }));
 
@@ -349,6 +356,8 @@ function createAgentDeliveryRouter({ authMiddleware, logAction, automationLimite
             payload: buildDeliveryAckSignaturePayload({ nonce, deviceId, intentId: req.params.id, claimToken: body.claimToken })
         });
         const result = await confirmDelivery(req.user, { ...body, deviceId, intentId: req.params.id });
+        const receipt = deliveryReceipt(result.intent, result.reused);
+        writeLog(req, receipt.action, receipt.details, receipt.options);
         res.json({ success: true, intent: result.intent, reused: result.reused });
     }));
 
@@ -366,13 +375,15 @@ function createAgentDeliveryRouter({ authMiddleware, logAction, automationLimite
             payload: buildDeliveryAckSignaturePayload({ nonce, deviceId, intentId: req.params.id, claimToken: body.claimToken })
         });
         const result = await failDelivery(req.user, { ...body, deviceId, intentId: req.params.id });
+        const receipt = deliveryReceipt(result.intent, result.reused);
+        writeLog(req, receipt.action, receipt.details, receipt.options);
         res.json({ success: true, intent: result.intent, reused: result.reused });
     }));
 
     router.delete('/agents/deliveries/:id', authMiddleware, automationGuard, asyncHandler(async (req, res) => {
         const intent = await cancelDeliveryIntent(req.user, req.params.id);
         if (!intent) return res.status(404).json({ error: '交付意图不存在或已完成。' });
-        writeLog(req, '取消产物交付意图', `意图ID: ${req.params.id}`);
+        writeLog(req, '取消产物交付意图', `意图ID: ${req.params.id}`, { objectType: 'delivery', result: 'cancelled' });
         res.json({ success: true, intent });
     }));
 

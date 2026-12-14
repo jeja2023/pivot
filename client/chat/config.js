@@ -265,6 +265,21 @@ function shouldEndSessionAfterRetry(res, data, url) {
 
 // 通用请求包装器 (支持自动刷新)
 async function apiFetch(url, options = {}) {
+    const visit = window.Pivot.getModule?.('settings.audit')?.requestVisit?.(url, options.method);
+    if (!visit) return fetchWithSession(url, options);
+    try {
+        const response = await fetchWithSession(url, {
+            ...options, headers: { ...options.headers, 'X-Pivot-Settings-Visit': visit.id }
+        });
+        if (!response.ok && !options.signal?.aborted) visit.failed();
+        return response;
+    } catch (error) {
+        if (!options.signal?.aborted && error.name !== 'AbortError') visit.failed();
+        throw error;
+    }
+}
+
+async function fetchWithSession(url, options) {
     const timeoutMs = resolveRequestTimeout(options);
     const requestOptions = { ...options };
     delete requestOptions.timeoutMs;

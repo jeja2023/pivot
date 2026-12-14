@@ -1,4 +1,4 @@
-const { query, queryOne, execute } = require('../db/client');
+const { query, queryOne, execute, transaction } = require('../db/client');
 const { getBeijingTimestamp } = require('../time');
 const { getBuiltInToolDefinitions } = require('./agent-tools');
 const { listMcpServers } = require('./mcp-client');
@@ -256,19 +256,16 @@ async function setCapabilityPackageStatus(packageKey, user, status = 'enabled') 
     return await queryOne('SELECT * FROM capability_packages WHERE package_key = ?', [packageKey]);
 }
 
-async function setGlobalCapabilityPackageStatus(packageKey, user, status = 'enabled') {
-    const row = await queryOne('SELECT * FROM capability_packages WHERE package_key = ?', [packageKey]);
-    if (!canAccessGlobalPolicyPackage(row, user)) return null;
-    if (!isSuperAdmin(user)) {
-        const err = new Error('只有系统管理员可以调整全局工具策略。');
-        err.status = 403;
-        throw err;
-    }
-    const nextStatus = normalizeStatus(status);
-    await execute('UPDATE capability_packages SET status = ?, updated_at = ? WHERE package_key = ?', [
-        nextStatus, getBeijingTimestamp(), packageKey
-    ]);
-    return await queryOne('SELECT * FROM capability_packages WHERE package_key = ?', [packageKey]);
+async function setGlobalCapabilityPackageStatus(packageKey, user, status = 'enabled', audit) {
+    return transaction(async trx => {
+        const row = await trx.queryOne('SELECT * FROM capability_packages WHERE package_key = ? FOR UPDATE', [packageKey]);
+        if (!canAccessGlobalPolicyPackage(row, user)) return null;
+        if (!isSuperAdmin(user)) throw Object.assign(new Error('只有系统管理员可以调整全局工具策略。'), { status: 403 });
+        const item = await trx.queryOne('UPDATE capability_packages SET status = ?, updated_at = ? WHERE package_key = ? RETURNING *',
+            [normalizeStatus(status), getBeijingTimestamp(), packageKey]);
+        await audit?.(trx, row, { status: item.status });
+        return item;
+    });
 }
 
 function getCapabilityToolGovernanceFromPackage(item, toolName, user = null) {
@@ -302,9 +299,14 @@ async function isToolCapabilityEnabled(type, sourceRef, toolName, user = null) {
 }
 
 async function setCapabilityToolGovernance(packageKey, user, toolName, patch = {}) {
-    const row = await queryOne('SELECT * FROM capability_packages WHERE package_key = ?', [packageKey]);
+    return transaction(trx => updateToolGovernance(trx, packageKey, user, toolName, patch, false));
+}
+
+async function updateToolGovernance(trx, packageKey, user, toolName, patch, globalOnly, audit) {
+    const row = await trx.queryOne('SELECT * FROM capability_packages WHERE package_key = ? FOR UPDATE', [packageKey]);
+    if (globalOnly && !canAccessGlobalPolicyPackage(row, user)) return null;
     if (!canAccessPackage(row, user)) return null;
-    if (row.scope === 'global' && !isSuperAdmin(user)) {
+    if ((globalOnly || row.scope === 'global') && !isSuperAdmin(user)) {
         const err = new Error('只有 admin 权限层级可以调整全局能力工具。');
         err.status = 403;
         throw err;
@@ -328,9 +330,10 @@ async function setCapabilityToolGovernance(packageKey, user, toolName, patch = {
             [name]: next
         }
     };
-    await execute('UPDATE capability_packages SET config = ?, updated_at = ? WHERE package_key = ?', [
+    await trx.execute('UPDATE capability_packages SET config = ?, updated_at = ? WHERE package_key = ?', [
         JSON.stringify(nextConfig), getBeijingTimestamp(), packageKey
     ]);
+    await audit?.(trx, normalizeToolGovernance(tools[name] || {}), next);
     return {
         packageKey,
         toolName: name,
@@ -338,15 +341,8 @@ async function setCapabilityToolGovernance(packageKey, user, toolName, patch = {
     };
 }
 
-async function setGlobalCapabilityToolGovernance(packageKey, user, toolName, patch = {}) {
-    const row = await queryOne('SELECT * FROM capability_packages WHERE package_key = ?', [packageKey]);
-    if (!canAccessGlobalPolicyPackage(row, user)) return null;
-    if (!isSuperAdmin(user)) {
-        const err = new Error('只有系统管理员可以调整全局工具策略。');
-        err.status = 403;
-        throw err;
-    }
-    return await setCapabilityToolGovernance(packageKey, user, toolName, patch);
+async function setGlobalCapabilityToolGovernance(packageKey, user, toolName, patch = {}, audit) {
+    return transaction(trx => updateToolGovernance(trx, packageKey, user, toolName, patch, true, audit));
 }
 
 async function filterBuiltInToolsByCapability(tools, user, options = {}) {

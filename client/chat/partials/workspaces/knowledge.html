@@ -50,15 +50,16 @@
                             </div>
                         </details>
                         <details class="knowledge-action-menu">
-                            <summary class="btn-secondary">检索与图谱</summary>
-                            <div class="knowledge-action-menu-panel" role="menu" aria-label="检索与图谱">
+                            <summary class="btn-secondary">召回与图谱</summary>
+                            <div class="knowledge-action-menu-panel" role="menu" aria-label="召回与图谱">
                                 <button id="rag-debug-modal-open-btn" class="btn-secondary" type="button" role="menuitem">召回测试</button>
                                 <button id="rag-graph-open-btn" class="btn-secondary" type="button" role="menuitem">知识图谱</button>
                             </div>
                         </details>
                         <details class="knowledge-action-menu">
-                            <summary class="btn-secondary">批量治理</summary>
+                            <summary id="rag-batch-governance-summary" class="btn-secondary knowledge-reindex-tasks-btn">批量治理</summary>
                             <div class="knowledge-action-menu-panel" role="menu" aria-label="批量治理">
+                                <button id="rag-reindex-tasks-btn" class="btn-secondary knowledge-reindex-tasks-btn" type="button" role="menuitem" aria-haspopup="dialog" aria-controls="knowledge-reindex-modal">重建任务</button>
                                 <button id="rag-batch-reindex-btn" class="btn-secondary" type="button" role="menuitem">批量重建</button>
                                 <button id="rag-retry-failed-btn" class="btn-secondary" type="button" role="menuitem" disabled>批量重建失败</button>
                                 <button id="rag-retry-partial-btn" class="btn-secondary" type="button" role="menuitem" disabled>批量重建部分就绪</button>
@@ -73,7 +74,6 @@
                 <div class="knowledge-summary-bar">
                     <div id="rag-summary" class="rag-summary"></div>
                     <div id="rag-quality-report" class="workspace-governance-panel"></div>
-                    <p id="rag-system-reindex-progress" class="knowledge-reindex-progress" role="status" aria-atomic="true" hidden></p>
                 </div>
                 <div class="table-container workspace-table-wrap">
                     <table class="data-table">
@@ -277,4 +277,29 @@
             </div>
         </form>
     </div>
+</div>
+
+<div id="knowledge-reindex-modal" class="modal-overlay hidden knowledge-reindex-modal-overlay" data-knowledge-modal="1" aria-hidden="true">
+    <section class="modal knowledge-reindex-modal" role="dialog" aria-modal="true" aria-labelledby="knowledge-reindex-modal-title" aria-describedby="knowledge-reindex-modal-desc">
+        <header class="knowledge-reindex-modal-header">
+            <div class="knowledge-reindex-modal-heading">
+                <h3 id="knowledge-reindex-modal-title">知识库重建任务</h3>
+                <p id="knowledge-reindex-modal-desc">查看批量重建、失败重试与全库重建进度，支持暂停、继续、终止或直接发起重建。</p>
+            </div>
+            <div class="knowledge-reindex-modal-header-actions">
+                <button type="button" id="rag-reindex-modal-refresh" class="btn-secondary">刷新进度</button>
+                <button type="button" id="rag-reindex-modal-close" class="btn-danger-outline" data-knowledge-modal-close aria-label="关闭重建任务弹窗">关闭</button>
+            </div>
+        </header>
+        <div class="knowledge-reindex-modal-toolbar" role="toolbar" aria-label="重建任务快捷操作">
+            <button type="button" id="rag-reindex-modal-selected-btn" class="btn-secondary" data-reindex-modal-action="selected" disabled>批量重建勾选</button>
+            <button type="button" id="rag-reindex-modal-failed-btn" class="btn-secondary" data-reindex-modal-action="error" disabled>批量重建失败</button>
+            <button type="button" id="rag-reindex-modal-partial-btn" class="btn-secondary" data-reindex-modal-action="partial" disabled>批量重建部分就绪</button>
+            <button type="button" id="rag-reindex-modal-all-btn" class="btn-secondary admin-root-only hidden" data-reindex-modal-action="full">全库重建向量</button>
+        </div>
+        <div id="rag-reindex-modal-hint" class="knowledge-reindex-modal-hint" aria-live="polite"></div>
+        <div class="knowledge-reindex-modal-body">
+            <div id="rag-system-reindex-progress" class="knowledge-reindex-task-list" role="region" aria-label="重建任务"></div>
+        </div>
+    </section>
 </div>

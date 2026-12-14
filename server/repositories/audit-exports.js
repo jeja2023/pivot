@@ -77,4 +77,22 @@ function expire() {
         WHERE expires_at<=now() ORDER BY expires_at LIMIT 10 FOR UPDATE SKIP LOCKED)`);
 }
 
-module.exports = { enqueue, getJob, processNext, download, expire };
+async function remove(userId, id) {
+    if (!/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(String(id || ''))) return { status: 'not_found' };
+    return transaction(async trx => {
+        const deleted = await trx.queryOne(
+            `DELETE FROM audit_export_jobs WHERE id=?::uuid AND user_id=? AND status<>'queued'
+             RETURNING id,status,bytes`,
+            [id, userId]
+        );
+        if (deleted) return { status: 'deleted', job: deleted };
+        const existing = await trx.queryOne(
+            `SELECT id,status FROM audit_export_jobs WHERE id=?::uuid AND user_id=?`,
+            [id, userId]
+        );
+        if (existing && existing.status === 'queued') return { status: 'in_progress', job: existing };
+        return { status: 'not_found' };
+    });
+}
+
+module.exports = { enqueue, getJob, processNext, download, expire, remove };

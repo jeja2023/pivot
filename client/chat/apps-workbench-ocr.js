@@ -630,7 +630,8 @@
     async function loadDetail(jobId, { silent = false, openPanel = true } = {}) {
         if (!jobId) return null;
         const requestId = ++state.detailRequestId;
-        const data = await requestJson(`${API}/jobs/${encodeURIComponent(jobId)}`);
+        const data = await requestJson(`${API}/jobs/${encodeURIComponent(jobId)}`,
+            !silent && openPanel ? { headers: { 'X-Pivot-App-View': 'detail' } } : {});
         if (requestId !== state.detailRequestId) return null;
         if (String(state.activeJobId || '') && String(state.activeJobId) !== String(data.job?.id || jobId)) {
             state.drafts = {};

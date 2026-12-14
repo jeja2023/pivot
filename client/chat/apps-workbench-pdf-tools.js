@@ -642,7 +642,8 @@
     }
 
     async function loadDetail(jobId, { silent = false, show = true } = {}) {
-        const data = await requestJson(`${API}/jobs/${encodeURIComponent(jobId)}`);
+        const data = await requestJson(`${API}/jobs/${encodeURIComponent(jobId)}`,
+            !silent && show ? { headers: { 'X-Pivot-App-View': 'detail' } } : {});
         state.detail = data;
         state.activeJobId = String(data.job?.id || jobId);
         render();

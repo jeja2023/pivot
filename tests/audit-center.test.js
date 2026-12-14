@@ -13,6 +13,7 @@ const { criticalWriteResponse } = require('../server/services/critical-write-res
 const { auditRequests, logAction } = require('../server/services/operation-audit');
 const { createAdminUsersRouter } = require('../server/routes/admin-users');
 const { createSettingsRouter } = require('../server/routes/settings');
+const { createModelsRouter } = require('../server/routes/models');
 const { createAgentDeliveryRouter } = require('../server/routes/agent-delivery');
 const { createSessionsRouter } = require('../server/routes/sessions');
 const { flushAllWrites, enqueueMcpCallLog } = require('../server/services/db-write-queue');
@@ -40,7 +41,7 @@ async function fixture(t) {
         res.setHeader('X-Request-Id',req.id);
         runWithRequestContext({ requestId: req.id, userId: actor.id }, next);
     }, criticalWriteResponse, auditRequests);
-    app.use('/api', createSessionsRouter(deps), createAdminUsersRouter(deps), createSettingsRouter(deps), createAgentDeliveryRouter(deps));
+    app.use('/api', createSessionsRouter(deps), createAdminUsersRouter(deps), createSettingsRouter(deps), createAgentDeliveryRouter(deps), createModelsRouter(deps));
     app.use((err, _req, res, _next) => res.status(err.status || 500).json({ error: err.message }));
     const server = await new Promise(resolve => {
         const listener = app.listen(0,'127.0.0.1',() => resolve(listener));
@@ -58,9 +59,9 @@ async function fixture(t) {
         await execute('DELETE FROM users WHERE id=?',[user.id]);
     });
     return { user, manager, admin, as(value) { actor = value; },
-        async call(route, method='GET', body, expected=200) {
+        async call(route, method='GET', body, expected=200, headers={}) {
             const response = await fetch('http://127.0.0.1:' + server.address().port + '/api/' + route,
-                {method,headers:{'content-type':'application/json'},body: JSON.stringify(body)});
+                {method,headers:{'content-type':'application/json',...headers},body: JSON.stringify(body)});
             const buffer = Buffer.from(await response.arrayBuffer());
             assert.equal(response.status, expected, '接口 ' + route + ' 返回 ' + response.status);
             await flushAllWrites();
@@ -95,6 +96,76 @@ test('系统设置访问只接受有权打开的菜单，按服务端名称记�
     as(admin);
     const csv = (await call('admin/logs/export?' + filters)).buffer.toString('utf8');
     assert.match(csv, /访问系统设置.*用户管理/);
+});
+
+test('设置变更和审计共同回滚，缓存只发布已提交值，访问和异常可关联', async t => {
+    const { admin, as, call } = await fixture(t);
+    const settings = require('../server/services/app-settings');
+    const visitId = randomUUID().replaceAll('-', '');
+    const headers = { 'x-pivot-settings-visit': visitId };
+    const keys = ['allow_public_registration','rag_rerank_enabled','rag_rerank_api_key','max_concurrent_ai_requests','max_ai_queue_size'];
+    const previous = await query('SELECT * FROM app_settings WHERE key=ANY(?::text[])', [keys]);
+    t.after(async () => {
+        await execute('DELETE FROM app_settings WHERE key=ANY(?::text[])', [keys]);
+        for (const row of previous) await settings.setAppSettingAsync(row.key, row.value, { updatedBy: row.updated_by, updatedAt: row.updated_at });
+        await settings.refreshAppSettingsCache();
+        await execute("DELETE FROM audit_logs WHERE audit_meta->>'visitId'=?", [visitId]);
+    });
+    as(admin);
+    await call('admin/users/registration','PUT',{allowPublicRegistration:'false'},400);
+    for (const key of keys) await settings.setAppSettingAsync(key, key.startsWith('max_') ? '10' : 'false');
+    await call('admin/settings/visits','POST',{tab:'global-params'},200,headers);
+    await call('admin/settings/load-failures','POST',{tab:'global-params'},200,headers);
+    const failure = t.mock.method(records, 'insertAudit', async () => { throw new Error('模拟审计写入失败'); });
+    await call('admin/users/registration','PUT',{allowPublicRegistration:true},500,headers);
+    await call('admin/settings/runtime','PUT',{max_concurrent_ai_requests:3,max_ai_queue_size:21},500,headers);
+    failure.mock.restore();
+    await call('admin/settings','PUT',{rag_rerank_enabled:true,default_model_id:2147483647},400,headers);
+    for (const key of keys) {
+        const expected = key.startsWith('max_') ? '10' : 'false';
+        assert.equal(settings.getAppSettingValue(key),expected);
+        assert.equal((await queryOne('SELECT value FROM app_settings WHERE key=?',[key])).value,expected);
+    }
+    await call('admin/users/registration','PUT',{allowPublicRegistration:true},200,headers);
+    assert.equal(settings.getAppSettingValue('allow_public_registration'),'true');
+    await call('admin/settings','PUT',{rag_rerank_enabled:true,rag_rerank_api_key:'合成新配置内容'},200,headers);
+    const linked = await records.listAuditRecords(admin,{visitId});
+    assert.equal(linked.total,7);
+    assert.equal(linked.data.find(row=>row.audit_meta.code==='settings.load_failed').audit_meta.result,'failed');
+    const update = linked.data.find(row=>row.action==='修改系统设置' && row.audit_meta.result==='success');
+    assert.ok(update.audit_meta.changes.some(item=>item.label==='重排序' && item.before==='否' && item.after==='是'));
+    assert.ok(update.audit_meta.changes.some(item=>item.label==='重排序服务密钥' && item.after==='已更新'));
+    assert.doesNotMatch(JSON.stringify(linked),/合成新配置内容/);
+    const exported = (await call('admin/logs/export?visitId=' + visitId)).buffer.toString();
+    assert.match(exported,/重排序服务密钥/);
+    assert.doesNotMatch(exported,/合成新配置内容/);
+});
+
+test('新增用户和模型可按类型追踪，模型修改只输出脱敏对比', async t => {
+    const { admin, user, manager, as, call } = await fixture(t);
+    as(manager);
+    const username = 'audit_' + randomUUID().slice(0,8);
+    const added = (await call('admin/users','POST',{ username, password:'Example-Aa1!' })).json().user;
+    t.after(async () => execute('DELETE FROM users WHERE id=?',[added.id]));
+    const found = await records.listAuditRecords(admin,{ username:user.username,objectType:'users',objectId:String(added.id) });
+    assert.equal(found.data[0].action,'创建用户');
+    as(admin);
+    const roleChange = await call('admin/users/' + added.id, 'PUT', { nickname:'回归用户',unit:'测试部门',role:'admin',status:'active' });
+    const [update] = (await records.listAuditRecords(admin, { requestId:roleChange.request })).data;
+    assert.deepEqual(update.audit_meta.changes, [{ label:'角色', before:'普通用户', after:'管理员' }]);
+    const viewed = await call('admin/users/' + added.id + '/messages');
+    const [read] = (await records.listAuditRecords(admin,{ requestId:viewed.request })).data;
+    assert.equal(read.action, '查阅用户会话记录');
+    assert.equal(read.audit_meta.feature, '用户管理');
+    as(manager);
+    const body = { name: username, url:'https://example.com/v1', model_name:'sample', api_key:'audit-sample-key' };
+    await call('models','POST',body);
+    const model = await queryOne('SELECT id FROM models WHERE user_id=? AND name=?',[user.id,username]);
+    await call('models/'+model.id,'PUT',{...body,api_key:'audit-updated-key',max_concurrent:3});
+    const logs = await records.listAuditRecords(admin,{username:user.username, objectType:'models', objectId:String(model.id)});
+    assert.deepEqual(logs.data.map(row=>row.action),['修改模型','添加模型']);
+    assert.ok(logs.data[0].audit_meta.changes.some(item=>item.label==='并发上限' && item.after==='3'));
+    assert.doesNotMatch(JSON.stringify(logs),/audit-sample-key|audit-updated-key|example\.com/);
 });
 
 test('设备心跳成功不生成业务操作，注册、拒绝和失败仍有审计', async t => {
@@ -160,6 +231,69 @@ test('实际会话、拒绝、日志查阅与跨来源筛选，旧数据不伪�
     assert.ok(old.data.some(row=>row.action==='历史日志' && !row.audit_meta));
 });
 
+test('应用读取按执行的业务记录，建模草稿不受心跳过滤，后台详情轮询不刷屏', async t => {
+    const { user,admin } = await fixture(t);
+    const app = express();
+    app.use((req,_res,next) => { req.user=user; next(); },criticalWriteResponse,auditRequests);
+    const done = (_req,res) => res.json({ success:true });
+    const regulations = express.Router();
+    regulations.get('/documents/search',done);
+    regulations.get('/search/hybrid',done);
+    app.use('/api/apps/regulations', regulations);
+    app.put('/api/apps/data-analysis/models/:modelId/draft',done);
+    app.get('/api/apps/mindmaps/:id',done);
+    app.get('/api/apps/official-writing/documents/:clientId',done);
+    app.get('/api/apps/presentations/:id',done);
+    app.get('/api/apps/data-analysis/datasets/:id',done);
+    for (const id of ['ocr','pdf-tools','transcription']) app.get('/api/apps/'+id+'/jobs/:id',done);
+    const server = app.listen(0,'127.0.0.1');
+    await require('node:events').once(server,'listening');
+    t.after(() => new Promise(resolve => server.close(resolve)));
+    const visit = async (path, options) => {
+        const response = await fetch('http://127.0.0.1:'+server.address().port+'/api/apps/'+path, options);
+        assert.equal(response.status,200);
+        await response.json();
+    };
+    await visit('data-analysis/models/m1/draft',{method:'PUT'});
+    for (const path of ['regulations/documents/search?q=private-query','regulations/search/hybrid?q=private-query',
+        'mindmaps/51','official-writing/documents/d1','presentations/52','data-analysis/datasets/53']) await visit(path);
+    for (const appId of ['ocr','pdf-tools','transcription']) {
+        const path = appId+'/jobs/71';
+        await visit(path);
+        await visit(path, { headers:{ 'X-Pivot-App-View':'detail' } });
+    }
+    await flushAllWrites();
+    const list = await records.listAuditRecords(admin,{ username:user.username });
+    assert.equal(list.total,10);
+    assert.doesNotMatch(JSON.stringify(list), /private-query|业务请求/);
+    assert.equal(list.data.find(row=>row.audit_meta.objectId==='m1').action,'保存数据模型草稿');
+    assert.equal(list.data.filter(row=>row.audit_meta.objectId==='71').length,3);
+});
+
+test('升级不推测空时间和 IP，历史任务使用来源时间，真实新变化仍进入当日', async t => {
+    const { user, admin } = await fixture(t);
+    const id = randomUUID();
+    await execute("INSERT INTO audit_logs(user_id,action,timestamp) VALUES (?,'知识库旧记录',NULL)",[user.id]);
+    const [legacy] = require('../server/db/migrations/audit-logs-timestamp-repair');
+    await legacy.upPg({query:async () => assert.fail('不能通过相邻行或迁移时间回填历史记录')});
+    const old = await queryOne("SELECT timestamp,ip_address FROM audit_logs WHERE user_id=? AND action='知识库旧记录'",[user.id]);
+    assert.equal(old.timestamp,null);
+    assert.equal(old.ip_address,null);
+    t.after(async () => {
+        await execute('DELETE FROM agent_runs WHERE id=?',[id]);
+        await execute("DELETE FROM audit_logs WHERE audit_meta->>'runId'=?",[id]);
+    });
+    await execute(`INSERT INTO agent_runs(id,user_id,goal,status,created_at)
+        VALUES (?,?,'时间核验','queued','2002-05-01 23:59:59+08')`,[id,user.id]);
+    await execute("UPDATE agent_runs SET status='completed',completed_at='2002-05-02 00:00:01+08' WHERE id=?",[id]);
+    const day = async date => (await records.listAuditRecords(admin,{runId:id,start:date,end:date})).data;
+    assert.deepEqual((await day('2002-05-01')).map(row=>row.timestamp),['2002-05-01 23:59:59']);
+    assert.deepEqual((await day('2002-05-02')).map(row=>row.timestamp),['2002-05-02 00:00:01']);
+    await execute("UPDATE agent_runs SET status='queued' WHERE id=?",[id]);
+    const recent = await queryOne("SELECT COUNT(*) AS n FROM audit_logs WHERE audit_meta->>'runId'=? AND timestamp>now()-interval '1 minute'",[id]);
+    assert.equal(recent.n,1);
+});
+
 test('任务终态和操作记录与业务事务一致，回滚不留成功事件', async t => {
     const { user,admin } = await fixture(t);
     const id = randomUUID();
@@ -170,12 +304,42 @@ test('任务终态和操作记录与业务事务一致，回滚不留成功事�
             await trx.execute("UPDATE agent_runs SET status='completed' WHERE id=?",[id]);
             throw new Error('模拟回滚');
         }), /模拟回滚/);
+        await execute("UPDATE agent_runs SET status='awaiting_approval' WHERE id=?",[id]);
+        await execute("UPDATE agent_runs SET status='waiting_approval' WHERE id=?",[id]);
         await execute("UPDATE agent_runs SET status='partial' WHERE id=?",[id]);
         await execute("UPDATE agent_runs SET status='partial' WHERE id=?",[id]);
         const data = await records.listAuditRecords(admin,{ runId:id, dataset:'all' });
-        assert.deepEqual(data.data.map(row=>row.audit_meta.result),['partial','accepted']);
+        assert.deepEqual(data.data.map(row=>row.audit_meta.result),['partial','pending','pending','accepted']);
         assert.ok(data.data.every(row=>row.username===user.username && row.audit_meta.operationId===id));
     } finally { await execute('DELETE FROM agent_runs WHERE id=?',[id]); }
+});
+
+test('分析作业区分取消和等待重试，合规包与列表共用后台事件发起人', async t => {
+    const { user, admin, call, as } = await fixture(t);
+    const runId = randomUUID();
+    await execute("UPDATE users SET unit='业务一部' WHERE id=?", [user.id]);
+    await execute(`INSERT INTO analysis_audit_events(id,run_id,action,outcome)
+        VALUES (?,?,'job_failed','retry_wait'),(?,?,'job_failed','cancelled')`,[randomUUID(),runId,randomUUID(),runId]);
+    await execute(`INSERT INTO audit_logs(action,details,timestamp,audit_meta) VALUES
+        ('后台测试','合规包归属','2004-03-02 17:00:00+08',?::jsonb)`,
+        [JSON.stringify({initiatorId:user.id,runId,actorType:'system',source:'worker'})]);
+    t.after(async () => {
+        await execute("DELETE FROM audit_logs WHERE audit_meta->>'runId'=?",[runId]);
+        await execute('DELETE FROM analysis_audit_events WHERE run_id=?',[runId]);
+    });
+    as(admin);
+    const events = await records.listAuditRecords(admin,{ dataset:'analysis',runId });
+    assert.deepEqual(events.data.map(item => item.audit_meta.result).sort(),['cancelled','pending']);
+    const [row] = (await records.listAuditRecords(admin,{runId})).data;
+    const file = await call('admin/compliance/export?start=2004-03-02&end=2004-03-02');
+    const zip = await JSZip.loadAsync(file.buffer);
+    const csv = Papa.parse(await zip.file('audit_logs.csv').async('string'), { header:true,skipEmptyLines:true });
+    const exported = csv.data.find(item => item['Run ID'] === runId);
+    assert.equal(exported.User,user.username);
+    assert.equal(exported.Unit,'业务一部');
+    assert.equal(exported.User,row.username);
+    assert.equal(exported.Unit,row.unit);
+    assert.equal(exported['Actor Type'],'system');
 });
 
 test('失败回复已保存时仍标记业务失败，接纳与终态按轮次关联', async t => {
@@ -260,6 +424,19 @@ test('审计文件跨五万条完整输出，合规包对齐独立计量、跨�
     await jobs.expire();
     assert.equal(await jobs.getJob(admin.id,job.id),null);
     assert.equal((await query('SELECT part FROM audit_export_parts WHERE job_id=?',[job.id])).length,0);
+
+    // 服务端删除合规包：非超管拒绝、生成中返回 409、就绪后直接级联删除并写审计
+    const deletable = (await call('admin/compliance/jobs','POST',filters,202)).json().job;
+    await call('admin/compliance/jobs/' + deletable.id,'DELETE',undefined,409);
+    await center.processExports();
+    as(manager);
+    await call('admin/compliance/jobs/' + deletable.id,'DELETE',undefined,403);
+    as(admin);
+    const removed = (await call('admin/compliance/jobs/' + deletable.id,'DELETE',undefined,200)).json();
+    assert.deepEqual(removed, { deleted: true, id: deletable.id });
+    assert.equal((await call('admin/compliance/jobs')).json().job, null);
+    assert.equal((await query('SELECT part FROM audit_export_parts WHERE job_id=?',[deletable.id])).length,0);
+    await call('admin/compliance/jobs/' + deletable.id,'DELETE',undefined,404);
 });
 
 test('诊断默认只记元数据，临时留存按密钥编号和时限限制，过期清理不影响审计',async t=>{

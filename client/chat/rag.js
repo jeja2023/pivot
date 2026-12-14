@@ -247,6 +247,7 @@ document.addEventListener('click', async (event) => {
     }
 
     if (event.target.closest('#rag-refresh-btn')) {
+        void window.Pivot.getModule?.('knowledge.retrievalSummary')?.loadReindexProgress?.();
         window.Pivot.legacy.loadKnowledgeDocs();
         return;
     }

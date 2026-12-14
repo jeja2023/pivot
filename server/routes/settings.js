@@ -2,13 +2,14 @@
 const express = require('express');
 const { queryOne, execute, transaction } = require('../db/client');
 const { asyncHandler } = require('../http');
-const { getBeijingTimestamp } = require('../time');
+const { settingsAudit } = require('../services/settings-audit');
+const { saveSettings } = require('../repositories/settings-updates');
 const { clearAllRagCache } = require('../services/rag-cache');
 const {
     getAppSettingsMap,
     getAppSettingValue,
     refreshAppSettingsCache,
-    setAppSettingAsync
+    saveAppSettings
 } = require('../services/app-settings');
 const { assertSafeOutboundHostname, assertSafeOutboundUrl, getSafeOutboundOptionsForUser, validateModelUrl } = require('../security');
 const {
@@ -22,8 +23,7 @@ const {
     toRagSettingValue
 } = require('../services/rag-config');
 const {
-    deleteUserSettingAsync,
-    setUserSettingAsync
+    refreshUserSettingsCacheForUser
 } = require('../services/user-settings');
 const {
     MEMORY_CONFIG_KEYS,
@@ -188,27 +188,23 @@ function getPublicSettings() {
     }));
 }
 
-async function saveUserEmbeddingSettings(req, updates) {
-    const now = getBeijingTimestamp();
-    const changed = [];
-
-    for (const key of Object.keys(updates || {})) {
-        if (!userEmbeddingSettings.has(key)) continue;
-        const value = toSettingValue(key, updates[key]);
-        if (key === RAG_CONFIG_KEYS.embeddingApiUrl && value) {
+async function prepareSettingUpdates(req, allowed) {
+    const entries = [];
+    for (const [key, raw] of Object.entries(req.body || {})) {
+        if (!allowed.has(key)) continue;
+        const value = toSettingValue(key, raw);
+        if (key === 'default_model_id' && value) {
+            const model = await queryOne('SELECT id, status FROM models WHERE id = ? AND user_id IS NULL', [value]);
+            if (!model) throw Object.assign(new Error('系统默认模型只能选择全局模型，不能选择用户私有模型'), { status: 400 });
+            if (model.status === 'disabled') throw Object.assign(new Error('不能将已关闭/停用的模型设为系统默认模型'), { status: 400 });
+        }
+        if ([RAG_CONFIG_KEYS.embeddingApiUrl, RAG_CONFIG_KEYS.rerankApiUrl].includes(key) && value) {
             await assertSafeOutboundUrl(value, req.user);
         }
-        if (key === RAG_CONFIG_KEYS.embeddingApiKey && !value) continue;
-        if (key !== RAG_CONFIG_KEYS.embeddingApiKey && !value) {
-            await deleteUserSettingAsync(req.user.id, key);
-            changed.push(`${key}=<fallback>`);
-            continue;
-        }
-        await setUserSettingAsync(req.user.id, key, value, { updatedAt: now });
-        changed.push(key === RAG_CONFIG_KEYS.embeddingApiKey ? `${key}=********` : `${key}=${value}`);
+        if ([RAG_CONFIG_KEYS.embeddingApiKey, RAG_CONFIG_KEYS.rerankApiKey].includes(key) && !value) continue;
+        entries.push({ key, value });
     }
-
-    return changed;
+    return entries;
 }
 
 function createSettingsRouter({ authMiddleware, adminMiddleware, logAction }) {
@@ -216,7 +212,7 @@ function createSettingsRouter({ authMiddleware, adminMiddleware, logAction }) {
     registerSpeechSettingsRoutes(router, { authMiddleware, logAction });
     registerPresentationMasterSettingsRoutes(router, { authMiddleware, logAction });
 
-    router.post('/admin/settings/visits', authMiddleware, adminMiddleware, (req, res) => {
+    function recordSettingsEvent(req, res, failed) {
         const tab = req.body?.tab;
         if (typeof tab !== 'string' || !Object.hasOwn(systemSettingsTabs, tab)) {
             return res.status(400).json({ error: '设置菜单无效，请刷新页面后重试。' });
@@ -224,11 +220,15 @@ function createSettingsRouter({ authMiddleware, adminMiddleware, logAction }) {
         if (tab === 'tool-policy' && !isSuperAdmin(req.user)) {
             return res.status(403).json({ error: '仅系统管理员可访问工具策略，请选择其他菜单。' });
         }
-        logAction(req, '访问系统设置', systemSettingsTabs[tab], {
-            code: 'settings.visit', objectType: 'settings-tab', objectId: tab
+        logAction(req, failed ? '设置数据加载失败' : '访问系统设置', systemSettingsTabs[tab], {
+            code: failed ? 'settings.load_failed' : 'settings.visit', feature: systemSettingsTabs[tab],
+            objectType: 'settings-tab', objectId: tab, result: failed ? 'failed' : 'success',
+            reason: failed ? 'SETTINGS_LOAD_FAILED' : undefined
         });
         res.json({ success: true });
-    });
+    }
+    router.post('/admin/settings/visits', authMiddleware, adminMiddleware, (req, res) => recordSettingsEvent(req, res, false));
+    router.post('/admin/settings/load-failures', authMiddleware, adminMiddleware, (req, res) => recordSettingsEvent(req, res, true));
 
     router.get('/settings', authMiddleware, asyncHandler(async (req, res) => {
         const settings = getSettings();
@@ -392,10 +392,11 @@ function createSettingsRouter({ authMiddleware, adminMiddleware, logAction }) {
     }));
 
     router.put('/settings/embedding', authMiddleware, asyncHandler(async (req, res) => {
-        const changed = await saveUserEmbeddingSettings(req, req.body || {});
-        if (changed.length > 0) {
+        const entries = await prepareSettingUpdates(req, userEmbeddingSettings);
+        const saved = await saveSettings(entries, req.user.id, settingsAudit(req, logAction, '修改个人向量模型配置'), true);
+        if (saved.length) {
+            await refreshUserSettingsCacheForUser(req.user.id);
             clearAllRagCache();
-            logAction(req, '修改个人向量模型配置', changed.join('；'));
         }
         const isSuper = isSuperAdmin(req.user);
         const userEmbedding = await getPublicEmbeddingConfigAsync(req.user?.id);
@@ -445,9 +446,8 @@ function createSettingsRouter({ authMiddleware, adminMiddleware, logAction }) {
 
     router.put('/admin/settings/memory', authMiddleware, requireCapability('manageGlobalSettings'), asyncHandler(async (req, res) => {
         const value = toMemorySettingValue(MEMORY_CONFIG_KEYS.threshold, req.body?.memory_threshold ?? req.body?.threshold);
-        await setAppSettingAsync(MEMORY_CONFIG_KEYS.threshold, value, { updatedBy: req.user.id });
-
-        logAction(req, '修改长期记忆相似度阈值', `${MEMORY_CONFIG_KEYS.threshold}=${value}`);
+        await saveAppSettings([{ key: MEMORY_CONFIG_KEYS.threshold, value }], req.user.id,
+            settingsAudit(req, logAction, '修改长期记忆相似度阈值'));
         const settings = getSettings();
         res.json({
             success: true,
@@ -462,7 +462,7 @@ function createSettingsRouter({ authMiddleware, adminMiddleware, logAction }) {
         if (!isSuperAdmin(req.user)) {
             return res.status(403).json({ error: '只有 admin 权限层级可以修改全局参数。' });
         }
-        const result = await saveRuntimeConfigAsync(req.body || {}, req.user?.id || null);
+        const result = await saveRuntimeConfigAsync(req.body || {}, req.user.id, settingsAudit(req, logAction, '修改系统运行配置'));
         if (result.error) return res.status(400).json({ error: result.error });
 
         let modelEndpointRuntime = [];
@@ -484,10 +484,6 @@ function createSettingsRouter({ authMiddleware, adminMiddleware, logAction }) {
 
         invalidateMonitorSummaryCache();
 
-        if (result.changed.length > 0) {
-            logAction(req, '修改系统运行配置', result.changed.join('；'));
-        }
-
         res.json({
             success: true,
             runtimeConfig: result.config,
@@ -504,37 +500,9 @@ function createSettingsRouter({ authMiddleware, adminMiddleware, logAction }) {
         if (!isSuperAdmin(req.user)) {
             return res.status(403).json({ error: '只有 admin 权限层级可以修改系统全局设置。' });
         }
-        const updates = req.body || {};
-        const changed = [];
-        for (const key of Object.keys(updates)) {
-            if (!allowedSettings.has(key)) continue;
-            const value = toSettingValue(key, updates[key]);
-            if (key === 'default_model_id' && value) {
-                const globalModel = await queryOne('SELECT id, status FROM models WHERE id = ? AND user_id IS NULL', [value]);
-                if (!globalModel) {
-                    throw new Error('系统默认模型只能选择全局模型，不能选择用户私有模型');
-                }
-                if (globalModel.status === 'disabled') {
-                    throw new Error('不能将已关闭/停用的模型设为系统默认模型');
-                }
-            }
-            if (key === RAG_CONFIG_KEYS.embeddingApiUrl && value) {
-                await assertSafeOutboundUrl(value, req.user);
-            }
-            if (key === RAG_CONFIG_KEYS.rerankApiUrl && value) {
-                await assertSafeOutboundUrl(value, req.user);
-            }
-            if ((key === RAG_CONFIG_KEYS.embeddingApiKey || key === RAG_CONFIG_KEYS.rerankApiKey) && !value) continue;
-            await setAppSettingAsync(key, value, { updatedBy: req.user.id });
-            changed.push([RAG_CONFIG_KEYS.embeddingApiKey, RAG_CONFIG_KEYS.rerankApiKey].includes(key) ? `${key}=********` : `${key}=${value}`);
-        }
-
-        if (changed.length > 0) {
-            logAction(req, '修改系统设置', changed.join('，'));
-            if (changed.some(item => item.startsWith('rag_'))) {
-                clearAllRagCache();
-            }
-        }
+        const entries = await prepareSettingUpdates(req, allowedSettings);
+        const saved = await saveAppSettings(entries, req.user.id, settingsAudit(req, logAction, '修改系统设置'));
+        if (saved.some(item => item.key.startsWith('rag_'))) clearAllRagCache();
 
         const settings = getSettings();
         res.json({

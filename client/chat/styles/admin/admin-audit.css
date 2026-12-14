@@ -99,13 +99,18 @@
     text-align: left;
 }
 
+.audit-log-tab .audit-package[hidden] {
+    display: none;
+}
+
 .audit-log-tab .audit-package-actions {
     display: inline-flex;
     align-items: center;
     gap: 6px;
 }
 
-.audit-log-tab .audit-package-actions .btn-secondary {
+.audit-log-tab .audit-package-actions .btn-secondary,
+.audit-log-tab .audit-package-actions .btn-danger-outline {
     height: 24px;
     padding: 0 8px;
     font-size: 0.72rem;

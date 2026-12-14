@@ -275,11 +275,11 @@
     }
 
     function jobStatusLabel(status) {
-        return ({ completed: '已完成', running: '处理中', queued: '排队中', retry_wait: '等待重试', failed: '失败', cancelled: '已取消' })[status] || status || '-';
+        return ({ completed: '已完成', running: '处理中', queued: '排队中', paused: '已暂停', retry_wait: '等待重试', failed: '失败', cancelled: '已取消' })[status] || status || '-';
     }
 
     function jobStatusClass(status) {
-        return ({ completed: 'is-completed', running: 'is-running', queued: 'is-queued', retry_wait: 'is-retry', failed: 'is-failed', cancelled: 'is-cancelled' })[status] || 'is-queued';
+        return ({ completed: 'is-completed', running: 'is-running', queued: 'is-queued', paused: 'is-retry', retry_wait: 'is-retry', failed: 'is-failed', cancelled: 'is-cancelled' })[status] || 'is-queued';
     }
 
     function renderJobs() {

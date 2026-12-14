@@ -232,7 +232,7 @@ test('知识图谱默认显示力导向概览，可拖动节点并聚焦二跳�
             nodes: id === 1 ? nodes : [...nodes, ...outerNodes], relations: id === 1 ? relations : [...relations, ...outerRelations] } });
     });
     await page.evaluate(() => window.Pivot.moduleApi('workspaces.navigation').openKnowledgeWorkbench());
-    await page.locator('summary').filter({ hasText: '检索与图谱' }).click();
+    await page.locator('summary').filter({ hasText: '召回与图谱' }).click();
     await page.locator('#rag-graph-open-btn').click();
     const graph = page.getByRole('dialog', { name: '知识图谱' });
     const canvas = graph.locator('#rag-graph-canvas');
@@ -623,13 +623,80 @@ test('全库重建显示持久任务的调度进度，调度完成后恢复入�
     const reindex = workspace.getByRole('menuitem', { name: '全库重建向量' });
     await reindex.click();
     await page.getByRole('alertdialog').getByRole('button', { name: '确定' }).click();
-    const progress = workspace.locator('#rag-system-reindex-progress');
+    const modal = page.locator('#knowledge-reindex-modal');
+    await expect(modal).toBeVisible();
+    const progress = modal.locator('#rag-system-reindex-progress');
     await expect(progress).toContainText('等待调度');
     await expect(progress).toContainText('2002');
     await expect(progress).toContainText('调度完成');
     await expect(progress).toContainText('已有任务 1 份');
     expect(submissions).toBe(1);
     await expect(workspace.locator('#rag-system-reindex-btn')).toBeEnabled();
+    await modal.locator('#rag-reindex-modal-close').click();
+    await expect(modal).toBeHidden();
+});
+
+test('重建任务支持分批暂停、继续和确认终止，窄屏与重新打开后仍能操作', async ({ page }) => {
+    await page.goto('/chat');
+    await page.locator('#username').fill('admin');
+    await page.locator('#password').fill(process.env.DEFAULT_ADMIN_PASSWORD || 'E2eAdmin123');
+    await page.locator('#auth-submit').click();
+    await expect(page.locator('#auth-container')).toBeHidden();
+    const full = { id: 41, kind: 'full', status: 'indexing', total: 98765, scanned: 98765, scheduled: 98764,
+        alreadyProcessing: 1, succeeded: 98750, failed: 2, running: 1 };
+    const failed = { id: 42, kind: 'error', status: 'indexing', scheduled: 5, succeeded: 2, running: 1 };
+    const actions = [];
+    await page.route('**/api/rag/admin/docs/reindex-all', route => route.fulfill({ json: { run: full, runs: [full, failed] } }));
+    await page.route('**/api/rag/docs/reindex-runs/*/*', route => {
+        const [id, action] = route.request().url().split('/').slice(-2);
+        expect(route.request().method()).toBe('POST');
+        actions.push([id, action]);
+        const run = id === '41' ? full : failed;
+        run.status = { pause: 'paused', resume: 'indexing', cancel: 'cancelled' }[action];
+        return route.fulfill({ json: { run } });
+    });
+    const open = () => page.evaluate(() => window.Pivot.moduleApi('workspaces.navigation').openKnowledgeWorkbench());
+    const openReindexModal = async () => {
+        await page.locator('#rag-batch-governance-summary').click();
+        await page.locator('#rag-reindex-tasks-btn').click();
+        await expect(page.locator('#knowledge-reindex-modal')).toBeVisible();
+    };
+    await open();
+    await expect(page.locator('#rag-batch-governance-summary')).toContainText('批量治理 (2)');
+    await openReindexModal();
+    const panel = page.getByRole('region', { name: '重建任务' });
+    const all = panel.getByRole('group', { name: '全库重建 #41' });
+    const batch = panel.getByRole('group', { name: '失败文档重建 #42' });
+    for (const width of [1366, 390, 320]) {
+        await page.setViewportSize({ width, height: 900 });
+        await expect(all.getByRole('button', { name: '暂停' })).toBeVisible();
+        await expect(batch.getByRole('button', { name: '终止' })).toBeVisible();
+        expect(await panel.locator('.knowledge-reindex-active-list').evaluate(el => el.scrollWidth <= el.clientWidth && [...el.children].every(row => {
+            const label = row.firstChild.getBoundingClientRect();
+            const buttons = row.lastChild.getBoundingClientRect();
+            return row.scrollWidth <= row.clientWidth && (label.right <= buttons.left || label.bottom <= buttons.top);
+        }))).toBe(true);
+    }
+    await all.getByRole('button', { name: '暂停' }).click();
+    await expect(all).toContainText('已暂停');
+    await expect(batch).toContainText('正在索引');
+    await expect(page.locator('#rag-system-reindex-btn')).toBeDisabled();
+    await page.locator('#rag-reindex-modal-close').click();
+    await page.locator('#knowledge-modal-close').click();
+    await open();
+    await openReindexModal();
+    await all.getByRole('button', { name: '继续' }).click();
+    await expect(all).toContainText('正在索引');
+    await batch.getByRole('button', { name: '终止' }).click();
+    await page.keyboard.press('Escape');
+    await expect(batch).toContainText('正在索引');
+    await batch.getByRole('button', { name: '终止' }).click();
+    await expect(page.getByRole('alertdialog')).toContainText('失败文档重建 #42');
+    await page.getByRole('alertdialog').getByRole('button', { name: '确定' }).click();
+    await panel.locator('.knowledge-reindex-history > summary').click();
+    await expect(batch).toContainText('已终止');
+    await expect(batch.getByRole('button')).toHaveCount(0);
+    expect(actions).toEqual([['41', 'pause'], ['41', 'resume'], ['42', 'cancel']]);
 });
 
 test('全库重建真实入口由后台调度并重新生成文档分块', async ({ page }) => {
@@ -684,13 +751,21 @@ test('失败文档的批量重试返回实际调度数量并重新建立索引',
     } finally { await client.end(); }
     const retry = await page.request.post('/api/rag/docs/retry-failed', { headers });
     expect(retry.ok()).toBeTruthy();
-    expect(await retry.json()).toMatchObject({ success: true, total: 1, scheduled: 1, alreadyProcessing: 0 });
+    const result = await retry.json();
+    expect(result).toMatchObject({ success: true, total: 1, scheduled: 1, alreadyProcessing: 0, run: { kind: 'error' } });
     await expect.poll(async () => {
         const response = await page.request.get(`/api/rag/docs/${docId}`);
         if (!response.ok()) return false;
         const doc = await response.json();
         return ['ready', 'lexical_ready'].includes(doc.doc?.status) && doc.chunks?.some(chunk => chunk.content.includes('重试后应恢复'));
     }, { timeout: 30_000 }).toBe(true);
+    const list = await page.request.get('/api/rag/docs/reindex-runs');
+    expect((await list.json()).runs).toContainEqual(expect.objectContaining({
+        id: result.run.id, status: 'completed', succeeded: 1, unfinished: 0
+    }));
+    const controlUrl = `/api/rag/docs/reindex-runs/${result.run.id}`;
+    expect((await page.request.post(`${controlUrl}/cancel`, { headers })).status()).toBe(409);
+    expect((await page.request.post(`${controlUrl}/invalid`, { headers })).status()).toBe(400);
     const debug = await page.request.post('/api/rag/debug-query', { headers, data: { query: '重试后应恢复' } });
     expect(debug.ok()).toBeTruthy();
     const debugBody = await debug.json();

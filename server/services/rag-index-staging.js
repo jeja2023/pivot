@@ -47,15 +47,17 @@ async function discardKnowledgeIndexStage(stageId, deps = {}) {
     }, { statementTimeoutMs: STAGE_STATEMENT_TIMEOUT_MS });
 }
 
-async function swapKnowledgeIndexStage({ docId, stageId, userId, chunkCount, sourceHash, indexStatus = 'ready', coverageWarning = '', extractionCoverage = {}, indexFingerprint = '', enqueueLifecycle = null, lease = null, deps = {} }) {
+async function swapKnowledgeIndexStage({ docId, stageId, userId, chunkCount, sourceHash, indexStatus = 'ready', coverageWarning = '', extractionCoverage = {}, indexFingerprint = '', enqueueLifecycle = null, lease = null, signal, deps = {} }) {
     const now = getBeijingTimestamp();
     const runTransaction = deps.transaction || transaction;
     const lockLease = deps.lockCurrentKnowledgeLease || lockCurrentKnowledgeLease;
     await runTransaction(async trx => {
-        if (lease) {
+        async function assertLease() {
             const held = await lockLease(trx, { ...lease, docId, userId });
             if (!held) throw Object.assign(new Error('知识库索引任务租约已失效，不能切换索引。'), { code: 'KNOWLEDGE_JOB_LEASE_LOST' });
         }
+        // 可暂停的重建在发布前锁定租约，避免长时间迁移分块时挡住终止操作。失去租约会回滚整个切换。
+        if (lease && !lease.reindexRunId) await assertLease();
         const target = await trx.query('SELECT id FROM knowledge_docs WHERE id = ? AND user_id = ? AND deleted_at IS NULL FOR UPDATE', [docId, userId]);
         if (!target.length) throw new Error('文档已删除或无权访问，无法切换索引');
         const oldIds = await listChunkIds(trx, docId);
@@ -70,6 +72,7 @@ async function swapKnowledgeIndexStage({ docId, stageId, userId, chunkCount, sou
         );
         const affectedClaimIds = (oldClaimRows || []).map(row => Number(row.claim_id)).filter(Boolean);
         for (let index = 0; index < oldIds.length; index += CHUNK_BATCH_SIZE) {
+            signal?.throwIfAborted();
             const batch = oldIds.slice(index, index + CHUNK_BATCH_SIZE);
             const placeholders = batch.map(() => '?').join(',');
             await trx.execute(`UPDATE knowledge_graph_claim_evidence SET source_state = 'inactive', updated_at = ? WHERE source_doc_id = ? AND source_chunk_id IN (${placeholders}) AND source_state = 'active'`, [now, docId, ...batch]);
@@ -82,6 +85,7 @@ async function swapKnowledgeIndexStage({ docId, stageId, userId, chunkCount, sou
         // 修改 doc_id 会阻断 PostgreSQL HOT 更新并写入全部 GIN/向量索引，按批切换避免单条大 UPDATE 击穿 statement_timeout。
         const stageIds = await listChunkIds(trx, stageId);
         for (let index = 0; index < stageIds.length; index += CHUNK_BATCH_SIZE) {
+            signal?.throwIfAborted();
             const batch = stageIds.slice(index, index + CHUNK_BATCH_SIZE);
             const placeholders = batch.map(() => '?').join(',');
             await trx.execute(`UPDATE knowledge_chunks SET doc_id = ? WHERE id IN (${placeholders}) AND doc_id = ?`, [docId, ...batch, stageId]);
@@ -119,6 +123,7 @@ async function swapKnowledgeIndexStage({ docId, stageId, userId, chunkCount, sou
             `, [affectedEntityIds, now]);
         }
         await refreshGraphClaims(affectedClaimIds, { query: trx.query.bind(trx) });
+        if (lease?.reindexRunId) await assertLease();
         if (typeof enqueueLifecycle === 'function') await enqueueLifecycle(trx);
     }, { statementTimeoutMs: STAGE_STATEMENT_TIMEOUT_MS });
 }

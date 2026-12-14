@@ -11,7 +11,7 @@
  * 5. delivered 的前置条件是交付端回报摘要与 rendition.content_digest 一致；不一致记 failed 并告警，不重试。
  */
 const crypto = require('crypto');
-const { query, queryOne, execute } = require('../db/client');
+const { query, queryOne, execute, transaction } = require('../db/client');
 const { getBeijingTimestamp } = require('../time');
 const { assertTenantContext } = require('./agent-tenant-context');
 const {
@@ -341,120 +341,77 @@ async function loadClaimedIntent(user, intentId, claimToken, deviceId = '') {
     return { intent, tenant, alreadyDelivered: false };
 }
 
-/**
- * 交付端回执。
- * delivered 的前置条件是回报摘要与 rendition.content_digest 一致；
- * 不一致记 failed 并告警，且不重试（内容不一致意味着传输或篡改问题，重试无意义）。
- */
+// 回执状态、状态触发器和交付事件一起提交，直接返回本次写入的行，避免重试领取改变回执含义。
+async function commitDeliveryReceipt(intent, { state, eventType, failureCode = null, failureReason = null,
+    contentDigest = null, pathHint = null, overwritten = false, decisionReason }) {
+    const saved = await transaction(async trx => {
+        const row = await trx.queryOne(`
+            UPDATE agent_artifact_delivery_intents
+            SET state = ?, failure_code = ?, failure_reason = ?, confirmed_digest = ?, confirmed_path_hint = ?,
+                claimed_by = CASE WHEN ? THEN '' ELSE claimed_by END,
+                claim_token_hash = NULL, lease_expires_at = NULL, updated_at = ?
+            WHERE id = ? AND state = 'claimed' AND claim_token_hash = ? AND tenant_id = ? AND requested_by = ?
+            RETURNING *
+        `, [state, failureCode, failureReason, contentDigest, pathHint, state === 'pending', getBeijingTimestamp(),
+            intent.id, intent.claim_token_hash, intent.tenant_id, intent.requested_by]);
+        if (!row) {
+            const current = await trx.queryOne('SELECT * FROM agent_artifact_delivery_intents WHERE id = ? AND tenant_id = ? AND requested_by = ?',
+                [intent.id, intent.tenant_id, intent.requested_by]);
+            if (current?.state === 'delivered') return { intent: current, reused: true };
+            throw deliveryError('交付状态已变化，请刷新后检查结果。', 'ARTIFACT_DELIVERY_STATE_CONFLICT', 409);
+        }
+        const event = {
+            tenantId: row.tenant_id, intentId: row.id, renditionId: row.rendition_id, runId: row.run_id,
+            actorType: 'device', actorId: String(row.device_id || row.requested_by), channel: row.channel,
+            deviceId: row.device_id, pathHint, contentDigest
+        };
+        if (overwritten) await recordDeliveryEvent({
+            ...event, eventType: 'overwrite', decisionReason: '用户在本次交付中显式勾选了允许覆盖。'
+        }, { executor: trx });
+        await recordDeliveryEvent({ ...event, eventType, decisionReason }, { executor: trx });
+        return { intent: row, reused: false };
+    });
+    if (!saved.reused) {
+        recordDeliveryIntentState({ channel: intent.channel, state });
+        if (overwritten) recordDeliveryOverwrite();
+    }
+    return saved;
+}
+
 async function confirmDelivery(user, input = {}) {
-    const { intent, tenant, alreadyDelivered } = await loadClaimedIntent(user, input.intentId, input.claimToken, input.deviceId);
+    const { intent, alreadyDelivered } = await loadClaimedIntent(user, input.intentId, input.claimToken, input.deviceId);
     if (alreadyDelivered) return { intent, reused: true };
     const { getRenditionForUser } = require('./agent-artifact-renditions');
     const rendition = await getRenditionForUser(intent.rendition_id, user);
     if (!rendition) throw deliveryError('渲染产物不存在或无权访问。', 'ARTIFACT_NOT_FOUND', 404);
     const confirmedDigest = String(input.confirmedDigest || '').trim().toLowerCase();
-    const now = getBeijingTimestamp();
-    if (!/^[0-9a-f]{64}$/.test(confirmedDigest) || confirmedDigest !== String(rendition.content_digest).toLowerCase()) {
-        recordDeliveryDigestMismatch();
-        await execute(`
-            UPDATE agent_artifact_delivery_intents
-            SET state = 'failed', failure_code = 'digest_mismatch', failure_reason = '交付端回报摘要与登记摘要不一致。',
-                claim_token_hash = NULL, lease_expires_at = NULL, confirmed_digest = ?, updated_at = ?
-            WHERE id = ?
-        `, [confirmedDigest || null, now, intent.id]);
-        recordDeliveryIntentState({ channel: intent.channel, state: 'failed' });
-        await recordDeliveryEvent({
-            tenantId: tenant.tenantId,
-            intentId: intent.id,
-            renditionId: rendition.id,
-            runId: intent.run_id,
-            actorType: 'device',
-            actorId: String(intent.device_id || user.id),
-            eventType: 'digest_mismatch',
-            channel: intent.channel,
-            deviceId: intent.device_id,
-            contentDigest: confirmedDigest || null,
+    const validDigest = /^[0-9a-f]{64}$/.test(confirmedDigest);
+    if (!validDigest || confirmedDigest !== String(rendition.content_digest).toLowerCase()) {
+        const saved = await commitDeliveryReceipt(intent, {
+            state: 'failed', eventType: 'digest_mismatch', contentDigest: validDigest ? confirmedDigest : null,
+            failureCode: 'digest_mismatch', failureReason: '交付端回报摘要与登记摘要不一致。',
             decisionReason: '摘要不一致，已判定为失败且不重试。'
         });
+        if (saved.reused) return saved;
+        recordDeliveryDigestMismatch();
         throw deliveryError('交付内容摘要不一致，已记为失败且不会重试。', 'ARTIFACT_DELIVERY_DIGEST_MISMATCH', 409);
     }
-    const pathHint = String(input.pathHint || intent.target_filename || '').slice(0, 255);
-    await execute(`
-        UPDATE agent_artifact_delivery_intents
-        SET state = 'delivered', confirmed_digest = ?, confirmed_path_hint = ?,
-            claim_token_hash = NULL, lease_expires_at = NULL, updated_at = ?
-        WHERE id = ?
-    `, [confirmedDigest, pathHint, now, intent.id]);
-    recordDeliveryIntentState({ channel: intent.channel, state: 'delivered' });
-    if (input.overwritten === true) {
-        recordDeliveryOverwrite();
-        await recordDeliveryEvent({
-            tenantId: tenant.tenantId,
-            intentId: intent.id,
-            renditionId: rendition.id,
-            runId: intent.run_id,
-            actorType: 'device',
-            actorId: String(intent.device_id || user.id),
-            eventType: 'overwrite',
-            channel: intent.channel,
-            deviceId: intent.device_id,
-            pathHint,
-            contentDigest: confirmedDigest,
-            decisionReason: '用户在本次交付中显式勾选了允许覆盖。'
-        });
-    }
-    await recordDeliveryEvent({
-        tenantId: tenant.tenantId,
-        intentId: intent.id,
-        renditionId: rendition.id,
-        runId: intent.run_id,
-        actorType: 'device',
-        actorId: String(intent.device_id || user.id),
-        eventType: 'delivered',
-        channel: intent.channel,
-        deviceId: intent.device_id,
-        pathHint,
-        contentDigest: confirmedDigest
+    return commitDeliveryReceipt(intent, {
+        state: 'delivered', eventType: 'delivered', contentDigest: confirmedDigest, overwritten: input.overwritten === true,
+        pathHint: String(input.pathHint || intent.target_filename || '').slice(0, 255)
     });
-    return { intent: await queryOne('SELECT * FROM agent_artifact_delivery_intents WHERE id = ?', [intent.id]), reused: false };
 }
 
-/** 交付端报告失败：回到 pending 等待重试，达上限转 failed。 */
 async function failDelivery(user, input = {}) {
-    const { intent, tenant, alreadyDelivered } = await loadClaimedIntent(user, input.intentId, input.claimToken, input.deviceId);
+    const { intent, alreadyDelivered } = await loadClaimedIntent(user, input.intentId, input.claimToken, input.deviceId);
     if (alreadyDelivered) return { intent, reused: true };
-    const now = getBeijingTimestamp();
     const failureCode = String(input.failureCode || 'device_reported_failure').slice(0, 64);
     const failureReason = String(input.failureReason || '交付端报告写入失败。').slice(0, 2000);
     const exhausted = Number(intent.attempt_count || 0) >= maxAttempts();
-    if (exhausted) {
-        await execute(`
-            UPDATE agent_artifact_delivery_intents
-            SET state = 'failed', failure_code = ?, failure_reason = ?, claim_token_hash = NULL, lease_expires_at = NULL, updated_at = ?
-            WHERE id = ?
-        `, [failureCode, failureReason, now, intent.id]);
-    } else {
-        await execute(`
-            UPDATE agent_artifact_delivery_intents
-            SET state = 'pending', failure_code = ?, failure_reason = ?, claimed_by = '', claim_token_hash = NULL,
-                lease_expires_at = NULL, updated_at = ?
-            WHERE id = ?
-        `, [failureCode, failureReason, now, intent.id]);
-    }
-    recordDeliveryIntentState({ channel: intent.channel, state: exhausted ? 'failed' : 'pending' });
-    await recordDeliveryEvent({
-        tenantId: tenant.tenantId,
-        intentId: intent.id,
-        renditionId: intent.rendition_id,
-        runId: intent.run_id,
-        actorType: 'device',
-        actorId: String(intent.device_id || user.id),
-        eventType: exhausted ? 'denied' : 'claimed',
-        channel: intent.channel,
-        deviceId: intent.device_id,
-        decisionReason: `${failureCode}：${failureReason}`
+    return commitDeliveryReceipt(intent, {
+        state: exhausted ? 'failed' : 'pending', eventType: exhausted ? 'failed' : 'retry_wait',
+        failureCode, failureReason, decisionReason: `${failureCode}：${failureReason}`
     });
-    return { intent: await queryOne('SELECT * FROM agent_artifact_delivery_intents WHERE id = ?', [intent.id]), reused: false };
 }
 
 /** 用户主动取消交付意图。 */

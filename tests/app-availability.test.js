@@ -19,7 +19,7 @@ test('应用全局开关持久保存，仅系统 admin 可修改，普通管理�
             if (!req.user) return res.status(401).json({ error: '请先登录。' });
             next();
         },
-        logAction(req, action, detail) { audits.push({ user: req.user.username, action, detail }); }
+        logAction(req, action, detail, meta) { audits.push({ user: req.user.username, action, detail, meta }); }
     });
     app.get(['/apps/ocr/jobs', '/apps/data-analysis/datasets'], (_req, res) => res.json({ success: true }));
     app.get('/apps/presentations/remote/valid/state', (_req, res) => res.json({ success: true }));
@@ -79,10 +79,25 @@ test('应用全局开关持久保存，仅系统 admin 可修改，普通管理�
             assert.equal((await call('/apps/OCR/jobs', actor)).status, 403);
         }
         assert.equal(audits.at(-1).action, '关闭应用');
+        assert.equal((await call('/apps/ocr/visits','user',undefined,'POST')).status,403);
+        assert.equal(audits.at(-1).action, '关闭应用');
         assert.equal((await call('/apps/ocr/availability', 'admin', true, 'PUT')).status, 200);
         assert.equal((await getAppCatalog(user)).apps.some(item => item.id === 'ocr'), true);
         assert.equal((await call('/apps/ocr/jobs', 'user')).status, 200);
         assert.equal(audits.at(-1).action, '开启应用');
+    });
+    await t.test('应用访问按当前身份、应用开关和服务端目录写入', async () => {
+        assert.equal((await call('/apps/ocr/visits','anonymous',undefined,'POST')).status,401);
+        assert.equal((await call('/apps/invalid/visits','user',undefined,'POST')).status,404);
+        for (const item of await getAppAvailability()) {
+            assert.equal((await call('/apps/' + item.id + '/visits','user',undefined,'POST')).status,200);
+            const row = audits.at(-1);
+            assert.equal(row.action,'访问应用');
+            assert.equal(row.detail,item.name);
+            assert.equal(row.meta.objectId,item.id);
+            assert.equal(row.meta.code,'app.visit');
+            assert.equal(row.user,user.username);
+        }
     });
     await t.test('分析与建模入口开关独立，共享数据集接口在任一应用开启时保留', async () => {
         await updateAppAvailability(admin, 'data-analysis', false);

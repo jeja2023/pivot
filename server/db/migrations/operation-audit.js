@@ -37,53 +37,7 @@ module.exports = [{
                 job_id UUID REFERENCES audit_export_jobs(id) ON DELETE CASCADE,
                 part INTEGER NOT NULL, content BYTEA NOT NULL, PRIMARY KEY(job_id, part)
             );
-            CREATE OR REPLACE FUNCTION pivot_operation_transition() RETURNS TRIGGER LANGUAGE plpgsql AS $$
-            DECLARE
-                v_status TEXT; v_result TEXT; v_run TEXT; v_owner BIGINT; v_object TEXT; v_operation TEXT; v_reason TEXT; v_ms BIGINT;
-            BEGIN
-                IF TG_TABLE_NAME='agent_artifact_delivery_intents' THEN
-                    IF TG_OP='UPDATE' AND NEW.state IS NOT DISTINCT FROM OLD.state THEN RETURN NEW; END IF;
-                    v_status := NEW.state;
-                    v_owner := NEW.requested_by;
-                    v_run := NEW.run_id;
-                ELSE
-                    IF TG_OP='UPDATE' AND NEW.status IS NOT DISTINCT FROM OLD.status THEN RETURN NEW; END IF;
-                    v_status := NEW.status;
-                    v_owner := NEW.user_id;
-                    IF TG_TABLE_NAME='agent_runs' THEN v_run := NEW.id;
-                    ELSIF TG_TABLE_NAME='chat_conversation_turns' THEN v_run := NEW.run_id;
-                    ELSIF TG_TABLE_NAME='document_jobs' THEN v_run := NEW.chat_run_id;
-                    END IF;
-                END IF;
-                v_object := NEW.id::text;
-                v_operation := COALESCE(NULLIF(v_run,''),v_object);
-                IF TG_TABLE_NAME='chat_conversation_turns' THEN
-                    v_operation := NEW.id;
-                    IF NEW.outcome->>'status' IN ('error','failed','partial','interrupted','cancelled','awaiting_consent') THEN
-                        v_status := NEW.outcome->>'status';
-                    END IF;
-                    IF NEW.outcome->>'code' ~ '^[A-Z0-9_]{1,80}$' THEN v_reason := NEW.outcome->>'code'; END IF;
-                    IF NEW.outcome->>'durationMs' ~ '^[0-9]{1,13}$' THEN v_ms := (NEW.outcome->>'durationMs')::bigint; END IF;
-                END IF;
-                v_result := CASE
-                    WHEN v_status IN ('completed','succeeded','delivered','ready','success') THEN 'success'
-                    WHEN v_status IN ('partial_success','completed_with_errors','partial') THEN 'partial'
-                    WHEN v_status IN ('failed','error','expired','dead','dead_letter') THEN 'failed'
-                    WHEN v_status IN ('cancelled','canceled','stopped') THEN 'cancelled'
-                    WHEN v_status='interrupted' THEN 'interrupted'
-                    WHEN v_status IN ('denied','rejected','blocked') THEN 'denied'
-                    WHEN v_status IN ('queued','processing','pending','handed_off') THEN 'accepted'
-                    WHEN v_status IN ('awaiting_consent','needs_input','needs_review','approval_required','awaiting_commit','paused','retry_wait','uncertain') THEN 'pending'
-                    ELSE NULL END;
-                IF v_result IS NULL THEN RETURN NEW; END IF;
-                INSERT INTO audit_logs(action,details,"timestamp",audit_meta)
-                VALUES (TG_ARGV[1] || '状态变更', '状态 ' || v_status, clock_timestamp(),
-                    jsonb_strip_nulls(jsonb_build_object('module', TG_ARGV[0], 'source','worker',
-                        'actorType','system','initiatorId',v_owner,'operationId',v_operation,'runId',NULLIF(v_run,''),
-                        'objectType',TG_TABLE_NAME,'objectId',v_object,'result',v_result,'reason',v_reason,'durationMs',v_ms,
-                        'code',TG_TABLE_NAME || '.' || v_status)));
-                RETURN NEW;
-            END $$;
+            ${require('./operation-transition-sql')(false)}
         `);
         for (const table of ['audit_export_jobs', 'audit_export_parts']) {
             await client.query(`DROP TRIGGER IF EXISTS pivot_common_recovery_write ON ${table};

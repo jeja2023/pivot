@@ -439,9 +439,8 @@ test('runtime settings save path awaits PostgreSQL upserts and syncs endpoint ru
     const runtimeSettings = fs.readFileSync(path.resolve(__dirname, '..', '..', 'server', 'services', 'runtime-settings.js'), 'utf8');
     const settingsRoute = fs.readFileSync(path.resolve(__dirname, '..', '..', 'server', 'routes', 'settings.js'), 'utf8');
 
-    assert.match(runtimeSettings, /async function saveRuntimeConfigAsync\(updates = \{\}, userId = null\)/);
-    assert.match(runtimeSettings, /ON CONFLICT \(key\) DO UPDATE SET/);
-    assert.match(settingsRoute, /const result = await saveRuntimeConfigAsync\(req\.body \|\| \{\}, req\.user\?\.id \|\| null\);/);
+    assert.match(runtimeSettings, /const saved = await saveAppSettings/);
+    assert.match(settingsRoute, /await saveRuntimeConfigAsync.*settingsAudit/);
     assert.match(settingsRoute, /const \{ getModelEndpointRuntimeStatus, syncConfiguredRuntimes \} = require\('\.\.\/services\/model-runtime'\);/);
     assert.match(settingsRoute, /globalAiConcurrency = syncGlobalAiConcurrencySettings\(\);\s*syncConfiguredRuntimes\(\);\s*modelEndpointRuntime = getModelEndpointRuntimeStatus\(\);/);
     assert.match(settingsRoute, /invalidateMonitorSummaryCache\(\);/);

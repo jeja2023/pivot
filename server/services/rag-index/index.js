@@ -863,7 +863,7 @@ function buildEnrichedChunkText(content, headingPath) {
     return path ? `${path}\n${body}` : body;
 }
 
-async function indexDocumentChunks(docId, text, { onProgress, userId = null, user = null, embeddingTimeoutMs = null } = {}) {
+async function indexDocumentChunks(docId, text, { onProgress, userId = null, user = null, embeddingTimeoutMs = null, signal } = {}) {
     const startedAt = Date.now();
     const ragConfig = await getRagConfigAsync({}, userId);
     const embeddingConfig = getSystemEmbeddingConfig();
@@ -893,10 +893,12 @@ async function indexDocumentChunks(docId, text, { onProgress, userId = null, use
         const indexedVectorDimensions = new Set();
         let indexed = 0;
         for (const enrichedBatch of inputBatches) {
+            signal?.throwIfAborted();
             const batch = chunks.slice(indexed, indexed + enrichedBatch.length);
             let vectors = null;
             try {
                 vectors = await generateEmbeddingsAdaptive(enrichedBatch, embeddingConfig.mode, embeddingConfig.http, null, {
+                    signal,
                     timeoutMs: indexEmbeddingTimeoutMs,
                     source: 'rag_ingest_embedding',
                     user,
@@ -904,8 +906,10 @@ async function indexDocumentChunks(docId, text, { onProgress, userId = null, use
                     allowPartial: true
                 });
             } catch (e) {
+                signal?.throwIfAborted();
                 logger.warn({ err: e.message, docId }, 'RAG 分片向量生成失败，已按关键词索引继续');
             }
+            signal?.throwIfAborted();
             const results = batch.map((chunk, index) => ({
                 content: chunk.content,
                 headingPath: chunk.headingPath || '',
@@ -944,7 +948,9 @@ async function indexDocumentChunks(docId, text, { onProgress, userId = null, use
             results.forEach(item => {
                 if (Array.isArray(item.vector) && item.vector.length > 0) indexedVectorDimensions.add(item.vector.length);
             });
+            signal?.throwIfAborted();
             await safeIndexKnowledgeGraphForChunks({ userId, docId, chunks: insertedChunks });
+            signal?.throwIfAborted();
             indexed += batch.length;
             if (typeof onProgress === 'function') {
                 await onProgress({

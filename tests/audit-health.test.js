@@ -210,6 +210,130 @@ test('审计日志页面左对齐布局、模块来源拆列展示，历史无�
         const moreGridBox = await page.locator('.audit-more-grid').boundingBox();
         const actionsBox = await page.locator('#audit-filters .filter-actions').boundingBox();
         assert.ok(actionsBox.y >= moreGridBox.y + moreGridBox.height - 1, '展开更多筛选后，重置与查询按钮应位于更多筛选下方');
+        await page.locator('#log-list-body tr').nth(3).locator('.audit-detail-trigger').click();
+        await page.getByRole('button', { name: '追踪对象' }).click();
+        assert.equal(await page.locator('#log-filter-objectType').inputValue(), 'local-devices');
+        assert.equal(await page.locator('#log-filter-objectId').inputValue(), 'job-99');
+        const queries = await page.evaluate(async () => {
+            const requests = [];
+            const api = window.auditApi;
+            const previous = window.apiFetch;
+            let polls = 0;
+            api.reset();
+            window.apiFetch = async url => {
+                if (url.includes('/compliance/jobs')) {
+                    polls++;
+                    return { ok: true, json: async () => ({ job: polls === 1 ? { id: 'j1', status: 'queued' } : null }) };
+                }
+                requests.push(new URL(url, window.location.origin).searchParams.get('boundary'));
+                return previous(url);
+            };
+            window.downloadFileByFetch = url => requests.push(new URL(url, window.location.origin).searchParams.get('boundary'));
+            await api.load(1, 15);
+            await api.load(2, 15, { paginate: true });
+            await api.load(1, 15, { paginate: true });
+            api.download();
+            const disabled = document.getElementById('audit-package-btn').disabled;
+            api.reset();
+            window.Pivot.legacy.currentUser = { id: 2, role: 'admin' };
+            await api.load(1, 15);
+            return { requests, disabled, polls };
+        });
+        assert.deepEqual(queries, { requests: [null, '20', '20', '20', null], disabled: true, polls: 2 });
+        assert.equal(await page.locator('#audit-package-btn').isEnabled(),true);
+        assert.equal(await page.locator('#audit-package').isVisible(), false, '无合规包任务时应默认隐藏提示条');
+
+        // 5. 合规包按需显示、下载取消保留、下载成功自动删除服务端包、手动删除直删服务端包、到期自动隐藏
+        const pkgScenarios = await page.evaluate(async () => {
+            const api = window.auditApi;
+            const prevFetch = window.apiFetch;
+            const prevDownload = window.downloadFileByFetch;
+            const box = document.getElementById('audit-package');
+            const dlBtn = document.getElementById('audit-download');
+            const deleteBtn = document.getElementById('audit-package-delete');
+            const futureIso = () => new Date(Date.now() + 30 * 60 * 1000).toISOString();
+            let activeJob = null;
+            let downloadOutcome = true;
+            const deletedIds = [];
+            window.apiFetch = async (url, opts) => {
+                if (url.includes('/compliance/jobs/') && opts?.method === 'DELETE') {
+                    const id = decodeURIComponent(url.split('/compliance/jobs/')[1].split('?')[0]);
+                    deletedIds.push(id);
+                    if (activeJob && activeJob.id === id) activeJob = null;
+                    return { ok: true, status: 200, json: async () => ({ deleted: true, id }) };
+                }
+                if (url.includes('/compliance/jobs')) {
+                    return { ok: true, status: 200, json: async () => ({ job: activeJob }) };
+                }
+                return prevFetch(url, opts);
+            };
+            window.downloadFileByFetch = async () => downloadOutcome;
+            const flush = () => new Promise(r => setTimeout(r, 30));
+
+            // 5.1 就绪任务按需显示，下载取消(false)时保留且不删除服务端包，下载成功(true)后自动删除服务端包并收起
+            activeJob = { id: 'pkg-download-1', status: 'ready', expires_at: futureIso(), filters: { start: '2026-12-01', end: '2026-12-14' } };
+            api.reset();
+            await api.load(1, 15);
+            await flush();
+            const shownReady = !box.hidden && !dlBtn.classList.contains('hidden') && !deleteBtn.classList.contains('hidden');
+
+            downloadOutcome = false;
+            dlBtn.click();
+            await flush();
+            const keptAfterCancel = !box.hidden && deletedIds.length === 0;
+
+            downloadOutcome = true;
+            dlBtn.click();
+            await flush();
+            const autoDeletedAfterDownload = box.hidden && deletedIds.includes('pkg-download-1');
+
+            api.reset();
+            await api.load(1, 15);
+            await flush();
+            const staysHiddenAfterReload = box.hidden;
+
+            // 5.2 新任务支持点击「删除」直接删除服务端合规包并收起
+            activeJob = { id: 'pkg-delete-2', status: 'ready', expires_at: futureIso(), filters: {} };
+            api.reset();
+            await api.load(1, 15);
+            await flush();
+            const shownSecond = !box.hidden;
+            deleteBtn.click();
+            await flush();
+            const deletedManually = box.hidden && deletedIds.includes('pkg-delete-2');
+            api.reset();
+            await api.load(1, 15);
+            await flush();
+            const staysHiddenAfterDeleteReload = box.hidden;
+
+            // 5.3 临近有效期的任务到期后自动隐藏
+            activeJob = { id: 'pkg-expire-3', status: 'ready', expires_at: new Date(Date.now() + 180).toISOString(), filters: {} };
+            api.reset();
+            await api.load(1, 15);
+            await flush();
+            const shownBeforeExpiry = !box.hidden;
+            await new Promise(r => setTimeout(r, 320));
+            const hiddenAfterExpiry = box.hidden;
+
+            window.apiFetch = prevFetch;
+            window.downloadFileByFetch = prevDownload;
+            return {
+                shownReady, keptAfterCancel, autoDeletedAfterDownload, staysHiddenAfterReload,
+                shownSecond, deletedManually, staysHiddenAfterDeleteReload,
+                shownBeforeExpiry, hiddenAfterExpiry
+            };
+        });
+        assert.deepEqual(pkgScenarios, {
+            shownReady: true,
+            keptAfterCancel: true,
+            autoDeletedAfterDownload: true,
+            staysHiddenAfterReload: true,
+            shownSecond: true,
+            deletedManually: true,
+            staysHiddenAfterDeleteReload: true,
+            shownBeforeExpiry: true,
+            hiddenAfterExpiry: true
+        });
         await page.setViewportSize({ width: 390, height: 840 });
         assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1));
     } finally {

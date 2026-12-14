@@ -1,5 +1,6 @@
 const { query, queryOne, execute } = require('../db/client');
 const { getBeijingTimestamp } = require('../time');
+const { saveSettings } = require('../repositories/settings-updates');
 
 // 内存缓存：用于高频热路径的快速同步读取
 const settingsCache = new Map();
@@ -86,6 +87,15 @@ async function ensureAppSettingAsync(key, value, options = {}) {
     return { inserted: true, row: await getAppSettingRowAsync(key) };
 }
 
+async function saveAppSettings(entries, userId, audit) {
+    if (cacheLoadingPromise) await cacheLoadingPromise;
+    const saved = await saveSettings(entries, userId, audit);
+    for (const { key, value, updated_at, updated_by } of saved) {
+        settingsCache.set(key, { key, value, updated_at, updated_by });
+    }
+    return saved;
+}
+
 async function setAppSettingAsync(key, value, options = {}) {
     const pending = cacheLoadingPromise;
     if (pending) await pending.catch(() => {});
@@ -158,6 +168,7 @@ module.exports = {
     isAppSettingsConflictTargetError,
     refreshAppSettingsCache,
     replaceAppSettingValueIfUnchanged,
+    saveAppSettings,
     setAppSetting,
     setAppSettingAsync
 };

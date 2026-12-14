@@ -996,6 +996,7 @@ const getSelectedRagDocIds = () => Array.from(document.querySelectorAll('.rag-do
     .filter(Boolean);
 
 window.Pivot.legacy.batchReindexKnowledgeDocs = async () => {
+    const account = window.Pivot.legacy.currentUser?.id;
     const docIds = getSelectedRagDocIds();
     if (docIds.length === 0) return showToast('请选择文档', 'error');
     const lockKey = 'batch-reindex';
@@ -1008,14 +1009,16 @@ window.Pivot.legacy.batchReindexKnowledgeDocs = async () => {
             body: JSON.stringify({ docIds })
         });
         const data = await res.json().catch(() => ({}));
+        if (account !== window.Pivot.legacy.currentUser?.id || document.body.dataset.activeWorkspace !== 'knowledge') return;
         if (!res.ok || data.error) throw new Error(data.error || '批量重建失败');
+        void window.Pivot.getModule?.('knowledge.retrievalSummary')?.loadReindexProgress?.({ knownRun: data.run });
         const skipped = Number(data.skipped || 0);
         showToast(skipped > 0
             ? `已加入 ${data.scheduled || 0} 个重建任务，跳过 ${skipped} 个（含重复处理中或缺少源文件）`
             : `已加入 ${data.scheduled || 0} 个重建任务`);
         window.Pivot.legacy.loadKnowledgeDocs();
     } catch (e) {
-        showToast(e.message || '批量重建失败', 'error');
+        if (account === window.Pivot.legacy.currentUser?.id) showToast(e.message || '批量重建失败', 'error');
     } finally {
         ragActionLocks.delete(lockKey);
     }
@@ -1469,6 +1472,7 @@ window.Pivot.legacy.uploadKnowledgeDoc = (selectedFile = null) => {
 };
 
 window.Pivot.legacy.reindexKnowledgeDoc = async (id) => {
+    const account = window.Pivot.legacy.currentUser?.id;
     const docId = normalizeRagCollectionId(id);
     if (!docId) return;
     const lockKey = `reindex:${docId}`;
@@ -1480,11 +1484,13 @@ window.Pivot.legacy.reindexKnowledgeDoc = async (id) => {
             headers: authHeaders()
         });
         const data = await res.json().catch(() => ({}));
+        if (account !== window.Pivot.legacy.currentUser?.id || document.body.dataset.activeWorkspace !== 'knowledge') return;
         if (!res.ok || data.error) throw new Error(data.error || '重新索引失败');
+        void window.Pivot.getModule?.('knowledge.retrievalSummary')?.loadReindexProgress?.({ knownRun: data.run });
         showToast(data.message || '已加入重新索引队列');
         window.Pivot.legacy.loadKnowledgeDocs();
     } catch (e) {
-        showToast(e.message || '重新索引失败', 'error');
+        if (account === window.Pivot.legacy.currentUser?.id) showToast(e.message || '重新索引失败', 'error');
     } finally {
         ragActionLocks.delete(lockKey);
     }

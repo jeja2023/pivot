@@ -12,6 +12,7 @@ const {
 } = require('../security');
 const { getBeijingTimestamp } = require('../time');
 const auditCenter = require('../services/audit-center');
+const { settingsAudit, compareFields } = require('../services/settings-audit');
 const { listUserRecords } = require('../repositories/admin-user-records');
 const { exportUserRecordsCsv } = require('../services/admin-user-records');
 const { archiveDeletedUsernameAsync } = require('../services/user-identity');
@@ -200,9 +201,12 @@ function createAdminUsersRouter({
         if (!isSuperAdmin(req.user)) {
             return res.status(403).json({ error: '只有 admin 权限层级可以修改开放注册设置' });
         }
-        const enabled = req.body?.allowPublicRegistration === true;
-        const allowPublicRegistration = setPublicRegistrationSetting(enabled, req.user.id);
-        logAction(req, '修改开放注册设置', allowPublicRegistration ? '已开启开放注册' : '已关闭开放注册');
+        if (typeof req.body?.allowPublicRegistration !== 'boolean') {
+            return res.status(400).json({ error: '开放注册状态无效，请刷新后重试。' });
+        }
+        const enabled = req.body.allowPublicRegistration;
+        const allowPublicRegistration = await setPublicRegistrationSetting(enabled, req.user.id,
+            settingsAudit(req, logAction, '修改开放注册设置'));
         res.json({ success: true, allowPublicRegistration });
     }));
 
@@ -213,7 +217,7 @@ function createAdminUsersRouter({
         }
         try {
             const user = await register(username, password, nickname, unit, role);
-            logAction(req, '创建用户', `创建账号: ${user.username}，角色: ${user.role}`);
+            logAction(req, '创建用户', `创建账号: ${user.username}，角色: ${user.role}`, { objectType: 'users', objectId: user.id });
             res.json({ success: true, user });
         } catch (e) {
             if (e.status === 400) return res.status(400).json({ error: e.message });
@@ -227,7 +231,7 @@ function createAdminUsersRouter({
         const safeRole = normalizeRole(role);
         const safeStatus = status === 'disabled' ? 'disabled' : 'active';
 
-        const targetUser = await queryOne('SELECT username, role, deleted_at FROM users WHERE id = ?', [targetUserId]);
+        const targetUser = await queryOne('SELECT username, role, status, deleted_at FROM users WHERE id = ?', [targetUserId]);
         if (!targetUser) return res.status(404).json({ error: '用户不存在' });
         if (targetUser.deleted_at) return res.status(400).json({ error: '用户已删除，不能修改' });
         if (!isSuperAdmin(req.user) && (targetUser.role === 'admin' || safeRole === 'admin')) {
@@ -243,15 +247,17 @@ function createAdminUsersRouter({
         const now = getBeijingTimestamp();
         const changed = await transaction(async trx => {
             const count = await trx.execute(
-            'UPDATE users SET nickname = ?, unit = ?, role = ?, status = ? WHERE id = ?',
-            [nickname, unit, safeRole, safeStatus, targetUserId]
+                `UPDATE users SET nickname = ?, unit = ?, role = ?, status = ?
+                 WHERE id = ? AND deleted_at IS NULL AND role = ? AND status IS NOT DISTINCT FROM ?`,
+                [nickname, unit, safeRole, safeStatus, targetUserId, targetUser.role, targetUser.status]
             );
             if (safeStatus === 'disabled' && count > 0) await revokeUserAutomation(targetUserId, now, trx);
-            if (count) await logAction.inTransaction?.(trx, req, '修改用户', `用户ID: ${targetUserId}，角色: ${safeRole}，状态: ${safeStatus}`);
+            if (count) await logAction.inTransaction?.(trx, req, '修改用户', `用户ID: ${targetUserId}，角色: ${safeRole}，状态: ${safeStatus}`,
+                { changes: compareFields(targetUser, { role: safeRole, status: safeStatus }) });
             return count;
         });
         if (changed > 0) require('../services/realtime-session').revokeRealtimeSessions(targetUserId);
-        if (changed === 0) return res.status(404).json({ error: '用户不存在' });
+        if (changed === 0) return res.status(409).json({ error: '用户信息已变化，请刷新列表后重试。' });
         if (!logAction.inTransaction) logAction(req, '修改用户', `用户ID: ${targetUserId}，角色: ${safeRole}，状态: ${safeStatus}`);
         res.json({ success: true });
     }));
@@ -303,6 +309,22 @@ function createAdminUsersRouter({
         const job = await auditCenter.getJob(req.user.id, req.params.id);
         if (!job || job.status !== 'ready') return res.status(404).json({ error: '合规包尚未就绪或已过期，请检查生成状态。' });
         await auditCenter.sendExport(req, res, logAction, 'zip', job);
+    }));
+    router.delete('/admin/compliance/jobs/:id', authMiddleware, exportGuard, asyncHandler(async (req, res) => {
+        const outcome = await auditCenter.deleteJob(req.user.id, req.params.id);
+        if (outcome.status === 'in_progress') {
+            return res.status(409).json({ error: '合规包正在生成中，请等待生成完成后再删除。' });
+        }
+        if (outcome.status !== 'deleted') {
+            return res.status(404).json({ error: '合规包不存在或已过期。' });
+        }
+        logAction(req, '删除合规包', outcome.job.bytes ? `已删除合规包（${outcome.job.bytes} 字节）` : '已删除合规包记录', {
+            operationId: outcome.job.id,
+            objectId: outcome.job.id,
+            objectType: 'audit_export_jobs',
+            module: 'audit'
+        });
+        res.json({ deleted: true, id: outcome.job.id });
     }));
 
     router.get('/admin/users/export', authMiddleware, requireCapability('exportAudit'), asyncHandler(async (req, res) => {

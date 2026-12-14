@@ -16,11 +16,11 @@ function findHandlers(method, routePath) {
     return layer.route.stack.filter(item => item.name !== 'authMiddleware').map(item => item.handle);
 }
 
-async function invokeRoute(method, routePath, { user, query = {}, body = {} }) {
+async function invokeRoute(method, routePath, { user, query = {}, body = {}, params = {} }) {
     const handlers = findHandlers(method, routePath);
     let statusCode = 200;
     let payload = null;
-    const req = { user, query, body };
+    const req = { user, query, body, params };
     const res = {
         status(code) {
             statusCode = code;
@@ -242,6 +242,19 @@ test('批量重建失败与部分就绪联动筛选范围，超级管理员可�
         assert.equal(userARes.body.totalEligible, 1);
         assert.equal(userARes.body.scheduled, 1);
         assert.equal(userARes.body.remaining, 0);
+        const runId = userARes.body.run.id;
+        const control = (user, action) => invokePost('/docs/reindex-runs/:id/:action', { user, params: { id: String(runId), action } });
+        assert.equal((await control(userA, 'pause')).body.run.status, 'paused');
+        const progress = await invokeGet('/docs/reindex-runs', { user: userA });
+        assert.equal(progress.body.runs.find(run => run.id === runId).status, 'paused');
+        await assert.rejects(control({ id: userBId, role: 'user' }, 'resume'), { status: 403 });
+        await assert.rejects(control(userA, 'remove'), { status: 400 });
+        assert.equal((await control(userA, 'resume')).body.run.status, 'indexing');
+        assert.equal((await control(userA, 'cancel')).body.run.status, 'cancelled');
+        await assert.rejects(control(userA, 'resume'), { status: 409 });
+        const single = await invokePost('/docs/:id/reindex', { user: userA, params: { id: errInColA } });
+        assert.equal(single.body.run.kind, 'single');
+        assert.equal(single.body.run.docId, errInColA);
 
         const jobColA = db.prepare('SELECT user_id, doc_id FROM knowledge_ingestion_jobs WHERE doc_id = ?').get(errInColA);
         assert.ok(jobColA);
@@ -273,6 +286,7 @@ test('批量重建失败与部分就绪联动筛选范围，超级管理员可�
         assert.equal(adminPartial.body.mode, 'partial');
         assert.equal(adminPartial.body.totalEligible, 1);
         assert.equal(adminPartial.body.scheduled, 1);
+        assert.equal(adminPartial.body.run.kind, 'partial');
         const jobPartial = db.prepare('SELECT user_id FROM knowledge_ingestion_jobs WHERE doc_id = ?').get(partialA);
         assert.ok(jobPartial);
         assert.equal(Number(jobPartial.user_id), userAId);
@@ -293,6 +307,7 @@ test('批量重建失败与部分就绪联动筛选范围，超级管理员可�
         });
         assert.equal(adminBatchB.statusCode, 200);
         assert.equal(adminBatchB.body.scheduled, 1);
+        assert.equal(adminBatchB.body.run.kind, 'selected');
         const jobBatchB = db.prepare('SELECT user_id FROM knowledge_ingestion_jobs WHERE doc_id = ?').get(unqueuedB);
         assert.ok(jobBatchB);
         assert.equal(Number(jobBatchB.user_id), userBId);

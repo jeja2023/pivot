@@ -362,6 +362,7 @@ function getAppsSessionValue(key) {
 }
 
 function setAppsSessionValue(key, value) {
+    if (key === APPS_ACTIVE_APP_STORAGE_KEY) void window.Pivot.moduleApi('apps.availability')?.recordVisit?.(value);
     try {
         if (value) sessionStorage.setItem(String(key || ''), String(value));
         else sessionStorage.removeItem(String(key || ''));
@@ -390,6 +391,7 @@ function setAppsWorkbenchState(state = '', message = '', { retryApp = '' } = {})
 function setAppsWorkbenchVisibility(open) {
     const panel = document.getElementById('apps-workbench-modal');
     if (!panel) return;
+    void window.Pivot.moduleApi('apps.availability')?.recordVisit?.('');
     if (open) {
         if (!appsWorkbenchFocus && document.activeElement && document.activeElement !== document.body) appsWorkbenchFocus = document.activeElement;
         panel.setAttribute('aria-hidden', 'false');

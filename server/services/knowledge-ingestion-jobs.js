@@ -9,7 +9,7 @@ const { query, queryOne, execute, transaction } = require('../db/client');
 const { getBeijingTimestamp } = require('../time');
 const { logger: defaultLogger } = require('../logger');
 
-const ACTIVE_STATUSES = Object.freeze(['queued', 'running', 'retry_wait']);
+const ACTIVE_STATUSES = Object.freeze(['queued', 'running', 'retry_wait', 'paused']);
 const CLAIMABLE_STATUSES = Object.freeze(['queued', 'retry_wait']);
 const TERMINAL_STATUSES = Object.freeze(['completed', 'failed', 'cancelled']);
 
@@ -47,6 +47,7 @@ function normalizeJob(row) {
         id: Number(row.id),
         docId: Number(row.doc_id),
         userId: Number(row.user_id),
+        reindexRunId: normalizePositiveInt(row.reindex_run_id),
         sourceId: normalizePositiveInt(row.source_id),
         documentId: normalizePositiveInt(row.document_id),
         versionId: normalizePositiveInt(row.version_id),
@@ -97,7 +98,7 @@ function createKnowledgeIngestionQueue(deps = {}) {
             FROM knowledge_ingestion_jobs
             WHERE doc_id = ?
               AND job_type = ?
-              AND status IN ('queued', 'running', 'retry_wait')
+              AND status IN ('queued', 'running', 'retry_wait', 'paused')
             ORDER BY priority DESC, id ASC
             LIMIT 1
         `, [docId, jobType]);
@@ -110,6 +111,7 @@ function createKnowledgeIngestionQueue(deps = {}) {
         sourceId = null,
         documentId = null,
         versionId = null,
+        reindexRunId = null,
         jobType = 'index',
         priority = 0,
         maxAttempts = 5,
@@ -126,14 +128,15 @@ function createKnowledgeIngestionQueue(deps = {}) {
         const serializedPayload = JSON.stringify(payload && typeof payload === 'object' ? payload : {});
         const active = await findActiveJob(normalizedDocId, safeType);
         if (active) {
-            if (force === true && active.status === 'retry_wait') {
+            // 批次之间以及批次与上传、续处理之间不能接管对方的重试任务。
+            if (force === true && active.status === 'retry_wait' && !active.reindexRunId && !reindexRunId) {
                 const timestamp = now();
                 const resetRow = await queryOneFn(`
                     UPDATE knowledge_ingestion_jobs
                     SET status = 'queued', stage = 'queued', next_retry_at = NULL,
                         attempts = 0, priority = ?, payload_json = ?,
                         error_code = '', error_message = '', updated_at = ?
-                    WHERE id = ? AND status = 'retry_wait'
+                    WHERE id = ? AND status = 'retry_wait' AND reindex_run_id IS NULL
                     RETURNING *
                 `, [safePriority, serializedPayload, timestamp, active.id]);
                 if (resetRow) return { started: true, reason: 'requeued', job: normalizeJob(resetRow) };
@@ -147,8 +150,8 @@ function createKnowledgeIngestionQueue(deps = {}) {
             INSERT INTO knowledge_ingestion_jobs (
                 doc_id, user_id, source_id, document_id, version_id, job_type, stage,
                 status, priority, attempts, max_attempts, idempotency_key, payload_json,
-                created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, 'queued', 'queued', ?, 0, ?, ?, ?, ?, ?)
+                created_at, updated_at, reindex_run_id
+            ) VALUES (?, ?, ?, ?, ?, ?, 'queued', 'queued', ?, 0, ?, ?, ?, ?, ?, ?)
             ON CONFLICT DO NOTHING
             RETURNING *
         `, [
@@ -163,7 +166,8 @@ function createKnowledgeIngestionQueue(deps = {}) {
             key,
             serializedPayload,
             timestamp,
-            timestamp
+            timestamp,
+            normalizePositiveInt(reindexRunId)
         ]);
         if (row) return { started: true, reason: 'queued', job: normalizeJob(row) };
 
@@ -335,7 +339,7 @@ function createKnowledgeIngestionQueue(deps = {}) {
             UPDATE knowledge_ingestion_jobs
             SET status = 'cancelled', stage = 'cancelled', locked_by = '', locked_at = NULL,
                 completed_at = ?, updated_at = ?
-            WHERE doc_id = ? AND status IN ('queued', 'retry_wait')${ownerSql}
+            WHERE doc_id = ? AND status IN ('queued', 'retry_wait', 'paused')${ownerSql}
         `, [now(), ...params]);
         return Number(changed || 0);
     }
@@ -421,16 +425,31 @@ function createKnowledgeIngestionWorker({
     const maxConcurrency = () => Math.max(1, Math.min(Number.parseInt(getConcurrency(), 10) || 1, 64));
 
     async function runJob(job) {
-        const heartbeatMs = Math.max(1000, Math.floor(Math.max(15, Number(leaseSeconds) || 120) * 1000 / 3));
+        const controller = job.reindexRunId ? new AbortController() : null;
+        const signal = controller?.signal;
+        const heartbeatMs = controller ? 2000 : Math.max(1000, Math.floor(Math.max(15, Number(leaseSeconds) || 120) * 1000 / 3));
+        let renewing = false;
         const heartbeat = setIntervalFn(() => {
-            void track(queue.renewLease(job.id, workerId, job.attempts).catch(error => logger.warn({ err: error.message, jobId: job.id }, '知识库索引任务租约续期失败')));
+            if (renewing) return;
+            renewing = true;
+            void track(queue.renewLease(job.id, workerId, job.attempts).then(held => {
+                if (!held) controller?.abort(Object.assign(new Error('重建任务已停止。'), { code: 'KNOWLEDGE_JOB_LEASE_LOST' }));
+            }).catch(error => logger.warn({ err: error.message, jobId: job.id }, '知识库索引任务租约续期失败'))
+                .finally(() => { renewing = false; }));
         }, heartbeatMs);
         heartbeat?.unref?.();
         try {
             if (!await queue.updateStage(job.id, 'indexing', { workerId, attempts: job.attempts })) return;
-            const result = await processJob(job);
+            // 撤销租约后即使底层解析器不响应取消，也要让出并发名额。迟到写入仍须通过事务租约校验。
+            if (signal?.aborted) return;
+            const stopped = signal && new Promise(resolve => {
+                signal.addEventListener('abort', () => resolve(null), { once: true });
+            });
+            const result = signal ? await Promise.race([processJob(job, { signal }), stopped]) : await processJob(job, {});
+            if (signal?.aborted || result?.completedInTransaction) return;
             await queue.complete(job.id, { stage: result?.stage || 'published', payload: result || {}, workerId, attempts: job.attempts });
         } catch (error) {
+            if (signal?.aborted || error?.code === 'KNOWLEDGE_JOB_LEASE_LOST') return;
             const failure = await queue.fail(job, error, { retryable: error?.retryable !== false });
             logger.warn({
                 err: error?.message,

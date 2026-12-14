@@ -1,4 +1,4 @@
-const { getAppSettingValue, setAppSetting } = require('./app-settings');
+const { getAppSettingValue, saveAppSettings } = require('./app-settings');
 
 const PUBLIC_REGISTRATION_SETTING_KEY = 'allow_public_registration';
 
@@ -12,10 +12,10 @@ function getPublicRegistrationSetting() {
     return process.env.ALLOW_PUBLIC_REGISTRATION === 'true';
 }
 
-function setPublicRegistrationSetting(enabled, updatedBy) {
+async function setPublicRegistrationSetting(enabled, updatedBy, audit) {
     const value = enabled ? 'true' : 'false';
-    setAppSetting(PUBLIC_REGISTRATION_SETTING_KEY, value, { updatedBy: updatedBy || null });
-    return getPublicRegistrationSetting();
+    await saveAppSettings([{ key: PUBLIC_REGISTRATION_SETTING_KEY, value, fallback: process.env.ALLOW_PUBLIC_REGISTRATION === 'true' }], updatedBy, audit);
+    return enabled;
 }
 
 module.exports = {

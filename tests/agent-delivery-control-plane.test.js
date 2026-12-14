@@ -874,7 +874,7 @@ test('移除受控工作树会撤销该工作树关联的记忆来源', async ()
     assert.deepEqual(calls[0], [7, 'workspace', 'workspace:device-7:review-tree', { reason: 'workspace_worktree_removed' }]);
 });
 
-test('本机交付四条件缺一即拒，领取回执与摘要不一致处置符合状态机', skipWithoutDatabase, async () => {
+test('本机交付四条件缺一即拒，领取回执与摘要不一致处置符合状态机', skipWithoutDatabase, async t => {
     const tenantId = await ensureTenant(`pivot-tenant-a-${suffix}`);
     const user = { ...(await ensureUser(`pivot_delivery_${suffix}`)), tenant_id: tenantId };
     const { runId, artifactId } = await createRunAndArtifact(user);
@@ -962,9 +962,29 @@ test('本机交付四条件缺一即拒，领取回执与摘要不一致处置�
         });
         const secondClaim = await claimDeliveryIntent(user, { deviceId, workerId: 'integration-worker' });
         assert.equal(secondClaim.intent.id, second.intent.id);
-        const confirmed = await confirmDelivery(user, {
-            intentId: second.intent.id,
-            claimToken: secondClaim.claimToken,
+        const express = require('express');
+        const { auditRequests, logAction } = require('../server/services/operation-audit');
+        const app = express();
+        app.use(express.json(), require('../server/services/critical-write-response').criticalWriteResponse, auditRequests);
+        app.use('/api', require('../server/routes/agent-delivery').createAgentDeliveryRouter({
+            logAction, authMiddleware(req, _res, next) { req.user = user; next(); }
+        }));
+        const server = app.listen(0,'127.0.0.1');
+        await require('node:events').once(server,'listening');
+        t.after(() => new Promise(resolve => server.close(resolve)));
+        const sendReceipt = async (claim, action, extra = {}) => {
+            const { nonce } = await issueDeviceChallenge(user, { deviceId, purpose:'ack' });
+            const { intent, claimToken } = claim;
+            const signature = sign(`ack:${nonce}:${deviceId}:${intent.id}:${claimToken}`);
+            const response = await fetch(`http://127.0.0.1:${server.address().port}/api/agents/deliveries/${intent.id}/${action}`, {
+                method:'POST', headers:{'Content-Type':'application/json'},
+                body:JSON.stringify({ ...extra, deviceId, claimToken, nonce, signature })
+            });
+            assert.equal(response.status,200);
+            await require('../server/services/db-write-queue').flushAllWrites();
+            return response.json();
+        };
+        const confirmed = await sendReceipt(secondClaim, 'confirm', {
             confirmedDigest: rendered.rendition.content_digest,
             pathHint: '年度核查通知-第二次.docx'
         });
@@ -972,6 +992,30 @@ test('本机交付四条件缺一即拒，领取回执与摘要不一致处置�
         // 已 delivered 的意图再次回执直接返回既有结果，不重复写文件。
         const replay = await confirmDelivery(user, { intentId: second.intent.id, claimToken: secondClaim.claimToken, confirmedDigest: rendered.rendition.content_digest });
         assert.equal(replay.reused, true);
+
+        // 回执对应的交付结果要与通用审计和跨来源事件一致。
+        const retry = await createDeliveryIntent(user, {
+            renditionId, channel: 'local_device', deviceId, targetDirGrant: grant.id, targetFilename: '交付重试'
+        });
+        const firstTry = await claimDeliveryIntent(user, { deviceId });
+        const retrying = await sendReceipt(firstTry, 'fail');
+        assert.equal(retrying.intent.state, 'pending');
+        const lastTry = await claimDeliveryIntent(user, { deviceId });
+        await pool().query('UPDATE agent_artifact_delivery_intents SET attempt_count = 10 WHERE id=$1', [retry.intent.id]);
+        const failed = await sendReceipt(lastTry, 'fail');
+        assert.equal(failed.intent.state, 'failed');
+        const { listAuditRecords } = require('../server/repositories/audit-records');
+        const inspector = { role:'admin', username:require('../server/permissions').SUPER_ADMIN_USERNAME };
+        const filter = { objectType:'delivery', objectId:String(retry.intent.id) };
+        const confirmations = await listAuditRecords(inspector,{...filter,objectId:String(second.intent.id),action:'确认文件交付'});
+        assert.equal(confirmations.data[0].audit_meta.result,'success');
+        const receipts = (await listAuditRecords(inspector,{...filter,source:'web'})).data;
+        assert.deepEqual(receipts.map(row=>row.audit_meta.result),['failed','pending']);
+        const events = (await listAuditRecords(inspector, { ...filter, dataset:'delivery' })).data;
+        assert.ok(events.some(row => row.details === 'retry_wait' && row.audit_meta.result === 'pending'));
+        assert.ok(events.some(row => row.details === 'failed' && row.audit_meta.result === 'failed'));
+        assert.ok((await listAuditRecords(inspector,filter)).data.some(row =>
+            row.audit_meta.code === 'agent_artifact_delivery_intents.retry_wait' && row.audit_meta.result === 'pending'));
 
         // 租约到期回收：把租约时间改到过去后回收，意图回到 pending 且 attempt_count 增加。
         const third = await createDeliveryIntent(user, {

@@ -42,6 +42,24 @@ test('用量 CSV 流直接写入所选文件，中断不报成功，取消选择
     assert.equal(fetches, 2);
     context.showSaveFilePicker = undefined;
     fail = false;
-    await run();
+    assert.equal(await run(), true);
     assert.equal(downloaded, 1);
+
+    // 模拟 createWritable 权限被拒（如受限内嵌浏览器）：不掐断响应流，自动回退普通 Blob 下载
+    let pickerCalls = 0;
+    context.showSaveFilePicker = async () => {
+        pickerCalls++;
+        return {
+            createWritable: async () => { throw Object.assign(new Error('Permission denied'), { name: 'NotAllowedError' }); }
+        };
+    };
+    assert.equal(await run(), true);
+    assert.equal(pickerCalls, 1);
+    assert.equal(downloaded, 2);
+
+    // 模拟 Electron 桌面端：直接跳过 showSaveFilePicker 走原生下载，不弹出多余系统框
+    context.navigator = { userAgent: 'Mozilla/5.0 Electron/43.8.7 Chrome/134.0.0.0' };
+    assert.equal(await run(), true);
+    assert.equal(pickerCalls, 1);
+    assert.equal(downloaded, 3);
 });

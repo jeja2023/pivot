@@ -74,46 +74,349 @@
         }
     }
 
-    function showReindexProgress(run) {
-        const label = document.getElementById('rag-system-reindex-progress');
-        if (!label) return;
-        activeRun = ['queued', 'running'].includes(run?.status);
-        const status = { queued: '等待调度', running: '正在调度', completed: '调度完成', cancelled: '已取消' };
-        label.hidden = !run;
-        if (run?.status) label.dataset.status = String(run.status);
-        else delete label.dataset.status;
-        const scanned = activeRun ? `${run?.scanned} / ${Math.max(run?.scanned, run?.total)}` : run?.scanned;
-        label.textContent = run ? `全库重建${status[run.status]} · 已检查 ${scanned} 份 · 已入队 ${run.scheduled} 份 · 已有任务 ${run.alreadyProcessing} 份` : '';
+    const reindexNames = { full: '全库重建', selected: '勾选文档重建', error: '失败文档重建', partial: '部分就绪文档重建', all_incomplete: '未完成文档重建' };
+    const runTitle = run => run.kind === 'single' ? `文档 #${run.docId} 重建` : `${reindexNames[run.kind] || '批量重建'} #${run.id}`;
+    const reindexStatus = { queued: '等待调度', running: '正在调度', indexing: '正在索引', paused: '已暂停', completed: '已完成', cancelled: '已终止' };
+    const reindexActions = { pause: '暂停', resume: '继续', cancel: '终止' };
+    const reindexMessages = {
+        pause: '已暂停，继续时会重新处理被中断的文档。',
+        resume: '已继续重建。',
+        cancel: '已终止本批重建。'
+    };
+    const canControl = run => ['queued', 'running', 'indexing', 'paused'].includes(run.status);
+    const inKnowledge = account => accountId() === account && document.body.dataset.activeWorkspace === 'knowledge';
+    let runs = [];
+    let progressError = false;
+
+    function describeRun(run) {
+        const full = run.kind === 'full';
+        const state = run.status === 'completed' && run.succeeded == null ? '调度完成' : reindexStatus[run.status];
+        const parts = [`${runTitle(run)} ${state}`];
+        if (run.requestedBy && run.requestedBy !== Number(accountId())) parts.push(`发起人 #${run.requestedBy}`);
+        if (full) {
+            parts.push(`已检查 ${run.scanned} / ${Math.max(run.total, run.scanned)} 份`, `已入队 ${run.scheduled} 份`);
+        }
+        if (run.succeeded != null) parts.push(`已索引 ${run.succeeded} / ${run.scheduled} 份`);
+        if (run.lexicalOnly) parts.push(`其中仅关键词就绪 ${run.lexicalOnly} 份`);
+        if (run.untracked) parts.push(`${run.untracked} 份历史结果未记录`);
+        if (run.running) parts.push(`处理中 ${run.running} 份`);
+        if (run.failed) parts.push(`失败 ${run.failed} 份`);
+        if (run.cancelled) parts.push(`已取消 ${run.cancelled} 份`);
+        if (run.alreadyProcessing) parts.push(`已有任务 ${run.alreadyProcessing} 份`);
+        return parts.join(' · ');
+    }
+
+    function computeRunPercent(run) {
+        if (!run) return 0;
+        if (run.status === 'completed') return 100;
+        const total = run.kind === 'full'
+            ? Math.max(Number(run.scheduled || 0), Number(run.total || 0), Number(run.scanned || 0))
+            : Math.max(Number(run.scheduled || 0), Number(run.total || 0));
+        if (!total) return 0;
+        const done = run.succeeded != null
+            ? Number(run.succeeded || 0) + Number(run.failed || 0) + Number(run.cancelled || 0)
+            : Number(run.scanned || 0);
+        return Math.max(0, Math.min(100, Math.round((done / total) * 100)));
+    }
+
+    function syncReindexModalActions() {
+        const selectedCount = document.querySelectorAll('#rag-docs-body .rag-doc-check:checked').length;
+        const selectedBtn = document.getElementById('rag-reindex-modal-selected-btn');
+        if (selectedBtn) {
+            selectedBtn.disabled = selectedCount === 0 || ragActionLocks.has('batch-reindex');
+            selectedBtn.textContent = selectedCount > 0 ? `批量重建勾选 (${selectedCount})` : '批量重建勾选';
+            selectedBtn.title = selectedCount > 0
+                ? `重建当前勾选的 ${selectedCount} 份文档`
+                : '请先在文档列表中勾选需要重建的文档';
+        }
+        const mirrorButton = (sourceId, targetId, lockKey) => {
+            const source = document.getElementById(sourceId);
+            const target = document.getElementById(targetId);
+            if (!target) return;
+            if (source) {
+                target.textContent = source.textContent;
+                target.title = source.title || '';
+                target.disabled = Boolean(source.disabled) || ragActionLocks.has(lockKey);
+            }
+        };
+        mirrorButton('rag-retry-failed-btn', 'rag-reindex-modal-failed-btn', 'retry-failed');
+        mirrorButton('rag-retry-partial-btn', 'rag-reindex-modal-partial-btn', 'retry-partial');
+        const allBtn = document.getElementById('rag-reindex-modal-all-btn');
+        if (allBtn) {
+            const superAdmin = isSuperAdminUser();
+            allBtn.classList.toggle('hidden', !superAdmin);
+            allBtn.disabled = !superAdmin || activeRun || ragActionLocks.has('system-reindex');
+            allBtn.title = activeRun
+                ? '已有全库重建任务正在运行或已暂停，请在下方列表中操作'
+                : '分批重建全库所有包含原文件的知识库文档';
+        }
+        const hint = document.getElementById('rag-reindex-modal-hint');
+        if (hint) {
+            const retryBtn = document.getElementById('rag-retry-failed-btn');
+            const partialBtn = document.getElementById('rag-retry-partial-btn');
+            const retryableErrors = Number(retryBtn?.dataset?.retryableCount || 0);
+            const totalErrors = Number(retryBtn?.dataset?.totalErrorCount || 0);
+            const unretryableErrors = Math.max(0, totalErrors - retryableErrors);
+            const partialCount = Number(partialBtn?.dataset?.retryableCount || 0);
+            const failedSummary = unretryableErrors > 0
+                ? `可重建失败 ${retryableErrors} 份（另有 ${unretryableErrors} 份失败文档缺少原文件，需重新上传或删除）`
+                : `可重建失败 ${retryableErrors} 份`;
+            hint.textContent = `当前范围：已勾选 ${selectedCount} 份 · ${failedSummary} · 部分就绪 ${partialCount} 份`;
+        }
+    }
+
+    function setReindexModalVisible(visible) {
+        const modal = document.getElementById('knowledge-reindex-modal');
+        if (!modal) return;
+        const currentlyVisible = !modal.classList.contains('hidden');
+        if (visible === currentlyVisible) return;
+        const toggle = window.Pivot?.moduleApi?.('rag.documents')?.setKnowledgeModalVisibility
+            || (typeof setKnowledgeModalVisibility === 'function' ? setKnowledgeModalVisibility : null);
+        if (typeof toggle === 'function') {
+            toggle(modal, visible, visible ? '#rag-reindex-modal-refresh' : undefined);
+        } else {
+            modal.classList.toggle('hidden', !visible);
+            modal.setAttribute('aria-hidden', visible ? 'false' : 'true');
+        }
+    }
+
+    function openReindexModal({ refresh = true } = {}) {
+        document.querySelectorAll('#knowledge-workbench-modal .knowledge-action-menu[open]')
+            .forEach(menu => menu.removeAttribute('open'));
+        syncReindexModalActions();
+        showReindexProgress(runs);
+        setReindexModalVisible(true);
+        if (refresh) void loadReindexProgress();
+    }
+
+    function closeReindexModal() {
+        setReindexModalVisible(false);
+    }
+
+    function updateReindexTriggerButton() {
+        const trigger = document.getElementById('rag-reindex-tasks-btn');
+        const groupSummary = document.getElementById('rag-batch-governance-summary');
+        const runningCount = runs.filter(run => ['queued', 'running', 'indexing'].includes(run.status)).length;
+        const pausedCount = runs.filter(run => run.status === 'paused').length;
+        const activeCount = runningCount + pausedCount;
+        const applyState = (el, baseLabel) => {
+            if (!el) return;
+            if (runningCount > 0) {
+                el.dataset.state = 'running';
+                el.textContent = `${baseLabel} (${activeCount})`;
+                el.title = `当前有 ${activeCount} 项重建任务进行中，点击查看或管理`;
+            } else if (pausedCount > 0) {
+                el.dataset.state = 'paused';
+                el.textContent = `${baseLabel} · 已暂停 (${pausedCount})`;
+                el.title = `当前有 ${pausedCount} 项重建任务已暂停，点击查看或管理`;
+            } else {
+                delete el.dataset.state;
+                el.textContent = baseLabel;
+                el.title = runs.length > 0
+                    ? `近期有 ${runs.length} 条重建记录，点击查看或发起新的重建`
+                    : '查看或发起知识库批量重建任务';
+            }
+        };
+        applyState(trigger, '重建任务');
+        applyState(groupSummary, '批量治理');
+    }
+
+    function renderRunCard(container, run, existingRows, { showBar = true } = {}) {
+        let row = existingRows.get(run.id);
+        if (!row) {
+            row = document.createElement('div');
+            row.className = 'knowledge-reindex-progress';
+            row.dataset.runId = run.id;
+            row.setAttribute('role', 'group');
+            row.setAttribute('aria-label', runTitle(run));
+            const info = document.createElement('div');
+            info.className = 'knowledge-reindex-info';
+            const label = document.createElement('span');
+            label.setAttribute('role', 'status');
+            label.setAttribute('aria-atomic', 'true');
+            info.append(label);
+            row.append(info);
+            container.append(row);
+        }
+        existingRows.delete(run.id);
+        row.dataset.status = run.status;
+        const info = row.querySelector('.knowledge-reindex-info') || row.firstChild;
+        const label = row.querySelector('[role="status"]');
+        const text = describeRun(run);
+        if (label && label.textContent !== text) label.textContent = text;
+        let bar = row.querySelector('.knowledge-reindex-bar');
+        if (showBar) {
+            if (!bar && info) {
+                bar = document.createElement('div');
+                bar.className = 'knowledge-reindex-bar';
+                const fill = document.createElement('div');
+                fill.className = 'knowledge-reindex-bar-fill';
+                bar.append(fill);
+                info.append(bar);
+            }
+            const fill = bar?.querySelector('.knowledge-reindex-bar-fill');
+            if (fill) fill.style.width = `${computeRunPercent(run)}%`;
+        } else {
+            bar?.remove();
+        }
+        let actions = row.querySelector('.rag-actions');
+        if (!canControl(run)) {
+            actions?.remove();
+            return;
+        }
+        // 轮询时保留同一组按钮和键盘焦点。
+        if (!actions) {
+            actions = document.createElement('div');
+            actions.className = 'rag-actions';
+            for (const className of ['btn-secondary', 'btn-danger']) {
+                const control = document.createElement('button');
+                control.type = 'button';
+                control.className = className;
+                control.addEventListener('click', () => { void controlRun(run.id, control.dataset.action); });
+                actions.append(control);
+            }
+            row.append(actions);
+        }
+        const busy = ragActionLocks.has(`reindex-run:${run.id}`);
+        for (const control of actions.children) {
+            const action = control === actions.lastChild ? 'cancel' : run.status === 'paused' ? 'resume' : 'pause';
+            control.dataset.action = action;
+            control.textContent = reindexActions[action];
+            control.disabled = busy;
+        }
+    }
+
+    function showReindexProgress(nextRuns) {
+        runs = Array.isArray(nextRuns) ? nextRuns : [];
+        activeRun = runs.some(run => run.kind === 'full' && canControl(run));
         const button = document.getElementById('rag-system-reindex-btn');
         if (button) button.disabled = activeRun || ragActionLocks.has('system-reindex');
+        updateReindexTriggerButton();
+        syncReindexModalActions();
+        const panel = document.getElementById('rag-system-reindex-progress');
+        if (!panel) return;
+        panel.hidden = false;
+
+        const activeRuns = runs.filter(canControl);
+        const historyRuns = runs.filter(run => !canControl(run));
+
+        let activeList = panel.querySelector('.knowledge-reindex-active-list');
+        if (!activeList) {
+            activeList = document.createElement('div');
+            activeList.className = 'knowledge-reindex-active-list';
+            panel.prepend(activeList);
+        }
+        if (!activeRuns.length) {
+            const existingEmpty = activeList.querySelector('.knowledge-reindex-empty');
+            if (!existingEmpty || activeList.children.length !== 1) {
+                const empty = document.createElement('p');
+                empty.className = 'knowledge-reindex-empty';
+                empty.textContent = '当前没有进行中或已暂停的重建任务，可通过上方按钮发起批量重建、失败重试或全库重建。';
+                activeList.replaceChildren(empty);
+            }
+        } else {
+            activeList.querySelector('.knowledge-reindex-empty')?.remove();
+            const existingActive = new Map(Array.from(activeList.children, row => [Number(row.dataset.runId), row]));
+            for (const run of activeRuns) renderRunCard(activeList, run, existingActive, { showBar: true });
+            for (const row of existingActive.values()) row.remove();
+        }
+
+        let historyBox = panel.querySelector('.knowledge-reindex-history');
+        if (!historyRuns.length) {
+            historyBox?.remove();
+            return;
+        }
+        if (!historyBox) {
+            historyBox = document.createElement('details');
+            historyBox.className = 'knowledge-reindex-history';
+            const summary = document.createElement('summary');
+            const list = document.createElement('div');
+            list.className = 'knowledge-reindex-history-list';
+            historyBox.append(summary, list);
+            panel.append(historyBox);
+        }
+        const summary = historyBox.querySelector('summary');
+        const summaryText = `最近完成/终止记录 (${historyRuns.length})`;
+        if (summary && summary.textContent !== summaryText) summary.textContent = summaryText;
+        const historyList = historyBox.querySelector('.knowledge-reindex-history-list');
+        const existingHistory = new Map(Array.from(historyList.children, row => [Number(row.dataset.runId), row]));
+        for (const run of historyRuns) renderRunCard(historyList, run, existingHistory, { showBar: false });
+        for (const row of existingHistory.values()) row.remove();
     }
 
     function closeReindexProgress() {
         clearTimeout(progressTimer);
         progressRequest?.abort();
-        showReindexProgress(null);
+        progressError = false;
+        closeReindexModal();
+        showReindexProgress([]);
     }
 
-    async function loadReindexProgress({ knownRun = null } = {}) {
-        if (!isSuperAdminUser() || document.body.dataset.activeWorkspace !== 'knowledge') return;
+    async function loadReindexProgress({ knownRun = null, openModal = false } = {}) {
+        const account = accountId();
+        if (!inKnowledge(account)) return;
         clearTimeout(progressTimer);
         progressRequest?.abort();
         const controller = new AbortController();
         progressRequest = controller;
-        const account = accountId();
-        const isCurrent = () => !controller.signal.aborted && accountId() === account && document.body.dataset.activeWorkspace === 'knowledge';
+        const isCurrent = () => !controller.signal.aborted && inKnowledge(account);
         try {
-            if (knownRun) showReindexProgress(knownRun);
-            else {
-                const res = await apiFetch(`${API_BASE}/rag/admin/docs/reindex-all`, { headers: authHeaders(), signal: controller.signal, cache: 'no-store' });
-                const data = await res.json();
-                if (!res.ok) throw new Error('读取全库重建进度失败，请刷新后重试。');
-                if (isCurrent()) showReindexProgress(data.run);
+            if (knownRun) {
+                const current = { kind: 'full', ...knownRun };
+                showReindexProgress([current, ...runs.filter(run => run.id !== current.id && (canControl(run) || run.kind !== current.kind))]);
+                if (openModal || current.kind !== 'single') openReindexModal({ refresh: false });
+                return;
             }
-        } catch (error) {
-            if (isCurrent() && !activeRun) showToast(error.message || '读取全库重建进度失败。', 'error');
+            const path = isSuperAdminUser() ? 'admin/docs/reindex-all' : 'docs/reindex-runs';
+            const res = await apiFetch(`${API_BASE}/rag/${path}`, { headers: authHeaders(), signal: controller.signal, cache: 'no-store', timeoutMs: 10000 });
+            const data = await res.json();
+            if (!res.ok) throw new Error('读取重建进度失败，请刷新后重试。');
+            if (!isCurrent()) return;
+            const next = data.runs || (data.run ? [{ kind: 'full', ...data.run }] : []);
+            const finished = runs.some(run => canControl(run) && !next.some(item => item.id === run.id && canControl(item)));
+            showReindexProgress(next);
+            progressError = false;
+            if (finished) void window.Pivot.legacy.loadKnowledgeDocs?.(undefined, { background: true });
+        } catch {
+            if (isCurrent() && !progressError) {
+                progressError = true;
+                showToast('读取重建进度失败，正在重试，也可点击刷新。', 'error');
+            }
         } finally {
-            if (isCurrent() && activeRun) progressTimer = setTimeout(() => { void loadReindexProgress(); }, 2500);
+            if (isCurrent() && (progressError || runs.some(canControl))) {
+                progressTimer = setTimeout(() => { void loadReindexProgress(); }, progressError ? 6000 : 2500);
+            }
+        }
+    }
+
+    async function controlRun(id, action) {
+        const run = runs.find(item => item.id === id);
+        const lock = `reindex-run:${id}`;
+        const account = accountId();
+        if (!run || !canControl(run) || ragActionLocks.has(lock) || !inKnowledge(account)) return;
+        if (action === 'cancel' && !await ragConfirm('终止重建任务',
+            `确定终止${runTitle(run)} 吗？本批未完成的任务将停止，终止后无法继续。已完成的索引和原文件会保留。`)) return;
+        if (!inKnowledge(account) || ragActionLocks.has(lock)) return;
+        ragActionLocks.add(lock);
+        showReindexProgress(runs);
+        try {
+            const response = await apiFetch(`${API_BASE}/rag/docs/reindex-runs/${id}/${action}`, {
+                method: 'POST', headers: authHeaders(), timeoutMs: 15000
+            });
+            const data = await response.json().catch(() => ({}));
+            if (!response.ok || !data.run) throw new Error(data.error || `${reindexActions[action]}失败，请刷新后重试。`);
+            if (!inKnowledge(account)) return;
+            void loadReindexProgress({ knownRun: data.run });
+            showToast(reindexMessages[action]);
+            if (action === 'cancel') void window.Pivot.legacy.loadKnowledgeDocs?.(undefined, { background: true });
+        } catch (error) {
+            if (inKnowledge(account)) {
+                showToast(error.message || '操作失败，请刷新后重试。', 'error');
+                void loadReindexProgress();
+            }
+        } finally {
+            ragActionLocks.delete(lock);
+            if (inKnowledge(account)) showReindexProgress(runs);
         }
     }
 
@@ -222,6 +525,7 @@
             const data = await res.json().catch(() => ({}));
             if (!res.ok || data.error) throw new Error(data.error || `${title}失败`);
             if (accountId() !== user.id || document.body.dataset.activeWorkspace !== 'knowledge') return;
+            void loadReindexProgress({ knownRun: data.run });
             const scheduled = Number(data.scheduled || 0);
             const already = Number(data.alreadyProcessing || 0);
             const remaining = Number(data.remaining || 0);
@@ -274,9 +578,40 @@
 
     document.addEventListener('click', event => {
         const btn = event.target?.closest?.('#knowledge-retrieval-model-settings-btn');
-        if (!btn) return;
+        if (btn) {
+            event.preventDefault();
+            void openRetrievalModelServices();
+            return;
+        }
+        if (event.target?.closest?.('#rag-reindex-tasks-btn')) {
+            event.preventDefault();
+            openReindexModal({ refresh: true });
+            return;
+        }
+        if (event.target?.closest?.('#rag-reindex-modal-close') || event.target?.id === 'knowledge-reindex-modal') {
+            event.preventDefault();
+            closeReindexModal();
+            return;
+        }
+        if (event.target?.closest?.('#rag-reindex-modal-refresh')) {
+            event.preventDefault();
+            void loadReindexProgress();
+            return;
+        }
+        const modalAction = event.target?.closest?.('[data-reindex-modal-action]');
+        if (!modalAction) return;
         event.preventDefault();
-        void openRetrievalModelServices();
+        const kind = modalAction.dataset.reindexModalAction;
+        if (kind === 'selected') void window.Pivot.legacy.batchReindexKnowledgeDocs?.();
+        else if (kind === 'error') void retryFailedKnowledgeDocs({ mode: 'error' });
+        else if (kind === 'partial') void retryFailedKnowledgeDocs({ mode: 'partial' });
+        else if (kind === 'full') void reindexAllKnowledgeDocs();
+    });
+
+    document.addEventListener('change', event => {
+        if (event.target?.matches?.('#rag-select-all, #rag-docs-body .rag-doc-check')) {
+            syncReindexModalActions();
+        }
     });
 
     window.Pivot?.exposeModule?.('knowledge.retrievalSummary', {
@@ -285,7 +620,11 @@
         resetKnowledgeExtraFilters,
         renderKnowledgeRetrievalModelSummary,
         openRetrievalModelServices,
+        loadReindexProgress,
         closeReindexProgress,
+        openReindexModal,
+        closeReindexModal,
+        syncReindexModalActions,
         retryFailedKnowledgeDocs,
         reindexAllKnowledgeDocs
     });

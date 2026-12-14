@@ -7,6 +7,7 @@ const { orderNocase } = require('../db/dialect');
 const { logger } = require('../logger');
 const { getBeijingTimestamp } = require('../time');
 const { clearRagCacheForUser } = require('./rag-cache');
+const { enqueueKnowledgeReindexBatch } = require('./knowledge-reindex-runs');
 const { indexDocumentChunks } = require('./rag-index');
 const { getRagConfigAsync, getSystemEmbeddingConfig, getEmbeddingProfile } = require('./rag-config');
 const { getGraphSummary, refreshGraphEntityEvidenceForDocument } = require('./knowledge-graph');
@@ -295,9 +296,9 @@ async function listKnowledgeTags(user, { collectionId = null } = {}) {
     }));
 }
 
-async function readKnowledgeDocumentFromPath(filePath, originalName = '', { onCoverage = null, cachedOcrPages = null, onOcrPage = null, maxIndexChars = null, refreshOcrPages = null } = {}) {
+async function readKnowledgeDocumentFromPath(filePath, originalName = '', { onCoverage = null, cachedOcrPages = null, onOcrPage = null, maxIndexChars = null, refreshOcrPages = null, signal } = {}) {
     let pageCoverage = null;
-    const text = await extractDocumentTextWithOcrFallback(filePath, '', originalName || filePath, { maxOcrPages: 10, cachedOcrPages, refreshOcrPages, onOcrPage, onCoverage: result => { pageCoverage = result; } });
+    const text = await extractDocumentTextWithOcrFallback(filePath, '', originalName || filePath, { signal, maxOcrPages: 10, cachedOcrPages, refreshOcrPages, onOcrPage, onCoverage: result => { pageCoverage = result; } });
     const maxChars = Math.min(Math.max(Number(maxIndexChars) || getKnowledgeLimits().extractMaxChars, getKnowledgeLimits().extractMaxChars), 10000000);
     const truncated = text.length > maxChars;
     const pageSpans = buildPdfPageSpans(pageCoverage?.pages, maxChars);
@@ -400,7 +401,7 @@ async function markKnowledgeDocumentReady({ docId, userId, chunkCount }) {
     `, ['ready', chunkCount, chunkCount, now, now, docId, userId]);
     return Number(result || 0) > 0;
 }
-async function processKnowledgeDocument({ docId, userId, user = null, force = false, resumeCoverage = false, refreshOcrLocations = false, lease = null }) {
+async function processKnowledgeDocument({ docId, userId, user = null, force = false, resumeCoverage = false, refreshOcrLocations = false, lease = null, signal }) {
     const normalizedDocId = normalizeKnowledgeDocId(docId);
     const doc = normalizedDocId ? await getKnowledgeDocumentForUser(normalizedDocId, userId) : null;
     if (!doc) throw Object.assign(new Error('未找到指定的知识库文档'), { statusCode: 404, retryable: false });
@@ -436,6 +437,7 @@ async function processKnowledgeDocument({ docId, userId, user = null, force = fa
         throw failure;
     }
 
+    signal?.throwIfAborted();
     const stage = await createKnowledgeIndexStage({ doc, userId });
     const stageId = Number(stage?.id || 0);
     if (!stageId) throw new Error('无法创建知识库索引暂存记录');
@@ -448,15 +450,18 @@ async function processKnowledgeDocument({ docId, userId, user = null, force = fa
             ? new Set(await knowledgeOcrPages.listPagesWithoutLocations(normalizedDocId, userId, sourceHash))
             : null;
         const text = await readKnowledgeDocumentFromPath(sourcePath, doc.name, {
+            signal,
             cachedOcrPages,
             refreshOcrPages,
             maxIndexChars,
             onOcrPage: (pageNo, content, location) => knowledgeOcrPages.savePage(normalizedDocId, userId, sourceHash, pageNo, content, location),
             onCoverage: result => { extractionCoverage = result; }
         });
+        signal?.throwIfAborted();
         if (!text.trim()) throw Object.assign(new Error('文档没有可索引的正文，请检查解析或 OCR 服务。'), { retryable: false });
         indexPhase = 'chunk_index';
         const chunkCount = await indexDocumentChunks(stageId, text, {
+            signal,
             userId,
             user,
             onProgress: async ({ indexed, total }) => {
@@ -478,10 +483,12 @@ async function processKnowledgeDocument({ docId, userId, user = null, force = fa
         const coverageWarning = extractionCoverage?.complete === false
             ? `正文未完整索引：已处理 ${extractionCoverage.processedPages ?? '-'} / ${extractionCoverage.sourcePageCount ?? '-'} 页，未处理页 ${extractionCoverage.omittedPages.join(',') || '无'}，失败页 ${extractionCoverage.failedPages.join(',') || '无'}${extractionCoverage.truncated ? '，正文超过字符上限' : ''}` : '';
         indexPhase = 'stage_swap';
-        let projection;
-        await swapKnowledgeIndexStage({ docId: normalizedDocId, stageId, userId, chunkCount, sourceHash, indexStatus, coverageWarning, extractionCoverage, indexFingerprint, lease,
+        signal?.throwIfAborted();
+        const result = { docId: normalizedDocId, chunkCount, indexStatus, missingEmbeddings, extractionCoverage,
+            indexFingerprint, degraded: indexStatus === 'lexical_ready' };
+        await swapKnowledgeIndexStage({ docId: normalizedDocId, stageId, userId, chunkCount, sourceHash, indexStatus, coverageWarning, extractionCoverage, indexFingerprint, lease, signal,
             enqueueLifecycle: async trx => {
-                projection = await publishLegacyDocumentProjection({
+                result.projection = await publishLegacyDocumentProjection({
                     legacyDocId: normalizedDocId, userId, indexStatus, trx,
                     embeddingProfile: getEmbeddingProfile(embeddingConfig),
                     enqueueLifecycle: (trx, product) => enqueueKnowledgeSourceLifecycleEvent({
@@ -489,7 +496,15 @@ async function processKnowledgeDocument({ docId, userId, user = null, force = fa
                         eventType: 'source_reindexed', payload: { sourceHash, versionId: product.versionId }
                     }, { trx })
                 });
-                if (!projection) throw new Error('索引已生成，无法发布对应的资料版本。');
+                if (!result.projection) throw new Error('索引已生成，无法发布对应的资料版本。');
+                if (lease?.reindexRunId) {
+                    // 发布和完成同一事务提交，避免已切换索引的文档被并发暂停或终止。
+                    const queue = createKnowledgeIngestionQueue({ execute: trx.execute.bind(trx) });
+                    const stage = result.degraded ? 'lexical_indexed' : 'published';
+                    const completed = await queue.complete(lease.jobId, { ...lease, stage, payload: { ...result, stage } });
+                    if (!completed) throw Object.assign(new Error('重建任务已停止。'), { code: 'KNOWLEDGE_JOB_LEASE_LOST' });
+                    result.completedInTransaction = true;
+                }
             }
         });
         await knowledgeOcrPages.clearOtherVersions(normalizedDocId, userId, sourceHash).catch(error => logger.warn({ err: error.message, docId: normalizedDocId }, '清理旧版 OCR 页面失败'));
@@ -498,16 +513,7 @@ async function processKnowledgeDocument({ docId, userId, user = null, force = fa
         // 重编译失败也不会影响原始资料索引与既有 RAG。
         clearRagCacheForUser(userId);
         invalidateKnowledgeCatalog(doc.collection_id);
-        return {
-            docId: normalizedDocId,
-            chunkCount,
-            indexStatus,
-            missingEmbeddings,
-            extractionCoverage,
-            indexFingerprint,
-            degraded: indexStatus === 'lexical_ready',
-            projection
-        };
+        return result;
     } catch (e) {
         if (e && typeof e === 'object' && !e.indexPhase) e.indexPhase = indexPhase;
         await discardKnowledgeIndexStage(stageId).catch(cleanupError => logger.warn({ err: cleanupError.message, docId: normalizedDocId, stageId }, '清理知识库索引暂存记录失败'));
@@ -577,30 +583,8 @@ async function batchDeleteKnowledgeDocuments({ userId, docIds }) {
 
 async function batchReindexKnowledgeDocuments({ userId, docIds, user = null }) {
     const ids = normalizeDocIds(docIds);
-    const actor = user || userId;
-    const affectedUserIds = new Set();
-    let scheduled = 0;
-    let skipped = 0;
-    let alreadyProcessing = 0;
-    const items = [];
-    for (const id of ids) {
-        const doc = await getKnowledgeDocumentForUser(id, actor);
-        if (!doc || !doc.source_path) {
-            skipped += 1;
-            items.push({ docId: id, status: 'skipped', reason: 'source_missing' });
-            continue;
-        }
-        const ownerUserId = Number(doc.user_id) || userId;
-        const result = await scheduleKnowledgeDocumentIndexing({ docId: id, userId: ownerUserId, user: actor, force: true });
-        if (result.started) { scheduled += 1; affectedUserIds.add(ownerUserId); items.push({ docId: id, status: 'queued' }); }
-        else {
-            skipped += 1;
-            if (result.reason === 'already_processing') alreadyProcessing += 1;
-            items.push({ docId: id, status: 'skipped', reason: result.reason || 'not_queued' });
-        }
-    }
-    for (const affectedUserId of affectedUserIds) clearRagCacheForUser(affectedUserId);
-    return { requested: ids.length, scheduled, skipped, alreadyProcessing, items };
+    const { run, scheduled, alreadyProcessing, items } = await enqueueKnowledgeReindexBatch({ actor: user || userId, ids, kind: 'selected' });
+    return { requested: ids.length, scheduled, skipped: ids.length - scheduled, alreadyProcessing, items, run };
 }
 
 async function setKnowledgeDocumentCollection({ docId, userId, collectionId = null }) {
@@ -680,8 +664,12 @@ function getKnowledgeIngestionWorker() {
         queue: knowledgeIngestionQueue,
         getConcurrency: getMaxConcurrentIndexes,
         logger,
-        processJob: async job => {
-            const result = await processKnowledgeDocument({ docId: job.docId, userId: job.userId, force: job.payload?.force === true, resumeCoverage: job.payload?.resumeCoverage === true, refreshOcrLocations: job.payload?.refreshOcrLocations === true, lease: { jobId: job.id, workerId: job.locked_by, attempts: job.attempts } });
+        processJob: async (job, { signal }) => {
+            const result = await processKnowledgeDocument({
+                docId: job.docId, userId: job.userId, force: job.payload?.force === true, signal,
+                resumeCoverage: job.payload?.resumeCoverage === true, refreshOcrLocations: job.payload?.refreshOcrLocations === true,
+                lease: { jobId: job.id, workerId: job.locked_by, attempts: job.attempts, reindexRunId: job.reindexRunId }
+            });
             return { ...result, stage: result?.indexStatus === 'lexical_ready' ? 'lexical_indexed' : 'published' };
         }
     });

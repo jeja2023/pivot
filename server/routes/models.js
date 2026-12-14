@@ -1,5 +1,6 @@
 /* 模型管理路由 */
 const express = require('express');
+const { auditChange } = require('../services/settings-audit');
 const crypto = require('crypto');
 const { query, queryOne, execute, transaction } = require('../db/client');
 const { asyncHandler } = require('../http');
@@ -46,12 +47,12 @@ function normalizeModelTemperature(raw) {
     return { value: numeric };
 }
 
-async function clearModelDefaultReferences(modelId) {
+async function clearModelDefaultReferences(modelId, client = { execute }) {
     const id = String(modelId || '').trim();
     if (!id) return;
-    await execute("UPDATE app_settings SET value = '', updated_at = ? WHERE key = 'default_model_id' AND value = ?",
+    await client.execute("UPDATE app_settings SET value = '', updated_at = ? WHERE key = 'default_model_id' AND value = ?",
         [getBeijingTimestamp(), id]);
-    await execute('UPDATE users SET default_model_id = NULL WHERE default_model_id = ?', [Number(id) || id]);
+    await client.execute('UPDATE users SET default_model_id = NULL WHERE default_model_id = ?', [Number(id) || id]);
 }
 
 function canManageModel(model, user) {
@@ -446,13 +447,17 @@ function createModelsRouter({ authMiddleware, logAction, normalizePage, normaliz
         const priceCurrency = normalizePriceCurrency(req.body.price_currency);
         const status = req.body.status === 'disabled' ? 'disabled' : 'active';
 
-        await execute(
-            'INSERT INTO models (user_id, name, url, api_key, user_agent, model_name, status, daily_token_limit, allowed_units, created_at, temperature, max_input_tokens, max_tokens, context_window_tokens, monitor_url, max_concurrent, supports_vision, supports_reasoning, chat_thinking_enabled, thinking_control_mode, thinking_effort, supports_tool_calls, tool_call_mode, input_price_per_million, output_price_per_million, price_currency) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-            [targetUserId, name, url, encryptSecret(api_key, 'models.api_key'), agent.value ?? '', model_name, status, dailyLimit, allowedUnits, getBeijingTimestamp(), temp, maxInputTokens, maxTokens, contextWindowTokens, monitor_url || '', maxConcurrent, supportsVision, supportsReasoning, chatThinkingEnabled, thinkingControlMode, thinkingEffort, 0, toolCallMode, inputPricePerMillion, outputPricePerMillion, priceCurrency]
-        );
-
+        await transaction(async trx => {
+            const created = await trx.queryOne(
+                'INSERT INTO models (user_id, name, url, api_key, user_agent, model_name, status, daily_token_limit, allowed_units, created_at, temperature, max_input_tokens, max_tokens, context_window_tokens, monitor_url, max_concurrent, supports_vision, supports_reasoning, chat_thinking_enabled, thinking_control_mode, thinking_effort, supports_tool_calls, tool_call_mode, input_price_per_million, output_price_per_million, price_currency) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id',
+                [targetUserId, name, url, encryptSecret(api_key, 'models.api_key'), agent.value ?? '', model_name, status, dailyLimit, allowedUnits, getBeijingTimestamp(), temp, maxInputTokens, maxTokens, contextWindowTokens, monitor_url || '', maxConcurrent, supportsVision, supportsReasoning, chatThinkingEnabled, thinkingControlMode, thinkingEffort, 0, toolCallMode, inputPricePerMillion, outputPricePerMillion, priceCurrency]
+            );
+            const options = { objectType: 'models', objectId: created.id };
+            const detail = '添加' + (targetUserId === null ? '全局' : '个人') + '模型: ' + name;
+            if (logAction.inTransaction) await logAction.inTransaction(trx, req, '添加模型', detail, options);
+            else logAction(req, '添加模型', detail, options);
+        });
         await syncActiveEndpointModelsAsync().catch(() => {});
-        logAction(req, '添加模型', `添加${targetUserId === null ? '全局' : '个人'}模型: ${name}`);
         res.json({ success: true });
     }));
 
@@ -502,11 +507,13 @@ function createModelsRouter({ authMiddleware, logAction, normalizePage, normaliz
             ? (['active', 'disabled'].includes(req.body.status) ? req.body.status : (existing.status || 'active'))
             : (existing.status || 'active');
 
-        let changed;
-        if (isSuperAdmin(req.user)) {
-            changed = await transaction(async trx => {
-                const updated = await trx.execute(
-                    'UPDATE models SET user_id = ?, is_default = CASE WHEN ? = \'personal\' OR ? = \'disabled\' THEN 0 ELSE is_default END, status = ?, name = ?, supports_video = CASE WHEN url IS NOT DISTINCT FROM ? AND api_key IS NOT DISTINCT FROM ? AND user_agent = ? AND model_name IS NOT DISTINCT FROM ? AND user_id IS NOT DISTINCT FROM ? THEN supports_video ELSE 0 END, url = ?, api_key = ?, user_agent = ?, model_name = ?, daily_token_limit = ?, allowed_units = ?, temperature = ?, max_input_tokens = ?, max_tokens = ?, context_window_tokens = ?, monitor_url = ?, max_concurrent = ?, supports_vision = ?, supports_reasoning = ?, chat_thinking_enabled = ?, thinking_control_mode = ?, thinking_effort = ?, tool_call_mode = ?, tool_call_probe_status = CASE WHEN tool_call_mode = ? THEN tool_call_probe_status ELSE \'unknown\' END, tool_call_probe_error = CASE WHEN tool_call_mode = ? THEN tool_call_probe_error ELSE \'\' END, input_price_per_million = ?, output_price_per_million = ?, price_currency = ? WHERE id = ? AND user_id IS NOT DISTINCT FROM ?',
+        const changed = await transaction(async trx => {
+            const previous = await trx.queryOne('SELECT * FROM models WHERE id = ? FOR UPDATE', [req.params.id]);
+            if (!canManageModel(previous, req.user) || previous.user_id !== existing.user_id) return false;
+            let updated;
+            if (isSuperAdmin(req.user)) {
+                updated = await trx.queryOne(
+                    'UPDATE models SET user_id = ?, is_default = CASE WHEN ? = \'personal\' OR ? = \'disabled\' THEN 0 ELSE is_default END, status = ?, name = ?, supports_video = CASE WHEN url IS NOT DISTINCT FROM ? AND api_key IS NOT DISTINCT FROM ? AND user_agent = ? AND model_name IS NOT DISTINCT FROM ? AND user_id IS NOT DISTINCT FROM ? THEN supports_video ELSE 0 END, url = ?, api_key = ?, user_agent = ?, model_name = ?, daily_token_limit = ?, allowed_units = ?, temperature = ?, max_input_tokens = ?, max_tokens = ?, context_window_tokens = ?, monitor_url = ?, max_concurrent = ?, supports_vision = ?, supports_reasoning = ?, chat_thinking_enabled = ?, thinking_control_mode = ?, thinking_effort = ?, tool_call_mode = ?, tool_call_probe_status = CASE WHEN tool_call_mode = ? THEN tool_call_probe_status ELSE \'unknown\' END, tool_call_probe_error = CASE WHEN tool_call_mode = ? THEN tool_call_probe_error ELSE \'\' END, input_price_per_million = ?, output_price_per_million = ?, price_currency = ? WHERE id = ? AND user_id IS NOT DISTINCT FROM ? RETURNING *',
                     [nextUserId, nextScope, requestedStatus, requestedStatus, name, url, nextApiKey, userAgent, model_name, nextUserId, url, nextApiKey, userAgent, model_name, dailyLimit, allowedUnits, temp, maxInputTokens, maxTokens, contextWindowTokens, monitor_url || '', maxConcurrent, supportsVision, supportsReasoning, chatThinkingEnabled, thinkingControlMode, thinkingEffort, toolCallMode, toolCallMode, toolCallMode, inputPricePerMillion, outputPricePerMillion, priceCurrency, req.params.id, existing.user_id]
                 );
                 if (!updated) return 0;
@@ -516,24 +523,26 @@ function createModelsRouter({ authMiddleware, logAction, normalizePage, normaliz
                 } else if (nextScope === 'global' && allowedUnits) {
                     await trx.execute('UPDATE users SET default_model_id = NULL WHERE default_model_id = ? AND NOT (TRIM(COALESCE(unit, \'\')) = ANY(?::text[]))', [req.params.id, allowedUnits.split(',')]);
                 }
-                return updated;
-            });
-            if (changed && (nextScope === 'personal' || requestedStatus === 'disabled') && currentScope === 'global') await require('../services/app-settings').refreshAppSettingsCache().catch(() => {});
-        } else {
-            changed = await execute(
-                'UPDATE models SET status = ?, is_default = CASE WHEN ? = \'disabled\' THEN 0 ELSE is_default END, name = ?, supports_video = CASE WHEN url IS NOT DISTINCT FROM ? AND api_key IS NOT DISTINCT FROM ? AND user_agent = ? AND model_name IS NOT DISTINCT FROM ? THEN supports_video ELSE 0 END, url = ?, api_key = ?, user_agent = ?, model_name = ?, daily_token_limit = ?, temperature = ?, max_input_tokens = ?, max_tokens = ?, context_window_tokens = ?, monitor_url = ?, max_concurrent = ?, supports_vision = ?, supports_reasoning = ?, chat_thinking_enabled = ?, thinking_control_mode = ?, thinking_effort = ?, tool_call_mode = ?, tool_call_probe_status = CASE WHEN tool_call_mode = ? THEN tool_call_probe_status ELSE \'unknown\' END, tool_call_probe_error = CASE WHEN tool_call_mode = ? THEN tool_call_probe_error ELSE \'\' END, input_price_per_million = ?, output_price_per_million = ?, price_currency = ? WHERE id = ? AND user_id = ?',
-                [requestedStatus, requestedStatus, name, url, nextApiKey, userAgent, model_name, url, nextApiKey, userAgent, model_name, dailyLimit, temp, maxInputTokens, maxTokens, contextWindowTokens, monitor_url || '', maxConcurrent, supportsVision, supportsReasoning, chatThinkingEnabled, thinkingControlMode, thinkingEffort, toolCallMode, toolCallMode, toolCallMode, inputPricePerMillion, outputPricePerMillion, priceCurrency, req.params.id, req.user.id]
-            );
-        }
+            } else {
+                updated = await trx.queryOne(
+                    'UPDATE models SET status = ?, is_default = CASE WHEN ? = \'disabled\' THEN 0 ELSE is_default END, name = ?, supports_video = CASE WHEN url IS NOT DISTINCT FROM ? AND api_key IS NOT DISTINCT FROM ? AND user_agent = ? AND model_name IS NOT DISTINCT FROM ? THEN supports_video ELSE 0 END, url = ?, api_key = ?, user_agent = ?, model_name = ?, daily_token_limit = ?, temperature = ?, max_input_tokens = ?, max_tokens = ?, context_window_tokens = ?, monitor_url = ?, max_concurrent = ?, supports_vision = ?, supports_reasoning = ?, chat_thinking_enabled = ?, thinking_control_mode = ?, thinking_effort = ?, tool_call_mode = ?, tool_call_probe_status = CASE WHEN tool_call_mode = ? THEN tool_call_probe_status ELSE \'unknown\' END, tool_call_probe_error = CASE WHEN tool_call_mode = ? THEN tool_call_probe_error ELSE \'\' END, input_price_per_million = ?, output_price_per_million = ?, price_currency = ? WHERE id = ? AND user_id = ? RETURNING *',
+                    [requestedStatus, requestedStatus, name, url, nextApiKey, userAgent, model_name, url, nextApiKey, userAgent, model_name, dailyLimit, temp, maxInputTokens, maxTokens, contextWindowTokens, monitor_url || '', maxConcurrent, supportsVision, supportsReasoning, chatThinkingEnabled, thinkingControlMode, thinkingEffort, toolCallMode, toolCallMode, toolCallMode, inputPricePerMillion, outputPricePerMillion, priceCurrency, req.params.id, req.user.id]
+                );
+                if (!updated) return false;
+                if (requestedStatus === 'disabled') await clearModelDefaultReferences(req.params.id, trx);
+            }
+            await auditChange(logAction, req, '修改模型', '更新模型: ' + name + ' (ID: ' + req.params.id + ')')(
+                trx, { ...previous, scope: currentScope }, { ...updated, scope: nextScope });
+            return true;
+        });
 
-        if (changed > 0) {
+        if (changed) {
+            if (isSuperAdmin(req.user) && (nextScope === 'personal' || requestedStatus === 'disabled') && currentScope === 'global') {
+                await require('../services/app-settings').refreshAppSettingsCache();
+            }
             clearThinkingControlCache(existing);
             clearThinkingControlCache({ url, model_name });
-            if (!isSuperAdmin(req.user) && requestedStatus === 'disabled') {
-                await clearModelDefaultReferences(req.params.id);
-            }
             await syncActiveEndpointModelsAsync().catch(() => {});
-            logAction(req, '修改模型', `更新模型: ${name} (ID: ${req.params.id})，可用范围: ${currentScope === 'global' ? '全局' : '个人'} → ${nextScope === 'global' ? '全局' : '个人'}`);
             res.json({ success: true });
         } else {
             res.status(403).json({ error: '无权修改或模型不存在' });
@@ -612,26 +621,30 @@ function createModelsRouter({ authMiddleware, logAction, normalizePage, normaliz
         if (!['active', 'disabled'].includes(targetStatus)) {
             return res.status(400).json({ error: '模型状态无效，仅支持 active（启用）或 disabled（停用）。' });
         }
-        const changed = await updateModelStatus({
-            modelId: existing.id,
-            status: targetStatus,
-            userId: existing.user_id,
-            isSuperAdmin: isSuperAdmin(req.user)
+        const changed = await transaction(async trx => {
+            const prior = await getModelForStatusManagement(existing.id, trx);
+            if (!canManageModel(prior, req.user) || prior.user_id !== existing.user_id) return 0;
+            const count = await updateModelStatus({
+                modelId: prior.id, status: targetStatus, userId: prior.user_id, isSuperAdmin: isSuperAdmin(req.user)
+            }, trx);
+            if (count) {
+                if (targetStatus === 'disabled') await clearModelDefaultReferences(prior.id, trx);
+                const action = targetStatus === 'disabled' ? '停用模型' : '启用模型';
+                await auditChange(logAction, req, action, action + '：' + prior.name + ' (ID: ' + prior.id + ')')(trx, prior, { status: targetStatus });
+            }
+            return count;
         });
         if (!changed) {
             return res.status(403).json({ error: '修改模型状态失败或无权操作。' });
         }
         if (targetStatus === 'disabled') {
-            await clearModelDefaultReferences(existing.id);
             if (existing.user_id === null) {
                 await require('../services/app-settings').refreshAppSettingsCache().catch(() => {});
             }
             await syncActiveEndpointModelsAsync().catch(() => {});
-            logAction(req, '停用模型', `关闭/停用模型: ${existing.name} (ID: ${existing.id})`);
             return res.json({ success: true, status: targetStatus, message: '模型已关闭（已停用）' });
         }
         await syncActiveEndpointModelsAsync().catch(() => {});
-        logAction(req, '启用模型', `开启/启用模型: ${existing.name} (ID: ${existing.id})`);
         return res.json({ success: true, status: targetStatus, message: '模型已开启（已启用）' });
     }));
 

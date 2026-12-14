@@ -12,19 +12,53 @@
         document: '文档', analysis: '数据分析', account: '账号', speech: '语音', delivery: '文件交付', knowledge: '知识库', other: '其他'
     };
     const label = key => Object.hasOwn(labels, key) ? labels[key] : '未知';
-    let request, account, boundary, applied = '', jobTimer, jobId, jobVersion = 0, activeTrigger = null;
+    const eventTime = record => record.timestamp ? formatDateToCN(record.timestamp) : '时间未知';
+    let request, account, boundary, applied = '', jobTimer, jobExpireTimer, jobId, jobExpiresAt = 0, jobVersion = 0, activeTrigger = null;
     const fields = () => Array.from(document.querySelectorAll('#audit-filters [id^="log-filter-"]'));
-    async function recordVisit(tab) {
-        const current = owner();
+    let visit = null;
+    async function sendVisit(event, endpoint) {
         try {
-            const response = await apiFetch(API_BASE + '/admin/settings/visits', {
-                method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ tab })
+            const response = await apiFetch(API_BASE + '/admin/settings/' + endpoint, {
+                method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Pivot-Settings-Visit': event.id },
+                body: JSON.stringify({ tab: event.tab })
             });
             if (response.ok) return;
         } catch (_) {
             // 请求异常和服务端未确认写入都只提示，不阻断菜单加载。
         }
-        if (current === owner()) showToast('设置访问记录未能确认，请检查网络或联系系统管理员。', 'warning');
+        if (event === visit && event.user === owner()) showToast('设置访问记录未能确认，请检查网络或联系系统管理员。', 'warning');
+    }
+
+    function recordVisit(tab) {
+        const id = Array.from(window.crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('');
+        visit = { id, user: owner(), tab };
+        return sendVisit(visit, 'visits');
+    }
+
+    function startLoad(tab) {
+        const event = visit;
+        if (!event || event.user !== owner() || event.tab !== tab) return;
+        const load = event.load = {
+            failed: false,
+            finish(ok) {
+                if (event !== visit || event.load !== load || event.user !== owner()) return;
+                event.load = null;
+                if ((ok === false || load.failed) && document.body.dataset.activeWorkspace === 'settings') {
+                    void sendVisit(event, 'load-failures');
+                }
+            }
+        };
+        return load;
+    }
+
+    function requestVisit(url, method = 'GET') {
+        if (!visit || visit.user !== owner() || document.body.dataset.activeWorkspace !== 'settings') return;
+        // 只关联设置使用的站内接口，忽略实时通道、合规包轮询和上报本身。
+        const path = String(url).split('?')[0];
+        if (!/^\/api\/(?:admin|settings|models|memories|attachments|stats|auth\/keys|capabilities\/packages|apps\/ocr\/capabilities)(?:\/|$)/.test(path)
+            || /^\/api\/admin\/(?:compliance\/jobs$|settings\/(?:visits|load-failures))/.test(path)) return;
+        const load = visit.load;
+        return { id: visit.id, failed() { if (load && method === 'GET') load.failed = true; } };
     }
 
     function filters() {
@@ -62,16 +96,96 @@
         });
     }
 
+    function clearPackageTimers() {
+        clearTimeout(jobTimer); jobTimer = null;
+        clearTimeout(jobExpireTimer); jobExpireTimer = null;
+    }
+
+    function hidePackageBar({ clearJob = false } = {}) {
+        clearTimeout(jobExpireTimer); jobExpireTimer = null;
+        if (clearJob) {
+            jobId = null;
+            jobExpiresAt = 0;
+        }
+        const box = $('audit-package');
+        if (box) box.hidden = true;
+        if ($('audit-package-status')) $('audit-package-status').textContent = '';
+        if ($('audit-download')) {
+            $('audit-download').classList.add('hidden');
+            $('audit-download').disabled = false;
+            $('audit-download').onclick = null;
+        }
+        $('audit-retry')?.classList.add('hidden');
+        if ($('audit-package-delete')) {
+            $('audit-package-delete').classList.add('hidden');
+            $('audit-package-delete').disabled = false;
+            $('audit-package-delete').onclick = null;
+        }
+    }
+
+    async function deleteServerPackage(id, { silent = false } = {}) {
+        const user = owner();
+        if (!id || !isSuperAdminUser()) {
+            hidePackageBar({ clearJob: true });
+            return true;
+        }
+        const deleteBtn = $('audit-package-delete');
+        const dlBtn = $('audit-download');
+        if (deleteBtn) deleteBtn.disabled = true;
+        if (dlBtn) dlBtn.disabled = true;
+        try {
+            const res = await apiFetch(API_BASE + '/admin/compliance/jobs/' + encodeURIComponent(id), {
+                method: 'DELETE',
+                cache: 'no-store'
+            });
+            const data = res.status === 204 ? {} : await res.json().catch(() => ({}));
+            if (user !== owner()) return false;
+            if (!res.ok && res.status !== 404) {
+                throw new Error(data.error || '删除合规包失败');
+            }
+            hidePackageBar({ clearJob: true });
+            if (!silent) showToast(res.status === 404 ? '合规包已过期或已清理' : '已删除服务端合规包');
+            return true;
+        } catch (error) {
+            if (user !== owner()) return false;
+            if (!silent) showToast(error.message || '删除合规包失败，请重试。', 'error');
+            return false;
+        } finally {
+            if (user === owner()) {
+                if (deleteBtn) deleteBtn.disabled = false;
+                if (dlBtn) dlBtn.disabled = false;
+            }
+        }
+    }
+
+    function showPackageBar(message, { showDownload = false, showRetry = false, deleteJobId = null } = {}) {
+        const box = $('audit-package');
+        const status = $('audit-package-status');
+        if (!status) return;
+        status.textContent = message;
+        if (box) box.hidden = false;
+        $('audit-download')?.classList.toggle('hidden', !showDownload);
+        $('audit-retry')?.classList.toggle('hidden', !showRetry);
+        const deleteBtn = $('audit-package-delete');
+        if (deleteBtn) {
+            const showDelete = Boolean(deleteJobId);
+            deleteBtn.classList.toggle('hidden', !showDelete);
+            deleteBtn.disabled = false;
+            deleteBtn.onclick = showDelete ? () => void deleteServerPackage(deleteJobId) : null;
+        }
+    }
+
     function reset() {
+        visit = null;
         closeDetailModal(false);
-        request?.abort(); clearTimeout(jobTimer); jobVersion++; jobId = null;
+        request?.abort(); clearPackageTimers(); jobVersion++;
+        hidePackageBar({ clearJob: true });
+        if ($('audit-package-btn')) $('audit-package-btn').disabled = false;
         account = null; boundary = null; applied = '';
         $('log-list-body')?.replaceChildren();
         $('audit-filters')?.reset();
         $('pagination-logs')?.replaceChildren();
-        $('audit-download')?.classList.add('hidden');
-        $('audit-retry')?.classList.add('hidden');
-        for (const id of ['audit-package-status','audit-summary','audit-health-detail','audit-health-status']) {
+        for (const id of ['audit-summary','audit-health-detail','audit-health-status']) {
             if ($(id)) $(id).textContent = '';
         }
         if ($('audit-health')) $('audit-health').hidden = true;
@@ -105,11 +219,12 @@
         }));
     }
 
-    function trace(key, value) {
+    function trace(key, value, objectType) {
         closeDetailModal(false);
         $('audit-filters').reset();
         if (isSuperAdminUser()) $('log-filter-dataset').value = 'all';
         $('log-filter-' + key).value = value;
+        if (key === 'objectId' && objectType) $('log-filter-objectType').value = objectType;
         document.querySelector('#audit-filters details').open = true;
         window.Pivot.legacy.loadLogs(1);
     }
@@ -133,11 +248,12 @@
         runId: '跨全部来源查看该智能体任务的完整执行与工具记录',
         requestId: '跨全部 8 类日志查看同一次 HTTP 请求触发的关联记录',
         operationId: '跨多次请求与后台异步阶段查看同一业务操作的完整记录',
-        objectId: '查看与该业务对象相关的全部审计与操作记录'
+        objectId: '按对象类型和编号查看关联记录',
+        visitId: '查看本次设置访问、加载异常和管理操作'
     };
 
     function isTraceFilterActive(params) {
-        return ['runId', 'requestId', 'operationId', 'objectId'].some(key => params.has(key));
+        return ['runId', 'requestId', 'operationId', 'objectId', 'visitId'].some(key => params.has(key));
     }
 
     function resultBadgeClass(result) {
@@ -171,6 +287,11 @@
         compliance: '合规包',
         settings: '系统设置',
         'settings-tab': '设置菜单',
+        apps: '应用',
+        packages: '工具包',
+        'tool-policy': '工具策略',
+        memories: '长期记忆',
+        agent_artifact_delivery_intents: '文件交付',
         knowledge: '知识库',
         attachments: '附件',
         keys: '接口密钥',
@@ -193,7 +314,9 @@
     };
 
     const actionCodeLabels = {
+        'app.visit': '访问应用',
         'settings.visit': '访问系统设置',
+        'settings.load_failed': '设置数据加载失败',
         'audit.read': '查阅审计日志',
         'audit.export': '导出审计日志',
         'chat.prompt.update': '更新会话提示词',
@@ -210,6 +333,7 @@
     };
 
     const reasonLabels = {
+        SETTINGS_LOAD_FAILED: '客户端报告设置数据加载失败',
         CLIENT_CLOSED: '客户端主动断开连接',
         USER_STOPPED: '用户主动停止生成',
         CHAT_CANCELLED: '用户已中止本次生成',
@@ -355,6 +479,7 @@
 
     function resolveAuditFeature(record) {
         const m = record?.audit_meta || {};
+        if (m.feature) return m.feature;
         const routeFromCode = extractRoutePath(m.code);
         const routeFromDetails = extractRoutePath(record?.details);
         const byRoute = resolveFeatureFromRoute(routeFromCode || routeFromDetails);
@@ -414,6 +539,14 @@
     function localizeDetailText(rawDetails) {
         const text = String(rawDetails || '').trim();
         if (!text) return '';
+        const state = text.startsWith('状态 ') ? text.slice(3) : text;
+        const statusNames = {
+            retry_wait: '等待重试', awaiting_approval: '等待审批', waiting_approval: '等待审批', approval_required: '需要审批',
+            claimed: '设备已领取', intent_created: '已创建交付任务', delivered: '设备已确认交付',
+            digest_mismatch: '交付摘要不一致', failed: '失败', cancelled: '已取消', denied: '已拒绝',
+            queued: '已进入队列', completed: '已完成', partial: '部分完成'
+        };
+        if (Object.hasOwn(statusNames, state)) return statusNames[state];
         const methodRoute = /^(GET|POST|PUT|PATCH|DELETE)\s+(\/(?:api|v1|uploads)\/\S+)$/i.exec(text);
         if (methodRoute) {
             const methodText = methodLabels[methodRoute[1].toUpperCase()] || methodRoute[1];
@@ -478,6 +611,34 @@
         return section;
     }
 
+    function changeSection(changes) {
+        const section = document.createElement('section');
+        section.className = 'audit-detail-section';
+        const heading = document.createElement('h4');
+        heading.className = 'audit-detail-section-title';
+        heading.textContent = '配置变更';
+        const wrapper = document.createElement('div');
+        wrapper.className = 'table-container';
+        wrapper.tabIndex = 0;
+        const table = document.createElement('table');
+        table.className = 'data-table compact-table';
+        table.setAttribute('aria-label', '配置变更对比');
+        const header = table.createTHead().insertRow();
+        for (const title of ['配置项', '修改前', '修改后']) {
+            const th = document.createElement('th');
+            th.scope = 'col'; th.textContent = title;
+            header.append(th);
+        }
+        const body = table.createTBody();
+        for (const item of changes) {
+            const row = body.insertRow();
+            for (const value of [item.label, item.before, item.after]) row.insertCell().textContent = value;
+        }
+        wrapper.append(table);
+        section.append(heading, wrapper);
+        return section;
+    }
+
     function openDetailModal(record, trigger) {
         bindDetailModal();
         const modal = $('audit-detail-modal');
@@ -493,7 +654,7 @@
         if (subtitle) {
             subtitle.replaceChildren();
             const metaText = document.createElement('span');
-            metaText.textContent = [label(record.dataset) + ' #' + record.id, formatDateToCN(record.timestamp), displayUser].filter(Boolean).join(' · ');
+            metaText.textContent = [label(record.dataset) + ' #' + record.id, eventTime(record), displayUser].filter(Boolean).join(' · ');
             const badge = document.createElement('span');
             badge.className = 'audit-result-badge ' + resultBadgeClass(m.result);
             badge.textContent = resultText;
@@ -502,7 +663,7 @@
 
         const localizedDetails = localizeDetailText(record.details);
         const detailTextForDisplay = localizedDetails && record.details && localizedDetails !== String(record.details).trim()
-            ? `${localizedDetails}\n原始路径：${String(record.details).trim()}`
+            ? `${localizedDetails}\n${extractRoutePath(record.details) ? '原始路径' : '原始记录'}：${String(record.details).trim()}`
             : (localizedDetails || '无详情说明');
 
         const sections = [];
@@ -534,10 +695,13 @@
         pre.textContent = detailTextForDisplay;
         textSection.append(textHead, pre);
         sections.push(textSection);
+        if (Array.isArray(m.changes) && m.changes.length) sections.push(changeSection(m.changes));
 
         const baseSection = buildMetaSection('基础与执行信息', [
             ['记录', label(record.dataset) + ' #' + record.id],
-            ['时间', formatDateToCN(record.timestamp)],
+            ['时间', eventTime(record)],
+            ['时间依据', m.timeSource === 'enqueued' ? '原始入队时间，操作时间缺失'
+                : m.timeSource === 'created' ? '原始创建时间' : !record.timestamp ? '无可核验的原始时间' : ''],
             ['用户', userLabel],
             ['显示名', record.nickname],
             ['执行者', m.actorType ? label(m.actorType) : ''],
@@ -561,6 +725,7 @@
             ['关联对象', localizeObject(m.objectType, m.objectId), [m.objectType, m.objectId].filter(Boolean).join(' ')],
             ['请求编号', m.requestId],
             ['操作编号', m.operationId],
+            ['设置访问编号', m.visitId],
             ['任务编号', m.runId]
         ], true);
         if (traceSection) sections.push(traceSection);
@@ -573,7 +738,8 @@
                 ['runId', '任务', Boolean(m.runId)],
                 ['requestId', '请求', hasTraceableRequest(record, m)],
                 ['operationId', '操作', hasMultiStageOperation(record, m)],
-                ['objectId', '对象', Boolean(m.objectId)]
+                ['objectId', '对象', Boolean(m.objectId)],
+                ['visitId', '访问', Boolean(m.visitId)]
             ];
             for (const [key, name, enabled] of traceEntries) {
                 if (!enabled || !m[key]) continue;
@@ -582,7 +748,7 @@
                 button.type = 'button';
                 button.textContent = '追踪' + name;
                 button.title = traceHints[key] || '';
-                button.addEventListener('click', () => trace(key, m[key]));
+                button.addEventListener('click', () => trace(key, m[key], m.objectType));
                 footer.append(button);
             }
             footer.hidden = footer.childElementCount === 0;
@@ -609,7 +775,8 @@
         const sourceText = label(m.source);
         const resultText = label(m.result);
         cell(index, 'text-center audit-col-index');
-        cell(formatDateToCN(record.timestamp), 'text-center audit-col-time');
+        const timeCell = cell(eventTime(record), 'text-center audit-col-time');
+        if (m.timeSource === 'enqueued') timeCell.title = '原始入队时间，操作时间缺失';
         cell(record.username || (m.actorType ? label(m.actorType) : '未标明'));
         cell(record.nickname || '—', record.nickname ? '' : 'audit-muted');
         cell(unitText || '—', 'audit-col-unit' + (unitText ? '' : ' audit-muted'));
@@ -650,13 +817,13 @@
         return tr;
     }
 
-    async function load(page, limit) {
+    async function load(page, limit, { paginate = false } = {}) {
         if (!$('audit-filters')) return;
         if (account && account !== owner()) reset();
         account = owner();
         const current = account, params = filters(), query = params.toString();
         const tbody = $('log-list-body');
-        if (query !== applied || page === 1) boundary = null;
+        if (query !== applied || (page === 1 && !paginate)) boundary = null;
         if (query !== applied) page = 1;
         if (boundary) params.set('boundary', boundary);
         params.set('page', page); params.set('limit', limit);
@@ -683,6 +850,7 @@
             tbody.replaceChildren(...data.data.map((item, i) => row(item, (page - 1) * limit + i + 1)));
             if (!data.data.length) renderTableMessage(tbody, 12, '暂无匹配的日志');
             renderPagination('logs', data.total, page);
+            if (jobExpiresAt && Date.now() >= jobExpiresAt) hidePackageBar({ clearJob: true });
             if (isSuperAdminUser() && !jobId && !jobTimer) void pollJob();
         } catch (error) {
             if (controller.signal.aborted || owner() !== current) return;
@@ -702,13 +870,14 @@
     }
 
     async function pollJob(id, create = false) {
-        clearTimeout(jobTimer); jobTimer = null;
+        clearPackageTimers();
         const ticket = ++jobVersion, user = owner();
         const current = () => ticket === jobVersion && user === owner();
         const status = $('audit-package-status');
         if (!status || !isSuperAdminUser()) return;
         const button = $('audit-package-btn'), link = $('audit-download');
-        button.disabled = true; link.classList.add('hidden'); $('audit-retry').classList.add('hidden');
+        button.disabled = true;
+        if (create) showPackageBar('正在提交合规包生成任务…');
         try {
             const url = API_BASE + '/admin/compliance/jobs' + (id ? '?id=' + encodeURIComponent(id) : '');
             const res = await apiFetch(url, create ? { method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -718,25 +887,66 @@
             if (!res.ok) throw new Error(data.error || '无法查询合规包');
             const job = data.job;
             jobId = job?.id || null;
-            if (!job) { status.textContent = '合规包按日期汇总全部用户的审计、会话和用量，其他筛选仅影响日志导出。'; return; }
+            jobExpiresAt = job?.expires_at ? Date.parse(job.expires_at) : 0;
+            if (!job) { hidePackageBar({ clearJob: true }); return; }
             if (job.status === 'queued') {
-                status.textContent = '正在生成合规包，可离开页面，稍后返回查看。';
+                showPackageBar('正在生成合规包，可离开页面，稍后返回查看。');
                 jobTimer = setTimeout(() => pollJob(job.id), 2500);
                 return;
             }
             if (job.status !== 'ready') {
-                status.textContent = job.error_code === 'EXPORT_TOO_LARGE' ? '合规包过大，请缩小日期范围重新生成。' : '合规包生成失败，请重新生成。';
+                showPackageBar(
+                    job.error_code === 'EXPORT_TOO_LARGE' ? '合规包过大，请缩小日期范围重新生成。' : '合规包生成失败，请重新生成。',
+                    { deleteJobId: job.id }
+                );
+                return;
+            }
+            const hasExpiry = Number.isFinite(jobExpiresAt) && jobExpiresAt > 0;
+            if (hasExpiry && jobExpiresAt <= Date.now()) {
+                hidePackageBar({ clearJob: true });
                 return;
             }
             const range = [job.filters?.start || '最早', job.filters?.end || '最新'].join(' 至 ');
-            status.textContent = '全站合规包 · ' + range + ' · 有效期至 ' + formatDateToCN(job.expires_at);
-            link.classList.remove('hidden');
-            link.onclick = () => current() && downloadFileByFetch(API_BASE + '/admin/compliance/jobs/' +
-                encodeURIComponent(job.id) + '/download', 'pivot_compliance_audit.zip', { streamZip: true });
+            showPackageBar('全站合规包 · ' + range + ' · 有效期至 ' + formatDateToCN(job.expires_at), {
+                showDownload: true,
+                deleteJobId: job.id
+            });
+            if (hasExpiry) {
+                const delay = Math.min(Math.max(jobExpiresAt - Date.now(), 0) + 50, 2147483647);
+                jobExpireTimer = setTimeout(() => {
+                    if (current()) hidePackageBar({ clearJob: true });
+                }, delay);
+            }
+            link.onclick = async () => {
+                if (!current() || link.disabled) return;
+                const deleteBtn = $('audit-package-delete');
+                link.disabled = true;
+                if (deleteBtn) deleteBtn.disabled = true;
+                try {
+                    const ok = await downloadFileByFetch(
+                        API_BASE + '/admin/compliance/jobs/' + encodeURIComponent(job.id) + '/download',
+                        'pivot_compliance_audit.zip',
+                        { streamZip: true }
+                    );
+                    if (!current()) return;
+                    if (ok !== false) {
+                        const deleted = await deleteServerPackage(job.id, { silent: true });
+                        if (!current()) return;
+                        if (!deleted) {
+                            hidePackageBar({ clearJob: true });
+                            showToast('合规包已下载，服务端清理暂未确认，可稍后刷新确认。', 'warning');
+                        }
+                    }
+                } finally {
+                    if (current()) {
+                        link.disabled = false;
+                        if (deleteBtn) deleteBtn.disabled = false;
+                    }
+                }
+            };
         } catch (error) {
             if (!current()) return;
-            status.textContent = error.message || '请求失败，请重新查询。';
-            $('audit-retry').classList.remove('hidden');
+            showPackageBar(error.message || '请求失败，请重新查询。', { showRetry: true });
         } finally { if (current()) button.disabled = Boolean(jobTimer); }
     }
 
@@ -749,5 +959,5 @@
         if (!$('audit-filters')?.reportValidity()) return;
         return pollJob(null, true);
     }
-    window.Pivot.exposeModule('settings.audit', { recordVisit, load, clear, download, createPackage, reset });
+    window.Pivot.exposeModule('settings.audit', { recordVisit, requestVisit, startLoad, load, clear, download, createPackage, reset });
 })();

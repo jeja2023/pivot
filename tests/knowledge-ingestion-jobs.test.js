@@ -19,9 +19,9 @@ function createQueueHarness() {
     let nextId = 1;
     const now = () => '2026-09-20 12:00:00';
     const queryOne = async (sql, params = []) => {
-        if (/FROM knowledge_ingestion_jobs[\s\S]*status IN \('queued', 'running', 'retry_wait'\)/.test(sql)) {
+        if (/FROM knowledge_ingestion_jobs[\s\S]*status IN \('queued', 'running', 'retry_wait', 'paused'\)/.test(sql)) {
             const [docId, jobType] = params;
-            return rows.find(row => Number(row.doc_id) === Number(docId) && row.job_type === jobType && ['queued', 'running', 'retry_wait'].includes(row.status)) || null;
+            return rows.find(row => Number(row.doc_id) === Number(docId) && row.job_type === jobType && ['queued', 'running', 'retry_wait', 'paused'].includes(row.status)) || null;
         }
         if (/INSERT INTO knowledge_ingestion_jobs/.test(sql)) {
             const row = {

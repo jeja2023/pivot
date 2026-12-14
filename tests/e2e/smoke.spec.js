@@ -1876,7 +1876,7 @@ test.describe('Pivot browser smoke', () => {
         await ensureBrowserSession(page);
         await page.evaluate(() => window.Pivot.moduleApi('workspaces.navigation').openKnowledgeWorkbench?.());
         await expect(page.locator('#knowledge-workbench-modal')).toBeVisible({ timeout: 15_000 });
-        const retrievalMenu = page.locator('.knowledge-action-menu').filter({ hasText: '检索与图谱' });
+        const retrievalMenu = page.locator('.knowledge-action-menu').filter({ hasText: '召回与图谱' });
         await retrievalMenu.locator('summary').click();
         const openDebug = page.locator('#rag-debug-modal-open-btn');
         await expect(openDebug).toBeVisible();

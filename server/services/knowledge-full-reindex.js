@@ -1,42 +1,28 @@
 'use strict';
 
-const { queryOne, transaction } = require('../db/client');
+const { transaction } = require('../db/client');
 const { isSuperAdmin } = require('../permissions');
 const { createKnowledgeIngestionQueue } = require('./knowledge-ingestion-jobs');
+const { presentRun, latestFullRun, cancelReindexRun } = require('./knowledge-reindex-runs');
 
 const BATCH_SIZE = 40;
 const MAX_ACTIVE_JOBS = 200;
-const ACTIVE_RUN = "status IN ('queued', 'running')";
+const ACTIVE_RUN = "kind = 'full' AND status IN ('queued', 'running') AND paused_at IS NULL";
 const ELIGIBLE_DOCUMENT = `deleted_at IS NULL AND index_stage_of IS NULL AND status <> 'source_staging'
     AND COALESCE(lifecycle_status, 'published') NOT IN ('archived', 'expired')
     AND source_path IS NOT NULL AND source_path <> ''`;
 
-function presentRun(row) {
-    if (!row) return null;
-    return {
-        id: Number(row.id), status: row.status, total: Number(row.total),
-        scanned: Number(row.scanned), scheduled: Number(row.scheduled), alreadyProcessing: Number(row.already_processing),
-        createdAt: row.created_at, updatedAt: row.updated_at, completedAt: row.completed_at || null
-    };
-}
-
-async function getLatestFullKnowledgeReindex() {
-    return presentRun(await queryOne('SELECT * FROM knowledge_full_reindex_runs ORDER BY id DESC LIMIT 1'));
-}
-
 async function requestFullKnowledgeReindex(actor, { transaction: transact = transaction } = {}) {
     if (!isSuperAdmin(actor) || !actor.id) throw Object.assign(new Error('只有系统管理员可重建全部知识库向量。'), { status: 403 });
     return transact(async trx => {
-        const active = () => trx.queryOne(`SELECT * FROM knowledge_full_reindex_runs WHERE ${ACTIVE_RUN}`);
-        const existing = await active();
-        if (existing) return { run: presentRun(existing), deduplicated: true };
+        const existing = await latestFullRun(trx);
+        if (existing && !['completed', 'cancelled'].includes(existing.status)) return { run: existing, deduplicated: true };
         const created = await trx.queryOne(`
             INSERT INTO knowledge_full_reindex_runs (requested_by, status, upper_doc_id, total)
             SELECT ?, 'queued', COALESCE(MAX(id), 0), COUNT(*) FROM knowledge_docs WHERE ${ELIGIBLE_DOCUMENT}
             ON CONFLICT DO NOTHING RETURNING *
         `, [actor.id]);
-        const row = created || await active() || await trx.queryOne('SELECT * FROM knowledge_full_reindex_runs ORDER BY id DESC LIMIT 1');
-        return { run: presentRun(row), deduplicated: !created };
+        return { run: created ? presentRun(created) : await latestFullRun(trx), deduplicated: !created };
     });
 }
 
@@ -45,8 +31,10 @@ async function scheduleFullKnowledgeReindexBatch({ batchSize = BATCH_SIZE } = {}
         const run = await trx.queryOne(`SELECT * FROM knowledge_full_reindex_runs WHERE ${ACTIVE_RUN} FOR UPDATE SKIP LOCKED`);
         if (!run) return null;
         const actor = await trx.queryOne("SELECT id, username, role FROM users WHERE id = ? AND deleted_at IS NULL AND status = 'active' FOR SHARE", [run.requested_by]);
-        if (!isSuperAdmin(actor)) return presentRun(await trx.queryOne(`UPDATE knowledge_full_reindex_runs
-            SET status = 'cancelled', completed_at = NOW(), updated_at = NOW() WHERE id = ? RETURNING *`, [run.id]));
+        if (!isSuperAdmin(actor)) {
+            await cancelReindexRun(trx, run.id);
+            return latestFullRun(trx);
+        }
         const active = await trx.queryOne(`SELECT COUNT(*) AS count FROM (
             SELECT id FROM knowledge_ingestion_jobs WHERE status IN ('queued', 'running', 'retry_wait') LIMIT ?
         ) pending`, [MAX_ACTIVE_JOBS]);
@@ -61,7 +49,7 @@ async function scheduleFullKnowledgeReindexBatch({ batchSize = BATCH_SIZE } = {}
         let alreadyProcessing = 0;
         for (const doc of batch) {
             const result = await queue.enqueue({
-                docId: doc.id, userId: doc.user_id, priority: -5, force: true,
+                docId: doc.id, userId: doc.user_id, priority: -5, reindexRunId: run.id,
                 payload: { force: true, requestedBy: actor.id, fullReindexRunId: Number(run.id) }
             });
             if (result.started) scheduled += 1;
@@ -102,4 +90,4 @@ function createFullKnowledgeReindexWorker({ logger } = {}) {
     };
 }
 
-module.exports = { createFullKnowledgeReindexWorker, getLatestFullKnowledgeReindex, requestFullKnowledgeReindex, scheduleFullKnowledgeReindexBatch };
+module.exports = { createFullKnowledgeReindexWorker, requestFullKnowledgeReindex, scheduleFullKnowledgeReindexBatch };

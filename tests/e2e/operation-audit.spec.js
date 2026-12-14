@@ -2,7 +2,36 @@
 /* global window, document */
 const { test, expect } = require('@playwright/test');
 
-test('系统设置首开和切换逐项记录实际菜单，同页刷新不重复上报', async ({ page }) => {
+test('应用中心的九个入口逐项记录，后台刷新目录不会重复登记', async ({ page }) => {
+    test.setTimeout(150000);
+    const login = await page.request.post('/api/auth/login', { data: { username: 'admin', password: process.env.DEFAULT_ADMIN_PASSWORD } });
+    expect(login.ok()).toBeTruthy();
+    await page.goto('/chat');
+    await page.waitForFunction(() => window.Pivot?.legacy?.currentUser && window.Pivot?.moduleApi('workspaces.navigation')?.openAppsWorkbench);
+    const history = [];
+    page.on('request', req => {
+        if (req.url().endsWith('/visits') && req.url().includes('/api/apps/')) history.push(new URL(req.url()).pathname.split('/')[3]);
+    });
+    const apps = (await (await page.request.get('/api/apps/catalog')).json()).apps;
+    expect(apps).toHaveLength(9);
+    for (const app of apps) {
+        await page.evaluate(() => window.Pivot.moduleApi('workspaces.navigation').openAppsWorkbench({ home:true }));
+        const visit = page.waitForResponse('**/api/apps/' + app.id + '/visits', { timeout: 20000 });
+        await page.locator('[data-app-id="' + app.id + '"]').click();
+        const response = await visit;
+        expect(response.status()).toBe(200);
+        const requestId = response.headers()['x-request-id'];
+        expect(requestId).toBeTruthy();
+        await expect.poll(async () => {
+            const logs = await page.request.get('/api/admin/logs', { params:{ requestId, code:'app.visit' } });
+            return (await logs.json()).data.map(item => [item.action,item.details,item.audit_meta.objectId]);
+        }, { timeout: 10000 }).toEqual([['访问应用',app.name,app.id]]);
+        await page.evaluate(() => window.Pivot.moduleApi('apps.availability').refresh());
+    }
+    expect(history).toEqual(apps.map(item => item.id));
+});
+
+test('系统设置首开和切换逐项记录实际菜单，同页刷新和取消切换不重复上报', async ({ page }) => {
     test.setTimeout(120000);
     const login = await page.request.post('/api/auth/login', { data: { username: 'admin', password: process.env.DEFAULT_ADMIN_PASSWORD } });
     expect(login.ok()).toBeTruthy();
@@ -14,6 +43,7 @@ test('系统设置首开和切换逐项记录实际菜单，同页刷新不重�
     });
     await page.evaluate(() => window.Pivot.moduleApi('workspaces.navigation').openAdminPanel());
     await expect(page.locator('#tab-ops')).toHaveAttribute('aria-selected', 'true');
+    await expect.poll(() => visits).toEqual(['ops']);
     const tabs = await page.locator('.admin-sidebar .admin-tab:visible').evaluateAll(buttons =>
         buttons.map(button => ({ tab: button.id.slice(4), label: button.textContent.trim() })));
     expect(tabs).toHaveLength(14);
@@ -22,6 +52,15 @@ test('系统设置首开和切换逐项记录实际菜单，同页刷新不重�
         await page.locator('#tab-' + tab).click();
         await expect(page.locator('#tab-content-' + tab)).toBeVisible();
         await expect(page.locator('#settings-tab-state')).toBeHidden();
+        if (tab === 'global-params') {
+            const field = page.locator('[data-runtime-key="max_concurrent_ai_requests"]');
+            const initial = await field.inputValue();
+            await field.fill(initial === '1' ? '2' : '1');
+            await page.locator('#tab-account').click();
+            await page.locator('#modal-confirm-cancel').click();
+            await expect(page.locator('#tab-global-params')).toHaveAttribute('aria-selected', 'true');
+            await field.fill(initial);
+        }
     }
     expect(visits).toEqual(order.map(item => item.tab));
     const expected = order.reverse().map(item => ['设置', item.label, '网页', '访问系统设置', '成功', item.label]);
@@ -34,6 +73,49 @@ test('系统设置首开和切换逐项记录实际菜单，同页刷新不重�
             rows.slice(0, count).map(row => [...row.cells].slice(6).map(cell => cell.textContent.trim())), expected.length);
     }, { timeout: 15000 }).toEqual(expected);
     expect(visits).toHaveLength(tabs.length);
+});
+
+test('设置访问和加载异常分别审计并关联到同次访问，弹窗展示配置变更', async ({ page }) => {
+    test.setTimeout(90000);
+    const login = await page.request.post('/api/auth/login', { data: { username: 'admin', password: process.env.DEFAULT_ADMIN_PASSWORD } });
+    expect(login.ok()).toBeTruthy();
+    await page.goto('/chat');
+    await page.waitForFunction(() => window.Pivot?.legacy?.currentUser && window.Pivot?.moduleApi('workspaces.navigation')?.openAdminPanel);
+    await page.route('**/api/admin/users?*', route => route.fulfill({ status: 503, json: { error: '模拟加载失败' } }), { times: 1 });
+    const failure = page.waitForResponse('**/api/admin/settings/load-failures');
+    await page.evaluate(() => window.Pivot.moduleApi('workspaces.navigation').openAdminPanel({ tab: 'users' }));
+    const visitId = (await failure).request().headers()['x-pivot-settings-visit'];
+    expect(visitId).toMatch(/^[a-f0-9]{32}$/);
+    await page.evaluate(() => window.Pivot.legacy.switchTab('users'));
+    const toggle = page.locator('#public-registration-toggle');
+    const original = await toggle.isChecked();
+    try {
+        const saved = page.waitForResponse('**/api/admin/users/registration');
+        await page.locator('#public-registration-setting .switch-slider').click();
+        expect((await saved).ok()).toBeTruthy();
+        await expect(toggle).toBeEnabled();
+        await page.evaluate(() => window.Pivot.legacy.switchTab('logs'));
+        await page.locator('.audit-more summary').click();
+        await page.locator('#log-filter-visitId').fill(visitId);
+        await expect.poll(async () => {
+            await page.evaluate(() => window.Pivot.legacy.loadLogs(1));
+            return page.locator('#log-list-body .audit-col-action').allTextContents();
+        }).toEqual(expect.arrayContaining(['访问系统设置','设置数据加载失败','修改开放注册设置']));
+        const row = page.locator('#log-list-body tr').filter({ hasText: '修改开放注册设置' });
+        await row.locator('.audit-detail-trigger').click();
+        const table = page.getByRole('table', { name: '配置变更对比' });
+        await expect(table.locator('th')).toHaveText(['配置项','修改前','修改后']);
+        await expect(table.locator('td')).toHaveText(['开放注册', original ? '是' : '否', original ? '否' : '是']);
+        await page.setViewportSize({ width: 390, height: 840 });
+        await expect(table).toBeVisible();
+        expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBeTruthy();
+        await page.getByRole('button', { name:'追踪访问' }).click();
+        await expect(page.locator('#log-filter-visitId')).toHaveValue(visitId);
+    } finally {
+        await page.evaluate(value => window.Pivot.legacy.apiFetch('/api/admin/users/registration', {
+            method:'PUT', headers:{'Content-Type':'application/json'}, body:JSON.stringify({ allowPublicRegistration:value })
+        }), original);
+    }
 });
 
 test('审计中心按对象关联真实操作，切换窄屏，合规包异步生成后可下载', async ({ page }) => {

@@ -530,6 +530,7 @@ async function generateEmbeddings(inputs, mode = null, embeddingConfig = null, u
         let vectors;
         try {
             vectors = await requestEmbeddings(safeInputs, targetHttpConfig, {
+                signal: options.signal,
                 timeoutMs: options.timeoutMs,
                 user: getEmbeddingRuntimeGuardUser(config, options.user)
             });
@@ -572,9 +573,11 @@ async function generateEmbeddingsAdaptive(inputs, mode = null, embeddingConfig =
     const results = [];
 
     const generateBatch = async batch => {
+        options.signal?.throwIfAborted();
         try {
             return await generateEmbeddings(batch, mode, embeddingConfig, userId, options);
         } catch (error) {
+            options.signal?.throwIfAborted();
             if (batch.length <= 1 || !isEmbeddingCapacityError(error)) {
                 if (batch.length === 1 && options.allowPartial === true && isEmbeddingCapacityError(error)) {
                     logger.warn({ err: error.message }, '单个向量输入仍超出服务容量，已降级为关键词索引');

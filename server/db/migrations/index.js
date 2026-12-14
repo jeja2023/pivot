@@ -228,7 +228,10 @@ const migrationModules = [
     require('./user-work-items'),
     require('./model-capability-evidence'),
     require('./operation-audit'),
-    require('./agent-rerun-goal-template-model')
+    require('./agent-rerun-goal-template-model'),
+    require('./knowledge-reindex-control'),
+    require('./audit-state-results'),
+    require('./audit-event-time')
 ];
 
 module.exports = migrationModules

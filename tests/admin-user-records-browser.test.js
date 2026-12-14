@@ -31,6 +31,7 @@ test('用户记录保持单行，悬停或点击可操作全文并按筛选条�
                 return new window.Response('序号,时间');
             }
             if (url.includes('/sessions')) return window.Response.json({ data: [{ id: 's1', title: '会话一' }] });
+            window.lastMessagesUrl = url;
             return window.Response.json({ data: url.includes('page=2') ? [record] : data, total: 16 });
         };
     }, { markup, input, output });
@@ -83,7 +84,9 @@ test('用户记录保持单行，悬停或点击可操作全文并按筛选条�
     assert.equal(await rows.first().locator('td').first().textContent(), '16');
     await page.locator('#user-record-session-select').selectOption('s1');
     await page.locator('#user-record-include-deleted').uncheck();
-    await rows.nth(14).waitFor();
+    await page.waitForFunction(() => String(window.lastMessagesUrl || '').includes('includeDeleted=false')
+        && String(window.lastMessagesUrl || '').includes('sessionId=s1')
+        && window.document.querySelectorAll('#user-records-body tr').length === 15);
     assert.equal(await rows.first().locator('td').first().textContent(), '2');
     assert.equal(await rows.last().locator('td').first().textContent(), '16');
     const download = page.waitForEvent('download');

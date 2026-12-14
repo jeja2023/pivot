@@ -276,12 +276,16 @@ const renderRagSummary = (summary, quality = null, graphSummary = null) => {
     const retryBtn = document.getElementById('rag-retry-failed-btn');
     if (retryBtn) {
         const retryableErrors = Number(summary.retryableErrors || 0);
+        const totalErrors = Number(summary.error || 0);
         retryBtn.disabled = !(retryableErrors > 0);
         retryBtn.textContent = retryableErrors > 0 ? `批量重建失败 (${retryableErrors})` : '批量重建失败';
         retryBtn.title = retryableErrors > 0
             ? `按当前筛选范围批量重建 ${retryableErrors} 份失败文档`
-            : '当前筛选范围内暂无可重建的失败文档';
+            : totalErrors > 0
+                ? `当前范围有 ${totalErrors} 份失败文档，但均缺少原始文件，需重新上传或删除`
+                : '当前筛选范围内暂无可重建的失败文档';
         retryBtn.dataset.retryableCount = String(retryableErrors);
+        retryBtn.dataset.totalErrorCount = String(totalErrors);
     }
     const retryPartialBtn = document.getElementById('rag-retry-partial-btn');
     if (retryPartialBtn) {
@@ -293,6 +297,7 @@ const renderRagSummary = (summary, quality = null, graphSummary = null) => {
             : '当前筛选范围内暂无部分就绪文档';
         retryPartialBtn.dataset.retryableCount = String(partialCount);
     }
+    window.Pivot?.getModule?.('knowledge.retrievalSummary')?.syncReindexModalActions?.();
     const scoreInput = document.getElementById('rag-debug-score-threshold');
     const topKInput = document.getElementById('rag-debug-top-k');
     const candidateInput = document.getElementById('rag-debug-candidate-limit');

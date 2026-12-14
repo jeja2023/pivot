@@ -947,6 +947,8 @@ function renderPagination(tab, total, currentPage) {
         total,
         limit: tabLimit,
         page: currentPage,
-        onPageChange: targetPage => window.Pivot.legacy.loadTabData?.(tab, targetPage)
+        onPageChange: targetPage => tab === 'logs'
+            ? window.Pivot.legacy.loadLogs(targetPage, { paginate: true })
+            : window.Pivot.legacy.loadTabData?.(tab, targetPage)
     });
 }

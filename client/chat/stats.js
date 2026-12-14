@@ -422,9 +422,9 @@ window.Pivot.legacy.exportStats = () => {
     downloadFileByFetch(`${API_BASE}/stats/usage/export${qs ? `?${qs}` : ''}`, 'usage_stats.csv');
 };
 
-window.Pivot.legacy.loadLogs = async function(page = 1) {
+window.Pivot.legacy.loadLogs = async function(page = 1, options) {
     pageState.logs = page;
-    return window.Pivot.moduleApi('settings.audit').load(page, pageState.logsLimit || 15);
+    return window.Pivot.moduleApi('settings.audit').load(page, pageState.logsLimit || 15, options);
 };
 window.Pivot.legacy.resetLogFilters = () => window.Pivot.moduleApi('settings.audit').clear();
 window.Pivot.legacy.exportLogs = () => window.Pivot.moduleApi('settings.audit').download();

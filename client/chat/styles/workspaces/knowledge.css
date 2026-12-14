@@ -84,56 +84,306 @@
     color: var(--danger);
 }
 
-#rag-system-reindex-progress {
+.knowledge-reindex-tasks-btn {
     display: inline-flex;
     align-items: center;
-    flex: 0 1 auto;
     gap: 6px;
-    min-height: 28px;
+}
+
+.knowledge-reindex-tasks-btn[data-state]::before {
+    content: "";
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    flex-shrink: 0;
+    background: var(--primary);
+}
+
+.knowledge-reindex-tasks-btn[data-state="running"] {
+    border-color: color-mix(in srgb, var(--primary) 42%, var(--border));
+    background: color-mix(in srgb, var(--primary) 10%, var(--surface));
+    color: var(--primary);
+}
+
+.knowledge-reindex-tasks-btn[data-state="paused"] {
+    border-color: color-mix(in srgb, var(--warning, #d97706) 42%, var(--border));
+    background: color-mix(in srgb, var(--warning, #d97706) 10%, var(--surface));
+    color: var(--warning, #b45309);
+}
+
+.knowledge-reindex-tasks-btn[data-state="paused"]::before {
+    background: var(--warning, #d97706);
+}
+
+.knowledge-reindex-tasks-btn[data-state="completed"]::before {
+    background: var(--success);
+}
+
+.knowledge-reindex-modal-overlay {
+    z-index: 5400;
+}
+
+.knowledge-reindex-modal {
+    width: min(760px, calc(100vw - 24px));
+    max-width: min(760px, calc(100vw - 24px));
+    max-height: min(84vh, 720px);
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    text-align: left;
+}
+
+.knowledge-reindex-modal-header {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 14px;
+    padding: 18px 20px 14px;
+    border-bottom: 1px solid var(--border);
+    background: var(--surface);
+    flex-shrink: 0;
+}
+
+.knowledge-reindex-modal-heading {
+    min-width: 0;
+}
+
+.knowledge-reindex-modal-heading h3 {
+    margin: 0;
+    font-size: 1rem;
+    font-weight: 700;
+    color: var(--text-main);
+}
+
+.knowledge-reindex-modal-heading p {
+    margin: 4px 0 0;
+    font-size: 0.78rem;
+    line-height: 1.45;
+    color: var(--text-muted);
+}
+
+.knowledge-reindex-modal-header-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    flex-shrink: 0;
+}
+
+.knowledge-reindex-modal-toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    padding: 12px 20px;
+    border-bottom: 1px solid var(--border);
+    background: var(--bg-secondary);
+    flex-shrink: 0;
+}
+
+.knowledge-reindex-modal-toolbar > button {
+    min-height: 32px;
+    padding: 0 12px;
+    font-size: 0.78rem;
+}
+
+.knowledge-reindex-modal-toolbar > button:disabled {
+    opacity: 0.48;
+    background: var(--bg-secondary);
+    border-color: var(--border);
+    color: var(--text-muted);
+    cursor: not-allowed;
+    box-shadow: none;
+}
+
+.knowledge-reindex-modal-toolbar > button:disabled:hover {
+    background: var(--bg-secondary);
+    border-color: var(--border);
+    color: var(--text-muted);
+}
+
+.knowledge-reindex-modal-hint {
+    padding: 8px 20px;
+    border-bottom: 1px solid var(--border);
+    background: var(--surface);
+    color: var(--text-muted);
+    font-size: 0.74rem;
+    line-height: 1.5;
+    flex-shrink: 0;
+}
+
+.knowledge-reindex-modal-body {
+    flex: 1 1 auto;
+    min-height: 140px;
+    overflow-y: auto;
+    padding: 16px 20px 20px;
+    background: var(--surface);
+}
+
+#rag-system-reindex-progress {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    width: 100%;
+    max-width: 100%;
+}
+
+.knowledge-reindex-active-list,
+.knowledge-reindex-history-list {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    width: 100%;
+}
+
+.knowledge-reindex-history {
+    border-top: 1px solid var(--border);
+    padding-top: 10px;
+}
+
+.knowledge-reindex-history > summary {
+    cursor: pointer;
+    user-select: none;
+    color: var(--text-muted);
+    font-size: 0.76rem;
+    font-weight: 500;
+    line-height: 1.5;
+    list-style: none;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+}
+
+.knowledge-reindex-history > summary::-webkit-details-marker {
+    display: none;
+}
+
+.knowledge-reindex-history > summary::before {
+    content: "▸";
+    font-size: 0.72rem;
+    transition: transform 0.15s ease;
+}
+
+.knowledge-reindex-history[open] > summary::before {
+    transform: rotate(90deg);
+}
+
+.knowledge-reindex-history-list {
+    margin-top: 8px;
+}
+
+.knowledge-reindex-empty {
+    margin: 12px 0;
+    padding: 24px 16px;
+    border: 1px dashed var(--border);
+    border-radius: 10px;
+    background: var(--bg-secondary);
+    color: var(--text-muted);
+    font-size: 0.82rem;
+    line-height: 1.6;
+    text-align: center;
+}
+
+.knowledge-reindex-progress {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px 14px;
+    width: 100%;
     box-sizing: border-box;
-    margin: 0 0 0 auto;
-    padding: 3px 10px;
+    margin: 0;
+    padding: 12px 14px;
     border: 1px solid color-mix(in srgb, var(--primary) 26%, var(--border));
-    border-radius: 7px;
-    background: color-mix(in srgb, var(--primary) 7%, var(--surface));
+    border-radius: 10px;
+    background: color-mix(in srgb, var(--primary) 6%, var(--surface));
     color: var(--text-main);
     font-family: inherit;
-    font-size: 0.72rem;
+    font-size: 0.8rem;
     font-weight: 500;
-    line-height: 1.35;
+    line-height: 1.45;
     font-variant-numeric: tabular-nums;
     max-width: 100%;
 }
 
-#rag-system-reindex-progress::before {
+.knowledge-reindex-info {
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+    flex: 1 1 280px;
+    min-width: 0;
+}
+
+.knowledge-reindex-progress [role="status"] {
+    display: inline-flex;
+    align-items: flex-start;
+    gap: 8px;
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+.knowledge-reindex-progress [role="status"]::before {
     content: "";
-    width: 6px;
-    height: 6px;
+    width: 7px;
+    height: 7px;
+    margin-top: 6px;
     border-radius: 50%;
     flex-shrink: 0;
     background: var(--primary);
+}
+
+.knowledge-reindex-bar {
+    width: 100%;
+    height: 6px;
+    border-radius: 999px;
+    overflow: hidden;
+    background: color-mix(in srgb, var(--border) 75%, transparent);
+}
+
+.knowledge-reindex-bar-fill {
+    height: 100%;
+    width: 0%;
+    border-radius: 999px;
+    background: var(--primary);
+    transition: width 0.25s ease;
+}
+
+.knowledge-reindex-progress .rag-actions {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+}
+
+.knowledge-reindex-progress .rag-actions button {
+    min-height: 30px;
+    padding: 0 11px;
+    font-size: 0.76rem;
 }
 
 #rag-system-reindex-progress[hidden] {
     display: none !important;
 }
 
-#rag-system-reindex-progress[data-status="completed"] {
-    border-color: color-mix(in srgb, var(--success) 28%, var(--border));
-    background: color-mix(in srgb, var(--success) 7%, var(--surface));
+.knowledge-reindex-progress[data-status="completed"] {
+    border-color: color-mix(in srgb, var(--success) 30%, var(--border));
+    background: color-mix(in srgb, var(--success) 6%, var(--surface));
 }
 
-#rag-system-reindex-progress[data-status="completed"]::before {
+.knowledge-reindex-progress[data-status="completed"] [role="status"]::before,
+.knowledge-reindex-progress[data-status="completed"] .knowledge-reindex-bar-fill {
     background: var(--success);
 }
 
-#rag-system-reindex-progress[data-status="cancelled"] {
+.knowledge-reindex-progress:is([data-status="cancelled"], [data-status="paused"]) {
     border-color: var(--border);
     background: var(--bg-secondary);
     color: var(--text-muted);
 }
 
-#rag-system-reindex-progress[data-status="cancelled"]::before {
+.knowledge-reindex-progress:is([data-status="cancelled"], [data-status="paused"]) [role="status"]::before,
+.knowledge-reindex-progress:is([data-status="cancelled"], [data-status="paused"]) .knowledge-reindex-bar-fill {
     background: var(--text-muted);
 }
 
@@ -956,9 +1206,28 @@
         justify-content: space-between;
     }
 
-    #rag-system-reindex-progress {
-        margin-left: 0;
+    #rag-system-reindex-progress,
+    .knowledge-reindex-progress,
+    .knowledge-reindex-info {
         width: 100%;
+        flex-basis: 100%;
+    }
+
+    .knowledge-reindex-modal-header {
+        flex-direction: column;
+        padding: 14px 16px 12px;
+    }
+
+    .knowledge-reindex-modal-header-actions {
+        width: 100%;
+        justify-content: flex-end;
+    }
+
+    .knowledge-reindex-modal-toolbar,
+    .knowledge-reindex-modal-hint,
+    .knowledge-reindex-modal-body {
+        padding-left: 16px;
+        padding-right: 16px;
     }
 
     .knowledge-toolbar-actions {

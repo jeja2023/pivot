@@ -224,6 +224,17 @@ function enqueueCritical(queueName, item) {
     return pending;
 }
 
+function restoreAuditTime(item) {
+    if (item.timestamp) return item;
+    const created = item.createdAt || item.created_at;
+    const queued = Number(item.enqueuedAt);
+    const queuedTime = Number.isSafeInteger(queued) && queued > 0 && queued <= 8640000000000000
+        ? new Date(queued).toISOString() : null;
+    // 在重新入队前区分原始入队时间与本轮恢复时间，缺失证据时保留空值。
+    return { ...item, timestamp: created || queuedTime,
+        auditMeta: { ...item.auditMeta, timeSource: created ? 'created' : queuedTime ? 'enqueued' : 'unknown' } };
+}
+
 async function recoverCriticalWrites() {
     if (criticalRecovery) return criticalRecovery;
     criticalRecoveryRequired = true;
@@ -236,7 +247,7 @@ async function recoverCriticalWrites() {
             return true;
         }
         if (pgQueues[name].length >= QUEUE_LIMITS[name]) return false;
-        pgEnqueue(name, item);
+        pgEnqueue(name, name === 'auditLogs' ? restoreAuditTime(item) : item);
         recovered += 1;
         return true;
     }).then(complete => {
@@ -317,7 +328,8 @@ function sanitizeQueueValue(field, val) {
     if (field === 'deliveryId') return val || null;
     if (field === 'cacheReadTokens' || field === 'cacheCreationTokens') return Math.max(0, Math.floor(Number(val) || 0));
     if (field === 'cacheObserved') return val === true || val === 1 || val === '1' ? true : false;
-    if ((field === 'timestamp' || field === 'createdAt') && (val === undefined || val === null || val === '')) {
+    if (field === 'timestamp' && !val) return null;
+    if (field === 'createdAt' && (val === undefined || val === null || val === '')) {
         return getBeijingTimestamp();
     }
     if (val === undefined || val === null) return null;
@@ -587,7 +599,7 @@ function enqueueAuditLog(item) {
     const normalized = {
         ...item,
         ipAddress: item.ipAddress || item.ip || item.clientIp || null,
-        timestamp: item.timestamp || item.createdAt || getBeijingTimestamp()
+        timestamp: item.timestamp || item.createdAt || item.created_at || getBeijingTimestamp()
     };
     return enqueueCritical('auditLogs', normalized);
 }

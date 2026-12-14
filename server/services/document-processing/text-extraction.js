@@ -14,6 +14,7 @@ function isImageDocument(filename = '') {
 
 function normalizeOcrOptions(options = {}) {
     return {
+        signal: options.signal,
         engine: normalizeEngine(options.engine || process.env.DOCUMENT_PROCESSING_OCR_ENGINE || 'http'),
         language: options.language || options.lang || 'ch',
         timeoutMs: Math.min(Math.max(Number.parseInt(options.timeoutMs || process.env.DOCUMENT_PROCESSING_OCR_TIMEOUT_MS || process.env.OCR_SERVICE_TIMEOUT_MS || '120000', 10) || 120000, 5000), 600000),
@@ -76,6 +77,7 @@ async function extractPdfTextWithPageFallback(filePath, options = {}) {
     try {
         const pages = [];
         for (const nativePage of nativePages) {
+            safe.signal?.throwIfAborted();
             const originalText = String(nativePage.text || '').trim();
             if (originalText) {
                 pages.push({ pageNumber: nativePage.pageNumber, text: originalText, source: 'native' });
@@ -105,9 +107,11 @@ async function extractPdfTextWithPageFallback(filePath, options = {}) {
                     location = { width: dimensions.width, height: dimensions.height, blocks: (result.blocks || []).slice(0, 10000).map(block => ({ text: String(block.text || '').slice(0, 1000), bbox: block.bbox })) };
                 }
                 text = String(text || '').replace(/\r\n?/g, '\n').trim();
+                safe.signal?.throwIfAborted();
                 if (text && options.onOcrPage) await options.onOcrPage(nativePage.pageNumber, text, location);
                 pages.push({ pageNumber: nativePage.pageNumber, text: text || cachedText, source: text || cachedText ? 'ocr' : 'unavailable', ...(text ? {} : { error: 'OCR 未识别到文字' }) });
             } catch (error) {
+                safe.signal?.throwIfAborted();
                 pages.push({ pageNumber: nativePage.pageNumber, text: cachedText, source: cachedText ? 'ocr' : 'unavailable', error: String(error.message || error).slice(0, 300) });
             }
         }
@@ -126,6 +130,7 @@ async function extractPdfTextWithPageFallback(filePath, options = {}) {
 }
 
 async function extractDocumentTextWithOcrFallback(filePath, mimeType = '', originalName = '', options = {}) {
+    options.signal?.throwIfAborted();
     const name = originalName || filePath || '';
     const ext = path.extname(String(name)).toLowerCase();
     if (isImageDocument(name)) {
