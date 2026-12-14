@@ -449,10 +449,7 @@
         updateToolsPreview();
     }
     document.addEventListener('click', event => {
-        const isNavOrSkillsRefresh = Boolean(event.target.closest?.('[data-agent-harness-nav="skills"], #agent-harness-skills-refresh'));
-        const isWorkspaceRefresh = Boolean(event.target.closest?.('#agent-refresh-btn'))
-            && Boolean(document.querySelector('[data-agent-harness-section="skills"]:not(.hidden)'));
-        if (!isNavOrSkillsRefresh && !isWorkspaceRefresh) return;
+        if (!event.target.closest?.('[data-agent-harness-nav="skills"], #agent-harness-skills-refresh')) return;
         bind({ refresh: () => window.Pivot.moduleApi('agent.harness')?.loadAgentHarnessSkills?.() });
         void loadTools();
     });

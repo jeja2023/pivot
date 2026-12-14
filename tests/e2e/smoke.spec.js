@@ -480,7 +480,12 @@ test.describe('Pivot browser smoke', () => {
             await expect(nav).toBeHidden();
             await expect(runs.getByRole('button', { name: '技能管理', exact: true })).toHaveCount(0);
             if (section === 'workflows') {
-                await page.locator('#agent-refresh-btn').click();
+                await expect(page.locator('#agent-refresh-btn')).toBeHidden();
+                await page.locator('#agent-harness-skills-refresh').click();
+                await expect(skills).toBeVisible();
+                await expect(nav).toBeHidden();
+                await page.evaluate(() => window.Pivot.moduleApi('workspaces.navigation').openAgentWorkbench({ restore: true }));
+                await expect(page.locator('#agent-workspace-title')).toHaveText('技能管理');
                 await expect(skills).toBeVisible();
                 await expect(nav).toBeHidden();
             }

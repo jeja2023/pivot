@@ -798,7 +798,7 @@
     async function loadHarnessManagement(section = '') {
         const packs = window.Pivot?.moduleApi?.('agent.runtimePacks');
         document.getElementById('agent-harness-residency-scope')?.classList.toggle('hidden', !isSuperAdminUser());
-        if (section) harnessContext = navigation.setHarnessContext(section);
+        harnessContext = navigation.setHarnessContext(section);
         const allowed = [...document.querySelectorAll('[data-agent-harness-nav]')].filter(button => {
             const target = button.dataset.agentHarnessNav;
             const visible = navigation.isHarnessSectionInContext(harnessContext, target);
@@ -812,7 +812,7 @@
         const available = allowed.filter(button => !button.hidden && !button.classList.contains('hidden'));
         const selected = available.find(button => button.dataset.agentHarnessNav === section)
             || available.find(button => button.classList.contains('active')) || available[0];
-        if (harnessContext === 'all' || harnessContext === 'execution') await packs?.refreshStatus?.();
+        if (harnessContext === 'execution') await packs?.refreshStatus?.();
         selected?.click();
     }
 

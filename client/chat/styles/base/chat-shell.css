@@ -1,3 +1,19 @@
+/* 仅用于无障碍程序化聚焦的标题与容器不展示浏览器默认外框 */
+:is(body, header, h1, h2, h3, h4, h5, h6, section, main, article, [role="dialog"], [role="region"], [role="tabpanel"])[tabindex="-1"]:focus,
+body:focus {
+    outline: none;
+}
+
+/* 统一键盘导航焦点环为全局主色，替代 Chromium/Electron 默认黄色外框 */
+:where(button, a, summary, select, input[type="checkbox"], input[type="radio"], [role="tab"], [role="button"], [tabindex]:not([tabindex="-1"])):focus-visible {
+    outline: 2px solid color-mix(in srgb, var(--primary) 70%, transparent);
+    outline-offset: 2px;
+}
+
+:where(button, a, summary, [role="tab"], [role="button"]):focus:not(:focus-visible) {
+    outline: none;
+}
+
 .chat-container { flex: 1 1 auto; display: flex; flex-direction: column; position: relative; background: var(--bg-main); min-width: 0; overflow: hidden; }
 body.is-main-workspace-full .sidebar {
     display: none !important;

@@ -167,11 +167,15 @@ window.Pivot.legacy.refreshAgentWorkspace = () => agentActiveSubview
 
 async function openAgentWorkbench(options = {}) {
     const navigation = window.Pivot.moduleApi('workspaces.navigation');
+    const automationNav = window.Pivot.moduleApi('workspaces.automationNavigation');
     (navigation.showWorkspaceWithStyleGate || navigation.showMainWorkspace)?.('agent');
     agentAdvancedReturn = options.returnTo || '';
     let tab = options.tab || 'tasks';
     if (options.restore && !options.tab) {
         try { tab = sessionStorage.getItem('pivot.agent.active_tab') || 'tasks'; } catch (_) {}
+        if (!agentAdvancedReturn) {
+            try { agentAdvancedReturn = sessionStorage.getItem('pivot.agent.advanced_return') || ''; } catch (_) {}
+        }
     }
     let subview = options.subview || '';
     if (tab === 'inbox') {
@@ -183,12 +187,25 @@ async function openAgentWorkbench(options = {}) {
     } else if (tab === 'workbench' && !subview) {
         try { subview = sessionStorage.getItem('pivot.agent.cp_subview') || 'inbox'; } catch (_) { subview = 'inbox'; }
     }
-    if (tab === 'workbench') subview = window.Pivot.moduleApi('workspaces.automationNavigation').normalizeSubview(subview);
+    if (tab === 'workbench') subview = automationNav.normalizeSubview(subview);
+    let harnessSection = options.harnessSection || '';
+    if (tab === 'workbench' && subview === 'governance') {
+        if (!harnessSection && options.restore) {
+            try { harnessSection = sessionStorage.getItem('pivot.agent.harness_section') || ''; } catch (_) {}
+        }
+        harnessSection = automationNav.normalizeHarnessSection(harnessSection);
+    }
 
     try { sessionStorage.setItem('pivot.agent.active_tab', tab); } catch (_) {}
     if (subview) {
         try { sessionStorage.setItem('pivot.agent.cp_subview', subview); } catch (_) {}
     }
+    try {
+        if (tab === 'workbench' && subview === 'governance' && harnessSection) sessionStorage.setItem('pivot.agent.harness_section', harnessSection);
+        else sessionStorage.removeItem('pivot.agent.harness_section');
+        if (tab === 'workbench' && agentAdvancedReturn) sessionStorage.setItem('pivot.agent.advanced_return', agentAdvancedReturn);
+        else sessionStorage.removeItem('pivot.agent.advanced_return');
+    } catch (_) {}
     window.Pivot.legacy.syncAutomationPrimaryTabs(tab);
     const panel = document.getElementById('agent-workbench-modal');
     if (!panel) return;
@@ -206,14 +223,14 @@ async function openAgentWorkbench(options = {}) {
     controlPlaneView?.classList.toggle('hidden', !isAdvanced);
     newTaskBtn?.classList.toggle('hidden', isAdvanced);
     panel.querySelector('[data-automation-jump="skills"]')?.classList.toggle('hidden', isAdvanced);
-    panel.querySelector('#agent-refresh-btn')?.classList.toggle('hidden', isAdvanced && subview === 'inbox');
+    panel.querySelector('#agent-refresh-btn')?.classList.toggle('hidden', isAdvanced && (subview === 'inbox' || subview === 'governance'));
     const closeBtn = panel.querySelector('#agent-modal-close');
     if (closeBtn) closeBtn.textContent = agentAdvancedReturn ? '返回' : '关闭';
 
     if (isAdvanced) {
         window.Pivot.legacy.setTaskComposerOpen(false);
         const harnessApi = window.Pivot?.moduleApi?.('agent.harness');
-        const loading = harnessApi?.switchAgentCpSubview?.(subview, { ...options, harnessSection: options.harnessSection || 'all' });
+        const loading = harnessApi?.switchAgentCpSubview?.(subview, { ...options, harnessSection });
         title?.focus({ preventScroll: true });
         await loading;
         if (options.create && subview === 'goals') {
@@ -268,6 +285,7 @@ window.Pivot.legacy.closeAgentWorkbench = function() {
     const navigation = window.Pivot.moduleApi('workspaces.navigation');
     const target = agentAdvancedReturn;
     agentAdvancedReturn = '';
+    try { sessionStorage.removeItem('pivot.agent.advanced_return'); } catch (_) {}
     if (target === 'workflows' || target === 'schedules') return navigation.openAgentDagWorkbench({ tab: target });
     if (target === 'runs') return navigation.openAgentWorkbench({ tab: 'tasks', scheduleId: agentScheduleFilterId });
     if (['memories', 'monitor'].includes(target)) return navigation.openAdminPanel({ tab: target });
@@ -379,7 +397,7 @@ function openAgentConfigSection(sectionKey) {
         return;
     }
     if (sectionKey === 'harness') {
-        openAgentWorkbench({ tab: 'workbench', subview: 'governance' });
+        openAgentWorkbench({ tab: 'workbench', subview: 'governance', harnessSection: 'hooks' });
         return;
     }
     if (sectionKey === 'templates') {
