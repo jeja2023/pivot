@@ -17,4 +17,28 @@ function normalizeRuntimeReads(actions, state) {
     });
 }
 
-module.exports = { normalizeRuntimeReads };
+// 固定运行包的文档在同次执行内不会变化。任务内文件仍从工作区读取。
+function runtimeReferenceReader(state) {
+    const pages = new Map();
+    return async (action, execute) => {
+        if (action.action !== 'read_runtime') return execute(action);
+        const key = JSON.stringify([action.path, action.offset || 0, action.length]);
+        if (pages.has(key)) return { ...pages.get(key), reusedReference: true };
+        const template = state.templateSpec;
+        if (template?.text && action.path === template.path + '/templates/design_spec.md') {
+            const chars = Array.from(template.text);
+            const offset = Math.min(action.offset || 0, chars.length);
+            const end = Math.min(offset + action.length, chars.length);
+            return { path: action.path, text: chars.slice(offset, end).join(''), offset,
+                nextOffset: end < chars.length ? end : null, totalChars: chars.length, reusedReference: true };
+        }
+        const result = await execute(action);
+        if (result?.path === action.path && typeof result.text === 'string' && result.text.length <= 48000) {
+            if (pages.size >= 12) pages.delete(pages.keys().next().value);
+            pages.set(key, result);
+        }
+        return result;
+    };
+}
+
+module.exports = { normalizeRuntimeReads, runtimeReferenceReader };

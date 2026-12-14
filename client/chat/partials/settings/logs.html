@@ -5,23 +5,23 @@
             <h3>审计日志</h3>
             <p id="audit-summary" role="status">按操作、任务或请求追踪记录。</p>
         </div>
-        <div class="audit-actions super-admin-only hidden">
-            <button id="audit-package-btn" type="button" class="btn-secondary" title="按日期范围汇总全站审计、会话和用量，生成可下载合规包">生成合规包</button>
-            <button id="logs-export-btn" type="button" class="btn-secondary">导出日志</button>
+        <div class="audit-head-right">
+            <details class="audit-health" id="audit-health" hidden>
+                <summary id="audit-health-status"></summary>
+                <div id="audit-health-detail"></div>
+            </details>
+            <div class="audit-actions super-admin-only hidden">
+                <button id="audit-package-btn" type="button" class="btn-secondary" title="按日期范围汇总全站审计、会话和用量，生成可下载合规包">生成合规包</button>
+                <button id="logs-export-btn" type="button" class="btn-secondary">导出日志</button>
+            </div>
         </div>
     </div>
-    <div class="audit-meta-bar">
-        <details class="audit-health" id="audit-health" hidden>
-            <summary id="audit-health-status"></summary>
-            <div id="audit-health-detail"></div>
-        </details>
-        <div id="audit-package" class="audit-package super-admin-only hidden" hidden>
-            <span id="audit-package-status" role="status"></span>
-            <div class="audit-package-actions">
-                <button type="button" class="btn-secondary hidden" id="audit-download">下载合规包</button>
-                <button type="button" class="btn-secondary hidden" id="audit-retry">重查状态</button>
-                <button type="button" class="btn-danger-outline hidden" id="audit-package-delete" aria-label="删除服务端合规包">删除</button>
-            </div>
+    <div id="audit-package" class="audit-package super-admin-only hidden" hidden>
+        <span id="audit-package-status" role="status"></span>
+        <div class="audit-package-actions">
+            <button type="button" class="btn-secondary hidden" id="audit-download">下载合规包</button>
+            <button type="button" class="btn-secondary hidden" id="audit-retry">重查状态</button>
+            <button type="button" class="btn-danger-outline hidden" id="audit-package-delete" aria-label="删除服务端合规包">删除</button>
         </div>
     </div>
     <form class="filter-bar audit-log-filter-bar" id="audit-filters" autocomplete="off">

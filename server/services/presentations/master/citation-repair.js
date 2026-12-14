@@ -4,6 +4,7 @@ const { error } = require('./runtime');
 const { createHash } = require('node:crypto');
 const { checklistLimits } = require('./checklist-limits');
 const { exactDecimal } = require('../presentation-decimal');
+const { sourceLineContexts, compatibleEvidence, assertionStatus, evidenceScopes } = require('./outline-evidence-context');
 const CITATION_REVIEW_REQUIRED = 'PPT_MASTER_CITATION_REVIEW_REQUIRED';
 function stripMarkdownFormatting(value) {
     return String(value || '')
@@ -155,6 +156,43 @@ function originalLine(source, text) {
     return line && compact(line).includes(compact(text)) ? line : '';
 }
 
+// 引文可能只摘录了数字，仍须核对同句和小节中保留的计划、否定或待确认限定。
+function supportsClaimContext(source, quote, claim) {
+    if (assertionStatus(claim) !== 'actual') return true;
+    const needle = compact(quote);
+    if (!needle) return false;
+    source.contextLines ||= sourceLineContexts(source.raw).map(line => ({ ...line, normalized: compact(line.text) }));
+    let located = false;
+    for (const line of source.contextLines) {
+        if (!line.normalized.includes(needle)) continue;
+        located = true;
+        const scopes = evidenceScopes(line.text).filter(sentence => matchesDisplayedValue(sentence, claim));
+        if (scopes.length && !scopes.some(sentence => compatibleEvidence(claim, sentence, line.contextStatus))) return false;
+        if (!scopes.length && !compatibleEvidence(claim, line.text, line.contextStatus)) return false;
+    }
+    return located || compatibleEvidence(claim, quote);
+}
+
+// 仅在指定来源中恢复唯一完整原句，不能将计划或待确认数据提升为实绩。
+function uniqueSentence(source, text) {
+    const key = compact(text).replace(/[。！？；]$/u, '');
+    if (!/\p{L}/u.test(key) || !/\d/u.test(key)) return '';
+    if (!source.sentences) {
+        source.sentences = new Map();
+        for (const { text: line, contextStatus } of sourceLineContexts(source.raw)) {
+            for (const part of line.split(/(?<=[。！？；])/u)) {
+                const quote = part.trim();
+                if (!quote || quote.length > 350 || /[\u0000-\u001f\u007f]/u.test(quote)) continue;
+                const normalized = compact(quote).replace(/[。！？；]$/u, '');
+                const supported = compatibleEvidence(normalized, quote, contextStatus);
+                source.sentences.set(normalized, supported && !source.sentences.has(normalized) ? quote : '');
+            }
+        }
+    }
+    const quote = source.sentences.get(key);
+    return quote && containsValue(quote, text) ? quote : '';
+}
+
 // 只有已找到的短引文和完整数据确实落在同一条唯一原文时，才自动补长。
 function extendCitation(source, quote, text) {
     const line = originalLine(source, text);
@@ -221,6 +259,7 @@ function patchCitationDraft(state, changes) {
 }
 
 module.exports = {
-    compact, containsValue, matchesDisplayedValue, matchesChartNumber, locateCitation, verifiedCorrection, originalLine, extendCitation, patchCitationDraft,
+    supportsClaimContext,
+    compact, containsValue, matchesDisplayedValue, matchesChartNumber, locateCitation, verifiedCorrection, originalLine, extendCitation, uniqueSentence, patchCitationDraft,
     pauseCitationReview, canUseCitationDraft, draftWithCitationPlaceholders, citationId, CITATION_REVIEW_REQUIRED
 };

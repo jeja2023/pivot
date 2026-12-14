@@ -200,29 +200,163 @@ const showRagDetailModal = (data) => {
     modal.querySelector('.workspace-modal-body').scrollTop = 0;
 };
 
+let ragAuditLoadSequence = 0;
+let ragDetailLoadSequence = 0;
+let ragDebugLoadSequence = 0;
+
+window.Pivot.legacy.debugRagQuery = async () => {
+    const input = document.getElementById('rag-debug-query');
+    const button = document.getElementById('rag-debug-btn');
+    const results = document.getElementById('rag-debug-results');
+    if (button?.disabled) return;
+    const query = input?.value?.trim();
+    if (!query) {
+        showToast('请输入要测试的问题', 'error');
+        return;
+    }
+    const originalText = button?.textContent || '开始测试';
+    const seq = ++ragDebugLoadSequence;
+    const account = String(window.Pivot?.legacy?.currentUser?.id ?? '');
+    try {
+        if (button) {
+            button.disabled = true;
+            button.textContent = '测试中...';
+            button.setAttribute('aria-busy', 'true');
+        }
+        if (results) {
+            PivotSafeHtml.setHtml(results, `
+                <div class="rag-debug-loading">
+                    <span class="rag-debug-spinner"></span>
+                    <strong>正在测试召回效果</strong>
+                    <small>正在检索知识库分块，请稍候</small>
+                </div>
+            `);
+        }
+        const res = await apiFetch(`${API_BASE}/rag/debug-query`, {
+            method: 'POST',
+            headers: { ...authHeaders(), 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                query,
+                ragScope: window.Pivot.legacy.getRagScopeSelection?.('debug') || {},
+                scoreThreshold: document.getElementById('rag-debug-score-threshold')?.value,
+                topK: document.getElementById('rag-debug-top-k')?.value,
+                candidateLimit: document.getElementById('rag-debug-candidate-limit')?.value
+            })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (seq !== ragDebugLoadSequence || String(window.Pivot?.legacy?.currentUser?.id ?? '') !== account) return;
+        if (!res.ok || data.error) throw new Error(data.error || '检索测试失败');
+        renderRagDebugResults(data);
+    } catch (e) {
+        if (seq !== ragDebugLoadSequence || String(window.Pivot?.legacy?.currentUser?.id ?? '') !== account) return;
+        showToast(e.message || '检索测试失败', 'error');
+        if (results) PivotSafeHtml.setHtml(results, '<div class="rag-debug-empty">检索测试失败，请调整问题或稍后重试</div>');
+    } finally {
+        if (button && seq === ragDebugLoadSequence) {
+            button.disabled = false;
+            button.textContent = originalText;
+            button.removeAttribute('aria-busy');
+        }
+    }
+};
+
+window.Pivot.legacy.showKnowledgeDocDetail = async (id) => {
+    const seq = ++ragDetailLoadSequence;
+    const account = String(window.Pivot?.legacy?.currentUser?.id ?? '');
+    try {
+        const res = await apiFetch(`${API_BASE}/rag/docs/${id}?limit=50`, { headers: authHeaders() });
+        const data = await res.json().catch(() => ({}));
+        if (seq !== ragDetailLoadSequence || String(window.Pivot?.legacy?.currentUser?.id ?? '') !== account || document.body?.dataset?.activeWorkspace !== 'knowledge') return;
+        if (!res.ok || data.error) throw new Error(data.error || '详情加载失败');
+        showRagDetailModal(data);
+    } catch (e) {
+        if (seq === ragDetailLoadSequence && String(window.Pivot?.legacy?.currentUser?.id ?? '') === account) {
+            showToast(e.message || '详情加载失败', 'error');
+        }
+    }
+};
+
+window.Pivot.legacy.sendRagFeedback = async (button) => {
+    if (!button || button.disabled) return;
+    const actionGroup = button.parentElement;
+    const groupButtons = Array.from(actionGroup?.querySelectorAll('.rag-feedback-btn') || [button]);
+    groupButtons.forEach(item => { item.disabled = true; });
+    try {
+        const res = await apiFetch(`${API_BASE}/rag/feedback`, {
+            method: 'POST',
+            headers: { ...authHeaders(), 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                query: button.dataset.query,
+                chunkId: button.dataset.chunkId,
+                docName: button.dataset.docName,
+                score: button.dataset.score,
+                helpful: button.dataset.helpful === 'true'
+            })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || data.error) throw new Error(data.error || '反馈失败');
+        button.classList.add('is-selected');
+        button.textContent = '已记录';
+        showToast('反馈已记录');
+    } catch (e) {
+        groupButtons.forEach(item => { if (item.isConnected) item.disabled = false; });
+        showToast(e.message || '反馈失败', 'error');
+    }
+};
+
 window.Pivot.legacy.showKnowledgeDocAudit = async () => {
     if (!isSuperAdminUser()) {
         showToast('仅 admin 权限层级可查看知识库删除审计', 'error');
         return;
     }
+    const seq = ++ragAuditLoadSequence;
+    const account = String(window.Pivot?.legacy?.currentUser?.id ?? '');
     try {
         const res = await apiFetch(`${API_BASE}/rag/admin/docs/audit?limit=100`, { headers: authHeaders() });
         const data = await res.json().catch(() => ({}));
+        if (seq !== ragAuditLoadSequence || String(window.Pivot?.legacy?.currentUser?.id ?? '') !== account || document.body?.dataset?.activeWorkspace !== 'knowledge') return;
         if (!res.ok || data.error) throw new Error(data.error || '删除审计加载失败');
         const modal = ensureRagAuditModal();
         const body = modal.querySelector('#rag-audit-body');
         if (body) PivotSafeHtml.setHtml(body, renderRagAuditRows(data.data || []));
         window.Pivot.legacy.setKnowledgeModalVisibility?.(modal, true, { focusSelector: '#rag-audit-close-btn' });
     } catch (e) {
-        showToast(e.message || '删除审计加载失败', 'error');
+        if (seq === ragAuditLoadSequence && String(window.Pivot?.legacy?.currentUser?.id ?? '') === account) {
+            showToast(e.message || '删除审计加载失败', 'error');
+        }
     }
 };
+
+const clearRagPanelArtifacts = () => {
+    ragAuditLoadSequence += 1;
+    ragDetailLoadSequence += 1;
+    ragDebugLoadSequence += 1;
+    renderRagSummary(null);
+    renderRagQualityReport(null);
+    document.getElementById('pagination-ragDocs')?.replaceChildren();
+    const pagination = document.getElementById('pagination-ragDocs');
+    if (pagination) delete pagination.dataset.ragPaginationKey;
+    document.getElementById('rag-audit-body')?.replaceChildren();
+    ['rag-detail-summary', 'rag-detail-meta', 'rag-detail-chunks'].forEach(id => document.getElementById(id)?.replaceChildren());
+    const debugResults = document.getElementById('rag-debug-results');
+    if (debugResults) PivotSafeHtml.setHtml(debugResults, '<div class="rag-debug-empty">请输入测试问题并点击“开始测试”</div>');
+};
+window.Pivot?.exposeModule?.('rag.panels', { clearRagPanelArtifacts });
 
 const renderRagSummary = (summary, quality = null, graphSummary = null) => {
     const el = document.getElementById('rag-summary');
     if (!el) return;
     if (!summary) {
         PivotSafeHtml.setHtml(el, '');
+        ['rag-retry-failed-btn', 'rag-retry-partial-btn'].forEach(id => {
+            const btn = document.getElementById(id);
+            if (!btn) return;
+            btn.disabled = true;
+            btn.dataset.retryableCount = '0';
+            btn.dataset.totalErrorCount = '0';
+            btn.textContent = id === 'rag-retry-failed-btn' ? '批量重建失败' : '批量重建部分就绪';
+        });
+        window.Pivot?.getModule?.('knowledge.retrievalSummary')?.syncReindexModalActions?.();
         return;
     }
     const signals = quality && !quality.error ? (quality.signals || {}) : {};

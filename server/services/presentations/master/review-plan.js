@@ -4,8 +4,9 @@ const { createHash } = require('node:crypto');
 const { canonicalJson } = require('../../canonical-json');
 const { error } = require('./runtime');
 const { getSupplement } = require('./user-supplements');
-const { compact, containsValue, matchesDisplayedValue, matchesChartNumber, locateCitation, verifiedCorrection, originalLine, extendCitation, CITATION_REVIEW_REQUIRED } = require('./citation-repair');
-const { checklistLimits } = require('./checklist-limits');
+const { compact, containsValue, matchesDisplayedValue, matchesChartNumber, locateCitation, verifiedCorrection,
+    originalLine, extendCitation, uniqueSentence, supportsClaimContext, CITATION_REVIEW_REQUIRED } = require('./citation-repair');
+const { checklistLimits, pageItems } = require('./checklist-limits');
 const { imageOrigin, imageTranscription, supplementImageOrigin } = require('./image-evidence');
 const { normalizeTemplateUse } = require('./template-application');
 const { writeCorrection, listGuidance } = require('./action-parameters');
@@ -53,7 +54,7 @@ function nextStage(state) {
 }
 
 function checklistFor(plan) {
-    return plan.pages.map(page => [page.title, page.values.map(value => value.chart
+    return plan.pages.map(page => [page.title, pageItems(page).map(value => value.chart
         ? [value.text, value.chart.series, value.chart.category, value.chart.number] : value.text)]);
 }
 
@@ -220,7 +221,9 @@ async function normalizeStage(input, state, verifySource, { partial = false, tru
             }
             const source = await readSource(path);
             if (!quote) {
-                const original = typeof entry.source?.quote === 'string' && !entry.source.quote.trim() ? originalLine(source, text) : '';
+                const empty = entry.source?.quote == null || typeof entry.source.quote === 'string' && !entry.source.quote.trim();
+                const original = empty && !origin && state.request.draftFirst && needsNumericEvidence ? uniqueSentence(source, text)
+                    : empty && typeof entry.source?.quote === 'string' ? originalLine(source, text) : '';
                 if (original) {
                     value.source = { path, quote: original, ...(origin ? { imageOrigin: origin } : {}) };
                     verified.add(value);
@@ -233,8 +236,13 @@ async function normalizeStage(input, state, verifySource, { partial = false, tru
             const normalizedQuote = compact(quote);
             const quoteFound = containsValue(source.normalized, normalizedQuote);
             const containsText = matchesDisplayedValue(normalizedQuote, text);
-            const original = !quoteFound && containsText ? originalLine(source, text)
+            const original = !quoteFound && containsText ? (state.request.draftFirst && !origin && needsNumericEvidence ? uniqueSentence(source, text) : originalLine(source, text))
                 : quoteFound && !containsText ? extendCitation(source, quote, text) : '';
+            if (state.request.draftFirst && needsNumericEvidence && (original || quoteFound && containsText)
+                && !supportsClaimContext(source, original || quote, text)) {
+                failures.push({ ...fact, path, reason: '原文含计划、条件、否定或待确认限定，请保留原文口径，不能直接作为实绩。' });
+                continue;
+            }
             if (original) {
                 value.source.quote = original;
                 verified.add(value);
@@ -243,7 +251,7 @@ async function normalizeStage(input, state, verifySource, { partial = false, tru
             if (!quoteFound || !containsText) {
                 if (!quoteFound && previous) {
                     const located = await locateCitation(availablePaths, path, quote, text, readSource);
-                    if (located) {
+                    if (located && (!state.request.draftFirst || supportsClaimContext(await readSource(located.path), located.quote, text))) {
                         value.source = located;
                         verified.add(value);
                         continue;
@@ -290,7 +298,10 @@ async function normalizeStage(input, state, verifySource, { partial = false, tru
                             titleClaim: true, reason: '标题数字来自图片，请核对原图并输入原文。' });
                     }
                 }
-                if (citation && availablePaths.has(citation.path) && containsValue((await readSource(citation.path)).normalized, citation.quote)) {
+                const titleMaterial = citation && availablePaths.has(citation.path) && await readSource(citation.path);
+                if (titleMaterial && containsValue(titleMaterial.normalized, citation.quote)
+                    && quantitativeClauses(title).every(claim => !matchesDisplayedValue(citation.quote, claim)
+                        || supportsClaimContext(titleMaterial, citation.quote, claim))) {
                     const verifiedOrigin = citation.imageOrigin || supplementImageOrigin(state, citation.path);
                     normalizedPage.titleSource = { ...citation, ...(verifiedOrigin ? { imageOrigin: verifiedOrigin } : {}) };
                 }
@@ -314,6 +325,11 @@ async function normalizeStage(input, state, verifySource, { partial = false, tru
                 failures.push(fact);
                 seen.add(fact.key);
             }
+        }
+        const itemCount = pageItems(normalizedPage).length;
+        totalValues += itemCount - normalizedPage.values.length;
+        if (itemCount > perPage || totalValues > total) {
+            throw invalid(`第 ${pageOffset + pageIndex + 1} 页的正文和关键数据超出核验容量。每页最多 ${perPage} 项，全稿最多 ${total} 项，请合并或重新分配内容。`);
         }
         normalized.push(normalizedPage);
     }
@@ -391,6 +407,9 @@ function reopenReview(state, stage = confirmationStage(state.request)) {
         delete state.deliveryPendingPath;
     }
     delete approvals[stage];
+    if (stage === 'design' && state.authoringPages) {
+        state.authoringPages = { paths: {}, first: 'unwritten' };
+    }
     delete state.deliveryReceipt;
     delete state.deliveryReview;
     delete state.reviewDraft;
@@ -426,9 +445,27 @@ function restoreDraftTemplateBinding(state) {
     return true;
 }
 
+// 旧检查点可能仅核过 values。仅识别旧版清单的完整摘要，不接受其他不匹配的回执。
+function invalidateLegacyReceipt(state) {
+    const receipt = state.deliveryReceipt?.packageCheck;
+    const pages = state.review?.approvals?.design?.plan?.pages;
+    if (!receipt?.checklistDigest || !state.deliveryReview || state.deliveryReview.templateOnly || state.request.outlinePlan
+        || !pages?.some(page => pageItems(page).length > (page.values?.length || 0))) return false;
+    const previous = checklistFor({ pages: pages.map(page => ({ title: page.title, values: page.values })) });
+    if (receipt.checklistDigest !== digest(previous)) return false;
+    delete state.deliveryReceipt;
+    if (state.lastExport?.path) state.deliveryPendingPath = state.lastExport.path;
+    return true;
+}
+
 function approvalIssue(state) {
     const plan = state.review?.approvals?.design?.plan;
     if (!plan) return '';
+    const { perPage, total } = checklistLimits(state);
+    const counts = (plan.pages || []).map(page => pageItems(page).length);
+    if (counts.some(count => count > perPage) || counts.reduce((sum, count) => sum + count, 0) > total) {
+        return '原清单的正文和关键数据超出当前执行器的核验容量。';
+    }
     if (state.request.draftFirst && !state.request.outlinePlan && plan.pages?.some(page => missingTitleClaims(page).length)) return '原标题中的业务数字仍需核对来源。';
     if (state.request.template?.type === 'runtime' && state.templateSpec) {
         try { normalizeTemplateUse(state, plan, plan.pages); }
@@ -575,7 +612,7 @@ function reviewRecoveryGuidance(state, code, message) {
     const expected = page && state.review?.approvals?.design?.plan?.pages[Number(page[1]) - 1];
     const guidance = '\n上次交付核验：' + reason + '\n复用已生成稿件，按已确认清单局部修正，再重新导出和核验。';
     if (!expected) return guidance;
-    return guidance + '\n该页已确认内容：' + JSON.stringify({ title: expected.title, values: expected.values.map(value => value.text) })
+    return guidance + '\n该页已确认内容：' + JSON.stringify({ title: expected.title, values: pageItems(expected).map(value => value.text) })
         + '\n完整标题及文字型关键数据各放在单个可回读的文本对象中，可在同一对象内换行。';
 }
 
@@ -594,4 +631,4 @@ function resetCitationRepair(state, { allowRevision = false } = {}) {
     }
 }
 
-module.exports = { initializeReview, normalizeStage, normalizeCitationPatch, applyReviewDecision, recordDraftPlan, restoreDraftTemplateBinding, reopenReview, resetCitationRepair, approvalIssue, exportReview, verifyReceipt, pageReviewFor, pageRepairSources, repairActionAllowed, reviewGuidance, reviewRecoveryGuidance, labels };
+module.exports = { initializeReview, invalidateLegacyReceipt, normalizeStage, normalizeCitationPatch, applyReviewDecision, recordDraftPlan, restoreDraftTemplateBinding, reopenReview, resetCitationRepair, approvalIssue, exportReview, verifyReceipt, pageReviewFor, pageRepairSources, repairActionAllowed, reviewGuidance, reviewRecoveryGuidance, labels };

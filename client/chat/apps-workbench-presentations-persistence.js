@@ -9,7 +9,9 @@
     }
     function openExportOptions(state) {
         const options = state.exportOptions;
-        for (const [field, value] of Object.entries({ 'aspect-ratio': options.aspectRatio || state.active?.content?.aspectRatio || '16:9',
+        const follow = byId('presentation-export-aspect-ratio')?.querySelector?.('option[value=""]');
+        if (follow) follow.textContent = '跟随当前文稿（' + (state.active?.content?.aspectRatio || '16:9') + '）';
+        for (const [field, value] of Object.entries({ 'aspect-ratio': options.aspectRatio || '',
             'image-quality': options.imageQuality || 'standard', 'font-strategy': options.fontStrategy || 'embed' })) {
             const input = byId('presentation-export-' + field);
             if (input) input.value = value;
@@ -24,7 +26,7 @@
     async function saveExportOptions(state, flush, toast) {
         const field = name => byId('presentation-export-' + name);
         const confirmed = field('allow-sensitive')?.checked === true;
-        const options = { aspectRatio: field('aspect-ratio')?.value || state.active?.content?.aspectRatio || '16:9',
+        const options = { aspectRatio: field('aspect-ratio')?.value || '',
             includeNotes: Boolean(field('include-notes')?.checked), includePageNumbers: Boolean(field('include-page-numbers')?.checked),
             showSourceRefs: Boolean(field('show-source-refs')?.checked), imageQuality: field('image-quality')?.value || 'standard',
             fontStrategy: field('font-strategy')?.value || 'embed' };
@@ -103,9 +105,12 @@
             }).catch(error => {
                 if (same(id, epoch)) {
                     state.dirty = true;
-                    state.remoteVersionAvailable = error.status === 409 || Boolean(state.remoteVersionAvailable);
-                    setSaveState(error.status === 409 ? '版本冲突，修改仍保留' : '保存失败，可重试', 'error');
-                    toast(error.status === 409 ? '服务器上的文稿已有更新。当前修改仍保留，请先备份或比较内容，再决定是否同步。' : (error.message || '保存失败，请重试；当前修改仍保留。'), 'error');
+                    const approved = error.code === 'PRESENTATION_SLIDE_APPROVED';
+                    const conflict = error.status === 409 && !approved;
+                    state.remoteVersionAvailable = approved || conflict || Boolean(state.remoteVersionAvailable);
+                    setSaveState(approved ? '页面已批准，点击重新同步' : conflict ? '版本冲突，修改仍保留' : '保存失败，可重试', 'error');
+                    toast(approved ? '页面已批准，无法保存本次修改。请先备份修改，再同步服务器版本并解除批准。'
+                        : conflict ? '服务器上的文稿已有更新。当前修改仍保留，请先备份或比较内容，再决定是否同步。' : (error.message || '保存失败，请重试；当前修改仍保留。'), 'error');
                 }
                 throw error;
             }).finally(() => {

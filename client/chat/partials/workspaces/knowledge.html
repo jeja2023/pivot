@@ -208,7 +208,7 @@
             <div id="knowledge-product-panel-sources" class="knowledge-product-panel hidden" role="tabpanel" tabindex="0" aria-labelledby="knowledge-product-tab-sources" data-knowledge-product-panel="sources">
                 <div class="knowledge-product-toolbar">
                     <span>目录、内网 HTTP/API 和只读数据库均受权限与安全策略约束。</span>
-                    <button type="button" id="knowledge-product-new-source" class="btn-primary">新建数据源</button>
+                    <button type="button" id="knowledge-product-new-source" class="btn-primary admin-only hidden">新建数据源</button>
                 </div>
                 <div id="knowledge-product-sources" class="knowledge-product-list"></div>
             </div>
@@ -296,6 +296,7 @@
             <button type="button" id="rag-reindex-modal-failed-btn" class="btn-secondary" data-reindex-modal-action="error" disabled>批量重建失败</button>
             <button type="button" id="rag-reindex-modal-partial-btn" class="btn-secondary" data-reindex-modal-action="partial" disabled>批量重建部分就绪</button>
             <button type="button" id="rag-reindex-modal-all-btn" class="btn-secondary admin-root-only hidden" data-reindex-modal-action="full">全库重建向量</button>
+            <button type="button" id="rag-reindex-modal-cancel-all-btn" class="btn-danger-outline knowledge-reindex-modal-cancel-all hidden" data-reindex-modal-action="cancel-all">一键终止全部</button>
         </div>
         <div id="rag-reindex-modal-hint" class="knowledge-reindex-modal-hint" aria-live="polite"></div>
         <div class="knowledge-reindex-modal-body">

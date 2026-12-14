@@ -53,17 +53,18 @@ function loadCreationModule({ outlineProduction } = {}) {
     ].forEach(([id, value]) => put(id, value));
     nodes.get('presentation-create-needs-charts').checked = true;
     nodes.get('presentation-create-retain-sources').checked = true;
-    let api, jobs;
+    let api, jobs, dialog;
     const window = {
         setTimeout: callback => callback(),
         Pivot: {
             moduleApi: name => name === 'apps.presentations.goals'
                 ? { read: () => ({ audience: '管理层' }) }
+                : name === 'apps.presentations.creationDialog' ? dialog
                 : name === 'apps.presentations.outlineJobs' ? jobs : name === 'apps.presentations.outlineProduction' ? (outlineProduction || null) : null,
-            exposeModule: (name, value) => { if (name === 'apps.presentations.outlineJobs') jobs = value; else api = value; }
+            exposeModule: (name, value) => { if (name === 'apps.presentations.outlineJobs') jobs = value; else if (name === 'apps.presentations.creationDialog') dialog = value; else api = value; }
         }
     };
-    for (const file of ['apps-workbench-presentation-outline-jobs', 'apps-workbench-presentation-creation']) {
+    for (const file of ['apps-workbench-presentation-outline-jobs', 'apps-workbench-presentation-creation-dialog', 'apps-workbench-presentation-creation']) {
         vm.runInNewContext(fs.readFileSync('client/chat/' + file + '.js', 'utf8'), {
             window, document, FormData: globalThis.FormData, AbortController, console
         });

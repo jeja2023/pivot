@@ -8,8 +8,8 @@ const BASE_TOOL_IDS = ['project', 'check_svg', 'finalize', 'export', 'import_nat
     'apply_template', 'split_notes', 'preset_shape', 'chart_recall', 'visualization_recall', 'chart_calculator', 'workspace',
     'text_measure', 'analyze_images'];
 const DIAGNOSTIC_TOOL_IDS = new Set([...BASE_TOOL_IDS, 'icon_sync']);
-// 单轮六个模型动作，宿主可插入项目校验和首张页面校验。
-const MAX_RECORDED_ACTIONS = 8;
+// 单轮六个模型动作，另保留宿主插入的项目、页面及整稿复检。
+const MAX_RECORDED_ACTIONS = 18;
 
 function observationLocation(action, observation) {
     const location = { action: action?.action || observation?.action };
@@ -44,6 +44,7 @@ function confirmedWrite(action, observation) {
 function actionSummary(messages) {
     if (!Array.isArray(messages)) return undefined;
     let writes = 0, lastWrittenPath = '', failedWrites = 0, runtimeReads = 0, lastActions = [], lastFailure;
+    const pageWrites = new Map();
     for (let index = 0; index < messages.length - 1; index++) {
         if (messages[index].role !== 'assistant' || messages[index + 1].role !== 'user') continue;
         let turn, observations;
@@ -54,7 +55,11 @@ function actionSummary(messages) {
             // 较早版本的归档已校验摘要后才移除写入正文，但未保存单独的摘要字段。
             const legacyWrite = action?.action === 'write' && action.savedContent?.startsWith?.('已成功写入；') && observation?.action === 'write'
                 && !observation.error && observation.result?.path === action.path && /^[a-f0-9]{64}$/.test(observation.result?.sha256 || '');
-            if (receipt || legacyWrite) { writes++; lastWrittenPath = String(observation.result.path).slice(0, 300); }
+            if (receipt || legacyWrite) {
+                writes++;
+                lastWrittenPath = String(observation.result.path).slice(0, 300);
+                if (/\/svg_output\/[^/]+\.svg$/iu.test(lastWrittenPath)) pageWrites.set(lastWrittenPath, (pageWrites.get(lastWrittenPath) || 0) + 1);
+            }
             const exitCode = observation?.result?.exitCode;
             const failed = failedObservation(observation);
             if (failed && action?.action === observation.action) {
@@ -67,7 +72,9 @@ function actionSummary(messages) {
             return { action: observation?.action, failed };
         });
     }
-    return { writes, failedWrites, runtimeReads, lastWrittenPath, lastActions, ...(lastFailure ? { lastFailure } : {}) };
+    const rewritten = [...pageWrites.values()].reduce((sum, count) => sum + count - 1, 0);
+    return { writes, failedWrites, runtimeReads, lastWrittenPath, lastActions, ...(lastFailure ? { lastFailure } : {}),
+        ...(pageWrites.size ? { uniquePages: pageWrites.size, pageRewrites: rewritten } : {}) };
 }
 
 const SAFE_TOOL_SUBCOMMANDS = new Set(['init', 'import-sources', 'validate', 'info', 'page-context', 'page-context-report',
@@ -142,6 +149,8 @@ function summarizeTurnAction(action, observation) {
         ...(action?.action === 'read_history' && [action.archive, action.index].every(v => Number.isSafeInteger(v) && v >= 0) ? { archive: action.archive, index: action.index } : {}),
         ...(fileCount !== undefined ? { fileCount } : {}),
         ...(receipt ? { confirmed: true } : {}),
+        ...(observation?.result?.reused || observation?.result?.reusedReference ? { reused: true } : {}),
+        ...(observation?.result?.preserved ? { preserved: true } : {}),
         ...(failed ? { failed: true } : {}),
         ...(exitCode !== undefined ? { exitCode } : {}),
         ...(errorCode ? { errorCode } : {})
@@ -251,6 +260,8 @@ function usageDiagnosticsView(state, taskError) {
         const { call, step, inputTokens, outputTokens, inputEstimated, outputEstimated, inputEstimate, originalEstimate, compactedWrites, cumulativeTokens, breakdown, startedAt, durationMs } = item;
         const base = {
             call, step, inputTokens, outputTokens, inputEstimated, outputEstimated, inputEstimate, originalEstimate, compactedWrites, cumulativeTokens, breakdown,
+            ...(item.zeroReport === true ? { zeroReport: true } : {}),
+            ...(Number.isSafeInteger(item.reportedTotal) ? { reportedTotal: item.reportedTotal } : {}),
             ...(startedAt ? { startedAt } : {}),
             ...(Number.isFinite(durationMs) && durationMs >= 0 ? { durationMs } : {})
         };

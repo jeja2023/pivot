@@ -38,16 +38,26 @@ async function recent(user) {
 async function draftCandidates(user, tenantId, filters) {
     const { search, templateId, createdBy, updatedFrom, updatedTo, limit, tag = '', favorite = false } = filters;
     return query(`SELECT t.id,t.updated_at,u.username,u.nickname,a.title AS artifact_title,r.id AS rendition_id,
-        t.result_json->'library' AS library,
+        t.result_json->'library' AS library, imported.current_version AS native_version,
         (t.result_json->'state'->'request')-'materials'-'instruction' AS request
         FROM tool_tasks t JOIN users u ON u.id=t.user_id
         JOIN agent_artifact_renditions r ON r.tool_call_id='ppt-master:'||t.id AND r.tenant_id=?
             AND r.created_by=t.user_id AND r.format='pptx' AND r.status='ready'
         JOIN agent_artifacts a ON a.id=r.artifact_id AND a.user_id=t.user_id AND COALESCE(a.status,'active')<>'deleted'
-        WHERE t.user_id=? AND (t.tenant_id IS NULL OR t.tenant_id=r.tenant_id) AND t.tool_name=? AND t.status='completed'
+        LEFT JOIN LATERAL (
+            SELECT d.current_version FROM tool_tasks j
+            JOIN presentation_native_versions v ON v.job_id=j.id AND v.version=1
+            JOIN presentation_native_documents d ON d.id=v.document_id AND d.tenant_id=r.tenant_id
+                AND d.owner_user_id=t.user_id AND d.deleted_at IS NULL
+            WHERE j.tool_name='presentation.native' AND j.user_id=t.user_id AND j.status='completed'
+                AND j.input_request->>'sourceRenditionId'=r.id::text
+            ORDER BY j.created_at DESC,j.id DESC LIMIT 1
+        ) imported ON TRUE
+        WHERE t.user_id=? AND (t.tenant_id IS NULL OR t.tenant_id=r.tenant_id) AND t.tool_name=?
+            AND (t.status='completed' OR t.result_json->>'publishedRevision' IS NOT NULL)
             AND (t.result_json->'state'->'request'->>'draftFirst'='true' OR t.result_json->'state'->'request'->'outlinePlan' IS NOT NULL
                 OR t.input_request->'outlinePlan' IS NOT NULL)
-            AND COALESCE(t.result_json->'library'->>'archived','false')='false'
+            AND COALESCE(t.result_json->'library'->>'archived','false')=?::text
             AND (NOT ?::boolean OR t.result_json->'library'->>'favorite'='true')
             AND (?::text='' OR EXISTS (SELECT 1 FROM jsonb_array_elements_text(COALESCE(t.result_json->'library'->'tags','[]'::jsonb)) AS tags(value) WHERE value LIKE ?))
             AND (t.result_json->'publicResult'->'files') @> jsonb_build_array(jsonb_build_object('format','pptx','renditionId',r.id))
@@ -58,19 +68,21 @@ async function draftCandidates(user, tenantId, filters) {
             AND (NULLIF(?::text,'') IS NULL OR t.updated_at>=NULLIF(?::text,'')::date)
             AND (NULLIF(?::text,'') IS NULL OR t.updated_at<NULLIF(?::text,'')::date+INTERVAL '1 day')
         ORDER BY COALESCE(t.result_json->'library'->>'favorite','false') DESC,t.updated_at DESC,t.id DESC,r.id DESC LIMIT ? OFFSET ?`,
-    [tenantId, user.id, TOOL, favorite, tag, tag, search, search, search, templateId, templateId, createdBy, createdBy, createdBy,
+    [tenantId, user.id, TOOL, String(filters.status === 'archived'), favorite, tag, tag, search, search, search, templateId, templateId, createdBy, createdBy, createdBy,
         updatedFrom, updatedFrom, updatedTo, updatedTo, limit, filters.offset || 0]);
 }
 async function updateDraftLibrary(user, tenantId, id, changes) {
     return queryOne(`UPDATE tool_tasks SET result_json=jsonb_set(result_json,'{library}',COALESCE(result_json->'library','{}'::jsonb)||?::jsonb)
-        WHERE id=? AND user_id=? AND (tenant_id IS NULL OR tenant_id=?) AND tool_name=? AND status='completed'
-            AND COALESCE(result_json->'library'->>'archived','false')='false' RETURNING id`,
-    [JSON.stringify(changes), id, user.id, tenantId, TOOL]);
+        WHERE id=? AND user_id=? AND (tenant_id IS NULL OR tenant_id=?) AND tool_name=?
+            AND (status='completed' OR result_json->>'publishedRevision' IS NOT NULL)
+            AND COALESCE(result_json->'library'->>'archived','false')=?::text RETURNING id`,
+    [JSON.stringify(changes), id, user.id, tenantId, TOOL, String(changes.archived === false)]);
 }
 async function saveReviewPages(user, id, revision, snapshot, commit) {
     return transaction(async client => {
-        const row = await client.queryOne(`SELECT updated_at::text AS review_revision, result_json->'savedReviewPages' AS saved
-            FROM tool_tasks WHERE id=? AND user_id=? AND tool_name=? AND status IN ('failed','expired','completed') FOR UPDATE`, [id, user.id, TOOL]);
+        const row = await client.queryOne(`SELECT COALESCE(result_json->>'publishedRevision',updated_at::text) AS review_revision,
+            result_json->'savedReviewPages' AS saved FROM tool_tasks WHERE id=? AND user_id=? AND tool_name=?
+            AND (status IN ('failed','expired','completed') OR result_json->>'publishedRevision' IS NOT NULL) FOR UPDATE`, [id, user.id, TOOL]);
         if (!row || row.review_revision !== revision) return null;
         if (row.saved?.exportRevision === snapshot.exportRevision && row.saved.sourceRevision === revision) return row.saved;
         await commit(client, row.saved);
@@ -143,22 +155,30 @@ async function acceptResponse(user, id, state) {
           AND NOT jsonb_exists(result_json,'workspaceCleanedAt')
           AND (status='input_required' AND expires_at>NOW() OR status IN ('expired','failed') AND result_json->'state'->>'pendingKind' IN ('confirmation','clarification')) RETURNING id`, [JSON.stringify(state), id, user.id, TOOL, state.steps == null ? null : String(state.steps)]);
 }
-async function resume(user, id, state, expectedDraft = null, allowCompleted = false) {
+async function resume(user, id, state, expectedDraft = null, allowCompleted = false, expectedRevision = null) {
+    // 重排只启动候选版本。沿用原交付文件和预览修订，直至新交付在同一事务内提交。
     return queryOne(`UPDATE tool_tasks SET status='working',error_code='',error_message='',expires_at=NOW()+INTERVAL '1 hour',
-        result_json=(COALESCE(result_json,'{}'::jsonb)-'_lease'-'_leaseUntil'-'_runDeadline')||jsonb_build_object('state',?::jsonb),updated_at=NOW()
+        result_json=(COALESCE(result_json,'{}'::jsonb)-'_lease'-'_leaseUntil'-'_runDeadline')||jsonb_build_object('state',?::jsonb)
+          ||CASE WHEN status='completed' THEN jsonb_build_object('publishedRevision',updated_at::text) ELSE '{}'::jsonb END,updated_at=NOW()
         WHERE id=? AND user_id=? AND tool_name=? AND (?::text IS NULL OR (status IN ('failed','expired') AND result_json->'state'->'reviewDraft'->>'sha256'=?))
+          AND (?::text IS NULL OR updated_at::text=?)
           AND NOT jsonb_exists(result_json,'workspaceCleanedAt')
           AND (COALESCE(result_json->'state'->>'pendingKind','')='' OR COALESCE(result_json->'state'->>'response','')<>'')
-          AND (status IN ('failed','expired') OR (?::boolean AND status='completed') OR (status='working' AND COALESCE((result_json->>'_leaseUntil')::numeric,0)<extract(epoch from NOW()))) RETURNING id`,
-    [JSON.stringify(state), id, user.id, TOOL, expectedDraft, expectedDraft, Boolean(allowCompleted)]);
+          AND (status IN ('failed','expired') OR (?::boolean AND status='completed' AND result_json->'publicResult'->'files' @> '[{"format":"pptx"}]'::jsonb)
+            OR (status='working' AND COALESCE((result_json->>'_leaseUntil')::numeric,0)<extract(epoch from NOW()))) RETURNING id`,
+    [JSON.stringify(state), id, user.id, TOOL, expectedDraft, expectedDraft, expectedRevision, expectedRevision, Boolean(allowCompleted)]);
 }
 async function admit(user, create, excludedTaskId = '', outlineKey = '') {
     return transaction(async client => {
         await require('./presentation-engine-deployment').lock(client);
         await client.queryOne("SELECT pg_advisory_xact_lock(hashtext('ppt-master:admission'))");
         if (outlineKey) {
-            const previous = await client.queryOne(`SELECT id FROM tool_tasks WHERE user_id=? AND tool_name=? AND
-                input_request->'outlinePlan'->>'requestKey'=? ORDER BY created_at DESC LIMIT 1`, [user.id, TOOL, outlineKey]);
+            // 确认大纲可重新开工，历史副本和中止任务不能占用本次请求。
+            const previous = await client.queryOne(`SELECT id FROM tool_tasks WHERE user_id=? AND tool_name=?
+                AND input_request->'outlinePlan'->>'requestKey'=? AND result_json->'library'->>'copyOf' IS NULL
+                AND ((status IN ('working','input_required') AND expires_at>NOW()) OR
+                    (status='completed' AND COALESCE(result_json->'library'->>'archived','false')='false'))
+                ORDER BY (status='working') DESC, created_at DESC, id DESC LIMIT 1`, [user.id, TOOL, outlineKey]);
             if (previous) return { ...previous, reused: true };
         }
         const usage = await client.queryOne("SELECT COUNT(*)::int AS total,COUNT(*) FILTER (WHERE user_id=?)::int AS owned FROM tool_tasks WHERE tool_name=? AND id<>? AND status IN ('working','input_required') AND expires_at>NOW()", [user.id, TOOL, excludedTaskId]);

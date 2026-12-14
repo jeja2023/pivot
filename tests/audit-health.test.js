@@ -141,6 +141,19 @@ test('审计日志页面左对齐布局、模块来源拆列展示，历史无�
         assert.deepEqual(headers, ['序号', '时间', '用户', '显示名', '部门', 'IP', '模块', '功能', '来源', '操作', '结果', '详情']);
         assert.equal(await page.locator('#tab-content-logs').evaluate(el => window.getComputedStyle(el).textAlign), 'left');
         assert.equal(await page.locator('#audit-health').evaluate(el => window.getComputedStyle(el).textAlign), 'left');
+        const headLayout = await page.evaluate(() => {
+            const head = document.querySelector('#tab-content-logs .audit-page-head');
+            const health = document.getElementById('audit-health');
+            const pkgBtn = document.getElementById('audit-package-btn');
+            const hRect = health.getBoundingClientRect();
+            const bRect = pkgBtn.getBoundingClientRect();
+            return {
+                insideHead: Boolean(head && head.contains(health)),
+                sameRow: Math.abs(hRect.top - bRect.top) < 8,
+                leftOfPackageBtn: hRect.right <= bRect.left + 1
+            };
+        });
+        assert.deepEqual(headLayout, { insideHead: true, sameRow: true, leftOfPackageBtn: true });
         const firstCells = await page.locator('#log-list-body tr').first().locator('td').allInnerTexts();
         assert.equal(firstCells[2], 'admin');
         assert.equal(firstCells[3], '管理员');

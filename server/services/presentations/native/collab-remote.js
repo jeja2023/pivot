@@ -107,7 +107,8 @@ async function createComment(user, documentId, body = {}) {
 
 async function resolveComment(user, documentId, commentId) {
     const doc = await documents.get(user, documentId);
-    documents.assertEditor(user, doc);
+    // 管理员仍可处理评论，原稿内容的版本写入仅允许所有者或编辑者。
+    if (!isAdmin(user)) documents.assertEditor(user, doc);
     const id = Number(commentId);
     if (!Number.isSafeInteger(id) || id < 1) throw error('评论标识无效。');
     const comment = await queryOne('SELECT * FROM presentation_native_comments WHERE id = ? AND document_id = ? AND deleted_at IS NULL', [id, doc.id]);

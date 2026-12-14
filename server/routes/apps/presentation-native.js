@@ -32,6 +32,11 @@ function registerPresentationNativeRoutes(router, { authMiddleware, asyncHandler
         writeLog(req, '下载原稿版本PPTX', `文稿: ${req.params.id}，版本: ${req.query.version || '当前'}`);
         res.set('Cache-Control', 'private, no-store').attachment(loaded.title.replace(/[\r\n\\/]/g, '_') + '.pptx').send(loaded.buffer);
     }));
+    router.post(root + '/documents/:id/restore-archive', authMiddleware, asyncHandler(async (req, res) => {
+        await documents.restoreArchive(req.user, req.params.id);
+        writeLog(req, '恢复归档PPTX原稿', `文稿: ${req.params.id}`);
+        res.json({ success: true });
+    }));
     router.delete(root + '/documents/:id', authMiddleware, asyncHandler(async (req, res) => { await documents.remove(req.user, req.params.id); writeLog(req, '归档原稿编辑文稿', `文稿: ${req.params.id}`); res.json({ success: true }); }));
     router.get(root + '/documents/:id/comments', authMiddleware, asyncHandler(async (req, res) => res.json(await collabRemote.listComments(req.user, req.params.id, { slideId: req.query?.slideId, status: req.query?.status }))));
     router.post(root + '/documents/:id/comments', authMiddleware, asyncHandler(async (req, res) => {

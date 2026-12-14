@@ -92,6 +92,7 @@ test('256K 默认完整制作直接生成初稿，分页读取图片并核验真
         const actual = await zip.file(`ppt/slides/slide${index + 1}.xml`).async('string');
         expect(actual).toContain(expected.title);
         expect(actual).toContain(expected.fact);
+        expect(actual).toContain('按原材料核对口径');
     }
     const sourceDownload = page.waitForEvent('download'); await panel.getByRole('button', { name: '下载完整项目源包' }).click();
     const projectZip = await Zip.loadAsync(await fs.readFile(await (await sourceDownload).path()));
@@ -107,7 +108,7 @@ test('256K 默认完整制作直接生成初稿，分页读取图片并核验真
     expect(task.status).toBe('completed'); expect(task.result.files.map(item => item.format)).toEqual(['pptx', 'zip']);
     expect(task.checkpointProgress.plans.find(item => item.stage === 'design').pages[1].keyPoints).toEqual(['按原材料核对口径']);
     expect(task.modelRequest.contextWindow).toBe(256000);
-    expect(task.result.checks).toMatchObject({ checkedPages: 3, checkedValues: 3, checklistDigest: expect.any(String) });
+    expect(task.result.checks).toMatchObject({ checkedPages: 3, checkedValues: 6, checklistDigest: expect.any(String) });
     expect(task.milestones.firstApproval).toBeUndefined();
     expect(task.milestones.firstPlan.steps).toBeLessThan(task.milestones.firstPageWrite.steps);
     const orderedActions = task.usageDiagnostics.flatMap(turn => turn.actions || []);

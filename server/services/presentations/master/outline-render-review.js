@@ -62,7 +62,7 @@ async function verifyRenderedOutline(user, id, { exportPath, checklist, digest, 
         if (!expected.has(item.page) || item.file !== 'review-' + revision + '-' + item.page + '.png') {
             throw failure('最终预览与当前 PPTX 摘要或放映页序不一致。');
         }
-        const image = await readOutput(user, id, item.file, maximumPage);
+        const image = await readOutput(user, id, item.file, maximumPage, { signal });
         size += image.length;
         const maxTotalBytes = Math.min(160 * 1024 * 1024, Math.max(32 * 1024 * 1024, roster.length * 4 * 1024 * 1024));
         if (size > maxTotalBytes) throw failure('整稿渲染超过检查上限，请拆分文稿。');
@@ -72,7 +72,7 @@ async function verifyRenderedOutline(user, id, { exportPath, checklist, digest, 
         const repeated = pages.find((item, index) => pages.slice(0, index).some(previous => previous.previewDigest === item.previewDigest));
         throw failure('第 ' + repeated.page + ' 页的最终渲染与此前页面完全相同。', repeated.page);
     }
-    return { status: 'passed', engine: 'LibreOffice', pptxDigest: digest, pages: pages.sort((a, b) => a.page - b.page) };
+    return { status: 'passed', engine: 'LibreOffice', pptxDigest: digest, exportRevision: revision, pages: pages.sort((a, b) => a.page - b.page) };
 }
 
 module.exports = { verifyRenderedOutline, reviewRenderedPage };

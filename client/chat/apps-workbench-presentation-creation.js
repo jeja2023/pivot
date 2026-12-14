@@ -30,6 +30,11 @@
         let intelligent = false;
         let committing = null;
         let unlockCommit = null;
+        const dialog = window.Pivot.moduleApi('apps.presentations.creationDialog').bind({
+            reviewing, hasReview: () => Boolean(review), close, busy: () => busy.size > 0, committing: () => Boolean(committing),
+            submit: () => requestOutline().catch(error => helpers.toast(error.message, 'error'))
+        });
+        function reviewing() { return !byId('presentation-outline-review')?.classList.contains('hidden'); }
         const outlineJobs = window.Pivot.moduleApi('apps.presentations.outlineJobs').createView(helpers, {
             getMode: () => intelligent, isReviewing: () => !byId('presentation-outline-review')?.classList.contains('hidden'), setBusy, showOutline
         });
@@ -49,9 +54,13 @@
             toggleHidden(byId('presentation-create-fields'), reviewing);
             toggleHidden(byId('presentation-outline-review'), !reviewing);
             toggleHidden(byId('presentation-create-submit-btn'), reviewing);
+            const submit = byId('presentation-create-submit-btn');
+            if (submit) submit.type = reviewing ? 'button' : 'submit';
             toggleHidden(byId('presentation-outline-confirm-btn'), !reviewing);
             toggleHidden(byId('presentation-outline-free-layout'), !reviewing || guided || Boolean(review?.source));
             toggleHidden(byId('presentation-create-back-to-form-btn'), !reviewing);
+            toggleHidden(byId('presentation-create-return-review-btn'), reviewing || !review);
+            if (submit && !busy.has(submit)) submit.textContent = !reviewing && review ? '重新生成大纲' : '生成大纲';
             toggleHidden(byId('presentation-create-structured-template-field'), guided);
             toggleHidden(byId('presentation-create-master-template-field'), !guided || !reviewing);
             toggleHidden(byId('presentation-outline-fallback-btn'), !reviewing || !review?.approved);
@@ -558,7 +567,7 @@
         }
 
         async function requestOutline(request = null, button = byId('presentation-create-submit-btn'), source = null) {
-            if (outlineJobs.watching() || committing) return;
+            if (outlineJobs.watching() || committing || !request && review && reviewing()) return;
             const prepared = request ? { ...request, materials: [...(request.materials || [])] } : defaultRequest();
             if (!prepared.topic) { helpers.toast('请输入演示主题。', 'error'); return; }
             if (!prepared.model) { helpers.requireModel(); return; }
@@ -666,7 +675,18 @@
             const text = field?.value.trim();
             if (!text) return;
             if (current.request.materials.length >= 20) throw new Error('可保存的材料已达上限，请合并材料后重试。');
-            current.request.materials.push({ id: 'supplement_' + current.request.materials.length, title: '用户补充材料', text });
+            const materials = current.request.materials;
+            let number = materials.length;
+            while (materials.some(item => item.id === 'supplement_' + number)) number++;
+            const supplement = { id: 'supplement_' + number, title: '用户补充材料 ' + (materials.length + 1), text };
+            materials.push(supplement);
+            // 增量更新全部页，保留正在填写的图表、所选材料和展开状态。
+            const rows = outlineRows(current.outline);
+            pagerUi?.cards.forEach((card, index) => {
+                const source = card.querySelector('[data-outline-chart="sourceId"]');
+                if (source) source.appendChild(new Option(supplement.title, supplement.id));
+                else card.appendChild(production.chartEditor(rows[index].slide.chart, materials));
+            });
             field.value = '';
         }
 
@@ -862,6 +882,7 @@
         }
 
         function open({ templateId = helpers.defaultTemplateId(), note = '', guided = false } = {}) {
+            dialog.reset();
             outlineJobs.reset();
             unlockCommit?.();
             intelligent = guided;
@@ -901,6 +922,9 @@
             setCreateView(false);
             byId('presentation-outline-review-body')?.replaceChildren();
             byId('presentation-create-modal')?.classList.add('hidden');
+            dialog.restore();
+            production?.renderEvidence(null);
+            pagerUi = null;
         }
 
         function handleClick(event) {
@@ -910,6 +934,11 @@
                 'presentation-create-stop-btn': outlineJobs.stop,
                 'presentation-create-recover-outline-btn': outlineJobs.restore,
                 'presentation-create-back-to-form-btn': backToForm,
+                'presentation-create-return-review-btn': () => {
+                    if (!review || busy.size) return;
+                    setCreateView(true);
+                    byId('presentation-outline-title')?.focus();
+                },
                 'presentation-outline-confirm-btn': confirmOutline,
                 'presentation-outline-fallback-btn': fallback,
                 'presentation-outline-fill-btn': fillMissingOutline

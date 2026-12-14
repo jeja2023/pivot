@@ -390,7 +390,7 @@ function buildDeletionPreview(source, existing, seen, externalPages = []) {
     };
 }
 
-async function resolveDeletionProtection({ source, existing, seen, scanComplete, enabled, approvalId, actor, externalPages = [] }) {
+async function resolveDeletionProtection({ source, existing, seen, scanComplete, enabled, approvalId, actor, approvalActor = null, externalPages = [] }) {
     const unresolvedIdentityCount = existing.filter(hasUnmappedSourceIdentity).length;
     if (enabled && unresolvedIdentityCount) return { allowed: false, preview: null, approvalRejected: Boolean(approvalId), unresolvedIdentityCount };
     const active = existing.filter(item => item.lifecycle_status !== 'archived');
@@ -398,8 +398,9 @@ async function resolveDeletionProtection({ source, existing, seen, scanComplete,
     if (!enabled || !scanComplete) return { allowed: false, preview: null, approvalRejected: Boolean(approvalId) };
     if (allowed && !approvalId) return { allowed: true, preview: null };
     const preview = buildDeletionPreview(source, active, seen, externalPages);
-    if (approvalId && isSuperAdmin(actor)) {
-        const consumed = await deletionApprovals.claim({ id: normalizeId(approvalId), sourceId: source.id, snapshotHash: preview.snapshotHash, userId: actor.id });
+    const approver = approvalActor || actor;
+    if (approvalId && isSuperAdmin(approver)) {
+        const consumed = await deletionApprovals.claim({ id: normalizeId(approvalId), sourceId: source.id, snapshotHash: preview.snapshotHash, userId: approver.id });
         if (consumed) return { allowed: true, preview, approved: true };
     }
     return { allowed: false, preview, approvalRejected: Boolean(approvalId) };
@@ -493,7 +494,7 @@ async function syncLocalDirectorySource(source, actor, deps = {}, approvalId = n
 
     const scanComplete = files.scanComplete && failures.length === 0;
     const externalPages = source.kind === 'wiki_markdown' ? await (deps.listActiveExternalWikiPages || listActiveExternalWikiPages)(source.id) : [];
-    const decision = await resolveDeletionProtection({ source, existing, seen, scanComplete, enabled: config.syncDeletes, approvalId, actor, externalPages });
+    const decision = await resolveDeletionProtection({ source, existing, seen, scanComplete, enabled: config.syncDeletes, approvalId, actor, approvalActor: deps.approvalActor, externalPages });
     const deletionAllowed = decision.allowed;
     const archived = await archiveMissingSourceDocuments(source, seen, { enabled: deletionAllowed, expectedDocuments: existing, lease: deps.syncLease });
     const missingPages = externalPages.filter(page => !seen.has(String(page.canonical_uri || '')));
@@ -613,7 +614,7 @@ async function syncWebdavSource(source, actor, deps = {}, approvalId = null) {
         }
     }
     stats.scanComplete = stats.scanComplete && stats.failures.length === 0;
-    const decision = await resolveDeletionProtection({ source, existing: scopedExisting, seen, scanComplete: stats.scanComplete && sameScope, enabled: config.syncDeletes, approvalId, actor });
+    const decision = await resolveDeletionProtection({ source, existing: scopedExisting, seen, scanComplete: stats.scanComplete && sameScope, enabled: config.syncDeletes, approvalId, actor, approvalActor: deps.approvalActor });
     stats.deletionPreview = decision.preview;
     stats.unresolvedIdentityCount = decision.unresolvedIdentityCount || 0;
     stats.approvalRejected = decision.approvalRejected;
@@ -700,7 +701,7 @@ async function syncHttpManifestSource(source, actor, deps = {}, approvalId = nul
     // 抓取可走完发现范围，删除仍只接受权威完整清单。
     stats.scanComplete = manifestComplete && stats.failures.length === 0;
     stats.deletionSupported = !config.crawl;
-    const decision = await resolveDeletionProtection({ source, existing: [...existing.values()], seen, scanComplete: stats.scanComplete, enabled: !config.crawl && normalizeBool(config.syncDeletes, false), approvalId, actor });
+    const decision = await resolveDeletionProtection({ source, existing: [...existing.values()], seen, scanComplete: stats.scanComplete, enabled: !config.crawl && normalizeBool(config.syncDeletes, false), approvalId, actor, approvalActor: deps.approvalActor });
     const deletionAllowed = decision.allowed;
     stats.deletionPreview = decision.preview;
     stats.unresolvedIdentityCount = decision.unresolvedIdentityCount || 0;
@@ -769,7 +770,7 @@ async function syncDatabaseSource(source, actor, deps = {}, approvalId = null) {
     const queryComplete = result?.complete === true || result?.truncated === false;
     stats.scanComplete = queryComplete && rows.length < 1000 && result?.truncated !== true && stats.failures.length === 0
         && rows.every(row => row?.id != null) && items.length === rows.length && new Set(items.map(item => item.canonicalUri)).size === items.length;
-    const decision = await resolveDeletionProtection({ source, existing: [...existing.values()], seen, scanComplete: stats.scanComplete, enabled: normalizeBool(config.syncDeletes, false), approvalId, actor });
+    const decision = await resolveDeletionProtection({ source, existing: [...existing.values()], seen, scanComplete: stats.scanComplete, enabled: normalizeBool(config.syncDeletes, false), approvalId, actor, approvalActor: deps.approvalActor });
     const deletionAllowed = decision.allowed;
     stats.deletionPreview = decision.preview;
     stats.unresolvedIdentityCount = decision.unresolvedIdentityCount || 0;
@@ -804,17 +805,22 @@ async function runKnowledgeSourceSync({ runId = null, deps = {} } = {}) {
     }, 20_000);
     heartbeat.unref?.();
     try {
-        const user = await queryOne("SELECT id, username, role, unit FROM users WHERE id = ? AND deleted_at IS NULL AND status = 'active'", [run.initiated_by_user]);
-        const source = user && await findSourceForUser(run.source_id, user);
+        const initiator = await queryOne("SELECT id, username, role, unit FROM users WHERE id = ? AND deleted_at IS NULL AND status = 'active'", [run.initiated_by_user]);
+        const source = initiator && await findSourceForUser(run.source_id, initiator);
         if (!source || source.status !== 'active') throw new Error('数据源已暂停，或发起者已失去访问权限。');
-        if (run.approval_id && !isSuperAdmin(user)) throw new Error('发起者已失去删除审批权限。');
-        const options = { ...deps, syncLease: run, signal };
+        if (run.approval_id && !isSuperAdmin(initiator)) throw new Error('发起者已失去删除审批权限。');
+        // 凭据解析与数据库连接校验必须以数据源所有者身份执行，防止超级管理员代跑时越权带入自身凭据或连接（Confused Deputy）。
+        const sourceOwner = Number(source.user_id) === Number(initiator.id)
+            ? initiator
+            : await queryOne("SELECT id, username, role, unit FROM users WHERE id = ? AND deleted_at IS NULL AND status = 'active'", [source.user_id]);
+        if (!sourceOwner) throw new Error('数据源所属账号不可用，无法执行同步。');
+        const options = { ...deps, syncLease: run, signal, approvalActor: initiator };
         const approvalId = run.approval_id;
         let result;
-        if (source.kind === 'local_dir' || source.kind === 'wiki_markdown') result = await syncLocalDirectorySource(source, user, options, approvalId);
-        else if (source.kind === 'lan_http' || source.kind === 'internal_api') result = await syncHttpManifestSource(source, user, options, approvalId);
-        else if (source.kind === 'database') result = await syncDatabaseSource(source, user, options, approvalId);
-        else if (source.kind === 'webdav') result = await syncWebdavSource(source, user, options, approvalId);
+        if (source.kind === 'local_dir' || source.kind === 'wiki_markdown') result = await syncLocalDirectorySource(source, sourceOwner, options, approvalId);
+        else if (source.kind === 'lan_http' || source.kind === 'internal_api') result = await syncHttpManifestSource(source, sourceOwner, options, approvalId);
+        else if (source.kind === 'database') result = await syncDatabaseSource(source, sourceOwner, options, approvalId);
+        else if (source.kind === 'webdav') result = await syncWebdavSource(source, sourceOwner, options, approvalId);
         else throw new Error('此类型的数据源不支持主动同步。');
         signal.throwIfAborted();
         const partial = Boolean(result.failures?.length || result.scanComplete === false || result.deletionBlocked);

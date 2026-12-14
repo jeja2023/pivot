@@ -403,10 +403,10 @@
     },
     {
       "file": "server/routes/knowledge.js",
-      "count": 10,
-      "rationale": "原件与高亮读取复核当前用户可访问的资料、版本与哈希；新建数据源核验专题授权，Wiki 编译通过服务检查权限及并发状态。",
+      "count": 12,
+      "rationale": "原件与高亮读取复核当前用户可访问的资料、版本与哈希；新建数据源核验专题、凭据引用及数据库连接归属；批量引用查询按 chunkId 一次回查避免 N+1，Wiki 编译通过服务检查权限及并发状态。",
       "verification": "knowledge-content、knowledge-pdf-highlight、knowledge-sources、knowledge-release-consistency 和 knowledge-wiki.integration 回归。",
-      "reviewedAt": "2026-12-10"
+      "reviewedAt": "2026-12-14"
     },
     {
       "file": "server/services/knowledge-content.js",
@@ -423,10 +423,10 @@
     },
     {
       "file": "server/services/knowledge-sources.js",
-      "count": 20,
-      "rationale": "导入与来源归属在持有当前来源租约时提交；历史标识修复要求唯一标题与正文指纹，删除审批继续检查完整扫描与版本快照。",
+      "count": 21,
+      "rationale": "导入与来源归属在持有当前来源租约时提交；同步执行时加载数据源所有者作为凭据与连接校验主体，保留发起者用于删除审批；历史标识修复要求唯一标题与正文指纹，删除审批继续检查完整扫描与版本快照。",
       "verification": "knowledge-sources、knowledge-webdav 和 knowledge-release-consistency 在隔离 PostgreSQL 验证。",
-      "reviewedAt": "2026-12-10"
+      "reviewedAt": "2026-12-14"
     },
     {
       "file": "server/repositories/knowledge-ocr-pages.js",
@@ -971,9 +971,9 @@
     },
     {
       "file": "server/repositories/presentation-native.js",
-      "count": 26,
-      "rationale": "原稿仓储维护租户、所有者、协作者可见性、版本和执行租约约束。读、列、版本历史与主文稿库共享查询均统一按租户及所有者/协作者关系参数化过滤，提交新版本仅允许所有者或 editor 角色，归档删除保持仅限所有者；工作区路径仍由服务端校验，版本及内容引用共同提交。",
-      "verification": "tests/presentation-native-page-revision.test.js 覆盖协作者角色权限门禁；tests/presentation-native-postgres.test.js 覆盖原稿任务恢复和租约；tests/e2e/presentation-outline-production.spec.js 验证文稿库重复打开复用已导入版本。"
+      "count": 30,
+      "rationale": "原稿读取限制租户与所有者或协作者，写入校验编辑权限与执行租约。复制时锁定所有者的原稿，关联首次导入任务和当前版本。归档在事务内停止投屏并清理在线记录，恢复仅允许同租户所有者。",
+      "verification": "tests/presentation-native-postgres.test.js、tests/presentation-native-page-revision.test.js、tests/e2e/presentation-outline-production.spec.js 覆盖任务、角色、复制版本和归档恢复。"
     },
     {
       "file": "server/services/presentations/native/collab-remote.js",
@@ -1103,9 +1103,9 @@
     },
     {
       "file": "server/repositories/presentation-document-lifecycle.js",
-      "count": 4,
-      "rationale": "仅按当前租户和文稿所有者软删。在同一事务回收会话、在线记录并归档无其他文稿引用的独立产物。",
-      "verification": "tests/presentation-hardening.test.js 与 PPT 隔离 PostgreSQL 专项回归。"
+      "count": 7,
+      "rationale": "归档和恢复都在事务中按租户、所有者和文稿标识筛选。恢复锁定已归档文稿，只还原时间匹配的独立个人产物，不重启已关闭投屏。",
+      "verification": "tests/presentation-hardening.test.js、tests/e2e/presentation-usability.spec.js 覆盖归档、筛选和恢复。"
     },
     {
       "file": "server/repositories/presentation-master-workspace-cleanup.js",
@@ -1196,10 +1196,10 @@
     },
     {
       "file": "server/services/knowledge-vector-index.js",
-      "count": 2,
-      "rationale": "索引名称由维度和模型摘要生成，实际资格检查使用参数绑定并在达到门槛后停止扫描。无效索引恢复，DDL 失败继续精确检索。",
+      "count": 6,
+      "rationale": "索引名称由维度和模型摘要生成，实际资格与在建状态（pg_stat_progress_create_index）检查使用参数绑定并在达到门槛后停止扫描。跨进程 DDL 由 pg_try_advisory_lock 互斥并在 finally 释放，无效索引恢复，DDL 失败继续精确检索。",
       "verification": "knowledge-retrieval-faults、security-rag 向量检索和维护分支测试。",
-      "reviewedAt": "2026-12-10"
+      "reviewedAt": "2026-12-14"
     },
     {
       "file": "server/services/knowledge-wiki.js",
@@ -1238,9 +1238,9 @@
     },
     {
       "file": "server/services/knowledge-reindex-runs.js",
-      "count": 14,
-      "rationale": "按文档所有者校验批次并原子入队。只允许发起人控制个人资料批次，系统管理员可跨用户管理。控制操作先锁定批次再撤销未完成任务的租约。",
-      "verification": "knowledge-reindex-control 和 knowledge-docs-filters 在隔离 PostgreSQL 验证暂停、恢复、终止、权限与并发写入隔离。",
+      "count": 19,
+      "rationale": "按文档所有者校验批次并原子入队。只允许发起人控制或一键终止个人资料批次，系统管理员可跨用户管理。单批及一键终止均先按固定顺序锁定批次与未完成任务再撤销租约，并将无已发布分块的 processing 文档同步结算为可重试 error 状态，不影响独立上传与 OCR 续处理任务。",
+      "verification": "knowledge-reindex-control 和 knowledge-docs-filters 在隔离 PostgreSQL 验证暂停、恢复、单批与一键终止、权限隔离及并发写入隔离。",
       "reviewedAt": "2026-12-14"
     },
     {

@@ -12,6 +12,7 @@ const {
     runPresentationTemplateImportJob,
     cancelPresentationTemplateImportJob,
     deletePresentation,
+    restoreArchivedPresentation,
     getPresentation,
     listPresentations,
     listPresentationExports,
@@ -111,6 +112,16 @@ test('同一里程碑上的两个编辑者自动保存时保留先提交的正�
     assert.equal(merged.collaboratorRole, 'editor');
     assert.equal(merged.content.slides[0].elements.find(element => element.type === 'text').content.text, '所有者编辑的正文');
     assert.equal((await listPresentationVersions(owner, original.id)).length, 1);
+    assert.equal(await deletePresentation(editor, original.id), false);
+    assert.equal(await deletePresentation(owner, original.id), true);
+    assert.equal(await getPresentation(editor, original.id), null);
+    const archived = async actor => (await listPresentations(actor, { page: 1, status: 'archived', includeMasterDrafts: true })).presentations;
+    assert.deepEqual(await archived(editor), []);
+    assert.equal((await archived(owner))[0].id, original.id);
+    await assert.rejects(restoreArchivedPresentation(editor, original.id), { code: 'PRESENTATION_NOT_FOUND' });
+    assert.equal(await restoreArchivedPresentation(owner, original.id), true);
+    assert.deepEqual(await archived(owner), []);
+    assert.equal((await getPresentation(editor, original.id)).collaboratorRole, 'editor');
 });
 
 test('统一文稿库后端分页显示超过 100 条的记录并将超范围请求定位到末页', skipWithoutDatabase, async () => {

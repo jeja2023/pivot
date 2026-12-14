@@ -6,6 +6,7 @@ const crypto = require('crypto');
 const fs = require('fs/promises');
 const { asyncHandler, normalizeLimit } = require('../../http');
 const { createSafeUpload, uploadSecurityMiddleware } = require('../../upload');
+const { assetSizeLimits } = require('../../services/presentations/presentation-asset-service');
 const { extractPresentationMaterial } = require('../../services/presentations/presentation-evidence');
 const { callModelTextWithBudget } = require('../../services/model-text-call');
 const { reportPresentationModelFailure } = require('../../services/presentations/presentation-model-error');
@@ -28,6 +29,7 @@ const {
     submitPresentationTemplateForReview,
     reviewPresentationTemplate,
     deletePresentation,
+    restoreArchivedPresentation,
     deletePresentationComment,
     duplicatePresentation,
     exportPresentationTemplate,
@@ -276,7 +278,7 @@ function createPresentationsRouter({ authMiddleware, logAction, uploadLimiter, u
         res.send(asset.buffer);
     }));
     router.get('/apps/presentations/templates', authMiddleware, asyncHandler(async (req, res) => {
-        res.json({ templates: await listPresentationTemplates(req.user, { includeDrafts: req.query.includeDrafts === 'true' }) });
+        res.json({ assetSizeLimits, templates: await listPresentationTemplates(req.user, { includeDrafts: req.query.includeDrafts === 'true' }) });
     }));
     router.post('/apps/presentations/templates', authMiddleware, asyncHandler(async (req, res) => {
         const template = await createPresentationTemplate(req.user, req.body || {});
@@ -697,10 +699,15 @@ function createPresentationsRouter({ authMiddleware, logAction, uploadLimiter, u
         writeLog(req, req.body?.approved === false ? '解除PPT页面批准' : '批准PPT页面', `文稿: ${presentation.id}，页面: ${req.params.slideId}`);
         res.json({ success: true, presentation });
     }));
+    router.post('/apps/presentations/:id/restore-archive', authMiddleware, asyncHandler(async (req, res) => {
+        await restoreArchivedPresentation(req.user, req.params.id);
+        writeLog(req, '恢复归档PPT演示文稿', `文稿: ${req.params.id}`);
+        res.json({ success: true });
+    }));
     router.delete('/apps/presentations/:id', authMiddleware, asyncHandler(async (req, res) => {
         const deleted = await deletePresentation(req.user, req.params.id);
         if (!deleted) return res.status(404).json({ error: '演示文稿不存在或无权访问。' });
-        writeLog(req, '删除PPT演示文稿', `文稿: ${req.params.id}`);
+        writeLog(req, '归档PPT演示文稿', `文稿: ${req.params.id}`);
         return res.json({ success: true });
     }));
     router.post('/apps/presentations/:id/remote-sessions', authMiddleware, asyncHandler(async (req, res) => {

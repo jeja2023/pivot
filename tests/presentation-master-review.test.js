@@ -717,6 +717,32 @@ test('已交付大纲初稿从受控 PPTX 生成并复用站内预览，不依�
     assert.deepEqual(await inspectPages(user, id, deps), first);
     assert.equal(renderCount, 1);
     assert.equal(cleaned, 1);
+    const revision = '7'.repeat(64);
+    const visualReview = {
+        status: 'passed', exportRevision: revision, pptxDigest: contentDigest,
+        pages: [{ page: 1, previewDigest: createHash('sha256').update(png).digest('hex') }]
+    };
+    row.result_json.publicResult.checks = { visualReview };
+    delete row.result_json.savedReviewPages;
+    let reads = 0;
+    const reuse = { ...deps, readOutput: async (_user, workspace, name) => {
+        if (workspace !== id) return deps.readOutput(_user, workspace, name);
+        assert.equal(name, 'review-' + revision + '-1.png');
+        reads++;
+        return png;
+    } };
+    assert.deepEqual((await inspectPages(user, id, reuse)).pages, first.pages);
+    assert.equal(reads, 1);
+    assert.equal(renderCount, 1);
+    task.status = 'failed';
+    row.result_json.publishedRevision = row.review_revision;
+    row.review_revision = '重排失败';
+    assert.deepEqual(await readPagePreview(user, id, first.pages[0].file, deps), png);
+    delete row.result_json.savedReviewPages;
+    visualReview.pages[0].previewDigest = '0'.repeat(64);
+    await inspectPages(user, id, reuse);
+    assert.equal(renderCount, 2);
+    assert.equal(cleaned, 2);
     allowed = false;
     await assert.rejects(readPagePreview(user, id, first.pages[0].file, deps), { code: 'PPT_MASTER_PREVIEW_UNAVAILABLE' });
     await assert.rejects(inspectPages(user, id, deps), { code: 'PPT_MASTER_PREVIEW_UNAVAILABLE' });

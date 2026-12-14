@@ -34,7 +34,14 @@ test('原稿离线导入、浏览器编辑、版本恢复、PPTX往返与带音�
     await page.evaluate(() => window.Pivot.moduleApi('workspaces.navigation').openAppsWorkbench({ app: 'presentations' }));
     await expect(page.locator('#presentations-view')).toBeVisible({ timeout: 20_000 });
     await page.locator('#presentation-more-create-dropdown summary').click();
+    await page.route('**/api/apps/presentations/native/info', route => route.fulfill({ json: {
+        engine: { enabled: false, message: '模拟原稿服务离线。' }
+    } }), { times: 1 });
     await page.locator('[data-presentation-native-open]').first().click();
+    await expect(page.locator('#presentation-native-banner')).toContainText('模拟原稿服务离线');
+    await expect(page.locator('#presentation-native-import')).toBeDisabled();
+    await page.locator('#presentation-native-docs-refresh').click();
+    await expect(page.locator('#presentation-native-import')).toBeEnabled({ timeout: 15000 });
     await page.locator('#presentation-native-upload').setInputFiles({ name: '离线原稿验收.pptx', mimeType: 'application/vnd.openxmlformats-officedocument.presentationml.presentation', buffer: await fixture() });
     const begin = page.waitForResponse(response => response.url().endsWith('/native/jobs') && response.request().method() === 'POST'); await page.locator('#presentation-native-import').click();
     const started = await begin; expect(started.ok()).toBeTruthy(); const taskId = (await started.json()).task.id;

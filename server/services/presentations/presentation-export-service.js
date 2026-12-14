@@ -75,10 +75,27 @@ function preparePresentationForExport(content, options = {}) {
             element.height = Math.max(1, Math.min(targetSize.height - element.y, Math.round(element.height * scaleY)));
         }));
     }
-    if (!options.includePageNumbers) next.slides.forEach(slide => { slide.elements = slide.elements.filter(element => element.id !== 'pivotBrand_page'); });
+    next.slides.forEach((slide, index) => {
+        const existing = slide.elements.find(element => element.id === 'pivotBrand_page');
+        if (!options.includePageNumbers) {
+            slide.elements = slide.elements.filter(element => element.id !== 'pivotBrand_page');
+            return;
+        }
+        const text = (index + 1) + ' / ' + next.slides.length;
+        if (existing) {
+            existing.content = { ...existing.content, text };
+            existing.width = Math.max(existing.width, 76);
+            existing.x = Math.min(existing.x, targetSize.width - existing.width - 12);
+            return;
+        }
+        const color = readableTextColor(slide.background?.fill || next.theme?.colors?.background || '#FFFFFF', '#475569');
+        slide.elements.push({ id: 'pivotBrand_page', type: 'text', x: targetSize.width - 104, y: targetSize.height - 32,
+            width: 80, height: 24, rotation: 0, zIndex: 999, locked: true, visible: true, sourceRefs: [], content: { text },
+            style: { fontFamily: next.theme.fonts.body, fontSize: 12, fontWeight: 400, color, align: 'right', verticalAlign: 'middle', lineHeight: 1, padding: 0 } });
+    });
     if (options.fontStrategy === 'fallback') {
         next.theme.fonts = { heading: 'Microsoft YaHei', body: 'Microsoft YaHei' }; next.theme.fontAssets = { heading: '', body: '' };
-        next.slides.forEach(slide => slide.elements.forEach(element => { if (element.type === 'text') element.style.fontFamily = element.style.fontSize >= 24 ? 'Microsoft YaHei' : 'Microsoft YaHei'; }));
+        next.slides.forEach(slide => slide.elements.forEach(element => { if (element.type === 'text') element.style.fontFamily = 'Microsoft YaHei'; }));
     }
     if (options.showSourceRefs) {
         const sourceTitle = new Map(next.sources.map(source => [source.id, source.title]));
@@ -88,7 +105,7 @@ function preparePresentationForExport(content, options = {}) {
             const width = targetSize.width; const height = targetSize.height;
             const slideBg = slide.background?.fill || next.theme?.colors?.background || '#FFFFFF';
             const footerColor = readableTextColor(slideBg, '#475569');
-            slide.elements.push({ id: 'pivotExport_sources', type: 'text', x: 48, y: height - 32, width: width - 96, height: 24, rotation: 0, zIndex: 999, locked: true, visible: true, sourceRefs: refs, content: { text: '来源：' + refs.map(ref => sourceTitle.get(ref)).join('；') }, style: { fontFamily: 'Microsoft YaHei', fontSize: 12, fontWeight: 400, color: footerColor, align: 'left', verticalAlign: 'middle', lineHeight: 1.15, italic: false, underline: false, bullet: false, padding: 0 } });
+            slide.elements.push({ id: 'pivotExport_sources', type: 'text', x: 48, y: height - 32, width: width - (options.includePageNumbers ? 176 : 96), height: 24, rotation: 0, zIndex: 999, locked: true, visible: true, sourceRefs: refs, content: { text: '来源：' + refs.map(ref => sourceTitle.get(ref)).join('；') }, style: { fontFamily: 'Microsoft YaHei', fontSize: 12, fontWeight: 400, color: footerColor, align: 'left', verticalAlign: 'middle', lineHeight: 1.15, italic: false, underline: false, bullet: false, padding: 0 } });
         });
     }
     return normalizePresentation(next);

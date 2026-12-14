@@ -195,7 +195,7 @@
             headerIcon,
             node('h3', '', '完整制作过程')
         );
-        const headerSubtitle = node('p', 'presentation-master-header-subtitle', '实时展示模型预检、材料读取、方案确认与产物交付');
+        const headerSubtitle = node('p', 'presentation-master-header-subtitle', '查看模型预检、材料读取、页面制作与交付进度');
         headerInfo.append(headerTitleRow, headerSubtitle);
         const closeBtn = node('button', 'btn-secondary workspace-modal-close', '关闭'); closeBtn.type = 'button';
         closeBtn.addEventListener('click', exitProcessView);
@@ -479,6 +479,7 @@
         const template = selectedTemplate;
         const decorativeImages = byId('presentation-master-image-purpose')?.value === 'decorative';
         const profile = byId('presentation-master-profile').value;
+        const operation = byId('presentation-master-operation').value;
         let title, instruction, modelId, tokenBudget, files, primaryFile, form, snapshot, pageCount, maxSteps;
         try {
             title = byId('presentation-master-title').value.trim();
@@ -494,12 +495,9 @@
             const maxInputBytes = engineInfo?.maxInputFileBytes || 50 * 1024 * 1024;
             const oversized = files.find(file => file.size > maxInputBytes);
             if (oversized) throw new Error(`文件「${oversized.name}」超过完整制作的单文件上限 ${maxInputBytes / 1024 / 1024} MiB，请压缩后重新选择。`);
-            const sourceDeck = files.find(file => /\.pptx$/i.test(file.name));
-            if (template && sourceDeck) throw new Error('所选模板已确定原稿来源。请在文件列表移除 PPTX 原稿后继续，图片和音视频可以保留。');
-            primaryFile = template ? null : sourceDeck || (!decorativeImages || profile === 'image_to_pptx'
-                ? files.find(file => /\.(?:png|jpe?g|webp)$/i.test(file.name)) : null);
-            if (files.length - Number(Boolean(primaryFile)) > 20) throw new Error('单次最多提供 20 个补充素材，请移除多余文件。');
             form = window.Pivot.moduleApi('apps.presentations.masterForm');
+            primaryFile = form.selectPrimaryFile(files, { operation, profile, template, decorativeImages });
+            if (files.length - Number(Boolean(primaryFile)) > 20) throw new Error('单次最多提供 20 个补充素材，请移除多余文件。');
             snapshot = form.snapshot();
         } catch (error) {
             showFormError(errorText(error));
@@ -511,7 +509,7 @@
         openProcessModal({ trigger: button, initialMessage: '正在预检模型…' });
         try {
             const currentMaterial = active?.content ? { title: active.title || '当前文稿', text: JSON.stringify(active.content) } : null;
-            const request = { title, instruction, modelId, operation: byId('presentation-master-operation').value,
+            const request = { title, instruction, modelId, operation,
                 productionProfile: window.Pivot.moduleApi('apps.presentations.goals').read('presentation-master', active?.content?.metadata?.productionProfile || {}),
                 profile, pageCount, tokenBudget, decorativeImages, maxSteps, presentationId: active?.id || '',
                 ...(template ? { template: { type: template.type, id: template.id, ...(template.version ? { version: template.version } : {}) } } : {}) };
@@ -797,6 +795,8 @@
             panel.appendChild(resumePanel);
         }
         const actionRow = node('div', 'presentation-master-task-actions presentation-master-delivery-actions');
+        if (value.hasPriorDelivery) panel.appendChild(node('p', 'presentation-master-task-summary',
+            value.status === 'working' ? '正在重排。新版本通过核验前，仍可使用原交付稿。' : '重排未完成，原交付稿已保留。'));
         const templateApplication = value.result?.checks?.templateApplication;
         if (templateApplication?.styleReview === 'manual') {
             const detail = templateApplication.page ? `，对应第 ${templateApplication.page} 页「${templateApplication.visibleText}」` : '';
@@ -810,7 +810,7 @@
         };
         window.Pivot.moduleApi('apps.presentations.masterPageReview').mountActions(actionRow, panel, value, {
             node, getEpoch: () => epoch, isCurrent: isProcessCurrent, showError: errorText, feedback,
-            requestJson: helpers.requestJson, openNative, completedPreview: value.status === 'completed' && value.result?.files?.some(file => file.format === 'pptx'),
+            requestJson: helpers.requestJson, openNative, completedPreview: value.hasPriorDelivery || value.status === 'completed' && value.result?.files?.some(file => file.format === 'pptx'),
             async restart(id, regenerate, note) {
                 const sequence = ++epoch;
                 if (!regenerate) return poll(id, sequence).catch(error => showError(error, sequence));

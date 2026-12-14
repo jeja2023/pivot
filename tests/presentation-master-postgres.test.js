@@ -55,6 +55,34 @@ test('完整引擎接纳与任务创建在同一事务中，多个请求不能�
     } finally { for (const id of created) await execute('DELETE FROM tool_tasks WHERE id=? AND user_id=?', [id, user.id]); }
 });
 
+test('同一大纲并发提交去重，取消或失败后可新建，副本不参与去重', { skip: !process.env.DATABASE_URL }, async () => {
+    const user = await queryOne('SELECT * FROM users ORDER BY id LIMIT 1');
+    const { tenantId } = await require('../server/services/agent-tenant-context').assertTenantContext(user);
+    const requestKey = crypto.randomUUID(), ids = new Set();
+    const options = { user, tenantId, toolName: repository.TOOL, inputRequest: { outlinePlan: { requestKey } } };
+    const submit = async () => {
+        const task = await repository.admit(user, client => taskStore.createToolTaskStore(client).create(options), '', requestKey);
+        ids.add(task.id);
+        return task.id;
+    };
+    try {
+        const [first, same] = await Promise.all([submit(), submit()]);
+        assert.equal(first, same);
+        await taskStore.requestCancel(first, user);
+        const next = await submit();
+        assert.notEqual(first, next);
+        await taskStore.complete(next, user, {}, { failed: true });
+        const copy = await taskStore.create(options);
+        ids.add(copy.id);
+        await taskStore.complete(copy.id, user, { library: { copyOf: first } });
+        const fresh = await submit();
+        assert.ok(![first, next, copy.id].includes(fresh));
+        await taskStore.complete(fresh, user, { publicResult: { files: [{ format: 'pptx' }] } });
+        assert.equal(await submit(), fresh);
+        assert.equal((await taskStore.getForUser(first, user)).status, 'cancelled');
+    } finally { for (const id of ids) await execute('DELETE FROM tool_tasks WHERE id=? AND user_id=?', [id, user.id]); }
+});
+
 test('活跃检查点和心跳延长到期时间，超过执行上限或租约过期时不能延长', { skip: !process.env.DATABASE_URL }, async () => {
     const user = await queryOne('SELECT * FROM users ORDER BY id LIMIT 1');
     const task = await taskStore.create({ user, toolName: repository.TOOL, ttlMs: 600000 });
@@ -321,7 +349,8 @@ test('PPT 交付事务中断不留下产物，重试同一回执原子提交并�
     const user = await queryOne('SELECT * FROM users ORDER BY id LIMIT 1');
     const request = { title: '交付事务测试 ' + crypto.randomUUID(), draftFirst: true };
     const task = await taskStore.create({ user, toolName: repository.TOOL, inputRequest: request });
-    const lease = crypto.randomUUID(), pptx = Buffer.from('用于事务验收的合成主输出'), zip = Buffer.from('用于事务验收的合成源包');
+    const lease = crypto.randomUUID(), zip = Buffer.from('用于事务验收的合成源包');
+    let pptx = Buffer.from('用于事务验收的合成主输出');
     const digest = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
     const receipt = { sha256: digest(pptx), projectSha256: digest(zip), packageCheck: { status: 'passed', slideCount: 1, currentExportSha256: digest(pptx) } };
     const deliveryContext = { engine: { runtimeId: 'sha256:' + 'a'.repeat(64), revision: 'synthetic-runtime' } };
@@ -380,6 +409,36 @@ test('PPT 交付事务中断不留下产物，重试同一回执原子提交并�
         assert.deepEqual(new Set([...pageOne.presentations, ...pageTwo.presentations].map(item => item.id)), new Set([task.id, standard.id]));
         assert.match((await queryOne('SELECT renderer_version FROM agent_artifact_renditions WHERE id=?', [result.files[0].renditionId])).renderer_version, /^ppt-master-[a-f0-9]{20}$/);
         await assert.rejects(repository.withExecution(user, task.id, lease, () => assert.fail('成功任务不能再次登记')), { code: 'PPT_MASTER_LEASE_LOST' });
+        const original = await repository.read(user, task.id);
+        const current = { request, steps: 1, usedTokens: 42 };
+        assert.ok(await repository.resume(user, task.id, current, null, true, original.review_revision));
+        assert.equal(await repository.resume(user, task.id, current, null, true, original.review_revision), null);
+        assert.equal((await listDrafts()).some(item => item.id === task.id), true);
+        const retryLease = crypto.randomUUID();
+        assert.ok(await repository.claim(user, task.id, retryLease));
+        await taskStore.complete(task.id, user, { state: current, publicResult: { message: '模拟重排失败' } },
+            { failed: true, errorMessage: '模拟重排失败', expectedLease: retryLease });
+        const retained = await require('../server/services/presentations/master/tasks').get(user, task.id);
+        assert.equal(retained.status, 'failed');
+        assert.equal(retained.hasPriorDelivery, true);
+        assert.deepEqual(retained.result.files, result.files);
+        assert.equal((await listDrafts()).some(item => item.id === task.id), true);
+        assert.ok(await repository.resume(user, task.id, current));
+        const finishLease = crypto.randomUUID();
+        assert.ok(await repository.claim(user, task.id, finishLease));
+        pptx = Buffer.from('重新精排后的合成主输出');
+        const revised = await prepareDelivery(user, task.id, request, { ...receipt, sha256: digest(pptx),
+            packageCheck: { ...receipt.packageCheck, currentExportSha256: digest(pptx) } }, deliveryContext);
+        await repository.withExecution(user, task.id, finishLease, async executor => {
+            const output = await commitDelivery(user, task.id, request, revised, executor);
+            const txStore = taskStore.createToolTaskStore(executor);
+            await txStore.complete(task.id, user, { state: current, publicResult: output }, { expectedLease: finishLease });
+        });
+        const updated = await repository.read(user, task.id);
+        assert.equal(updated.result_json.publishedRevision, undefined);
+        assert.equal(updated.result_json.publicResult.outputDigest, digest(pptx));
+        assert.notEqual(updated.result_json.publicResult.files[0].renditionId, result.files[0].renditionId);
+        assert.equal((await listDrafts()).filter(item => item.id === task.id).length, 1);
     } finally { await execute('DELETE FROM tool_tasks WHERE id=? AND user_id=?', [task.id, user.id]); }
 });
 

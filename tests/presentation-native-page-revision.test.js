@@ -38,6 +38,7 @@ test('原稿协作者权限校验按角色限制编辑与评论，publicDocument
     const editorRev = await pageRevision({ id: 2 }, 'draft', request, async () => editorRow);
     assert.equal(editorRev.messages.length, 2);
 
+    assert.throws(() => documents.assertEditor({ id: 2, role: 'admin' }, viewerRow), { code: 'PRESENTATION_EDIT_FORBIDDEN' });
     assert.throws(() => documents.assertEditor({ id: 2 }, viewerRow), { code: 'PRESENTATION_EDIT_FORBIDDEN' });
     assert.throws(() => documents.assertEditor({ id: 2 }, commenterRow), { code: 'PRESENTATION_EDIT_FORBIDDEN' });
     assert.doesNotThrow(() => documents.assertEditor({ id: 2 }, editorRow));

@@ -32,8 +32,7 @@ function bigrams(value = '') {
     return result;
 }
 
-function nameSimilarity(left, right) {
-    const a = bigrams(left), b = bigrams(right);
+function bigramSetSimilarity(a, b) {
     if (!a.size || !b.size) return 0;
     let shared = 0;
     a.forEach(item => { if (b.has(item)) shared += 1; });
@@ -129,7 +128,7 @@ async function scoreKnowledgeEntityResolutionCandidates(rows = [], { limit = 20 
     const embeddings = new Map();
     if (ids.length) {
         const vectors = await (deps.query || query)(`
-            SELECT mention.entity_id, chunk.embedding::text AS embedding
+            SELECT DISTINCT ON (mention.entity_id) mention.entity_id, chunk.embedding::text AS embedding
             FROM knowledge_entity_mentions mention
             JOIN knowledge_chunks chunk ON chunk.id = mention.chunk_id
             WHERE mention.entity_id IN (${ids.map(() => '?').join(',')})
@@ -143,17 +142,29 @@ async function scoreKnowledgeEntityResolutionCandidates(rows = [], { limit = 20 
             if (vector) embeddings.set(Number(row.entity_id), vector);
         }
     }
+    const prepared = data.map(row => ({
+        row,
+        id: Number(row.id),
+        type: row.type || 'concept',
+        bigramSets: [row.name, ...parseEntityAliases(row.aliases)].map(bigrams).filter(set => set.size > 0)
+    }));
     const candidates = [];
-    for (let leftIndex = 0; leftIndex < data.length; leftIndex += 1) {
-        for (let rightIndex = leftIndex + 1; rightIndex < data.length; rightIndex += 1) {
-            const left = data[leftIndex];
-            const right = data[rightIndex];
-            if ((left.type || 'concept') !== (right.type || 'concept')) continue;
-            const leftNames = [left.name, ...parseEntityAliases(left.aliases)];
-            const rightNames = [right.name, ...parseEntityAliases(right.aliases)];
+    for (let leftIndex = 0; leftIndex < prepared.length; leftIndex += 1) {
+        const leftItem = prepared[leftIndex];
+        const left = leftItem.row;
+        const leftEmbedding = embeddings.get(leftItem.id);
+        for (let rightIndex = leftIndex + 1; rightIndex < prepared.length; rightIndex += 1) {
+            const rightItem = prepared[rightIndex];
+            if (leftItem.type !== rightItem.type) continue;
+            const right = rightItem.row;
             let lexical = 0;
-            for (const a of leftNames) for (const b of rightNames) lexical = Math.max(lexical, nameSimilarity(a, b));
-            const semantic = cosineSimilarity(embeddings.get(Number(left.id)), embeddings.get(Number(right.id)));
+            for (const a of leftItem.bigramSets) {
+                for (const b of rightItem.bigramSets) {
+                    const sim = bigramSetSimilarity(a, b);
+                    if (sim > lexical) lexical = sim;
+                }
+            }
+            const semantic = cosineSimilarity(leftEmbedding, embeddings.get(rightItem.id));
             if (lexical < 0.6 && semantic < 0.86) continue;
             const score = Math.min(1, lexical * 0.45 + semantic * 0.55);
             candidates.push({

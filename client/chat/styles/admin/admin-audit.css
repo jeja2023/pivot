@@ -62,6 +62,16 @@
     color: var(--text-muted);
 }
 
+.audit-log-tab .audit-head-right {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 6px 8px;
+    margin-left: auto;
+    max-width: 100%;
+}
+
 .audit-log-tab .audit-actions {
     display: inline-flex;
     flex-wrap: wrap;
@@ -75,24 +85,16 @@
     font-size: 0.76rem;
 }
 
-.audit-log-tab .audit-meta-bar {
-    position: relative;
+.audit-log-tab .audit-package {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
-    gap: 6px 14px;
-    min-height: 26px;
-    padding: 0 2px;
-    text-align: left;
-}
-
-.audit-log-tab .audit-package {
-    display: inline-flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 6px 8px;
-    margin-left: auto;
+    gap: 6px 12px;
+    padding: 4px 10px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    background: var(--bg-side);
     font-size: 0.72rem;
     line-height: 1.35;
     color: var(--text-muted);
@@ -138,7 +140,9 @@
     display: inline-flex;
     align-items: center;
     gap: 6px;
-    padding: 3px 9px;
+    min-height: 30px;
+    padding: 0 10px;
+    box-sizing: border-box;
     border: 1px solid var(--border);
     border-radius: 999px;
     background: var(--bg-side);
@@ -190,7 +194,8 @@
 .audit-log-tab #audit-health-detail {
     position: absolute;
     top: calc(100% + 6px);
-    left: 0;
+    right: 0;
+    left: auto;
     z-index: 20;
     width: min(760px, calc(100vw - 80px));
     display: grid;
@@ -703,6 +708,11 @@
 }
 
 @media (max-width: 720px) {
+    .audit-log-tab .audit-head-right {
+        width: 100%;
+        margin-left: 0;
+        justify-content: flex-start;
+    }
     .audit-log-tab .audit-package {
         margin-left: 0;
     }

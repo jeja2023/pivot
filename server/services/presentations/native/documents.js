@@ -9,7 +9,7 @@ const { error } = require('../master/runtime');
 
 function assertEditor(user, row) {
     if (!row) throw error('原稿文稿不存在或无权访问。', 'PRESENTATION_NATIVE_NOT_FOUND', 404);
-    if (isAdmin(user) || Number(row.owner_user_id) === Number(user.id) || String(row.collaborator_role || '') === 'editor') return;
+    if (Number(row.owner_user_id) === Number(user.id) || String(row.collaborator_role || '') === 'editor') return;
     throw error('当前协作角色仅允许查看或评论，不能修改原稿。', 'PRESENTATION_EDIT_FORBIDDEN', 403);
 }
 function assertCommenter(user, row) {
@@ -34,7 +34,7 @@ function publicDocument(row) {
 }
 async function list(user) { const tenant = await assertTenantContext(user); return repository.list(user, tenant.tenantId); }
 function includesNativeLibrary(options) {
-    return !(options.status && options.status !== 'draft') && !options.favorite && !options.tag && !options.templateId;
+    return (!options.status || ['draft', 'archived'].includes(options.status)) && !options.favorite && !options.tag && !options.templateId;
 }
 function publicLibraryDocument(row) {
     const isOwner = row.is_owner === true;
@@ -45,7 +45,7 @@ function publicLibraryDocument(row) {
         nativeDocumentId: row.id,
         title: row.title,
         version: Number(row.current_version || 1),
-        status: 'draft',
+        status: row.deleted_at ? 'archived' : 'draft',
         isOwner,
         collaboratorRole: isOwner ? '' : (row.collaborator_role || 'viewer'),
         ownerName: row.nickname || row.username || '',
@@ -81,4 +81,9 @@ async function remove(user, id) {
     return repository.remove(user, row.tenant_id, row.id);
 }
 
-module.exports = { get, publicDocument, publicLibraryDocument, includesNativeLibrary, list, listSharedForLibrary, versions, preview, download, remove, assertEditor, assertCommenter };
+async function restoreArchive(user, id) {
+    const { tenantId } = await assertTenantContext(user);
+    if (!await repository.restoreArchive(user, tenantId, contract.id(id))) throw error('没有可恢复的原稿，请刷新文稿库。', 'PRESENTATION_NATIVE_NOT_FOUND', 404);
+}
+
+module.exports = { get, publicDocument, publicLibraryDocument, includesNativeLibrary, list, listSharedForLibrary, versions, preview, download, remove, restoreArchive, assertEditor, assertCommenter };

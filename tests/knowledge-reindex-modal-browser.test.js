@@ -43,6 +43,18 @@ test('知识库重建任务通过弹窗展示与操作，不嵌入摘要栏且�
             if (url.endsWith('/api/rag/admin/docs/reindex-all') && (!options.method || options.method === 'GET')) {
                 return window.Response.json({ run: window.runsState[0], runs: window.runsState });
             }
+            if (url.endsWith('/api/rag/docs/reindex-runs/cancel-all') && options.method === 'POST') {
+                window.cancelAllCalls = (window.cancelAllCalls || 0) + 1;
+                const active = window.runsState.filter(item => ['queued', 'running', 'indexing', 'paused'].includes(item.status));
+                window.runsState = window.runsState.map(item => (['queued', 'running', 'indexing', 'paused'].includes(item.status)
+                    ? { ...item, status: 'cancelled' } : item));
+                return window.Response.json({
+                    success: true,
+                    cancelledRuns: active.length,
+                    cancelledJobs: active.length,
+                    runs: window.runsState
+                });
+            }
             if (url.includes('/api/rag/docs/reindex-runs/')) {
                 const [id, action] = url.split('/').slice(-2);
                 window.controlCalls.push([id, action]);
@@ -96,9 +108,14 @@ test('知识库重建任务通过弹窗展示与操作，不嵌入摘要栏且�
     assert.equal(disabledStyle.cursor, 'not-allowed');
     assert.ok(disabledStyle.opacity < 0.6);
 
-    // 3. 桌面与窄屏下任务卡片不横向溢出且文本与操作按钮不重叠。
+    // 3. 桌面与窄屏下任务卡片紧凑展示、不横向溢出且文本与操作按钮不重叠。
     const panel = page.locator('#rag-system-reindex-progress');
     const activeList = panel.locator('.knowledge-reindex-active-list');
+    await page.setViewportSize({ width: 1366, height: 844 });
+    const firstCardBox = await activeList.locator('.knowledge-reindex-progress').first().boundingBox();
+    assert.ok(firstCardBox.height <= 56, `紧凑模式下单条任务卡片高度应 <= 56px，实际 ${firstCardBox.height}px`);
+    assert.equal(await page.locator('#rag-reindex-modal-cancel-all-btn').isVisible(), true);
+    assert.equal(await page.locator('#rag-reindex-modal-cancel-all-btn').textContent(), '一键终止全部 (2)');
     for (const width of [1366, 390, 320]) {
         await page.setViewportSize({ width, height: 844 });
         const layoutOk = await activeList.evaluate(el => el.scrollWidth <= el.clientWidth + 1 && [...el.children].every(row => {
@@ -142,11 +159,15 @@ test('知识库重建任务通过弹窗展示与操作，不嵌入摘要栏且�
     assert.match(await panel.textContent(), /失败文档重建 #43/);
     assert.deepEqual(await page.evaluate(() => window.controlCalls), [['41', 'pause'], ['41', 'resume'], ['42', 'cancel']]);
 
-    // 6. 全部任务已完成或已终止后，「批量治理」与「重建任务」均恢复普通样式，且主列表显示空态、仅在折叠区保留历史。
-    await page.evaluate(() => {
-        window.runsState = window.runsState.map(item => ({ ...item, status: 'completed' }));
-        return window.Pivot.getModule('knowledge.retrievalSummary').loadReindexProgress();
-    });
+    // 6. 点击「一键终止全部」可一次性终止全部活动任务、释放队列并恢复全库重建按钮可用。
+    const cancelAllBtn = page.locator('#rag-reindex-modal-cancel-all-btn');
+    assert.equal(await cancelAllBtn.isVisible(), true);
+    assert.equal(await cancelAllBtn.textContent(), '一键终止全部 (2)');
+    await cancelAllBtn.click();
+    await cancelAllBtn.waitFor({ state: 'hidden' });
+    assert.equal(await page.evaluate(() => window.cancelAllCalls), 1);
+    assert.equal(await cancelAllBtn.isVisible(), false, '无活动任务后应隐藏一键终止全部按钮');
+    assert.equal(await page.locator('#rag-reindex-modal-all-btn').isDisabled(), false, '全部终止后应可立即重新发起全库重建');
     assert.equal(await groupSummary.textContent(), '批量治理');
     assert.equal(await groupSummary.getAttribute('data-state'), null);
     assert.equal(await trigger.textContent(), '重建任务');

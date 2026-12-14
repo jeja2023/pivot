@@ -449,14 +449,16 @@ async function recordAgentModelUsage(user, modelCfg, messages, output, source = 
     const usageOutput = usage?.output_tokens ?? usage?.completion_tokens ?? usage?.outputTokens;
     const estimated = options.estimatedUsage || estimateProviderUsage(messages, output);
     const valid = value => value !== undefined && value !== null && Number.isFinite(Number(value)) && Number(value) >= 0;
-    const inputTokens = valid(usageInput) ? Number(usageInput) : estimated.inputTokens;
-    const outputTokens = valid(usageOutput) ? Number(usageOutput) : estimated.outputTokens;
+    const pptUsage = ['ppt_master_engine', 'ppt_master_preflight'].includes(source)
+        ? require('./token-accounting').resolveGenerationUsage({ ...options.usageRef, usage }, estimated) : null;
+    const inputTokens = pptUsage ? pptUsage.inputTokens : valid(usageInput) ? Number(usageInput) : estimated.inputTokens;
+    const outputTokens = pptUsage ? pptUsage.outputTokens : valid(usageOutput) ? Number(usageOutput) : estimated.outputTokens;
     const promptCache = options.promptCache || options.usageRef?.promptCache || extractPromptCacheUsage(usage);
     if (!quotaCharges.delete(options.usageRef)) {
         await recordModelTokenUsage(user.id, modelCfg.id, inputTokens + outputTokens, source, inputTokens, outputTokens, promptCache);
     }
     let calibration = null;
-    if (usage) {
+    if (usage && !pptUsage?.zeroReport) {
         try {
             const calibrationPayload = {
                 modelId: modelCfg.id,

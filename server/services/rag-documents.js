@@ -882,7 +882,9 @@ async function recoverStaleKnowledgeDocumentIndexes({ limit = 50 } = {}) {
 
 const scheduleLexicalReadyKnowledgeDocuments = createLexicalReadyScheduler({
     query,
-    scheduleKnowledgeDocumentIndexing
+    scheduleKnowledgeDocumentIndexing,
+    getSystemEmbeddingConfig,
+    getEmbeddingProfile
 });
 const scheduleEmbeddingProfileMismatchedDocuments = createEmbeddingProfileMismatchScheduler({
     query,
@@ -905,7 +907,6 @@ async function deleteKnowledgeDocument({ docId, userId }) {
     const doc = await getKnowledgeDocumentForUser(normalizedDocId, userId);
     if (!doc) return false;
 
-    await knowledgeIngestionQueue.cancelQueuedForDocument(normalizedDocId, userId);
     const now = getBeijingTimestamp();
     const changed = await transaction(async trx => {
         const result = await trx.execute(`
@@ -914,6 +915,10 @@ async function deleteKnowledgeDocument({ docId, userId }) {
             WHERE id = ? AND user_id = ? AND deleted_at IS NULL
         `, [now, userId, now, normalizedDocId, userId]);
         if (Number(result || 0) <= 0) return false;
+        // 在同一事务中同步吊销排队与运行中的入库任务租约，避免删除后正在运行的 worker 回写状态或分块。
+        await knowledgeIngestionQueue.cancelQueuedForDocument(normalizedDocId, userId, {
+            execute: trx.execute.bind(trx)
+        });
         await knowledgeRepository.softDeleteProductDocumentForLegacy(trx, {
             legacyDocId: normalizedDocId, userId, productDocumentId: doc.product_document_id, now
         });

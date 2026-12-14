@@ -150,6 +150,7 @@ test('Graph-RAG 只能以有效来源证据辅助原文召回，Wiki 搜索具�
     assert.match(graph, /graphDocumentReadySql/);
     assert.match(graph, /COALESCE\(.*source_state.*'active'/);
     assert.doesNotMatch(retrieval, /status:\s*'graph_hit'/);
-    assert.match(wiki, /AND \(\(\$\{lexicalMatch\}\) OR to_tsvector/);
+    assert.match(wiki, /to_tsvector\('simple', txt\.body\)/);
+    assert.match(wiki, /AND \(\(\$\{lexicalMatch\}\) OR vec\.tsv @@ q\.tsq\)/);
     assert.match(wiki, /Number\(row\.rank \|\| 0\) > 0/);
 });

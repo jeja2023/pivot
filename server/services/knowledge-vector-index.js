@@ -55,18 +55,41 @@ function buildHnswIndexSql(dimensions, embeddingProfile = '', { concurrently = t
 const verifiedVectorIndexes = new Set();
 const vectorIndexInFlight = new Map();
 
-async function executeDdlWithLongTimeout(sql, customExecuteFn = null) {
+async function runWithVectorIndexLock(indexName, fn, customExecuteFn = null) {
     if (typeof customExecuteFn === 'function') {
-        await customExecuteFn(sql);
-        return;
+        return await fn({
+            execute: sql => customExecuteFn(sql),
+            queryExisting: null
+        });
     }
     const { getPgPool } = require('../db/pg-connection');
     const client = await getPgPool().connect();
+    let locked = false;
     try {
+        const lockResult = await client.query('SELECT pg_try_advisory_lock(hashtext($1)) AS locked', [indexName]);
+        locked = lockResult?.rows?.[0]?.locked === true;
+        if (!locked) return { locked: false };
         await client.query('SET statement_timeout = 300000');
-        await client.query(sql);
+        return {
+            locked: true,
+            result: await fn({
+                execute: sql => client.query(sql),
+                queryExisting: async () => {
+                    const res = await client.query(`
+                        SELECT idx.indisvalid,
+                               EXISTS (SELECT 1 FROM pg_stat_progress_create_index p WHERE p.index_relid = cls.oid) AS build_in_progress
+                        FROM pg_class cls
+                        JOIN pg_index idx ON idx.indexrelid = cls.oid
+                        WHERE cls.relname = $1 AND cls.relnamespace = ANY (current_schemas(false)::regnamespace[])
+                        LIMIT 1
+                    `, [indexName]);
+                    return res?.rows?.[0] || null;
+                }
+            })
+        };
     } finally {
         await client.query('RESET statement_timeout').catch(() => {});
+        if (locked) await client.query('SELECT pg_advisory_unlock(hashtext($1))', [indexName]).catch(() => {});
         client.release();
     }
 }
@@ -93,7 +116,8 @@ async function ensureKnowledgeVectorIndex(dimensions, embeddingProfile = '', {
     }
     const work = (async () => {
         const existingRows = await queryFn(`
-            SELECT idx.indisvalid
+            SELECT idx.indisvalid,
+                   EXISTS (SELECT 1 FROM pg_stat_progress_create_index p WHERE p.index_relid = cls.oid) AS build_in_progress
             FROM pg_class cls
             JOIN pg_index idx ON idx.indexrelid = cls.oid
             WHERE cls.relname = ? AND cls.relnamespace = ANY (current_schemas(false)::regnamespace[])
@@ -103,6 +127,9 @@ async function ensureKnowledgeVectorIndex(dimensions, embeddingProfile = '', {
         if (existing?.indisvalid === true) {
             if (useCache) verifiedVectorIndexes.add(indexName);
             return { created: false, indexName, dimensions: safe, embeddingProfile: profile, reason: 'already_valid' };
+        }
+        if (existing?.build_in_progress === true) {
+            return { created: false, indexName, dimensions: safe, embeddingProfile: profile, reason: 'build_in_progress' };
         }
         const countRow = await queryFn(`
             SELECT COUNT(*) AS count
@@ -115,13 +142,28 @@ async function ensureKnowledgeVectorIndex(dimensions, embeddingProfile = '', {
             return { created: false, reason: 'below_threshold', dimensions: safe, count, threshold };
         }
         try {
-            if (existing && existing.indisvalid === false) {
-                logger.warn({ dimensions: safe, indexName }, '检测到无效的知识库 HNSW 索引，先清理后重建');
-                await executeDdlWithLongTimeout(`DROP INDEX CONCURRENTLY IF EXISTS ${indexName}`, executeFn);
+            const guarded = await runWithVectorIndexLock(indexName, async ({ execute, queryExisting }) => {
+                const current = queryExisting ? await queryExisting().catch(() => existing) : existing;
+                if (current?.indisvalid === true) {
+                    if (useCache) verifiedVectorIndexes.add(indexName);
+                    return { created: false, indexName, dimensions: safe, embeddingProfile: profile, reason: 'already_valid' };
+                }
+                if (current?.build_in_progress === true) {
+                    return { created: false, indexName, dimensions: safe, embeddingProfile: profile, reason: 'build_in_progress' };
+                }
+                if (current && current.indisvalid === false) {
+                    logger.warn({ dimensions: safe, indexName }, '检测到无效的知识库 HNSW 索引，先清理后重建');
+                    await execute(`DROP INDEX CONCURRENTLY IF EXISTS ${indexName}`);
+                }
+                await execute(buildHnswIndexSql(safe, profile));
+                if (useCache) verifiedVectorIndexes.add(indexName);
+                return { created: true, indexName, dimensions: safe, embeddingProfile: profile, count };
+            }, executeFn);
+            if (typeof executeFn === 'function') return guarded;
+            if (!guarded?.locked) {
+                return { created: false, indexName, dimensions: safe, embeddingProfile: profile, reason: 'build_in_progress' };
             }
-            await executeDdlWithLongTimeout(buildHnswIndexSql(safe, profile), executeFn);
-            if (useCache) verifiedVectorIndexes.add(indexName);
-            return { created: true, indexName, dimensions: safe, embeddingProfile: profile, count };
+            return guarded.result;
         } catch (error) {
             // HNSW 建索引失败不允许影响写入路径：旧版 pgvector、维度超限或数据库
             // 权限不足都继续使用精确向量排序，并保留可观测日志。

@@ -4,7 +4,7 @@
     let dismissWorkspace;
 
     function editingSource(task) {
-        const file = task?.status === 'completed' && task.result?.files?.find(item => item.format === 'pptx');
+        const file = (task?.status === 'completed' || task?.hasPriorDelivery) && task.result?.files?.find(item => item.format === 'pptx');
         return file && { sourceRenditionId: String(file.renditionId), title: task.request?.title || '演示文稿', modelId: task.request?.modelId, reuseSource: true };
     }
 
@@ -189,8 +189,9 @@
 
     function mountFileActions(row, task, { node, requestJson, capture, showError, showDownloadError, openNative, closePreview, modalPreview = false }) {
         for (const file of task.result?.files || []) {
-            const isPptx = file.format === 'pptx', delivered = isPptx && task.status === 'completed';
-            const label = isPptx ? (task.draftFirst ? '下载初稿（.pptx）' : '下载演示文件（.pptx）') : '下载完整项目源包';
+            const isPptx = file.format === 'pptx', delivered = isPptx && (task.status === 'completed' || task.hasPriorDelivery);
+            const label = task.hasPriorDelivery ? (isPptx ? '下载原交付稿（.pptx）' : '下载原项目源包')
+                : isPptx ? (task.draftFirst ? '下载初稿（.pptx）' : '下载演示文件（.pptx）') : '下载完整项目源包';
             const download = Object.assign(node('button', delivered ? 'btn-primary' : 'btn-secondary', label), { type: 'button' });
             async function downloadRendition(current) {
                 const url = '/api/agents/renditions/' + encodeURIComponent(file.renditionId);
@@ -207,11 +208,11 @@
             });
             row.appendChild(download);
             if (!isPptx) continue;
-            const edit = Object.assign(node('button', 'btn-secondary', '编辑已生成页面'), { type: 'button' });
+            const edit = Object.assign(node('button', 'btn-secondary', task.hasPriorDelivery ? '编辑原交付稿' : '编辑已生成页面'), { type: 'button' });
             edit.addEventListener('click', () => openNative(editingSource(task)));
             row.appendChild(edit);
             if (!delivered) continue;
-            const preview = Object.assign(node('button', 'btn-secondary', task.draftFirst ? '预览初稿' : '预览演示文稿'), { type: 'button' });
+            const preview = Object.assign(node('button', 'btn-secondary', task.hasPriorDelivery ? '预览原交付稿' : task.draftFirst ? '预览初稿' : '预览演示文稿'), { type: 'button' });
             preview.dataset.masterDocumentPreview = 'true';
             preview.addEventListener('click', () => {
                 const { isCurrent } = capture();

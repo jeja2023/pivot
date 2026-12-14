@@ -339,10 +339,16 @@ async function garbageCollectKnowledgeGraph({ userId = null, limit = 500 } = {},
         UPDATE knowledge_entities entity
         SET deleted_at = ?, updated_at = ?
         WHERE entity.id IN (
-            SELECT id FROM knowledge_entities
-            WHERE deleted_at IS NULL AND origin = 'auto' AND frozen = FALSE
-              AND COALESCE(evidence_count, 0) = 0 ${ownerSql}
-            ORDER BY updated_at ASC LIMIT ?
+            SELECT id FROM knowledge_entities candidate
+            WHERE candidate.deleted_at IS NULL AND candidate.origin = 'auto' AND candidate.frozen = FALSE
+              AND COALESCE(candidate.evidence_count, 0) = 0 ${ownerSql.replace('user_id', 'candidate.user_id')}
+              AND NOT EXISTS (
+                  SELECT 1 FROM knowledge_entity_mentions mention
+                  JOIN knowledge_docs doc ON doc.id = mention.doc_id
+                  WHERE mention.entity_id = candidate.id AND doc.deleted_at IS NULL
+                    AND (doc.status = 'processing' OR doc.index_stage_of IS NOT NULL)
+              )
+            ORDER BY candidate.updated_at ASC LIMIT ?
         )
     `, [getBeijingTimestamp(), getBeijingTimestamp(), ...params]);
     return { deleted: Number(deleted || 0) };
@@ -659,8 +665,9 @@ async function suggestDuplicateEntities(userId, limit = 20) {
     const rows = await query(`
         SELECT id, name, normalized_name, type, aliases, confidence, updated_at
         FROM knowledge_entities
-        WHERE user_id = ? AND deleted_at IS NULL
-        ORDER BY type ASC, normalized_name ASC
+        WHERE user_id = ? AND deleted_at IS NULL AND ${graphEntityEvidenceReadySql('knowledge_entities')}
+        ORDER BY evidence_count DESC, updated_at DESC, id DESC
+        LIMIT 250
     `, [userId]);
     return await scoreKnowledgeEntityResolutionCandidates(rows || [], { limit: safeLimit });
 }
@@ -673,41 +680,49 @@ async function findQueryEntities(userId, queryText, limit = GRAPH_CONTEXT_ENTITY
     if (terms.length === 0) return [];
     const scopeFilter = buildGraphEntityScopeSql(options.scope);
     const access = buildGraphEntityAccessFilter(options.user || userId, 'e');
-    const tokenClauses = [];
-    const tokenParams = [];
     const lookupTerms = [...new Set(terms.map(normalizeEntityName).filter(Boolean))].slice(0, 8);
     if (!lookupTerms.length) return [];
+    const nameClauses = [];
+    const aliasClauses = [];
+    const likeParams = [];
     lookupTerms.forEach(term => {
         const escaped = term.replace(/[!%_]/g, '!$&');
-        const like = `%${escaped}%`;
-        tokenClauses.push(`(
-            e.normalized_name LIKE ? ESCAPE '!'
-            OR EXISTS (
-                SELECT 1 FROM knowledge_entity_aliases alias
-                WHERE alias.entity_id = e.id AND alias.user_id = e.user_id AND alias.normalized_alias LIKE ? ESCAPE '!'
-            )
-        )`);
-        tokenParams.push(like, like);
+        likeParams.push(`%${escaped}%`);
+        nameClauses.push("e.normalized_name LIKE ? ESCAPE '!'");
+        aliasClauses.push("alias.normalized_alias LIKE ? ESCAPE '!'");
     });
+    const aliasAccess = buildGraphEntityAccessFilter(options.user || userId, 'alias');
     const rows = await query(`
+        WITH matched_ids AS (
+            SELECT e.id FROM knowledge_entities e
+            WHERE e.deleted_at IS NULL AND ${graphEntityEvidenceReadySql('e')}
+              AND (${nameClauses.join(' OR ')}) ${access.sql ? `AND ${access.sql}` : ''}
+            UNION
+            SELECT alias.entity_id AS id FROM knowledge_entity_aliases alias
+            WHERE (${aliasClauses.join(' OR ')}) ${aliasAccess.sql ? `AND ${aliasAccess.sql}` : ''}
+        )
         SELECT e.*,
-               COUNT(DISTINCT m.id) AS mention_count,
-               STRING_AGG(DISTINCT alias.alias, ' ') AS matched_aliases
-        FROM knowledge_entities e
-        LEFT JOIN knowledge_entity_mentions m ON m.entity_id = e.id AND COALESCE(m.source_state, 'active') = 'active'
-        LEFT JOIN knowledge_entity_aliases alias ON alias.entity_id = e.id
-        WHERE e.deleted_at IS NULL
-          AND ${graphEntityEvidenceReadySql('e')}
-          AND (${tokenClauses.join(' OR ')})
+               COALESCE(mention_stats.mention_count, 0) AS mention_count,
+               COALESCE(alias_stats.matched_aliases, '') AS matched_aliases
+        FROM matched_ids hit
+        JOIN knowledge_entities e ON e.id = hit.id
+        LEFT JOIN LATERAL (
+            SELECT COUNT(*) AS mention_count FROM knowledge_entity_mentions m
+            WHERE m.entity_id = e.id AND COALESCE(m.source_state, 'active') = 'active'
+        ) mention_stats ON TRUE
+        LEFT JOIN LATERAL (
+            SELECT STRING_AGG(DISTINCT alias.alias, ' ') AS matched_aliases FROM knowledge_entity_aliases alias
+            WHERE alias.entity_id = e.id AND alias.user_id = e.user_id
+        ) alias_stats ON TRUE
+        WHERE e.deleted_at IS NULL AND ${graphEntityEvidenceReadySql('e')}
         ${scopeFilter.sql}
           ${access.sql ? `AND ${access.sql}` : ''}
-        GROUP BY e.id
-        ORDER BY (e.normalized_name = ?) DESC, COUNT(DISTINCT m.id) DESC, e.evidence_count DESC, e.confidence DESC, e.id ASC
+        ORDER BY (e.normalized_name = ?) DESC, COALESCE(mention_stats.mention_count, 0) DESC, e.evidence_count DESC, e.confidence DESC, e.id ASC
         LIMIT ?
     `, [
-        ...tokenParams,
-        ...scopeFilter.params,
-        ...access.params,
+        ...likeParams, ...access.params,
+        ...likeParams, ...aliasAccess.params,
+        ...scopeFilter.params, ...access.params,
         normalizeEntityName(queryText),
         QUERY_ENTITY_CANDIDATE_LIMIT
     ]);

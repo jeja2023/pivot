@@ -69,12 +69,12 @@
             let shouldRetry = false;
             try {
                 if (typeof window.Pivot.api?.refreshAccessToken === 'function') {
-                    await window.Pivot.api.refreshAccessToken();
+                    await window.Pivot.api.refreshAccessToken({ proactive: true });
                 }
                 if (currentUser && needsSource()) {
                     if (isSourceClosed(source)) { source?.close(); source = null; }
                     if (isSourceClosed(channelSource)) { channelSource?.close(); channelSource = null; }
-                    syncSource();
+                    syncSource({ skipPreRefresh: true });
                     if (channelFeedAvailable && channelListeners.size && !channelSource) openChannelSource();
                 }
             } catch (error) {
@@ -134,13 +134,17 @@
         };
     }
 
-    function syncSource() {
+    function syncSource({ skipPreRefresh = false } = {}) {
         if (!currentUser || !needsSource()) return closeSource();
         if (isSourceClosed(source)) {
             source.close();
             source = null;
         }
         if (source || !window.EventSource || !currentUser) return;
+        if (!skipPreRefresh && (window.Pivot.api?.isTokenNearExpiry?.() || window.Pivot.api?.isTokenRefreshing?.())) {
+            scheduleRealtimeRecovery(0);
+            return;
+        }
         const realtime = new EventSource(`${API_BASE}/events?channels=1`, { withCredentials: true });
         source = realtime;
         realtime.addEventListener('connected', event => {
@@ -552,9 +556,20 @@
         }
     });
     document.addEventListener('visibilitychange', () => {
-        if (!document.hidden && currentUser && needsSource() && (!source || isSourceClosed(source))) {
-            if (isSourceClosed(source)) { source.close(); source = null; }
-            scheduleRealtimeRecovery(0);
+        if (!document.hidden && currentUser && needsSource()) {
+            const needsPreRefresh = Boolean(window.Pivot.api?.isTokenNearExpiry?.() || window.Pivot.api?.isTokenRefreshing?.());
+            if (needsPreRefresh) {
+                // 休眠或后台切回前台且令牌已临近/超过有效期：先关闭旧连接阻断浏览器原生抢跑重连，完成续期后再建新流。
+                source?.close();
+                source = null;
+                realtimeReady = false;
+                channelSource?.close();
+                channelSource = null;
+                scheduleRealtimeRecovery(0);
+            } else if (!source || isSourceClosed(source)) {
+                if (isSourceClosed(source)) { source.close(); source = null; }
+                scheduleRealtimeRecovery(0);
+            }
         }
         for (const entry of entries.values()) {
             clearTimeout(entry.timer);

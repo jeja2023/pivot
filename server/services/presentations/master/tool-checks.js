@@ -91,4 +91,4 @@ function requireChecks(state, project, actions = [], { exportArgs, templateKind 
     if (remaining?.length) throw error('导出前须修正并重新通过已失败的检查：' + JSON.stringify(remaining), 'PPT_MASTER_ACTION_INVALID', 422);
 }
 
-module.exports = { recordCheck, requireChecks, matchesPageCheck };
+module.exports = { recordCheck, requireChecks, matchesPageCheck, svgPage, checkTarget, svgMode, option };

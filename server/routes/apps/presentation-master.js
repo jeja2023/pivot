@@ -119,8 +119,8 @@ function registerPresentationMasterRoutes(router, { authMiddleware, asyncHandler
         res.json({ details });
     }));
     router.post('/apps/presentations/master/tasks/:taskId/duplicate', authMiddleware, asyncHandler(async (req, res) => {
-        const presentation = await tasks.duplicateLibraryDocument(req.user, req.params.taskId);
-        writeLog(req, '复制PPT初稿', `任务: ${req.params.taskId}`);
+        const presentation = await tasks.duplicateLibraryDocument(req.user, req.params.taskId, req.body || {});
+        writeLog(req, '复制PPT文稿', `任务: ${req.params.taskId}，来源: ${presentation.sourceVersion ? '保存版本 ' + presentation.sourceVersion : '原交付稿'}`);
         res.status(201).json({ presentation });
     }));
     router.post('/apps/presentations/master/tasks/:taskId/respond', authMiddleware, asyncHandler(async (req, res) => res.json({ task: await tasks.respond(req.user, req.params.taskId, req.body) })));

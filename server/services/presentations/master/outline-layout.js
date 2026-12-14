@@ -6,7 +6,7 @@ const { error } = require('./runtime');
 const { minimumBodyPx, compositionFor } = require('./outline-visual-contract');
 
 const FONT = 'Noto Sans CJK SC';
-const OUTLINE_LAYOUT_REVISION = 'ai-template-v10';
+const OUTLINE_LAYOUT_REVISION = 'ai-template-v11';
 const { outlineChartSvg } = require('./outline-chart');
 const DECLARED_TYPOGRAPHY = {
     caption: 14,

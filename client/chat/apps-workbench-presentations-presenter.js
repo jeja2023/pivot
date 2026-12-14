@@ -318,27 +318,32 @@
             slide.elements.push({ id, type: 'image', assetRef: asset.ref, x: 180, y: 180, width: 600, height: 360, rotation: 0, zIndex: 8, locked: false, visible: true, sourceRefs: [], fit: 'cover', opacity: 1, intrinsicWidth: Number(asset.pixelWidth || 0), intrinsicHeight: Number(asset.pixelHeight || 0), alt: asset.filename });
         } else return;
         state.selectedElementId = id;
+        state.selectedElementIds = [id];
         recordHistory?.();
         renderEditor?.();
     }
 
-    async function uploadRichAsset(file, state, { setSaveState, recordHistory, renderEditor, toast } = {}) {
+    async function uploadRichAsset(file, state, { kind, current, setSaveState, recordHistory, renderEditor, toast } = {}) {
         const slide = state.active?.content?.slides?.find(s => s.id === state.selectedSlideId) || state.active?.content?.slides?.[0];
         if (!file || !slide) return;
         const detectedType = inferAssetType(file);
-        const assetType = state.pendingAssetType === 'media' ? detectedType : (state.pendingAssetType || detectedType);
+        const assetType = kind === 'media' ? detectedType : (kind || detectedType);
+        const checkTarget = () => {
+            if (current && !current()) throw new Error('目标页面发生变化，未插入素材。可从素材库重新选择。');
+        };
         const form = new FormData();
         form.append('file', file);
         form.append('assetType', assetType);
         setSaveState?.('正在上传素材…', 'saving');
         try {
             const data = await requestJson(API + '/assets', { method: 'POST', body: form });
+            checkTarget();
             const asset = data.asset;
-            const id = assetType + '_' + Date.now();
             if (assetType === 'font') {
                 const family = await window.Pivot.legacy.showInputPrompt?.({ title: '应用自定义字体', message: '字体名称', value: fontFamilyFromFile(file), required: true, width: 480 });
                 if (!family) return;
                 const heading = await window.Pivot.legacy.showConfirm?.('字体用途', '将此字体应用于标题？选择“取消”则应用于正文。');
+                checkTarget();
                 const kind = heading ? 'heading' : 'body';
                 state.active.content.theme.fonts[kind] = family;
                 state.active.content.theme.fontAssets = { ...(state.active.content.theme.fontAssets || {}), [kind]: asset.ref };
@@ -347,20 +352,10 @@
                 toast?.('已将字体应用于' + (heading ? '标题' : '正文') + '。');
                 return;
             }
-            if (assetType === 'audio' || assetType === 'video') {
-                slide.elements.push({ id, type: 'media', mediaType: assetType, assetRef: asset.ref, posterAssetRef: '', x: 160, y: 220, width: assetType === 'video' ? 720 : 420, height: assetType === 'video' ? 405 : 90, rotation: 0, zIndex: 9, locked: false, visible: true, sourceRefs: [], autoPlay: false, loop: false, showControls: true, alt: asset.filename });
-            } else if (assetType === 'attachment') {
-                slide.elements.push({ id, type: 'attachment', assetRef: asset.ref, filename: asset.filename, description: '', x: 160, y: 420, width: 480, height: 70, rotation: 0, zIndex: 9, locked: false, visible: true, sourceRefs: [] });
-            } else {
-                slide.elements.push({ id, type: 'image', x: 180, y: 180, width: 600, height: 360, rotation: 0, zIndex: 8, locked: false, visible: true, sourceRefs: [], assetRef: asset.ref, fit: 'cover', opacity: 1, intrinsicWidth: Number(asset.pixelWidth || 0), intrinsicHeight: Number(asset.pixelHeight || 0), alt: asset.filename });
-            }
-            state.selectedElementId = id;
-            recordHistory?.();
-            renderEditor?.();
+            insertAssetFromLibrary({ ...asset, assetType }, state, { recordHistory, renderEditor });
             toast?.('素材已插入。');
         } finally {
-            state.pendingAssetType = '';
-            setSaveState?.('待保存', 'dirty');
+            if (byId('presentation-save-state')?.textContent === '正在上传素材…') setSaveState?.(state.dirty ? '待保存' : '已保存', state.dirty ? 'dirty' : 'saved');
         }
     }
 
@@ -450,15 +445,29 @@
         }
     }
 
+    let chartSession;
+    function closeDataChartModal() {
+        chartSession = null;
+        byId('presentation-data-chart-modal')?.classList.add('hidden');
+    }
     async function loadChartDatasetFields() {
         const id = byId('presentation-chart-dataset')?.value;
-        if (!id) return;
+        const session = chartSession;
+        if (!id || !session?.current()) return;
+        const sequence = ++session.fields;
+        const button = byId('presentation-data-chart-submit-btn');
+        button.disabled = true;
+        populateChartFields(null);
         const data = await requestJson(`/api/apps/data-analysis/datasets/${encodeURIComponent(id)}`);
+        if (session !== chartSession || !session.current() || sequence !== session.fields) return;
         populateChartFields(data.dataset);
+        button.disabled = false;
     }
 
-    async function openDataChartModal(state, { toast } = {}) {
+    async function openDataChartModal(state, { toast, current } = {}) {
+        const session = chartSession = { current, fields: 0 };
         const data = await requestJson('/api/apps/data-analysis/datasets');
+        if (session !== chartSession || !current()) return;
         state.dataSets = Array.isArray(data.datasets) ? data.datasets : [];
         if (!state.dataSets.length) {
             toast?.('请先在“数据分析”应用中导入数据集。', 'warning');
@@ -466,10 +475,15 @@
         }
         populateChartDatasetSelect(state);
         await loadChartDatasetFields();
+        if (session !== chartSession || !current()) return;
+        const button = byId('presentation-data-chart-submit-btn');
+        button.textContent = '插入图表';
         byId('presentation-data-chart-modal')?.classList.remove('hidden');
     }
 
-    async function importDataChart(state, { recordHistory, renderEditor, toast } = {}) {
+    async function importDataChart(state, { current, recordHistory, renderEditor, toast } = {}) {
+        const session = chartSession;
+        if (!session?.current() || session.pending || byId('presentation-data-chart-submit-btn')?.disabled) return;
         const datasetId = byId('presentation-chart-dataset')?.value;
         const xField = byId('presentation-chart-x-field')?.value;
         const yField = byId('presentation-chart-y-field')?.value;
@@ -480,6 +494,8 @@
         const button = byId('presentation-data-chart-submit-btn');
         button?.setAttribute('disabled', '');
         if (button) button.textContent = '正在生成…';
+        session.pending = true;
+        const fields = session.fields;
         try {
             const data = await requestJson(`${API}/data-chart`, jsonOptions({
                 datasetId,
@@ -489,6 +505,8 @@
                 aggregation: yField ? (byId('presentation-chart-aggregation')?.value || 'sum') : 'count',
                 title: byId('presentation-chart-title')?.value || ''
             }));
+            if (session !== chartSession) return;
+            if (!session.current() || !current() || fields !== session.fields || byId('presentation-data-chart-modal')?.classList.contains('hidden')) throw new Error('目标页或操作已变化，请重新选择数据图表。');
             const chart = data.chart;
             const id = `chart_${Date.now()}`;
             const sourceId = `dataset_${datasetId}`;
@@ -515,13 +533,17 @@
                 }
             }
             state.selectedElementId = id;
-            byId('presentation-data-chart-modal')?.classList.add('hidden');
+            state.selectedElementIds = [id];
+            closeDataChartModal();
             recordHistory?.();
             renderEditor?.();
             toast?.(`数据图表已插入，来源引用已保留。推荐图表类型：${chart.narrative?.recommendation || chart.chartType}。`);
         } finally {
-            button?.removeAttribute('disabled');
-            if (button) button.textContent = '插入图表';
+            session.pending = false;
+            if (session === chartSession || !chartSession) {
+                if (fields === session.fields) button?.removeAttribute('disabled');
+                if (button) button.textContent = '插入图表';
+            }
         }
     }
 
@@ -904,7 +926,7 @@
         startRemotePresentation, syncRemoteSlide, stopRemotePresentation,
         presenterTextElement, renderPresenterMode, updatePresenterTimer, openPresenterMode, closePresenterMode, movePresenterSlide, renderSpeakerNotes,
         loadAssets, renderAssetsPanel, applyFontAsset, insertAssetFromLibrary, uploadRichAsset,
-        loadPresentationMetrics, populateChartDatasetSelect, populateChartFields, loadChartDatasetFields, openDataChartModal, importDataChart,
+        loadPresentationMetrics, populateChartDatasetSelect, populateChartFields, loadChartDatasetFields, openDataChartModal, closeDataChartModal, importDataChart,
         renderVersions, loadVersions, restoreVersion, exportPresentation,
         populateLayoutSelect, applyLayoutToSlide, openArtifactCreateModal, createFromArtifact,
         renderTableElement, renderChartElement,

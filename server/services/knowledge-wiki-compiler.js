@@ -311,5 +311,6 @@ module.exports = {
     normalizeText,
     normalizeWikiCandidate,
     parseJson,
-    parseWikiCompilerOutput
+    parseWikiCompilerOutput,
+    safeMarkdown
 };

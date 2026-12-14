@@ -1,0 +1,189 @@
+/* 标准文稿编辑与数据核对 */
+#presentation-toggle-pages-btn,
+.presentation-row-actions .presentation-row-more { display: none; }
+
+.presentation-doc-table .presentation-row-actions {
+    display: flex;
+    flex-wrap: wrap;
+    height: auto;
+    max-width: 100%;
+}
+
+.presentation-object-selector {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 12px;
+    color: var(--text-secondary);
+    font-size: 13px;
+}
+.presentation-object-selector select { min-width: 0; }
+#presentation-save-state { min-width: 0; white-space: normal; }
+
+dialog.presentation-data-editor[open] {
+    display: flex;
+    flex-direction: column;
+    margin: auto;
+    padding: 0;
+    height: fit-content;
+    min-height: 0;
+    width: min(880px, 94vw);
+    max-height: 90dvh;
+    background: var(--surface, var(--bg-secondary));
+    color: var(--text-main);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+}
+.presentation-data-editor::backdrop { background: var(--modal-backdrop); }
+.presentation-data-editor .workspace-modal-body { display: block; padding: 16px; overflow: auto; flex: 0 1 auto; height: auto; min-height: 0; }
+.presentation-data-editor .workspace-modal-footer,
+.presentation-data-tools { display: flex; gap: 8px; flex-wrap: wrap; }
+.presentation-data-editor .workspace-modal-footer {
+    border-top: 1px solid var(--border);
+    padding: 12px 16px;
+    justify-content: flex-end;
+}
+.presentation-data-editor [hidden] { display: none !important; }
+.presentation-data-visual > .form-input { margin-bottom: 10px; }
+.presentation-data-grid { max-height: 46dvh; overflow: auto; margin-top: 12px; }
+.presentation-data-grid .data-table { table-layout: auto; width: 100%; min-width: 0; }
+.presentation-data-grid :is(th, td) { padding: 4px; }
+.presentation-data-grid th:first-child { white-space: nowrap; }
+.presentation-data-grid .form-input:focus-visible { outline: 2px solid var(--primary); }
+.presentation-data-grid .form-input { display: block; width: 100%; min-width: 130px; padding: 6px 8px; }
+.presentation-data-grid textarea { min-height: 36px; resize: vertical; }
+.presentation-data-error { color: var(--danger, #bd352e); margin: 12px 0 0; }
+.presentation-data-error:empty { display: none; }
+
+#presentation-export-options-modal .presentation-export-form { min-height: 0; gap: 12px; padding-block: 14px; }
+#presentation-export-options-modal .presentation-export-section { flex: none; }
+#presentation-export-options-modal .presentation-export-actions {
+    flex: none;
+    padding: 10px 20px !important;
+    margin: 0 !important;
+}
+#presentation-export-options-modal .presentation-export-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+#presentation-export-options-modal .presentation-export-field { min-width: 0; }
+#presentation-export-options-modal .presentation-export-section small { line-height: 1.5; color: var(--text-secondary); }
+
+@media (max-width: 1120px) {
+    #presentation-editor > .presentation-editor-head { flex-wrap: wrap; height: auto; }
+    #presentation-editor .presentation-editor-actions { flex-wrap: wrap !important; }
+    #presentation-editor > .presentation-editor-head :is(button, summary) { white-space: nowrap; }
+    #presentation-editor .presentation-editor-title-wrap { flex-wrap: wrap; min-width: 0; }
+}
+
+@media (max-width: 740px) {
+    #apps-workbench-modal:has(#presentations-view:not(.hidden)) .apps-workspace-modal > .workspace-modal-header {
+        height: auto;
+        min-height: 48px;
+        gap: 6px;
+        padding: 6px 10px;
+        flex-wrap: wrap;
+    }
+    #apps-workbench-modal:has(#presentations-view:not(.hidden)) .apps-workspace-actions {
+        flex-wrap: wrap;
+        gap: 4px;
+    }
+    #apps-workbench-modal:has(#presentations-view:not(.hidden)) .apps-workspace-actions > button {
+        font-size: 12px;
+        padding-inline: 6px;
+        min-width: 0;
+    }
+    #apps-workbench-modal:has(#presentations-view:not(.hidden)) #apps-workspace-title { white-space: nowrap; }
+
+    #presentation-library .presentation-doc-table { display: block; width: 100%; min-width: 0; }
+    #presentation-library .presentation-doc-table thead {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        overflow: hidden;
+        clip-path: inset(50%);
+    }
+    #presentation-library-table-body { display: block; }
+    #presentation-library-table-body > tr {
+        display: grid;
+        grid-template-columns: auto auto 1fr;
+        align-items: center;
+        gap: 8px;
+        padding: 12px;
+        border-bottom: 1px solid var(--border);
+    }
+    #presentation-library-table-body > tr > td {
+        padding: 0;
+        height: auto;
+        text-align: left;
+        border: 0;
+        min-width: 0;
+        width: auto;
+        max-width: none;
+    }
+    #presentation-library-table-body td:is(:first-child, :nth-child(3), :nth-child(7), :nth-child(8)):not([colspan]) { display: none; }
+    #presentation-library-table-body td:is(:nth-child(2), :last-child) { grid-column: 1 / -1; }
+    #presentation-library-table-body .presentation-table-title-btn {
+        font-size: 15px;
+        white-space: normal !important;
+        overflow-wrap: anywhere;
+        text-align: left;
+        max-width: none;
+    }
+    #presentation-library-table-body .presentation-row-actions { justify-content: flex-start; }
+    #presentation-library-table-body .presentation-row-more { display: inline-flex; }
+    #presentation-library-table-body .presentation-row-actions:not(.is-expanded) > :nth-child(n+3) { display: none; }
+    #presentation-library-table-body .presentation-row-actions button { height: 34px !important; padding-inline: 12px !important; }
+
+    #presentation-editor:not(.is-native-presentation) > .presentation-editor-head {
+        gap: 6px;
+        padding: 6px 8px;
+        flex-shrink: 0;
+    }
+    #presentation-editor .presentation-editor-title-wrap { width: 100%; gap: 4px; }
+    #presentation-toggle-pages-btn { display: inline-flex; }
+    #presentation-toggle-pages-btn[aria-expanded="true"] { border-color: var(--primary); }
+    #presentation-editor .presentation-title-input { min-width: 0; flex: 1 0 100%; order: -1; padding-inline: 4px; }
+    #presentation-editor .presentation-editor-title-wrap { justify-content: space-between; }
+    #presentation-export-options-modal .presentation-export-grid { grid-template-columns: minmax(0, 1fr); }
+    #presentation-editor .presentation-editor-actions {
+        width: 100%;
+        justify-content: space-between;
+        gap: 4px !important;
+    }
+    #presentation-editor > .presentation-editor-head :is(button, summary):not(.presentation-dropdown-item) {
+        min-width: 0;
+        font-size: 12px;
+        padding-inline: 5px !important;
+        gap: 2px !important;
+    }
+    #presentation-editor .presentation-btn-group span,
+    #presentation-editor .presentation-btn-with-icon > svg,
+    #presentation-editor .presentation-dropdown-summary > svg { display: none; }
+    #presentation-editor .presentation-editor-actions .presentation-dropdown-menu { right: 0; left: auto; max-width: 88vw; }
+    #presentation-editor #presentation-collab-dropdown .presentation-dropdown-menu { left: -80px; right: auto; }
+    #presentation-editor:not(.is-native-presentation) > .presentation-editor-layout {
+        display: flex;
+        flex-direction: column;
+        min-height: 0;
+        overflow: auto;
+    }
+    #presentation-editor #presentation-slide-rail { display: none; }
+    #presentation-editor .is-showing-pages #presentation-slide-rail {
+        display: grid;
+        grid-template-columns: auto minmax(0, 1fr);
+        width: 100%;
+        gap: 6px;
+        padding: 6px;
+        flex: none;
+        border-bottom: 1px solid var(--border);
+    }
+    #presentation-slide-rail :is(.presentation-rail-head, .presentation-page-actions) { display: flex; flex-wrap: wrap; padding: 0; gap: 4px; }
+    #presentation-slide-rail .presentation-rail-head strong { display: none; }
+    #presentation-slide-rail #presentation-slide-list { display: flex; flex-direction: row; overflow: auto; grid-column: 1 / -1; padding: 4px; }
+    #presentation-slide-rail .presentation-slide-thumb { flex: 0 0 86px; }
+    #presentation-editor .presentation-stage-wrap { width: 100%; min-height: 255px; flex: 1 0 auto; }
+    #presentation-editor .presentation-stage-toolbar { flex-wrap: wrap; padding: 6px; gap: 4px; }
+    #presentation-editor .presentation-stage-toolbar .form-input { max-width: 76px; padding: 3px; }
+    #presentation-editor .presentation-stage-scroll { padding: 8px; }
+    #presentation-editor .presentation-stage { margin-inline: auto; }
+    #presentation-editor > .presentation-editor-layout > .presentation-inspector { width: 100%; flex: 1 0 40%; min-height: 220px; }
+}

@@ -37,13 +37,13 @@ function setToCache(userId, query, topK, value, scope = '') {
         const firstKey = ragCache.keys().next().value;
         ragCache.delete(firstKey);
     }
-    ragCache.set(key, { value, at: Date.now() });
+    ragCache.set(key, { value, at: Date.now(), isSuperAdmin: String(scope || '').includes('|super=1|') });
 }
 
 function clearRagCacheForUser(userId) {
     const prefix = `${userId}:`;
-    for (const key of ragCache.keys()) {
-        if (key.startsWith(prefix) || key.includes('|super=1|')) ragCache.delete(key);
+    for (const [key, entry] of ragCache.entries()) {
+        if (key.startsWith(prefix) || entry?.isSuperAdmin || key.includes('|super=1|')) ragCache.delete(key);
     }
 }
 

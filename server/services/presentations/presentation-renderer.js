@@ -13,7 +13,7 @@ const { contrast } = require('../../../client/chat/presentation-colors');
 const geometry = require('./presentation-geometry');
 const { normalizePresentation } = require('./presentation-schema');
 
-const PRESENTATION_RENDERER_VERSION = 'ppt-studio-2.0.1';
+const PRESENTATION_RENDERER_VERSION = 'ppt-studio-2.0.2';
 const PPTX_MIME = 'application/vnd.openxmlformats-officedocument.presentationml.presentation';
 const PDF_MIME = 'application/pdf';
 const PNG_MIME = 'image/png';
@@ -282,8 +282,8 @@ const SVG_VECTOR_ICONS = {
 async function renderPng(presentation, options = {}) {
     const slideIndex = Math.max(0, Math.min(Number.parseInt(options.slideIndex, 10) || 0, presentation.slides.length - 1));
     const svg = await slideSvg(presentation.slides[slideIndex], presentation, options);
-    const pipeline = sharp(Buffer.from(svg));
-    return options.imageQuality === 'high' ? pipeline.png({ compressionLevel: 6 }) .toBuffer() : pipeline.png({ compressionLevel: 9 }).toBuffer();
+    const density = options.imageQuality === 'high' ? 144 : 72;
+    return sharp(Buffer.from(svg), { density }).png({ compressionLevel: 9 }).toBuffer();
 }
 
 async function loadCjkFont(pdf) {

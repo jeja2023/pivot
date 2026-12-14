@@ -217,7 +217,8 @@ async function listPresentations(user, options = {}) {
     const updatedFrom = /^\d{4}-\d{2}-\d{2}$/.test(String(options.updatedFrom || options.updated_from || '')) ? String(options.updatedFrom || options.updated_from) : '';
     const updatedTo = /^\d{4}-\d{2}-\d{2}$/.test(String(options.updatedTo || options.updated_to || '')) ? String(options.updatedTo || options.updated_to) : '';
     const favoriteOnly = options.favorite === true || String(options.favorite || '') === 'true';
-    const conditions = ['d.tenant_id = ?', 'd.deleted_at IS NULL', '(d.owner_user_id = ? OR pc.user_id IS NOT NULL)'];
+    const conditions = ['d.tenant_id = ?', ...(status === 'archived' ? ['d.owner_user_id = ?']
+        : ['d.deleted_at IS NULL', "d.status <> 'archived'", '(d.owner_user_id = ? OR pc.user_id IS NOT NULL)'])];
     const params = [tenant.tenantId, user.id];
     if (search) { const escaped = search.replace(/[\\%_]/g, char => '\\' + char); const like = '%' + escaped + '%'; conditions.push('(d.title ILIKE ? OR pv.content_json ILIKE ?)'); params.push(like, like); }
     if (templateId) { conditions.push('d.template_id = ?'); params.push(templateId); }
@@ -619,6 +620,13 @@ async function deletePresentation(user, clientId) {
     return Boolean(doc);
 }
 
+async function restoreArchivedPresentation(user, clientId) {
+    const tenant = await assertTenantContext(user);
+    const doc = await require('../../repositories/presentation-document-lifecycle').restore(tenant.tenantId, user.id, normalizeClientId(clientId));
+    if (!doc) throw publicError('未找到可恢复的归档文稿，请刷新列表。', 404, 'PRESENTATION_NOT_FOUND');
+    return true;
+}
+
 async function duplicatePresentation(user, clientId, options = {}) {
     const row = await getPresentationRow(user, clientId, { includeContent: true });
     if (!row) throw publicError('演示文稿不存在或无权访问。', 404, 'PRESENTATION_NOT_FOUND');
@@ -770,6 +778,7 @@ module.exports = {
     submitPresentationTemplateForReview,
     reviewPresentationTemplate,
     deletePresentation,
+    restoreArchivedPresentation,
     deletePresentationComment,
     duplicatePresentation,
     exportPresentationTemplate,

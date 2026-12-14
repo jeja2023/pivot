@@ -150,7 +150,8 @@ test('256K 模型从连续 28 步指引读取后的检查点继续，保留确�
     });
     assert.equal(calls, 2);
     assert.equal(state.confirmedGates, 2);
-    assert.deepEqual(actionSummary(state.messages), { writes: 1, failedWrites: 0, runtimeReads: 28, lastWrittenPath: 'project/svg_output/page.svg', lastActions: [{ action: 'write', failed: false }] });
+    assert.deepEqual(actionSummary(state.messages), { writes: 1, failedWrites: 0, runtimeReads: 28, uniquePages: 1, pageRewrites: 0,
+        lastWrittenPath: 'project/svg_output/page.svg', lastActions: [{ action: 'write', failed: false }] });
 });
 
 test('供应商拒绝上下文时只在归档确实缩小请求后重试，超时与限流各只调用一次', async () => {

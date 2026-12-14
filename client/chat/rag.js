@@ -107,14 +107,20 @@ const RAG_DOCS_PAGE_SIZE = 15;
 
 const shouldAutoRefreshRagDocs = () => {
     const panel = document.getElementById('knowledge-workbench-modal');
-    return Boolean(panel && !panel.classList.contains('hidden'));
+    return Boolean(
+        panel && !panel.classList.contains('hidden')
+        && document.body?.dataset?.activeWorkspace === 'knowledge'
+        && window.Pivot?.legacy?.currentUser?.id
+    );
 };
 
+function stopRagStatusRefresh() {
+    clearTimeout(ragStatusRefreshTimer);
+    ragStatusRefreshTimer = null;
+}
+
 const scheduleRagStatusRefresh = (docs) => {
-    if (ragStatusRefreshTimer) {
-        clearTimeout(ragStatusRefreshTimer);
-        ragStatusRefreshTimer = null;
-    }
+    stopRagStatusRefresh();
     if (!Array.isArray(docs) || !docs.some(doc => doc.status === 'processing')) return;
     if (!shouldAutoRefreshRagDocs()) return;
     ragStatusRefreshTimer = setTimeout(() => {
@@ -533,6 +539,7 @@ document.addEventListener('keydown', (event) => {
 });
 
 window.Pivot?.exposeModule?.('knowledge.filters', {
+    stopRefresh: stopRagStatusRefresh,
     buildQuery() {
         const params = new URLSearchParams();
         const parsePositiveId = (value) => {

@@ -32,7 +32,19 @@ function fillSlideRelationships(text, pageCount) {
 function repairSpecText(name, text, pageCount) {
     if (name === 'design_spec.md') return fillSlideRelationships(text, pageCount);
     if (name !== 'spec_lock.md') return text;
-    return text.replace(/(^## typography[ \t]*\r?\n)([\s\S]*?)(?=^#{1,2} |(?![\s\S]))/gmu, (_match, heading, sizeFields) => heading + sizeFields.replace(
+    // 只处理能无损转换的数字、色值和分隔符，不猜测版式、色板或缺失事实。
+    const normalized = text.replace(/(^## (?:typography|colors|canvas)[ \t]*\r?\n)([\s\S]*?)(?=^#{1,2} |(?![\s\S]))/gmu,
+        (_match, heading, fields) => heading + fields.replace(/^([ \t]*[-*][ \t]+)([a-z][a-z0-9_]*)[ \t]*[:：][ \t]*([^\r\n]+)$/gimu,
+            (line, prefix, key, raw) => {
+                const value = raw.trim().replace(/^(["'])(.+)\1$/u, '$2');
+                if (heading.startsWith('## colors') && /^#[\da-f]{3}(?:[\da-f]{3})?$/iu.test(value)) {
+                    return prefix + key + ': ' + (value.length === 4 ? value.replace(/[\da-f]/giu, '$&$&') : value);
+                }
+                if (heading.startsWith('## typography') && !/family$/iu.test(key) && /^(?:\d+(?:\.\d+)?|\.\d+)(?:[ \t]*px)?$/iu.test(value)) return prefix + key + ': ' + value;
+                if (heading.startsWith('## canvas') && key === 'viewBox' && /^0[ ,]+0[ ,]+1280[ ,]+720$/u.test(value)) return prefix + key + ': 0 0 1280 720';
+                return line;
+            }));
+    return normalized.replace(/(^## typography[ \t]*\r?\n)([\s\S]*?)(?=^#{1,2} |(?![\s\S]))/gmu, (_match, heading, sizeFields) => heading + sizeFields.replace(
         /^(\s*[-*][ \t]+)([a-z][a-z0-9_]*)(:[ \t]*)((?:\d+(?:\.\d+)?|\.\d+))[ \t]*px(?=[ \t]*\r?$)/gimu,
         (line, prefix, key, colon, number) => key.toLowerCase() === 'font_family' || /_family$/iu.test(key) || !Number.isFinite(Number(number)) || Number(number) <= 0
             ? line : prefix + key + colon + number));

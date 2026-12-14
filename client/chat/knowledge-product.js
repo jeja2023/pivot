@@ -5,6 +5,7 @@
     let searchRequest = null;
     let documentRequest = null;
     let sourceRefreshTimer = null;
+    let sourceRequest = null;
     let evaluationTab = null;
     let listAccount = '';
     const documentPagination = { cursors: [''], next: null, search: '', status: '' };
@@ -197,7 +198,7 @@
                                         <button type="button" class="btn-secondary" data-knowledge-document="${item.id}">版本</button>
                                         <button type="button" class="btn-secondary" data-knowledge-new-version="${item.id}">新草稿</button>
                                         <button type="button" class="btn-secondary" data-knowledge-governance="${item.id}">治理</button>
-                                        ${item.verified_status !== 'verified' || item.lifecycle_status === 'expired' ? `<button type="button" class="btn-secondary" data-knowledge-verify="${item.id}">验证</button>` : ''}
+                                        ${(item.verified_status !== 'verified' || item.lifecycle_status === 'expired') && !['draft', 'archived'].includes(String(item.lifecycle_status || '').toLowerCase()) ? `<button type="button" class="btn-secondary" data-knowledge-verify="${item.id}">验证</button>` : ''}
                                         <button type="button" class="btn-secondary" data-knowledge-comments="${item.id}">评论</button>
                                         ${item.lifecycle_status !== 'archived' ? `<button type="button" class="btn-danger-outline" data-knowledge-archive="${item.id}">归档</button>` : ''}
                                     </div>
@@ -245,9 +246,14 @@
 
     function renderSources() {
         const target = document.getElementById('knowledge-product-sources');
+        const newSourceBtn = document.getElementById('knowledge-product-new-source');
+        if (newSourceBtn) newSourceBtn.classList.toggle('hidden', !isAdminUser());
         if (!target) return;
         if (!productState.sources.length) {
-            PivotSafeHtml.setHtml(target, '<div class="knowledge-product-empty">暂无局域网数据源。可点击右上角“新建数据源”添加白名单目录、内网 HTTP/API 或只读数据库。</div>');
+            const emptyMsg = isAdminUser()
+                ? '暂无局域网数据源。可点击右上角“新建数据源”添加白名单目录、内网 HTTP/API 或只读数据库。'
+                : '暂无局域网数据源。局域网数据源由系统管理员统一维护。';
+            PivotSafeHtml.setHtml(target, `<div class="knowledge-product-empty">${emptyMsg}</div>`);
             return;
         }
         PivotSafeHtml.setHtml(target, productState.sources.map(item => `
@@ -264,13 +270,20 @@
 
     async function loadSources() {
         window.clearTimeout(sourceRefreshTimer);
+        sourceRequest?.abort();
+        const controller = new AbortController();
+        sourceRequest = controller;
         const account = accountKey();
-        const data = await fetchKnowledge('/knowledge/sources?kind=lan');
-        if (accountKey() !== account) return;
-        productState.sources = (data.data || []).filter(s => s.kind !== 'upload' && s.kind !== 'manual');
-        renderSources();
-        if (activeTab === 'sources' && isProductModalOpen() && productState.sources.some(item => ['queued', 'running'].includes(item.syncStatus))) {
-            sourceRefreshTimer = window.setTimeout(() => { void loadSources().catch(error => showToast(error.message || '刷新同步记录失败', 'error')); }, 2500);
+        try {
+            const data = await fetchKnowledge('/knowledge/sources?kind=lan', { signal: controller.signal });
+            if (sourceRequest !== controller || accountKey() !== account) return;
+            productState.sources = (data.data || []).filter(s => s.kind !== 'upload' && s.kind !== 'manual');
+            renderSources();
+            if (activeTab === 'sources' && isProductModalOpen() && productState.sources.some(item => ['queued', 'running'].includes(item.syncStatus))) {
+                sourceRefreshTimer = window.setTimeout(() => { void loadSources().catch(error => showToast(error.message || '刷新同步记录失败', 'error')); }, 2500);
+            }
+        } catch (error) {
+            if (!controller.signal.aborted && sourceRequest === controller) throw error;
         }
     }
 
@@ -347,7 +360,10 @@
             if (scope) {
                 const collection = document.getElementById('rag-collection-filter')?.selectedOptions?.[0]?.textContent || '全部专题库';
                 const tag = document.getElementById('rag-tag-filter')?.selectedOptions?.[0]?.textContent || '全部标签';
-                scope.textContent = `${collection} · ${tag}`;
+                const selectedDocs = window.Pivot.legacy.getRagScopeSelection?.('docs')?.docIds || [];
+                scope.textContent = selectedDocs.length
+                    ? `${collection} · ${tag} · 已勾选 ${selectedDocs.length} 份文档`
+                    : `${collection} · ${tag}`;
             }
             const modelId = await window.Pivot.legacy.PivotAppModels?.refresh?.('knowledge', 'knowledge-product-model');
             const askButton = document.getElementById('knowledge-product-ask');
@@ -408,6 +424,7 @@
     function closeKnowledgeProduct() {
         searchRequest?.abort();
         documentRequest?.abort();
+        sourceRequest?.abort();
         window.clearTimeout(sourceRefreshTimer);
         evaluationTab?.stop();
         closeSourceModal();
@@ -415,20 +432,27 @@
         window.Pivot.legacy.setKnowledgeModalVisibility?.(getProductModal(), false);
     }
 
-    function resetKnowledgeAccount() {
+    function resetKnowledgeAccount({ force = false } = {}) {
         const account = accountKey();
-        if (account === listAccount) return;
+        if (!force && account === listAccount) return;
         listAccount = account;
         evaluationTab?.stop();
         evaluationTab = null;
         searchRequest?.abort();
         documentRequest?.abort();
+        sourceRequest?.abort();
+        window.clearTimeout(sourceRefreshTimer);
+        closeSourceModal();
+        window.Pivot.legacy.setKnowledgeModalVisibility?.(getProductModal(), false);
         versionPanel?.close();
+        productState.documents = [];
+        productState.sources = [];
+        productState.jobs = [];
         Object.assign(documentPagination, { cursors: [''], next: null, search: '', status: '' });
         for (const id of ['answer', 'results', 'documents', 'sources', 'jobs', 'evaluation-summary', 'evaluation-cases', 'evaluation-runs']) {
             document.getElementById(`knowledge-product-${id}`)?.replaceChildren();
         }
-        for (const id of ['knowledge-product-query', 'knowledge-document-search', 'knowledge-document-state']) {
+        for (const id of ['knowledge-product-query', 'knowledge-document-search', 'knowledge-document-state', 'knowledge-filter-verified', 'knowledge-filter-source-kind', 'knowledge-filter-updated-after']) {
             const control = document.getElementById(id);
             if (control) control.value = '';
         }
@@ -466,15 +490,23 @@
     }
 
     async function sendCitationEvent(button) {
+        if (button.disabled) return;
         const key = button.closest('[data-knowledge-citation-feedback]')?.dataset.knowledgeCitationFeedback;
         const eventType = button.dataset.knowledgeCitationEvent;
         if (!key || !eventType) return;
-        await fetchKnowledge(`/knowledge/citations/${encodeURIComponent(key)}/events`, {
-            method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ eventType })
-        });
-        button.parentElement?.querySelectorAll('button').forEach(item => { item.disabled = true; });
-        button.textContent = '已记录';
-        showToast('引用反馈已记录。');
+        const group = button.parentElement;
+        const buttons = Array.from(group?.querySelectorAll('button') || [button]);
+        buttons.forEach(item => { item.disabled = true; });
+        try {
+            await fetchKnowledge(`/knowledge/citations/${encodeURIComponent(key)}/events`, {
+                method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ eventType })
+            });
+            button.textContent = '已记录';
+            showToast('引用反馈已记录。');
+        } catch (error) {
+            buttons.forEach(item => { if (item.isConnected) item.disabled = false; });
+            throw error;
+        }
     }
 
     async function createArticle() {
@@ -526,6 +558,7 @@
     }
 
     function openSourceModal() {
+        if (!isAdminUser()) return showToast('局域网数据源仅系统管理员可配置。', 'error');
         const modal = document.getElementById('knowledge-source-modal');
         if (!modal) return;
         const kindSelect = document.getElementById('knowledge-source-kind');
@@ -827,6 +860,7 @@
         loadJobs,
         loadSources,
         openKnowledgeProduct,
+        resetAccount: () => resetKnowledgeAccount({ force: true }),
         switchTab
     });
 })();

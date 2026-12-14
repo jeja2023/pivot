@@ -7,6 +7,7 @@ const { confirmedWrite } = require('./observations');
 const { error } = require('./runtime');
 const { matchesPageCheck } = require('./tool-checks');
 const { blockedProject } = require('./project-preparation');
+const { pageItems } = require('./checklist-limits');
 
 const SVG = 'http://www.w3.org/2000/svg';
 const pageDirectories = new Set(['svg_output', 'authoring-svg-flat', 'authoring-svg-layered']);
@@ -179,12 +180,13 @@ function inspectPageSource(text, expected, engine = {}, { verifyClosedText = fal
     const missingTitle = ![...texts, ...(equivalent ? groupTitles : [])].some(fragment => compact(fragment).includes(compact(expected.title))
         || equivalent && matchesDisplayedValue(fragment, expected.title));
     const contents = [...texts, ...tables, ...(groupedAllowed ? groupTitles : [])];
-    const missingValues = expected.values.flatMap((value, index) =>
+    const items = pageItems(expected);
+    const missingValues = items.flatMap((value, index) =>
         value.chart || contents.some(fragment => (equivalent ? matchesDisplayedValue : containsValue)(fragment, value.text)) ? [] : [index + 1]);
     const visible = [...texts, ...tables];
     let closedCheck = {};
     if (verifyClosedText) {
-        const allowed = new Set([expected.title, ...expected.values.map(value => value.text), ...(expected.extraText || [])]
+        const allowed = new Set([expected.title, ...items.map(value => value.text), ...(expected.extraText || [])]
             .map(exactVisibleText).filter(Boolean));
         const confirmedNodes = groupedAllowed ? confirmedGroupNodes(groupRuns, allowed) : new Set();
         const isUnexpected = raw => {
@@ -253,7 +255,7 @@ function requirePageSource(state, action) {
         const detail = [missingTitle ? '完整标题' : '', ...missingValues.map(item => '第 ' + item + ' 项正文')].filter(Boolean);
         const required = {
             ...(missingTitle ? { title: expected.title } : {}),
-            ...(missingValues.length ? { values: missingValues.map(item => ({ item, text: expected.values[item - 1].text })) } : {})
+            ...(missingValues.length ? { values: missingValues.map(item => ({ item, text: pageItems(expected)[item - 1].text })) } : {})
         };
         const failure = sourceError(`第 ${page} 页缺少清单中的${detail.join('、')}。缺失的精确原文：${JSON.stringify(required)}。请将上述文字原样放入可见 <text> 对象${groupedValues ? '，拆排时将连续文字放在同一组' : ''}。`, page, 'source_content');
         failure.publicMessage = `第 ${page} 页缺少清单中的${detail.join('、')}，正在按清单核对修正。`;
@@ -276,6 +278,7 @@ function withFirstPageCheck(state, turn) {
     if (index < 0) return turn;
     const actions = [...turn.actions];
     const check = firstPageAction(state, actions[index].path);
+    if (matchesPageCheck(actions[index + 1], check) && actions[index + 1].args.includes('--json')) return turn;
     actions.splice(index + 1, 0, check);
     return { ...turn, actions };
 }
@@ -311,7 +314,8 @@ function authoringPageGuidance(state) {
     const plan = state.review?.approvals?.design?.plan;
     const gate = authoringGate(state, plan);
     if (!gate || state.pageRepair) return '';
-    const nextPage = gate.first !== 'passed' ? 1
+    const failed = Object.keys(gate.proofs || {}).find(number => gate.proofs[number].failed);
+    const nextPage = gate.first !== 'passed' ? 1 : failed ? Number(failed)
         : (plan?.pages || []).findIndex((_, index) => !gate.paths[index + 1]) + 1;
     const target = nextPage > 0 ? plan?.pages?.[nextPage - 1] : null;
     const targetContent = target ? `当前待写第 ${nextPage} 页已登记清单原文：${JSON.stringify({
@@ -326,6 +330,11 @@ function authoringPageGuidance(state) {
         gate.first !== 'passed' && (gate.paths[1]
             ? `现有第 1 页可重新检查，使用 ${JSON.stringify(firstPageAction(state, gate.paths[1]))}。内容有误时才改写源稿。`
             : '先写第 1 页，宿主立即执行单页检查。通过后再制作后续页。首张页面的内容分组需声明 data-pptx-bounds，文字需留出边界余量。'),
+        gate.proofs && '已逐页核验的稿件和当前设计规范由宿主保留。只写未完成页或复检明确指出的失败页；未写入页面不要调用检查。',
+        gate.proofs && '页面状态：' + Object.entries(gate.proofs).map(([index, proof]) =>
+            index + (proof.failed ? '需修复' : proof.passed ? '已通过' : '待检查')).join('、') + '。',
+        gate.moreWork && '正在等待完成附加工作。完成后请在动作批次顶层提交 continueAuthoring:false 或提供完整导出动作。',
+        failed && '请优先修复第 ' + failed + ' 页：' + (gate.proofs[failed].reason || '页面检查未通过') + '。',
         targetContent
     ].filter(Boolean).join(' ');
 }
@@ -380,11 +389,13 @@ function legacyPageProgress(state) {
         const number = index + 1, detail = state.sourceFailures?.[number];
         const evidenceIssues = (state.draftCitationIssues || []).filter(issue => issue.page === number);
         const blocked = number === 1 && state.authoringPages?.first !== 'passed' && blockedProject(state.projectPreparation);
-        const status = (blocked || (detail ? !detail.resolved : latest.get(number) === 'needs_attention')) ? 'needs_attention'
+        const proof = state.authoringPages?.proofs?.[number];
+        const status = (blocked || proof?.failed || (detail ? !detail.resolved : latest.get(number) === 'needs_attention')) ? 'needs_attention'
+            : proof?.passed ? 'passed'
             : number === 1 && state.authoringPages?.first === 'passed' ? 'passed'
             : state.authoringPages?.paths?.[number] ? 'written' : 'unknown';
-        const failures = detail?.failures || historical.get(number) || [];
-        return { page: number, title: page.title, points: (page.values || []).map(item => item.text), status,
+        const failures = [...(detail?.failures || historical.get(number) || []), ...(proof?.reason ? [{ message: proof.reason }] : [])];
+        return { page: number, title: page.title, points: pageItems(page).map(item => item.text), status,
             ...(blocked ? { projectBlocked: true } : {}),
             attempts: failures.length, failures: blocked ? [{ message: '项目规范校验未通过，尚未检查本页 SVG。' + blocked }, ...failures] : failures,
             canRetry: Boolean(!blocked && detail && !detail.resolved && detail.attempts < SOURCE_RETRY_MAX),
@@ -401,4 +412,5 @@ function retryLegacySource(state, number) {
 }
 
 module.exports = { inspectPageSource, requirePageSource, withFirstPageCheck, resumeFirstPageCheck, recordPageProof, authoringPageGuidance, requireAuthoringPages,
+    authoringGate, sourcePath, pageNumber, firstPageAction,
     recordSourceFailure, legacyPageProgress, retryLegacySource, isStructuralSlideToken };

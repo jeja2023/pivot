@@ -5,7 +5,7 @@ const assert = require('node:assert/strict');
 const { transaction, execute, queryOne } = require('../server/db/client');
 const { SUPER_ADMIN_USERNAME } = require('../server/permissions');
 const { requestFullKnowledgeReindex, scheduleFullKnowledgeReindexBatch } = require('../server/services/knowledge-full-reindex');
-const { enqueueKnowledgeReindexBatch, controlKnowledgeReindexRun, listKnowledgeReindexRuns } = require('../server/services/knowledge-reindex-runs');
+const { enqueueKnowledgeReindexBatch, controlKnowledgeReindexRun, listKnowledgeReindexRuns, cancelAllKnowledgeReindexRuns } = require('../server/services/knowledge-reindex-runs');
 const { createKnowledgeIngestionQueue, createKnowledgeIngestionWorker } = require('../server/services/knowledge-ingestion-jobs');
 const { lockCurrentKnowledgeLease } = require('../server/repositories/knowledge-ingestion-lease');
 const { extractPdfTextWithPageFallback } = require('../server/services/document-processing/text-extraction');
@@ -211,3 +211,37 @@ test('重建取消传到 OCR 与向量分批请求，取消不能降级为不完
     await assert.rejects(generateEmbeddingsAdaptive(['样例一', '样例二'], null, null, null,
         { signal: controller.signal, allowPartial: true }), error => error === reason);
 });
+
+test('一键终止全部活动重建任务遵循权限隔离、释放队列且不影响独立上传任务', async () => withDocuments(async ({
+    admin, user, ids, deps, queue, control, list
+}) => {
+    // 独立上传任务（无 reindex_run_id）必须保持不受一键终止影响
+    await queue.enqueue({ docId: ids[0], userId: user.id });
+    const full = await requestFullKnowledgeReindex(admin, deps);
+    const singleA = await enqueueKnowledgeReindexBatch({ actor: user, ids: [ids[1]], kind: 'single' }, deps);
+    const singleB = await enqueueKnowledgeReindexBatch({ actor: user, ids: [ids[2]], kind: 'single' }, deps);
+    await control(user, singleB.run.id, 'pause');
+
+    // 普通用户一键终止仅取消本人的个人重建任务，不触碰管理员全库任务或独立上传任务
+    const userResult = await cancelAllKnowledgeReindexRuns(user, deps);
+    assert.equal(userResult.cancelledRuns, 2);
+    assert.equal(userResult.cancelledJobs, 2);
+    assert.deepEqual(userResult.runIds, [singleA.run.id, singleB.run.id]);
+    assert.equal((await queue.findActiveJob(ids[0])).status, 'queued');
+    assert.equal(await queue.findActiveJob(ids[1]), null);
+    assert.equal(await queue.findActiveJob(ids[2]), null);
+    assert.ok((await list(admin)).some(item => item.id === full.run.id && item.status === 'queued'));
+
+    // 终止后被阻塞文档可立即重新发起重建
+    const reEnqueued = await enqueueKnowledgeReindexBatch({ actor: user, ids: [ids[1], ids[2]], kind: 'error' }, deps);
+    assert.equal(reEnqueued.scheduled, 2);
+
+    // 系统管理员一键终止可一次性清理全库任务与遗留批量/单文档任务，释放全部队列
+    const adminResult = await cancelAllKnowledgeReindexRuns(admin, deps);
+    assert.equal(adminResult.cancelledRuns, 2);
+    assert.equal(adminResult.cancelledJobs, 2);
+    assert.equal((await queue.findActiveJob(ids[0])).status, 'queued');
+    assert.equal((await requestFullKnowledgeReindex(admin, deps)).deduplicated, false);
+    const idleResult = await cancelAllKnowledgeReindexRuns(user, deps);
+    assert.deepEqual(idleResult, { cancelledRuns: 0, cancelledJobs: 0, runIds: [] });
+}));

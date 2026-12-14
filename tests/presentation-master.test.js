@@ -35,6 +35,13 @@ test('完整引擎合同保留原稿流程和明确预算，拒绝越界规模�
     assert.equal(request({ tokenBudget: 0 }).tokenBudget, 0);
     assert.equal(request({ tokenBudget: '0' }).tokenBudget, 0);
     assert.throws(() => request({ operation: 'edit_native', profile: 'default' }), /PPTX/);
+    const { primaryExtension } = require('../server/services/presentations/master/contract');
+    const deck = 'application/vnd.openxmlformats-officedocument.presentationml.presentation';
+    assert.throws(() => primaryExtension({ profile: 'beautify' }, 'image/png'), /PPTX/);
+    assert.throws(() => primaryExtension({ profile: 'image_to_pptx' }, deck), /图片/);
+    assert.throws(() => primaryExtension({ operation: 'edit_native' }, 'image/png'), /PPTX/);
+    assert.equal(primaryExtension({ profile: 'beautify' }, deck), '.pptx');
+    assert.equal(primaryExtension({ profile: 'image_to_pptx' }, 'image/webp'), '.webp');
     assert.throws(() => request({ operation: 'create_template', profile: 'quick' }), /流程/);
     assert.throws(() => request({ pageCount: 100 }), /四十页/);
     assert.equal(request({ tokenBudget: 999999 }).tokenBudget, 999999);

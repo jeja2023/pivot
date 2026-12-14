@@ -247,7 +247,8 @@ test('PPT 迁移建立版本、模板、素材和导出审计业务表', () => {
     assert.match(presentationService, /createPresentationRemoteSession/);
     assert.match(presentationService, /inferPresentationAssetType/);
     assert.match(editor, /startPresentationRealtime/);
-    assert.match(editor, /uploadRichAsset/);
+    assert.match(editor, /editing\.upload\(/);
+    assert.match(source('client/chat/apps-workbench-presentation-editing.js'), /uploadRichAsset/);
     assert.match(editor, /setSelectedImageAsCover/);
 });
 

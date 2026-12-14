@@ -1,3 +1,4 @@
+/* global BroadcastChannel */
 (function () {
     'use strict';
     const pivot = window.Pivot;
@@ -59,10 +60,80 @@
         finally { clearInterval(renewal); await changeLease(owner, 'release'); }
     }
 
+    const AUTH_EVENT_CHANNEL = 'pivot-auth-events';
+    const AUTH_EVENT_STORAGE_KEY = 'pivot_auth_session_event';
+    const tabId = `${Date.now()}:${Math.random().toString(36).slice(2)}:${++sequence}`;
+    const eventListeners = new Set();
+    const seenEventIds = new Set();
+    let broadcastChannel = null;
+
+    function rememberEventId(id) {
+        if (!id) return false;
+        if (seenEventIds.has(id)) return false;
+        seenEventIds.add(id);
+        if (seenEventIds.size > 64) seenEventIds.delete(seenEventIds.values().next().value);
+        return true;
+    }
+
+    function dispatchSessionEvent(payload) {
+        if (!payload || typeof payload !== 'object' || !payload.type || payload.tabId === tabId) return;
+        if (payload.id && !rememberEventId(payload.id)) return;
+        for (const listener of eventListeners) {
+            try { listener(payload); } catch (_) {}
+        }
+    }
+
+    function ensureEventTransports() {
+        if (!broadcastChannel && typeof BroadcastChannel === 'function') {
+            try {
+                broadcastChannel = new BroadcastChannel(AUTH_EVENT_CHANNEL);
+                broadcastChannel.onmessage = event => dispatchSessionEvent(event?.data);
+            } catch (_) {
+                broadcastChannel = null;
+            }
+        }
+    }
+
+    if (typeof window.addEventListener === 'function') {
+        window.addEventListener('storage', event => {
+            if (event.key !== AUTH_EVENT_STORAGE_KEY || !event.newValue) return;
+            try { dispatchSessionEvent(JSON.parse(event.newValue)); } catch (_) {}
+        });
+    }
+
+    function broadcast(type, extra = {}) {
+        if (!type) return;
+        ensureEventTransports();
+        const message = {
+            id: `${tabId}:${++sequence}`,
+            type: String(type),
+            tabId,
+            at: Date.now(),
+            ...(extra && typeof extra === 'object' ? extra : {})
+        };
+        rememberEventId(message.id);
+        try { broadcastChannel?.postMessage(message); } catch (_) {}
+        try {
+            if (typeof localStorage !== 'undefined') {
+                localStorage.setItem(AUTH_EVENT_STORAGE_KEY, JSON.stringify(message));
+                localStorage.removeItem(AUTH_EVENT_STORAGE_KEY);
+            }
+        } catch (_) {}
+    }
+
+    function subscribe(listener) {
+        if (typeof listener !== 'function') return () => {};
+        ensureEventTransports();
+        eventListeners.add(listener);
+        return () => { eventListeners.delete(listener); };
+    }
+
     pivot.authSession = {
         run(operation) {
             if (window.navigator?.locks?.request) return window.navigator.locks.request('pivot-auth-session', () => operation());
             return withDatabaseLease(operation);
-        }
+        },
+        broadcast,
+        subscribe
     };
 })();

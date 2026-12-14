@@ -21,12 +21,13 @@ function nativeLibrarySource(user, tenantId, options = {}) {
     // 1) 他人共享给当前用户的原生文稿（pc.user_id IS NOT NULL）；
     // 2) 当前用户自己转存/导入的独立原生文稿（如「将已通过页转存为独立文稿」「手动编辑草稿副本」「导入或打开 PPTX」），
     //    排除由已完成完整制作任务（sourceRenditionId）或标准工作台文稿（presentationId）关联打开的副本，避免文稿库重复条目。
-    const conditions = [
-        'd.tenant_id=?',
-        'd.deleted_at IS NULL',
-        "((d.owner_user_id<>? AND pc.user_id IS NOT NULL) OR (d.owner_user_id=? AND COALESCE(t1.input_request->>'sourceRenditionId','')='' AND COALESCE(t1.input_request->>'presentationId','')=''))"
-    ];
-    const params = [user.id, user.id, tenantId, user.id, user.id];
+    // 从原稿选择器归档的关联文稿也必须能找回，恢复后再按正常列表去重。
+    const archived = options.status === 'archived';
+    const conditions = ['d.tenant_id=?', ...(archived
+        ? ['d.deleted_at IS NOT NULL', 'd.owner_user_id=?']
+        : ['d.deleted_at IS NULL',
+            "((d.owner_user_id<>? AND pc.user_id IS NOT NULL) OR (d.owner_user_id=? AND COALESCE(t1.input_request->>'sourceRenditionId','')='' AND COALESCE(t1.input_request->>'presentationId','')=''))"])];
+    const params = [user.id, user.id, tenantId, user.id, ...(!archived ? [user.id] : [])];
     if (options.search) {
         const escaped = String(options.search).replace(/[\\%_]/g, char => '\\' + char);
         conditions.push('d.title ILIKE ?');
@@ -39,7 +40,7 @@ function nativeLibrarySource(user, tenantId, options = {}) {
     }
     if (options.updatedFrom) { conditions.push('d.updated_at >= ?::date'); params.push(options.updatedFrom); }
     if (options.updatedTo) { conditions.push("d.updated_at < (?::date + INTERVAL '1 day')"); params.push(options.updatedTo); }
-    return { sql: `SELECT d.id,d.title,d.current_version,d.updated_at,(d.owner_user_id=?) AS is_owner,COALESCE(pc.role,'') AS collaborator_role,owner.username,owner.nickname
+    return { sql: `SELECT d.id,d.title,d.current_version,d.updated_at,d.deleted_at,(d.owner_user_id=?) AS is_owner,COALESCE(pc.role,'') AS collaborator_role,owner.username,owner.nickname
         FROM presentation_native_documents d
         LEFT JOIN presentation_native_collaborators pc ON pc.document_id=d.id AND pc.user_id=?
         LEFT JOIN presentation_native_versions v1 ON v1.document_id=d.id AND v1.version=1
@@ -92,6 +93,14 @@ async function findImportedRendition(user, tenantId, renditionId, executor = { q
           AND ((t.status='completed' AND d.id IS NOT NULL) OR (t.status='working' AND t.tenant_id=? AND t.expires_at>NOW()))
         ORDER BY (t.status='completed') DESC,t.created_at DESC,t.id DESC LIMIT 1`, [tenantId, user.id, TOOL, renditionId, tenantId]);
 }
+async function lockImportedVersion(executor, user, tenantId, documentId, renditionId) {
+    return executor.queryOne(`SELECT d.current_version,v.package_ref,v.package_digest,v.manifest_json
+        FROM presentation_native_documents d JOIN presentation_native_versions v ON v.document_id=d.id AND v.version=d.current_version
+        JOIN presentation_native_versions initial ON initial.document_id=d.id AND initial.version=1
+        JOIN tool_tasks j ON j.id=initial.job_id AND j.user_id=d.owner_user_id AND j.tool_name=? AND j.status='completed'
+        WHERE d.id=? AND d.owner_user_id=? AND d.tenant_id=? AND d.deleted_at IS NULL
+          AND j.input_request->>'sourceRenditionId'=? FOR UPDATE OF d`, [TOOL, documentId, user.id, tenantId, String(renditionId)]);
+}
 async function admit(user, create, excluded = '') {
     return transaction(async client => {
         await require('./presentation-engine-deployment').lock(client);
@@ -101,8 +110,8 @@ async function admit(user, create, excluded = '') {
         return create(client);
     });
 }
-async function claim(user, id, lease) {
-    return queryOne(`UPDATE tool_tasks SET result_json=COALESCE(result_json,'{}'::jsonb)||jsonb_build_object('_lease',?::text,'_leaseUntil',extract(epoch from NOW())+180)
+async function claim(user, id, lease, executor = { queryOne }) {
+    return executor.queryOne(`UPDATE tool_tasks SET result_json=COALESCE(result_json,'{}'::jsonb)||jsonb_build_object('_lease',?::text,'_leaseUntil',extract(epoch from NOW())+180)
         WHERE id=? AND user_id=? AND tool_name=? AND status='working' AND expires_at>NOW() AND COALESCE((result_json->>'_leaseUntil')::numeric,0)<extract(epoch from NOW()) RETURNING id`, [lease, id, user.id, TOOL]);
 }
 async function checkpoint(user, id, lease, state, progress) {
@@ -146,7 +155,18 @@ async function commit(user, tenantId, id, lease, request, output, executor = nul
     return executor ? persist(executor) : transaction(persist);
 }
 async function remove(user, tenantId, id) {
-    return queryOne('UPDATE presentation_native_documents SET deleted_at=NOW() WHERE id=? AND tenant_id=? AND owner_user_id=? AND deleted_at IS NULL RETURNING id', [id, tenantId, user.id]);
+    return transaction(async client => {
+        const doc = await client.queryOne(`UPDATE presentation_native_documents SET deleted_at=NOW(),updated_at=NOW()
+            WHERE id=? AND tenant_id=? AND owner_user_id=? AND deleted_at IS NULL RETURNING id`, [id, tenantId, user.id]);
+        if (!doc) return null;
+        await client.execute(`UPDATE presentation_native_remote_sessions SET status='closed',closed_at=NOW(),updated_at=NOW()
+            WHERE document_id=? AND tenant_id=? AND status='active'`, [id, tenantId]);
+        await client.execute('DELETE FROM presentation_native_presence WHERE document_id=?', [id]);
+        return doc;
+    });
+}
+function restoreArchive(user, tenantId, id) {
+    return queryOne('UPDATE presentation_native_documents SET deleted_at=NULL,updated_at=NOW() WHERE id=? AND tenant_id=? AND owner_user_id=? AND deleted_at IS NOT NULL RETURNING id', [id, tenantId, user.id]);
 }
 async function cleanupCandidates() {
     return query(`SELECT id,user_id FROM tool_tasks WHERE tool_name=? AND ${DISPOSABLE_WORKSPACE} LIMIT 100`, [TOOL]);
@@ -167,4 +187,4 @@ async function withExecution(user, id, lease, commitResult) {
     });
 }
 
-module.exports = { TOOL, list, listSharedForLibrary, nativeLibrarySource, read, header, versions, readJob, latestJob, findImportedRendition, admit, claim, checkpoint, release, resume, commit, remove, cleanupCandidates, withExecution, withWorkspaceCleanup };
+module.exports = { TOOL, list, listSharedForLibrary, nativeLibrarySource, read, header, versions, readJob, latestJob, findImportedRendition, lockImportedVersion, admit, claim, checkpoint, release, resume, commit, remove, restoreArchive, cleanupCandidates, withExecution, withWorkspaceCleanup };

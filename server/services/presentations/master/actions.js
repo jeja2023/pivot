@@ -99,7 +99,8 @@ function stripTrailingCommas(jsonText) {
     for (let i = 0; i < jsonText.length; i++) {
         const ch = jsonText[i];
         if (inString) {
-            out += ch;
+            // 模型常把 SVG 和规范 Markdown 中的换行直接放入 JSON 字符串，只修复未转义的空白。
+            out += !escaped && /[\r\n\t]/u.test(ch) ? JSON.stringify(ch).slice(1, -1) : ch;
             if (escaped) escaped = false;
             else if (ch === '\\') escaped = true;
             else if (ch === '"') inString = false;
@@ -118,7 +119,12 @@ function stripTrailingCommas(jsonText) {
 
 function parsedOutput(output) {
     if (output && typeof output === 'object' && !Array.isArray(output)) return output;
-    const raw = String(output || '').trim();
+    const raw = String(output || '').trim().replace(/^<think>[\s\S]*?<\/think>\s*/iu, '');
+    if (raw.startsWith('"') && raw.endsWith('"')) {
+        let unwrapped;
+        try { unwrapped = JSON.parse(raw); } catch (_) { /* 继续检查完整对象 */ }
+        if (typeof unwrapped === 'string' && /^\s*\{[\s\S]*\}\s*$/u.test(unwrapped)) return parsedOutput(unwrapped);
+    }
     const fenced = raw.match(/```(?:json)?\s*([\s\S]*?)```/i);
     const candidates = [
         raw.replace(/^\x60\x60\x60(?:json)?\s*/i, '').replace(/\s*\x60\x60\x60$/i, ''),
@@ -218,6 +224,12 @@ function validateAction(action, state) {
 async function validateTurn(output, state, verifySource, { hostCompletion = false } = {}) {
     let turn = parsedOutput(output);
     let citationPatch;
+    // 已开始制稿后，整稿修订需由用户重新打开清单。模型自行重复提交不能清空页面通过记录。
+    if (state.request?.draftFirst && state.review?.approvals?.design?.basis === 'automatic'
+        && Object.values(state.authoringPages?.proofs || {}).some(page => page.passed)
+        && (Object.hasOwn(turn, 'planPages') || turn.requestInput?.kind === 'confirmation')) {
+        throw invalid('初稿清单已经登记且存在通过页，请沿用当前清单，只修复未通过页。需要调整整稿时请明确询问用户。');
+    }
     if (Object.hasOwn(turn, 'planPages')) {
         const unexpected = Object.keys(turn).filter(key => key !== 'planPages'
             && !(benignTurnChatter.has(key) && typeof turn[key] === 'string' && turn[key].length <= 1000));
@@ -231,7 +243,9 @@ async function validateTurn(output, state, verifySource, { hostCompletion = fals
     }
     if (Object.hasOwn(turn, 'repairCitations')) {
         if (turn.actions || turn.complete || turn.requestInput) throw invalid('引用修正不能与操作、询问或交付一并提交。');
-        citationPatch = patchCitationDraft(state, turn.repairCitations);
+        const changes = turn.repairCitations;
+        citationPatch = patchCitationDraft(state, changes && typeof changes === 'object' && !Array.isArray(changes)
+            && Object.hasOwn(changes, 'id') ? [changes] : changes);
         turn = { requestInput: citationPatch.draft, ...(citationPatch.ignored ? { citationPatchIgnored: citationPatch.ignored } : {}) };
     }
     if (turn.actions && !Array.isArray(turn.actions) && typeof turn.actions === 'object' && typeof turn.actions.action === 'string') {
@@ -248,6 +262,7 @@ async function validateTurn(output, state, verifySource, { hostCompletion = fals
     if (choices !== 1) throw invalid('模型须明确选择操作、询问或最终交付，不能混合执行。');
     if (turn.actions) {
         if (!Array.isArray(turn.actions) || turn.actions.length > 6) throw invalid('单轮制作操作超过上限。');
+        if (turn.continueAuthoring !== undefined && typeof turn.continueAuthoring !== 'boolean') throw invalid('是否继续添加讲稿或媒体须使用布尔值。');
         const originalActions = turn.actions;
         if (state.review) turn = { ...turn, actions: normalizeRuntimeReads(turn.actions.map(normalizeAction), state) };
         if (turn.actions.filter(action => action?.action === 'read_images').length > 1) throw invalid('每轮只请求一批图片。');

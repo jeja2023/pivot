@@ -23,6 +23,7 @@ const { describeSvgComposition, repeatedComposition } = require('./outline-compo
 const { paletteFor } = require('./outline-visual-contract');
 const { chartVisibleText } = require('./outline-chart');
 const { outlineNotes } = require('./outline-notes');
+const { readInterruptedPage } = require('./outline-page-recovery');
 
 const ATTEMPTS_PER_RUN = 3;
 const AI_WINDOW_ATTEMPTS = 4;
@@ -211,30 +212,38 @@ async function driveOutline(user, id, state, hooks, deps = {}) {
         const pageData = outline.pages[contract.page - 1];
         const windowStart = Math.max(0, page.retryUntil - activeWindow);
         let retryFeedback = page.qualityFeedback ? { previousError: page.qualityFeedback } : null;
-        let forceFallbackForPage = false, lastAiFailure = '';
+        let forceFallbackForPage = false, lastAiFailure = page.pendingWrite?.fallbackReason || '';
         let fallbackAttempts = 0;
         let firstPageTransientRetried = false;
-        while (page.attempts < page.retryUntil) {
+        let interrupted = page.status === 'written' || (page.status === 'checking' && page.attempts >= page.retryUntil);
+        while (interrupted || page.attempts < page.retryUntil) {
             if (fatalError) return;
             hooks.signal?.throwIfAborted();
-            const attemptInWindow = Math.max(0, page.attempts - windowStart);
-            const tryingAi = !pageData.chart && useAi && !aiDisabledForRun && !forceFallbackForPage && attemptInWindow < activeWindow - 1;
+            const restoring = interrupted;
+            interrupted = false;
+            const attemptInWindow = Math.max(0, page.attempts - windowStart - Number(restoring));
+            const tryingAi = restoring && page.pendingWrite ? page.pendingWrite.mode === 'ai'
+                : !pageData.chart && useAi && !aiDisabledForRun && !forceFallbackForPage && attemptInWindow < activeWindow - 1;
             const variant = tryingAi ? 0 : Math.min(ATTEMPTS_PER_RUN - 1, fallbackAttempts++);
-            const attempt = page.attempts + 1;
-            page.attempts = attempt;
-            page.status = 'checking';
-            state.steps++;
-            const progressText = tryingAi
+            if (!restoring) {
+                page.attempts++;
+                page.status = 'checking';
+                state.steps++;
+                delete page.candidateDigest;
+                delete page.pendingWrite;
+            }
+            const progressText = restoring ? `正在复核中断前的第 ${contract.page} 页源稿。` : tryingAi
                 ? (retryFeedback ? `正在按版式核验意见优化第 ${contract.page} / ${production.pages.length} 页。`
                     : `正在按所选模板精排第 ${contract.page} / ${production.pages.length} 页。`)
                 : (useAi ? `第 ${contract.page} / ${production.pages.length} 页切换保底版式并检查。`
                     : `正在制作和检查第 ${contract.page} / ${production.pages.length} 页。`);
             await report('authoring', progressText);
             let diff = null, actual = null;
-            delete page.candidateDigest;
             try {
                 let svg;
-                if (tryingAi) {
+                if (restoring) {
+                    svg = await withWorkspaceLock(() => readInterruptedPage(page, project, execute));
+                } else if (tryingAi) {
                     svg = await authorPage({
                         user, state, outline, page: pageData, contract, design: production.design,
                         visualSystem: production.visualSystem, templateSpec: state.templateSpec, retryFeedback, hooks, deps, modelCache
@@ -259,7 +268,7 @@ async function driveOutline(user, id, state, hooks, deps = {}) {
                     diff = inspectPageSource(svg, contract, health, {
                         verifyClosedText: true,
                         totalPages: outline.pages.length,
-                        pruneExtraText: tryingAi
+                        pruneExtraText: tryingAi && !restoring
                     });
                 }
                 catch (_) { throw runtime.error('页面 SVG 格式无效。', 'PPT_MASTER_OUTLINE_SOURCE_XML', 422); }
@@ -296,7 +305,9 @@ async function driveOutline(user, id, state, hooks, deps = {}) {
                         }
                     }
                     const action = { action: 'write', path: contract.path, text: svg };
-                    const result = await writeProjectFile(contract.path, svg);
+                    const result = restoring ? { path: contract.path, sha256: digest } : await writeProjectFile(contract.path, svg);
+                    page.pendingWrite = { sha256: result.sha256, mode: tryingAi ? 'ai' : pageData.chart ? 'chart' : 'fallback',
+                        fallbackReason: lastAiFailure || aiDisableReason };
                     page.status = 'written';
                     markMilestone(state, 'firstPageWrite');
                     await report('authoring', `第 ${contract.page} 页已写入，正在核验版式。`);
@@ -314,7 +325,8 @@ async function driveOutline(user, id, state, hooks, deps = {}) {
                     const notesName = contract.path.split('/').at(-1).replace(/\.svg$/u, '.md');
                     await writeProjectFile(project + '/notes/' + notesName, outlineNotes(outline, pageData));
                     page.status = 'passed';
-                    page.renderMode = tryingAi ? 'ai' : pageData.chart ? 'chart' : 'fallback';
+                    page.renderMode = page.pendingWrite.mode;
+                    delete page.pendingWrite;
                     if (candidateComposition) page.composition = candidateComposition;
                     delete page.qualityFeedback;
                     if (tryingAi) {
@@ -338,8 +350,10 @@ async function driveOutline(user, id, state, hooks, deps = {}) {
             } catch (failure) {
                 hooks.signal?.throwIfAborted();
                 if (temporaryServiceErrors.has(failure.code)) {
-                    page.attempts--;
-                    page.status = 'pending';
+                    if (!restoring && page.status !== 'written') {
+                        page.attempts--;
+                        page.status = 'pending';
+                    }
                     page.serviceFailures = (page.serviceFailures || 0) + 1;
                     if (page.serviceFailures >= 3) {
                         page.attempts = page.retryUntil;
@@ -350,6 +364,7 @@ async function driveOutline(user, id, state, hooks, deps = {}) {
                     fatalError ||= failure;
                     throw failure;
                 }
+                delete page.pendingWrite;
                 if (tryingAi) {
                     lastAiFailure = failure.expose ? failure.message : '模型精排未通过校验。';
                     const timedOut = failure.code === 'PPT_MASTER_MODEL_TIMEOUT';
@@ -471,6 +486,12 @@ async function driveOutline(user, id, state, hooks, deps = {}) {
     }
     if (production.pages.some(page => page.status !== 'passed')) {
         await withWorkspaceLock(() => flushProgressSnapshot(true));
+        const cap = production.aiWindow ? MAX_AI_ATTEMPTS : MAX_ATTEMPTS;
+        const exhausted = production.pages.filter(page => page.status === 'needs_attention' && page.attempts >= cap);
+        if (exhausted.length) {
+            const numbers = exhausted.map(page => page.contract.page).join('、');
+            throw runtime.error(`第 ${numbers} 页重试次数已用尽。已保存通过页，请查看或调整大纲后重新制作。`, 'PPT_MASTER_OUTLINE_PAGES_PENDING', 422);
+        }
         throw runtime.error('部分页面仍需处理。已保存通过页，请在逐页检查中重试。', 'PPT_MASTER_OUTLINE_PAGES_PENDING', 422);
     }
     await report('delivery_review', '正在检查并导出整份演示文稿。');
@@ -544,8 +565,14 @@ function retryOutlinePage(state, pageNumber) {
     if (retryableFallback) {
         delete page.renderMode;
         delete page.fallbackReason;
-        delete state.deliveryReceipt;
     }
+    delete state.deliveryReceipt;
+    delete state.deliveryRetryAttempted;
+    delete state.outlineProduction.visualReview;
+    delete page.pendingWrite;
+    delete page.candidateDigest;
+    delete page.checkedAt;
+    delete page.checkMs;
     page.retryUntil = Math.min(cap, page.attempts + step);
     page.status = 'pending';
     page.serviceFailures = 0;
@@ -568,7 +595,7 @@ function outlineProgress(state) {
             status: current?.status || 'pending', attempts: current?.attempts || 0,
             ...(current?.renderMode ? { renderMode: current.renderMode } : {}),
             ...(fallbackReason ? { fallbackReason } : {}),
-            ...(finalPages.has(page.page) ? { finalVisual: 'passed' } : {}),
+            ...(current?.status === 'passed' && finalPages.has(page.page) ? { finalVisual: 'passed' } : {}),
             checkedAt: current?.checkedAt, checkMs: current?.checkMs,
             failures, canRetry,
             evidenceIssues: state.outline.issues.filter(issue => issue.page === page.page)

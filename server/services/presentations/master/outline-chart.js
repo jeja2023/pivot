@@ -105,7 +105,10 @@ function outlineChartSvg(page, design, region) {
     const { x, y, width, height } = region;
     if (height < 288) throw error('图表与正文无法在可读尺寸下同时放入本页，请精简要点或将图表单独成页。', 'PPT_MASTER_OUTLINE_CHART_CAPACITY', 422);
     const id = 'source-chart-' + page.page;
-    const maxValue = Math.max(...chart.rows.map(row => Number(row.value))) || 1;
+    const numbers = chart.rows.map(row => Number(row.value));
+    const minimum = Math.min(0, ...numbers), maximum = Math.max(0, ...numbers);
+    // 用包含零点的同一值域绘图，零值不伪造柱高。全零时只保留基线和标签。
+    const fraction = value => (value - minimum) / (maximum - minimum || 1);
     const color = design.primary || design.accent;
     const surfaceFill = design.palette?.surface || design.bg;
     const borderStroke = design.palette?.border || design.accent;
@@ -128,34 +131,43 @@ function outlineChartSvg(page, design, region) {
     const innerWidth = Math.max(220, width - 96);
     const slotW = Math.floor(innerWidth / count);
     const barW = Math.min(64, Math.max(24, Math.floor(slotW * 0.46)));
+    const plotBottom = base - (minimum < 0 ? 30 : 0);
+    const plotHeight = plotBottom - chartTop - 24;
+    const ordinate = value => plotBottom - Math.round(fraction(value) * plotHeight);
+    const zeroY = ordinate(0);
     const points = chart.rows.map((row, index) => {
         const cx = innerLeft + Math.floor(slotW * index + slotW / 2);
-        const py = base - Math.round(Number(row.value) / maxValue * (h - 24));
+        const py = ordinate(Number(row.value));
         return [cx, py];
     });
     const line = chart.type === 'line' ? '<polyline points="' + points.map(pair => pair.join(',')).join(' ') + '" fill="none" stroke="' + color + '" stroke-width="3"/>' : '';
     const maxLabelLen = Math.max(...chart.rows.map(row => Array.from(row.label).length), 2);
-    const barLabelW = Math.min(Math.floor(width * 0.34), Math.max(120, maxLabelLen * 20 + 24));
-    const barTrackW = Math.max(120, width - barLabelW - 140);
+    const barLeft = x + 24 + Math.max(100, maxLabelLen * 19 + 14);
+    const valueWidth = Math.max(...chart.rows.map(row => String(row.value).length)) * 11 + 20;
+    const barTrackW = x + width - 24 - valueWidth - barLeft;
+    const abscissa = value => barLeft + Math.round(fraction(value) * barTrackW);
+    const zeroX = abscissa(0);
     const graph = chart.rows.map((row, index) => {
         const [cx, py] = points[index];
         if (chart.type === 'bar') {
             const by = chartTop + Math.floor(index * h / count);
-            const bw = Math.max(4, Math.round(Number(row.value) / maxValue * barTrackW));
+            const end = abscissa(numbers[index]);
             return labelText(row.label, x + 24, by + 20, 18)
-                + '<rect x="' + (x + 24 + barLabelW) + '" y="' + (by + 4) + '" width="' + bw + '" height="18" rx="4" fill="' + color + '"/>'
-                + labelText(row.value, x + 36 + barLabelW + bw, by + 20, 18);
+                + (end === zeroX ? '' : '<rect x="' + Math.min(zeroX, end) + '" y="' + (by + 4) + '" width="' + Math.abs(end - zeroX) + '" height="18" rx="4" fill="' + color + '"/>')
+                + labelText(row.value, x + width - 24, by + 20, 18, 'end');
         }
         const mark = chart.type === 'line'
             ? '<circle cx="' + cx + '" cy="' + py + '" r="5" fill="' + color + '"/>'
-            : '<rect x="' + Math.round(cx - barW / 2) + '" y="' + py + '" width="' + barW + '" height="' + Math.max(4, base - py) + '" rx="4" fill="' + color + '"/>';
-        return mark + labelText(row.value, cx, Math.max(chartTop - 6, py - 10), 18, 'middle')
+            : py === zeroY ? '' : '<rect x="' + Math.round(cx - barW / 2) + '" y="' + Math.min(py, zeroY) + '" width="' + barW + '" height="' + Math.abs(zeroY - py) + '" rx="4" fill="' + color + '"/>';
+        return mark + labelText(row.value, cx, py + (numbers[index] < 0 ? 24 : -10), 18, 'middle')
             + wrappedAxisText(row.label, cx, base + 24, Math.max(48, slotW - 10), 18);
     }).join('');
     const cardFrame = '<rect id="' + id + '-frame" x="' + x + '" y="' + y + '" width="' + width + '" height="' + height + '" rx="12" fill="' + surfaceFill + '" stroke="' + borderStroke + '" stroke-width="1"/>';
-    const axisLine = chart.type === 'bar' ? '' : '<line x1="' + innerLeft + '" y1="' + base + '" x2="' + (innerLeft + innerWidth) + '" y2="' + base + '" stroke="' + borderStroke + '" stroke-width="1"/>';
+    const axisLine = chart.type === 'bar'
+        ? '<line x1="' + zeroX + '" y1="' + chartTop + '" x2="' + zeroX + '" y2="' + base + '" stroke="' + borderStroke + '" stroke-width="1"/>'
+        : '<line x1="' + innerLeft + '" y1="' + zeroY + '" x2="' + (innerLeft + innerWidth) + '" y2="' + zeroY + '" stroke="' + borderStroke + '" stroke-width="1"/>';
     const payload = { x, y, width, height, name: id, type: chart.type, title: chartLabel, show_legend: false,
-        categories: chart.rows.map(row => row.label), series: [{ name: chart.measure, values: chart.rows.map(row => Number(row.value)) }],
+        categories: chart.rows.map(row => row.label), series: [{ name: chart.measure, values: numbers }],
         data_labels: { show_value: true, position: chart.type === 'line' ? 'above' : 'outside_end', font_size: 18, color: design.text },
         ...(chart.type === 'line' ? { line_style: 'lineMarker' } : {}),
         style: { colors: [color], font_color: design.text, axis_color: design.text, grid_color: borderStroke, font_size: 18,

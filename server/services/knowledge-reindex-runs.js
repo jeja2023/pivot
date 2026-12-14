@@ -1,6 +1,7 @@
 'use strict';
 
 const { query, transaction } = require('../db/client');
+const { getBeijingTimestamp } = require('../time');
 const { isSuperAdmin } = require('../permissions');
 const { createKnowledgeIngestionQueue } = require('./knowledge-ingestion-jobs');
 const { buildDocumentAccessFilter, normalizeKnowledgeUser } = require('./knowledge-access');
@@ -108,10 +109,23 @@ async function enqueueKnowledgeReindexBatch({ actor, ids, kind }, { transaction:
     return { run, scheduled, alreadyProcessing, items, affectedUsers: affected.size };
 }
 
+async function settleCancelledProcessingDocs(trx, docIds) {
+    const uniqueDocIds = [...new Set((docIds || []).map(id => Number(id)).filter(id => Number.isSafeInteger(id) && id > 0))];
+    if (!uniqueDocIds.length) return;
+    await trx.execute(`UPDATE knowledge_docs
+        SET status = 'error', error_message = '重建任务已终止，可重新发起重建', progress = 0, updated_at = ?
+        WHERE id = ANY(?::bigint[]) AND status = 'processing' AND COALESCE(chunk_count, 0) = 0 AND deleted_at IS NULL
+          AND NOT EXISTS (
+              SELECT 1 FROM knowledge_ingestion_jobs j
+              WHERE j.doc_id = knowledge_docs.id AND j.${UNFINISHED}
+          )`, [getBeijingTimestamp(), uniqueDocIds]);
+}
+
 async function cancelReindexRun(trx, id) {
-    await trx.execute(`UPDATE knowledge_ingestion_jobs SET status = 'cancelled', stage = 'cancelled',
+    const cancelled = await trx.query(`UPDATE knowledge_ingestion_jobs SET status = 'cancelled', stage = 'cancelled',
         locked_by = '', locked_at = NULL, next_retry_at = NULL, completed_at = NOW(), updated_at = NOW()
-        WHERE reindex_run_id = ? AND ${UNFINISHED}`, [id]);
+        WHERE reindex_run_id = ? AND ${UNFINISHED} RETURNING doc_id`, [id]);
+    await settleCancelledProcessingDocs(trx, cancelled.map(row => row.doc_id));
     await trx.execute(`UPDATE knowledge_full_reindex_runs SET status = 'cancelled', paused_at = NULL,
         completed_at = NOW(), updated_at = NOW() WHERE id = ?`, [id]);
 }
@@ -153,6 +167,38 @@ async function controlKnowledgeReindexRun(actor, id, action, { transaction: tran
     });
 }
 
+async function cancelAllKnowledgeReindexRuns(actor, { transaction: transact = transaction } = {}) {
+    const admin = isSuperAdmin(actor);
+    return transact(async trx => {
+        const rows = await trx.query(`SELECT r.id FROM knowledge_full_reindex_runs r
+            WHERE r.status <> 'cancelled'
+              AND (r.status IN ('queued', 'running')
+                OR EXISTS (SELECT 1 FROM knowledge_ingestion_jobs j WHERE j.reindex_run_id = r.id AND j.${UNFINISHED}))
+              ${admin ? '' : `AND r.kind <> 'full' AND r.requested_by = ?
+                AND NOT EXISTS (SELECT 1 FROM knowledge_ingestion_jobs j WHERE j.reindex_run_id = r.id AND j.user_id <> ?)`}
+            ORDER BY r.id FOR UPDATE`, admin ? [] : [actor.id, actor.id]);
+        const runIds = rows.map(row => Number(row.id));
+        if (!runIds.length) return { cancelledRuns: 0, cancelledJobs: 0, runIds: [] };
+        await trx.query(`SELECT id FROM knowledge_ingestion_jobs
+            WHERE reindex_run_id = ANY(?::bigint[]) AND ${UNFINISHED} ORDER BY id FOR UPDATE`, [runIds]);
+        const cancelled = await trx.query(`UPDATE knowledge_ingestion_jobs
+            SET status = 'cancelled', stage = 'cancelled',
+                locked_by = '', locked_at = NULL, next_retry_at = NULL, completed_at = NOW(), updated_at = NOW()
+            WHERE reindex_run_id = ANY(?::bigint[]) AND ${UNFINISHED} RETURNING doc_id`, [runIds]);
+        await settleCancelledProcessingDocs(trx, cancelled.map(row => row.doc_id));
+        await trx.execute(`UPDATE knowledge_full_reindex_runs
+            SET status = 'cancelled', paused_at = NULL, completed_at = NOW(), updated_at = NOW()
+            WHERE id = ANY(?::bigint[])`, [runIds]);
+        return { cancelledRuns: runIds.length, cancelledJobs: cancelled.length, runIds };
+    });
+}
+
 module.exports = {
-    presentRun, latestFullRun, listKnowledgeReindexRuns, enqueueKnowledgeReindexBatch, controlKnowledgeReindexRun, cancelReindexRun
+    presentRun,
+    latestFullRun,
+    listKnowledgeReindexRuns,
+    enqueueKnowledgeReindexBatch,
+    controlKnowledgeReindexRun,
+    cancelReindexRun,
+    cancelAllKnowledgeReindexRuns
 };

@@ -309,14 +309,22 @@ test('非管理员与非个人配置模型查看模型配置时向量生成与OC
 test('设置页侧栏导航分组标题左对齐、具备图标与键盘焦点样式，且窄屏横向展平不抖动', () => {
     const styles = read('client/chat/styles/admin/admin-layout.css');
     const adminJs = read('client/chat/admin.js');
+    const shellStart = read('client/chat/partials/settings/shell-start.html');
 
     assert.match(styles, /\.admin-nav-group-label\s*\{[^}]*text-align:\s*left;/);
+    assert.match(styles, /\.admin-nav-group:not\(\.hidden\)\s*~\s*\.admin-nav-group:not\(\.hidden\)/);
     assert.match(styles, /\.admin-nav-group:not\(\.admin-only\)\s*\+\s*\.admin-nav-group\.admin-only/);
     assert.match(styles, /\.admin-tab::before\s*\{[^}]*mask-image:/);
     assert.match(styles, /\.admin-tab:focus-visible\s*\{[^}]*outline:/);
     assert.doesNotMatch(styles, /\.admin-tab:hover\s*\{[^}]*padding-left:\s*15px/);
     assert.match(styles, /@media\s*\(max-width:\s*760px\)[\s\S]*?\.settings-workspace-view\s+\.admin-nav-group\s*\{[^}]*flex-direction:\s*row;/);
     assert.match(adminJs, /activeTabBtn\?\.scrollIntoView\?\./);
+
+    // 管理员默认页「数据概览」位于侧栏最顶部，普通用户默认页「模型配置」位于首个非 admin-only 分组首项
+    const tabIds = [...shellStart.matchAll(/<button id="tab-([^"]+)"/g)].map(m => m[1]);
+    assert.equal(tabIds[0], 'ops', '管理员默认展示的数据概览应位于侧栏首项');
+    assert.equal(tabIds[1], 'models', '普通用户默认展示的模型配置应位于首个普通用户可见分组首项');
+    assert.equal(tabIds[tabIds.length - 1], 'logs', '审计日志保持在监控与审计分组末项');
 });
 
 

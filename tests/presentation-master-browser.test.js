@@ -152,7 +152,7 @@ test('草稿列表直接打开站内逐页预览，保留编辑、下载和制�
         await expect(page.getByRole('button', { name: '收藏', exact: true })).toBeVisible();
         await expect(page.getByRole('button', { name: '标签', exact: true })).toBeVisible();
         await expect(page.getByRole('button', { name: '复制', exact: true })).toBeVisible();
-        await expect(page.getByRole('button', { name: '删除', exact: true })).toBeVisible();
+        await expect(page.getByRole('button', { name: '归档', exact: true })).toBeVisible();
         await entry.click();
         const viewer = page.getByRole('region', { name: '项目测试', exact: true });
         await expect(viewer).toHaveClass(/is-workbench/u);
@@ -533,13 +533,16 @@ test('每轮明细显示失败调用、旧记录和分钟进位，桌面与窄�
         const task = {
             id: 'fixture-task', status: 'failed', request: { presentationId: '', tokenBudget: 0 },
             workflowProgress: { phase: 'first_page', goal: '完成首张页面', calls: 4, limit: 16 },
+            actionSummary: { uniquePages: 8, pageRewrites: 2 },
+            productionStats: { reusedChecks: 3, reusedReferences: 1, protectedWrites: 2 },
             draftCitationIssues: [{ page: 1, item: 1, reason: '需核对原文' }, { page: 2, titleClaim: true, reason: '标题待核对' }],
             usageDiagnostics: [
                 { ...prior, call: 1, outcome: 'retry', correctionKind: 'action_fields', actionType: 'write', actionIndex: 1,
                     fieldMessage: require('../server/services/presentations/master/action-parameters').fieldMessage('write', 1, ['append']) },
                 { ...prior, call: 2, step: 2, outcome: 'model_failed', errorCode: 'PPT_MASTER_MODEL_TIMEOUT',
                     startedAt, durationMs: 119900, inputTokens: null, outputTokens: null },
-                { ...prior, call: 3, step: 2, startedAt, durationMs: 59950, outcome: 'citation_placeholder', errorCode: 'PPT_MASTER_CITATION_REVIEW_REQUIRED' },
+                { ...prior, call: 3, step: 2, startedAt, durationMs: 59950, outcome: 'citation_placeholder', errorCode: 'PPT_MASTER_CITATION_REVIEW_REQUIRED',
+                    zeroReport: true, inputEstimated: true, outputEstimated: true },
                 { ...prior, call: 4, step: 3, startedAt, durationMs: null, outcome: 'tool_failed', actions: [
                     { action: 'read', path: 'validation/text_calibration.json', unavailable: true },
                     { action: 'run', tool: 'project', subcommand: 'validate', failed: true, exitCode: 1, projectIssues: ['lock'],
@@ -553,6 +556,9 @@ test('每轮明细显示失败调用、旧记录和分钟进位，桌面与窄�
         await page.locator('#presentation-master-start').click();
         const panel = page.locator('#presentation-master-status');
         await expect(panel).toContainText('本阶段已发起 4 / 16 次模型请求');
+        await expect(panel).toContainText('已写入 8 页，重写 2 次');
+        await expect(panel).toContainText('复用检查 3 次');
+        await expect(panel).toContainText('端点用量异常 1 轮');
         const citations = panel.locator('details.presentation-master-citation-details');
         await expect(citations.locator('p').first()).toBeHidden();
         await citations.getByText('2 页有 2 处待核对').click();
@@ -574,6 +580,8 @@ test('每轮明细显示失败调用、旧记录和分钟进位，桌面与窄�
             const placeholder = dialog.getByRole('listitem').filter({ hasText: '第 3 次模型调用' });
             await expect(placeholder).toContainText('用待核对占位文字继续制作');
             await expect(placeholder).toContainText('压缩 0 条历史写入');
+            await expect(placeholder).toContainText('输入 10（估算），输出 2（估算）');
+            await expect(placeholder).toContainText('端点用量为零');
             const project = dialog.getByRole('listitem').filter({ hasText: '第 4 次模型调用' });
             await expect(project).toContainText('记录尚未生成');
             await expect(project).toContainText('项目校验未通过。请核对执行锁。spec_lock.md communication 中的 objective 缺失。');
@@ -723,6 +731,61 @@ test('新建任务可在桌面和窄屏选择不限累计预算，并显示超�
     } finally { await context.close(); }
 });
 
+test('重排失败可直接从文稿库打开原交付稿，保留预览与下载入口', async () => {
+    const context = await fixture();
+    try {
+        const page = await pageFor(context, { width: 390, height: 844 });
+        const task = { id: 'fixture-task', status: 'failed', hasPriorDelivery: true, outlinePlanId: 'plan',
+            request: { title: '季度汇报' }, result: { files: [{ format: 'pptx', renditionId: 12 }, { format: 'zip', renditionId: 13 }] } };
+        await page.route('**/master/tasks/fixture-task', route => route.fulfill({ json: { task } }));
+        await page.locator('#presentation-master-start').click();
+        const panel = page.locator('#presentation-master-status');
+        await expect(panel).toContainText('重排未完成，原交付稿已保留');
+        for (const name of ['下载原交付稿（.pptx）', '预览原交付稿', '编辑原交付稿', '下载原项目源包']) {
+            await expect(panel.getByRole('button', { name, exact: true })).toBeVisible();
+        }
+        const source = await page.evaluate(async () => {
+            let input;
+            window.Pivot.exposeModule('apps.presentations.native', { open: async value => { input = value; } });
+            await window.Pivot.moduleApi('apps.presentations.documentPreview').openEditor('fixture-task', {
+                requestJson: window.fixtureHelpers.requestJson, isCurrent: () => true
+            });
+            return input;
+        });
+        assert.equal(source.sourceRenditionId, '12');
+        assert.equal(source.reuseSource, true);
+    } finally { await context.close(); }
+});
+
+test('自主制作说明自动出稿，模式和原稿冲突时不预检模型、不上传素材', async () => {
+    const context = await fixture();
+    try {
+        const page = await pageFor(context);
+        await page.getByRole('button', { name: '改用自由设计' }).click();
+        const profile = page.locator('#presentation-master-profile');
+        await expect(profile.locator('option:checked')).toHaveText('自主规划并生成初稿');
+        await expect(profile.locator('option[value="quick"]')).toHaveText('快速生成初稿');
+        const requests = [];
+        page.on('request', request => { if (request.method() === 'POST') requests.push(request.url()); });
+        const deck = { name: '原稿.pptx', mimeType: 'application/vnd.openxmlformats-officedocument.presentationml.presentation', buffer: Buffer.from('原稿') };
+        const image = { name: '参考图.png', mimeType: 'image/png', buffer: Buffer.from('图片') };
+        for (const [mode, files, notice] of [
+            ['beautify', [image], '美化原稿需要'], ['image_to_pptx', [image, deck], '根据图片重建需要'],
+            ['image_to_pptx', [], '根据图片重建需要'], ['default', [deck, deck], '只保留一份']
+        ]) {
+            await profile.selectOption(mode);
+            await page.locator('#presentation-master-source').setInputFiles(files);
+            await page.locator('#presentation-master-start').click();
+            await expect(page.locator('#presentation-master-form-error')).toContainText(notice);
+        }
+        await page.locator('#presentation-master-operation').selectOption('edit_native');
+        await page.locator('#presentation-master-source').setInputFiles([image]);
+        await page.locator('#presentation-master-start').click();
+        await expect(page.locator('#presentation-master-form-error')).toContainText('编辑需要一份 PPTX');
+        assert.deepEqual(requests, []);
+    } finally { await context.close(); }
+});
+
 test('切换模板保留未提交内容，关闭后清空旧任务问题、进度和下载入口', async () => {
     const context = await fixture();
     try {
@@ -860,6 +923,7 @@ test('关闭后迟到的旧原稿详情不能覆盖重开后已选择的新原�
                 return { document: { id, title: id === 'old' ? '甲原稿' : '乙原稿', version: 1, currentVersion: 1, manifest: { slides: [{ index: 0, objects: [] }] } } };
             };
         });
+        await page.addScriptTag({ path: path.join(root, 'client/chat/apps-workbench-presentation-native-jobs.js') });
         await page.addScriptTag({ path: path.join(root, 'client/chat/apps-workbench-presentation-native.js') });
         await page.evaluate(() => window.Pivot.moduleApi('apps.presentations.native').bind({}, { requestJson: window.nativeFixture }));
         const chooser = page.locator('#presentation-native-documents'), notice = page.locator('#presentation-native-notice');
@@ -1420,68 +1484,185 @@ test('完整制作记录、完整制作过程、每轮模型用量与材料提�
     } finally { await context.close(); }
 });
 
+async function nativeEditorFixture(context, version = 1) {
+    const page = await pageFor(context, { width: 1920, height: 1080 }, 'light', false);
+    const task = {
+        id: 'fixture-task', status: 'completed', draftFirst: true, request: { title: '宽屏编辑回归' },
+        result: { files: [{ format: 'pptx', renditionId: 1, filename: '宽屏编辑回归.pptx' }] }
+    };
+    const previewSvg = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720"><rect width="1280" height="720" fill="#1e293b"/></svg>');
+    const doc = {
+        id: 'doc-wide', title: '宽屏编辑回归', version, currentVersion: version,
+        manifest: {
+            width: 1280, height: 720, previewNotice: '预览提示',
+            slides: [{
+                index: 0, previewUrl: previewSvg,
+                objects: [
+                    { id: 'o1', kind: 'sp', name: 'header-rule', runs: [], formulas: [] },
+                    { id: 'o2', kind: 'grpSp', name: 'heading', runs: [], formulas: [] },
+                    { id: 'o3', kind: 'sp', name: 'TextBox 3', parentId: 'o2', frame: { x: 116, y: 155, width: 1070, height: 43, rotation: 0 }, fill: { type: 'none' }, runs: [{ paragraph: 0, run: 0, text: '离线机房运行环境', fontSize: 28, fontFamily: 'Microsoft YaHei', bold: true, italic: false }], formulas: [] },
+                    { id: 'o4', kind: 'grpSp', name: 'point-1', runs: [], formulas: [] },
+                    { id: 'o5', kind: 'sp', name: 'Rectangle 5', parentId: 'o4', runs: [], formulas: [] }
+                ]
+            }, {
+                index: 1, previewUrl: previewSvg,
+                objects: [
+                    { id: 'o6', kind: 'sp', name: 'TextBox 6', runs: [{ paragraph: 0, run: 0, text: '第二页核心要点' }], formulas: [] }
+                ]
+            }]
+        }
+    };
+    await page.route('**/master/tasks/fixture-task', route => route.fulfill({ json: { task } }));
+    await page.route('**/master/tasks/fixture-task/review-pages', route => route.fulfill({ json: { pages: [
+        { page: 1, title: '封面页', file: `review-${'b'.repeat(64)}-1.png` },
+        { page: 2, title: '核心结论', file: `review-${'b'.repeat(64)}-2.png` }
+    ] } }));
+    await page.route('**/review-pages/*.png', route => route.fulfill({ contentType: 'image/png', body: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a7eQAAAAASUVORK5CYII=', 'base64') }));
+    await page.route('**/native/info', route => route.fulfill({ json: { engine: { enabled: true } } }));
+    await page.route('**/native/documents', route => route.fulfill({ json: { documents: [{ id: 'doc-wide', title: '宽屏编辑回归', current_version: 1 }] } }));
+    await page.route('**/native/jobs', route => route.fulfill({ json: { task: { id: 'job-1', status: 'completed', result: { documentId: 'doc-wide' } } } }));
+    await page.route('**/native/jobs/job-1', route => route.fulfill({ json: { task: { id: 'job-1', status: 'completed', result: { documentId: 'doc-wide' } } } }));
+    await page.route('**/native/documents/doc-wide', route => route.fulfill({ json: { document: doc } }));
+    await page.route('**/native/documents/doc-wide/versions', route => route.fulfill({ json: { versions: Array.from({ length: doc.currentVersion }, (_, i) => ({ version: doc.currentVersion - i })) } }));
+    await page.route('**/native/documents/doc-wide/presence', route => route.fulfill({ json: { activeCollaborators: [{ userId: 1, username: 'admin', displayName: '管理员', slideId: 'slide_0' }], presences: [{ userId: 1, username: 'admin', displayName: '管理员', slideId: 'slide_0' }] } }));
+    await page.route('**/native/documents/doc-wide/comments', route => route.fulfill({ json: { comments: [{ id: 11, slideId: 'slide_0', userName: '审核员', content: '封面页标题清晰', status: 'open', replies: [] }], total: 1 } }));
+    for (const file of ['presentation-native-geometry.js', 'apps-workbench-presentation-native-properties.js', 'apps-workbench-presentation-native-presenter.js', 'apps-workbench-presentations-collab.js', 'apps-workbench-presentation-native.js', 'apps-workbench-presentation-document-preview.js', 'apps-workbench-presentations-library.js']) {
+        await page.addScriptTag({ url: '/chat/' + file });
+    }
+    await page.evaluate(() => {
+        document.body.style.margin = '0';
+        document.body.innerHTML = '<div class="presentations-view" style="height:100vh"><div class="presentation-workbench"><div id="presentation-library"><table><tbody id="presentation-library-table-body"></tbody></table></div><div id="presentation-editor" class="presentation-editor hidden"></div></div></div>';
+        window.Pivot.moduleApi('apps.presentations.native').bind(window.fixtureState, window.fixtureHelpers);
+        const state = { libraryFilters: {}, documents: [{ id: 'fixture-task', title: '宽屏编辑回归', status: 'draft', masterDraft: true }] };
+        window.Pivot.moduleApi('apps.presentations.library').render(state, { templateById: () => null });
+        document.getElementById('presentation-library-table-body').addEventListener('click', event => {
+            const button = event.target.closest('button[data-presentation-action]');
+            if (button) void window.Pivot.moduleApi('apps.presentations.library').runAction(button, { API: '/api/apps/presentations', requestJson: window.fixtureHelpers.requestJson });
+        });
+    });
+
+    await page.getByRole('button', { name: '打开', exact: true }).click();
+    const editor = page.locator('#presentation-editor.is-native-presentation');
+    await expect(editor.locator('#presentation-native-preview')).toBeVisible();
+    return { page, editor, doc };
+}
+
+test('原稿取消切换保持原值，下载区分保存版本，提交到回读完成期间锁定编辑，历史版只读', async () => {
+    const context = await fixture();
+    try {
+        const { page, doc, editor } = await nativeEditorFixture(context, 2);
+        await page.evaluate(() => { window.Pivot.legacy.showConfirm = async () => false; });
+        await page.route('**/native/documents/doc-wide/download*', route => route.fulfill({
+            headers: { 'Content-Disposition': 'attachment; filename="saved-version.pptx"' }, body: 'saved'
+        }));
+        const select = editor.locator('#presentation-native-object');
+        const slide = editor.locator('#presentation-native-slide');
+        const version = editor.locator('#presentation-native-version');
+        const field = editor.getByRole('textbox', { name: '文字分段1', exact: true });
+        await select.selectOption('o3');
+        await field.fill('保存后的新标题');
+        await select.selectOption('o1');
+        await slide.selectOption('1');
+        await version.selectOption('1');
+        await expect(select).toHaveValue('o3');
+        await expect(slide).toHaveValue('0');
+        await expect(version).toHaveValue('2');
+        await expect(field).toHaveValue('保存后的新标题');
+        const download = async () => {
+            await editor.locator('#presentation-native-export-dropdown summary').click();
+            await editor.locator('#presentation-native-download-btn').click();
+        };
+        await download();
+        const first = page.waitForEvent('download');
+        await editor.getByRole('button', { name: '仅下载已保存版 v2' }).click();
+        assert.equal(new URL((await first).url()).searchParams.get('version'), '2');
+        await expect(field).toHaveValue('保存后的新标题');
+        let release;
+        const hold = new Promise(resolve => { release = resolve; });
+        const started = page.waitForRequest(r => r.url().endsWith('/native/jobs') && r.method() === 'POST');
+        const saved = { id: 'job-2', status: 'completed', result: { documentId: 'doc-wide', version: 3 } };
+        await page.route('**/native/jobs', async route => { await hold; await route.fulfill({ json: { task: saved } }); });
+        await page.route('**/native/jobs/job-2', route => route.fulfill({ json: { task: saved } }));
+        const second = page.waitForEvent('download', { timeout: 8000 }).catch(() => null);
+        await editor.getByRole('button', { name: '保存后下载' }).click();
+        try {
+            const patch = (await started).postDataJSON().patches[0];
+            assert.equal(patch.objectId, 'o3');
+            assert.equal(patch.slideIndex, 0);
+            await expect(field).toBeDisabled();
+            await expect(slide).toBeDisabled();
+            await expect(editor.locator('#presentation-native-save')).toBeDisabled();
+            doc.version = doc.currentVersion = 3;
+            doc.manifest.slides[0].objects[2].runs[0].text = '保存后的新标题';
+        } finally { release(); }
+        await expect(version).toHaveValue('3');
+        assert.equal(new URL((await second).url()).searchParams.get('version'), '3');
+        await select.selectOption('o3');
+        await expect(field).toHaveValue('保存后的新标题');
+        await expect(field).toBeEditable();
+        await page.route('**/native/documents/doc-wide/versions/1', route => route.fulfill({ json: { document: { ...doc, version: 1 } } }));
+        await version.selectOption('1');
+        await expect(version).toHaveValue('1');
+        await select.selectOption('o3');
+        await expect(field).not.toBeEditable();
+        await expect(editor.locator('#presentation-native-save')).toBeDisabled();
+        await page.route('**/native/documents/doc-wide/versions/3', route => route.fulfill({ json: {
+            document: { ...doc, version: 3, isOwner: false, collaboratorRole: 'viewer' }
+        } }));
+        await version.selectOption('3');
+        await expect(version).toHaveValue('3');
+        await select.selectOption('o3');
+        await expect(field).not.toBeEditable();
+        await expect(field).toHaveJSProperty('readOnly', true);
+        await expect(editor.locator('#presentation-native-save')).toBeDisabled();
+        assert.equal(await page.evaluate(() => window.Pivot.moduleApi('apps.presentations.native').hasLocalChanges()), false);
+    } finally { await context.close(); }
+});
+
+test('原稿后台任务查询中断仍可操作，联网恢复原任务并停止，保留本地输入', async () => {
+    const context = await fixture();
+    try {
+        const { page, editor } = await nativeEditorFixture(context);
+        await editor.locator('#presentation-native-object').selectOption('o3');
+        const field = editor.getByRole('textbox', { name: '文字分段1', exact: true });
+        await field.fill('测试连接失败');
+        let submissions = 0, online = false, cancelled = false;
+        const job = () => ({ id: 'busy-job', status: cancelled ? 'cancelled' : 'working' });
+        await page.route('**/native/jobs', route => {
+            submissions++;
+            return route.fulfill({ json: { task: job() } });
+        });
+        await page.route('**/native/jobs/busy-job', route => online ? route.fulfill({ json: { task: job() } })
+            : route.fulfill({ status: 503, json: { error: '模拟连接异常' } }));
+        await page.route('**/native/jobs/busy-job/cancel', route => {
+            cancelled = true;
+            return route.fulfill({ json: { task: job() } });
+        });
+        await page.evaluate(() => {
+            const schedule = window.setTimeout;
+            window.setTimeout = (fn, ms, ...args) => schedule(fn, ms === 3000 ? 10 : ms, ...args);
+        });
+        await editor.locator('#presentation-native-save').click();
+        const panel = editor.locator('#presentation-native-status');
+        await expect(panel).toContainText('进度查询中断');
+        await expect(panel.getByRole('button', { name: '重新查询' })).toBeVisible();
+        await expect(panel.getByRole('button', { name: '停止任务' })).toBeVisible();
+        await expect(field).toBeDisabled();
+        online = true;
+        await page.evaluate(() => window.dispatchEvent(new window.Event('online')));
+        await expect(panel).toContainText('正在处理');
+        await panel.getByRole('button', { name: '停止任务' }).click();
+        await expect(panel).toContainText('已停止');
+        await expect(field).toBeEditable();
+        await expect(field).toHaveValue('测试连接失败');
+        assert.equal(submissions, 1);
+    } finally { await context.close(); }
+});
+
 test('原生编辑页宽屏默认画布充分展示，打开制作记录和打开其他 PPTX 弹窗关闭后均停留在编辑页', async () => {
     const context = await fixture();
     try {
-        const page = await pageFor(context, { width: 1920, height: 1080 }, 'light', false);
-        const task = {
-            id: 'fixture-task', status: 'completed', draftFirst: true, request: { title: '宽屏编辑回归' },
-            result: { files: [{ format: 'pptx', renditionId: 1, filename: '宽屏编辑回归.pptx' }] }
-        };
-        const previewSvg = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720"><rect width="1280" height="720" fill="#1e293b"/></svg>');
-        const doc = {
-            id: 'doc-wide', title: '宽屏编辑回归', version: 1, currentVersion: 1,
-            manifest: {
-                width: 1280, height: 720, previewNotice: '预览提示',
-                slides: [{
-                    index: 0, previewUrl: previewSvg,
-                    objects: [
-                        { id: 'o1', kind: 'sp', name: 'header-rule', runs: [], formulas: [] },
-                        { id: 'o2', kind: 'grpSp', name: 'heading', runs: [], formulas: [] },
-                        { id: 'o3', kind: 'sp', name: 'TextBox 3', parentId: 'o2', frame: { x: 116, y: 155, width: 1070, height: 43, rotation: 0 }, fill: { type: 'none' }, runs: [{ paragraph: 0, run: 0, text: '离线机房运行环境', fontSize: 28, fontFamily: 'Microsoft YaHei', bold: true, italic: false }], formulas: [] },
-                        { id: 'o4', kind: 'grpSp', name: 'point-1', runs: [], formulas: [] },
-                        { id: 'o5', kind: 'sp', name: 'Rectangle 5', parentId: 'o4', runs: [], formulas: [] }
-                    ]
-                }, {
-                    index: 1, previewUrl: previewSvg,
-                    objects: [
-                        { id: 'o6', kind: 'sp', name: 'TextBox 6', runs: [{ paragraph: 0, run: 0, text: '第二页核心要点' }], formulas: [] }
-                    ]
-                }]
-            }
-        };
-        await page.route('**/master/tasks/fixture-task', route => route.fulfill({ json: { task } }));
-        await page.route('**/master/tasks/fixture-task/review-pages', route => route.fulfill({ json: { pages: [
-            { page: 1, title: '封面页', file: `review-${'b'.repeat(64)}-1.png` },
-            { page: 2, title: '核心结论', file: `review-${'b'.repeat(64)}-2.png` }
-        ] } }));
-        await page.route('**/review-pages/*.png', route => route.fulfill({ contentType: 'image/png', body: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a7eQAAAAASUVORK5CYII=', 'base64') }));
-        await page.route('**/native/info', route => route.fulfill({ json: { engine: { enabled: true } } }));
-        await page.route('**/native/documents', route => route.fulfill({ json: { documents: [{ id: 'doc-wide', title: '宽屏编辑回归', current_version: 1 }] } }));
-        await page.route('**/native/jobs', route => route.fulfill({ json: { task: { id: 'job-1', status: 'completed', result: { documentId: 'doc-wide' } } } }));
-        await page.route('**/native/jobs/job-1', route => route.fulfill({ json: { task: { id: 'job-1', status: 'completed', result: { documentId: 'doc-wide' } } } }));
-        await page.route('**/native/documents/doc-wide', route => route.fulfill({ json: { document: doc } }));
-        await page.route('**/native/documents/doc-wide/versions', route => route.fulfill({ json: { versions: [{ version: 1 }] } }));
-        await page.route('**/native/documents/doc-wide/presence', route => route.fulfill({ json: { activeCollaborators: [{ userId: 1, username: 'admin', displayName: '管理员', slideId: 'slide_0' }], presences: [{ userId: 1, username: 'admin', displayName: '管理员', slideId: 'slide_0' }] } }));
-        await page.route('**/native/documents/doc-wide/comments', route => route.fulfill({ json: { comments: [{ id: 11, slideId: 'slide_0', userName: '审核员', content: '封面页标题清晰', status: 'open', replies: [] }], total: 1 } }));
-        for (const file of ['presentation-native-geometry.js', 'apps-workbench-presentation-native-properties.js', 'apps-workbench-presentation-native-presenter.js', 'apps-workbench-presentations-collab.js', 'apps-workbench-presentation-native.js', 'apps-workbench-presentation-document-preview.js', 'apps-workbench-presentations-library.js']) {
-            await page.addScriptTag({ url: '/chat/' + file });
-        }
-        await page.evaluate(() => {
-            document.body.style.margin = '0';
-            document.body.innerHTML = '<div class="presentations-view" style="height:100vh"><div class="presentation-workbench"><div id="presentation-library"><table><tbody id="presentation-library-table-body"></tbody></table></div><div id="presentation-editor" class="presentation-editor hidden"></div></div></div>';
-            window.Pivot.moduleApi('apps.presentations.native').bind(window.fixtureState, window.fixtureHelpers);
-            const state = { libraryFilters: {}, documents: [{ id: 'fixture-task', title: '宽屏编辑回归', status: 'draft', masterDraft: true }] };
-            window.Pivot.moduleApi('apps.presentations.library').render(state, { templateById: () => null });
-            document.getElementById('presentation-library-table-body').addEventListener('click', event => {
-                const button = event.target.closest('button[data-presentation-action]');
-                if (button) void window.Pivot.moduleApi('apps.presentations.library').runAction(button, { API: '/api/apps/presentations', requestJson: window.fixtureHelpers.requestJson });
-            });
-        });
-
-        await page.getByRole('button', { name: '打开', exact: true }).click();
-        const editor = page.locator('#presentation-editor.is-native-presentation');
-        await expect(editor.locator('#presentation-native-preview')).toBeVisible();
+        const { page, editor } = await nativeEditorFixture(context);
         const stageBox = await editor.locator('#presentation-native-stage').boundingBox();
         assert(stageBox && stageBox.width >= 1200, `1920 宽屏下默认画布宽度应充分展示，实际 ${stageBox?.width}`);
         const noOverflowWide = await editor.locator('.presentation-native-stage-scroll').evaluate(el => el.scrollHeight <= el.clientHeight + 1 && el.scrollWidth <= el.clientWidth + 1);

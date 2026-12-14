@@ -510,7 +510,7 @@
                                                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" width="16" height="16" aria-hidden="true"><rect x="2" y="3" width="20" height="14" rx="2" ry="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
                                                 <div class="presentation-dropdown-text">
                                                     <strong>PPT Master 自主制作</strong>
-                                                    <small>由制作引擎自主编排，适合明确交付要求的任务</small>
+                                                    <small>自动规划并生成初稿，需要先确认大纲时请选择智能制作 PPT</small>
                                                 </div>
                                             </button>
                                             <button id="presentation-create-standard-mode-btn" class="btn-secondary presentation-dropdown-item" type="button" title="先生成并确认大纲，再生成可在线编辑的演示文稿初稿">
@@ -596,8 +596,9 @@
                                 <div class="presentation-editor-title-wrap">
                                     <button id="presentation-back-to-library-btn" class="btn-secondary" type="button">返回文稿库</button>
                                     <input id="presentation-title-input" class="presentation-title-input" aria-label="演示文稿名称" maxlength="160">
+                                    <button id="presentation-toggle-pages-btn" class="btn-secondary" type="button" aria-controls="presentation-slide-rail" aria-expanded="false">页面</button>
                                     <button id="presentation-toggle-inspector-btn" class="btn-secondary presentation-inspector-toggle" type="button" aria-controls="presentation-inspector" aria-expanded="true">收起属性栏</button>
-                                    <span id="presentation-save-state" class="presentation-save-state" role="status">已保存</span>
+                                    <button id="presentation-save-state" type="button" class="presentation-save-state btn-secondary" aria-live="polite" title="保存失败时重试或同步最新版本">已保存</button>
                                     <span id="presentation-generation-progress" class="presentation-save-state hidden" role="status"></span>
                                     <button id="presentation-free-layout-open" class="btn-secondary hidden" type="button">查看自由排版</button>
                                     <button id="presentation-fill-missing-btn" class="btn-secondary hidden" type="button">补齐缺页</button>
@@ -721,7 +722,7 @@
                                 </div>
                             </header>
                             <div class="presentation-editor-layout">
-                                <aside class="presentation-slide-rail">
+                                <aside id="presentation-slide-rail" class="presentation-slide-rail">
                                     <div class="presentation-rail-head"><strong>页面</strong><div><button id="presentation-add-slide-btn" class="btn-secondary" type="button">+ 页面</button><button id="presentation-duplicate-slide-btn" class="btn-secondary" type="button" title="复制当前页">复制</button></div></div>
                                     <div class="presentation-page-actions"><button id="presentation-move-slide-up-btn" class="btn-secondary" type="button">上移</button><button id="presentation-move-slide-down-btn" class="btn-secondary" type="button">下移</button><button id="presentation-delete-slide-btn" class="btn-secondary" type="button">删除</button><button id="presentation-toggle-slide-review-btn" class="btn-secondary" type="button">批准页面</button></div>
                                     <div id="presentation-slide-list" class="presentation-slide-list" aria-label="幻灯片列表"></div>
@@ -733,7 +734,7 @@
                                         <span id="presentation-slide-meta" class="presentation-slide-meta"></span>
                                     </div>
                                     <div id="presentation-stage-scroll" class="presentation-stage-scroll">
-                                        <div id="presentation-stage" class="presentation-stage" role="application" aria-label="演示文稿画布"></div>
+                                        <div id="presentation-stage" class="presentation-stage" tabindex="0" role="application" aria-label="演示文稿画布"></div>
                                     </div>
                                 </main>
                                 <aside id="presentation-inspector" class="presentation-inspector">
@@ -751,6 +752,7 @@
                                         <button type="button" data-presentation-panel="versions">版本</button>
                                     </div>
                                     <div id="presentation-properties-panel" class="presentation-inspector-panel">
+                                        <label class="presentation-object-selector">页面对象<select class="form-input" id="presentation-object-select"></select></label>
                                         <div id="presentation-selection-empty" class="presentation-empty-note">
                                             <div class="presentation-empty-icon">
                                                 <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 3v18"/><path d="M14 9h7"/><path d="M14 15h7"/></svg>
@@ -807,7 +809,7 @@
                                                     <label>裁剪纵向 (%)<input id="presentation-image-crop-y" class="form-input" type="number" min="0" max="100" step="1" value="0"></label>
                                                 </div>
                                             </div>
-                                            <label id="presentation-element-data-field" class="hidden">表格或图表数据（JSON）<textarea id="presentation-element-data" class="form-input" rows="7" spellcheck="false"></textarea></label>
+                                            <div id="presentation-element-data-field" class="hidden"><button id="presentation-element-edit-data" class="btn-secondary" type="button">编辑表格或图表数据</button></div>
                                             <div class="presentation-inspector-actions">
                                                 <button id="presentation-copy-element-btn" class="btn-secondary" type="button">复制</button>
                                                 <button id="presentation-paste-element-btn" class="btn-secondary" type="button">粘贴</button>
@@ -836,7 +838,7 @@
                                             <button id="presentation-upload-image-btn" class="btn-secondary" type="button">插入图片</button>
                                             <input id="presentation-image-input" class="hidden" type="file" accept=".png,.jpg,.jpeg,.webp,.gif,image/png,image/jpeg,image/webp,image/gif">
                                             <input id="presentation-replace-image-input" class="hidden" type="file" accept=".png,.jpg,.jpeg,.webp,.gif,image/png,image/jpeg,image/webp,image/gif">
-                                            <input id="presentation-rich-asset-input" class="hidden" type="file" accept=".txt,.md,.csv,.json,.doc,.docx,.pdf,.png,.jpg,.jpeg">
+                                            <input id="presentation-rich-asset-input" class="hidden" type="file" aria-label="选择要插入的素材">
                                         </div>
                                     </div>
                                     <div id="presentation-template-panel" class="presentation-inspector-panel hidden">
@@ -1428,6 +1430,7 @@
                                         </div>
                                         <div class="presentation-create-buttons">
                                             <button id="presentation-create-cancel-btn" class="btn-secondary" type="button">取消</button>
+                                            <button id="presentation-create-return-review-btn" class="btn-secondary hidden" type="button" title="保留原大纲，不应用表单的新调整">回到原大纲</button>
                                             <button id="presentation-create-back-to-form-btn" class="btn-secondary hidden" type="button">返回调整</button>
                                             <button id="presentation-create-stop-btn" class="btn-secondary" type="button">停止生成</button>
                                             <button id="presentation-create-submit-btn" class="btn-primary" type="submit">生成大纲</button>
@@ -1459,6 +1462,7 @@
                                                 <span class="presentation-export-label-hint">匹配投屏设备或打印画幅</span>
                                             </label>
                                             <select id="presentation-export-aspect-ratio" class="form-input presentation-export-select">
+                                                <option value="">跟随当前文稿</option>
                                                 <option value="16:9">16:9 宽屏（推荐，适配主流屏幕与显示器）</option>
                                                 <option value="4:3">4:3 标准（适合传统投影与讲义打印）</option>
                                             </select>
@@ -1481,7 +1485,7 @@
                                                 <input id="presentation-export-include-page-numbers" type="checkbox" checked>
                                                 <div class="presentation-export-checkbox-content">
                                                     <strong>包含幻灯片页码</strong>
-                                                    <p>在每页幻灯片角标清晰展示当前页次与总页数</p>
+                                                    <p>更新或补充系统页码。关闭后保留手动输入的页码。</p>
                                                 </div>
                                             </label>
                                             <label class="presentation-export-checkbox-card" for="presentation-export-show-source-refs">
@@ -1508,11 +1512,11 @@
                                         <div class="presentation-export-grid">
                                             <div class="presentation-export-field">
                                                 <label class="presentation-export-label" for="presentation-export-image-quality">
-                                                    <span>图片输出质量</span>
+                                                    <span>当前页 PNG 分辨率</span>
                                                 </label>
                                                 <select id="presentation-export-image-quality" class="form-input presentation-export-select">
-                                                    <option value="standard">标准（平衡体积与画质）</option>
-                                                    <option value="high">高质量（原图无损高精度）</option>
+                                                    <option value="standard">标准（画布原尺寸）</option>
+                                                    <option value="high">高清（宽高各 2 倍）</option>
                                                 </select>
                                             </div>
                                             <div class="presentation-export-field">
@@ -1520,17 +1524,17 @@
                                                     <span>字体兼容策略</span>
                                                 </label>
                                                 <select id="presentation-export-font-strategy" class="form-input presentation-export-select">
-                                                    <option value="embed">嵌入受控字体（跨设备一致呈现）</option>
-                                                    <option value="fallback">使用替代字体（文件体积更小）</option>
+                                                    <option value="embed">保留文稿字体</option>
+                                                <option value="fallback">兼容字体（PPTX 用微软雅黑）</option>
                                                 </select>
                                             </div>
                                         </div>
+                                        <small>PDF 尝试嵌入已上传的可用字体，无法使用时采用备用字体。PPTX 只保留字体名称，放映电脑需安装对应字体。</small>
                                     </div>
-
-                                    <div class="presentation-create-actions presentation-export-actions">
-                                        <button id="presentation-export-options-cancel-btn" class="btn-secondary" type="button">取消</button>
-                                        <button id="presentation-export-options-save-btn" class="btn-primary" type="button">保存设置</button>
-                                    </div>
+                                </div>
+                                <div class="presentation-create-actions presentation-export-actions">
+                                    <button id="presentation-export-options-cancel-btn" class="btn-secondary" type="button">取消</button>
+                                    <button id="presentation-export-options-save-btn" class="btn-primary" type="button">保存设置</button>
                                 </div>
                             </div>
                         </div>

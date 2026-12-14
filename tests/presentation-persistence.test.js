@@ -54,6 +54,20 @@ test('保存失败或冲突阻止离开，保留当前正文并提示重试', as
     }
 });
 
+test('服务端批准锁定单独提示重新同步，不把它当作版本冲突或清除本地正文', async () => {
+    const h = harness(async () => {
+        throw Object.assign(new Error('已锁定'), { status: 409, code: 'PRESENTATION_SLIDE_APPROVED' });
+    });
+    h.state.active.content.title = '本地待保留的文字';
+    h.api.scheduleSave();
+    await assert.rejects(h.api.flush(), { code: 'PRESENTATION_SLIDE_APPROVED' });
+    assert.equal(h.state.active.content.title, '本地待保留的文字');
+    assert.equal(h.state.dirty, true);
+    assert.equal(h.state.remoteVersionAvailable, true);
+    assert.ok(h.messages.some(text => text.includes('页面已批准，点击重新同步')));
+    assert.ok(!h.messages.some(text => text.includes('版本冲突')));
+});
+
 test('旧编辑会话的保存响应不能覆盖重新打开的同一文稿', async () => {
     const pending = deferred();
     const h = harness(() => pending.promise);

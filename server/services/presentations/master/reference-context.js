@@ -52,6 +52,35 @@ function compactReads(messages, phaseRanges) {
     });
 }
 
+// 只压缩模型视图。保留最近操作、失败诊断、引用位置及所有用户补充，完整观察仍由原检查点和归档持有。
+function authoringContext(messages, state) {
+    const gate = state.authoringPages;
+    if (!gate?.proofs || !state.request.draftFirst || !state.managedProject || !state.review?.approvals?.design
+        || state.citationRepair?.length || state.confirmationRevisionPending) return messages;
+    let remaining = 2;
+    const result = messages.slice();
+    for (let index = messages.length - 1; index >= 0; index--) {
+        const message = messages[index];
+        if (message.role !== 'user' || typeof message.content !== 'string') continue;
+        const batch = jsonMessage(message, '[');
+        if (!Array.isArray(batch) || !batch.length || remaining-- > 0) continue;
+        let changed = false;
+        const reduced = batch.map(entry => {
+            const observation = entry?.result;
+            if (!observation || observation.archived || entry.error || observation.exitCode) return entry;
+            if (!['read_runtime', 'read', 'run', 'list'].includes(entry.action)) return entry;
+            if (entry.action === 'read' && !/^(?:inputs\/material-\d+\.md|[^/]+\/(?:svg_output\/[^/]+\.svg|design_spec\.md|spec_lock\.md))$/u.test(observation.path || '')) return entry;
+            const { text, stdout, stderr, files, ...receipt } = observation;
+            if (JSON.stringify({ text, stdout, stderr, files }).length <= 800) return entry;
+            changed = true;
+            return { ...entry, result: { ...receipt, ...(files ? { fileCount: files.length } : {}),
+                note: '已收起早期正文。需要时按原路径和偏移回读，已通过的检查无需重做。' } };
+        });
+        if (changed) result[index] = { ...message, content: JSON.stringify(reduced) };
+    }
+    return result;
+}
+
 function fitReferenceMessages(messages, budget, phaseRanges, focusPreparation = false) {
     const focused = focusPreparation ? messages.map(message => {
         const item = jsonMessage(message, '{"runtimeDocument":');
@@ -80,4 +109,4 @@ function fitReferenceMessages(messages, budget, phaseRanges, focusPreparation = 
     return view;
 }
 
-module.exports = { fitReferenceMessages };
+module.exports = { fitReferenceMessages, authoringContext };

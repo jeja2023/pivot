@@ -69,7 +69,7 @@ const { listRagDebugQueries, recordRagDebugQuery } = require('../services/rag-de
 const { recordObservabilityEvent, recordSlowRagRetrieval } = require('../services/observability');
 const { getKnowledgeGraphOntology } = require('../services/knowledge-graph-ontology');
 const { scheduleFailedKnowledgeDocuments } = require('../services/knowledge-failed-retry');
-const { listKnowledgeReindexRuns, controlKnowledgeReindexRun, enqueueKnowledgeReindexBatch } = require('../services/knowledge-reindex-runs');
+const { listKnowledgeReindexRuns, controlKnowledgeReindexRun, enqueueKnowledgeReindexBatch, cancelAllKnowledgeReindexRuns } = require('../services/knowledge-reindex-runs');
 
 const ragRouter = express.Router();
 const debugQueryLimiter = rateLimit({
@@ -351,6 +351,7 @@ ragRouter.get('/graph/entities/:id', authMiddleware, asyncHandler(async (req, re
 ragRouter.put('/graph/entities/:id', authMiddleware, asyncHandler(async (req, res) => {
     const entity = await updateEntity({ userId: req.user.id, entityId: req.params.id, patch: req.body || {} });
     if (!entity) return res.status(404).json({ error: '实体不存在' });
+    clearRagCacheForUser(req.user.id);
     auditRagAction(req, '知识图谱实体更新', { entityId: req.params.id, name: entity.name });
     return res.json({ success: true, entity });
 }));
@@ -481,6 +482,14 @@ ragRouter.post('/docs/batch-reindex', authMiddleware, asyncHandler(async (req, r
     return res.json({ success: true, ...result });
 }));
 
+ragRouter.post('/docs/reindex-runs/cancel-all', authMiddleware, asyncHandler(async (req, res) => {
+    const result = await cancelAllKnowledgeReindexRuns(req.user);
+    auditRagAction(req, '知识库重建任务一键终止', result);
+    req.log?.info(result, '知识库重建任务一键终止');
+    const runs = await listKnowledgeReindexRuns(req.user);
+    return res.json({ success: true, ...result, runs });
+}));
+
 ragRouter.post('/docs/reindex-runs/:id/:action', authMiddleware, asyncHandler(async (req, res) => {
     const { id, action } = req.params;
     const run = await controlKnowledgeReindexRun(req.user, id, action);
@@ -522,7 +531,7 @@ ragRouter.post('/upload', authMiddleware, upload.single('file'), uploadSecurityM
 }));
 
 ragRouter.post('/docs/:id/reindex', authMiddleware, asyncHandler(async (req, res) => {
-    const doc = await getKnowledgeDocumentForUser(req.params.id, req.user.id);
+    const doc = await getKnowledgeDocumentForUser(req.params.id, req.user);
     if (!doc) return res.status(404).json({ error: '文档不存在' });
     if (!doc.source_path) {
         return res.status(409).json({ error: '原始文件不存在，无法重新索引，请重新上传文档' });

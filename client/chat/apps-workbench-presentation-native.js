@@ -2,13 +2,13 @@
     'use strict';
     const API = '/api/apps/presentations/native';
     let revisionModelId = '', returnFocus = null, sourceActions = null, presenterCtrl = null;
-    let bound = false, helpers, presentationState, documentValue = null, slideIndex = 0, selected = '', readPatch = null, job = null, epoch = 0, cachedDocuments = [];
+    let bound = false, helpers, presentationState, documentValue = null, slideIndex = 0, selected = '', readPatch = null, jobs, epoch = 0, cachedDocuments = [];
     const byId = id => document.getElementById(id);
     const actor = () => String(window.Pivot.legacy?.currentUser?.id || '');
     let nativeCollaboration;
     const collabApi = () => nativeCollaboration ||= window.Pivot.moduleApi('apps.presentations.collab')?.createNative?.();
     const canPresentDoc = () => Boolean(documentValue && (documentValue.isOwner !== false || window.Pivot.legacy.currentUser?.role === 'admin'));
-    const canEditDoc = () => canPresentDoc() || documentValue?.collaboratorRole === 'editor';
+    const canEditDoc = () => Boolean(documentValue && (documentValue.isOwner !== false || documentValue.collaboratorRole === 'editor'));
     const canCommentDoc = () => Boolean(documentValue && (documentValue.isOwner !== false || ['editor', 'commenter'].includes(documentValue.collaboratorRole)));
     const notify = (message, type = 'success') => {
         if (typeof helpers?.toast === 'function') helpers.toast(message, type);
@@ -24,6 +24,19 @@
         try { await action(); } catch (error) { if (current(sequence)) showError(error); }
     }
     async function ensurePresenterModule() {
+        if (!window.Pivot.moduleApi('apps.presentations.nativeJobs')?.create) await window.Pivot.loadScriptOnce('/chat/apps-workbench-presentation-native-jobs.js');
+        jobs ||= window.Pivot.moduleApi('apps.presentations.nativeJobs').create({
+            sequence: () => epoch, current, node, button, showError, download: triggerDownload,
+            request: (...args) => helpers.requestJson(...args),
+            async completed(result, afterSave) {
+                helpers?.loadDocuments?.().catch(() => {});
+                const loaded = await loadDocument(result.documentId);
+                if (loaded) {
+                    afterSave?.(result);
+                    void library(epoch).catch(() => {});
+                }
+            }
+        });
         if (!window.Pivot?.moduleApi?.('apps.presentations.nativePresenter')?.buildHeaderActions && typeof window.Pivot?.loadScriptOnce === 'function') {
             await window.Pivot.loadScriptOnce('/chat/apps-workbench-presentation-native-presenter.js');
         }
@@ -120,13 +133,13 @@
         const rowBottom = node('div', 'presentation-native-doc-card-bottom');
         const timeText = node('span', 'presentation-native-doc-time', `更新时间：${formatDocTime(doc.updated_at || doc.created_at) || '近期'}`);
         rowBottom.append(timeText);
-        if (doc.is_owner !== false) {
+        if (doc.is_owner !== false && doc.id !== documentValue?.id) {
             const deleteBtn = node('button', 'presentation-native-danger-link-btn', '归档移除');
             deleteBtn.type = 'button';
             deleteBtn.title = '从已有原稿列表中归档移除此文稿';
             deleteBtn.addEventListener('click', async () => {
                 const title = doc.title || '此原稿';
-                if (!await window.Pivot.legacy.showConfirm?.('确认归档原稿', `确定从已有原稿列表中归档移除《${title}》吗？`)) return;
+                if (!await window.Pivot.legacy.showConfirm?.('确认归档原稿', `归档后可在文稿库的“已归档”中恢复，原有协作关系会保留。确定归档《${title}》吗？`)) return;
                 const sequence = epoch;
                 try {
                     await helpers.requestJson(API + '/documents/' + encodeURIComponent(doc.id), { method: 'DELETE' });
@@ -156,7 +169,7 @@
         byId('presentation-library')?.classList.toggle('hidden', Boolean(presentationState.active));
         if (!presentationState.active) helpers?.loadDocuments?.().catch(() => {});
         epoch++;
-        documentValue = null; job = null; selected = ''; readPatch = null; slideIndex = 0; sourceActions = null;
+        jobs?.reset(); documentValue = null; selected = ''; readPatch = null; slideIndex = 0; sourceActions = null;
         byId('presentation-native-upload').value = '';
         byId('presentation-native-preview').removeAttribute('src');
         byId('presentation-native-status').replaceChildren();
@@ -207,7 +220,7 @@
                     openPresenter: () => {
                         if (!documentValue?.manifest?.slides?.length) return;
                         presenterCtrl?.openPresenter(documentValue, slideIndex, nextIndex => {
-                            if (!documentValue || nextIndex === slideIndex || dirty()) return;
+                            if (!documentValue || nextIndex === slideIndex || dirty() || jobs.busy()) return;
                             slideIndex = nextIndex;
                             const slideSelect = byId('presentation-native-slide');
                             if (slideSelect) slideSelect.value = String(nextIndex);
@@ -278,16 +291,13 @@
         const docsRefreshBtn = node('button', 'presentation-native-refresh-btn', '刷新');
         docsRefreshBtn.type = 'button';
         docsRefreshBtn.id = 'presentation-native-docs-refresh';
-        docsRefreshBtn.title = '重新加载历史原稿列表';
+        docsRefreshBtn.title = '重新检查服务连接并刷新原稿列表';
         docsRefreshBtn.addEventListener('click', async () => {
             const sequence = epoch;
             try {
-                docsRefreshBtn.disabled = true;
-                await library(sequence);
+                await loadEntry(sequence, { resume: !documentValue });
             } catch (err) {
-                showError(err);
-            } finally {
-                docsRefreshBtn.disabled = false;
+                if (current(sequence)) showError(err);
             }
         });
         docsHeadRight.append(docsCountBadge, docsRefreshBtn);
@@ -356,11 +366,14 @@
         slides.input.id = 'presentation-native-slide'; versions.input.id = 'presentation-native-version'; zoom.input.id = 'presentation-native-zoom';
         slides.input.addEventListener('change', async () => {
             const sequence = epoch, next = Number(slides.input.value);
-            if (await discardAllowed() && current(sequence)) { slideIndex = next; selected = ''; renderSlide(); }
+            slides.input.value = String(slideIndex);
+            if (next === slideIndex) return;
+            if (await discardAllowed() && current(sequence)) { slideIndex = next; slides.input.value = String(next); selected = ''; renderSlide(); }
         });
         versions.input.addEventListener('change', async () => {
             const sequence = epoch, id = documentValue?.id, version = Number(versions.input.value);
-            if (id && await discardAllowed() && current(sequence)) await loadDocument(id, version);
+            versions.input.value = String(documentValue?.version || '');
+            if (id && version !== documentValue.version && await discardAllowed() && current(sequence)) await loadDocument(id, version);
         });
         zoom.input.addEventListener('change', () => applyStageZoom());
         const slideMeta = node('span', 'presentation-slide-meta'); slideMeta.id = 'presentation-native-slide-meta';
@@ -570,7 +583,7 @@
         byId('presentation-native-revise-page')?.classList.toggle('hidden', !revisionModelId);
         const sequence = ++epoch, modal = byId('presentation-native-modal');
         if (modal.dataset.owner !== actor()) {
-            documentValue = null; job = null; selected = ''; readPatch = null; slideIndex = 0;
+            jobs?.reset(); documentValue = null; selected = ''; readPatch = null; slideIndex = 0;
             byId('presentation-native-status').replaceChildren();
         }
         modal.dataset.owner = actor();
@@ -608,29 +621,41 @@
         catch (error) { if (current(sequence)) showError(error); }
     }
     async function loadEntry(sequence, { resume = true } = {}) {
-        const { engine } = await helpers.requestJson(API + '/info');
+        const refresh = byId('presentation-native-docs-refresh');
+        const upload = byId('presentation-native-import');
+        const fromCurrent = byId('presentation-native-current-btn');
+        refresh.disabled = upload.disabled = fromCurrent.disabled = true;
+        try {
+            await refreshEntry(sequence, resume);
+        } finally {
+            if (current(sequence) && !jobs.busy()) refresh.disabled = false;
+        }
+    }
+    async function refreshEntry(sequence, resume) {
+        const { engine } = await helpers.requestJson(API + '/info').catch(() => ({ engine: { enabled: false } }));
         if (!current(sequence)) return;
-        byId('presentation-native-import').disabled = !engine.enabled;
         const banner = byId('presentation-native-banner');
         if (banner) {
             banner.replaceChildren();
             const pill = node('span', 'presentation-native-mode-pill' + (engine.enabled ? ' is-active' : ''), engine.enabled ? '原稿制作服务就绪' : '原稿服务未连接');
-            const msg = node('span', 'presentation-native-mode-text', engine.enabled ? '可编辑原生PPTX对象、保存版本并制作离线页面视频。' : '原稿编辑与视频需要完整制作服务；标准PPT创建、编辑和导出仍可使用。');
+            const msg = node('span', 'presentation-native-mode-text', engine.enabled ? '可编辑原生PPTX对象、保存版本并制作离线页面视频。' : (engine.message || '原稿服务暂不可用。') + ' 可以查看已有原稿。请点“刷新”重试。');
             banner.append(pill, msg);
         }
-        if (!engine.enabled) { showError(new Error(engine.message)); return; }
         await library(sequence);
         if (!current(sequence)) return;
         const currentBtn = byId('presentation-native-current-btn');
+        byId('presentation-native-import').disabled = !engine.enabled;
         if (currentBtn) {
+            currentBtn.disabled = !engine.enabled || !presentationState?.active?.id;
             const activeTitle = presentationState?.active?.title;
             currentBtn.title = activeTitle ? `载入工作台当前文稿《${activeTitle}》` : '工作台当前暂未打开任何文稿';
         }
-        const data = resume ? await helpers.requestJson(API + '/jobs/latest') : {};
-        if (!current(sequence)) return;
+        if (!resume) return;
+        const data = await helpers.requestJson(API + '/jobs/latest');
+        if (!current(sequence) || jobs.busy()) return;
+        byId('presentation-native-docs-refresh').disabled = false;
         if (data.task && (data.task.status !== 'completed' || data.task.result?.file)) {
-            job = data.task;
-            await poll(job.id, sequence);
+            await jobs.start(null, data.task);
         } else {
             byId('presentation-native-status').replaceChildren();
             delete byId('presentation-native-status').dataset.jobStatus;
@@ -646,85 +671,33 @@
         closePickerModal();
         await begin({ kind: 'import', sourceAssetId: String(asset.id), title: file.name.replace(/\.pptx$/i, '') });
     }
-    async function begin(input) {
+    async function begin(input, afterSave) {
         const sequence = epoch;
-        if (job?.status === 'working') throw new Error('已有原稿任务正在执行，请等待完成或停止后再操作。');
+        if (jobs.busy()) throw new Error('请等待当前任务完成后再操作。');
         if (input.kind !== 'patch' && !await discardAllowed()) return;
-        if (!current(sequence)) return;
-        const data = await helpers.requestJson(API + '/jobs', post(input));
-        if (!current(sequence)) return;
-        job = data.task;
-        if (job.reused && job.status === 'completed' && job.result?.documentId) {
-            helpers?.loadDocuments?.().catch(() => {});
-            await loadDocument(job.result.documentId);
-        } else await poll(job.id, sequence);
-    }
-    async function poll(id, sequence, retries = 0) {
-        if (!current(sequence)) return;
-        let data;
-        try { data = await helpers.requestJson(API + '/jobs/' + encodeURIComponent(id)); }
-        catch (error) {
-            if (!current(sequence)) return;
-            if (retries < 8 && (!error.status || error.status >= 500)) {
-                byId('presentation-native-status').appendChild(node('p', 'presentation-empty-note', '暂时无法读取进度，正在重新连接；不会重复创建任务。'));
-                window.setTimeout(() => poll(id, sequence, retries + 1).catch(error => { if (current(sequence)) showError(error); }), 3000); return;
-            }
-            throw error;
-        }
-        if (!current(sequence)) return;
-        job = data.task; renderJob();
-        if (job.status === 'working') window.setTimeout(() => poll(id, sequence).catch(error => { if (current(sequence)) showError(error); }), 1500);
-        else if (job.status === 'completed' && job.result?.documentId && !job.result.file) {
-            const result = job.result; readPatch = null;
-            await library(sequence);
-            helpers?.loadDocuments?.().catch(() => {});
-            if (current(sequence)) await loadDocument(result.documentId);
-        }
-    }
-    function renderJob() {
-        const panel = byId('presentation-native-status'); panel.replaceChildren();
-        const busy = job.status === 'working';
-        for (const control of byId('presentation-native-modal').querySelectorAll('.presentation-native-doc-action, .presentation-native-toolbar input, .presentation-native-toolbar select, .presentation-native-toolbar button, #presentation-native-editor input, #presentation-native-editor textarea, #presentation-native-editor select, #presentation-native-editor button')) {
-            if (busy && control.dataset.nativeBusy === undefined) { control.dataset.nativeBusy = control.disabled ? 'disabled' : 'enabled'; control.disabled = true; }
-            else if (!busy && control.dataset.nativeBusy !== undefined) { control.disabled = control.dataset.nativeBusy === 'disabled'; delete control.dataset.nativeBusy; }
-        }
-        panel.dataset.jobStatus = job.status || '';
-        panel.append(
-            node('strong', 'presentation-native-status-badge', { working: '正在处理', completed: '处理完成', failed: '处理未完成', cancelled: '已停止', expired: '任务已过期' }[job.status] || '原稿任务'),
-            node('p', 'presentation-native-status-text', job.error?.message || job.progress?.message || '正在准备。')
-        );
-        const jobId = job.id;
-        if (job.status === 'working') panel.appendChild(button('停止任务', async () => {
-            const sequence = ++epoch;
-            try {
-                const data = await helpers.requestJson(API + '/jobs/' + jobId + '/cancel', post({}));
-                if (current(sequence)) { job = data.task; renderJob(); }
-            } catch (error) {
-                if (current(sequence)) {
-                    panel.appendChild(node('p', 'presentation-empty-note', error.message));
-                    window.setTimeout(() => poll(jobId, sequence).catch(failure => { if (current(sequence)) showError(failure); }), 3000);
-                }
-            }
-        }));
-        if (job.recoverable) panel.appendChild(button('从检查点继续', async () => {
-            const sequence = ++epoch;
-            try { await helpers.requestJson(API + '/jobs/' + jobId + '/resume', post({})); await poll(jobId, sequence); }
-            catch (error) { if (current(sequence)) panel.appendChild(node('p', 'presentation-empty-note', error.message)); }
-        }));
-        if (job.result?.file) panel.appendChild(button('下载MP4视频', async () => {
-            const sequence = epoch, file = job.result.file, data = await helpers.requestJson('/api/agents/renditions/' + file.renditionId + '/download-token', post({}));
-            if (current(sequence)) triggerDownload('/api/agents/renditions/' + file.renditionId + '/download?token=' + encodeURIComponent(data.token), file.filename);
-        }));
+        if (current(sequence)) await jobs.start(input, null, afterSave);
     }
     async function loadDocument(id, version = null) {
         const sequence = ++epoch;
         if (!current(sequence)) return;
+        const jobApi = window.Pivot.moduleApi('apps.presentations.nativeJobs');
+        jobApi.setBusy(true);
         const suffix = version === null ? '' : '/versions/' + version;
         const url = API + '/documents/' + encodeURIComponent(id);
         let data, history;
         try { [data, history] = await Promise.all([helpers.requestJson(url + suffix), helpers.requestJson(url + '/versions')]); }
-        catch (error) { if (current(sequence)) showError(error); return; }
-        if (!current(sequence)) return;
+        catch (error) {
+            if (current(sequence)) {
+                jobs.reset();
+                showError(error);
+                byId('presentation-native-status').appendChild(button('重新加载', async () => {
+                    if (current(sequence) && await discardAllowed()) await loadDocument(id, version);
+                }));
+            }
+            return false;
+        }
+        if (!current(sequence)) return false;
+        jobs.reset();
         documentValue = data.document;
         closePickerModal();
         byId('presentation-native-status').replaceChildren();
@@ -739,8 +712,8 @@
             headMeta.classList.remove('hidden');
         }
         const editable = canEditDoc();
-        byId('presentation-native-revise-page')?.classList.toggle('hidden', !revisionModelId || !editable);
-        byId('presentation-native-restore-btn')?.classList.toggle('hidden', !editable);
+        byId('presentation-native-revise-page')?.classList.toggle('hidden', !revisionModelId || !editable || documentValue.version !== documentValue.currentVersion);
+        byId('presentation-native-restore-btn')?.classList.toggle('hidden', !editable || documentValue.version === documentValue.currentVersion);
         byId('presentation-native-remote-start-btn')?.classList.toggle('hidden', !canPresentDoc());
         const commentForm = byId('presentation-native-comment-form');
         if (commentForm) commentForm.classList.toggle('hidden', !canCommentDoc());
@@ -748,7 +721,11 @@
         collabApi()?.loadComments?.(documentValue.id);
         byId('presentation-native-dialog')?.classList.add('has-document');
         byId('presentation-native-entry-grid')?.classList.add('hidden');
-        byId('presentation-native-documents').value = documentValue.id;
+        const documents = byId('presentation-native-documents');
+        if (!Array.from(documents.options).some(option => option.value === documentValue.id)) {
+            documents.appendChild(new Option(documentValue.title, documentValue.id));
+        }
+        documents.value = documentValue.id;
         updateDocPreview();
         selected = ''; slideIndex = Math.min(slideIndex, documentValue.manifest.slides.length - 1); readPatch = null;
         const pageCount = byId('presentation-native-page-count');
@@ -775,7 +752,9 @@
         if (zoomSelect) zoomSelect.value = 'fit';
         const noticeEl = byId('presentation-native-notice');
         if (noticeEl) {
-            noticeEl.textContent = `${documentValue.title} · v${documentValue.version}。${documentValue.manifest.previewNotice} 拖动对象后点击“保存对象修改”。`;
+            const hint = editable && documentValue.version === documentValue.currentVersion
+                ? '拖动对象后点击“保存对象修改”。' : '只读预览，可选择对象并复制文字。';
+            noticeEl.textContent = `${documentValue.title} · v${documentValue.version}。${documentValue.manifest.previewNotice || ''} ${hint}`;
             noticeEl.title = noticeEl.textContent;
         }
         setInspectorTab('properties');
@@ -784,8 +763,14 @@
         window.requestAnimationFrame(() => { if (current(sequence)) applyStageZoom(); });
         window.Pivot?.moduleApi?.('apps.presentations.nativePresenter')?.renderNarrationRows?.(documentValue.manifest.slides);
         renderSlide();
+        return true;
     }
     function renderSlide() {
+        const choices = byId('presentation-native-status');
+        if (choices.dataset.downloadChoice) {
+            choices.replaceChildren();
+            delete choices.dataset.downloadChoice;
+        }
         const slide = documentValue.manifest.slides[slideIndex];
         const totalSlides = documentValue.manifest.slides.length;
         const slideMeta = byId('presentation-native-slide-meta');
@@ -805,7 +790,18 @@
         });
         selector.value = selected;
         readPatch = propApi.render(byId('presentation-native-properties'), slide.objects.find(item => item.id === selected), { node, field });
-        byId('presentation-native-save').disabled = !canEditDoc() || documentValue.version !== documentValue.currentVersion;
+        const locked = !canEditDoc() || documentValue.version !== documentValue.currentVersion;
+        byId('presentation-native-save').disabled = locked || !selected;
+        if (locked) {
+            readPatch = null;
+            const fields = byId('presentation-native-properties');
+            for (const field of fields.querySelectorAll('button,select,input,textarea')) {
+                if (field.matches('textarea,input[type="text"]')) field.readOnly = true;
+                else field.disabled = true;
+            }
+            fields.prepend(node('p', 'presentation-empty-note', canEditDoc()
+                ? '历史版本只读。切换至最新版本后可以编辑。' : '当前文稿只读，可选择并复制文字。'));
+        }
         collabApi()?.renderComments?.();
         collabApi()?.sendPresenceHeartbeat?.();
         void presenterCtrl?.syncRemoteSlide(slideIndex);
@@ -819,8 +815,7 @@
         const latest = Number(versions?.[0]?.version || documentValue.currentVersion || 1);
         if (latest > Number(documentValue.currentVersion || 1) || latest !== Number(documentValue.version || 1)) {
             if (!await discardAllowed() || !current(sequence)) return;
-            await loadDocument(documentValue.id, latest);
-            notify(`已同步至最新版本 v${latest}。`);
+            if (await loadDocument(documentValue.id, latest)) notify(`已同步至最新版本 v${latest}。`);
         } else {
             collabApi()?.loadComments?.(documentValue.id);
             notify(`当前已是最新版本 v${latest}。`);
@@ -828,7 +823,8 @@
     }
     async function chooseObject(id) {
         const sequence = epoch, page = slideIndex;
-        if (id === selected || !await discardAllowed() || !current(sequence) || page !== slideIndex) return;
+        byId('presentation-native-object').value = selected;
+        if (jobs.busy() || id === selected || !await discardAllowed() || !current(sequence) || page !== slideIndex) return;
         selected = id; renderSlide();
     }
     function renderSelection() {
@@ -843,7 +839,7 @@
             if (object.id === selected) rect.classList.add('is-selected');
             rect.setAttribute('aria-label', typeof propApi?.localizeObjectName === 'function' ? propApi.localizeObjectName(object) : object.name);
             rect.addEventListener('pointerdown', event => {
-                if (job?.status === 'working') return;
+                if (jobs?.busy() || byId('presentation-native-object').disabled) return;
                 if (object.id !== selected) { void chooseObject(object.id); return; }
                 if (!canEditDoc() || documentValue.version !== documentValue.currentVersion) return;
                 event.preventDefault(); rect.setPointerCapture(event.pointerId);
@@ -852,6 +848,7 @@
                 if (!x || !y) return;
                 const baseX = Number(x.value), baseY = Number(y.value);
                 const move = moveEvent => {
+                    if (jobs.busy() || x.disabled || y.disabled) return;
                     const next = screenPoint(svg, moveEvent.clientX, moveEvent.clientY), delta = geometry.localDelta(box.parent, next.x - start.x, next.y - start.y);
                     x.value = String(Math.round((baseX + delta.x) * 10) / 10); y.value = String(Math.round((baseY + delta.y) * 10) / 10);
                     rect.setAttribute('x', String(box.x + next.x - start.x)); rect.setAttribute('y', String(box.y + next.y - start.y));
@@ -862,12 +859,13 @@
         }
     }
     function screenPoint(svg, x, y) { const point = svg.createSVGPoint(); point.x = x; point.y = y; return point.matrixTransform(svg.getScreenCTM().inverse()); }
-    async function saveObject() {
+    async function saveObject(afterSave) {
+        if (jobs.busy() || !canEditDoc() || documentValue.version !== documentValue.currentVersion) return;
         const patch = readPatch?.(); if (!patch) throw new Error('当前对象没有待保存的修改。');
-        await begin({ kind: 'patch', documentId: documentValue.id, baseVersion: documentValue.version, title: documentValue.title, patches: [{ ...patch, slideIndex }] });
+        await begin({ kind: 'patch', documentId: documentValue.id, baseVersion: documentValue.version, title: documentValue.title, patches: [{ ...patch, slideIndex }] }, afterSave);
     }
     async function revisePageText() {
-        if (!documentValue || documentValue.version !== documentValue.currentVersion || dirty() || job?.status === 'working') {
+        if (!documentValue || documentValue.version !== documentValue.currentVersion || dirty() || jobs?.busy()) {
             throw new Error('请选择最新版本并保存当前编辑后再修改。');
         }
         const sequence = epoch, { id, version, title } = documentValue, page = slideIndex;
@@ -884,11 +882,28 @@
                 await begin({ kind: 'patch', documentId: id, baseVersion: version, title, patches });
             }
         } finally {
-            if (current(sequence) && job?.status !== 'working') revise.disabled = false;
+            if (current(sequence) && !jobs?.busy()) revise.disabled = false;
         }
     }
     function triggerDownload(url, filename) { const link = node('a'); link.href = url; link.download = filename; document.body.appendChild(link); link.click(); link.remove(); }
-    function downloadPackage() { triggerDownload(API + '/documents/' + documentValue.id + '/download?version=' + documentValue.version, documentValue.title + '.pptx'); }
+    function downloadPackage() {
+        if (!documentValue || jobs.busy()) return;
+        const sequence = epoch, { id, version, title } = documentValue;
+        const download = target => triggerDownload(API + '/documents/' + id + '/download?version=' + target, title + '.pptx');
+        if (!dirty()) return download(version);
+        const panel = byId('presentation-native-status');
+        panel.dataset.downloadChoice = 'true';
+        const save = button('保存后下载', () => {
+            delete panel.dataset.downloadChoice;
+            if (!current(sequence)) return;
+            if (!dirty()) return download(version);
+            return saveObject(result => download(result.version || documentValue.version));
+        }, true);
+        panel.replaceChildren(node('p', 'presentation-native-status-text', '当前对象尚未保存，请选择下载版本。'),
+            save, button('仅下载已保存版 v' + version, () => { if (current(sequence)) download(version); }),
+            button('取消', () => { panel.replaceChildren(); byId('presentation-native-save')?.focus(); }));
+        save.focus();
+    }
     async function startVideo() {
         const sequence = epoch;
         if (dirty()) throw new Error('请先保存当前对象修改，再导出视频。');

@@ -67,6 +67,11 @@ function compactMessages(messages, { forModel = false } = {}) {
         if (!Array.isArray(turn?.actions) || !Array.isArray(observations)) continue;
         const actions = turn.actions.map((action, actionIndex) => {
             if (typeof action?.text !== 'string') return action;
+            const record = observations[actionIndex];
+            if (forModel && action.action === 'write' && record?.action === 'write' && (record.result?.preserved || record.result?.reused)) {
+                const { text: _body, ...rest } = action;
+                return { ...rest, skipped: '未改写文件，仍使用原有版本。' };
+            }
             const receipt = confirmedWrite(action, observations[actionIndex]);
             if (!receipt) return action;
             compactedWrites++;
@@ -136,26 +141,23 @@ function planRequest(messages, originalMessages, model, remainingTokens, limits 
 }
 
 function usageRecord(state, plan, usageRef, output, compactedWrites, estimateTokens, { startedAt, durationMs, failed = false } = {}) {
-    const usage = usageRef.usage || {};
-    const reportedTokens = value => (typeof value === 'number' || typeof value === 'string' && value.trim())
-        && Number.isFinite(Number(value)) && Number(value) >= 0 ? Number(value) : null;
-    const reportedInput = reportedTokens(usage.input_tokens ?? usage.prompt_tokens ?? usage.inputTokens ?? usageRef.inputTokens);
-    const reportedOutput = reportedTokens(usage.output_tokens ?? usage.completion_tokens ?? usage.outputTokens ?? usageRef.outputTokens);
-    const inputEstimated = !failed && reportedInput === null, outputEstimated = !failed && reportedOutput === null;
-    const inputTokens = inputEstimated ? plan.inputEstimate : reportedInput;
-    const outputTokens = outputEstimated ? estimateTokens(typeof output === 'string' ? output : JSON.stringify(output))
-        : reportedOutput;
+    const estimatedUsage = { inputTokens: plan.inputEstimate,
+        outputTokens: failed ? 0 : estimateTokens(typeof output === 'string' ? output : JSON.stringify(output ?? '')) };
+    const { inputTokens, outputTokens, totalTokens, inputEstimated, outputEstimated, zeroReport } =
+        require('../../token-accounting').resolveGenerationUsage(usageRef, estimatedUsage, { failed });
     const previous = Array.isArray(state.usageDiagnostics) ? state.usageDiagnostics : [];
     const transportTiming = Object.fromEntries(['queueMs', 'providerMs']
         .filter(key => Number.isSafeInteger(usageRef[key]) && usageRef[key] >= 0 && (key !== 'providerMs' || usageRef.providerStartedAt != null))
         .map(key => [key, usageRef[key]]));
     const item = { call: Number(previous.at(-1)?.call || previous.length) + 1, step: Number(state.steps || 0) + 1, inputTokens, outputTokens,
-        inputEstimated, outputEstimated, ...transportTiming,
+        inputEstimated, outputEstimated, ...(zeroReport ? { zeroReport: true } : {}), ...transportTiming,
         inputEstimate: plan.inputEstimate, originalEstimate: plan.originalEstimate, compactedWrites, breakdown: plan.breakdown,
         ...(startedAt ? { startedAt } : {}), ...(Number.isFinite(durationMs) && durationMs >= 0 ? { durationMs } : {}) };
-    state.usedTokens += (inputTokens ?? 0) + (outputTokens ?? 0);
+    state.usedTokens += totalTokens;
+    if (failed && totalTokens > (inputTokens || 0) + (outputTokens || 0)) item.reportedTotal = totalTokens;
     item.cumulativeTokens = state.usedTokens;
     state.usageDiagnostics = [...previous, item].slice(-160);
+    return estimatedUsage;
 }
 
 module.exports = { compactMessages, planRequest, requestLimits, usageRecord };

@@ -67,10 +67,9 @@ async function searchWikiPages({ user, queryText, spaceId = null, limit = 5, sco
     const terms = buildRagSearchTerms(safeText, 12)
         .map(term => String(term || '').trim()).filter(Boolean).slice(0, 12);
     if (!terms.length) return [];
-    const textColumn = "COALESCE(page.title, '') || ' ' || COALESCE(page.summary, '') || ' ' || COALESCE(page.content_markdown, '')";
-    const lexicalMatch = terms.map(() => `${textColumn} ILIKE ?`).join(' OR ');
+    const lexicalMatch = terms.map(() => 'txt.body ILIKE ?').join(' OR ');
     const lexicalParams = terms.map(term => `%${term.replace(/[\\%_]/g, '\\$&')}%`);
-    const rankTermExpression = terms.map(() => `CASE WHEN ${textColumn} ILIKE ? THEN 0.25 ELSE 0 END`).join(' + ');
+    const rankTermExpression = terms.map(() => 'CASE WHEN txt.body ILIKE ? THEN 0.25 ELSE 0 END').join(' + ');
     const access = buildWikiPageEligibility(user, scope);
     if (safeSpaceId && !await helpers.getWikiSpaceForUser(safeSpaceId, user, deps)) return [];
     const rows = await (deps.query || query)(`
@@ -78,16 +77,19 @@ async function searchWikiPages({ user, queryText, spaceId = null, limit = 5, sco
                 (CASE WHEN page.title ILIKE '%' || ? || '%' THEN 3
                       WHEN page.summary ILIKE '%' || ? || '%' THEN 2
                       WHEN page.content_markdown ILIKE '%' || ? || '%' THEN 1 ELSE 0 END
-                 + ts_rank_cd(to_tsvector('simple', ${textColumn}), plainto_tsquery('simple', ?))
+                 + ts_rank_cd(vec.tsv, q.tsq)
                  + (${rankTermExpression})) AS rank
-        FROM knowledge_wiki_pages page JOIN knowledge_wiki_spaces space ON space.id = page.space_id
+        FROM knowledge_wiki_pages page
+        JOIN knowledge_wiki_spaces space ON space.id = page.space_id
+        CROSS JOIN LATERAL (SELECT COALESCE(page.title, '') || ' ' || COALESCE(page.summary, '') || ' ' || COALESCE(page.content_markdown, '') AS body) txt
+        CROSS JOIN LATERAL (SELECT to_tsvector('simple', txt.body) AS tsv) vec
+        CROSS JOIN LATERAL (SELECT plainto_tsquery('simple', ?) AS tsq) q
         WHERE page.status = 'published' AND page.deleted_at IS NULL AND space.deleted_at IS NULL AND space.status = 'active'
           ${safeSpaceId ? 'AND space.id = ?' : ''}
-          AND ((${lexicalMatch}) OR to_tsvector('simple', ${textColumn}) @@ plainto_tsquery('simple', ?))
           AND ${access.sql}
+          AND ((${lexicalMatch}) OR vec.tsv @@ q.tsq)
         ORDER BY rank DESC, page.updated_at DESC, page.id DESC LIMIT ?
-    `, [safeText, safeText, safeText, safeText, ...lexicalParams, ...(safeSpaceId ? [safeSpaceId] : []), ...lexicalParams, safeText,
-        ...access.params, safeLimit]);
+    `, [safeText, safeText, safeText, ...lexicalParams, safeText, ...(safeSpaceId ? [safeSpaceId] : []), ...access.params, ...lexicalParams, safeLimit]);
     return rows
         .filter(row => Number(row.rank || 0) > 0)
         .map(row => ({ ...helpers.publicPage(row), rank: Number(row.rank || 0) }));

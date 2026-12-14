@@ -41,6 +41,29 @@ test('独立PPT服务停机时标准AI创建、编辑与PPTX导出继续工作',
     await page.getByRole('button', { name: '智能制作 PPT', exact: true }).click();
     await page.getByRole('button', { name: /查看最近.*大纲/ }).click();
     await expect(page.locator('#presentation-outline-evidence')).toBeVisible();
+    const chartSources = page.locator('[data-outline-chart="sourceId"]');
+    await expect(chartSources).toHaveCount(0);
+    const supplement = async text => {
+        await page.locator('#presentation-outline-supplement').fill(text);
+        const refreshed = page.waitForResponse(response => response.url().endsWith('/master/outlines/preview'));
+        await page.getByRole('button', { name: '重新核对', exact: true }).click();
+        expect((await refreshed).ok()).toBeTruthy();
+        await expect(page.locator('#presentation-outline-supplement')).toHaveValue('');
+    };
+    await supplement('项目资料');
+    await expect(chartSources).toHaveCount(3);
+    const editor = page.locator('details').filter({ has: chartSources }).first();
+    await editor.locator('summary').first().click();
+    await editor.getByLabel('图表类型').selectOption('column');
+    await editor.getByLabel('指标名称').fill('设备数');
+    await supplement('第一周设备数80台\n第二周设备数96台');
+    await expect(page.locator('[data-outline-chart="sourceId"] option[value="supplement_1"]')).toHaveCount(3);
+    await expect(chartSources.first()).toHaveValue('supplement_0');
+    await expect(editor.getByLabel('指标名称')).toHaveValue('设备数');
+    await chartSources.first().selectOption('supplement_1');
+    await editor.getByLabel('图表类型').selectOption('');
+    await supplement('补充说明');
+    await expect(chartSources.first()).toHaveValue('supplement_1');
     const createDeferred = () => {
         let resolve;
         let reject;

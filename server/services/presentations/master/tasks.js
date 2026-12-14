@@ -17,7 +17,7 @@ const { pendingInput, parseDecision, isLegacyDirection } = require('./confirmati
 const { markMilestone } = require('./milestones');
 const { checkModel } = require('./model-preflight');
 const { getRunnableModelForUserAsync } = require('../../models');
-const { initializeReview, reopenReview, resetCitationRepair, approvalIssue, exportReview, verifyReceipt, reviewRecoveryGuidance } = require('./review-plan');
+const { initializeReview, invalidateLegacyReceipt, reopenReview, resetCitationRepair, approvalIssue, exportReview, verifyReceipt, reviewRecoveryGuidance } = require('./review-plan');
 const { CITATION_REVIEW_REQUIRED } = require('./citation-repair');
 const { registerSupplement } = require('./user-supplements');
 const { createReviewPreviewService, exportForPreview } = require('./review-previews');
@@ -77,12 +77,14 @@ async function ensureAccess(user, request, { forCreation = false } = {}) {
         const asset = assets.get(String(id));
         if (!asset) throw runtime.error('源文件或补充素材已不存在或无权访问。', 'PPT_MASTER_SOURCE_FORBIDDEN', 403);
         if (forCreation) checkInputSize(asset.filename, asset.byteSize);
+        if (forCreation && id === request.sourceAssetId) contract.primaryExtension(request, asset.mimeType);
         if (/^image\/(?:png|jpeg|webp)$/.test(asset.mimeType || '') && (id === request.sourceAssetId || !request.decorativeImages)) visionRequired = true;
     }
     return visionRequired;
 }
 function publicResult(row, task) {
     const data = row.result_json || {}, state = data.state;
+    const hasPriorDelivery = Boolean(data.publishedRevision && data.publicResult?.files?.some(file => file.format === 'pptx'));
     const pending = pendingInput(row.id, state, row.input_request);
     const continuing = !state?.response && draftContinuation(pending);
     const inputRequest = continuing ? { kind: 'continue', promptId: pending.promptId,
@@ -94,36 +96,39 @@ function publicResult(row, task) {
             pageCount: state.request.pageCount, modelId: state.request.modelId, maxSteps: state.request.maxSteps, tokenBudget: state.request.tokenBudget, productionProfile: state.request.productionProfile, template: state.request.template || null } : undefined,
         usedTokens: state?.usedTokens ?? data.usedTokens ?? 0, steps: state?.steps ?? data.steps ?? 0,
         actionSummary: actionSummary(state?.messages), inspectionDiagnostic: state?.inspectionDiagnostic,
+        ...(state?.productionStats ? { productionStats: state.productionStats } : {}),
         workflowProgress: state && progressFor(state),
         ...(['completed', 'failed', 'expired', 'cancelled'].includes(task.status) ? { checkpointProgress: checkpointProgressView(state, pending) } : {}),
         modelRequest: state?.modelRequest, milestones: state?.milestones,
         imageCoverage: state?.prepared ? imageCoverage(state) : undefined, actionRetries: state?.actionRetries || 0,
         lastActionCorrection: state?.lastActionCorrection,
         usageDiagnostics: usageDiagnosticsView(state, task.error),
-        recoverable: Boolean(state && (!state.pendingKind || state.response) && (task.status === 'failed' || task.status === 'expired' || task.status === 'working' && Number(data._leaseUntil || 0) < Date.now() / 1000)),
+        recoverable: Boolean(state && !data.workspaceCleanedAt && (!state.pendingKind || state.response) && (task.status === 'failed' || task.status === 'expired' || task.status === 'working' && Number(data._leaseUntil || 0) < Date.now() / 1000)),
         ...(paused ? { citationReview: { items: (state?.citationRepair || []).map(({ location, text, title, reason }) => ({ location, text, title, reason })) } } : {}),
         ...(reviewDraftFor(row, task) ? { hasReviewDraft: true } : {}),
         ...(data.savedReviewPages && !data.savedReviewPages.renditionDigest ? { hasSavedReviewPages: true } : {}),
         ...(data.progressSnapshots ? { progressSnapshot: progressSnapshots.snapshotView(data.progressSnapshots) } : {}),
-        ...(task.status === 'completed' && data.publicResult?.files?.some(file => file.format === 'pptx')
+        ...(hasPriorDelivery || task.status === 'completed' && data.publicResult?.files?.some(file => file.format === 'pptx')
             || (!data.savedReviewPages || data.savedReviewPages.sourceRevision !== row.review_revision) && exportForPreview(row, task) ? { canPreviewExport: true } : {}),
         ...(reviewDraftFor(row, task) && state.pageReview ? { pageReview: state.pageReview, draftRevision: state.reviewDraft.sha256,
             canRepairPages: !state.request.outlinePlan && state.engine?.pageRepair === 1 && Boolean(state.pageSources?.length) } : {}),
         ...(state?.request?.draftFirst ? { draftFirst: true, draftCitationIssues: state.draftCitationIssues || [] } : {}),
         ...(state?.outline ? {
             outlinePlanId: state.request.outlinePlan.id,
-            outlinePages: outlineProgress(state),
+            outlinePages: outlineProgress(state).map(page => data.workspaceCleanedAt ? { ...page, canRetry: false } : page),
             ...(state.outlineProduction?.visualSystem?.palette ? {
                 visualTheme: {
                     themeName: state.outlineProduction.visualSystem.themeName || '',
                     palette: state.outlineProduction.visualSystem.palette
                 }
             } : {})
-        } : { outlinePages: legacyPageProgress(state) }),
+        } : { outlinePages: legacyPageProgress(state), outlinePlanId: (state?.request || row.input_request)?.outlinePlan?.id }),
         canRegenerate: ['completed', 'failed', 'expired'].includes(task.status) && Boolean(state?.request?.title) && !state.request.runId && !state.request.outlinePlan && !data.library?.copyOf,
         ...(state?.request?.regeneratedFrom ? { regeneratedFrom: state.request.regeneratedFrom } : {}),
         ...((task.status === 'input_required' || ['expired', 'failed'].includes(task.status)) && !state?.response && inputRequest ? { inputRequest } : {}),
-        result: ['completed', 'failed', 'cancelled', 'expired'].includes(task.status) ? data.publicResult || { message: data.message || '' } : undefined };
+        ...(hasPriorDelivery ? { hasPriorDelivery: true } : {}),
+        result: hasPriorDelivery ? { ...data.publicResult, message: task.error?.message || progress?.message || '' }
+            : ['completed', 'failed', 'cancelled', 'expired'].includes(task.status) ? data.publicResult || { message: data.message || '' } : undefined };
 }
 async function accessibleTask(user, id) {
     let row = await repository.read(user, id);
@@ -184,10 +189,7 @@ async function prepareInputs(user, id, request, deps = {}) {
     if (request.sourceAssetId) {
         const loaded = await (deps.getAsset || service.getPresentationAsset)(user, request.sourceAssetId);
         if (!loaded) throw runtime.error('源文件不存在或无权访问。', 'PPT_MASTER_SOURCE_FORBIDDEN', 403);
-        const extension = loaded.asset.mimeType === 'application/vnd.openxmlformats-officedocument.presentationml.presentation' ? '.pptx'
-            : ({ 'image/png': '.png', 'image/jpeg': '.jpg', 'image/webp': '.webp' })[loaded.asset.mimeType];
-        if (!extension || (request.operation === 'edit_native' && extension !== '.pptx')) throw runtime.error('原稿编辑需要PPTX；图片重建需要受控图片。');
-        if (request.profile === 'image_to_pptx' && extension === '.pptx' || request.profile === 'beautify' && extension !== '.pptx') throw runtime.error('图片重建请选择图片，美化原稿请选择PPTX。');
+        const extension = contract.primaryExtension(request, loaded.asset.mimeType);
         const file = await input(user, id, 'source' + extension, loaded.buffer);
         inputFiles.push({ path: file, title: loaded.asset.filename, kind: extension === '.pptx' ? 'native_pptx' : 'image' });
         inputDigests.push(crypto.createHash('sha256').update(loaded.buffer).digest('hex'));
@@ -262,6 +264,9 @@ async function run(id, user, deps = {}) {
         if (initializeReview(state)) {
             if (state.bootstrapped) state.messages?.push({ role: 'user', content: '请按当前宿主要求核对方案与现有文件。旧确认缺少可核验清单，请重新提交最终方案供用户批准。' });
             await checkpoint(state, { phase: 'preparing', message: '已启用最终方案确认与交付核验。' });
+        }
+        if (invalidateLegacyReceipt(state)) {
+            await checkpoint(state, { phase: 'delivery', message: '正在按最新清单重新核对已导出文件中的正文要点。' });
         }
         const issue = state.request.outlinePlan ? '' : approvalIssue(state);
         if (issue) {
@@ -459,7 +464,7 @@ async function recent(user, { list = repository.recent, checkAccess = ensureAcce
 }
 async function listDrafts(user, options, { list = repository.draftCandidates, checkAccess = ensureAccess,
     rendition = require('../../agent-artifact-renditions').getRenditionForUser } = {}) {
-    if (options.status && options.status !== 'draft') return [];
+    if (options.status && !['draft', 'archived'].includes(options.status)) return [];
     const { tenantId } = await require('../../agent-tenant-context').assertTenantContext(user);
     const match = value => value ? '%' + value.replace(/[\\%_]/g, '\\$&') + '%' : '';
     const filters = { ...options, search: match(options.search), createdBy: match(options.createdBy), tag: match(options.tag) };
@@ -475,7 +480,8 @@ async function listDrafts(user, options, { list = repository.draftCandidates, ch
         }
         const template = row.request.template;
         const engineTemplate = template?.type === 'runtime' && require('../presentation-template-catalog').runtimeTemplate(template.id);
-        drafts.set(row.id, { id: row.id, masterDraft: true, title: row.artifact_title, status: 'draft', updatedAt: row.updated_at,
+        drafts.set(row.id, { id: row.id, masterDraft: true, title: row.artifact_title, status: row.library?.archived ? 'archived' : 'draft', updatedAt: row.updated_at,
+            ...(row.native_version ? { nativeVersion: Number(row.native_version) } : {}),
             favorite: row.library?.favorite === true, tags: row.library?.tags || [],
             ownerName: row.nickname || row.username, template: { id: template?.id, name: engineTemplate?.name || 'PPT Master' } });
     };
@@ -516,7 +522,7 @@ async function resume(user, id, input = {}) {
             throw runtime.error('请在逐页检查中选择要重试的页面。', 'PPT_MASTER_OUTLINE_PAGE_RETRY_UNAVAILABLE', 409);
         }
         const allowCompleted = Boolean(input.outlinePage !== undefined && row.status === 'completed');
-        if (!await repository.admit(user, () => { deployment.assertAccepting(); return repository.resume(user, id, state, null, allowCompleted); }, id)) {
+        if (!await repository.admit(user, () => { deployment.assertAccepting(); return repository.resume(user, id, state, null, allowCompleted, row.review_revision); }, id)) {
             throw runtime.error('任务状态已变化，请刷新后重试。', 'PPT_MASTER_BUSY', 409);
         }
         setImmediate(() => run(id, user).catch(() => {}));

@@ -130,7 +130,7 @@ for (const [name, style, title] of [['咨询决策', 'consulting-decision', '收
         expect(fieldIssues.map(issue => issue.outcome)).toEqual(style === 'academic-research' ? ['retry', 'failed'] : ['retry']);
         for (const issue of fieldIssues) expect(issue).toMatchObject({ actionType: 'write', actionIndex: 1,
             rejectedFields: ['encoding'], fieldMessage: expect.stringContaining('请移除或修正 encoding') });
-        expect(done.result.checks).toMatchObject({ checkedPages: 3, checkedValues: 3, preservation: {
+        expect(done.result.checks).toMatchObject({ checkedPages: 3, checkedValues: 6, preservation: {
             pages: [2], sha256: expect.stringMatching(/^[a-f0-9]{64}$/)
         }, templateSpecDigest: expect.any(String), templateApplication: style === 'academic-research' ? { styleReview: 'manual' }
             : { page: 1, visibleText: title, styleReview: 'manual' } });
@@ -334,7 +334,7 @@ test('普通用户补充必要事实后，仍无法核对的引文用占位文�
     await expect(panel.getByRole('button', { name: '下载初稿（.pptx）' })).toBeVisible({ timeout: 120000 });
     const result = await read();
     expect(result.draftCitationIssues).toEqual([expect.objectContaining({ page: 2, item: 1 })]);
-    expect(result.result.checks).toMatchObject({ checkedPages: 3, checkedValues: 4 });
+    expect(result.result.checks).toMatchObject({ checkedPages: 3, checkedValues: 7 });
     await expect(panel.getByText('1 页有 1 处待核对')).toBeVisible();
     const download = user.waitForEvent('download');
     await panel.getByRole('button', { name: '下载初稿（.pptx）' }).click();

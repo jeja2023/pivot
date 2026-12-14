@@ -135,10 +135,10 @@ function createToolTaskStore(deps = {}) {
         if (!['working', 'input_required'].includes(task.status)) return publicTask(task);
         const failed = options.failed === true;
         const status = failed ? 'failed' : 'completed';
-        const retained = task.tool_name === 'presentation.master'
-            ? Object.fromEntries(Object.entries(parseJson(task.result_json)).filter(([key]) =>
-                ['savedReviewPages', 'progressSnapshots', 'library'].includes(key) || (key === 'state' && !result?.state)))
-            : {};
+        const previous = task.tool_name === 'presentation.master' ? parseJson(task.result_json) : {};
+        const retained = Object.fromEntries(Object.entries(previous).filter(([key]) =>
+            ['savedReviewPages', 'progressSnapshots', 'library'].includes(key) || (key === 'state' && !result?.state)
+            || (failed && previous.publishedRevision && ['publishedRevision', 'publicResult'].includes(key))));
         const recorded = task.dispatch_kind === 'tool_library' ? (result ?? null) : { ...result, ...retained };
         await write(`
             UPDATE tool_tasks

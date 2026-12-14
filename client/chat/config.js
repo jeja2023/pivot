@@ -58,6 +58,14 @@ function clearProactiveTokenRefresh() {
     tokenExpiresAtMs = 0;
 }
 
+function isTokenNearExpiry() {
+    return Boolean(currentUser && tokenExpiresAtMs && Date.now() >= tokenExpiresAtMs - PROACTIVE_REFRESH_LEAD_MS);
+}
+
+function isTokenRefreshing() {
+    return Boolean(isRefreshing);
+}
+
 function notifyAuthRefreshed() {
     if (typeof document === 'undefined' || typeof document.dispatchEvent !== 'function') return;
     try {
@@ -150,8 +158,7 @@ async function fetchWithTimeout(url, options = {}, timeoutMs = DEFAULT_API_TIMEO
     }
 }
 
-async function refreshAccessToken(options = {}) {
-    const proactive = Boolean(options?.proactive);
+async function refreshAccessToken() {
     if (!isRefreshing) {
         isRefreshing = true;
         try {
@@ -166,7 +173,7 @@ async function refreshAccessToken(options = {}) {
                         throw Object.assign(new Error('登录账号已在另一页面变更，请重新进入当前页面。'), { sessionInvalid: true });
                     }
                     const serverExpiry = Number(state.tokenExpiresAt) || 0;
-                    const stillNearExpiry = proactive && serverExpiry > 0 && serverExpiry <= Date.now() + PROACTIVE_REFRESH_LEAD_MS;
+                    const stillNearExpiry = serverExpiry > 0 && serverExpiry <= Date.now() + PROACTIVE_REFRESH_LEAD_MS;
                     if (!stillNearExpiry) {
                         setCsrfToken(state.csrfToken || '');
                         if (serverExpiry > 0) scheduleProactiveTokenRefresh(serverExpiry);
@@ -193,6 +200,7 @@ async function refreshAccessToken(options = {}) {
             isRefreshing = false;
             flushRefreshQueue();
             notifyAuthRefreshed();
+            window.Pivot.authSession?.broadcast?.('refreshed', { tokenExpiresAt: tokenExpiresAtMs || null });
             return true;
         } catch (e) {
             isRefreshing = false;
@@ -246,6 +254,15 @@ function isAuthLifecycleRequest(url) {
         || path === `${API_BASE}/auth/refresh`;
 }
 
+function shouldPreRefreshBeforeRequest(url) {
+    if (!currentUser || isAuthLifecycleRequest(url)) return false;
+    const path = resolveApiPath(url);
+    if (path === `${API_BASE}/auth/me` || path === `${API_BASE}/auth/logout` || path === `${API_BASE}/auth/logout-all`) {
+        return false;
+    }
+    return isRefreshing || isTokenNearExpiry();
+}
+
 function isRefreshableAuthCode(code) {
     return REFRESHABLE_AUTH_CODES.has(code);
 }
@@ -288,6 +305,18 @@ async function fetchWithSession(url, options) {
         return fetchWithTimeout(url, { credentials: 'same-origin', ...requestOptions, headers }, timeoutMs);
     };
 
+    // 唤醒切回前台或令牌临近过期/正在续期时，先等待单飞续期完成再发业务请求，避免抢跑触发瞬时 401 AUTH_MISSING。
+    if (shouldPreRefreshBeforeRequest(url)) {
+        try {
+            await refreshAccessToken({ proactive: true });
+        } catch (e) {
+            if (e?.sessionInvalid) {
+                handleUnauthorized();
+                throw e;
+            }
+        }
+    }
+
     const lifecycleWrite = String(requestOptions.method || 'GET').toUpperCase() === 'POST'
         && ['/api/auth/login', '/api/auth/register', '/api/auth/logout', '/api/auth/logout-all'].includes(resolveApiPath(url));
     const res = lifecycleWrite && window.Pivot.authSession
@@ -321,6 +350,8 @@ window.Pivot.api = {
     refreshAccessToken,
     scheduleProactiveTokenRefresh,
     clearProactiveTokenRefresh,
+    isTokenNearExpiry,
+    isTokenRefreshing,
     waitForInitialAuth: () => initialAuthPromise || Promise.resolve()
 };
 window.Pivot.permissions = {
@@ -384,12 +415,18 @@ async function checkLogin(hasRetried = false) {
     return task;
 }
 
-function handleUnauthorized() {
+function handleUnauthorized(options = {}) {
+    const hadSession = Boolean(currentUser);
     clearProactiveTokenRefresh();
+    if (!options?.fromBroadcast && hadSession) {
+        window.Pivot.authSession?.broadcast?.('logout');
+    }
     window.Pivot?.moduleApi?.('settings.audit')?.reset?.();
     window.Pivot?.moduleApi?.('settings.runtime')?.resetAccount?.();
     window.Pivot?.moduleApi?.('apps.policyReview')?.reset?.();
     window.Pivot?.moduleApi?.('apps.officialWriting')?.reset?.();
+    window.Pivot?.moduleApi?.('rag.documents')?.onWorkspaceClose?.();
+    window.Pivot?.moduleApi?.('knowledge.product')?.resetAccount?.();
     currentUser = null;
     currentSessionId = null;
     localStorage.removeItem('pivot_token');
@@ -403,6 +440,21 @@ function handleUnauthorized() {
     if (authFailureHandled) return;
     authFailureHandled = true;
     if (window.Pivot.legacy.showAuth) window.Pivot.legacy.showAuth();
+}
+
+if (window.Pivot.authSession?.subscribe) {
+    window.Pivot.authSession.subscribe(event => {
+        if (!event || !currentUser) return;
+        if (event.type === 'logout') {
+            handleUnauthorized({ fromBroadcast: true });
+            return;
+        }
+        if (event.type === 'refreshed') {
+            authHeaders();
+            if (event.tokenExpiresAt) scheduleProactiveTokenRefresh(event.tokenExpiresAt);
+            notifyAuthRefreshed();
+        }
+    });
 }
 
 function setCsrfToken(value) {

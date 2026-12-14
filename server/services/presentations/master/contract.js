@@ -20,6 +20,13 @@ function text(value, max, label, required = false) {
     if (result.length > max || (required && !result)) throw error(label + '为空或过长。');
     return result;
 }
+function primaryExtension(request, mimeType) {
+    const extension = mimeType === 'application/vnd.openxmlformats-officedocument.presentationml.presentation' ? '.pptx'
+        : ({ 'image/png': '.png', 'image/jpeg': '.jpg', 'image/webp': '.webp' })[mimeType];
+    if (!extension || (request.operation === 'edit_native' && extension !== '.pptx')) throw error('原稿编辑需要 PPTX，图片重建需要受控图片，请重新选择。');
+    if (request.profile === 'image_to_pptx' && extension === '.pptx' || request.profile === 'beautify' && extension !== '.pptx') throw error('图片重建请选择图片，美化原稿请选择 PPTX。');
+    return extension;
+}
 function normalize(input = {}) {
     const operation = input.operation || 'generate', profile = input.profile || 'default';
     if (!OPERATIONS.includes(operation) || !PROFILES.includes(profile) || (operation !== 'generate' && profile !== 'default')) throw error('制作流程或生成方式无效。');
@@ -53,4 +60,4 @@ function normalize(input = {}) {
         sourceDigest: sha256(JSON.stringify({ instruction, materials, sourceAssetId: input.sourceAssetId || '', template, productionProfile,
             ...(input.decorativeImages ? { decorativeImages: true } : {}) })) };
 }
-module.exports = { normalize, normalizeTokenBudget };
+module.exports = { normalize, normalizeTokenBudget, primaryExtension };

@@ -14,6 +14,7 @@ test('整稿目标从创建带入结构，逐页叙事调整先预览再确认�
     await page.request.put('/api/settings/default-model', { headers: await csrf(), data: { default_model_id: model.id } });
     const errors = []; page.on('pageerror', error => errors.push(error.message));
     await page.goto('/chat', { waitUntil: 'domcontentloaded' }); await page.waitForFunction(() => Boolean(window.Pivot?.moduleApi('workspaces.navigation')));
+    await expect(page.locator('#app')).toBeVisible({ timeout: 20000 });
     await page.evaluate(() => window.Pivot.moduleApi('workspaces.navigation').openAppsWorkbench({ app: 'presentations' }));
     await page.locator('#presentation-more-create-dropdown summary').click();
     await page.locator('#presentation-create-standard-mode-btn').click();
@@ -69,6 +70,7 @@ test('整稿目标从创建带入结构，逐页叙事调整先预览再确认�
     const stale = (await (await page.request.get(root + '/storyline-tasks/latest')).json()).task;
     expect((await page.request.post(root + '/storyline-tasks/' + stale.id + '/apply', { headers: await csrf(), data: { confirm: true, planDigest: stale.planDigest } })).status()).toBe(409);
     await page.reload({ waitUntil: 'domcontentloaded' }); await page.waitForFunction(() => Boolean(window.Pivot?.moduleApi('workspaces.navigation')));
+    await expect(page.locator('#app')).toBeVisible({ timeout: 20000 });
     await page.evaluate(id => window.Pivot.moduleApi('workspaces.navigation').openAppsWorkbench({ app: 'presentations', presentationId: id }), document.id);
     await page.locator('[data-presentation-panel="story"]').click(); await expect(page.locator('#presentation-story-status')).toContainText('文稿已变化');
     await page.setViewportSize({ width: 390, height: 844 }); await page.locator('#presentation-story-status').getByRole('button', { name: '预览调整方案' }).click();

@@ -572,7 +572,7 @@ async function runWikiCompile({ runId, user, modelRef = null, signal = null, wor
         const allowedSources = new Map(sources.map(source => [`${source.documentId}:${source.versionId}:${source.blockId}:${source.chunkId || ''}`, source]));
         allowedSources.manifestHash = row.input_manifest_hash;
         allowedSources.sourceByHandle = new Map(sources.map(source => [source.sourceId, source]));
-        await update('generating_candidate', 'running', { summary: { sourceCount: sources.length, inputManifestHash: row.input_manifest_hash, topicPlan: snapshot.topicPlan } });
+        await update('generating_candidate', 'running', { summary: { ...latestSummary, sourceCount: sources.length, inputManifestHash: row.input_manifest_hash, topicPlan: snapshot.topicPlan } });
         const model = deps.modelCfg || await (deps.getAccessibleModelAsync || getAccessibleModelAsync)(modelRef || runSummary.modelRef || policy.modelRef, user);
         if (!model) throw Object.assign(new Error('wiki_compile_model_not_found'), { code: 'wiki_compile_model_not_found' });
         const invoke = deps.callModelTextWithBudget || callModelTextWithBudget;
@@ -792,9 +792,10 @@ async function markWikiPagesStaleForDocument({ documentId = null, legacyDocId = 
             if (queued) continue;
             const modelRef = String(model.id || policy.modelRef);
             const createRun = deps.createWikiCompileRun || createWikiCompileRun;
+            const sourceRemoved = ['source_deleted', 'source_archived', 'source_disabled', 'source_expired', 'source_scope_changed'].includes(String(reason || ''));
             const created = await createRun({
                 spaceId: candidate.id, user: actor, triggerType: reason, modelRef,
-                sourceDocumentIds: [safeDocumentId]
+                sourceDocumentIds: sourceRemoved ? [] : [safeDocumentId]
             }, deps).catch(() => null);
             if (!created?.run) continue;
             queuedRuns += 1;

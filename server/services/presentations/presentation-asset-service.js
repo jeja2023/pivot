@@ -25,6 +25,10 @@ const MIME_BY_TYPE = {
         '.txt': 'text/plain', '.md': 'text/markdown', '.json': 'application/json', '.bas': 'text/plain', '.vba': 'text/plain'
     }
 };
+const assetSizeLimits = Object.freeze({
+    image: MAX_ASSET_BYTES, attachment: MAX_ASSET_BYTES,
+    font: 25 * 1024 * 1024, audio: 30 * 1024 * 1024, video: 100 * 1024 * 1024
+});
 const imageMime = { png: 'image/png', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp' };
 const officeRoots = { '.pptx': 'ppt/presentation.xml', '.docx': 'word/document.xml', '.xlsx': 'xl/workbook.xml' };
 
@@ -81,7 +85,7 @@ function createPresentationAssetService(deps) {
         const assetType = requestedType || inferredType;
         if (!assetType || assetType !== inferredType) throw publicError('素材类型或 MIME 不受支持。', 400, 'PRESENTATION_ASSET_TYPE_INVALID');
         if (isVbaFilename(file.originalname)) { const scan = scanVbaSource(file.buffer, file.originalname); if (!scan.allowed) throw publicError('宏/VBA 静态扫描未通过：' + scan.warnings.join('；'), 400, scan.code || 'VBA_RISK_DETECTED'); }
-        const maxBytes = assetType === 'video' ? 100 * 1024 * 1024 : assetType === 'audio' ? 30 * 1024 * 1024 : assetType === 'font' ? 25 * 1024 * 1024 : MAX_ASSET_BYTES;
+        const maxBytes = assetSizeLimits[assetType];
         if (file.buffer.length > maxBytes) throw publicError('素材超过该类型允许的大小上限。', 413, 'PRESENTATION_ASSET_TOO_LARGE');
         const scope = normalizeAssetScope(options.scope);
         const departmentName = scope === 'department' ? normalizeDepartmentName(options.departmentName || options.department_name || user.unit) : '';
@@ -208,4 +212,4 @@ function createPresentationAssetService(deps) {
     return { inferPresentationAssetType, uploadPresentationAsset, findPresentationAssetForUser, publishPresentationAsset, findPresentationAssetForPresentation, listPresentationAssets, getPresentationAsset, getPresentationAssetByRef, resolvePresentationAssets, assertPresentationAssetOwnership, accessiblePresentationAssets };
 }
 
-module.exports = { createPresentationAssetService };
+module.exports = { createPresentationAssetService, assetSizeLimits };

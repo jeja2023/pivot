@@ -29,6 +29,7 @@ const { projectValidationDetails, projectErrorKeys } = require('./project-valida
 const { checklistLimits } = require('./checklist-limits');
 const { batchGuidance } = require('./plan-batches');
 const { imageReviewTurn } = require('./image-evidence');
+const production = require('./autonomous-production');
 
 const AUTHORITY = {
     generate: { default: 'workflows/generate-pptx.md', quick: 'workflows/profiles/quick-generate.md', beautify: 'workflows/profiles/beautify-pptx.md', image_to_pptx: 'workflows/profiles/image-to-pptx.md' },
@@ -319,6 +320,9 @@ async function drive(user, id, state, hooks, deps = {}) {
     }
     prepareRevisionSources(state);
     const inspection = createInspectionProgress(state.messages, state.workflowPhaseFrom);
+    const readReference = require('./runtime-references').runtimeReferenceReader(state);
+    // 新执行段再次核对整稿，不把中断前的检查当作当前工作区的结果。
+    if (state.authoringPages) delete state.authoringPages.finalCheck;
     for (;;) {
         await hooks.ensureCurrent();
         const exhausted = state.steps >= request.maxSteps;
@@ -344,10 +348,15 @@ async function drive(user, id, state, hooks, deps = {}) {
             break;
         } else {
             automatic = pendingProjectValidation(state) || await recoverProjectSpecs(state, action => execute(user, id, action, hooks))
-                || resumeFirstPageCheck(state) || automaticTurn(state);
+                || resumeFirstPageCheck(state) || automaticTurn(state) || production.completionTurn(state);
+            if (automatic?.hostFinish) automatic = await validateTurn(automatic, state, undefined, { hostCompletion: true });
         }
-        const { turn, readResultBudget = Infinity, pendingCitations, recoveredPlan } = automatic ? { turn: automatic }
+        const { turn: proposed, readResultBudget = Infinity, pendingCitations, recoveredPlan } = automatic ? { turn: automatic }
             : await nextTurn(user, id, state, hooks, deps, inspection);
+        const turn = automatic ? proposed : production.prepareBatch(state, proposed);
+        if (!automatic && turn.actions && typeof turn.continueAuthoring === 'boolean' && production.managed(state)) {
+            state.authoringPages.moreWork = turn.continueAuthoring;
+        }
         inspection.syncVisibleObservations(state.messages);
         if (turn.requestInput?.kind === 'confirmation' && turn.requestInput.stage === 'design' || turn.complete) {
             delete state.citationRepair;
@@ -399,23 +408,8 @@ async function drive(user, id, state, hooks, deps = {}) {
             await hooks.checkpoint(state, { phase: 'authoring', message: '已准备初稿清单，开始生成页面。' });
             continue;
         }
-        // 写入消息历史前对自主制作 SVG 做受控节点清理（保留安全 <image>），且仅在确实修改节点时替换文本以保持 confirmedWrite SHA-256 一致。
-        if (Array.isArray(turn.actions)) {
-            for (const action of turn.actions) {
-                if (action?.action === 'write' && typeof action.text === 'string'
-                    && /\/(?:svg_output|authoring-svg-flat)\/[^/]+\.svg$/iu.test(action.path || '')) {
-                    try {
-                        const { parse: parseSvgXml, serialize: serializeSvgXml } = require('../presentation-pptx-xml');
-                        const { stripUnsupportedInspectableNodes } = require('./outline-ai-svg-readability-normalizer');
-                        const doc = parseSvgXml(action.text);
-                        if (doc?.documentElement?.localName === 'svg'
-                            && stripUnsupportedInspectableNodes(doc.documentElement, null, { allowImage: true })) {
-                            action.text = serializeSvgXml(doc);
-                        }
-                    } catch (_) { /* 保留原始文本交由下游 XML/SVG 校验报告精确错误 */ }
-                }
-            }
-        }
+        // 历史与执行器必须使用同一份处理后的正文，以便核对写入回执。
+        for (const action of turn.actions || []) production.prepareSource(state, action);
         const { imageReview: _imageReview, projectRepairSignature, ...visibleTurn } = turn;
         state.messages.push({ role: 'assistant', content: JSON.stringify(visibleTurn) });
         if (turn.requestInput) {
@@ -505,11 +499,14 @@ async function drive(user, id, state, hooks, deps = {}) {
         for (const action of turn.actions) {
             await hooks.ensureCurrent();
             let result;
-            let hostPrecheckBlocked = false;
+            let hostPrecheckBlocked = false, reused = false;
             try {
                 try {
-                    requireValidatedProject(state, action);
-                    requirePageSource(state, action);
+                    result = production.reuseAction(state, action);
+                    if (!result) {
+                        requireValidatedProject(state, action);
+                        requirePageSource(state, action);
+                    }
                     if (action.action === 'run' && ['export', 'finalize'].includes(action.tool)) {
                         requireAuthoringPages(state, action.args[0]);
                         if (action.tool === 'export') requireChecks(state, action.args[0], [], { exportArgs: action.args });
@@ -518,7 +515,12 @@ async function drive(user, id, state, hooks, deps = {}) {
                     hostPrecheckBlocked = true;
                     throw precheckErr;
                 }
-                if (action.action === 'read_images') {
+                if (result) {
+                    reused = true;
+                    const stats = state.productionStats ||= {};
+                    const key = result.preserved ? 'protectedWrites' : action.action === 'write' ? 'reusedWrites' : 'reusedChecks';
+                    stats[key] = (stats[key] || 0) + 1;
+                } else if (action.action === 'read_images') {
                     const page = selectImagePage(state, action.offset, action.length);
                     state.imagePage = page;
                     result = { ...page, message: '本批图片将随下一轮模型请求发送。' };
@@ -531,10 +533,14 @@ async function drive(user, id, state, hooks, deps = {}) {
                         ? { ...action, length: Math.min(action.length ?? pageLimit, pageLimit, batchPageLimit) } : action;
                     result = supplement ? readSupplement(supplement, toolAction)
                         : action.action === 'read_history' ? await readHistory(state, toolAction)
-                            : previousProjectFailure(state, toolAction) || await execute(user, id, toolAction, hooks);
+                            : previousProjectFailure(state, toolAction) || await readReference(toolAction, command => execute(user, id, command, hooks));
+                    if (result?.reusedReference) {
+                        const stats = state.productionStats ||= {};
+                        stats.reusedReferences = (stats.reusedReferences || 0) + 1;
+                    }
                 }
                 observations.push({ action: action.action, result: boundedObservation(action, result) });
-                recordCheck(state, action, result);
+                if (!reused) recordCheck(state, action, result);
                 if (Number.isInteger(result?.exitCode) && result.exitCode !== 0) {
                     observations.at(-1).error = '该工具未通过，已停止本批后续动作。请根据诊断修正后重新检查。';
                     if (isProjectValidation(action, state.managedProject)) {
@@ -559,6 +565,12 @@ async function drive(user, id, state, hooks, deps = {}) {
                 }
             }
             const observation = observations.at(-1);
+            if (reused) {
+                state.messages[state.messages.length - 1].content = JSON.stringify([...observations, ...(observations.length < turn.actions.length
+                    ? [{ action: 'pending', error: '本轮余下动作尚未确认完成；恢复后先核对任务文件。' }] : [])]);
+                await hooks.checkpoint(state, { phase: 'authoring', message: observation.result.message });
+                continue;
+            }
             recordRevisionRead(state, action, observation);
             recordProjectPreparation(state, action, observation);
             recordPageProof(state, action, observation);
@@ -571,6 +583,7 @@ async function drive(user, id, state, hooks, deps = {}) {
                 }
             }
             state.messages[state.messages.length - 1].content = JSON.stringify(observations);
+            production.recordProduction(state, action, observation);
             recordRepairResult(state, action, observation, result);
             if (observation.error) {
                 const detail = repairIssuesText(observation.svgCheckPages);

@@ -9,7 +9,7 @@ const { estimateMessagesTokens } = require('../../context-budget');
 const { estimateTokens } = require('../../../llm');
 const { messagesForModel, markImagePageRead } = require('./model-input');
 const { compactMessages, planRequest, requestLimits, usageRecord } = require('./context');
-const { fitReferenceMessages } = require('./reference-context');
+const { fitReferenceMessages, authoringContext } = require('./reference-context');
 const { archiveOlderObservations } = require('./history');
 const { phaseMessages } = require('./phase-context');
 const { ensureModelQuota } = require('../../model-daily-quota');
@@ -77,8 +77,9 @@ async function runModelTurn(user, id, state, model, hooks, deps, progressGuidanc
         }
         const validation = state.projectPreparation?.validation;
         const needsTrim = validation && validation.exitCode !== 0 && estimateMessagesTokens(visible) > limits.archiveAt;
-        const focusPreparation = phase === 'managed_authoring' && (state.focusModelHistory || needsTrim);
-        const messages = fitReferenceMessages(visible, limits.fullOutputInputBudget, ranges, focusPreparation);
+        const drawing = Boolean(state.authoringPages?.proofs && phase === 'validated_project');
+        const focusPreparation = drawing || phase === 'managed_authoring' && (state.focusModelHistory || needsTrim);
+        const messages = fitReferenceMessages(authoringContext(visible, state), limits.fullOutputInputBudget, ranges, focusPreparation);
         return { original, messages, compactedWrites: compacted.compactedWrites, inputEstimate: estimateMessagesTokens(messages) };
     };
     const archive = async options => {
@@ -100,90 +101,87 @@ async function runModelTurn(user, id, state, model, hooks, deps, progressGuidanc
     } else if (await archive({ force: view.inputEstimate > limits.archiveAt, preserveActive: true })) view = await makeView();
     if (view.inputEstimate > limits.fullOutputInputBudget && await archive({ force: true, recentTurns: 1 })) view = await makeView();
 
-    const send = async () => {
+    const attempt = async (withJsonFormat, onFailure) => {
         assertWorkflowCapacity(state);
-        countProjectRepairRound(state);
+        const remaining = state.request.tokenBudget === 0 ? Infinity : state.request.tokenBudget - state.usedTokens;
+        const plan = planRequest(view.messages, original, model, remaining, limits);
         state.modelRequest = { contextWindow: limits.contextWindow, configuredInputLimit: limits.configuredInputLimit,
-            inputEstimate: view.inputEstimate, timeoutSeconds: Math.ceil(AGENT_MODEL_REQUEST_TIMEOUT_MS / 1000) };
-        const remainingTokens = state.request.tokenBudget === 0 ? Infinity : state.request.tokenBudget - state.usedTokens;
-        const plan = planRequest(view.messages, original, model, remainingTokens, limits);
-        state.modelRequest.outputLimit = plan.maxTokens;
-        // 为后续模型请求的指引、确认答复和工具元数据留出容量。
+            inputEstimate: plan.inputEstimate, timeoutSeconds: Math.ceil(AGENT_MODEL_REQUEST_TIMEOUT_MS / 1000), outputLimit: plan.maxTokens };
         const readResultBudget = Math.max(1000, Math.floor((limits.fullOutputInputBudget - plan.breakdown.initial) / 2));
         await hooks.ensureCurrent();
         const usageRef = {};
-        let output, releaseQuota = () => {};
-        let startedAt, turnStartMs;
-        let counted = false;
+        let releaseQuota = () => {}, counted = false;
         const beforeProviderRequest = () => {
             if (counted) return;
             counted = true;
             recordWorkflowCall(state);
         };
-        const finishTiming = () => ({ startedAt, durationMs: Math.round(performance.now() - turnStartMs) });
-        try {
-            if (!deps.callModel) releaseQuota = await ensureModelQuota(user, model, view.messages, plan.maxTokens, { signal: hooks.signal, inputEstimate: plan.inputEstimate });
-            startedAt = getBeijingTimestamp();
-            turnStartMs = performance.now();
-            if (deps.callModel) beforeProviderRequest();
-            // 非流式调用使用该选项设置 HTTP 等待时限。PPT 必须等完整 JSON，再校验和执行动作。
-            const buildCallOpts = withJsonFormat => ({
-                user, signal: hooks.signal, maxTokens: plan.maxTokens,
-                firstResponseTimeoutMs: AGENT_MODEL_REQUEST_TIMEOUT_MS,
-                temperature: 0.2, usageRef, quotaManaged: true, enableThinking: false, budget: deps.budget, beforeProviderRequest,
-                ...(withJsonFormat ? { responseFormat: { type: 'json_object' } } : {})
-            });
-            const callProvider = async () => {
-                const preferJsonFormat = !state.disableJsonResponseFormat;
-                try {
-                    return await (deps.callModel || callModelJson)(model, view.messages, buildCallOpts(preferJsonFormat));
-                } catch (firstErr) {
-                    const st = Number(firstErr?.response?.status || firstErr?.statusCode || firstErr?.status);
-                    const diagnosed = modelFailure(firstErr, AGENT_MODEL_REQUEST_TIMEOUT_MS);
-                    if (preferJsonFormat && (st === 400 || st === 422 || st === 500) && diagnosed.code !== 'PPT_MASTER_UPSTREAM_CONTEXT_LIMIT' && !hooks.signal?.aborted) {
-                        if (st !== 500) state.disableJsonResponseFormat = true;
-                        return await (deps.callModel || callModelJson)(model, view.messages, buildCallOpts(false));
-                    }
-                    throw firstErr;
-                }
-            };
-            // 真实网络调用遇上游瞬态 429/502/503/504 或连接重置时，短退避最多重试 2 次以提升长任务成功率。
-            const allowTransientRetry = !deps.callModel || deps.retryTransient === true;
-            const isTransientTransport = err => {
-                const st = Number(err?.response?.status || err?.statusCode || err?.status);
-                return [429, 502, 503, 504].includes(st)
-                    || ['ECONNRESET', 'EPIPE', 'ERR_STREAM_PREMATURE_CLOSE'].includes(err?.code);
-            };
-            for (let attempt = 0; ; attempt++) {
-                try {
-                    output = await callProvider();
-                    break;
-                } catch (err) {
-                    if (!allowTransientRetry || attempt >= 2 || hooks.signal?.aborted || !isTransientTransport(err)) throw err;
-                    await delay((attempt + 1) * 1500, undefined, { signal: hooks.signal }).catch(() => { hooks.signal?.throwIfAborted(); });
-                }
-            }
-        } catch (error) {
-            const timing = turnStartMs === undefined ? null : finishTiming();
-            releaseQuota();
-            hooks.signal?.throwIfAborted();
-            const failure = modelFailure(error, AGENT_MODEL_REQUEST_TIMEOUT_MS);
-            if (timing) {
-                usageRecord(state, plan, usageRef, undefined, view.compactedWrites, estimateTokens, { ...timing, failed: true });
-                recordTurnDiagnostic(state, { outcome: 'model_failed', errorCode: failure.code, modelFailureKind: failure.modelFailureKind });
-            }
-            if (failure.code === 'PPT_MASTER_MODEL_TIMEOUT' || failure.code === 'PPT_MASTER_MODEL_CONNECTION') state.focusModelHistory = true;
-            throw failure;
+        if (!deps.callModel) {
+            try { releaseQuota = await ensureModelQuota(user, model, view.messages, plan.maxTokens, { signal: hooks.signal, inputEstimate: plan.inputEstimate }); }
+            catch (failure) { throw modelFailure(failure, AGENT_MODEL_REQUEST_TIMEOUT_MS); }
         }
+        const startedAt = getBeijingTimestamp(), start = performance.now();
+        const timing = () => ({ startedAt, durationMs: Math.round(performance.now() - start) });
         try {
-            usageRecord(state, plan, usageRef, output, view.compactedWrites, estimateTokens, finishTiming());
+            let output;
+            try {
+                if (deps.callModel) beforeProviderRequest();
+                output = await (deps.callModel || callModelJson)(model, view.messages, {
+                    user, signal: hooks.signal, maxTokens: plan.maxTokens, firstResponseTimeoutMs: AGENT_MODEL_REQUEST_TIMEOUT_MS,
+                    temperature: 0.2, usageRef, quotaManaged: true, enableThinking: false, budget: deps.budget, beforeProviderRequest,
+                    ...(withJsonFormat ? { responseFormat: { type: 'json_object' } } : {})
+                });
+            } catch (error) {
+                hooks.signal?.throwIfAborted();
+                const failure = modelFailure(error, AGENT_MODEL_REQUEST_TIMEOUT_MS);
+                usageRecord(state, plan, usageRef, undefined, view.compactedWrites, estimateTokens, { ...timing(), failed: true });
+                recordTurnDiagnostic(state, { outcome: 'model_failed', errorCode: failure.code, modelFailureKind: failure.modelFailureKind });
+                const last = state.usageDiagnostics.at(-1);
+                if (!deps.callModel && (last.inputTokens || last.outputTokens || last.reportedTotal)) {
+                    await recordAgentModelUsage(user, model, view.messages, '', 'ppt_master_engine', state.request.runId || '', {
+                        usageRef, budget: deps.budget, estimatedUsage: { inputTokens: 0, outputTokens: 0 }
+                    });
+                }
+                if (failure.code === 'PPT_MASTER_MODEL_TIMEOUT' || failure.code === 'PPT_MASTER_MODEL_CONNECTION') state.focusModelHistory = true;
+                onFailure(error, failure);
+                throw failure;
+            }
+            const estimatedUsage = usageRecord(state, plan, usageRef, output, view.compactedWrites, estimateTokens, timing());
             delete state.focusModelHistory;
             markImagePageRead(state, view.messages);
             if (!deps.callModel) await recordAgentModelUsage(user, model, view.messages, output, 'ppt_master_engine', state.request.runId || '', {
-                usageRef, budget: deps.budget, estimatedUsage: { inputTokens: plan.inputEstimate, outputTokens: estimateTokens(typeof output === 'string' ? output : JSON.stringify(output)) }
+                usageRef, budget: deps.budget, estimatedUsage
             });
+            return { output, usageRef, readResultBudget };
         } finally { releaseQuota(); }
-        return { output, usageRef, readResultBudget };
+    };
+    const send = async () => {
+        assertWorkflowCapacity(state);
+        countProjectRepairRound(state);
+        let json = !state.disableJsonResponseFormat, retries = 0;
+        // 每次真正重发都重新检查额度、租约和阶段上限。失败用量与下一次成功响应分开。
+        for (;;) {
+            let retry = '';
+            try {
+                return await attempt(json, (error, failure) => {
+                    const status = Number(error.response?.status || error.statusCode || error.status);
+                    if (failure.code === 'PPT_MASTER_UPSTREAM_CONTEXT_LIMIT') return;
+                    if (json && [400, 422, 500].includes(status)) {
+                        if (status !== 500) state.disableJsonResponseFormat = true;
+                        retry = 'format';
+                    } else if ((!deps.callModel || deps.retryTransient === true) && retries < 2
+                        && ([429, 502, 503, 504].includes(status) || ['ECONNRESET', 'EPIPE', 'ERR_STREAM_PREMATURE_CLOSE'].includes(error.code))) {
+                        retry = 'transport';
+                    }
+                });
+            } catch (error) {
+                if (!retry || hooks.signal?.aborted) throw error;
+                const format = retry === 'format';
+                await hooks.checkpoint(state, { phase: 'authoring', message: format ? '正在调整模型的结构化输出方式。' : '模型服务暂时繁忙，即将重试。' });
+                if (format) json = false;
+                else await delay(++retries * 1500, undefined, { signal: hooks.signal });
+            }
+        }
     };
     try {
         return await send();

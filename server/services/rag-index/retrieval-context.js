@@ -87,8 +87,9 @@ async function buildRagCacheScope(userId, config = {}, scope = {}, user = null, 
                 COUNT(*) AS doc_count,
                 COALESCE(SUM(knowledge_docs.chunk_count), 0) AS chunk_count,
                 COALESCE(MAX(COALESCE(knowledge_docs.updated_at, knowledge_docs.processed_at, knowledge_docs.created_at))::text, '') AS doc_version,
-                (SELECT COALESCE(MAX(updated_at)::text, '') FROM knowledge_entities WHERE ${graphUserFilter} AND deleted_at IS NULL) AS entity_version,
-                (SELECT COALESCE(MAX(updated_at)::text, '') FROM knowledge_relations WHERE ${graphUserFilter} AND status = 'active') AS relation_version,
+                (SELECT COUNT(*)::text || ':' || COALESCE(MAX(updated_at)::text, '') FROM knowledge_entities WHERE ${graphUserFilter}) AS entity_version,
+                (SELECT COUNT(*)::text || ':' || COALESCE(MAX(updated_at)::text, '') FROM knowledge_relations WHERE ${graphUserFilter}) AS relation_version,
+                (SELECT COUNT(*)::text || ':' || COALESCE(MAX(updated_at)::text, '') FROM knowledge_graph_claims WHERE ${graphUserFilter}) AS claim_version,
                 (SELECT COALESCE(MAX(created_at)::text, '') FROM rag_feedback WHERE user_id = ?) AS feedback_version
             FROM knowledge_docs
             ${accessJoin}
@@ -98,7 +99,7 @@ async function buildRagCacheScope(userId, config = {}, scope = {}, user = null, 
               AND COALESCE(knowledge_docs.is_enabled, 1) = 1
               ${scopeFilter.sql}
               ${accessFilter}
-        `, [...graphParams, ...graphParams, userId, ...(user ? [...scopeFilter.params, ...scopeFilter.accessParams] : [userId, ...scopeFilter.params])]) || {};
+        `, [...graphParams, ...graphParams, ...graphParams, userId, ...(user ? [...scopeFilter.params, ...scopeFilter.accessParams] : [userId, ...scopeFilter.params])]) || {};
 
     return [
         'algo=dual_rrf_v2',
@@ -117,6 +118,7 @@ async function buildRagCacheScope(userId, config = {}, scope = {}, user = null, 
         `dv=${docs.doc_version || ''}`,
         `ge=${docs.entity_version || ''}`,
         `gr=${docs.relation_version || ''}`,
+        `gc=${docs.claim_version || ''}`,
         `fb=${docs.feedback_version || ''}`
     ].join('|');
 }

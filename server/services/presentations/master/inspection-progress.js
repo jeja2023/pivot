@@ -28,6 +28,10 @@ function createInspectionProgress(messages, phaseFrom = 0) {
         for (const [index, observation] of observations.entries()) {
             const action = actions[index];
             if (!action || action.action !== observation?.action) continue;
+            if (observation.result?.reused || observation.result?.preserved) {
+                repeated = observationLocation(action, observation);
+                continue;
+            }
             if (failedObservation(observation)) {
                 failed = true;
                 const key = projectCheckKey(action);
@@ -68,7 +72,7 @@ function createInspectionProgress(messages, phaseFrom = 0) {
         let foundNew = false;
         for (const [index, observation] of observations.entries()) {
             const action = actions[index], result = observation?.result;
-            if (!isInspection(action) || action.action !== observation?.action || failedObservation(observation) || !result || result.archived || result.unavailable
+            if (!isInspection(action) || action.action !== observation?.action || failedObservation(observation) || !result || result.archived || result.unavailable || result.reused || result.preserved
                 || result.exitCode !== undefined && result.exitCode !== 0) continue;
             let key, end = 1;
             if (action.action === 'read_runtime') {

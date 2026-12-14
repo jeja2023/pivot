@@ -326,21 +326,23 @@ function createKnowledgeIngestionQueue(deps = {}) {
         return { scanned, requeued, failed };
     }
 
-    async function cancelQueuedForDocument(docId, userId = null) {
+    async function cancelQueuedForDocument(docId, userId = null, options = {}) {
         const normalizedDocId = normalizePositiveInt(docId);
         if (!normalizedDocId) return 0;
-        const params = [now(), normalizedDocId];
+        const exec = typeof options.execute === 'function' ? options.execute : executeFn;
+        const timestamp = now();
+        const params = [timestamp, timestamp, normalizedDocId];
         let ownerSql = '';
         if (normalizePositiveInt(userId)) {
             ownerSql = ' AND user_id = ?';
             params.push(normalizePositiveInt(userId));
         }
-        const changed = await executeFn(`
+        const changed = await exec(`
             UPDATE knowledge_ingestion_jobs
             SET status = 'cancelled', stage = 'cancelled', locked_by = '', locked_at = NULL,
-                completed_at = ?, updated_at = ?
-            WHERE doc_id = ? AND status IN ('queued', 'retry_wait', 'paused')${ownerSql}
-        `, [now(), ...params]);
+                next_retry_at = NULL, completed_at = ?, updated_at = ?
+            WHERE doc_id = ? AND status IN ('queued', 'running', 'retry_wait', 'paused')${ownerSql}
+        `, params);
         return Number(changed || 0);
     }
 

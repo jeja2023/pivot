@@ -176,3 +176,140 @@ test('config.js 在访问令牌临近过期前主动静默续期并广播刷新�
     await sandbox.window.Pivot.api.refreshAccessToken({ proactive: true });
     assert.equal(fetchCalls.filter(call => call.url.endsWith('/auth/refresh')).length, 1, '另一标签已续期时不得重复刷新');
 });
+
+test('切回前台且令牌已过期时先关闭旧 EventSource 完成续期再重连，且 apiFetch 先续期再发业务请求', async () => {
+    const sources = [];
+    class Source {
+        constructor(url) { this.url = url; this.handlers = {}; this.readyState = 1; this.closed = false; sources.push(this); }
+        addEventListener(type, handler) { this.handlers[type] = handler; }
+        close() { this.closed = true; this.readyState = 2; }
+    }
+    Source.CLOSED = 2;
+
+    let api;
+    let nearExpiry = false;
+    const events = [];
+    const docListeners = new Map();
+    const doc = { hidden: false, addEventListener(type, handler) { docListeners.set(type, handler); } };
+    const context = {
+        currentUser: { id: 12 },
+        currentSessionId: '',
+        API_BASE: '/api',
+        EventSource: Source,
+        sessionStorage: { getItem() {}, setItem() {} },
+        document: doc,
+        setTimeout: fn => { fn(); return 1; },
+        clearTimeout() {},
+        window: {
+            EventSource: Source,
+            addEventListener() {},
+            Pivot: {
+                api: {
+                    isTokenNearExpiry: () => nearExpiry,
+                    isTokenRefreshing: () => false,
+                    refreshAccessToken: async () => {
+                        events.push('refresh');
+                        nearExpiry = false;
+                        return true;
+                    }
+                },
+                moduleApi: () => ({}),
+                exposeModule(_name, value) { api = value; }
+            }
+        }
+    };
+    vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../client/chat/chat-task-controller.js'), 'utf8'), context);
+
+    const stop = api.subscribe(() => {});
+    assert.equal(sources.length, 1);
+    // 模拟休眠唤醒：令牌已过有效期，切回前台必须先关闭旧连接、先续期，再创建新 EventSource
+    nearExpiry = true;
+    doc.hidden = false;
+    docListeners.get('visibilitychange')?.();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(sources[0].closed, true, '唤醒发现令牌过期应先关闭旧 EventSource');
+    assert.deepEqual(events, ['refresh']);
+    assert.equal(sources.length, 2, '续期完成后应新建实时连接');
+    stop();
+
+    // 验证 config.js：令牌已过期时普通业务 apiFetch 必须先续期，再发送业务请求（不产生先 401 后重试）
+    const order = [];
+    let refreshed = false;
+    const fetchSandbox = {
+        console,
+        URL,
+        AbortController,
+        Date,
+        setTimeout: () => 1,
+        clearTimeout() {},
+        localStorage: { getItem() { return null; }, removeItem() {} },
+        sessionStorage: { getItem() { return null; }, setItem() {}, removeItem() {} },
+        document: { cookie: '', hidden: false, addEventListener() {}, dispatchEvent() {} },
+        window: {
+            location: { origin: 'https://pivot.example.internal' },
+            CustomEvent: class CustomEvent { constructor(type, init) { this.type = type; this.detail = init?.detail; } },
+            Pivot: { legacy: {} }
+        },
+        fetch: async url => {
+            const target = String(url);
+            order.push(target);
+            if (target.endsWith('/auth/refresh')) {
+                refreshed = true;
+                return { ok: true, status: 200, json: async () => ({ csrfToken: 'c3', tokenExpiresAt: Date.now() + 3600_000 }), clone() { return this; } };
+            }
+            assert.equal(refreshed, true, '业务请求发出前必须已完成令牌续期');
+            return { ok: true, status: 200, json: async () => ({ ok: true }), clone() { return this; } };
+        }
+    };
+    vm.createContext(fetchSandbox);
+    vm.runInContext(fs.readFileSync(path.join(__dirname, '../client/chat/config.js'), 'utf8'), fetchSandbox);
+    fetchSandbox.window.Pivot.legacy.currentUser = { id: 12 };
+    fetchSandbox.window.Pivot.api.scheduleProactiveTokenRefresh(Date.now() - 1000);
+    const res = await fetchSandbox.window.Pivot.api.fetch('/api/chat/sessions');
+    assert.equal(res.status, 200);
+    assert.deepEqual(order, ['/api/auth/refresh', '/api/chat/sessions']);
+});
+
+test('跨标签页退出同步：同源其他标签页广播 logout 后立即断开实时连接并回到登录页', () => {
+    const subscribers = [];
+    const broadcasts = [];
+    let detached = 0;
+    let showedAuth = 0;
+    const sandbox = {
+        console,
+        URL,
+        AbortController,
+        Date,
+        setTimeout: () => 1,
+        clearTimeout() {},
+        localStorage: { getItem() { return null; }, removeItem() {} },
+        sessionStorage: { getItem() { return null; }, setItem() {}, removeItem() {} },
+        document: { cookie: '', hidden: false, addEventListener() {}, dispatchEvent() {} },
+        window: {
+            location: { origin: 'https://pivot.example.internal' },
+            Pivot: {
+                legacy: {
+                    showAuth: () => { showedAuth += 1; }
+                },
+                moduleApi: name => name === 'chat.tasks' ? { detachAll: () => { detached += 1; } } : {},
+                authSession: {
+                    run: fn => fn(),
+                    broadcast: (type, extra) => broadcasts.push({ type, extra }),
+                    subscribe: fn => { subscribers.push(fn); return () => {}; }
+                }
+            }
+        },
+        fetch: async () => ({ ok: true, status: 200, json: async () => ({}), clone() { return this; } })
+    };
+    vm.createContext(sandbox);
+    vm.runInContext(fs.readFileSync(path.join(__dirname, '../client/chat/config.js'), 'utf8'), sandbox);
+    sandbox.window.Pivot.legacy.currentUser = { id: 18 };
+    assert.equal(subscribers.length, 1);
+
+    // 收到其他标签页的 logout 广播 -> 立刻清理本地会话与实时流，不再向外回环广播
+    subscribers[0]({ type: 'logout', tabId: 'other-tab' });
+    assert.equal(sandbox.window.Pivot.legacy.currentUser, null);
+    assert.equal(showedAuth, 1);
+    assert.equal(broadcasts.length, 0);
+    assert.equal(detached, 0);
+});

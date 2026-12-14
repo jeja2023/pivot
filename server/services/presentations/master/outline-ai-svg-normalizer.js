@@ -945,4 +945,4 @@ function normalizeAuthoringSvg(rawInput, options = {}) {
     return serializeXml(doc);
 }
 
-module.exports = { canonicalPageRole, normalizeAuthoringSvg };
+module.exports = { canonicalPageRole, normalizeAuthoringSvg, normalizeCanvasTextAndModules };

@@ -71,6 +71,8 @@ window.Pivot.legacy.showAuth = () => {
     window.Pivot.moduleApi('agent.workflowLauncher')?.reset?.();
     window.Pivot.moduleApi('agent.workflowExperience')?.closeStart?.({ restoreFocus: false });
     window.Pivot?.moduleApi?.('apps.policyReview')?.reset?.();
+    window.Pivot?.moduleApi?.('rag.documents')?.onWorkspaceClose?.();
+    window.Pivot?.moduleApi?.('knowledge.product')?.resetAccount?.();
     const input = document.getElementById('user-input');
     if (input) input.value = '';
     const authContainer = document.getElementById('auth-container');
@@ -235,6 +237,7 @@ document.getElementById('auth-submit')?.addEventListener('click', async (e) => {
 window.Pivot.legacy.logout = async () => {
     window.Pivot.api?.clearProactiveTokenRefresh?.();
     if (await window.Pivot.moduleApi('apps.presentations')?.logout?.() === false) return;
+    window.Pivot.authSession?.broadcast?.('logout');
     window.Pivot.ArtifactViewer?.close?.();
     window.Pivot.moduleApi('chat.voicePlatform')?.cancelLoad?.();
     window.Pivot.moduleApi('chat.realtimeVoice')?.stopRealtimeVoice?.();
@@ -262,6 +265,8 @@ window.Pivot.legacy.logout = async () => {
     sessionStorage.clear();
     setCsrfToken('');
     window.Pivot?.moduleApi?.('settings.audit')?.reset?.();
+    window.Pivot?.moduleApi?.('rag.documents')?.onWorkspaceClose?.();
+    window.Pivot?.moduleApi?.('knowledge.product')?.resetAccount?.();
     currentUser = null;
     location.reload();
 };

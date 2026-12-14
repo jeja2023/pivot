@@ -65,8 +65,19 @@ function receiptFor(prep, action, observation, project) {
     const write = name && confirmedWrite(action, observation);
     const copy = name && action.action === 'copy' && observation?.action === 'copy' && !observation.error
         && observation.result?.path === action.path && /^[a-f0-9]{64}$/.test(observation.result.sha256) && observation.result;
-    if (write || copy) prep.files[name] = (write || copy).sha256;
-    else if (isProjectValidation(action, project) && action.args.length === 2 && observation) {
+    if (write || copy) {
+        prep.files[name] = (write || copy).sha256;
+        if (name === 'design_spec.md') {
+            const fields = action.text || '';
+            prep.requiresNotes = /^\s*\|\s*Speaker Notes\s*\|\s*(?:enabled|true|yes)\s*\|/imu.test(fields);
+            prep.customExport = !fields || /^\s*\|\s*(?:Custom Animations|Narration Audio)\s*\|\s*(?:enabled|true|yes)\s*\|/imu.test(fields);
+        }
+        if (name === 'spec_lock.md') {
+            const typography = action.text?.match(/^## typography[ \t]*\r?\n([\s\S]*?)(?=^## |(?![\s\S]))/mu)?.[1] || '';
+            prep.sizes = [...new Set(Array.from(typography.matchAll(/^\s*[-*]\s+[\w-]+:\s*(\d+(?:\.\d+)?)\s*$/gmu), match => Number(match[1]))
+                .filter(size => size >= 14 && size <= 160))].sort((a, b) => a - b);
+        }
+    } else if (isProjectValidation(action, project) && action.args.length === 2 && observation) {
         const result = observation.result;
         if (!observation.error && result?.exitCode === 0 && specNames.every(file => /^[a-f0-9]{64}$/.test(result.validatedSpecs?.[file] || ''))) {
             prep.files = Object.fromEntries(specNames.map(file => [file, result.validatedSpecs[file]]));
@@ -205,7 +216,8 @@ function countProjectRepairRound(state) {
 function requireValidatedProject(state, action) {
     const prep = preparationFor(state);
     const project = state.managedProject;
-    if (!prep || action?.action !== 'write' || !action.path?.startsWith(project + '/svg_output/')) return;
+    if (!prep || !(action?.action === 'write' && action.path?.startsWith(project + '/svg_output/')
+        || action?.action === 'run' && ['finalize', 'export'].includes(action.tool))) return;
     if (!signature(prep.files) || prep.validation?.signature !== signature(prep.files) || prep.validation.exitCode !== 0) {
         const blocked = blockedProject(prep);
         throw error('页面写入被项目规范拦截。' + (blocked ? blocked + '。' : '请先写入或修正规范文件并通过项目校验。'),
@@ -252,4 +264,5 @@ function missingValidationRead(state, action, failure) {
 }
 
 module.exports = { withProjectValidation, pendingProjectValidation, requireValidatedProject, previousProjectFailure, recoverProjectSpecs, blockedProject, countProjectRepairRound,
-    recordProjectPreparation, isProjectValidation, projectPreparationGuidance, projectIssueKinds, projectIssueText, missingValidationRead };
+    recordProjectPreparation, isProjectValidation, projectPreparationGuidance, projectIssueKinds, projectIssueText, missingValidationRead,
+    changesProjectInputs, specName, signature };

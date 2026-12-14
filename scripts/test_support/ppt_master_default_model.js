@@ -94,7 +94,7 @@ ${outline}
 }
 
 function slide(page) {
-    return `<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="720" viewBox="0 0 1280 720" lang="zh-CN" data-pptx-page-role="content"><rect id="background" x="0" y="0" width="1280" height="720" fill="#FFFFFF"/><g id="heading" data-pptx-bounds="88 60 1104 110"><text x="88" y="128" font-family="Noto Sans CJK SC" font-size="44" fill="#17324D">${page.title}</text></g><g id="evidence" data-pptx-bounds="88 220 1104 300"><text x="128" y="310" font-family="Noto Sans CJK SC" font-size="32" fill="#17324D">${page.fact}</text></g></svg>`;
+    return `<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="720" viewBox="0 0 1280 720" lang="zh-CN" data-pptx-page-role="content"><rect id="background" x="0" y="0" width="1280" height="720" fill="#FFFFFF"/><g id="heading" data-pptx-bounds="88 60 1104 110"><text x="88" y="128" font-family="Noto Sans CJK SC" font-size="44" fill="#17324D">${page.title}</text></g><g id="review" data-pptx-bounds="88 540 1104 100"><text x="128" y="602" font-size="32" fill="#17324D">按原材料核对口径</text></g><g id="evidence" data-pptx-bounds="88 220 1104 300"><text x="128" y="310" font-family="Noto Sans CJK SC" font-size="32" fill="#17324D">${page.fact}</text></g></svg>`;
 }
 
 function turn(request, messages, assistant) {
@@ -154,7 +154,8 @@ function turn(request, messages, assistant) {
         ...(!managed ? [{ action: 'run', tool: 'project', args: ['validate', project] }] : [])
     ] };
     if (!didRun('export')) return { actions: [
-        ...roster.map((page, index) => ({ action: 'write', path: project + `/svg_output/slide_0${index + 1}.svg`, text: slide(page) })),
+        ...roster.map((page, index) => ({ action: 'write', path: project + `/svg_output/slide_0${index + 1}.svg`,
+            text: slide(page) })),
         { action: 'run', tool: 'check_svg', args: [project, '--canonical-authoring', '--stage', 'final', '--json'] },
         { action: 'run', tool: 'finalize', args: [project] },
         { action: 'run', tool: 'export', args: [project, '--no-notes', '-o', project + '/exports/final.pptx'] }

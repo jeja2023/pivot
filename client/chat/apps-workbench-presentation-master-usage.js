@@ -42,7 +42,8 @@
     function formatMetrics(item) {
         const input = formatTokens(item.inputTokens, item.inputEstimated);
         const output = formatTokens(item.outputTokens, item.outputEstimated);
-        return `输入 ${input}，输出 ${output}，累计已记录 ${item.cumulativeTokens}`;
+        const total = item.reportedTotal ? '，本轮端点总量 ' + item.reportedTotal : '';
+        return `输入 ${input}，输出 ${output}${total}，累计已记录 ${item.cumulativeTokens}` + (item.zeroReport ? '（端点用量为零，已按估算分配用量）' : '');
     }
 
     function formatModelError(code, kind) {
@@ -80,7 +81,35 @@
         return '';
     }
 
+    function mountProductionSummary(panel, value, node) {
+        if (value.outlinePlanId || !value.usageDiagnostics?.length) return;
+        const actions = value.actionSummary;
+        const rounds = value.usageDiagnostics;
+        const timed = rounds.filter(item => Number.isFinite(item.durationMs));
+        const zeroReports = rounds.filter(item => item.zeroReport).length;
+        const repeated = rounds.filter(item => item.repeated || item.outcome === 'stalled').length;
+        const unknown = rounds.filter(item => item.inputTokens == null || item.outputTokens == null).length;
+        const largest = Math.max(...rounds.map(item => Number(item.inputEstimate) || 0));
+        const reused = value.productionStats || {};
+        const details = [
+            rounds[0].call > 1 ? '最近 ' + rounds.length + ' 轮' : '模型调用 ' + rounds.length + ' 轮',
+            timed.length && '已记录请求耗时 ' + (timed.reduce((sum, item) => sum + item.durationMs, 0) / 1000).toFixed(1) + ' 秒',
+            actions?.uniquePages && '已写入 ' + actions.uniquePages + ' 页，重写 ' + actions.pageRewrites + ' 次',
+            repeated && '重复检查或读取 ' + repeated + ' 轮',
+            largest && '单轮最高预计输入 ' + largest.toLocaleString('zh-CN') + ' 令牌',
+            unknown && '用量不完整 ' + unknown + ' 轮',
+            reused.reusedChecks && '复用检查 ' + reused.reusedChecks + ' 次',
+            reused.reusedReferences && '复用指引 ' + reused.reusedReferences + ' 次',
+            reused.reusedWrites && '省去相同写入 ' + reused.reusedWrites + ' 次',
+            reused.protectedWrites && '保留通过版本 ' + reused.protectedWrites + ' 次',
+            zeroReports && '端点用量异常 ' + zeroReports + ' 轮，已标记估算'
+        ].filter(Boolean);
+        panel.appendChild(node('p', 'presentation-master-task-summary', details.join(' · ')));
+    }
+
     function observationStatus(item, failReason) {
+        if (item.preserved) return '已保留通过版本，本轮未覆盖';
+        if (item.reused) return '版本未变，复用已有结果';
         if (item.confirmed) return '已确认写入';
         if (item.unavailable) return '记录尚未生成';
         if (!item.failed) return '';
@@ -320,7 +349,7 @@
             openPages, openHistory, openList: openList || value.status === 'failed', node, fromOutline: Boolean(value.outlinePlanId),
             retry: (value.recoverable || allowFallbackRetry) && (value.outlinePlanId || value.error?.code === 'PPT_MASTER_PAGE_SOURCE_RETRIES_EXHAUSTED') ? retry : null
         });
-        if (value.outlinePlanId && !['working', 'input_required'].includes(value.status)) {
+        if (value.outlinePlanId && (value.recoverable || !['working', 'input_required'].includes(value.status))) {
             const actions = node('div', 'presentation-master-task-actions presentation-master-outline-actions');
             const edit = node('button', 'btn-secondary', '查看或调整大纲');
             edit.type = 'button';
@@ -339,6 +368,7 @@
     }
 
     window.Pivot.exposeModule('apps.presentations.masterUsage', {
+        mountProductionSummary,
         timingLabel, formatMetrics, formatModelError, preparationDiagnostic,
         observationStatus, contextLabel, citationDetailsOpen, mountCitationDetails, mountOutlineControls, mountHistory, mountTaskHeader
     });

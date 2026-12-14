@@ -263,8 +263,8 @@
         generation.querySelector('.presentation-master-section-head').appendChild(lockNotice);
 
         const modes = node('div', 'presentation-master-grid-4');
-        modes.append(field('工作方式', 'operation', 'text', { generate: '生成完整演示', create_template: '创建可复用模板', edit_native: '保留原稿设计并编辑' }),
-            field('生成方式', 'profile', 'text', { default: '先确认方案再制作', quick: '快速制作（确认页面清单）', beautify: '美化已有内容', image_to_pptx: '根据图片重建' }), consumption, duration);
+        modes.append(field('工作方式', 'operation', 'text', { generate: '生成完整演示', create_template: '创建可复用模板（需确认方案）', edit_native: '保留原稿设计并编辑' }),
+            field('生成方式', 'profile', 'text', { default: '自主规划并生成初稿', quick: '快速生成初稿', beautify: '美化 PPTX 原稿', image_to_pptx: '根据图片重建' }), consumption, duration);
 
         const advanced = node('details', 'presentation-master-advanced'), limits = node('div', 'presentation-master-grid');
         advanced.appendChild(node('summary', '', '高级设置 · 模型预算与执行轮次'));
@@ -284,6 +284,17 @@
         form.querySelector('#presentation-master-purpose').placeholder = '希望受众看完后了解什么或采取什么行动';
         form.querySelector('#presentation-master-material').placeholder = '可直接粘贴事实论据、经营数据或核心结论，与上传的文件材料一起作为制作依据';
         return form;
+    }
+    function selectPrimaryFile(files, { operation, profile, template, decorativeImages }) {
+        const decks = files.filter(file => /\.pptx$/i.test(file.name));
+        const image = files.find(file => /\.(?:png|jpe?g|webp)$/i.test(file.name));
+        if (template && decks.length) throw new Error('所选模板已确定原稿来源。请在文件列表移除 PPTX 原稿后继续，图片和音视频可以保留。');
+        if (decks.length > 1) throw new Error('请只保留一份 PPTX 原稿，再开始制作。');
+        if (profile === 'image_to_pptx' && (decks.length || !image)) throw new Error('根据图片重建需要 PNG、JPEG 或 WebP 图片，请移除 PPTX 原稿并选择图片。');
+        if (profile === 'beautify' && !decks.length) throw new Error('美化原稿需要一份 PPTX 文件，请选择原稿。');
+        if (operation === 'edit_native' && template?.type !== 'organization' && !decks.length) throw new Error('保留原稿设计并编辑需要一份 PPTX 文件，请选择原稿或单位模板。');
+        if (template) return null;
+        return decks[0] || (!decorativeImages || profile === 'image_to_pptx' ? image : null);
     }
     function snapshot() {
         const files = [...byId('presentation-master-material-files').files];
@@ -360,5 +371,5 @@
         card.append(content, actions);
     }
 
-    window.Pivot.exposeModule('apps.presentations.masterForm', { mount, snapshot, extract, resetFiles, updateTemplateLock, renderTemplateCard });
+    window.Pivot.exposeModule('apps.presentations.masterForm', { mount, snapshot, extract, resetFiles, updateTemplateLock, renderTemplateCard, selectPrimaryFile });
 })();

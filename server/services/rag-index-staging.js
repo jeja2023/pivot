@@ -117,6 +117,7 @@ async function swapKnowledgeIndexStage({ docId, stageId, userId, chunkCount, sou
                 UPDATE knowledge_entities entity
                 SET evidence_count = CASE WHEN stats.last_at IS NULL THEN 0 ELSE COALESCE(stats.ev_count, 0) END,
                     last_evidence_at = stats.last_at,
+                    deleted_at = CASE WHEN entity.origin = 'auto' AND stats.last_at IS NOT NULL AND COALESCE(stats.ev_count, 0) > 0 THEN NULL ELSE entity.deleted_at END,
                     updated_at = CASE WHEN entity.origin = 'auto' THEN ? ELSE entity.updated_at END
                 FROM stats
                 WHERE entity.id = stats.entity_id

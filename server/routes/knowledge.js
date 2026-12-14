@@ -9,6 +9,7 @@ const { query, queryOne, execute } = require('../db/client');
 const { getBeijingTimestamp } = require('../time');
 const { isAdmin, isSuperAdmin } = require('../permissions');
 const { resolveAccessibleAnswerModelAsync } = require('../services/models');
+const { hasWorkflowCredentialAccess } = require('../services/workflow-credentials');
 const { registerKnowledgeDraftRoutes } = require('./knowledge-drafts');
 const { getCollectionForUser } = require('../repositories/knowledge');
 const { callModelTextWithBudget } = require('../services/model-text-call');
@@ -163,9 +164,44 @@ function buildKnowledgeAnswerMessages(context, queryText, wikiContext = '') {
 }
 
 async function resolveCitations(matches, user) {
-    const selected = (Array.isArray(matches) ? matches : []).filter(item => item?.selected && item?.chunkId);
-    const results = await Promise.all(selected.map(item => getCitationForChunkForUser(item.chunkId, user)));
-    return results.filter(Boolean);
+    const selectedIds = [...new Set((Array.isArray(matches) ? matches : [])
+        .filter(item => item?.selected && item?.chunkId)
+        .map(item => normalizeId(item.chunkId))
+        .filter(Boolean))];
+    if (!selectedIds.length || !user?.id) return [];
+    const rows = await query(`
+        SELECT DISTINCT ON (c.legacy_chunk_id)
+               c.id, c.citation_key, c.legacy_chunk_id, c.version_id, c.block_id, c.locator_json, c.quoted_text, c.created_at,
+               kd.id AS doc_id, kd.title AS doc_title, kd.current_version_id, kd.lifecycle_status, kd.verified_status
+        FROM knowledge_citations c
+        JOIN knowledge_documents kd ON kd.id = c.document_id AND kd.deleted_at IS NULL
+        WHERE c.legacy_chunk_id = ANY(?::bigint[])
+          AND (${isSuperAdmin(user) ? '1 = 1' : 'kd.owner_user_id = ?'})
+        ORDER BY c.legacy_chunk_id, c.id DESC
+    `, isSuperAdmin(user) ? [selectedIds] : [selectedIds, user.id]);
+    const byChunk = new Map(rows.map(row => {
+        let locator = {};
+        if (row.locator_json && typeof row.locator_json === 'object') locator = row.locator_json;
+        else if (typeof row.locator_json === 'string') { try { locator = JSON.parse(row.locator_json) || {}; } catch (_) { locator = {}; } }
+        return [Number(row.legacy_chunk_id), {
+            id: Number(row.id),
+            citationKey: row.citation_key,
+            chunkId: normalizeId(row.legacy_chunk_id),
+            document: {
+                id: Number(row.doc_id),
+                title: row.doc_title,
+                versionId: normalizeId(row.version_id),
+                isCurrentVersion: Number(row.current_version_id) === Number(row.version_id),
+                lifecycleStatus: row.lifecycle_status,
+                verifiedStatus: row.verified_status
+            },
+            locator,
+            quotedText: row.quoted_text,
+            openUrl: row.block_id ? `/api/knowledge/documents/${row.doc_id}/versions/${row.version_id}/blocks/${row.block_id}` : null,
+            createdAt: row.created_at
+        }];
+    }));
+    return selectedIds.map(id => byChunk.get(id)).filter(Boolean);
 }
 
 function createKnowledgeRouter({ authMiddleware, logAction }) {
@@ -697,6 +733,18 @@ function createKnowledgeRouter({ authMiddleware, logAction }) {
             return res.status(403).json({ error: '本地目录、外部 Wiki、局域网 HTTP、内部 API、WebDAV 与数据库数据源仅管理员可配置。' });
         }
         const config = normalizeSourceConfig(kind, rawConfig);
+        if (config.credentialRef && !await hasWorkflowCredentialAccess(config.credentialRef, req.user)) {
+            return res.status(403).json({ error: '指定的数据源凭据引用不存在或无权使用。' });
+        }
+        if (config.crawl?.cookieCredentialRef && !await hasWorkflowCredentialAccess(config.crawl.cookieCredentialRef, req.user)) {
+            return res.status(403).json({ error: '指定的抓取 Cookie 凭据引用不存在或无权使用。' });
+        }
+        if (kind === 'database') {
+            const dbServer = await queryOne("SELECT id, user_id FROM mcp_servers WHERE id = ? AND status != 'deleted'", [config.connectionId]);
+            if (!dbServer || (!isSuperAdmin(req.user) && Number(dbServer.user_id) !== Number(req.user.id))) {
+                return res.status(404).json({ error: '数据库连接不存在或无权作为知识来源。' });
+            }
+        }
         const timestamp = getBeijingTimestamp();
         const source = await queryOne(`
             INSERT INTO knowledge_sources (

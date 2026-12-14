@@ -97,13 +97,13 @@ function createReviewPreviewService(accessibleTask) {
     async function inspectPages(user, id, dependencies = {}) {
         const lookup = dependencies.lookup || accessibleTask;
         const existing = await lookup(user, id);
-        if (existing?.task.status === 'completed') {
+        if (existing?.task.status === 'completed' || existing?.row.result_json.publishedRevision) {
             const source = await completedSource(user, id, existing, dependencies.lookupRendition);
             const saved = existing.row.result_json.savedReviewPages;
             if (saved?.exportRevision === source.version && saved.sourceRevision === source.sourceRevision) return publicSnapshot(saved);
             const plan = existing.row.result_json.state?.review?.approvals?.design?.plan?.pages;
             if ((plan?.length || existing.row.result_json.publicResult.slideCount || 0) <= 40
-                && Number(source.rendition.byte_size || 0) <= MAX_INPUT_FILE_BYTES) {
+                && (source.review?.exportRevision || Number(source.rendition.byte_size || 0) <= MAX_INPUT_FILE_BYTES)) {
                 const key = `${source.rendition.tenant_id}/${user.id}/${id}/${source.version}/${source.sourceRevision}`;
                 if (!pending.has(key)) {
                     pending.set(key, (async () => {
@@ -139,7 +139,7 @@ function createReviewPreviewService(accessibleTask) {
         if (typeof revision !== 'string' || !/^[a-f0-9]{64}$/.test(revision)) throw runtime.error('请先查看已通过页面，再保存。');
         const lookup = deps.lookup || accessibleTask;
         const existing = await lookup(user, id);
-        if (!existing || !['failed', 'expired'].includes(existing.task.status)) throw unavailable();
+        if (!existing || existing.row.result_json.publishedRevision || !['failed', 'expired'].includes(existing.task.status)) throw unavailable();
         const saved = existing.row.result_json.savedReviewPages;
         if (saved?.exportRevision === revision && saved.sourceRevision === existing.row.review_revision) return publicSnapshot(saved);
 
@@ -186,6 +186,7 @@ function createReviewPreviewService(accessibleTask) {
             await assertSavedRendition(user, id, current, currentSnapshot, deps.lookupRendition);
             return buffer;
         }
+        if (result?.row.result_json.publishedRevision) throw changed();
         if (result?.task.status === 'completed') await completedSource(user, id, result, deps.lookupRendition);
         const previous = previewContext(result);
         const buffer = await (deps.readOutput || runtime.readOutput)(user, id, file, MAX_IMAGE_BYTES);

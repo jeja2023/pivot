@@ -3,6 +3,7 @@
 
 const { test, expect } = require('@playwright/test');
 const Zip = require('jszip');
+const { createHash } = require('node:crypto');
 const fs = require('node:fs/promises');
 
 test('智能制作通过统一工作台编辑八页 PPTX，重开继续最新版本', async ({ page }) => {
@@ -240,7 +241,20 @@ test('智能制作通过统一工作台编辑八页 PPTX，重开继续最新版
     const listed = await page.request.get(library + '&favorite=true&tag=' + encodeURIComponent('八页验收'));
     expect(listed.ok(), await listed.text()).toBeTruthy();
     expect((await listed.json()).presentations.find(item => item.id === task.id)).toMatchObject({ tags: ['八页验收'], favorite: true });
-    const copy = await page.request.post(taskUrl + '/duplicate', { headers: await csrf(), data: {} });
+    const latest = await page.request.post(taskUrl + '/duplicate', { headers: await csrf(), data: {} });
+    expect(latest.status(), await latest.text()).toBe(201);
+    const duplicate = (await latest.json()).presentation;
+    expect(duplicate).toMatchObject({ nativeDocument: true, sourceVersion: 2 });
+    const copiedNative = (await (await page.request.get(nativeApi + '/documents/' + duplicate.id)).json()).document;
+    expect(copiedNative.manifest.slides[4].objects.find(item => item.id === heading.id).runs[0].text).toBe('工作台保存后的标题');
+    const copyDocumentUrl = nativeApi + '/documents/' + duplicate.id;
+    expect((await page.request.delete(copyDocumentUrl, { headers: await csrf() })).ok()).toBeTruthy();
+    const archivedList = await page.request.get(library + '&page=1&status=archived');
+    expect(archivedList.ok(), await archivedList.text()).toBeTruthy();
+    expect((await archivedList.json()).presentations).toContainEqual(expect.objectContaining({ id: duplicate.id, status: 'archived' }));
+    expect((await page.request.post(copyDocumentUrl + '/restore-archive', { headers: await csrf() })).ok()).toBeTruthy();
+    expect((await (await page.request.get(copyDocumentUrl)).json()).document.manifest.slides[4].objects.find(item => item.id === heading.id).runs[0].text).toBe('工作台保存后的标题');
+    const copy = await page.request.post(taskUrl + '/duplicate', { headers: await csrf(), data: { source: 'delivery' } });
     expect(copy.status(), await copy.text()).toBe(201);
     const { presentation } = await copy.json();
     expect(presentation.id).not.toBe(task.id);
@@ -253,5 +267,35 @@ test('智能制作通过统一工作台编辑八页 PPTX，重开继续最新版
     const remaining = (await (await page.request.get(library)).json()).presentations.map(item => item.id);
     expect(remaining).toContain(task.id);
     expect(remaining).not.toContain(presentation.id);
+    expect((await (await page.request.get(library + '&status=archived')).json()).presentations.some(item => item.id === presentation.id)).toBe(true);
+    expect((await page.request.patch(copyUrl + '/library', { headers: await csrf(), data: { archived: false } })).ok()).toBeTruthy();
+    expect((await (await page.request.get(library)).json()).presentations.some(item => item.id === presentation.id)).toBe(true);
     expect((await page.request.get(copyUrl)).ok()).toBeTruthy();
+
+    const preview = await page.request.post(taskUrl + '/review-pages', { headers: await csrf() });
+    expect(preview.ok(), await preview.text()).toBeTruthy();
+    const previewPages = (await preview.json()).pages;
+    expect(previewPages).toHaveLength(8);
+    const originalPage = taskUrl + '/review-pages/' + previewPages[5].file;
+    const image = await page.request.get(originalPage);
+    expect(createHash('sha256').update(await image.body()).digest('hex')).toBe(result.result.checks.visualReview.pages[5].previewDigest);
+    const retry = await page.request.post(taskUrl + '/resume', { headers: await csrf(), data: { outlinePage: 6 } });
+    expect(retry.ok(), await retry.text()).toBeTruthy();
+    const pendingRetry = (await retry.json()).task;
+    expect(pendingRetry.hasPriorDelivery).toBe(true);
+    expect(pendingRetry.outlinePages[5].finalVisual).toBeUndefined();
+    expect(pendingRetry.result.files).toEqual(result.result.files);
+    const stopped = await page.request.post(taskUrl + '/cancel', { headers: await csrf() });
+    expect(stopped.ok()).toBeTruthy();
+    const retained = await getTask();
+    expect(retained.status).toBe('cancelled');
+    expect(retained.result.files).toEqual(result.result.files);
+    expect((await page.request.get(originalPage)).ok()).toBeTruthy();
+    expect((await (await page.request.get(library)).json()).presentations.some(item => item.id === task.id)).toBe(true);
+    const fresh = await page.request.post(response.url(), { headers: await csrf(), data: response.request().postDataJSON() });
+    expect(fresh.status()).toBe(202);
+    const restarted = (await fresh.json()).task;
+    expect([task.id, presentation.id]).not.toContain(restarted.id);
+    expect(restarted.status).toBe('working');
+    expect((await page.request.post(api + '/tasks/' + restarted.id + '/cancel', { headers: await csrf() })).ok()).toBeTruthy();
 });

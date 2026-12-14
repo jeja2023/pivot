@@ -53,7 +53,27 @@ test('原生文稿保存受账号、版本及活跃租约共同约束，取消�
         await assert.rejects(() => repository.commit(user, tenantId, stale.task.id, stale.lease, { ...edit, baseVersion: 2 }, output), /停止|租约/);
         assert.equal((await repository.versions(user, tenantId, documentId)).length, 2);
         assert.equal(await repository.resume(user, stale.task.id), null);
-        await repository.remove(user, tenantId, documentId); assert.equal(await repository.read(user, tenantId, documentId), null);
+        const remoteId = 'test_' + crypto.randomUUID();
+        await execute('INSERT INTO presentation_native_presence (document_id,user_id) VALUES (?,?)', [documentId, user.id]);
+        await execute(`INSERT INTO presentation_native_remote_sessions
+            (id,tenant_id,document_id,version,owner_user_id,token_hash,expires_at)
+            VALUES (?,?,?,2,?,?,NOW()+INTERVAL '1 hour')`, [remoteId, tenantId, documentId, user.id, crypto.randomBytes(32).toString('hex')]);
+        await repository.remove(user, tenantId, documentId);
+        assert.equal(await repository.read(user, tenantId, documentId), null);
+        const otherUser = { id: Number(user.id) + 10000 };
+        // 模拟由原交付稿关联打开的原稿，归档后也必须能从归档列表找回。
+        await execute(`UPDATE tool_tasks SET input_request=input_request||'{"sourceRenditionId":"218"}'::jsonb WHERE id=?`, [first.task.id]);
+        const archived = async actor => (await repository.listSharedForLibrary(actor, tenantId, { status: 'archived' })).some(row => row.id === documentId);
+        assert.equal(await archived(user), true);
+        assert.equal(await archived(otherUser), false);
+        assert.equal(await repository.restoreArchive(otherUser, tenantId, documentId), null);
+        assert.equal(await repository.restoreArchive(user, tenantId + 1, documentId), null);
+        assert.ok(await repository.restoreArchive(user, tenantId, documentId));
+        assert.equal(await archived(user), false);
+        assert.equal((await repository.versions(user, tenantId, documentId)).length, 2);
+        assert.equal((await queryOne('SELECT status FROM presentation_native_remote_sessions WHERE id=?', [remoteId])).status, 'closed');
+        assert.equal(await queryOne('SELECT user_id FROM presentation_native_presence WHERE document_id=?', [documentId]), null);
+        assert.equal(await repository.restoreArchive(user, tenantId, documentId), null);
     } finally {
         await execute('DELETE FROM presentation_native_documents WHERE id=?', [documentId]);
         for (const id of jobs) await execute('DELETE FROM tool_tasks WHERE id=?', [id]);

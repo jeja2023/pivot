@@ -2,7 +2,7 @@
 
 const { error } = require('./runtime');
 const { normalizeStage } = require('./review-plan');
-const { checklistLimits } = require('./checklist-limits');
+const { checklistLimits, pageItems } = require('./checklist-limits');
 const { draftWithCitationPlaceholders } = require('./citation-repair');
 const { normalizeTemplateUse } = require('./template-application');
 
@@ -42,7 +42,7 @@ async function preparePlanBatch(batch, state, verifySource) {
         issues = failure.citationIssues.map(({ page, item, reason, titleClaim }) => ({ page: page + offset, item, reason, ...(titleClaim ? { titleClaim } : {}) }));
     }
     const combined = [...(saved?.pages || []), ...normalized.pages];
-    if (combined.reduce((count, page) => count + page.values.length, 0) > checklistLimits(state).total) throw invalid('分批清单已超过整稿关键数据容量，请减少待提交的条目。');
+    if (combined.reduce((count, page) => count + pageItems(page).length, 0) > checklistLimits(state).total) throw invalid('分批清单已超过整稿正文和关键数据容量，请减少待提交的条目。');
     const draft = { project: normalized.project, summary: normalized.summary, pageCount, pages: combined, issues: [...(saved?.issues || []), ...issues] };
     if (combined.length < pageCount) return { planBatch: draft };
     // 新分批从 offset=0 齐页合并时以本轮分批已核对页为准，避免早期已放弃整份清单的旧 citationFacts 卡死齐页。

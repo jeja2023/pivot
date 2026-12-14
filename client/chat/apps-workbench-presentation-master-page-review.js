@@ -226,7 +226,7 @@
             row.appendChild(previous);
         }
         if (!task.hasReviewDraft) {
-            if (['failed', 'expired'].includes(task.status) && !task.progressSnapshot?.export) {
+            if (!task.hasPriorDelivery && ['failed', 'expired'].includes(task.status) && !task.progressSnapshot?.export) {
                 panel.appendChild(node('p', 'presentation-master-task-summary', '此记录没有已保留的待核验 PPTX。可按任务状态继续制作，或使用仍可用的材料重新生成。'));
             }
             return;
@@ -238,7 +238,7 @@
     function mountSnapshots(panel, task, options) {
         const { node } = options, saved = task.progressSnapshot;
         if (!saved || task.status === 'working') return;
-        const files = task.status === 'completed' ? task.result?.files : null;
+        const files = task.status === 'completed' || task.hasPriorDelivery ? task.result?.files : null;
         const source = !files?.some(file => file.format === 'zip') && saved.source;
         const hasPptx = files?.some(file => file.format === 'pptx');
         const exported = !hasPptx && saved.export, passed = !hasPptx && saved.passed;
@@ -351,6 +351,7 @@
         'deck_spec.yaml': '演示规格文件', 'deck_spec.yml': '演示规格文件', 'theme.yaml': '主题配色文件', 'theme.yml': '主题配色文件',
         'manifest.json': '项目清单文件', 'total.md': '整稿讲稿文件', 'README.md': '项目说明文件' };
     const ERROR_REASONS = { PPT_MASTER_ACTION_INVALID: '动作格式、参数或阶段不符', PPT_MASTER_MODEL_OUTPUT_INVALID: '模型回复格式无效',
+        PPT_MASTER_PAGE_NOT_WRITTEN: '该页尚未写入，请先写入对应源稿再检查',
         PPT_MASTER_MODEL_TRUNCATED: '模型回复被截断', PPT_MASTER_CHECKLIST_REQUIRED: '确认或交付清单缺失',
         PPT_MASTER_CITATION_REVIEW_REQUIRED: '清单引文需要核对', PPT_MASTER_DELIVERY_REVIEW_REQUIRED: '导出演示文件回读与已确认清单不一致',
         PPT_MASTER_TOOL_REPEATED_FAILURE: '制作工具连续执行失败', PPT_MASTER_NO_PROGRESS: '多轮重复读取或检查未取得新结果',
@@ -478,7 +479,8 @@
     }
     function trapDialogFocus(dialog, event) {
         if (event.key !== 'Tab') return;
-        const controls = [...dialog.querySelectorAll('button,input,select,textarea,summary')].filter(element => !element.disabled && element.getClientRects().length);
+        const controls = [...dialog.querySelectorAll('button,input,select,textarea,summary,a[href],[tabindex]')].filter(element =>
+            !element.disabled && element.tabIndex >= 0 && !element.closest('[inert]') && element.getClientRects().length);
         const first = controls[0], last = controls.at(-1);
         if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last?.focus(); }
         else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus(); }
@@ -760,6 +762,7 @@
         const audit = value.result?.checks;
         if (audit?.checklistDigest) panel.appendChild(node('p', 'presentation-master-task-summary', `交付已按批准清单核对 ${audit.checkedPages} 页及 ${audit.checkedValues} 项关键数据。`));
         const actions = value.actionSummary;
+        window.Pivot.moduleApi('apps.presentations.masterUsage').mountProductionSummary(panel, value, node);
         if (actions && value.steps > 0) {
             const writeText = actions.writes ? `已确认直接写入 ${actions.writes} 次。最近写入 ${actions.lastWrittenPath}。` : '当前检查点暂无直接写入回执。';
             const recent = (actions.lastActions || []).map(item => ACTION_LABELS[item.action] && ACTION_LABELS[item.action] + (item.failed ? '未完成' : '')).filter(Boolean);

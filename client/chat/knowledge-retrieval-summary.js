@@ -150,6 +150,14 @@
                 ? '已有全库重建任务正在运行或已暂停，请在下方列表中操作'
                 : '分批重建全库所有包含原文件的知识库文档';
         }
+        const cancelAllBtn = document.getElementById('rag-reindex-modal-cancel-all-btn');
+        if (cancelAllBtn) {
+            const activeCount = runs.filter(canControl).length;
+            cancelAllBtn.classList.toggle('hidden', activeCount === 0);
+            cancelAllBtn.disabled = activeCount === 0 || ragActionLocks.has('reindex-cancel-all');
+            cancelAllBtn.textContent = activeCount > 0 ? `一键终止全部 (${activeCount})` : '一键终止全部';
+            cancelAllBtn.title = '一键终止当前全部进行中或已暂停的重建任务并释放队列，之后可重新发起重建';
+        }
         const hint = document.getElementById('rag-reindex-modal-hint');
         if (hint) {
             const retryBtn = document.getElementById('rag-retry-failed-btn');
@@ -173,7 +181,7 @@
         const toggle = window.Pivot?.moduleApi?.('rag.documents')?.setKnowledgeModalVisibility
             || (typeof setKnowledgeModalVisibility === 'function' ? setKnowledgeModalVisibility : null);
         if (typeof toggle === 'function') {
-            toggle(modal, visible, visible ? '#rag-reindex-modal-refresh' : undefined);
+            toggle(modal, visible, visible ? { focusSelector: '#rag-reindex-modal-refresh' } : undefined);
         } else {
             modal.classList.toggle('hidden', !visible);
             modal.setAttribute('aria-hidden', visible ? 'false' : 'true');
@@ -420,7 +428,47 @@
         }
     }
 
+    async function cancelAllReindexRuns() {
+        const activeCount = runs.filter(canControl).length;
+        const lock = 'reindex-cancel-all';
+        const account = accountId();
+        if (!activeCount || ragActionLocks.has(lock) || !inKnowledge(account)) return;
+        const confirmed = await ragConfirm(
+            '一键终止全部重建任务',
+            `确定终止当前全部 ${activeCount} 项进行中或已暂停的重建任务吗？未完成的任务将立即停止并释放队列，之后可直接重新发起重建；已完成的索引和原文件会保留。`
+        );
+        if (!confirmed || !inKnowledge(account) || ragActionLocks.has(lock)) return;
+        ragActionLocks.add(lock);
+        showReindexProgress(runs);
+        try {
+            const response = await apiFetch(`${API_BASE}/rag/docs/reindex-runs/cancel-all`, {
+                method: 'POST', headers: authHeaders(), timeoutMs: 20000
+            });
+            const data = await response.json().catch(() => ({}));
+            if (!response.ok) throw new Error(data.error || '一键终止重建任务失败，请刷新后重试。');
+            if (!inKnowledge(account)) return;
+            if (Array.isArray(data.runs)) showReindexProgress(data.runs);
+            else void loadReindexProgress();
+            const cancelledRuns = Number(data.cancelledRuns || 0);
+            const cancelledJobs = Number(data.cancelledJobs || 0);
+            showToast(cancelledRuns > 0
+                ? `已终止 ${cancelledRuns} 项重建任务（停止 ${cancelledJobs} 份待处理文档），现在可重新发起重建。`
+                : '当前没有需要终止的活动重建任务。');
+            void window.Pivot.legacy.loadKnowledgeDocs?.(undefined, { background: true });
+        } catch (error) {
+            if (inKnowledge(account)) {
+                showToast(error.message || '一键终止重建任务失败，请刷新后重试。', 'error');
+                void loadReindexProgress();
+            }
+        } finally {
+            ragActionLocks.delete(lock);
+            if (inKnowledge(account)) showReindexProgress(runs);
+        }
+    }
+
     async function loadKnowledgeRetrievalModelSummary() {
+        const account = accountId();
+        if (!inKnowledge(account)) return;
         void loadReindexProgress();
         void loadKnowledgeUploaders();
         const requestId = ++summaryLoadSequence;
@@ -430,12 +478,12 @@
             const response = await apiFetch(`${API_BASE}/settings`, { headers: authHeaders(), timeoutMs: 30000 });
             const data = await response.json().catch(() => ({}));
             if (!response.ok || data.error) throw new Error(data.error || `HTTP ${response.status}`);
-            if (requestId === summaryLoadSequence) {
+            if (requestId === summaryLoadSequence && inKnowledge(account)) {
                 window.Pivot.legacy.applyUploadRuntimeLimits?.(data.uploadLimits);
                 renderKnowledgeRetrievalModelSummary(data.retrievalModelConfig || data.embeddingConfig, data.rerankConfig);
             }
         } catch (error) {
-            if (requestId !== summaryLoadSequence) return;
+            if (requestId !== summaryLoadSequence || !inKnowledge(account)) return;
             console.error('加载检索模型服务失败', error);
             if (label) {
                 label.textContent = '检索模型服务：加载失败，请重新打开知识库重试';
@@ -509,9 +557,10 @@
             title,
             `作用范围：${scopeText}。${countHint}系统将依据原文件重新分块并生成向量，原索引在新索引就绪前继续服务。确认继续？`
         );
-        if (!confirmed || accountId() !== user.id || document.body.dataset.activeWorkspace !== 'knowledge') return;
+        if (!confirmed || accountId() !== user.id || document.body.dataset.activeWorkspace !== 'knowledge' || ragActionLocks.has(lockKey)) return;
         ragActionLocks.add(lockKey);
         if (button) button.disabled = true;
+        syncReindexModalActions();
         try {
             const payload = { mode: isPartial ? 'partial' : 'error', limit: 100 };
             if (collectionId) payload.collectionId = collectionId;
@@ -545,6 +594,7 @@
         } finally {
             ragActionLocks.delete(lockKey);
             if (button) button.disabled = !(Number(button.dataset?.retryableCount || 0) > 0);
+            syncReindexModalActions();
         }
     }
 
@@ -556,6 +606,7 @@
         ragActionLocks.add(lockKey);
         const button = document.getElementById('rag-system-reindex-btn');
         if (button) button.disabled = true;
+        syncReindexModalActions();
         try {
             const confirmed = await ragConfirm('重建全部知识库向量', '将分批调度有原文件的知识库文档。可以离开页面，原索引在新索引就绪前继续服务。确认继续？');
             if (!confirmed || accountId() !== user.id || document.body.dataset.activeWorkspace !== 'knowledge') return;
@@ -573,6 +624,7 @@
         } finally {
             ragActionLocks.delete(lockKey);
             if (button) button.disabled = activeRun;
+            syncReindexModalActions();
         }
     }
 
@@ -606,6 +658,7 @@
         else if (kind === 'error') void retryFailedKnowledgeDocs({ mode: 'error' });
         else if (kind === 'partial') void retryFailedKnowledgeDocs({ mode: 'partial' });
         else if (kind === 'full') void reindexAllKnowledgeDocs();
+        else if (kind === 'cancel-all') void cancelAllReindexRuns();
     });
 
     document.addEventListener('change', event => {
@@ -626,6 +679,7 @@
         closeReindexModal,
         syncReindexModalActions,
         retryFailedKnowledgeDocs,
-        reindexAllKnowledgeDocs
+        reindexAllKnowledgeDocs,
+        cancelAllReindexRuns
     });
 })();

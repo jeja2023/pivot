@@ -35,7 +35,10 @@ function hostGuidance(state) {
         '沟通方向由模型内部规划，跳过旧指引中的沟通方向确认。生成、按模板生成或编辑演示文稿时，直接准备最终页面与关键数据清单（design）。创建可复用模板工作区时提交模板方案（template）。缺少必要事实时可以请求具体补充。',
         state.request.draftFirst && '先生成可查看的初稿，最终页面清单由宿主自动校验。标题中的金额、比例和其他业务数字也须有依据：使用同页已核实数据的完整引文，或在页面 titleSource 提供 path 和能佐证标题分句的连续原文 quote。缺少来源的数据用待核对占位文字。只有缺少无法用占位内容继续的必要信息时才提问。',
         state.request.decorativeImages && 'sources 中 imageRole 为 decorative 的图片只按任务内路径用作排版素材，其内容不支撑事实，也无需调用 read_images。',
-        state.engine?.expandedChecklist === 1 && '每页可登记最多 24 项关键数据，全稿最多 480 项。密集表格可分布到多页。图表 number 使用与显示数据同单位的十进制数，允许省略千分位和末尾小数零。',
+        state.request.draftFirst && state.engine?.managedProject === 1 && state.managedProject && state.review?.approvals?.design
+            && !state.pageRepair && '宿主逐页检查并保留通过页。写入首页后固定已核验的设计规范与执行锁，不再改写。按下一待写页顺序制作，避免重复读写或检查。全部页面完成后由宿主整稿复检、定稿、导出和回读。需要后续讲稿、动画、多媒体或特殊导出参数时，在最后一页或更早的动作批次顶层注明 continueAuthoring:true，完成附加工作后在末批设为 false 或提交完整导出动作。',
+        state.request.draftFirst && '每个 keyPoints 正文要点都要逐字写到对应页的可见文字中，不能只放在备注。正文与关键数据共同计入核验容量。',
+        state.engine?.expandedChecklist === 1 && '每页可登记最多 24 项，全稿最多 480 项。密集表格可分布到多页。图表 number 使用与显示数据同单位的十进制数，允许省略千分位和末尾小数零。',
         '模板按宿主确认和校验证据安装。使用 apply_template 的正常校验流程，不使用 --skip-validation。',
         listGuidance,
         calibratedRoles ? 'Default 用 text_measure 参数 ["calibrate", "项目目录", "--outline"]。Quick 无锁文件时，用 ["calibrate", "项目目录", "--role", "名称:字体:字号"]，可重复 --role，并按需用 --sample 提供短文本。'

@@ -91,11 +91,11 @@ function normalizeGrounding(grounding = {}) {
     };
 }
 
-async function publicAuditRow(row = {}) {
+async function publicAuditRow(row = {}, validationDeps = {}) {
     const retrieval = parseJson(row.retrieval_json), grounding = parseJson(row.grounding_json);
     let current = true;
     if (retrieval.knowledgeEvidence) {
-        try { current = await require('./knowledge-tool-results').revalidateKnowledgeToolEvidence([{ knowledgeEvidence: retrieval.knowledgeEvidence }], { id: row.user_id }); }
+        try { current = await require('./knowledge-tool-results').revalidateKnowledgeToolEvidence([{ knowledgeEvidence: retrieval.knowledgeEvidence }], { id: row.user_id }, validationDeps); }
         catch (_) { current = false; }
     } else if (grounding.sourceCount > 0) current = false;
     return {
@@ -170,7 +170,34 @@ async function listKnowledgeAiAnswerLogs(userId, { limit = 30, offset = 0 } = {}
             ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?
         `, [uid, safeLimit, safeOffset])
     ]);
-    return { data: await Promise.all(rows.map(publicAuditRow)), total: Number(total?.count || 0), limit: safeLimit, offset: safeOffset };
+    const allChunkIds = new Set();
+    const allCitationKeys = new Set();
+    for (const row of rows) {
+        const sources = parseJson(row.retrieval_json)?.knowledgeEvidence?.sources;
+        if (!Array.isArray(sources)) continue;
+        for (const source of sources) {
+            if (normalizeId(source?.chunkId)) allChunkIds.add(normalizeId(source.chunkId));
+            if (source?.citationKey) allCitationKeys.add(String(source.citationKey));
+        }
+    }
+    const repo = require('../repositories/knowledge');
+    const chunkRowsById = new Map();
+    const validKeySet = new Set();
+    const chunkList = [...allChunkIds];
+    for (let index = 0; index < chunkList.length; index += 100) {
+        const fetched = await repo.readSourceChunks(chunkList.slice(index, index + 100), { id: uid }, {}).catch(() => []);
+        for (const item of fetched) chunkRowsById.set(Number(item.chunk_id), item);
+    }
+    const keyList = [...allCitationKeys];
+    for (let index = 0; index < keyList.length; index += 100) {
+        const validKeys = await repo.listCurrentCitationKeys(keyList.slice(index, index + 100), { id: uid }).catch(() => []);
+        for (const key of validKeys) validKeySet.add(String(key));
+    }
+    const batchDeps = {
+        readSourceChunks: async ids => ids.map(id => chunkRowsById.get(Number(id))).filter(Boolean),
+        validateCitationKeys: async keys => keys.every(key => validKeySet.has(String(key)))
+    };
+    return { data: await Promise.all(rows.map(row => publicAuditRow(row, batchDeps))), total: Number(total?.count || 0), limit: safeLimit, offset: safeOffset };
 }
 
 async function getKnowledgeAiQualityMetrics(userId, { days = 30 } = {}) {

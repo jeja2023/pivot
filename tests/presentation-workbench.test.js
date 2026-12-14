@@ -17,7 +17,7 @@ const {
     validatePresentation
 } = require('../server/services/presentations/presentation-schema');
 const { getBuiltInTemplate, listBuiltInTemplates, STANDARD_LAYOUTS } = require('../server/services/presentations/presentation-templates');
-const { assertSensitiveExportAllowed, exportRendererVersion, normalizeExportOptions } = require('../server/services/presentations/presentation-export-service');
+const { assertSensitiveExportAllowed, exportRendererVersion, normalizeExportOptions, preparePresentationForExport } = require('../server/services/presentations/presentation-export-service');
 const { runPresentationValidation } = require('../server/services/presentations/presentation-validation');
 const { renderPresentation } = require('../server/services/presentations/presentation-renderer');
 const { parsePresentationProposal, parseValidationProposal, buildOutlineMessages, buildSlidesMessages, buildRewriteMessages, buildContinueMessages, buildValidationMessages, buildLayoutVariantsMessages, parseLayoutVariantsProposal, filterOutlineSourceRefs, repairAiPresentationProposal } = require('../server/services/presentations/presentation-ai');
@@ -773,6 +773,28 @@ test('导出器遵守备注选项并继续生成三种受控格式', async () =>
     assert.ok(noteXmlWith.includes('演讲者备注'));
     assert.equal(noteXmlWithout.includes('演讲者备注'), false);
     assert.equal(pngHigh.buffer.subarray(0, 8).toString('hex'), '89504e470d0a1a0a');
+    const high = await sharp(pngHigh.buffer).metadata();
+    const normal = await sharp((await renderPresentation(presentation, 'png', { imageQuality: 'standard' })).buffer).metadata();
+    assert.equal(high.width, normal.width * 2);
+    assert.equal(high.height, normal.height * 2);
+});
+
+test('导出页码跟随实际画幅，已有页码不重复且可关闭，不更改源稿', () => {
+    const source = testPresentation();
+    const snapshot = JSON.stringify(source);
+    const withNumbers = preparePresentationForExport(source, { aspectRatio: '4:3', includePageNumbers: true });
+    const again = preparePresentationForExport(withNumbers, { includePageNumbers: true });
+    const number = element => element.id === 'pivotBrand_page';
+    assert.equal(again.width, 960);
+    again.slides.forEach((slide, i) => {
+        const found = slide.elements.filter(number);
+        assert.equal(found.length, 1);
+        assert.equal(found[0].content.text, (i + 1) + ' / ' + again.slides.length);
+        assert.ok(found[0].x + found[0].width <= again.width);
+    });
+    const removed = preparePresentationForExport(again, { includePageNumbers: false });
+    assert.ok(removed.slides.every(slide => !slide.elements.some(number)));
+    assert.equal(JSON.stringify(source), snapshot);
 });
 
 test('导出缓存配置区分 PPTX 备注和 PNG 的页面及清晰度选项', () => {

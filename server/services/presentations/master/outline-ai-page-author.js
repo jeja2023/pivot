@@ -198,10 +198,8 @@ async function invokeModel({ user, state, messages, maxTokens, temperature, hook
     }
     try {
         const estimatedOut = estimateTokens(typeof output === 'string' ? output : JSON.stringify(output || ''));
-        const usage = usageRef.usage && typeof usageRef.usage === 'object' ? usageRef.usage : {};
-        const promptTokens = Number(usage.prompt_tokens ?? usage.input_tokens ?? usageRef.inputTokens) || inputEstimate;
-        const completionTokens = Number(usage.completion_tokens ?? usage.output_tokens ?? usageRef.outputTokens) || estimatedOut;
-        const used = Number(usage.total_tokens ?? usageRef.totalTokens) || (promptTokens + completionTokens);
+        const { totalTokens: used } = require('../../token-accounting').resolveGenerationUsage(usageRef,
+            { inputTokens: inputEstimate, outputTokens: estimatedOut });
         state.usedTokens = Number(state.usedTokens || 0) + used;
         if (!deps.callModel) {
             await recordAgentModelUsage(user, model, messages, output, 'ppt_master_engine', state.request?.runId || '', {

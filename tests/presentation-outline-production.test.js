@@ -423,7 +423,8 @@ test('第五页候选重复失败时保留其它七页，重启后只重试选�
     await assert.rejects(driveOutline({}, 'fixture', state, hooks, deps), { code: 'PPT_MASTER_OUTLINE_PAGES_PENDING' });
     assert.equal(writes.filter(path => path.endsWith('.svg')).length, 7);
     assert.equal(all.some(action => action.action === 'deliver'), false);
-    const persisted = JSON.parse(JSON.stringify(state));
+    const checkpointCopy = value => JSON.parse(JSON.stringify(value));
+    const persisted = checkpointCopy(state);
     await assert.rejects(driveOutline({}, 'fixture', persisted, hooks, deps), { code: 'PPT_MASTER_OUTLINE_PAGES_PENDING' });
     const failed = outlineProgress(persisted)[4];
     assert.equal(failed.attempts, 3);
@@ -431,9 +432,42 @@ test('第五页候选重复失败时保留其它七页，重启后只重试选�
     assert.ok(failed.failures[0].actual.includes('错误标题'));
     assert.equal(outlineProgress(persisted).filter(page => page.status === 'passed').length, 7);
     retryOutlinePage(persisted, 5);
-    await driveOutline({}, 'fixture', persisted, hooks, { ...deps, createPageRenderer });
+    let written, source;
+    await driveOutline({}, 'fixture', persisted, { ...hooks, checkpoint: async current => {
+        if (current.outlineProduction?.pages[4]?.status === 'written') written = checkpointCopy(current);
+    } }, { ...deps, createPageRenderer, execute: async (user, id, action) => {
+        if (action.action === 'write' && action.path.endsWith('P05.svg')) source = action.text;
+        return deps.execute(user, id, action);
+    } });
     assert.deepEqual(writes.slice(-2), [project + '/svg_output/P05.svg', project + '/notes/P05.md']);
     assert.ok(persisted.deliveryReceipt);
+    // 模拟最后一次机会写入成功后进程退出，恢复只读源稿、补核版式并重写备注。
+    const interrupted = written.outlineProduction.pages[4];
+    interrupted.retryUntil = interrupted.attempts;
+    const restart = (current, text) => driveOutline({}, 'fixture', current, hooks, {
+        ...deps, createPageRenderer, execute: (user, id, action) => action.action === 'read'
+            ? { path: action.path, offset: 0, text, totalChars: Array.from(text).length, nextOffset: null }
+            : deps.execute(user, id, action)
+    });
+    const resumed = checkpointCopy(written);
+    writes.length = 0;
+    await restart(resumed, source);
+    assert.ok(resumed.deliveryReceipt);
+    assert.deepEqual(writes, [project + '/notes/P05.md']);
+    assert.equal(resumed.steps, written.steps);
+    for (const status of ['written', 'checking']) {
+        const changed = checkpointCopy(written);
+        const page = changed.outlineProduction.pages[4];
+        page.status = status;
+        delete page.pendingWrite;
+        if (status === 'checking') delete page.candidateDigest;
+        await assert.rejects(restart(changed, source + ' '), { code: 'PPT_MASTER_OUTLINE_PAGES_PENDING' });
+        assert.equal(outlineProgress(changed)[4].canRetry, true);
+        assert.equal(page.status, 'needs_attention');
+        retryOutlinePage(changed, 5);
+        assert.equal(page.retryUntil, 6);
+        assert.equal(page.status, 'pending');
+    }
 });
 
 test('旧检查点按页展示已有失败历史和证据问题，不推断未保存的缺项', () => {
@@ -1653,7 +1687,10 @@ test('全面质量优化：多行tspan抬字号自动重折行、单页构图预
     assert.equal(progressBefore[1].fallbackReason, 'AI 候选稿包含未确认的文字。');
     assert.deepEqual(progressBefore[1].failures, [{ message: 'AI 候选稿包含未确认的文字。', actual: ['候选文字'] }]);
     assert.equal(completedState.outlineProduction.pages[1].fallbackReason, oldFallbackReason);
+    completedState.outlineProduction.visualReview = { pages: [{ page: 2 }] };
     retryOutlinePage(completedState, 2);
+    assert.equal(outlineProgress(completedState)[1].finalVisual, undefined);
+    assert.equal(completedState.outlineProduction.visualReview, undefined);
     assert.equal(completedState.outlineProduction.pages[1].status, 'pending');
     assert.equal(completedState.outlineProduction.pages[1].renderMode, undefined);
     assert.equal(completedState.deliveryReceipt, undefined);
@@ -1721,6 +1758,87 @@ test('独立执行器完成模板制作并返回 PPTX 回读核验', { skip: !en
         }
         const health = await client.info({ env });
         assert.ok(health.managedProject);
+        const execute = async (actor, taskId, action) => {
+            const response = await client.execute(actor, taskId, action, { env });
+            assert.equal(response.ok, true, response.error);
+            return response.result;
+        };
+        await t.test('自主制作八页，修复边界和规范后自动复检并回读交付文件', async () => {
+            const fixture = require('../scripts/test_support/ppt_master_default_model');
+            const { drive } = require('../server/services/presentations/master/driver');
+            const { actionSummary } = require('../server/services/presentations/master/observations');
+            const pages = ['项目说明', '工作目标', '组织安排', '技术准备', '实施步骤', '质量检查', '风险提示', '后续计划']
+                .map(title => ({ title, fact: '请核对' + title + '并保留工作记录' }));
+            const user = { id: 1 }, id = 'tooltask_' + randomBytes(24).toString('base64url');
+            const state = { steps: 0, usedTokens: 0, request: { title: '项目情况', instruction: '按八页主题制作简报',
+                operation: 'generate', profile: 'default', draftFirst: true, requireOutlineContent: true,
+                inputFiles: [], pageCount: pages.length, maxSteps: 60, tokenBudget: 0 } };
+            initializeReview(state);
+            let modelCalls = 0;
+            const calls = [];
+            const hooks = { ensureCurrent: async () => {}, checkpoint: async () => {}, signal: new AbortController().signal };
+            const { receipt } = await drive(user, id, state, hooks, {
+                execute: async (actor, taskId, action) => {
+                    calls.push(action.tool || action.action);
+                    return execute(actor, taskId, action);
+                },
+                resolveModel: async () => ({ context_window_tokens: 256000, max_tokens: 12000 }),
+                callModel: async () => {
+                    const project = state.managedProject;
+                    const call = modelCalls++;
+                    if (!call) return { requestInput: { kind: 'confirmation', stage: 'design', question: '核对清单',
+                        plan: { project, summary: '八页项目简报', pages: pages.map(page => ({ title: page.title, keyPoints: [page.fact], values: [] })) } } };
+                    if (call === 1) return { actions: [
+                        { action: 'write', path: project + '/design_spec.md', text: fixture.spec(pages).replace('| Page Count | 3 |', '| Page Count | 8 |') },
+                        { action: 'write', path: project + '/spec_lock.md', text: fixture.lock().replace('- body: 32', '- body："32 px"')
+                            .replace('- P03: anchor', pages.slice(2).map((_, i) => '- P0' + (i + 3) + ': anchor').join('\n')) }
+                    ] };
+                    assert.ok(call < 5, '完成全部源页后无需模型调度检查与导出。' + JSON.stringify(state.usageDiagnostics.at(-1)?.turnSummary));
+                    const start = [0, 0, 0, 1, 5][call];
+                    const actions = pages.slice(start, call === 2 ? 1 : start + 4).map((page, i) => ({
+                        action: 'write', path: project + '/svg_output/P0' + (start + i + 1) + '.svg',
+                        text: fixture.slide(page).replace(' data-pptx-bounds="88 60 1104 110"', '')
+                            .replace('88 220 1104 300', '88 220 360 300')
+                    }));
+                    if (call === 2) actions.push({ action: 'run', tool: 'check_svg',
+                        args: [project, '--canonical-authoring', '--stage', 'page', '--page', actions[0].path, '--json'] });
+                    return { actions };
+                }
+            });
+            assert.equal(modelCalls, 5);
+            assert.equal(actionSummary(state.messages).pageRewrites, 0);
+            assert.equal(calls.filter(tool => tool === 'check_svg').length, 9);
+            assert.equal(receipt.packageCheck.checkedPages, 8);
+            assert.equal(receipt.packageCheck.checkedValues, 8);
+            const bytes = await client.file(user, id, 'outputs', 'presentation.pptx', 60 * 1024 * 1024, env);
+            assert.equal(sha256(bytes), receipt.sha256);
+            const zip = await Zip.loadAsync(bytes);
+            for (const [index, page] of pages.entries()) {
+                const xml = await zip.file('ppt/slides/slide' + (index + 1) + '.xml').async('string');
+                const text = [...xml.matchAll(/<a:t>([^<]+)<\/a:t>/gu)].map(match => match[1]).join('');
+                assert.ok(text.includes(page.title) && text.includes(page.fact));
+            }
+        });
+        await t.test('正负混合、全负、全零图表导出并回读原生数据', async () => {
+            const materials = [], slides = [];
+            for (const [type, name, values] of [['column', '季度对比', [-150, 120]], ['bar', '经营亏损', [-150, -60]], ['line', '收支平衡', [0, 0]]]) {
+                const sourceId = 'src_' + type;
+                const headerQuote = '| 季度 | 净利润(万元) |';
+                const rows = values.map((v, i) => ({ label: 'Q' + (i + 1), value: String(v), quote: '| Q' + (i + 1) + ' | ' + v + ' |' }));
+                materials.push({ id: sourceId, title: name, text: [headerQuote, ...rows.map(row => row.quote)].join('\n') });
+                slides.push({ id: 'page_' + type, title: name, keyPoints: [], layoutHint: 'chart',
+                    chart: { type, sourceId, measure: '净利润', unit: '万元', headerQuote, rows } });
+            }
+            const state = stateFor({ outline: { title: '季度经营情况', slides }, materials });
+            state.outline.sources = materials;
+            assert.deepEqual(state.outline.issues, []);
+            const user = { id: 1 }, id = 'tooltask_' + randomBytes(24).toString('base64url');
+            const { receipt } = await driveOutline(user, id, state, { ensureCurrent: async () => {}, checkpoint: async () => {} }, { execute });
+            assert.equal(receipt.packageCheck.checkedPages, 3);
+            const bytes = await client.file(user, id, 'outputs', 'presentation.pptx', 60 * 1024 * 1024, env);
+            assert.equal(sha256(bytes), receipt.sha256);
+            await require('../server/services/presentations/master/outline-package-review').verifyOutlinePackage(bytes, state.outline);
+        });
         const variants = [[8, template.id], [8, 'master-style-narrative-keynote']];
         const firstSlides = [];
         if (process.env.PIVOT_TEST_OUTLINE_MATRIX === 'true') {
@@ -1732,13 +1850,7 @@ test('独立执行器完成模板制作并返回 PPTX 回读核验', { skip: !en
                 const state = stateFor({ ...input, outline: { ...input.outline, slides } }, templateSnapshot(templateId));
                 const user = { id: 1 }, id = 'tooltask_' + randomBytes(24).toString('base64url');
                 const hooks = { ensureCurrent: async () => { }, checkpoint: async () => { }, signal: new AbortController().signal };
-                const { receipt } = await driveOutline(user, id, state, hooks, {
-                    execute: async (actor, taskId, action) => {
-                        const response = await client.execute(actor, taskId, action, { env });
-                        assert.equal(response.ok, true, response.error);
-                        return response.result;
-                    }
-                });
+                const { receipt } = await driveOutline(user, id, state, hooks, { execute });
                 assert.equal(receipt.packageCheck.status, 'passed');
                 assert.equal(receipt.packageCheck.checkedPages, count);
                 const buffer = await client.file(user, id, 'outputs', 'presentation.pptx', 60 * 1024 * 1024, env);

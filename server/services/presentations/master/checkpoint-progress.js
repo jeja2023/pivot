@@ -38,7 +38,7 @@ function planView(stage, status, plan) {
         title: typeof page?.title === 'string' ? page.title.slice(0, 180) : '',
         ...(Array.isArray(page?.keyPoints) ? { keyPoints: page.keyPoints.slice(0, 6)
             .flatMap(point => typeof point === 'string' && point ? [point.slice(0, 120)] : []) } : {}),
-        values: Array.isArray(page?.values) ? page.values.slice(0, 8)
+        values: Array.isArray(page?.values) ? page.values.slice(0, 24)
             .flatMap(value => typeof value?.text === 'string' && value.text ? [value.text.slice(0, 120)] : []) : []
     })) : [];
     return summary || pages.some(page => page.title) ? { stage, status, summary, pages } : null;
