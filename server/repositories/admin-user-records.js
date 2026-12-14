@@ -44,15 +44,19 @@ async function listUserRecords(filters, page, limit) {
 async function readUserRecordBatches(filters, consume) {
     const { sql, params } = userRecordsQuery(filters);
     const order = filters.sessionId ? 'ASC' : 'DESC';
-    // 同一游标内分批读取固定快照，导出期间的新消息不会造成重复或跳行。
+    return readRecordBatches(`${sql} ORDER BY m.created_at ${order}, m.id ${order}`, params, consume);
+}
+
+// 游标固定到同一快照。查询和批大小仅由服务端选择，筛选值始终使用参数绑定。
+async function readRecordBatches(sql, params, consume, compact = false) {
     await transaction(async trx => {
-        await trx.execute(`DECLARE user_records NO SCROLL CURSOR FOR ${sql} ORDER BY m.created_at ${order}, m.id ${order}`, params);
+        await trx.execute(`DECLARE export_records NO SCROLL CURSOR FOR ${sql}`, params);
         for (;;) {
-            const records = await trx.query('FETCH FORWARD 50 FROM user_records');
-            if (!records.length) break;
+            const records = await trx.query(`FETCH FORWARD ${compact ? 500 : 50} FROM export_records`);
+            if (!records.length) return;
             await consume(records);
         }
     });
 }
 
-module.exports = { listUserRecords, readUserRecordBatches };
+module.exports = { listUserRecords, readUserRecordBatches, readRecordBatches };

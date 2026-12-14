@@ -801,7 +801,7 @@ function createDagWizardController(ctx) {
                     loadButton.disabled = true;
                     loadButton.textContent = '正在读取…';
                     try {
-                        const response = await apiFetch(`${API_BASE}/agents/artifacts?limit=100`, { cache: 'no-store' });
+                        const response = await apiFetch(`${API_BASE}/agents/artifacts?limit=100&view=selector`, { cache: 'no-store' });
                         const data = await response.json().catch(() => ({}));
                         if (!response.ok) throw new Error(data.error || '读取可用产物失败。');
                         const artifacts = Array.isArray(data.data) ? data.data : [];

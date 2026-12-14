@@ -1,6 +1,6 @@
 # Pivot（智枢）
 
-![版本](https://img.shields.io/badge/%E7%89%88%E6%9C%AC-0.8.7-%2310b981)
+![版本](https://img.shields.io/badge/%E7%89%88%E6%9C%AC-0.8.8-%2310b981)
 ![授权](https://img.shields.io/badge/%E6%8E%88%E6%9D%83-%E5%85%A8%E6%A0%88%E7%89%88-blue)
 ![Node.js](https://img.shields.io/badge/Node.js-20%20%7C%2022%20%7C%2024-339933)
 ![PostgreSQL](https://img.shields.io/badge/PostgreSQL-pgvector-4169e1)
@@ -11,7 +11,7 @@ Pivot 是面向企业内网和离线环境的办公与业务自动化平台。�
 >
 > **统一工作台 + 普通对话 + 专业应用 + 自动化，底层共享业务能力，AI 按需参与，智能体可选启用。**
 
-v0.8.0 确立架构基线并交付纯程序地区月报与独立表格验收。v0.8.7 优化思考重答实时反馈、新建工作流与计划弹窗样式、模型合并能力验证弹窗及任务详情默认完整加载。 [v0.8.7 更新说明](CHANGELOG.md#对话重答反馈弹窗交互与任务详情体验优化)
+v0.8.8 在「设置 → 审计日志」提供跨来源追踪和合规包后台生成，修复大批量导出缺行与用量重复统计，并优化工作台首屏、产物列表和任务刷新。升级前请备份数据库和共享文件，核对日志保留策略。 [本版更新](CHANGELOG.md#统一审计完整导出与工作台性能优化) · [升级说明](docs/生产环境离线部署.md#当前版本升级) · [审计运维](docs/deployment/日志审计与运维.md)
 
 [使用帮助](使用帮助.md) · [正式架构方案](docs/design/分层混合架构.md) · [发展路线图](docs/roadmap.md) · [本地快速启动](#本地快速启动) · [生产部署与升级](#生产部署与升级docker--离线内网) · [离线部署手册](docs/生产环境离线部署.md) · [更新日志](CHANGELOG.md)
 
@@ -175,7 +175,7 @@ docker compose logs --tail=200 pivot
 | 语音和转写 | [中文语音服务](docs/deployment/中文语音服务离线部署与验收.md) · [音视频转写](docs/deployment/音视频转写部署与发布验收.md) |
 | 工具与桌面 | [离线工具服务](docs/deployment/离线工具服务部署与验收.md) · [工具包发布与签名](docs/工具包发布与签名规范.md) · [桌面远程模式](docs/远程模式部署说明.md) · [Windows 独立助手](docs/deployment/Windows独立本机助手.md) |
 | 数据与知识 | [BI 容器部署](docs/BI容器分析协调部署合同.md) · [独立安全日志](docs/BI安全日志与恢复授权核对.md) · [共同恢复](docs/BI共享数据库与文件共同恢复操作手册.md) · [知识库验收与恢复](docs/deployment/知识库生产验收与恢复演练.md) |
-| 构建与审计 | [公文字体](assets/fonts/official/README.md) · [审计日志保留与保全](docs/审计日志保留与保全.md) · [第三方声明](docs/licenses/THIRD_PARTY_NOTICES.md) |
+| 构建与审计 | [公文字体](assets/fonts/official/README.md) · [日志审计与运维](docs/deployment/日志审计与运维.md) · [审计日志保留与保全](docs/审计日志保留与保全.md) · [第三方声明](docs/licenses/THIRD_PARTY_NOTICES.md) |
 
 </details>
 
@@ -369,4 +369,4 @@ pivot/
 └── uploads/         # 用户附件隔离存储目录
 ```
 
-**当前版本** v0.8.7（源码） · [本版更新说明](CHANGELOG.md#对话重答反馈弹窗交互与任务详情体验优化) · [完整更新日志](CHANGELOG.md)
+**当前版本** v0.8.8（源码） · [本版更新说明](CHANGELOG.md#统一审计完整导出与工作台性能优化) · [完整更新日志](CHANGELOG.md)

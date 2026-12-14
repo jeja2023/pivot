@@ -6,6 +6,27 @@
   "verification": "npm run test:all",
   "entries": [
     {
+      "file": "server/repositories/audit-records.js",
+      "count": 9,
+      "rationale": "统一审计与分批导出仅拼接固定投影、固定字段及白名单数据源，筛选和审计内容均参数化。跨业务记录仅对系统管理员开放，诊断正文不参与投影。",
+      "verification": "tests/audit-center.test.js 覆盖授权、筛选、来源、跨批计数、清理和回滚。",
+      "reviewedAt": "2026-12-14"
+    },
+    {
+      "file": "server/repositories/audit-exports.js",
+      "count": 10,
+      "rationale": "按账号和有效期选择任务，数据库事务行锁串行认领，固定页长读取顺序分块。提交和下载独立核验角色。",
+      "verification": "tests/audit-center.test.js 覆盖合规包归属、失败恢复、过期、摘要和用量口径。",
+      "reviewedAt": "2026-12-14"
+    },
+    {
+      "file": "server/services/audit-center.js",
+      "count": 1,
+      "rationale": "旧版同步导出在事务内固定可重复读快照，不使用任何用户输入设置隔离级别。",
+      "verification": "tests/audit-center.test.js 对比管理页、独立 CSV 和合规包。",
+      "reviewedAt": "2026-12-14"
+    },
+    {
       "file": "server/repositories/model-capability-evidence.js",
       "count": 3,
       "rationale": "模型验证结束后持有模型行锁并复核当前能力指纹。作废评测按模型标识、所有者和状态原子更新部署修订。模型标识、所有者和 JSON 值均参数绑定。",
@@ -181,9 +202,9 @@
     },
     {
       "file": "server/repositories/agent-run-overview.js",
-      "count": 2,
-      "rationale": "任务详情首屏只读仓储按运行 ID 参数查询最近步骤和节点，限制行数与单字段体积；调用前检查运行归属和当前知识来源，完整诊断沿用独立受控读取。",
-      "verification": "agent-run-detail-overview-postgres 验证首屏、截断、跨用户和来源失效保护；浏览器测试验证分段加载、超时与迟到响应。"
+      "count": 3,
+      "rationale": "任务详情只读仓储按运行 ID 参数查询最近步骤和节点，限制行数与单字段体积。进度查询按运行和账号参数读取状态与计数，排除已删除任务，交付前统一核对当前来源。",
+      "verification": "agent-run-detail-overview-postgres 验证首屏、进度、截断、跨用户和来源失效保护；浏览器测试验证分段加载、超时与迟到响应。"
     },
     {
       "file": "server/repositories/agent-budget-quality.js",

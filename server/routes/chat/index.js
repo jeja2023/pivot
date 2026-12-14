@@ -154,6 +154,10 @@ function createChatRouter({
         let chatTraceStatus = 'open';
         const finishChatTrace = (status = 'closed', details = {}) => {
             chatTraceStatus = status;
+            if (req.operationAudit && status === 'error') {
+                req.operationAudit.failed = true;
+                req.operationAudit.reason = details.code || 'CHAT_ERROR';
+            }
             return chatTrace.finish({
                 status,
                 severity: status === 'error' ? 'warning' : 'info',
@@ -379,6 +383,10 @@ function createChatRouter({
                 onClientDisconnect();
             } });
             if (abortController.signal.aborted) return endResponse();
+            if (conversationTurn?.id && req.operationAudit) {
+                req.operationAudit.operationId = conversationTurn.id;
+                require('../../services/request-context').getRequestContext().operationId = conversationTurn.id;
+            }
             if (conversationTurn?.handled) return endResponse();
             if (conversationTurn?.user_message_id) {
                 userMessageId = Number(conversationTurn.user_message_id);
@@ -470,7 +478,8 @@ function createChatRouter({
                 : continuationKind === 'task_fallback_direct'
                     ? { action: '任务失败转普通问答重试', detail: `任务失败后改用普通问答重试会话: ${sessionId}` }
                     : { action: regenerate ? '重新生成回答' : '发送消息', detail: `${regenerate ? '重新生成' : '发送消息到'}会话: ${sessionId}` };
-        logAction(req, audit.action, audit.detail);
+        logAction(req, audit.action, audit.detail, { result: 'accepted', objectType: 'sessions', objectId: sessionId,
+            operationId: conversationTurn?.id, immediate: true });
 
         const useChatAgent = chatMode === 'agent' || automaticExecution.action === 'agent_run';
         if (useChatAgent && (['presentations', 'mindmaps', 'official-writing'].includes(automaticExecution.application) || requestedPresentationFormats(modelContent).length)) {

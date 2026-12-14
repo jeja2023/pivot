@@ -192,7 +192,7 @@ function recordSlowSql(sql, durationMs, params = []) {
             thresholdMs: SLOW_SQL_MS,
             message: '慢 SQL 执行',
             details: {
-                sql: String(sql || '').replace(/\s+/g, ' ').trim().slice(0, 2000),
+                statementHash: crypto.createHash('sha256').update(String(sql || '')).digest('hex').slice(0, 24),
                 paramCount: Array.isArray(params) ? params.length : 0
             }
         })).finally(() => { recordingSql = false; });
@@ -211,15 +211,14 @@ function recordSlowModelResponse(modelCfg, durationMs, details = {}) {
     if (durationMs < SLOW_MODEL_MS) return null;
     return recordObservabilityEvent({
         type: 'model',
-        source: modelCfg?.name || modelCfg?.model_name || modelCfg?.url || 'model',
+        source: modelCfg?.name || modelCfg?.model_name || 'model',
         durationMs,
         thresholdMs: SLOW_MODEL_MS,
         message: '模型端点慢响应',
         details: {
             modelId: modelCfg?.id || null,
             modelName: modelCfg?.model_name || modelCfg?.name || '',
-            url: modelCfg?.url || '',
-            ...details
+            source: String(details.source || '').slice(0, 100)
         }
     });
 }
@@ -237,8 +236,11 @@ function recordSlowRagRetrieval(query, durationMs, details = {}) {
         thresholdMs: SLOW_RAG_MS,
         message: 'RAG 慢检索',
         details: {
-            query: String(payload.query || '').slice(0, 500),
-            ...payload
+            queryLength: String(payload.query || '').length,
+            candidateCount: Number(payload.candidateCount) || 0,
+            matchedCount: Number(payload.matchedCount ?? payload.matches) || 0,
+            cacheHit: payload.cacheHit === true, debug: payload.debug === true,
+            topK: Number(payload.topK) || 0
         }
     });
 }

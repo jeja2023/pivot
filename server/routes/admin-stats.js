@@ -43,7 +43,7 @@ const {
     normalizeHostAlias
 } = require('../services/host-classifier');
 const {
-    formatUsageRoleLabel,
+    usageDetailsSql,
     summarizeModelEndpoints,
     clearModelEndpointsCache,
     getBeijingDayBounds,
@@ -726,21 +726,7 @@ function createAdminStatsRouter({
             usageAlias: 'usage'
         });
 
-        const detailsSql = `
-            SELECT usage.id, usage.created_at, COALESCE(NULLIF(u.deleted_username, ''), u.username) AS username, u.nickname, md.name as model_name,
-                   usage.role, usage.token_count,
-                   ${balancedInputSql('usage')} AS input_tokens,
-                   ${balancedOutputSql('usage')} AS output_tokens,
-                   ${usageCostSql('usage', 'md')} AS estimated_cost,
-                   COALESCE(md.price_currency, '人民币') AS price_currency,
-                   usage.usage_source
-            FROM (${tokenUsageSubquery()}) usage
-            JOIN users u ON usage.user_id = u.id
-            LEFT JOIN models md ON usage.model_id = md.id
-            ${whereClause}
-            ORDER BY usage.created_at DESC
-            LIMIT ? OFFSET ?
-        `;
+        const detailsSql = usageDetailsSql(whereClause) + ' LIMIT ? OFFSET ?';
         const details = await query(detailsSql, [...whereParams, limit, offset]);
 
         const countRow = await queryOne(
@@ -763,30 +749,20 @@ function createAdminStatsRouter({
             usageAlias: 'usage'
         });
 
-        const details = await query(`
-            SELECT usage.created_at, COALESCE(NULLIF(u.deleted_username, ''), u.username) AS username, u.nickname, md.name as model_name, usage.role,
-                   usage.token_count,
-                   ${balancedInputSql('usage')} AS input_tokens,
-                   ${balancedOutputSql('usage')} AS output_tokens,
-                   ${usageCostSql('usage', 'md')} AS estimated_cost,
-                   COALESCE(md.price_currency, '人民币') AS price_currency,
-                   usage.usage_source
-            FROM (${tokenUsageSubquery()}) usage
-            JOIN users u ON usage.user_id = u.id
-            LEFT JOIN models md ON usage.model_id = md.id
-            ${whereClause}
-            ORDER BY usage.created_at DESC LIMIT 10000
-        `, whereParams);
-
-        let csv = '\uFEFF时间,用户名,显示名,模型,角色,输入Token,输出Token,总Token\n';
-        details.forEach(d => {
-            const roleLabel = formatUsageRoleLabel(d.role);
-            csv += [d.created_at, d.username, d.nickname || '', d.model_name || '未知', roleLabel, d.input_tokens || 0, d.output_tokens || 0, d.token_count].map(escapeCsvCell).join(',') + '\n';
-        });
-        logAction(req, '导出用量明细', `导出 ${details.length} 条明细`);
-        res.setHeader('Content-Type', 'text/csv');
+        res.setHeader('Cache-Control', 'private, no-store');
+        res.setHeader('Content-Type', 'text/csv; charset=utf-8');
         res.setHeader('Content-Disposition', 'attachment; filename=usage_details.csv');
-        res.send(csv);
+        try {
+            const count = await require('../services/admin-user-records').exportUsageDetailsCsv({ whereClause, params: whereParams }, res);
+            logAction(req, '导出用量明细', `导出全部匹配的 ${count} 条明细`);
+            res.end();
+        } catch (error) {
+            logAction(req, '导出用量明细', '导出中断');
+            if (res.headersSent) return res.destroy();
+            res.removeHeader('Content-Disposition');
+            res.removeHeader('Content-Type');
+            throw error;
+        }
     }));
 
     router.get('/model-costs', authMiddleware, asyncHandler(async (req, res) => {
@@ -942,6 +918,8 @@ function createAdminStatsRouter({
             ${where}
         `, params);
         const total = Number(totalRow?.count || 0);
+        logAction(req, '查阅接口调用记录', `本页 ${rows.length} 条`, { code: 'audit.api.read' });
+        res.setHeader('Cache-Control', 'private, no-store');
         res.json({ data: rows, total });
     }));
 

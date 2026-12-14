@@ -647,6 +647,7 @@ const RESTORABLE_WORKSPACES = new Set(['personal', 'chat', 'apps', 'agent', 'age
 
 const WORKSPACE_SCRIPT_GROUPS = {
     apps: [
+        '/chat/share-target-tree.js', '/chat/share-collaborators-dialog.js',
         '/common/official-writing-document.js', '/common/official-writing-format.js', '/chat/apps-workbench-core.js', '/chat/apps-workbench-availability.js',
         '/chat/apps-workbench-library.js', '/chat/apps-workbench-library-ui.js',
         '/chat/apps-workbench-surface.js', '/chat/apps-workbench-history.js', '/chat/apps-workbench-editor.js', '/chat/apps-workbench-suggestions.js',
@@ -654,6 +655,7 @@ const WORKSPACE_SCRIPT_GROUPS = {
         '/chat/apps-workbench-export.js', '/chat/apps-workbench-materials.js', '/chat/apps-workbench-attachments.js', '/chat/apps-workbench-rag.js', '/chat/apps-workbench-product.js'
     ],
     agent: [
+        '/chat/share-collaborators-dialog.js',
         '/chat/dag-definition.js', '/chat/dag-editor-history.js', '/chat/dag-core.js', '/chat/dag-render.js', '/chat/dag-node-presets.js', '/chat/dag-interaction.js',
         '/chat/dag-toolbar-tools.js', '/chat/dag-toolbar-db.js', '/chat/dag-toolbar.js', '/chat/dag-toolbar-field-overrides.js',
         '/chat/dag-toolbar-fields.js', '/chat/dag-wizard-db.js', '/chat/dag-query-builder.js', '/chat/dag-wizard-input.js',
@@ -675,6 +677,7 @@ const WORKSPACE_SCRIPT_GROUPS = {
         '/chat/rag.js', '/chat/rag-graph-controller.js'
     ],
     mcp: [
+        '/chat/share-collaborators-dialog.js',
         '/chat/tool-policy.js', '/chat/mcp-workbench-common.js', '/chat/mcp-workbench-local-auth.js',
         '/chat/mcp-workbench-credentials.js', '/chat/agent-automation-resources.js',
         '/chat/mcp-workbench-form.js', '/chat/mcp-workbench-product.js', '/chat/mcp-workbench-actions.js', '/chat/mcp-workbench-api-operations.js', '/chat/mcp-workbench-main.js'
@@ -821,6 +824,7 @@ function showMainWorkspace(view = 'personal') {
         window.Pivot.legacy.PivotDataAnalysis?.resetAiWorkspace?.();
     }
     if (current === 'chat' && target !== 'chat') {
+        window.Pivot.moduleApi('chat.voicePlatform')?.cancelLoad?.();
         window.Pivot.moduleApi('chat.uxInteractions')?.closeCitationDrawer?.({ restoreFocus: false });
         window.Pivot.moduleApi('chat.uxAdvanced')?.setOutlineOpen?.(false, { restoreFocus: false });
     }
@@ -918,14 +922,9 @@ const openMcpWorkbenchEntrypoint = createLazyWorkspaceEntrypoint('mcp', 'openMcp
 const openAdminPanelEntrypoint = createLazyWorkspaceEntrypoint('settings', 'openAdminPanel');
 async function openAgentArtifact(artifactId) {
     await ensureWorkspaceScripts('agent');
-    const artifactApi = window.Pivot.moduleApi?.('agent.artifacts');
-    if (typeof artifactApi?.openVersions === 'function') {
-        return artifactApi.openVersions(artifactId);
-    }
-    if (typeof window.Pivot.legacy?.loadAgentArtifactModal === 'function') {
-        return window.Pivot.legacy.loadAgentArtifactModal(artifactId);
-    }
-    throw new Error('智能体产物模块未就绪');
+    const open = window.Pivot.moduleApi?.('agent.artifacts')?.openVersions || window.Pivot.legacy?.loadAgentArtifactModal;
+    if (typeof open !== 'function') throw new Error('智能体产物模块未就绪');
+    return open(artifactId);
 }
 
 const closeWs = ws => () => { if (document.body?.dataset.activeWorkspace === ws) returnFromWorkspace(); };

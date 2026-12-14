@@ -687,7 +687,10 @@ function readStarredSet() {
             if (!msgEl || !contentEl) return;
 
             if (advBtn.dataset.uxAdvAction === 'tts') {
-                void window.Pivot.moduleApi('chat.replyReadAloud').toggle?.(msgEl, advBtn);
+                const toggle = () => window.Pivot.moduleApi('chat.replyReadAloud').toggle?.(msgEl, advBtn);
+                const platform = window.Pivot.moduleApi('chat.voicePlatform');
+                if (platform?.run) void platform.run('read', advBtn, toggle);
+                else void toggle();
                 return;
             }
             if (advBtn.dataset.uxAdvAction === 'more') {

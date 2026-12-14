@@ -445,8 +445,7 @@
         if (name === 'open-map') {
             const id = button.dataset.artifact;
             close();
-            await window.Pivot.loadScriptOnce('/chat/apps-workbench-mindmaps.js');
-            return window.Pivot.moduleApi('apps.mindmaps').show({ artifactId: id });
+            return window.Pivot.moduleApi('workspaces.apps').showMindmapsAppFromRegistry({ artifactId: id });
         }
         if (name === 'download') {
             const response = await app.fetchJson(`/api/agents/renditions/${button.dataset.rendition}/download-token`, json({}));

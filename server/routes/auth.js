@@ -194,8 +194,9 @@ function createAuthRouter({
         await transaction(async trx => {
             await trx.execute('UPDATE users SET token_version = COALESCE(token_version, 0) + 1 WHERE id = ?', [req.user.id]);
             await trx.execute('DELETE FROM refresh_tokens WHERE user_id = ?', [req.user.id]);
+            await logAction.inTransaction?.(trx, req, '退出所有设备', '已撤销当前账号的访问令牌和刷新令牌');
         });
-        logAction(req, '退出所有设备', '已撤销当前账号的访问令牌和刷新令牌');
+        if (!logAction.inTransaction) logAction(req, '退出所有设备', '已撤销当前账号的访问令牌和刷新令牌');
         revokeRealtimeSessions(req.user.id);
         res.clearCookie(AUTH_COOKIE_NAME, CLEAR_COOKIE_OPTIONS);
         res.clearCookie(REFRESH_COOKIE_NAME, CLEAR_REFRESH_COOKIE_OPTIONS);
@@ -247,16 +248,15 @@ function createAuthRouter({
             expiresAt = parsed;
         }
         const key = 'sk-' + crypto.randomBytes(24).toString('hex');
-        await execute('INSERT INTO api_keys (user_id, name, key_hash, key_preview, key, scopes, expires_at) VALUES (?, ?, ?, ?, NULL, ?, ?)', [
-            req.user.id,
-            name || '未命名密钥',
-            hashApiKey(key),
-            previewApiKey(key),
-            'openai',
-            expiresAt ? getBeijingTimestamp(expiresAt) : null
-        ]);
         const expiryDesc = expiresAt ? getBeijingTimestamp(expiresAt) : '永久有效';
-        logAction(req, '创建 API Key', `名称: ${name || '未命名密钥'}，有效期: ${expiryDesc}`);
+        const created = await transaction(async trx => {
+            const row = await trx.queryOne('INSERT INTO api_keys (user_id, name, key_hash, key_preview, key, scopes, expires_at) VALUES (?, ?, ?, ?, NULL, ?, ?) RETURNING id', [
+                req.user.id, name || '未命名密钥', hashApiKey(key), previewApiKey(key), 'openai', expiresAt ? expiryDesc : null
+            ]);
+            await logAction.inTransaction?.(trx, req, '创建 API Key', `编号: ${row.id}，有效期: ${expiryDesc}`, { objectType: 'keys', objectId: row.id });
+            return row;
+        });
+        if (!logAction.inTransaction) logAction(req, '创建 API Key', `编号: ${created.id}，有效期: ${expiryDesc}`);
         res.json({
             key,
             name: name || '未命名密钥',
@@ -271,10 +271,14 @@ function createAuthRouter({
             : await queryOne('SELECT id, user_id FROM api_keys WHERE id = ?', [req.params.id]);
         if (!key) return res.status(404).json({ error: '密钥不存在' });
 
-        await execute('UPDATE api_call_logs SET api_key_id = NULL WHERE api_key_id = ?', [key.id]);
-        const changes = await execute('DELETE FROM api_keys WHERE id = ?', [key.id]);
+        const changes = await transaction(async trx => {
+            await trx.execute('UPDATE api_call_logs SET api_key_id = NULL WHERE api_key_id = ?', [key.id]);
+            const count = await trx.execute('DELETE FROM api_keys WHERE id = ?', [key.id]);
+            if (count) await logAction.inTransaction?.(trx, req, '删除 API Key', `编号: ${key.id}`);
+            return count;
+        });
         if (changes === 0) return res.status(404).json({ error: '密钥不存在' });
-        logAction(req, '删除 API Key', `ID: ${req.params.id}`);
+        if (!logAction.inTransaction) logAction(req, '删除 API Key', `ID: ${req.params.id}`);
         res.json({ success: true });
     }));
 

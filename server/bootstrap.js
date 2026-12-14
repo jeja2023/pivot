@@ -44,7 +44,7 @@ function registerProcessErrorHandlers({ logger, flushAllWrites, processRef = pro
                 const timer = setTimeoutFn(resolve, 5000);
                 timer?.unref?.();
             })
-        ]).finally(() => processRef.exit(1));
+        ]).finally(() => { require('./logger').flushDiagnosticLogs?.(); processRef.exit(1); });
     };
 
     processRef.on('uncaughtException', (err) => fatalExit('未捕获的全局异常', err));

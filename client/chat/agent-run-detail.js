@@ -72,6 +72,7 @@ document.addEventListener('click', async (event) => {
         window.Pivot.moduleApi('agent.detailLoader')?.clearNotice(document.getElementById('agent-tasks-detail-container'));
         document.getElementById('agent-tasks-view')?.classList.remove('has-active-detail');
         activeAgentRunId = '';
+        stopAgentWorkflowPreviewPolling();
         currentRunDetailRecord = null; currentRunDetailData = null;
         document.querySelectorAll('[data-agent-run-id]').forEach(row => row.classList.remove('active'));
         if (activeAgentRunReturnContext && activeAgentRunReturnContext.tab) {
@@ -156,15 +157,13 @@ function closeAgentRunDetailModal({ restoreReturn = true } = {}) {
     agentRunDetailRequestId++; window.Pivot.moduleApi('agent.detailLoader')?.cancel();
     const modal = document.getElementById('agent-run-detail-modal');
     const detail = document.getElementById('agent-run-detail');
-    const closingPreview = activeAgentRunId === activeAgentWorkflowPreviewRunId;
+    currentRunDetailRecord = null;
+    currentRunDetailData = null;
     modal?.classList.add('hidden');
     modal?.setAttribute('aria-hidden', 'true');
     if (detail) PivotSafeHtml.setHtml(detail, '');
     document.querySelectorAll('[data-agent-run-id]').forEach(row => row.classList.remove('active'));
-    if (closingPreview) {
-        stopAgentWorkflowPreviewPolling();
-        activeAgentWorkflowPreviewRunId = '';
-    }
+    stopAgentWorkflowPreviewPolling();
     activeAgentRunId = '';
     if (activeAgentRunReturnContext && activeAgentRunReturnContext.tab) {
         const targetTab = activeAgentRunReturnContext.tab;
@@ -179,7 +178,6 @@ window.Pivot.legacy.closeAgentRunDetailModal = closeAgentRunDetailModal;
 
 let activeAgentRunReturnContext = null;
 let agentRunDetailRequestId = 0;
-let agentRunDetailRefreshInFlight = false;
 
 const agentRunDisclosureStates = new Map();
 const agentRunDisclosureSelectors = Object.freeze({
@@ -895,43 +893,16 @@ window.Pivot.legacy.openAgentRun = async function (runId, options = {}) {
     }
 
     window.Pivot.moduleApi('agent.detailLoader').offerFull(currentContainer, runId, data, options);
-    if (isAgentRunActive(run.status)) {
-        startAgentWorkflowPreviewPolling(run.id, isPreview);
-    } else {
-        stopAgentWorkflowPreviewPolling();
-    }
+    startAgentWorkflowPreviewPolling(run.id, Boolean(options.workflowPreview));
     return run;
 };
 
 function stopAgentWorkflowPreviewPolling() {
-    if (agentWorkflowPreviewTimer) {
-        clearInterval(agentWorkflowPreviewTimer);
-        agentWorkflowPreviewTimer = null;
-    }
     activeAgentWorkflowPreviewRunId = '';
+    window.Pivot.moduleApi('agent.streamingRecovery')?.stopDetail?.();
 }
 
-function startAgentWorkflowPreviewPolling(runId, isPreview = false) {
-    if (activeAgentWorkflowPreviewRunId === runId && agentWorkflowPreviewTimer) return;
-    stopAgentWorkflowPreviewPolling();
-    activeAgentWorkflowPreviewRunId = runId;
-    agentWorkflowPreviewTimer = setInterval(async () => {
-        if (activeAgentWorkflowPreviewRunId !== runId || activeAgentRunId !== runId || !isAgentRunDetailModalOpen()) {
-            stopAgentWorkflowPreviewPolling();
-            return;
-        }
-        if (agentRunDetailRefreshInFlight) return;
-        agentRunDetailRefreshInFlight = true;
-        try {
-            const run = await window.Pivot.legacy.openAgentRun(runId, { workflowPreview: isPreview, silent: true, overview: true, suppressDeferredNotice: true });
-            if (run && !isAgentRunActive(run.status)) {
-                stopAgentWorkflowPreviewPolling();
-                await window.Pivot.legacy.openAgentRun(runId, { workflowPreview: isPreview, silent: true, full: true });
-            }
-        } catch (e) { } finally {
-            agentRunDetailRefreshInFlight = false;
-        }
-    }, 1500);
+function startAgentWorkflowPreviewPolling(runId, preview) {
+    activeAgentWorkflowPreviewRunId = preview ? runId : '';
+    window.Pivot.moduleApi('agent.streamingRecovery')?.watchDetail?.();
 }
-
-

@@ -11,8 +11,7 @@ const {
     escapeCsvCell
 } = require('../security');
 const { getBeijingTimestamp } = require('../time');
-const { getAuditActionFilterValues, localizeAuditLogRow } = require('../audit-actions');
-const { buildComplianceAuditPackage } = require('../services/compliance-package');
+const auditCenter = require('../services/audit-center');
 const { listUserRecords } = require('../repositories/admin-user-records');
 const { exportUserRecordsCsv } = require('../services/admin-user-records');
 const { archiveDeletedUsernameAsync } = require('../services/user-identity');
@@ -248,11 +247,12 @@ function createAdminUsersRouter({
             [nickname, unit, safeRole, safeStatus, targetUserId]
             );
             if (safeStatus === 'disabled' && count > 0) await revokeUserAutomation(targetUserId, now, trx);
+            if (count) await logAction.inTransaction?.(trx, req, '修改用户', `用户ID: ${targetUserId}，角色: ${safeRole}，状态: ${safeStatus}`);
             return count;
         });
         if (changed > 0) require('../services/realtime-session').revokeRealtimeSessions(targetUserId);
         if (changed === 0) return res.status(404).json({ error: '用户不存在' });
-        logAction(req, '修改用户', `用户ID: ${targetUserId}，角色: ${safeRole}，状态: ${safeStatus}`);
+        if (!logAction.inTransaction) logAction(req, '修改用户', `用户ID: ${targetUserId}，角色: ${safeRole}，状态: ${safeStatus}`);
         res.json({ success: true });
     }));
 
@@ -274,63 +274,35 @@ function createAdminUsersRouter({
         await transaction(async trx => {
             await trx.execute('UPDATE users SET password_hash = ?, token_version = COALESCE(token_version, 0) + 1 WHERE id = ?', [hash, targetUserId]);
             await trx.execute('DELETE FROM refresh_tokens WHERE user_id = ?', [targetUserId]);
+            await logAction.inTransaction?.(trx, req, '重置密码', `用户ID: ${targetUserId}`);
         });
         require('../services/realtime-session').revokeRealtimeSessions(targetUserId);
-        logAction(req, '重置密码', `用户ID: ${targetUserId}`);
+        if (!logAction.inTransaction) logAction(req, '重置密码', `用户ID: ${targetUserId}`);
         res.json({ success: true });
     }));
 
-    // 审计写入是异步队列，读取接口只读已提交数据并允许最多一个刷新周期的最终一致性。
-    // 这里不能等待 flushAllWrites：单条坏连接/慢写入不应阻塞管理员查看历史日志。
-    router.get('/admin/logs/export', authMiddleware, requireCapability('exportAudit'), asyncHandler(async (req, res) => {
-        const { username, action, details, ip, start, end } = req.query;
-        let conditions = [];
-        let params = [];
-        if (username) { conditions.push("COALESCE(NULLIF(u.deleted_username, ''), u.username) ILIKE ?"); params.push(`%${username}%`); }
-        if (action) {
-            const actionValues = getAuditActionFilterValues(action);
-            const placeholders = actionValues.map(() => '?').join(', ');
-            conditions.push(`(al.action ILIKE ? ${actionValues.length > 0 ? `OR al.action IN (${placeholders})` : ''})`);
-            params.push(`%${action}%`, ...actionValues);
-        }
-        if (details) { conditions.push("al.details ILIKE ?"); params.push(`%${details}%`); }
-        if (ip) { conditions.push("al.ip_address ILIKE ?"); params.push(`%${ip}%`); }
-        if (start) { conditions.push("al.timestamp >= ?"); params.push(start + ' 00:00:00'); }
-        if (end) { conditions.push("al.timestamp <= ?"); params.push(end + ' 23:59:59'); }
-
-        const whereClause = conditions.length > 0 ? 'WHERE ' + conditions.join(' AND ') : '';
-        const logs = await query(`
-            SELECT al.*, COALESCE(NULLIF(u.deleted_username, ''), u.username) AS username, u.nickname
-            FROM audit_logs al
-            LEFT JOIN users u ON al.user_id = u.id
-            ${whereClause}
-            ORDER BY al.timestamp DESC NULLS LAST, al.id DESC
-            LIMIT 10000
-        `, params);
-
-        let csv = '\uFEFF序号,时间,用户,显示名,IP,操作,详情\n';
-        logs.map(localizeAuditLogRow).forEach((l, i) => {
-            csv += [i + 1, l.timestamp, l.username || '系统', l.nickname || (l.username ? '' : '系统'), l.ip_address || '-', l.action, l.details || ''].map(escapeCsvCell).join(',') + '\n';
-        });
-        logAction(req, '导出审计日志', `导出 ${logs.length} 条日志${whereClause ? ' (已筛选)' : ''}`);
-        res.setHeader('Content-Type', 'text/csv');
-        res.setHeader('Content-Disposition', 'attachment; filename=audit_logs.csv');
-        res.send(csv);
+    const exportGuard = requireCapability('exportAudit');
+    router.get('/admin/logs/export', authMiddleware, exportGuard, asyncHandler(async (req, res) => {
+        await auditCenter.sendExport(req, res, logAction, 'csv');
     }));
 
-    router.get('/admin/compliance/export', authMiddleware, requireCapability('exportAudit'), asyncHandler(async (req, res) => {
-        const start = String(req.query.start || '').trim();
-        const end = String(req.query.end || '').trim();
-        const includeDeleted = req.query.includeDeleted === 'true' && isSuperAdmin(req.user);
-        const packageBuffer = await buildComplianceAuditPackage({
-            escapeCsvCell,
-            generatedAt: getBeijingTimestamp(),
-            filters: { start, end, includeDeleted }
-        });
-        logAction(req, '导出合规审计包', `范围: ${start || '-'} ~ ${end || '-'}，包含删除: ${includeDeleted ? '是' : '否'}`);
-        res.setHeader('Content-Type', 'application/zip');
-        res.setHeader('Content-Disposition', 'attachment; filename=pivot_compliance_audit.zip');
-        res.send(packageBuffer);
+    router.get('/admin/compliance/export', authMiddleware, exportGuard, asyncHandler(async (req, res) => {
+        await auditCenter.sendExport(req, res, logAction, 'zip');
+    }));
+
+    router.post('/admin/compliance/jobs', authMiddleware, exportGuard, asyncHandler(async (req, res) => {
+        const job = await auditCenter.requestExport(req.user, req.body || {});
+        logAction(req, '申请生成合规包', '已进入生成队列', { operationId: job.id, objectId: job.id });
+        res.status(202).json({ job });
+    }));
+    router.get('/admin/compliance/jobs', authMiddleware, exportGuard, asyncHandler(async (req, res) => {
+        res.setHeader('Cache-Control', 'private, no-store');
+        res.json({ job: await auditCenter.getJob(req.user.id, req.query.id) });
+    }));
+    router.get('/admin/compliance/jobs/:id/download', authMiddleware, exportGuard, asyncHandler(async (req, res) => {
+        const job = await auditCenter.getJob(req.user.id, req.params.id);
+        if (!job || job.status !== 'ready') return res.status(404).json({ error: '合规包尚未就绪或已过期，请检查生成状态。' });
+        await auditCenter.sendExport(req, res, logAction, 'zip', job);
     }));
 
     router.get('/admin/users/export', authMiddleware, requireCapability('exportAudit'), asyncHandler(async (req, res) => {
@@ -535,63 +507,11 @@ function createAdminUsersRouter({
         }
     }));
 
-    // 不在查询前等待整个写队列，避免审计写入故障反向拖死设置页。
     router.get('/admin/logs', authMiddleware, adminMiddleware, asyncHandler(async (req, res) => {
-        const page = normalizePage(req.query.page);
-        const limit = normalizeLimit(req.query.limit, 10, 100);
-        const offset = (page - 1) * limit;
-
-        const { username, action, details, ip, start, end } = req.query;
-        let conditions = [];
-        let params = [];
-
-        if (username) {
-            conditions.push("COALESCE(NULLIF(u.deleted_username, ''), u.username) ILIKE ?");
-            params.push(`%${username}%`);
-        }
-        if (action) {
-            const actionValues = getAuditActionFilterValues(action);
-            const placeholders = actionValues.map(() => '?').join(', ');
-            conditions.push(`(l.action ILIKE ? ${actionValues.length > 0 ? `OR l.action IN (${placeholders})` : ''})`);
-            params.push(`%${action}%`, ...actionValues);
-        }
-        if (details) {
-            conditions.push("l.details ILIKE ?");
-            params.push(`%${details}%`);
-        }
-        if (ip) {
-            conditions.push("l.ip_address ILIKE ?");
-            params.push(`%${ip}%`);
-        }
-        if (start) {
-            conditions.push("l.timestamp >= ?");
-            params.push(start + ' 00:00:00');
-        }
-        if (end) {
-            conditions.push("l.timestamp <= ?");
-            params.push(end + ' 23:59:59');
-        }
-
-        const whereClause = conditions.length > 0 ? 'WHERE ' + conditions.join(' AND ') : '';
-
-        const logs = await query(`
-            SELECT l.*, COALESCE(NULLIF(u.deleted_username, ''), u.username) AS username, u.nickname
-            FROM audit_logs l
-            LEFT JOIN users u ON l.user_id = u.id
-            ${whereClause}
-            ORDER BY l.timestamp DESC NULLS LAST, l.id DESC
-            LIMIT ? OFFSET ?
-        `, [...params, limit, offset]);
-
-        const totalRow = await queryOne(`
-            SELECT COUNT(*) as count
-            FROM audit_logs l
-            LEFT JOIN users u ON l.user_id = u.id
-            ${whereClause}
-        `, params);
-        const total = Number(totalRow?.count || 0);
-
-        res.json({ data: logs.map(localizeAuditLogRow), total });
+        res.setHeader('Cache-Control', 'private, no-store');
+        const result = await auditCenter.list(req.user, req.query);
+        logAction(req, '查阅审计日志', `本页 ${result.data.length} 条`, { code: 'audit.read' });
+        res.json(result);
     }));
 
     router.delete('/admin/users/:id', authMiddleware, adminMiddleware, asyncHandler(async (req, res) => {
@@ -620,10 +540,11 @@ function createAdminUsersRouter({
             await trx.execute('UPDATE knowledge_docs SET deleted_at = ?, deleted_by_user = 0, is_enabled = 0, updated_at = ? WHERE user_id = ? AND deleted_at IS NULL', [now, now, targetUserId]);
             await trx.execute("UPDATE users SET status = 'disabled', token_version = COALESCE(token_version, 0) + 1, deleted_at = ?, deleted_by_admin = ? WHERE id = ? AND deleted_at IS NULL", [now, req.user.id, targetUserId]);
             await archiveDeletedUsernameAsync(targetUserId, trx);
+            await logAction.inTransaction?.(trx, req, '删除用户', `用户ID: ${targetUserId}`);
         });
 
         require('../services/realtime-session').revokeRealtimeSessions(targetUserId);
-        logAction(req, '删除用户', `删除账号: ${targetUser.username} (ID: ${targetUserId})`);
+        if (!logAction.inTransaction) logAction(req, '删除用户', `删除账号: ${targetUser.username} (ID: ${targetUserId})`);
         res.json({ success: true });
     }));
 

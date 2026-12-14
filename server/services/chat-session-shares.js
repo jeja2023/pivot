@@ -15,7 +15,7 @@ async function sameTenant(left, right) {
     return owner != null && owner === recipient;
 }
 
-async function createChatShare({ sessionId, user, recipient, selection }) {
+async function createChatShare({ sessionId, user, recipient, selection, onCommit }) {
     const target = await queryOne(`SELECT id FROM users WHERE username = ? AND id <> ? AND deleted_at IS NULL
         AND COALESCE(status, 'active') = 'active'`, [recipient, user.id]);
     if (!target || !await sameTenant(user.id, target.id)) {
@@ -34,6 +34,7 @@ async function createChatShare({ sessionId, user, recipient, selection }) {
         const title = messages.find(row => row.role === 'user')?.content.replace(/\s+/gu, ' ').slice(0, 80) || '单条回复';
         await trx.execute(`INSERT INTO chat_session_shares (id, session_id, owner_id, recipient_id, title, messages)
             VALUES (?::uuid, ?, ?, ?, ?, ?::jsonb)`, [id, sessionId, user.id, target.id, title, JSON.stringify(messages)]);
+        await onCommit?.(trx, id, messages.length, target.id);
         return { id, messageCount: messages.length };
     });
     if (share) publishUserEvent(target.id, 'chat.inbox_changed');
@@ -132,9 +133,13 @@ async function readChatShare(id, user) {
     };
 }
 
-async function revokeChatShare(id, userId) {
-    const row = await queryOne(`UPDATE chat_session_shares SET revoked_at = NOW()
-        WHERE id = ?::uuid AND owner_id = ? AND revoked_at IS NULL RETURNING recipient_id`, [id, userId]);
+async function revokeChatShare(id, userId, onCommit) {
+    const row = await transaction(async trx => {
+        const revoked = await trx.queryOne(`UPDATE chat_session_shares SET revoked_at = NOW()
+            WHERE id = ?::uuid AND owner_id = ? AND revoked_at IS NULL RETURNING recipient_id`, [id, userId]);
+        if (revoked) await onCommit?.(trx, revoked.recipient_id);
+        return revoked;
+    });
     if (row) publishUserEvent(row.recipient_id, 'chat.inbox_changed');
     return Boolean(row);
 }

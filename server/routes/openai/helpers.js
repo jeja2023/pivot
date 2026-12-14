@@ -8,31 +8,43 @@ const { createSseEventParser } = require('../../streaming');
 
 const COMPLETION_NO_THINK_DIRECTIVE = '/no_think';
 
-function stringifyForAudit(value) {
+function diagnosticCapture(keyId) {
+    const { readTypedEnv } = require('../../config/env-registry');
+    const id = readTypedEnv('AUDIT_API_CAPTURE_KEY_ID');
+    const until = readTypedEnv('AUDIT_API_CAPTURE_UNTIL');
+    const remaining = Date.parse(until) - Date.now();
+    return /^[1-9]\d*$/.test(id) && String(keyId) === id && /(?:Z|[+-]\d\d:\d\d)$/i.test(until)
+        && remaining > 0 && remaining <= 86400000;
+}
+
+function diagnosticPreview(value) {
     try {
-        const text = JSON.stringify(value);
-        return text && text.length > 200000 ? `${text.slice(0, 200000)}...[truncated]` : text;
-    } catch (e) {
-        return '[unserializable]';
-    }
+        return require('../../security').redactAuditDetails(value).replace(/data:[^,\s]+;base64,[a-z0-9+/=]+/gi, '[媒体已省略]').slice(0, 4096);
+    } catch (_) { return '[无法生成脱敏预览]'; }
 }
 
 function recordApiCallLog(req, modelCfg, messages, data = {}) {
+    if (req.operationAudit && data.status === 'error') {
+        req.operationAudit.failed = true;
+        req.operationAudit.reason = 'UPSTREAM_ERROR';
+    }
     if (!req.isApiKey || !req.apiKeyId) return;
     const usage = normalizeTokenUsage({
         inputTokens: data.inputTokens,
         outputTokens: data.outputTokens,
         totalTokens: data.totalTokens
     });
+    const capture = diagnosticCapture(req.apiKeyId);
     enqueueApiCallLog({
+        capture,
         userId: req.user?.id || null,
         apiKeyId: req.apiKeyId,
         modelId: modelCfg?.id || null,
         modelName: modelCfg?.name || modelCfg?.model_name || null,
-        requestMessages: stringifyForAudit(messages),
-        responseText: data.responseText ? String(data.responseText).slice(0, 200000) : '',
+        requestMessages: capture ? diagnosticPreview(messages) : '',
+        responseText: capture ? diagnosticPreview(data.responseText) : '',
         status: data.status || 'success',
-        errorMessage: data.errorMessage ? String(data.errorMessage).slice(0, 4000) : '',
+        errorMessage: data.errorMessage ? (capture ? diagnosticPreview(data.errorMessage) : '调用失败') : '',
         inputTokens: usage.inputTokens,
         outputTokens: usage.outputTokens,
         totalTokens: usage.totalTokens,
@@ -886,7 +898,6 @@ function createCompletionResponseProxy(res, {
 
 
 module.exports = {
-    stringifyForAudit,
     recordApiCallLog,
     normalizeEmbeddingInputItem,
     normalizeEmbeddingInputs,

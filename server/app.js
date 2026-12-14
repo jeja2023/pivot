@@ -1,15 +1,6 @@
 process.env.DOTENV_CONFIG_QUIET = 'true';
 require('dotenv').config();
 
-// 自动处理 Windows 控制台中文乱码
-if (process.platform === 'win32') {
-    try {
-        require('child_process').execSync('chcp 65001', { stdio: 'ignore' });
-    } catch (e) {
-        // 忽略切换失败的情况
-    }
-}
-
 const express = require('express');
 const path = require('path');
 const fs = require('fs');
@@ -17,7 +8,7 @@ const crypto = require('crypto');
 const cors = require('cors');
 const helmet = require('helmet');
 const { getWorkflowEmbedAllowedOrigins } = require('./services/workflow-embed-policy');
-const { logger, httpLogger, scrubUrl } = require('./logger');
+const { logger, httpLogger } = require('./logger');
 const {
     metricsMiddleware,
     metricsAuthMiddleware,
@@ -39,7 +30,6 @@ const {
     getCachedDirSize
 } = require('./services/dir-size-cache');
 const {
-    enqueueAuditLog,
     flushAllWrites
 } = require('./services/db-write-queue');
 const appConfig = validateConfig();
@@ -54,13 +44,12 @@ configureDirSizeCache({
 
 const { authMiddleware, csrfMiddleware } = require('./auth');
 const { isAdmin } = require('./permissions');
-const { redactAuditDetails } = require('./security');
+const { logAction, auditRequests } = require('./services/operation-audit');
 const { runWithRequestContext } = require('./services/request-context');
 const {
     escapeCsvCell
 } = require('./security');
 const { getBeijingTimestamp } = require('./time');
-const { normalizeAuditAction } = require('./audit-actions');
 const { createSafeUpload, createUploadMiddleware, uploadSecurityMiddleware } = require('./upload');
 const { createAuthRouter } = require('./routes/auth');
 const { createAttachmentsRouter } = require('./routes/attachments');
@@ -99,21 +88,6 @@ const {
 const { getChatAgentRuntimeConfig } = require('./services/runtime-settings');
 const { stealthAccessGuard } = require('./middleware/stealth-guard');
 const { createExperimentalApiGuard } = require('./middleware/experimental-api-guard');
-
-// 移除冗余的 getClientIp 定义，已由 http.js 提供
-
-const logAction = (req, action, details) => {
-    const userId = req.user ? req.user.id : null;
-    const ip = getClientIp(req);
-    const serializedDetails = redactAuditDetails(details);
-    require('./services/critical-write-response').trackCriticalWrite(req, enqueueAuditLog({
-        userId,
-        action: normalizeAuditAction(action),
-        details: serializedDetails,
-        ipAddress: ip,
-        timestamp: getBeijingTimestamp()
-    }));
-};
 
 // 移除冗余的分页格式化函数，已由 http.js 提供
 const isPublicRegistrationEnabled = () => getPublicRegistrationSetting();
@@ -295,9 +269,10 @@ if (appConfig.compressionEnabled) {
     }
 }
 
+app.use(require('./services/critical-write-response').criticalWriteResponse);
+app.use(auditRequests);
 app.use('/api', csrfMiddleware);
 app.use('/v1', csrfMiddleware);
-app.use(require('./services/critical-write-response').criticalWriteResponse);
 
 app.get('/api/health', healthProbeLimiter, asyncHandler(async (req, res) => {
     const health = await getSystemHealthSnapshot({ public: true });
@@ -354,45 +329,8 @@ const revalidateStaticHeaders = (res) => {
 // 需要禁止缓存的路径前缀（业务代码，频繁更新）
 const noCachePrefixes = ['/chat/', '/common/styles/'];
 const noCacheExact = new Set(['/manifest.json', '/sw.js', '/version.json', '/pwa-manager.js']);
-const VENDOR_ROOT = path.join(__dirname, '../client/common/vendor');
-const SW_TEMPLATE_PATH = path.join(__dirname, '../client/sw.js');
+const pwaAssets = require('./services/pwa-assets').createPwaAssets(path.join(__dirname, '../client'), process.env.NODE_ENV === 'production');
 
-function walkFiles(root, files = []) {
-    if (!fs.existsSync(root)) return files;
-    for (const entry of fs.readdirSync(root, { withFileTypes: true })) {
-        const target = path.join(root, entry.name);
-        if (entry.isDirectory()) walkFiles(target, files);
-        else if (entry.isFile()) files.push(target);
-    }
-    return files;
-}
-
-let cachedVendorRevision = null;
-let cachedRenderedServiceWorker = null;
-
-function getVendorRevision() {
-    if (cachedVendorRevision) return cachedVendorRevision;
-    const digest = crypto.createHash('sha256');
-    for (const file of walkFiles(VENDOR_ROOT).sort()) {
-        digest.update(path.relative(VENDOR_ROOT, file));
-        digest.update(fs.readFileSync(file));
-    }
-    cachedVendorRevision = `vendor-${digest.digest('hex').slice(0, 16)}`;
-    return cachedVendorRevision;
-}
-
-function renderServiceWorker() {
-    if (process.env.NODE_ENV === 'production' && cachedRenderedServiceWorker) {
-        return cachedRenderedServiceWorker;
-    }
-    const revision = getVendorRevision();
-    const source = fs.readFileSync(SW_TEMPLATE_PATH, 'utf8');
-    const rendered = { revision, source: source.replace('__PIVOT_VENDOR_REVISION__', revision) };
-    if (process.env.NODE_ENV === 'production') {
-        cachedRenderedServiceWorker = rendered;
-    }
-    return rendered;
-}
 const renderPwaResetHtml = (nonce = '') => `<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
@@ -509,11 +447,11 @@ app.get('/chat/workspaces/:name', (req, res) => {
 });
 
 // sw.js 必须禁止缓存，否则浏览器无法检测到新版本
-app.get('/sw.js', (req, res) => {
+app.get('/sw.js', asyncHandler(async (req, res) => {
     noCacheHeaders(res);
     res.type('application/javascript');
-    res.send(renderServiceWorker().source);
-});
+    res.send(await pwaAssets.serviceWorker());
+}));
 
 // manifest.json 禁止缓存
 app.get('/manifest.json', (req, res) => {
@@ -521,9 +459,9 @@ app.get('/manifest.json', (req, res) => {
     res.sendFile(path.join(__dirname, '../client/manifest.json'));
 });
 
-app.get('/version.json', (req, res) => {
+app.get('/version.json', asyncHandler(async (req, res) => {
     noCacheHeaders(res);
-    const revision = getVendorRevision();
+    const revision = await pwaAssets.revision();
     res.json({
         version: appVersion,
         build: `${appVersion}-${revision}`,
@@ -531,7 +469,7 @@ app.get('/version.json', (req, res) => {
         swPolicy: 'vendor-only',
         generatedAt: getBeijingTimestamp()
     });
-});
+}));
 
 app.get('/pwa-reset', (req, res) => {
     noCacheHeaders(res);
@@ -624,7 +562,7 @@ app.use('/api', createAuthRouter({
 // --- 管理员权限中间件 ---
 const adminMiddleware = (req, res, next) => {
     if (!isAdmin(req.user)) {
-        logAction(req, '权限拒绝', `访问管理员接口: ${req.method} ${req.originalUrl}`);
+        logAction(req, '权限拒绝', '访问管理员接口', { result: 'denied' });
         return res.status(403).json({ error: '权限不足' });
     }
     next();
@@ -805,11 +743,9 @@ app.use((err, req, res, _next) => {
     const logMethod = status >= 500 ? 'error' : 'warn';
     (req.log || logger)[logMethod]({
         status,
-        message: err.message,
-        url: scrubUrl(req.originalUrl || req.url),
-        method: req.method,
-        user: req.user ? req.user.username : 'anonymous',
-        stack: status >= 500 ? err.stack : undefined
+        code: err.code,
+        route: req.route?.path,
+        method: req.method
     }, isClientError ? '客户端错误 (Client Error)' : '系统错误 (System Error)');
 
     // 如果是服务器内部错误 (500+)，记录到数据库审计日志
@@ -818,8 +754,7 @@ app.use((err, req, res, _next) => {
             logAction(req, '系统错误', JSON.stringify({
                 errorId: req.id || req.headers?.['x-request-id'] || '',
                 code: err.code || `HTTP_${status}`,
-                message: err.message,
-                url: scrubUrl(req.originalUrl || req.url),
+                route: req.route?.path,
                 method: req.method
             }));
         } catch (logErr) {
@@ -845,5 +780,5 @@ app.use((err, req, res, _next) => {
     });
 });
 
-module.exports = { app, appConfig, appVersion, logger, flushAllWrites };
+module.exports = { app, appConfig, appVersion, logger, flushAllWrites, pwaAssets };
 

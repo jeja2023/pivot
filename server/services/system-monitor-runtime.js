@@ -14,7 +14,7 @@ async function getSystemMonitorRuntime() {
             pending: queues.reduce((sum, item) => sum + Number(item.pending || 0), 0),
             dropped: queues.reduce((sum, item) => sum + Number(item.dropped || 0), 0),
             capacity: queues.reduce((sum, item) => sum + Number(item.max || 0), 0),
-            failedQueues: queues.filter(item => item.lastError).length
+            failedQueues: queues.filter(item => item.lastError || item.persistenceFailed || item.recoveryPending).length
         },
         taskQueue
     };

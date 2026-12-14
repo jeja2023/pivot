@@ -203,7 +203,7 @@ function createSessionsRouter({
             title,
             createdAt: getBeijingTimestamp()
         });
-        logAction(req, '创建对话', `创建对话: ${title}`);
+        logAction(req, '创建对话', `会话ID: ${id}`, { objectType: 'sessions', objectId: id });
         res.json({ id, title });
     }));
 
@@ -533,6 +533,7 @@ function createSessionsRouter({
         res.setHeader('Content-disposition', `attachment; filename="chat_${req.params.id.slice(0, 8)}.md"`);
         res.setHeader('Content-type', 'text/markdown; charset=utf-8');
         res.setHeader('Cache-Control', 'private, no-store');
+        logAction(req, '导出对话 Markdown', `会话ID: ${session.id}，消息数: ${messages.length}`, { code: 'chat.export.markdown' });
         res.send(content);
     }));
 
@@ -549,6 +550,7 @@ function createSessionsRouter({
             .replace(/>/g, '&gt;')
             .replace(/"/g, '&quot;');
 
+        logAction(req, '生成对话打印预览', `会话ID: ${session.id}，消息数: ${messages.length}`, { code: 'chat.print.preview' });
         const title = escapeHtml(visibleMessageContent(session.title) || '会话记录');
         const exportedAt = getBeijingTimestamp();
         // 消息正文走浏览器侧渲染（marked + DOMPurify），故这里只输出占位容器，
@@ -687,7 +689,7 @@ function createSessionsRouter({
             'UPDATE sessions SET title = ?, updated_at = ? WHERE id = ? AND user_id = ? AND deleted_at IS NULL',
             [safeTitle, getBeijingTimestamp(), req.params.id, req.user.id]
         );
-        if (changed > 0) logAction(req, '修改对话名称', `会话ID: ${req.params.id}，新名称: ${safeTitle}`);
+        if (changed > 0) logAction(req, '修改对话名称', `会话ID: ${req.params.id}`);
         res.json({ success: changed > 0 });
     }));
 
@@ -790,8 +792,15 @@ function createSessionsRouter({
 
     router.put('/sessions/:id/system-prompt', authMiddleware, asyncHandler(async (req, res) => {
         const { systemPrompt } = req.body;
-        const spChanged = await execute('UPDATE sessions SET system_prompt = ? WHERE id = ? AND user_id = ? AND deleted_at IS NULL', [systemPrompt, req.params.id, req.user.id]);
+        if (systemPrompt != null && typeof systemPrompt !== 'string') return res.status(400).json({ error: '会话提示词须为文本。' });
+        const details = systemPrompt ? '已设置' : '已清空';
+        const spChanged = await transaction(async trx => {
+            const count = await trx.execute('UPDATE sessions SET system_prompt = ? WHERE id = ? AND user_id = ? AND deleted_at IS NULL', [systemPrompt, req.params.id, req.user.id]);
+            if (count) await logAction.inTransaction?.(trx, req, '修改会话系统提示词', details, { code: 'chat.prompt.update' });
+            return count;
+        });
         if (spChanged === 0) return res.status(404).json({ error: '会话不存在' });
+        if (!logAction.inTransaction) logAction(req, '修改会话系统提示词', details);
         res.json({ success: true });
     }));
 
@@ -809,8 +818,9 @@ function createSessionsRouter({
             });
             deletedIds = result.deletedIds;
             msgDeleted = result.changes;
+            if (msgDeleted > 0) await logAction.inTransaction?.(trx, req, cascadeAfter ? '编辑重发截断消息' : '删除消息', `消息ID: ${id}，共 ${deletedIds.length} 条`);
         });
-        if (msgDeleted > 0) logAction(req, cascadeAfter ? '编辑重发截断消息' : '删除消息', `消息ID: ${id}${cascadeAfter ? ` (共 ${deletedIds.length} 条)` : ''}`);
+        if (msgDeleted > 0 && !logAction.inTransaction) logAction(req, cascadeAfter ? '编辑重发截断消息' : '删除消息', `消息ID: ${id}${cascadeAfter ? ` (共 ${deletedIds.length} 条)` : ''}`);
         res.json({ success: msgDeleted > 0, deletedIds });
     }));
 
@@ -830,8 +840,9 @@ function createSessionsRouter({
             await trx.execute('UPDATE attachments SET deleted_at = ?, deleted_by_user = 1 WHERE session_id = ? AND user_id = ? AND deleted_at IS NULL', [now, sessionId, userId]);
             await trx.execute('UPDATE messages SET deleted_at = ?, deleted_by_user = 1 WHERE session_id = ? AND user_id = ? AND deleted_at IS NULL', [now, sessionId, userId]);
             sessionDeleted = await trx.execute('UPDATE sessions SET deleted_at = ?, deleted_by_user = 1, updated_at = ? WHERE id = ? AND user_id = ? AND deleted_at IS NULL', [now, now, sessionId, userId]);
+            if (sessionDeleted) await logAction.inTransaction?.(trx, req, '删除对话', `删除会话ID: ${sessionId}`);
         });
-        logAction(req, '删除对话', `删除会话ID: ${sessionId}`);
+        if (sessionDeleted && !logAction.inTransaction) logAction(req, '删除对话', `删除会话ID: ${sessionId}`);
         res.json({ success: sessionDeleted > 0 });
     }));
 

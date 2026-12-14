@@ -2,7 +2,6 @@ const pino = require('pino');
 const pinoHttp = require('pino-http');
 const path = require('path');
 const fs = require('fs');
-const { getClientIp } = require('./http');
 const { getRequestContext } = require('./services/request-context');
 const { readTypedEnv } = require('./config/env-registry');
 
@@ -51,6 +50,7 @@ const logFileMaxArchives = readTypedEnv('LOG_FILE_MAX_ARCHIVES');
 const redactFields = [
     'password', 'password_hash', 'api_key', 'key', 'key_hash',
     '*.password', '*.api_key', 'headers.authorization', 'headers.cookie',
+    'req.headers', 'req.body', 'requestMessages', 'responseText', 'inputPreview', 'outputPreview', 'batchSample',
     'body.code', 'body.binding', 'body.signature', 'body.token', 'body.privateKey'
 ];
 
@@ -102,7 +102,7 @@ if (consolePretty) {
             messageFormat: (log, messageKey) => {
                 const msg = log[messageKey] || '';
                 if (log.req) {
-                    const user = log.req.user === 'guest' ? '访客' : (log.req.user || '-');
+                    const user = log.requestUserId ?? '未关联';
                     const status = log.res?.statusCode ? ` [状态: ${log.res.statusCode}]` : '';
                     const duration = log.responseTime !== undefined ? ` [耗时: ${log.responseTime}ms]` : '';
                     const isDefaultReqMsg = !msg || msg.endsWith(' - 完成') || msg.startsWith('request completed') || msg.startsWith('request errored');
@@ -118,49 +118,70 @@ if (consolePretty) {
     streams.push({ stream: process.stdout });
 }
 
-// 始终将结构化 JSON 日志写入文件（同步写入避免进程快速退出或单例检测退出时 sonic-boom 尚未就绪导致异常）
+// 普通诊断采用有界异步缓冲。关键操作由独立加密待写记录持久化。
 let fileLogDestination = null;
+const fileStatus = { ready: false, dropped: 0, lastError: null, lastRotation: null };
+const sampleRate = readTypedEnv('LOG_HTTP_SAMPLE_PERCENT') / 100;
+const slowMs = readTypedEnv('LOG_HTTP_SLOW_MS');
+const archiveDays = readTypedEnv('LOG_ARCHIVE_RETENTION_DAYS');
+function fileError(error) {
+    if (!fileStatus.lastError) console.error('文件日志暂时不可用，请检查磁盘和写入权限。');
+    fileStatus.lastError = { code: error.code || 'LOG_WRITE_FAILED', at: new Date().toISOString() };
+}
 try {
     fileLogDestination = pino.destination({
-        dest: logFilePath,
-        sync: true,
-        mkdir: true
+        dest: logFilePath, sync: false, minLength: 4096, maxLength: 4 * 1024 * 1024,
+        periodicFlush: 1000, mode: 0o600, mkdir: true
     });
-    streams.push({
-        level: 'info',
-        stream: fileLogDestination
-    });
-} catch (err) {
-    console.error(`[WARN] 无法写入日志文件 ${logFilePath} (${err.code || err.message})，请检查宿主机挂载目录权限（生产环境建议执行: sudo chown -R 1000:1000 logs）。已降级为仅控制台日志输出。`);
-}
+    fileLogDestination.on('ready', () => { fileStatus.ready = true; fileStatus.lastError = null; });
+    fileLogDestination.on('drop', () => { fileStatus.dropped++; });
+    fileLogDestination.on('error', err => { fileStatus.ready = false; fileError(err); });
+    streams.push({ level: 'info', stream: fileLogDestination });
+} catch (error) { fileError(error); }
 
-function rotateLogFileIfNeeded() {
-    if (!fileLogDestination) return;
+let rotating = false;
+async function rotateLogFileIfNeeded() {
+    if (!fileLogDestination || rotating) return;
+    rotating = true;
     try {
-        const stat = fs.statSync(logFilePath);
-        if (stat.size < logFileMaxBytes) return;
-        fileLogDestination.flushSync?.();
-        fs.rmSync(`${logFilePath}.${logFileMaxArchives}`, { force: true });
-        for (let index = logFileMaxArchives - 1; index >= 1; index -= 1) {
-            const source = `${logFilePath}.${index}`;
-            const target = `${logFilePath}.${index + 1}`;
-            if (fs.existsSync(source)) {
-                fs.renameSync(source, target);
-            }
+        if (!fileStatus.ready) { fileLogDestination.reopen(logFilePath); return; }
+        const stat = await fs.promises.stat(logFilePath);
+        const rotate = stat.size >= logFileMaxBytes;
+        for (let index = logFileMaxArchives; index >= 1; index--) {
+            const archive = logFilePath + '.' + index;
+            const info = await fs.promises.stat(archive).catch(error => {
+                if (error.code !== 'ENOENT') throw error;
+            });
+            if (!info) continue;
+            if (Date.now() - info.mtimeMs >= archiveDays * 86400000 || (rotate && index === logFileMaxArchives)) {
+                await fs.promises.unlink(archive);
+            } else if (rotate) await fs.promises.rename(archive, logFilePath + '.' + (index + 1));
         }
-        try {
-            fs.renameSync(logFilePath, `${logFilePath}.1`);
-        } catch (_) {
-            // Windows 可能仍持有活动文件描述符，此时以截断作为受限回退方案。
-            fs.truncateSync(logFilePath, 0);
-            fileLogDestination.reopen?.(logFilePath);
-            return;
+        if (rotate) {
+            await fs.promises.rename(logFilePath, logFilePath + '.1');
+            fileLogDestination.reopen(logFilePath);
+            fileStatus.lastRotation = new Date().toISOString();
         }
-        fileLogDestination.reopen?.(logFilePath);
-    } catch (_) {}
+        fileStatus.lastError = null;
+    } catch (error) { fileError(error); }
+    finally { rotating = false; }
 }
 const logRotationTimer = setInterval(rotateLogFileIfNeeded, 60 * 1000);
 logRotationTimer.unref?.();
+
+function flushDiagnosticLogs() {
+    if (fileStatus.ready) {
+        try { fileLogDestination.flushSync(); } catch (error) { fileError(error); }
+    }
+}
+
+function checkLogDisk() {
+    return require('./services/system-health').checkDiskUsage(logDir);
+}
+
+function getLogFileStatus() {
+    return { ...fileStatus, maxBytes: logFileMaxBytes, maxArchives: logFileMaxArchives, archiveDays };
+}
 
 const logger = pino({
     level: process.env.LOG_LEVEL ? readTypedEnv('LOG_LEVEL') : (isProduction ? 'info' : 'debug'),
@@ -174,7 +195,7 @@ const logger = pino({
     },
     mixin: () => {
         const context = getRequestContext();
-        return context.requestId ? { requestId: context.requestId, requestUserId: context.userId } : {};
+        return context.requestId ? { requestId: context.requestId, requestUserId: context.userId, operationId: context.operationId, runId: context.runId } : {};
     }
 }, pino.multistream(streams));
 
@@ -194,43 +215,35 @@ const HIGH_FREQUENCY_BACKGROUND_URLS = new Set([
 // HTTP 请求日志中间件
 const httpLogger = pinoHttp({
     logger,
-    // 深度过滤：忽略静态资源（含参数）、健康检查和高频轮询
     autoLogging: {
-        ignore: (req) => {
+        ignore: req => {
+            req.logStartedAt = Date.now();
             const url = (req.url || '').split(/[?#]/)[0];
-            return /\.(css|js|png|jpg|jpeg|gif|ico|svg|woff2?|map)$/i.test(url) || 
-                   HIGH_FREQUENCY_BACKGROUND_URLS.has(url) ||
-                   url.includes('com.chrome.devtools.json');
+            return !url.startsWith('/api/') && !url.startsWith('/v1/') &&
+                (/\.(css|js|png|jpg|jpeg|gif|ico|svg|woff2?|map)$/i.test(url) || url.includes('com.chrome.devtools.json'));
         }
     },
-    // 自定义日志级别：成功的 GET 请求和已手动记录的测试请求设为 trace (默认不显示)
     customLogLevel: (req, res, err) => {
         if (err || res.statusCode >= 500) return 'error';
         if (res.statusCode >= 400) return 'warn';
-        // 屏蔽已手动记录详细信息的接口与高频心跳，避免刷屏
-        const url = (req.url || '').split(/[?#]/)[0];
-        if ((url === '/api/models/test' || HIGH_FREQUENCY_BACKGROUND_URLS.has(url)) && res.statusCode < 400) return 'trace';
-        // 成功的 GET/OPTIONS 请求通常不需要持续关注
-        if (req.method === 'GET' || req.method === 'OPTIONS') return 'trace';
+        if (Date.now() - req.logStartedAt >= slowMs && !String(res.getHeader('content-type')).includes('text/event-stream')) return 'warn';
+        const url = (req.originalUrl || req.url || '').split(/[?#]/)[0];
+        if (HIGH_FREQUENCY_BACKGROUND_URLS.has(url) || url === '/api/models/test') return 'trace';
+        if (req.method === 'GET' || req.method === 'OPTIONS') return Math.random() < sampleRate ? 'info' : 'trace';
         return 'info';
     },
-    // 自动生成请求 ID
-    genReqId: (req) => req.headers['x-request-id'] || require('uuid').v4(),
-    // 自定义请求日志内容
-    customSuccessMessage: (req, res) => `${req.method} ${scrubUrl(req.url)} ${res.statusCode} - 完成`,
-    customErrorMessage: (req, res, err) => `${req.method} ${scrubUrl(req.url)} ${res.statusCode} - 失败: ${err.message}`,
+    genReqId: (req, res) => {
+        const incoming = String(req.headers['x-request-id'] || '');
+        const id = /^[a-zA-Z0-9_.:-]{1,128}$/.test(incoming) ? incoming : require('uuid').v4();
+        res.setHeader('X-Request-Id', id);
+        return id;
+    },
+    customSuccessMessage: (req, res) => `${req.method} ${req.route?.path || '请求'} ${res.statusCode} - 完成`,
+    customErrorMessage: (req, res) => `${req.method} ${req.route?.path || '请求'} ${res.statusCode} - 失败`,
     // 序列化配置
     serializers: {
         req: (req) => {
-            const userObj = req.user || req.raw?.user;
-            const username = typeof userObj === 'string' ? userObj : (userObj?.username || userObj?.nickname || '');
-            return {
-                id: req.id,
-                method: req.method,
-                url: scrubUrl(req.url),
-                ip: getClientIp(req) || 'unknown',
-                user: username || 'guest'
-            };
+            return { id: req.id, method: req.method, url: req.raw?.route?.path || '请求' };
         },
         res: (res) => ({
             statusCode: res.statusCode
@@ -239,4 +252,4 @@ const httpLogger = pinoHttp({
 });
 
 // 导出
-module.exports = { BEIJING_TIMESTAMP_FORMATTER, formatBeijingLogTimestamp, logger, httpLogger, scrubUrl };
+module.exports = { checkLogDisk, flushDiagnosticLogs, getLogFileStatus, BEIJING_TIMESTAMP_FORMATTER, formatBeijingLogTimestamp, logger, httpLogger, scrubUrl };

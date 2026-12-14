@@ -618,6 +618,7 @@ function startMaintenanceTasks() {
     maintenanceState.backup.backupDir = backupDir;
 
     const dailyJobs = [
+        () => require('../repositories/audit-records').cleanupTools(readTypedEnv('MCP_LOG_RETENTION_DAYS')),
         () => cleanupOldLogs(retentionDays), () => cleanupApiCallLogs(apiCallLogRetentionDays),
         cleanupExpiredRefreshTokens, cleanupRateLimitCounters, () => cleanupSoftDeletedStorageJob(storageGcRetentionDays),
         () => reconcileUploadStorageJob(storageGcRetentionDays), runAnalysisWorkspaceCleanup, runDocumentProcessingCleanup, runPresentationNativeCleanup, runPresentationMasterCleanup,
@@ -654,6 +655,12 @@ function startMaintenanceTasks() {
     tasks.every(1000, () => require('./tool-library-jobs').processLibraryToolJob(), undefined, { immediate: true });
     tasks.every(1000, () => require('./data-analysis/bi/security-journal').flush(), err => logger.warn({ err: err.message }, '独立安全记录持久确认失败'), { immediate: true });
     tasks.every(15000, () => require('./data-analysis/bi/operations').tick(), err => logger.warn({ err: err.message }, '数据建模合成监控与告警检查失败'), { immediate: true });
+    tasks.every(60 * 60 * 1000, () => require('../repositories/audit-records').expireCapture(),
+        err => logger.warn({ code: err.code }, '接口诊断正文清理失败'), { immediate: true });
+    tasks.every(30000, () => require('./audit-center').processExports(),
+        err => logger.warn({ code: err.code }, '合规包任务处理失败'), { immediate: true });
+    tasks.every(60000, () => require('./audit-health').check(),
+        err => logger.warn({ code: err.code }, '日志健康巡检异常'));
     tasks.every(DAY_MS, runDaily, undefined, { immediate: true });
     tasks.every(2500, transcriptionWorker.tick, error => logger.warn({ code: error.code }, '音视频转写队列处理失败'), { immediate: true });
 

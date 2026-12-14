@@ -259,7 +259,7 @@ test('agent-artifacts 弹窗渲染 ppt_master 与普通文本产物的真实运�
         },
         apiFetch: async url => ({
             ok: true,
-            json: async () => (url.endsWith('/versions') ? currentPayload : { data: [], annotations: [] })
+            json: async () => (url.split('?')[0].endsWith('/versions') ? currentPayload : { data: [], annotations: [] })
         })
     };
     vm.runInNewContext(artifactCode, sandbox);
@@ -377,4 +377,24 @@ test('agent-artifacts 弹窗渲染 ppt_master 与普通文本产物的真实运�
     assert.equal(badgeEl.textContent, '摘要文档');
     assert.equal(tabStudioLabel.textContent, '内容编辑');
     assert.equal(contentEl.value, '正文内容');
+
+    let pagination;
+    sandbox.window.Pivot.legacy.renderWorkspacePagination = (id, options) => { pagination = options; };
+    currentPayload = { ...currentPayload, total: 21, page: 1, limit: 20 };
+    await exposed['agent.artifacts'].openVersions(43);
+    assert.equal(pagination.total, 21);
+    contentEl.value = '未保存的编辑';
+    noteEl.value = '本次修订';
+    const requested = [];
+    sandbox.apiFetch = async url => {
+        requested.push(url);
+        return { ok: true, json: async () => ({ versions: [{ id: 8, version: 1, note: '最初版本' }], page: 2, total: 21 }) };
+    };
+    await pagination.onPageChange(2);
+    assert.equal(requested.length, 1);
+    assert.match(requested[0], /versions\?view=history&page=2/);
+    assert.equal(pagination.page, 2);
+    assert.match(versionList.innerHTML, /最初版本/);
+    assert.equal(contentEl.value, '未保存的编辑');
+    assert.equal(noteEl.value, '本次修订');
 });

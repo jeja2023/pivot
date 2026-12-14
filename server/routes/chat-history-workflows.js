@@ -72,9 +72,12 @@ function registerChatHistoryRoutes(router, { authMiddleware, logAction }) {
         const recipient = typeof req.body?.recipient === 'string' ? req.body.recipient.trim() : '';
         if (!recipient || recipient.length > 100) return res.status(400).json({ error: '请填写接收者登录账号。' });
         const selection = parseChatSelection(req.body);
-        const share = await createChatShare({ sessionId: req.params.id, user: req.user, recipient, selection });
+        const share = await createChatShare({ sessionId: req.params.id, user: req.user, recipient, selection,
+            onCommit: (trx, id, count, recipientId) => logAction?.inTransaction?.(trx, req, '共享会话轮次',
+                `会话 ${req.params.id}，接收者编号 ${recipientId}，消息 ${count} 条`, { objectType: 'chat-shares', objectId: id, operationId: id })
+        });
         if (!share) return res.status(404).json({ error: '会话不存在' });
-        logAction?.(req, '共享会话轮次', `快照 ${share.id}，消息 ${share.messageCount} 条`);
+        if (!logAction?.inTransaction) logAction?.(req, '共享会话轮次', `快照 ${share.id}，消息 ${share.messageCount} 条`);
         res.status(201).json(share);
     });
     bind('get', '/chat-shares', async (req, res) => {
@@ -100,12 +103,15 @@ function registerChatHistoryRoutes(router, { authMiddleware, logAction }) {
         const id = req.params.shareId;
         const share = shareIdPattern.test(id) ? await readChatShare(id, req.user) : null;
         if (!share) return res.status(404).json({ error: '共享已撤销、来源已失效或当前账号无法查看。' });
+        logAction?.(req, '查看共享会话', '已生成共享预览', { objectType: 'chat-shares', objectId: id });
         res.json(share);
     });
     bind('delete', '/chat-shares/:shareId', async (req, res) => {
         const id = req.params.shareId;
-        if (!shareIdPattern.test(id) || !await revokeChatShare(id, req.user.id)) return res.status(404).json({ error: '共享不存在或当前账号无法撤销。' });
-        logAction?.(req, '撤销会话共享', `快照 ${id}`);
+        const onCommit = (trx, recipientId) => logAction?.inTransaction?.(trx, req, '撤销会话共享',
+            `接收者编号 ${recipientId}`, { operationId: id });
+        if (!shareIdPattern.test(id) || !await revokeChatShare(id, req.user.id, onCommit)) return res.status(404).json({ error: '共享不存在或当前账号无法撤销。' });
+        if (!logAction?.inTransaction) logAction?.(req, '撤销会话共享', `快照 ${id}`);
         res.json({ success: true });
     });
 }

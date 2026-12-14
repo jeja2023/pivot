@@ -13,6 +13,8 @@ const criticalPending = new Map();
 let criticalRecoveryRequired = false;
 let criticalRecovery = null;
 let usagePersistenceFailure = false;
+const persistenceFailures = new Map();
+const writing = new Map();
 let criticalRecoveryRevision = 0;
 const criticalInFlight = new Set();
 const journal = () => require('./critical-write-journal');
@@ -24,37 +26,37 @@ const journal = () => require('./critical-write-journal');
 const QUEUE_SPECS = {
     auditLogs: {
         table: 'audit_logs',
-        columns: ['user_id', 'action', 'details', 'ip_address', 'timestamp', 'delivery_id'],
-        fields: ['userId', 'action', 'details', 'ipAddress', 'timestamp', 'deliveryId'],
+        columns: ['user_id', 'action', 'details', 'ip_address', 'timestamp', 'delivery_id', 'audit_meta'],
+        fields: ['userId', 'action', 'details', 'ipAddress', 'timestamp', 'deliveryId', 'auditMeta'],
     },
     apiCallLogs: {
         table: 'api_call_logs',
         columns: [
             'user_id', 'api_key_id', 'model_id', 'model_name', 'request_messages',
             'response_text', 'status', 'error_message', 'input_tokens', 'output_tokens',
-            'total_tokens', 'stream', 'ip_address', 'created_at',
+            'total_tokens', 'stream', 'ip_address', 'created_at', 'audit_meta',
         ],
         fields: [
             'userId', 'apiKeyId', 'modelId', 'modelName', 'requestMessages',
             'responseText', 'status', 'errorMessage', 'inputTokens', 'outputTokens',
-            'totalTokens', 'stream', 'ipAddress', 'createdAt',
+            'totalTokens', 'stream', 'ipAddress', 'createdAt', 'auditMeta',
         ],
     },
     mcpCallLogs: {
         table: 'mcp_call_logs',
         columns: [
             'user_id', 'server_id', 'tool_name', 'source', 'status',
-            'duration_ms', 'input_preview', 'output_preview', 'error_message', 'created_at',
+            'duration_ms', 'input_preview', 'output_preview', 'error_message', 'created_at', 'audit_meta',
         ],
         fields: [
             'userId', 'serverId', 'toolName', 'source', 'status',
-            'durationMs', 'inputPreview', 'outputPreview', 'errorMessage', 'createdAt',
+            'durationMs', 'inputPreview', 'outputPreview', 'errorMessage', 'createdAt', 'auditMeta',
         ],
     },
     modelUsageEvents: {
         table: 'model_usage_events',
-        columns: ['user_id', 'model_id', 'source', 'token_count', 'input_tokens', 'output_tokens', 'cache_read_tokens', 'cache_creation_tokens', 'cache_observed', 'created_at', 'delivery_id'],
-        fields: ['userId', 'modelId', 'source', 'tokenCount', 'inputTokens', 'outputTokens', 'cacheReadTokens', 'cacheCreationTokens', 'cacheObserved', 'createdAt', 'deliveryId'],
+        columns: ['user_id', 'model_id', 'source', 'token_count', 'input_tokens', 'output_tokens', 'cache_read_tokens', 'cache_creation_tokens', 'cache_observed', 'created_at', 'delivery_id', 'audit_meta'],
+        fields: ['userId', 'modelId', 'source', 'tokenCount', 'inputTokens', 'outputTokens', 'cacheReadTokens', 'cacheCreationTokens', 'cacheObserved', 'createdAt', 'deliveryId', 'auditMeta'],
     },
 };
 
@@ -144,7 +146,7 @@ function markQueueSuccess(queueName) {
 
 function markQueueError(queueName, err) {
     pgQueueLastError[queueName] = {
-        message: String(err?.message || err || '未知数据库错误').slice(0, 500),
+        message: '数据库写入尚未确认',
         code: err?.code || null,
         at: new Date().toISOString()
     };
@@ -158,7 +160,7 @@ function pgSchedule(delayMs = FLUSH_INTERVAL_MS) {
         pgFlushTimer = null;
         pgFlushTimerDelayMs = 0;
         pgFlush().catch(err => {
-            logger.warn({ err: err.message }, '[PG] 写入队列刷新异常');
+            logger.warn({ code: err.code }, '数据库写入队列刷新异常');
         });
     }, nextDelay);
     pgFlushTimerDelayMs = nextDelay;
@@ -180,6 +182,12 @@ function pgEnqueue(queueName, item) {
         pgQueueDropped[queueName] += 1;
         logger.warn({ queueName, max: QUEUE_LIMITS[queueName] }, '[PG] 写入队列溢出，已丢弃最早任务');
     }
+    if (!criticalKinds.has(queueName)) {
+        const context = require('./request-context').getRequestContext();
+        item.auditMeta = { requestId: context.requestId || undefined, operationId: context.operationId,
+            runId: context.runId, capture: item.capture === true };
+    }
+    item.enqueuedAt ||= Date.now();
     queue.push(item);
     if (queueName === 'modelUsageEvents') modelUsageRevision++;
     const occupancy = queue.length / Math.max(1, QUEUE_LIMITS[queueName]);
@@ -197,7 +205,7 @@ function pgEnqueue(queueName, item) {
 
 function enqueueCritical(queueName, item) {
     const deliveryId = crypto.randomUUID();
-    const record = { ...item, deliveryId };
+    const record = { ...item, deliveryId, enqueuedAt: Date.now() };
     // 先登记在途记录，额度读取不得落在磁盘写入与内存入队之间。
     const pending = journal().save(queueName, record).catch(cause => {
         throw Object.assign(new Error('关键记录持久保存失败，请检查存储后重试。'), { code: 'CRITICAL_WRITE_UNAVAILABLE', cause });
@@ -205,10 +213,13 @@ function enqueueCritical(queueName, item) {
         criticalPending.delete(deliveryId);
         pgEnqueue(queueName, saved);
     });
-    criticalPending.set(deliveryId, { queueName, pending });
+    criticalPending.set(deliveryId, { queueName, pending, enqueuedAt: record.enqueuedAt });
     pending.catch(error => {
         if (queueName === 'modelUsageEvents') usagePersistenceFailure = true;
         criticalPending.delete(deliveryId); markQueueError(queueName, error);
+        persistenceFailures.set(queueName, Date.now());
+        logger.error({ queueName, code: error.code }, '关键日志持久化失败，请检查日志存储');
+        void require('./audit-health').reportAuditAlert('persistence-' + queueName, '关键日志持久化失败，请立即检查存储', { queueName }, true);
     });
     return pending;
 }
@@ -239,9 +250,6 @@ const UNRECOVERABLE_DB_ERRORS = /invalid input syntax|invalid byte sequence|char
 const UNRECOVERABLE_DB_CODES = new Set(['22001', '22003', '22021', '22P02', '23502', '23503', '23514', '42703', '42P01']);
 function isUnrecoverableDbError(error) {
     return UNRECOVERABLE_DB_CODES.has(String(error?.code || '')) || UNRECOVERABLE_DB_ERRORS.test(String(error?.message || error || ''));
-}
-function isForeignKeyViolation(error) {
-    return String(error?.code || '') === '23503' || /violates foreign key constraint/i.test(String(error?.message || error || ''));
 }
 
 /**
@@ -327,6 +335,7 @@ async function pgFlushQueue(queueName) {
     const batch = queue.splice(0, Math.min(queue.length, batchRows));
     if (batch.length === 0) return 0;
     if (criticalKinds.has(queueName)) batch.forEach(item => criticalInFlight.add(item.deliveryId));
+    writing.set(queueName, { count: batch.length, enqueuedAt: batch[0].enqueuedAt });
     const params = [];
     const rowPlaceholders = [];
     let paramIndex = 1;
@@ -386,11 +395,8 @@ async function pgFlushQueue(queueName) {
                 } catch (singleErr) {
                     const singleUnrecoverable = isUnrecoverableDbError(singleErr);
                     if (singleUnrecoverable) {
-                        if (isForeignKeyViolation(singleErr)) {
-                            logger.warn({ err: singleErr.message, queueName, item }, '[PG] 写入队列关联实体已不存在（外键失效），已隔离单条');
-                        } else {
-                            logger.error({ err: singleErr.message, queueName, item }, '[PG] 写入队列发生不可恢复数据异常，已隔离单条');
-                        }
+                        pgQueueDropped[queueName]++;
+                        logger.warn({ code: singleErr.code, queueName }, '数据库诊断记录无法写入，已隔离单条');
                         continue;
                     }
                     // 当前失败项及其后续项都尚未尝试，必须完整放回队首，不能丢批次尾部数据。
@@ -403,13 +409,11 @@ async function pgFlushQueue(queueName) {
             return batch.length;
         }
 
-        if (isForeignKeyViolation(err)) {
-            logger.warn({ err: err.message, queueName, batchSample: batch[0] }, '[PG] 写入队列关联实体已不存在（外键失效），已安全丢弃');
-        } else {
-            logger.error({ err: err.message, queueName, batchSample: batch[0] }, '[PG] 写入队列发生不可恢复数据异常，已丢弃');
-        }
+        pgQueueDropped[queueName]++;
+        logger.warn({ code: err.code, queueName }, '数据库诊断记录无法写入，已计入丢弃统计');
         markQueueError(queueName, err);
     } finally {
+        writing.delete(queueName);
         if (criticalKinds.has(queueName)) batch.forEach(item => criticalInFlight.delete(item.deliveryId));
         if (finishUsageWrite) { modelUsageRevision++; modelUsageWrite = null; finishUsageWrite(); }
     }
@@ -431,7 +435,7 @@ async function pgFlush() {
                 } catch (err) {
                     hasError = true;
                     logger.warn(
-                        { err: err.message, queueName, pending: pgQueues[queueName].length },
+                        { code: err.code, queueName, pending: pgQueues[queueName].length },
                         '[PG] 写入队列刷新失败，稍后重试'
                     );
                 }
@@ -501,15 +505,26 @@ function pgQueueStatus() {
 }
 
 function pgQueueDiagnostics() {
-    return Object.fromEntries(Object.entries(pgQueues).map(([name, queue]) => [name, {
-        pending: queue.length,
-        dropped: pgQueueDropped[name] || 0,
-        max: QUEUE_LIMITS[name],
-        lastError: pgQueueLastError[name],
-        lastSuccessAt: pgQueueLastSuccessAt[name],
-        durable: criticalKinds.has(name), recoveryPending: criticalKinds.has(name) && criticalRecoveryRequired,
-        persistenceFailed: name === 'modelUsageEvents' && usagePersistenceFailure
-    }]));
+    const now = Date.now();
+    const pendingByKind = {};
+    for (const entry of criticalPending.values()) {
+        const group = pendingByKind[entry.queueName] ||= { count: 0, oldest: now };
+        group.count++;
+        group.oldest = Math.min(group.oldest, entry.enqueuedAt);
+    }
+    return Object.fromEntries(Object.entries(pgQueues).map(([name, queue]) => {
+        const pending = pendingByKind[name], batch = writing.get(name);
+        const oldest = Math.min(pending?.oldest ?? now, batch?.enqueuedAt ?? now, queue[0]?.enqueuedAt ?? now);
+        const lastFailure = persistenceFailures.get(name);
+        return [name, {
+            pending: queue.length + (pending?.count || 0) + (batch?.count || 0),
+            oldestMs: Math.max(0, now - oldest), dropped: pgQueueDropped[name] || 0, max: QUEUE_LIMITS[name],
+            lastError: pgQueueLastError[name], lastSuccessAt: pgQueueLastSuccessAt[name],
+            durable: criticalKinds.has(name), recoveryPending: criticalKinds.has(name) && criticalRecoveryRequired,
+            persistenceFailed: name === 'modelUsageEvents' ? usagePersistenceFailure : Boolean(lastFailure && lastFailure >= (Date.parse(pgQueueLastSuccessAt[name]) || 0)),
+            lastPersistenceFailureAt: lastFailure ? new Date(lastFailure).toISOString() : null
+        }];
+    }));
 }
 
 // ──────────────────────────────────────────────────────────────────────────
@@ -538,7 +553,9 @@ function enqueueMcpCallLog(item) {
 }
 
 function enqueueModelUsageEvent(item) {
-    return enqueueCritical('modelUsageEvents', item);
+    const context = require('./request-context').getRequestContext();
+    return enqueueCritical('modelUsageEvents', { ...item, auditMeta: { requestId: context.requestId || undefined,
+        operationId: context.operationId, runId: context.runId } });
 }
 
 /**

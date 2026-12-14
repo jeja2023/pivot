@@ -228,7 +228,6 @@ async function runAgentWorkflowFromWorkbench(source = 'draft', options = {}) {
                 setAgentWorkflowRunConsoleStatus('预览运行已入队，可在预览详情查看节点轨迹。', 'ready');
                 showToast('预览运行已入队', 'success');
                 await window.Pivot.legacy.openAgentRun(data.run.id, { workflowPreview: true });
-                startAgentWorkflowPreviewPolling(data.run.id);
             } else {
                 setAgentWorkflowRunConsoleStatus(`${agentWorkflowRunSourceLabel(sourceMode)}已入队，可在任务详情查看节点轨迹。`, 'ready');
                 showToast(`${agentWorkflowRunSourceLabel(sourceMode)}已入队`, 'success');

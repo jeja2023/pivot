@@ -381,15 +381,10 @@ window.Pivot.legacy.exportDetails = () => {
     if (startDate) params.set('startDate', startDate);
     if (endDate) params.set('endDate', endDate);
     const qs = params.toString();
-    downloadFileByFetch(`${API_BASE}/stats/details/export${qs ? `?${qs}` : ''}`, 'usage_details.csv');
+    downloadFileByFetch(`${API_BASE}/stats/details/export${qs ? `?${qs}` : ''}`, 'usage_details.csv', { streamCsv: true });
 };
 window.Pivot.legacy.exportModelCosts = () => downloadFileByFetch(`${API_BASE}/stats/model-costs/export`, 'model_costs.csv');
-window.Pivot.legacy.exportCompliancePackage = () => {
-    const start = document.getElementById('log-filter-start')?.value || '';
-    const end = document.getElementById('log-filter-end')?.value || '';
-    const params = new URLSearchParams({ start, end });
-    downloadFileByFetch(`${API_BASE}/admin/compliance/export?${params.toString()}`, 'pivot_compliance_audit.zip');
-};
+window.Pivot.legacy.exportCompliancePackage = () => window.Pivot.moduleApi('settings.audit').createPackage();
 
 window.Pivot.legacy.openMonitorRoutesModal = () => {
     const routesCard = document.getElementById('monitor-routes-panel-card');
@@ -428,77 +423,11 @@ window.Pivot.legacy.exportStats = () => {
 };
 
 window.Pivot.legacy.loadLogs = async function(page = 1) {
-    try {
-        const username = document.getElementById('log-filter-user')?.value || '';
-        const action = document.getElementById('log-filter-action')?.value || '';
-        const details = document.getElementById('log-filter-details')?.value || '';
-        const ip = document.getElementById('log-filter-ip')?.value || '';
-        const start = document.getElementById('log-filter-start')?.value || '';
-        const end = document.getElementById('log-filter-end')?.value || '';
-        
-        pageState.logs = page;
-        const limit = pageState.logsLimit || 20;
-        const params = new URLSearchParams({
-            page,
-            limit,
-            username,
-            action,
-            details,
-            ip,
-            start,
-            end
-        });
-
-        const res = await apiFetch(`${API_BASE}/admin/logs?${params.toString()}`, { headers: authHeaders() });
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        const { data, total } = await res.json();
-        const tbody = document.getElementById('log-list-body');
-        if (!tbody) return;
-
-        if (!Array.isArray(data) || data.length === 0) {
-            renderTableMessage(tbody, 7, '暂无审计日志记录');
-            renderPagination('logs', 0, page);
-            return;
-        }
-
-        PivotSafeHtml.setHtml(tbody, data.map((l, i) => {
-            const username = l.username || '系统';
-            const displayName = l.nickname || (l.username ? '-' : '系统');
-            return `
-                <tr>
-                    <td class="text-center">${(page - 1) * limit + i + 1}</td>
-                    <td>${escapeHtml(formatDateToCN(l.timestamp))}</td>
-                    <td title="${escapeHtml(username)}">${escapeHtml(username)}</td>
-                    <td title="${escapeHtml(displayName)}">${escapeHtml(displayName)}</td>
-                    <td>${escapeHtml(l.ip_address || '-')}</td>
-                    <td title="${escapeHtml(l.action)}"><strong>${escapeHtml(l.action)}</strong></td>
-                    <td title="${escapeHtml(l.details || '')}">${escapeHtml(l.details || '')}</td>
-                </tr>
-            `;
-        }).join(''));
-        renderPagination('logs', total || data.length, page);
-    } catch (e) { showToast('加载日志失败', 'error'); }
+    pageState.logs = page;
+    return window.Pivot.moduleApi('settings.audit').load(page, pageState.logsLimit || 20);
 };
-
-window.Pivot.legacy.resetLogFilters = () => {
-    ['user', 'action', 'details', 'ip', 'start', 'end'].forEach(f => {
-        const el = document.getElementById(`log-filter-${f}`);
-        if (el) el.value = '';
-    });
-    window.Pivot.legacy.loadLogs(1);
-};
-
-window.Pivot.legacy.exportLogs = () => {
-    const username = document.getElementById('log-filter-user')?.value || '';
-    const action = document.getElementById('log-filter-action')?.value || '';
-    const details = document.getElementById('log-filter-details')?.value || '';
-    const ip = document.getElementById('log-filter-ip')?.value || '';
-    const start = document.getElementById('log-filter-start')?.value || '';
-    const end = document.getElementById('log-filter-end')?.value || '';
-    
-    const params = new URLSearchParams({ username, action, details, ip, start, end });
-    downloadFileByFetch(`${API_BASE}/admin/logs/export?${params.toString()}`, 'audit_logs.csv');
-};
+window.Pivot.legacy.resetLogFilters = () => window.Pivot.moduleApi('settings.audit').clear();
+window.Pivot.legacy.exportLogs = () => window.Pivot.moduleApi('settings.audit').download();
 
 window.Pivot.legacy.loadReport = async function() {
     window.Pivot.legacy.bindReportDateFilters?.();

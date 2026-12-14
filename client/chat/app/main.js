@@ -551,8 +551,10 @@ bind('new-chat-btn', async () => {
     }
 });
 bind('send-btn', () => window.Pivot.legacy.sendMessage());
-bind('chat-voice-input', () => window.Pivot?.moduleApi?.('chat.memoryActions')?.startChatVoiceInput?.());
-bind('chat-realtime-voice', () => window.Pivot?.moduleApi?.('chat.realtimeVoice')?.startRealtimeVoice?.());
+bind('chat-voice-input', event => window.Pivot.moduleApi('chat.voicePlatform').run('input', event.currentTarget,
+    () => window.Pivot.moduleApi('chat.memoryActions').startChatVoiceInput()));
+bind('chat-realtime-voice', event => window.Pivot.moduleApi('chat.voicePlatform').run('realtime', event.currentTarget,
+    () => window.Pivot.moduleApi('chat.realtimeVoice').startRealtimeVoice()));
 bind('stop-btn', () => window.Pivot.legacy.cancelCurrentChatAgent?.() || currentAbortController?.abort());
 bind('upload-file-choice', () => {
     window.Pivot.modules['chat.inputMenu']?.setOpen?.(false);

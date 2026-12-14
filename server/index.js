@@ -1,4 +1,10 @@
-const { app, appConfig, appVersion, logger, flushAllWrites } = require('./app');
+// Windows 服务进程在装配应用前设置控制台编码。
+if (process.platform === 'win32') {
+    try { require('child_process').execSync('chcp 65001', { stdio: 'ignore' }); }
+    catch (_) { /* 无控制台时沿用系统默认编码。 */ }
+}
+
+const { app, appConfig, appVersion, logger, flushAllWrites, pwaAssets } = require('./app');
 const {
     registerProcessErrorHandlers,
     createMaintenanceScheduler,
@@ -22,6 +28,9 @@ const { refreshAppSettingsCache } = require('./services/app-settings');
 registerProcessErrorHandlers({ logger, flushAllWrites });
 
 async function init() {
+    const warmup = pwaAssets.serviceWorker().catch(() => {
+        logger.warn('离线资源预热失败，将在下次版本检查时重试。');
+    });
     await initPostgresDatabase();
     await refreshAppSettingsCache();
     await require('./services/db-write-queue').recoverCriticalWrites();
@@ -45,6 +54,7 @@ async function init() {
 
     let closeVoice = () => {};
     let closeMindmaps = () => {};
+    await warmup;
     const { server } = startHttpServer({
         app,
         port: appConfig.port,
@@ -69,6 +79,7 @@ async function init() {
 
 const initPromise = init().catch(err => {
     logger.fatal({ err }, '服务器启动失败');
+    require('./logger').flushDiagnosticLogs();
     process.exit(1);
 });
 

@@ -91,6 +91,7 @@ function createAttachmentsRouter({
                 const user = await queryOne('SELECT * FROM users WHERE id = ?', [attachment.user_id]);
                 if (user && user.status !== 'disabled') {
                     req.user = user; // 临时赋予权限
+                    req.attachmentLinkAccess = true;
                     return next();
                 }
             }
@@ -135,6 +136,9 @@ function createAttachmentsRouter({
         } else if (resolveChatVideoMime(targetExt)) {
             res.setHeader('Content-Type', resolveChatVideoMime(targetExt));
         }
+        logAction(req, '读取附件', req.attachmentLinkAccess ? '通过受控链接读取' : '通过账号读取', {
+            objectType: 'attachments', objectId: attachment.id, actorType: req.attachmentLinkAccess ? 'link' : 'user'
+        });
         res.sendFile(target, { dotfiles: 'allow' });
     }));
 
@@ -253,7 +257,7 @@ function createAttachmentsRouter({
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb) RETURNING id
             `, [userId, sessionId, originalName, relativePath, imageOutput ? 'image/jpeg' : mimeType, req.file.size, accessToken, expiresAt, now, pdfTextCoverage && JSON.stringify(pdfTextCoverage)]);
 
-            logAction(req, '上传附件', `上传附件: ${originalName} (会话: ${sessionId})`);
+            logAction(req, '上传附件', `附件ID: ${attachment.id}，会话ID: ${sessionId}`);
             clearDirSizeCache();
             res.json({ attachmentId: attachment.id, url: isVideo ? publicUrl : `${publicUrl}?token=${accessToken}`, name: originalName, type: imageOutput ? 'image/jpeg' : mimeType, sessionId, extractedText, visionAttachments });
         } catch (e) {
@@ -379,7 +383,7 @@ function createAttachmentsRouter({
         const attachment = await queryOne('SELECT * FROM attachments WHERE id = ? AND user_id = ? AND deleted_at IS NULL', [req.params.id, req.user.id]);
         if (!attachment) return res.status(404).json({ error: '附件不存在' });
         await execute('UPDATE attachments SET deleted_at = ?, deleted_by_user = 1 WHERE id = ? AND user_id = ?', [getBeijingTimestamp(), req.params.id, req.user.id]);
-        logAction(req, '删除附件', `附件: ${attachment.file_name}`);
+        logAction(req, '删除附件', `附件ID: ${attachment.id}`);
         res.json({ success: true });
     }));
 

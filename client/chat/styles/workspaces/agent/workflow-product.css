@@ -1,6 +1,7 @@
 /* 工作流画布、草稿反馈、参数表单与运行结果的共用样式。 */
 .workflow-product-start-overlay {
     z-index: 2100;
+    padding: clamp(10px, 1.5vh, 16px) clamp(10px, 1.5vw, 20px);
 }
 
 .workflow-product-start-overlay[hidden] {
@@ -8,17 +9,16 @@
 }
 
 .workflow-product-start-dialog {
-    width: min(940px, 100%);
+    width: min(1260px, 100%);
     height: auto;
-    max-height: min(860px, 90vh);
-    max-height: min(860px, 90dvh);
+    max-height: min(960px, 100%);
     border-radius: var(--radius-lg, 14px);
     box-shadow: var(--shadow-lg);
     animation: workflowModalScaleIn 0.18s cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 .workflow-product-start-header {
-    padding: 14px 20px;
+    padding: 12px 20px;
     background: var(--surface, #ffffff);
     border-bottom: 1px solid var(--border);
     flex-shrink: 0;
@@ -65,8 +65,8 @@
 .workflow-product-start-body {
     display: flex;
     flex-direction: column;
-    gap: 16px;
-    padding: 18px 20px 20px;
+    gap: 12px;
+    padding: 14px 20px 16px;
     background: var(--bg-main, #f8fafc);
     overflow-y: auto;
     overflow-x: hidden;
@@ -85,8 +85,8 @@
     flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
-    gap: 12px 20px;
-    padding: 12px 16px;
+    gap: 10px 18px;
+    padding: 10px 14px;
     border: 1px solid var(--border);
     border-radius: var(--radius-md, 10px);
     background: var(--surface);
@@ -257,16 +257,16 @@
 
 .workflow-product-templates {
     display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 14px;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 12px;
 }
 
 .workflow-product-templates > section {
     display: flex;
     flex-direction: column;
-    gap: 9px;
+    gap: 8px;
     min-width: 0;
-    padding: 15px 16px;
+    padding: 13px 14px;
     border: 1px solid var(--border);
     border-radius: var(--radius-md, 10px);
     background: var(--surface);
@@ -395,8 +395,8 @@
 .workflow-product-monthly-options {
     display: flex;
     flex-direction: column;
-    gap: 7px;
-    padding: 9px 11px;
+    gap: 6px;
+    padding: 8px 10px;
     border: 1px solid var(--border);
     border-radius: 8px;
     background: color-mix(in srgb, var(--bg-side, #f8fafc) 72%, transparent);
@@ -493,8 +493,8 @@
     flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
-    gap: 12px 16px;
-    padding: 12px 16px;
+    gap: 10px 14px;
+    padding: 10px 14px;
     border: 1px solid var(--border);
     border-radius: var(--radius-md, 10px);
     background: var(--surface);
@@ -545,7 +545,7 @@
 
 .workflow-product-start-drafts {
     margin: 0;
-    padding: 12px 16px;
+    padding: 10px 14px;
     border: 1px solid var(--border);
     border-radius: var(--radius-md, 10px);
     background: var(--surface);
@@ -727,6 +727,12 @@ body.dark-mode .workflow-product-monthly-source > select.form-input,
 body.dark-mode .workflow-product-start-ai-prompt,
 .dark-mode .workflow-product-start-ai-prompt {
     background: var(--surface, #1e293b) !important;
+}
+
+@media (max-width: 1059px) {
+    .workflow-product-templates {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
 }
 
 @media (max-width: 720px) {

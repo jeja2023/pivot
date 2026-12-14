@@ -42,11 +42,21 @@ async function markAgentNotificationRead(notificationId, user) {
     return updated;
 }
 
-async function listAgentArtifacts(user, limit = 30) {
+// 选择器与首页仅为来源复核及业务跳转读取必要正文。专业来源仍在返回前逐项验证。
+function compactArtifactFields(workbench) {
+    const linked = workbench ? "OR a.type = 'ppt_master' OR a.type LIKE 'official%'" : '';
+    return `a.id, a.user_id, a.run_id, a.title, a.type, a.status, a.current_version_id, a.finance_analysis_id, a.created_at, a.updated_at,
+        CASE WHEN a.type LIKE 'presentation%' OR a.type = 'policy_review_report' ${linked} THEN a.content END AS content`;
+}
+
+async function listAgentArtifacts(user, limit = 30, view = 'full') {
+    const compact = ['selector', 'summary', 'workbench'].includes(view);
+    const versionCount = view === 'selector' || view === 'workbench' ? '' :
+        ', (SELECT COUNT(*) FROM agent_artifact_versions av WHERE av.artifact_id = a.id) AS version_count';
     const rows = await query(`
-        SELECT a.*, r.title AS run_title, r.status AS run_status, r.deleted_at AS run_deleted_at,
-               v.version AS current_version,
-               (SELECT COUNT(*) FROM agent_artifact_versions av WHERE av.artifact_id = a.id) AS version_count
+        SELECT ${compact ? compactArtifactFields(view === 'workbench') : 'a.*'},
+               r.title AS run_title, r.status AS run_status, r.deleted_at AS run_deleted_at,
+               v.version AS current_version ${versionCount}
         FROM agent_artifacts a
         LEFT JOIN agent_runs r ON r.id = a.run_id
         LEFT JOIN agent_artifact_versions v ON v.id = a.current_version_id
@@ -54,11 +64,18 @@ async function listAgentArtifacts(user, limit = 30) {
         ORDER BY COALESCE(a.updated_at, a.created_at) DESC, a.id DESC
         LIMIT ?
     `, [user.id, normalizePositiveInt(limit, 30, 1, 100)]);
+    const { batchInspectRunKnowledgeAccess } = require('./knowledge-run-access');
+    const checks = await batchInspectRunKnowledgeAccess(rows.map(row => row.run_id), user);
     const visible = [];
     for (const row of rows) {
-        if (!(await require('./knowledge-run-access').inspectRunKnowledgeAccess(row.run_id, user)).current) continue;
+        if (row.run_id && !checks.get(String(row.run_id))?.current) continue;
         try { await require('./artifact-source-access').assertArtifactSources(row, user); } catch (_) { continue; }
-        visible.push(row);
+        if (view === 'selector' || view === 'summary') {
+            const { id, title, type, current_version, version_count, created_at, updated_at } = row;
+            const fields = { id, title, type, current_version };
+            if (view === 'summary') Object.assign(fields, { version_count, created_at, updated_at });
+            visible.push(fields);
+        } else visible.push(row);
     }
     return visible;
 }
@@ -66,7 +83,7 @@ async function listAgentArtifacts(user, limit = 30) {
 async function getAgentArtifactForUser(artifactId, user, options = {}) {
     const includeDeleted = options.includeDeleted === true;
     const artifact = await queryOne(`
-        SELECT a.*, r.title AS run_title, r.status AS run_status,
+        SELECT ${options.historyOnly ? compactArtifactFields(false) : 'a.*'}, r.title AS run_title, r.status AS run_status,
                v.version AS current_version,
                (SELECT COUNT(*) FROM agent_artifact_versions av WHERE av.artifact_id = a.id) AS version_count
         FROM agent_artifacts a
@@ -79,16 +96,22 @@ async function getAgentArtifactForUser(artifactId, user, options = {}) {
     return artifact;
 }
 
-async function listAgentArtifactVersions(artifactId, user) {
-    const artifact = await getAgentArtifactForUser(artifactId, user);
+async function listAgentArtifactVersions(artifactId, user, { view, page = 1, limit = 20 } = {}) {
+    const paged = view === 'summary' || view === 'history';
+    const historyOnly = view === 'history';
+    const artifact = await getAgentArtifactForUser(artifactId, user, { historyOnly });
     if (!artifact) return null;
+    const total = Number(artifact.version_count);
+    const size = normalizePositiveInt(limit, 20, 1, 100);
+    const current = normalizePositiveInt(page, 1, 1, Math.max(1, Math.ceil(total / size)));
     const versions = await query(`
-        SELECT id, artifact_id, version, content, note, created_by, created_at
+        SELECT id, artifact_id, version, ${paged ? '' : 'content,'} note, created_by, created_at
         FROM agent_artifact_versions
         WHERE artifact_id = ?
-        ORDER BY version DESC
-    `, [artifact.id]);
-    return { artifact, versions };
+        ORDER BY version DESC, id DESC ${paged ? 'LIMIT ? OFFSET ?' : ''}
+    `, paged ? [artifact.id, size, (current - 1) * size] : [artifact.id]);
+    if (!paged) return { artifact, versions };
+    return { ...(historyOnly ? {} : { artifact }), versions, total, page: current, limit: size, currentVersionId: artifact.current_version_id };
 }
 
 async function createOrUpdateRunArtifact({ runId, user, type = 'summary', title, content, note = '' } = {}) {
@@ -280,7 +303,7 @@ async function diffAgentArtifactVersions(artifactId, user, fromVersion, toVersio
     return { artifact, from, to, diff: buildLineDiff(from.content, to.content) };
 }
 
-async function rollbackAgentArtifactVersion(artifactId, user, version, note = '') {
+async function rollbackAgentArtifactVersion(artifactId, user, version, note = '', expectedVersion) {
     const artifact = await getAgentArtifactForUser(artifactId, user);
     if (!artifact) return null;
     if (artifact.type === 'mindmap') throw require('../../client/common/mindmap-document').error('请在思维导图应用中选择版本恢复，以保留冲突保护。', 'MINDMAP_APP_REQUIRED', 409);
@@ -291,6 +314,7 @@ async function rollbackAgentArtifactVersion(artifactId, user, version, note = ''
         throw err;
     }
     return await createAgentArtifactVersion(artifact.id, user, {
+        expectedVersion,
         content: target.content,
         note: String(note || `回滚到 v${target.version}`).slice(0, 500)
     });

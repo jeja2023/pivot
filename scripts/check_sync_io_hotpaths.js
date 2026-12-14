@@ -15,6 +15,8 @@ const path = require('path');
 
 const root = path.resolve(__dirname, '..');
 const targets = [
+    path.join(root, 'server', 'app.js'),
+    path.join(root, 'server', 'services', 'pwa-assets.js'),
     path.join(root, 'server', 'routes'),
     path.join(root, 'server', 'upload.js'),
     path.join(root, 'server', 'auth.js'),

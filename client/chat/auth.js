@@ -234,6 +234,7 @@ document.getElementById('auth-submit')?.addEventListener('click', async (e) => {
 window.Pivot.legacy.logout = async () => {
     if (await window.Pivot.moduleApi('apps.presentations')?.logout?.() === false) return;
     window.Pivot.ArtifactViewer?.close?.();
+    window.Pivot.moduleApi('chat.voicePlatform')?.cancelLoad?.();
     window.Pivot.moduleApi('chat.realtimeVoice')?.stopRealtimeVoice?.();
     window.Pivot.moduleApi('chat.memoryActions')?.stopChatVoiceInput?.();
     window.Pivot.moduleApi('chat.serverVoiceSynthesis')?.cancel?.();
@@ -258,6 +259,7 @@ window.Pivot.legacy.logout = async () => {
     clearLegacyOfficialWritingStorage();
     sessionStorage.clear();
     setCsrfToken('');
+    window.Pivot?.moduleApi?.('settings.audit')?.reset?.();
     currentUser = null;
     location.reload();
 };
@@ -382,8 +384,8 @@ window.Pivot.legacy.loadApiCallLogs = async function(page = 1) {
             return;
         }
         PivotSafeHtml.setHtml(body, data.map((row, idx) => {
-            const requestText = row.request_messages || '';
-            const responseText = row.response_text || row.error_message || '';
+            const requestText = row.request_messages || '未保留正文';
+            const responseText = row.response_text || row.error_message || '未保留正文';
             const statusText = row.status === 'error' ? '失败' : '成功';
             const statusColor = row.status === 'error' ? 'var(--danger)' : 'var(--primary)';
             return `

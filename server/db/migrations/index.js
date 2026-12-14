@@ -226,7 +226,8 @@ const migrationModules = [
     require('./model-user-agent'),
     require('./automation-dispatch'),
     require('./user-work-items'),
-    require('./model-capability-evidence')
+    require('./model-capability-evidence'),
+    require('./operation-audit')
 ];
 
 module.exports = migrationModules

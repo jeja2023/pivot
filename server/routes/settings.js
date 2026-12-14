@@ -554,10 +554,11 @@ function createSettingsRouter({ authMiddleware, adminMiddleware, logAction }) {
         await transaction(async (trx) => {
             await trx.execute('UPDATE users SET password_hash = ?, token_version = COALESCE(token_version, 0) + 1 WHERE id = ?', [newHash, req.user.id]);
             await trx.execute('DELETE FROM refresh_tokens WHERE user_id = ?', [req.user.id]);
+            await logAction.inTransaction?.(trx, req, '修改密码', '用户自主修改了登录密码');
         });
 
         require('../services/realtime-session').revokeRealtimeSessions(req.user.id);
-        logAction(req, '修改密码', '用户自主修改了登录密码');
+        if (!logAction.inTransaction) logAction(req, '修改密码', '用户自主修改了登录密码');
         res.json({ success: true, message: '密码修改成功' });
     }));
 

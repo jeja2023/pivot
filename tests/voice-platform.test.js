@@ -6,6 +6,47 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 const source = fs.readFileSync(require('node:path').join(__dirname, '../client/chat/voice-platform.js'), 'utf8');
 
+test('语音按需加载合并点击，失败可重试，切换账号和会话后不自动启动', async () => {
+    let api, starts = 0;
+    const notices = [], requests = [], pending = [];
+    const button = { isConnected: true, setAttribute() {}, removeAttribute() {} };
+    const context = {
+        document: { body: { dataset: { activeWorkspace: 'chat' } }, getElementById() { return null; } },
+        Pivot: {
+            legacy: { currentUser: { id: 1 }, currentSessionId: 'one', showToast: text => notices.push(text) },
+            exposeModule(name, value) { api = value; },
+            loadScripts(files) { requests.push(files); return new Promise((resolve, reject) => pending.push({ resolve, reject })); }
+        }, navigator: {}
+    };
+    context.window = context;
+    vm.runInNewContext(source, context);
+    const run = () => api.run('input', button, () => { starts++; });
+    const old = run();
+    await run();
+    const retry = run();
+    pending.shift().resolve();
+    await old;
+    assert.equal(starts, 0);
+    pending.shift().reject(new Error());
+    await retry;
+    assert.equal(notices.length, 1);
+    const account = run();
+    context.Pivot.legacy.currentUser = { id: 2 };
+    pending.shift().resolve();
+    await account;
+    const session = run();
+    context.Pivot.legacy.currentSessionId = 'two';
+    pending.shift().resolve();
+    await session;
+    assert.equal(starts, 0);
+    const ready = run();
+    assert.ok(requests.at(-1).includes('/chat/voice-audio.js'));
+    assert.ok(!requests.at(-1).includes('/chat/realtime-voice.js'));
+    pending.shift().resolve();
+    await ready;
+    assert.equal(starts, 1);
+});
+
 function platform({ local = true, status = 'available', secure = true } = {}) {
     let api;
     const constructed = [];

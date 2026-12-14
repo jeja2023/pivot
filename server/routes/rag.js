@@ -7,9 +7,8 @@ const { authMiddleware } = require('../auth');
 const { asyncHandler, getClientIp } = require('../http');
 const { createKnowledgeUploadMiddleware, normalizeUploadedOriginalName, uploadSecurityMiddleware } = require('../upload');
 const { clearRagCacheForUser } = require('../services/rag-cache');
-const { enqueueAuditLog } = require('../services/db-write-queue');
-const { getBeijingTimestamp } = require('../time');
-const { assertSafeOutboundUrl, redactAuditDetails } = require('../security');
+const { logAction: auditRagAction } = require('../services/operation-audit');
+const { assertSafeOutboundUrl } = require('../security');
 const {
     batchDeleteKnowledgeDocuments,
     batchReindexKnowledgeDocuments,
@@ -64,7 +63,6 @@ const {
     updateEntity,
     updateRelation
 } = require('../services/knowledge-graph');
-const { normalizeAuditAction } = require('../audit-actions');
 const { isSuperAdmin } = require('../permissions');
 const { listRagDebugQueries, recordRagDebugQuery } = require('../services/rag-debug-history');
 const { recordObservabilityEvent, recordSlowRagRetrieval } = require('../services/observability');
@@ -90,19 +88,6 @@ const connectionTestLimiter = rateLimit({
     message: { error: '模型连接测试请求过于频繁，请稍后再试' }
 });
 const upload = createKnowledgeUploadMiddleware();
-
-function auditRagAction(req, action, details) {
-    const userId = req.user?.id || null;
-    const ip = getClientIp(req);
-    const serializedDetails = redactAuditDetails(details);
-    require('../services/critical-write-response').trackCriticalWrite(req, enqueueAuditLog({
-        userId,
-        action: normalizeAuditAction(action),
-        details: serializedDetails,
-        ipAddress: ip,
-        timestamp: getBeijingTimestamp()
-    }));
-}
 
 ragRouter.get('/docs', authMiddleware, asyncHandler(async (req, res) => {
     const page = Math.max(parseInt(req.query.page, 10) || 1, 1);
@@ -603,8 +588,8 @@ ragRouter.post('/debug-query', authMiddleware, debugQueryLimiter, asyncHandler(a
             source: 'rag.debug-query',
             severity: 'warning',
             durationMs: elapsedMs,
-            message: 'RAG index queue backlog during debug query',
-            details: { query: query.slice(0, 500), queue }
+            message: '检索调试期间索引队列积压',
+            details: { queryLength: query.length, pending: queue.pending, running: queue.running }
         });
     }
     return res.json({ ...result, queue, elapsedMs });

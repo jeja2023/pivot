@@ -41,6 +41,7 @@ function startHttpServer({
             clearTimeout(deadlineTimer);
             clearTimeout(forceCloseTimer);
             clearTimeout(backgroundTimeout);
+            require('./logger').flushDiagnosticLogs?.();
             processRef.exit(code || (shutdownFailed ? 1 : 0));
         };
         // 总截止覆盖连接、后台任务、语音、写队列和连接池，不能在进入清理时撤销。

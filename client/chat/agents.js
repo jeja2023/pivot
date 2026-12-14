@@ -40,7 +40,6 @@ let agentWorkflowPickerQuery = '';
 
 let activeAgentWorkflowPreviewRunId = '';
 
-let agentWorkflowPreviewTimer = null;
 
 let pendingAgentWorkflowDraft = null;
 

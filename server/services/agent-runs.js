@@ -381,16 +381,20 @@ function getRunProgress(run, steps = []) {
 }
 
 async function getRunDetailForUser(runId, user, options = {}) {
-    const run = await getRunForUser(runId, user);
+    const progressOnly = options.view === 'progress';
+    const run = progressOnly
+        ? await require('../repositories/agent-run-overview').readRunProgress(runId, user?.id)
+        : await getRunForUser(runId, user);
     if (!run) return null;
     const access = await require('./knowledge-run-access').inspectRunKnowledgeAccess(run.id, user);
     if (!access.current) return require('./knowledge-run-access').blockedRunDetail(run, access);
+    if (progressOnly) return { detailLevel: 'progress', run };
     if (options.view === 'overview') return require('./agent-run-overview').getRunOverview(run, user);
     const parts = await require('./agent-run-detail-parts').readRunDetailParts([
         () => listSteps(run.id),
         () => listDagNodes(run.id),
-        () => listWorkflowInvocationsForUser(run.id, user),
-        () => listWorkflowIterationItemsForUser(run.id, user),
+        () => run.run_mode === 'dag' ? runRepository.listWorkflowInvocations(run.id) : [],
+        () => run.run_mode === 'dag' ? runRepository.listWorkflowIterationItems(run.id) : [],
         () => getAgentTraceForUser(run.id, user),
         () => summarizeAgentCheckpoints(run.id),
         () => getTaskVerificationForUser(run.id, user),

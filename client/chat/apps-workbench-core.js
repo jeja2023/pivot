@@ -676,6 +676,7 @@ async function showPresentationsAppFromRegistry(options = {}) {
 
 async function showMindmapsAppFromRegistry(options = {}) {
     await window.Pivot.moduleApi?.('apps.availability')?.ensureEnabled?.('mindmaps');
+    await window.Pivot.loadScriptOnce('/common/mindmap-document.js');
     await window.Pivot.loadScriptOnce('/chat/apps-workbench-mindmaps.js');
     return window.Pivot.moduleApi('apps.mindmaps').show(options);
 }

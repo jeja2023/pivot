@@ -671,7 +671,7 @@
     // 10. Agent 产物转 PPT
     // ==========================================
     async function openArtifactCreateModal(populateTemplateSelect, toast) {
-        const data = await requestJson('/api/agents/artifacts?limit=100');
+        const data = await requestJson('/api/agents/artifacts?limit=100&view=selector');
         const artifacts = Array.isArray(data.data) ? data.data : [];
         const select = byId('presentation-artifact-select');
         if (!select) return;

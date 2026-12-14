@@ -1,0 +1,160 @@
+'use strict';
+
+const { randomUUID } = require('node:crypto');
+const { getClientIp } = require('../http');
+const { redactAuditDetails } = require('../security');
+const { normalizeAuditAction } = require('../audit-actions');
+const { enqueueAuditLog } = require('./db-write-queue');
+const { trackCriticalWrite } = require('./critical-write-response');
+const { getRequestContext } = require('./request-context');
+
+const modules = [
+    ['audit', /\/(?:logs|compliance|api-call-logs|observability)(?:\/|$)/],
+    ['account', /\/(?:auth|users|keys|api-keys)(?:\/|$)/],
+    ['knowledge', /\/(?:rag|knowledge|wiki)(?:\/|$)/],
+    ['delivery', /\/(?:deliveries|local-devices|renditions)(?:\/|$)/],
+    ['agent', /\/(?:agents|workflows|workflow-templates)(?:\/|$)/],
+    ['chat', /\/(?:sessions|messages|chat|chat-shares)(?:\/|$)/],
+    ['analysis', /\/(?:data-analysis|data-modeling)(?:\/|$)/],
+    ['tool', /\/(?:mcp|tools|tool-library)(?:\/|$)/],
+    ['speech', /\/(?:transcription|speech)(?:\/|$)/],
+    ['document', /\/(?:apps|attachments|uploads|upload)(?:\/|$)/],
+    ['model', /\/(?:v1|models|stats)(?:\/|$)/],
+    ['settings', /\/(?:admin|settings|announcements)(?:\/|$)/]
+];
+const highFrequency = /\/(?:heartbeat|draft|presence|poll|progress|typing|refresh|renew|stream-tickets|claim|challenge|seen|read|dismiss|pin|shortcuts|next)$|\/apps\/official-writing\/documents\/:clientId$/;
+const significantRead = /\/(?:export|download|print|api-call-logs|logs|trace)(?:\/|$)|\/admin\/users\/:id\/(?:messages|attachments)|\/uploads\//;
+const methods = { POST: '提交', DELETE: '删除', PATCH: '调整', PUT: '更新', GET: '读取' };
+
+function identifier(value) {
+    return typeof value === 'string' || typeof value === 'number'
+        ? (/^[\w.:-]{1,160}$/.test(String(value)) ? String(value) : undefined) : undefined;
+}
+
+function describeOperationRoute(req) {
+    const pattern = typeof req.route?.path === 'string' ? req.route.path : '';
+    // 只用注册的路由模板，跳过实际路径、查询参数和请求体。
+    const prefix = /^\/(?:api\/(?:stats|rag|artifacts|orchestration|evaluation|tools|planning|streaming)|api|v1)(?=\/|$)/.exec(req.baseUrl || '')?.[0] || '/api';
+    const route = /^\/(?:api|v1|uploads)\//.test(pattern) ? pattern : prefix + pattern;
+    const moduleName = modules.find(([, match]) => match.test(route))?.[0] || 'other';
+    const params = req.params || {};
+    const target = route.match(/\/([\w-]+)\/:([\w]+)(?:\/|$)/);
+    const objectId = target && !/token|secret|key|path|name/i.test(target[2]) ? identifier(params[target[2]]) : undefined;
+    return { route, module: moduleName, objectType: target?.[1] || moduleName, objectId,
+        runId: identifier(params.runId || (target?.[1] === 'runs' ? objectId : undefined)) };
+}
+
+function resultFor(status, cancelled) {
+    if (cancelled) return 'interrupted';
+    if ([401, 403, 429].includes(status)) return 'denied';
+    if (status >= 400) return 'failed';
+    if (status === 202) return 'accepted';
+    return 'success';
+}
+
+function buildAuditRecord(req, action, details, options = {}) {
+    const route = describeOperationRoute(req);
+    const userId = req.user?.id || getRequestContext().userId || null;
+    const context = req.operationAudit;
+    const runId = identifier(options.runId) || route.runId || context?.runId;
+    const requestId = identifier(req.id);
+    const source = req.isApiKey ? 'api' : req.headers?.['user-agent']?.includes('Electron/') ? 'desktop' : 'web';
+    return {
+        userId, action: normalizeAuditAction(action),
+        details: redactAuditDetails(details).replace(/\u0000/g, '').slice(0, 2048),
+        ipAddress: getClientIp(req), timestamp: new Date().toISOString(),
+        auditMeta: {
+            code: options.code || req.method + ' ' + route.route,
+            module: options.module || route.module, source, actorType: options.actorType || (userId ? 'user' : 'anonymous'),
+            unit: String(req.user?.unit || '').slice(0, 96) || undefined,
+            objectType: options.objectType || route.objectType,
+            objectId: identifier(options.objectId) || route.objectId || context?.objectId,
+            runId, requestId, operationId: identifier(options.operationId) || runId || context?.operationId || randomUUID(),
+            result: options.result || 'unknown', reason: identifier(options.reason),
+            durationMs: context ? Math.max(0, Date.now() - context.start) : undefined
+        }
+    };
+}
+
+function trackAuditWrite(req, record) {
+    return trackCriticalWrite(req, enqueueAuditLog(record));
+}
+
+function logAction(req, action, details, options = {}) {
+    const context = req.operationAudit;
+    const record = buildAuditRecord(req, action, details, options);
+    if (context) context.explicit = true;
+    if (!context || context.closed || options.immediate) return trackAuditWrite(req, record);
+    context.records.push(record);
+}
+
+// 已有业务事务的关键变更直接在同一事务内落库。失败响应仍单独记载。
+logAction.inTransaction = async function (trx, req, action, details, options = {}) {
+    const record = buildAuditRecord(req, action, details, { ...options, result: 'success' });
+    await require('../repositories/audit-records').insertAudit(trx, record);
+    if (req.operationAudit) req.operationAudit.committedAction = true;
+};
+
+function finish(req, res, aborted) {
+    const context = req.operationAudit;
+    if (context.closed) return;
+    context.closed = true;
+    const status = res.statusCode;
+    const outcome = context.failed && status < 400 && !aborted ? 'failed' : resultFor(status, aborted);
+    const failed = ['failed', 'denied', 'interrupted'].includes(outcome);
+    const route = describeOperationRoute(req);
+    const method = methods[req.method];
+    const download = Boolean(res.getHeader('content-disposition'));
+    const fallback = method && (req.route || req.user || [401, 403, 429].includes(status)) && (failed || download ||
+        (req.method === 'GET' ? significantRead.test(route.route) : !highFrequency.test(route.route)));
+    if (!context.records.length && fallback && (!context.committedAction || failed) && (!context.explicit || failed)) {
+        const label = download ? '下载文件' : method + '业务请求';
+        context.records.push(buildAuditRecord(req, label, route.route));
+    }
+    for (const record of context.records) {
+        const meta = record.auditMeta;
+        meta.durationMs = Math.max(0, Date.now() - context.start);
+        meta.httpStatus = aborted ? 499 : status;
+        meta.objectId ||= context.objectId;
+        meta.runId ||= context.runId;
+        if (meta.operationId === context.operationId) meta.operationId = meta.runId || context.jobId || context.operationId;
+        if (failed || meta.result === 'unknown') meta.result = outcome;
+        if (!failed && context.jobId && !context.committedAction && meta.result === 'success' && req.method === 'POST') meta.result = 'accepted';
+        if (failed) meta.reason ||= identifier(context.reason) || (aborted ? 'CLIENT_CLOSED' : status < 400 ? 'OPERATION_FAILED' : 'HTTP_' + status);
+        if (download) meta.phase = 'generated';
+        trackAuditWrite(req, record);
+    }
+    context.records.length = 0;
+}
+
+function auditRequests(req, res, next) {
+    const path = (req.originalUrl || '').split('?')[0];
+    if (!/^\/(?:api|v1|uploads)\//.test(path)) return next();
+    const context = req.operationAudit = { records: [], start: Date.now(), operationId: randomUUID() };
+    Object.assign(getRequestContext(), { operationId: context.operationId });
+    const json = res.json;
+    res.json = function (body) {
+        if (body && typeof body === 'object') {
+            context.reason = identifier(body.code) || context.reason;
+            context.runId = identifier(body.run?.id ?? body.runId ?? body.intent?.run_id ?? body.job?.run_id);
+            context.jobId = identifier(body.job?.id ?? body.jobId ?? body.intent?.id);
+            context.objectId = identifier(body.id ?? body.attachmentId ?? body.artifact?.id ?? body.intent?.id ?? context.jobId ?? context.runId);
+            if (body.success === false && res.statusCode < 400) context.failed = true;
+        }
+        return json.call(this, body);
+    };
+    const end = res.end;
+    res.end = function (...args) {
+        finish(req, res, false);
+        return end.apply(this, args);
+    };
+    require('./http-response-lifecycle').onResponseSettled(res, complete => {
+        if (!context.closed) finish(req, res, !complete);
+        else if (!complete && res.getHeader('content-disposition')) {
+            logAction(req, '文件传输中断', '未确认完整发送', { result: 'interrupted' });
+        }
+    });
+    next();
+}
+
+module.exports = { auditRequests, logAction };

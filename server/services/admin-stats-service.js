@@ -155,6 +155,19 @@ function usageCostSql(usageAlias = 'usage', modelAlias = 'm') {
     return `ROUND((${expr})::numeric, 6)`;
 }
 
+function usageDetailsSql(whereClause, exporting = false) {
+    const costs = exporting ? '' : `, ${usageCostSql('usage', 'md')} AS estimated_cost,
+        COALESCE(md.price_currency, '人民币') AS price_currency`;
+    return `SELECT usage.id, usage.created_at, COALESCE(NULLIF(u.deleted_username, ''), u.username) AS username,
+                   u.nickname, md.name AS model_name, usage.role, usage.token_count, usage.usage_source,
+                   ${balancedInputSql('usage')} AS input_tokens, ${balancedOutputSql('usage')} AS output_tokens ${costs}
+            FROM (${tokenUsageSubquery()}) usage
+            JOIN users u ON usage.user_id = u.id
+            LEFT JOIN models md ON usage.model_id = md.id
+            ${whereClause}
+            ORDER BY usage.created_at DESC, usage.usage_source DESC, usage.id DESC`;
+}
+
 function buildDateRangeConditions(startTs, endTs) {
     const conditions = [], params = [];
     if (startTs) { conditions.push("created_at >= (? :: timestamp AT TIME ZONE 'Asia/Shanghai')"); params.push(startTs); }
@@ -223,6 +236,7 @@ function buildUsageFilterConditions(req, { canViewAll, userAlias = 'u', modelAli
 }
 
 module.exports = {
+    usageDetailsSql,
     formatUsageRoleLabel,
     summarizeModelEndpoints,
     clearModelEndpointsCache,

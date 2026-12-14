@@ -353,7 +353,7 @@ async function getPersonalWorkbench(user, { includeLegacy = true } = {}) {
     const candidateFetchLimit = Math.max(WORKBENCH_LIMITS.recentSource * 3, 24);
     const [inbox, artifacts, sessions, runPage, shortcutSetting, workflows, plans, legacy, apps] = await Promise.all([
         safe(() => listAgentInbox(user, { limit: WORKBENCH_LIMITS.inboxFetch, actionableOnly: true }), null),
-        safe(() => listAgentArtifacts(user, candidateFetchLimit), []),
+        safe(() => listAgentArtifacts(user, candidateFetchLimit, 'workbench'), []),
         safe(() => query(`
             SELECT s.id, s.title, s.is_pinned, s.created_at, s.updated_at,
                    (SELECT COUNT(*) FROM messages m WHERE m.session_id = s.id AND m.deleted_at IS NULL) AS msg_count

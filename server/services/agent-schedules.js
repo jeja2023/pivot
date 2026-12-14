@@ -471,6 +471,8 @@ async function runDueAgentSchedules(limit = 20) {
                     await enqueueAuditLog({
                         userId: user.id,
                         action: '计划任务错失跳过',
+                        auditMeta: { source: 'worker', module: 'agent', actorType: 'system', code: 'schedule.skipped',
+                            objectType: 'schedules', objectId: String(schedule.id), result: 'skipped' },
                         details: `计划ID: ${schedule.id}，名称: ${schedule.name}，原计划时间: ${schedule.next_run_at}，已按策略跳过并对齐未来周期`,
                         ipAddress: '127.0.0.1',
                         timestamp: getBeijingTimestamp()
@@ -498,6 +500,8 @@ async function runDueAgentSchedules(limit = 20) {
                 await enqueueAuditLog({
                     userId: user.id,
                     action: isWorkflow ? '工作流计划执行' : '计划任务执行',
+                    auditMeta: { source: 'worker', module: 'agent', actorType: 'system', result: 'accepted', code: 'schedule.dispatch',
+                        objectType: 'schedules', objectId: String(schedule.id), runId: run.id, operationId: run.id },
                     details: `任务ID: ${run.id}，计划ID: ${schedule.id}，名称: ${schedule.name}${cfg.workflowId ? `，工作流ID: ${cfg.workflowId}` : ''}`,
                     ipAddress: '127.0.0.1',
                     timestamp: getBeijingTimestamp()
@@ -525,6 +529,12 @@ async function runDueAgentSchedules(limit = 20) {
                 getBeijingTimestamp(), schedule.id, claimToken
             ]);
             if (!updated) continue;
+            await enqueueAuditLog({
+                userId: user.id, action: paused ? '计划调度失败并暂停' : '计划调度失败等待重试',
+                details: `计划ID: ${schedule.id}，连续失败 ${failures} 次`,
+                auditMeta: { source: 'worker', module: 'agent', actorType: 'system', code: 'schedule.failed',
+                    result: 'failed', objectType: 'schedules', objectId: String(schedule.id), attempt: failures }
+            }).catch(() => logger.error({ scheduleId: schedule.id }, '计划失败审计待核对'));
             try {
                 await createAgentNotificationCallback(user.id, null, paused ? 'error' : 'warning', paused ? '计划任务已暂停' : '计划任务将自动重试', `${schedule.name}: ${e.message}`);
             } catch (notificationError) {

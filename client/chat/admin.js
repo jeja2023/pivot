@@ -84,12 +84,37 @@ const encodeActionArg = (value) => encodeURIComponent(JSON.stringify(value))
     .replace(/\(/g, '%28')
     .replace(/\)/g, '%29');
 
-const downloadFileByFetch = async (url, filename) => {
-    showToast('正在准备导出文件...', 'info');
+const downloadFileByFetch = async (url, filename, { streamCsv = false, streamZip = false } = {}) => {
+    const owner = window.Pivot.legacy.currentUser;
+    let target;
+    if ((streamCsv || streamZip) && typeof globalThis.showSaveFilePicker === 'function' && typeof globalThis.ReadableStream?.prototype.pipeTo === 'function') {
+        try {
+            target = await globalThis.showSaveFilePicker({
+                suggestedName: filename,
+                types: streamZip ? [{ description: '合规审计包', accept: { 'application/zip': ['.zip'] } }] : [{ description: 'CSV 表格', accept: { 'text/csv': ['.csv'] } }]
+            });
+        } catch (error) {
+            if (error.name === 'AbortError') return;
+            // 内嵌浏览器可能声明支持文件选择却限制调用，此时仍可使用原有下载方式。
+        }
+    }
+    if (owner !== window.Pivot.legacy.currentUser) return;
     try {
+        showToast('正在准备导出文件...', 'info');
         const res = await apiFetch(url);
         if (!res.ok) throw new Error('下载失败');
+        if (target) {
+            if (owner !== window.Pivot.legacy.currentUser) { await res.body.cancel(); return; }
+            const writable = await target.createWritable().catch(async error => {
+                await res.body.cancel();
+                throw error;
+            });
+            await res.body.pipeTo(writable);
+            showToast('导出成功');
+            return;
+        }
         const blob = await res.blob();
+        if (owner !== window.Pivot.legacy.currentUser) return;
         const downloadUrl = window.URL.createObjectURL(blob);
         const a = document.createElement('a');
         a.href = downloadUrl;
@@ -99,8 +124,8 @@ const downloadFileByFetch = async (url, filename) => {
         window.URL.revokeObjectURL(downloadUrl);
         a.remove();
         showToast('导出成功');
-    } catch (e) {
-        showToast('导出失败: ' + e.message, 'error');
+    } catch (_) {
+        showToast('导出失败，请检查保存位置或网络后重试。', 'error');
     }
 };
 
@@ -211,6 +236,7 @@ const adminFeatureScripts = [
     '/chat/models-actions.js',
     '/chat/users.js',
     '/chat/user-record-preview.js',
+    '/chat/audit-center.js',
     '/chat/stats.js',
     '/chat/stats-monitor-utils.js',
     '/chat/monitor-dashboard.js',

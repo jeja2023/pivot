@@ -4,7 +4,7 @@
 async function loadAgentArtifacts() {
     const list = document.getElementById('agent-artifact-list');
     if (!list) return;
-    const res = await apiFetch(`${API_BASE}/agents/artifacts?limit=8`, { cache: 'no-store' });
+    const res = await apiFetch(`${API_BASE}/agents/artifacts?limit=8&view=summary`, { cache: 'no-store' });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(data.error || '结果沉淀加载失败');
     agentArtifactsCache = data.data || [];
@@ -96,6 +96,7 @@ function ensureAgentArtifactModal() {
                                 <span class="text-muted">选择版本可对比或回滚</span>
                             </div>
                             <div id="agent-artifact-version-list" class="agent-artifact-version-list"></div>
+                            <div id="agent-artifact-version-pages" class="workspace-pagination"></div>
                         </div>
                         <div class="agent-artifact-pane-main">
                             <div class="pane-section-header">
@@ -162,6 +163,7 @@ function ensureAgentArtifactModal() {
     // Close on button or backdrop click
     modal.addEventListener('click', event => {
         if (event.target.closest('#agent-artifact-close-btn') || event.target === modal) {
+            artifactModalRequest++;
             modal.classList.add('hidden');
         }
     });
@@ -169,6 +171,7 @@ function ensureAgentArtifactModal() {
     // Close on Escape key
     document.addEventListener('keydown', event => {
         if (event.key === 'Escape' && !modal.classList.contains('hidden')) {
+            artifactModalRequest++;
             modal.classList.add('hidden');
         }
     });
@@ -648,19 +651,32 @@ function renderStructuredArtifactView(modal, artifact, parsed) {
     return null;
 }
 
-async function loadAgentArtifactModal(artifactId) {
+let artifactModalRequest = 0;
+async function loadAgentArtifactModal(artifactId, savedArtifact = null) {
     const modal = ensureAgentArtifactModal();
-    const res = await apiFetch(`${API_BASE}/agents/artifacts/${encodeURIComponent(artifactId)}/versions`);
+    const request = ++artifactModalRequest;
+    const owner = window.Pivot.legacy.currentUser;
+    const current = () => request === artifactModalRequest && window.Pivot.legacy.currentUser === owner;
+    const url = `${API_BASE}/agents/artifacts/${encodeURIComponent(artifactId)}/versions`;
+    const res = await apiFetch(`${url}?view=${savedArtifact ? 'history' : 'summary'}&limit=20`);
     const data = await res.json().catch(() => ({}));
+    if (!current()) return;
     if (!res.ok) return showToast(data.error || '版本加载失败', 'error');
-    const artifact = data.artifact || {};
-    const versions = data.versions || [];
+    if (savedArtifact && data.currentVersionId !== savedArtifact.current_version_id) return loadAgentArtifactModal(artifactId);
+    const artifact = savedArtifact || data.artifact || {};
+    const expectedVersion = Number(artifact.current_version || artifact.version || 1);
+    const total = data.total ?? data.versions?.length ?? 0;
     const isMindmap = artifact.type === 'mindmap';
     if (isMindmap && window.Pivot.moduleApi('workspaces.navigation').openAppsWorkbench) {
         modal.classList.add('hidden');
         return window.Pivot.moduleApi('workspaces.navigation').openAppsWorkbench({ app: 'mindmaps', artifactId });
     }
 
+    if (isMindmap && !window.Pivot.moduleApi('chat.mindmapEditor')?.mount) {
+        try { await window.Pivot.loadScriptOnce('/chat/mindmap-editor.js'); }
+        catch (_) { if (current()) showToast('导图编辑器加载失败，请重新打开。', 'error'); return; }
+        if (!current()) return;
+    }
     const parsedStructured = parseStructuredArtifactContent(artifact);
     const structuredInfo = renderStructuredArtifactView(modal, artifact, parsedStructured);
     const isStructuredView = Boolean(structuredInfo?.structured);
@@ -689,7 +705,7 @@ async function loadAgentArtifactModal(artifactId) {
                 ? '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" x2="16" y1="21" y2="21"/><line x1="12" x2="12" y1="17" y2="21"/></svg>'
                 : '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" x2="8" y1="13" y2="13"/><line x1="16" x2="8" y1="17" y2="17"/></svg>');
     }
-    modal.querySelector('#agent-artifact-desc').textContent = `${versions.length} 个版本 · 当前版本 ${artifact.current_version || 1}`;
+    modal.querySelector('#agent-artifact-desc').textContent = `${total} 个版本 · 当前版本 ${expectedVersion}`;
     modal.querySelector('#agent-artifact-content').value = artifact.content || '';
     
     // Mount editor into #pane-studio .agent-artifact-editor
@@ -700,7 +716,7 @@ async function loadAgentArtifactModal(artifactId) {
     modal.querySelectorAll('.agent-artifact-tab-pane').forEach(p => p.classList.toggle('active', p.id === 'pane-studio'));
 
     const versionsCount = modal.querySelector('#agent-artifact-versions-count');
-    if (versionsCount) versionsCount.textContent = String(versions.length);
+    if (versionsCount) versionsCount.textContent = String(total);
 
     modal.querySelector('#agent-artifact-note').value = '';
     PivotSafeHtml.setHtml(modal.querySelector('#agent-artifact-diff'), '');
@@ -727,14 +743,43 @@ async function loadAgentArtifactModal(artifactId) {
         const saveRes = await apiFetch(`${API_BASE}/agents/artifacts/${encodeURIComponent(artifactId)}/versions`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ content, note })
+            body: JSON.stringify({ content, note, expectedVersion })
         });
         const saveData = await saveRes.json().catch(() => ({}));
+        if (!current()) return;
         if (!saveRes.ok) return showToast(saveData.error || '保存版本失败', 'error');
         showToast('新版本已保存', 'success');
         await loadAgentArtifacts();
-        await loadAgentArtifactModal(artifactId);
+        if (current()) await loadAgentArtifactModal(artifactId, saveData.artifact);
     };
+    let pageRequest = 0;
+    async function changePage(page) {
+        const ticket = ++pageRequest;
+        try {
+            const response = await apiFetch(`${url}?view=history&page=${page}&limit=20`);
+            const result = await response.json();
+            if (!current() || ticket !== pageRequest) return;
+            if (!response.ok) throw new Error();
+            if (result.currentVersionId !== artifact.current_version_id || result.total !== total) {
+                return showToast('版本已更新，请保留编辑内容并重新打开。', 'warning');
+            }
+            renderPage(result);
+        } catch (_) {
+            if (current() && ticket === pageRequest) showToast('版本列表加载失败，请重新翻页。', 'error');
+        }
+    }
+    function renderPage(result) {
+        window.Pivot.legacy.renderWorkspacePagination?.('agent-artifact-version-pages', {
+            total, page: result.page || 1, limit: result.limit || 20, onPageChange: changePage
+        });
+        renderArtifactVersions(modal, artifact, result.versions || [], current, expectedVersion);
+    }
+    renderPage(data);
+    modal.classList.remove('hidden');
+}
+
+function renderArtifactVersions(modal, artifact, versions, current, expectedVersion) {
+    const artifactId = artifact.id;
     const list = modal.querySelector('#agent-artifact-version-list');
     PivotSafeHtml.setHtml(list, versions.map(version => `
         <div class="agent-artifact-version ${version.id === artifact.current_version_id ? 'current' : ''}">
@@ -754,6 +799,7 @@ async function loadAgentArtifactModal(artifactId) {
             const to = Number(btn.dataset.artifactDiff);
             const diffRes = await apiFetch(`${API_BASE}/agents/artifacts/${encodeURIComponent(artifactId)}/diff?from=${to - 1}&to=${to}`);
             const diffData = await diffRes.json().catch(() => ({}));
+            if (!current()) return;
             if (!diffRes.ok) return showToast(diffData.error || '对比失败', 'error');
             PivotSafeHtml.setHtml(modal.querySelector('#agent-artifact-diff'), `
                 <div class="diff-header-title">版本 ${to - 1} → 版本 ${to}</div>
@@ -764,20 +810,21 @@ async function loadAgentArtifactModal(artifactId) {
     list.querySelectorAll('[data-artifact-rollback]').forEach(btn => {
         btn.addEventListener('click', () => {
             window.Pivot.legacy.showConfirm('回滚结果版本', `确定回滚到版本 ${btn.dataset.artifactRollback} 吗？会生成一个新的当前版本。`, async () => {
+                if (!current()) return;
                 const rollbackRes = await apiFetch(`${API_BASE}/agents/artifacts/${encodeURIComponent(artifactId)}/rollback`, {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ version: Number(btn.dataset.artifactRollback) })
+                    body: JSON.stringify({ version: Number(btn.dataset.artifactRollback), expectedVersion })
                 });
                 const rollbackData = await rollbackRes.json().catch(() => ({}));
+                if (!current()) return;
                 if (!rollbackRes.ok) return showToast(rollbackData.error || '回滚失败', 'error');
                 showToast('已回滚并生成新版本', 'success');
                 await loadAgentArtifacts();
-                await loadAgentArtifactModal(artifactId);
+                if (current()) await loadAgentArtifactModal(artifactId, rollbackData.artifact);
             });
         });
     });
-    modal.classList.remove('hidden');
 }
 
 async function saveAgentArtifact(runId) {

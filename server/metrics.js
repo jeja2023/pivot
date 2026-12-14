@@ -371,7 +371,13 @@ async function renderPrometheusMetrics() {
     lines.push('# TYPE pivot_db_write_queue_pending gauge');
     lines.push('# HELP pivot_db_write_queue_dropped_total Database write queue entries dropped under pressure.');
     lines.push('# TYPE pivot_db_write_queue_dropped_total counter');
+    const logFile = require('./logger').getLogFileStatus();
+    lines.push(line('pivot_log_file_ready', {}, logFile.ready && !logFile.lastError ? 1 : 0));
+    lines.push(line('pivot_log_file_dropped_total', {}, logFile.dropped));
     Object.entries(writeQueues).forEach(([queue, status]) => {
+        lines.push(line('pivot_db_write_queue_oldest_seconds', { queue }, (status.oldestMs / 1000).toFixed(3)));
+        lines.push(line('pivot_db_write_queue_recovery_pending', { queue }, status.recoveryPending ? 1 : 0));
+        lines.push(line('pivot_db_write_queue_persistence_failed', { queue }, status.persistenceFailed ? 1 : 0));
         lines.push(line('pivot_db_write_queue_pending', { queue }, status.pending || 0));
         lines.push(line('pivot_db_write_queue_dropped_total', { queue }, status.dropped || 0));
     });

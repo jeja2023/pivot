@@ -55,11 +55,18 @@
 | `LOG_LEVEL` | enum | `info` | fatal、error、warn、info、debug、trace、silent | 结构化日志最低输出级别。 |
 | `LOG_FILE_MAX_BYTES` | integer | `52428800` | 1048576–1073741824 | 单个日志文件最大字节数。 |
 | `LOG_FILE_MAX_ARCHIVES` | integer | `5` | 1–100 | 轮转日志保留份数。 |
+| `LOG_HTTP_SAMPLE_PERCENT` | integer | `1` | 0–100 | 普通成功读取请求的运行日志采样百分比，不影响操作审计。 |
+| `LOG_HTTP_SLOW_MS` | integer | `3000` | 100–600000 | 普通 HTTP 请求慢日志阈值，毫秒。 |
+| `LOG_ARCHIVE_RETENTION_DAYS` | integer | `30` | 1–3650 | 已轮转运行日志保留天数，另受文件数量限制。 |
+| `MCP_LOG_RETENTION_DAYS` | integer | `30` | 1–3650 | 工具调用诊断记录保留天数。 |
 
 ## 审计日志
 
 | 环境变量 | 类型 | 默认值 | 校验 | 说明 |
 | --- | --- | --- | --- | --- |
+| `AUDIT_API_CAPTURE_KEY_ID` | string | `` | 逗号分隔的语言标记 | 临时诊断只允许指定数字编号的 API Key，默认不保存调用正文。 |
+| `AUDIT_API_CAPTURE_UNTIL` | string | `` | 逗号分隔的语言标记 | 临时诊断失效时间，须含时区且在未来 24 小时内，留空关闭。 |
+| `AUDIT_QUEUE_WARN_SECONDS` | integer | `60` | 5–3600 | 日志队列最早待写记录持续等待告警阈值，秒。 |
 | `AUDIT_LOG_CLEANUP_PAUSED` | boolean | `false` | true / false | 调查或争议处理期间暂停 audit_logs 自动删除；不影响新日志写入、查询和导出。异常值按暂停处理，恢复前先完成证据保全；部署配置变更后重启服务。 |
 
 ## PostgreSQL

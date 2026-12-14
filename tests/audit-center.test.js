@@ -1,0 +1,244 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { randomUUID, createHash } = require('node:crypto');
+const express = require('express');
+const Papa = require('papaparse');
+const JSZip = require('jszip');
+const { execute, queryOne, query, transaction } = require('../server/db/client');
+const { runWithRequestContext } = require('../server/services/request-context');
+const { normalizePage, normalizeLimit } = require('../server/http');
+const { criticalWriteResponse } = require('../server/services/critical-write-response');
+const { auditRequests, logAction } = require('../server/services/operation-audit');
+const { createAdminUsersRouter } = require('../server/routes/admin-users');
+const { createSessionsRouter } = require('../server/routes/sessions');
+const { flushAllWrites, enqueueMcpCallLog } = require('../server/services/db-write-queue');
+const { SUPER_ADMIN_USERNAME } = require('../server/permissions');
+const { recordApiCallLog } = require('../server/routes/openai/helpers');
+const center = require('../server/services/audit-center');
+const jobs = require('../server/repositories/audit-exports');
+const records = require('../server/repositories/audit-records');
+
+async function fixture(t) {
+    assert.match(process.env.PG_TEST_SCHEMA || '', /^pivot_test_/);
+    const user = await queryOne("INSERT INTO users(username,password_hash,role,status) VALUES (?,'hash','user','active') RETURNING id,username,role", [randomUUID()]);
+    const admin = await queryOne("SELECT id,username,role FROM users WHERE username=?", [SUPER_ADMIN_USERNAME]);
+    const manager = { ...user, role: 'admin' };
+    let actor = user;
+    const app = express();
+    const pass = (_req, _res, next) => next();
+    const deps = {
+        authMiddleware(req, _res, next) { req.user = actor; next(); },
+        adminMiddleware(req, res, next) { if (req.user.role === 'admin') return next(); res.sendStatus(403); },
+        upload: { single: () => pass }, normalizePage, normalizeLimit, logAction
+    };
+    app.use(express.json(), (req, res, next) => {
+        req.id = randomUUID();
+        res.setHeader('X-Request-Id',req.id);
+        runWithRequestContext({ requestId: req.id, userId: actor.id }, next);
+    }, criticalWriteResponse, auditRequests);
+    app.use('/api', createSessionsRouter(deps), createAdminUsersRouter(deps));
+    app.use((err, _req, res, _next) => res.status(err.status || 500).json({ error: err.message }));
+    const server = await new Promise(resolve => {
+        const listener = app.listen(0,'127.0.0.1',() => resolve(listener));
+    });
+    t.after(async () => {
+        server.closeAllConnections(); await new Promise(resolve => server.close(resolve));
+        await flushAllWrites();
+        await execute('DELETE FROM audit_logs WHERE user_id=?',[user.id]);
+        await execute('DELETE FROM model_usage_events WHERE user_id=?',[user.id]);
+        await execute('DELETE FROM api_call_logs WHERE user_id=?',[user.id]);
+        await execute('DELETE FROM mcp_call_logs WHERE user_id=?',[user.id]);
+        await execute('DELETE FROM messages WHERE user_id=?',[user.id]);
+        await execute('DELETE FROM sessions WHERE user_id=?',[user.id]);
+        await execute('DELETE FROM models WHERE user_id=?',[user.id]);
+        await execute('DELETE FROM users WHERE id=?',[user.id]);
+    });
+    return { user, manager, admin, as(value) { actor = value; },
+        async call(route, method='GET', body, expected=200) {
+            const response = await fetch('http://127.0.0.1:' + server.address().port + '/api/' + route,
+                {method,headers:{'content-type':'application/json'},body: JSON.stringify(body)});
+            const buffer = Buffer.from(await response.arrayBuffer());
+            assert.equal(response.status, expected, '接口 ' + route + ' 返回 ' + response.status);
+            await flushAllWrites();
+            return { buffer, json: () => JSON.parse(buffer), request: response.headers.get('x-request-id') };
+        }
+    };
+}
+
+test('实际会话、拒绝、日志查阅与跨来源筛选，旧数据不伪造成功', async t => {
+    const { user,manager,admin,as,call } = await fixture(t);
+    const id = (await call('sessions','POST',{ title: '合成会话标题' })).json().id;
+    await call('sessions/' + id + '/pin','PUT',{ isPinned: true });
+    const prompt = await call('sessions/' + id + '/system-prompt','PUT',{ systemPrompt:'敏感原文样本' });
+    await call('sessions/' + id + '/export');
+    await call('sessions/' + id + '/print');
+    await call('sessions/not-existing/system-prompt','PUT',{systemPrompt:'另一个样本'},404);
+    await call('admin/logs','GET',undefined,403);
+    as(manager);
+    await call('admin/logs?dataset=all','GET',undefined,403);
+    await call('admin/logs/export','GET',undefined,403);
+    await call('admin/compliance/jobs','POST',{},403);
+    const found = (await call('admin/logs?objectId=' + id)).json();
+    assert.equal(found.total,4);
+    assert.equal(found.health, undefined);
+    assert.ok(found.data.every(row => row.audit_meta.result==='success'));
+    assert.doesNotMatch(JSON.stringify(found), /敏感原文样本|合成会话标题/);
+    as(admin);
+    const byRequest = (await call('admin/logs?dataset=all&requestId=' + prompt.request)).json();
+    assert.equal(byRequest.total,1);
+    assert.equal(byRequest.data[0].audit_meta.code,'chat.prompt.update');
+    assert.equal(byRequest.data[0].audit_meta.objectId,id);
+    const failed = (await call('admin/logs?result=failed&objectId=not-existing')).json();
+    assert.equal(failed.data[0].audit_meta.reason,'HTTP_404');
+    const denied = (await call('admin/logs?result=denied&username=' + user.username)).json();
+    assert.equal(denied.total,4);
+    const fixed = (await call('admin/logs?limit=2')).json();
+    const next = (await call('admin/logs?limit=2&page=2&boundary=' + fixed.boundary)).json();
+    assert.equal(fixed.total,next.total);
+    assert.ok(next.data.every(row => !fixed.data.some(a=>a.id===row.id)));
+    assert.ok(fixed.health.queues.length >= 4);
+    await call('admin/logs?dataset=unknown','GET',undefined,400);
+    await call('admin/logs?start=2026-02-30','GET',undefined,400);
+    await execute("INSERT INTO audit_logs(user_id,action) VALUES (?,'历史日志')",[user.id]);
+    const old = await records.listAuditRecords(admin,{ username:user.username, result:'unknown' });
+    assert.ok(old.data.some(row=>row.action==='历史日志' && !row.audit_meta));
+});
+
+test('任务终态和操作记录与业务事务一致，回滚不留成功事件', async t => {
+    const { user,admin } = await fixture(t);
+    const id = randomUUID();
+    t.after(async () => execute('DELETE FROM audit_logs WHERE audit_meta->>\'runId\'=?',[id]));
+    await execute("INSERT INTO agent_runs(id,user_id,goal,status) VALUES (?,?,'回归样本','queued')",[id,user.id]);
+    try {
+        await assert.rejects(transaction(async trx => {
+            await trx.execute("UPDATE agent_runs SET status='completed' WHERE id=?",[id]);
+            throw new Error('模拟回滚');
+        }), /模拟回滚/);
+        await execute("UPDATE agent_runs SET status='partial' WHERE id=?",[id]);
+        await execute("UPDATE agent_runs SET status='partial' WHERE id=?",[id]);
+        const data = await records.listAuditRecords(admin,{ runId:id, dataset:'all' });
+        assert.deepEqual(data.data.map(row=>row.audit_meta.result),['partial','accepted']);
+        assert.ok(data.data.every(row=>row.username===user.username && row.audit_meta.operationId===id));
+    } finally { await execute('DELETE FROM agent_runs WHERE id=?',[id]); }
+});
+
+test('失败回复已保存时仍标记业务失败，接纳与终态按轮次关联', async t => {
+    const { user,admin } = await fixture(t);
+    const sid = randomUUID(), id = randomUUID();
+    await execute('INSERT INTO sessions(id,user_id) VALUES (?,?)',[sid,user.id]);
+    await execute('INSERT INTO chat_conversation_turns(id,user_id,session_id,request_key,input_hash) VALUES (?,?,?,?,?)',
+        [id,user.id,sid,randomUUID(),'0'.repeat(64)]);
+    await execute("UPDATE chat_conversation_turns SET status='completed',outcome=?::jsonb WHERE id=?",
+        [JSON.stringify({ status:'error', code:'MODEL_EMPTY_RESPONSE', durationMs:3200, text:'不应出现的业务内容' }),id]);
+    const result = await records.listAuditRecords(admin,{operationId:id});
+    assert.equal(result.total,2);
+    assert.deepEqual(result.data.map(r=>r.audit_meta.result),['failed','accepted']);
+    assert.equal(result.data[0].audit_meta.reason,'MODEL_EMPTY_RESPONSE');
+    assert.equal(result.data[0].audit_meta.durationMs,3200);
+    assert.doesNotMatch(JSON.stringify(result),/不应出现的业务内容/);
+    await execute("DELETE FROM audit_logs WHERE audit_meta->>'operationId'=?",[id]);
+});
+
+test('合规任务并发领取唯一，失败无半包，重新申请可恢复', async t => {
+    const { admin } = await fixture(t);
+    const job = await jobs.enqueue(admin.id,{ start:'2010-01-01',end:'2010-01-01' });
+    const generated = jobs.processNext(async (_trx,_filters,consume)=>{
+        await consume(Buffer.from('test'));
+        assert.equal(await jobs.processNext(async () => { throw new Error('不应重复接纳'); }),false);
+        throw new Error('模拟导出失败');
+    });
+    await assert.rejects(generated,/模拟导出失败/);
+    assert.equal((await jobs.getJob(admin.id,job.id)).status,'failed');
+    assert.equal((await query('SELECT part FROM audit_export_parts WHERE job_id=?',[job.id])).length,0);
+    const retry = await jobs.enqueue(admin.id,{ start:'2010-01-01',end:'2010-01-01' });
+    await assert.rejects(jobs.enqueue(admin.id,{}),{status:409});
+    await center.processExports();
+    assert.equal((await jobs.getJob(admin.id,retry.id)).status,'ready');
+    await execute('DELETE FROM audit_export_jobs WHERE id=ANY(?::uuid[])',[[job.id,retry.id]]);
+});
+
+test('审计文件跨五万条完整输出，合规包对齐独立计量、跨日、多行、任务归属和失效清理', {timeout:120000}, async t => {
+    const { user,admin,manager,as,call } = await fixture(t);
+    const sid = randomUUID();
+    const model = await queryOne("INSERT INTO models(user_id,name,model_name,url) VALUES (?,'样本','sample','http://localhost') RETURNING id",[user.id]);
+    await execute("INSERT INTO sessions(id,user_id,created_at) VALUES (?,?,'2004-02-29 11:00:00+08')",[sid,user.id]);
+    await execute(`INSERT INTO messages(session_id,user_id,model_id,role,content,token_count,created_at,usage_recorded_separately)
+        VALUES (?,?,?,'user','正文',30,'2004-02-29 10:00:00+08',true)`,[sid,user.id,model.id]);
+    await execute("INSERT INTO model_usage_events(user_id,model_id,token_count,created_at) VALUES(?,?,30,'2004-02-29 10:00:00+08')",[user.id,model.id]);
+    await execute(`INSERT INTO audit_logs(user_id,action,details,timestamp)
+        SELECT ?,'跨批日志', CASE WHEN i=1 THEN '首行'||chr(10)||'第二行' ELSE i::text END,
+        '2004-02-29 23:59:59.123456+08' FROM generate_series(1,50001) i`,[user.id]);
+    const filters = { start:'2004-02-29',end:'2004-02-29' };
+    as(admin);
+    const suffix = '?' + new URLSearchParams(filters);
+    const list = (await call('admin/logs' + suffix)).json();
+    assert.equal(list.total,50001);
+    const csv = (await call('admin/logs/export' + suffix)).buffer;
+    const rows = value => Papa.parse(value.toString(),{ header:true,skipEmptyLines:true }).data;
+    assert.equal(rows(csv).length,50001);
+    const job = (await call('admin/compliance/jobs','POST',filters,202)).json().job;
+    await center.processExports();
+    const ready = await jobs.getJob(admin.id, job.id);
+    assert.equal(ready.status,'ready');
+    assert.equal(await jobs.getJob(user.id,job.id),null);
+    as(manager);
+    await call('admin/compliance/jobs/' + job.id + '/download','GET',undefined,403);
+    as(admin);
+    for (const path of ['admin/compliance/export' + suffix,'admin/compliance/jobs/' + job.id + '/download']) {
+        const packageFile = await JSZip.loadAsync((await call(path)).buffer,{ checkCRC32:true });
+        const manifest = JSON.parse(await packageFile.file('manifest.json').async('string'));
+        assert.ok(manifest.complete);
+        assert.equal(manifest.datasets.find(d=>d.name==='audit_logs').written,50001);
+        for (const file of manifest.files) {
+            const data = await packageFile.file(file.name).async('nodebuffer');
+            assert.equal(file.sha256,createHash('sha256').update(data).digest('hex'));
+            assert.equal(file.rows,rows(data).length);
+        }
+        const details = rows(await packageFile.file('usage_details.csv').async('string'));
+        assert.equal(details.length,1);
+        assert.equal(details[0]['Total Tokens'],'30');
+        const costs = rows(await packageFile.file('model_costs.csv').async('string'));
+        assert.equal(costs.find(r=>Number(r['Model ID'])===model.id)['Total Tokens'],'30');
+    }
+    await execute("UPDATE audit_export_jobs SET expires_at=now()-interval '1 minute' WHERE id=?",[job.id]);
+    await jobs.expire();
+    assert.equal(await jobs.getJob(admin.id,job.id),null);
+    assert.equal((await query('SELECT part FROM audit_export_parts WHERE job_id=?',[job.id])).length,0);
+});
+
+test('诊断默认只记元数据，临时留存按密钥编号和时限限制，过期清理不影响审计',async t=>{
+    const { user,admin } = await fixture(t);
+    const key = await queryOne("INSERT INTO api_keys(user_id,name,key_hash,key_preview,status) VALUES (?,'测试',?,'test','active') RETURNING id",[user.id,randomUUID()]);
+    const previous = [process.env.AUDIT_API_CAPTURE_KEY_ID,process.env.AUDIT_API_CAPTURE_UNTIL];
+    try {
+        const record = () => recordApiCallLog({user,isApiKey:true,apiKeyId:key.id},{name:'样本'},[{role:'user',content:'诊断数据',password:'隐藏内容'}],{responseText:'回复内容'});
+        delete process.env.AUDIT_API_CAPTURE_UNTIL;
+        record();
+        process.env.AUDIT_API_CAPTURE_KEY_ID=String(key.id);
+        process.env.AUDIT_API_CAPTURE_UNTIL=new Date(Date.now()+60000).toISOString();
+        record();
+        enqueueMcpCallLog({userId:user.id,toolName:'sample',status:'success',createdAt:'2004-02-28 10:00:00'});
+        await flushAllWrites();
+        const calls = await query('SELECT request_messages,response_text FROM api_call_logs WHERE user_id=? ORDER BY id',[user.id]);
+        assert.equal(calls[0].request_messages,'');
+        assert.equal(calls[0].response_text,'');
+        assert.match(calls[1].request_messages,/诊断数据/);
+        assert.doesNotMatch(calls[1].request_messages,/隐藏内容/);
+        const summary = await records.listAuditRecords(admin,{dataset:'api',username:user.username});
+        assert.equal(summary.total,2);
+        assert.doesNotMatch(JSON.stringify(summary),/诊断数据|回复内容/);
+        await execute("UPDATE api_call_logs SET created_at=now()-interval '2 days' WHERE user_id=?",[user.id]);
+        await records.expireCapture();
+        assert.equal((await queryOne("SELECT COUNT(*) AS count FROM api_call_logs WHERE user_id=? AND response_text<>''",[user.id])).count,0);
+        await records.cleanupTools(30);
+        assert.equal((await queryOne('SELECT COUNT(*) AS count FROM mcp_call_logs WHERE user_id=?',[user.id])).count,0);
+    } finally {
+        for (const [i,name] of ['AUDIT_API_CAPTURE_KEY_ID','AUDIT_API_CAPTURE_UNTIL'].entries()) {
+            if (previous[i]===undefined) delete process.env[name]; else process.env[name]=previous[i];
+        }
+        await execute('DELETE FROM api_call_logs WHERE user_id=?',[user.id]);
+        await execute('DELETE FROM api_keys WHERE id=?',[key.id]);
+    }
+});

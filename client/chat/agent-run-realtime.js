@@ -8,6 +8,7 @@ function isAgentUiVisible() {
         : isAgentElementVisible('agent-run-detail-modal');
     return Boolean(
         detailOpen
+        || isAgentElementVisible('agent-tasks-view')
         || isAgentElementVisible('agent-workbench-modal')
         || isAgentElementVisible('agent-dag-workbench-modal')
         || isAgentElementVisible('automation-assets-view')
@@ -36,24 +37,103 @@ async function refreshAgentStreamingSnapshot(runId) {
         if (data.snapshot?.runId === runId) renderAgentStreamingPanel(data.snapshot);
     } catch (_) {}
 }
-window.Pivot.exposeModule('agent.streamingRecovery', { refreshAgentStreamingSnapshot });
+let watchedDetail = null;
+function stopDetail() {
+    watchedDetail?.controller?.abort();
+    watchedDetail = null;
+    agentSnapshotRequest++;
+}
+
+function watchDetail() {
+    stopDetail();
+    watchedDetail = { run: currentRunDetailRecord, checkedAt: Date.now(), controller: null };
+    updateAgentAutoRefresh();
+}
+
+function detailVisible() {
+    return isAgentRunDetailModalOpen() || (isAgentElementVisible('agent-tasks-view')
+        && document.getElementById('agent-tasks-view').classList.contains('has-active-detail'));
+}
+
+async function refreshWatchedDetail(payload) {
+    const watch = watchedDetail;
+    const id = watch?.run?.id;
+    const changedId = payload.run?.id || payload.notification?.run_id;
+    if (!id || activeAgentRunId !== id || !detailVisible() || watch.controller || (changedId && changedId !== id)) return;
+    const active = isAgentRunActive(watch.run.status);
+    // 终态只低频复核可见性；重连、恢复前台及当前任务事件立即核对。
+    if (!active && !payload.resync && !changedId && Date.now() - watch.checkedAt < 30000) return;
+    if (window.Pivot.moduleApi('agent.detailLoader')?.deferRefresh?.(id)) return;
+    const controller = new AbortController();
+    watch.controller = controller;
+    const current = () => watch === watchedDetail && activeAgentRunId === id && !document.hidden && detailVisible()
+        && !controller.signal.aborted && !window.Pivot.moduleApi('agent.detailLoader')?.deferRefresh?.(id);
+    try {
+        const response = await apiFetch(`${API_BASE}/agents/runs/${encodeURIComponent(id)}?view=progress`,
+            { cache: 'no-store', signal: controller.signal, timeoutMs: 12000 });
+        const data = await response.json().catch(() => ({}));
+        if (!current()) return;
+        if ([401, 403, 404].includes(response.status) || data.knowledgeAccess?.current === false) {
+            document.getElementById('agent-tasks-view')?.classList.remove('has-active-detail');
+            document.querySelectorAll('[data-agent-run-pane]').forEach(pane => pane.replaceChildren());
+            document.getElementById('agent-detail-header-actions')?.replaceChildren();
+            document.getElementById('agent-context-pane-body')?.replaceChildren();
+            closeAgentRunDetailModal({ restoreReturn: false });
+            showToast('任务或来源已不可用，请刷新列表。', 'warning');
+            return;
+        }
+        if (!response.ok || data.run?.id !== id) return;
+        watch.checkedAt = Date.now();
+        const run = data.run;
+        const nodes = currentRunDetailData?.dagNodes || [];
+        const changed = run.status !== watch.run.status || run.updated_at !== watch.run.updated_at
+            || run.event_seq !== watch.run.event_seq || (data.detailLevel === 'progress' && (
+                run.step_count !== (currentRunDetailData?.steps || []).length
+                || run.started_nodes !== nodes.filter(node => node.status !== 'pending').length
+                || run.finished_nodes !== nodes.filter(node => node.completed_at).length));
+        if (changed) {
+            await window.Pivot.legacy.openAgentRun(id, { silent: true, workflowPreview: activeAgentWorkflowPreviewRunId === id });
+        }
+        if (activeAgentRunId === id && !document.hidden && isAgentRunActive(run.status) && (payload.resync || !agentRealtimeConnected)) {
+            void refreshAgentStreamingSnapshot(id);
+        }
+    } catch (_) {
+        // 瞬时失败保留已展示记录，下一次可见刷新重试。
+    } finally {
+        watch.controller = null;
+    }
+}
+window.Pivot.exposeModule('agent.streamingRecovery', { refreshAgentStreamingSnapshot, watchDetail, stopDetail });
+
+document.addEventListener?.('visibilitychange', () => {
+    if (document.hidden) {
+        watchedDetail?.controller?.abort();
+        agentSnapshotRequest++;
+    } else if (currentUser && isAgentUiVisible()) {
+        updateAgentAutoRefresh();
+        scheduleAgentRealtimeRefresh({ resync: true });
+    }
+});
 
 async function refreshAgentVisibleState(payload = {}) {
-    if (agentRealtimePollInFlight) return;
+    if (document.hidden || !currentUser || !isAgentUiVisible()) return;
+    if (agentRealtimePollInFlight) {
+        if (payload.resync || payload.run || payload.notification) scheduleAgentRealtimeRefresh({ resync: true });
+        return;
+    }
     agentRealtimePollInFlight = true;
     try {
-        const tasks = [];
+        const tasks = [refreshWatchedDetail(payload)];
         if (Date.now() - agentControlPlaneLastRefreshAt >= 15000) {
             agentControlPlaneLastRefreshAt = Date.now();
             window.Pivot.moduleApi('agent.controlPlaneRecovery')?.schedule?.();
         }
-        const agentVisible = isAgentElementVisible('agent-tasks-view')
-            || (typeof isAgentRunDetailModalOpen === 'function' && isAgentRunDetailModalOpen());
+        const agentVisible = isAgentElementVisible('agent-tasks-view') && !detailVisible();
         const dagVisible = isAgentElementVisible('agent-dag-workbench-modal');
         const configSection = document.getElementById('agent-config-modal')?.dataset.agentConfigSection || '';
 
         if (agentVisible) {
-            if (typeof loadAgentRuns === 'function') tasks.push(loadAgentRuns());
+            if (typeof loadAgentRuns === 'function') tasks.push(loadAgentRuns(agentRunsPage, { skipAutoOpen: true }));
             if (typeof loadAgentRuntimeStatus === 'function') tasks.push(loadAgentRuntimeStatus());
             if (typeof loadAgentMetrics === 'function') tasks.push(loadAgentMetrics());
             if (typeof loadAgentNotifications === 'function') tasks.push(loadAgentNotifications());
@@ -72,14 +152,6 @@ async function refreshAgentVisibleState(payload = {}) {
             tasks.push(loadAgentEvaluationSuites({ keepDetail: true, silent: true }));
         }
         await Promise.allSettled(tasks);
-
-        const runId = payload.run?.id || payload.notification?.run_id || '';
-        if (activeAgentRunId && typeof isAgentRunDetailModalOpen === 'function' && isAgentRunDetailModalOpen() && (!runId || runId === activeAgentRunId)) {
-            try {
-                await window.Pivot.legacy.openAgentRun(activeAgentRunId, { silent: true });
-                void refreshAgentStreamingSnapshot(activeAgentRunId);
-            } catch (e) {}
-        }
     } finally {
         agentRealtimePollInFlight = false;
     }
@@ -152,12 +224,19 @@ function handleChatContextCompacted(event) {
     }
 }
 
+function recoverAgentRealtime() {
+    agentRealtimeConnected = true;
+    updateAgentAutoRefresh();
+    window.Pivot.moduleApi('agent.controlPlaneRecovery')?.schedule?.({ immediate: true });
+    scheduleAgentRealtimeRefresh({ resync: true });
+}
+
 window.Pivot.legacy.initAgentRealtime = function() {
     if (agentRealtimeSource || !window.EventSource || !currentUser) return;
     const shared = window.Pivot.moduleApi('chat.tasks');
     if (typeof shared.subscribe === 'function') {
         const unsubscribe = shared.subscribe((type, event) => {
-            if (type === 'connected' || type === 'realtime.resync') { agentRealtimeConnected = true; updateAgentAutoRefresh(); window.Pivot.moduleApi('agent.controlPlaneRecovery')?.schedule?.({ immediate: true }); void refreshAgentStreamingSnapshot(activeAgentRunId); }
+            if (type === 'connected' || type === 'realtime.resync') recoverAgentRealtime();
             else if (type === 'error') { agentRealtimeConnected = false; updateAgentAutoRefresh(); }
             else if (type === 'agent.streaming') handleAgentStreamingEvent(event);
             else if (type === 'chat.session_title') handleChatSessionTitleEvent(event);
@@ -169,14 +248,8 @@ window.Pivot.legacy.initAgentRealtime = function() {
         return;
     }
     agentRealtimeSource = new EventSource(`${API_BASE}/events`, { withCredentials: true });
-    agentRealtimeSource.addEventListener('connected', () => {
-        agentRealtimeConnected = true;
-        updateAgentAutoRefresh();
-        window.Pivot.moduleApi('agent.controlPlaneRecovery')?.schedule?.({ immediate: true });
-        void refreshAgentStreamingSnapshot(activeAgentRunId);
-    });
-    // 共享 SSE 控制器不可用时仍需通过自己的连接恢复可见状态。
-    agentRealtimeSource.addEventListener('realtime.resync', () => { window.Pivot.moduleApi('agent.controlPlaneRecovery')?.schedule?.({ immediate: true }); void refreshAgentStreamingSnapshot(activeAgentRunId); });
+    agentRealtimeSource.addEventListener('connected', recoverAgentRealtime);
+    agentRealtimeSource.addEventListener('realtime.resync', recoverAgentRealtime);
     agentRealtimeSource.addEventListener('agent.run', handleAgentRealtimeEvent);
     agentRealtimeSource.addEventListener('agent.notification', handleAgentRealtimeEvent);
     agentRealtimeSource.addEventListener('agent.channel', handleAgentRealtimeEvent);
@@ -196,7 +269,10 @@ function handleAgentStreamingEvent(event) {
     if (!payload || !payload.runId) return;
     window.Pivot.legacy.handleChatAgentStreamingEvent?.(payload);
     // 跨节点提示不携带模型正文或工具参数，不能覆盖已有流式正文。
-    if (payload.metadataOnly === true) { void refreshAgentStreamingSnapshot(payload.runId); return; }
+    if (payload.metadataOnly === true) {
+        if (!document.hidden && watchedDetail && isAgentRunActive(watchedDetail.run.status)) void refreshAgentStreamingSnapshot(payload.runId);
+        return;
+    }
     // 取消等待中的旧快照请求，避免覆盖后到的本地实时内容。
     agentSnapshotRequest += 1;
     // 只为当前打开的任务渲染，避免后台任务覆盖前台 UI
@@ -279,5 +355,5 @@ window.Pivot.legacy.closeAgentRealtime = function() {
         agentRealtimeSource.close();
         agentRealtimeSource = null;
     }
-    updateAgentAutoRefresh();
+    stopDetail();
 };

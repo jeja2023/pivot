@@ -1,6 +1,6 @@
 'use strict';
 
-const { query } = require('../db/client');
+const { query, queryOne } = require('../db/client');
 const { parseJsonObject } = require('../services/agent-validators');
 const { unpackKnowledgeOutput } = require('../services/knowledge-evidence-lineage');
 
@@ -24,4 +24,13 @@ async function readRunOverviewRows(runId) {
     return { steps: steps.slice(-100).map(presentOverviewRow), dagNodes: nodes.slice(0, 100).map(presentOverviewRow), truncated: steps.length > 100 || nodes.length > 100 };
 }
 
-module.exports = { readRunOverviewRows };
+// 轮询只比较可见变化，不取步骤输入输出、历史上下文或诊断明细。
+async function readRunProgress(runId, userId) {
+    return queryOne(`SELECT r.id, r.status, r.updated_at, r.event_seq,
+        (SELECT COUNT(*) FROM agent_steps s WHERE s.run_id = r.id) AS step_count,
+        (SELECT COUNT(*) FROM agent_dag_nodes n WHERE n.run_id = r.id AND n.status <> 'pending') AS started_nodes,
+        (SELECT COUNT(*) FROM agent_dag_nodes n WHERE n.run_id = r.id AND n.completed_at IS NOT NULL) AS finished_nodes
+        FROM agent_runs r WHERE r.id = ? AND r.user_id = ? AND r.deleted_at IS NULL`, [runId, userId]);
+}
+
+module.exports = { readRunOverviewRows, readRunProgress };

@@ -638,7 +638,8 @@ function createAgentsRouter({ authMiddleware, logAction, automationLimiter, devi
     }));
 
     router.get('/agents/artifacts', authMiddleware, asyncHandler(async (req, res) => {
-        res.json({ data: await listAgentArtifacts(req.user, normalizeLimit(req.query.limit, 30, 100)) });
+        const view = ['selector', 'summary'].includes(req.query.view) ? req.query.view : 'full';
+        res.json({ data: await listAgentArtifacts(req.user, normalizeLimit(req.query.limit, 30, 100), view) });
     }));
 
     router.post('/agents/artifacts', authMiddleware, asyncHandler(async (req, res) => {
@@ -649,7 +650,8 @@ function createAgentsRouter({ authMiddleware, logAction, automationLimiter, devi
     }));
 
     router.get('/agents/artifacts/:id/versions', authMiddleware, asyncHandler(async (req, res) => {
-        const result = await listAgentArtifactVersions(req.params.id, req.user);
+        const { view, page, limit } = req.query;
+        const result = await listAgentArtifactVersions(req.params.id, req.user, { view, page, limit });
         if (!result) return res.status(404).json({ error: '智能体结果不存在。' });
         res.json(result);
     }));
@@ -668,7 +670,7 @@ function createAgentsRouter({ authMiddleware, logAction, automationLimiter, devi
     }));
 
     router.post('/agents/artifacts/:id/rollback', authMiddleware, asyncHandler(async (req, res) => {
-        const artifact = await rollbackAgentArtifactVersion(req.params.id, req.user, req.body?.version, req.body?.note || '');
+        const artifact = await rollbackAgentArtifactVersion(req.params.id, req.user, req.body?.version, req.body?.note || '', req.body?.expectedVersion);
         if (!artifact) return res.status(404).json({ error: '智能体结果不存在。' });
         logAction(req, '回滚智能体结果版本', `结果ID: ${artifact.id}，目标版本: ${req.body?.version}`);
         res.json({ success: true, artifact });
@@ -765,7 +767,7 @@ function createAgentsRouter({ authMiddleware, logAction, automationLimiter, devi
             ,skillReference: req.body?.skillReference || null
             ,skillInputs: req.body?.skillInputs
         });
-        logAction(req, '创建智能体任务', `任务ID: ${run.id}，目标: ${String(req.body?.goal || '').slice(0, 120)}`);
+        logAction(req, '创建智能体任务', `任务ID: ${run.id}`, { runId: run.id, result: 'accepted' });
         res.status(202).json({ success: true, run });
     }));
 
@@ -774,7 +776,7 @@ function createAgentsRouter({ authMiddleware, logAction, automationLimiter, devi
         cancelAgentRun, approveAgentTool, revokeApprovedAgentTool, resumeAgentRun, listSteps });
 
     router.get('/agents/runs/:id', authMiddleware, asyncHandler(async (req, res) => {
-        const detail = await getRunDetailForUser(req.params.id, req.user, { view: req.query.view === 'overview' ? 'overview' : 'full' });
+        const detail = await getRunDetailForUser(req.params.id, req.user, { view: ['overview', 'progress'].includes(req.query.view) ? req.query.view : 'full' });
         if (!detail) return res.status(404).json({ error: '智能体任务不存在。' });
         res.json(detail);
     }));
@@ -977,14 +979,14 @@ function createAgentsRouter({ authMiddleware, logAction, automationLimiter, devi
             goal: req.body?.goal
         });
         if (!run) return res.status(404).json({ error: '智能体任务不存在。' });
-        logAction(req, '修改智能体任务目标与标题', `任务ID: ${run.id}，标题: ${String(run.title || '').slice(0, 60)}，目标: ${String(run.goal || '').slice(0, 100)}`);
+        logAction(req, '修改智能体任务目标与标题', `任务ID: ${run.id}`);
         res.json({ success: true, run });
     }));
 
     router.delete('/agents/runs/:id', authMiddleware, asyncHandler(async (req, res) => {
         const run = await softDeleteAgentRun(req.params.id, req.user, req.body?.reason || '');
         if (!run) return res.status(404).json({ error: '智能体任务记录不存在。' });
-        logAction(req, '移除智能体任务记录', `任务ID: ${run.id}，目标: ${String(run.goal || '').slice(0, 120)}`);
+        logAction(req, '移除智能体任务记录', `任务ID: ${run.id}`);
         res.json({ success: true, run });
     }));
 

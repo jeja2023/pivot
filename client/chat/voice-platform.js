@@ -91,6 +91,41 @@
         if (/securityerror|secure context|https/.test(detail)) return '语音需要 HTTPS 或受信任的本地地址。';
         return '语音识别失败，请检查浏览器的本地语音能力后重试。';
     }
+    const capture = ['voice-audio', 'voice-speech-gate', 'voice-streaming-recognition'];
+    const speech = ['server-voice-synthesis', 'reply-read-aloud'];
+    const scripts = { input: capture, read: speech, realtime: [...capture, ...speech, 'realtime-voice'] };
+    let pending = null;
+
+    function cancelLoad() {
+        pending?.button.removeAttribute('aria-busy');
+        pending = null;
+    }
+    async function run(kind, button, action) {
+        const same = pending?.button === button;
+        cancelLoad();
+        if (same || !button) return;
+        const owner = window.Pivot.legacy.currentUser;
+        const session = window.Pivot.legacy.currentSessionId;
+        const request = { button };
+        pending = request;
+        button.setAttribute('aria-busy', 'true');
+        try {
+            await window.Pivot.loadScripts(['voice-text', ...scripts[kind]].map(name => '/chat/' + name + '.js'));
+        } catch (_) {
+            if (pending === request) {
+                cancelLoad();
+                window.Pivot.legacy.showToast?.('语音组件加载失败，请点击重试。', 'error');
+            }
+            return;
+        }
+        if (pending !== request) return;
+        cancelLoad();
+        if (button.isConnected && owner === window.Pivot.legacy.currentUser && session === window.Pivot.legacy.currentSessionId
+            && document.body.dataset.activeWorkspace === 'chat') return action();
+    }
+    document.addEventListener?.('pivot:chat-session-changing', cancelLoad);
+    window.addEventListener?.('pagehide', cancelLoad);
+
     function refreshButtons() {
         const reason = availability();
         for (const [id, label] of [['chat-voice-input', '语音输入'], ['chat-realtime-voice', '实时语音']]) {
@@ -103,7 +138,7 @@
             button.setAttribute('aria-label', message ? `${label}不可用：${message}` : label);
         }
     }
-    window.Pivot?.exposeModule?.('chat.voicePlatform', { availability, errorMessage, language, prepareRecognition, enhanceStream, refreshButtons,
+    window.Pivot?.exposeModule?.('chat.voicePlatform', { availability, errorMessage, language, prepareRecognition, enhanceStream, refreshButtons, run, cancelLoad,
         usesDesktopInput: () => desktopRecognition()?.supported?.() === true });
     if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', refreshButtons, { once: true });
     else refreshButtons();

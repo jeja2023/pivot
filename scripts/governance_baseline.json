@@ -13,7 +13,7 @@
   "largeFileByteThreshold": 61440,
   "byteFiles": {
     "client/chat/agent-harness.js": 93295,
-    "client/chat/agent-run-detail.js": 65289,
+    "client/chat/agent-run-detail.js": 63192,
     "client/chat/apps-workbench-pdf-tools.js": 71373,
     "client/chat/apps-workbench-presentations.js": 91630,
     "client/chat/dag-inspector.js": 76517,

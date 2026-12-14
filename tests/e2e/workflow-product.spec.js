@@ -53,6 +53,10 @@ test('新建工作流使用弹窗，支持键盘关闭、焦点恢复及窄屏�
         const bounds = await dialog.evaluate(element => { const rect = element.getBoundingClientRect(); return { left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom, overflow: element.scrollWidth - element.clientWidth }; });
         expect(bounds.left).toBeGreaterThanOrEqual(0); expect(bounds.right).toBeLessThanOrEqual(width + 1);
         expect(bounds.top).toBeGreaterThanOrEqual(0); expect(bounds.bottom).toBeLessThanOrEqual(845); expect(bounds.overflow).toBe(0);
+        if (width >= 1366) {
+            const scrollDiff = await dialog.locator('#workflow-product-start-content').evaluate(el => el.scrollHeight - el.clientHeight);
+            expect(scrollDiff).toBeLessThanOrEqual(1);
+        }
         await page.keyboard.press('Shift+Tab');
         expect(await overlay.evaluate(element => element.contains(document.activeElement))).toBe(true);
         await page.keyboard.press('Escape');
