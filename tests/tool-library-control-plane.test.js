@@ -263,6 +263,7 @@ test('工具库目录卡片全面中文化且能力中文检索生效', () => {
     const fs = require('fs');
     const vm = require('vm');
     const path = require('path');
+    const operationsCode = fs.readFileSync(path.join(__dirname, '../client/chat/mcp-workbench-operations.js'), 'utf8');
     const code = fs.readFileSync(path.join(__dirname, '../client/chat/mcp-workbench-product.js'), 'utf8');
     const exposed = {};
     const sandbox = {
@@ -270,7 +271,7 @@ test('工具库目录卡片全面中文化且能力中文检索生效', () => {
         window: {
             Pivot: {
                 exposeModule: (name, mod) => { exposed[name] = mod; },
-                moduleApi: () => ({})
+                moduleApi: name => exposed[name] || {}
             }
         },
         document: {
@@ -280,6 +281,7 @@ test('工具库目录卡片全面中文化且能力中文检索生效', () => {
         }
     };
     vm.createContext(sandbox);
+    vm.runInContext(operationsCode, sandbox);
     vm.runInContext(code, sandbox);
 
     const mcpProduct = exposed['mcp.product'];

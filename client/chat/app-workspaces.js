@@ -680,7 +680,7 @@ const WORKSPACE_SCRIPT_GROUPS = {
         '/chat/share-collaborators-dialog.js',
         '/chat/tool-policy.js', '/chat/mcp-workbench-common.js', '/chat/mcp-workbench-local-auth.js',
         '/chat/mcp-workbench-credentials.js', '/chat/agent-automation-resources.js',
-        '/chat/mcp-workbench-form.js', '/chat/mcp-workbench-product.js', '/chat/mcp-workbench-actions.js', '/chat/mcp-workbench-api-operations.js', '/chat/mcp-workbench-main.js'
+        '/chat/mcp-workbench-form.js', '/chat/mcp-workbench-operations.js', '/chat/mcp-workbench-product.js', '/chat/mcp-workbench-actions.js', '/chat/mcp-workbench-api-operations.js', '/chat/mcp-workbench-main.js'
     ]
 };
 // 工作流编排器复用 Agent 脚本，但 DOM 根节点独立。此前只加载 agent 模板后

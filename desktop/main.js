@@ -38,6 +38,7 @@ const { writeJsonAtomic } = require('./atomic-json');
 const { buildApplicationMenu } = require('./application-menu');
 const { installRendererPermissionPolicy } = require('./renderer-permissions');
 const { normalizeSessionListViewport, shouldForwardSessionListWheel } = require('./session-list-wheel');
+const { createServerConfigController } = require('./server-config-controller');
 const { MAIN_WINDOW_TITLEBAR_HEIGHT, resolveMainWindowLayout } = require('./window-bounds');
 const {
     createWorkerApprovalStore,
@@ -52,7 +53,6 @@ let currentTargetUrl = '';
 let lastLoadError = null;
 let updaterController = null;
 let aboutWindow = null;
-let serverConfigWindow = null;
 let deliveryController = null;
 let hasManualZoomAdjustment = false;
 const sessionListViewports = new Map();
@@ -303,40 +303,7 @@ function showAboutDialog() {
 }
 
 function showServerConfigDialog() {
-    if (serverConfigWindow && !serverConfigWindow.isDestroyed()) {
-        serverConfigWindow.focus();
-        return;
-    }
-    const hasVisibleParent = Boolean(mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible());
-    serverConfigWindow = new BrowserWindow({
-        width: 520,
-        height: 560,
-        resizable: false,
-        maximizable: false,
-        minimizable: false,
-        fullscreenable: false,
-        show: false,
-        frame: false,
-        modal: hasVisibleParent,
-        parent: hasVisibleParent ? mainWindow : undefined,
-        title: '服务器连接配置',
-        backgroundColor: '#ffffff',
-        autoHideMenuBar: true,
-        webPreferences: {
-            contextIsolation: true,
-            nodeIntegration: false,
-            sandbox: true,
-            preload: path.join(__dirname, 'server-config-preload.js')
-        }
-    });
-    serverConfigWindow.once('ready-to-show', () => serverConfigWindow && serverConfigWindow.show());
-    serverConfigWindow.on('closed', () => {
-        serverConfigWindow = null;
-    });
-    serverConfigWindow.loadFile(path.join(__dirname, 'server-config.html')).catch((error) => {
-        console.error('加载服务器配置窗口失败:', error);
-        if (serverConfigWindow && !serverConfigWindow.isDestroyed()) serverConfigWindow.close();
-    });
+    serverConfigController.showServerConfigDialog();
 }
 
 function runWindowAction(action) {
@@ -845,118 +812,35 @@ ipcMain.handle('pivot-about:close', async (event) => {
     return true;
 });
 
-ipcMain.handle('pivot-server-config:close', async (event) => {
-    const window = BrowserWindow.fromWebContents(event.sender);
-    if (window && !window.isDestroyed()) window.close();
-    return true;
-});
-
-ipcMain.handle('pivot-desktop:get-server-config', async (event) => {
-    assertTrustedIpcSender(event);
-    const secret = process.env.PIVOT_STEALTH_SECRET || runtimeConfig?.stealthSecret || '';
-    return {
-        mode: runtimeConfig?.mode || 'local',
-        remoteUrl: runtimeConfig?.remoteUrl || '',
-        hasStealthSecret: Boolean(secret),
-        lockServerConfig: runtimeConfig?.lockServerConfig === true,
-        allowExternalOpen: runtimeConfig?.allowExternalOpen === true,
-        allowedExternalOrigins: runtimeConfig?.allowedExternalOrigins || [],
-        environmentName: runtimeConfig?.environmentName || ''
-    };
-});
-
-ipcMain.handle('pivot-desktop:open-server-config-dialog', async (event) => {
-    assertTrustedIpcSender(event);
-    showServerConfigDialog();
-    return true;
-});
-
-ipcMain.handle('pivot-desktop:test-server-connection', async (event, payload = {}) => {
-    assertTrustedIpcSender(event);
-    const targetUrl = String(payload.url || '').trim();
-    if (!targetUrl) return { success: false, error: '缺少服务器访问地址' };
-    try {
-        const parsed = new URL(targetUrl);
-        if (!['http:', 'https:'].includes(parsed.protocol)) {
-            return { success: false, error: '访问地址必须使用 http:// 或 https:// 协议' };
-        }
-        const secret = String(payload.stealthSecret || process.env.PIVOT_STEALTH_SECRET || runtimeConfig?.stealthSecret || '').trim();
-        const healthUrl = new URL('/api/health', parsed).toString();
-        const headers = {};
-        if (secret) {
-            Object.assign(headers, createStealthHeaders(secret, healthUrl));
-        }
-        const start = Date.now();
-        const res = await fetch(healthUrl, {
-            headers,
-            signal: AbortSignal.timeout(6000)
-        });
-        const latencyMs = Date.now() - start;
-        if (res.ok) {
-            return { success: true, latencyMs };
-        }
-        return { success: false, error: `服务器返回异常状态码 HTTP ${res.status}` };
-    } catch (err) {
-        const msg = err.name === 'TimeoutError' ? '连接超时（6秒未响应）' : (err.message || String(err));
-        return { success: false, error: msg };
-    }
-});
-
-ipcMain.handle('pivot-desktop:set-server-config', async (event, payload = {}) => {
-    assertTrustedIpcSender(event);
-    if (runtimeConfig?.lockServerConfig === true) {
-        return { success: false, error: '当前客户端配置已由管理员统一定制锁定。' };
-    }
-    const mode = payload.mode === 'local' ? 'local' : 'remote';
-    let remoteUrl = '';
-    if (mode === 'remote') {
+const serverConfigController = createServerConfigController({
+    app,
+    BrowserWindow,
+    ipcMain,
+    assertTrustedIpcSender,
+    getMainWindow: () => mainWindow,
+    getRuntimeConfig: () => runtimeConfig,
+    setRuntimeConfig: nextConfig => { runtimeConfig = nextConfig; },
+    onConfigSaved: async (nextConfig) => {
         try {
-            remoteUrl = normalizeRemoteUrl(payload.remoteUrl);
-        } catch (err) {
-            return { success: false, error: err.message || '远程服务器地址无效' };
+            updaterController?.destroy?.();
+            updaterController = setupAutoUpdater({
+                app,
+                mainWindow,
+                config: nextConfig,
+                authorizeIpc: assertTrustedIpcSender
+            });
+        } catch (updaterErr) {
+            console.warn('重新初始化更新控制器失败:', updaterErr);
         }
-    }
-    const rawSecret = typeof payload.stealthSecret === 'string' ? payload.stealthSecret.trim() : '';
-    const stealthSecret = rawSecret ? rawSecret : undefined;
-    const allowExternalOpen = payload.allowExternalOpen === true;
-    let allowedExternalOrigins;
-    try {
-        allowedExternalOrigins = normalizeTrustedExternalOrigins(payload.allowedExternalOrigins);
-    } catch (error) {
-        return { success: false, error: error.message || '外部站点白名单无效' };
-    }
-    if (allowExternalOpen && allowedExternalOrigins.length === 0) {
-        return { success: false, error: '启用外部站点打开前，至少需要配置一个受信任 Origin。' };
-    }
-    
-    saveUserDesktopConfig(app, {
-        mode,
-        remoteUrl,
-        allowExternalOpen,
-        allowedExternalOrigins,
-        ...(stealthSecret !== undefined ? { stealthSecret } : {})
-    });
-
-    if (stealthSecret !== undefined) {
-        process.env.PIVOT_STEALTH_SECRET = stealthSecret;
-    }
-
-    runtimeConfig = loadDesktopConfig(app);
-    try {
-        updaterController?.destroy?.();
-        updaterController = setupAutoUpdater({
-            app,
-            mainWindow,
-            config: runtimeConfig,
-            authorizeIpc: assertTrustedIpcSender
-        });
-    } catch (updaterErr) {
-        console.warn('重新初始化更新控制器失败:', updaterErr);
-    }
-    currentTargetUrl = '';
-    lastLoadError = null;
-    await loadTarget();
-    return { success: true };
+        currentTargetUrl = '';
+        lastLoadError = null;
+        await loadTarget();
+    },
+    createStealthHeaders,
+    loadDesktopConfig,
+    normalizeRemoteUrl,
+    normalizeTrustedExternalOrigins,
+    saveUserDesktopConfig
 });
 ipcMain.handle('pivot-desktop:status', async (event) => {
     assertTrustedIpcSender(event);
