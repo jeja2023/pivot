@@ -657,12 +657,13 @@ async function showTranscriptionAppFromRegistry(options = {}, isCurrent = () => 
     if (isCurrent()) return window.Pivot.moduleApi('apps.transcription').open(options);
 }
 
-async function showPresentationsAppFromRegistry(options = {}) {
+async function showPresentationsAppFromRegistry(options = {}, isCurrent = () => true) {
     await window.Pivot.moduleApi?.('apps.availability')?.ensureEnabled?.('presentations');
+    if (!isCurrent()) return;
     setStoredAppsActiveApp('presentations');
     const presentations = window.Pivot?.moduleApi?.('apps.presentations');
     if (typeof presentations?.showPresentationsApp === 'function') {
-        return await presentations.showPresentationsApp(options);
+        return await presentations.showPresentationsApp({ ...options, isCurrent });
     }
     await window.Pivot?.loadScriptOnce?.('/chat/apps-workbench-presentations-realtime.js');
     await window.Pivot?.loadScriptOnce?.('/chat/apps-workbench-presentations-collab.js');
@@ -671,9 +672,10 @@ async function showPresentationsAppFromRegistry(options = {}) {
     await window.Pivot?.loadScriptOnce?.('/chat/apps-workbench-presentations-persistence.js');
     await window.Pivot?.loadScriptOnce?.('/chat/apps-workbench-presentations.js');
     await window.Pivot?.loadScriptOnce?.('/chat/apps-workbench-presentation-design.js');
+    if (!isCurrent()) return;
     const loaded = window.Pivot?.moduleApi?.('apps.presentations');
     if (typeof loaded?.showPresentationsApp !== 'function') throw new Error('PPT 制作模块未能完成加载，请刷新页面后重试。');
-    return await loaded.showPresentationsApp(options);
+    return await loaded.showPresentationsApp({ ...options, isCurrent });
 }
 
 async function showMindmapsAppFromRegistry(options = {}) {
@@ -750,11 +752,9 @@ function openRegisteredApp(appId) {
             });
     }
     if (app.id === 'presentations') {
-        showPresentationsAppFromRegistry()
-            .then(() => setAppsWorkbenchState())
-            .catch(error => {
-                handleFailure(error);
-            });
+        showPresentationsAppFromRegistry({}, () => openEpoch === transcriptionOpenEpoch)
+            .then(() => { if (openEpoch === transcriptionOpenEpoch) setAppsWorkbenchState(); })
+            .catch(error => { if (openEpoch === transcriptionOpenEpoch) handleFailure(error); });
     }
     if (app.id === 'mindmaps') showMindmapsAppFromRegistry().then(() => setAppsWorkbenchState()).catch(handleFailure);
 }

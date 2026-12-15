@@ -891,17 +891,18 @@
         nativeEditor().bind(state, { requestJson, loadDocuments, resumePresence, suspend: suspendStandard });
         await load(['apps-workbench-presentation-catalog']);
         window.Pivot.moduleApi('apps.presentations.catalog').bind(state, { requestJson, openCreateModal, openCreationMode, createBlank, applyTemplate, importTemplate: importTemplatePackage, reloadTemplates: loadTemplates, flush: () => persistence.flush(), toast });
-        if (showSequence !== state.showSequence) return;
+        const isCurrent = () => showSequence === state.showSequence && options?.isCurrent?.() !== false;
+        if (!isCurrent()) return;
         ensureView(); hideOtherAppViews();
         freeLayout.bind();
         try { await loadTemplates(); } catch (error) { throw new Error('加载 PPT 模板失败：' + (error.message || '未知错误')); }
-        if (showSequence !== state.showSequence) return;
+        if (!isCurrent()) return;
         try { await loadDocuments(); } catch (error) { throw new Error('加载 PPT 文稿库失败：' + (error.message || '未知错误')); }
-        if (showSequence !== state.showSequence) return;
+        if (!isCurrent()) return;
         await refreshPresentationAiModelSelectors();
-        if (showSequence !== state.showSequence) return;
+        if (!isCurrent()) return;
         if (await window.Pivot.moduleApi('apps.presentations.library').openRequestedDocument(options,
-            { openPresentation, nativeEditor, openCreateModal, creation }) || showSequence !== state.showSequence) return;
+            { openPresentation, nativeEditor, openCreateModal, creation }) || !isCurrent()) return;
         if (!state.active && !byId('presentation-editor')?.matches('.is-native-presentation,.is-delivered-preview')) {
             byId('presentation-library')?.classList.remove('hidden');
             byId('presentation-editor')?.classList.add('hidden');

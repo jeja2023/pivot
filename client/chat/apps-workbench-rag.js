@@ -560,7 +560,7 @@ async function openAppsWorkbench(options = {}) {
         window.Pivot.moduleApi('workspaces.apps').showMindmapsAppFromRegistry(options).catch(error => { showToast(error.message, 'error'); showAppsHome(); });
     } else if (targetApp === 'presentations') {
         try {
-            await showPresentationsAppFromRegistry(options);
+            await showPresentationsAppFromRegistry(options, () => navigationSequence === appsWorkbenchNavigationSequence);
         } catch (_) {
             if (navigationSequence === appsWorkbenchNavigationSequence) showAppsHome();
         }

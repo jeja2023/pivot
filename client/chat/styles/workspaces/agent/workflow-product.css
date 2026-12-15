@@ -1854,8 +1854,8 @@ body.is-main-workspace-full .chat-container {
 
 .automation-editor-view .agent-dag-library-bar .agent-workflow-picker {
     min-width: 0 !important;
-    flex: 0 1 380px !important;
-    max-width: min(380px, 100%) !important;
+    flex: 0 1 320px !important;
+    max-width: min(320px, 100%) !important;
 }
 
 .automation-editor-view .agent-dag-library-bar-actions {
@@ -1873,7 +1873,7 @@ body.is-main-workspace-full .chat-container {
 
     .automation-editor-view .agent-dag-library-bar .agent-workflow-picker {
         flex: 1 1 220px !important;
-        max-width: 100% !important;
+        max-width: min(320px, 100%) !important;
     }
 
     .automation-editor-view .agent-dag-library-bar-actions {
