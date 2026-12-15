@@ -30,20 +30,31 @@
                 section.appendChild(node('p', 'presentation-master-task-summary',
                     [item.location, item.title, item.text && '「' + item.text + '」', item.reason].filter(Boolean).join(' · ')));
             }
-            section.appendChild(node('p', 'presentation-master-task-summary', '请补充带数字和单位的原文、说明怎么改，或切换制作模型后继续。'));
+            section.appendChild(node('p', 'presentation-master-task-summary', task.citationReview.canRecheck
+                ? '保持原模型并留空补充说明，可直接继续。系统只用已保存的材料复核并排版，不新增模型调用。仍缺依据时，请补充完整原文。'
+                : '请补充带数字和单位的原文、说明怎么改，或切换制作模型后继续。'));
             container.appendChild(section);
         }
         const field = node('label', 'modal-form-field');
         const note = node('textarea', 'form-input presentation-master-task-answer');
         note.rows = 2; note.maxLength = 4000;
-        note.placeholder = '可粘贴包含数字、单位的原文。填写后需重新确认最终方案。';
-        field.append(node('span', 'modal-form-label', '补充说明或修改意见（选填）'), note);
+        note.placeholder = task.citationReview?.canRecheck ? '留空按原材料复核，或补充包含数字、单位和适用条件的原文。'
+            : '可粘贴包含数字、单位的原文。填写后需重新确认最终方案。';
+        field.append(node('span', 'modal-form-label', task.citationReview && !task.citationReview.canRecheck
+            ? '补充说明或修改意见（沿用原模型时必填）' : '补充说明或修改意见（选填）'), note);
         const revision = Object.assign(node('input'), { type: 'checkbox' });
         const label = node('label', 'presentation-master-page-review-check hidden');
         label.append(revision, node('span', '', '允许按上述说明调整原清单'));
         note.addEventListener('input', () => { label.classList.toggle('hidden', !note.value.trim()); });
         container.append(field, label);
-        return () => note.value.trim() ? { resumeNote: note.value.trim(), revisePlan: revision.checked } : {};
+        return modelId => {
+            if (note.value.trim()) return { resumeNote: note.value.trim(), revisePlan: revision.checked };
+            if (task.citationReview && !task.citationReview.canRecheck && String(task.request?.modelId) === modelId) {
+                note.focus();
+                throw new Error('请补充原文、填写修改意见，或切换制作模型后继续。');
+            }
+            return {};
+        };
     }
 
     function mount(container, task, node) {
@@ -427,6 +438,9 @@
 
     function formatTurnWork(item) {
         if (!item || typeof item !== 'object') return '';
+        if (item.visualPlan) return '规划全稿配色、背景和逐页构图';
+        if (item.precisionPage) return `AI 精排第 ${item.precisionPage} 页`;
+        if (item.planPages && !item.inputKind) return `提交 ${item.planPages} 页制作清单`;
         if (item.outcome === 'input_required') {
             const stages = { direction: '确认沟通方向', design: '确认最终页面与关键数据清单', template: '确认模板制作方案' };
             return item.inputKind === 'confirmation'

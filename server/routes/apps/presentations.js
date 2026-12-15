@@ -29,6 +29,7 @@ const {
     submitPresentationTemplateForReview,
     reviewPresentationTemplate,
     deletePresentation,
+    purgePresentation,
     restoreArchivedPresentation,
     deletePresentationComment,
     duplicatePresentation,
@@ -702,10 +703,13 @@ function createPresentationsRouter({ authMiddleware, logAction, uploadLimiter, u
         res.json({ success: true });
     }));
     router.delete('/apps/presentations/:id', authMiddleware, asyncHandler(async (req, res) => {
-        const deleted = await deletePresentation(req.user, req.params.id);
-        if (!deleted) return res.status(404).json({ error: '演示文稿不存在或无权访问。' });
-        writeLog(req, '归档PPT演示文稿', `文稿: ${req.params.id}`);
-        return res.json({ success: true });
+        const permanent = String(req.query?.permanent || '').toLowerCase() === 'true';
+        const deleted = permanent
+            ? await purgePresentation(req.user, req.params.id)
+            : await deletePresentation(req.user, req.params.id);
+        if (!deleted) return res.status(404).json({ error: permanent ? '未找到可彻底删除的归档文稿。' : '演示文稿不存在或无权访问。' });
+        writeLog(req, permanent ? '彻底删除PPT演示文稿' : '归档PPT演示文稿', `文稿: ${req.params.id}`);
+        return res.json({ success: true, permanent });
     }));
     router.post('/apps/presentations/:id/remote-sessions', authMiddleware, asyncHandler(async (req, res) => {
         const session = await createPresentationRemoteSession(req.user, req.params.id, req.body || {});

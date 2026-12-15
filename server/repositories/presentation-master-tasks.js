@@ -58,6 +58,7 @@ async function draftCandidates(user, tenantId, filters) {
             AND (t.result_json->'state'->'request'->>'draftFirst'='true' OR t.result_json->'state'->'request'->'outlinePlan' IS NOT NULL
                 OR t.input_request->'outlinePlan' IS NOT NULL)
             AND COALESCE(t.result_json->'library'->>'archived','false')=?::text
+            AND COALESCE(t.result_json->'library'->>'deleted','false')<>'true'
             AND (NOT ?::boolean OR t.result_json->'library'->>'favorite'='true')
             AND (?::text='' OR EXISTS (SELECT 1 FROM jsonb_array_elements_text(COALESCE(t.result_json->'library'->'tags','[]'::jsonb)) AS tags(value) WHERE value LIKE ?))
             AND (t.result_json->'publicResult'->'files') @> jsonb_build_array(jsonb_build_object('format','pptx','renditionId',r.id))
@@ -75,8 +76,17 @@ async function updateDraftLibrary(user, tenantId, id, changes) {
     return queryOne(`UPDATE tool_tasks SET result_json=jsonb_set(result_json,'{library}',COALESCE(result_json->'library','{}'::jsonb)||?::jsonb)
         WHERE id=? AND user_id=? AND (tenant_id IS NULL OR tenant_id=?) AND tool_name=?
             AND (status='completed' OR result_json->>'publishedRevision' IS NOT NULL)
+            AND COALESCE(result_json->'library'->>'deleted','false')<>'true'
             AND COALESCE(result_json->'library'->>'archived','false')=?::text RETURNING id`,
     [JSON.stringify(changes), id, user.id, tenantId, TOOL, String(changes.archived === false)]);
+}
+async function purgeDraftLibrary(user, tenantId, id) {
+    return queryOne(`UPDATE tool_tasks SET result_json=jsonb_set(result_json,'{library}',COALESCE(result_json->'library','{}'::jsonb)||jsonb_build_object('archived',true,'deleted',true,'deletedAt',NOW()))
+        WHERE id=? AND user_id=? AND (tenant_id IS NULL OR tenant_id=?) AND tool_name=?
+            AND (status='completed' OR result_json->>'publishedRevision' IS NOT NULL)
+            AND COALESCE(result_json->'library'->>'archived','false')='true'
+            AND COALESCE(result_json->'library'->>'deleted','false')<>'true' RETURNING id`,
+    [id, user.id, tenantId, TOOL]);
 }
 async function saveReviewPages(user, id, revision, snapshot, commit) {
     return transaction(async client => {
@@ -187,4 +197,4 @@ async function admit(user, create, excludedTaskId = '', outlineKey = '') {
     });
 }
 
-module.exports = { TOOL, read, latest, recent, draftCandidates, updateDraftLibrary, saveReviewPages, findActive, executionStatus, withExecution, saveProgressSnapshot, updateProgressRetention, claim, save, renew, release, parentActive, acceptResponse, resume, admit };
+module.exports = { TOOL, read, latest, recent, draftCandidates, updateDraftLibrary, purgeDraftLibrary, saveReviewPages, findActive, executionStatus, withExecution, saveProgressSnapshot, updateProgressRetention, claim, save, renew, release, parentActive, acceptResponse, resume, admit };

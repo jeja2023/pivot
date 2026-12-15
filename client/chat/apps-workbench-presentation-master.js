@@ -743,9 +743,18 @@
             modelWrap.appendChild(node('span', 'modal-form-label', '制作模型'));
             const resumeModel = node('select', 'form-input'); resumeModel.id = 'presentation-master-resume-model';
             const formModel = modal && byId('presentation-master-model');
+            const original = String(value.request?.modelId || '');
+            const keepOriginal = () => {
+                if (!value.citationReview?.canRecheck || !original) return;
+                if (!Array.from(resumeModel.options).some(item => item.value === original)) {
+                    resumeModel.appendChild(new Option('沿用原制作模型', original));
+                }
+                resumeModel.value = original;
+            };
             if (formModel) {
                 for (const option of formModel.options) resumeModel.appendChild(option.cloneNode(true));
                 resumeModel.value = formModel.value;
+                keepOriginal();
                 resumeModel.addEventListener('change', () => { formModel.value = resumeModel.value; });
             }
             modelWrap.appendChild(resumeModel);
@@ -761,7 +770,6 @@
             playIcon.setAttribute('aria-hidden', 'true');
             resume.append(playIcon, node('span', '', readRepair ? '仅修复所选页面' : '从检查点继续'));
             if (historySession) {
-                const original = String(value.request?.modelId || '');
                 resumeModel.appendChild(new Option(original ? '沿用原制作模型' : '正在加载可用模型…', original));
                 resume.disabled = !original;
                 const sequence = epoch;
@@ -770,6 +778,7 @@
                 }).then(() => {
                     if (!isProcessCurrent(sequence) || !resumeModel.isConnected) return;
                     if (original && !resumeModel.value) resumeModel.appendChild(new Option('沿用原制作模型', original, true, true));
+                    keepOriginal();
                     resume.disabled = !resumeModel.value;
                 });
             }
@@ -785,11 +794,12 @@
                     resumeBudget.focus();
                     throw new Error('请先提高续跑累计模型预算，或填 0 取消累计上限。');
                 }
+                const modelId = resumeModel.value || formModel?.value || '';
                 await helpers.requestJson(API + '/tasks/' + encodeURIComponent(value.id) + '/resume', modelPost({
                     tokenBudget: tokenBudget > 0 ? Math.max(tokenBudget, currentBudget ?? 0) : tokenBudget,
                     maxSteps: requestedSteps,
-                    modelId: resumeModel.value || formModel?.value || '',
-                    ...(readRepair ? readRepair() : readNote())
+                    modelId,
+                    ...(readRepair ? readRepair() : readNote(modelId))
                 }));
                 await poll(value.id, sequence, true);
             } catch (error) { if (isProcessCurrent(sequence)) { resume.disabled = false; feedback.textContent = errorText(error); } } });

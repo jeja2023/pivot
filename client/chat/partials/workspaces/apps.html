@@ -545,11 +545,11 @@
                                             </button>
                                             <div class="presentation-dropdown-divider" role="separator"></div>
                                             <div class="presentation-dropdown-group-label" role="presentation">已有文件</div>
-                                            <button class="btn-secondary presentation-dropdown-item" type="button" data-presentation-native-open title="导入或继续编辑 PPTX">
-                                                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" width="16" height="16" aria-hidden="true"><polygon points="23 7 16 12 23 17 23 7"/><rect x="1" y="5" width="15" height="14" rx="2" ry="2"/></svg>
+                                            <button class="btn-secondary presentation-dropdown-item" type="button" data-presentation-native-open title="导入本地 PPTX 原稿">
+                                                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" width="16" height="16" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
                                                 <div class="presentation-dropdown-text">
-                                                    <strong>导入或打开 PPTX</strong>
-                                                    <small>在工作台编辑页面对象</small>
+                                                    <strong>导入本地 PPTX</strong>
+                                                    <small>上传本地原稿并在工作台编辑页面对象</small>
                                                 </div>
                                             </button>
                                         </div>
@@ -714,6 +714,10 @@
                                                 </div>
                                             </button>
                                             <div class="presentation-dropdown-divider"></div>
+                                            <button id="presentation-open-native-btn" class="btn-secondary presentation-dropdown-item" type="button" data-presentation-open-current-native>
+                                                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="15" height="15" aria-hidden="true"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
+                                                <div class="presentation-dropdown-text"><strong>以原生 PPTX 微调</strong><small>转为原生 PPTX 原稿并编辑底层页面对象</small></div>
+                                            </button>
                                             <button id="presentation-delivery-history" class="btn-secondary presentation-dropdown-item" type="button">
                                                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="15" height="15" aria-hidden="true"><path d="M3 12a9 9 0 1 0 2-6L3 8M3 3v5h5M12 7v5l4 2"/></svg>
                                                 <div class="presentation-dropdown-text"><strong>查看交付记录</strong><small>核验状态、网页预览与文件下载</small></div>

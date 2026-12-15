@@ -1,5 +1,7 @@
 (function () {
     const MODEL_ERROR_REASONS = {
+        PPT_MASTER_BUDGET_EXHAUSTED: '累计模型预算不足', PPT_MASTER_QUOTA_EXCEEDED: '模型今日额度已用完',
+        PPT_MASTER_MODEL_UNAVAILABLE: '所选制作模型不可用',
         PPT_MASTER_UPSTREAM_CONTEXT_LIMIT: '模型服务拒绝了本轮上下文',
         PPT_MASTER_MODEL_TIMEOUT: '模型请求超时',
         PPT_MASTER_MODEL_RATE_LIMIT: '模型服务暂时限流',
@@ -56,7 +58,17 @@
         return (detail[kind] || reason) + '。';
     }
 
+    const PAGE_ERROR_REASONS = {
+        PPT_MASTER_OUTLINE_AI_SVG_TRUNCATED: '模型返回的页面被截断', PPT_MASTER_OUTLINE_AI_SVG_INVALID: '未返回完整有效的 SVG',
+        PPT_MASTER_PAGE_SOURCE_REVIEW_REQUIRED: '页面文字与已核对清单不一致', PPT_MASTER_OUTLINE_PAGE_LAYOUT: '矢量版式检查未通过',
+        PPT_MASTER_OUTLINE_PAGE_READABILITY: '页面可读性检查未通过', PPT_MASTER_OUTLINE_PAGE_COMPOSITION: '页面构图未通过检查'
+    };
+
     function preparationDiagnostic(item) {
+        if (item.pageRejected) return `第 ${item.precisionPage} 页${PAGE_ERROR_REASONS[item.errorCode] || '候选稿未通过'}，请在逐页检查中查看详情。`;
+        const batchIssues = { range: '分批清单的起始页、批次大小或总页数不符', identity: '分批清单的项目或方案说明与前一批不一致',
+            capacity: '分批清单累计条目超出整稿容量', stage: '当前阶段不能提交分批清单' };
+        if (Object.hasOwn(batchIssues, item.batchIssue)) return batchIssues[item.batchIssue] + (item.outcome === 'retry' ? '，已请求模型修正。' : '。');
         if (item.correctionKind === 'plan_body') return item.fieldMessage || '正文要点未通过校验。';
         if (item.correctionKind === 'action_fields') return item.fieldMessage || `同批第 ${item.actionIndex} 项制作动作含不支持的参数（${item.actionType}）。`;
         const project = (item.actions || []).find(entry => entry.projectIssues?.length);
@@ -143,7 +155,7 @@
         panel.appendChild(issues);
     }
 
-    function mountOutlinePages(panel, pages, { openPages, openHistory, openList, node, retry, fromOutline }) {
+    function mountOutlinePages(panel, pages, { openPages, openHistory, openList, node, retry, fromOutline, pageStrategy }) {
         if (!pages?.length) return;
         const list = node('details', 'presentation-master-outline-pages');
         list.open = openList;
@@ -156,7 +168,8 @@
         const modes = [aiCount && 'AI 精排 ' + aiCount + ' 页', chartCount && '原生图表 ' + chartCount + ' 页',
             structuredCount && '方案排版 ' + structuredCount + ' 页', fallbackCount && '保底 ' + fallbackCount + ' 页',
             attempts && '精排尝试 ' + attempts + ' 次'].filter(Boolean);
-        const modeNote = modes.length ? '（' + modes.join(' · ') + '）' : '';
+        const modeNote = pageStrategy ? `（AI 精排 ${aiCount} 页 · 程序排版 ${structuredCount} 页 · 保底 ${fallbackCount} 页）`
+            : modes.length ? '（' + modes.join(' · ') + '）' : '';
         const listSummary = node('summary', 'presentation-master-outline-pages-summary');
         listSummary.append(
             node('span', 'presentation-master-outline-pages-title', '查看逐页检查'),
@@ -181,7 +194,7 @@
             if (fromOutline && page.renderMode === 'ai') {
                 rowSummary.appendChild(node('span', 'presentation-master-outline-page-badge is-ai', 'AI 模板精排'));
             } else if (fromOutline && page.renderMode === 'structured') {
-                rowSummary.appendChild(node('span', 'presentation-master-outline-page-badge is-ai', '按视觉方案排版'));
+                rowSummary.appendChild(node('span', 'presentation-master-outline-page-badge is-ai', pageStrategy ? '程序排版' : '按视觉方案排版'));
             } else if (fromOutline && page.renderMode === 'fallback') {
                 rowSummary.appendChild(node('span', 'presentation-master-outline-page-badge is-fallback', '保底版式'));
             } else if (fromOutline && page.renderMode === 'chart') {
@@ -197,7 +210,8 @@
             const rowBody = node('div', 'presentation-master-outline-page-body');
             const fallbackPassed = fromOutline && status === 'passed' && page.renderMode === 'fallback';
             const fallbackReason = fallbackPassed && page.fallbackReason ? outlineCheckMessage(page.fallbackReason) : '';
-            if (fallbackPassed) rowBody.appendChild(node('p', 'presentation-master-outline-page-meta', '本页已按确认大纲排版并通过检查。'));
+            if (fallbackPassed) rowBody.appendChild(node('p', 'presentation-master-outline-page-meta', pageStrategy
+                ? '本页精排未通过，已按原清单排版并通过检查。' : '本页已按确认大纲排版并通过检查。'));
             for (const issue of page.evidenceIssues || []) {
                 const field = issue.field === 'visual' ? '版式' : issue.field === 'title' || issue.titleClaim ? '标题' : issue.field?.startsWith('point-')
                     ? '第 ' + issue.field.slice(6) + ' 项正文' : '第 ' + (issue.item || '待核对') + ' 项';
@@ -351,11 +365,12 @@
 
     function mountOutlineControls(panel, value, { openPages, openHistory = new Set(), openList, node, retry, openOutline }) {
         mountVisualThemeSwatch(panel, value.visualTheme, node);
-        const allowFallbackRetry = Boolean(value.status === 'completed' && value.outlinePlanId
+        const hasPageReview = Boolean(value.outlinePlanId || value.pageStrategy);
+        const allowFallbackRetry = Boolean(value.status === 'completed' && hasPageReview
             && value.outlinePages?.some(page => page.canRetry && ['fallback', 'structured'].includes(page.renderMode)));
         mountOutlinePages(panel, value.outlinePages, {
-            openPages, openHistory, openList: openList || value.status === 'failed', node, fromOutline: Boolean(value.outlinePlanId),
-            retry: (value.recoverable || allowFallbackRetry) && (value.outlinePlanId || value.error?.code === 'PPT_MASTER_PAGE_SOURCE_RETRIES_EXHAUSTED') ? retry : null
+            openPages, openHistory, openList: openList || value.status === 'failed', node, fromOutline: hasPageReview, pageStrategy: value.pageStrategy,
+            retry: (value.recoverable || allowFallbackRetry) && (hasPageReview || value.error?.code === 'PPT_MASTER_PAGE_SOURCE_RETRIES_EXHAUSTED') ? retry : null
         });
         if (value.outlinePlanId && (value.recoverable || !['working', 'input_required'].includes(value.status))) {
             const actions = node('div', 'presentation-master-task-actions presentation-master-outline-actions');

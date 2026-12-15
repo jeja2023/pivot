@@ -172,8 +172,8 @@
     },
     {
       "file": "server/repositories/presentation-master-tasks.js",
-      "count": 23,
-      "rationale": "制作查询及执行租约额外校验租户。在线执行使用轻量租约查询，授权材料、制作产物和清理状态复核继续生效。",
+      "count": 24,
+      "rationale": "制作查询、执行租约及归档彻底删除均额外校验租户与所有者。彻底删除仅对已归档且未删除的任务标记 library.deleted，保留底层任务审计台账；在线执行使用轻量租约查询，授权材料、制作产物和清理状态复核继续生效。",
       "verification": "tests/presentation-master-postgres.test.js 覆盖任务租约与交付权限。tests/e2e/presentation-outline-production.spec.js 检查文稿库打开及资料更新。"
     },
     {
@@ -983,8 +983,8 @@
     },
     {
       "file": "server/repositories/presentation-native.js",
-      "count": 30,
-      "rationale": "原稿读取限制租户与所有者或协作者，写入校验编辑权限与执行租约。复制时锁定所有者的原稿，关联首次导入任务和当前版本。归档在事务内停止投屏并清理在线记录，恢复仅允许同租户所有者。",
+      "count": 31,
+      "rationale": "原稿读取限制租户与所有者或协作者，写入校验编辑权限与执行租约。复制时锁定所有者的原稿，关联首次导入任务和当前版本。归档在事务内停止投屏并清理在线记录，恢复与彻底删除均仅允许同租户所有者操作已归档原稿。",
       "verification": "tests/presentation-native-postgres.test.js、tests/presentation-native-page-revision.test.js、tests/e2e/presentation-outline-production.spec.js 覆盖任务、角色、复制版本和归档恢复。"
     },
     {
@@ -1115,8 +1115,8 @@
     },
     {
       "file": "server/repositories/presentation-document-lifecycle.js",
-      "count": 7,
-      "rationale": "归档和恢复都在事务中按租户、所有者和文稿标识筛选。恢复锁定已归档文稿，只还原时间匹配的独立个人产物，不重启已关闭投屏。",
+      "count": 10,
+      "rationale": "归档、恢复和彻底删除都在事务中按租户、所有者和文稿标识筛选。恢复锁定已归档文稿，只还原时间匹配的独立个人产物；彻底删除仅允许删除已归档文稿并级联清理子表及无引用个人产物。",
       "verification": "tests/presentation-hardening.test.js、tests/e2e/presentation-usability.spec.js 覆盖归档、筛选和恢复。"
     },
     {

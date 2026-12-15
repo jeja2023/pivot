@@ -524,6 +524,37 @@ test('工作中轮询保留用量展开与停止操作，短暂失败后自动�
     } finally { await context.close(); }
 });
 
+test('自主精排不依赖大纲编号展示精排、保底、重试及分批错误', async () => {
+    const context = await fixture();
+    try {
+        const page = await pageFor(context);
+        const task = { id: 'fixture-task', status: 'completed', draftFirst: true, pageStrategy: 'precision',
+            result: { message: '初稿已生成。' },
+            outlinePages: [
+                { page: 1, title: '项目说明', status: 'passed', renderMode: 'ai', aiAttempts: 1 },
+                { page: 2, title: '后续计划', status: 'passed', renderMode: 'fallback', aiAttempts: 2, canRetry: true, fallbackReason: '源页不完整' }
+            ],
+            usageDiagnostics: [{ call: 1, step: 1, outcome: 'retry', batchIssue: 'range' },
+                { call: 2, step: 2, outcome: 'progressed', visualPlan: true }, { call: 3, step: 3, outcome: 'progressed', precisionPage: 1 }] };
+        await page.route('**/master/tasks/fixture-task', route => route.fulfill({ json: { task } }));
+        await page.locator('#presentation-master-start').click();
+        const panel = page.locator('#presentation-master-status');
+        await panel.getByText('查看逐页检查', { exact: true }).click();
+        await panel.getByText('保底版式', { exact: true }).click();
+        for (const viewport of [{ width: 1366, height: 768 }, { width: 390, height: 844 }]) {
+            await page.setViewportSize(viewport);
+            await expect(panel).toContainText('AI 精排 1 页 · 程序排版 0 页 · 保底 1 页');
+            await expect(panel.getByRole('button', { name: '重新 AI 精排第 2 页' })).toBeVisible();
+            assert(await panel.evaluate(element => element.scrollWidth <= element.clientWidth + 1));
+        }
+        await panel.getByRole('button', { name: '查看每轮模型用量（共 3 轮）' }).click();
+        const dialog = page.getByRole('dialog', { name: '每轮模型用量明细' });
+        await expect(dialog).toContainText('分批清单的起始页、批次大小或总页数不符');
+        await expect(dialog).toContainText('规划全稿配色');
+        await expect(dialog).toContainText('AI 精排第 1 页');
+    } finally { await context.close(); }
+});
+
 test('每轮明细显示失败调用、旧记录和分钟进位，桌面与窄屏均可查看', async () => {
     const context = await fixture();
     try {
@@ -767,7 +798,7 @@ test('自主制作说明自动出稿，模式和原稿冲突时不预检模型�
         const page = await pageFor(context);
         await page.getByRole('button', { name: '改用自由设计' }).click();
         const profile = page.locator('#presentation-master-profile');
-        await expect(profile.locator('option:checked')).toHaveText('自主规划并生成初稿');
+        await expect(profile.locator('option:checked')).toHaveText('自主规划与逐页 AI 精排');
         await expect(profile.locator('option[value="quick"]')).toHaveText('快速生成初稿');
         const requests = [];
         page.on('request', request => { if (request.method() === 'POST') requests.push(request.url()); });
@@ -930,14 +961,14 @@ test('关闭后迟到的旧原稿详情不能覆盖重开后已选择的新原�
         await page.addScriptTag({ path: path.join(root, 'client/chat/apps-workbench-presentation-native-jobs.js') });
         await page.addScriptTag({ path: path.join(root, 'client/chat/apps-workbench-presentation-native.js') });
         await page.evaluate(() => window.Pivot.moduleApi('apps.presentations.native').bind({}, { requestJson: window.nativeFixture }));
-        const chooser = page.locator('#presentation-native-documents'), notice = page.locator('#presentation-native-notice');
-        const open = () => page.getByRole('button', { name: '打开原稿', exact: true }).click();
-        await page.locator('#native-entry').click();
-        await chooser.selectOption('old'); await open();
+        const notice = page.locator('#presentation-native-notice');
+        const open = id => page.evaluate(nativeDocumentId => {
+            void window.Pivot.moduleApi('apps.presentations.native').open({ nativeDocumentId });
+        }, id);
+        await open('old');
         await page.waitForFunction(() => window.loadingEarlier);
         await page.getByRole('button', { name: '关闭', exact: true }).click();
-        await page.locator('#native-entry').click();
-        await chooser.selectOption('new'); await open();
+        await open('new');
         await expect(notice).toContainText('乙原稿');
         await page.evaluate(() => window.finishEarlier());
         await page.waitForFunction(() => window.earlierReturned);
@@ -994,6 +1025,36 @@ test('停滞详情显示重复动作的归档坐标，连续工具失败显示�
         await usageDialog.getByRole('button', { name: '关闭', exact: true }).click();
         await page.getByRole('button', { name: '从检查点继续' }).click();
         await expect(panel).toContainText('最近一次工具执行失败：执行工具 · text_measure · 退出码 2');
+    } finally { await context.close(); }
+});
+
+test('可按原材料复核的检查点可留空续跑，保留任务模型，缺少依据时提示补充', async () => {
+    const context = await fixture();
+    try {
+        for (const viewport of [{ width: 1366, height: 768 }, { width: 390, height: 844 }]) {
+            const page = await pageFor(context, viewport), panel = page.locator('#presentation-master-status');
+            const task = { id: 'fixture-task', status: 'failed', recoverable: true, draftFirst: true,
+                request: { presentationId: '', tokenBudget: 0, maxSteps: 80, modelId: '9' },
+                error: { code: 'PPT_MASTER_CITATION_REVIEW_REQUIRED', message: '引文待核对' },
+                citationReview: { canRecheck: true, items: [{ location: '第 2 页第 1 项', text: '建设周期 6 周' }] } };
+            const requests = [];
+            await page.route('**/master/tasks/fixture-task', route => route.fulfill({ json: { task } }));
+            await page.route('**/master/tasks/fixture-task/resume', route => {
+                requests.push(route.request().postDataJSON());
+                task.citationReview.canRecheck = false;
+                return route.fulfill({ json: { task } });
+            });
+            await page.locator('#presentation-master-start').click();
+            await expect(panel).toContainText('不新增模型调用');
+            await expect(panel.locator('#presentation-master-resume-model')).toHaveValue('9');
+            const resume = panel.getByRole('button', { name: '从检查点继续' });
+            await resume.click();
+            await expect(panel).toContainText('沿用原模型时必填');
+            assert.equal(requests.length, 1);
+            assert.equal(requests[0].modelId, '9');
+            assert.equal(requests[0].resumeNote, undefined);
+            await page.close();
+        }
     } finally { await context.close(); }
 });
 
@@ -1663,7 +1724,7 @@ test('原稿后台任务查询中断仍可操作，联网恢复原任务并停�
     } finally { await context.close(); }
 });
 
-test('原生编辑页宽屏默认画布充分展示，打开制作记录和打开其他 PPTX 弹窗关闭后均停留在编辑页', async () => {
+test('原生编辑页宽屏默认画布充分展示，关闭制作记录和取消导入本地 PPTX 后均停留在编辑页', async () => {
     const context = await fixture();
     try {
         const { page, editor } = await nativeEditorFixture(context);
@@ -1691,17 +1752,13 @@ test('原生编辑页宽屏默认画布充分展示，打开制作记录和打�
         await expect(editor).toBeVisible();
         await expect(page.locator('#presentation-library')).toBeHidden();
 
-        // 2. 通过「更多」点击打开其他 PPTX 弹出独立可关闭弹窗，关闭后仍停留在编辑页
+        // 取消本地文件选择后留在原交付稿的编辑页。
         await editor.locator('#presentation-native-more-dropdown > summary').click();
-        await editor.getByRole('button', { name: '打开其他 PPTX', exact: true }).click();
-        const pickerDialog = page.getByRole('dialog', { name: '打开其他 PPTX', exact: true });
-        await expect(pickerDialog).toBeVisible();
+        const choosing = page.waitForEvent('filechooser');
+        await editor.getByRole('button', { name: '导入本地 PPTX', exact: true }).click();
+        await (await choosing).setFiles([]);
         await expect(editor.locator('#presentation-native-editor')).toBeVisible();
-        await page.locator('#presentation-native-picker-modal').click({ position: { x: 8, y: 8 } });
-        await expect(pickerDialog).toBeVisible();
-        await pickerDialog.getByRole('button', { name: '关闭', exact: true }).click();
-        await expect(pickerDialog).toBeHidden();
-        await expect(editor.locator('#presentation-native-editor')).toBeVisible();
+        await expect(page.locator('#presentation-native-modal')).toHaveAttribute('data-document-id', 'doc-wide');
         await expect(page.locator('#presentation-library')).toBeHidden();
         await expect(editor.locator('#presentation-native-status')).toBeHidden();
         assert.equal((await editor.locator('#presentation-native-status').textContent()).trim(), '');

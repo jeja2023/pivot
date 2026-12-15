@@ -79,19 +79,24 @@
             const tdTime = document.createElement('td'); const ft = formatTime(doc.updatedAt); tdTime.textContent = ft; tdTime.title = ft;
             const tdAct = document.createElement('td'); tdAct.className = 'text-center'; const acts = document.createElement('div'); acts.className = 'presentation-row-actions';
             const commands = archived ? [['恢复', 'restore', 'btn-primary']] : [['打开', action, 'btn-primary']];
-            if (!archived && isNative) {
+            if (archived) {
+                if (doc.isOwner !== false) commands.push(['彻底删除', 'purge', 'btn-danger']);
+            } else if (isNative) {
                 if (doc.isOwner !== false) commands.push(['归档', 'delete', 'btn-secondary']);
-            } else if (!archived) {
+            } else {
                 commands.push([doc.favorite ? '取消收藏' : '收藏', 'favorite', 'btn-secondary']);
                 if (doc.isOwner !== false || doc.collaboratorRole === 'editor') commands.push(['标签', 'tags', 'btn-secondary']);
                 if (doc.isOwner !== false) {
-                    commands.push([doc.nativeVersion > 1 ? '复制最新版' : '复制', 'duplicate', 'btn-secondary']);
-                    if (doc.masterDraft && doc.nativeVersion > 1) commands.push(['复制原交付稿', 'duplicate-delivery', 'btn-secondary']);
+                    commands.push(['复制', 'duplicate', 'btn-secondary']);
                     commands.push(['归档', 'delete', 'btn-secondary']);
                 }
             }
             commands.forEach(([lbl, act, cls]) => {
-                const btn = document.createElement('button'); btn.type = 'button'; btn.className = cls; btn.textContent = lbl; btn.dataset.presentationAction = act; btn.dataset.presentationId = doc.id; btn.dataset.presentationFavorite = doc.favorite ? 'true' : 'false'; btn.dataset.presentationTags = JSON.stringify(tags); acts.appendChild(btn);
+                const btn = document.createElement('button'); btn.type = 'button'; btn.className = cls; btn.textContent = lbl; btn.dataset.presentationAction = act; btn.dataset.presentationId = doc.id; btn.dataset.presentationFavorite = doc.favorite ? 'true' : 'false'; btn.dataset.presentationTags = JSON.stringify(tags);
+                if (act === 'duplicate' && doc.masterDraft && doc.nativeVersion > 1) {
+                    btn.dataset.presentationDuplicateChoices = String(doc.nativeVersion);
+                }
+                acts.appendChild(btn);
             });
             if (commands.length > 1) {
                 const more = document.createElement('button');
@@ -134,6 +139,56 @@
         return Number.isNaN(date.getTime()) ? String(value) : date.toLocaleString('zh-CN', { hour12: false });
     }
 
+    function chooseDuplicateSource(nativeVersion) {
+        return new Promise(resolve => {
+            const overlay = document.createElement('div');
+            overlay.className = 'modal-overlay';
+            overlay.addEventListener('click', event => { if (event.target === overlay) event.stopPropagation(); });
+            const modal = document.createElement('section');
+            modal.className = 'workspace-modal';
+            modal.style.maxWidth = '420px';
+            modal.setAttribute('role', 'dialog');
+            modal.setAttribute('aria-modal', 'true');
+            modal.setAttribute('aria-label', '选择复制版本');
+            const head = document.createElement('div');
+            head.className = 'workspace-modal-header';
+            const title = document.createElement('h3');
+            title.textContent = '选择要复制的版本';
+            head.appendChild(title);
+            const body = document.createElement('div');
+            body.className = 'workspace-modal-body';
+            const desc = document.createElement('p');
+            desc.textContent = `此文稿在原生编辑器中已更新至 v${nativeVersion}，请选择要基于哪个版本创建副本：`;
+            const footer = document.createElement('div');
+            footer.style.display = 'flex';
+            footer.style.justifyContent = 'flex-end';
+            footer.style.gap = '8px';
+            footer.style.marginTop = '16px';
+            const finish = value => {
+                overlay.remove();
+                resolve(value);
+            };
+            const mkBtn = (text, cls, val) => {
+                const b = document.createElement('button');
+                b.type = 'button'; b.className = cls; b.textContent = text;
+                b.addEventListener('click', () => finish(val));
+                return b;
+            };
+            const cancelBtn = mkBtn('取消', 'btn-secondary', null);
+            const deliveryBtn = mkBtn('复制原交付稿', 'btn-secondary', 'delivery');
+            const latestBtn = mkBtn(`复制最新版（v${nativeVersion}）`, 'btn-primary', 'latest');
+            footer.append(cancelBtn, deliveryBtn, latestBtn);
+            body.append(desc, footer);
+            modal.append(head, body);
+            overlay.appendChild(modal);
+            overlay.addEventListener('keydown', event => {
+                if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); finish(null); }
+            });
+            document.body.appendChild(overlay);
+            latestBtn.focus();
+        });
+    }
+
     async function runAction(button, { API, requestJson, loadDocuments, openPresentation, toast }) {
         const { presentationId: id, presentationAction: action } = button.dataset;
         const master = button.closest('[data-presentation-master-document]');
@@ -159,8 +214,14 @@
                 if (tags === undefined || tags === null) return;
                 await requestJson(url + (master ? '/library' : ''), json('PATCH', { tags: tags.split(/[，,]/u).map(item => item.trim()).filter(Boolean) }));
             } else if (action === 'duplicate' || action === 'duplicate-delivery') {
-                const { presentation } = await requestJson(url + '/duplicate', json('POST', master
-                    ? { source: action === 'duplicate-delivery' ? 'delivery' : 'latest' } : {}));
+                let source = action === 'duplicate-delivery' ? 'delivery' : 'latest';
+                const choicesVersion = Number(button.dataset.presentationDuplicateChoices || 0);
+                if (action === 'duplicate' && master && choicesVersion > 1) {
+                    const picked = await chooseDuplicateSource(choicesVersion);
+                    if (!picked) return;
+                    source = picked;
+                }
+                const { presentation } = await requestJson(url + '/duplicate', json('POST', master ? { source } : {}));
                 await loadDocuments();
                 if (presentation.nativeDocument) {
                     await window.Pivot.moduleApi('apps.presentations.native').open({ nativeDocumentId: presentation.id, title: presentation.title }, { trigger: button });
@@ -175,8 +236,15 @@
                 if (master) await requestJson(url + '/library', json('PATCH', { archived: false }));
                 else await requestJson((nativeRow ? API + '/native/documents/' + encodeURIComponent(nativeRow.dataset.presentationNativeDocument || id) : url) + '/restore-archive', json('POST', {}));
                 toast('文稿已恢复，请在“全部状态”中查看。');
+            } else if (action === 'purge') {
+                const notice = '彻底删除后该文稿记录将从文稿库永久移除，无法恢复。确定彻底删除吗？';
+                if (!await window.Pivot.legacy.showConfirm?.('彻底删除演示文稿', notice)) return;
+                if (nativeRow) await requestJson(API + '/native/documents/' + encodeURIComponent(nativeRow.dataset.presentationNativeDocument || id) + '?permanent=true', { method: 'DELETE' });
+                else if (master) await requestJson(url + '/library?permanent=true', { method: 'DELETE' });
+                else await requestJson(url + '?permanent=true', { method: 'DELETE' });
+                toast('演示文稿记录已彻底删除。');
             } else if (action === 'delete') {
-                const notice = '归档后将从当前列表移除。可在“已归档”中恢复，恢复后原有协作关系仍保留。';
+                const notice = '归档后将从当前列表移除。可在“已归档”中恢复或彻底删除，恢复后原有协作关系仍保留。';
                 if (!await window.Pivot.legacy.showConfirm?.('归档演示文稿', notice)) return;
                 if (nativeRow) await requestJson(API + '/native/documents/' + encodeURIComponent(nativeRow.dataset.presentationNativeDocument || id), { method: 'DELETE' });
                 else await requestJson(url + (master ? '/library' : ''), master ? json('PATCH', { archived: true }) : { method: 'DELETE' });

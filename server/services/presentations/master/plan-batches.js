@@ -6,7 +6,7 @@ const { checklistLimits, pageItems } = require('./checklist-limits');
 const { normalizeTemplateUse } = require('./template-application');
 
 async function preparePlanBatch(batch, state, verifySource) {
-    const invalid = message => error(message, 'PPT_MASTER_ACTION_INVALID', 422);
+    const invalid = (message, batchIssue = 'stage') => Object.assign(error(message, 'PPT_MASTER_ACTION_INVALID', 422), { batchIssue });
     const saved = state.planBatch;
     if (state.citationDraft && state.citationRepair?.length) throw invalid('已收齐页面，请按待核对项修正引用或提交修正后的完整清单。');
     if (!state.request.draftFirst || state.request.operation === 'create_template' || state.pageRepair || state.review?.approvals?.design
@@ -18,14 +18,14 @@ async function preparePlanBatch(batch, state, verifySource) {
     if (!Number.isSafeInteger(pageCount) || pageCount < 1 || pageCount > 100 || fixed && pageCount !== state.request.pageCount
         || batch.pageCount !== undefined && batch.pageCount !== pageCount || offset !== (saved?.pages.length || 0)
         || !Array.isArray(pages) || !pages.length || pages.length > 6 || offset + pages.length > pageCount) {
-        throw invalid('请按已登记的总页数和下一 offset 分批提交，每批 1 至 6 页。');
+        throw invalid('请按已登记的总页数和下一 offset 分批提交，每批 1 至 6 页。', 'range');
     }
     const cleanProject = value => value === undefined ? undefined : String(value).trim().replace(/^\.\//, '').replace(/\/+$/, '');
     const batchProject = cleanProject(batch.project);
     const project = saved?.project ?? (batchProject || state.managedProject);
     const summary = saved?.summary ?? batch.summary;
     if (saved && (batchProject !== undefined && batchProject !== project || batch.summary !== undefined && batch.summary !== summary)) {
-        throw invalid('分批登记期间须沿用已登记的项目、页数和方案说明。');
+        throw invalid('分批登记期间须沿用已登记的项目、页数和方案说明。', 'identity');
     }
     const input = { kind: 'confirmation', stage: 'design', question: '登记页面清单', plan: { project, summary, pages } };
     let normalized;
@@ -37,7 +37,7 @@ async function preparePlanBatch(batch, state, verifySource) {
         normalized = failure.citationDraft.plan;
     }
     const combined = [...(saved?.pages || []), ...normalized.pages];
-    if (combined.reduce((count, page) => count + pageItems(page).length, 0) > checklistLimits(state).total) throw invalid('分批清单已超过整稿正文和关键数据容量，请减少待提交的条目。');
+    if (combined.reduce((count, page) => count + pageItems(page).length, 0) > checklistLimits(state).total) throw invalid('分批清单已超过整稿正文和关键数据容量，请减少待提交的条目。', 'capacity');
     const draft = { project: normalized.project, summary: normalized.summary, pageCount, pages: combined };
     if (saved?.issues?.length) draft.issues = saved.issues;
     if (combined.length < pageCount) return { planBatch: draft };

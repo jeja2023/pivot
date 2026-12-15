@@ -8,7 +8,8 @@ const { normalizeChatError } = require('../../chat-errors');
 const { estimateMessagesTokens } = require('../../context-budget');
 const { estimateTokens } = require('../../../llm');
 const { ensureModelQuota } = require('../../model-daily-quota');
-const { requestLimits } = require('./context');
+const { requestLimits, usageRecord } = require('./context');
+const { getBeijingTimestamp } = require('../../../time');
 const { DECLARED_TYPOGRAPHY } = require('./outline-layout');
 const { canonicalPageRole, normalizeAuthoringSvg } = require('./outline-ai-svg-normalizer');
 const { paletteFor, minimumBodyPx, toneFor, compositionFor, componentLayout } = require('./outline-visual-contract');
@@ -165,12 +166,12 @@ async function invokeModel({ user, state, messages, maxTokens, temperature, hook
         throw runtime.error('当前任务剩余模型预算不足以继续精排。', 'PPT_MASTER_BUDGET_EXHAUSTED', 429);
     }
     if (capacity.window < 1024) throw runtime.error('当前提示与模板超出模型上下文窗口，请切换更大窗口的制作模型。', 'PPT_MASTER_UPSTREAM_CONTEXT_LIMIT', 422);
-    const effectiveMaxTokens = capacity.maxTokens;
+    let effectiveMaxTokens = capacity.maxTokens;
     const { timeoutMs, firstResponseTimeoutMs } = pageTimeoutLimits();
 
     await hooks.ensureCurrent();
     const startedAt = Date.now();
-    const usageRef = {};
+    let usageRef;
     let releaseQuota = () => {};
     let output;
     const callFn = deps.callModel || callModelJson;
@@ -187,18 +188,51 @@ async function invokeModel({ user, state, messages, maxTokens, temperature, hook
         budget: deps.budget,
         ...(withJsonFormat ? { responseFormat: { type: 'json_object' } } : {})
     });
+    // 同一模型的兼容重发也独立记账。并发时使用页面开始前分配的步骤，不依赖最后一条记录。
+    const attempt = async withJsonFormat => {
+        usageRef = {};
+        const start = Date.now(), timestamp = getBeijingTimestamp();
+        let response, failure;
+        try {
+            response = await callFn(model, messages, buildOptions(withJsonFormat));
+        } catch (error) { failure = error; }
+        if (state.request.pageStrategy) {
+            const estimatedUsage = usageRecord(state, { inputEstimate, originalEstimate: inputEstimate }, usageRef, response, 0, estimateTokens,
+                { startedAt: timestamp, durationMs: Date.now() - start, failed: Boolean(failure) });
+            const entry = state.usageDiagnostics.at(-1);
+            entry.step = hooks.modelStep || state.steps;
+            entry.turnSummary = { outcome: failure ? 'model_failed' : 'progressed',
+                ...(failure ? { errorCode: normalizeModelError(failure, firstResponseTimeoutMs).code } : {}),
+                ...(hooks.modelPage ? { precisionPage: hooks.modelPage } : { visualPlan: true }) };
+            if (!deps.callModel && (!failure || entry.inputTokens || entry.outputTokens || entry.reportedTotal)) {
+                await recordAgentModelUsage(user, model, messages, response || '', 'ppt_master_engine', state.request.runId || '', {
+                    usageRef, budget: deps.budget, estimatedUsage: failure ? { inputTokens: 0, outputTokens: 0 } : estimatedUsage
+                });
+            }
+            if (tokenBudget > 0 && state.usedTokens > tokenBudget) {
+                throw runtime.error('本次调用已超过累计预算，已暂停制作，请提高预算后继续。', 'PPT_MASTER_BUDGET_EXHAUSTED', 429);
+            }
+        }
+        if (failure) throw failure;
+        return response;
+    };
     try {
         if (!deps.callModel) {
             releaseQuota = await ensureModelQuota(user, model, messages, effectiveMaxTokens, { signal: hooks.signal, inputEstimate });
         }
         const preferJsonFormat = !modelCache?.disableJsonResponseFormat;
         try {
-            output = await callFn(model, messages, buildOptions(preferJsonFormat));
+            output = await attempt(preferJsonFormat);
         } catch (firstErr) {
             const status = Number(firstErr?.response?.status || firstErr?.statusCode || firstErr?.status);
-            if (preferJsonFormat && (status === 400 || status === 422 || status === 500) && !hooks.signal?.aborted) {
+            if (preferJsonFormat && !MODEL_FAILURE_CODES.has(firstErr?.code)
+                && (status === 400 || status === 422 || status === 500) && !hooks.signal?.aborted) {
                 if (modelCache && status !== 500) modelCache.disableJsonResponseFormat = true;
-                output = await callFn(model, messages, buildOptions(false));
+                await hooks.ensureCurrent();
+                const retry = outputCapacity(state, limits, inputEstimate, maxTokens);
+                if (retry.remaining < 1024) throw runtime.error('剩余预算不足以重试，请提高预算后继续。', 'PPT_MASTER_BUDGET_EXHAUSTED', 429);
+                effectiveMaxTokens = retry.maxTokens;
+                output = await attempt(false);
             } else {
                 throw firstErr;
             }
@@ -210,6 +244,7 @@ async function invokeModel({ user, state, messages, maxTokens, temperature, hook
     }
     const durationMs = Date.now() - startedAt;
     try {
+        if (state.request.pageStrategy) return { output, usageRef, limits, durationMs };
         const estimatedOut = estimateTokens(typeof output === 'string' ? output : JSON.stringify(output || ''));
         const { totalTokens: used } = require('../../token-accounting').resolveGenerationUsage(usageRef,
             { inputTokens: inputEstimate, outputTokens: estimatedOut });
@@ -227,14 +262,15 @@ async function invokeModel({ user, state, messages, maxTokens, temperature, hook
     return { output, usageRef, limits, durationMs };
 }
 
-function buildVisualPlanPrompt() {
+function buildVisualPlanPrompt(precision) {
     return [
         '你是 Pivot 中驱动 PPT Master 官方模板的视觉总监。你的任务是在开始逐页绘制 SVG 之前，为整份演示文稿制定一套高质感、全稿统一且高度契合主题的视觉系统与逐页构图蓝图。',
         '请仔细阅读所选 PPT Master 模板规范（selectedTemplate.designSpec）的沟通方法与风格原则，并结合演示主题自主确定专业配色方案：',
         '- 若模板未限定固定色板，应按主题气质挑选真正高级的配色：例如 AI/机房/工程/硬科技/算力类汇报优先采用深海暗夜科技系（如 #0B1220 底板 + #131F36 卡片底 + #F1F5F9 高对比白字 + #38BDF8 科技青辅助 + #F5A623 琥珀金强调），政企/咨询/经营汇报采用高对比冷静浅色系或深石板蓝系，切忌千篇一律退回单调米黄白底。',
         '- 保证 palette.bg 与 palette.text 具有极高对比度（至少 7:1），且 surface 与 bg 之间有清晰层次。',
         '- role 仅允许使用 PPT Master 标准角色：cover、toc、section、content、ending。',
-        '- 每页指定 layout。普通页面优先按内容选择 template（按模板用途排版）、split（左标题右要点）、grid（对比矩阵）、sequence（横向步骤）、steps（纵向步骤）或 linear（分行叙述）。这些页面由宿主按已确认原文生成矢量对象。仅需专门图解或复杂构图时选 custom 逐页精排。',
+        precision ? '- 每页都由模型独立绘制，layout 只表达构图意图。逐页给出主视觉、内容层级、背景分区和强调对象，避免整稿反复套用同一套卡片。区分主色和强调色，保证正文区清晰。'
+            : '- 每页指定 layout。普通页面优先按内容选择 template（按模板用途排版）、split（左标题右要点）、grid（对比矩阵）、sequence（横向步骤）、steps（纵向步骤）或 linear（分行叙述）。这些页面由宿主按已确认原文生成矢量对象。仅需专门图解或复杂构图时选 custom 逐页精排。',
         '- 依据 expectedComposition 和每页任务变化构图。封面、步骤、方案对比、行动与总结应有各自的视觉层次。页眉、色板和字体可以统一，禁止给所有页复刻同一套大横条或角落插图。',
         '- eyebrow 留空。只在图形承担关系、顺序、对照或引导阅读时使用图形。禁止角落悬空圆环、假徽章以及在不同用途页上重复放置纯装饰。',
         '只返回单个合法 JSON 对象：',
@@ -327,7 +363,7 @@ async function planOutlineVisualSystem({ user, state, outline, baseDesign, templ
         }))
     };
     const messages = [
-        { role: 'system', content: buildVisualPlanPrompt() },
+        { role: 'system', content: buildVisualPlanPrompt(state.request?.pageStrategy === 'precision') },
         { role: 'user', content: JSON.stringify(payload) }
     ];
     const { output } = await invokeModel({

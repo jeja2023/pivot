@@ -37,7 +37,7 @@ async function prepareManagedProject(state, execute) {
 
 function currentPhase(state) {
     const approvals = state.review?.approvals;
-    if (!approvals) return '';
+    if (!approvals || state.outline && state.request.pageStrategy) return '';
     if (state.request.operation === 'create_template') return approvals.template ? 'template_files' : 'template';
     if (!approvals.design) return 'design';
     const awaitingFirst = state.authoringPages ? state.authoringPages.first !== 'passed' : !state.milestones?.firstPageWrite;

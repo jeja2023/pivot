@@ -75,7 +75,15 @@ function createLibraryDocuments(lookup) {
         });
     }
 
-    return { setLibraryDetails, duplicateLibraryDocument };
+    async function purgeLibraryDocument(user, id) {
+        const { rendition } = await librarySource(user, id, true);
+        if (!await repository.purgeDraftLibrary(user, rendition.tenant_id, id)) {
+            throw error('未找到可彻底删除的归档文稿，请先归档后再操作。', 'PPT_MASTER_LIBRARY_NOT_FOUND', 404);
+        }
+        return true;
+    }
+
+    return { setLibraryDetails, duplicateLibraryDocument, purgeLibraryDocument };
 }
 
 // 已编辑版沿用原生版本的包和预览，不沿用原交付稿的核验结论。副本从 v1 独立编辑。

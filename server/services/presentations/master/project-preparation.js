@@ -196,7 +196,7 @@ function buildScaffoldSpecsTurn(state, prep, components = false) {
     if (state.authoringPages?.lock || prep.scaffoldAppliedSignature === signature(prep.files)) return null;
     const { designFromSpec, projectFiles } = require('./outline-layout');
     const { paletteFor } = require('./outline-visual-contract');
-    const baseDesign = designFromSpec(state.templateSpec.text, state.templateSpec.id);
+    const baseDesign = designFromSpec(state.templateSpec.text, state.templateSpec.id, state.request?.productionProfile);
     const palette = paletteFor(baseDesign, baseDesign.palette, state.request?.productionProfile);
     const outlineLike = {
         title: state.request?.title || plan.summary || '演示文稿',
@@ -212,7 +212,7 @@ function buildScaffoldSpecsTurn(state, prep, components = false) {
     };
     const design = {
         ...baseDesign, ...palette, palette,
-        ...(components ? { componentLayoutVersion: 1, groupedText: state.engine.checklistGroupedValues === 1 } : {}),
+        ...(components ? { componentLayoutVersion: 2, groupedText: state.engine.checklistGroupedValues === 1 } : {}),
         productionProfile: state.request?.productionProfile,
         totalPages: outlineLike.pages.length
     };
@@ -236,7 +236,7 @@ async function recoverProjectSpecs(state, execute) {
         && ['check_svg', 'finalize', 'export'].every(tool => state.engine.tools.includes(tool))
         && (state.request.inputFiles || []).every(file => file.kind === 'text')
         && state.review.approvals.design.basis === 'automatic'
-        && state.review.approvals.design.plan.pages.every(page => page.layout && !page.values.some(item => item.chart))) {
+        && state.review.approvals.design.plan.pages.every(page => page.layout && page.layout !== 'custom' && !page.values.some(item => item.chart))) {
         return buildScaffoldSpecsTurn(state, prep, true);
     }
     if (!prep || prep.validation?.signature !== signature(prep.files)) return null;

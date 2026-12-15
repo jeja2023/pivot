@@ -668,7 +668,8 @@
 }
 
 .presentation-row-actions .btn-primary,
-.presentation-row-actions .btn-secondary {
+.presentation-row-actions .btn-secondary,
+.presentation-row-actions .btn-danger {
     display: inline-flex;
     min-width: 0;
     height: 22px;
@@ -1355,18 +1356,5 @@ body.dark-mode .presentation-catalog-tab.is-active,
 body.dark-mode .presentation-catalog-empty,
 .dark-mode .presentation-catalog-empty {
     background: var(--bg-dark-hover, rgba(30, 41, 59, 0.5));
-    border-color: var(--border);
-}
-
-body.dark-mode .presentation-native-banner,
-.dark-mode .presentation-native-banner {
-    background: rgba(59, 130, 246, 0.14);
-    border-color: rgba(59, 130, 246, 0.3);
-    color: var(--text-dark, #cbd5e1);
-}
-
-body.dark-mode .presentation-native-card,
-.dark-mode .presentation-native-card {
-    background: var(--bg-dark-hover, #1e293b);
     border-color: var(--border);
 }

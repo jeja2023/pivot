@@ -85,5 +85,9 @@ async function restoreArchive(user, id) {
     const { tenantId } = await assertTenantContext(user);
     if (!await repository.restoreArchive(user, tenantId, contract.id(id))) throw error('没有可恢复的原稿，请刷新文稿库。', 'PRESENTATION_NATIVE_NOT_FOUND', 404);
 }
+async function purge(user, id) {
+    const { tenantId } = await assertTenantContext(user);
+    if (!await repository.purge(user, tenantId, contract.id(id))) throw error('未找到可彻底删除的归档原稿，请先归档后再操作。', 'PRESENTATION_NATIVE_NOT_FOUND', 404);
+}
 
-module.exports = { get, publicDocument, publicLibraryDocument, includesNativeLibrary, list, listSharedForLibrary, versions, preview, download, remove, restoreArchive, assertEditor, assertCommenter };
+module.exports = { get, publicDocument, publicLibraryDocument, includesNativeLibrary, list, listSharedForLibrary, versions, preview, download, remove, restoreArchive, purge, assertEditor, assertCommenter };

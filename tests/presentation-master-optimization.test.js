@@ -26,9 +26,17 @@ test('模板样张与组件稿共用主色，遵守深色偏好和模板明确�
         const base = designFromSpec('- **Preferred Visual Style**: sketch-notes', id);
         const palette = paletteFor(base, base.palette);
         assert.ok(sample.background.fill === palette.primary || sample.elements.some(item => item.style.color === palette.primary), id);
-        assert.ok(contrast(palette.primary, palette.surfaceAlt) >= 4.5);
-        const dark = paletteFor(base, base.palette, { colorTone: 'dark' });
-        assert.ok(contrast('#FFFFFF', dark.bg) >= 7 && contrast(dark.text, dark.bg) >= 4.5);
+        const profile = { colorTone: 'dark' };
+        const darkBase = designFromSpec('', id, profile);
+        const dark = paletteFor(darkBase, darkBase.palette, profile);
+        assert.ok(contrast('#FFFFFF', dark.bg) >= 7);
+        for (const colors of [palette, dark]) {
+            assert.notEqual(colors.primary, colors.accent, id);
+            assert.equal(new Set([colors.bg, colors.surface, colors.surfaceAlt]).size, 3, id);
+            for (const ink of [colors.text, colors.primary, colors.accent, colors.muted]) {
+                for (const paper of [colors.bg, colors.surface, colors.surfaceAlt]) assert.ok(contrast(ink, paper) >= 4.5, id);
+            }
+        }
     }
     const base = designFromSpec('### Fallback Color Scheme\n| background | #0E1B2E |\n| body_text | #DCE6F0 |\n| accent | #D8F04A |', 'master-style-workshop-teaching');
     const palette = paletteFor(base, base.palette);
@@ -46,6 +54,63 @@ test('模板样张与组件稿共用主色，遵守深色偏好和模板明确�
     assert.match(render({ ...page, page: 1, points: ['这是一份简报'] }, 0, 'template'), /data-outline-composition="cover"/u);
     assert.match(render({ ...page, layoutHint: 'process' }, 0, 'template'), /data-outline-composition="sequence"/u);
     assert.match(render({ ...page, points: ['预算金额', '费用说明'], valueCount: 1 }, 0, 'template'), /data-outline-composition="metrics"/u);
+});
+
+test('色表按角色分别读取，缺少强调色仍保留模板底色和正文色', () => {
+    const { designFromSpec } = require('../server/services/presentations/master/outline-layout');
+    const { paletteFor } = require('../server/services/presentations/master/outline-visual-contract');
+    const template = rows => {
+        const base = designFromSpec('### Fallback Color Scheme\n' + rows, 'master-style-solution-proposal');
+        return paletteFor(base, base.palette);
+    };
+    const field = template('| Field | #FAFAFA |\n| Body | #333333 |\n| Dominant | #051C2C |\n| Hairline | #B7B7B7 |');
+    assert.deepEqual([field.bg, field.text, field.primary, field.border], ['#FAFAFA', '#333333', '#051C2C', '#B7B7B7']);
+    const dark = template('| background | #0E1B2E |\n| body_text | #DCE6F0 |\n| secondary_bg | #1A2C46 |\n| divider | #2A3F5C |');
+    assert.deepEqual([dark.bg, dark.text, dark.surface, dark.border], ['#0E1B2E', '#DCE6F0', '#1A2C46', '#2A3F5C']);
+});
+
+test('新版组件按页面用途铺设背景并保留明暗偏好、锁定色和旧检查点版式', async () => {
+    const { designFromSpec, createPageRenderer } = require('../server/services/presentations/master/outline-layout');
+    const { paletteFor } = require('../server/services/presentations/master/outline-visual-contract');
+    const { reviewRenderedPage } = require('../server/services/presentations/master/outline-render-review');
+    const sharp = require('sharp');
+    const { parse } = require('../server/services/presentations/presentation-pptx-xml');
+    for (const tone of ['template', 'light', 'dark']) {
+        const profile = { minimumBodyFontPt: 18, colorTone: tone };
+        const base = designFromSpec('', 'master-style-solution-proposal', profile);
+        const palette = paletteFor(base, base.palette, profile);
+        const design = { ...base, ...palette, palette, productionProfile: profile, componentLayoutVersion: 2 };
+        const render = await createPageRenderer(design);
+        const points = ['核对流程', '明确分工', '组织试用', '复核结果'];
+        const data = { id: 'slide_01', page: 1, title: '试点实施方案', points };
+        const legacy = await createPageRenderer({ ...design, componentLayoutVersion: 1 });
+        assert.match(legacy(data, 0, 'template'), /id="title-band"/u);
+        for (const [page, kind, fills] of [
+            [1, 'template', { 'title-panel': tone === 'template' ? palette.primary : palette.surfaceAlt }],
+            [2, 'split', { 'panel-0': palette.surface, 'panel-1': palette.surfaceAlt, 'panel-rule-1': palette.accent }],
+            [3, 'steps', { 'step-rail': tone === 'template' ? palette.primary : palette.surfaceAlt }],
+            [4, 'grid', { 'panel-2': palette.surface, 'heading-line': palette.accent }]
+        ]) {
+            const current = { ...data, page, points: kind === 'grid' ? points.slice(0, 3) : points };
+            const svg = render(current, 0, kind);
+            const doc = parse(svg);
+            for (const [id, fill] of Object.entries({ background: palette.bg, ...fills })) {
+                assert.equal(doc.getElementById(id)?.getAttribute('fill'), fill, tone + '/' + id);
+            }
+            const contract = { ...current, values: current.points.map(text => ({ text })) };
+            assert.equal(inspectPageSource(svg, contract).missingValues.length, 0);
+            await assertReadableOutlineSvg(svg, { page: contract, profile, palette, totalPages: 4 });
+            const png = await sharp(Buffer.from(svg)).png().toBuffer();
+            await reviewRenderedPage(png, tone, page, { strictTone: true, frames: [], palette });
+        }
+    }
+    const base = designFromSpec('', 'master-style-science-explainer');
+    const palette = paletteFor(base, base.palette);
+    const render = await createPageRenderer({ ...base, ...palette, palette, componentLayoutVersion: 2 });
+    const doc = parse(render({ id: 'slide_02', page: 2, title: '试点运行方案', points: ['梳理流程', '跟进反馈'] }, 0, 'steps'));
+    for (const id of ['heading', 'index-1']) {
+        assert.equal(doc.getElementById(id).getElementsByTagName('text')[0].getAttribute('fill'), palette.text);
+    }
 });
 
 test('终稿检查区分空白边距、分隔线、越界文字和色板偏移', async () => {

@@ -20,6 +20,7 @@ const { checkModel } = require('./model-preflight');
 const { getRunnableModelForUserAsync } = require('../../models');
 const { initializeReview, invalidateLegacyReceipt, reopenReview, resetCitationRepair, approvalIssue, exportReview, verifyReceipt, reviewRecoveryGuidance } = require('./review-plan');
 const { CITATION_REVIEW_REQUIRED } = require('./citation-repair');
+const { canRecheckDraft } = require('./citation-recovery');
 const { registerSupplement } = require('./user-supplements');
 const { createReviewPreviewService, exportForPreview } = require('./review-previews');
 const progressSnapshots = require('./progress-snapshots');
@@ -130,17 +131,18 @@ function publicResult(row, task) {
         lastActionCorrection: state?.lastActionCorrection,
         usageDiagnostics: usageDiagnosticsView(state, task.error),
         recoverable: Boolean(state && !data.workspaceCleanedAt && (!state.pendingKind || state.response) && (task.status === 'failed' || task.status === 'expired' || task.status === 'working' && Number(data._leaseUntil || 0) < Date.now() / 1000)),
-        ...(paused ? { citationReview: { items: (state?.citationRepair || []).map(({ location, text, title, reason }) => ({ location, text, title, reason })) } } : {}),
+        ...(paused ? { citationReview: { canRecheck: Boolean(state && canRecheckDraft(state)),
+            items: (state?.citationRepair || []).map(({ location, text, title, reason }) => ({ location, text, title, reason })) } } : {}),
         ...(reviewDraftFor(row, task) ? { hasReviewDraft: true } : {}),
         ...(data.savedReviewPages && !data.savedReviewPages.renditionDigest ? { hasSavedReviewPages: true } : {}),
         ...(data.progressSnapshots ? { progressSnapshot: progressSnapshots.snapshotView(data.progressSnapshots) } : {}),
         ...(hasPriorDelivery || task.status === 'completed' && data.publicResult?.files?.some(file => file.format === 'pptx')
             || (!data.savedReviewPages || data.savedReviewPages.sourceRevision !== row.review_revision) && exportForPreview(row, task) ? { canPreviewExport: true } : {}),
         ...(reviewDraftFor(row, task) && state.pageReview ? { pageReview: state.pageReview, draftRevision: state.reviewDraft.sha256,
-            canRepairPages: !state.request.outlinePlan && state.engine?.pageRepair === 1 && Boolean(state.pageSources?.length) } : {}),
+            canRepairPages: !state.outline && !state.request.outlinePlan && state.engine?.pageRepair === 1 && Boolean(state.pageSources?.length) } : {}),
         ...(state?.request?.draftFirst ? { draftFirst: true, draftCitationIssues: state.draftCitationIssues || [] } : {}),
         ...(state?.outline ? {
-            outlinePlanId: state.request.outlinePlan.id,
+            ...(state.request.outlinePlan ? { outlinePlanId: state.request.outlinePlan.id } : { pageStrategy: state.request.pageStrategy }),
             outlinePages: outlineProgress(state).map(page => data.workspaceCleanedAt ? { ...page, canRetry: false } : page),
             ...(state.outlineProduction?.visualSystem?.palette ? {
                 visualTheme: {
@@ -350,7 +352,7 @@ async function run(id, user, deps = {}) {
                     ? state.outlineProduction.finalAutoRepairedPages : [];
                 const targetPage = reviewErr.code === 'PPT_MASTER_OUTLINE_FINAL_REVIEW_REQUIRED' && reviewErr.pageNumber > 0
                     ? state?.outlineProduction?.pages?.[reviewErr.pageNumber - 1] : null;
-                if (finalPass < 3 && state.request.outlinePlan && targetPage && autoRepairs < 3 && !repairedPages.includes(reviewErr.pageNumber)) {
+                if (finalPass < 3 && state.outline && targetPage && autoRepairs < 3 && !repairedPages.includes(reviewErr.pageNumber)) {
                     const cap = state.outlineProduction?.aiWindow ? 8 : 6;
                     if (targetPage.attempts < cap) {
                         state.outlineProduction.finalAutoRepairs = autoRepairs + 1;
@@ -376,13 +378,13 @@ async function run(id, user, deps = {}) {
         if (state.outlineProduction && prepared?.metadata?.checks?.visualReview) state.outlineProduction.visualReview = prepared.metadata.checks.visualReview;
         await ensureCurrent();
         const completion = result.receipt.templateOnly ? '模板工作区通过上游校验，完整模板源包已登记。尚未自动发布到组织模板库。'
-            : state.request.outlinePlan ? outlineCompletionMessage(state)
+            : state.outline ? outlineCompletionMessage(state)
                 : state.request.draftFirst ? state.draftCitationIssues?.length
                     ? `初稿已生成，仍有 ${state.draftCitationIssues.length} 处数据待核对，请补充依据后再用于汇报。`
                     : '初稿已生成。可预览、下载或提出修改要求。'
                     : '制作完成。可下载原生 PPTX 和项目源包，复杂对象可在 PowerPoint 或上游项目中继续编辑。';
         const sourceWarning = prepared?.sourcePackageWarning;
-        const message = state.request.outlinePlan && sourceWarning ? completion + ' ' + sourceWarning : sourceWarning || completion;
+        const message = state.outline && sourceWarning ? completion + ' ' + sourceWarning : sourceWarning || completion;
         const finish = async executor => {
             const completionStore = executor ? taskStore.createToolTaskStore({ queryOne: executor.queryOne, execute: executor.execute }) : store;
             const output = deps.deliver ? await deps.deliver(user, id, state.request, result.receipt, { signal, engine: state.engine })
@@ -421,7 +423,8 @@ async function start(user, input, context = {}) {
     const available = await runtime.availability();
     const normalized = contract.normalize(input);
     const request = { ...normalized, draftFirst: context.outlinePlan ? context.outlinePlan.hasIssues : normalized.operation !== 'create_template',
-        ...(!context.outlinePlan && normalized.operation === 'generate' && normalized.profile === 'default' ? { requireOutlineContent: true } : {}),
+        ...(!context.outlinePlan && normalized.operation === 'generate' && ['default', 'quick'].includes(normalized.profile)
+            ? { requireOutlineContent: true, pageStrategy: normalized.profile === 'quick' ? 'components' : 'precision' } : {}),
         ...(context.outlinePlan ? { outlinePlan: context.outlinePlan } : {}), runId: String(context.run?.id || context.runId || ''),
         ...(context.regeneratedFrom ? { regeneratedFrom: context.regeneratedFrom, inheritedSupplements: context.inheritedSupplements,
             previousPlan: context.previousPlan } : {}) };
@@ -606,7 +609,17 @@ async function resume(user, id, input = {}) {
         throw runtime.error('补充说明请填写四千字以内的有效文字。');
     }
     const resumeNote = input.resumeNote?.trim() || '';
-    if (input.outlinePage !== undefined) retryLegacySource(state, input.outlinePage);
+    if (state.outline && state.request.pageStrategy) {
+        if (input.pages !== undefined || input.outlinePage !== undefined && Object.keys(input).some(key => key !== 'outlinePage')) {
+            throw runtime.error('请在逐页检查中单独选择要重新制作的页面。', 'PPT_MASTER_OUTLINE_PAGE_RETRY_UNAVAILABLE', 409);
+        }
+        if (input.outlinePage !== undefined) {
+            exportReview(state, state.managedProject);
+            retryOutlinePage(state, input.outlinePage);
+        } else if (!input.revisePlan && state.outlineProduction?.pages.some(page => page.status === 'needs_attention')) {
+            throw runtime.error('请在逐页检查中选择要重试的页面。', 'PPT_MASTER_OUTLINE_PAGE_RETRY_UNAVAILABLE', 409);
+        }
+    } else if (input.outlinePage !== undefined) retryLegacySource(state, input.outlinePage);
     else if (row.error_code === 'PPT_MASTER_PAGE_SOURCE_RETRIES_EXHAUSTED') {
         throw runtime.error('请在逐页检查中选择要重试的页面。', 'PPT_MASTER_OUTLINE_PAGE_RETRY_UNAVAILABLE', 409);
     }
@@ -620,7 +633,8 @@ async function resume(user, id, input = {}) {
     const paused = citationPaused(state, row.error_code);
     const workflow = progressFor(state);
     const hadCitationDraft = Boolean(state.citationDraft && state.citationRepair?.length);
-    if (paused && !resumeNote && !changedModel) throw runtime.error('请补充可核对的事实、填写修改意见，或切换制作模型后继续。', CITATION_REVIEW_REQUIRED, 409);
+    const recheck = paused && !resumeNote && !changedModel && hadCitationDraft && canRecheckDraft(state);
+    if (paused && !resumeNote && !changedModel && !recheck) throw runtime.error('请补充可核对的事实、填写修改意见，或切换制作模型后继续。', CITATION_REVIEW_REQUIRED, 409);
     if (input.pages !== undefined) {
         if (!['failed', 'expired'].includes(row.status) || !state.reviewDraft || !state.pageReview || !state.pageSources?.length || state.engine?.pageRepair !== 1) {
             throw runtime.error('当前任务没有可按页修复的草稿，请检查任务或重新生成整份。', 'PPT_MASTER_PAGE_REPAIR_UNAVAILABLE', 409);
@@ -648,6 +662,11 @@ async function resume(user, id, input = {}) {
     const maxSteps = Number(input.maxSteps || state.request.maxSteps), tokenBudget = contract.normalizeTokenBudget(input.tokenBudget, state.request.tokenBudget);
     if (!Number.isInteger(maxSteps) || maxSteps < state.request.maxSteps || maxSteps > 160) throw runtime.error('继续轮次只能在上限内增加，不能重置累计消耗。');
     state.request.maxSteps = maxSteps; state.request.tokenBudget = tokenBudget; state.request.modelId = modelId;
+    if (recheck) state.savedSourcesOnly = true;
+    else if (resumeNote || changedModel) {
+        delete state.savedSourcesOnly;
+        delete state.savedRecheckFailed;
+    }
     if (resumeNote) {
         const source = registerSupplement(state, resumeNote, 'resume');
         resetCitationRepair(state, { allowRevision: input.revisePlan === true });
@@ -657,7 +676,7 @@ async function resume(user, id, input = {}) {
         }
         state.messages ||= [];
         state.messages.push({ role: 'user', content: '用户在检查点补充说明 [引用来源 ' + source + ']：' + resumeNote });
-    } else if (paused && changedModel) resetCitationRepair(state);
+    } else if (paused && (changedModel || recheck)) resetCitationRepair(state);
     const stalled = ['PPT_MASTER_NO_PROGRESS', 'PPT_MASTER_AUTHORING_READ_LIMIT'].includes(row.error_code);
     if (stalled || row.error_code === 'PPT_MASTER_PHASE_LIMIT' || workflow && workflow.calls >= workflow.limit) delete state.workflowProgress;
     else if (state.workflowProgress && workflow && workflow.calls > Math.max(0, workflow.limit - 4)) {
@@ -682,6 +701,8 @@ async function resume(user, id, input = {}) {
         if (stalled) workspaceCheck = '从已保存的动作回执推进当前阶段。如某项文件状态仍不明确，先定向核对。';
         if (input.pages !== undefined) {
             workspaceCheck = '按本次选页范围修复源页。整稿复检、定稿和导出由宿主执行。';
+        } else if (recheck) {
+            workspaceCheck = '仅使用原任务的已保存清单和原材料重新核对引文，不调用模型。';
         } else if (hadCitationDraft) {
             workspaceCheck = state.citationDraft
                 ? '沿用已保存的完整清单。按当前待核对条目的 id 和原文提交 repairCitations。只在缺少具体证据时定向回读。'
@@ -690,7 +711,8 @@ async function resume(user, id, input = {}) {
         state.messages.push({ role: 'user', content: '宿主中断后从已保存检查点继续。' + workspaceCheck
             + '不能盲目覆盖或重复创建项目。累计用量与步骤没有重置。' + repair });
     }
-    if (!await repository.admit(user, () => { deployment.assertAccepting(); return repository.resume(user, id, state, input.pages === undefined ? null : input.draftRevision); }, id)) throw runtime.error('任务状态已变化或仍持有有效执行租约。', 'PPT_MASTER_BUSY', 409);
+    const allowCompleted = Boolean(state.outline && state.request.pageStrategy && input.outlinePage !== undefined && row.status === 'completed');
+    if (!await repository.admit(user, () => { deployment.assertAccepting(); return repository.resume(user, id, state, input.pages === undefined ? null : input.draftRevision, allowCompleted, row.review_revision); }, id)) throw runtime.error('任务状态已变化或仍持有有效执行租约。', 'PPT_MASTER_BUSY', 409);
     setImmediate(() => run(id, user).catch(() => {})); return get(user, id);
 }
 

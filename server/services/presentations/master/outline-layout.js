@@ -4,10 +4,10 @@ const { createTextMetrics, wrapByWidth } = require('../presentation-text-metrics
 const { contrast } = require('../../../../client/chat/presentation-colors');
 const { error } = require('./runtime');
 const { stylePalette } = require('../presentation-style-examples');
-const { minimumBodyPx, compositionFor } = require('./outline-visual-contract');
+const { minimumBodyPx, compositionFor, toneFor } = require('./outline-visual-contract');
 
 const FONT = 'Noto Sans CJK SC';
-const OUTLINE_LAYOUT_REVISION = 'ai-template-v12';
+const OUTLINE_LAYOUT_REVISION = 'ai-template-v13';
 const { outlineChartSvg } = require('./outline-chart');
 const DECLARED_TYPOGRAPHY = {
     caption: 14,
@@ -37,7 +37,7 @@ const skins = {
     custom: ['#FFFFFF', '#20324B', '#365E88']
 };
 
-function designFromSpec(spec, templateId) {
+function designFromSpec(spec, templateId, profile) {
     const readStylePreference = name => new RegExp('\\*\\*' + name + '\\*\\*:[ \\t]*([^\\r\\n]+)', 'u').exec(spec)?.[1]?.trim();
     const visualStyle = readStylePreference('Preferred Visual Style') || 'swiss-minimal';
     const mode = readStylePreference('Preferred Mode') || 'briefing';
@@ -45,13 +45,20 @@ function designFromSpec(spec, templateId) {
     const palette = spec.split(/^### Fallback Color Scheme[ \t]*\r?\n/mu)[1]?.split(/^#{1,6} /mu)[0] || '';
     const colors = Object.fromEntries([...palette.matchAll(/^\|\s*([a-z_]+)\s*\|\s*(#[0-9a-f]{6})\s*\|/gimu)]
         .map(([, role, color]) => [role.toLowerCase(), color.toUpperCase()]));
-    const templateColors = colors.background && colors.body_text ? [colors.background, colors.body_text, colors.accent || colors.primary]
-        : [colors.field, colors.ink, colors.focus];
-    const style = !Object.keys(colors).length && stylePalette(templateId);
-    if (style) Object.assign(colors, style);
-    const [bg, text, accent] = templateColors.every(Boolean) ? templateColors
-        : style ? [style.bg, style.text, style.accent] : [defaultBg, defaultText, defaultAccent];
-    return { visualStyle, mode, bg, text, accent, palette: colors, revision: OUTLINE_LAYOUT_REVISION, modeBehavior: readStylePreference('Mode Behavior'),
+    // 不同模板的色表角色名不同。逐项取值，避免缺一个强调色时连背景和正文也退回默认值。
+    const style = !Object.keys(colors).length && stylePalette(templateId, toneFor(profile));
+    const resolved = style || {
+        bg: colors.bg || colors.background || colors.field || defaultBg,
+        text: colors.text || colors.body_text || colors.ink || colors.body || defaultText,
+        primary: colors.primary || colors.dominant || colors.ink,
+        accent: colors.accent || colors.focus || colors.primary || defaultAccent,
+        surface: colors.surface || colors.secondary_bg,
+        surfaceAlt: colors.surface_alt,
+        muted: colors.muted || colors.secondary_text,
+        border: colors.border || colors.divider || colors.hairline || colors.structure
+    };
+    const { bg, text, primary, accent } = resolved;
+    return { visualStyle, mode, bg, text, primary, accent, palette: resolved, revision: OUTLINE_LAYOUT_REVISION, modeBehavior: readStylePreference('Mode Behavior'),
         visualStyleBehavior: readStylePreference('Visual Style Behavior') };
 }
 
@@ -236,7 +243,7 @@ async function createPageRenderer(design) {
         return topPadding + size + (safeLines - 1) * Math.ceil(size * 1.25) + Math.ceil(size * 0.45) + 4;
     }
 
-    if (design.componentLayoutVersion === 1) {
+    if ([1, 2].includes(design.componentLayoutVersion)) {
         return require('./component-layout').createComponentRenderer(design, {
             metrics, font: FONT, sizes: Object.values(DECLARED_TYPOGRAPHY), textObject, labelledText, minTextBoxHeight, escapeXml
         });

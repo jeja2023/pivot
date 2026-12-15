@@ -7,7 +7,7 @@
     function setBusy(busy) {
         const root = byId('presentation-native-modal');
         if (!root) return;
-        const selector = 'button.presentation-native-doc-action, .presentation-native-doc-action button, #presentation-native-editor :is(input,textarea,select,button), #presentation-native-entry-grid :is(input,select,button)';
+        const selector = 'button.presentation-native-doc-action, .presentation-native-doc-action button, #presentation-native-editor :is(input,textarea,select,button)';
         for (const control of root.querySelectorAll(selector)) {
             if (busy && control.dataset.nativeBusy === undefined) {
                 control.dataset.nativeBusy = control.disabled ? 'disabled' : 'enabled';

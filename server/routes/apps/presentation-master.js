@@ -119,6 +119,14 @@ function registerPresentationMasterRoutes(router, { authMiddleware, asyncHandler
         writeLog(req, '更新PPT文稿库资料', `任务: ${req.params.taskId}`);
         res.json({ details });
     }));
+    router.delete('/apps/presentations/master/tasks/:taskId/library', authMiddleware, asyncHandler(async (req, res) => {
+        if (String(req.query?.permanent || '').toLowerCase() !== 'true') {
+            return res.status(400).json({ error: '请先归档后再确认彻底删除。' });
+        }
+        await tasks.purgeLibraryDocument(req.user, req.params.taskId);
+        writeLog(req, '彻底删除PPT文稿库记录', `任务: ${req.params.taskId}`);
+        res.json({ success: true, permanent: true });
+    }));
     router.post('/apps/presentations/master/tasks/:taskId/duplicate', authMiddleware, asyncHandler(async (req, res) => {
         const presentation = await tasks.duplicateLibraryDocument(req.user, req.params.taskId, req.body || {});
         writeLog(req, '复制PPT文稿', `任务: ${req.params.taskId}，来源: ${presentation.sourceVersion ? '保存版本 ' + presentation.sourceVersion : '原交付稿'}`);

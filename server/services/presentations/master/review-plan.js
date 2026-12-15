@@ -292,7 +292,7 @@ async function normalizeStage(input, state, verifySource, { partial = false, tru
         }
         const normalizedPage = { title, values };
         if (state.request.draftFirst) {
-            if (componentLayout(page.layout)) normalizedPage.layout = page.layout;
+            if (componentLayout(page.layout) || (state.request.pageStrategy && page.layout === 'custom')) normalizedPage.layout = page.layout;
             if (keyPoints.length) normalizedPage.keyPoints = keyPoints;
             if (state.request.requireOutlineContent && !normalizedPage.keyPoints?.length && !values.some(value => value.text !== title)) {
                 missingBody.push(pageOffset + pageIndex + 1);
@@ -436,6 +436,11 @@ function reopenReview(state, stage = confirmationStage(state.request)) {
         delete state.deliveryPendingPath;
     }
     delete approvals[stage];
+    if (stage === 'design' && state.request.pageStrategy && state.outline) {
+        delete state.outline;
+        delete state.outlineProduction;
+        delete state.lastExport;
+    }
     if (stage === 'design' && state.authoringPages) {
         state.authoringPages = { paths: {}, first: 'unwritten' };
     }

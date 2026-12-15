@@ -72,7 +72,7 @@ for (const count of [8, 16, 30]) test(count + ' 页中文可编辑汇报按放�
         change(draft.slides, draft);
         assert.throws(() => checkContent(draft, generation, plan, template), { code: 'PRESENTATION_APPROVAL_MISMATCH' });
     };
-    bad(slides => { slides[2].elements.find(item => item.content?.text === '说明与依据').content.text = '业绩已达标'; });
+    bad(slides => { slides[2].elements.find(item => item.locked && item.type === 'text' && /核心洞察|说明与依据|重点解析/.test(item.content?.text || '')).content.text = '业绩已达标'; });
     bad(slides => {
         const chart = slides[2].elements.find(item => item.type === 'chart');
         chart.data.metric = { measure: '净利润', unit: '元', displayName: '净利润（元）' };

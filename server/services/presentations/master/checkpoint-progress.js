@@ -73,7 +73,7 @@ function checkpointProgressView(state, pending) {
     const plans = [];
     for (const stage of stages) {
         const record = state.review?.approvals?.[stage];
-        if (stage === 'design' && state.outline?.pages?.length) {
+        if (stage === 'design' && state.outline?.pages?.length && !state.request.pageStrategy) {
             plans.push({ stage, status: 'approved', summary: state.outline.title, pages: state.outline.pages.map(({ title, points }) => ({ title, keyPoints: points })) });
         } else if (record?.plan) plans.push(planView(stage, record.basis === 'automatic' ? 'automatic' : 'approved', record.plan));
         if (pending?.stage === stage && !state.response) plans.push(planView(stage, 'pending', pending.plan));

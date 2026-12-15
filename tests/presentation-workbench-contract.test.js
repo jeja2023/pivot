@@ -90,6 +90,17 @@ test('PPT 应用在应用中心、按需脚本和受控模块 API 之间完整�
     assert.match(creation, /await helpers\.generation\.generateSlides\(review\.outline/);
     assert.doesNotMatch(catalog, /按大纲制作/);
     assert.match(catalog, /使用此制作模板/);
+    const nativeScript = fs.readFileSync(path.join(__dirname, '../client/chat/apps-workbench-presentation-native.js'), 'utf8');
+    assert.match(workspace, /<strong>导入本地 PPTX<\/strong>/);
+    assert.match(workspace, /data-presentation-open-current-native/);
+    assert.doesNotMatch(nativeScript, /继续编辑 PPTX|presentation-native-documents|presentation-native-current-btn|presentation-native-entry-grid|presentation-native-picker-modal/);
+    assert.match(nativeScript, /function pickLocalPptx/);
+    assert.match(nativeScript, /data-presentation-open-current-native/);
+    const libraryScript = fs.readFileSync(path.join(__dirname, '../client/chat/apps-workbench-presentations-library.js'), 'utf8');
+    assert.match(libraryScript, /function chooseDuplicateSource/);
+    assert.match(libraryScript, /\['彻底删除', 'purge', 'btn-danger'\]/);
+    assert.match(libraryScript, /\?permanent=true/);
+    assert.doesNotMatch(libraryScript, /commands\.push\(\['复制原交付稿'/);
     assert.match(editor, /exposeModule\?\.\('apps\.presentations'/);
     assert.doesNotMatch(editor, /window\.Pivot\.legacy\.showPresentationsApp\s*=/);
 });

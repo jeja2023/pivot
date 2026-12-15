@@ -36,4 +36,19 @@ async function restore(tenantId, userId, clientId) {
     });
 }
 
-module.exports = { remove, restore };
+async function purge(tenantId, userId, clientId) {
+    return transaction(async trx => {
+        const doc = await trx.queryOne(`SELECT id,artifact_id FROM presentation_documents
+            WHERE tenant_id=? AND owner_user_id=? AND client_id=? AND (status='archived' OR deleted_at IS NOT NULL) FOR UPDATE`, [tenantId, userId, clientId]);
+        if (!doc) return null;
+        await trx.execute('DELETE FROM presentation_documents WHERE id=? AND tenant_id=? AND owner_user_id=?', [doc.id, tenantId, userId]);
+        if (doc.artifact_id) {
+            await trx.execute(`UPDATE agent_artifacts SET status='deleted',updated_at=NOW()
+                WHERE id=? AND user_id=? AND type='presentation' AND run_id IS NULL
+                AND NOT EXISTS (SELECT 1 FROM presentation_documents WHERE artifact_id=?)`, [doc.artifact_id, userId, doc.artifact_id]);
+        }
+        return doc;
+    });
+}
+
+module.exports = { remove, restore, purge };

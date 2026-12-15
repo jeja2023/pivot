@@ -122,7 +122,8 @@ async function verifyRenderedOutline(user, id, { exportPath, checklist, digest, 
             size += image.length;
             if (size > maxTotalBytes) throw failure('整稿渲染超过检查上限，请拆分文稿。');
             const reviewed = await reviewRenderedPage(image, toneMode, item.page, {
-                frames: composition.frames?.[item.page - 1], palette: outline.componentPalette
+                frames: composition.frames?.[item.page - 1],
+                palette: !outline.componentPages || outline.componentPages.includes(item.page) ? outline.componentPalette : undefined
             });
             pages[idx] = { ...expected.get(item.page), ...reviewed };
         }

@@ -1819,6 +1819,41 @@ test('独立执行器完成模板制作并返回 PPTX 回读核验', { skip: !en
             assert.equal(response.ok, true, response.error);
             return response.result;
         };
+        for (const quick of [true, false]) await t.test(quick ? '快速初稿无规范锁导出程序排版页' : '默认自主制作先规划再精排，保留单页保底', async () => {
+            const { drive } = require('../server/services/presentations/master/driver');
+            const pages = ['项目说明', '工作目标'].map(title => ({ title, keyPoints: ['核对范围', '保留记录'], layout: 'grid' }));
+            const user = { id: 1 }, id = 'tooltask_' + randomBytes(24).toString('base64url');
+            const state = { steps: 0, usedTokens: 0, request: { title: '项目情况', instruction: '按所给主题制作简报',
+                operation: 'generate', profile: quick ? 'quick' : 'default', draftFirst: true, requireOutlineContent: true,
+                pageStrategy: quick ? 'components' : 'precision', modelId: 'fixture', productionProfile: { minimumBodyFontPt: 18 },
+                template: quick ? null : { type: 'runtime', id: 'master-style-solution-proposal' },
+                inputFiles: [], pageCount: pages.length, maxSteps: 20, tokenBudget: 0 } };
+            initializeReview(state);
+            const { receipt } = await drive(user, id, state, {
+                ensureCurrent: async () => {}, checkpoint: async () => {}, signal: new AbortController().signal
+            }, {
+                execute, resolveModel: async () => ({ context_window_tokens: 256000, max_tokens: 12000 }),
+                callModel: async (_model, messages) => {
+                    if (!state.outline) return { planPages: { offset: 0, summary: '项目简报', pages } };
+                    const input = JSON.parse(messages[1].content);
+                    if (input.outlinePages) return { themeName: '项目简报', palette: input.selectedTemplate.fallbackPalette,
+                        pageBlueprints: pages.map((page, i) => ({ page: i + 1, layout: page.layout })) };
+                    if (input.page.page === 2) return { svg: '<svg>' };
+                    const render = await createPageRenderer(state.outlineProduction.design);
+                    return { svg: render(state.outline.pages[0], 0, 'template') };
+                }
+            });
+            assert.equal(receipt.packageCheck.checkedValues, 4);
+            assert.deepEqual(state.outlineProduction.pages.map(page => page.renderMode), quick ? ['structured', 'structured'] : ['ai', 'fallback']);
+            const bytes = await client.file(user, id, 'outputs', 'presentation.pptx', 60 * 1024 * 1024, env);
+            const composition = await require('../server/services/presentations/master/outline-package-review').verifyOutlinePackage(bytes, state.outline);
+            const { checklist } = require('../server/services/presentations/master/review-plan').exportReview(state, state.managedProject);
+            const review = await require('../server/services/presentations/master/outline-render-review').verifyRenderedOutline(user, id, {
+                exportPath: state.lastExport.path, digest: receipt.sha256, checklist, outline: state.outline, composition
+            }, { execute, readOutput: (actor, taskId, file, max) => client.file(actor, taskId, 'outputs', file, max, env) });
+            assert.equal(review.pages.length, 2);
+            assert.deepEqual(state.outline.componentPages, quick ? [1, 2] : [2]);
+        });
         await t.test('自主制作八页，修复边界和规范后自动复检并回读交付文件', async () => {
             const fixture = require('../scripts/test_support/ppt_master_default_model');
             const { drive } = require('../server/services/presentations/master/driver');

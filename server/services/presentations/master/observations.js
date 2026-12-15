@@ -196,6 +196,12 @@ function sanitizeTurnSummary(summary) {
     if (['confirmation', 'clarification'].includes(summary.inputKind)) out.inputKind = summary.inputKind;
     if (['direction', 'design', 'template'].includes(summary.stage)) out.stage = summary.stage;
     if (Number.isSafeInteger(summary.planPages) && summary.planPages > 0) out.planPages = summary.planPages;
+    if (summary.visualPlan === true) out.visualPlan = true;
+    if (Number.isSafeInteger(summary.precisionPage) && summary.precisionPage > 0 && summary.precisionPage <= 40) {
+        out.precisionPage = summary.precisionPage;
+        if (summary.pageRejected === true) out.pageRejected = true;
+    }
+    if (['range', 'identity', 'capacity', 'stage'].includes(summary.batchIssue)) out.batchIssue = summary.batchIssue;
     if (['pptx', 'template'].includes(summary.deliveryKind)) out.deliveryKind = summary.deliveryKind;
     if (typeof summary.path === 'string' && summary.path.length <= 240) out.path = summary.path;
     if (Array.isArray(summary.actions) && summary.actions.length) out.actions = summary.actions.slice(0, MAX_RECORDED_ACTIONS);

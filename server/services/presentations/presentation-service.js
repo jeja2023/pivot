@@ -655,6 +655,14 @@ async function deletePresentation(user, clientId) {
     return Boolean(doc);
 }
 
+async function purgePresentation(user, clientId) {
+    const tenant = await assertTenantContext(user);
+    const doc = await require('../../repositories/presentation-document-lifecycle').purge(
+        tenant.tenantId, user.id, normalizeClientId(clientId));
+    if (doc) require('./presentation-presence').resetAllPresence(doc.id);
+    return Boolean(doc);
+}
+
 async function restoreArchivedPresentation(user, clientId) {
     const tenant = await assertTenantContext(user);
     const doc = await require('../../repositories/presentation-document-lifecycle').restore(tenant.tenantId, user.id, normalizeClientId(clientId));
@@ -813,6 +821,7 @@ module.exports = {
     submitPresentationTemplateForReview,
     reviewPresentationTemplate,
     deletePresentation,
+    purgePresentation,
     restoreArchivedPresentation,
     deletePresentationComment,
     duplicatePresentation,

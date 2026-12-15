@@ -1,5 +1,6 @@
 'use strict';
 
+const { exportReview } = require('./review-plan');
 const { pageItems } = require('./checklist-limits');
 const { createPageRenderer } = require('./outline-layout');
 const { outlineNotes } = require('./outline-notes');
@@ -14,7 +15,29 @@ function componentPage(page, index) {
         : page.layout === 'template' && /阶段|进度|工期|里程碑|时间线|实施计划|流程|步骤/u.test(page.title) ? 'process'
         : page.layout === 'template' && /对比|比较|差异|比选/u.test(page.title) ? 'comparison' : '';
     return { id: 'slide_' + String(number).padStart(2, '0'), page: number, title: page.title,
+        tableHeadings: (page.values || []).flatMap((value, i) => /^#{1,6}\s/u.test(value.source?.quote || '')
+            && /^\|/u.test(page.values[i + 1]?.source?.quote || '') ? [i] : []),
         points: pageItems(page).map(item => item.text), valueCount: page.values?.length || 0, layoutHint };
+}
+
+// 新任务沿用已核验的清单、模板和工作区。旧检查点和仅凭保存材料续作的任务不增加模型调用。
+function prepareAutonomousOutline(state) {
+    const { request, managedProject, engine } = state;
+    const approval = state.review?.approvals?.design;
+    if (!request.pageStrategy || request.outlinePlan || request.operation !== 'generate' || state.savedSourcesOnly
+        || !approval || approval.basis !== 'automatic' || !managedProject || state.pageRepair || state.draftCitationIssues?.length
+        || state.projectPreparation?.components || state.citationFacts?.length) return false;
+    if (state.outline) return true;
+    if (state.lastExport || state.authoringPages?.lock || state.milestones?.firstPageWrite
+        || engine?.managedProject !== 1 || engine.currentExport !== 1 || engine.deliveryChecklist !== 1
+        || !['check_svg', 'project', 'export', ...(request.profile === 'quick' ? [] : ['finalize'])].every(tool => engine.tools?.includes(tool))
+        || (request.inputFiles || []).some(file => file.kind !== 'text')
+        || approval.plan.pages.some(page => page.layout === 'custom' || page.values.some(value => value.chart))) return false;
+    exportReview(state, managedProject);
+    state.outline = { title: request.title, digest: approval.digest, pages: approval.plan.pages.map(componentPage),
+        template: { id: state.templateSpec?.id, name: state.templateSpec?.name || request.template?.id || '自由设计' },
+        productionProfile: request.productionProfile, visualReviewVersion: 1, issues: [] };
+    return true;
 }
 
 function componentOutline(state) {
@@ -31,7 +54,7 @@ function componentOutline(state) {
 function retryComponentOverflow(state, failure) {
     const number = failure.pageNumber;
     const prepared = state.projectPreparation?.components;
-    if (!failure.componentOverflow || !Number.isInteger(number) || prepared?.design?.componentLayoutVersion !== 1
+    if (!failure.componentOverflow || !Number.isInteger(number) || ![1, 2].includes(prepared?.design?.componentLayoutVersion)
         || prepared.reflow?.[number] || !prepared.pages?.[number] || !componentOutline(state)
         || state.steps + 2 > state.request.maxSteps || state.pageRepair || state.reviewDraft) return false;
     // 只撤销越界页的证明与依赖整稿的回执，保留批准清单、规范锁、讲稿和其余页。
@@ -96,4 +119,4 @@ function createComponentAuthor() {
     };
 }
 
-module.exports = { createComponentAuthor, componentOutline, retryComponentOverflow };
+module.exports = { prepareAutonomousOutline, createComponentAuthor, componentOutline, retryComponentOverflow };

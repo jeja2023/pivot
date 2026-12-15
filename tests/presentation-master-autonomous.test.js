@@ -171,6 +171,98 @@ test('正文中的技术标识、已核实数字和未核实数字分流，保�
     }
 });
 
+function layoutScenario(profile = 'default') {
+    const sample = scenario(3, profile);
+    const { state, deps, turns } = sample;
+    Object.assign(state.request, { title: '项目说明', modelId: 'fixture', productionProfile: { minimumBodyFontPt: 18 },
+        pageStrategy: profile === 'quick' ? 'components' : 'precision', requireOutlineContent: true });
+    state.engine.status = 'ready';
+    state.review.approvals = {};
+    const pages = ['实施方案', '试点范围', '推广目标'].map(title => ({ title, keyPoints: ['核对范围', '保留记录'], layout: 'grid', values: [] }));
+    turns.length = 0;
+    turns.push({ planPages: { offset: 0, project, summary: '项目说明', pages } });
+    const execute = deps.execute;
+    deps.execute = async (...args) => {
+        const result = await execute(...args);
+        if (result.packageCheck) result.packageCheck.checkedValues = 6;
+        return result;
+    };
+    return sample;
+}
+
+test('自主精排忽略组件捷径，首页两次残缺只保底该页，重排沿用视觉方案和其余页', async () => {
+    const { state, deps, actions, run } = layoutScenario();
+    const original = deps.callModel, attempts = [];
+    let plans = 0, broken = true;
+    deps.callModel = async (model, messages, options) => {
+        if (!state.outline) return original(model, messages, options);
+        const input = JSON.parse(messages[1].content);
+        if (input.outlinePages) {
+            plans++;
+            return { themeName: '深青', palette: { bg: '#F3F7F5', text: '#17324D', primary: '#104B48', accent: '#843C19' },
+                pageBlueprints: input.outlinePages.map(({ page }) => ({ page, layout: 'grid' })) };
+        }
+        const number = input.page.page;
+        attempts.push(number);
+        if (number === 1 && broken) return { svg: '<svg>' };
+        const render = await require('../server/services/presentations/master/outline-layout').createPageRenderer(state.outlineProduction.design);
+        return { svg: render(state.outline.pages[number - 1], 0, 'grid') };
+    };
+    await run();
+    const { outlineProgress, retryOutlinePage } = require('../server/services/presentations/master/outline-production');
+    assert.equal(plans, 1);
+    assert.deepEqual(attempts, [1, 1, 2, 3]);
+    assert.deepEqual(outlineProgress(state).map(page => page.renderMode), ['fallback', 'ai', 'ai']);
+    assert.ok(outlineProgress(state)[0].fallbackReason);
+    const rounds = usageDiagnosticsView(state);
+    assert.equal(rounds.filter(item => item.visualPlan).length, 1);
+    assert.equal(rounds.filter(item => item.precisionPage === 1 && item.pageRejected).length, 2);
+    assert.equal(rounds.at(-1).cumulativeTokens, state.usedTokens);
+    const boundary = actions.length;
+    broken = false;
+    retryOutlinePage(state, 1);
+    await run();
+    assert.equal(plans, 1);
+    assert.deepEqual(attempts.slice(4), [1]);
+    assert.deepEqual(actions.slice(boundary).filter(a => a.action === 'write' && a.path.endsWith('.svg')).map(a => a.path), [path(1)]);
+    assert.ok(outlineProgress(state).every(page => page.renderMode === 'ai'));
+});
+
+test('自主精排的预算与鉴权错误暂停整稿，已通过页不改写，分批诊断不暴露原始回复', async () => {
+    const { state, actions, deps, turns, run } = layoutScenario();
+    turns.unshift({ planPages: { offset: 1, pages: [{ title: '错误批次的原始内容' }] } });
+    deps.concurrency = 1;
+    const original = deps.callModel;
+    deps.callModel = async (model, messages, options) => {
+        if (!state.outline) return original(model, messages, options);
+        const input = JSON.parse(messages[1].content);
+        if (input.outlinePages) return { themeName: '项目说明', palette: input.selectedTemplate.fallbackPalette };
+        if (input.page.page === 2) throw Object.assign(new Error('鉴权失败'), { status: 401 });
+        const render = await require('../server/services/presentations/master/outline-layout').createPageRenderer(state.outlineProduction.design);
+        return { svg: render(state.outline.pages[0], 0, 'grid') };
+    };
+    await assert.rejects(run(), { code: 'PPT_MASTER_MODEL_AUTH' });
+    const diagnostics = usageDiagnosticsView(state);
+    assert.equal(diagnostics[0].batchIssue, 'range');
+    assert.ok(!JSON.stringify(diagnostics).includes('错误批次的原始内容'));
+    assert.equal(diagnostics.at(-1).errorCode, 'PPT_MASTER_MODEL_AUTH');
+    assert.equal(state.outlineProduction.pages[0].renderMode, 'ai');
+    assert.equal(state.outlineProduction.pages[1].status, 'pending');
+    state.request.tokenBudget = state.usedTokens;
+    await assert.rejects(run(), { code: 'PPT_MASTER_BUDGET_EXHAUSTED' });
+    assert.deepEqual(actions.filter(a => a.path?.endsWith('.svg')).map(a => a.path), [path(1)]);
+    assert.ok(!actions.some(a => a.tool === 'export'));
+});
+
+test('快速初稿只调用模型收集清单，使用快速校验和导出，不写规范锁', async () => {
+    const { state, actions, views, run } = layoutScenario('quick');
+    await run();
+    assert.equal(views.length, 1);
+    assert.ok(state.outlineProduction.pages.every(page => page.renderMode === 'structured' && !page.aiAttempts));
+    assert.ok(!actions.some(a => a.tool === 'finalize' || a.path?.endsWith('spec_lock.md')));
+    assert.ok(actions.filter(a => ['check_svg', 'export'].includes(a.tool)).every(a => a.args.includes('--quick-generate')));
+});
+
 test('已选模板的八页分批清单仅补缺失正文，自动编制规范、排版、逐页核验并保留全部讲稿', async () => {
     const { state, actions, turns, views, run, deps } = scenario(8);
     state.request.requireOutlineContent = true;
@@ -196,6 +288,7 @@ test('已选模板的八页分批清单仅补缺失正文，自动编制规范�
     assert.equal(views.length, 3);
     assert.match(views.at(-1)[0].content, /repairBody/u);
     assert.equal(state.productionStats.componentPages, 8);
+    assert.equal(state.projectPreparation.components.design.componentLayoutVersion, 2);
     assert.equal(actions.filter(a => a.tool === 'project').length, 1);
     assert.equal(actions.filter(a => a.path?.includes('/notes/')).length, 8);
     assert.equal(actions.filter(a => a.tool === 'check_svg').length, 9);
@@ -221,6 +314,95 @@ test('已选模板的八页分批清单仅补缺失正文，自动编制规范�
     assert.ok(componentOutline(state));
     state.authoringPages.proofs[6].digest = digest('已替换');
     assert.equal(componentOutline(state), undefined);
+});
+
+test('已保存的纯文字清单可在不调用模型的情况下恢复测算条件、按方案分组的表格和重复改写', async () => {
+    const path = 'inputs/material-1.md';
+    const scope = '以下预算按单个园区约 150 台终端测算。';
+    const requirement = '若采用集中部署，建议预留至 6 周，以完成联调。';
+    const time = '这样在人员配置齐备、现场配合顺畅的情况下，可将完整建设周期控制在约 4 周。';
+    const row = '| **设备合计** | 含备件预留 | **16.50 万元** |';
+    const source = [scope, '### 1. 方案甲：集中部署', '| 设备项 | 说明 | 小计 |', '| --- | --- | --- |', row, time, requirement].join('\n');
+    const value = (text, quote) => ({ text, ...(quote ? { source: { path, quote } } : {}) });
+    const pages = [
+        { title: '建设范围', layout: 'template', values: [value('按单个园区约 150 台终端测算', scope), value('按约150台终端测算，优先部署')] },
+        { title: '预算对比', layout: 'split', values: [value('16.50 万元', row), value('方案甲集中部署，设备合计16.50万元')] },
+        { title: '实施计划', layout: 'steps', values: [value('建议预留至 6 周', requirement), value('可将完整建设周期控制在约 4 周', time),
+            value('人员配置齐备且现场配合顺畅时，完整建设周期可控制在约 4 周')] }
+    ];
+    for (const resume of [true, false]) {
+        const { state, deps, run, turns, views } = scenario(3);
+        state.review.approvals = {};
+        state.request.template = { id: 'master-style-solution-proposal', type: 'runtime' };
+        state.templateSpec = { id: state.request.template.id, text: '模板', digest: digest('模板'), path: 'templates/test' };
+        state.installedTemplateProject = project;
+        Object.assign(state.request, { requireOutlineContent: true, inputFiles: [{ path, kind: 'text' }], materials: [{ path, digest: digest(source) }] });
+        const batches = [{ planPages: { offset: 0, project, summary: '建设说明', pages: pages.slice(0, 1) } },
+            { planPages: { offset: 1, pages: pages.slice(1) } }];
+        turns.length = 0;
+        if (resume) {
+            state.planBatch = (await validateTurn(batches[0], state, async () => source)).planBatch;
+            await assert.rejects(validateTurn(batches[1], state, async () => source), failure => {
+                state.citationDraft = failure.citationDraft;
+                state.citationRepair = failure.citationIssues;
+                state.citationFacts = failure.citationFacts;
+                return state.citationRepair.length === 5;
+            });
+            delete state.planBatch;
+            state.savedSourcesOnly = true;
+            state.usedTokens = 54321;
+            deps.resolveModel = async () => assert.fail('不应请求制作模型');
+        } else turns.push(...batches);
+        deps.inputBuffer = async () => Buffer.from(source);
+        const execute = deps.execute;
+        deps.execute = async (...args) => {
+            const result = await execute(...args);
+            if (args[2].action === 'deliver') {
+                result.packageCheck.templateSpecDigest = state.templateSpec.digest;
+                result.packageCheck.checkedValues = 5;
+            }
+            return result;
+        };
+        await run();
+        assert.equal(views.length, resume ? 0 : 2);
+        if (resume) assert.equal(state.usedTokens, 54321);
+        const checklist = exportReview(state, project).checklist;
+        assert.deepEqual(checklist.map(item => item[1]), [[scope.slice(0, -1)], ['方案甲：集中部署', '设备合计 含备件预留 16.50 万元'],
+            [requirement.slice(0, -1), time.slice(0, -1)]]);
+        assert.equal(state.restoredCitations.length, 5);
+        assert.deepEqual(state.draftCitationIssues, []);
+    }
+});
+
+test('原材料复核拒绝错误主体、重复出处、改动过的快照和不同方案的同额数据', async () => {
+    const { recoverCitations } = require('../server/services/presentations/master/citation-recovery');
+    const path = 'inputs/material-1.md', quote = '| 设备合计 | 备件 | 15 万元 |';
+    const source = '### 方案甲：集中采购\n' + quote;
+    const { state } = scenario(1);
+    state.review.approvals = {};
+    Object.assign(state.request, { template: { type: 'runtime', id: 'master-style-solution-proposal' }, requireOutlineContent: true,
+        inputFiles: [{ path, kind: 'text' }], materials: [{ path, digest: digest(source) }] });
+    function recover(text, raw = source) {
+        const page = { title: '投资预算', layout: 'split', values: [{ text: '15 万元', source: { path, quote } }, { text }] };
+        const failure = { citationDraft: { stage: 'design', plan: { project, pages: [page] } }, citationIssues: [{ page: 1, item: 2, text }] };
+        return recoverCitations(state, failure, async () => raw);
+    }
+    const match = '方案甲集中采购，设备合计15万元';
+    for (const value of ['方案乙设备合计15万元', '方案甲材料合计15万元', '方案甲设备合计15亿元', '方案甲设备合计15万元，另加3万元']) {
+        assert.equal(await recover(value), null);
+    }
+    await assert.rejects(recover(match, source + '。'), { code: 'PPT_MASTER_INPUT_CHANGED' });
+    const duplicate = source + '\n### 方案乙：分批采购\n' + quote;
+    state.request.materials[0].digest = digest(duplicate);
+    assert.equal(await recover(match, duplicate), null);
+});
+
+test('组件稿混排保持带空格的金额与单位、技术术语完整', () => {
+    const { wrapByWidth } = require('../server/services/presentations/presentation-text-metrics');
+    const text = '硬件合计 25.30 万元，支持 C++ 和 3D/2D 切换';
+    const lines = wrapByWidth(text, 10, value => value.length, { office: true });
+    assert.equal(lines.join(''), text);
+    for (const token of ['25.30 万元', 'C++', '3D/2D']) assert.ok(lines.some(line => line.includes(token)));
 });
 
 test('自主制作八页只写一次，首页和单页检查去重，规范冻结，齐页后宿主自动复检导出交付', async () => {

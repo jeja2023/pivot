@@ -37,13 +37,14 @@ test('原稿离线导入、浏览器编辑、版本恢复、PPTX往返与带音�
     await page.route('**/api/apps/presentations/native/info', route => route.fulfill({ json: {
         engine: { enabled: false, message: '模拟原稿服务离线。' }
     } }), { times: 1 });
-    await page.locator('[data-presentation-native-open]').first().click();
-    await expect(page.locator('#presentation-native-banner')).toContainText('模拟原稿服务离线');
-    await expect(page.locator('#presentation-native-import')).toBeDisabled();
-    await page.locator('#presentation-native-docs-refresh').click();
-    await expect(page.locator('#presentation-native-import')).toBeEnabled({ timeout: 15000 });
-    await page.locator('#presentation-native-upload').setInputFiles({ name: '离线原稿验收.pptx', mimeType: 'application/vnd.openxmlformats-officedocument.presentationml.presentation', buffer: await fixture() });
-    const begin = page.waitForResponse(response => response.url().endsWith('/native/jobs') && response.request().method() === 'POST'); await page.locator('#presentation-native-import').click();
+    const [firstChooser] = await Promise.all([
+        page.waitForEvent('filechooser'),
+        page.locator('[data-presentation-native-open]').first().click()
+    ]);
+    await firstChooser.setFiles({ name: '离线原稿验收.pptx', mimeType: 'application/vnd.openxmlformats-officedocument.presentationml.presentation', buffer: await fixture() });
+    await expect(page.locator('#presentation-native-status')).toContainText('模拟原稿服务离线');
+    const begin = page.waitForResponse(response => response.url().endsWith('/native/jobs') && response.request().method() === 'POST');
+    await page.locator('#presentation-native-retry-import').click();
     const started = await begin; expect(started.ok()).toBeTruthy(); const taskId = (await started.json()).task.id;
     const getJob = async id => {
         const response = await page.request.get('/api/apps/presentations/native/jobs/' + id, { maxRetries: 2, headers: { Authorization: 'Bearer ' + accessToken } }), body = await response.json();
@@ -78,13 +79,16 @@ test('原稿离线导入、浏览器编辑、版本恢复、PPTX往返与带音�
     const restored = (await (await page.request.get('/api/apps/presentations/native/documents/' + documentId)).json()).document;
     expect(restored.manifest.slides[0].objects.find(object => object.id === rich.id).runs[0].text).toBe('离线');
     await page.locator('#presentation-native-more-dropdown > summary').click();
-    await page.getByRole('button', { name: '打开其他 PPTX', exact: true }).click();
-    await page.locator('#presentation-native-upload').setInputFiles({ name: '再导入原稿.pptx', mimeType: 'application/vnd.openxmlformats-officedocument.presentationml.presentation', buffer: downloadedBytes });
-    const importedResponse = page.waitForResponse(response => response.url().endsWith('/native/jobs') && response.request().method() === 'POST'); await page.locator('#presentation-native-import').click();
+    const [reimportChooser] = await Promise.all([
+        page.waitForEvent('filechooser'),
+        page.getByRole('button', { name: '导入本地 PPTX', exact: true }).click()
+    ]);
+    const importedResponse = page.waitForResponse(response => response.url().endsWith('/native/jobs') && response.request().method() === 'POST');
+    await reimportChooser.setFiles({ name: '再导入原稿.pptx', mimeType: 'application/vnd.openxmlformats-officedocument.presentationml.presentation', buffer: downloadedBytes });
     const imported = await importedResponse; const importId = (await imported.json()).task.id;
     await expect.poll(async () => (await getJob(importId)).status, { timeout: 150000 }).toBe('completed');
     const importedId = (await getJob(importId)).result.documentId;
-    await expect(page.locator('#presentation-native-documents')).toHaveValue(importedId, { timeout: 15000 });
+    await expect(page.locator('#presentation-native-modal')).toHaveAttribute('data-document-id', importedId, { timeout: 15000 });
     const reimported = (await (await page.request.get('/api/apps/presentations/native/documents/' + importedId)).json()).document;
     expect(reimported.manifest.slides[0].objects.find(object => object.id === rich.id).runs[0].text).toBe('浏览器离线修改');
     await page.locator('#presentation-native-export-dropdown > summary').click();
@@ -106,7 +110,6 @@ test('原稿离线导入、浏览器编辑、版本恢复、PPTX往返与带音�
     await page.reload({ waitUntil: 'domcontentloaded' }); await page.waitForFunction(() => Boolean(window.Pivot?.moduleApi('workspaces.navigation')));
     await expect(page.locator('#app')).toBeVisible({ timeout: 20_000 });
     await page.evaluate(() => window.Pivot.moduleApi('workspaces.navigation').openAppsWorkbench({ app: 'presentations' }));
-    await page.locator('#presentation-more-create-dropdown summary').click();
-    await page.locator('[data-presentation-native-open]').first().click();
-    await expect(page.getByRole('button', { name: '下载MP4视频', exact: true })).toBeVisible();
+    await page.locator(`[data-presentation-native-document="${importedId}"] .presentation-table-title-btn`).click();
+    await expect(page.getByRole('button', { name: '下载MP4视频', exact: true })).toBeVisible({ timeout: 15000 });
 });

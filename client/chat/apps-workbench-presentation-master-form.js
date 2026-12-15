@@ -264,7 +264,7 @@
 
         const modes = node('div', 'presentation-master-grid-4');
         modes.append(field('工作方式', 'operation', 'text', { generate: '生成完整演示', create_template: '创建可复用模板（需确认方案）', edit_native: '保留原稿设计并编辑' }),
-            field('生成方式', 'profile', 'text', { default: '自主规划并生成初稿', quick: '快速生成初稿', beautify: '美化 PPTX 原稿', image_to_pptx: '根据图片重建' }), consumption, duration);
+            field('生成方式', 'profile', 'text', { default: '自主规划与逐页 AI 精排', quick: '快速生成初稿', beautify: '美化 PPTX 原稿', image_to_pptx: '根据图片重建' }), consumption, duration);
 
         const advanced = node('details', 'presentation-master-advanced'), limits = node('div', 'presentation-master-grid');
         advanced.appendChild(node('summary', '', '高级设置 · 模型预算与执行轮次'));

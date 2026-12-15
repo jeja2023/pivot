@@ -168,6 +168,9 @@ async function remove(user, tenantId, id) {
 function restoreArchive(user, tenantId, id) {
     return queryOne('UPDATE presentation_native_documents SET deleted_at=NULL,updated_at=NOW() WHERE id=? AND tenant_id=? AND owner_user_id=? AND deleted_at IS NOT NULL RETURNING id', [id, tenantId, user.id]);
 }
+function purge(user, tenantId, id) {
+    return queryOne('DELETE FROM presentation_native_documents WHERE id=? AND tenant_id=? AND owner_user_id=? AND deleted_at IS NOT NULL RETURNING id', [id, tenantId, user.id]);
+}
 async function cleanupCandidates() {
     return query(`SELECT id,user_id FROM tool_tasks WHERE tool_name=? AND ${DISPOSABLE_WORKSPACE} LIMIT 100`, [TOOL]);
 }
@@ -187,4 +190,4 @@ async function withExecution(user, id, lease, commitResult) {
     });
 }
 
-module.exports = { TOOL, list, listSharedForLibrary, nativeLibrarySource, read, header, versions, readJob, latestJob, findImportedRendition, lockImportedVersion, admit, claim, checkpoint, release, resume, commit, remove, restoreArchive, cleanupCandidates, withExecution, withWorkspaceCleanup };
+module.exports = { TOOL, list, listSharedForLibrary, nativeLibrarySource, read, header, versions, readJob, latestJob, findImportedRendition, lockImportedVersion, admit, claim, checkpoint, release, resume, commit, remove, restoreArchive, purge, cleanupCandidates, withExecution, withWorkspaceCleanup };

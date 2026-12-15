@@ -323,7 +323,7 @@
                 item({ id: 'presentation-native-delivered', label: '查看交付稿', desc: '翻页浏览原始交付页面预览', iconPaths: [['path', { d: 'M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z' }], ['circle', { cx: '12', cy: '12', r: '3' }]], hidden: true, action: actions.preview }),
                 item({ id: 'presentation-native-revise-page', label: 'AI 修改本页文字', desc: '按要求重写当前页文字并保存新版本', iconPaths: [['path', { d: 'M12 20h9' }], ['path', { d: 'M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z' }]], docAction: true, action: actions.revisePage }),
                 item({ id: 'presentation-native-restore-btn', label: '恢复所选历史版本', desc: '将当前查看的历史版本另存为最新', iconPaths: [['polyline', { points: '1 4 1 10 7 10' }], ['path', { d: 'M3.51 15a9 9 0 1 0 2.13-9.36L1 10' }]], docAction: true, action: actions.restore }),
-                item({ id: 'presentation-native-choose', label: '打开其他 PPTX', desc: '导入本地 PPTX 或切换已保存原稿', iconPaths: [['path', { d: 'M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z' }]], docAction: true, action: actions.choose })
+                item({ id: 'presentation-native-choose', label: '导入本地 PPTX', desc: '导入新的本地 PPTX 原稿并切换编辑', iconPaths: [['path', { d: 'M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4' }], ['polyline', { points: '17 8 12 3 7 8' }], ['line', { x1: '12', y1: '3', x2: '12', y2: '15' }]], docAction: true, action: actions.choose })
             ]
         });
         const exportDropdown = menu({

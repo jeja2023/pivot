@@ -39,7 +39,11 @@ function hostGuidance(state) {
             && !state.pageRepair && '宿主逐页检查并保留通过页。写入首页后固定已核验的设计规范与执行锁，不再改写。按下一待写页顺序制作，避免重复读写或检查。全部页面完成后由宿主整稿复检、定稿、导出和回读。需要后续讲稿、动画、多媒体或特殊导出参数时，在最后一页或更早的动作批次顶层注明 continueAuthoring:true，完成附加工作后在末批设为 false 或提交完整导出动作。',
         state.request.draftFirst && '每页 keyPoints 最多 6 条，建议 2 至 4 条，每条只讲一个意思，宜在 40 字内。keyPoints 和 values.text 每条必须是单行文字，最多 120 字。每个要点都要逐字写到可见页面，避免重复标题和数据。正文与关键数据共同计入核验容量。',
         state.request.draftFirst && !state.review?.approvals?.design && '直接从含指标、单位和限定条件的连续原文 quote（最多 350 字）截取 values.text，不要改写、拼接或加上原文中没有的前缀。表格按行引用，保留方案归属、口径和条件。无法核实的数字先查原文，不要自填占位文字。多页报告首页概括主题和结论，正文控制在一至两条；按内容安排后续页，对比用 split，阶段用 sequence 或 steps，避免整稿使用同一布局。',
-        state.request.requireOutlineContent && state.request.template?.type === 'runtime' && !state.review?.approvals?.design
+        state.request.pageStrategy && !state.review?.approvals?.design
+            && '普通文字稿每页用 layout 提示构图，可选 template、grid、split、steps、sequence、linear。'
+                + (state.request.pageStrategy === 'precision' ? '宿主核对清单后会调用模型统一规划配色和逐页精排，layout 仅提供构图参考。' : '宿主核对清单后按组件快速排版。')
+                + '需要媒体、专门图解、动画、配音、特殊讲稿或专用导出参数时请指定 layout 为 custom，继续原自主绘制流程。',
+        !state.request.pageStrategy && state.request.requireOutlineContent && state.request.template?.type === 'runtime' && !state.review?.approvals?.design
             && '纯文字模板稿优先在每页清单中提交 layout，按内容选择 template（模板默认）、split（左右分栏）、grid（矩阵）、sequence（横向流程）、steps（纵向步骤）、linear（分行）。全部页面均指定这些版式时，宿主自动编制规范、生成页面并按正文生成讲稿。如有图片、专用图解、动画、配音、特殊讲稿或导出要求，指定 custom 继续自主绘制。',
         state.engine?.expandedChecklist === 1 && '每页可登记最多 24 项，全稿最多 480 项。密集表格可分布到多页。图表 number 使用与显示数据同单位的十进制数，允许省略千分位和末尾小数零。',
         '模板按宿主确认和校验证据安装。使用 apply_template 的正常校验流程，不使用 --skip-validation。',

@@ -288,6 +288,41 @@ test('旧阶段上限与新引文暂停均可在补充原文后续作并保留�
     }
 });
 
+test('自主制作可用原清单空白续作，保留原用量，不能无依据通过或重复空跑', { skip: !process.env.DATABASE_URL }, async () => {
+    const { get, resume } = require('../server/services/presentations/master/tasks');
+    const { identity } = require('../server/services/presentations/master/runtime');
+    const user = await queryOne('SELECT * FROM users ORDER BY id LIMIT 1');
+    const path = 'inputs/material-1.md', text = '预算100万元', project = 'report';
+    const template = { type: 'runtime', id: 'master-style-solution-proposal' };
+    const request = { presentationId: '', operation: 'generate', profile: 'default', requireOutlineContent: true,
+        draftFirst: true, pageCount: 1, modelId: '1', tokenBudget: 0, maxSteps: 10,
+        template, inputFiles: [{ path, kind: 'text' }], materials: [{ path }] };
+    const task = await taskStore.create({ user, toolName: repository.TOOL, inputRequest: request });
+    const state = { request, usedTokens: 12345, steps: 2, prepared: true, bootstrapped: true, runtimeImage: await identity(),
+        messages: [], managedProject: project, installedTemplateProject: project, templateSpec: { id: template.id, digest: 'a'.repeat(64), text: '说明' },
+        engine: { managedProject: 1, currentExport: 1, deliveryChecklist: 1, tools: ['project', 'check_svg', 'finalize', 'export'] },
+        review: { version: 1, approvals: {} }, citationPause: true,
+        citationDraft: { kind: 'confirmation', question: '核对清单', stage: 'design', plan: { project, summary: '预算',
+            pages: [{ title: '项目预算', values: [{ text }], layout: 'template' }] } },
+        citationRepair: [{ page: 1, item: 1, text, location: '第 1 页第 1 项', reason: '尚未找到依据' }] };
+    try {
+        await taskStore.complete(task.id, user, { state }, { failed: true, errorCode: 'PPT_MASTER_CITATION_REVIEW_REQUIRED' });
+        assert.equal((await get(user, task.id)).citationReview.canRecheck, true);
+        await resume(user, task.id);
+        let row;
+        for (let attempt = 0; attempt < 100; attempt++) {
+            row = await repository.read(user, task.id);
+            if (row.status === 'failed' && !row.result_json._lease) break;
+            await delay(20);
+        }
+        assert.equal(row.error_code, 'PPT_MASTER_CITATION_REVIEW_REQUIRED');
+        assert.equal(row.result_json.state.usedTokens, 12345);
+        assert.equal(row.result_json.state.savedSourcesOnly, true);
+        assert.equal((await get(user, task.id)).citationReview.canRecheck, false);
+        await assert.rejects(resume(user, task.id), { code: 'PPT_MASTER_CITATION_REVIEW_REQUIRED' });
+    } finally { await execute('DELETE FROM tool_tasks WHERE id=? AND user_id=?', [task.id, user.id]); }
+});
+
 test('普通续跑附言保留清单和草稿，明确要求调整时才重新打开确认', { skip: !process.env.DATABASE_URL }, async () => {
     const { resume } = require('../server/services/presentations/master/tasks');
     const { recordDraftPlan } = require('../server/services/presentations/master/review-plan');

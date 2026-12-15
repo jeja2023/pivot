@@ -30,7 +30,10 @@ const { checklistLimits } = require('./checklist-limits');
 const { batchGuidance, patchMissingBody } = require('./plan-batches');
 const { imageReviewTurn } = require('./image-evidence');
 const production = require('./autonomous-production');
-const { createComponentAuthor } = require('./component-production');
+const { createComponentAuthor, prepareAutonomousOutline } = require('./component-production');
+const { driveOutline } = require('./outline-production');
+const { recoverCitations } = require('./citation-recovery');
+const { sha256 } = require('../presentation-evidence');
 
 const AUTHORITY = {
     generate: { default: 'workflows/generate-pptx.md', quick: 'workflows/profiles/quick-generate.md', beautify: 'workflows/profiles/beautify-pptx.md', image_to_pptx: 'workflows/profiles/image-to-pptx.md' },
@@ -65,8 +68,39 @@ async function nextTurn(user, id, state, hooks, deps, inspection) {
     let fieldRetries = 0;
     let formatRetries = 0;
     let lastFailureSignature = '';
-    const verifySource = async path => path === 'instruction' ? state.request.instruction
-        : (await (deps.inputBuffer || runtime.inputBuffer)(user, id, path.slice('inputs/'.length), 500000)).toString('utf8');
+    const sources = new Map();
+    const verifySource = async path => {
+        if (path === 'instruction') return state.request.instruction;
+        if (!sources.has(path)) {
+            const buffer = await (deps.inputBuffer || runtime.inputBuffer)(user, id, path.slice('inputs/'.length), 500000);
+            if (state.savedSourcesOnly && sha256(buffer) !== state.request.materials.find(item => item.path === path)?.digest) {
+                throw runtime.error('原材料快照已变化，请核对原文件后重新制作。', 'PPT_MASTER_INPUT_CHANGED', 409);
+            }
+            sources.set(path, buffer.toString('utf8'));
+        }
+        return sources.get(path);
+    };
+    const restore = async failure => {
+        const result = await recoverCitations(state, failure, verifySource);
+        if (!result) return null;
+        state.restoredCitations = result.repaired;
+        return { turn: { requestInput: result.requestInput }, recoveredPlan: true };
+    };
+    if (state.savedSourcesOnly) {
+        // 空白续作仅复核原稿。不得因旧检查点、版式容量或工具错误回退到模型请求。
+        if (!state.citationDraft || !state.citationRepair?.length) {
+            throw runtime.error('现有清单暂时无法自动排版，请查看逐页检查后调整制作要求。', 'PPT_MASTER_LAYOUT_REVIEW_REQUIRED', 409);
+        }
+        try {
+            return { turn: await validateTurn({ requestInput: state.citationDraft }, state, verifySource), recoveredPlan: true };
+        } catch (failure) {
+            if (!failure.citationIssues) throw failure;
+            const restored = await restore(failure);
+            if (restored) return restored;
+            state.savedRecheckFailed = true;
+            throw pauseCitationReview(state);
+        }
+    }
     for (;;) {
         const current = progressFor(state);
         const savedImageCandidate = state.retryImageCandidate;
@@ -121,7 +155,7 @@ async function nextTurn(user, id, state, hooks, deps, inspection) {
         } catch (failure) {
             const progress = progressFor(state);
             const designLimitReached = progress?.phase === 'design' && progress.calls >= progress.limit;
-            const diagnostic = { correctionKind: failure.correctionKind, bodyIssue: failure.bodyIssue,
+            const diagnostic = { correctionKind: failure.correctionKind, bodyIssue: failure.bodyIssue, batchIssue: failure.batchIssue,
                 citationPatchIgnored: failure.citationPatchIgnored, actionFieldIssues: failure.actionFieldIssues,
                 actionIndex: failure.actionIndex, actionType: failure.actionType, rejectedFields: failure.rejectedFields };
             const correctionReason = failure.correctionKind === 'action_fields' && failure.actionType === 'write'
@@ -133,6 +167,13 @@ async function nextTurn(user, id, state, hooks, deps, inspection) {
                 if (failure.completedBatch) delete state.planBatch;
                 const review = imageReviewTurn(state, candidate, failure.citationIssues);
                 if (review) return { turn: review };
+                if (!savedImageCandidate && !state.citationDraft && !state.planBatch && !state.citationFacts?.length) {
+                    const restored = await restore(failure);
+                    if (restored) {
+                        recordTurnDiagnostic(state, { outcome: 'progressed', citationCount: state.restoredCitations.length });
+                        return restored;
+                    }
+                }
                 if (savedImageCandidate) {
                     const draft = draftWithCitationPlaceholders(failure, state.request);
                     if (draft) return { turn: { requestInput: draft }, pendingCitations: failure.citationIssues, recoveredPlan: true };
@@ -351,6 +392,7 @@ async function drive(user, id, state, hooks, deps = {}) {
     let recovering = true, closingTurns = 0;
     for (;;) {
         await hooks.ensureCurrent();
+        if (prepareAutonomousOutline(state)) return driveOutline(user, id, state, hooks, deps);
         const exhausted = state.steps >= request.maxSteps;
         const path = state.lastExport?.path;
         const canDeliver = state.review?.approvals?.design && path && !state.citationFacts?.length
@@ -438,7 +480,8 @@ async function drive(user, id, state, hooks, deps = {}) {
             if (!recoveredPlan && !pendingCitations?.length) recordTurnDiagnostic(state, { outcome: 'progressed', citationPatchIgnored: turn.citationPatchIgnored });
             resetInspectionRepair(state);
             state.workflowPhaseFrom = state.messages.length;
-            await hooks.checkpoint(state, { phase: 'authoring', message: '已准备初稿清单，开始生成页面。' });
+            await hooks.checkpoint(state, { phase: 'authoring', message: state.restoredCitations?.length
+                ? `已按原材料核对 ${state.restoredCitations.length} 项引文，开始生成页面。` : '已准备初稿清单，开始生成页面。' });
             continue;
         }
         // 历史与执行器必须使用同一份处理后的正文，以便核对写入回执。

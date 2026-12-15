@@ -37,7 +37,13 @@ function registerPresentationNativeRoutes(router, { authMiddleware, asyncHandler
         writeLog(req, '恢复归档PPTX原稿', `文稿: ${req.params.id}`);
         res.json({ success: true });
     }));
-    router.delete(root + '/documents/:id', authMiddleware, asyncHandler(async (req, res) => { await documents.remove(req.user, req.params.id); writeLog(req, '归档原稿编辑文稿', `文稿: ${req.params.id}`); res.json({ success: true }); }));
+    router.delete(root + '/documents/:id', authMiddleware, asyncHandler(async (req, res) => {
+        const permanent = String(req.query?.permanent || '').toLowerCase() === 'true';
+        if (permanent) await documents.purge(req.user, req.params.id);
+        else await documents.remove(req.user, req.params.id);
+        writeLog(req, permanent ? '彻底删除原稿编辑文稿' : '归档原稿编辑文稿', `文稿: ${req.params.id}`);
+        res.json({ success: true, permanent });
+    }));
     router.get(root + '/documents/:id/comments', authMiddleware, asyncHandler(async (req, res) => res.json(await collabRemote.listComments(req.user, req.params.id, { slideId: req.query?.slideId, status: req.query?.status }))));
     router.post(root + '/documents/:id/comments', authMiddleware, asyncHandler(async (req, res) => {
         const comment = await collabRemote.createComment(req.user, req.params.id, req.body || {});
