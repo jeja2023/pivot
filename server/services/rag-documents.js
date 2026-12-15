@@ -20,7 +20,6 @@ const { buildPdfPageSpans } = require('./knowledge-page-locator');
 const { listDuplicateKnowledgeDocuments, buildKnowledgeQualitySignals } = require('./rag-document-quality');
 const {
     buildDocumentAccessFilter,
-    buildKnowledgePartialCondition,
     buildKnowledgeStatusCondition,
     normalizeKnowledgeStatusFilter,
     normalizeKnowledgeUser
@@ -372,9 +371,12 @@ async function getKnowledgeDocumentAuditList({ limit = 100, offset = 0, includeA
             d.updated_at,
             d.processed_at,
             d.deleted_at,
-            d.deleted_by_user
+            d.deleted_by_user,
+            COALESCE(NULLIF(du.deleted_username, ''), du.username) AS deleted_by_username,
+            du.nickname AS deleted_by_nickname
         FROM knowledge_docs d
         LEFT JOIN users u ON u.id = d.user_id
+        LEFT JOIN users du ON du.id = d.deleted_by_user
         ${deletedFilter}
         ORDER BY COALESCE(d.deleted_at, d.updated_at, d.created_at) DESC
         LIMIT ? OFFSET ?
@@ -567,18 +569,54 @@ async function setKnowledgeDocumentEnabled({ docId, userId, enabled }) {
     return changed;
 }
 
-function normalizeDocIds(docIds) {
+const MAX_BATCH_REINDEX_DOCS = 100;
+const MAX_BATCH_DELETE_DOCS = 500;
+const MAX_SCOPE_SELECTION_DOCS = 2000;
+
+function parseUniqueDocIds(docIds) {
     if (!Array.isArray(docIds)) return [];
-    return [...new Set(docIds.map(normalizeKnowledgeDocId).filter(Boolean))].slice(0, 100);
+    return [...new Set(docIds.map(normalizeKnowledgeDocId).filter(Boolean))];
 }
 
-async function batchDeleteKnowledgeDocuments({ userId, docIds }) {
-    const ids = normalizeDocIds(docIds);
-    let deleted = 0;
-    for (const id of ids) {
-        if (await deleteKnowledgeDocument({ docId: id, userId })) deleted += 1;
+function normalizeDocIds(docIds, maxCount = MAX_BATCH_REINDEX_DOCS) {
+    return parseUniqueDocIds(docIds).slice(0, maxCount);
+}
+
+async function listKnowledgeDocumentSelection(user, options = {}) {
+    const requestedLimit = Number.parseInt(options.limit, 10);
+    const safeLimit = Number.isSafeInteger(requestedLimit) && requestedLimit > 0
+        ? Math.min(requestedLimit, MAX_SCOPE_SELECTION_DOCS)
+        : MAX_SCOPE_SELECTION_DOCS;
+    return await knowledgeRepository.listSelectableDocuments(user, {
+        ...options,
+        limit: safeLimit
+    });
+}
+
+async function batchDeleteKnowledgeDocuments({ userId, docIds, user = null }) {
+    const ids = parseUniqueDocIds(docIds);
+    if (ids.length > MAX_BATCH_DELETE_DOCS) {
+        throw Object.assign(
+            new Error(`单次批量删除最多支持 ${MAX_BATCH_DELETE_DOCS} 份文档，请分批处理`),
+            { statusCode: 400 }
+        );
     }
-    return { requested: ids.length, deleted };
+    const deletedDocIds = [];
+    const deletedOwnerUserIds = new Set();
+    for (const id of ids) {
+        const result = await deleteKnowledgeDocumentDetailed({ docId: id, userId, user });
+        if (result.deleted) {
+            deletedDocIds.push(result.docId);
+            if (result.ownerUserId) deletedOwnerUserIds.add(result.ownerUserId);
+        }
+    }
+    return {
+        requested: ids.length,
+        deleted: deletedDocIds.length,
+        skipped: ids.length - deletedDocIds.length,
+        deletedDocIds,
+        deletedOwnerUserIds: [...deletedOwnerUserIds]
+    };
 }
 
 async function batchReindexKnowledgeDocuments({ userId, docIds, user = null }) {
@@ -617,18 +655,18 @@ async function setKnowledgeDocumentCollection({ docId, userId, collectionId = nu
 }
 
 
-async function getKnowledgeQualityReport(userId) {
+async function getKnowledgeQualityReport(userId, { includeGraph = true } = {}) {
     const normalized = normalizeKnowledgeUser(userId);
     const overview = (await knowledgeRepository.getDocumentQualityOverview(normalized.id)) || {};
     const problemDocs = (await knowledgeRepository.listProblemDocuments(normalized.id)) || [];
     const feedback = await getRagFeedbackSummary(normalized.id);
-    let graph = { entities: 0, relations: 0 };
-    try {
-        graph = await getGraphSummary(userId);
-    } catch (error) {
-        // 图谱摘要是质量诊断的补充指标；其历史脏数据或独立查询超时不应让
-        // 文档质量总览整体不可用。
-        logger.warn({ err: error.message, userId: normalized.id }, '知识库质量报告的图谱摘要读取失败，已省略图谱指标');
+    let graph = null;
+    if (includeGraph) {
+        try {
+            graph = await getGraphSummary(userId);
+        } catch (error) {
+            logger.warn({ err: error.message, userId: normalized.id }, '知识库质量报告的图谱摘要读取失败，已省略图谱指标');
+        }
     }
     const duplicates = await listDuplicateKnowledgeDocuments(normalized.id);
     const signals = buildKnowledgeQualitySignals({ overview, feedback, graph, duplicates });
@@ -731,89 +769,12 @@ async function getKnowledgeDocumentSummaryForUser(userId, scope = {}) {
         ? { ...scope, uploaderId: normalized.isSuperAdmin ? scope.uploaderId : null }
         : {};
     const scopeFilter = buildKnowledgeDocumentScopeFilter(effectiveScope, 'd');
-    const access = buildDocumentAccessFilter(normalized, 'd', 'c');
-    const fromSql = 'FROM knowledge_docs d LEFT JOIN knowledge_collections c ON c.id = d.collection_id AND c.deleted_at IS NULL';
-    const wherePrefix = `${access.sql} AND d.deleted_at IS NULL AND d.index_stage_of IS NULL AND d.status <> 'source_staging'`;
-    // is_enabled 以 BIGINT 0/1 存储，统一使用整数比较。
-    const isEnabledCond = 'COALESCE(d.is_enabled, 1) != 0';
-    const partialCondition = buildKnowledgePartialCondition('d');
-
-    const rows = await query(`
-        SELECT
-            d.status,
-            COUNT(*) AS count,
-            SUM(CASE WHEN ${partialCondition} THEN 1 ELSE 0 END) AS partial_count,
-            COALESCE(SUM(d.chunk_count), 0) AS chunks,
-            COALESCE(SUM(d.source_size), 0) AS source_size
-        ${fromSql}
-        WHERE ${wherePrefix}
-          ${scopeFilter.sql}
-        GROUP BY d.status
-    `, [...access.params, ...scopeFilter.params]);
-
-    const retryableErrorsRow = await queryOne(`
-        SELECT COUNT(*) AS count
-        ${fromSql}
-        WHERE ${wherePrefix}
-          AND d.status = 'error'
-          AND d.source_path IS NOT NULL
-          AND d.source_path != ''
-          AND COALESCE(d.error_message, '') NOT LIKE '原始文件不存在%'
-          ${scopeFilter.sql}
-    `, [...access.params, ...scopeFilter.params]);
-    const retryableErrors = Number(retryableErrorsRow?.count || 0);
-
-    const readyEnabledRow = await queryOne(`
-        SELECT COUNT(*) AS count
-        ${fromSql}
-        WHERE ${wherePrefix}
-          AND d.status IN ('ready', 'lexical_ready')
-          AND ${isEnabledCond}
-          ${scopeFilter.sql}
-    `, [...access.params, ...scopeFilter.params]);
-    const readyEnabled = Number(readyEnabledRow?.count || 0);
-
-    const lastError = await queryOne(`
-        SELECT d.id, d.name, d.error_message, d.updated_at
-        ${fromSql}
-        WHERE ${wherePrefix}
-          AND d.status = 'error'
-          AND d.error_message IS NOT NULL
-          AND d.error_message != ''
-          ${scopeFilter.sql}
-        ORDER BY COALESCE(d.updated_at, d.processed_at, d.created_at) DESC
-        LIMIT 1
-    `, [...access.params, ...scopeFilter.params]);
-
-    const summary = {
-        total: 0,
-        ready: 0,
-        partial: 0,
-        readyEnabled,
-        processing: 0,
-        error: 0,
-        chunks: 0,
-        sourceSize: 0,
-        retryableErrors,
-        lastError,
+    const summary = await knowledgeRepository.getDocumentStatusSummary(normalized, scopeFilter);
+    return {
+        ...summary,
         config: await getRagConfigAsync({}, normalized.id),
         queue: await getKnowledgeIndexQueueStatus(normalized.id)
     };
-
-    for (const row of rows) {
-        const count = Number(row.count || 0);
-        summary.total += count;
-        if (row.status === 'ready' || row.status === 'lexical_ready') {
-            const partial = Number(row.partial_count || 0);
-            summary.ready += count - partial;
-            summary.partial += partial;
-        }
-        if (row.status === 'processing') summary.processing = count;
-        if (row.status === 'error') summary.error = count;
-        summary.chunks += Number(row.chunks || 0);
-        summary.sourceSize += Number(row.source_size || 0);
-    }
-    return summary;
 }
 
 async function scheduleFailedKnowledgeDocumentsForUser({ userId, limit = 20, user = null }) {
@@ -901,11 +862,23 @@ function createKnowledgeEmbeddingRecoveryRunner(options = {}) {
     });
 }
 
-async function deleteKnowledgeDocument({ docId, userId }) {
+async function deleteKnowledgeDocumentDetailed({ docId, userId, user = null }) {
     const normalizedDocId = normalizeKnowledgeDocId(docId);
-    if (!normalizedDocId) return false;
-    const doc = await getKnowledgeDocumentForUser(normalizedDocId, userId);
-    if (!doc) return false;
+    const actor = normalizeKnowledgeUser(user || userId);
+    if (!normalizedDocId || !actor.id) {
+        return { deleted: false, docId: normalizedDocId, ownerUserId: null, deletedByUserId: actor.id || null };
+    }
+    const doc = await getKnowledgeDocumentForUser(normalizedDocId, actor);
+    if (!doc) {
+        return { deleted: false, docId: normalizedDocId, ownerUserId: null, deletedByUserId: actor.id };
+    }
+    const ownerUserId = Number(doc.user_id);
+    if (!Number.isSafeInteger(ownerUserId) || ownerUserId <= 0) {
+        return { deleted: false, docId: normalizedDocId, ownerUserId: null, deletedByUserId: actor.id };
+    }
+    if (!actor.isSuperAdmin && ownerUserId !== actor.id) {
+        return { deleted: false, docId: normalizedDocId, ownerUserId, deletedByUserId: actor.id };
+    }
 
     const now = getBeijingTimestamp();
     const changed = await transaction(async trx => {
@@ -913,25 +886,36 @@ async function deleteKnowledgeDocument({ docId, userId }) {
             UPDATE knowledge_docs
             SET deleted_at = ?, deleted_by_user = ?, is_enabled = 0, updated_at = ?
             WHERE id = ? AND user_id = ? AND deleted_at IS NULL
-        `, [now, userId, now, normalizedDocId, userId]);
+        `, [now, actor.id, now, normalizedDocId, ownerUserId]);
         if (Number(result || 0) <= 0) return false;
         // 在同一事务中同步吊销排队与运行中的入库任务租约，避免删除后正在运行的 worker 回写状态或分块。
-        await knowledgeIngestionQueue.cancelQueuedForDocument(normalizedDocId, userId, {
+        await knowledgeIngestionQueue.cancelQueuedForDocument(normalizedDocId, ownerUserId, {
             execute: trx.execute.bind(trx)
         });
         await knowledgeRepository.softDeleteProductDocumentForLegacy(trx, {
-            legacyDocId: normalizedDocId, userId, productDocumentId: doc.product_document_id, now
+            legacyDocId: normalizedDocId, userId: ownerUserId, productDocumentId: doc.product_document_id, now
         });
         await enqueueKnowledgeSourceLifecycleEvent({
-            userId, legacyDocId: normalizedDocId, documentId: doc.product_document_id, eventType: 'source_deleted'
+            userId: ownerUserId, legacyDocId: normalizedDocId, documentId: doc.product_document_id, eventType: 'source_deleted'
         }, { trx });
         return true;
     });
     if (changed) {
-        clearRagCacheForUser(userId);
+        clearRagCacheForUser(ownerUserId);
+        if (actor.id !== ownerUserId) clearRagCacheForUser(actor.id);
         invalidateKnowledgeCatalog(doc.collection_id);
     }
-    return changed;
+    return {
+        deleted: changed,
+        docId: normalizedDocId,
+        ownerUserId,
+        deletedByUserId: actor.id
+    };
+}
+
+async function deleteKnowledgeDocument({ docId, userId, user = null }) {
+    const result = await deleteKnowledgeDocumentDetailed({ docId, userId, user });
+    return result.deleted;
 }
 
 module.exports = {
@@ -941,6 +925,7 @@ module.exports = {
     createKnowledgeTag,
     createKnowledgeDocumentFromUpload,
     deleteKnowledgeDocument,
+    deleteKnowledgeDocumentDetailed,
     getKnowledgeCollectionForUser,
     getKnowledgeDocumentAuditList,
     getKnowledgeDocumentForUser,
@@ -955,6 +940,7 @@ module.exports = {
     buildKnowledgeStatusCondition,
     normalizeKnowledgeStatusFilter,
     listKnowledgeCollections,
+    listKnowledgeDocumentSelection,
     listKnowledgeDocumentUploaders,
     listKnowledgeTags,
     markKnowledgeDocumentError,

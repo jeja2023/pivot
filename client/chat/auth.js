@@ -255,6 +255,8 @@ window.Pivot.legacy.logout = async () => {
     window.Pivot?.moduleApi?.('apps.officialWriting')?.reset?.();
     await window.Pivot.moduleApi('apps.mindmaps').logout?.();
     if (window.Pivot.legacy.closeAgentRealtime) window.Pivot.legacy.closeAgentRealtime();
+    // 等待退出前的草稿保存完成，再禁止旧请求触发续期。
+    window.Pivot.api?.beginLogout?.();
     try {
         await apiFetch(API_BASE + '/auth/logout', {
             method: 'POST'

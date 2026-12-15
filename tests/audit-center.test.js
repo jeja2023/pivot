@@ -170,6 +170,22 @@ test('新增用户和模型可按类型追踪，模型修改只输出脱敏对�
     assert.doesNotMatch(JSON.stringify(logs),/audit-sample-key|audit-updated-key|example\.com/);
 });
 
+test('匿名登录状态检查不产生拒绝，直接提交缺少凭证的续期请求仍保留拒绝审计', async t => {
+    const { admin, call } = await fixture(t, app => {
+        const pass = (_req, _res, next) => next();
+        app.use('/api', require('../server/routes/auth').createAuthRouter({
+            authMiddleware: pass, loginLimiter: pass, isPublicRegistrationEnabled: () => false, logAction
+        }));
+    });
+    const check = await call('auth/me');
+    assert.equal(check.json().hasRefreshToken, false);
+    assert.equal((await records.listAuditRecords(admin, { requestId: check.request })).total, 0);
+    const denied = await call('auth/refresh', 'POST', {}, 401);
+    const list = await records.listAuditRecords(admin, { requestId: denied.request, category: 'security', result: 'denied' });
+    assert.equal(list.total, 1);
+    assert.equal(list.data[0].audit_meta.reason, 'REFRESH_TOKEN_MISSING');
+});
+
 test('后台拒绝保留安全路由模板，分类查询与原始导出共用边界', async t => {
     const { user, admin, manager, as, call } = await fixture(t, app => {
         app.use('/api', require('../server/auth').csrfMiddleware);

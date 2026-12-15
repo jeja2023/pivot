@@ -7,6 +7,71 @@ const path = require('node:path');
 const express = require('express');
 const { chromium } = require('playwright');
 
+test('首次访问和退出后只检查登录状态，存在续期凭证时仍能自动登录', async t => {
+    const auth = require('../server/auth');
+    const { execute } = require('../server/db/client');
+    const username = 'renew_' + Date.now();
+    const password = 'Pivot-Test-123!';
+    const user = await auth.register(username, password, '自动登录测试', 'QA');
+    t.after(async () => {
+        await execute('DELETE FROM refresh_tokens WHERE user_id = ?', [user.id]);
+        await execute('DELETE FROM users WHERE id = ?', [user.id]);
+    });
+    const app = express(), requests = [];
+    const pass = (_req, _res, next) => next();
+    app.get('/', (_req, res) => res.type('html').send(`<!doctype html>
+        <script>window.Pivot={legacy:{showAuth(){window.view='login'},showApp(){window.view='app'}}}</script>
+        <script src="/auth-session-coordinator.js"></script><script src="/config.js"></script>
+        <script>window.checked = checkLogin().then(() => window.view)</script>`));
+    for (const script of ['auth-session-coordinator.js', 'config.js']) {
+        app.get('/' + script, (_req, res) => res.sendFile(path.resolve('client/chat', script)));
+    }
+    app.use(express.json(), (req, _res, next) => {
+        if (req.path.startsWith('/api/auth/')) requests.push(req.path);
+        next();
+    });
+    app.use('/api', auth.csrfMiddleware, require('../server/routes/auth').createAuthRouter({
+        authMiddleware: auth.authMiddleware, loginLimiter: pass, isPublicRegistrationEnabled: () => false, logAction() {}
+    }));
+    const server = await new Promise(resolve => {
+        const listener = app.listen(0, '127.0.0.1', () => resolve(listener));
+    });
+    t.after(() => new Promise(resolve => { server.closeAllConnections(); server.close(resolve); }));
+    const origin = 'http://127.0.0.1:' + server.address().port;
+    const browser = await chromium.launch({ headless: true });
+    t.after(() => browser.close());
+    const page = await browser.newPage();
+    const open = async () => {
+        requests.length = 0;
+        await page.goto(origin);
+        return page.evaluate(() => window.checked);
+    };
+    assert.equal(await open(), 'login');
+    assert.deepEqual(requests, ['/api/auth/me']);
+    const anonymous = await page.request.get(origin + '/api/auth/me');
+    assert.match(anonymous.headers()['cache-control'], /no-store/);
+    assert.deepEqual(await anonymous.json(), { authenticated: false, code: 'AUTH_MISSING', hasRefreshToken: false });
+    const login = await page.request.post(origin + '/api/auth/login', { data: { username, password } });
+    assert.equal(login.status(), 200);
+    assert.equal((await (await page.request.get(origin + '/api/auth/me')).json()).hasRefreshToken, true);
+    await page.context().clearCookies({ name: auth.AUTH_COOKIE_NAME });
+    assert.deepEqual(await (await page.request.get(origin + '/api/auth/me')).json(),
+        { authenticated: false, code: 'AUTH_MISSING', hasRefreshToken: true });
+    assert.equal(await open(), 'app');
+    assert.equal(requests.filter(url => url === '/api/auth/refresh').length, 1);
+    assert.equal(await open(), 'app');
+    assert.deepEqual(requests, ['/api/auth/me']);
+    await page.evaluate(async () => {
+        window.Pivot.api.beginLogout();
+        await window.Pivot.api.fetch('/api/auth/logout', { method: 'POST' });
+    });
+    assert.equal(await open(), 'login');
+    assert.deepEqual(requests, ['/api/auth/me']);
+    const rejected = await page.request.post(origin + '/api/auth/refresh');
+    assert.equal(rejected.status(), 401);
+    assert.equal((await rejected.json()).code, 'REFRESH_TOKEN_MISSING');
+});
+
 test('多标签页共享刷新与 CSRF 状态，HTTP 的 IndexedDB 回退同样只轮换一次', async () => {
     const app=express();let refreshes=0;
     app.get('/',(_req,res)=>res.type('html').send('<!doctype html><script>window.Pivot={legacy:{}};</script><script src="/coordinator.js"></script><script src="/config.js"></script>'));

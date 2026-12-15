@@ -573,7 +573,7 @@
                 <button type="button" id="rag-graph-close-btn" class="btn-danger-outline" data-knowledge-modal-close aria-label="关闭知识图谱">${escapeHtml(messages.closeLabel || '')}</button>
             </div>
             <div class="rag-graph-topbar">
-                <div id="rag-graph-summary" class="rag-graph-summary"></div>
+                <div id="rag-graph-summary" class="rag-graph-summary" role="status" aria-live="polite"></div>
                 <div class="rag-graph-toolbar">
                     <input id="rag-graph-search" class="form-input" placeholder="${escapeAttr(messages.searchPlaceholder || '')}">
                     <select id="rag-graph-type" class="form-input">${typeFilterOptionsHtml}</select>

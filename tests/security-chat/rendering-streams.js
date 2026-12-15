@@ -220,8 +220,8 @@ test('知识库和工具库工作台入口保持可点击', () => {
     assert.match(ragDocs, /bindKnowledgeUploadZone/);
     assert.match(ragDocs, /openKnowledgeUploadModal/);
     assert.match(ragDocs, /event\.dataTransfer\?\.files/);
-    assert.match(ragDocs, /updateRagDebugSamples/);
-    assert.match(ragDocs, /getRagDocDisplayName/);
+    assert.match(ragPanels, /updateRagDebugSamples/);
+    assert.match(ragPanels, /getRagDocDisplayName/);
     assert.match(ragDocs, /\/chat\/knowledge-retrieval-summary\.js/);
     assert.match(ragDocs, /loadKnowledgeRetrievalModelSummary/);
     assert.match(retrievalSummary, /openRetrievalModelServices/);
@@ -281,7 +281,7 @@ test('知识库和工具库工作台入口保持可点击', () => {
     assert.match(ragPanels, /带着资料去聊天/);
     assert.match(ragDocs, /正在上传并向量化文档/);
     assert.match(ragPanels, /正在测试召回效果/);
-    assert.match(ragDocs, /暂无知识库文档/);
+    assert.match(ragPanels, /暂无知识库文档/);
     assert.match(ragDocs, /Promise\.allSettled/);
     assert.match(ragDocs, /rag-workbench-state/);
     assert.match(ragDocs, /ragActionLocks/);

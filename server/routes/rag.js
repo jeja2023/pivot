@@ -16,8 +16,9 @@ const {
     createKnowledgeCollection,
     createKnowledgeTag,
     createKnowledgeDocumentFromUpload,
-    deleteKnowledgeDocument,
+    deleteKnowledgeDocumentDetailed,
     listKnowledgeCollections,
+    listKnowledgeDocumentSelection,
     listKnowledgeDocumentUploaders,
     listKnowledgeTags,
     getKnowledgeDocumentAuditList,
@@ -156,10 +157,12 @@ ragRouter.get('/docs', authMiddleware, asyncHandler(async (req, res) => {
         ORDER BY d.created_at DESC
         LIMIT ? OFFSET ?
     `, [...params, limit, offset])).map(doc => {
+        const isOwner = Number(doc.user_id) === Number(req.user.id);
         const normalized = {
             ...doc,
-            can_edit: Number(doc.user_id) === Number(req.user.id),
-            read_only: Number(doc.user_id) !== Number(req.user.id),
+            can_edit: isOwner,
+            can_delete: isOwner || canViewUploadOwner,
+            read_only: !isOwner,
             shared_readable: canReadKnowledgeResource({
                 user_id: doc.user_id,
                 scope: doc.collection_scope,
@@ -182,6 +185,17 @@ ragRouter.get('/docs', authMiddleware, asyncHandler(async (req, res) => {
         };
     });
     res.json({ data: docs, total, page, limit });
+}));
+
+ragRouter.get('/docs/selection', authMiddleware, asyncHandler(async (req, res) => {
+    const result = await listKnowledgeDocumentSelection(req.user, {
+        collectionId: req.query.collectionId,
+        tag: req.query.tag,
+        status: req.query.status,
+        uploaderId: req.query.uploaderId,
+        limit: req.query.limit
+    });
+    res.json(result);
 }));
 
 ragRouter.get('/collections', authMiddleware, asyncHandler(async (req, res) => {
@@ -259,7 +273,14 @@ ragRouter.get('/admin/docs/audit', authMiddleware, asyncHandler(async (req, res)
     }));
 }));
 
-ragRouter.get('/summary', authMiddleware, asyncHandler(async (req, res) => {
+function validateKnowledgeReportView(req, res, next) {
+    if (req.query.view !== undefined && !['documents', 'full'].includes(req.query.view)) {
+        return res.status(400).json({ error: '统计范围无效，请重新打开知识库。' });
+    }
+    return next();
+}
+
+ragRouter.get('/summary', authMiddleware, validateKnowledgeReportView, asyncHandler(async (req, res) => {
     const summary = await getKnowledgeDocumentSummaryForUser(req.user, {
         collectionId: req.query.collectionId,
         tag: req.query.tag || req.query.tagName,
@@ -267,12 +288,12 @@ ragRouter.get('/summary', authMiddleware, asyncHandler(async (req, res) => {
         status: req.query.status,
         uploaderId: isSuperAdmin(req.user) ? req.query.uploaderId : null
     });
-    summary.feedback = await getRagFeedbackSummary(req.user.id);
+    if (req.query.view !== 'documents') summary.feedback = await getRagFeedbackSummary(req.user.id);
     res.json(summary);
 }));
 
-ragRouter.get('/quality-report', authMiddleware, asyncHandler(async (req, res) => {
-    res.json(await getKnowledgeQualityReport(req.user));
+ragRouter.get('/quality-report', authMiddleware, validateKnowledgeReportView, asyncHandler(async (req, res) => {
+    res.json(await getKnowledgeQualityReport(req.user, { includeGraph: req.query.view !== 'documents' }));
 }));
 
 ragRouter.get('/graph/summary', authMiddleware, asyncHandler(async (req, res) => {
@@ -461,18 +482,40 @@ ragRouter.put('/docs/:id/tags', authMiddleware, asyncHandler(async (req, res) =>
 }));
 
 ragRouter.delete('/docs/:id', authMiddleware, asyncHandler(async (req, res) => {
-    const deleted = await deleteKnowledgeDocument({ docId: req.params.id, userId: req.user.id });
-    if (!deleted) return res.status(404).json({ error: '知识库文档不存在或无权限访问' });
-    auditRagAction(req, '知识库文档删除', { docId: req.params.id, deleted });
-    req.log?.info({ docId: req.params.id, deleted }, 'RAG 文档删除');
+    const result = await deleteKnowledgeDocumentDetailed({ docId: req.params.id, userId: req.user.id, user: req.user });
+    if (!result.deleted) return res.status(404).json({ error: '知识库文档不存在或无权限访问' });
+    const auditPayload = {
+        docId: result.docId,
+        ownerUserId: result.ownerUserId,
+        deletedByUserId: result.deletedByUserId,
+        crossUserDelete: Number(result.ownerUserId) !== Number(result.deletedByUserId),
+        deleted: true
+    };
+    auditRagAction(req, '知识库文档删除', auditPayload);
+    req.log?.info(auditPayload, 'RAG 文档删除');
     res.json({ success: true });
 }));
 
 ragRouter.post('/docs/batch-delete', authMiddleware, asyncHandler(async (req, res) => {
-    const result = await batchDeleteKnowledgeDocuments({ userId: req.user.id, docIds: req.body?.docIds });
-    auditRagAction(req, '知识库文档批量删除', result);
-    req.log?.info(result, 'RAG 文档批量删除');
-    return res.json({ success: true, ...result });
+    let result;
+    try {
+        result = await batchDeleteKnowledgeDocuments({ userId: req.user.id, docIds: req.body?.docIds, user: req.user });
+    } catch (error) {
+        if (error?.statusCode) return res.status(error.statusCode).json({ error: error.message });
+        throw error;
+    }
+    const auditPayload = {
+        requested: result.requested,
+        deleted: result.deleted,
+        skipped: result.skipped,
+        deletedDocIds: result.deletedDocIds,
+        deletedOwnerUserIds: result.deletedOwnerUserIds,
+        deletedByUserId: req.user.id,
+        crossUserDelete: result.deletedOwnerUserIds.some(ownerId => Number(ownerId) !== Number(req.user.id))
+    };
+    auditRagAction(req, '知识库文档批量删除', auditPayload);
+    req.log?.info(auditPayload, 'RAG 文档批量删除');
+    return res.json({ success: true, requested: result.requested, deleted: result.deleted, skipped: result.skipped });
 }));
 
 ragRouter.post('/docs/batch-reindex', authMiddleware, asyncHandler(async (req, res) => {

@@ -46,6 +46,20 @@
     margin: 0;
 }
 
+.knowledge-selection-controls {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+}
+
+.knowledge-selection-summary {
+    font-size: 0.72rem;
+    font-weight: 600;
+    color: var(--primary);
+    white-space: nowrap;
+}
+
 .knowledge-workbench-state {
     display: flex;
     align-items: center;
@@ -801,19 +815,21 @@
 .knowledge-panel #rag-quality-report {
     display: inline-flex;
     flex-direction: row;
-    flex-wrap: nowrap;
+    flex-wrap: wrap;
+    max-width: 100%;
+    box-sizing: border-box;
     align-items: center;
     gap: 8px;
     margin: 0;
     padding: 3px 10px;
     min-height: 28px;
     border-radius: 7px;
-    border: 1px solid rgba(245, 158, 11, 0.25);
-    background: rgba(245, 158, 11, 0.08);
+    border: 1px solid var(--border);
+    background: var(--bg-secondary);
     box-shadow: none;
     font-size: 0.72rem;
     flex: 0 1 auto;
-    white-space: nowrap;
+    white-space: normal;
 }
 
 .knowledge-panel #rag-quality-report:empty {
@@ -858,7 +874,7 @@
 .knowledge-panel #rag-quality-report .governance-metrics {
     display: inline-flex;
     align-items: center;
-    flex: 0 0 auto;
+    flex-wrap: wrap;
     gap: 4px;
 }
 

@@ -253,6 +253,9 @@ test('切回前台且令牌已过期时先关闭旧 EventSource 完成续期再�
         fetch: async url => {
             const target = String(url);
             order.push(target);
+            if (target.endsWith('/auth/me')) {
+                return { ok: true, status: 200, json: async () => ({ authenticated: false, hasRefreshToken: true }) };
+            }
             if (target.endsWith('/auth/refresh')) {
                 refreshed = true;
                 return { ok: true, status: 200, json: async () => ({ csrfToken: 'c3', tokenExpiresAt: Date.now() + 3600_000 }), clone() { return this; } };
@@ -267,7 +270,7 @@ test('切回前台且令牌已过期时先关闭旧 EventSource 完成续期再�
     fetchSandbox.window.Pivot.api.scheduleProactiveTokenRefresh(Date.now() - 1000);
     const res = await fetchSandbox.window.Pivot.api.fetch('/api/chat/sessions');
     assert.equal(res.status, 200);
-    assert.deepEqual(order, ['/api/auth/refresh', '/api/chat/sessions']);
+    assert.deepEqual(order, ['/api/auth/me', '/api/auth/refresh', '/api/chat/sessions']);
 });
 
 test('跨标签页退出同步：同源其他标签页广播 logout 后立即断开实时连接并回到登录页', () => {

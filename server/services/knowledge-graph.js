@@ -72,7 +72,7 @@ function buildGraphDocumentAccessFilter(userOrId, alias = 'd') {
 
 function graphDocumentReadySql(alias = 'd') {
     return `${alias}.deleted_at IS NULL
-        AND COALESCE(${alias}.is_enabled, 1) = 1
+        AND (${alias}.is_enabled = 1 OR ${alias}.is_enabled IS NULL)
         AND ${alias}.status IN ('ready', 'lexical_ready')
         AND COALESCE(${alias}.lifecycle_status, 'published') NOT IN ('expired', 'archived')`;
 }
@@ -92,7 +92,7 @@ function graphEntityEvidenceReadySql(entityAlias = 'e', mentionAlias = 'm', docA
         SELECT 1 FROM knowledge_entity_mentions ${mentionAlias}
         JOIN knowledge_docs ${docAlias} ON ${docAlias}.id = ${mentionAlias}.doc_id
         WHERE ${mentionAlias}.entity_id = ${entityAlias}.id
-          AND COALESCE(${mentionAlias}.source_state, 'active') = 'active'
+          AND (${mentionAlias}.source_state = 'active' OR ${mentionAlias}.source_state IS NULL)
           AND ${graphDocumentReadySql(docAlias)}
     )`;
 }
@@ -416,24 +416,18 @@ async function getGraphSummaryAsync(userOrId, scope = {}) {
     const relationScope = buildGraphRelationRecordScopeSql(scope, 'r');
     const mentionScope = buildGraphMentionScopeSql(scope, 'm');
     const mentionAccess = buildGraphMentionAccessFilter(userOrId, 'm');
-    const entityRow = await queryOne(`SELECT COUNT(*) AS count FROM knowledge_entities e WHERE ${entityAccess.sql} AND e.deleted_at IS NULL AND ${graphEntityEvidenceReadySql('e')} ${entityScope.sql}`, [...entityAccess.params, ...entityScope.params]);
-    const entityCount = Number(entityRow?.count || 0);
-
-    const relationRow = await queryOne(`SELECT COUNT(*) AS count FROM knowledge_relations r WHERE ${relationAccess.sql} AND r.status = 'active' AND ${graphRelationEvidenceReadySql('r')} ${relationScope.sql}`, [...relationAccess.params, ...relationScope.params]);
-    const relationCount = Number(relationRow?.count || 0);
-
-    const pendingRow = await queryOne(`SELECT COUNT(*) AS count FROM knowledge_relations r WHERE ${relationAccess.sql} AND r.status = 'pending' AND ${graphRelationEvidenceReadySql('r')} ${relationScope.sql}`, [...relationAccess.params, ...relationScope.params]);
-    const pendingRelationCount = Number(pendingRow?.count || 0);
-
-    const mentionRow = await queryOne(`SELECT COUNT(*) AS count FROM knowledge_entity_mentions m WHERE ${mentionAccess.sql} AND COALESCE(m.source_state, 'active') = 'active' AND EXISTS (SELECT 1 FROM knowledge_docs d_active WHERE d_active.id = m.doc_id AND ${graphDocumentReadySql('d_active')}) ${mentionScope.sql}`, [...mentionAccess.params, ...mentionScope.params]);
-    const mentionCount = Number(mentionRow?.count || 0);
-    const orphanRow = await queryOne(`SELECT COUNT(*) AS count FROM knowledge_entities e WHERE ${entityAccess.sql} AND e.deleted_at IS NULL AND ${graphEntityEvidenceReadySql('e')} ${entityScope.sql} AND NOT EXISTS (SELECT 1 FROM knowledge_relations r WHERE ${relationAccess.sql.replace(/\br\./g, 'r.')} AND r.status IN ('active', 'pending') AND ${graphRelationEvidenceReadySql('r')} AND (r.source_entity_id = e.id OR r.target_entity_id = e.id) ${relationScope.sql})`, [...entityAccess.params, ...entityScope.params, ...relationAccess.params, ...relationScope.params]);
-    const orphanEntities = Number(orphanRow?.count || 0);
-    const lowConfidenceRow = await queryOne(`SELECT COUNT(*) AS count FROM knowledge_relations r WHERE ${relationAccess.sql} AND status IN ('active', 'pending') AND ${graphRelationEvidenceReadySql('r')} AND confidence < ? ${relationScope.sql}`, [...relationAccess.params, LOW_CONFIDENCE_THRESHOLD, ...relationScope.params]);
-    const lowConfidenceRelations = Number(lowConfidenceRow?.count || 0);
-    const sourceLessRow = await queryOne(`SELECT COUNT(*) AS count FROM knowledge_relations r WHERE ${relationAccess.sql} AND status IN ('active', 'pending') AND (source_doc_id IS NULL OR COALESCE(source_state, 'active') <> 'active' OR NOT (${graphRelationEvidenceReadySql('r')})) ${relationScope.sql}`, [...relationAccess.params, ...relationScope.params]);
-    const sourceLessRelations = Number(sourceLessRow?.count || 0);
-    const topTypes = await query(`SELECT type, COUNT(*) AS count FROM knowledge_entities e WHERE ${entityAccess.sql} AND e.deleted_at IS NULL AND ${graphEntityEvidenceReadySql('e')} ${entityScope.sql} GROUP BY type ORDER BY count DESC, type ASC LIMIT 12`, [...entityAccess.params, ...entityScope.params]);
+    const counts = await knowledgeRepository.getGraphSummaryCounts({
+        entityAccess, entityScope, relationAccess, relationScope, mentionAccess, mentionScope,
+        documentReadySql: graphDocumentReadySql('d'), entityEvidenceSql: graphEntityEvidenceReadySql('e'),
+        lowConfidenceThreshold: LOW_CONFIDENCE_THRESHOLD
+    });
+    const entityCount = Number(counts.entities || 0);
+    const relationCount = Number(counts.relations);
+    const pendingRelationCount = Number(counts.pending);
+    const mentionCount = Number(counts.mentions);
+    const orphanEntities = Number(counts.orphans || 0);
+    const lowConfidenceRelations = Number(counts.low_confidence);
+    const sourceLessRelations = Number(counts.source_less);
     const duplicateSuggestions = hasGraphScope(scope) ? [] : await suggestDuplicateEntities(normalizedUser.id, 5);
     const quality = buildGraphQualitySignals({ entityCount, relationCount, mentionCount, pendingRelationCount, orphanEntities, lowConfidenceRelations, sourceLessRelations, duplicateSuggestions });
     let scopedDoc = null;
@@ -449,7 +443,7 @@ async function getGraphSummaryAsync(userOrId, scope = {}) {
     return {
         extractionMode: GRAPH_EXTRACTION_MODE, qualityNotice: GRAPH_QUALITY_NOTICE,
         entities: entityCount, relations: relationCount, pendingRelations: pendingRelationCount,
-        mentions: mentionCount, topTypes: topTypes || [], quality,
+        mentions: mentionCount, topTypes: counts.top_types || [], quality,
         suggestions: quality.recommendations, duplicateSuggestions,
         doc: scopedDoc ? { id: scopedDoc.id, name: scopedDoc.name } : null
     };

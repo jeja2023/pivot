@@ -128,6 +128,7 @@ test('系统 admin 查看全库知识文档时可看到上传用户，其他用�
     assert.match(ragRoute, /uploader\.username AS uploader_username/);
     assert.match(ragRoute, /if \(!canViewUploadOwner\) return normalized/);
     assert.match(ragClient, /function renderRagUploaderCell/);
-    assert.match(ragClient, /const canViewUploadOwner = isSuperAdminUser\(\)/);
+    const ragPanels = fs.readFileSync(path.join(root, 'client/chat/rag-documents-panels.js'), 'utf8');
+    assert.match(ragPanels, /const canViewUploadOwner = isSuperAdminUser\(\)/);
     assert.match(knowledgeWorkspace, /上传用户/);
 });

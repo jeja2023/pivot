@@ -16,7 +16,7 @@ test('知识库前端修复：标签不被切库清空、末页删空回退、�
         const page = await browser.newPage();
         const knowledgeHtml = read('client/chat/partials/workspaces/knowledge.html');
         await page.setContent(`<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"></head>
-            <body data-active-workspace="knowledge">${knowledgeHtml}</body></html>`);
+            <body data-active-workspace="knowledge"><div id="toast-container"></div>${knowledgeHtml}</body></html>`);
 
         await page.addScriptTag({
             content: `
@@ -88,8 +88,7 @@ test('知识库前端修复：标签不被切库清空、末页删空回退、�
                     if (url.includes('/rag/summary')) {
                         return new Response(JSON.stringify({ total: 15, ready: 15, partial: 0, processing: 0, error: 0, retryableErrors: 0, chunks: 3, sourceSize: 100 }), { status: 200, headers: { 'Content-Type': 'application/json' } });
                     }
-                    if (url.includes('/rag/quality')) return new Response(JSON.stringify({ signals: { score: 90 } }), { status: 200, headers: { 'Content-Type': 'application/json' } });
-                    if (url.includes('/rag/graph/summary')) return new Response(JSON.stringify({ entities: 2, relations: 1 }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+                    if (url.includes('/rag/quality-report')) return new Promise(resolve => { window.finishQuality = resolve; });
                     if (url.includes('/knowledge/documents?')) {
                         return new Response(JSON.stringify({
                             data: [
@@ -161,17 +160,346 @@ test('知识库前端修复：标签不被切库清空、末页删空回退、�
         );
         assert.deepEqual(verifyIds, ['2']);
 
-        // 4. 关闭工作区/退出账号彻底清理状态与面板残留
-        await page.evaluate(() => {
+        // 关闭工作区时清除面板，迟到的手动检查结果不能重新显示。
+        await page.evaluate(async () => {
+            const panels = window.Pivot.moduleApi('rag.panels');
+            const pending = panels.checkDocumentQuality();
+            void panels.checkDocumentQuality();
             window.Pivot.moduleApi('rag.documents').onWorkspaceClose();
             window.Pivot.moduleApi('knowledge.product').resetAccount();
+            window.finishQuality(window.Response.json({ overview: { total: 2 }, signals: { score: 90 } }));
+            await pending;
         });
+        assert.deepEqual(await page.evaluate(() => window.__apiCalls.filter(url => /\/rag\/(quality-report|graph\/)/.test(url))),
+            ['/api/rag/quality-report?view=documents']);
+        assert.equal(await page.locator('#rag-quality-report').textContent(), '');
+        assert.equal(await page.locator('#rag-quality-check-btn').isEnabled(), true);
         const cleaned = await page.evaluate(() => ({
             summaryEmpty: document.getElementById('rag-summary')?.innerHTML === '',
             productDocsEmpty: document.getElementById('knowledge-product-documents')?.innerHTML === '',
             retryBtnDisabled: document.getElementById('rag-retry-failed-btn')?.disabled === true
         }));
         assert.deepEqual(cleaned, { summaryEmpty: true, productDocsEmpty: true, retryBtnDisabled: true });
+    } finally {
+        await browser.close();
+    }
+});
+
+test('知识库前端权限隔离：超级管理员对他人文档仅开放删除按钮并在单条/批量删除弹窗提示归属人', async () => {
+    const browser = await chromium.launch({ headless: true });
+    try {
+        const page = await browser.newPage();
+        const knowledgeHtml = read('client/chat/partials/workspaces/knowledge.html');
+        await page.setContent(`<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"></head>
+            <body data-active-workspace="knowledge"><div id="toast-container"></div>${knowledgeHtml}</body></html>`);
+
+        await page.addScriptTag({
+            content: `
+                window.API_BASE = '/api';
+                window.__confirms = [];
+                window.__apiCalls = [];
+                window.__toasts = [];
+                window.Pivot = {
+                    legacy: {
+                        currentUser: { id: 1, username: 'admin', role: 'admin', isSuperAdmin: true },
+                        escapeRagHtml: v => String(v ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'),
+                        escapeRagAttr: v => String(v ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'),
+                        formatRagDateToCN: v => String(v || '-'),
+                        formatRagSize: v => String(v || 0) + ' B',
+                        showConfirm: async (title, message) => {
+                            window.__confirms.push({ title, message });
+                            return true;
+                        },
+                        renderWorkspacePagination: () => {}
+                    },
+                    _mods: {},
+                    exposeModule(name, api) { this._mods[name] = Object.assign(this._mods[name] || {}, api); },
+                    getModule(name) { return this._mods[name]; },
+                    moduleApi(name) { return this._mods[name]; },
+                    loadScriptOnce: async () => {}
+                };
+                window.currentUser = window.Pivot.legacy.currentUser;
+                window.PivotSafeHtml = { setHtml(el, html) { if (el) el.innerHTML = html; } };
+                window.authHeaders = () => ({});
+                window.showToast = (msg) => { window.__toasts.push(msg); };
+                window.isAdminUser = () => true;
+                window.isSuperAdminUser = () => true;
+                window.closeKnowledgeGraphModal = () => {};
+                window.ragActionLocks = new Set();
+                window.Pivot.exposeModule('knowledge.filters', { buildQuery: () => '' });
+                window.Pivot.exposeModule('ui.dialogs', { cancelPendingDialogs: () => {} });
+                window.Pivot.exposeModule('workspaces.navigation', { showMainWorkspace: () => {} });
+
+                window.apiFetch = async (url, options = {}) => {
+                    window.__apiCalls.push({ url, method: options.method || 'GET', body: options.body || null });
+                    if (url.includes('/rag/docs?')) {
+                        return new Response(JSON.stringify({
+                            data: [
+                                {
+                                    id: 201,
+                                    user_id: 20,
+                                    name: '员工手册.pdf',
+                                    status: 'error',
+                                    source_path: 'uploads/knowledge_docs/20/handbook.pdf',
+                                    chunk_count: 2,
+                                    progress: 0,
+                                    is_enabled: 1,
+                                    can_edit: false,
+                                    can_delete: true,
+                                    read_only: true,
+                                    uploader: { id: 20, username: 'zhangsan', displayName: '张三' }
+                                },
+                                {
+                                    id: 202,
+                                    user_id: 30,
+                                    name: '不可删只读.pdf',
+                                    status: 'ready',
+                                    chunk_count: 1,
+                                    progress: 100,
+                                    is_enabled: 1,
+                                    can_edit: false,
+                                    can_delete: false,
+                                    read_only: true,
+                                    uploader: { id: 30, username: 'lisi', displayName: '李四' }
+                                }
+                            ],
+                            total: 2, page: 1, limit: 15
+                        }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+                    }
+                    if (url.endsWith('/rag/docs/201') && options.method === 'DELETE') {
+                        return new Response(JSON.stringify({ success: true }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+                    }
+                    if (url.endsWith('/rag/docs/batch-delete') && options.method === 'POST') {
+                        return new Response(JSON.stringify({ success: true, requested: 2, deleted: 1, skipped: 1 }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+                    }
+                    if (url.includes('/rag/summary')) {
+                        return new Response(JSON.stringify({ total: 2, ready: 1, partial: 0, processing: 0, error: 1, retryableErrors: 1, chunks: 3, sourceSize: 100 }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+                    }
+                    return new Response(JSON.stringify({ data: [] }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+                };
+            `
+        });
+
+        await page.addScriptTag({ content: read('client/chat/rag.js') });
+        await page.addScriptTag({ content: read('client/chat/rag-documents-panels.js') });
+        await page.addScriptTag({ content: read('client/chat/rag-documents.js') });
+
+        await page.evaluate(async () => {
+            await window.Pivot.legacy.loadKnowledgeDocs(1);
+        });
+
+        const rowState = await page.evaluate(() => {
+            const row201 = document.querySelector('tr[data-rag-doc-id="201"]');
+            const row202 = document.querySelector('tr[data-rag-doc-id="202"]');
+            return {
+                row201HasDelete: Boolean(row201?.querySelector('.rag-delete-btn')),
+                row201HasMeta: Boolean(row201?.querySelector('.rag-doc-meta-btn')),
+                row201HasReindex: Boolean(row201?.querySelector('.rag-reindex-btn')),
+                row201ToggleDisabled: Boolean(row201?.querySelector('.rag-enable-toggle')?.disabled),
+                row202HasDelete: Boolean(row202?.querySelector('.rag-delete-btn'))
+            };
+        });
+        assert.deepEqual(rowState, {
+            row201HasDelete: true,
+            row201HasMeta: false,
+            row201HasReindex: false,
+            row201ToggleDisabled: true,
+            row202HasDelete: false
+        });
+
+        // 单条删除他人文档确认弹窗应明确提示上传者与文档名
+        await page.evaluate(async () => {
+            await window.Pivot.legacy.deleteKnowledgeDoc('201');
+        });
+        const singleConfirm = await page.evaluate(() => window.__confirms[0]);
+        assert.match(singleConfirm.message, /张三/);
+        assert.match(singleConfirm.message, /员工手册\.pdf/);
+
+        // 勾选批量删除他人文档确认弹窗应提示包含其他用户文档，并在部分跳过时提示跳过数量
+        await page.evaluate(async () => {
+            document.querySelectorAll('.rag-doc-check').forEach(cb => { cb.checked = true; });
+            await window.Pivot.legacy.batchDeleteKnowledgeDocs();
+        });
+        const batchState = await page.evaluate(() => ({
+            confirm: window.__confirms[1],
+            lastToast: window.__toasts[window.__toasts.length - 1]
+        }));
+        assert.match(batchState.confirm.message, /包含 2 个其他用户上传的文档/);
+        assert.match(batchState.lastToast, /已删除 1 个文档，跳过 1 个/);
+    } finally {
+        await browser.close();
+    }
+});
+
+test('知识库前端批量治理：支持每页条数切换、跨页勾选记忆、全选当前筛选及 500 条自动分批删除', async () => {
+    const browser = await chromium.launch({ headless: true });
+    try {
+        const page = await browser.newPage();
+        const knowledgeHtml = read('client/chat/partials/workspaces/knowledge.html');
+        await page.setContent(`<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"></head>
+            <body data-active-workspace="knowledge"><div id="toast-container"></div>${knowledgeHtml}</body></html>`);
+
+        await page.addScriptTag({
+            content: `
+                window.API_BASE = '/api';
+                window.__confirms = [];
+                window.__docQueries = [];
+                window.__batchDeleteBatches = [];
+                window.__toasts = [];
+                window.Pivot = {
+                    legacy: {
+                        currentUser: { id: 1, username: 'admin', role: 'admin', isSuperAdmin: true },
+                        escapeRagHtml: v => String(v ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'),
+                        escapeRagAttr: v => String(v ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'),
+                        formatRagDateToCN: v => String(v || '-'),
+                        formatRagSize: v => String(v || 0) + ' B',
+                        showConfirm: async (title, message) => {
+                            window.__confirms.push({ title, message });
+                            return true;
+                        }
+                    },
+                    _mods: {},
+                    exposeModule(name, api, legacyBindings) {
+                        this._mods[name] = Object.assign(this._mods[name] || {}, api);
+                        if (Array.isArray(legacyBindings)) {
+                            legacyBindings.forEach(item => {
+                                if (item?.globalName && item?.exportName) {
+                                    this.legacy[item.globalName] = this._mods[name][item.exportName];
+                                }
+                            });
+                        } else if (legacyBindings && typeof legacyBindings === 'object') {
+                            Object.entries(legacyBindings).forEach(([globalName, exportName]) => {
+                                this.legacy[globalName] = this._mods[name][exportName];
+                            });
+                        }
+                    },
+                    getModule(name) { return this._mods[name]; },
+                    moduleApi(name) { return this._mods[name]; },
+                    loadScriptOnce: async () => {}
+                };
+                window.currentUser = window.Pivot.legacy.currentUser;
+                window.PivotSafeHtml = { setHtml(el, html) { if (el) el.innerHTML = html; } };
+                window.authHeaders = () => ({});
+                window.showToast = (msg) => { window.__toasts.push(msg); };
+                window.isAdminUser = () => true;
+                window.isSuperAdminUser = () => true;
+                window.closeKnowledgeGraphModal = () => {};
+                window.ragActionLocks = new Set();
+                window.Pivot.exposeModule('knowledge.filters', { buildQuery: () => 'status=ready' });
+                window.Pivot.exposeModule('ui.dialogs', { cancelPendingDialogs: () => {} });
+                window.Pivot.exposeModule('workspaces.navigation', { showMainWorkspace: () => {} });
+
+                window.apiFetch = async (url, options = {}) => {
+                    if (url.endsWith('/rag/docs/batch-reindex') && options.method === 'POST') {
+                        return Response.json({ scheduled: 1, skipped: 1, items: [
+                            { docId: 101, status: 'queued' }, { docId: 102, status: 'skipped' }
+                        ] });
+                    }
+                    if (url.includes('/rag/docs/selection')) {
+                        const items = Array.from({ length: 520 }, (_, i) => ({
+                            id: 1000 + i,
+                            user_id: i < 300 ? 20 : 1,
+                            name: 'doc-' + i + '.pdf',
+                            can_delete: true
+                        }));
+                        return new Response(JSON.stringify({
+                            data: items,
+                            total: 520,
+                            limit: 2000,
+                            truncated: false,
+                            otherOwnerCount: 300
+                        }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+                    }
+                    if (url.includes('/rag/docs?')) {
+                        window.__docQueries.push(url);
+                        const pageMatch = url.match(/page=(\\d+)/);
+                        const limitMatch = url.match(/limit=(\\d+)/);
+                        const p = Number(pageMatch ? pageMatch[1] : 1);
+                        const limit = Number(limitMatch ? limitMatch[1] : 15);
+                        const docs = p === 2
+                            ? [{ id: 102, user_id: 20, name: '二页文档.pdf', status: 'ready', chunk_count: 1, progress: 100, is_enabled: 1, can_edit: false, can_delete: true, read_only: true }]
+                            : [{ id: 101, user_id: 1, name: '首页文档.pdf', status: 'ready', chunk_count: 1, progress: 100, is_enabled: 1, can_edit: true, can_delete: true, read_only: false }];
+                        return new Response(JSON.stringify({ data: docs, total: 60, page: p, limit }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+                    }
+                    if (url.endsWith('/rag/docs/batch-delete') && options.method === 'POST') {
+                        const payload = JSON.parse(options.body || '{}');
+                        const count = Array.isArray(payload.docIds) ? payload.docIds.length : 0;
+                        window.__batchDeleteBatches.push(count);
+                        return new Response(JSON.stringify({ success: true, requested: count, deleted: count, skipped: 0 }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+                    }
+                    if (url.includes('/rag/summary')) {
+                        return new Response(JSON.stringify({ total: 60, ready: 60, partial: 0, processing: 0, error: 0, retryableErrors: 0, chunks: 60, sourceSize: 1000 }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+                    }
+                    return new Response(JSON.stringify({ data: [] }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+                };
+            `
+        });
+
+        await page.addScriptTag({ content: read('client/chat/ui.js') });
+        await page.addScriptTag({ content: 'window.showToast = (msg) => { window.__toasts.push(msg); };' });
+        await page.addScriptTag({ content: read('client/chat/rag.js') });
+        await page.addScriptTag({ content: read('client/chat/rag-documents-panels.js') });
+        await page.addScriptTag({ content: read('client/chat/rag-documents.js') });
+
+        // 1. 跨页勾选记忆：第 1 页勾选 101，翻到第 2 页勾选 102，切回第 1 页仍保持 101 勾选且累计 2 份
+        await page.evaluate(async () => {
+            await window.Pivot.legacy.loadKnowledgeDocs(1);
+            const cb1 = document.querySelector('.rag-doc-check[value="101"]');
+            cb1.checked = true;
+            cb1.dispatchEvent(new Event('change', { bubbles: true }));
+            await window.Pivot.legacy.loadKnowledgeDocs(2);
+            const cb2 = document.querySelector('.rag-doc-check[value="102"]');
+            cb2.checked = true;
+            cb2.dispatchEvent(new Event('change', { bubbles: true }));
+            await window.Pivot.legacy.loadKnowledgeDocs(1);
+        });
+        const crossPageState = await page.evaluate(() => ({
+            doc101Checked: Boolean(document.querySelector('.rag-doc-check[value="101"]')?.checked),
+            summaryText: document.getElementById('rag-selection-summary')?.textContent || '',
+            batchDeleteText: document.getElementById('rag-batch-delete-btn')?.textContent || '',
+            selectedIds: window.Pivot.getModule('rag.documents').getSelectedRagDocIds()
+        }));
+        assert.equal(crossPageState.doc101Checked, true);
+        assert.equal(crossPageState.summaryText, '已选 2 份');
+        assert.equal(crossPageState.batchDeleteText, '批量删除 (2)');
+        assert.deepEqual(crossPageState.selectedIds, [101, 102]);
+
+        // 重建成功后只清除已入队的勾选，跳过的资料仍可在原页处理。
+        await page.evaluate(() => window.Pivot.legacy.batchReindexKnowledgeDocs());
+        assert.deepEqual(await page.evaluate(() => window.Pivot.getModule('rag.documents').getSelectedRagDocIds()), [102]);
+        assert.equal(await page.locator('.rag-doc-check[value="101"]').isChecked(), false);
+
+        // 2. 每页条数切换：切到每页 50 条后请求 limit=50 并回到第 1 页
+        await page.evaluate(async () => {
+            const sizeSelect = document.querySelector('#pagination-ragDocs .workspace-pagination-size');
+            sizeSelect.value = '50';
+            sizeSelect.dispatchEvent(new Event('change', { bubbles: true }));
+            await new Promise(r => setTimeout(r, 30));
+        });
+        const latestQuery = await page.evaluate(() => window.__docQueries[window.__docQueries.length - 1]);
+        assert.match(latestQuery, /page=1&limit=50/);
+
+        // 3. 全选当前筛选（520 份，含 300 份他人文档）并自动按 500 条分批删除
+        await page.evaluate(async () => {
+            await window.Pivot.getModule('rag.documents').selectAllFilteredKnowledgeDocs();
+        });
+        const scopeSummary = await page.evaluate(() => document.getElementById('rag-selection-summary')?.textContent || '');
+        assert.equal(scopeSummary, '已选 520 份');
+
+        await page.evaluate(async () => {
+            await window.Pivot.legacy.batchDeleteKnowledgeDocs();
+        });
+        const deleteOutcome = await page.evaluate(() => ({
+            confirmMsg: window.__confirms[0]?.message || '',
+            batches: window.__batchDeleteBatches,
+            remainingSelected: window.Pivot.getModule('rag.documents').getSelectedRagDocIds().length,
+            lastToast: window.__toasts[window.__toasts.length - 1]
+        }));
+        assert.match(deleteOutcome.confirmMsg, /520 个知识库文档/);
+        assert.match(deleteOutcome.confirmMsg, /包含 300 个其他用户上传的文档/);
+        assert.deepEqual(deleteOutcome.batches, [500, 20]);
+        assert.equal(deleteOutcome.remainingSelected, 0);
+        assert.match(deleteOutcome.lastToast, /已删除 520 个文档/);
     } finally {
         await browser.close();
     }

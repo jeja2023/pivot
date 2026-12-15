@@ -202,11 +202,88 @@ function createConfigSandbox(fetchImpl) {
     return sandbox;
 }
 
+test('登录检查在续期前复查凭证，等待期间已退出时不会误发续期或恢复旧会话', async () => {
+    for (const coordinated of [true, false]) {
+        const calls = [];
+        const sandbox = createConfigSandbox(async url => {
+            calls.push(url);
+            return createJsonResponse(200, { authenticated: false, code: 'AUTH_MISSING', hasRefreshToken: calls.length === 1 });
+        });
+        const pivot = sandbox.window.Pivot;
+        if (coordinated) pivot.authSession = { run: fn => fn() };
+        let prompted = 0;
+        pivot.legacy.showAuth = () => { prompted++; };
+        await sandbox.checkLogin();
+        assert.deepEqual(calls, ['/api/auth/me', '/api/auth/me']);
+        assert.equal(prompted, 1);
+        assert.equal(pivot.legacy.currentUser, null);
+    }
+});
+
+test('续期前检查暂不可用时保留账号，恢复后仍能继续请求', async () => {
+    const calls = [];
+    const sandbox = createConfigSandbox(async url => {
+        calls.push(url);
+        if (calls.length === 1) return createJsonResponse(503, { code: 'AUTH_SERVICE_UNAVAILABLE' });
+        if (calls.length === 2) return createJsonResponse(200, {});
+        return createJsonResponse(200, { authenticated: true, user: { id: 7 }, csrfToken: 'renewed', hasRefreshToken: true });
+    });
+    const pivot = sandbox.window.Pivot;
+    pivot.legacy.currentUser = { id: 7 };
+    for (let attempt = 0; attempt < 2; attempt++) {
+        await assert.rejects(sandbox.apiFetch('/api/announcements/active', { backgroundPoll: true }), /暂时/);
+        assert.equal(pivot.legacy.currentUser.id, 7);
+    }
+    assert.equal((await sandbox.apiFetch('/api/announcements/active', { backgroundPoll: true })).status, 200);
+    assert.deepEqual(calls, ['/api/auth/me', '/api/auth/me', '/api/auth/me', '/api/announcements/active']);
+});
+
+test('仅缺少续期凭证时继续使用有效访问凭证，到期后检查会话且不盲目续期', async () => {
+    const calls = [];
+    let valid = true;
+    const sandbox = createConfigSandbox(async url => {
+        calls.push(url);
+        return createJsonResponse(200, valid
+            ? { authenticated: true, hasRefreshToken: false, user: { id: 1 }, tokenExpiresAt: Date.now() + 90000 }
+            : { authenticated: false, hasRefreshToken: false, code: 'TOKEN_EXPIRED' });
+    });
+    const pivot = sandbox.window.Pivot;
+    const timers = [];
+    sandbox.setTimeout = (fn, delay) => timers.push({ fn, delay });
+    await sandbox.checkLogin();
+    assert.equal(pivot.legacy.currentUser.id, 1);
+    assert.equal(pivot.api.isTokenNearExpiry(), false);
+    assert.ok(timers.at(-1).delay > 85000);
+    await pivot.api.refreshAccessToken();
+    valid = false;
+    timers.at(-1).fn();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(pivot.legacy.currentUser, null);
+    assert.deepEqual(calls, ['/api/auth/me', '/api/auth/me', '/api/auth/me']);
+});
+
+test('退出时取消等待中的续期，迟到的登录状态不能触发刷新', async () => {
+    const calls = [];
+    let finish;
+    const sandbox = createConfigSandbox(url => {
+        calls.push(url);
+        return new Promise(resolve => { finish = resolve; });
+    });
+    const api = sandbox.window.Pivot.api;
+    const pending = api.refreshAccessToken();
+    api.beginLogout();
+    finish(createJsonResponse(200, { authenticated: false, hasRefreshToken: true }));
+    await assert.rejects(pending, { name: 'AbortError' });
+    await assert.rejects(api.refreshAccessToken(), { name: 'AbortError' });
+    assert.deepEqual(calls, ['/api/auth/me']);
+});
+
 test('公告轮询并发续期失败时不发送业务请求，临时异常保留会话，失效后停止', async () => {
     for (const status of [503, 401]) {
         const calls = [];
         const sandbox = createConfigSandbox(async url => {
             calls.push(url);
+            if (url === '/api/auth/me') return createJsonResponse(200, { authenticated: false, hasRefreshToken: true });
             return createJsonResponse(status, {});
         });
         const legacy = sandbox.window.Pivot.legacy;
@@ -217,7 +294,7 @@ test('公告轮询并发续期失败时不发送业务请求，临时异常保�
         const results = await Promise.allSettled(['active', 'history'].map(path =>
             sandbox.apiFetch('/api/announcements/' + path, { backgroundPoll: true })));
         assert.ok(results.every(r => r.status === 'rejected'));
-        assert.deepEqual(calls, ['/api/auth/refresh']);
+        assert.deepEqual(calls, ['/api/auth/me', '/api/auth/refresh']);
         assert.equal(stopped, status === 401 ? 1 : 0);
         assert.equal(Boolean(legacy.currentUser), status !== 401);
     }
@@ -264,6 +341,7 @@ test('apiFetch refreshes expired cookie state and retries the original request',
         if (url === '/api/chat' && calls.length === 1) {
             return createJsonResponse(403, { error: 'csrf invalid', code: 'CSRF_INVALID' });
         }
+        if (url === '/api/auth/me') return createJsonResponse(200, { authenticated: false, code: 'TOKEN_EXPIRED' });
         if (url === '/api/auth/refresh') {
             return createJsonResponse(200, { success: true, csrfToken: 'fresh-csrf' });
         }
@@ -280,8 +358,8 @@ test('apiFetch refreshes expired cookie state and retries the original request',
     });
 
     assert.equal(res.ok, true);
-    assert.deepEqual(calls.map(call => call.url), ['/api/chat', '/api/auth/refresh', '/api/chat']);
-    assert.equal(calls[2].headers['X-CSRF-Token'], 'fresh-csrf');
+    assert.deepEqual(calls.map(call => call.url), ['/api/chat', '/api/auth/me', '/api/auth/refresh', '/api/chat']);
+    assert.equal(calls[3].headers['X-CSRF-Token'], 'fresh-csrf');
     assert.equal(sandbox.sessionStorage.getItem('pivot_csrf_token'), 'fresh-csrf');
 });
 
@@ -292,6 +370,7 @@ test('apiFetch returns to login when refresh token is no longer valid', async ()
         if (url === '/api/sessions') {
             return createJsonResponse(401, { error: 'missing auth', code: 'AUTH_MISSING' });
         }
+        if (url === '/api/auth/me') return createJsonResponse(200, { authenticated: false, hasRefreshToken: true });
         if (url === '/api/auth/refresh') {
             return createJsonResponse(401, { error: 'refresh expired', code: 'REFRESH_TOKEN_INVALID' });
         }
@@ -304,7 +383,7 @@ test('apiFetch returns to login when refresh token is no longer valid', async ()
 
     await assert.rejects(() => sandbox.apiFetch('/api/sessions'), /Refresh failed|令牌刷新失败/);
 
-    assert.deepEqual(calls.map(call => call.url), ['/api/sessions', '/api/auth/refresh']);
+    assert.deepEqual(calls.map(call => call.url), ['/api/sessions', '/api/auth/me', '/api/auth/refresh']);
     assert.equal(showAuthCount, 1);
     assert.equal(closedRealtimeCount, 1);
     assert.equal(sandbox.sessionStorage.getItem('pivot_csrf_token'), null);

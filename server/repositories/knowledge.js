@@ -10,6 +10,7 @@ const {
     buildCollectionAccessFilter,
     buildDocumentAccessFilter,
     buildKnowledgePartialCondition,
+    buildKnowledgeStatusCondition,
     normalizeKnowledgeUser
 } = require('../services/knowledge-access');
 
@@ -172,6 +173,79 @@ async function listRetryableFailedDocuments(user, {
     return {
         totalEligible: Number(countRow?.total || 0),
         rows: rows.map(row => ({ id: Number(row.id), userId: Number(row.user_id) }))
+    };
+}
+
+async function listSelectableDocuments(user, {
+    collectionId = null,
+    tag = '',
+    status = '',
+    uploaderId = null,
+    limit = 2000
+} = {}) {
+    const normalized = normalizeKnowledgeUser(user);
+    const access = buildDocumentAccessFilter(normalized, 'd', 'c');
+    const safeLimit = Math.min(Math.max(Number.parseInt(limit, 10) || 2000, 1), 2000);
+    const parsedCollectionId = Number.parseInt(collectionId, 10);
+    const parsedUploaderId = normalized.isSuperAdmin ? Number.parseInt(uploaderId, 10) : NaN;
+    const normalizedTag = String(tag || '').trim().replace(/^#+/, '').slice(0, 40);
+    const statusCondition = buildKnowledgeStatusCondition(status, 'd');
+
+    const filters = [
+        access.sql,
+        'd.deleted_at IS NULL',
+        'd.index_stage_of IS NULL',
+        "d.status <> 'source_staging'"
+    ];
+    const params = [...access.params];
+    if (Number.isSafeInteger(parsedCollectionId) && parsedCollectionId > 0) {
+        filters.push('d.collection_id = ?');
+        params.push(parsedCollectionId);
+    }
+    if (normalized.isSuperAdmin && Number.isSafeInteger(parsedUploaderId) && parsedUploaderId > 0) {
+        filters.push('d.user_id = ?');
+        params.push(parsedUploaderId);
+    }
+    if (statusCondition) {
+        filters.push(statusCondition);
+    }
+    if (normalizedTag) {
+        filters.push('EXISTS (SELECT 1 FROM knowledge_doc_tags ft WHERE ft.doc_id = d.id AND ft.user_id = d.user_id AND ft.tag = ?)');
+        params.push(normalizedTag);
+    }
+
+    const fromSql = 'FROM knowledge_docs d LEFT JOIN knowledge_collections c ON c.id = d.collection_id AND c.deleted_at IS NULL';
+    const whereSql = filters.join(' AND ');
+    const fetched = await query(`
+        SELECT d.id, d.user_id, d.name
+        ${fromSql}
+        WHERE ${whereSql}
+        ORDER BY d.created_at DESC, d.id DESC
+        LIMIT ?
+    `, [...params, safeLimit + 1]);
+    const truncated = fetched.length > safeLimit;
+    const rows = truncated ? fetched.slice(0, safeLimit) : fetched;
+    let total = rows.length;
+    if (truncated) {
+        const countRow = await queryOne(`SELECT COUNT(*) AS total ${fromSql} WHERE ${whereSql}`, params);
+        total = Number(countRow?.total || rows.length);
+    }
+    const data = rows.map(row => {
+        const ownerUserId = Number(row.user_id);
+        return {
+            id: Number(row.id),
+            user_id: ownerUserId,
+            name: String(row.name || ''),
+            can_delete: ownerUserId === normalized.id || normalized.isSuperAdmin
+        };
+    });
+    const otherOwnerCount = data.filter(item => item.user_id !== normalized.id).length;
+    return {
+        data,
+        total,
+        limit: safeLimit,
+        truncated,
+        otherOwnerCount
     };
 }
 
@@ -455,6 +529,79 @@ async function getDocumentName(docId) {
     return row || {};
 }
 
+async function getDocumentStatusSummary(user, scopeFilter) {
+    const access = buildDocumentAccessFilter(user, 'd');
+    const where = `${access.sql} AND d.deleted_at IS NULL AND d.index_stage_of IS NULL
+        AND d.status <> 'source_staging' ${scopeFilter.sql}`;
+    const params = [...access.params, ...scopeFilter.params];
+    const ready = "d.status IN ('ready', 'lexical_ready')";
+    const counts = await queryOne(`
+        SELECT COUNT(*) AS total,
+               COUNT(*) FILTER (WHERE ${ready}) AS ready,
+               COUNT(*) FILTER (WHERE ${ready} AND ${buildKnowledgePartialCondition('d')}) AS partial,
+               COUNT(*) FILTER (WHERE ${ready} AND COALESCE(d.is_enabled, 1) != 0) AS "readyEnabled",
+               COUNT(*) FILTER (WHERE d.status = 'processing') AS processing,
+               COUNT(*) FILTER (WHERE d.status = 'error') AS error,
+               COUNT(*) FILTER (WHERE d.status = 'error' AND d.source_path IS NOT NULL AND d.source_path != ''
+                   AND COALESCE(d.error_message, '') NOT LIKE '原始文件不存在%') AS "retryableErrors",
+               COALESCE(SUM(d.chunk_count), 0) AS chunks,
+               COALESCE(SUM(d.source_size), 0) AS "sourceSize"
+        FROM knowledge_docs d WHERE ${where}
+    `, params);
+    const lastError = counts.error > 0 ? await queryOne(`
+        SELECT d.id, d.name, d.error_message, d.updated_at
+        FROM knowledge_docs d WHERE ${where}
+          AND d.status = 'error' AND d.error_message IS NOT NULL AND d.error_message != ''
+        ORDER BY COALESCE(d.updated_at, d.processed_at, d.created_at) DESC
+        LIMIT 1
+    `, params) : null;
+    return { ...counts, ready: counts.ready - counts.partial, lastError };
+}
+
+function getGraphSummaryCounts({
+    entityAccess, entityScope, relationAccess, relationScope, mentionAccess, mentionScope,
+    documentReadySql, entityEvidenceSql, lowConfidenceThreshold
+}) {
+    // 一次筛出范围内的关系。失效来源只计入缺来源统计，不算作实体连接。
+    // 两端合并去重后再关联实体，避免逐个实体用 OR 反查关系和文档。
+    return queryOne(`
+        WITH scoped_relations AS (
+            SELECT r.source_entity_id, r.target_entity_id, r.status, r.confidence, d.id IS NOT NULL AS ready
+            FROM knowledge_relations r
+            LEFT JOIN knowledge_docs d ON d.id = r.source_doc_id
+                AND COALESCE(r.source_state, 'active') = 'active' AND ${documentReadySql}
+            WHERE ${relationAccess.sql} AND r.status IN ('active', 'pending') ${relationScope.sql}
+        ), connected AS (
+            SELECT source_entity_id AS entity_id FROM scoped_relations WHERE ready
+            UNION
+            SELECT target_entity_id FROM scoped_relations WHERE ready
+        ), entity_types AS (
+            SELECT e.type, COUNT(*) AS count, COUNT(*) FILTER (WHERE c.entity_id IS NULL) AS orphans
+            FROM knowledge_entities e
+            LEFT JOIN connected c ON c.entity_id = e.id
+            WHERE ${entityAccess.sql} AND e.deleted_at IS NULL AND ${entityEvidenceSql} ${entityScope.sql}
+            GROUP BY e.type
+        )
+        SELECT COUNT(*) FILTER (WHERE ready AND status = 'active') AS relations,
+               COUNT(*) FILTER (WHERE ready AND status = 'pending') AS pending,
+               COUNT(*) FILTER (WHERE ready AND confidence < ?) AS low_confidence,
+               COUNT(*) FILTER (WHERE NOT ready) AS source_less,
+               (SELECT SUM(count) FROM entity_types) AS entities,
+               (SELECT SUM(orphans) FROM entity_types) AS orphans,
+               (SELECT json_agg(t) FROM (
+                    SELECT type, count FROM entity_types ORDER BY count DESC, type ASC LIMIT 12
+               ) t) AS top_types,
+               (SELECT COUNT(*) FROM knowledge_entity_mentions m
+                JOIN knowledge_docs d ON d.id = m.doc_id AND ${documentReadySql}
+                WHERE ${mentionAccess.sql} AND (m.source_state = 'active' OR m.source_state IS NULL)
+                    ${mentionScope.sql}) AS mentions
+        FROM scoped_relations
+    `, [
+        ...relationAccess.params, ...relationScope.params, ...entityAccess.params, ...entityScope.params,
+        lowConfidenceThreshold, ...mentionAccess.params, ...mentionScope.params
+    ]);
+}
+
 function getDocumentQualityOverview(userId) {
     // is_enabled 以 BIGINT 0/1 存储，统一使用整数比较。
     const isEnabledTrue = 'COALESCE(is_enabled, 1) != 0';
@@ -546,6 +693,7 @@ module.exports = {
     getDocumentForUser,
     listAvailableKnowledgeDocumentIds,
     listRetryableFailedDocuments,
+    listSelectableDocuments,
     listDocumentUploaders,
     listDocumentTags,
     listCollectionResourceDocuments,
@@ -558,6 +706,8 @@ module.exports = {
     listCitationKeysByChunkIds,
     iterateAccessibleChunkEmbeddings: listAccessibleChunkEmbeddings,
     getDocumentName,
+    getDocumentStatusSummary,
+    getGraphSummaryCounts,
     getDocumentQualityOverview,
     listProblemDocuments,
     softDeleteProductDocumentForLegacy

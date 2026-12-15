@@ -30,8 +30,14 @@ function renderWorkspacePagination(containerOrId, options = {}) {
     // 统一在渲染层钳制页码，避免生成越界的“下一页/末页”按钮。
     const page = Math.min(Math.max(Number.isFinite(suppliedPage) ? suppliedPage : 1, 1), totalPages);
     const onPageChange = typeof options.onPageChange === 'function' ? options.onPageChange : null;
+    const onLimitChange = typeof options.onLimitChange === 'function' ? options.onLimitChange : null;
+    const rawSizeOptions = Array.isArray(options.pageSizeOptions)
+        ? [...new Set(options.pageSizeOptions.map(Number).filter(size => Number.isSafeInteger(size) && size > 0))].sort((a, b) => a - b)
+        : [];
+    const hasSizeSelector = Boolean(onLimitChange && rawSizeOptions.length > 1);
+    const showForSizeSelector = hasSizeSelector && (total > rawSizeOptions[0] || limit !== rawSizeOptions[0]);
     container.replaceChildren();
-    if (totalPages <= 1 && !options.alwaysShow) return;
+    if (totalPages <= 1 && !options.alwaysShow && !showForSizeSelector) return;
 
     const createButton = (label, targetPage, disabled) => {
         const button = document.createElement('button');
@@ -48,13 +54,35 @@ function renderWorkspacePagination(containerOrId, options = {}) {
 
     const summary = document.createElement('span');
     summary.textContent = `第 ${page} / ${totalPages} 页（共 ${total} 条，每页 ${limit} 条）`;
-    container.append(
+    const nodes = [
         createButton('首页', 1, page <= 1),
         createButton('上一页', page - 1, page <= 1),
         summary,
         createButton('下一页', page + 1, page >= totalPages),
         createButton('末页', totalPages, page >= totalPages)
-    );
+    ];
+    if (hasSizeSelector) {
+        const select = document.createElement('select');
+        select.className = 'form-input workspace-pagination-size';
+        select.setAttribute('aria-label', '每页显示条数');
+        select.title = '每页显示条数';
+        const optionValues = rawSizeOptions.includes(limit) ? rawSizeOptions : [...rawSizeOptions, limit].sort((a, b) => a - b);
+        optionValues.forEach(size => {
+            const option = document.createElement('option');
+            option.value = String(size);
+            option.textContent = `每页 ${size} 条`;
+            option.selected = size === limit;
+            select.appendChild(option);
+        });
+        select.addEventListener('change', () => {
+            const nextLimit = Number(select.value);
+            if (Number.isSafeInteger(nextLimit) && nextLimit > 0 && nextLimit !== limit) {
+                onLimitChange(nextLimit);
+            }
+        });
+        nodes.push(select);
+    }
+    container.append(...nodes);
 };
 
 const describeSelectorModel = (model, simple = false) => {

@@ -900,17 +900,51 @@ test.describe('Pivot browser smoke', () => {
 
     test('知识库在辅助统计尚未完成时优先渲染文档表', async ({ page }) => {
         await ensureBrowserSession(page);
-        await page.route('**/api/rag/quality-report', async route => {
-            await new Promise(resolve => setTimeout(resolve, 2_000));
-            await route.continue();
+        let completeSummary;
+        const delayedSummary = new Promise(resolve => { completeSummary = resolve; });
+        await page.route('**/api/rag/summary?view=documents**', async route => {
+            await delayedSummary;
+            await route.fulfill({ json: { total: 5, ready: 4, retryableErrors: 1, error: 1 } });
         });
-        const docsResponse = page.waitForResponse(response => new URL(response.url()).pathname === '/api/rag/docs');
-        await page.evaluate(() => { void window.Pivot.moduleApi('workspaces.navigation').openKnowledgeWorkbench?.(); });
-        await docsResponse;
+        const checks = [];
+        const graphRequests = [];
+        page.on('request', request => {
+            const url = new URL(request.url());
+            if (url.pathname.startsWith('/api/rag/graph/')) graphRequests.push(url.pathname);
+        });
+        await page.route('**/api/rag/quality-report**', route => {
+            checks.push(new URL(route.request().url()).searchParams.get('view'));
+            if (checks.length === 1) return route.fulfill({ status: 400, json: { error: '检查失败' } });
+            return route.fulfill({ json: {
+                overview: { total: 5, error: 1, disabled: 1, emptyReady: 1 },
+                signals: { score: 76, helpfulRate: 80 }, duplicates: { groups: [{ count: 2 }], unhashedReady: 2 }
+            } });
+        });
+        await page.evaluate(() => window.Pivot.moduleApi('workspaces.navigation').openKnowledgeWorkbench());
         const docsBody = page.locator('#rag-docs-body');
         const state = page.locator('#rag-workbench-state');
-        await expect.poll(() => docsBody.getAttribute('data-loaded')).toBe('1');
+        await expect(docsBody).toHaveAttribute('data-loaded', '1');
         await expect(state).toContainText('文档已加载，正在补充统计信息');
+        completeSummary();
+        await expect(page.locator('#rag-summary')).toContainText('4就绪');
+        await expect(page.locator('#rag-retry-failed-btn')).toBeEnabled();
+        await page.locator('#rag-refresh-btn').click();
+        await expect(state).toBeHidden();
+        expect(checks).toEqual([]);
+        const button = page.locator('#rag-quality-check-btn');
+        const report = page.locator('#rag-quality-report');
+        await button.click();
+        await expect(report).toContainText('检查失败');
+        await button.click();
+        await expect(report).toContainText('文档评分 76');
+        await expect(report).toContainText('反馈有用率 80%');
+        await expect(report.getByRole('button', { name: '查看知识质量治理详情' })).toBeVisible();
+        expect(checks).toEqual(['documents', 'documents']);
+        expect(graphRequests).toEqual([]);
+        for (const width of [1280, 390]) {
+            await page.setViewportSize({ width, height: 800 });
+            expect(await report.evaluate(el => el.scrollWidth <= el.clientWidth && el.getBoundingClientRect().right <= window.innerWidth)).toBe(true);
+        }
     });
 
     test('知识库文档详情完整显示长字段，窄屏与桌面共用正文滚动区', async ({ page }) => {
@@ -1023,12 +1057,7 @@ test.describe('Pivot browser smoke', () => {
             docsCalls++;
             return route.fulfill({ json: { data: [{ id: 123, name: '测试文档', status: 'processing', progress: docsCalls, can_edit: true, collection_name: '测试专题' }], total: 1, page: 1, limit: 15 } });
         });
-        await page.route('**/api/rag/quality-report', async route => {
-            await new Promise(resolve => setTimeout(resolve, 4_000));
-            await route.fulfill({ json: {} });
-        });
         await page.route('**/api/rag/summary**', route => route.fulfill({ json: {} }));
-        await page.route('**/api/rag/graph/summary', route => route.fulfill({ json: {} }));
         let submittedIds;
         await page.route('**/api/rag/docs/batch-reindex', route => {
             submittedIds = route.request().postDataJSON().docIds;
@@ -1139,14 +1168,18 @@ test.describe('Pivot browser smoke', () => {
             if (request === 1) await new Promise(resolve => setTimeout(resolve, 5_000));
             await route.fulfill({ json: { total: 1, ready: request === 1 ? 0 : 1 } });
         });
-        await page.route('**/api/rag/quality-report', route => route.fulfill({ json: {} }));
-        await page.route('**/api/rag/graph/summary', route => route.fulfill({ json: {} }));
+        const diagnosticRequests = [];
+        page.on('request', request => {
+            const path = new URL(request.url()).pathname;
+            if (path === '/api/rag/quality-report' || path.startsWith('/api/rag/graph/')) diagnosticRequests.push(path);
+        });
         await page.evaluate(() => { void window.Pivot.moduleApi('workspaces.navigation').openKnowledgeWorkbench?.(); });
         await expect.poll(() => summaryCalls, { timeout: 12_000 }).toBeGreaterThanOrEqual(2);
         await expect(page.locator('#rag-summary')).toContainText('1就绪');
         await page.waitForTimeout(2_500);
         await expect(page.locator('#rag-summary')).toContainText('1就绪');
         await expect(page.locator('#rag-workbench-state')).toBeHidden();
+        expect(diagnosticRequests).toEqual([]);
     });
 
     test('知识库专题和标签旧请求不会覆盖新数据，标签缓存过期后更新', async ({ page }) => {

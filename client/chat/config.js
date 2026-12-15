@@ -49,6 +49,9 @@ let refreshQueue = [];
 let authFailureHandled = false;
 let proactiveRefreshTimer = null;
 let tokenExpiresAtMs = 0;
+let allowEarlyRefresh = true;
+let sessionEpoch = 0;
+let logoutPending = false;
 
 function clearProactiveTokenRefresh() {
     if (proactiveRefreshTimer) {
@@ -59,7 +62,8 @@ function clearProactiveTokenRefresh() {
 }
 
 function isTokenNearExpiry() {
-    return Boolean(currentUser && tokenExpiresAtMs && Date.now() >= tokenExpiresAtMs - PROACTIVE_REFRESH_LEAD_MS);
+    const lead = allowEarlyRefresh ? PROACTIVE_REFRESH_LEAD_MS : 0;
+    return Boolean(currentUser && tokenExpiresAtMs && Date.now() >= tokenExpiresAtMs - lead);
 }
 
 function isTokenRefreshing() {
@@ -76,16 +80,18 @@ function notifyAuthRefreshed() {
     } catch (_) {}
 }
 
-function scheduleProactiveTokenRefresh(expiresAtMs) {
+function scheduleProactiveTokenRefresh(expiresAtMs, hasRefreshToken = true) {
     const target = Number(expiresAtMs);
-    if (!Number.isFinite(target) || target <= 0) return;
+    if (logoutPending || !Number.isFinite(target) || target <= 0) return;
     tokenExpiresAtMs = target;
+    // 访问凭证仍可用时保留当前会话。缺少续期凭证则等到到期再复查。
+    allowEarlyRefresh = hasRefreshToken !== false;
     if (proactiveRefreshTimer) {
         clearTimeout(proactiveRefreshTimer);
         proactiveRefreshTimer = null;
     }
     const remaining = target - Date.now();
-    const lead = remaining > 0 ? Math.min(PROACTIVE_REFRESH_LEAD_MS, Math.max(5000, Math.floor(remaining * 0.1))) : 0;
+    const lead = allowEarlyRefresh && remaining > 0 ? Math.min(PROACTIVE_REFRESH_LEAD_MS, Math.max(5000, Math.floor(remaining * 0.1))) : 0;
     const delay = Math.min(MAX_PROACTIVE_REFRESH_DELAY_MS, Math.max(MIN_PROACTIVE_REFRESH_DELAY_MS, remaining - lead));
     proactiveRefreshTimer = setTimeout(() => {
         proactiveRefreshTimer = null;
@@ -99,7 +105,7 @@ function scheduleProactiveTokenRefresh(expiresAtMs) {
 if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
     document.addEventListener('visibilitychange', () => {
         if (document.hidden || !currentUser || !tokenExpiresAtMs) return;
-        if (Date.now() >= tokenExpiresAtMs - PROACTIVE_REFRESH_LEAD_MS) {
+        if (isTokenNearExpiry()) {
             refreshAccessToken({ proactive: true }).catch(err => {
                 if (err?.sessionInvalid) handleUnauthorized();
             });
@@ -161,46 +167,56 @@ async function fetchWithTimeout(url, options = {}, timeoutMs = DEFAULT_API_TIMEO
 async function refreshAccessToken() {
     if (!isRefreshing) {
         isRefreshing = true;
+        const epoch = sessionEpoch;
+        const assertCurrent = () => {
+            if (logoutPending || epoch !== sessionEpoch) {
+                throw Object.assign(new Error('登录状态已变更，已停止续期。'), { name: 'AbortError' });
+            }
+        };
         try {
             const refresh = async signal => {
-            // 拿到跨标签页执行权后先检查共享 Cookie，复用另一页面已完成的刷新。
-            if (window.Pivot.authSession) {
+                // 拿到跨标签页执行权后重新检查，等待期间其他页面可能已续期或退出。
+                assertCurrent();
                 const current = await fetchWithTimeout(`${API_BASE}/auth/me`, { credentials: 'same-origin', cache: 'no-store', ...(signal ? { signal } : {}) }, AUTH_REFRESH_TIMEOUT_MS);
                 if (!current.ok && current.status !== 401) throw new Error('认证服务暂时不可用，请稍后重试。');
-                const state = await current.json().catch(() => ({}));
+                const state = await current.json().catch(() => null);
+                assertCurrent();
+                if (!state || (current.ok && typeof state.authenticated !== 'boolean')) {
+                    throw new Error('暂时无法确认登录状态，请稍后重试。');
+                }
                 if (state.authenticated) {
                     if (currentUser && state.user && String(currentUser.id) !== String(state.user.id)) {
                         throw Object.assign(new Error('登录账号已在另一页面变更，请重新进入当前页面。'), { sessionInvalid: true });
                     }
                     const serverExpiry = Number(state.tokenExpiresAt) || 0;
                     const stillNearExpiry = serverExpiry > 0 && serverExpiry <= Date.now() + PROACTIVE_REFRESH_LEAD_MS;
-                    if (!stillNearExpiry) {
+                    if (!stillNearExpiry || state.hasRefreshToken === false) {
                         setCsrfToken(state.csrfToken || '');
-                        if (serverExpiry > 0) scheduleProactiveTokenRefresh(serverExpiry);
+                        if (serverExpiry > 0) scheduleProactiveTokenRefresh(serverExpiry, state.hasRefreshToken);
                         return;
                     }
+                } else if (state.hasRefreshToken === false) {
+                    throw Object.assign(new Error('登录已失效，请重新登录。'), { sessionInvalid: true });
                 }
-            }
-            const refreshRes = await fetchWithTimeout(
-                `${API_BASE}/auth/refresh`,
-                { method: 'POST', credentials: 'same-origin', ...(signal ? { signal } : {}) },
-                AUTH_REFRESH_TIMEOUT_MS
-            );
-            if (!refreshRes.ok) throw Object.assign(new Error(refreshRes.status === 401 ? '令牌刷新失败' : '认证服务暂时不可用，请稍后重试。'), { sessionInvalid: refreshRes.status === 401 });
-            const refreshData = await refreshRes.json().catch(() => ({}));
-            if (refreshData.csrfToken) {
-                setCsrfToken(refreshData.csrfToken);
-            }
-            if (refreshData.tokenExpiresAt) {
-                scheduleProactiveTokenRefresh(refreshData.tokenExpiresAt);
-            }
+                const refreshRes = await fetchWithTimeout(
+                    `${API_BASE}/auth/refresh`,
+                    { method: 'POST', credentials: 'same-origin', ...(signal ? { signal } : {}) },
+                    AUTH_REFRESH_TIMEOUT_MS
+                );
+                assertCurrent();
+                if (!refreshRes.ok) throw Object.assign(new Error(refreshRes.status === 401 ? '令牌刷新失败' : '认证服务暂时不可用，请稍后重试。'), { sessionInvalid: refreshRes.status === 401 });
+                const refreshData = await refreshRes.json();
+                assertCurrent();
+                if (refreshData.csrfToken) setCsrfToken(refreshData.csrfToken);
+                if (refreshData.tokenExpiresAt) scheduleProactiveTokenRefresh(refreshData.tokenExpiresAt);
             };
             if (window.Pivot.authSession) await window.Pivot.authSession.run(refresh);
             else await refresh();
+            assertCurrent();
             isRefreshing = false;
             flushRefreshQueue();
             notifyAuthRefreshed();
-            window.Pivot.authSession?.broadcast?.('refreshed', { tokenExpiresAt: tokenExpiresAtMs || null });
+            window.Pivot.authSession?.broadcast?.('refreshed', { tokenExpiresAt: tokenExpiresAtMs || null, hasRefreshToken: allowEarlyRefresh });
             return true;
         } catch (e) {
             isRefreshing = false;
@@ -249,6 +265,8 @@ function resolveApiPath(url) {
 function isAuthLifecycleRequest(url) {
     const path = resolveApiPath(url);
     return path === `${API_BASE}/auth/login`
+        || path === `${API_BASE}/auth/me`
+        || path === `${API_BASE}/auth/logout`
         || path === `${API_BASE}/auth/register`
         || path === `${API_BASE}/auth/config`
         || path === `${API_BASE}/auth/refresh`;
@@ -257,7 +275,7 @@ function isAuthLifecycleRequest(url) {
 function shouldPreRefreshBeforeRequest(url) {
     if (!currentUser || isAuthLifecycleRequest(url)) return false;
     const path = resolveApiPath(url);
-    if (path === `${API_BASE}/auth/me` || path === `${API_BASE}/auth/logout` || path === `${API_BASE}/auth/logout-all`) {
+    if (path === `${API_BASE}/auth/logout-all`) {
         return false;
     }
     return isRefreshing || isTokenNearExpiry();
@@ -317,7 +335,7 @@ async function fetchWithSession(url, options) {
             await refreshAccessToken({ proactive: true });
         } catch (e) {
             if (e?.sessionInvalid && !stale()) handleUnauthorized();
-            if (e?.sessionInvalid || backgroundPoll) throw e;
+            if (e?.sessionInvalid || e?.name === 'AbortError' || backgroundPoll) throw e;
         }
     }
 
@@ -359,6 +377,11 @@ window.Pivot.api = {
     refreshAccessToken,
     scheduleProactiveTokenRefresh,
     clearProactiveTokenRefresh,
+    beginLogout() {
+        logoutPending = true;
+        sessionEpoch++;
+        clearProactiveTokenRefresh();
+    },
     isTokenNearExpiry,
     isTokenRefreshing,
     waitForInitialAuth: () => initialAuthPromise || Promise.resolve()
@@ -380,12 +403,17 @@ Object.defineProperties(window.Pivot.legacy, {
 });
 
 async function runCheckLogin(hasRetried = false) {
+    if (logoutPending) return;
+    const epoch = sessionEpoch;
     try {
-        const res = await apiFetch(`${API_BASE}/auth/me`);
+        const res = await apiFetch(`${API_BASE}/auth/me`, { cache: 'no-store' });
+        if (epoch !== sessionEpoch) return;
         if (res.ok) {
             const data = await res.json();
+            if (epoch !== sessionEpoch) return;
             if (data.authenticated === false) {
-                if (!hasRetried && isRefreshableAuthCode(data.code)) {
+                // 旧版服务没有此字段，仅在明确缺少续期凭证时跳过自动登录。
+                if (!hasRetried && data.hasRefreshToken !== false && isRefreshableAuthCode(data.code)) {
                     try {
                         await refreshAccessToken();
                         return runCheckLogin(true);
@@ -398,7 +426,7 @@ async function runCheckLogin(hasRetried = false) {
                 return;
             }
             if (data.csrfToken) setCsrfToken(data.csrfToken);
-            if (data.tokenExpiresAt) scheduleProactiveTokenRefresh(data.tokenExpiresAt);
+            if (data.tokenExpiresAt) scheduleProactiveTokenRefresh(data.tokenExpiresAt, data.hasRefreshToken);
             currentUser = data.user;
             authFailureHandled = false;
             if (window.Pivot.legacy.showApp) window.Pivot.legacy.showApp();
@@ -425,6 +453,7 @@ async function checkLogin(hasRetried = false) {
 }
 
 function handleUnauthorized(options = {}) {
+    sessionEpoch++;
     const hadSession = Boolean(currentUser);
     clearProactiveTokenRefresh();
     if (!options?.fromBroadcast && hadSession) {
@@ -453,14 +482,14 @@ function handleUnauthorized(options = {}) {
 
 if (window.Pivot.authSession?.subscribe) {
     window.Pivot.authSession.subscribe(event => {
-        if (!event || !currentUser) return;
+        if (!event || logoutPending) return;
         if (event.type === 'logout') {
-            handleUnauthorized({ fromBroadcast: true });
+            if (currentUser || initialAuthPromise || isRefreshing) handleUnauthorized({ fromBroadcast: true });
             return;
         }
-        if (event.type === 'refreshed') {
+        if (currentUser && event.type === 'refreshed') {
             authHeaders();
-            if (event.tokenExpiresAt) scheduleProactiveTokenRefresh(event.tokenExpiresAt);
+            if (event.tokenExpiresAt) scheduleProactiveTokenRefresh(event.tokenExpiresAt, event.hasRefreshToken);
             notifyAuthRefreshed();
         }
     });

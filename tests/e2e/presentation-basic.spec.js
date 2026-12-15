@@ -76,7 +76,7 @@ test('实时事件丢失时，轮询可识别访问撤销；临时服务错误�
     await expect(page.locator('#presentation-comments-badge')).toHaveText('1', { timeout: 22000 });
     let status = 500;
     let hits = 0;
-    await page.route(`**/api/apps/presentations/${id}`, async route => {
+    await page.route(`**/api/apps/presentations/${id}/sync-state`, async route => {
         if (route.request().method() !== 'GET') return await route.continue();
         hits += 1;
         await route.fulfill({ status, contentType: 'application/json', body: JSON.stringify({ error: '模拟错误' }) });

@@ -5,6 +5,7 @@ const assert = require('node:assert/strict');
 
 const { db, runExpressHandlers, stopKnowledgeIngestionWorker } = require('./security-helpers');
 const { ragRouter } = require('../server/rag');
+const { getKnowledgeDocumentAuditList } = require('../server/services/rag-documents');
 const {
     buildKnowledgeStatusCondition,
     normalizeKnowledgeStatusFilter
@@ -41,6 +42,10 @@ function invokeGet(routePath, options) {
 
 function invokePost(routePath, options) {
     return invokeRoute('post', routePath, options);
+}
+
+function invokeDelete(routePath, options) {
+    return invokeRoute('delete', routePath, options);
 }
 
 test('知识库状态筛选条件规范化与 SQL 片段边界正确', () => {
@@ -163,6 +168,24 @@ test('知识库文档列表与统计摘要支持按状态和上传用户筛选�
         assert.equal(summaryB.body.total, 2);
         assert.equal(summaryB.body.ready, 1);
         assert.equal(summaryB.body.error, 1);
+
+        const lightSummary = await invokeGet('/summary', {
+            user: superAdmin, query: { uploaderId: String(userBId), view: 'documents' }
+        });
+        const { feedback, ...documentSummary } = summaryB.body;
+        assert.ok(feedback);
+        assert.deepEqual(lightSummary.body, documentSummary);
+        const report = await invokeGet('/quality-report', { user: userA, query: { view: 'documents' } });
+        assert.equal(report.statusCode, 200);
+        assert.equal(report.body.overview.total, 6);
+        assert.equal(report.body.graph, null);
+        assert.equal(report.body.signals.graphEntities, null);
+        assert.equal(report.body.signals.graphRelations, null);
+        assert.ok(!report.body.recommendations.some(text => text.includes('图谱')));
+        for (const path of ['/summary', '/quality-report']) {
+            const invalid = await invokeGet(path, { user: userA, query: { view: ['documents', 'full'] } });
+            assert.equal(invalid.statusCode, 400);
+        }
 
         const summaryPartialA = await invokeGet('/summary', {
             user: superAdmin,
@@ -318,6 +341,223 @@ test('批量重建失败与部分就绪联动筛选范围，超级管理员可�
             db.prepare('DELETE FROM knowledge_docs WHERE id = ?').run(docId);
         }
         db.prepare('DELETE FROM knowledge_collections WHERE id = ?').run(colAId);
+        db.prepare('DELETE FROM users WHERE id IN (?, ?)').run(userAId, userBId);
+    }
+});
+
+test('超级管理员可单条及批量删除其他用户知识库文档，普通用户与普通管理员不可越权删除', async () => {
+    const suffix = `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+    const userAInfo = db.prepare(`
+        INSERT INTO users (username, password_hash, nickname, unit, role, status, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, datetime('now', '+8 hours'))
+    `).run(`rag_del_a_${suffix}`, 'hash', '文档作者甲', '研发部', 'user', 'active');
+    const userBInfo = db.prepare(`
+        INSERT INTO users (username, password_hash, nickname, unit, role, status, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, datetime('now', '+8 hours'))
+    `).run(`rag_del_b_${suffix}`, 'hash', '普通管理员乙', '研发部', 'admin', 'active');
+    const userAId = Number(userAInfo.lastInsertRowid);
+    const userBId = Number(userBInfo.lastInsertRowid);
+    const adminRow = db.prepare("SELECT id, username, role, unit FROM users WHERE username = 'admin' LIMIT 1").get();
+    assert.ok(adminRow, 'missing built-in super admin user');
+    const superAdmin = { id: Number(adminRow.id), username: adminRow.username, role: adminRow.role, unit: adminRow.unit || '管理部' };
+    const userA = { id: userAId, username: `rag_del_a_${suffix}`, role: 'user', unit: '研发部' };
+    const normalAdmin = { id: userBId, username: `rag_del_b_${suffix}`, role: 'admin', unit: '研发部' };
+
+    const insertDoc = (userId, name) => {
+        const res = db.prepare(`
+            INSERT INTO knowledge_docs (user_id, name, status, is_enabled, chunk_count, indexed_chunks, progress, source_path, created_at, updated_at)
+            VALUES (?, ?, 'ready', 1, 2, 2, 100, ?, datetime('now', '+8 hours'), datetime('now', '+8 hours'))
+        `).run(userId, name, `uploads/knowledge_docs/${userId}/${name}`);
+        return Number(res.lastInsertRowid);
+    };
+
+    const docIds = [];
+    const productDocIds = [];
+    try {
+        const docA1 = insertDoc(userAId, `owner-a1-${suffix}.txt`);
+        const docA2 = insertDoc(userAId, `owner-a2-${suffix}.txt`);
+        const docB1 = insertDoc(userBId, `owner-b1-${suffix}.txt`);
+        docIds.push(docA1, docA2, docB1);
+
+        // 为 docA1 关联知识库产品文档与排队中的入库任务，验证跨用户删除时归属人字段不被写错。
+        const prodA1 = db.prepare(`
+            INSERT INTO knowledge_documents (
+                legacy_doc_id, owner_user_id, title, canonical_uri, mime_type,
+                visibility_status, lifecycle_status, content_owner_user_id, verified_status, created_at, updated_at
+            ) VALUES (?, ?, ?, '', 'text/plain', 'personal', 'published', ?, 'unverified', datetime('now', '+8 hours'), datetime('now', '+8 hours'))
+        `).run(docA1, userAId, `owner-a1-${suffix}.txt`, userAId);
+        const prodA1Id = Number(prodA1.lastInsertRowid);
+        productDocIds.push(prodA1Id);
+        db.prepare('UPDATE knowledge_docs SET product_document_id = ? WHERE id = ?').run(prodA1Id, docA1);
+        db.prepare(`
+            INSERT INTO knowledge_ingestion_jobs (
+                doc_id, user_id, job_type, status, stage, priority, attempts, max_attempts, idempotency_key, payload_json, created_at, updated_at
+            ) VALUES (?, ?, 'index', 'queued', 'queued', 0, 0, 3, ?, '{}', datetime('now', '+8 hours'), datetime('now', '+8 hours'))
+        `).run(docA1, userAId, `test-delete-a1-${suffix}`);
+        db.prepare(`
+            INSERT INTO knowledge_ingestion_jobs (
+                doc_id, user_id, job_type, status, stage, priority, attempts, max_attempts, idempotency_key, payload_json, created_at, updated_at
+            ) VALUES (?, ?, 'index', 'queued', 'queued', 0, 0, 3, ?, '{}', datetime('now', '+8 hours'), datetime('now', '+8 hours'))
+        `).run(docB1, userBId, `test-delete-b1-${suffix}`);
+
+        // 1. 列表权限标记：super_admin 查看他人文档仅放开 can_delete，保持 can_edit=false / read_only=true
+        const adminList = await invokeGet('/docs', { user: superAdmin, query: { uploaderId: String(userAId), limit: '50' } });
+        assert.equal(adminList.statusCode, 200);
+        const listedA1 = adminList.body.data.find(item => Number(item.id) === docA1);
+        assert.ok(listedA1);
+        assert.equal(listedA1.can_edit, false);
+        assert.equal(listedA1.read_only, true);
+        assert.equal(listedA1.can_delete, true);
+
+        const ownerList = await invokeGet('/docs', { user: userA, query: { limit: '50' } });
+        const ownerListedA1 = ownerList.body.data.find(item => Number(item.id) === docA1);
+        assert.equal(ownerListedA1.can_edit, true);
+        assert.equal(ownerListedA1.can_delete, true);
+        assert.equal(ownerListedA1.read_only, false);
+
+        // 2. 普通用户与普通管理员（非 super_admin）不能单条或批量删除他人文档
+        const userDelOther = await invokeDelete('/docs/:id', { user: userA, params: { id: String(docB1) } });
+        assert.equal(userDelOther.statusCode, 404);
+        const normalAdminDelOther = await invokeDelete('/docs/:id', { user: normalAdmin, params: { id: String(docA1) } });
+        assert.equal(normalAdminDelOther.statusCode, 404);
+        const normalAdminBatchOther = await invokePost('/docs/batch-delete', { user: normalAdmin, body: { docIds: [docA1, docA2] } });
+        assert.equal(normalAdminBatchOther.statusCode, 200);
+        assert.equal(normalAdminBatchOther.body.deleted, 0);
+        assert.equal(normalAdminBatchOther.body.skipped, 2);
+
+        // 3. super_admin 单条删除他人文档：记录操作人为 superAdmin，但队列/关联表/生命周期事件按归属人清理
+        const superAdminDelA1 = await invokeDelete('/docs/:id', { user: superAdmin, params: { id: String(docA1) } });
+        assert.equal(superAdminDelA1.statusCode, 200);
+        assert.equal(superAdminDelA1.body.success, true);
+
+        const deletedA1 = db.prepare('SELECT deleted_at, deleted_by_user, is_enabled FROM knowledge_docs WHERE id = ?').get(docA1);
+        assert.ok(deletedA1.deleted_at);
+        assert.equal(Number(deletedA1.deleted_by_user), superAdmin.id);
+        assert.equal(Number(deletedA1.is_enabled), 0);
+
+        const jobA1 = db.prepare('SELECT status FROM knowledge_ingestion_jobs WHERE doc_id = ?').get(docA1);
+        assert.equal(jobA1.status, 'cancelled');
+
+        const deletedProdA1 = db.prepare('SELECT deleted_at, lifecycle_status FROM knowledge_documents WHERE id = ?').get(prodA1Id);
+        assert.ok(deletedProdA1.deleted_at);
+        assert.equal(deletedProdA1.lifecycle_status, 'archived');
+
+        const outboxA1 = db.prepare("SELECT user_id, event_type FROM knowledge_source_lifecycle_outbox WHERE legacy_doc_id = ? AND event_type = 'source_deleted'").get(docA1);
+        assert.ok(outboxA1);
+        assert.equal(Number(outboxA1.user_id), userAId);
+
+        const audit = await getKnowledgeDocumentAuditList({ limit: 50 });
+        const auditRow = audit.data.find(item => Number(item.id) === docA1);
+        assert.ok(auditRow);
+        assert.equal(auditRow.username, userA.username);
+        assert.equal(auditRow.deleted_by_username, superAdmin.username);
+
+        // 4. super_admin 批量删除多用户文档（含已删文档 docA1 应被跳过）
+        const superAdminBatch = await invokePost('/docs/batch-delete', {
+            user: superAdmin,
+            body: { docIds: [docA1, docA2, docB1] }
+        });
+        assert.equal(superAdminBatch.statusCode, 200);
+        assert.equal(superAdminBatch.body.requested, 3);
+        assert.equal(superAdminBatch.body.deleted, 2);
+        assert.equal(superAdminBatch.body.skipped, 1);
+
+        for (const id of [docA2, docB1]) {
+            const row = db.prepare('SELECT deleted_at, deleted_by_user, is_enabled FROM knowledge_docs WHERE id = ?').get(id);
+            assert.ok(row.deleted_at);
+            assert.equal(Number(row.deleted_by_user), superAdmin.id);
+            assert.equal(Number(row.is_enabled), 0);
+        }
+        const jobB1 = db.prepare('SELECT status FROM knowledge_ingestion_jobs WHERE doc_id = ?').get(docB1);
+        assert.equal(jobB1.status, 'cancelled');
+    } finally {
+        await stopKnowledgeIngestionWorker();
+        db.prepare('DELETE FROM knowledge_source_lifecycle_outbox WHERE user_id IN (?, ?)').run(userAId, userBId);
+        db.prepare('DELETE FROM knowledge_ingestion_jobs WHERE user_id IN (?, ?)').run(userAId, userBId);
+        for (const prodId of productDocIds) {
+            db.prepare('DELETE FROM knowledge_documents WHERE id = ?').run(prodId);
+        }
+        for (const docId of docIds) {
+            db.prepare('DELETE FROM knowledge_docs WHERE id = ?').run(docId);
+        }
+        db.prepare('DELETE FROM users WHERE id IN (?, ?)').run(userAId, userBId);
+    }
+});
+
+test('筛选范围全选接口遵守权限隔离与截断提示，批量删除超上限返回 400', async () => {
+    const suffix = `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+    const userAInfo = db.prepare(`
+        INSERT INTO users (username, password_hash, nickname, unit, role, status, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, datetime('now', '+8 hours'))
+    `).run(`rag_sel_a_${suffix}`, 'hash', '筛选用户甲', '研发部', 'user', 'active');
+    const userBInfo = db.prepare(`
+        INSERT INTO users (username, password_hash, nickname, unit, role, status, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, datetime('now', '+8 hours'))
+    `).run(`rag_sel_b_${suffix}`, 'hash', '筛选用户乙', '研发部', 'admin', 'active');
+    const userAId = Number(userAInfo.lastInsertRowid);
+    const userBId = Number(userBInfo.lastInsertRowid);
+    const adminRow = db.prepare("SELECT id, username, role, unit FROM users WHERE username = 'admin' LIMIT 1").get();
+    const superAdmin = { id: Number(adminRow.id), username: adminRow.username, role: adminRow.role, unit: adminRow.unit || '管理部' };
+    const userA = { id: userAId, username: `rag_sel_a_${suffix}`, role: 'user', unit: '研发部' };
+    const normalAdmin = { id: userBId, username: `rag_sel_b_${suffix}`, role: 'admin', unit: '研发部' };
+
+    const insertDoc = (userId, name, status = 'ready') => {
+        const res = db.prepare(`
+            INSERT INTO knowledge_docs (user_id, name, status, is_enabled, chunk_count, indexed_chunks, progress, created_at, updated_at)
+            VALUES (?, ?, ?, 1, 1, 1, 100, datetime('now', '+8 hours'), datetime('now', '+8 hours'))
+        `).run(userId, name, status);
+        return Number(res.lastInsertRowid);
+    };
+
+    const docIds = [];
+    try {
+        const a1 = insertDoc(userAId, `sel-a1-${suffix}.txt`, 'ready');
+        const a2 = insertDoc(userAId, `sel-a2-${suffix}.txt`, 'error');
+        const a3 = insertDoc(userAId, `sel-a3-${suffix}.txt`, 'ready');
+        const b1 = insertDoc(userBId, `sel-b1-${suffix}.txt`, 'ready');
+        docIds.push(a1, a2, a3, b1);
+
+        // 1. 普通用户与普通管理员无法通过 uploaderId 越权全选他人文档
+        const userSelection = await invokeGet('/docs/selection', {
+            user: userA,
+            query: { uploaderId: String(userBId), status: 'ready' }
+        });
+        assert.equal(userSelection.statusCode, 200);
+        assert.deepEqual(userSelection.body.data.map(d => d.id).sort((x, y) => x - y), [a1, a3].sort((x, y) => x - y));
+        assert.equal(userSelection.body.otherOwnerCount, 0);
+        assert.equal(userSelection.body.truncated, false);
+
+        const normalAdminSelection = await invokeGet('/docs/selection', {
+            user: normalAdmin,
+            query: { uploaderId: String(userAId) }
+        });
+        assert.equal(normalAdminSelection.statusCode, 200);
+        assert.deepEqual(normalAdminSelection.body.data.map(d => d.id), [b1]);
+
+        // 2. super_admin 按 uploaderId 筛选可全选他人文档并感知截断边界
+        const adminTruncated = await invokeGet('/docs/selection', {
+            user: superAdmin,
+            query: { uploaderId: String(userAId), limit: '2' }
+        });
+        assert.equal(adminTruncated.statusCode, 200);
+        assert.equal(adminTruncated.body.truncated, true);
+        assert.equal(adminTruncated.body.total, 3);
+        assert.equal(adminTruncated.body.data.length, 2);
+        assert.equal(adminTruncated.body.otherOwnerCount, 2);
+        assert.equal(adminTruncated.body.data.every(item => item.can_delete === true), true);
+
+        // 3. 批量删除超过 500 条单次上限时返回 400（不再静默截断）
+        const oversizedIds = Array.from({ length: 501 }, (_, idx) => idx + 1);
+        const oversizedRes = await invokePost('/docs/batch-delete', {
+            user: superAdmin,
+            body: { docIds: oversizedIds }
+        });
+        assert.equal(oversizedRes.statusCode, 400);
+        assert.match(oversizedRes.body.error, /500/);
+    } finally {
+        for (const docId of docIds) {
+            db.prepare('DELETE FROM knowledge_docs WHERE id = ?').run(docId);
+        }
         db.prepare('DELETE FROM users WHERE id IN (?, ?)').run(userAId, userBId);
     }
 });

@@ -1,6 +1,4 @@
-// RAG 文档面板与诊断
-// RAG 文档面板功能从 rag-documents.js 拆分而来。
-// RAG 文档面板与诊断，拆自 rag-documents.js。
+// 知识库资料列表、统计与诊断面板。
 /* eslint-disable no-undef */
 const ensureRagDetailModal = () => {
     let modal = document.getElementById('rag-detail-modal');
@@ -63,7 +61,8 @@ const ensureRagAuditModal = () => {
                         <tr>
                             <th style="width: 50px;" class="text-center">序号</th>
                             <th>文档</th>
-                            <th>用户</th>
+                            <th>上传者</th>
+                            <th>删除人</th>
                             <th>状态</th>
                             <th>分块</th>
                             <th>源文件</th>
@@ -86,19 +85,24 @@ const ensureRagAuditModal = () => {
 
 const renderRagAuditRows = (items = []) => {
     if (!items.length) {
-        return '<tr><td colspan="7" class="text-center muted-text">暂无已删除知识库文档</td></tr>';
+        return '<tr><td colspan="8" class="text-center muted-text">暂无已删除知识库文档</td></tr>';
     }
-    return items.map((item, index) => `
+    return items.map((item, index) => {
+        const deletedByLabel = item.deleted_by_nickname || item.deleted_by_username
+            || (Number(item.deleted_by_user) > 0 ? `用户 ${item.deleted_by_user}` : '系统清理');
+        return `
         <tr>
             <td class="text-center">${index + 1}</td>
             <td title="${window.Pivot.legacy.escapeRagHtml(item.name)}">${window.Pivot.legacy.escapeRagHtml(item.name)}</td>
             <td>${window.Pivot.legacy.escapeRagHtml(item.nickname || item.username || `用户 ${item.user_id || '-'}`)}</td>
+            <td>${window.Pivot.legacy.escapeRagHtml(deletedByLabel)}</td>
             <td>${window.Pivot.legacy.escapeRagHtml(getRagStatusLabel(item.status))}</td>
             <td>${Number(item.indexed_chunks || item.chunk_count || 0)} / ${Number(item.chunk_count || 0)}</td>
             <td title="${window.Pivot.legacy.escapeRagHtml(item.source_path || '')}">${window.Pivot.legacy.escapeRagHtml(item.source_path || '-')}</td>
             <td>${window.Pivot.legacy.formatRagDateToCN(item.deleted_at)}</td>
         </tr>
-    `).join('');
+    `;
+    }).join('');
 };
 
 function enableChatToolFromWorkspace(tool, message) {
@@ -327,12 +331,261 @@ window.Pivot.legacy.showKnowledgeDocAudit = async () => {
     }
 };
 
+function renderRagDocsPagination(total, page, limit) {
+    const pageSizeOptions = typeof RAG_DOCS_PAGE_SIZE_OPTIONS !== 'undefined' ? RAG_DOCS_PAGE_SIZE_OPTIONS : [15, 50, 100];
+    window.Pivot.legacy.renderWorkspacePagination?.('pagination-ragDocs', {
+        total,
+        page,
+        limit,
+        pageSizeOptions,
+        onPageChange: targetPage => window.Pivot.legacy.loadKnowledgeDocs(targetPage),
+        onLimitChange: nextLimit => {
+            if (typeof ragDocsPageSize !== 'undefined') ragDocsPageSize = nextLimit;
+            window.Pivot.legacy.loadKnowledgeDocs(1);
+        }
+    });
+}
+
+function getRagDocDisplayName(name = '') {
+    return String(name || '')
+        .replace(/\.[^.]+$/, '')
+        .trim()
+        .slice(0, 24);
+}
+
+function updateRagDebugSamples(docs = []) {
+    const buttons = Array.from(document.querySelectorAll('[data-rag-debug-sample]'));
+    if (!buttons.length) return;
+    const readyDoc = docs.find(doc => ['ready', 'lexical_ready'].includes(doc.status)) || docs[0] || null;
+    const docName = getRagDocDisplayName(readyDoc?.name);
+    const samples = docName ? [
+        { label: `总结《${docName}》`, query: `请总结《${docName}》的主要内容。` },
+        { label: '查流程规则', query: `《${docName}》里有哪些流程、规则或注意事项？` },
+        { label: '找命中分块', query: `哪些分块可以回答用户关于《${docName}》的常见问题？` }
+    ] : [
+        { label: '总结文档', query: '请总结已上传文档的主要内容。' },
+        { label: '查流程规则', query: '文档里有哪些流程、规则或注意事项？' },
+        { label: '找命中分块', query: '哪些分块可以回答用户常见问题？' }
+    ];
+    buttons.forEach((button, index) => {
+        const sample = samples[index] || samples[0];
+        button.textContent = sample.label;
+        button.dataset.ragDebugSample = sample.query;
+    });
+}
+
+function updateRagDocsBody(body, html, background) {
+    if (!body) return;
+    if (!background) {
+        PivotSafeHtml.setHtml(body, html);
+        return;
+    }
+    const template = document.createElement('tbody');
+    PivotSafeHtml.setHtml(template, html);
+    const existing = new Map([...body.querySelectorAll('tr[data-rag-doc-id]')].map(row => [row.dataset.ragDocId, row]));
+    const desired = [...template.children].map(next => {
+        const row = existing.get(next.dataset.ragDocId);
+        if (!row || row.children.length !== next.children.length) return next;
+        existing.delete(next.dataset.ragDocId);
+        for (let i = 1; i < row.children.length; i++) {
+            const cell = row.children[i], nextCell = next.children[i];
+            if (nextCell.hasAttribute('title')) cell.setAttribute('title', nextCell.getAttribute('title'));
+            else cell.removeAttribute('title');
+            const toggle = cell.querySelector('.rag-enable-toggle');
+            const nextToggle = nextCell.querySelector('.rag-enable-toggle');
+            if (toggle && nextToggle) {
+                if (!ragActionLocks.has(`enabled:${toggle.dataset.ragId}`)) toggle.checked = nextToggle.checked;
+                continue;
+            }
+            if (cell.innerHTML !== nextCell.innerHTML) cell.replaceChildren(...nextCell.childNodes);
+        }
+        return row;
+    });
+    [...body.children].forEach(row => { if (!desired.includes(row)) row.remove(); });
+    desired.forEach((row, index) => {
+        if (body.children[index] !== row) body.insertBefore(row, body.children[index] || null);
+    });
+}
+
+let ragDocsLoadSequence = 0;
+let ragDocsBgSequence = 0;
+let ragStatsLoadSequence = 0;
+
+async function refreshRagStats(summaryUrl, requestSequence, controlsPromise, requestUserId) {
+    const statsSequence = ++ragStatsLoadSequence;
+    const [summaryResult] = await Promise.allSettled([
+        fetchKnowledgeJson(summaryUrl, { headers: authHeaders() }), controlsPromise
+    ]);
+    if (requestSequence !== ragDocsLoadSequence || statsSequence !== ragStatsLoadSequence
+        || String(currentUser?.id ?? '') !== String(requestUserId ?? '')) return;
+    const summary = summaryResult.status === 'fulfilled' ? summaryResult.value : null;
+    renderRagSummary(summary);
+    const partialItems = [...ragControlLoadErrors];
+    if (!summary) partialItems.push('统计摘要');
+    setKnowledgeWorkbenchState(partialItems.length ? 'partial' : '',
+        partialItems.length ? `文档已加载，但${partialItems.join('、') || '部分数据'}暂不可用。` : '',
+        { retry: partialItems.length > 0 });
+}
+
+window.Pivot.legacy.loadKnowledgeDocs = async (page = ragDocsPage, { background = false } = {}) => {
+    syncRagCacheUser();
+    const requestUserId = ragCacheUserId;
+    const requestSequence = background ? ragDocsLoadSequence : ++ragDocsLoadSequence;
+    const bgSequence = background ? ++ragDocsBgSequence : ragDocsBgSequence;
+    stopRagRefresh();
+    ragDocsPage = Math.max(Number(page) || 1, 1);
+    if (!background) {
+        resetDocumentQuality();
+        setKnowledgeWorkbenchState('loading', '正在加载知识库…');
+    }
+    try {
+        // 专题与标签控件在自身链路中保持依赖顺序，但不再阻塞文档表格首屏。
+        const controlsPromise = background ? Promise.resolve() : Promise.all([
+            Promise.resolve(window.Pivot.legacy.loadKnowledgeCollections?.()).then(() => window.Pivot.legacy.refreshRagTagControlsForSelectedCollections?.()),
+            window.Pivot.getModule?.('knowledge.retrievalSummary')?.loadKnowledgeUploaders?.()
+        ]).catch(error => console.warn('知识库筛选控件加载失败，先显示文档列表：', error));
+        const filterString = window.Pivot.getModule?.('knowledge.filters')?.buildQuery?.() || '';
+        const summaryUrl = `${API_BASE}/rag/summary?view=documents${filterString ? `&${filterString}` : ''}`;
+        const requestedLimit = typeof ragDocsPageSize !== 'undefined' ? ragDocsPageSize : 15;
+        const docsPromise = fetchKnowledgeJson(`${API_BASE}/rag/docs?page=${ragDocsPage}&limit=${requestedLimit}${filterString ? `&${filterString}` : ''}`, { headers: authHeaders() });
+        const [docsResult] = await Promise.allSettled([docsPromise]);
+        if (requestSequence !== ragDocsLoadSequence || (background && bgSequence !== ragDocsBgSequence) || String(currentUser?.id ?? '') !== requestUserId) return;
+        if (docsResult.status !== 'fulfilled') throw docsResult.reason || new Error('文档列表加载失败');
+        const payload = docsResult.value || {};
+        const docs = Array.isArray(payload) ? payload : (payload.data || []);
+        if (!Array.isArray(docs)) throw new Error('文档列表响应格式无效');
+        const total = Array.isArray(payload) ? docs.length : Number(payload.total || docs.length);
+        const pageSize = Array.isArray(payload) ? requestedLimit : Number(payload.limit || requestedLimit);
+        const pageNo = Array.isArray(payload) ? ragDocsPage : Number(payload.page || ragDocsPage);
+        const totalPages = Math.max(1, Math.ceil(total / Math.max(pageSize, 1)));
+        if (docs.length === 0 && total > 0 && pageNo > totalPages) {
+            return window.Pivot.legacy.loadKnowledgeDocs(totalPages, { background });
+        }
+        const statusChanged = background && (docs.length !== ragDocsCache.length || docs.some((doc, i) =>
+            String(doc.id) !== String(ragDocsCache[i]?.id) || doc.status !== ragDocsCache[i]?.status));
+        ragDocsCache = docs;
+        docs.forEach(doc => {
+            const docId = normalizeSelectedRagDocId(doc.id);
+            if (docId && ragSelectedDocs.has(docId)) {
+                const meta = toSelectedRagDocMeta(doc, docId);
+                if (meta) ragSelectedDocs.set(docId, meta);
+            }
+        });
+        const selectScopeBtn = document.getElementById('rag-select-scope-btn');
+        if (selectScopeBtn) {
+            selectScopeBtn.disabled = total <= 0 || ragActionLocks.has('select-scope');
+            selectScopeBtn.title = total > 0
+                ? `选中当前筛选条件下的全部 ${total} 份文档（上限 2000 份）`
+                : '当前筛选条件下暂无文档';
+        }
+        updateRagDebugSamples(docs);
+
+        const body = document.getElementById('rag-docs-body');
+        const canViewUploadOwner = isSuperAdminUser();
+        updateRagDocsBody(body, docs.map((d, index) => `
+            <tr data-rag-doc-id="${window.Pivot.legacy.escapeRagAttr(String(d.id))}">
+                <td class="text-center"><input type="checkbox" class="rag-doc-check" value="${d.id}" aria-label="选择文档 ${window.Pivot.legacy.escapeRagAttr(d.name)}" ${ragSelectedDocs.has(Number(d.id)) ? 'checked' : ''}></td>
+                <td class="text-center">${(pageNo - 1) * pageSize + index + 1}</td>
+                <td title="${window.Pivot.legacy.escapeRagHtml(d.name)}">${window.Pivot.legacy.escapeRagHtml(d.name)}</td>
+                ${canViewUploadOwner ? `<td>${renderRagUploaderCell(d)}</td>` : ''}
+                <td>${renderRagCollectionCell(d)}</td>
+                <td>${renderRagTagsCell(d)}</td>
+                <td class="text-center">
+                    <span class="status-badge ${window.Pivot.legacy.escapeRagHtml(d.status)}"
+                        ${d.error_message ? `title="知识库状态：${window.Pivot.legacy.escapeRagHtml(d.error_message)}"` : ''}>
+                        ${String(d.error_message || '').startsWith('正文未完整索引') ? '部分就绪' : getRagStatusLabel(d.status)}
+                    </span>
+                </td>
+                <td class="text-center">
+                    <input type="checkbox" class="rag-enable-toggle" data-rag-id="${d.id}" aria-label="启用文档 ${window.Pivot.legacy.escapeRagAttr(d.name)}" ${Number(d.is_enabled ?? 1) === 1 ? 'checked' : ''}>
+                </td>
+                <td class="text-center">${Number(d.chunk_count || 0)}</td>
+                <td class="text-center">${Number(d.progress || (['ready', 'lexical_ready'].includes(d.status) ? 100 : 0))}%</td>
+                <td>${window.Pivot.legacy.escapeRagHtml(window.Pivot.legacy.formatRagDateToCN(d.created_at))}</td>
+                <td>${window.Pivot.legacy.escapeRagHtml(window.Pivot.legacy.formatRagDateToCN(d.updated_at || d.processed_at))}</td>
+                <td class="text-center">
+                    <div class="rag-actions">${renderRagActions(d)}</div>
+                </td>
+            </tr>
+        `).join('') || `<tr><td colspan="${canViewUploadOwner ? 13 : 12}" class="text-center">暂无知识库文档</td></tr>`, background);
+        body?.querySelectorAll('.rag-enable-toggle').forEach(toggle => {
+            const doc = getCachedKnowledgeDoc(toggle.dataset.ragId);
+            toggle.disabled = doc?.read_only === true || doc?.can_edit === false || ragActionLocks.has(`enabled:${toggle.dataset.ragId}`);
+        });
+        if (body) body.dataset.loaded = '1';
+        syncRagSelectAllState();
+        const paginationKey = `${total}:${pageNo}:${pageSize}`;
+        const pagination = document.getElementById('pagination-ragDocs');
+        if (!background || pagination?.dataset.ragPaginationKey !== paginationKey) {
+            renderRagDocsPagination(total, pageNo, pageSize);
+            if (pagination) pagination.dataset.ragPaginationKey = paginationKey;
+        }
+        scheduleRagStatusRefresh(docs);
+        if (background && !statusChanged) return;
+        if (statusChanged) resetDocumentQuality();
+        // 资料状态独立更新，打开工作区无需等待统计结果。
+        if (!background) setKnowledgeWorkbenchState('loading', '文档已加载，正在补充统计信息…');
+        void refreshRagStats(summaryUrl, requestSequence, controlsPromise, requestUserId);
+    } catch (e) {
+        console.error('加载知识库失败', e);
+        if (requestSequence !== ragDocsLoadSequence) return;
+        if (background) {
+            scheduleRagStatusRefresh(ragDocsCache);
+            return;
+        }
+        setKnowledgeWorkbenchState('error', e.message || '知识库加载失败，请重试。', { retry: true });
+    }
+};
+
+let qualityRequest = null;
+
+function resetDocumentQuality() {
+    qualityRequest?.abort();
+    qualityRequest = null;
+    const button = document.getElementById('rag-quality-check-btn');
+    if (button) {
+        button.disabled = false;
+        button.textContent = '检查资料质量';
+    }
+    document.getElementById('rag-quality-report')?.replaceChildren();
+}
+
+async function checkDocumentQuality() {
+    const button = document.getElementById('rag-quality-check-btn');
+    const panel = document.getElementById('rag-quality-report');
+    const account = window.Pivot.legacy.currentUser?.id;
+    if (qualityRequest || !button || !panel || !account) return;
+    const request = new AbortController();
+    qualityRequest = request;
+    button.disabled = true;
+    panel.textContent = '正在检查我的全部资料…';
+    try {
+        const report = await fetchKnowledgeJson(`${API_BASE}/rag/quality-report?view=documents`, {
+            headers: authHeaders(), signal: request.signal
+        });
+        if (request.signal.aborted || account !== window.Pivot.legacy.currentUser?.id) return;
+        if (!report?.overview || !report.signals) throw new Error('资料质量报告不完整');
+        renderRagQualityReport(report);
+        button.textContent = '重新检查';
+    } catch (error) {
+        if (request.signal.aborted || account !== window.Pivot.legacy.currentUser?.id) return;
+        panel.textContent = '资料质量检查失败，请重试。';
+        button.textContent = '重试检查';
+    } finally {
+        if (qualityRequest === request) {
+            qualityRequest = null;
+            button.disabled = false;
+            if (account !== window.Pivot.legacy.currentUser?.id) resetDocumentQuality();
+        }
+    }
+}
+
 const clearRagPanelArtifacts = () => {
     ragAuditLoadSequence += 1;
     ragDetailLoadSequence += 1;
     ragDebugLoadSequence += 1;
     renderRagSummary(null);
-    renderRagQualityReport(null);
+    resetDocumentQuality();
     document.getElementById('pagination-ragDocs')?.replaceChildren();
     const pagination = document.getElementById('pagination-ragDocs');
     if (pagination) delete pagination.dataset.ragPaginationKey;
@@ -341,9 +594,9 @@ const clearRagPanelArtifacts = () => {
     const debugResults = document.getElementById('rag-debug-results');
     if (debugResults) PivotSafeHtml.setHtml(debugResults, '<div class="rag-debug-empty">请输入测试问题并点击“开始测试”</div>');
 };
-window.Pivot?.exposeModule?.('rag.panels', { clearRagPanelArtifacts });
+window.Pivot?.exposeModule?.('rag.panels', { clearRagPanelArtifacts, checkDocumentQuality });
 
-const renderRagSummary = (summary, quality = null, graphSummary = null) => {
+const renderRagSummary = (summary) => {
     const el = document.getElementById('rag-summary');
     if (!el) return;
     if (!summary) {
@@ -359,11 +612,6 @@ const renderRagSummary = (summary, quality = null, graphSummary = null) => {
         window.Pivot?.getModule?.('knowledge.retrievalSummary')?.syncReindexModalActions?.();
         return;
     }
-    const signals = quality && !quality.error ? (quality.signals || {}) : {};
-    const hasQuality = quality && !quality.error;
-    const hasGraphSummary = graphSummary && !graphSummary.error;
-    const graphEntities = hasGraphSummary ? graphSummary.entities : signals.graphEntities;
-    const graphRelations = hasGraphSummary ? graphSummary.relations : signals.graphRelations;
     const metric = ([label, value]) => `<span><b>${window.Pivot.legacy.escapeRagHtml(value)}</b>${window.Pivot.legacy.escapeRagHtml(label)}</span>`;
     const docItems = [
         ['文档', summary.total || 0],
@@ -377,14 +625,6 @@ const renderRagSummary = (summary, quality = null, graphSummary = null) => {
         ['源文件', window.Pivot.legacy.formatRagSize(summary.sourceSize || 0)],
         ['队列', `${summary.queue?.running || 0}/${summary.queue?.pending || 0}`]
     ];
-    const diagnosticItems = [
-        ...(hasQuality ? [
-            ['评分', Number(signals.score || 0)],
-            ['反馈', signals.helpfulRate === null || signals.helpfulRate === undefined ? '暂无' : `${Number(signals.helpfulRate || 0)}%`]
-        ] : []),
-        ...(graphEntities === undefined || graphEntities === null ? [] : [['实体', Number(graphEntities || 0)]]),
-        ...(graphRelations === undefined || graphRelations === null ? [] : [['关系', Number(graphRelations || 0)]])
-    ].filter(([, value]) => value !== undefined && value !== null);
     const lastError = summary.lastError?.error_message
         ? `<span class="rag-summary-error" title="${window.Pivot.legacy.escapeRagHtml(summary.lastError.error_message)}">最近错误：${window.Pivot.legacy.escapeRagHtml(summary.lastError.name || '文档')}</span>`
         : '';
@@ -397,11 +637,6 @@ const renderRagSummary = (summary, quality = null, graphSummary = null) => {
                 <div class="knowledge-summary-group" aria-label="索引状态">
                     <span class="knowledge-summary-group-label">索引</span>${indexItems.map(metric).join('')}
                 </div>
-                ${diagnosticItems.length ? `
-                    <div class="knowledge-summary-group" aria-label="诊断统计">
-                        <span class="knowledge-summary-group-label">诊断</span>${diagnosticItems.map(metric).join('')}
-                    </div>
-                ` : ''}
             </div>
         </div>
         ${lastError}
@@ -443,11 +678,13 @@ const renderRagSummary = (summary, quality = null, graphSummary = null) => {
 const renderRagQualityReport = (report) => {
     const el = document.getElementById('rag-quality-report');
     if (!el) return;
-    if (!report || report.error) {
-        PivotSafeHtml.setHtml(el, '');
+    const { overview, signals } = report;
+    if (!overview.total) {
+        el.textContent = '当前账号暂无可检查的资料。';
         return;
     }
-    const overview = report.overview || {};
+    const feedback = signals.helpfulRate == null ? '暂无反馈' : `反馈有用率 ${Number(signals.helpfulRate)}%`;
+    const summary = `我的全部资料 · 文档评分 ${Number(signals.score)} · ${feedback}`;
     const problemDocs = Array.isArray(report.problemDocs) ? report.problemDocs : [];
     const visibleProblems = problemDocs.filter(doc => doc.status === 'error' || Number(doc.chunk_count || 0) === 0).slice(0, 3);
     const duplicateGroups = Array.isArray(report.duplicates?.groups) ? report.duplicates.groups.slice(0, 3) : [];
@@ -459,10 +696,11 @@ const renderRagQualityReport = (report) => {
         ['重复组', Number(report.duplicates?.groups?.length || 0)]
     ].filter(([, value]) => value > 0);
     if (!issueItems.length && !visibleProblems.length && unhashedReady <= 0) {
-        PivotSafeHtml.setHtml(el, '');
+        el.textContent = summary;
         return;
     }
     PivotSafeHtml.setHtml(el, `
+        <span>${window.Pivot.legacy.escapeRagHtml(summary)}</span>
         <button type="button" class="governance-head" data-knowledge-product-open data-knowledge-product-tab="content" aria-label="查看知识质量治理详情">
             <strong>质量诊断</strong>
             <span>${duplicateGroups.length ? `${duplicateGroups.length} 组重复` : visibleProblems.length ? `${visibleProblems.length} 个待处理` : '存在需关注指标'} · 查看治理</span>

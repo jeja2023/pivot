@@ -72,8 +72,8 @@ function buildKnowledgeQualitySignals({ overview, feedback, graph, duplicates = 
     const helpfulRate = feedbackTotal > 0 ? Math.round((Number(feedback.helpful || 0) / feedbackTotal) * 100) : null;
     const readinessRate = total > 0 ? Math.round((readyEnabled / total) * 100) : 0;
     const avgChunksPerReadyDoc = ready > 0 ? Math.round((chunks / ready) * 10) / 10 : 0;
-    const graphEntities = Number(graph.entities || 0);
-    const graphRelations = Number(graph.relations || 0);
+    const graphEntities = graph ? Number(graph.entities || 0) : null;
+    const graphRelations = graph ? Number(graph.relations || 0) : null;
     const duplicateGroups = Number(duplicates?.groups?.length || 0);
 
     let score = total > 0 ? 55 : 0;
@@ -85,7 +85,8 @@ function buildKnowledgeQualitySignals({ overview, feedback, graph, duplicates = 
     score -= Math.min(disabled * 4, 16);
     score -= Math.min(emptyReady * 10, 20);
     score -= Math.min(staleReady * 2, 10);
-    const normalizedScore = clampQualityScore(score);
+    // 文档检查不含图谱的 5 分，按其余指标的满分折算，未检查不能算成空图谱。
+    const normalizedScore = clampQualityScore(graph ? score : score * 100 / 95);
 
     return {
         score: normalizedScore,

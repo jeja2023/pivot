@@ -120,7 +120,10 @@
     }
 
     function syncReindexModalActions() {
-        const selectedCount = document.querySelectorAll('#rag-docs-body .rag-doc-check:checked').length;
+        const selectedIds = window.Pivot.getModule?.('rag.documents')?.getSelectedRagDocIds?.();
+        const selectedCount = Array.isArray(selectedIds)
+            ? selectedIds.length
+            : document.querySelectorAll('#rag-docs-body .rag-doc-check:checked').length;
         const selectedBtn = document.getElementById('rag-reindex-modal-selected-btn');
         if (selectedBtn) {
             selectedBtn.disabled = selectedCount === 0 || ragActionLocks.has('batch-reindex');

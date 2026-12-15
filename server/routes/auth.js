@@ -153,8 +153,10 @@ function createAuthRouter({
     router.get('/auth/me', asyncHandler(async (req, res) => {
         res.setHeader('Cache-Control', 'private, no-store');
         const auth = await resolveAuthenticatedUserAsync(req);
+        // 只提示本次请求是否带有续期凭证。有效性仍由续期接口验证。
+        const hasRefreshToken = Boolean(getCookie(req, REFRESH_COOKIE_NAME));
         if (!auth.user) {
-            return res.json({ authenticated: false, code: auth.code });
+            return res.json({ authenticated: false, code: auth.code, hasRefreshToken });
         }
 
         const existingCsrf = getCookie(req, CSRF_COOKIE_NAME);
@@ -165,7 +167,7 @@ function createAuthRouter({
             secure: process.env.COOKIE_SECURE === 'true',
             maxAge: ACCESS_COOKIE_OPTIONS.maxAge
         });
-        res.json({ authenticated: true, user: auth.user, csrfToken, tokenExpiresAt: readTokenExpiresAtMs(auth.token) });
+        res.json({ authenticated: true, user: auth.user, csrfToken, tokenExpiresAt: readTokenExpiresAtMs(auth.token), hasRefreshToken });
     }));
 
     router.post('/auth/logout', asyncHandler(async (req, res) => {

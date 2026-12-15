@@ -399,10 +399,24 @@ const loadGraphSummary = async () => {
     const docId = document.getElementById('rag-graph-modal')?.dataset?.docId || '';
     const params = new URLSearchParams();
     if (docId) params.set('docId', docId);
-    const res = await apiFetch(`${API_BASE}/rag/graph/summary${params.toString() ? `?${params}` : ''}`, { headers: authHeaders() });
-    const data = await res.json().catch(() => ({}));
+    const panel = document.getElementById('rag-graph-summary');
+    panel.textContent = '正在统计图谱…';
+    let data;
+    try {
+        data = await fetchKnowledgeJson(`${API_BASE}/rag/graph/summary${params.toString() ? `?${params}` : ''}`, { headers: authHeaders() });
+        if (data?.entities == null || data.relations == null) throw new Error('图谱统计不完整');
+    } catch {
+        if (!current()) return null;
+        panel.textContent = '图谱统计暂不可用。';
+        const retry = document.createElement('button');
+        retry.type = 'button';
+        retry.className = 'btn-secondary';
+        retry.textContent = '重试统计';
+        retry.addEventListener('click', () => { if (current()) void loadGraphSummary(); }, { once: true });
+        panel.appendChild(retry);
+        return null;
+    }
     if (!current()) return null;
-    if (!res.ok || data.error) throw new Error(data.error || '图谱概览加载失败');
     if (data.doc?.name && docId) {
         const title = document.getElementById('rag-graph-modal-title');
         if (title) title.textContent = `知识图谱 · ${data.doc.name}`;

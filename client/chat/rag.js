@@ -80,30 +80,39 @@ const getRagStatusLabel = (status) => {
 const renderRagActions = (doc) => {
     const buttons = [];
     const canEdit = doc.can_edit !== false && doc.read_only !== true;
+    const canDelete = typeof doc.can_delete === 'boolean' ? doc.can_delete : canEdit;
     buttons.push(`<button type="button" class="btn-secondary rag-detail-btn" data-rag-id="${doc.id}" title="查看文档详情">详情</button>`);
-    buttons.push(`<button type="button" class="btn-secondary rag-doc-meta-btn" data-rag-id="${doc.id}" title="整理专题库和标签">整理</button>`);
+    if (canEdit) {
+        buttons.push(`<button type="button" class="btn-secondary rag-doc-meta-btn" data-rag-id="${doc.id}" title="整理专题库和标签">整理</button>`);
+    }
     if (Number(doc.chunk_count || 0) > 0) {
         buttons.push(`<button type="button" class="btn-secondary rag-doc-graph-btn" data-rag-id="${doc.id}" title="查看文档知识图谱">图谱</button>`);
     }
-    const coverage = doc.extraction_coverage_json && typeof doc.extraction_coverage_json === 'object' ? doc.extraction_coverage_json : {};
-    if (coverage.truncated || coverage.omittedPages?.length || coverage.failedPages?.length) {
-        buttons.push(`<button type="button" class="btn-secondary rag-resume-ocr-btn" data-rag-id="${doc.id}" title="继续处理未完成的文档内容">续处理</button>`);
+    if (canEdit) {
+        const coverage = doc.extraction_coverage_json && typeof doc.extraction_coverage_json === 'object' ? doc.extraction_coverage_json : {};
+        if (coverage.truncated || coverage.omittedPages?.length || coverage.failedPages?.length) {
+            buttons.push(`<button type="button" class="btn-secondary rag-resume-ocr-btn" data-rag-id="${doc.id}" title="继续处理未完成的文档内容">续处理</button>`);
+        }
+        if (/\.pdf$/i.test(String(doc.name || '')) && Number(coverage.processedPages || 0) > 0) {
+            buttons.push(`<button type="button" class="btn-secondary rag-refresh-ocr-location-btn" data-rag-id="${doc.id}" title="为旧扫描页补充引用定位坐标">补充定位</button>`);
+        }
+        if (doc.status === 'error' && doc.source_path) {
+            buttons.push(`<button type="button" class="btn-secondary rag-reindex-btn" data-rag-id="${doc.id}" title="重新建立文档索引">重试</button>`);
+        }
     }
-    if (/\.pdf$/i.test(String(doc.name || '')) && Number(coverage.processedPages || 0) > 0) {
-        buttons.push(`<button type="button" class="btn-secondary rag-refresh-ocr-location-btn" data-rag-id="${doc.id}" title="为旧扫描页补充引用定位坐标">补充定位</button>`);
+    if (canDelete) {
+        buttons.push(`<button type="button" class="btn-danger rag-delete-btn" data-rag-id="${doc.id}" title="从知识库移除文档">删除</button>`);
     }
-    if (doc.status === 'error' && doc.source_path) {
-        buttons.push(`<button type="button" class="btn-secondary rag-reindex-btn" data-rag-id="${doc.id}" title="重新建立文档索引">重试</button>`);
-    }
-    buttons.push(`<button type="button" class="btn-danger rag-delete-btn" data-rag-id="${doc.id}" title="从知识库移除文档">删除</button>`);
-    return (canEdit ? buttons : buttons.filter(button => !/rag-doc-meta-btn|rag-reindex-btn|rag-resume-ocr-btn|rag-refresh-ocr-location-btn|rag-delete-btn/.test(button))).join('');
+    return buttons.join('');
 };
 
 let ragStatusRefreshTimer = null;
 
 let ragDocsPage = 1;
 
-const RAG_DOCS_PAGE_SIZE = 15;
+const RAG_DOCS_PAGE_SIZE_OPTIONS = [15, 50, 100];
+
+let ragDocsPageSize = 15;
 
 const shouldAutoRefreshRagDocs = () => {
     const panel = document.getElementById('knowledge-workbench-modal');
@@ -258,6 +267,11 @@ document.addEventListener('click', async (event) => {
         return;
     }
 
+    if (event.target.closest('#rag-quality-check-btn')) {
+        await window.Pivot.moduleApi('rag.panels').checkDocumentQuality();
+        return;
+    }
+
     if (event.target.closest('#rag-create-collection-btn')) {
         window.Pivot.legacy.createKnowledgeCollectionFromPrompt?.();
         return;
@@ -367,6 +381,16 @@ document.addEventListener('click', async (event) => {
         return;
     }
 
+    if (event.target.closest('#rag-select-scope-btn')) {
+        window.Pivot.getModule?.('rag.documents')?.selectAllFilteredKnowledgeDocs?.();
+        return;
+    }
+
+    if (event.target.closest('#rag-clear-selection-btn')) {
+        window.Pivot.getModule?.('rag.documents')?.clearRagDocSelection?.();
+        return;
+    }
+
     if (event.target.closest('#rag-retry-failed-btn')) {
         window.Pivot.legacy.retryFailedKnowledgeDocs({ mode: 'error' });
         return;
@@ -470,13 +494,17 @@ document.addEventListener('focusout', (event) => {
 
 document.addEventListener('change', async (event) => {
     if (event.target?.id === 'rag-select-all') {
-        document.querySelectorAll('.rag-doc-check').forEach(input => { input.checked = event.target.checked; });
-        window.Pivot.legacy.syncRagSelectAllState?.();
+        const docsModule = window.Pivot.getModule?.('rag.documents');
+        if (docsModule?.toggleCurrentPageRagDocSelection) {
+            docsModule.toggleCurrentPageRagDocSelection(event.target.checked);
+        } else {
+            document.querySelectorAll('.rag-doc-check').forEach(input => { input.checked = event.target.checked; });
+            window.Pivot.legacy.syncRagSelectAllState?.();
+        }
         return;
     }
     if (event.target?.id === 'rag-collection-filter') {
-        document.querySelectorAll('.rag-doc-check:checked').forEach(input => { input.checked = false; });
-        window.Pivot.legacy.syncRagSelectAllState?.();
+        window.Pivot.getModule?.('rag.documents')?.clearRagDocSelection?.();
         if (typeof window.Pivot.legacy.handleRagCollectionScopeChange === 'function') {
             await window.Pivot.legacy.handleRagCollectionScopeChange('docs');
         } else {
@@ -485,8 +513,7 @@ document.addEventListener('change', async (event) => {
         return;
     }
     if (['rag-tag-filter', 'rag-status-filter', 'rag-uploader-filter'].includes(event.target?.id)) {
-        document.querySelectorAll('.rag-doc-check:checked').forEach(input => { input.checked = false; });
-        window.Pivot.legacy.syncRagSelectAllState?.();
+        window.Pivot.getModule?.('rag.documents')?.clearRagDocSelection?.();
         window.Pivot.legacy.loadKnowledgeDocs(1);
         return;
     }
@@ -495,8 +522,14 @@ document.addEventListener('change', async (event) => {
         window.Pivot.legacy.toggleKnowledgeDocEnabled(enableToggle.dataset.ragId, enableToggle.checked);
         return;
     }
-    if (event.target.closest?.('.rag-doc-check')) {
-        window.Pivot.legacy.syncRagSelectAllState?.();
+    const docCheck = event.target.closest?.('.rag-doc-check');
+    if (docCheck) {
+        const docsModule = window.Pivot.getModule?.('rag.documents');
+        if (docsModule?.setRagDocSelection) {
+            docsModule.setRagDocSelection(docCheck.value, docCheck.checked);
+        } else {
+            window.Pivot.legacy.syncRagSelectAllState?.();
+        }
         return;
     }
     if (['rag-graph-type', 'rag-graph-quality'].includes(event.target?.id)) {

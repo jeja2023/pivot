@@ -215,7 +215,12 @@ test('知识图谱默认显示力导向概览，可拖动节点并聚焦二跳�
         source_type: 'process', target_type: 'data', relation_type: 'references'
     }];
     let focusedRequests = 0;
-    await page.route('**/api/rag/graph/summary**', route => route.fulfill({ json: { entities: nodes.length, relations: relations.length } }));
+    let summaryRequests = 0;
+    await page.route('**/api/rag/graph/summary**', route => {
+        summaryRequests++;
+        if (summaryRequests === 1) return route.fulfill({ status: 500, json: { error: '统计超时' } });
+        return route.fulfill({ json: { entities: nodes.length, relations: relations.length } });
+    });
     await page.route(url => url.pathname === '/api/rag/graph/entities', route => route.fulfill({ json: { data: nodes, total: nodes.length } }));
     await page.route(url => url.pathname === '/api/rag/graph/relations', route => {
         const params = new URL(route.request().url()).searchParams;
@@ -232,6 +237,7 @@ test('知识图谱默认显示力导向概览，可拖动节点并聚焦二跳�
             nodes: id === 1 ? nodes : [...nodes, ...outerNodes], relations: id === 1 ? relations : [...relations, ...outerRelations] } });
     });
     await page.evaluate(() => window.Pivot.moduleApi('workspaces.navigation').openKnowledgeWorkbench());
+    expect(summaryRequests).toBe(0);
     await page.locator('summary').filter({ hasText: '召回与图谱' }).click();
     await page.locator('#rag-graph-open-btn').click();
     const graph = page.getByRole('dialog', { name: '知识图谱' });
@@ -240,6 +246,9 @@ test('知识图谱默认显示力导向概览，可拖动节点并聚焦二跳�
     const neighbor = canvas.getByRole('button', { name: /^财务部/ });
     await expect(graph.getByText('力导向关系图')).toBeVisible();
     await expect(canvas.getByText('关系概览 · 共 124 条，最多展示 100 条')).toBeVisible();
+    await graph.getByRole('button', { name: '重试统计' }).click();
+    await expect(graph.locator('#rag-graph-summary')).toContainText(`${nodes.length}实体`);
+    expect(summaryRequests).toBe(2);
     await expect(canvas.locator('.rag-graph-link')).toHaveCount(54);
     await expect(center).toHaveCount(0);
     expect(focusedRequests).toBe(0);
