@@ -63,9 +63,9 @@
     },
     {
       "file": "server/services/knowledge-graph.js",
-      "count": 20,
-      "rationale": "图谱查询和校准按用户、实体、关系及证据归属执行。概览复用现有访问和来源条件，将八次分散查询合并至知识库仓储层，文档名称仍按当前账号权限读取。",
-      "verification": "knowledge-graph-summary、knowledge-release-consistency、knowledge-graph-workflow-postgres。",
+      "count": 17,
+      "rationale": "图谱查询和校准按用户、实体、关系及证据归属执行。概览与实体候选列表下沉至知识库仓储层，按排序索引截取候选并对度数与总数做有界计数，文档名称与关系列表仍按当前账号权限与范围读取。",
+      "verification": "knowledge-graph-summary、knowledge-graph-list-bounded、knowledge-release-consistency、knowledge-graph-workflow-postgres、security-rag。",
       "reviewedAt": "2026-12-15"
     },
     {
@@ -443,9 +443,9 @@
     },
     {
       "file": "server/repositories/knowledge.js",
-      "count": 34,
-      "rationale": "资料目录、上传用户汇总、可重试失败/部分就绪文档筛选、筛选范围全选（上限 2000 截断检测）、检索和引用使用绑定参数。资料统计和最近错误共用权限与筛选条件。图谱按授权范围汇总有效关系的两端，失效来源单独计数。上传用户列表与跨用户筛选仅系统管理员可用。引用按实际账号和当前版本批量确认，旧向量走独立兼容召回。",
-      "verification": "chat-knowledge-catalog、knowledge-docs-filters、knowledge-graph-summary、knowledge-release-consistency、knowledge-chain-postgres 和 security-rag 回归。",
+      "count": 40,
+      "rationale": "资料目录、上传用户汇总、可重试失败/部分就绪文档筛选、筛选范围全选（上限 2000 截断检测）、集合化单事务批量软删除（校验归属人或系统管理员权限并同步归档无剩余活跃引用的产品文档与版本）、分块入库小批次子事务写入（120s 事务超时）、图谱候选截取与有界计数、检索和引用均使用绑定参数。资料统计和最近错误共用权限与筛选条件。图谱按授权范围汇总有效关系的两端，失效来源单独计数。上传用户列表与跨用户筛选仅系统管理员可用。引用按实际账号和当前版本批量确认，旧向量走独立兼容召回。",
+      "verification": "chat-knowledge-catalog、knowledge-docs-filters、knowledge-graph-summary、knowledge-graph-list-bounded、knowledge-index-staging-timeout、knowledge-release-consistency、knowledge-chain-postgres 和 security-rag 回归。",
       "reviewedAt": "2026-12-15"
     },
     {

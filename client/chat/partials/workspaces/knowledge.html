@@ -59,12 +59,11 @@
                         <details class="knowledge-action-menu">
                             <summary id="rag-batch-governance-summary" class="btn-secondary knowledge-reindex-tasks-btn">批量治理</summary>
                             <div class="knowledge-action-menu-panel" role="menu" aria-label="批量治理">
-                                <button id="rag-reindex-tasks-btn" class="btn-secondary knowledge-reindex-tasks-btn" type="button" role="menuitem" aria-haspopup="dialog" aria-controls="knowledge-reindex-modal">重建任务</button>
+                                <button id="rag-reindex-tasks-btn" class="btn-secondary knowledge-reindex-tasks-btn" type="button" role="menuitem" aria-haspopup="dialog" aria-controls="knowledge-reindex-modal" title="查看并管理知识库重建进度与历史记录">重建进度管理</button>
                                 <button id="rag-batch-reindex-btn" class="btn-secondary" type="button" role="menuitem">批量重建</button>
                                 <button id="rag-retry-failed-btn" class="btn-secondary" type="button" role="menuitem" disabled>批量重建失败</button>
                                 <button id="rag-retry-partial-btn" class="btn-secondary" type="button" role="menuitem" disabled>批量重建部分就绪</button>
                                 <button id="rag-system-reindex-btn" class="btn-secondary admin-root-only hidden" type="button" role="menuitem">全库重建向量</button>
-                                <button id="rag-batch-delete-btn" class="btn-secondary" type="button" role="menuitem">批量删除</button>
                                 <button id="rag-audit-btn" class="btn-secondary admin-root-only hidden" type="button" role="menuitem">删除审计</button>
                             </div>
                         </details>
@@ -73,12 +72,16 @@
                 <div id="rag-workbench-state" class="knowledge-workbench-state" role="status" aria-live="polite" aria-atomic="true" hidden></div>
                 <div class="knowledge-summary-bar">
                     <div id="rag-summary" class="rag-summary"></div>
-                    <div class="knowledge-selection-controls">
-                        <button id="rag-select-scope-btn" type="button" class="btn-secondary" title="选中当前筛选条件下的全部文档（最多 2000 份）">全选当前筛选</button>
-                        <span id="rag-selection-summary" class="knowledge-selection-summary hidden" aria-live="polite"></span>
-                        <button id="rag-clear-selection-btn" type="button" class="btn-secondary hidden">清空选择</button>
+                    <div class="knowledge-summary-actions" role="toolbar" aria-label="列表批量选择与质量检查">
+                        <div class="knowledge-selection-controls">
+                            <span id="rag-selection-summary" class="knowledge-selection-summary hidden" aria-live="polite"></span>
+                            <button id="rag-select-scope-btn" type="button" class="btn-secondary" title="选中当前筛选条件下的全部文档（最多 2000 份）">全选当前筛选</button>
+                            <button id="rag-clear-selection-btn" type="button" class="btn-secondary hidden">清空选择</button>
+                            <button id="rag-batch-delete-btn" type="button" class="btn-secondary btn-danger-outline hidden" disabled title="请先勾选需要删除的文档">批量删除</button>
+                        </div>
+                        <span class="knowledge-summary-divider" aria-hidden="true"></span>
+                        <button id="rag-quality-check-btn" type="button" class="btn-secondary" aria-controls="rag-quality-report" title="检查当前账号的全部资料，不受列表筛选影响">检查资料质量</button>
                     </div>
-                    <button id="rag-quality-check-btn" type="button" class="btn-secondary" aria-controls="rag-quality-report" title="检查当前账号的全部资料，不受列表筛选影响">检查资料质量</button>
                     <div id="rag-quality-report" class="workspace-governance-panel" role="status" aria-live="polite"></div>
                 </div>
                 <div class="table-container workspace-table-wrap">
@@ -289,7 +292,7 @@
     <section class="modal knowledge-reindex-modal" role="dialog" aria-modal="true" aria-labelledby="knowledge-reindex-modal-title" aria-describedby="knowledge-reindex-modal-desc">
         <header class="knowledge-reindex-modal-header">
             <div class="knowledge-reindex-modal-heading">
-                <h3 id="knowledge-reindex-modal-title">知识库重建任务</h3>
+                <h3 id="knowledge-reindex-modal-title">知识库重建进度管理</h3>
                 <p id="knowledge-reindex-modal-desc">查看批量重建、失败重试与全库重建进度，支持暂停、继续、终止或直接发起重建。</p>
             </div>
             <div class="knowledge-reindex-modal-header-actions">

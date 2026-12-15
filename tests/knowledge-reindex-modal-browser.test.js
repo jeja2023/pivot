@@ -89,7 +89,7 @@ test('知识库重建任务通过弹窗展示与操作，不嵌入摘要栏且�
     const groupSummary = page.locator('#rag-batch-governance-summary');
     const trigger = page.locator('#rag-reindex-tasks-btn');
     assert.equal(await groupSummary.textContent(), '批量治理 (2)');
-    assert.equal(await trigger.textContent(), '重建任务 (2)');
+    assert.equal(await trigger.textContent(), '重建进度管理 (2)');
     assert.equal(await page.locator('#knowledge-reindex-modal').isVisible(), false);
 
     await groupSummary.click();
@@ -170,7 +170,7 @@ test('知识库重建任务通过弹窗展示与操作，不嵌入摘要栏且�
     assert.equal(await page.locator('#rag-reindex-modal-all-btn').isDisabled(), false, '全部终止后应可立即重新发起全库重建');
     assert.equal(await groupSummary.textContent(), '批量治理');
     assert.equal(await groupSummary.getAttribute('data-state'), null);
-    assert.equal(await trigger.textContent(), '重建任务');
+    assert.equal(await trigger.textContent(), '重建进度管理');
     assert.equal(await trigger.getAttribute('data-state'), null);
     assert.match(await activeList.textContent(), /当前没有进行中或已暂停的重建任务/);
 });

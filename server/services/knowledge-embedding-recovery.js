@@ -151,13 +151,18 @@ function createEmbeddingProfileMismatchScheduler({
 
 function createKnowledgeEmbeddingRecoveryRunner({
     intervalMs = Math.max(60 * 1000, Number.parseInt(process.env.KNOWLEDGE_EMBEDDING_RECOVERY_INTERVAL_MS || '300000', 10) || 300000),
+    initialDelayMs = 0,
     recover,
     logger,
     setIntervalFn = setInterval,
-    clearIntervalFn = clearInterval
+    clearIntervalFn = clearInterval,
+    setTimeoutFn = setTimeout,
+    clearTimeoutFn = clearTimeout
 } = {}) {
     if (typeof recover !== 'function') throw new TypeError('知识库向量补齐巡检必须提供 recover 函数');
+    const initialDelay = Math.max(0, Number.parseInt(initialDelayMs, 10) || 0);
     let timer = null;
+    let initialTimer = null;
     let stopped = false;
     let inFlight = null;
     const tick = () => {
@@ -170,8 +175,19 @@ function createKnowledgeEmbeddingRecoveryRunner({
     };
     return {
         async start() {
-            if (timer) return;
+            if (timer || initialTimer) return;
             stopped = false;
+            if (initialDelay > 0) {
+                initialTimer = setTimeoutFn(() => {
+                    initialTimer = null;
+                    if (stopped) return;
+                    void tick();
+                    timer = setIntervalFn(() => { void tick(); }, intervalMs);
+                    timer?.unref?.();
+                }, initialDelay);
+                initialTimer?.unref?.();
+                return;
+            }
             await tick();
             if (stopped) return;
             timer = setIntervalFn(() => { void tick(); }, intervalMs);
@@ -179,6 +195,8 @@ function createKnowledgeEmbeddingRecoveryRunner({
         },
         async stop() {
             stopped = true;
+            if (initialTimer) clearTimeoutFn(initialTimer);
+            initialTimer = null;
             if (timer) clearIntervalFn(timer);
             timer = null;
             if (inFlight) await inFlight;

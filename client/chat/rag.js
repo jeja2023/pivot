@@ -376,8 +376,9 @@ document.addEventListener('click', async (event) => {
         return;
     }
 
-    if (event.target.closest('#rag-batch-delete-btn')) {
-        window.Pivot.legacy.batchDeleteKnowledgeDocs();
+    const batchDeleteBtn = event.target.closest('#rag-batch-delete-btn');
+    if (batchDeleteBtn) {
+        if (!batchDeleteBtn.disabled) window.Pivot.legacy.batchDeleteKnowledgeDocs();
         return;
     }
 

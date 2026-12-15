@@ -4,8 +4,10 @@ const assert = require('node:assert/strict');
 const test = require('node:test');
 const {
     aggregateEmbeddingLatencyBuckets,
+    flushEmbeddingLatencyMetrics,
     getRagOperationsOverview,
-    persistEmbeddingLatencyMetric
+    persistEmbeddingLatencyMetric,
+    recordEmbeddingLatencyMetric
 } = require('../server/services/rag-operations-observability');
 
 test('embedding latency buckets aggregate duration, failures and request volume deterministically', () => {
@@ -51,4 +53,56 @@ test('RAG operations overview combines persisted embedding buckets and diagnosti
     assert.equal(overview.embedding.summary.averageDurationMs, 200);
     assert.equal(overview.diagnostics.queryCount, 3);
     assert.equal(overview.diagnostics.averageMatches, 4);
+});
+
+test('高频 recordEmbeddingLatencyMetric 在内存合并同分钟桶后单批刷盘，并在超时失败后有限重试', async () => {
+    await flushEmbeddingLatencyMetrics({ execute: async () => 0, disableRetrySchedule: true });
+    let scheduledTimer = null;
+    const calls = [];
+    const warnings = [];
+    const deps = {
+        setTimeout(fn, delay) {
+            scheduledTimer = { fn, delay, unref() {} };
+            return scheduledTimer;
+        },
+        clearTimeout() {
+            scheduledTimer = null;
+        },
+        logger: {
+            warn(payload, message) {
+                warnings.push({ payload, message });
+            }
+        },
+        disableRetrySchedule: true,
+        execute: async (sql, params) => {
+            calls.push({ sql, params });
+            if (calls.length === 1) {
+                throw new Error('数据库语句执行超时');
+            }
+            return 1;
+        }
+    };
+
+    const baseNow = Date.parse('2026-12-15T03:42:10Z');
+    recordEmbeddingLatencyMetric({ model: 'text-embedding-v3', source: 'memory_embedding', status: 'success', durationMs: 120, inputCount: 1, inputTokens: 30, now: baseNow }, deps);
+    recordEmbeddingLatencyMetric({ model: 'text-embedding-v3', source: 'memory_embedding', status: 'success', durationMs: 280, inputCount: 1, inputTokens: 50, now: baseNow + 1500 }, deps);
+    recordEmbeddingLatencyMetric({ model: 'text-embedding-v3', source: 'rag_ingest_embedding', status: 'success', durationMs: 400, inputCount: 16, inputTokens: 1200, now: baseNow + 2000 }, deps);
+
+    // 刷盘前不立即逐条撞击数据库，仅注册一个定时合并器
+    assert.equal(calls.length, 0);
+    assert.ok(scheduledTimer);
+
+    // 第一次刷盘模拟 statement timeout：记录 1 条合并告警并保留待重试桶
+    const firstFlushed = await flushEmbeddingLatencyMetrics(deps);
+    assert.equal(firstFlushed, 0);
+    assert.equal(warnings.length, 1);
+    assert.equal(warnings[0].payload.buckets, 2);
+
+    // 第二次刷盘成功：2 个聚合桶在 1 条多行 UPSERT 中落库，且同桶计数与峰值准确合并
+    const secondFlushed = await flushEmbeddingLatencyMetrics(deps);
+    assert.equal(secondFlushed, 2);
+    assert.equal(calls.length, 2);
+    assert.equal(calls[1].params.length, 22);
+    // 第 1 个桶（memory_embedding）：request_count=2, input_count=2, input_tokens=80, total_duration=400, max_duration=280
+    assert.deepEqual(calls[1].params.slice(2, 10), ['memory_embedding', 'success', 2, 2, 80, 400, 280, 0]);
 });

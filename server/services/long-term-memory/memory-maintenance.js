@@ -151,10 +151,11 @@ async function recoverMemoryEmbeddings(options = {}) {
     return { scanned: rows.length, recovered, skipped, failed, indexes };
 }
 
-function startLongTermMemoryMaintenanceRunner(intervalMs = 6 * 60 * 60 * 1000) {
+function startLongTermMemoryMaintenanceRunner(intervalMs = 6 * 60 * 60 * 1000, { initialDelayMs = 60_000 } = {}) {
     if (maintenanceTimer) return maintenanceTimer;
     const safeInterval = Math.max(Number.parseInt(intervalMs, 10) || 6 * 60 * 60 * 1000, 60 * 60 * 1000);
-    const runner = require('../periodic-runner').createPeriodicRunner({ intervalMs: safeInterval, initialDelayMs: 30000, async run() {
+    const safeInitialDelay = Math.max(0, Number.parseInt(initialDelayMs, 10) || 0);
+    const runner = require('../periodic-runner').createPeriodicRunner({ intervalMs: safeInterval, initialDelayMs: safeInitialDelay, async run() {
         try {
             await archiveExpiredMemoriesBatch();
             await archiveStaleLowValueMemoriesBatch();

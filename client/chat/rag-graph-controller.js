@@ -6,6 +6,7 @@ let ragGraphState = {
     selectedEntity: null,
     entities: [],
     entityTotal: 0,
+    entityTotalCapped: false,
     relations: [],
     relationStatus: 'active',
     relationType: '',
@@ -309,7 +310,8 @@ const renderGraphEntities = (payload = {}) => {
     const entities = Array.isArray(payload.data) ? payload.data : [];
     ragGraphState.entities = entities;
     ragGraphState.entityTotal = Number(payload.total ?? entities.length);
-    if (count) count.textContent = String(ragGraphState.entityTotal);
+    ragGraphState.entityTotalCapped = payload.totalCapped === true;
+    if (count) count.textContent = `${ragGraphState.entityTotal}${ragGraphState.entityTotalCapped ? '+' : ''}`;
     if (!list) return;
     PivotSafeHtml.setHtml(list, buildGraphEntitiesHtml(entities, {
         escapeAttr: window.Pivot.legacy.escapeRagAttr,
@@ -320,14 +322,14 @@ const renderGraphEntities = (payload = {}) => {
         messages: {
             emptyHtml: '<div class="rag-debug-empty">暂无实体</div>',
             describeEntityMeta: (entity, getTypeLabel, escapeHtml) => (
-                `<b>${escapeHtml(getTypeLabel(entity.type))}</b> · 提及 ${Number(entity.mention_count || 0)} · 关系 ${Number(entity.relation_count || 0)}`
+                `<b>${escapeHtml(getTypeLabel(entity.type))}</b> · 提及 ${Number(entity.mention_count || 0)}${entity.mention_count_capped ? '+' : ''} · 关系 ${Number(entity.relation_count || 0)}${entity.relation_count_capped ? '+' : ''}`
             ),
             formatConfidence: (entity) => `可信度 ${Number(entity.confidence || 0).toFixed(2)}`
         }
     }));
 };
 
-const renderGraphCanvas = (graph = {}, { overview = false, total = 0 } = {}) => {
+const renderGraphCanvas = (graph = {}, { overview = false, total = 0, totalCapped = false } = {}) => {
     const el = document.getElementById('rag-graph-canvas');
     if (!el) return;
     disconnectGraphNetwork?.();
@@ -352,7 +354,7 @@ const renderGraphCanvas = (graph = {}, { overview = false, total = 0 } = {}) => 
             emptyHtml: overview
                 ? '<div class="rag-debug-empty">当前筛选下暂无关系。可调整筛选，或从实体列表选择一个实体。</div>'
                 : '<div class="rag-debug-empty">选择一个实体查看关系地图</div>',
-            footerScope: overview ? `关系概览 · 共 ${total} 条，最多展示 ${RAG_GRAPH_OVERVIEW_LIMIT} 条`
+            footerScope: overview ? `关系概览 · 共 ${total}${totalCapped ? '+' : ''} 条，最多展示 ${RAG_GRAPH_OVERVIEW_LIMIT} 条`
                 : `当前实体两跳范围 · 最多 ${RAG_GRAPH_RELATION_LIMIT} 条关系`,
             mapAriaLabel: '关系地图视图控制'
         }
@@ -374,7 +376,7 @@ const renderGraphRelations = (payload = {}) => {
     const count = document.getElementById('rag-graph-relation-count');
     const relations = Array.isArray(payload.data) ? payload.data : [];
     ragGraphState.relations = relations;
-    if (count) count.textContent = String(Number(payload.total || relations.length));
+    if (count) count.textContent = `${Number(payload.total || relations.length)}${payload.totalCapped === true ? '+' : ''}`;
     if (!list) return;
     PivotSafeHtml.setHtml(list, buildGraphRelationsHtml(relations, {
         escapeAttr: window.Pivot.legacy.escapeRagAttr,
@@ -467,7 +469,7 @@ const loadGraphRelations = async (entityId = ragGraphState.selectedEntityId) => 
             nodes.set(Number(row.source_entity_id), { id: row.source_entity_id, name: row.source_name, type: row.source_type });
             nodes.set(Number(row.target_entity_id), { id: row.target_entity_id, name: row.target_name, type: row.target_type });
         }
-        renderGraphCanvas({ nodes: [...nodes.values()], relations }, { overview: true, total: Number(data.total ?? relations.length) });
+        renderGraphCanvas({ nodes: [...nodes.values()], relations }, { overview: true, total: Number(data.total ?? relations.length), totalCapped: data.totalCapped === true });
     }
     return data;
 };
@@ -476,7 +478,7 @@ const loadGraphOverview = async () => {
     ragGraphEntitySelectSequence += 1;
     ragGraphState.selectedEntityId = null;
     ragGraphState.selectedEntity = null;
-    renderGraphEntities({ data: ragGraphState.entities, total: ragGraphState.entityTotal });
+    renderGraphEntities({ data: ragGraphState.entities, total: ragGraphState.entityTotal, totalCapped: ragGraphState.entityTotalCapped });
     return loadGraphRelations(null);
 };
 
@@ -638,6 +640,8 @@ window.Pivot.legacy.openKnowledgeGraph = async (docId = null) => {
         renderGraphCanvas({});
         await Promise.all([loadGraphSummary(), loadGraphEntities(), loadGraphRelations(null)]);
     } catch (e) {
+        // 首屏失败（如服务繁忙超时）时不再保留自动恢复标记，避免刷新或重进知识库反复自动打开图谱。
+        setKnowledgeGraphRestoreState(false);
         if (isGraphViewCurrent(view)) showToast(e.message || '知识图谱加载失败', 'error');
     }
 };
@@ -655,7 +659,7 @@ window.Pivot.legacy.selectKnowledgeGraphEntity = async (entityId) => {
     const seq = ++ragGraphEntitySelectSequence;
     ragGraphRequests.set('relations', (ragGraphRequests.get('relations') || 0) + 1);
     ragGraphState.selectedEntityId = safeId;
-    renderGraphEntities({ data: ragGraphState.entities, total: ragGraphState.entityTotal });
+    renderGraphEntities({ data: ragGraphState.entities, total: ragGraphState.entityTotal, totalCapped: ragGraphState.entityTotalCapped });
     try {
         const { status, relationType, minConfidence } = getGraphRelationFilters();
         const graphParams = new URLSearchParams({ depth: '2', limit: String(RAG_GRAPH_RELATION_LIMIT) });

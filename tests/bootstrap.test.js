@@ -6,6 +6,8 @@ const {
     startBackgroundServices,
     startManagedRunner
 } = require('../server/bootstrap');
+const { createKnowledgeGraphMaintenanceRunner } = require('../server/services/knowledge-graph');
+const { createKnowledgeEmbeddingRecoveryRunner } = require('../server/services/knowledge-embedding-recovery');
 
 test('process handlers log rejections and flush before fatal exit', async () => {
     const handlers = new Map();
@@ -242,4 +244,71 @@ test('启动与关闭竞态也会清理已经由路由加载的旧流式服务',
     });
     await stop();
     assert.deepEqual(calls, ['stop']);
+});
+
+test('重型恢复与维护巡检支持错峰延迟启动，关机时取消未到期定时器并刷写延迟指标缓冲', async () => {
+    let deferred;
+    const timers = [];
+    const cleared = new Set();
+    const calls = [];
+    const stop = startBackgroundServices({
+        logger: { warn() {} },
+        setImmediateFn(callback) { deferred = callback; },
+        setTimeoutFn(fn, delay) {
+            const handle = { fn, delay, unref() {} };
+            timers.push(handle);
+            return handle;
+        },
+        clearTimeoutFn(handle) { cleared.add(handle); },
+        startupStaggerMs: { backfillProjectionsMs: 12_000, manualArticleEmbeddingsMs: 20_000 },
+        agentEventDispatcher: { async stop() {} },
+        dependencies: {
+            recoverStaleKnowledgeDocumentIndexes() { calls.push('immediate-stale-recovery'); },
+            backfillKnowledgeProductProjections() { calls.push('staggered-backfill'); },
+            recoverManualKnowledgeArticleEmbeddings() { calls.push('staggered-manual-embeddings'); },
+            flushEmbeddingLatencyMetrics() { calls.push('flush-embedding-metrics'); }
+        }
+    });
+
+    deferred();
+    await Promise.resolve();
+    assert.deepEqual(calls, ['immediate-stale-recovery']);
+    assert.deepEqual(timers.map(item => item.delay), [12_000, 20_000]);
+
+    // 第一个错峰任务触发，第二个在关机前未触发应被取消
+    timers[0].fn();
+    await Promise.resolve();
+    await stop();
+    assert.equal(cleared.has(timers[1]), true);
+    assert.deepEqual(calls, ['immediate-stale-recovery', 'staggered-backfill', 'flush-embedding-metrics']);
+
+    // 图谱 GC 与知识向量恢复巡检在配置 initialDelayMs > 0 时不在 start() 瞬间抢跑
+    let graphDelayTimer = null;
+    let graphRuns = 0;
+    const graphRunner = createKnowledgeGraphMaintenanceRunner({
+        initialDelayMs: 35_000,
+        deps: { execute: async () => { graphRuns += 1; return 0; } },
+        setTimeoutFn(fn, delay) { graphDelayTimer = { fn, delay, unref() {} }; return graphDelayTimer; },
+        clearTimeoutFn() { graphDelayTimer = null; }
+    });
+    graphRunner.start();
+    assert.equal(graphRuns, 0);
+    assert.equal(graphDelayTimer?.delay, 35_000);
+    await graphRunner.stop();
+    assert.equal(graphDelayTimer, null);
+
+    let embedDelayTimer = null;
+    let embedRuns = 0;
+    const embedRunner = createKnowledgeEmbeddingRecoveryRunner({
+        initialDelayMs: 45_000,
+        recover: async () => { embedRuns += 1; return {}; },
+        logger: { info() {}, warn() {} },
+        setTimeoutFn(fn, delay) { embedDelayTimer = { fn, delay, unref() {} }; return embedDelayTimer; },
+        clearTimeoutFn() { embedDelayTimer = null; }
+    });
+    await embedRunner.start();
+    assert.equal(embedRuns, 0);
+    assert.equal(embedDelayTimer?.delay, 45_000);
+    await embedRunner.stop();
+    assert.equal(embedDelayTimer, null);
 });

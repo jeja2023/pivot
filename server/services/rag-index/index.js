@@ -168,10 +168,6 @@ function computeVectorNorm(vector) {
     return Math.sqrt(norm);
 }
 
-function clearChunkEmbeddingCache() {
-    chunkEmbeddingCache.clear();
-}
-
 function buildRagCacheScope(userId, config = {}, scope = {}, user = null) {
     return buildRagCacheScopeBase(userId, config, scope, user, buildRetrievalScopeSql);
 }
@@ -857,13 +853,37 @@ function resolveKnowledgeTopK(queryText, configuredTopK = 3, maximum = 10) {
 }
 
 // 富文本 = 面包屑(出处/章节) + 原文。用于向量化与 FTS，使切片自带上下文。
+const DEFAULT_CHUNK_DB_WRITE_BATCH_SIZE = 4;
+const RAG_CHUNK_WRITE_STATEMENT_TIMEOUT_MS = 120_000;
+
 function buildEnrichedChunkText(content, headingPath) {
     const path = String(headingPath || '').trim();
     const body = String(content || '');
     return path ? `${path}\n${body}` : body;
 }
 
-async function indexDocumentChunks(docId, text, { onProgress, userId = null, user = null, embeddingTimeoutMs = null, signal } = {}) {
+async function insertKnowledgeChunkSubBatches(docId, results, options = {}) {
+    if (!Array.isArray(results) || results.length === 0) return [];
+    const prepared = results.map(item => ({
+        ...item,
+        searchContent: item.searchContent ?? buildRagSearchContent(item.enriched)
+    }));
+    return await knowledgeRepository.insertKnowledgeChunkSubBatches(docId, prepared, {
+        writeBatchSize: DEFAULT_CHUNK_DB_WRITE_BATCH_SIZE,
+        statementTimeoutMs: RAG_CHUNK_WRITE_STATEMENT_TIMEOUT_MS,
+        ...options
+    });
+}
+
+async function indexDocumentChunks(docId, text, {
+    onProgress,
+    userId = null,
+    user = null,
+    embeddingTimeoutMs = null,
+    writeBatchSize = DEFAULT_CHUNK_DB_WRITE_BATCH_SIZE,
+    writeStatementTimeoutMs = RAG_CHUNK_WRITE_STATEMENT_TIMEOUT_MS,
+    signal
+} = {}) {
     const startedAt = Date.now();
     const ragConfig = await getRagConfigAsync({}, userId);
     const embeddingConfig = getSystemEmbeddingConfig();
@@ -921,24 +941,11 @@ async function indexDocumentChunks(docId, text, { onProgress, userId = null, use
                 embeddingProfile
             }));
 
-            // 一个 embedding 批次只提交一次数据库写入，避免几百个 chunk
-            // 逐条往返造成事务放大与图谱索引滞后。
-            const insertedRows = await query(`
-                INSERT INTO knowledge_chunks (doc_id, content, search_content, heading_path, chunk_index, char_start, char_end, embedding, embedding_profile, embedding_dimensions)
-                VALUES ${results.map(() => '(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)').join(', ')}
-                RETURNING id, content, heading_path, char_start, char_end, chunk_index
-            `, results.flatMap(item => [
-                docId,
-                item.content,
-                buildRagSearchContent(item.enriched),
-                item.headingPath || null,
-                item.chunkIndex,
-                item.charStart,
-                item.charEnd,
-                Array.isArray(item.vector) ? JSON.stringify(item.vector) : null,
-                Array.isArray(item.vector) ? item.embeddingProfile : '',
-                Array.isArray(item.vector) ? item.vector.length : 0
-            ]));
+            const insertedRows = await insertKnowledgeChunkSubBatches(docId, results, {
+                writeBatchSize,
+                statementTimeoutMs: writeStatementTimeoutMs,
+                signal
+            });
             const insertedChunks = insertedRows
                 .filter(item => item?.id)
                 .map(item => ({
@@ -980,5 +987,5 @@ module.exports = {
     applyMMR, applyFeedbackRanking, attachCitationConfidence, calculateCitationConfidence, buildKeywordCandidates,
     buildFtsOrQuery, attachCitationKeys, buildPostgresTsQuery, normalizeRetrievalScope, buildRagCacheScope,
     buildRagSearchContent, buildRagSearchTerms, debugRetrieveContext, resolveKnowledgeTopK, retrieveContext,
-    indexDocumentChunks, clearChunkEmbeddingCache
+    indexDocumentChunks, insertKnowledgeChunkSubBatches, clearChunkEmbeddingCache
 };

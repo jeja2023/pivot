@@ -1,3 +1,15 @@
+## [v0.8.28] - 2026-12-15
+
+### 知识图谱有界列表、数据库写入减压与批量清理优化
+
+**升级提示**　从 v0.8.27 升级时，同步更新 Pivot 主服务、后台索引节点和网页构建产物（`client/chat/chat.*.css`、`client/chat/*.js`）。主服务启动时自动执行 1 项无破坏性索引迁移 `202612150002_knowledge_graph_list_indexes`，无需新增第三方依赖或环境变量，也无需重建现有文档索引或图谱。[升级与回退](docs/生产环境离线部署.md#v0828-升级与回退) · [图谱查询排查](docs/deployment/日志审计与运维.md#排查知识图谱统计超时)
+
+- **知识图谱列表防超时与恢复保护**　重构 `GET /api/rag/graph/entities`（`listEntities`）为先按已维护 `evidence_count` 索引截取有界候选集（`240`–`1000` 条），再通过 `LATERAL` 计算候选实体的有界提及与关系度数（单向 `1000` 封顶），消除系统管理员全局视角下全表物化数十万实体及重复聚合百万关系触发 20 秒看门狗 `503 SERVER_BUSY_TIMEOUT` 的问题；`listEntities` 与 `listRelations` 总数统计均设 `10000` 有界上限（超限前端展示 `10000+` / `1000+`），并新增实体与关系排序索引迁移 `202612150002_knowledge_graph_list_indexes`。图谱弹窗首屏加载失败时自动清除 `sessionStorage` 自动恢复标记，避免刷新或重进知识库循环触发超时请求。[图谱使用帮助](使用帮助.md#44-专题权限与知识图谱)
+- **分块入库、延迟指标与启动错峰减压**　`chunk_index` 阶段写入 `knowledge_chunks` 改为每 4 条子批次提交并设置 `120s` 事务级 `statement_timeout`，降低大文档/长向量单语句锁持有与超时重试概率；`recordEmbeddingLatencyMetric` 改为按分钟桶内存聚合、每 5 秒单飞批量多行 `UPSERT` 并在优雅停机时冲刷；服务启动期的知识投影回填、手工文章补向量、图谱自动清理、向量恢复与长期记忆维护按 `12s`–`60s` 错峰延迟启动，缓解重启瞬间数据库连接池峰值争用。
+- **集合化批量删除与工具栏交互优化**　批量软删除改为单事务集合化 SQL（`60s` 事务超时），一次性完成文档软删、排队入库任务取消、生命周期事件批量入队及无剩余引用产品文档与版本归档，前端按每批 `100` 份分块提交并实时更新勾选状态。修复底部分页每页条数下拉框高度对齐；「批量删除」移至列表上方摘要选择栏并改为仅在勾选文档或删除进行中按需显示；「批量治理 → 重建任务」更名为「重建进度管理」（弹窗标题同步为「知识库重建进度管理」）。[知识库使用帮助](使用帮助.md#41-上传资料并分类整理)
+
+**开发验证**　通过图谱有界列表与恢复保护测试（`tests/knowledge-graph-list-bounded.test.js` 3/3）、图谱概览与工作流回归（`tests/knowledge-graph-summary.test.js`、`tests/knowledge-graph-workflow-postgres.test.js` 3/3）、入库超时与延迟指标合并测试（`tests/knowledge-index-staging-timeout.test.js`、`tests/rag-operations-observability.test.js`、`tests/bootstrap.test.js`、`tests/analysis-runner-shutdown.test.js` 32/32）、知识库筛选与前端浏览器回归（`tests/knowledge-docs-filters.test.js`、`tests/knowledge-frontend-hardening-browser.test.js`、`tests/knowledge-reindex-modal-browser.test.js` 10/10）及知识库安全回归套件（`tests/security-rag.test.js` 136/136）。改动文件 ESLint、直接 SQL 审核、PostgreSQL 迁移与索引基线、静态资源及规范检查均通过。未在生产百万级真实负载下实测索引创建耗时。
+
 ## [v0.8.27] - 2026-12-15
 
 ### 知识库按需加载与图谱统计优化

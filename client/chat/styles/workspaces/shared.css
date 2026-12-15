@@ -129,13 +129,19 @@ body.dark-mode .workspace-modal-close:hover,
     display: none;
 }
 
-.workspace-pagination .workspace-pagination-size {
+.pagination select.workspace-pagination-size,
+.workspace-pagination select.workspace-pagination-size {
     width: auto;
-    min-width: 108px;
-    height: 28px;
-    min-height: 28px;
-    padding: 0 8px;
-    font-size: 0.72rem;
+    min-width: 112px;
+    height: 30px;
+    min-height: 30px;
+    margin: 0;
+    padding: 0 28px 0 10px;
+    border-radius: 8px;
+    font-size: 0.78rem;
+    line-height: 1.2;
+    box-sizing: border-box;
+    vertical-align: middle;
 }
 
 .workspace-panel,

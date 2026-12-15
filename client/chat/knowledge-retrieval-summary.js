@@ -224,11 +224,11 @@
                 delete el.dataset.state;
                 el.textContent = baseLabel;
                 el.title = runs.length > 0
-                    ? `近期有 ${runs.length} 条重建记录，点击查看或发起新的重建`
-                    : '查看或发起知识库批量重建任务';
+                    ? `近期有 ${runs.length} 条重建记录，点击查看进度或管理队列`
+                    : '查看并管理知识库重建进度与历史记录';
             }
         };
-        applyState(trigger, '重建任务');
+        applyState(trigger, '重建进度管理');
         applyState(groupSummary, '批量治理');
     }
 

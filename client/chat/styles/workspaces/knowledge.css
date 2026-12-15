@@ -4,8 +4,8 @@
 .knowledge-summary-bar {
     display: flex;
     align-items: center;
-    justify-content: flex-start;
-    gap: 7px 10px;
+    justify-content: space-between;
+    gap: 8px 12px;
     flex-wrap: wrap;
     margin: 0 0 8px;
     width: 100%;
@@ -46,6 +46,14 @@
     margin: 0;
 }
 
+.knowledge-summary-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+    margin-left: auto;
+}
+
 .knowledge-selection-controls {
     display: inline-flex;
     align-items: center;
@@ -53,11 +61,57 @@
     flex-wrap: wrap;
 }
 
+.knowledge-summary-actions button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    height: 28px;
+    min-height: 28px;
+    margin: 0;
+    padding: 0 10px;
+    border-radius: 7px;
+    font-size: 0.74rem;
+    line-height: 1;
+    white-space: nowrap;
+    box-sizing: border-box;
+}
+
+.knowledge-summary-actions #rag-batch-delete-btn:disabled,
+.knowledge-summary-actions button:disabled {
+    opacity: 0.52;
+    cursor: not-allowed;
+    border-color: var(--border);
+    color: var(--text-muted);
+    background: var(--surface);
+}
+
 .knowledge-selection-summary {
+    display: inline-flex;
+    align-items: center;
+    height: 28px;
+    min-height: 28px;
+    padding: 0 9px;
+    box-sizing: border-box;
+    border-radius: 7px;
+    border: 1px solid color-mix(in srgb, var(--primary) 28%, var(--border));
+    background: color-mix(in srgb, var(--primary) 9%, var(--surface));
     font-size: 0.72rem;
     font-weight: 600;
     color: var(--primary);
     white-space: nowrap;
+}
+
+.knowledge-selection-summary.hidden,
+.knowledge-summary-actions .hidden {
+    display: none !important;
+}
+
+.knowledge-summary-divider {
+    width: 1px;
+    height: 16px;
+    margin: 0 2px;
+    background: var(--border);
+    flex-shrink: 0;
 }
 
 .knowledge-workbench-state {
@@ -828,7 +882,7 @@
     background: var(--bg-secondary);
     box-shadow: none;
     font-size: 0.72rem;
-    flex: 0 1 auto;
+    flex: 1 1 100%;
     white-space: normal;
 }
 

@@ -6,7 +6,14 @@ const { logger } = require('../logger');
 const DEFAULT_TREND_MINUTES = 24 * 60;
 const DEFAULT_BUCKET_MINUTES = 5;
 const MAX_TREND_MINUTES = 7 * 24 * 60;
+const EMBEDDING_METRIC_FLUSH_INTERVAL_MS = 5_000;
+const MAX_PENDING_METRIC_BUCKETS = 128;
+const MAX_PERSIST_BATCH_BUCKETS = 64;
+const MAX_METRIC_FLUSH_RETRIES = 2;
 const summaryCache = { expiresAt: 0, value: null, pending: null };
+const pendingMetricBuckets = new Map();
+let metricFlushTimer = null;
+let metricFlushInFlight = null;
 const liveEmbeddingStats = {
     requests: 0,
     errors: 0,
@@ -108,57 +115,184 @@ function recordLiveEmbeddingMetric(metric = {}) {
     liveEmbeddingStats.maxDurationMs = Math.max(liveEmbeddingStats.maxDurationMs, durationMs);
 }
 
-async function persistEmbeddingLatencyMetric(metric = {}, deps = {}) {
-    const executeFn = deps.execute || execute;
+function metricBucketKey(bucket) {
+    return `${bucket.bucketAt}\u0000${bucket.modelKey}\u0000${bucket.source}\u0000${bucket.status}`;
+}
+
+function toEmbeddingMetricBucket(metric = {}) {
     const now = Number(metric.now || Date.now());
     const inputs = Array.isArray(metric.inputs) ? metric.inputs : [metric.inputs].filter(value => value !== undefined);
     const inputTokens = Math.max(Number(metric.inputTokens ?? inputs.reduce((sum, value) => sum + estimateTokens(String(value || '')), 0)) || 0, 0);
     const status = normalizeMetricStatus(metric.status);
-    const params = [
-        minuteBucketTimestamp(now),
-        normalizeModelKey(metric.modelKey || metric.model || metric.modelName),
-        String(metric.source || 'rag_embedding').slice(0, 80) || 'rag_embedding',
+    const requestCount = Math.max(Number(metric.requestCount || 1) || 1, 1);
+    const totalDurationMs = Math.max(Math.round(Number(metric.totalDurationMs ?? metric.durationMs ?? 0) || 0), 0);
+    const maxDurationMs = Math.max(Math.round(Number(metric.maxDurationMs ?? metric.durationMs ?? 0) || 0), 0);
+    const errorCount = metric.errorCount != null
+        ? Math.max(Number(metric.errorCount) || 0, 0)
+        : (status === 'success' ? 0 : requestCount);
+    return {
+        bucketAt: metric.bucketAt || minuteBucketTimestamp(now),
+        modelKey: normalizeModelKey(metric.modelKey || metric.model || metric.modelName),
+        source: String(metric.source || 'rag_embedding').slice(0, 80) || 'rag_embedding',
         status,
-        Math.max(Number(metric.requestCount || 1) || 1, 1),
-        Math.max(Number(metric.inputCount ?? inputs.length) || 0, 0),
+        requestCount,
+        inputCount: Math.max(Number(metric.inputCount ?? inputs.length) || 0, 0),
         inputTokens,
-        Math.max(Math.round(Number(metric.durationMs || 0) || 0), 0),
-        Math.max(Math.round(Number(metric.durationMs || 0) || 0), 0),
-        status === 'success' ? 0 : 1,
-        getBeijingTimestamp(new Date(now))
-    ];
-    await executeFn(`
-        INSERT INTO rag_embedding_latency_buckets (
-            bucket_at, model_key, source, status, request_count, input_count,
-            input_tokens, total_duration_ms, max_duration_ms, error_count, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        ON CONFLICT (bucket_at, model_key, source, status) DO UPDATE SET
-            request_count = rag_embedding_latency_buckets.request_count + EXCLUDED.request_count,
-            input_count = rag_embedding_latency_buckets.input_count + EXCLUDED.input_count,
-            input_tokens = rag_embedding_latency_buckets.input_tokens + EXCLUDED.input_tokens,
-            total_duration_ms = rag_embedding_latency_buckets.total_duration_ms + EXCLUDED.total_duration_ms,
-            max_duration_ms = CASE
-                WHEN rag_embedding_latency_buckets.max_duration_ms > EXCLUDED.max_duration_ms
-                    THEN rag_embedding_latency_buckets.max_duration_ms
-                ELSE EXCLUDED.max_duration_ms
-            END,
-            error_count = rag_embedding_latency_buckets.error_count + EXCLUDED.error_count,
-            updated_at = EXCLUDED.updated_at
-    `, params);
+        totalDurationMs,
+        maxDurationMs,
+        errorCount,
+        updatedAt: metric.updatedAt || getBeijingTimestamp(new Date(now)),
+        retryCount: Math.max(Number(metric.retryCount || 0) || 0, 0)
+    };
 }
 
-function recordEmbeddingLatencyMetric(metric = {}) {
+function mergeEmbeddingMetricBucket(map, incoming) {
+    const key = metricBucketKey(incoming);
+    const existing = map.get(key);
+    if (!existing) {
+        map.set(key, { ...incoming });
+        return;
+    }
+    existing.requestCount += incoming.requestCount;
+    existing.inputCount += incoming.inputCount;
+    existing.inputTokens += incoming.inputTokens;
+    existing.totalDurationMs += incoming.totalDurationMs;
+    existing.maxDurationMs = Math.max(existing.maxDurationMs, incoming.maxDurationMs);
+    existing.errorCount += incoming.errorCount;
+    if (String(incoming.updatedAt || '') >= String(existing.updatedAt || '')) {
+        existing.updatedAt = incoming.updatedAt;
+    }
+    existing.retryCount = Math.max(existing.retryCount || 0, incoming.retryCount || 0);
+}
+
+async function persistEmbeddingLatencyBuckets(buckets = [], deps = {}) {
+    if (!Array.isArray(buckets) || buckets.length === 0) return 0;
+    const executeFn = deps.execute || execute;
+    const dedupedMap = new Map();
+    for (const raw of buckets) {
+        if (!raw) continue;
+        const normalized = raw.bucketAt && raw.modelKey && raw.totalDurationMs != null
+            ? raw
+            : toEmbeddingMetricBucket(raw);
+        mergeEmbeddingMetricBucket(dedupedMap, normalized);
+    }
+    const uniqueBuckets = [...dedupedMap.values()];
+    if (uniqueBuckets.length === 0) return 0;
+
+    for (let offset = 0; offset < uniqueBuckets.length; offset += MAX_PERSIST_BATCH_BUCKETS) {
+        const chunk = uniqueBuckets.slice(offset, offset + MAX_PERSIST_BATCH_BUCKETS);
+        const placeholders = chunk.map(() => '(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)').join(', ');
+        const params = chunk.flatMap(bucket => [
+            bucket.bucketAt,
+            bucket.modelKey,
+            bucket.source,
+            bucket.status,
+            bucket.requestCount,
+            bucket.inputCount,
+            bucket.inputTokens,
+            bucket.totalDurationMs,
+            bucket.maxDurationMs,
+            bucket.errorCount,
+            bucket.updatedAt
+        ]);
+        await executeFn(`
+            INSERT INTO rag_embedding_latency_buckets (
+                bucket_at, model_key, source, status, request_count, input_count,
+                input_tokens, total_duration_ms, max_duration_ms, error_count, updated_at
+            ) VALUES ${placeholders}
+            ON CONFLICT (bucket_at, model_key, source, status) DO UPDATE SET
+                request_count = rag_embedding_latency_buckets.request_count + EXCLUDED.request_count,
+                input_count = rag_embedding_latency_buckets.input_count + EXCLUDED.input_count,
+                input_tokens = rag_embedding_latency_buckets.input_tokens + EXCLUDED.input_tokens,
+                total_duration_ms = rag_embedding_latency_buckets.total_duration_ms + EXCLUDED.total_duration_ms,
+                max_duration_ms = CASE
+                    WHEN rag_embedding_latency_buckets.max_duration_ms > EXCLUDED.max_duration_ms
+                        THEN rag_embedding_latency_buckets.max_duration_ms
+                    ELSE EXCLUDED.max_duration_ms
+                END,
+                error_count = rag_embedding_latency_buckets.error_count + EXCLUDED.error_count,
+                updated_at = EXCLUDED.updated_at
+        `, params);
+    }
+    return uniqueBuckets.length;
+}
+
+async function persistEmbeddingLatencyMetric(metric = {}, deps = {}) {
+    await persistEmbeddingLatencyBuckets([toEmbeddingMetricBucket(metric)], deps);
+}
+
+function scheduleEmbeddingMetricFlush(deps = {}) {
+    if (metricFlushTimer || pendingMetricBuckets.size === 0) return;
+    const setTimeoutFn = deps.setTimeout || setTimeout;
+    const delayMs = clampInteger(deps.flushIntervalMs, EMBEDDING_METRIC_FLUSH_INTERVAL_MS, 50, 60_000);
+    metricFlushTimer = setTimeoutFn(() => {
+        metricFlushTimer = null;
+        void flushEmbeddingLatencyMetrics(deps);
+    }, delayMs);
+    metricFlushTimer?.unref?.();
+}
+
+async function flushEmbeddingLatencyMetrics(deps = {}) {
+    const clearTimeoutFn = deps.clearTimeout || clearTimeout;
+    if (metricFlushTimer) {
+        clearTimeoutFn(metricFlushTimer);
+        metricFlushTimer = null;
+    }
+    if (metricFlushInFlight) {
+        await metricFlushInFlight;
+        if (pendingMetricBuckets.size === 0) return 0;
+    }
+    if (pendingMetricBuckets.size === 0) return 0;
+    const log = deps.logger || logger;
+    const snapshot = [...pendingMetricBuckets.values()];
+    pendingMetricBuckets.clear();
+    const run = (async () => {
+        try {
+            return await persistEmbeddingLatencyBuckets(snapshot, deps);
+        } catch (error) {
+            log.warn({
+                err: error.message,
+                buckets: snapshot.length,
+                source: snapshot[0]?.source || 'rag_embedding'
+            }, 'Embedding 延迟指标持久化失败');
+            for (const bucket of snapshot) {
+                if ((bucket.retryCount || 0) >= MAX_METRIC_FLUSH_RETRIES) continue;
+                if (pendingMetricBuckets.size >= MAX_PENDING_METRIC_BUCKETS && !pendingMetricBuckets.has(metricBucketKey(bucket))) {
+                    continue;
+                }
+                mergeEmbeddingMetricBucket(pendingMetricBuckets, {
+                    ...bucket,
+                    retryCount: (bucket.retryCount || 0) + 1
+                });
+            }
+            if (pendingMetricBuckets.size > 0 && !deps.disableRetrySchedule) {
+                scheduleEmbeddingMetricFlush(deps);
+            }
+            return 0;
+        }
+    })();
+    metricFlushInFlight = run.finally(() => {
+        if (metricFlushInFlight === run) metricFlushInFlight = null;
+    });
+    return await metricFlushInFlight;
+}
+
+function recordEmbeddingLatencyMetric(metric = {}, deps = {}) {
     recordLiveEmbeddingMetric(metric);
     summaryCache.expiresAt = 0;
-    if (!String(process.env.DATABASE_URL || process.env.TEST_DATABASE_URL || '').trim()) return;
-    setImmediate(() => {
-        persistEmbeddingLatencyMetric(metric).catch(error => {
-            logger.warn({ err: error.message, source: metric.source || 'rag_embedding' }, 'Embedding 延迟指标持久化失败');
-        });
-    });
+    if (!deps.execute && !String(process.env.DATABASE_URL || process.env.TEST_DATABASE_URL || '').trim()) return;
+    mergeEmbeddingMetricBucket(pendingMetricBuckets, toEmbeddingMetricBucket(metric));
+    if (pendingMetricBuckets.size >= MAX_PENDING_METRIC_BUCKETS) {
+        void flushEmbeddingLatencyMetrics(deps);
+        return;
+    }
+    scheduleEmbeddingMetricFlush(deps);
 }
 
 async function getEmbeddingLatencyTrend(options = {}, deps = {}) {
+    if (!deps.query && pendingMetricBuckets.size > 0) {
+        await flushEmbeddingLatencyMetrics().catch(() => {});
+    }
     const queryFn = deps.query || query;
     const minutes = clampInteger(options.minutes, DEFAULT_TREND_MINUTES, 5, MAX_TREND_MINUTES);
     const bucketMinutes = clampInteger(options.bucketMinutes, DEFAULT_BUCKET_MINUTES, 1, 60);
@@ -236,6 +370,7 @@ async function getRagOperationsOverview(options = {}, deps = {}) {
 
 module.exports = {
     aggregateEmbeddingLatencyBuckets,
+    flushEmbeddingLatencyMetrics,
     getEmbeddingLatencyTrend,
     getRagOperationsOverview,
     normalizeMetricStatus,

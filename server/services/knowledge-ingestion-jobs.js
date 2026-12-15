@@ -346,6 +346,20 @@ function createKnowledgeIngestionQueue(deps = {}) {
         return Number(changed || 0);
     }
 
+    async function cancelQueuedForDocuments(docIds = [], options = {}) {
+        const normalizedIds = [...new Set((Array.isArray(docIds) ? docIds : []).map(id => normalizePositiveInt(id)).filter(Boolean))];
+        if (normalizedIds.length === 0) return 0;
+        const exec = typeof options.execute === 'function' ? options.execute : executeFn;
+        const timestamp = now();
+        const changed = await exec(`
+            UPDATE knowledge_ingestion_jobs
+            SET status = 'cancelled', stage = 'cancelled', locked_by = '', locked_at = NULL,
+                next_retry_at = NULL, completed_at = ?, updated_at = ?
+            WHERE doc_id = ANY(?::bigint[]) AND status IN ('queued', 'running', 'retry_wait', 'paused')
+        `, [timestamp, timestamp, normalizedIds]);
+        return Number(changed || 0);
+    }
+
     async function getStatus(userId = null) {
         const normalizedUserId = normalizePositiveInt(userId);
         const params = normalizedUserId ? [normalizedUserId] : [];
@@ -376,6 +390,7 @@ function createKnowledgeIngestionQueue(deps = {}) {
         CLAIMABLE_STATUSES,
         TERMINAL_STATUSES,
         cancelQueuedForDocument,
+        cancelQueuedForDocuments,
         claimNext,
         complete,
         enqueue,

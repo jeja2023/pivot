@@ -354,9 +354,18 @@ async function garbageCollectKnowledgeGraph({ userId = null, limit = 500 } = {},
     return { deleted: Number(deleted || 0) };
 }
 
-function createKnowledgeGraphMaintenanceRunner({ intervalMs = 6 * 60 * 60 * 1000, logger: log = logger, deps = {} } = {}) {
+function createKnowledgeGraphMaintenanceRunner({
+    intervalMs = 6 * 60 * 60 * 1000,
+    initialDelayMs = 0,
+    logger: log = logger,
+    deps = {},
+    setTimeoutFn = setTimeout,
+    clearTimeoutFn = clearTimeout
+} = {}) {
     const interval = Math.min(Math.max(Number.parseInt(intervalMs, 10) || 6 * 60 * 60 * 1000, 60 * 1000), 24 * 60 * 60 * 1000);
+    const initialDelay = Math.max(0, Number.parseInt(initialDelayMs, 10) || 0);
     let timer = null;
+    let initialTimer = null;
     let running = false;
     let inFlight = null;
     const runOnce = async () => {
@@ -371,17 +380,35 @@ function createKnowledgeGraphMaintenanceRunner({ intervalMs = 6 * 60 * 60 * 1000
         inFlight = Promise.resolve().then(runOnce).finally(() => { inFlight = null; });
         return inFlight;
     };
+    const installInterval = () => {
+        timer = setInterval(() => { void trackedRun(); }, interval);
+        timer.unref?.();
+    };
     return {
         start() {
-            if (timer) return { started: true };
-            timer = setInterval(() => { void trackedRun(); }, interval);
-            timer.unref?.();
+            if (timer || initialTimer) return { started: true };
+            if (initialDelay > 0) {
+                initialTimer = setTimeoutFn(() => {
+                    initialTimer = null;
+                    installInterval();
+                    void trackedRun();
+                }, initialDelay);
+                initialTimer?.unref?.();
+                return { started: true };
+            }
+            installInterval();
             void trackedRun();
             return { started: true };
         },
-        async stop() { if (timer) clearInterval(timer); timer = null; if (inFlight) await inFlight; },
+        async stop() {
+            if (initialTimer) clearTimeoutFn(initialTimer);
+            initialTimer = null;
+            if (timer) clearInterval(timer);
+            timer = null;
+            if (inFlight) await inFlight;
+        },
         runOnce: trackedRun,
-        getRuntimeStatus: () => ({ started: Boolean(timer), running })
+        getRuntimeStatus: () => ({ started: Boolean(timer || initialTimer), running })
     };
 }
 
@@ -451,6 +478,12 @@ async function getGraphSummaryAsync(userOrId, scope = {}) {
 
 const getGraphSummary = getGraphSummaryAsync;
 
+// 图谱列表在三十万实体、百万关系规模下不能先全量聚合再分页：
+// 候选按已维护的证据数索引截取，度数与总数都设上限，避免超过请求看门狗。
+const GRAPH_ENTITY_DEGREE_CAP = 1000;
+const GRAPH_ENTITY_CANDIDATE_MIN = 240;
+const GRAPH_ENTITY_CANDIDATE_MAX = 1000;
+
 async function listEntities({ userId, user = null, query: queryText = '', type = '', quality = '', scope = {}, limit = 50, offset = 0 }) {
     const entityAccess = buildGraphEntityAccessFilter(user || userId, 'e'), entityScope = buildGraphEntityScopeSql(scope);
     const mentionScope = buildGraphMentionScopeSql(scope, 'm'), relationScope1 = buildGraphRelationRecordScopeSql(scope, 'r1');
@@ -468,61 +501,29 @@ async function listEntities({ userId, user = null, query: queryText = '', type =
     if (quality === 'low') { where.push('e.confidence < ?'); params.push(0.62); }
     const whereSql = where.join(' AND ');
     const relationAccess1 = buildGraphRelationAccessFilter(user || userId, 'r1'), relationAccess2 = buildGraphRelationAccessFilter(user || userId, 'r2');
-    const data = await query(`
-        WITH filtered_entities AS (
-            SELECT e.*
-            FROM knowledge_entities e
-            WHERE ${whereSql}
-        ),
-        mention_counts AS (
-            SELECT m.entity_id, COUNT(*) AS count
-            FROM knowledge_entity_mentions m
-            WHERE m.entity_id IN (SELECT id FROM filtered_entities)
-              AND COALESCE(m.source_state, 'active') = 'active'
-              ${mentionScope.sql}
-            GROUP BY m.entity_id
-        ),
-        r1_counts AS (
-            SELECT r1.source_entity_id AS entity_id, COUNT(*) AS count
-            FROM knowledge_relations r1
-            WHERE r1.source_entity_id IN (SELECT id FROM filtered_entities)
-              AND r1.status = 'active'
-              AND ${graphRelationEvidenceReadySql('r1')}
-              AND (${relationAccess1.sql})
-              ${relationScope1.sql}
-            GROUP BY r1.source_entity_id
-        ),
-        r2_counts AS (
-            SELECT r2.target_entity_id AS entity_id, COUNT(*) AS count
-            FROM knowledge_relations r2
-            WHERE r2.target_entity_id IN (SELECT id FROM filtered_entities)
-              AND r2.status = 'active'
-              AND ${graphRelationEvidenceReadySql('r2')}
-              AND (${relationAccess2.sql})
-              ${relationScope2.sql}
-            GROUP BY r2.target_entity_id
-        )
-        SELECT e.*,
-               COALESCE(m.count, 0) AS mention_count,
-               COALESCE(r1.count, 0) + COALESCE(r2.count, 0) AS relation_count
-        FROM filtered_entities e
-        LEFT JOIN mention_counts m ON m.entity_id = e.id
-        LEFT JOIN r1_counts r1 ON r1.entity_id = e.id
-        LEFT JOIN r2_counts r2 ON r2.entity_id = e.id
-        ORDER BY relation_count DESC, mention_count DESC, e.updated_at DESC
-        LIMIT ? OFFSET ?
-    `, [
-        ...params,
-        ...mentionScope.params,
-        ...relationAccess1.params,
-        ...relationScope1.params,
-        ...relationAccess2.params,
-        ...relationScope2.params,
-        safeLimit,
-        safeOffset
-    ]);
-    const totalRow = await queryOne(`SELECT COUNT(*) AS count FROM knowledge_entities e WHERE ${whereSql}`, params);
-    return { data: data || [], total: Number(totalRow?.count || 0), limit: safeLimit, offset: safeOffset };
+    const pageEnd = safeOffset + safeLimit;
+    const candidateLimit = Math.max(pageEnd, Math.min(Math.max(pageEnd * 3, GRAPH_ENTITY_CANDIDATE_MIN), GRAPH_ENTITY_CANDIDATE_MAX));
+    const rows = await knowledgeRepository.listGraphEntityCandidates({
+        whereSql, params, candidateLimit, degreeCap: GRAPH_ENTITY_DEGREE_CAP,
+        mentionScope, relationAccess1, relationScope1, relationAccess2, relationScope2,
+        relationEvidenceReady1: graphRelationEvidenceReadySql('r1'),
+        relationEvidenceReady2: graphRelationEvidenceReadySql('r2')
+    });
+    const ranked = (rows || []).map(({ source_relation_count: sourceCount, target_relation_count: targetCount, ...row }) => {
+        const source = Number(sourceCount || 0), target = Number(targetCount || 0), mentions = Number(row.mention_count || 0);
+        return {
+            ...row,
+            mention_count: mentions,
+            mention_count_capped: mentions >= GRAPH_ENTITY_DEGREE_CAP,
+            relation_count: source + target,
+            relation_count_capped: source >= GRAPH_ENTITY_DEGREE_CAP || target >= GRAPH_ENTITY_DEGREE_CAP
+        };
+    }).sort((a, b) => b.relation_count - a.relation_count
+        || b.mention_count - a.mention_count
+        || (Date.parse(b.updated_at) || 0) - (Date.parse(a.updated_at) || 0)
+        || Number(b.id) - Number(a.id));
+    const counted = await knowledgeRepository.countGraphRowsBounded(`FROM knowledge_entities e WHERE ${whereSql}`, params);
+    return { data: ranked.slice(safeOffset, pageEnd), ...counted, limit: safeLimit, offset: safeOffset };
 }
 
 async function getEntityGraph({ userId, user = null, entityId, depth = 1, limit = 80, status = 'active', relationType = '', minConfidence = null, scope = {} }) {
@@ -640,18 +641,16 @@ async function listRelations({ userId, user = null, entityId = null, relationTyp
         LEFT JOIN knowledge_docs d ON d.id = r.source_doc_id
         LEFT JOIN knowledge_chunks c ON c.id = r.source_chunk_id
         WHERE ${whereSql}
-        ORDER BY r.confidence DESC, r.updated_at DESC
+        ORDER BY r.confidence DESC, r.updated_at DESC, r.id DESC
         LIMIT ? OFFSET ?
     `, [...params, safeLimit, safeOffset]);
-    const totalRow = await queryOne(`
-        SELECT COUNT(*) AS count
+    const counted = await knowledgeRepository.countGraphRowsBounded(`
         FROM knowledge_relations r
         JOIN knowledge_entities s ON s.id = r.source_entity_id AND s.deleted_at IS NULL
         JOIN knowledge_entities t ON t.id = r.target_entity_id AND t.deleted_at IS NULL
         WHERE ${whereSql}
     `, params);
-    const total = Number(totalRow?.count || 0);
-    return { data: data || [], total, limit: safeLimit, offset: safeOffset };
+    return { data: data || [], ...counted, limit: safeLimit, offset: safeOffset };
 }
 
 async function suggestDuplicateEntities(userId, limit = 20) {

@@ -231,7 +231,8 @@ const migrationModules = [
     require('./agent-rerun-goal-template-model'),
     require('./knowledge-reindex-control'),
     require('./audit-state-results'),
-    require('./audit-event-time')
+    require('./audit-event-time'),
+    require('./knowledge-graph-list-indexes')
 ];
 
 module.exports = migrationModules

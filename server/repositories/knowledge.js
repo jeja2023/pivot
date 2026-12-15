@@ -682,6 +682,138 @@ async function softDeleteProductDocumentForLegacy(trx, { legacyDocId, userId, pr
     return true;
 }
 
+async function batchSoftDeleteDocumentsForActor(trx, { docIds = [], actorId, isSuperAdmin = false, now }) {
+    const safeIds = [...new Set((Array.isArray(docIds) ? docIds : []).map(id => Number.parseInt(id, 10)).filter(id => Number.isSafeInteger(id) && id > 0))];
+    const safeActorId = Number.parseInt(actorId, 10);
+    if (safeIds.length === 0 || !Number.isSafeInteger(safeActorId) || safeActorId <= 0) return [];
+
+    const deletedDocs = await trx.query(`
+        UPDATE knowledge_docs
+        SET deleted_at = ?, deleted_by_user = ?, is_enabled = 0, updated_at = ?
+        WHERE id = ANY(?::bigint[])
+          AND deleted_at IS NULL
+          AND index_stage_of IS NULL
+          AND status <> 'source_staging'
+          AND (? = 1 OR user_id = ?)
+        RETURNING id, user_id, collection_id, product_document_id
+    `, [now, safeActorId, now, safeIds, isSuperAdmin ? 1 : 0, safeActorId]);
+
+    if (!Array.isArray(deletedDocs) || deletedDocs.length === 0) return [];
+
+    const deletedLegacyIds = deletedDocs.map(row => Number(row.id)).filter(Boolean);
+    const productDocIds = [...new Set(deletedDocs.map(row => Number(row.product_document_id)).filter(id => Number.isSafeInteger(id) && id > 0))];
+    const archivedProducts = await trx.query(`
+        UPDATE knowledge_documents kd
+        SET deleted_at = ?, lifecycle_status = 'archived', updated_at = ?
+        WHERE kd.deleted_at IS NULL
+          AND (kd.legacy_doc_id = ANY(?::bigint[]) OR kd.id = ANY(?::bigint[]))
+          AND NOT EXISTS (
+              SELECT 1 FROM knowledge_docs d
+              WHERE d.product_document_id = kd.id
+                AND d.deleted_at IS NULL
+                AND d.index_stage_of IS NULL
+                AND d.status <> 'source_staging'
+          )
+        RETURNING kd.id
+    `, [now, now, deletedLegacyIds, productDocIds]);
+
+    const archivedProductIds = (archivedProducts || []).map(row => Number(row.id)).filter(Boolean);
+    if (archivedProductIds.length > 0) {
+        await trx.execute(`
+            UPDATE knowledge_document_versions
+            SET status = 'archived', updated_at = ?
+            WHERE document_id = ANY(?::bigint[]) AND status <> 'archived'
+        `, [now, archivedProductIds]);
+    }
+    return deletedDocs;
+}
+
+const GRAPH_LIST_TOTAL_CAP = 10000;
+
+async function countGraphRowsBounded(fromWhereSql, params = [], cap = GRAPH_LIST_TOTAL_CAP) {
+    const row = await queryOne(`SELECT COUNT(*) AS count FROM (SELECT 1 ${fromWhereSql} LIMIT ?) bounded`, [...params, cap + 1]);
+    const count = Number(row?.count || 0);
+    return { total: Math.min(count, cap), totalCapped: count > cap };
+}
+
+async function listGraphEntityCandidates({
+    whereSql, params = [], candidateLimit, degreeCap,
+    mentionScope, relationAccess1, relationScope1, relationAccess2, relationScope2, relationEvidenceReady1, relationEvidenceReady2
+}) {
+    return await query(`
+        WITH candidates AS (
+            SELECT e.*
+            FROM knowledge_entities e
+            WHERE ${whereSql}
+            ORDER BY e.evidence_count DESC, e.updated_at DESC, e.id DESC
+            LIMIT ?
+        )
+        SELECT e.*,
+               mc.count AS mention_count,
+               r1.count AS source_relation_count,
+               r2.count AS target_relation_count
+        FROM candidates e
+        CROSS JOIN LATERAL (
+            SELECT COUNT(*) AS count FROM (
+                SELECT 1 FROM knowledge_entity_mentions m
+                WHERE m.entity_id = e.id AND COALESCE(m.source_state, 'active') = 'active' ${mentionScope.sql}
+                LIMIT ?
+            ) capped
+        ) mc
+        CROSS JOIN LATERAL (
+            SELECT COUNT(*) AS count FROM (
+                SELECT 1 FROM knowledge_relations r1
+                WHERE r1.source_entity_id = e.id AND r1.status = 'active'
+                  AND ${relationEvidenceReady1} AND (${relationAccess1.sql}) ${relationScope1.sql}
+                LIMIT ?
+            ) capped
+        ) r1
+        CROSS JOIN LATERAL (
+            SELECT COUNT(*) AS count FROM (
+                SELECT 1 FROM knowledge_relations r2
+                WHERE r2.target_entity_id = e.id AND r2.status = 'active'
+                  AND ${relationEvidenceReady2} AND (${relationAccess2.sql}) ${relationScope2.sql}
+                LIMIT ?
+            ) capped
+        ) r2
+    `, [
+        ...params, candidateLimit,
+        ...mentionScope.params, degreeCap,
+        ...relationAccess1.params, ...relationScope1.params, degreeCap,
+        ...relationAccess2.params, ...relationScope2.params, degreeCap
+    ]);
+}
+
+async function insertKnowledgeChunkSubBatches(docId, results, {
+    writeBatchSize = 4,
+    statementTimeoutMs = 120_000,
+    signal,
+    transactionFn = null
+} = {}) {
+    if (!Array.isArray(results) || results.length === 0) return [];
+    const runTransaction = transactionFn || require('../db/client').transaction;
+    const parsedBatchSize = Number.parseInt(writeBatchSize, 10);
+    const safeBatchSize = Number.isSafeInteger(parsedBatchSize) && parsedBatchSize > 0 ? Math.min(parsedBatchSize, 32) : 4;
+    const insertedRows = [];
+    for (let offset = 0; offset < results.length; offset += safeBatchSize) {
+        signal?.throwIfAborted();
+        const subBatch = results.slice(offset, offset + safeBatchSize);
+        const rows = await runTransaction(async trx => await trx.query(`
+            INSERT INTO knowledge_chunks (doc_id, content, search_content, heading_path, chunk_index, char_start, char_end, embedding, embedding_profile, embedding_dimensions)
+            VALUES ${subBatch.map(() => '(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)').join(', ')}
+            RETURNING id, content, heading_path, char_start, char_end, chunk_index
+        `, subBatch.flatMap(item => [
+            docId, item.content, item.searchContent ?? '', item.headingPath || null,
+            item.chunkIndex, item.charStart, item.charEnd,
+            Array.isArray(item.vector) ? JSON.stringify(item.vector) : null,
+            Array.isArray(item.vector) ? item.embeddingProfile : '',
+            Array.isArray(item.vector) ? item.vector.length : 0
+        ])), { statementTimeoutMs });
+        if (Array.isArray(rows) && rows.length) insertedRows.push(...rows);
+    }
+    return insertedRows;
+}
+
 module.exports = {
     validateCitationKeys,
     listCurrentCitationKeys,
@@ -708,7 +840,11 @@ module.exports = {
     getDocumentName,
     getDocumentStatusSummary,
     getGraphSummaryCounts,
+    countGraphRowsBounded,
+    listGraphEntityCandidates,
+    insertKnowledgeChunkSubBatches,
     getDocumentQualityOverview,
     listProblemDocuments,
-    softDeleteProductDocumentForLegacy
+    softDeleteProductDocumentForLegacy,
+    batchSoftDeleteDocumentsForActor
 };

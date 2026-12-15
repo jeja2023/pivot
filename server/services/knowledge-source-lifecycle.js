@@ -54,6 +54,75 @@ function knowledgeMemorySourceFingerprintInput(event = {}, payload = {}) {
     return { sourceKind: 'knowledge_document', sourceRef, content: sourceHash, version };
 }
 
+async function enqueueKnowledgeSourceLifecycleEventsBatch(events = [], deps = {}) {
+    if (!Array.isArray(events) || events.length === 0) return [];
+    const now = getBeijingTimestamp();
+    const deduped = new Map();
+    for (const item of events) {
+        if (!item) continue;
+        const safeUserId = normalizeId(item.userId);
+        const safeLegacyDocId = normalizeId(item.legacyDocId);
+        const safeDocumentId = normalizeId(item.documentId);
+        const safeType = String(item.eventType || 'source_changed').trim().slice(0, 80);
+        if (!safeUserId || !safeType || (!safeLegacyDocId && !safeDocumentId)) continue;
+        const payload = item.payload && typeof item.payload === 'object' ? item.payload : {};
+        const eventKey = lifecycleEventKey({
+            legacyDocId: safeLegacyDocId,
+            documentId: safeDocumentId,
+            eventType: safeType,
+            payload
+        });
+        deduped.set(eventKey, {
+            id: crypto.randomUUID(),
+            eventKey,
+            userId: safeUserId,
+            legacyDocId: safeLegacyDocId,
+            documentId: safeDocumentId,
+            eventType: safeType,
+            payloadJson: JSON.stringify(payload)
+        });
+    }
+    const items = [...deduped.values()];
+    if (items.length === 0) return [];
+    const runner = deps.trx || null;
+    const insertBatch = async db => {
+        const inserted = [];
+        for (let offset = 0; offset < items.length; offset += 100) {
+            const chunk = items.slice(offset, offset + 100);
+            const valuesSql = chunk.map(() => "(?, ?, ?, ?, ?, ?, ?::jsonb, 'pending', 0, ?, ?, ?)").join(', ');
+            const params = chunk.flatMap(entry => [
+                entry.id,
+                entry.eventKey,
+                entry.userId,
+                entry.legacyDocId,
+                entry.documentId,
+                entry.eventType,
+                entry.payloadJson,
+                now,
+                now,
+                now
+            ]);
+            const rows = await db.query(`
+                INSERT INTO knowledge_source_lifecycle_outbox (
+                    id, event_key, user_id, legacy_doc_id, document_id, event_type, payload_json,
+                    status, attempts, available_at, created_at, updated_at
+                ) VALUES ${valuesSql}
+                ON CONFLICT (event_key) DO UPDATE
+                SET payload_json = EXCLUDED.payload_json,
+                    status = 'pending', attempts = 0, available_at = EXCLUDED.available_at,
+                    locked_by = '', locked_at = NULL, handled_at = NULL, last_error = '',
+                    created_at = EXCLUDED.created_at, updated_at = EXCLUDED.updated_at
+                RETURNING *
+            `, params);
+            if (Array.isArray(rows) && rows.length) inserted.push(...rows);
+        }
+        return inserted;
+    };
+    if (runner) return await insertBatch(runner);
+    const transactionFn = deps.transaction || transaction;
+    return await transactionFn(insertBatch);
+}
+
 async function enqueueKnowledgeSourceLifecycleEvent({
     userId,
     legacyDocId = null,
@@ -61,29 +130,14 @@ async function enqueueKnowledgeSourceLifecycleEvent({
     eventType = 'source_changed',
     payload = {}
 } = {}, deps = {}) {
-    const safeUserId = normalizeId(userId);
-    const safeLegacyDocId = normalizeId(legacyDocId);
-    const safeDocumentId = normalizeId(documentId);
-    const safeType = String(eventType || '').trim().slice(0, 80);
-    if (!safeUserId || !safeType || (!safeLegacyDocId && !safeDocumentId)) return null;
-    const now = getBeijingTimestamp();
-    const eventKey = lifecycleEventKey({ legacyDocId: safeLegacyDocId, documentId: safeDocumentId, eventType: safeType, payload });
-    const runner = deps.trx || null;
-    const insert = async db => await db.queryOne(`
-        INSERT INTO knowledge_source_lifecycle_outbox (
-            id, event_key, user_id, legacy_doc_id, document_id, event_type, payload_json,
-            status, attempts, available_at, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?::jsonb, 'pending', 0, ?, ?, ?)
-        ON CONFLICT (event_key) DO UPDATE
-        SET payload_json = EXCLUDED.payload_json,
-            status = 'pending', attempts = 0, available_at = EXCLUDED.available_at,
-            locked_by = '', locked_at = NULL, handled_at = NULL, last_error = '',
-            created_at = EXCLUDED.created_at, updated_at = EXCLUDED.updated_at
-        RETURNING *
-    `, [crypto.randomUUID(), eventKey, safeUserId, safeLegacyDocId, safeDocumentId, safeType, JSON.stringify(payload || {}), now, now, now]);
-    if (runner) return await insert(runner);
-    const transactionFn = deps.transaction || transaction;
-    return await transactionFn(insert);
+    const rows = await enqueueKnowledgeSourceLifecycleEventsBatch([{
+        userId,
+        legacyDocId,
+        documentId,
+        eventType,
+        payload
+    }], deps);
+    return rows[0] || null;
 }
 
 async function claimKnowledgeSourceLifecycleEvents({ workerId = '', limit = DEFAULT_CLAIM_LIMIT } = {}, deps = {}) {
@@ -290,6 +344,7 @@ async function getKnowledgeSourceLifecycleMetrics(userId, { lookbackDays = 30 } 
 module.exports = {
     createKnowledgeSourceLifecycleWorker,
     enqueueKnowledgeSourceLifecycleEvent,
+    enqueueKnowledgeSourceLifecycleEventsBatch,
     getKnowledgeSourceLifecycleMetrics,
     handleKnowledgeSourceLifecycleEvent,
     knowledgeMemorySourceFingerprintInput,

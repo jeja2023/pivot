@@ -5,7 +5,7 @@ let ragCollections = [];
 let ragTags = [];
 let ragDocsCache = [];
 const ragSelectedDocs = new Map();
-const RAG_BATCH_DELETE_CHUNK_SIZE = 500;
+const RAG_BATCH_DELETE_CHUNK_SIZE = 100;
 const RAG_BATCH_REINDEX_LIMIT = 100;
 const ragTagsByCollection = new Map();
 const ragTagCacheTimes = new Map();
@@ -138,7 +138,11 @@ function syncRagSelectAllState() {
     }
     const batchDeleteBtn = document.getElementById('rag-batch-delete-btn');
     if (batchDeleteBtn) {
-        batchDeleteBtn.textContent = totalSelectedCount > 0 ? `批量删除 (${totalSelectedCount})` : '批量删除';
+        const deleting = ragActionLocks.has('batch-delete');
+        batchDeleteBtn.classList.toggle('hidden', totalSelectedCount === 0 && !deleting);
+        batchDeleteBtn.disabled = totalSelectedCount === 0 || deleting;
+        batchDeleteBtn.textContent = deleting ? '正在删除…' : (totalSelectedCount > 0 ? `批量删除 (${totalSelectedCount})` : '批量删除');
+        batchDeleteBtn.title = totalSelectedCount > 0 ? `删除已选中的 ${totalSelectedCount} 份知识库文档` : '请先勾选需要删除的文档';
     }
     const batchReindexBtn = document.getElementById('rag-batch-reindex-btn');
     if (batchReindexBtn) {
@@ -1039,6 +1043,7 @@ window.Pivot.legacy.batchDeleteKnowledgeDocs = async () => {
     const lockKey = 'batch-delete';
     if (ragActionLocks.has(lockKey)) return;
     ragActionLocks.add(lockKey);
+    syncRagSelectAllState();
     let totalDeleted = 0;
     let totalSkipped = 0;
     try {
@@ -1074,6 +1079,7 @@ window.Pivot.legacy.batchDeleteKnowledgeDocs = async () => {
         }
     } finally {
         ragActionLocks.delete(lockKey);
+        syncRagSelectAllState();
     }
 };
 
@@ -1125,29 +1131,23 @@ window.Pivot.legacy.retryFailedKnowledgeDocs = async (options = {}) => {
     return window.Pivot.getModule?.('knowledge.retrievalSummary')?.retryFailedKnowledgeDocs?.(options);
 };
 
-// 批量上传前端约束：单次最多文件数、本次选择文件的总大小上限、并发上传数。
-// （单文件大小由后端 multer 限制兜底，超限文件会在批量循环中按文件单独失败。）
 const KNOWLEDGE_MAX_BATCH_FILES = 20;
-const KNOWLEDGE_MAX_BATCH_BYTES = 500 * 1024 * 1024; // 500MB 总量上限
+const KNOWLEDGE_MAX_BATCH_BYTES = 500 * 1024 * 1024;
 const KNOWLEDGE_UPLOAD_CONCURRENCY = 3;
 
-// 以固定并发数处理 items，保留与输入对应的结果顺序；worker 不应抛出（自行兜底）。
 async function runWithConcurrency(items, limit, worker) {
     const results = new Array(items.length);
     let cursor = 0;
     const runOne = async () => {
         while (cursor < items.length) {
-            const index = cursor;
-            cursor += 1;
+            const index = cursor++;
             results[index] = await worker(items[index], index);
         }
     };
-    const poolSize = Math.max(1, Math.min(limit, items.length));
-    await Promise.all(Array.from({ length: poolSize }, runOne));
+    await Promise.all(Array.from({ length: Math.max(1, Math.min(limit, items.length)) }, runOne));
     return results;
 }
 
-// 待上传队列：每项为 { file, status, progress, error }；status: pending|uploading|success|error。
 let knowledgeUploadQueue = [];
 let knowledgeUploading = false;
 let knowledgeUploadController = null;
@@ -1401,10 +1401,7 @@ window.Pivot.legacy.uploadKnowledgeDocs = async () => {
     }
 };
 
-// 提交按钮入口：上传当前待上传队列。
 window.Pivot.legacy.submitKnowledgeUpload = () => window.Pivot.legacy.uploadKnowledgeDocs();
-
-// 向后兼容的单文件入口：加入队列后立即上传。
 window.Pivot.legacy.uploadKnowledgeDoc = (selectedFile = null) => {
     if (selectedFile) window.Pivot.legacy.addKnowledgeUploadFiles([selectedFile]);
     return window.Pivot.legacy.uploadKnowledgeDocs();
@@ -1432,6 +1429,7 @@ window.Pivot.legacy.reindexKnowledgeDoc = async (id) => {
         if (account === window.Pivot.legacy.currentUser?.id) showToast(e.message || '重新索引失败', 'error');
     } finally {
         ragActionLocks.delete(lockKey);
+        syncRagSelectAllState();
     }
 };
 
@@ -1451,6 +1449,7 @@ const resumeKnowledgeOcr = async (id, { locations = false } = {}) => {
         showToast(error.message || '扫描页续处理失败', 'error');
     } finally {
         ragActionLocks.delete(lockKey);
+        syncRagSelectAllState();
     }
 };
 window.Pivot?.exposeModule?.('rag.documents', { resumeKnowledgeOcr });
@@ -1485,6 +1484,7 @@ window.Pivot.legacy.deleteKnowledgeDoc = async (id) => {
         if (String(currentUser?.id ?? '') === account) showToast(e.message || '删除失败', 'error');
     } finally {
         ragActionLocks.delete(lockKey);
+        syncRagSelectAllState();
     }
 };
 

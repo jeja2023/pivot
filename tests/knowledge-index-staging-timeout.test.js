@@ -9,6 +9,7 @@ const {
     discardKnowledgeIndexStage
 } = require('../server/services/rag-index-staging');
 const { clearKnowledgeGraphForDocument } = require('../server/services/knowledge-graph');
+const { insertKnowledgeChunkSubBatches } = require('../server/services/rag-index');
 const migrations = require('../server/db/migrations');
 
 test('大文档索引切换按批删除旧分块并按批迁移暂存分块，同时提升事务级 statement_timeout', async () => {
@@ -110,4 +111,47 @@ test('清理文档图谱按 200 条分批删除关系与提及，且补充缺失
     assert.ok(ddls.some(sql => sql.includes('idx_knowledge_entities_source_doc') && sql.includes('knowledge_entities(source_doc_id)')));
     assert.ok(ddls.some(sql => sql.includes('idx_knowledge_citations_version') && sql.includes('knowledge_citations(version_id)')));
     assert.ok(ddls.some(sql => sql.includes('idx_kg_mentions_entity_state') && sql.includes('knowledge_entity_mentions(entity_id, source_state)')));
+});
+
+test('chunk_index 写入按 4 条子批次拆分子事务并设置 120s 事务级 statement_timeout', async () => {
+    const results = Array.from({ length: 10 }, (_, idx) => ({
+        content: `分片内容 ${idx}`,
+        headingPath: '第一章',
+        chunkIndex: idx,
+        charStart: idx * 10,
+        charEnd: idx * 10 + 8,
+        enriched: `第一章\n分片内容 ${idx}`,
+        vector: [0.1, 0.2],
+        embeddingProfile: 'http:bge-m3'
+    }));
+    const batches = [];
+    const timeouts = [];
+    let nextId = 500;
+
+    const inserted = await insertKnowledgeChunkSubBatches(90401, results, {
+        transactionFn: async (fn, options) => {
+            timeouts.push(options?.statementTimeoutMs);
+            return await fn({
+                query: async (sql, params) => {
+                    assert.match(sql, /INSERT INTO knowledge_chunks/u);
+                    const rowCount = params.length / 10;
+                    batches.push(rowCount);
+                    return Array.from({ length: rowCount }, (_, offset) => ({
+                        id: nextId++,
+                        content: params[offset * 10 + 1],
+                        heading_path: params[offset * 10 + 3],
+                        chunk_index: params[offset * 10 + 4],
+                        char_start: params[offset * 10 + 5],
+                        char_end: params[offset * 10 + 6]
+                    }));
+                }
+            });
+        }
+    });
+
+    assert.deepEqual(batches, [4, 4, 2]);
+    assert.deepEqual(timeouts, [120_000, 120_000, 120_000]);
+    assert.equal(inserted.length, 10);
+    assert.equal(inserted[0].id, 500);
+    assert.equal(inserted[9].id, 509);
 });

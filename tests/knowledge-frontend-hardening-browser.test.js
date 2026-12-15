@@ -331,13 +331,20 @@ test('知识库前端权限隔离：超级管理员对他人文档仅开放删�
     }
 });
 
-test('知识库前端批量治理：支持每页条数切换、跨页勾选记忆、全选当前筛选及 500 条自动分批删除', async () => {
+test('知识库前端批量治理：分页条数下拉对齐、摘要栏批量删除同排等高、跨页勾选及 100 条自动分批删除', async () => {
     const browser = await chromium.launch({ headless: true });
     try {
         const page = await browser.newPage();
+        await page.setViewportSize({ width: 1440, height: 900 });
         const knowledgeHtml = read('client/chat/partials/workspaces/knowledge.html');
         await page.setContent(`<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"></head>
             <body data-active-workspace="knowledge"><div id="toast-container"></div>${knowledgeHtml}</body></html>`);
+        await page.addStyleTag({ content: read('client/common/styles/theme.css') });
+        await page.addStyleTag({ content: read('client/chat/chat.shell.css') });
+        await page.addStyleTag({ content: read('client/chat/chat.workspace.knowledge.css') });
+        await page.evaluate(() => {
+            document.getElementById('knowledge-workbench-modal')?.classList.remove('hidden');
+        });
 
         await page.addScriptTag({
             content: `
@@ -441,9 +448,44 @@ test('知识库前端批量治理：支持每页条数切换、跨页勾选记�
         await page.addScriptTag({ content: read('client/chat/rag-documents-panels.js') });
         await page.addScriptTag({ content: read('client/chat/rag-documents.js') });
 
-        // 1. 跨页勾选记忆：第 1 页勾选 101，翻到第 2 页勾选 102，切回第 1 页仍保持 101 勾选且累计 2 份
+        // 1. 跨页勾选记忆与布局几何校验：未勾选前批量删除在摘要栏且默认隐藏，分页下拉与按钮垂直中线对齐
         await page.evaluate(async () => {
             await window.Pivot.legacy.loadKnowledgeDocs(1);
+        });
+        const initialLayout = await page.evaluate(() => {
+            const batchDeleteBtn = document.getElementById('rag-batch-delete-btn');
+            const clearBtn = document.getElementById('rag-clear-selection-btn');
+            const selectScopeBtn = document.getElementById('rag-select-scope-btn');
+            const qualityBtn = document.getElementById('rag-quality-check-btn');
+            const lastPageBtn = document.querySelector('#pagination-ragDocs button:last-of-type');
+            const sizeSelect = document.querySelector('#pagination-ragDocs .workspace-pagination-size');
+            const btnRect = lastPageBtn.getBoundingClientRect();
+            const selectRect = sizeSelect.getBoundingClientRect();
+            const scopeRect = selectScopeBtn.getBoundingClientRect();
+            const qualityRect = qualityBtn.getBoundingClientRect();
+            return {
+                inSummaryRow: Boolean(batchDeleteBtn?.closest('.knowledge-summary-bar .knowledge-selection-controls')),
+                inGovernanceMenu: Boolean(batchDeleteBtn?.closest('.knowledge-action-menu')),
+                batchDeleteDisplay: window.getComputedStyle(batchDeleteBtn).display,
+                clearBtnDisplay: window.getComputedStyle(clearBtn).display,
+                paginationBtnHeight: Math.round(btnRect.height),
+                paginationSelectHeight: Math.round(selectRect.height),
+                paginationCenterDelta: Math.abs((btnRect.top + btnRect.height / 2) - (selectRect.top + selectRect.height / 2)),
+                summaryIdleHeights: [Math.round(scopeRect.height), Math.round(qualityRect.height)],
+                summaryIdleCenterDelta: Math.abs((scopeRect.top + scopeRect.height / 2) - (qualityRect.top + qualityRect.height / 2))
+            };
+        });
+        assert.equal(initialLayout.inSummaryRow, true);
+        assert.equal(initialLayout.inGovernanceMenu, false);
+        assert.equal(initialLayout.batchDeleteDisplay, 'none');
+        assert.equal(initialLayout.clearBtnDisplay, 'none');
+        assert.equal(initialLayout.paginationBtnHeight, 30);
+        assert.equal(initialLayout.paginationSelectHeight, 30);
+        assert.ok(initialLayout.paginationCenterDelta <= 0.5, `分页下拉与按钮垂直中线偏差过大: ${initialLayout.paginationCenterDelta}`);
+        assert.deepEqual(initialLayout.summaryIdleHeights, [28, 28]);
+        assert.ok(initialLayout.summaryIdleCenterDelta <= 0.5);
+
+        await page.evaluate(async () => {
             const cb1 = document.querySelector('.rag-doc-check[value="101"]');
             cb1.checked = true;
             cb1.dispatchEvent(new Event('change', { bubbles: true }));
@@ -453,15 +495,37 @@ test('知识库前端批量治理：支持每页条数切换、跨页勾选记�
             cb2.dispatchEvent(new Event('change', { bubbles: true }));
             await window.Pivot.legacy.loadKnowledgeDocs(1);
         });
-        const crossPageState = await page.evaluate(() => ({
-            doc101Checked: Boolean(document.querySelector('.rag-doc-check[value="101"]')?.checked),
-            summaryText: document.getElementById('rag-selection-summary')?.textContent || '',
-            batchDeleteText: document.getElementById('rag-batch-delete-btn')?.textContent || '',
-            selectedIds: window.Pivot.getModule('rag.documents').getSelectedRagDocIds()
-        }));
+        const crossPageState = await page.evaluate(() => {
+            const batchDeleteBtn = document.getElementById('rag-batch-delete-btn');
+            const selectScopeBtn = document.getElementById('rag-select-scope-btn');
+            const clearBtn = document.getElementById('rag-clear-selection-btn');
+            const qualityBtn = document.getElementById('rag-quality-check-btn');
+            const scopeRect = selectScopeBtn.getBoundingClientRect();
+            const clearRect = clearBtn.getBoundingClientRect();
+            const delRect = batchDeleteBtn.getBoundingClientRect();
+            const qualityRect = qualityBtn.getBoundingClientRect();
+            return {
+                doc101Checked: Boolean(document.querySelector('.rag-doc-check[value="101"]')?.checked),
+                summaryText: document.getElementById('rag-selection-summary')?.textContent || '',
+                batchDeleteText: batchDeleteBtn?.textContent || '',
+                batchDeleteDisabled: Boolean(batchDeleteBtn?.disabled),
+                batchDeleteVisible: window.getComputedStyle(batchDeleteBtn).display !== 'none',
+                activeBtnHeights: [Math.round(scopeRect.height), Math.round(clearRect.height), Math.round(delRect.height), Math.round(qualityRect.height)],
+                activeRowCenterDelta: Math.max(
+                    Math.abs((scopeRect.top + scopeRect.height / 2) - (delRect.top + delRect.height / 2)),
+                    Math.abs((scopeRect.top + scopeRect.height / 2) - (clearRect.top + clearRect.height / 2)),
+                    Math.abs((scopeRect.top + scopeRect.height / 2) - (qualityRect.top + qualityRect.height / 2))
+                ),
+                selectedIds: window.Pivot.getModule('rag.documents').getSelectedRagDocIds()
+            };
+        });
         assert.equal(crossPageState.doc101Checked, true);
         assert.equal(crossPageState.summaryText, '已选 2 份');
         assert.equal(crossPageState.batchDeleteText, '批量删除 (2)');
+        assert.equal(crossPageState.batchDeleteDisabled, false);
+        assert.equal(crossPageState.batchDeleteVisible, true);
+        assert.deepEqual(crossPageState.activeBtnHeights, [28, 28, 28, 28]);
+        assert.ok(crossPageState.activeRowCenterDelta <= 0.5, `批量操作态按钮垂直中线偏差过大: ${crossPageState.activeRowCenterDelta}`);
         assert.deepEqual(crossPageState.selectedIds, [101, 102]);
 
         // 重建成功后只清除已入队的勾选，跳过的资料仍可在原页处理。
@@ -493,12 +557,14 @@ test('知识库前端批量治理：支持每页条数切换、跨页勾选记�
             confirmMsg: window.__confirms[0]?.message || '',
             batches: window.__batchDeleteBatches,
             remainingSelected: window.Pivot.getModule('rag.documents').getSelectedRagDocIds().length,
+            batchDeleteDisplayAfter: window.getComputedStyle(document.getElementById('rag-batch-delete-btn')).display,
             lastToast: window.__toasts[window.__toasts.length - 1]
         }));
         assert.match(deleteOutcome.confirmMsg, /520 个知识库文档/);
         assert.match(deleteOutcome.confirmMsg, /包含 300 个其他用户上传的文档/);
-        assert.deepEqual(deleteOutcome.batches, [500, 20]);
+        assert.deepEqual(deleteOutcome.batches, [100, 100, 100, 100, 100, 20]);
         assert.equal(deleteOutcome.remainingSelected, 0);
+        assert.equal(deleteOutcome.batchDeleteDisplayAfter, 'none');
         assert.match(deleteOutcome.lastToast, /已删除 520 个文档/);
     } finally {
         await browser.close();

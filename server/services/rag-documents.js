@@ -31,7 +31,10 @@ const {
     getOrCreateProductDocumentForLegacy,
     publishLegacyDocumentProjection
 } = require('./knowledge-content');
-const { enqueueKnowledgeSourceLifecycleEvent } = require('./knowledge-source-lifecycle');
+const {
+    enqueueKnowledgeSourceLifecycleEvent,
+    enqueueKnowledgeSourceLifecycleEventsBatch
+} = require('./knowledge-source-lifecycle');
 const {
     createKnowledgeIngestionQueue,
     createKnowledgeIngestionWorker
@@ -572,6 +575,7 @@ async function setKnowledgeDocumentEnabled({ docId, userId, enabled }) {
 const MAX_BATCH_REINDEX_DOCS = 100;
 const MAX_BATCH_DELETE_DOCS = 500;
 const MAX_SCOPE_SELECTION_DOCS = 2000;
+const BATCH_DELETE_STATEMENT_TIMEOUT_MS = 60_000;
 
 function parseUniqueDocIds(docIds) {
     if (!Array.isArray(docIds)) return [];
@@ -601,21 +605,62 @@ async function batchDeleteKnowledgeDocuments({ userId, docIds, user = null }) {
             { statusCode: 400 }
         );
     }
-    const deletedDocIds = [];
-    const deletedOwnerUserIds = new Set();
-    for (const id of ids) {
-        const result = await deleteKnowledgeDocumentDetailed({ docId: id, userId, user });
-        if (result.deleted) {
-            deletedDocIds.push(result.docId);
-            if (result.ownerUserId) deletedOwnerUserIds.add(result.ownerUserId);
+    const actor = normalizeKnowledgeUser(user || userId);
+    if (ids.length === 0 || !actor.id) {
+        return {
+            requested: ids.length,
+            deleted: 0,
+            skipped: ids.length,
+            deletedDocIds: [],
+            deletedOwnerUserIds: []
+        };
+    }
+
+    const now = getBeijingTimestamp();
+    // 单事务集合化批量软删除、吊销在途入库租约并写入来源生命周期事件，
+    // 消除逐文档串行开 N 个事务造成的数据库往返与行锁等待超时。
+    const deletedRows = await transaction(async trx => {
+        const rows = await knowledgeRepository.batchSoftDeleteDocumentsForActor(trx, {
+            docIds: ids,
+            actorId: actor.id,
+            isSuperAdmin: actor.isSuperAdmin,
+            now
+        });
+        if (!rows.length) return [];
+        const deletedIds = rows.map(row => Number(row.id)).filter(Boolean);
+        await knowledgeIngestionQueue.cancelQueuedForDocuments(deletedIds, {
+            execute: trx.execute.bind(trx)
+        });
+        await enqueueKnowledgeSourceLifecycleEventsBatch(rows.map(row => ({
+            userId: Number(row.user_id),
+            legacyDocId: Number(row.id),
+            documentId: row.product_document_id,
+            eventType: 'source_deleted'
+        })), { trx });
+        return rows;
+    }, { statementTimeoutMs: BATCH_DELETE_STATEMENT_TIMEOUT_MS });
+
+    const deletedDocIds = deletedRows.map(row => Number(row.id)).filter(Boolean);
+    const deletedOwnerUserIds = [...new Set(deletedRows.map(row => Number(row.user_id)).filter(id => Number.isSafeInteger(id) && id > 0))];
+    const affectedCollections = new Set(deletedRows.map(row => row.collection_id));
+    if (deletedDocIds.length > 0) {
+        for (const ownerId of deletedOwnerUserIds) {
+            clearRagCacheForUser(ownerId);
+        }
+        if (!deletedOwnerUserIds.includes(actor.id)) {
+            clearRagCacheForUser(actor.id);
+        }
+        for (const collectionId of affectedCollections) {
+            invalidateKnowledgeCatalog(collectionId);
         }
     }
+
     return {
         requested: ids.length,
         deleted: deletedDocIds.length,
         skipped: ids.length - deletedDocIds.length,
         deletedDocIds,
-        deletedOwnerUserIds: [...deletedOwnerUserIds]
+        deletedOwnerUserIds
     };
 }
 
@@ -919,49 +964,16 @@ async function deleteKnowledgeDocument({ docId, userId, user = null }) {
 }
 
 module.exports = {
-    createKnowledgeCollection,
-    getKnowledgeCollectionShareOptions,
-    updateKnowledgeCollectionSharing,
-    createKnowledgeTag,
-    createKnowledgeDocumentFromUpload,
-    deleteKnowledgeDocument,
-    deleteKnowledgeDocumentDetailed,
-    getKnowledgeCollectionForUser,
-    getKnowledgeDocumentAuditList,
-    getKnowledgeDocumentForUser,
-    getKnowledgeDocumentDetail,
-    getKnowledgeDocumentTags,
-    getKnowledgeSourcePath,
-    getKnowledgeDocumentSummaryForUser,
-    getKnowledgeIndexQueueStatus,
-    getKnowledgeQualityReport,
-    getRagFeedbackSummary,
-    listDuplicateKnowledgeDocuments,
-    buildKnowledgeStatusCondition,
-    normalizeKnowledgeStatusFilter,
-    listKnowledgeCollections,
-    listKnowledgeDocumentSelection,
-    listKnowledgeDocumentUploaders,
-    listKnowledgeTags,
-    markKnowledgeDocumentError,
-    markKnowledgeDocumentProcessing,
-    markKnowledgeDocumentReady,
-    processKnowledgeDocument,
-    readKnowledgeDocumentFromPath,
-    recoverStaleKnowledgeDocumentIndexes,
-    scheduleEmbeddingProfileMismatchedDocuments,
-    scheduleLexicalReadyKnowledgeDocuments,
-    createKnowledgeEmbeddingRecoveryRunner,
-    batchDeleteKnowledgeDocuments,
-    batchReindexKnowledgeDocuments,
-    recordRagFeedback,
-    scheduleFailedKnowledgeDocumentsForUser,
-    setKnowledgeDocumentCollection,
-    setKnowledgeDocumentTags,
-    setKnowledgeDocumentEnabled,
-    scheduleKnowledgeDocumentIndexing,
-    startKnowledgeIngestionWorker,
-    stopKnowledgeIngestionWorker,
-    shutdownKnowledgeIngestionWorker,
-    syncKnowledgeDocumentIndexConcurrency
+    createKnowledgeCollection, getKnowledgeCollectionShareOptions, updateKnowledgeCollectionSharing, createKnowledgeTag,
+    createKnowledgeDocumentFromUpload, deleteKnowledgeDocument, deleteKnowledgeDocumentDetailed, getKnowledgeCollectionForUser,
+    getKnowledgeDocumentAuditList, getKnowledgeDocumentForUser, getKnowledgeDocumentDetail, getKnowledgeDocumentTags,
+    getKnowledgeSourcePath, getKnowledgeDocumentSummaryForUser, getKnowledgeIndexQueueStatus, getKnowledgeQualityReport,
+    getRagFeedbackSummary, listDuplicateKnowledgeDocuments, buildKnowledgeStatusCondition, normalizeKnowledgeStatusFilter,
+    listKnowledgeCollections, listKnowledgeDocumentSelection, listKnowledgeDocumentUploaders, listKnowledgeTags,
+    markKnowledgeDocumentError, markKnowledgeDocumentProcessing, markKnowledgeDocumentReady, processKnowledgeDocument,
+    readKnowledgeDocumentFromPath, recoverStaleKnowledgeDocumentIndexes, scheduleEmbeddingProfileMismatchedDocuments,
+    scheduleLexicalReadyKnowledgeDocuments, createKnowledgeEmbeddingRecoveryRunner, batchDeleteKnowledgeDocuments,
+    batchReindexKnowledgeDocuments, recordRagFeedback, scheduleFailedKnowledgeDocumentsForUser, setKnowledgeDocumentCollection,
+    setKnowledgeDocumentTags, setKnowledgeDocumentEnabled, scheduleKnowledgeDocumentIndexing, startKnowledgeIngestionWorker,
+    stopKnowledgeIngestionWorker, shutdownKnowledgeIngestionWorker, syncKnowledgeDocumentIndexConcurrency
 };

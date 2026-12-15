@@ -28,6 +28,14 @@ const { createMemoryOutcomeMetricsRunner } = require('./services/long-term-memor
 const { startDecisionRetentionRunner } = require('./services/decision-maintenance');
 const { startAnalysisRefreshRunner, startAsyncQueryRunner } = require('./services/data-analysis');
 const { startRegulationImportWorker, startRegulationIndexRecoveryRunner } = require('./services/regulations');
+const { flushEmbeddingLatencyMetrics } = require('./services/rag-operations-observability');
+
+const DEFAULT_STARTUP_STAGGER_MS = Object.freeze({
+    backfillProjectionsMs: 12_000,
+    manualArticleEmbeddingsMs: 20_000,
+    graphMaintenanceMs: 35_000,
+    embeddingRecoveryMs: 45_000
+});
 
 function registerProcessErrorHandlers({ logger, flushAllWrites, processRef = process, setTimeoutFn = setTimeout }) {
     let fatalExitScheduled = false;
@@ -111,6 +119,9 @@ async function startManagedRunner(factory) {
 function startBackgroundServices({
     logger,
     setImmediateFn = setImmediate,
+    setTimeoutFn = setTimeout,
+    clearTimeoutFn = clearTimeout,
+    startupStaggerMs = DEFAULT_STARTUP_STAGGER_MS,
     agentEventDispatcher = createAgentEventOutboxDispatcher({ logger }),
     dependencies = {
         startGpuMonitor,
@@ -133,8 +144,13 @@ function startBackgroundServices({
         startKnowledgeSourceLifecycleWorker: () => startManagedRunner(() => createKnowledgeSourceLifecycleWorker({ logger })),
         startFullKnowledgeReindexWorker: () => startManagedRunner(() => createFullKnowledgeReindexWorker({ logger })),
         startWorkspaceMemorySourceLifecycleWorker: () => startManagedRunner(() => createWorkspaceMemorySourceLifecycleWorker({ logger })),
-        startKnowledgeGraphMaintenanceRunner: () => startManagedRunner(() => createKnowledgeGraphMaintenanceRunner({ logger })),
+        startKnowledgeGraphMaintenanceRunner: () => startManagedRunner(() => createKnowledgeGraphMaintenanceRunner({
+            logger,
+            initialDelayMs: DEFAULT_STARTUP_STAGGER_MS.graphMaintenanceMs
+        })),
         startKnowledgeEmbeddingRecoveryRunner: () => startManagedRunner(() => createKnowledgeEmbeddingRecoveryRunner({
+            logger,
+            initialDelayMs: DEFAULT_STARTUP_STAGGER_MS.embeddingRecoveryMs,
             recover: async () => {
                 const [lexical, mismatched, manual] = await Promise.all([
                     require('./services/rag-documents').scheduleLexicalReadyKnowledgeDocuments(),
@@ -161,15 +177,35 @@ function startBackgroundServices({
         stopLegacyStreamingRunner: () => require('./services/agent-runtime/streaming-service').cleanup(),
         startMindmapExportRunner: () => require('./services/mindmaps/exports').start(),
         startTransactionRunner: () => require('./services/data-analysis/transactions').start(),
-        startRuntimeDiagnostics
+        startRuntimeDiagnostics,
+        flushEmbeddingLatencyMetrics
     }
 }) {
     let stopping = false;
     const managedRunners = new Set();
     const managedStarts = new Set();
+    const deferredTimers = new Set();
+    const stagger = {
+        ...DEFAULT_STARTUP_STAGGER_MS,
+        ...(startupStaggerMs && typeof startupStaggerMs === 'object' ? startupStaggerMs : {})
+    };
     const runWhileRunning = (task, taskLogger, message) => runBackgroundTask(() => {
         if (!stopping && typeof task === 'function') return task();
     }, taskLogger, message);
+    const scheduleStaggeredTask = (delayMs, task, message) => {
+        if (typeof task !== 'function' || stopping) return;
+        const safeDelay = Math.max(0, Number.parseInt(delayMs, 10) || 0);
+        if (safeDelay <= 0) {
+            runWhileRunning(task, logger, message);
+            return;
+        }
+        const timer = setTimeoutFn(() => {
+            deferredTimers.delete(timer);
+            runWhileRunning(task, logger, message);
+        }, safeDelay);
+        timer?.unref?.();
+        deferredTimers.add(timer);
+    };
     const startManaged = (task, message) => {
         if (typeof task !== 'function') return;
         const starting = runBackgroundTask(async () => {
@@ -199,8 +235,8 @@ function startBackgroundServices({
         runWhileRunning(dependencies.startRegulationIndexRecoveryRunner, logger, '法规向量索引恢复巡检器启动失败');
         runWhileRunning(dependencies.recoverStaleKnowledgeDocumentIndexes, logger, '知识库索引恢复执行失败');
         startManaged(dependencies.recoverKnowledgeEvaluationRuns, '知识库评测运行恢复失败');
-        runWhileRunning(dependencies.backfillKnowledgeProductProjections, logger, '知识库历史产品投影回填失败');
-        runWhileRunning(dependencies.recoverManualKnowledgeArticleEmbeddings, logger, '人工知识文章向量补齐失败');
+        scheduleStaggeredTask(stagger.backfillProjectionsMs, dependencies.backfillKnowledgeProductProjections, '知识库历史产品投影回填失败');
+        scheduleStaggeredTask(stagger.manualArticleEmbeddingsMs, dependencies.recoverManualKnowledgeArticleEmbeddings, '人工知识文章向量补齐失败');
         if (typeof dependencies.startKnowledgeWikiCompileWorker === 'function') {
             startManaged(dependencies.startKnowledgeWikiCompileWorker, '知识 Wiki 编译 Worker 启动失败');
         }
@@ -243,6 +279,8 @@ function startBackgroundServices({
     });
     return async () => {
         stopping = true;
+        for (const timer of deferredTimers) clearTimeoutFn(timer);
+        deferredTimers.clear();
         await Promise.allSettled([...managedStarts]);
         const runners = [...managedRunners];
         managedRunners.clear();
@@ -251,6 +289,7 @@ function startBackgroundServices({
             Promise.resolve().then(() => dependencies.stopLegacyStreamingRunner?.()),
             Promise.resolve().then(() => dependencies.shutdownKnowledgeIngestionWorker?.()),
             Promise.resolve().then(() => dependencies.shutdownRegulationWorkers?.()),
+            Promise.resolve().then(() => dependencies.flushEmbeddingLatencyMetrics?.()),
             ...runners.map(runner => Promise.resolve().then(() => runner.stop()))
         ]);
         results.filter(result => result.status === 'rejected').forEach(result => logger.warn({ err: result.reason }, '停止后台执行器失败'));
