@@ -199,28 +199,28 @@
                 window.removeEventListener('message', ready);
                 frame.contentWindow.postMessage({ type: 'pivot-sandbox-load', token: key, html }, '*');
             };
-            const { body, box: viewer } = dialog('网页演示', () => window.removeEventListener('message', ready), true, record.recent ? box : null);
+            const { body, box: viewer } = dialog('网页演示', () => window.removeEventListener('message', ready), true, box);
             window.addEventListener('message', ready);
             frame.src = '/common/sandbox-runner.html#' + key;
             body.append(frame);
         }
-        function results(data, recent) {
-            const { body, box, footer } = recent?.dialog || dialog('交付记录');
-            const record = { box, recent: Boolean(recent), title: data.title || (!recent && state.active?.title) || '演示文稿',
-                current: recent?.current || editorTarget(false) };
+        function results(data, delivery) {
+            const { body, box, footer } = delivery?.dialog || dialog('交付记录');
+            const record = { box, title: data.title || (!delivery && state.active?.title) || '演示文稿',
+                current: delivery?.current || editorTarget(false) };
             body.replaceChildren();
             footer.replaceChildren();
-            if (recent) {
+            if (delivery) {
                 body.append(node('strong', '', record.title));
                 footer.append(action('打开文稿', () => {
                     if (!record.current()) return;
                     box.close();
-                    return recent.openDraft(data.draftId);
+                    return delivery.openDraft(data.draftId);
                 }, true));
             }
             if (data.status === 'review') {
                 body.append(node('p', '', '初稿已保存。请补充依据，重新核对后再交付。'));
-                if (!recent) footer.append(action('补充材料与重新确认', () => { box.close(); return candidate('recheck'); }, true));
+                if (!delivery) footer.append(action('补充材料与重新确认', () => { box.close(); return candidate('recheck'); }, true));
             }
             if (data.status === 'partial') body.append(node('p', '', '部分草稿已保存，可在工作台补齐缺页。'));
             if (data.status === 'complete') {
@@ -259,7 +259,7 @@
                             node('p', 'presentation-deck-task-msg', item.error?.message || '请稍后重试。'));
                         if (data.baseDigest) actions.append(action('仅重试 ' + format, async () => {
                             if (!record.current()) return;
-                            if (recent) return recent.retry(item.format);
+                            if (delivery) return delivery.retry(item.format);
                             if (state.dirty || state.active?.version !== data.baseVersion || state.active?.contentDigest !== data.baseDigest) {
                                 throw new Error('文稿已变化，请保存后从新版本导出。');
                             }
@@ -306,16 +306,20 @@
             if (task.status !== 'completed') throw new Error(task.error?.message || '交付已停止，请重新发起。');
             return task.result;
         }
-        async function viewRecent(openDraft) {
+        async function viewDelivery(openDraft, initial) {
             const ticket = ++sequence;
             const controller = new AbortController();
             const { signal } = controller;
             const panel = dialog('交付记录', () => controller.abort());
             const { box, body, footer } = panel;
             const current = () => ticket === sequence && box.open && !signal.aborted;
-            const status = node('p', '', '正在读取交付记录…');
+            const status = node('p');
             status.setAttribute('role', 'status');
-            body.append(status);
+            function show(result) {
+                results(result, { dialog: panel, current, openDraft, retry: format => read({
+                    draftId: result.draftId, baseVersion: result.baseVersion, baseDigest: result.baseDigest, formats: [format]
+                }, result) });
+            }
             const read = async (input, previous) => {
                 if (!current()) return;
                 status.textContent = input ? '正在重试 ' + input.formats[0].toUpperCase() + '…' : '正在读取交付记录…';
@@ -334,18 +338,20 @@
                         result.files = previous.files.map(file => result.files.find(next => next.format === file.format) || file);
                         result.pageMap = previous.pageMap;
                     }
-                    results(result, { dialog: panel, current, openDraft, retry: format => read({
-                        draftId: result.draftId, baseVersion: result.baseVersion, baseDigest: result.baseDigest, formats: [format]
-                    }, result) });
+                    show(result);
                 } catch (reason) {
                     if (!current()) return;
                     status.textContent = reason.message || '读取交付记录失败，请重试。';
-                    footer.replaceChildren(action('重新查看', () => read()));
+                    if (previous) {
+                        show(previous);
+                        body.prepend(status);
+                    } else footer.replaceChildren(action('重新查看', () => read()));
                 }
             };
-            await read();
+            if (initial) show(initial);
+            else await read();
         }
-        async function produce(input, signal, close) {
+        async function runJob(input, signal) {
             const ticket = ++sequence;
             const request = await requestJson(jobs, jsonOptions(input));
             if (ticket !== sequence || signal?.aborted) return;
@@ -363,10 +369,14 @@
             }
             if (!result || signal?.aborted || ticket !== sequence) return;
             if (!result.draftId) throw new Error('分页方案已变化，请重新确认。');
-            close?.();
-            if (close) await helpers.openDraft(result.draftId);
-            if (ticket !== sequence || state.active?.id !== result.draftId) return;
-            results(result);
+            return result;
+        }
+        async function produce(input, signal, closeCreation) {
+            const result = await runJob(input, signal);
+            if (!result || signal.aborted) return;
+            closeCreation();
+            void helpers.loadDocuments().catch(error);
+            return viewDelivery(helpers.openPresentation, result);
         }
         async function stop() {
             if (!pending) return;
@@ -391,17 +401,24 @@
             state.sensitiveExportApproval = null;
             const box = progress('生成交付文件');
             try {
-                await produce({ draftId: current.id, baseVersion: current.version, baseDigest: current.contentDigest,
+                const result = await runJob({ draftId: current.id, baseVersion: current.version, baseDigest: current.contentDigest,
                     formats, allowSensitiveExport: Boolean(confirmed) });
+                if (result && target() && result.draftId === current.id) results(result);
             } finally { if (box.open) box.close(); }
         }
         async function resume() {
-            if (!await flush()) return;
-            const { template: selected, generation } = state.active;
+            const target = editorTarget(false);
+            if (!await flush() || !target()) return;
+            const { id, template: selected, generation } = state.active;
             const box = progress('补齐已确认页面');
-            try { await produce({ planId: generation.native.planId, revision: 1, digest: generation.native.digest, formats: [],
-                templateId: selected.id, templateVersion: selected.version }, null, () => box.close()); }
-            finally { if (box.open) box.close(); }
+            try {
+                const result = await runJob({ planId: generation.native.planId, revision: 1, digest: generation.native.digest, formats: [],
+                    templateId: selected.id, templateVersion: selected.version });
+                if (!target() || result?.draftId !== id) return;
+                const ticket = sequence;
+                await helpers.openPresentation(id);
+                if (ticket === sequence && state.active?.id === id) results(result);
+            } finally { if (box.open) box.close(); }
         }
         async function candidate(actionName) {
             if (!await flush()) return;
@@ -500,7 +517,7 @@
             byId('export-html-btn').disabled = !canExport || Boolean(data?.pending.length);
             byId('delivery-history').disabled = !canExport;
         }
-        return { configure, choice, produce, viewRecent, render, leave, stop, resume, working: () => Boolean(pending) };
+        return { configure, choice, produce, viewRecent: openDraft => viewDelivery(openDraft), render, leave, stop, resume, working: () => Boolean(pending) };
     }
     window.Pivot.exposeModule('apps.presentations.delivery', { bind, metrics });
 })();

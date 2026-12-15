@@ -2,6 +2,15 @@
 /* global window, document */
 const { test, expect } = require('@playwright/test');
 
+async function openPresentations(page) {
+    await page.goto('/chat', { waitUntil: 'domcontentloaded' });
+    await page.waitForFunction(() => Boolean(window.Pivot?.moduleApi('workspaces.navigation')));
+    await page.evaluate(() => window.Pivot.api.waitForInitialAuth());
+    await page.evaluate(() => window.Pivot.moduleApi('workspaces.navigation').openAppsWorkbench({ home: true }));
+    await page.locator('button[data-app-id="presentations"]').click();
+    await expect(page.locator('#presentation-create-ai-btn')).toBeVisible({ timeout: 30000 });
+}
+
 test('智能制作原生交付、离线交互与单页换版', async ({ page, browser }) => {
     test.setTimeout(120000);
     const login = await page.request.post('/api/auth/login', { data: { username: 'admin', password: process.env.DEFAULT_ADMIN_PASSWORD } });
@@ -12,9 +21,7 @@ test('智能制作原生交付、离线交互与单页换版', async ({ page, br
         data: { name, url: process.env.E2E_MODEL_URL, model_name: 'ppt-storyline-e2e-slow' } });
     expect(response.ok()).toBeTruthy();
     const model = (await (await page.request.get('/api/models?limit=100')).json()).data.find(item => item.name === name);
-    await page.goto('/chat', { waitUntil: 'domcontentloaded' });
-    await page.waitForFunction(() => Boolean(window.Pivot?.moduleApi('workspaces.navigation')));
-    await page.evaluate(() => window.Pivot.moduleApi('workspaces.navigation').openAppsWorkbench({ app: 'presentations' }));
+    await openPresentations(page);
     const button = label => page.getByRole('button', { name: label, exact: true });
     const capture = async (locator, name) => {
         if (process.env.E2E_PPT_TEMPLATE_EVIDENCE_DIR) await locator.screenshot({
@@ -32,9 +39,10 @@ test('智能制作原生交付、离线交互与单页换版', async ({ page, br
         await expect(locator).toBeVisible();
         expect(await locator.evaluate(element => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(2);
     };
-    const requests = [];
+    const requests = [], opened = [];
     page.on('request', request => {
-        if (/\/master\/outlines\/(?:templates|[^/]+\/produce)$/u.test(request.url())) requests.push(request.url());
+        if (/\/master\/outlines\/(?:templates|[^/]+\/produce)$|\/delivery\/jobs\/latest$/u.test(request.url())) requests.push(request.url());
+        if (/\/api\/apps\/presentations\/pptgen_[a-f0-9]+(?:[/?]|$)/u.test(request.url())) opened.push(request.url());
     });
     await button('智能制作 PPT').click();
     await page.locator('#presentation-create-topic').fill('离线经营汇报');
@@ -75,7 +83,7 @@ test('智能制作原生交付、离线交互与单页换版', async ({ page, br
         await capture(page.locator('#presentation-create-master-template-field'), '交付设置-' + width);
     }
     await button('预览模板').click();
-    await expect(page.locator('dialog[open] img')).toBeVisible();
+    await expect(page.locator('dialog[open] img')).toBeVisible({ timeout: 30000 });
     await page.keyboard.press('Escape');
     await page.locator('#presentation-outline-confirm-btn').click();
     const records = page.getByRole('dialog', { name: '交付记录' });
@@ -89,6 +97,13 @@ test('智能制作原生交付、离线交互与单页换版', async ({ page, br
     };
     await expect(records).toBeVisible({ timeout: 30000 });
     expect(requests).toEqual([]);
+    await expect(page.locator('#presentation-create-modal')).toBeHidden();
+    await expect(page.locator('#presentation-library')).toBeVisible();
+    await expect(page.locator('#presentation-editor')).toBeHidden();
+    await expect(records.getByText('创建目标验收', { exact: true })).toBeVisible();
+    await expect(page.locator('#presentation-library-table-body')).toContainText('创建目标验收');
+    expect(opened).toEqual([]);
+    await capture(page.locator('body'), '制作完成与文稿库');
     await expect(records.locator('.workspace-modal-close')).toBeVisible();
     await expect(records.getByRole('table', { name: '交付文件' })).toBeVisible();
     await expect(records.getByText('核验通过')).toHaveCount(3);
@@ -150,11 +165,19 @@ test('智能制作原生交付、离线交互与单页换版', async ({ page, br
     const frame = page.frameLocator('iframe.presentation-web-preview');
     await frame.getByRole('button', { name: '逐步展开' }).click();
     await expect(frame.locator('nav output')).toContainText('已展开 0 项');
-    await capture(page.locator('dialog[open]'), '网页演示');
+    const web = page.getByRole('dialog', { name: '网页演示' });
+    await capture(web, '网页演示');
     await page.setViewportSize({ width: 390, height: 844 });
-    expect(await page.locator('dialog[open]').evaluate(element => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(2);
-    await page.locator('dialog[open]').getByRole('button', { name: '关闭' }).click();
+    await fit(web);
+    await web.getByRole('button', { name: '关闭' }).click();
+    await expect(records).toBeVisible();
     await page.setViewportSize({ width: 1366, height: 860 });
+    await expect(page.locator('#presentation-editor')).toBeHidden();
+    expect(opened).toEqual([]);
+    await records.getByRole('button', { name: '打开文稿' }).click();
+    await expect(page.locator('#presentation-editor')).toBeVisible();
+    await expect(page.locator('#presentation-title-input')).toHaveValue('创建目标验收');
+    expect(opened.length).toBeGreaterThan(0);
     await page.locator('#presentation-export-dropdown summary').click();
     await expect(page.locator('#presentation-delivery-history')).toBeVisible();
     await capture(page.locator('#presentation-export-dropdown .presentation-dropdown-menu'), '导出菜单');
@@ -236,10 +259,7 @@ test('智能制作原生交付、离线交互与单页换版', async ({ page, br
     await topic.fill('暂存的新主题');
     await material.fill('尚未提交的材料');
     await attachment.setInputFiles({ name: '待核对.txt', mimeType: 'text/plain', buffer: Buffer.from('保留附件') });
-    const opened = [];
-    page.on('request', request => {
-        if (/\/api\/apps\/presentations\/pptgen_[a-f0-9]+(?:\/|$)/u.test(request.url())) opened.push(request.url());
-    });
+    opened.length = 0;
     await button('查看最近交付').click();
     await expect(records.getByText('核验通过')).toHaveCount(3);
     await expect(records.getByText('创建目标验收', { exact: true })).toBeVisible();
@@ -302,9 +322,7 @@ test('普通账号默认直接制作可编辑汇报，不依赖专用风格目�
         const user = await context.newPage();
         expect((await user.request.post('/api/auth/login', { data: { username, password } })).ok()).toBeTruthy();
         await user.route('**/presentations/master/outlines/templates', route => route.abort());
-        await user.goto('/chat', { waitUntil: 'domcontentloaded' });
-        await user.waitForFunction(() => Boolean(window.Pivot?.moduleApi('workspaces.navigation')));
-        await user.evaluate(() => window.Pivot.moduleApi('workspaces.navigation').openAppsWorkbench({ app: 'presentations' }));
+        await openPresentations(user);
         await user.locator('#presentation-create-ai-btn').click();
         await user.locator('#presentation-delivery-recent').click();
         const empty = user.getByRole('dialog', { name: '交付记录' });
@@ -323,8 +341,12 @@ test('普通账号默认直接制作可编辑汇报，不依赖专用风格目�
         await expect(records.getByText('核验通过')).toBeVisible({ timeout: 30000 });
         await expect(records.locator('tbody tr')).toHaveCount(1);
         await expect(records.locator('tbody')).toContainText('PPTX');
+        await expect(user.locator('#presentation-editor')).toBeHidden();
+        await expect(records.getByRole('button', { name: '打开文稿' })).toBeVisible();
         await records.getByRole('button', { name: '关闭' }).click();
-        await user.locator('#presentation-back-to-library-btn').click();
+        await expect(user.locator('#presentation-editor')).toBeHidden();
+        await expect(user.locator('#presentation-library')).toBeVisible();
+        await expect(user.locator('#presentation-library-table-body')).toContainText('创建目标验收');
         await user.locator('#presentation-create-ai-btn').click();
         const jobs = '/api/apps/presentations/delivery/jobs';
         const { task } = await (await user.request.get(jobs + '/latest')).json();

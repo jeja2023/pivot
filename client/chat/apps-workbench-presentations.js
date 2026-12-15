@@ -873,7 +873,7 @@
         });
         delivery ||= window.Pivot.moduleApi('apps.presentations.delivery').bind(state, {
             requestJson, jsonOptions, toast, openPresentation, activeSlide, editorTarget, flush: persistence.flush,
-            openDraft: generation.openDraft, reopen: (id, edits) => { openCreationMode(); return creation.reopenConfirmed(id, edits); },
+            loadDocuments, reopen: (id, edits) => { openCreationMode(); return creation.reopenConfirmed(id, edits); },
             presenter, setSaveState, exportOptionsApi,
             selectPage: id => { state.selectedSlideId = id; renderEditor(); }
         });

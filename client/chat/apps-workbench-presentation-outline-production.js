@@ -7,37 +7,53 @@
 
     function chartEditor(chart, materials) {
         const panel = node('details');
-        panel.className = 'presentation-outline-review-field';
+        panel.className = 'presentation-outline-review-field presentation-outline-chart';
         panel.open = Boolean(chart);
-        panel.append(node('summary', '原生图表数据'));
-        const add = (name, label, field) => {
-            const wrapper = Object.assign(node('label'), { className: 'presentation-create-label' });
+        const summary = Object.assign(node('summary'), { className: 'presentation-outline-chart-summary' });
+        const title = Object.assign(node('span', '原生图表数据'), { className: 'presentation-outline-chart-title' });
+        const badge = Object.assign(node('span', '未添加'), { className: 'presentation-outline-chart-badge' });
+        summary.append(title, badge);
+        panel.append(summary);
+        const body = Object.assign(node('div'), { className: 'presentation-outline-chart-body' });
+        const buildField = (name, label, field, full = false) => {
+            const wrapper = Object.assign(node('label'), {
+                className: 'presentation-outline-chart-field' + (full ? ' is-full' : '')
+            });
             field.className = 'form-input';
             field.dataset.outlineChart = name;
-            wrapper.append(node('span', label), field);
-            panel.append(wrapper);
-            return field;
+            wrapper.append(Object.assign(node('span', label), { className: 'presentation-outline-review-field-label' }), field);
+            return { wrapper, field };
         };
-        const type = add('type', '图表类型', node('select'));
+        const typeNames = { column: '柱状图', line: '折线图', bar: '条形图' };
+        const { wrapper: typeWrap, field: type } = buildField('type', '图表类型', node('select'), true);
         type.replaceChildren(new Option('不添加图表', ''), new Option('柱状图', 'column'), new Option('折线图', 'line'), new Option('条形图', 'bar'));
         type.value = chart?.type || '';
-        const data = node('div');
-        const source = add('sourceId', '图表材料', node('select'));
+        const data = Object.assign(node('div'), { className: 'presentation-outline-chart-data' });
+        const { wrapper: sourceWrap, field: source } = buildField('sourceId', '图表材料', node('select'), true);
         source.replaceChildren(new Option('选择材料', ''), ...materials.map(item => new Option(item.title, item.id)));
         source.value = chart?.sourceId || materials[0]?.id || '';
-        const measure = add('measure', '指标名称', Object.assign(node('input'), { maxLength: 24, value: chart?.measure || '' }));
-        const unit = add('unit', '数值单位', Object.assign(node('input'), { maxLength: 12, value: chart?.unit || '' }));
-        const header = add('headerQuote', '材料表头原文（可选）', Object.assign(node('input'), {
-            maxLength: 200, value: chart?.headerQuote || '', placeholder: '如：周次｜设备数（台）'
+        const { wrapper: measureWrap } = buildField('measure', '指标名称', Object.assign(node('input'), {
+            maxLength: 24, value: chart?.measure || '', placeholder: '如：净利润'
         }));
-        const rows = add('rows', '每行填写 类别｜数值｜对应材料原文', Object.assign(node('textarea'), {
+        const { wrapper: unitWrap } = buildField('unit', '数值单位', Object.assign(node('input'), {
+            maxLength: 12, value: chart?.unit || '', placeholder: '如：万元'
+        }));
+        const { wrapper: headerWrap } = buildField('headerQuote', '材料表头原文（可选）', Object.assign(node('input'), {
+            maxLength: 200, value: chart?.headerQuote || '', placeholder: '如：周次｜设备数（台）'
+        }), true);
+        const { wrapper: rowsWrap } = buildField('rows', '每行填写 类别｜数值｜对应材料原文', Object.assign(node('textarea'), {
             rows: 3, maxLength: 2200, placeholder: '第一周｜80｜第一周设备数80台',
             value: Array.isArray(chart?.rows) ? chart.rows.map(row => [row.label, row.value, row.quote].join('｜')).join('\n') : ''
-        }));
-        const fields = [source, measure, unit, header, rows].map(field => field.parentElement);
-        data.append(...fields);
-        panel.append(data);
-        const update = () => data.classList.toggle('hidden', !type.value);
+        }), true);
+        data.append(sourceWrap, measureWrap, unitWrap, headerWrap, rowsWrap);
+        body.append(typeWrap, data);
+        panel.append(body);
+        const update = () => {
+            const active = Boolean(type.value);
+            data.classList.toggle('hidden', !active);
+            badge.textContent = active ? `已配置 · ${typeNames[type.value] || type.value}` : '未添加';
+            badge.classList.toggle('is-active', active);
+        };
         type.addEventListener('change', update);
         update();
         return panel;

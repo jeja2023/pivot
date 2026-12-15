@@ -3357,14 +3357,23 @@ body.dark-mode .presentation-create-dialog-title-row .workspace-modal-close:hove
     gap: 10px 16px;
 }
 
+.presentation-create-header-tools {
+    display: inline-flex;
+    align-items: center;
+    justify-content: flex-end;
+    flex-wrap: wrap;
+    gap: 8px 10px;
+    margin-left: auto;
+    max-width: 100%;
+}
+
 .presentation-create-recent-plan-bar {
     display: inline-flex;
     align-items: center;
-    gap: 8px;
-    padding: 5px 8px 5px 11px;
-    border: 1px solid var(--border);
-    border-radius: 9px;
-    background: var(--bg-side);
+    gap: 7px;
+    padding: 0;
+    border: none;
+    background: transparent;
     flex-shrink: 0;
     max-width: 100%;
 }
@@ -3377,16 +3386,62 @@ body.dark-mode .presentation-create-dialog-title-row .workspace-modal-close:hove
 }
 
 .presentation-create-recent-plan-select.form-input {
-    width: 210px;
-    max-width: 52vw;
-    height: 30px;
+    width: 196px;
+    max-width: 48vw;
+    height: 32px;
     margin: 0;
-    padding: 0 26px 0 9px;
-    border-radius: 6px;
-    font-size: 0.77rem;
+    padding: 0 26px 0 10px;
+    border-radius: var(--radius-sm, 6px);
+    font-size: 0.78rem;
     background: var(--surface);
     color: var(--text-main);
     border-color: var(--border);
+}
+
+.presentation-create-header-actions {
+    display: inline-flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin: 0;
+}
+
+.presentation-create-header-actions:not(:has(> button:not(.hidden))) {
+    display: none;
+}
+
+.presentation-create-recent-plan-bar:not(.hidden) + .presentation-create-header-actions:has(> button:not(.hidden)) {
+    padding-left: 10px;
+    border-left: 1px solid var(--border);
+}
+
+.presentation-create-header-actions > .btn-secondary {
+    height: 32px;
+    min-height: 32px;
+    padding: 0 12px;
+    border-radius: var(--radius-sm, 6px);
+    font-size: 0.78rem;
+    font-weight: 600;
+    white-space: nowrap;
+}
+
+.presentation-create-header-actions > .btn-secondary:hover:not(:disabled) {
+    border-color: color-mix(in srgb, var(--primary) 45%, var(--border));
+    color: var(--primary);
+    background: color-mix(in srgb, var(--primary) 7%, var(--surface));
+}
+
+@media (max-width: 720px) {
+    .presentation-create-header-tools {
+        width: 100%;
+        justify-content: flex-start;
+        margin-left: 0;
+    }
+
+    .presentation-create-recent-plan-bar:not(.hidden) + .presentation-create-header-actions:has(> button:not(.hidden)) {
+        padding-left: 0;
+        border-left: none;
+    }
 }
 
 .presentation-outline-pager {
@@ -3659,6 +3714,126 @@ body.dark-mode .presentation-create-dialog-title-row .workspace-modal-close:hove
 
 .presentation-outline-review-points {
     min-height: 94px;
+}
+
+.presentation-outline-chart {
+    display: block;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    background: var(--surface);
+    overflow: hidden;
+}
+
+.presentation-outline-chart-summary {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 9px 12px;
+    font-size: 0.78rem;
+    font-weight: 600;
+    color: var(--text-main);
+    cursor: pointer;
+    list-style: none;
+    user-select: none;
+    transition: background 0.15s ease;
+}
+
+.presentation-outline-chart-summary::-webkit-details-marker {
+    display: none;
+}
+
+.presentation-outline-chart-summary:hover {
+    background: color-mix(in srgb, var(--bg-side) 65%, var(--surface));
+}
+
+.presentation-outline-chart-title {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    min-width: 0;
+}
+
+.presentation-outline-chart-title::before {
+    content: "";
+    width: 0;
+    height: 0;
+    border-left: 5px solid var(--text-muted);
+    border-top: 4px solid transparent;
+    border-bottom: 4px solid transparent;
+    transition: transform 0.16s ease;
+    flex-shrink: 0;
+}
+
+.presentation-outline-chart[open] > .presentation-outline-chart-summary .presentation-outline-chart-title::before {
+    transform: rotate(90deg);
+}
+
+.presentation-outline-chart-badge {
+    padding: 2px 8px;
+    border-radius: 999px;
+    background: var(--bg-side);
+    border: 1px solid var(--border);
+    color: var(--text-muted);
+    font-size: 0.72rem;
+    font-weight: 600;
+    line-height: 1.3;
+    white-space: nowrap;
+    flex-shrink: 0;
+}
+
+.presentation-outline-chart-badge.is-active {
+    background: color-mix(in srgb, var(--primary) 10%, var(--surface));
+    border-color: color-mix(in srgb, var(--primary) 35%, var(--border));
+    color: var(--primary);
+}
+
+.presentation-outline-chart-body {
+    padding: 12px;
+    border-top: 1px solid var(--border);
+    background: color-mix(in srgb, var(--bg-side) 45%, var(--surface));
+    display: grid;
+    gap: 10px;
+}
+
+.presentation-outline-chart-data {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+}
+
+.presentation-outline-chart-field {
+    display: grid;
+    gap: 5px;
+    min-width: 0;
+    margin: 0;
+}
+
+.presentation-outline-chart-field.is-full {
+    grid-column: 1 / -1;
+}
+
+.presentation-outline-chart-field > select.form-input,
+.presentation-outline-chart-field > input.form-input {
+    height: 34px;
+    padding: 0 10px;
+    font-size: 0.8rem;
+    background: var(--surface);
+}
+
+.presentation-outline-chart-field > textarea.form-input {
+    min-height: 76px;
+    padding: 8px 10px;
+    font-size: 0.8rem;
+    line-height: 1.45;
+    resize: vertical;
+    background: var(--surface);
+}
+
+@media (max-width: 600px) {
+    .presentation-outline-chart-data {
+        grid-template-columns: minmax(0, 1fr);
+    }
 }
 
 .presentation-outline-review-add {

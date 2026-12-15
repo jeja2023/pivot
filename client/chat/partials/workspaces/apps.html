@@ -1261,13 +1261,15 @@
                                             <h3 id="presentation-create-title">AI 创建演示文稿</h3>
                                             <p id="presentation-create-subtitle">先生成可调整的大纲，确认后再生成页面。</p>
                                         </div>
-                                        <label id="presentation-create-recent-plan-field" class="presentation-create-recent-plan-bar hidden">
-                                            <span class="presentation-create-recent-plan-label">继续已确认大纲</span>
-                                            <select id="presentation-create-recent-plan" class="form-input presentation-create-recent-plan-select"></select>
-                                        </label>
-                                        <div class="workspace-toolbar">
-                                            <button id="presentation-create-recover-outline-btn" class="btn-secondary hidden" type="button">查看最近的大纲任务</button>
-                                            <button id="presentation-delivery-recent" class="btn-secondary hidden" type="button">查看最近交付</button>
+                                        <div class="presentation-create-header-tools">
+                                            <label id="presentation-create-recent-plan-field" class="presentation-create-recent-plan-bar hidden">
+                                                <span class="presentation-create-recent-plan-label">继续已确认大纲</span>
+                                                <select id="presentation-create-recent-plan" class="form-input presentation-create-recent-plan-select"></select>
+                                            </label>
+                                            <div class="workspace-toolbar presentation-create-header-actions">
+                                                <button id="presentation-create-recover-outline-btn" class="btn-secondary hidden" type="button">查看最近的大纲任务</button>
+                                                <button id="presentation-delivery-recent" class="btn-secondary hidden" type="button">查看最近交付</button>
+                                            </div>
                                         </div>
                                     </div>
                                 </div>
@@ -1291,7 +1293,7 @@
 
                                             <label class="presentation-create-label">
                                                 <span class="presentation-label-text">演示目的</span>
-                                                <input id="presentation-create-purpose" class="form-input" maxlength="300" placeholder="例如：说明阶段成果、风险和下一步计划">
+                                                <textarea id="presentation-create-purpose" class="form-input presentation-create-textarea" rows="2" maxlength="300" placeholder="例如：说明阶段成果、风险和下一步计划"></textarea>
                                             </label>
 
                                             <div class="presentation-property-grid">
@@ -1322,7 +1324,7 @@
 
                                             <label class="presentation-create-label">
                                                 <span class="presentation-label-text">表达风格</span>
-                                                <input id="presentation-create-style" class="form-input" maxlength="200" value="专业、简洁、可演示">
+                                                <textarea id="presentation-create-style" class="form-input presentation-create-textarea" rows="2" maxlength="200">专业、简洁、可演示</textarea>
                                             </label>
                                             <div class="presentation-property-grid">
                                                 <label class="presentation-create-label">
