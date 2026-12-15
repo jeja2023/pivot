@@ -11,6 +11,11 @@ const { openDeliveryStatusWindow, openDeliveryGrantWindow } = require('./status-
 
 const REFRESHABLE_AUTH_CODES = new Set(['TOKEN_EXPIRED', 'AUTH_MISSING', 'TOKEN_INVALID']);
 
+function needsSessionRefresh(status, code) {
+    return (status === 401 && REFRESHABLE_AUTH_CODES.has(code))
+        || (status === 403 && code === 'CSRF_INVALID');
+}
+
 function parseSetCookie(headerLine, targetOrigin) {
     const parts = String(headerLine || '').split(';').map(part => part.trim()).filter(Boolean);
     if (!parts.length) return null;
@@ -71,6 +76,7 @@ function createDesktopDeliveryController(options = {}) {
     const logger = options.logger || console;
     let executor = null;
     let refreshPromise = null;
+    let pausedSession = null;
 
     function applyCommonHeaders(headers, targetUrl) {
         const ua = String(getUserAgent() || '').trim();
@@ -127,6 +133,26 @@ function createDesktopDeliveryController(options = {}) {
         return refreshPromise;
     }
 
+    // 用本地摘要识别仍未轮换的会话，避免权限拒绝和网络故障影响其他任务。
+    function sessionVersion(origin, cookies) {
+        const access = cookies.find(cookie => cookie.name === 'pivot_access_token')?.value;
+        const csrf = cookies.find(cookie => cookie.name === 'pivot_csrf_token')?.value;
+        if (!access || !csrf) return null;
+        return crypto.createHash('sha256').update(JSON.stringify([origin, access, csrf])).digest('hex');
+    }
+
+    // 未登录时两个常驻任务只检查本地会话。页面登录或正常续期后，下次轮询自动恢复。
+    async function canPoll() {
+        try {
+            const target = new URL(getTargetUrl());
+            const cookies = await getSession().cookies.get({ url: target.origin });
+            const version = sessionVersion(target.origin, cookies);
+            return Boolean(version && version !== pausedSession);
+        } catch (_) {
+            return false;
+        }
+    }
+
     async function performRequest(target, endpoint, reqOptions = {}) {
         const url = new URL(endpoint, `${target.origin}/`);
         if (reqOptions.query && typeof reqOptions.query === 'object') {
@@ -135,10 +161,11 @@ function createDesktopDeliveryController(options = {}) {
             });
         }
         const headers = { Accept: 'application/json' };
+        let cookies = [];
         if (reqOptions.body !== undefined) headers['Content-Type'] = 'application/json';
         try {
             const activeSession = getSession();
-            const cookies = activeSession ? await activeSession.cookies.get({ url: target.origin }) : [];
+            cookies = activeSession ? await activeSession.cookies.get({ url: target.origin }) : [];
             if (cookies.length) {
                 headers.Cookie = cookies.map(cookie => `${cookie.name}=${cookie.value}`).join('; ');
                 // 主进程 fetch 不会像渲染器请求一样自动从 Cookie 同步 CSRF
@@ -159,6 +186,13 @@ function createDesktopDeliveryController(options = {}) {
         }
         let data = {};
         try { data = await response.json(); } catch (_) { data = { error: await response.text().catch(() => '') }; }
+        if (needsSessionRefresh(response.status, data?.code)
+            || (response.status === 401 && ['AUTH_IP_BINDING_REQUIRED', 'AUTH_IP_MISMATCH'].includes(data?.code))) {
+            pausedSession = sessionVersion(target.origin, cookies);
+        } else if (pausedSession && response.status >= 200 && response.status < 300
+            && pausedSession === sessionVersion(target.origin, cookies)) {
+            pausedSession = null;
+        }
         return { status: response.status, data, headers: Object.fromEntries(response.headers.entries()) };
     }
 
@@ -167,9 +201,7 @@ function createDesktopDeliveryController(options = {}) {
         const endpoint = String(reqOptions.path || '').startsWith('/') ? String(reqOptions.path) : `/${String(reqOptions.path || '')}`;
         const result = await performRequest(target, endpoint, reqOptions);
         const code = String(result.data?.code || '');
-        const shouldRefresh = endpoint !== '/api/auth/refresh'
-            && ((result.status === 401 && REFRESHABLE_AUTH_CODES.has(code))
-                || (result.status === 403 && code === 'CSRF_INVALID'));
+        const shouldRefresh = endpoint !== '/api/auth/refresh' && needsSessionRefresh(result.status, code);
         if (shouldRefresh) {
             const refreshed = await refreshSessionAuth(target.origin);
             if (refreshed) return performRequest(target, endpoint, reqOptions);
@@ -182,6 +214,7 @@ function createDesktopDeliveryController(options = {}) {
         const api = createDeliveryApiClient({ request });
         executor = createExecutor({
             api,
+            canPoll,
             chooseDirectory: async () => {
                 const result = await showDirectoryPicker();
                 if (result?.canceled || !result?.directory) return { canceled: true };
@@ -349,7 +382,7 @@ function createDesktopDeliveryController(options = {}) {
         return await ensureExecutor().ensureRegistered(deviceId);
     }
 
-    return { authorizeDirectory, configureDirectoryFromMenu, ensureRegistered, prepare, request, revokeDirectory, showStatusFromMenu, start, status, stop };
+    return { authorizeDirectory, canPoll, configureDirectoryFromMenu, ensureRegistered, prepare, request, revokeDirectory, showStatusFromMenu, start, status, stop };
 }
 
 module.exports = { createDesktopDeliveryController };

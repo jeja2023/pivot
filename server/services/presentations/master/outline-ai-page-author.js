@@ -11,9 +11,10 @@ const { ensureModelQuota } = require('../../model-daily-quota');
 const { requestLimits } = require('./context');
 const { DECLARED_TYPOGRAPHY } = require('./outline-layout');
 const { canonicalPageRole, normalizeAuthoringSvg } = require('./outline-ai-svg-normalizer');
-const { paletteFor, minimumBodyPx, toneFor, compositionFor } = require('./outline-visual-contract');
+const { paletteFor, minimumBodyPx, toneFor, compositionFor, componentLayout } = require('./outline-visual-contract');
 
 const MAX_PAGE_OUTPUT_TOKENS = 10240;
+const COMPACT_PAGE_OUTPUT_TOKENS = 4096;
 const COMPACT_OUTPUT_LIMIT_THRESHOLD = 4096;
 const MAX_VISUAL_PLAN_OUTPUT_TOKENS = 3200;
 const MAX_SPEC_CHARS = 26000;
@@ -205,7 +206,7 @@ async function invokeModel({ user, state, messages, maxTokens, temperature, hook
     } catch (error) {
         releaseQuota();
         hooks.signal?.throwIfAborted();
-        throw normalizeModelError(error, timeoutMs);
+        throw normalizeModelError(error, firstResponseTimeoutMs);
     }
     const durationMs = Date.now() - startedAt;
     try {
@@ -233,10 +234,12 @@ function buildVisualPlanPrompt() {
         '- 若模板未限定固定色板，应按主题气质挑选真正高级的配色：例如 AI/机房/工程/硬科技/算力类汇报优先采用深海暗夜科技系（如 #0B1220 底板 + #131F36 卡片底 + #F1F5F9 高对比白字 + #38BDF8 科技青辅助 + #F5A623 琥珀金强调），政企/咨询/经营汇报采用高对比冷静浅色系或深石板蓝系，切忌千篇一律退回单调米黄白底。',
         '- 保证 palette.bg 与 palette.text 具有极高对比度（至少 7:1），且 surface 与 bg 之间有清晰层次。',
         '- role 仅允许使用 PPT Master 标准角色：cover、toc、section、content、ending。',
+        '- 每页指定 layout。普通页面优先按内容选择 template（按模板用途排版）、split（左标题右要点）、grid（对比矩阵）、sequence（横向步骤）、steps（纵向步骤）或 linear（分行叙述）。这些页面由宿主按已确认原文生成矢量对象。仅需专门图解或复杂构图时选 custom 逐页精排。',
         '- 依据 expectedComposition 和每页任务变化构图。封面、步骤、方案对比、行动与总结应有各自的视觉层次。页眉、色板和字体可以统一，禁止给所有页复刻同一套大横条或角落插图。',
         '- eyebrow 留空。只在图形承担关系、顺序、对照或引导阅读时使用图形。禁止角落悬空圆环、假徽章以及在不同用途页上重复放置纯装饰。',
         '只返回单个合法 JSON 对象：',
-        '{"themeName":"简短中文视觉主题名","palette":{"bg":"#0B1220","surface":"#131F36","surfaceAlt":"#1B2A47","text":"#F1F5F9","muted":"#94A3B8","primary":"#38BDF8","accent":"#F5A623","border":"#243B5E"},"motifs":{"backgroundLayer":"背景微纹理或坐标网格说明","coverVisual":"封面主体几何/图形视觉说明","cardStyle":"卡片圆角、边框与强调色条规则","headerStyle":"装饰短线与标题层级规则","highlightRule":"正文关键词与首句分层高亮规则"},"pageBlueprints":[{"page":1,"role":"cover","archetype":"cover","eyebrow":"","visualElement":"与内容相关的设备节点示意","emphasisNote":"高亮核心硬件与关键结论"}]}'
+        '{"themeName":"简短中文视觉主题名","palette":{"bg":"#0B1220","surface":"#131F36","surfaceAlt":"#1B2A47","text":"#F1F5F9","muted":"#94A3B8","primary":"#38BDF8","accent":"#F5A623","border":"#243B5E"},"motifs":{"backgroundLayer":"背景层次","coverVisual":"封面主视觉","cardStyle":"内容分区","headerStyle":"标题层级","highlightRule":"强调方式"},"pageBlueprints":[{"page":1,"role":"cover","layout":"template","archetype":"cover","eyebrow":"","visualElement":"主题色块","emphasisNote":"突出主标题"}]}',
+        'pageBlueprints 按页序完整返回。普通版式只填 page、role、layout，custom 页再补充 visualElement 和 emphasisNote。'
     ].join('\n');
 }
 
@@ -263,6 +266,7 @@ function sanitizeVisualSystem(raw, baseDesign, outline) {
             byPage.set(num, {
                 page: num,
                 role,
+                ...(componentLayout(item.layout) ? { layout: item.layout } : {}),
                 archetype: preferredComposition(page, outline.pages.length) || String(item.archetype || '').trim().slice(0, 80),
                 eyebrow: String(item.eyebrow || '').trim().slice(0, 60),
                 visualElement: String(item.visualElement || '').trim().slice(0, 200),
@@ -318,7 +322,8 @@ async function planOutlineVisualSystem({ user, state, outline, baseDesign, templ
             purpose: page.purpose || '',
             layoutHint: page.layoutHint || '',
             expectedComposition: preferredComposition(page, outline.pages.length),
-            pointCount: page.points.length
+            pointCount: page.points.length,
+            pointLengths: page.points.map(point => Array.from(point).length)
         }))
     };
     const messages = [
@@ -331,7 +336,7 @@ async function planOutlineVisualSystem({ user, state, outline, baseDesign, templ
     return sanitizeVisualSystem(output, baseDesign, outline);
 }
 
-function buildPageSystemPrompt(compactBudget, { minBodyPx = 24 } = {}) {
+function buildPageSystemPrompt({ minBodyPx = 24 } = {}) {
     const minBody = DECLARED_SIZES.find(size => size >= minBodyPx) || Math.max(20, Math.ceil(minBodyPx));
     const cardTitleSize = DECLARED_SIZES.find(size => size > minBody) || Math.max(minBody, 28);
     const minTitle = DECLARED_SIZES.find(size => size >= Math.max(28, minBody)) || Math.max(28, minBody);
@@ -354,9 +359,7 @@ function buildPageSystemPrompt(compactBudget, { minBodyPx = 24 } = {}) {
         '5. 唯一 id 与顶层模块边界（极其重要）：① 凡带 data-pptx-role="background|decoration|footer|header|page-number" 的任何元素（如背景 <rect id="bg" ... data-pptx-role="background"/>、装饰线、装饰组）都必须同时写上全页唯一的 id="..."；② <svg> 下每一个直接子级 <g>（包括 data-pptx-role="decoration" 的装饰插画组）都必须声明根坐标系 data-pptx-bounds="x y w h"；非 decoration 顶层 <g> 之间的 data-pptx-bounds 严禁重叠（至少留 16px 间距）。',
         '6. SVG 文本基线与折行（防止越界报错）：SVG <text y="..."> 是文字基线而非顶部！必须保证首行 y >= 所属模块 boundsY + fontSize + 10，末行 y + 0.45*fontSize + 10 <= boundsY + boundsH；中文按每字 1.12*fontSize 估算像素宽度并提前用直接子级 <tspan x="同X" dy="行高"> 换行（严禁在嵌套二层 <tspan> 上写 x/y/dy）；全部可见元素保持在 x∈[48,1232]、y∈[40,680]。',
         '7. 禁用标签与属性：全部样式直接写 SVG 标准属性（fill、stroke、stroke-width、fill-opacity、stroke-opacity、font-size、font-weight），只使用 svg/g/text/tspan/defs/linearGradient/radialGradient/stop/marker/rect/circle/ellipse/path/line/polyline/polygon；严禁使用 <clipPath>/clip-path/<filter>/<fe*>/<pattern>/<symbol>/<use>/<style>/class/style="line-height:..."/<mask>/<foreignObject>/textPath/<script>/on* 事件属性及 HTML 命名实体（如 &nbsp;）；严禁对水平或垂直直线使用 url(#...) 渐变。',
-        compactBudget
-            ? '8. 紧凑输出预算：请输出单行紧凑 SVG（省略多余缩进、换行与注释），装饰插画用 3-6 个精炼几何图元表达，避免大量重复网格线，确保整段 SVG 控制在 4500 字符以内并完整闭合 </svg>。'
-            : '8. 紧凑输出要求：请输出紧凑单行 SVG（省略多余缩进、换行与注释），避免数十条重复的冗余背景细线，以加快生成并确保完整闭合 </svg>。',
+        '8. 紧凑输出要求：请输出紧凑单行 SVG（省略多余缩进、换行与注释），避免数十条重复的冗余背景细线，以加快生成并确保完整闭合 </svg>。',
         '9. 只返回单个合法 JSON 对象：{"svg":"<svg ...>...</svg>","composition":"简短中文版式说明"}，不要附带任何额外说明。'
     ].filter(Boolean).join('\n');
 }
@@ -418,7 +421,7 @@ async function authorOutlinePage({ user, state, outline, page, contract, design,
     const limits = requestLimits(model);
     const pageRole = pageRoleFor(page, outline.pages.length);
     const blueprint = visualSystem?.pageBlueprints?.find(item => item.page === page.page) || null;
-    const compactBudget = limits.outputLimit < COMPACT_OUTPUT_LIMIT_THRESHOLD || retryFeedback?.truncated || retryFeedback?.timedOut;
+    let compactBudget = limits.outputLimit <= COMPACT_OUTPUT_LIMIT_THRESHOLD || retryFeedback?.truncated || retryFeedback?.timedOut || retryFeedback?.invalidSvg;
     const resolvedRole = pageRole === 'content' ? canonicalPageRole(blueprint?.role, pageRole) : pageRole;
     const expectedComposition = preferredComposition(page, outline.pages.length) || blueprint?.archetype || 'content';
     const minBody = minimumBodyPx(outline.productionProfile);
@@ -468,22 +471,30 @@ async function authorOutlinePage({ user, state, outline, page, contract, design,
         ...(retryFeedback ? { retryFeedback } : {})
     };
     const buildMessages = compact => [
-        { role: 'system', content: buildPageSystemPrompt(compact, { minBodyPx: minBody }) },
+        { role: 'system', content: compact ? [
+            '只输出一个 JSON 对象 {"svg":"完整 SVG"}。仅使用已确认的 requiredTitle、requiredPoints 原文，不加新字。不要输出说明或注释。',
+            '根 svg 使用 xmlns="http://www.w3.org/2000/svg" width="1280" height="720" viewBox="0 0 1280 720" lang="zh-CN" font-family="Noto Sans CJK SC"，声明 id 和 data-pptx-page-role。',
+            '用纯色背景和少量图形表达关系。仅用 svg、g、rect、line、text、tspan，统一使用锁定色板的 HEX 色值，文字对比度至少 4.5。背景要有 id 和 data-pptx-role="background"。',
+            '标题和每条要点分置于互不重叠的顶层 g，带唯一 id 和 data-pptx-bounds="x y w h"。文字置于框内并用 tspan 折行，字号至少 ' + minBody + '，使用 ' + DECLARED_SIZES.filter(n => n >= minBody).join('、') + '。'
+        ].join('\n') : buildPageSystemPrompt({ minBodyPx: minBody }) },
         { role: 'user', content: JSON.stringify(compact ? {
             ...userPayload,
-            selectedTemplate: { ...userPayload.selectedTemplate, designSpec: userPayload.selectedTemplate.designSpec.slice(0, 5000) },
+            selectedTemplate: { ...userPayload.selectedTemplate, designSpec: userPayload.selectedTemplate.designSpec.slice(0, 1000) },
+            visualSystem: { palette: userPayload.visualSystem.palette },
+            adjacentCompositions: undefined,
             compactSvgRule: '优先保留所有已确认标题和要点；先减少装饰与重复节点，再缩短 SVG，确保完整闭合 </svg>。'
         } : userPayload) }
     ];
     let messages = buildMessages(compactBudget);
     if (!compactBudget && outputCapacity(state, limits, estimateMessagesTokens(messages), MAX_PAGE_OUTPUT_TOKENS).maxTokens < COMPACT_OUTPUT_LIMIT_THRESHOLD) {
+        compactBudget = true;
         messages = buildMessages(true);
     }
     const { output, usageRef } = await invokeModel({
         user,
         state,
         messages,
-        maxTokens: MAX_PAGE_OUTPUT_TOKENS,
+        maxTokens: compactBudget ? COMPACT_PAGE_OUTPUT_TOKENS : MAX_PAGE_OUTPUT_TOKENS,
         temperature: retryFeedback ? 0.2 : 0.35,
         hooks,
         deps,

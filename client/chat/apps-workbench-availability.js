@@ -125,7 +125,7 @@
         });
     }
 
-    async function refresh() {
+    async function refresh({ backgroundPoll = false } = {}) {
         if (!identity() && typeof window.Pivot?.api?.waitForInitialAuth === 'function') {
             await window.Pivot.api.waitForInitialAuth();
         }
@@ -135,7 +135,7 @@
         const requestSequence = ++sequence;
         pending = (async () => {
             try {
-                const response = await apiFetch(`${API_BASE}/apps/catalog`);
+                const response = await apiFetch(`${API_BASE}/apps/catalog`, { backgroundPoll });
                 const data = await response.json();
                 if (!response.ok || !Array.isArray(data.apps)) throw new Error('应用列表加载失败，请重试。');
                 if (identity() !== requestOwner || sequence !== requestSequence) return false;
@@ -211,7 +211,7 @@
     });
     setInterval(() => {
         const panel = document.getElementById('apps-workbench-modal');
-        if (!document.hidden && panel && !panel.classList.contains('hidden')) void refresh();
+        if (!document.hidden && panel && !panel.classList.contains('hidden')) void refresh({ backgroundPoll: true });
     }, 15000);
     window.Pivot.exposeModule('apps.availability', { render, refresh, isEnabled, visibleApps, ensureEnabled, syncRelatedEntrances, recordVisit });
 })();

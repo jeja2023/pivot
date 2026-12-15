@@ -23,7 +23,7 @@ const center = require('../server/services/audit-center');
 const jobs = require('../server/repositories/audit-exports');
 const records = require('../server/repositories/audit-records');
 
-async function fixture(t) {
+async function fixture(t, configure) {
     assert.match(process.env.PG_TEST_SCHEMA || '', /^pivot_test_/);
     const user = await queryOne("INSERT INTO users(username,password_hash,role,status) VALUES (?,'hash','user','active') RETURNING id,username,role", [randomUUID()]);
     const admin = await queryOne("SELECT id,username,role FROM users WHERE username=?", [SUPER_ADMIN_USERNAME]);
@@ -41,6 +41,7 @@ async function fixture(t) {
         res.setHeader('X-Request-Id',req.id);
         runWithRequestContext({ requestId: req.id, userId: actor.id }, next);
     }, criticalWriteResponse, auditRequests);
+    configure?.(app);
     app.use('/api', createSessionsRouter(deps), createAdminUsersRouter(deps), createSettingsRouter(deps), createAgentDeliveryRouter(deps), createModelsRouter(deps));
     app.use((err, _req, res, _next) => res.status(err.status || 500).json({ error: err.message }));
     const server = await new Promise(resolve => {
@@ -167,6 +168,81 @@ test('新增用户和模型可按类型追踪，模型修改只输出脱敏对�
     assert.deepEqual(logs.data.map(row=>row.action),['修改模型','添加模型']);
     assert.ok(logs.data[0].audit_meta.changes.some(item=>item.label==='并发上限' && item.after==='3'));
     assert.doesNotMatch(JSON.stringify(logs),/audit-sample-key|audit-updated-key|example\.com/);
+});
+
+test('后台拒绝保留安全路由模板，分类查询与原始导出共用边界', async t => {
+    const { user, admin, manager, as, call } = await fixture(t, app => {
+        app.use('/api', require('../server/auth').csrfMiddleware);
+        app.get('/api/health', async (req, res) => {
+            const snapshot = await require('../server/services/system-health').getPublicSystemHealthSnapshot({
+                audit: req.operationAudit, databaseProbe: async () => ({ status: 'error', reason: 'HEALTH_DB_TIMEOUT' }),
+                memoryProbe: () => ({ status: 'ok' })
+            });
+            res.status(503).json(snapshot);
+        });
+    });
+    const redacted = '不应入库';
+    const known = await call('agents/local-devices/challenge?sample=private-query', 'POST', { value: redacted }, 403);
+    const attest = await call('agents/local-devices/private-device/attest', 'POST', {}, 403);
+    const unknown = await call('unlisted/private-path', 'POST', {}, 403);
+    await call('health', 'GET', undefined, 503);
+    as(manager);
+    const filters = new URLSearchParams({ category: 'background', username: user.username, result: 'denied' });
+    const list = (await call('admin/logs?' + filters)).json();
+    assert.equal(list.total, 2);
+    assert.ok(list.data.every(row => row.category === 'background' && row.audit_meta.reason === 'CSRF_INVALID'));
+    assert.deepEqual(list.data.map(row => row.details).sort(), ['/api/agents/local-devices/:deviceId/attest', '/api/agents/local-devices/challenge']);
+    const security = await records.listAuditRecords(manager, { category: 'security', requestId: unknown.request });
+    assert.equal(security.data[0].details, '/api');
+    assert.doesNotMatch(JSON.stringify([list, security]), /private-query|private-device|private-path|不应入库/);
+    const runtime = await records.listAuditRecords(manager, { category: 'runtime', username: user.username });
+    assert.equal(runtime.data[0].audit_meta.reason, 'HEALTH_DB_TIMEOUT');
+    assert.equal(runtime.data[0].audit_meta.result, 'failed');
+    await call('admin/logs?category=invalid', 'GET', undefined, 400);
+    await call('admin/logs/export?' + filters, 'GET', undefined, 403);
+    filters.set('boundary', list.boundary);
+    await call('agents/local-devices/challenge', 'POST', {}, 403);
+    as(admin);
+    const csv = (await call('admin/logs/export?' + filters)).buffer.toString('utf8');
+    const parsed = Papa.parse(csv, { header: true, skipEmptyLines: true });
+    assert.deepEqual(parsed.data.map(row => row['请求编号']).sort(), [known.request, attest.request].sort());
+});
+
+test('独立助手只省略成功保活、已确认的空轮询，实际操作及异常仍可追踪', async t => {
+    const { admin, user, call } = await fixture(t, app => {
+        app.post('/api/mcp/helper/touch', (req, res) => {
+            if (req.body.save) logAction(req, '显式保留记录', '测试');
+            res.status(req.body.status).json({ success: true });
+        });
+        app.post('/api/mcp/helper/channel', (req, res) => {
+            if (req.body.testCase === 'idle') req.operationAudit.idlePoll = true;
+            if (req.body.testCase === 'changed') req.operationAudit.grantsChanged = true;
+            res.status(req.body.status).json({ success: req.body.success !== false });
+        });
+        app.get('/api/apps/presentations/:id/sync-state', (_req, res) => res.json({ version: 1 }));
+    });
+    const touch = 'mcp/helper/touch', channel = 'mcp/helper/channel';
+    const absent = [
+        await call(touch, 'POST', { status: 200 }),
+        await call(channel, 'POST', { testCase: 'idle', status: 200 }),
+        await call('apps/presentations/example/sync-state')
+    ];
+    const kept = [
+        await call(touch, 'POST', { status: 200, save: true }),
+        await call(touch, 'POST', { status: 403 }, 403),
+        await call(channel, 'POST', { testCase: 'idle', status: 503 }, 503),
+        await call(channel, 'POST', { testCase: 'idle', status: 200, success: false }),
+        await call(channel, 'POST', { status: 200, idlePoll: true }),
+        await call(channel, 'POST', { testCase: 'changed', status: 200 })
+    ];
+    const list = await records.listAuditRecords(admin, { username: user.username });
+    const byRequest = new Map(list.data.map(row => [row.audit_meta.requestId, row]));
+    assert.ok(absent.every(item => !byRequest.has(item.request)));
+    assert.deepEqual(kept.map(item => byRequest.get(item.request)?.audit_meta.result),
+        ['success', 'denied', 'failed', 'failed', 'success', 'success']);
+    assert.equal(byRequest.get(kept[1].request).category, 'background');
+    assert.equal(byRequest.get(kept[5].request).category, 'security');
+    assert.equal(byRequest.get(kept[5].request).action, '变更本机工具授权');
 });
 
 test('设备心跳成功不生成业务操作，注册、拒绝和失败仍有审计', async t => {

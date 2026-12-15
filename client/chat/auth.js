@@ -235,8 +235,9 @@ document.getElementById('auth-submit')?.addEventListener('click', async (e) => {
 });
 
 window.Pivot.legacy.logout = async () => {
-    window.Pivot.api?.clearProactiveTokenRefresh?.();
     if (await window.Pivot.moduleApi('apps.presentations')?.logout?.() === false) return;
+    window.Pivot.api?.clearProactiveTokenRefresh?.();
+    window.Pivot.legacy.stopAnnouncements?.();
     window.Pivot.authSession?.broadcast?.('logout');
     window.Pivot.ArtifactViewer?.close?.();
     window.Pivot.moduleApi('chat.voicePlatform')?.cancelLoad?.();
@@ -254,7 +255,6 @@ window.Pivot.legacy.logout = async () => {
     window.Pivot?.moduleApi?.('apps.officialWriting')?.reset?.();
     await window.Pivot.moduleApi('apps.mindmaps').logout?.();
     if (window.Pivot.legacy.closeAgentRealtime) window.Pivot.legacy.closeAgentRealtime();
-    if (window.Pivot.legacy.stopAnnouncements) window.Pivot.legacy.stopAnnouncements();
     try {
         await apiFetch(API_BASE + '/auth/logout', {
             method: 'POST'

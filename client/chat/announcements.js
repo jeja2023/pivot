@@ -576,18 +576,32 @@
         }
     }
 
+    let activeLoad = null;
+
+    function pollAnnouncements() {
+        if (state.initialized && !document.hidden && !activeLoad) void loadActiveAnnouncements();
+    }
+
     async function loadActiveAnnouncements() {
-        if (!getCurrentUser() || typeof apiFetch !== 'function') return;
+        const owner = getCurrentUser();
+        if (!state.initialized || !owner || typeof apiFetch !== 'function') return;
+        activeLoad?.abort();
+        const controller = new AbortController();
+        activeLoad = controller;
+        const options = { backgroundPoll: true, signal: controller.signal };
         try {
             const [activeRes, historyRes] = await Promise.all([
-                apiJson(`${API_BASE}/announcements/active?includeDismissed=true`).catch(() => ({ data: [] })),
-                apiJson(`${API_BASE}/announcements/history`).catch(() => ({ data: [] }))
+                apiJson(`${API_BASE}/announcements/active?includeDismissed=true`, options).catch(() => null),
+                apiJson(`${API_BASE}/announcements/history`, options).catch(() => null)
             ]);
-            state.items = activeRes.data || [];
-            state.historyItems = historyRes.data || [];
+            if (controller.signal.aborted || owner !== getCurrentUser() || (!activeRes && !historyRes)) return;
+            if (activeRes) state.items = activeRes.data || [];
+            if (historyRes) state.historyItems = historyRes.data || [];
             renderAnnouncements();
         } catch (e) {
             console.warn('加载活跃公告失败:', e);
+        } finally {
+            if (activeLoad === controller) activeLoad = null;
         }
     }
 
@@ -622,17 +636,27 @@
         ensureShell();
         if (!state.initialized) {
             state.initialized = true;
-            state.polling = window.setInterval(loadActiveAnnouncements, 60000);
+            state.polling = window.setInterval(pollAnnouncements, 60000);
+            document.addEventListener('visibilitychange', pollAnnouncements);
         }
-        loadActiveAnnouncements();
+        pollAnnouncements();
     };
     // 提供可停止的清理钩子（如登出时调用），避免轮询在不需要时继续运行
     window.Pivot.legacy.stopAnnouncements = function () {
+        document.removeEventListener('visibilitychange', pollAnnouncements);
+        activeLoad?.abort();
+        activeLoad = null;
         if (state.polling) {
             window.clearInterval(state.polling);
             state.polling = null;
         }
         state.initialized = false;
+        state.items = [];
+        state.historyItems = [];
+        state.selectedModalItem = null;
+        state.activeTab = 'all';
+        document.getElementById('announcement-center')?.classList.add('hidden');
+        if (document.getElementById('announcement-root')) renderAnnouncements();
     };
     window.Pivot.legacy.loadLoginAnnouncements = loadLoginAnnouncements;
     window.Pivot.legacy.PivotAnnouncements = {

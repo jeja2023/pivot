@@ -202,6 +202,61 @@ function createConfigSandbox(fetchImpl) {
     return sandbox;
 }
 
+test('公告轮询并发续期失败时不发送业务请求，临时异常保留会话，失效后停止', async () => {
+    for (const status of [503, 401]) {
+        const calls = [];
+        const sandbox = createConfigSandbox(async url => {
+            calls.push(url);
+            return createJsonResponse(status, {});
+        });
+        const legacy = sandbox.window.Pivot.legacy;
+        legacy.currentUser = { id: 1 };
+        let stopped = 0;
+        legacy.stopAnnouncements = () => { stopped++; };
+        sandbox.document.cookie = '';
+        const results = await Promise.allSettled(['active', 'history'].map(path =>
+            sandbox.apiFetch('/api/announcements/' + path, { backgroundPoll: true })));
+        assert.ok(results.every(r => r.status === 'rejected'));
+        assert.deepEqual(calls, ['/api/auth/refresh']);
+        assert.equal(stopped, status === 401 ? 1 : 0);
+        assert.equal(Boolean(legacy.currentUser), status !== 401);
+    }
+});
+
+test('公告在页面隐藏期间暂停，恢复可见时只加载一次，退出后丢弃迟到结果', async () => {
+    const calls = [], listeners = new Map();
+    const sandbox = createConfigSandbox(async (url, { signal }) => {
+        if (url.endsWith('/public')) return createJsonResponse(200, { data: [] });
+        return new Promise(resolve => calls.push({ signal, resolve }));
+    });
+    const { legacy } = sandbox.window.Pivot;
+    legacy.currentUser = { id: 1 };
+    Object.assign(sandbox.document, {
+        hidden: true, cookie: 'pivot_csrf_token=test', querySelectorAll: () => [],
+        getElementById: id => id === 'announcement-root' ? {} : null,
+        addEventListener: (name, fn) => listeners.set(name, fn),
+        removeEventListener: name => listeners.delete(name)
+    });
+    sandbox.window.setInterval = callback => { listeners.set('poll', callback); return 1; };
+    sandbox.window.clearInterval = () => listeners.delete('poll');
+    require('node:vm').runInNewContext(fs.readFileSync(path.join(__dirname, '../client/chat/announcements.js'), 'utf8'), sandbox);
+    legacy.initAnnouncements();
+    listeners.get('poll')();
+    assert.equal(calls.length, 0);
+    sandbox.document.hidden = false;
+    listeners.get('visibilitychange')();
+    listeners.get('poll')();
+    assert.equal(calls.length, 2);
+    legacy.stopAnnouncements();
+    assert.equal(listeners.size, 0);
+    assert.ok(calls.every(call => call.signal.aborted));
+    legacy.currentUser = { id: 2 };
+    calls.forEach(call => call.resolve(createJsonResponse(200, { data: [{ id: 1 }] })));
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(legacy.PivotAnnouncements.state.items.length, 0);
+    assert.equal(legacy.PivotAnnouncements.state.historyItems.length, 0);
+});
+
 test('apiFetch refreshes expired cookie state and retries the original request', async () => {
     const calls = [];
     const sandbox = createConfigSandbox(async (url, options = {}) => {

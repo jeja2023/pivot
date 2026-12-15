@@ -55,8 +55,34 @@ async function preparePlanBatch(batch, state, verifySource) {
 function batchGuidance(state) {
     if (!state.request.draftFirst || state.request.operation === 'create_template' || state.review?.approvals?.design) return '';
     const count = state.planBatch?.pages.length || 0;
-    return count ? `分批清单已核对 ${count}/${state.planBatch.pageCount} 页。继续提交 planPages，offset=${count}，每批 1 至 6 页。齐页后宿主合并。`
-        : '长清单可只提交 planPages:{offset:0,pageCount,project,summary,pages}，每批 1 至 6 页。后续只填 offset 与 pages，全部齐页后宿主合并。';
+    const total = state.planBatch?.pageCount || state.request.pageCount;
+    const size = Math.min(4, total - count);
+    if (count || total > 6 && state.request.requireOutlineContent) {
+        const titles = state.planBatch?.pages.map(page => page.title);
+        return (titles?.length ? '已登记的标题按页序为 ' + JSON.stringify(titles) + '。不要重复这些页面。' : '')
+            + '本轮优先分批提交清单，已核对 ' + count + '/' + total + ' 页。只提交第 ' + (count + 1) + ' 至 ' + (count + size)
+            + ' 页。不要同时提交 requestInput 或 actions。宿主合并后复核全部页。格式为 ' + JSON.stringify({
+                planPages: { offset: count, ...(!count ? { pageCount: total, project: state.managedProject, summary: '简要说明' } : {}),
+                    pages: [{ title: '本页标题', keyPoints: ['本页定性要点'], layout: 'template', values: [] }] }
+            });
+    }
+    return '长清单可只提交 planPages:{offset:0,pageCount,project,summary,pages}，每批 1 至 6 页。后续只填 offset 与 pages，全部齐页后宿主合并。';
 }
 
-module.exports = { preparePlanBatch, batchGuidance };
+// 仅接收缺正文页面的补丁。原清单、标题、引文和已核实页面由宿主持有，合并后仍走完整校验。
+function patchMissingBody(output, repair) {
+    if (!Object.hasOwn(output, 'repairBody')) return output;
+    const rows = output.repairBody;
+    if (!repair || Object.keys(output).length !== 1 || !Array.isArray(rows) || rows.length !== repair.missingBody.length
+        || new Set(rows.map(row => row?.page)).size !== rows.length
+        || rows.some(row => !repair.missingBody.includes(row?.page) || !Array.isArray(row.keyPoints)
+            || Object.keys(row).some(key => !['page', 'keyPoints'].includes(key)))) {
+        throw error('请只为指定页补充正文要点。', 'PPT_MASTER_ACTION_INVALID', 422);
+    }
+    const turn = globalThis.structuredClone(repair.turn);
+    const pages = (turn.planPages || turn.requestInput.plan).pages;
+    for (const row of rows) pages[row.page - repair.pageOffset - 1].keyPoints = row.keyPoints;
+    return turn;
+}
+
+module.exports = { preparePlanBatch, batchGuidance, patchMissingBody };

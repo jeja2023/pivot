@@ -3,6 +3,65 @@ const test = require('node:test');
 
 const { createDesktopDeliveryController } = require('../desktop/delivery/controller');
 
+test('桌面交付和本机连接器在登录前及会话失效时暂停联网，恢复后重新登记', async () => {
+    const { createDeliveryExecutor } = require('../desktop/delivery/executor');
+    const { createLocalMcpController } = require('../desktop/local-mcp-controller');
+    const cookies = [];
+    const { canPoll } = createDesktopDeliveryController({
+        getTargetUrl: () => 'https://pivot.example.internal',
+        getSession: () => ({ cookies: { get: async () => cookies } })
+    });
+    const identity = {
+        getDeviceId: () => 'test-device', getPublicKeyPem: () => 'test-key', signPayload: () => 'test-signature'
+    };
+    const calls = [];
+    const executor = createDeliveryExecutor({ canPoll, identity, api: {
+        challenge: async purpose => { calls.push(purpose); return { nonce: 'test' }; },
+        registerDevice: async () => {}, claim: async () => ({ status: 'idle' })
+    } });
+    const connector = createLocalMcpController({
+        canPoll, identity, executeLocalTool: async () => {}, getLocalAuthorizationStatus: () => ({ grants: {} }),
+        request: async ({ path }) => { calls.push(path); return { status: 200, data: { nonce: 'test' } }; }
+    });
+    const poll = () => Promise.all([executor.runOnce(), connector.runOnce()]);
+    await poll();
+    cookies.push({ name: 'pivot_access_token', value: 'test' });
+    await poll();
+    assert.deepEqual(calls, []);
+    cookies.push({ name: 'pivot_csrf_token', value: 'test' });
+    await poll();
+    assert.ok(calls.includes('register') && calls.includes('/api/mcp/local-device/connector/heartbeat'));
+    calls.length = 0;
+    cookies.shift();
+    await poll();
+    assert.deepEqual(calls, []);
+    cookies.push({ name: 'pivot_access_token', value: 'new' });
+    await poll();
+    assert.ok(calls.includes('register') && calls.includes('/api/mcp/local-device/connector/heartbeat'));
+});
+
+test('桌面轮询仅暂停被拒绝的会话，权限不足和临时故障不触发停用', async t => {
+    let cookies = [{ name: 'pivot_access_token', value: 'first' }, { name: 'pivot_csrf_token', value: 'test' }];
+    const controller = createDesktopDeliveryController({
+        getTargetUrl: () => 'https://pivot.example.internal',
+        getSession: () => ({ cookies: { get: async () => cookies } })
+    });
+    const request = { method: 'POST', path: '/api/agents/local-devices/challenge' };
+    let response;
+    t.mock.method(global, 'fetch', async () => response);
+    for (const [status, code, ready] of [
+        [403, 'PERMISSION_DENIED', true], [503, 'AUTH_SERVICE_UNAVAILABLE', true],
+        [401, 'AUTH_IP_MISMATCH', false], [403, 'CSRF_INVALID', false], [401, 'TOKEN_INVALID', false]
+    ]) {
+        response = new global.Response(JSON.stringify({ code }), { status });
+        assert.equal(await controller.canPoll(), true);
+        assert.equal((await controller.request(request)).status, status);
+        assert.equal(await controller.canPoll(), ready);
+        cookies = [{ name: 'pivot_access_token', value: code }, cookies[1]];
+    }
+    assert.equal(await controller.canPoll(), true);
+});
+
 test('桌面端受控请求将 CSRF Cookie 同步到写请求头', async () => {
     const originalFetch = global.fetch;
     const calls = [];

@@ -945,4 +945,22 @@ function normalizeAuthoringSvg(rawInput, options = {}) {
     return serializeXml(doc);
 }
 
-module.exports = { canonicalPageRole, normalizeAuthoringSvg, normalizeCanvasTextAndModules };
+// 自主稿保留原生对象、手工指派的标识与字体层次，仅把相近的非规范字号吸附到已声明值。
+function fitManagedPage(root, options) {
+    const { declaredSizes, minBodyPx } = options;
+    if (declaredSizes.length) {
+        for (const tag of ['text', 'tspan']) {
+            for (const node of Array.from(root.getElementsByTagName(tag))) {
+                const raw = node.getAttribute('font-size');
+                if (!raw || !/^\d+(?:\.\d+)?(?:px)?$/iu.test(raw)) continue;
+                const value = parseFloat(raw);
+                const size = Number(snapFontSize(raw, declaredSizes));
+                if (size >= minBodyPx && Math.abs(size - value) <= Math.max(2, value * 0.1)) node.setAttribute('font-size', String(size));
+            }
+        }
+    }
+    normalizeCanvasTextAndModules(root, options);
+    ensureUniqueIds(root);
+}
+
+module.exports = { canonicalPageRole, normalizeAuthoringSvg, fitManagedPage };

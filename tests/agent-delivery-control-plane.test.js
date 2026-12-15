@@ -629,7 +629,14 @@ test('持久化桌面连接器按显式设备领取只读任务，服务端重�
     let taskId = '';
     try {
         await registerTestDevice(user, deviceId);
-        await heartbeatConnector(user, { deviceId, grants: { local_report_dir: { authorized: true, pathHint: 'reports/out', label: '报表目录' } } });
+        const grant = { authorized: true, pathHint: 'reports/out', label: '报表目录' };
+        const heartbeat = item => heartbeatConnector(user, { deviceId, grants: { local_report_dir: item } });
+        assert.equal((await heartbeat(grant)).grantsChanged, true);
+        assert.equal((await heartbeat(grant)).grantsChanged, false);
+        assert.equal((await heartbeat({ ...grant, label: '其他目录' })).grantsChanged, true);
+        assert.equal((await heartbeat({ authorized: false })).grantsChanged, true);
+        assert.equal((await heartbeat({ authorized: false })).grantsChanged, false);
+        assert.equal((await heartbeat(grant)).grantsChanged, true);
         const created = await createConnectorTask('reports.list_files', { deviceId, limit: 10 }, user);
         taskId = created.id;
         const claimed = await claimConnectorTask(user, { deviceId });

@@ -8,6 +8,7 @@ const runtime = require('./runtime');
 const contract = require('./contract');
 const { checkInputSize } = require('./input-snapshots');
 const { drive } = require('./driver');
+const { componentOutline } = require('./component-production');
 const { driveOutline, outlineProgress, retryOutlinePage, outlineCompletionMessage } = require('./outline-production');
 const { legacyPageProgress, retryLegacySource } = require('./authoring-pages');
 const outlinePlans = require('./outline-plans');
@@ -328,15 +329,11 @@ async function run(id, user, deps = {}) {
                 throw runtime.error('这份任务的页面尚未通过当前交付检查，请打开已确认大纲重新制作。', 'PPT_MASTER_OUTLINE_FINAL_REVIEW_REQUIRED', 409);
             }
             if (state.outline && !deps.deliver) await checkpoint(state, { phase: 'delivery', message: '正在核对最终 PPTX 的逐页渲染与整稿构图。' });
+            const reviewStarted = Date.now();
             try {
-                const reviewStarted = Date.now();
                 prepared = deps.deliver ? null : await (deps.prepareDelivery || prepareDelivery)(user, id, state.request, result.receipt,
-                    { signal, engine: state.engine, outline: state.outline, exportPath: state.lastExport?.path,
+                    { signal, engine: state.engine, outline: state.outline || componentOutline(state), exportPath: state.lastExport?.path,
                         checklist: state.outline ? exportReview(state, state.deliveryReview.project).checklist : undefined });
-                if (!deps.deliver) {
-                    const timings = state.phaseTimings ||= {};
-                    timings.deliveryReviewMs = Math.round((timings.deliveryReviewMs || 0) + (Date.now() - reviewStarted));
-                }
                 break;
             } catch (reviewErr) {
                 const autoRepairs = Number(state.outlineProduction?.finalAutoRepairs || 0);
@@ -360,9 +357,14 @@ async function run(id, user, deps = {}) {
                     }
                 }
                 throw reviewErr;
+            } finally {
+                if (!deps.deliver) {
+                    const timings = state.phaseTimings ||= {};
+                    timings.deliveryReviewMs = (timings.deliveryReviewMs || 0) + Math.max(0, Date.now() - reviewStarted);
+                }
             }
         }
-        if (prepared?.metadata?.checks?.visualReview) state.outlineProduction.visualReview = prepared.metadata.checks.visualReview;
+        if (state.outlineProduction && prepared?.metadata?.checks?.visualReview) state.outlineProduction.visualReview = prepared.metadata.checks.visualReview;
         await ensureCurrent();
         const completion = result.receipt.templateOnly ? '模板工作区通过上游校验，完整模板源包已登记。尚未自动发布到组织模板库。'
             : state.request.outlinePlan ? outlineCompletionMessage(state)

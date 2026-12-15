@@ -187,6 +187,19 @@ const ROUTE_NAME_MAP = {
 
     // 本机设备、连接器与受控交付
     '/api/events': '实时事件推送流',
+    '/api/events/channels': '实时频道消息推送',
+    '/api/events/streaming/:runid': '获取任务实时进度',
+    '/api/agents/metrics': '获取智能体运行指标',
+    '/api/agents/runtime': '获取智能体运行状态',
+    '/api/agents/notifications': '刷新智能体通知',
+    '/api/apps/catalog': '刷新应用目录',
+    '/api/apps/mindmaps/:id/sync': '同步思维导图',
+    '/api/apps/presentations/:id/sync-state': '检查演示文稿更新',
+    '/api/apps/presentations/:id/presence': '更新演示文稿在线状态',
+    '/api/apps/presentations/native/documents/:id/presence': '更新原稿在线状态',
+    '/api/mcp/helper/touch': '续期本机助手配对',
+    '/api/mcp/helper/challenge': '验证本机助手身份',
+    '/api/mcp/helper/channel': '本机助手通信',
     '/api/agents/local-devices': '本机设备管理',
     '/api/agents/local-devices/challenge': '本机设备身份挑战',
     '/api/agents/local-devices/:deviceid/attest': '本机设备身份证明',
@@ -218,6 +231,11 @@ const ROUTE_NAME_MAP = {
 
     // 公告、应用与版本信息
     '/api/announcements/active': '获取当前生效公告',
+    '/api/announcements/history': '获取历史公告',
+    '/api/announcements/public': '获取登录页公告',
+    '/api/announcements/:id/read': '标记公告已读',
+    '/api/announcements/:id/ack': '确认公告',
+    '/api/announcements/:id/dismiss': '关闭公告提醒',
     '/api/apps/presentations/:id': '读取指定演示文稿',
     '/version.json': '获取客户端版本信息',
     'unmatched': '未匹配请求',

@@ -54,6 +54,159 @@ function scenario(count = 2, profile = 'default') {
     return { state, actions, turns, views, deps, run: () => drive({ id: 1 }, 'test', state, hooks, deps) };
 }
 
+const emptyImageTable = '## VIII. Image Resource List\n| Filename | Image pattern | Crop Policy | Acquire Via |\n| --- | --- | --- | --- |\n| none | none | | |\n';
+const imageFailure = { exitCode: 1, stdout: "  Errors (2):\n    [planned_image_invalid_crop_policy] none has invalid Design Spec VIII Crop Policy ''; use adaptive or no-crop.\n    [planned_image_invalid_acquisition] none has invalid Acquire Via ''." };
+
+test('自主制稿保留正文和图片，修正标识与相近字号，保留明确的大标题层次', () => {
+    const { state } = scenario(1);
+    const action = write(1);
+    state.projectPreparation = { sizes: [24, 32, 44] };
+    action.text = action.text.replace('<g id="heading">', '<rect data-pptx-role="background" width="1280" height="720"/><g id="heading">')
+        .replace('font-size="44"', 'font-size="45px"')
+        .replace('</svg>', '<image href="images/logo.png"/><text x="80" y="500" font-size="68">大标题</text></svg>');
+    require('../server/services/presentations/master/autonomous-production').prepareSource(state, action);
+    assert.match(action.text, /id="background-1"/u);
+    assert.match(action.text, /font-size="44"/u);
+    assert.match(action.text, /font-size="68"/u);
+    assert.match(action.text, /href="images\/logo.png"/u);
+    assert.doesNotThrow(() => requirePageSource(state, action));
+});
+
+test('图片清单只归一明确空行，不删除真实图片、用户说明与其它章节', () => {
+    const clean = text => repairSpecText('design_spec.md', text, 1);
+    assert.equal(clean(emptyImageTable + '## IX. Content Outline\n'), '## VIII. Image Resource List\n无。\n## IX. Content Outline\n');
+    for (const row of ['| cover.jpg | hero | | |', '| none | 指定插画 | | |', '| none | none | | user |']) {
+        const real = emptyImageTable.replace('| none | none | | |', row);
+        assert.equal(clean(real), real);
+    }
+    assert.equal(clean('## III. Visual Theme\n| none | none | | |'), '## III. Visual Theme\n| none | none | | |');
+    const { normalizeImageResources } = require('../server/services/presentations/master/project-image-resources');
+    assert.throws(() => normalizeImageResources(emptyImageTable.replace('none', 'hero.jpg'), { preflight: true }),
+        { code: 'PPT_MASTER_PROJECT_SPEC_REVIEW_REQUIRED' });
+    assert.equal(clean(emptyImageTable.replace('| none | none | | |', '| none | — | — | — |')), '## VIII. Image Resource List\n无。\n');
+});
+
+test('旧检查点锁定的无图占位表仅由宿主按原摘要修复，复检前不可交付，修复不重画已通过页', async () => {
+    const sample = scenario(2);
+    const { state, turns, actions, deps } = sample;
+    const old = fixture.spec().replace(/## VIII\.[\s\S]*?(?=## IX\.)/u, emptyImageTable);
+    const { execute } = deps;
+    turns.push({ actions: [write(1), write(2)] });
+    let locked, checks = 0;
+    deps.execute = async (...args) => {
+        const op = args[2];
+        if (op.tool === 'check_svg' && op.args.includes('final')) {
+            checks++;
+            if (checks === 1) {
+                locked = globalThis.structuredClone(state);
+                throw new Error('模拟工作区中断');
+            }
+            if (checks === 2) return imageFailure;
+        }
+        if (op.action === 'read') return { path: op.path, offset: 0, nextOffset: null, text: old };
+        return execute(...args);
+    };
+    await assert.rejects(sample.run());
+    const prep = locked.projectPreparation;
+    prep.files['design_spec.md'] = digest(old);
+    prep.validation.signature = locked.authoringPages.lock = Object.values(prep.files).join(':');
+    locked.authoringPages.finishBlocked = true;
+    locked.failedChecks = [{ action: 'run', tool: 'check_svg', args: [project, '--canonical-authoring', '--stage', 'final', '--json'] }];
+    locked.steps = locked.request.maxSteps;
+    const changed = globalThis.structuredClone(locked);
+    changed.authoringPages.imageRepair = { from: digest(old) };
+    await assert.rejects(drive({ id: 1 }, 'test', changed, hooks, {
+        ...deps, execute: async (_user, _id, op) => {
+            assert.equal(op.action, 'read');
+            return { path: op.path, offset: 0, nextOffset: null, text: old + '工作区已变化' };
+        }
+    }), { code: 'PPT_MASTER_PROJECT_SPEC_REVIEW_REQUIRED' });
+    actions.length = 0;
+    const result = await drive({ id: 1 }, 'test', locked, hooks, deps);
+    assert.equal(result.receipt.packageCheck.checkedPages, 2);
+    assert.equal(checks, 3);
+    assert.deepEqual(actions.filter(a => a.action === 'write').map(a => a.path), ['report/design_spec.md']);
+    assert.ok(actions.some(a => a.tool === 'project' && a.args[0] === 'validate'));
+    assert.equal(locked.authoringPages.lock, locked.projectPreparation.validation.signature);
+    assert.equal(locked.failedChecks, undefined);
+});
+
+test('已覆盖范围重新切片不算进展，相同的整稿错误穿插读取仍须暂停', () => {
+    const progress = require('../server/services/presentations/master/inspection-progress').createInspectionProgress([]);
+    const read = (offset, length) => progress.evaluate([{ action: 'read', path: 'report/design_spec.md', offset }],
+        [{ action: 'read', result: { offset, nextOffset: offset + length, text: '文'.repeat(length) } }]);
+    assert.ok(read(0, 500).progressed);
+    assert.equal(read(100, 120).progressed, false);
+    assert.ok(read(450, 100).progressed);
+    assert.equal(read(350, 200).progressed, false);
+    const final = { action: 'run', tool: 'check_svg', args: [project, '--canonical-authoring', '--stage', 'final', '--json'] };
+    for (let i = 0; i < 3; i++) {
+        progress.evaluate([final], [{ action: 'run', result: imageFailure, error: '整稿检查失败' }]);
+        read(550 + 100 * i, 100);
+        assert.equal(progress.failed(), i === 2);
+    }
+});
+
+test('正文中的技术标识、已核实数字和未核实数字分流，保留原始引用与否定语境', async () => {
+    const current = () => ({ request: { operation: 'generate', profile: 'default', draftFirst: true, pageCount: 1, requireOutlineContent: true },
+        review: { approvals: {} }, managedProject: project });
+    const quote = '营业收入120万元。';
+    const claim = { text: '营业收入120万元', source: { path: 'instruction', quote } };
+    const check = (keyPoints, values = [], source = quote, state = current()) => normalizeStage({ stage: 'design', plan: {
+        project, summary: '经营汇报', pages: [{ title: '方案', keyPoints, values }] } }, state, async () => source);
+    const points = ['兼容 Windows 11 和 Office 365', '支持 Python 3.11 和 Node.js 22', '采用16:9宽屏布局'];
+    const normalized = await check([...points, claim.text], [claim]);
+    assert.deepEqual(normalized.plan.pages[0], { title: '方案', keyPoints: points, values: [claim] });
+    assert.deepEqual((await check([claim.text])).plan.pages[0].values, [claim]);
+    const ambiguous = current();
+    ambiguous.request.inputFiles = [{ kind: 'text', path: 'inputs/material-1.md' }];
+    await assert.rejects(check([claim.text], [], quote, ambiguous), err => err.citationIssues?.[0]?.text === claim.text);
+    for (const text of ['Windows 11 台', '支持 Python 3.11，累计节约20万元', '营业收入120万元', '客户比例16:9']) {
+        await assert.rejects(check(['定性说明', text], [], '计划营业收入120万元。'), err => {
+            assert.equal(err.citationIssues[0].page, 1);
+            assert.equal(err.citationIssues[0].text, text);
+            assert.deepEqual(err.citationDraft.plan.pages[0].keyPoints, ['定性说明']);
+            return true;
+        });
+    }
+});
+
+test('已选模板的八页分批清单仅补缺失正文，自动编制规范、排版、逐页核验并保留全部讲稿', async () => {
+    const { state, actions, turns, views, run, deps } = scenario(8);
+    state.request.requireOutlineContent = true;
+    state.request.template = { id: 'master-style-solution-proposal', type: 'runtime' };
+    state.templateSpec = { id: state.request.template.id, text: '模板', digest: digest('模板'), path: 'templates/test' };
+    state.installedTemplateProject = project;
+    state.review.approvals = {};
+    const pages = Array.from({ length: 8 }, (_, i) => ({ title: '标题' + (i + 1), keyPoints: i === 5 ? [] : ['核对交付成果'],
+        layout: i % 2 ? 'linear' : 'split', values: [] }));
+    turns.length = 0;
+    turns.push({ planPages: { offset: 0, project, summary: '工作进展', pages: pages.slice(0, 4) } },
+        { planPages: { offset: 4, pages: pages.slice(4) } }, { repairBody: [{ page: 6, keyPoints: ['补齐后再核对'] }] });
+    const execute = deps.execute;
+    deps.execute = async (...args) => {
+        const result = await execute(...args);
+        if (args[2].action === 'deliver') {
+            result.packageCheck.templateSpecDigest = state.templateSpec.digest;
+            result.packageCheck.checkedValues = 8;
+        }
+        return result;
+    };
+    const result = await run();
+    assert.equal(views.length, 3);
+    assert.match(views.at(-1)[0].content, /repairBody/u);
+    assert.equal(state.productionStats.componentPages, 8);
+    assert.equal(actions.filter(a => a.tool === 'project').length, 1);
+    assert.equal(actions.filter(a => a.path?.includes('/notes/')).length, 8);
+    assert.equal(actions.filter(a => a.tool === 'check_svg').length, 9);
+    assert.ok(actions.some(a => a.path?.endsWith('slide_06.svg') && a.text.includes('补齐后再核对')));
+    assert.equal(result.receipt.packageCheck.checkedValues, 8);
+    const { componentOutline } = require('../server/services/presentations/master/component-production');
+    assert.deepEqual(componentOutline(state).pages[5].points, ['补齐后再核对']);
+    state.authoringPages.proofs[6].digest = digest('已替换');
+    assert.equal(componentOutline(state), undefined);
+});
+
 test('自主制作八页只写一次，首页和单页检查去重，规范冻结，齐页后宿主自动复检导出交付', async () => {
     const { state, actions, turns, views, run } = scenario(8);
     const read = { action: 'read_runtime', path: 'templates/scaffolds/spec_lock.md' };

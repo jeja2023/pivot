@@ -38,6 +38,8 @@ function hostGuidance(state) {
         state.request.draftFirst && state.engine?.managedProject === 1 && state.managedProject && state.review?.approvals?.design
             && !state.pageRepair && '宿主逐页检查并保留通过页。写入首页后固定已核验的设计规范与执行锁，不再改写。按下一待写页顺序制作，避免重复读写或检查。全部页面完成后由宿主整稿复检、定稿、导出和回读。需要后续讲稿、动画、多媒体或特殊导出参数时，在最后一页或更早的动作批次顶层注明 continueAuthoring:true，完成附加工作后在末批设为 false 或提交完整导出动作。',
         state.request.draftFirst && '每个 keyPoints 正文要点都要逐字写到对应页的可见文字中，不能只放在备注。正文与关键数据共同计入核验容量。',
+        state.request.requireOutlineContent && state.request.template?.type === 'runtime' && !state.review?.approvals?.design
+            && '纯文字模板稿优先在每页清单中提交 layout，按内容选择 template（模板默认）、split（左右分栏）、grid（矩阵）、sequence（横向流程）、steps（纵向步骤）、linear（分行）。全部页面均指定这些版式时，宿主自动编制规范、生成页面并按正文生成讲稿。如有图片、专用图解、动画、配音、特殊讲稿或导出要求，指定 custom 继续自主绘制。',
         state.engine?.expandedChecklist === 1 && '每页可登记最多 24 项，全稿最多 480 项。密集表格可分布到多页。图表 number 使用与显示数据同单位的十进制数，允许省略千分位和末尾小数零。',
         '模板按宿主确认和校验证据安装。使用 apply_template 的正常校验流程，不使用 --skip-validation。',
         listGuidance,

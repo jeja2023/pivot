@@ -68,21 +68,33 @@ async function heartbeatConnector(user, input = {}) {
     await loadActiveDevice(user.id, deviceId);
     const now = getBeijingTimestamp();
     const grants = normalizeConnectorGrants(input.grants);
+    let grantsChanged = false;
     for (const grant of grants) {
         if (grant.authorized) {
-            await execute(`
+            // 同一条语句内区分续期与实际授权变更。重复心跳仍刷新在线时间。
+            const metadata = JSON.stringify(grant.metadata || {});
+            const changed = await execute(`
+                WITH renewed AS (
+                    UPDATE agent_local_connector_grants SET last_attested_at = ?, updated_at = ?
+                    WHERE device_id = ? AND grant_type = ? AND tenant_id = ? AND user_id = ?
+                      AND revoked_at IS NULL AND path_hint = ? AND label = ? AND metadata_json = ?::jsonb
+                    RETURNING id
+                )
                 INSERT INTO agent_local_connector_grants (id, device_id, tenant_id, user_id, grant_type, path_hint, label, metadata_json, revoked_at, last_attested_at, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?::jsonb, NULL, ?, ?, ?)
+                SELECT ?, ?, ?, ?, ?, ?, ?, ?::jsonb, NULL, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM renewed)
                 ON CONFLICT(device_id, grant_type) DO UPDATE SET
                     tenant_id = EXCLUDED.tenant_id, user_id = EXCLUDED.user_id, path_hint = EXCLUDED.path_hint,
                     label = EXCLUDED.label, metadata_json = EXCLUDED.metadata_json, revoked_at = NULL,
                     last_attested_at = EXCLUDED.last_attested_at, updated_at = EXCLUDED.updated_at
-            `, [crypto.randomBytes(20).toString('hex'), deviceId, tenant.tenantId, user.id, grant.grantType, grant.pathHint, grant.label, JSON.stringify(grant.metadata || {}), now, now, now]);
+            `, [now, now, deviceId, grant.grantType, tenant.tenantId, user.id, grant.pathHint, grant.label, metadata,
+                crypto.randomBytes(20).toString('hex'), deviceId, tenant.tenantId, user.id, grant.grantType, grant.pathHint, grant.label, metadata, now, now, now]);
+            if (changed) grantsChanged = true;
         } else {
-            await execute(`UPDATE agent_local_connector_grants SET revoked_at = ?, updated_at = ? WHERE device_id = ? AND grant_type = ? AND revoked_at IS NULL`, [now, now, deviceId, grant.grantType]);
+            const revoked = await execute(`UPDATE agent_local_connector_grants SET revoked_at = ?, updated_at = ? WHERE device_id = ? AND grant_type = ? AND revoked_at IS NULL`, [now, now, deviceId, grant.grantType]);
+            if (revoked) grantsChanged = true;
         }
     }
-    return { deviceId, grants: grants.filter(item => item.authorized).map(item => ({ type: item.grantType, pathHint: item.pathHint, label: item.label })) };
+    return { deviceId, grantsChanged, grants: grants.filter(item => item.authorized).map(item => ({ type: item.grantType, pathHint: item.pathHint, label: item.label })) };
 }
 
 async function listConnectorDevices(user) {

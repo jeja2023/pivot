@@ -227,7 +227,7 @@ async function loadAgentTools() {
 async function loadAgentRuntimeStatus() {
     const target = document.getElementById('agent-runtime-status');
     if (!target) return;
-    const res = await apiFetch(`${API_BASE}/agents/runtime`, { cache: 'no-store' });
+    const res = await apiFetch(`${API_BASE}/agents/runtime`, { cache: 'no-store', backgroundPoll: true });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
         PivotSafeHtml.setHtml(target, '');
@@ -243,7 +243,7 @@ async function loadAgentRuntimeStatus() {
 async function loadAgentMetrics() {
     const target = document.getElementById('agent-metrics');
     if (!target) return;
-    const res = await apiFetch(`${API_BASE}/agents/metrics?days=7`, { cache: 'no-store' });
+    const res = await apiFetch(`${API_BASE}/agents/metrics?days=7`, { cache: 'no-store', backgroundPoll: true });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
         PivotSafeHtml.setHtml(target, '');

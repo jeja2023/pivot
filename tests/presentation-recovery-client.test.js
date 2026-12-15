@@ -73,6 +73,45 @@ test('标准与原稿协作使用独立绑定，同名文稿和迟到响应互�
     native.stopPresenceHeartbeat();
 });
 
+test('协作检查只在远端版本或角色变化时加载正文，保留本地未保存修改和撤权处理', async () => {
+    let api, reads = 0, revoked = 0;
+    const view = { closest: () => null };
+    const sandbox = { document: { getElementById: () => view }, window: { Pivot: { exposeModule: (_name, value) => { api = value; } } } };
+    vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../client/chat/apps-workbench-presentations-realtime.js'), 'utf8'), sandbox);
+    const state = { active: { id: 'doc', version: 2, contentDigest: 'original', collaboratorRole: 'editor' } };
+    let remote = { ...state.active };
+    const refresh = api.createRefresh(state, {
+        apiBase: '/api/apps/presentations',
+        requestJson: async (url, options) => {
+            if (url === '/api/apps/presentations/doc/sync-state') {
+                assert.equal(options.backgroundPoll, true);
+                if (!remote) throw Object.assign(new Error('不可访问'), { status: 404 });
+                return remote;
+            }
+            assert.equal(url, '/api/apps/presentations/doc');
+            reads++;
+            return { presentation: { ...remote, content: { slides: [] } } };
+        },
+        onRevoked: () => { revoked++; }, onSourceUnavailable() {}, resetHistory() {}, setSaveState() {}, toast() {}, renderEditor() {}
+    });
+    assert.equal(await refresh(), false);
+    assert.equal(reads, 0);
+    remote.collaboratorRole = 'viewer';
+    assert.equal(await refresh(), true);
+    assert.equal(state.active.collaboratorRole, 'viewer');
+    state.dirty = true;
+    remote.contentDigest = 'changed';
+    assert.equal(await refresh(), true);
+    assert.equal(state.remoteVersionAvailable, true);
+    assert.equal(reads, 1);
+    assert.equal(await refresh({ force: true }), true);
+    assert.equal(state.active.contentDigest, 'changed');
+    assert.equal(reads, 2);
+    remote = null;
+    await assert.rejects(refresh(), /不可访问/);
+    assert.equal(revoked, 1);
+});
+
 test('旧文稿迟到的撤权和更新响应不会改变当前文稿', async () => {
     let api;
     const sandbox = { window: { Pivot: { exposeModule: (_name, value) => { api = value; } } } };

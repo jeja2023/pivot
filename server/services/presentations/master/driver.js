@@ -27,9 +27,10 @@ const { sourceBundleLimit } = require('./delivery');
 const { listWorkspace } = require('./workspace-list');
 const { projectValidationDetails, projectErrorKeys } = require('./project-validation-diagnostics');
 const { checklistLimits } = require('./checklist-limits');
-const { batchGuidance } = require('./plan-batches');
+const { batchGuidance, patchMissingBody } = require('./plan-batches');
 const { imageReviewTurn } = require('./image-evidence');
 const production = require('./autonomous-production');
+const { createComponentAuthor } = require('./component-production');
 
 const AUTHORITY = {
     generate: { default: 'workflows/generate-pptx.md', quick: 'workflows/profiles/quick-generate.md', beautify: 'workflows/profiles/beautify-pptx.md', image_to_pptx: 'workflows/profiles/image-to-pptx.md' },
@@ -44,7 +45,7 @@ async function resolveModel(user, request) {
     return model;
 }
 const correctable = new Set(['PPT_MASTER_ACTION_INVALID', 'PPT_MASTER_MODEL_OUTPUT_INVALID', 'PPT_MASTER_MODEL_TRUNCATED',
-    'PPT_MASTER_CHECKLIST_REQUIRED', 'PPT_MASTER_PAGE_SOURCE_REVIEW_REQUIRED']);
+    'PPT_MASTER_CHECKLIST_REQUIRED', 'PPT_MASTER_PAGE_SOURCE_REVIEW_REQUIRED', 'PPT_MASTER_PROJECT_SPEC_REVIEW_REQUIRED']);
 const MAX_CITATION_REPAIRS = 3;
 const MAX_INSPECTION_REPAIRS = 2;
 const MAX_FORMAT_RETRIES = 3;
@@ -59,7 +60,7 @@ function resetInspectionRepair(state) {
 }
 
 async function nextTurn(user, id, state, hooks, deps, inspection) {
-    let correction = '', actionRepair;
+    let correction = '', actionRepair, bodyRepair;
     let model;
     let fieldRetries = 0;
     let formatRetries = 0;
@@ -95,7 +96,7 @@ async function nextTurn(user, id, state, hooks, deps, inspection) {
                 // 仅当截断输出无法完整解析或含 write（避免半截文件落盘）时硬拒绝；短指令若已完整闭合可安全放行。
                 let parsedShort = null;
                 try {
-                    const candidateShort = repairedTurn(output, actionRepair);
+                    const candidateShort = patchMissingBody(repairedTurn(output, actionRepair), bodyRepair);
                     const hasWrite = Array.isArray(candidateShort?.actions) && candidateShort.actions.some(a => a?.action === 'write');
                     if (!hasWrite) parsedShort = await validateTurn(candidateShort, state, verifySource);
                 } catch (_) { parsedShort = null; }
@@ -105,7 +106,7 @@ async function nextTurn(user, id, state, hooks, deps, inspection) {
                 if (parsedShort.complete?.path) requireAuthoringPages(state, parsedShort.complete.path.split('/exports/')[0]);
                 return { turn: withFirstPageCheck(state, parsedShort), readResultBudget, pendingCitations: parsedShort.batchIssues };
             }
-            candidate = repairedTurn(output, actionRepair);
+            candidate = patchMissingBody(repairedTurn(output, actionRepair), bodyRepair);
             const turn = await validateTurn(candidate, state, verifySource);
             if (turn.complete?.path) requireAuthoringPages(state, turn.complete.path.split('/exports/')[0]);
             if (turn.requestInput?.plan?.templateUse && state.installedTemplateProject !== turn.requestInput.plan.project) {
@@ -200,7 +201,12 @@ async function nextTurn(user, id, state, hooks, deps, inspection) {
             formatRetries++;
             lastFailureSignature = failureSignature;
             correction = '上一回复未执行任何制作动作。请修正并只返回一个合法 JSON 对象。问题：' + correctionReason;
-            if (issues?.length && Array.isArray(candidate?.actions)) {
+            if (failure.missingBody?.length && (candidate?.planPages || candidate?.requestInput?.plan)) {
+                const pages = (candidate.planPages || candidate.requestInput.plan).pages;
+                bodyRepair = { turn: candidate, missingBody: failure.missingBody, pageOffset: failure.pageOffset };
+                correction += '仅返回 {"repairBody":[{"page":页码,"keyPoints":["正文要点"]}]}，每个待补页一项。需要补充的页面为'
+                    + JSON.stringify(failure.missingBody.map(page => ({ page, title: pages[page - failure.pageOffset - 1].title })));
+            } else if (issues?.length && Array.isArray(candidate?.actions)) {
                 actionRepair = { turn: candidate, issues };
                 fieldRetries++;
                 correction += issues.length === 1
@@ -219,7 +225,18 @@ async function nextTurn(user, id, state, hooks, deps, inspection) {
     }
 }
 async function drive(user, id, state, hooks, deps = {}) {
-    const execute = deps.execute || runtime.execute;
+    const execute = async (actor, taskId, action, options) => {
+        const stage = action.tool === 'check_svg' ? (action.args.includes('--page') ? 'svgCheckMs' : 'finalCheckMs')
+            : ['export', 'finalize'].includes(action.tool) ? 'exportMs' : action.action === 'deliver' ? 'packageCheckMs' : '';
+        const started = Date.now();
+        try { return await (deps.execute || runtime.execute)(actor, taskId, action, options); }
+        finally {
+            if (stage) {
+                const totals = state.phaseTimings ||= {};
+                totals[stage] = (totals[stage] || 0) + Math.max(0, Date.now() - started);
+            }
+        }
+    };
     const request = state.request;
     if (!state.bootstrapped) {
         await hooks.ensureCurrent();
@@ -321,8 +338,10 @@ async function drive(user, id, state, hooks, deps = {}) {
     prepareRevisionSources(state);
     const inspection = createInspectionProgress(state.messages, state.workflowPhaseFrom);
     const readReference = require('./runtime-references').runtimeReferenceReader(state);
+    const componentTurn = createComponentAuthor();
     // 新执行段再次核对整稿，不把中断前的检查当作当前工作区的结果。
     if (state.authoringPages) delete state.authoringPages.finalCheck;
+    let recovering = true, closingTurns = 0;
     for (;;) {
         await hooks.ensureCurrent();
         const exhausted = state.steps >= request.maxSteps;
@@ -344,11 +363,18 @@ async function drive(user, id, state, hooks, deps = {}) {
                 state.deferredExport = path;
                 state.messages.push({ role: 'user', content: '本次导出暂不能登记。' + failure.message });
             }
-        } else if (exhausted) {
-            break;
         } else {
-            automatic = pendingProjectValidation(state) || await recoverProjectSpecs(state, action => execute(user, id, action, hooks))
-                || resumeFirstPageCheck(state) || automaticTurn(state) || production.completionTurn(state);
+            const runTool = async action => {
+                await hooks.ensureCurrent();
+                return execute(user, id, action, hooks);
+            };
+            automatic = await production.recoverFinalCheck(state, runTool, recovering);
+            recovering = false;
+            if (!exhausted) automatic ||= pendingProjectValidation(state) || await recoverProjectSpecs(state, runTool)
+                || resumeFirstPageCheck(state) || automaticTurn(state) || await componentTurn(state);
+            automatic ||= production.completionTurn(state);
+            // 即使旧任务已到模型步骤上限，仍允许有限的宿主复检、修复及导出，不追加模型请求。
+            if (exhausted && (!automatic || ++closingTurns > 4)) break;
             if (automatic?.hostFinish) automatic = await validateTurn(automatic, state, undefined, { hostCompletion: true });
         }
         const { turn: proposed, readResultBudget = Infinity, pendingCitations, recoveredPlan } = automatic ? { turn: automatic }
@@ -409,8 +435,8 @@ async function drive(user, id, state, hooks, deps = {}) {
             continue;
         }
         // 历史与执行器必须使用同一份处理后的正文，以便核对写入回执。
-        for (const action of turn.actions || []) production.prepareSource(state, action);
-        const { imageReview: _imageReview, projectRepairSignature, ...visibleTurn } = turn;
+        if (!automatic?.componentPage) for (const action of turn.actions || []) production.prepareSource(state, action);
+        const { imageReview: _imageReview, projectRepairSignature, componentPage: _componentPage, ...visibleTurn } = turn;
         state.messages.push({ role: 'assistant', content: JSON.stringify(visibleTurn) });
         if (turn.requestInput) {
             const question = String(turn.requestInput.question || '').trim(), context = String(turn.requestInput.context || '').trim();
@@ -502,7 +528,7 @@ async function drive(user, id, state, hooks, deps = {}) {
             let hostPrecheckBlocked = false, reused = false;
             try {
                 try {
-                    result = production.reuseAction(state, action);
+                    if (!(automatic && state.authoringPages?.imageRepair)) result = production.reuseAction(state, action);
                     if (!result) {
                         requireValidatedProject(state, action);
                         requirePageSource(state, action);
@@ -592,6 +618,7 @@ async function drive(user, id, state, hooks, deps = {}) {
                     : observation.projectIssues?.length ? projectIssueText(observation.projectIssues) + '。已保存诊断。'
                         : observation.pageCheck || observation.errorCode === 'PPT_MASTER_PROJECT_SPEC_REVIEW_REQUIRED'
                             ? (observation.publicError || observation.error) : '制作操作未完成，已保存诊断与检查点。';
+                if (state.authoringPages?.imageRepair) failureMessage = '整稿检查发现图片清单异常，正在核对原始规范并修复无图占位行。';
                 await hooks.checkpoint(state, { phase: 'authoring', message: failureMessage });
                 break;
             }
@@ -618,6 +645,15 @@ async function drive(user, id, state, hooks, deps = {}) {
             }
         }
         state.messages[state.messages.length - 1].content = JSON.stringify(observations);
+        if (automatic?.componentPage) {
+            if (failureMessage) state.projectPreparation.components.manualPage = automatic.componentPage;
+            else {
+                const stats = state.productionStats ||= {};
+                const generated = state.projectPreparation.components.pages ||= {};
+                generated[automatic.componentPage] = state.authoringPages.proofs[automatic.componentPage].digest;
+                stats.componentPages = Object.keys(generated).length;
+            }
+        }
         if (projectRepairSignature) state.projectPreparation.savedRepairSignature = projectRepairSignature;
         if (pausedPage) {
             recordTurnDiagnostic(state, summarizeExecutedTurn(turn, observations, { outcome: 'failed', errorCode: 'PPT_MASTER_PAGE_SOURCE_RETRIES_EXHAUSTED' }));

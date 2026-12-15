@@ -244,6 +244,7 @@ const adminFeatureScripts = [
     '/chat/models-actions.js',
     '/chat/users.js',
     '/chat/user-record-preview.js',
+    '/chat/audit-requests.js',
     '/chat/audit-center.js',
     '/chat/stats.js',
     '/chat/stats-monitor-utils.js',

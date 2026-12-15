@@ -56,8 +56,10 @@ test('异步文件日志退出前可冲刷，运行日志不复制请求正文�
         const express = require('express'), app = express();
         app.use(httpLogger);
         app.get('/api/sample/:id', (_req,res)=>res.json({ ok:true }));
+        app.post('/api/mcp/helper/touch', (req,res)=>res.sendStatus(req.query.deny ? 403 : 200));
         const server = app.listen(0,'127.0.0.1', async () => {
             await fetch('http://127.0.0.1:' + server.address().port + '/api/sample/428?text=sample-private-query');
+            for (const suffix of ['', '?deny=1']) await fetch('http://127.0.0.1:' + server.address().port + '/api/mcp/helper/touch' + suffix, { method: 'POST' });
             logger.info({ requestMessages: 'sample-private-message', batchSample: { item:'sample-private-item' } },'日志冲刷验收');
             server.closeAllConnections(); server.close();
             for(let i=0; i<100 && !getLogFileStatus().ready; i++) await new Promise(r=>setTimeout(r,10));
@@ -72,6 +74,8 @@ test('异步文件日志退出前可冲刷，运行日志不复制请求正文�
     assert.match(body,/日志冲刷验收/);
     assert.match(body,/\/api\/sample\/:id/);
     assert.doesNotMatch(body,/sample-private/);
+    assert.match(body, /helper\/touch 403/);
+    assert.doesNotMatch(body, /helper\/touch 200/);
 });
 
 test('审计日志页面左对齐布局、模块来源拆列展示，历史无元数据记录不渲染冗余执行者', { timeout: 60000 }, async () => {
@@ -90,7 +94,12 @@ test('审计日志页面左对齐布局、模块来源拆列展示，历史无�
             window.API_BASE = '/api';
             window.Pivot = {
                 legacy: { currentUser: { id: 1, username: 'admin', role: 'admin' }, loadLogs: () => {} },
-                exposeModule: (name, api) => { window.auditApi = api; }
+                modules: {},
+                moduleApi(name) { return this.modules[name]; },
+                exposeModule(name, api) {
+                    this.modules[name] = api;
+                    if (name === 'settings.audit') window.auditApi = api;
+                }
             };
             window.isSuperAdminUser = () => true;
             window.formatDateToCN = value => String(value || '');
@@ -124,6 +133,7 @@ test('审计日志页面左对齐布局、模块来源拆列展示，历史无�
             };
         </script>
         <script src="/chat/stats-monitor-utils.js"></script>
+        <script src="/chat/audit-requests.js"></script>
         <script src="/chat/audit-center.js"></script>`));
     const server = http.createServer(app);
     await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -347,7 +357,62 @@ test('审计日志页面左对齐布局、模块来源拆列展示，历史无�
             shownBeforeExpiry: true,
             hiddenAfterExpiry: true
         });
+        const sent = await page.evaluate(async () => {
+            window.auditApi.reset();
+            const params = [];
+            const event = (id, path, ip, time, reason = 'AUTH_MISSING') => ({
+                id, dataset: 'audit', category: 'background', timestamp: '2026-12-15T06:' + time + '+08:00',
+                details: path, action: '读取业务请求', ip_address: ip,
+                audit_meta: { result: 'denied', reason, source: 'desktop', code: 'GET ' + path,
+                    httpStatus: 401, actorType: 'anonymous', requestId: 'poll-' + id }
+            });
+            const active = '/api/announcements/active', history = '/api/announcements/history';
+            const data = [
+                event(6, active, '10.0.0.1', '10:02'), event(5, history, '10.0.0.1', '10:01'),
+                event(4, active, '10.0.0.2', '10:00'), event(3, active, '10.0.0.2', '04:00'),
+                event(2, active, '10.0.0.2', '03:00', 'TOKEN_INVALID'),
+                ...[1, 0].map(id => ({
+                    ...event(id, '/api', '10.0.0.2', '02:00'), category: 'security', action: '提交业务请求',
+                    audit_meta: { code: 'POST /api', source: 'web', httpStatus: 403, result: 'denied', reason: 'CSRF_INVALID', requestId: 'post-' + id }
+                }))
+            ];
+            window.apiFetch = async url => {
+                if (url.includes('/compliance/jobs')) return { ok: true, json: async () => ({ job: null }) };
+                params.push(url);
+                return { ok: true, json: async () => ({ data, total: data.length, boundary: '6' }) };
+            };
+            window.downloadFileByFetch = url => params.push(url);
+            document.getElementById('log-filter-category').value = 'background';
+            await window.auditApi.load(1, 15);
+            window.auditApi.download();
+            return params;
+        });
+        assert.equal(sent.length, 2);
+        assert.ok(sent.every(url => url.includes('category=background')));
+        assert.match(sent[1], /boundary=6/);
+        const toggle = page.locator('.audit-group-toggle').first();
+        assert.equal(await page.locator('.audit-group-toggle').count(), 2);
+        assert.match(await toggle.innerText(), /2 条拒绝.*首次 .*10:01.*末次 .*10:02/);
+        assert.equal(await page.locator('#log-list-body .audit-detail-trigger:visible').count(), 5);
+        await toggle.press('Enter');
+        assert.equal(await toggle.getAttribute('aria-expanded'), 'true');
+        assert.equal(await page.locator('#log-list-body .audit-detail-trigger:visible').count(), 7);
+        await page.getByRole('button', { name: /获取历史公告/ }).click();
+        const pollDetail = await page.locator('#audit-detail-content').innerText();
+        assert.match(pollDetail, /未携带登录凭证/);
+        assert.match(pollDetail, /AUTH_MISSING/);
+        assert.match(pollDetail, /poll-5/);
+        await page.keyboard.press('Escape');
+        await toggle.click();
         await page.setViewportSize({ width: 390, height: 840 });
+        await toggle.click();
+        assert.equal(await toggle.getAttribute('aria-expanded'), 'true');
+        const legacyGroup = page.locator('.audit-group-toggle').last();
+        assert.match(await legacyGroup.innerText(), /2 条拒绝.*安全事件.*未记录具体接口/);
+        await legacyGroup.click();
+        await page.getByRole('button', { name: /^未记录具体接口/ }).first().click();
+        assert.match(await page.locator('#audit-detail-content').innerText(), /防跨站请求校验失败/);
+        await page.keyboard.press('Escape');
         assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1));
     } finally {
         await browser?.close();

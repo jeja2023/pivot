@@ -12,6 +12,8 @@
         document: '文档', analysis: '数据分析', account: '账号', speech: '语音', delivery: '文件交付', knowledge: '知识库', other: '其他'
     };
     const label = key => Object.hasOwn(labels, key) ? labels[key] : '未知';
+    const categoryName = key => window.Pivot.moduleApi('settings.auditRequests').categoryName(key);
+    const localizeReason = reason => window.Pivot.moduleApi('settings.auditRequests').localizeReason(reason);
     const eventTime = record => record.timestamp ? formatDateToCN(record.timestamp) : '时间未知';
     let request, account, boundary, applied = '', jobTimer, jobExpireTimer, jobId, jobExpiresAt = 0, jobVersion = 0, activeTrigger = null;
     const fields = () => Array.from(document.querySelectorAll('#audit-filters [id^="log-filter-"]'));
@@ -301,6 +303,9 @@
     };
 
     const fallbackRouteLabels = {
+        '/api/health': '服务健康状态检测',
+        '/api/announcements/active': '获取当前生效公告',
+        '/api/announcements/history': '获取历史公告',
         '/api/events': '实时事件推送流',
         '/api/agents/local-devices/:deviceid/attest': '本机设备身份证明',
         '/api/agents/local-devices/challenge': '本机设备身份挑战',
@@ -314,6 +319,7 @@
     };
 
     const actionCodeLabels = {
+        'device.grants.changed': '变更本机工具授权',
         'app.visit': '访问应用',
         'settings.visit': '访问系统设置',
         'settings.load_failed': '设置数据加载失败',
@@ -330,32 +336,6 @@
         PUT: '更新',
         PATCH: '调整',
         DELETE: '删除'
-    };
-
-    const reasonLabels = {
-        SETTINGS_LOAD_FAILED: '客户端报告设置数据加载失败',
-        CLIENT_CLOSED: '客户端主动断开连接',
-        USER_STOPPED: '用户主动停止生成',
-        CHAT_CANCELLED: '用户已中止本次生成',
-        MODEL_STREAM_IDLE_TIMEOUT: '模型流式响应空闲超时',
-        MODEL_STREAM_MAX_DURATION: '对话生成超过最大时长上限',
-        STREAM_INTERRUPTED: '上游模型流传输中断',
-        MODEL_REQUEST_ERROR: '上游模型请求异常',
-        CHAT_ERROR: '对话处理异常',
-        OPERATION_FAILED: '业务操作执行失败',
-        MODEL_EMPTY_RESPONSE: '模型未返回有效内容',
-        EXPORT_TOO_LARGE: '导出范围过大',
-        HTTP_400: '请求参数无效（400）',
-        HTTP_401: '身份未认证（401）',
-        HTTP_403: '无权访问（403）',
-        HTTP_404: '目标资源不存在（404）',
-        HTTP_409: '操作状态冲突（409）',
-        HTTP_429: '请求过于频繁（429）',
-        HTTP_499: '客户端已取消请求（499）',
-        HTTP_500: '服务端内部异常（500）',
-        HTTP_502: '上游服务网关异常（502）',
-        HTTP_503: '服务暂时不可用（503）',
-        HTTP_504: '上游响应超时（504）'
     };
 
     const routeFeatureRules = [
@@ -539,6 +519,7 @@
     function localizeDetailText(rawDetails) {
         const text = String(rawDetails || '').trim();
         if (!text) return '';
+        if (text === '/api' || text === '/v1') return '未记录具体接口';
         const state = text.startsWith('状态 ') ? text.slice(3) : text;
         const statusNames = {
             retry_wait: '等待重试', awaiting_approval: '等待审批', waiting_approval: '等待审批', approval_required: '需要审批',
@@ -576,13 +557,6 @@
         const typeLabel = typeKey ? (objectTypeLabels[typeKey.toLowerCase()] || labels[typeKey.toLowerCase()] || typeKey) : '';
         if (typeLabel && idText) return `${typeLabel}（${idText}）`;
         return typeLabel || idText;
-    }
-
-    function localizeReason(rawReason) {
-        const code = String(rawReason || '').trim();
-        if (!code) return '';
-        if (Object.hasOwn(reasonLabels, code)) return reasonLabels[code];
-        return code;
     }
 
     function buildMetaSection(title, items, wide = false) {
@@ -706,6 +680,7 @@
             ['显示名', record.nickname],
             ['执行者', m.actorType ? label(m.actorType) : ''],
             ['部门', m.unit || record.unit],
+            ['类别', categoryName(record.category)],
             ['模块', label(m.module)],
             ['功能', resolveAuditFeature(record)],
             ['来源', label(m.source)],
@@ -714,6 +689,7 @@
             ['IP 地址', record.ip_address],
             ['响应状态', m.httpStatus],
             ['原因说明', localizeReason(m.reason), m.reason],
+            ['原因码', localizeReason(m.reason) !== m.reason ? m.reason : ''],
             ['耗时', m.durationMs == null ? '' : m.durationMs + ' 毫秒'],
             ['尝试次数', m.attempt],
             ['发起人编号', m.initiatorId || record.user_id]
@@ -789,7 +765,7 @@
         const resultTd = document.createElement('td');
         const resultTone = ['denied', 'interrupted', 'failed'].includes(m.result) ? 'audit-failed' : m.result === 'success' ? 'audit-ok' : '';
         resultTd.className = ['text-center', 'audit-col-result', resultTone].filter(Boolean).join(' ');
-        resultTd.title = resultText;
+        resultTd.title = [categoryName(record.category), resultText, localizeReason(m.reason)].filter(Boolean).join(' · ');
         const badge = document.createElement('span');
         badge.className = 'audit-result-badge ' + resultBadgeClass(m.result);
         badge.textContent = resultText;
@@ -803,7 +779,8 @@
         trigger.className = 'audit-detail-trigger';
         const rawDetails = String(record.details || '').replace(/\s+/g, ' ').trim();
         const localized = localizeDetailText(rawDetails);
-        const previewText = localized || '查看详情';
+        const previewText = [localized, ['failed', 'denied'].includes(m.result) ? localizeReason(m.reason) : '']
+            .filter(Boolean).join(' · ') || '查看详情';
         trigger.title = rawDetails && rawDetails !== previewText
             ? `${previewText}（${rawDetails}，点击查看完整详情）`
             : `${previewText}（点击查看完整详情）`;
@@ -846,8 +823,10 @@
             const summaryTail = isTraceFilterActive(params) && Number(data.total) === 1
                 ? '当前追踪编号暂未发现其他跨表或后续阶段记录'
                 : '展开详情可追踪关联事件';
-            $('audit-summary').textContent = `共 ${data.total} 条 · ${data.asOf || '本次查询'} 已提交记录 · ${summaryTail}`;
-            tbody.replaceChildren(...data.data.map((item, i) => row(item, (page - 1) * limit + i + 1)));
+            const groups = window.Pivot.moduleApi('settings.auditRequests').renderAuditRows(tbody, data.data, (page - 1) * limit,
+                { row, label, eventTime, resolveAuditFeature, localizeActionCode });
+            const hint = groups ? `本页合并显示 ${groups} 组重复请求，导出保留逐条记录` : summaryTail;
+            $('audit-summary').textContent = `共 ${data.total} 条 · ${data.asOf || '本次查询'} 已提交记录 · ${hint}`;
             if (!data.data.length) renderTableMessage(tbody, 12, '暂无匹配的日志');
             renderPagination('logs', data.total, page);
             if (jobExpiresAt && Date.now() >= jobExpiresAt) hidePackageBar({ clearJob: true });

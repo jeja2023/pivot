@@ -275,12 +275,7 @@ app.use('/api', csrfMiddleware);
 app.use('/v1', csrfMiddleware);
 
 app.get('/api/health', healthProbeLimiter, asyncHandler(async (req, res) => {
-    const health = await getSystemHealthSnapshot({ public: true });
-    const database = health.checks.find(check => check.name === 'database') || { status: 'error', message: '数据库健康探针未返回结果' };
-    health.checks = health.checks.map(check => check.name === 'database' ? { name: 'database', ...database } : check);
-    health.status = health.checks.some(check => check.status === 'error')
-        ? 'error'
-        : health.checks.some(check => check.status === 'degraded') ? 'degraded' : 'ok';
+    const health = await getSystemHealthSnapshot({ public: true, audit: req.operationAudit });
     return res.status(health.status === 'error' ? 503 : 200).json({
         service: 'pivot-ai',
         timestamp: getBeijingTimestamp(),

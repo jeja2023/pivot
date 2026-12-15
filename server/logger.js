@@ -199,14 +199,9 @@ const logger = pino({
     }
 }, pino.multistream(streams));
 
+const backgroundRequests = new Set(require('./audit-routes').backgroundCodes);
 const HIGH_FREQUENCY_BACKGROUND_URLS = new Set([
     '/api/health',
-    '/api/mcp/local-device/heartbeat',
-    '/api/mcp/local-device/tasks/next',
-    '/api/mcp/local-device/connector/heartbeat',
-    '/api/mcp/local-device/connector/tasks/claim',
-    '/api/agents/local-devices/challenge',
-    '/api/agents/deliveries/claim',
     '/favicon.ico',
     '/favicon.png',
     '/common/logo.png'
@@ -228,6 +223,11 @@ const httpLogger = pinoHttp({
         if (res.statusCode >= 400) return 'warn';
         if (Date.now() - req.logStartedAt >= slowMs && !String(res.getHeader('content-type')).includes('text/event-stream')) return 'warn';
         const url = (req.originalUrl || req.url || '').split(/[?#]/)[0];
+        if (req.operationAudit?.grantsChanged) return 'info';
+        const template = req.route?.path;
+        if (!req.operationAudit?.failed && (req.operationAudit?.idlePoll
+            || backgroundRequests.has(req.method + ' ' + url)
+            || (typeof template === 'string' && backgroundRequests.has(req.method + ' /api' + template)))) return 'trace';
         if (HIGH_FREQUENCY_BACKGROUND_URLS.has(url) || url === '/api/models/test') return 'trace';
         if (req.method === 'GET' || req.method === 'OPTIONS') return Math.random() < sampleRate ? 'info' : 'trace';
         return 'info';

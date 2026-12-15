@@ -102,6 +102,8 @@
             reused.reusedReferences && '复用指引 ' + reused.reusedReferences + ' 次',
             reused.reusedWrites && '省去相同写入 ' + reused.reusedWrites + ' 次',
             reused.protectedWrites && '保留通过版本 ' + reused.protectedWrites + ' 次',
+            reused.repairedImageTables && '已修复空图片清单 ' + reused.repairedImageTables + ' 次',
+            reused.componentPages && '按视觉方案排版 ' + reused.componentPages + ' 页',
             zeroReports && '端点用量异常 ' + zeroReports + ' 轮，已标记估算'
         ].filter(Boolean);
         panel.appendChild(node('p', 'presentation-master-task-summary', details.join(' · ')));
@@ -147,9 +149,12 @@
         const passedCount = pages.filter(page => page.status === 'passed').length;
         const aiCount = pages.filter(page => page.renderMode === 'ai').length;
         const fallbackCount = pages.filter(page => page.renderMode === 'fallback').length;
+        const structuredCount = pages.filter(page => page.renderMode === 'structured').length;
+        const attempts = pages.reduce((sum, page) => sum + (page.aiAttempts || 0), 0);
         const chartCount = pages.filter(page => page.renderMode === 'chart').length;
         const modes = [aiCount && 'AI 精排 ' + aiCount + ' 页', chartCount && '原生图表 ' + chartCount + ' 页',
-            fallbackCount && '保底 ' + fallbackCount + ' 页'].filter(Boolean);
+            structuredCount && '方案排版 ' + structuredCount + ' 页', fallbackCount && '保底 ' + fallbackCount + ' 页',
+            attempts && '精排尝试 ' + attempts + ' 次'].filter(Boolean);
         const modeNote = modes.length ? '（' + modes.join(' · ') + '）' : '';
         const listSummary = node('summary', 'presentation-master-outline-pages-summary');
         listSummary.append(
@@ -174,6 +179,8 @@
             );
             if (fromOutline && page.renderMode === 'ai') {
                 rowSummary.appendChild(node('span', 'presentation-master-outline-page-badge is-ai', 'AI 模板精排'));
+            } else if (fromOutline && page.renderMode === 'structured') {
+                rowSummary.appendChild(node('span', 'presentation-master-outline-page-badge is-ai', '按视觉方案排版'));
             } else if (fromOutline && page.renderMode === 'fallback') {
                 rowSummary.appendChild(node('span', 'presentation-master-outline-page-badge is-fallback', '保底版式'));
             } else if (fromOutline && page.renderMode === 'chart') {
@@ -212,7 +219,7 @@
                 mountOutlineFailures(records, page, failures, node, showAsHistory);
             }
             if (retry && page.canRetry) {
-                const retryLabel = page.status === 'passed' && page.renderMode === 'fallback'
+                const retryLabel = page.status === 'passed' && ['fallback', 'structured'].includes(page.renderMode)
                     ? '重新 AI 精排第 ' + page.page + ' 页'
                     : '重试第 ' + page.page + ' 页';
                 const button = node('button', 'btn-secondary presentation-master-outline-retry-btn', retryLabel);
@@ -344,7 +351,7 @@
     function mountOutlineControls(panel, value, { openPages, openHistory = new Set(), openList, node, retry, openOutline }) {
         mountVisualThemeSwatch(panel, value.visualTheme, node);
         const allowFallbackRetry = Boolean(value.status === 'completed' && value.outlinePlanId
-            && value.outlinePages?.some(page => page.canRetry && page.renderMode === 'fallback'));
+            && value.outlinePages?.some(page => page.canRetry && ['fallback', 'structured'].includes(page.renderMode)));
         mountOutlinePages(panel, value.outlinePages, {
             openPages, openHistory, openList: openList || value.status === 'failed', node, fromOutline: Boolean(value.outlinePlanId),
             retry: (value.recoverable || allowFallbackRetry) && (value.outlinePlanId || value.error?.code === 'PPT_MASTER_PAGE_SOURCE_RETRIES_EXHAUSTED') ? retry : null
@@ -372,18 +379,23 @@
         if (timings && typeof timings === 'object') {
             const labels = [
                 ['preparingMs', '准备'],
+                ['planModelMs', '清单规划'],
+                ['authorModelMs', '自主制稿'],
+                ['repairModelMs', '模型修页'],
                 ['visualPlanMs', '视觉规划'],
-                ['aiModelMs', 'AI 精排'],
+                ['pageAuthoringMs', '制稿实际等待'],
+                ['aiModelMs', '精排累计（含失败）'],
                 ['svgCheckMs', '矢量检查'],
                 ['finalCheckMs', '整稿检查'],
                 ['exportMs', '导出'],
+                ['packageCheckMs', '交付回读'],
                 ['deliveryReviewMs', '终稿核验']
             ];
             const parts = labels
                 .filter(([key]) => Number.isFinite(timings[key]) && timings[key] > 0)
                 .map(([key, label]) => `${label} ${formatDuration(timings[key])}`);
             if (parts.length) {
-                panel.appendChild(node('p', 'presentation-master-task-summary', '阶段耗时：' + parts.join(' · ')));
+                panel.appendChild(node('p', 'presentation-master-task-summary', '阶段耗时（并行阶段有重叠） ' + parts.join(' · ')));
             }
         }
         const warnings = Array.isArray(value?.qualityWarnings) ? value.qualityWarnings : [];

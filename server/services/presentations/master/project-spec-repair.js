@@ -1,6 +1,7 @@
 'use strict';
 
 const { createHash } = require('node:crypto');
+const { normalizeImageResources } = require('./project-image-resources');
 
 function fillSlideRelationships(text, pageCount) {
     const lines = text.split(/\r?\n/u);
@@ -30,7 +31,7 @@ function fillSlideRelationships(text, pageCount) {
 }
 
 function repairSpecText(name, text, pageCount) {
-    if (name === 'design_spec.md') return fillSlideRelationships(text, pageCount);
+    if (name === 'design_spec.md') return fillSlideRelationships(normalizeImageResources(text), pageCount);
     if (name !== 'spec_lock.md') return text;
     // 只处理能无损转换的数字、色值和分隔符，不猜测版式、色板或缺失事实。
     const normalized = text.replace(/(^## (?:typography|colors|canvas)[ \t]*\r?\n)([\s\S]*?)(?=^#{1,2} |(?![\s\S]))/gmu,

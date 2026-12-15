@@ -534,7 +534,8 @@ test('每轮明细显示失败调用、旧记录和分钟进位，桌面与窄�
             id: 'fixture-task', status: 'failed', request: { presentationId: '', tokenBudget: 0 },
             workflowProgress: { phase: 'first_page', goal: '完成首张页面', calls: 4, limit: 16 },
             actionSummary: { uniquePages: 8, pageRewrites: 2 },
-            productionStats: { reusedChecks: 3, reusedReferences: 1, protectedWrites: 2 },
+            productionStats: { reusedChecks: 3, reusedReferences: 1, protectedWrites: 2, componentPages: 5, repairedImageTables: 1 },
+            phaseTimings: { planModelMs: 61000, exportMs: 2400 },
             draftCitationIssues: [{ page: 1, item: 1, reason: '需核对原文' }, { page: 2, titleClaim: true, reason: '标题待核对' }],
             usageDiagnostics: [
                 { ...prior, call: 1, outcome: 'retry', correctionKind: 'action_fields', actionType: 'write', actionIndex: 1,
@@ -558,6 +559,9 @@ test('每轮明细显示失败调用、旧记录和分钟进位，桌面与窄�
         await expect(panel).toContainText('本阶段已发起 4 / 16 次模型请求');
         await expect(panel).toContainText('已写入 8 页，重写 2 次');
         await expect(panel).toContainText('复用检查 3 次');
+        await expect(panel).toContainText('按视觉方案排版 5 页');
+        await expect(panel).toContainText('已修复空图片清单 1 次');
+        await expect(panel).toContainText('清单规划 1 分 1 秒');
         await expect(panel).toContainText('端点用量异常 1 轮');
         const citations = panel.locator('details.presentation-master-citation-details');
         await expect(citations.locator('p').first()).toBeHidden();

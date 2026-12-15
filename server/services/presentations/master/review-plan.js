@@ -11,6 +11,7 @@ const { imageOrigin, imageTranscription, supplementImageOrigin } = require('./im
 const { normalizeTemplateUse } = require('./template-application');
 const { writeCorrection, listGuidance } = require('./action-parameters');
 const { missingTitleClaims, quantitativeClauses } = require('./title-evidence');
+const { componentLayout } = require('./outline-visual-contract');
 
 const digest = value => createHash('sha256').update(JSON.stringify(value), 'utf8').digest('hex');
 const draftPlanDigest = plan => createHash('sha256').update(canonicalJson(plan), 'utf8').digest('hex');
@@ -160,10 +161,27 @@ async function normalizeStage(input, state, verifySource, { partial = false, tru
     for (const [pageIndex, page] of pages.entries()) {
         const title = valueText(page?.title, 180, '页面标题');
         // 封面、目录及定性说明页常省略 values，无损归一化为空数组而非直接打回。
-        const rawValues = page?.values === undefined || page?.values === null
+        const entries = page?.values === undefined || page?.values === null
             ? (Array.isArray(page?.items) ? page.items : Array.isArray(page?.facts) ? page.facts : [])
             : page.values;
-        if (!Array.isArray(rawValues) || rawValues.length > perPage || (totalValues += rawValues.length) > total) {
+        if (!Array.isArray(entries) || entries.length > perPage) throw invalid('第 ' + (pageOffset + pageIndex + 1) + ' 页关键数据无效，每页最多核验 ' + perPage + ' 项。');
+        const rawValues = entries.slice(), keyPoints = [];
+        const rawKeyPoints = page.keyPoints !== undefined ? page.keyPoints : (Array.isArray(page.points) ? page.points : undefined);
+        if (state.request.draftFirst && rawKeyPoints !== undefined) {
+            if (!Array.isArray(rawKeyPoints)) throw invalid('每页最多填写六条正文要点。');
+            const nonEmpty = rawKeyPoints.filter(point => typeof point !== 'string' || point.trim());
+            if (nonEmpty.length > 6) throw invalid('每页最多填写六条正文要点。');
+            const points = new Set(nonEmpty.map(point => valueText(point, 120, '正文要点')));
+            for (const text of points) {
+                if (text === title) continue;
+                if (!quantitativeClauses(text).length) { keyPoints.push(text); continue; }
+                // 保留已有数据的下标及图表关系。新增的数字走与 values 相同的逐项证据、修复和占位流程。
+                if (entries.some(entry => !entry?.chart && (typeof entry === 'string' ? entry : entry?.text)?.trim?.() === text)) continue;
+                const source = typeof verifySource === 'function' && await uniquePointSource(text, availablePaths, readSource);
+                rawValues.push({ text, ...(source ? { source } : {}) });
+            }
+        }
+        if (rawValues.length > perPage || (totalValues += rawValues.length) > total) {
             throw invalid(`每页最多核验 ${perPage} 项关键数据，全稿最多 ${total} 项。请将密集数据分布到适当页面，没有关键数据的页面填空数组。`);
         }
         const values = [];
@@ -193,7 +211,8 @@ async function normalizeStage(input, state, verifySource, { partial = false, tru
             if (entry.source === undefined) {
                 if (previous || state.request.draftFirst && needsNumericEvidence
                     && !(trustedPlaceholders && text === `数据待核对（第 ${valueIndex + 1} 项）`)) {
-                    failures.push({ ...fact, path: previous?.path || '', excerpt: previous?.excerpt, reason: '仍需为该数据项提供可核对的引用。' });
+                    failures.push({ ...fact, path: previous?.path || '', excerpt: previous?.excerpt,
+                        reason: valueIndex >= entries.length ? '正文中的业务数字已转为关键数据，请附原文依据。' : '仍需为该数据项提供可核对的引用。' });
                 }
                 continue;
             }
@@ -269,15 +288,8 @@ async function normalizeStage(input, state, verifySource, { partial = false, tru
         }
         const normalizedPage = { title, values };
         if (state.request.draftFirst) {
-            const rawKeyPoints = page.keyPoints !== undefined ? page.keyPoints : (Array.isArray(page.points) ? page.points : undefined);
-            if (rawKeyPoints !== undefined) {
-                if (!Array.isArray(rawKeyPoints)) throw invalid('每页最多填写六条正文要点。');
-                const nonEmpty = rawKeyPoints.filter(point => typeof point !== 'string' || point.trim());
-                if (nonEmpty.length > 6) throw invalid('每页最多填写六条正文要点。');
-                const keyPoints = [...new Set(nonEmpty.map(point => valueText(point, 120, '正文要点')))].filter(point => point !== title);
-                if (keyPoints.some(point => quantitativeClauses(point).length)) throw invalid('含业务数字的要点请填入关键数据数组并附原文依据。正文要点保留定性内容。');
-                if (keyPoints.length) normalizedPage.keyPoints = keyPoints;
-            }
+            if (componentLayout(page.layout)) normalizedPage.layout = page.layout;
+            if (keyPoints.length) normalizedPage.keyPoints = keyPoints;
             if (state.request.requireOutlineContent && !normalizedPage.keyPoints?.length && !values.some(value => value.text !== title)) {
                 missingBody.push(pageOffset + pageIndex + 1);
             }
@@ -333,7 +345,8 @@ async function normalizeStage(input, state, verifySource, { partial = false, tru
         }
         normalized.push(normalizedPage);
     }
-    if (missingBody.length) throw invalid(`第 ${missingBody.join('、')} 页缺少正文要点。请为这些页面填写实际结论或内容，并保留已提交的所有页面与证据。`);
+    if (missingBody.length) throw Object.assign(invalid('第 ' + missingBody.join('、') + ' 页缺少正文要点。请为这些页面填写实际结论或内容，并保留已提交的所有页面与证据。'),
+        { missingBody, pageOffset });
     for (const [key, fact] of requiredFacts) {
         if (fact.allowOmit || seen.has(key)) continue;
         const matchingPages = normalized.filter(page => page.title === fact.title);
@@ -363,6 +376,18 @@ async function normalizeStage(input, state, verifySource, { partial = false, tru
         });
     }
     return { stage, plan };
+}
+
+async function uniquePointSource(text, paths, readSource) {
+    let match;
+    for (const path of paths) {
+        const source = await readSource(path);
+        const quote = uniqueSentence(source, text);
+        if (!quote) continue;
+        if (match || !supportsClaimContext(source, quote, text)) return null;
+        match = { path, quote };
+    }
+    return match;
 }
 
 async function normalizeCitationPatch(patch, state, verifySource) {
@@ -562,6 +587,9 @@ function reviewGuidance(state) {
         ? '此任务先制作初稿。使用 requestInput.kind=confirmation 仅向宿主提交内部清单，宿主会自动校验并推进。每页另在 keyPoints 填写结论及定性正文要点，涉及业务数字的要点放入 values。'
         : '等 Pivot 返回用户批准，无需另起确认服务。';
     const pageCount = stage === 'design' && fixedPageCount(state.request) && state.request.pageCount;
+    if (stage === 'design' && state.request.draftFirst && (state.planBatch || pageCount > 6 && state.request.requireOutlineContent)) {
+        return '按 planPages 分批登记。每页含标题 title 和正文 keyPoints。业务数字放在 values，逐项填写 text 和 source:{path,quote}，保留原指标、数值、单位和口径。没有数据时填空数组。需要新材料时先按路径读取。';
+    }
     return stage
         ? `当前宿主确认协议优先：下一阶段为 ${stage}（${labels[stage]}）。用 requestInput.kind=confirmation、stage=${stage}、question、plan 提交。${draftGuidance} plan 填写 summary，填写实际 project，design 另填顺序 pages:[{title,values:[{text,source?:{path,quote}}]}]。${pageCount ? `完整清单的 pages 必须按顺序含全部 ${pageCount} 页，无关键数据的页面填 values:[]。` : ''}引用材料时先读取实际来源，复制含指标、数字、单位和限定条件的连续原文作 quote，从该引文截取页面实际显示的 text。制作要求仅能佐证其中明确写出的事实。完成清单校验前禁止导出。`
         : '宿主确认阶段：必需阶段均已批准。按已批准的项目与清单继续制作；修改清单须重新提交用户批准。';

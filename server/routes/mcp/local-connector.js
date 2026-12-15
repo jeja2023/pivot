@@ -9,7 +9,9 @@ function mountLocalConnectorRoutes(router, authMiddleware) {
     router.post('/mcp/local-device/connector/heartbeat', authMiddleware, asyncHandler(async (req, res) => {
         const body = req.body || {};
         await assertDeviceSignature(req.user, { deviceId: body.deviceId, purpose: 'connector', nonce: body.nonce, signature: body.signature, payload: connectorHeartbeatPayload({ nonce: body.nonce, deviceId: body.deviceId }) });
-        res.json({ success: true, connector: await heartbeatConnector(req.user, body) });
+        const { grantsChanged, ...connector } = await heartbeatConnector(req.user, body);
+        if (req.operationAudit) req.operationAudit.grantsChanged = grantsChanged;
+        res.json({ success: true, connector });
     }));
     router.get('/mcp/local-device/connector/status', authMiddleware, asyncHandler(async (req, res) => {
         res.json({ success: true, devices: await listConnectorDevices(req.user) });

@@ -2,6 +2,7 @@
 
 const { query, queryOne, transaction, execute } = require('../db/client');
 const { getAuditActionFilterValues, localizeAuditLogRow } = require('../audit-actions');
+const { backgroundCodes } = require('../audit-routes');
 const { isSuperAdmin } = require('../permissions');
 const { normalizePage, normalizeLimit } = require('../http');
 
@@ -85,8 +86,19 @@ function auditQuery(user, filters = {}) {
         'p.id::text AS id,p.user_id,p.action,p.details,p.ip_address,p.timestamp,p.audit_meta,p.delivery_id' : 'p.*'},
         '${name}'::text AS dataset, ${name === 'audit' ? 'p.id' : 'NULL::bigint'} AS audit_id FROM (${projections[name]})
         p(id,user_id,action,details,ip_address,"timestamp",audit_meta,delivery_id)`).join(' UNION ALL ');
-    const fields = [], params = [];
+    const category = text(filters.category);
+    if (category && !['business', 'security', 'background', 'runtime', 'unknown'].includes(category)) invalid();
+    // 按请求用途归类，后台接口的拒绝仍可按结果筛选。读时分类，不改写旧记录。
+    const classified = `SELECT p.*, CASE
+        WHEN p.dataset='audit' AND p.audit_meta->>'code'='GET /api/health' THEN 'runtime'
+        WHEN p.dataset='audit' AND p.audit_meta->>'code'=ANY(?::text[]) THEN 'background'
+        WHEN p.audit_meta->>'result'='denied' OR p.audit_meta->>'code'='device.grants.changed' OR p.audit_meta->>'code' LIKE '% /api/auth/%'
+            OR p.audit_meta->>'httpStatus' IN ('401','403','429') THEN 'security'
+        WHEN p.audit_meta IS NULL OR p.audit_meta='{}'::jsonb THEN 'unknown'
+        ELSE 'business' END AS category FROM (${projected}) p`;
+    const fields = [], params = [backgroundCodes];
     function add(sql, ...values) { fields.push(sql); params.push(...values); }
+    if (category) add('l.category = ?', category);
     const username = text(filters.username), action = text(filters.action), details = text(filters.details, 256), ip = text(filters.ip);
     const boundary = text(filters.boundary, 22);
     if (boundary) {
@@ -108,7 +120,7 @@ function auditQuery(user, filters = {}) {
             add("l.audit_meta->>'objectType' IN ('delivery','deliveries','agent_artifact_delivery_intents')");
         } else add(`l.audit_meta->>'${key}' = ?`, value);
     }
-    const from = `FROM (${projected}) l ${auditUserJoin('l')}
+    const from = `FROM (${classified}) l ${auditUserJoin('l')}
         ${fields.length ? 'WHERE ' + fields.join(' AND ') : ''}`;
     const sql = `SELECT l.*, COALESCE(NULLIF(u.deleted_username,''),u.username) AS username, u.nickname, u.unit
         ${from} ORDER BY l.timestamp DESC NULLS LAST, l.dataset, l.audit_id DESC, l.id DESC`;

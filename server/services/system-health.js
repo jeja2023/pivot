@@ -32,22 +32,24 @@ async function checkDatabaseAsync(timeoutMs = 2000, {
 } = {}) {
     try {
         const pool = getPool();
-        if (!pool) return { status: 'error', message: 'PostgreSQL 数据库连接池未初始化' };
+        if (!pool) return { status: 'error', reason: 'HEALTH_DB_UNAVAILABLE', message: 'PostgreSQL 数据库连接池未初始化' };
         let timer = null;
         try {
-            const timeout = new Promise((_, reject) => {
-                timer = setTimeoutFn(() => reject(new Error('数据库健康探针超时')), timeoutMs);
+            const timedOut = Symbol();
+            const timeout = new Promise(resolve => {
+                timer = setTimeoutFn(() => resolve(timedOut), timeoutMs);
                 timer?.unref?.();
             });
             const result = await Promise.race([pool.query('SELECT 1 AS ok'), timeout]);
+            if (result === timedOut) return { status: 'error', reason: 'HEALTH_DB_TIMEOUT', message: '数据库健康探针超时' };
             return result?.rows?.[0]?.ok === 1
                 ? { status: 'ok', message: 'PostgreSQL 查询探针正常' }
-                : { status: 'error', message: 'PostgreSQL 查询探针返回异常' };
+                : { status: 'error', reason: 'HEALTH_DB_QUERY_FAILED', message: 'PostgreSQL 查询探针返回异常' };
         } finally {
             if (timer) clearTimeoutFn(timer);
         }
-    } catch (e) {
-        return { status: 'error', message: e.message };
+    } catch {
+        return { status: 'error', reason: 'HEALTH_DB_QUERY_FAILED', message: '数据库健康查询失败，请检查数据库连接。' };
     }
 }
 
@@ -193,11 +195,17 @@ function overallStatus(checks) {
     return 'ok';
 }
 
-async function getPublicSystemHealthSnapshot() {
-    const checks = [];
-    checks.push({ name: 'database', ...(await checkDatabaseAsync()) });
-    const memory = checkMemory();
-    checks.push({ name: 'memory', status: memory.status });
+async function getPublicSystemHealthSnapshot({ audit, databaseProbe = checkDatabaseAsync, memoryProbe = checkMemory } = {}) {
+    const database = await databaseProbe();
+    const memory = memoryProbe();
+    const checks = [
+        { name: 'database', status: database.status, message: database.message },
+        { name: 'memory', status: memory.status }
+    ];
+    if (audit && database.status === 'error') audit.reason = database.reason;
+    if (audit && memory.status === 'error') {
+        audit.reason = audit.reason ? audit.reason + '_MEMORY' : 'HEALTH_MEMORY_HIGH';
+    }
     return {
         status: overallStatus(checks),
         timestamp: getBeijingTimestamp(),
@@ -206,7 +214,7 @@ async function getPublicSystemHealthSnapshot() {
 }
 
 async function getSystemHealthSnapshot(options = {}) {
-    if (options.public === true) return getPublicSystemHealthSnapshot();
+    if (options.public === true) return getPublicSystemHealthSnapshot(options);
     return getDetailedSystemHealthSnapshot(options);
 }
 

@@ -91,10 +91,10 @@
         const current = currentBinding();
         try {
             const currentSlideId = state.activeSlideIdProvider ? state.activeSlideIdProvider() : '';
-            const data = await requestJson(`${apiBase()}/${encodeURIComponent(state.activePresentationId)}/presence`, jsonOptions({
-                activeSlideId: currentSlideId || '',
-                slideId: currentSlideId || ''
-            }));
+            const data = await requestJson(`${apiBase()}/${encodeURIComponent(state.activePresentationId)}/presence`, {
+                ...jsonOptions({ activeSlideId: currentSlideId || '', slideId: currentSlideId || '' }),
+                backgroundPoll: true
+            });
             if (!current()) return;
             const list = Array.isArray(data.presences) ? data.presences : (Array.isArray(data.activeCollaborators) ? data.activeCollaborators : []);
             state.presences = list;

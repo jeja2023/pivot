@@ -21,7 +21,7 @@ const { requiresOutlineReconfirmation } = require('./outline-plans');
 const { assertReadableOutlineSvg } = require('./outline-readable-svg');
 const { assertPageCompositionIntent } = require('./outline-ai-svg-readability-normalizer');
 const { describeSvgComposition, repeatedComposition } = require('./outline-composition-review');
-const { paletteFor } = require('./outline-visual-contract');
+const { paletteFor, componentLayout } = require('./outline-visual-contract');
 const { chartVisibleText } = require('./outline-chart');
 const { outlineNotes } = require('./outline-notes');
 const { readInterruptedPage } = require('./outline-page-recovery');
@@ -32,6 +32,7 @@ const DEFAULT_AI_PAGE_CONCURRENCY = 3;
 const PROGRESS_SNAPSHOT_INTERVAL = 3;
 const MAX_ATTEMPTS = ATTEMPTS_PER_RUN * 2;
 const MAX_AI_ATTEMPTS = AI_WINDOW_ATTEMPTS * 2;
+const incompleteSvg = new Set(['PPT_MASTER_OUTLINE_AI_SVG_TRUNCATED', 'PPT_MASTER_OUTLINE_AI_SVG_INVALID']);
 const temporaryServiceErrors = new Set(['PPT_SERVICE_TIMEOUT', 'PPT_SERVICE_UNAVAILABLE', 'PPT_SERVICE_BUSY', 'PPT_SERVICE_CAPACITY']);
 const UNCONFIRMED_TEXT_MESSAGE = 'AI 候选稿包含未确认的文字。';
 const legacyUnconfirmedText = /^\s*(?:页面包含已确认大纲之外的文字(?=$|[\s，。,.；;：:])|候选稿混入了未确认的文字，无法在保留大纲内容的同时自动移除。?$)/u;
@@ -134,8 +135,6 @@ async function driveOutline(user, id, state, hooks, deps = {}) {
                 totalPages: outline.pages.length };
             let visualSystem = production.visualSystem || null;
             // 模板安装（远程工作区）与全稿视觉规划（大模型调用）互不依赖，并行执行以缩短准备阶段耗时。
-            const installPromise = installTemplate(state, state.managedProject, execute);
-            installPromise.catch(() => {});
             const planStarted = Date.now();
             const planPromise = (useVisualPlanner && !visualSystem) ? (async () => {
                 await report('preparing', '正在结合主题与模板规范规划全稿视觉系统…');
@@ -168,8 +167,13 @@ async function driveOutline(user, id, state, hooks, deps = {}) {
                     addTiming(state, 'visualPlanMs', Date.now() - planStarted);
                 }
             })() : Promise.resolve(visualSystem);
-            planPromise.catch(() => {});
-            const [, plannedVisualSystem] = await Promise.all([installPromise, planPromise]);
+            const [installed, planned] = await Promise.allSettled([
+                installTemplate(state, state.managedProject, execute), planPromise
+            ]);
+            hooks.signal?.throwIfAborted();
+            if (installed.status === 'rejected') throw installed.reason;
+            if (planned.status === 'rejected') throw planned.reason;
+            const plannedVisualSystem = planned.value;
             if (plannedVisualSystem) {
                 visualSystem = plannedVisualSystem;
                 production.visualSystem = visualSystem;
@@ -202,7 +206,6 @@ async function driveOutline(user, id, state, hooks, deps = {}) {
             production.checkedReadable = true;
             production.pages = pages.map(contract => ({ contract, status: 'pending', attempts: 0, retryUntil: initialWindow, failures: [] }));
             production.projectReady = true;
-            addTiming(state, 'preparingMs', Date.now() - prepareStarted);
             markMilestone(state, 'firstPlan');
             await report('authoring', visualSystem ? `全稿视觉系统「${visualSystem.themeName}」已就绪，正在逐页精排。` : '项目规范已通过校验，正在制作页面。');
         } catch (failure) {
@@ -210,6 +213,8 @@ async function driveOutline(user, id, state, hooks, deps = {}) {
                 production.projectError = failure.expose ? failure.message : '模板项目准备失败，请核对执行服务。';
             }
             throw failure;
+        } finally {
+            addTiming(state, 'preparingMs', Date.now() - prepareStarted);
         }
     }
     const project = state.managedProject;
@@ -217,7 +222,9 @@ async function driveOutline(user, id, state, hooks, deps = {}) {
     const activeWindow = production.aiWindow ? AI_WINDOW_ATTEMPTS : ATTEMPTS_PER_RUN;
     let aiDisabledForRun = false, aiDisableReason = '';
     let aiSuccessCount = production.pages.filter(item => item.status === 'passed' && item.renderMode === 'ai').length;
-    let consecutiveTransientFailures = 0;
+    let consecutiveTransientFailures = 0, incompletePages = 0;
+    const blueprintFor = page => !page.forceAi && !page.qualityFeedback && componentLayout(
+        production.visualSystem?.pageBlueprints?.find(item => item.page === page.contract.page)?.layout);
     let workspaceChain = Promise.resolve();
     const withWorkspaceLock = fn => {
         const next = workspaceChain.then(fn, fn);
@@ -243,6 +250,7 @@ async function driveOutline(user, id, state, hooks, deps = {}) {
         if (fatalError || page.status === 'passed') return;
         const { contract } = page;
         const pageData = outline.pages[contract.page - 1];
+        const chosen = useAi && !pageData.chart && blueprintFor(page);
         const windowStart = Math.max(0, page.retryUntil - activeWindow);
         let retryFeedback = page.qualityFeedback ? { previousError: page.qualityFeedback } : null;
         let forceFallbackForPage = false, lastAiFailure = page.pendingWrite?.fallbackReason || '';
@@ -255,8 +263,11 @@ async function driveOutline(user, id, state, hooks, deps = {}) {
             const restoring = interrupted;
             interrupted = false;
             const attemptInWindow = Math.max(0, page.attempts - windowStart - Number(restoring));
+            const structured = restoring && page.pendingWrite ? page.pendingWrite.mode === 'structured'
+                : Boolean(chosen && !attemptInWindow);
             const tryingAi = restoring && page.pendingWrite ? page.pendingWrite.mode === 'ai'
-                : !pageData.chart && useAi && !aiDisabledForRun && !forceFallbackForPage && attemptInWindow < activeWindow - 1;
+                : !structured && !pageData.chart && useAi && !aiDisabledForRun && !forceFallbackForPage && attemptInWindow < activeWindow - 1;
+            const mode = structured ? 'structured' : tryingAi ? 'ai' : pageData.chart ? 'chart' : 'fallback';
             const variant = tryingAi ? 0 : Math.min(ATTEMPTS_PER_RUN - 1, fallbackAttempts++);
             if (!restoring) {
                 page.attempts++;
@@ -268,7 +279,7 @@ async function driveOutline(user, id, state, hooks, deps = {}) {
             const progressText = restoring ? `正在复核中断前的第 ${contract.page} 页源稿。` : tryingAi
                 ? (retryFeedback ? `正在按版式核验意见优化第 ${contract.page} / ${production.pages.length} 页。`
                     : `正在按所选模板精排第 ${contract.page} / ${production.pages.length} 页。`)
-                : (useAi ? `第 ${contract.page} / ${production.pages.length} 页切换保底版式并检查。`
+                : (structured ? '正在按视觉方案排版第 ' + contract.page + ' 页。' : useAi ? `第 ${contract.page} / ${production.pages.length} 页切换保底版式并检查。`
                     : `正在制作和检查第 ${contract.page} / ${production.pages.length} 页。`);
             await report('authoring', progressText);
             let diff = null, actual = null;
@@ -278,13 +289,17 @@ async function driveOutline(user, id, state, hooks, deps = {}) {
                 if (restoring) {
                     svg = await withWorkspaceLock(() => readInterruptedPage(page, project, execute));
                 } else if (tryingAi) {
-                    svg = await authorPage({
-                        user, state, outline, page: pageData, contract, design: production.design,
-                        visualSystem: production.visualSystem, templateSpec: state.templateSpec, retryFeedback, hooks, deps, modelCache
-                    });
-                    addTiming(state, 'aiModelMs', Date.now() - modelStarted);
+                    try {
+                        svg = await authorPage({
+                            user, state, outline, page: pageData, contract, design: production.design,
+                            visualSystem: production.visualSystem, templateSpec: state.templateSpec, retryFeedback, hooks, deps, modelCache
+                        });
+                    } finally {
+                        addTiming(state, 'aiModelMs', Date.now() - modelStarted);
+                        page.aiAttempts = (page.aiAttempts || 0) + 1;
+                    }
                 } else {
-                    svg = renderer(pageData, variant);
+                    svg = renderer(pageData, variant, structured ? chosen : undefined);
                 }
                 const digest = sha256(svg);
                 const knownFailure = page.failures.find(item => item.digest === digest && item.run === page.retryUntil);
@@ -292,7 +307,7 @@ async function driveOutline(user, id, state, hooks, deps = {}) {
                     page.status = page.attempts < page.retryUntil ? 'checking' : 'needs_attention';
                     if (tryingAi) {
                         lastAiFailure = knownFailure.message;
-                        retryFeedback = { ...retryFeedback, previousError: knownFailure.message, repeatedCandidate: true };
+                        forceFallbackForPage = true;
                     }
                     await report('authoring', `已保存第 ${contract.page} 页的相同失败记录。`);
                     continue;
@@ -320,7 +335,7 @@ async function driveOutline(user, id, state, hooks, deps = {}) {
                 const pageWarnings = [...(readability?.warnings || [])];
                 const candidateComposition = outline.visualReviewVersion === 1
                     ? describeSvgComposition(svg, pageData, outline.pages.length) : null;
-                if (outline.visualReviewVersion === 1 && tryingAi) {
+                if (outline.visualReviewVersion === 1 && (tryingAi || structured)) {
                     assertPageCompositionIntent(svg, pageData, outline.pages.length);
                 }
                 // PPT Master 服务按任务工作区加独占锁，仅对工作区写入、矢量检查与快照串行化，不再阻塞多页并行 AI 精排。
@@ -359,15 +374,15 @@ async function driveOutline(user, id, state, hooks, deps = {}) {
                         if (batch?.written?.path !== contract.path || batch?.written?.sha256 !== sha256(svg)) {
                             throw runtime.error('文件写入回执与预期不符。', 'PPT_MASTER_OUTLINE_WRITE_UNVERIFIED', 422);
                         }
-                        result = batch.written;
+                        result = { ...batch.written, notesVerified: batch.notes?.path === notesPath && batch.notes.sha256 === sha256(notesText) };
                         layout = batch.check;
-                        page.pendingWrite = { sha256: result.sha256, mode: tryingAi ? 'ai' : pageData.chart ? 'chart' : 'fallback',
+                        page.pendingWrite = { sha256: result.sha256, mode,
                             fallbackReason: lastAiFailure || aiDisableReason };
                         page.status = 'written';
                         markMilestone(state, 'firstPageWrite');
                     } else {
                         result = restoring ? { path: contract.path, sha256: digest } : await writeProjectFile(contract.path, svg);
-                        page.pendingWrite = { sha256: result.sha256, mode: tryingAi ? 'ai' : pageData.chart ? 'chart' : 'fallback',
+                        page.pendingWrite = { sha256: result.sha256, mode,
                             fallbackReason: lastAiFailure || aiDisableReason };
                         page.status = 'written';
                         markMilestone(state, 'firstPageWrite');
@@ -375,6 +390,9 @@ async function driveOutline(user, id, state, hooks, deps = {}) {
                         layout = await execute({ action: 'run', tool: 'check_svg', args: checkArgs });
                     }
                     addTiming(state, 'svgCheckMs', Date.now() - checkStarted);
+                    if (!Number.isInteger(layout?.exitCode)) {
+                        throw runtime.error('页面检查回执不完整，请重试该页。', 'PPT_MASTER_OUTLINE_WRITE_UNVERIFIED', 422);
+                    }
                     if (layout.exitCode !== 0) {
                         const reasons = checkIssues(layout, [contract.path])[0]?.reasons || [];
                         const layoutError = runtime.error('页面版式未通过矢量检查。' + reasons.join('、'), 'PPT_MASTER_OUTLINE_PAGE_LAYOUT', 422);
@@ -384,6 +402,8 @@ async function driveOutline(user, id, state, hooks, deps = {}) {
                     }
                     if (restoring || health.authorPageBatch !== 1) {
                         await writeProjectFile(notesPath, notesText);
+                    } else if (result.notesVerified !== true) {
+                        throw runtime.error('单页讲稿写入回执与预期不符，请重试该页。', 'PPT_MASTER_OUTLINE_WRITE_UNVERIFIED', 422);
                     }
                     page.status = 'passed';
                     page.renderMode = page.pendingWrite.mode;
@@ -392,16 +412,18 @@ async function driveOutline(user, id, state, hooks, deps = {}) {
                     if (pageWarnings.length) page.warnings = pageWarnings;
                     else delete page.warnings;
                     delete page.qualityFeedback;
+                    delete page.forceAi;
                     if (tryingAi) {
                         aiSuccessCount++;
                         consecutiveTransientFailures = 0;
+                        incompletePages = 0;
                     }
-                    if (!tryingAi && (lastAiFailure || aiDisableReason)) page.fallbackReason = lastAiFailure || aiDisableReason;
+                    if (mode === 'fallback' && (lastAiFailure || aiDisableReason)) page.fallbackReason = lastAiFailure || aiDisableReason;
                     else delete page.fallbackReason;
                     page.sourceDigest = result.sha256;
                     page.checkedAt = new Date().toISOString();
                     page.checkMs = Date.now() - started;
-                    await report('authoring', `第 ${contract.page} 页已通过${tryingAi ? '模板精排与' : useAi ? '保底版式' : ''}检查。`);
+                    await report('authoring', '第 ' + contract.page + ' 页已通过' + ({ ai: '模板精排与版式', structured: '方案排版', chart: '原生图表', fallback: '保底版式' })[mode] + '检查。');
                     pagesSinceLastSnapshot++;
                     lastSnapshotPayload = { action, result };
                     if (pagesSinceLastSnapshot >= PROGRESS_SNAPSHOT_INTERVAL || production.pages.every(item => item.status === 'passed')) {
@@ -430,6 +452,21 @@ async function driveOutline(user, id, state, hooks, deps = {}) {
                 delete page.pendingWrite;
                 if (tryingAi) {
                     lastAiFailure = failure.expose ? failure.message : '模型精排未通过校验。';
+                    const invalidSvg = incompleteSvg.has(failure.code);
+                    const last = page.failures.at(-1);
+                    if (invalidSvg && last?.run === page.retryUntil && incompleteSvg.has(last.code)) {
+                        forceFallbackForPage = true;
+                        // 首次探测连续两次无法返回完整源页，或多页出现同类故障时，停止本轮自由绘制。
+                        if (++incompletePages >= 2 || aiSuccessCount === 0) {
+                            aiDisabledForRun = true;
+                            aiDisableReason = '模型反复返回不完整的 SVG，本轮剩余页面将按大纲排版。可在逐页检查中单页重排，或调整大纲并切换模型。';
+                            production.qualityWarnings ||= [];
+                            if (!production.qualityWarnings.some(item => item.code === 'SVG_GENERATION_STOPPED')) {
+                                production.qualityWarnings.push({ page: 0, code: 'SVG_GENERATION_STOPPED', message: aiDisableReason });
+                            }
+                            await report('authoring', aiDisableReason);
+                        }
+                    }
                     const timedOut = failure.code === 'PPT_MASTER_MODEL_TIMEOUT';
                     const isTransient = TRANSIENT_MODEL_ERRORS.has(failure.code);
                     const canRetryTimeout = timedOut && attemptInWindow < activeWindow - 2
@@ -474,6 +511,7 @@ async function driveOutline(user, id, state, hooks, deps = {}) {
                     } else {
                         retryFeedback = {
                             previousError: lastAiFailure,
+                            ...(invalidSvg ? { invalidSvg: true } : {}),
                             missingTitle: diff?.missingTitle === true,
                             missingPoints: (diff?.missingValues || []).map(index => ({ index, text: contract.values[index - 1]?.text || '' })),
                             ...(diff?.unexpectedText ? {
@@ -511,11 +549,15 @@ async function driveOutline(user, id, state, hooks, deps = {}) {
     const pendingPages = production.pages.filter(page => page.status !== 'passed');
     // 启用 AI 精排且尚无已通过页时，先独立完成首页面探测，确保模型不可用或熔断时立即中止而不浪费并发调用。
     if (useAi && aiSuccessCount === 0 && pendingPages.length) {
-        await producePage(pendingPages.shift());
+        const probe = pendingPages.findIndex(page => !blueprintFor(page) && !outline.pages[page.contract.page - 1].chart);
+        if (probe >= 0) {
+            try { await producePage(pendingPages.splice(probe, 1)[0]); }
+            catch (failure) { fatalError ||= failure; }
+        }
     }
     const requestedConcurrency = Number(deps.concurrency);
     const maxConcurrency = resolvePageConcurrency(Number.isInteger(requestedConcurrency) ? requestedConcurrency : undefined);
-    const workerCount = useAi && pendingPages.length > 1
+    const workerCount = useAi && !state.request.tokenBudget && pendingPages.length > 1
         ? Math.min(pendingPages.length, maxConcurrency)
         : 1;
     let nextIndex = 0;
@@ -609,7 +651,7 @@ async function driveOutline(user, id, state, hooks, deps = {}) {
 }
 
 function canRetryFallbackPage(state, page, cap) {
-    return Boolean(page && page.status === 'passed' && page.renderMode === 'fallback'
+    return Boolean(page && page.status === 'passed' && ['fallback', 'structured'].includes(page.renderMode)
         && state.outlineProduction?.aiWindow && page.attempts < cap);
 }
 
@@ -623,6 +665,7 @@ function retryOutlinePage(state, pageNumber) {
         throw runtime.error('本页当前无法重试，请检查任务状态或调整大纲后重新制作。', 'PPT_MASTER_OUTLINE_PAGE_RETRY_UNAVAILABLE', 409);
     }
     if (retryableFallback) {
+        page.forceAi = true;
         delete page.renderMode;
         delete page.fallbackReason;
     }
@@ -653,6 +696,7 @@ function outlineProgress(state) {
         return {
             page: page.page, id: page.id, title: page.title, points: page.points,
             status: current?.status || 'pending', attempts: current?.attempts || 0,
+            ...(current?.aiAttempts ? { aiAttempts: current.aiAttempts } : {}),
             ...(current?.renderMode ? { renderMode: current.renderMode } : {}),
             ...(fallbackReason ? { fallbackReason } : {}),
             ...(current?.status === 'passed' && finalPages.has(page.page) ? { finalVisual: 'passed' } : {}),
@@ -667,10 +711,12 @@ function outlineProgress(state) {
 function outlineCompletionMessage(state) {
     const pages = (state.outlineProduction?.pages || []).filter(item => item.status === 'passed');
     const aiCount = pages.filter(item => item.renderMode === 'ai').length;
+    const structured = pages.filter(item => item.renderMode === 'structured').length;
     const charts = pages.filter(item => item.renderMode === 'chart').length;
     const fallback = pages.filter(item => item.renderMode === 'fallback').map(item => item.contract.page);
     const summary = [
-        aiCount > 0 && (fallback.length || charts ? aiCount + ' 页完成 AI 模板精排。' : '全部 ' + aiCount + ' 页完成 AI 模板精排。'),
+        aiCount > 0 && (fallback.length || charts || structured ? aiCount + ' 页完成 AI 模板精排。' : '全部 ' + aiCount + ' 页完成 AI 模板精排。'),
+        structured > 0 && structured + ' 页按 AI 视觉方案排版。',
         charts > 0 && (charts + ' 页包含经核对的原生图表。'),
         fallback.length > 0 && (fallback.length + ' 页使用保底版式（第 ' + fallback.join('、') + ' 页）。')
     ].filter(Boolean).join('');

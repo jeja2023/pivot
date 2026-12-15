@@ -298,22 +298,26 @@ async function apiFetch(url, options = {}) {
 
 async function fetchWithSession(url, options) {
     const timeoutMs = resolveRequestTimeout(options);
-    const requestOptions = { ...options };
+    const { backgroundPoll = false, ...requestOptions } = options;
+    const owner = currentUser;
+    const stale = () => backgroundPoll && (!owner || currentUser !== owner || requestOptions.signal?.aborted);
     delete requestOptions.timeoutMs;
     const originalRequest = async () => {
         const headers = authHeaders(requestOptions.headers || {});
+        if (stale() || (backgroundPoll && !headers['X-CSRF-Token'])) {
+            throw new Error('当前会话不可用，已暂停后台请求。');
+        }
         return fetchWithTimeout(url, { credentials: 'same-origin', ...requestOptions, headers }, timeoutMs);
     };
 
     // 唤醒切回前台或令牌临近过期/正在续期时，先等待单飞续期完成再发业务请求，避免抢跑触发瞬时 401 AUTH_MISSING。
-    if (shouldPreRefreshBeforeRequest(url)) {
+    if (stale()) throw new Error('后台请求已停止。');
+    if (shouldPreRefreshBeforeRequest(url) || (backgroundPoll && !authHeaders()['X-CSRF-Token'])) {
         try {
             await refreshAccessToken({ proactive: true });
         } catch (e) {
-            if (e?.sessionInvalid) {
-                handleUnauthorized();
-                throw e;
-            }
+            if (e?.sessionInvalid && !stale()) handleUnauthorized();
+            if (e?.sessionInvalid || backgroundPoll) throw e;
         }
     }
 
@@ -323,17 +327,22 @@ async function fetchWithSession(url, options) {
         ? await window.Pivot.authSession.run(originalRequest) : await originalRequest();
     const data = (res.status === 401 || res.status === 403) ? await res.clone().json().catch(() => ({})) : {};
 
+    if (stale()) return res;
+    if (backgroundPoll && res.status === 401 && ['AUTH_IP_BINDING_REQUIRED', 'AUTH_IP_MISMATCH'].includes(data.code)) {
+        handleUnauthorized();
+        return res;
+    }
     if (shouldRefreshAfterAuthFailure(res, data, url)) {
         try {
             await refreshAccessToken();
             const retryRes = await originalRequest();
             const retryData = (retryRes.status === 401 || retryRes.status === 403) ? await retryRes.clone().json().catch(() => ({})) : {};
-            if (shouldEndSessionAfterRetry(retryRes, retryData, url)) {
+            if (!stale() && (shouldEndSessionAfterRetry(retryRes, retryData, url) || (backgroundPoll && retryRes.status === 401))) {
                 handleUnauthorized();
             }
             return retryRes;
         } catch (e) {
-            if (e.sessionInvalid) handleUnauthorized();
+            if (e.sessionInvalid && !stale()) handleUnauthorized();
             throw e;
         }
     }

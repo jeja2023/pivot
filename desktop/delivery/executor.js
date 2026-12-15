@@ -302,6 +302,13 @@ function createDeliveryExecutor(options = {}) {
 
     /** 轮询一次：领取并交付至多一个意图，无待办时返回 idle。 */
     async function runOnce() {
+        if (options.canPoll && !await options.canPoll()) {
+            state.registeredDeviceId = '';
+            state.lastAttestAt = 0;
+            state.lastError = '';
+            state.lastStatus = 'idle';
+            return { status: 'idle' };
+        }
         const deviceId = identity.getDeviceId();
         await ensureRegistered(deviceId);
         try {

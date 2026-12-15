@@ -12,6 +12,7 @@
 
     async function request(path, body, { signal, timeoutMs } = {}) {
         const response = await apiFetch(API_BASE + '/mcp/helper/' + path, {
+            backgroundPoll: path === 'touch',
             method: body ? 'POST' : 'GET',
             headers: body ? { 'Content-Type': 'application/json' } : {},
             body: body ? JSON.stringify(body) : undefined,

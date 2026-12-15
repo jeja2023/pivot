@@ -68,4 +68,8 @@ function compositionFor(page, totalPages) {
     return 'content';
 }
 
-module.exports = { toneFor, paletteFor, minimumBodyPx, hex, compositionFor };
+function componentLayout(value) {
+    return ['template', 'split', 'grid', 'sequence', 'steps', 'linear'].includes(value) ? value : '';
+}
+
+module.exports = { toneFor, paletteFor, minimumBodyPx, hex, compositionFor, componentLayout };

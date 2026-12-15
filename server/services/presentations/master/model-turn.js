@@ -121,7 +121,13 @@ async function runModelTurn(user, id, state, model, hooks, deps, progressGuidanc
             catch (failure) { throw modelFailure(failure, AGENT_MODEL_REQUEST_TIMEOUT_MS); }
         }
         const startedAt = getBeijingTimestamp(), start = performance.now();
-        const timing = () => ({ startedAt, durationMs: Math.round(performance.now() - start) });
+        const timing = () => {
+            const durationMs = Math.round(performance.now() - start);
+            const key = state.pageRepair ? 'repairModelMs' : !state.review?.approvals?.design ? 'planModelMs' : 'authorModelMs';
+            const totals = state.phaseTimings ||= {};
+            totals[key] = (totals[key] || 0) + durationMs;
+            return { startedAt, durationMs };
+        };
         try {
             let output;
             try {

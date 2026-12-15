@@ -583,7 +583,7 @@ function deleteAgentSchedule(scheduleId) {
 async function loadAgentNotifications() {
     const list = document.getElementById('agent-notification-list');
     if (!list) return;
-    const res = await apiFetch(`${API_BASE}/agents/notifications?limit=8`, { cache: 'no-store' });
+    const res = await apiFetch(`${API_BASE}/agents/notifications?limit=8`, { cache: 'no-store', backgroundPoll: true });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(data.error || '通知加载失败');
     const items = data.data || [];

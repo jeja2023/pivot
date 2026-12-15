@@ -8,6 +8,7 @@ const { confirmedWrite } = require('./observations');
 const { error } = require('./runtime');
 const { parse: parseSvgXml, serialize: serializeSvgXml } = require('../presentation-pptx-xml');
 const { minimumBodyPx } = require('./outline-visual-contract');
+const { imageContractFailure, imageRepairTurn, resourceError } = require('./project-image-resources');
 
 const hash = text => createHash('sha256').update(text).digest('hex');
 const isCheck = action => action?.action === 'run' && action.tool === 'check_svg';
@@ -37,14 +38,14 @@ function prepareSource(state, action) {
         const before = serializeSvgXml(doc);
         if (cleaned) action.text = before;
         if (!managed(state) || root.getAttribute('viewBox') !== '0 0 1280 720') return;
-        const { normalizeCanvasTextAndModules } = require('./outline-ai-svg-normalizer');
+        const { fitManagedPage } = require('./outline-ai-svg-normalizer');
         const number = pageNumber(action.path);
         const pages = state.review.approvals.design.plan.pages;
         if (!pages[number - 1]) return;
-        // 仅复用几何调整，保留模板母版、原生数据和图片。任何文本内容变化均放弃调整。
+        // 保留模板母版、原生数据和图片。任何文本内容变化均放弃调整。
         const content = () => Array.from(root.getElementsByTagName('text'), node => node.textContent.replace(/\s+/gu, ''));
         const previous = JSON.stringify(content());
-        normalizeCanvasTextAndModules(root, { contract: { ...pages[number - 1], page: number }, totalPages: pages.length,
+        fitManagedPage(root, { contract: { ...pages[number - 1], page: number }, totalPages: pages.length,
             declaredSizes: state.projectPreparation?.sizes || [], minBodyPx: minimumBodyPx(state.request.productionProfile) });
         const fitted = serializeSvgXml(doc);
         if (previous === JSON.stringify(content()) && Buffer.byteLength(fitted) <= 180000 && fitted !== before) action.text = fitted;
@@ -132,7 +133,7 @@ function reuseAction(state, action) {
         return { exitCode: 0, reused: true, message: '已锁定的两份规范及关联资源未变，复用本次项目校验。' };
     }
     const name = specName(action, project);
-    if (gate.lock && (name || ['apply_template', 'import_template', 'import_native'].includes(action.tool)) && !state.projectPreparation?.validation?.exitCode) {
+    if (gate.lock && (name || ['apply_template', 'import_template', 'import_native'].includes(action.tool))) {
         return { preserved: true, message: '已开始制作，保留已校验的设计规范与执行锁。修改共享规范须先重新确认方案。' };
     }
     const path = sourcePath(action, project);
@@ -149,6 +150,16 @@ function recordProduction(state, action, observation) {
     const gate = state.authoringPages;
     if (!gate || !state.managedProject || !state.review?.approvals?.design) return;
     const project = state.managedProject;
+    if (gate.imageRepair) {
+        if (action.action === 'write' && !confirmedWrite(action, observation)) throw resourceError('规范修复未取得有效写入回执。');
+        if (isProjectValidation(action, project)) {
+            const prep = state.projectPreparation;
+            if (observation.error || prep.validation?.exitCode !== 0 || prep.validation.signature !== gate.imageRepair.expected) {
+                throw resourceError('规范修复后的项目或文件摘要未通过复核。');
+            }
+            gate.lock = prep.validation.signature;
+        }
+    }
     const path = sourcePath(action, project);
     if (path && confirmedWrite(action, observation)) {
         const page = pageNumber(path);
@@ -172,6 +183,9 @@ function recordProduction(state, action, observation) {
         }
     }
     if (!observation.error && action.action === 'write' && action.path.startsWith(project + '/notes/')) {
+        if (state.projectPreparation?.components && !confirmedWrite(action, observation)) {
+            throw error('讲稿写入版本无法确认，请从检查点继续。', 'PPT_MASTER_OUTLINE_WRITE_UNVERIFIED', 422);
+        }
         gate.notes = true;
         if (action.path.endsWith('/total.md')) gate.notesPending = true;
         else if (/\.md$/iu.test(action.path)) {
@@ -197,13 +211,30 @@ function recordProduction(state, action, observation) {
         if (!ok) delete gate.finalCheck;
         if (ok) delete proof.reason;
     } else if (isCanonicalFinal(state, action)) {
+        const repairing = gate.imageRepair;
+        if (repairing) {
+            if (gate.lock !== repairing.expected) throw resourceError('尚未核对修复后的设计规范。');
+            delete gate.imageRepair;
+            const stats = state.productionStats ||= {};
+            stats.repairedImageTables = (stats.repairedImageTables || 0) + 1;
+        }
         if (!ok) {
             delete gate.finalCheck;
             gate.finishBlocked = true;
+            if (imageContractFailure(observation.result) && managed(state) && state.request.profile === 'default') {
+                const prep = state.projectPreparation;
+                if (repairing || !gate.lock || !prep?.files || gate.lock !== signature(prep.files) || prep.validation?.signature !== gate.lock
+                    || prep.validation.exitCode !== 0) throw resourceError('已保留通过页，暂不能自动修复当前版本。');
+                gate.imageRepair = { from: prep.files['design_spec.md'] };
+            }
         } else {
             gate.finalCheck = deckVersion(state);
             delete gate.finishBlocked;
             for (const proof of Object.values(gate.proofs || {})) {
+                if (repairing) {
+                    proof.version = currentVersion(state);
+                    delete proof.check;
+                }
                 proof.passed = true;
                 delete proof.pending;
                 delete proof.failed;
@@ -220,6 +251,19 @@ function recordProduction(state, action, observation) {
             proof.reason = issue.reasons.join('、');
         }
     }
+}
+
+async function recoverFinalCheck(state, execute, resume) {
+    const gate = managed(state);
+    if (!gate || state.lastExport || state.reviewDraft || state.citationFacts?.length) return null;
+    const final = finalAction(state);
+    if (gate.imageRepair) return imageRepairTurn(state, execute, final);
+    // 旧版没有保存项目级错误分类。所有源页已确认时，仅在本次恢复入口重新取得一次整稿诊断。
+    if (resume && gate.finishBlocked && state.failedChecks?.some(action => isCanonicalFinal(state, action))
+        && state.review.approvals.design.plan.pages.every((_, i) => gate.proofs?.[i + 1]?.passed && gate.paths[i + 1])) {
+        return { actions: [final] };
+    }
+    return null;
 }
 
 function completionTurn(state) {
@@ -255,4 +299,4 @@ function completionTurn(state) {
     return { actions, hostFinish: true };
 }
 
-module.exports = { prepareSource, prepareBatch, reuseAction, recordProduction, completionTurn, managed };
+module.exports = { prepareSource, prepareBatch, reuseAction, recordProduction, completionTurn, managed, recoverFinalCheck };

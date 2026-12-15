@@ -14,6 +14,12 @@ test('浏览器配对到独立助手，签名任务可执行，其他浏览器�
     const cookie='pivot_device_id='+crypto.randomBytes(24).toString('base64url');
     const req={headers:{cookie}},browserKey=helper.helperBrowserKey(req,user);
     const app=express();app.use(express.json());app.use((req,_res,next)=>runWithRequestContext({},next));
+    const events = [];
+    app.use('/mcp/helper/channel', (req, res, next) => {
+        req.operationAudit = {};
+        res.once('finish', () => events.push({ action: req.body.action, status: res.statusCode, ...req.operationAudit }));
+        next();
+    });
     const fixtureAuth=(req,res,next)=>{if(req.headers.cookie!==cookie)return res.status(401).json({error:'未登录'});req.user=user;getRequestContext().helperBrowserKey=browserKey;next();};
     mountWebLocalHelperRoutes(app,fixtureAuth);
     app.get('/normal',require('../server/auth').authMiddleware,(_req,res)=>res.json({ok:true}));
@@ -53,8 +59,13 @@ test('浏览器配对到独立助手，签名任务可执行，其他浏览器�
         const signedOptions={method:'POST',headers:{Authorization:'Bearer '+c.token,'Content-Type':'application/json'},body:signedBody};
         assert.equal((await transport(origin+'/api/mcp/helper/channel',signedOptions)).status,200);
         assert.equal((await transport(origin+'/api/mcp/helper/channel',signedOptions)).status,409);
+        assert.ok(events.some(e => e.action === 'heartbeat' && e.grantsChanged && !e.idlePoll));
+        assert.ok(events.some(e => e.action === 'status' && e.status === 200 && e.idlePoll && Number(e.verifiedDeviceUserId) === Number(user.id)));
+        assert.ok(events.some(e => e.status === 409 && !e.idlePoll && !e.verifiedDeviceUserId));
         const task=await runWithRequestContext({},async()=>{getRequestContext().helperBrowserKey=browserKey;return connector.createConnectorTask('desktop.inspect',{deviceId},user);});
         const result=await connector.waitForConnectorTask(task.id,user,10000).catch(error=>{throw new Error(error.message+' 助手状态：'+connected.status().status);});assert.equal(result.verified,true);
+        assert.ok(events.some(e => e.action === 'heartbeat' && e.idlePoll && !e.grantsChanged));
+        assert.ok(events.some(e => e.action === 'claim' && e.status === 200 && !e.idlePoll));
         await assert.rejects(()=>connector.createConnectorTask('desktop.inspect',{deviceId},user),{code:'LOCAL_HELPER_BINDING_REQUIRED'});
         taskError=Object.assign(new Error('测试授权窗口失焦'),{code:'LOCAL_DESKTOP_CONTROL_FOREGROUND_LOST'});
         const failedTask=await runWithRequestContext({},async()=>{getRequestContext().helperBrowserKey=browserKey;return connector.createConnectorTask('desktop.inspect',{deviceId},user);});

@@ -4,6 +4,7 @@ const { randomUUID } = require('node:crypto');
 const { getClientIp } = require('../http');
 const { redactAuditDetails } = require('../security');
 const { normalizeAuditAction } = require('../audit-actions');
+const { earlyAuditRoute } = require('../audit-routes');
 const { enqueueAuditLog } = require('./db-write-queue');
 const { trackCriticalWrite } = require('./critical-write-response');
 const { getRequestContext } = require('./request-context');
@@ -38,7 +39,9 @@ function describeOperationRoute(req) {
     const pattern = typeof req.route?.path === 'string' ? req.route.path : '';
     // 只用注册的路由模板，跳过实际路径、查询参数和请求体。
     const prefix = /^\/(?:api\/(?:apps\/(?:ocr|pdf-tools|transcription|regulations(?:\/reviews)?|document-processing|data-analysis|mindmaps|presentations|official-writing)|stats|rag|artifacts|orchestration|evaluation|tools|planning|streaming|workflow-templates|workflow-instances|mcp\/helper)|api|v1)(?=\/|$)/.exec(req.baseUrl || '')?.[0] || '/api';
-    const route = /^\/(?:api|v1|uploads)\//.test(pattern) ? pattern : prefix + pattern;
+    const early = !pattern && ['CSRF_INVALID', 'AUTH_ORIGIN_DENIED'].includes(req.operationAudit?.reason)
+        ? earlyAuditRoute(req) : null;
+    const route = early || (/^\/(?:api|v1|uploads)\//.test(pattern) ? pattern : prefix + pattern);
     const moduleName = modules.find(([, match]) => match.test(route))?.[0] || 'other';
     const params = req.params || {};
     const target = route.match(/\/([\w-]+)\/:([\w]+)(?:\/|$)/);
@@ -57,8 +60,9 @@ function resultFor(status, cancelled) {
 
 function buildAuditRecord(req, action, details, options = {}) {
     const route = describeOperationRoute(req);
-    const userId = req.user?.id || getRequestContext().userId || null;
     const context = req.operationAudit;
+    const userId = req.user?.id || context?.verifiedDeviceUserId || getRequestContext().userId || null;
+    const actorType = context?.verifiedDeviceUserId ? 'device' : userId ? 'user' : 'anonymous';
     const runId = identifier(options.runId) || route.runId || context?.runId;
     const requestId = identifier(req.id);
     const visitId = req.headers?.['x-pivot-settings-visit'];
@@ -72,7 +76,7 @@ function buildAuditRecord(req, action, details, options = {}) {
             feature: options.feature || route.feature,
             visitId: isAdmin(req.user) && typeof visitId === 'string' && /^[a-f0-9]{32}$/.test(visitId) ? visitId : undefined,
             changes: options.changes?.length ? options.changes : undefined,
-            module: options.module || route.module, source, actorType: options.actorType || (userId ? 'user' : 'anonymous'),
+            module: options.module || route.module, source, actorType: options.actorType || actorType,
             unit: String(req.user?.unit || '').slice(0, 96) || undefined,
             objectType: options.objectType || route.objectType,
             objectId: identifier(options.objectId) || route.objectId || context?.objectId,
@@ -127,11 +131,16 @@ function finish(req, res, aborted) {
         (route.detailRead && req.headers?.['x-pivot-app-view'] === 'detail');
     const benignGetAbort = req.method === 'GET' && outcome === 'interrupted' && !context.failed && !context.interrupted
         && status < 400 && !download && !auditedRead;
+    // 助手通道也承担授权、任务与撤销。仅服务端确认的空轮询及浏览器保活免写成功兜底记录。
+    const idlePoll = outcome === 'success' && req.method === 'POST' && (
+        route.route === '/api/mcp/helper/touch' || (route.route === '/api/mcp/helper/channel' && context.idlePoll));
     const fallback = !benignGetAbort && method && (req.route || req.user || [401, 403, 429].includes(status)) && (failed || download ||
-        (req.method === 'GET' ? auditedRead : route.auditWrite || !highFrequency.test(route.route)));
+        (req.method === 'GET' ? auditedRead : context.grantsChanged || route.auditWrite || (!idlePoll && !highFrequency.test(route.route))));
     if (!context.records.length && fallback && (!context.committedAction || failed) && (!context.explicit || failed)) {
         const label = route.action || (download ? '下载文件' : method + '业务请求');
-        context.records.push(buildAuditRecord(req, label, route.route));
+        context.records.push(context.grantsChanged
+            ? buildAuditRecord(req, '变更本机工具授权', route.route, { code: 'device.grants.changed' })
+            : buildAuditRecord(req, label, route.route));
     }
     for (const record of context.records) {
         const meta = record.auditMeta;

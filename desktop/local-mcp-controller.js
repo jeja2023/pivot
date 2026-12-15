@@ -3,6 +3,7 @@ const { createLocalMcpConnector } = require('./local-mcp-connector');
 function createLocalMcpController(options = {}) {
     return createLocalMcpConnector({
         request: options.request,
+        canPoll: options.canPoll,
         getLocalAuthorizationStatus: options.getLocalAuthorizationStatus,
         executeLocalTool: options.executeLocalTool,
         identity: options.identity,

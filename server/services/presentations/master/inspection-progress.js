@@ -15,6 +15,25 @@ const digest = value => createHash('sha256').update(JSON.stringify(value)).diges
 const projectCheckKey = action => action.tool === 'project' && action.args?.[0] === 'validate' && typeof action.args[1] === 'string'
     ? JSON.stringify([posix.normalize(action.args[1]).replace(/\/$/u, ''), ...action.args.slice(2)]) : '';
 
+function finalCheckKey(action) {
+    return action.tool === 'check_svg' && action.args?.includes('final') && !action.args.includes('--page')
+        ? 'final:' + posix.normalize(action.args[0]).replace(/\/svg_output\/?$/u, '') : '';
+}
+
+// 同一版本的连续区间取并集。归档或实际写入后再按当前可见正文重建。
+function extendsCoverage(coverage, key, start, end) {
+    if (end <= start) return false;
+    const ranges = coverage.get(key) || [];
+    if (ranges.some(([left, right]) => start >= left && end <= right)) return false;
+    const merged = [];
+    for (const [left, right] of ranges) {
+        if (right < start || left > end) merged.push([left, right]);
+        else { start = Math.min(start, left); end = Math.max(end, right); }
+    }
+    coverage.set(key, [...merged, [start, end]]);
+    return true;
+}
+
 function createInspectionProgress(messages, phaseFrom = 0) {
     const seen = new Map();
     const known = new Map();
@@ -22,6 +41,7 @@ function createInspectionProgress(messages, phaseFrom = 0) {
     const written = new Map();
     let visibleMessages, inspectionRounds = 0, repeatedRounds = 0, failedRounds = 0;
     const failedChecks = new Map();
+    const coverage = new Map();
 
     function observe(actions, observations, historical = false) {
         let productive = false, failed = false, failedCheck = false, projectImproved = false, repeated;
@@ -34,8 +54,11 @@ function createInspectionProgress(messages, phaseFrom = 0) {
             }
             if (failedObservation(observation)) {
                 failed = true;
-                const key = projectCheckKey(action);
-                const keys = observation.projectErrorKeys;
+                const final = finalCheckKey(action);
+                const key = final || projectCheckKey(action);
+                const keys = final && observation.result?.exitCode
+                    ? [digest([observation.result.exitCode, observation.svgCheckPages, observation.result.stdout, observation.result.stderr])]
+                    : observation.projectErrorKeys;
                 if (!historical && key && keys?.length) {
                     const signature = digest(keys);
                     const previous = failedChecks.get(key);
@@ -46,7 +69,7 @@ function createInspectionProgress(messages, phaseFrom = 0) {
                 continue;
             }
             if (!historical && observation.result?.exitCode === 0) {
-                failedChecks.delete(projectCheckKey(action));
+                failedChecks.delete(finalCheckKey(action) || projectCheckKey(action));
             }
             if (isInspection(action) || !observation.result) continue;
             if (action.action === 'write') {
@@ -58,10 +81,12 @@ function createInspectionProgress(messages, phaseFrom = 0) {
                 }
                 written.set(action.path, receipt.sha256);
             } else written.clear();
+            if (!historical) for (const key of failedChecks.keys()) if (key.startsWith('final:')) failedChecks.delete(key);
             productive = true;
         }
         if (productive) {
             seen.clear();
+            coverage.clear();
             if (!historical) {
                 inspectionRounds = repeatedRounds = failedRounds = 0;
                 known.clear();
@@ -75,6 +100,15 @@ function createInspectionProgress(messages, phaseFrom = 0) {
             if (!isInspection(action) || action.action !== observation?.action || failedObservation(observation) || !result || result.archived || result.unavailable || result.reused || result.preserved
                 || result.exitCode !== undefined && result.exitCode !== 0) continue;
             let key, end = 1;
+            if (['read', 'read_runtime'].includes(action.action) && typeof result.text === 'string') {
+                const start = result.offset ?? action.offset ?? 0;
+                const limit = result.nextOffset ?? result.totalChars ?? (start + Array.from(result.text).length);
+                const file = JSON.stringify([action.action, result.path || action.path, result.sha256, result.totalChars]);
+                if (!extendsCoverage(coverage, file, start, limit)) {
+                    repeated = observationLocation(action, observation);
+                    continue;
+                }
+            }
             if (action.action === 'read_runtime') {
                 key = JSON.stringify(['runtime', result.path || action.path, result.offset ?? action.offset ?? 0]);
                 end = result.nextOffset ?? result.totalChars ?? Infinity;
@@ -116,6 +150,7 @@ function createInspectionProgress(messages, phaseFrom = 0) {
         if (current === visibleMessages) return;
         visibleMessages = current;
         seen.clear();
+        coverage.clear();
         written.clear();
         // 归档会替换消息数组。重新核对仍可见的结果，保留当前运行的连续轮次。
         for (let index = Math.max(0, phaseFrom); index < current.length - 1; index++) {

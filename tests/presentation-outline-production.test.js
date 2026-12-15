@@ -624,6 +624,51 @@ ${points.map((text, idx) => `<g id="card-${idx + 1}" data-pptx-bounds="80 ${180 
     assert.equal(progress[2].attempts, 5);
     assert.match(progress[2].failures.at(-1).message, /文字超出页面模块边界/u);
 
+    const planned = stateFor(richOutline);
+    planned.request.modelId = 'model-1';
+    planned.outline.visualReviewVersion = 1;
+    let plannedCalls = 0;
+    const plannedDeps = {
+        ...deps,
+        callModel: async () => {
+            plannedCalls++;
+            return { ...visualSystemPlan, pageBlueprints: visualSystemPlan.pageBlueprints.map(item => ({
+                ...item, layout: item.page === 2 ? 'sequence' : 'template'
+            })) };
+        }
+    };
+    await driveOutline({ id: 1 }, 'fixture-layout', planned, hooks, plannedDeps);
+    assert.equal(plannedCalls, 1);
+    assert.deepEqual(outlineProgress(planned).map(item => item.renderMode), ['structured', 'structured', 'structured']);
+    assert.match(writtenFiles.get(project + '/svg_output/P02.svg'), /data-outline-composition="sequence"/u);
+    retryOutlinePage(planned, 2);
+    await driveOutline({ id: 1 }, 'fixture-layout', planned, hooks, {
+        ...deps, callModel: async (_model, msgs) => {
+            const { page } = JSON.parse(msgs[1].content);
+            assert.equal(page.page, 2);
+            return { svg: makeSvg(page.id, page.requiredTitle, page.requiredPoints) };
+        }
+    });
+    assert.equal(outlineProgress(planned)[1].renderMode, 'ai');
+
+    const broken = stateFor(richOutline);
+    broken.request.modelId = 'model-1';
+    const attempts = [];
+    await driveOutline({ id: 1 }, 'fixture-incomplete', broken, hooks, {
+        ...deps, resolveModel: async () => ({ context_window_tokens: 128000, max_tokens: 18000 }),
+        callModel: async (_model, msgs, opts) => {
+            if (JSON.parse(msgs[1].content).outlinePages) return visualSystemPlan;
+            attempts.push({ tokens: opts.maxTokens, length: JSON.stringify(msgs).length });
+            opts.usageRef.truncated = attempts.length > 1;
+            return '{"svg":"<svg>';
+        }
+    });
+    assert.deepEqual(attempts.map(a => a.tokens), [10240, 4096]);
+    assert.ok(attempts[1].length < attempts[0].length);
+    assert.deepEqual(outlineProgress(broken).map(item => item.renderMode), ['fallback', 'fallback', 'fallback']);
+    assert.ok(broken.outlineProduction.qualityWarnings.some(w => w.code === 'SVG_GENERATION_STOPPED'));
+    assert.equal(outlineProgress(broken)[0].aiAttempts, 2);
+
     // 场景 2：模型服务在首阶段或第 1 页就熔断/无额度时必须明确中断报错，严禁静默生成整份低配保底稿
     const outageState = stateFor(richOutline);
     outageState.request.modelId = 'model-1';
@@ -1829,6 +1874,35 @@ test('独立执行器完成模板制作并返回 PPTX 回读核验', { skip: !en
                 const text = [...xml.matchAll(/<a:t>([^<]+)<\/a:t>/gu)].map(match => match[1]).join('');
                 assert.ok(text.includes(page.title) && text.includes(page.fact));
             }
+        });
+        await t.test('八页模板稿按两批结构化清单生成，原生文件回读全部正文和讲稿', async () => {
+            const { drive } = require('../server/services/presentations/master/driver');
+            const { componentOutline } = require('../server/services/presentations/master/component-production');
+            const pages = ['项目说明', '工作目标', '组织安排', '技术准备', '实施步骤', '质量检查', '风险提示', '后续计划']
+                .map((title, i) => ({ title, keyPoints: ['核对' + title + '的范围', '保留交付记录'],
+                    layout: ['template', 'linear', 'grid', 'split', 'sequence', 'steps', 'grid', 'linear'][i] }));
+            const user = { id: 1 }, id = 'tooltask_' + randomBytes(24).toString('base64url');
+            const state = { steps: 0, usedTokens: 0, request: { title: '项目情况', instruction: '按八页主题制作简报',
+                operation: 'generate', profile: 'default', draftFirst: true, requireOutlineContent: true,
+                template: { type: 'runtime', id: 'master-style-solution-proposal' },
+                inputFiles: [], pageCount: pages.length, maxSteps: 60, tokenBudget: 0 } };
+            initializeReview(state);
+            let calls = 0;
+            const { receipt } = await drive(user, id, state, {
+                ensureCurrent: async () => {}, checkpoint: async () => {}, signal: new AbortController().signal
+            }, {
+                execute, resolveModel: async () => ({ context_window_tokens: 256000, max_tokens: 12000 }),
+                callModel: async () => {
+                    const offset = calls++ * 4;
+                    assert.ok(offset < pages.length, JSON.stringify(state.messages.at(-1)).slice(0, 1400));
+                    return { planPages: { offset, summary: '项目简报', pages: pages.slice(offset, offset + 4) } };
+                }
+            });
+            assert.equal(calls, 2);
+            assert.equal(receipt.packageCheck.checkedValues, 16);
+            const bytes = await client.file(user, id, 'outputs', 'presentation.pptx', 60 * 1024 * 1024, env);
+            assert.equal(sha256(bytes), receipt.sha256);
+            await require('../server/services/presentations/master/outline-package-review').verifyOutlinePackage(bytes, componentOutline(state));
         });
         await t.test('正负混合、全负、全零图表导出并回读原生数据', async () => {
             const materials = [], slides = [];

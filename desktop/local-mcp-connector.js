@@ -12,7 +12,7 @@ function withRetryJitter(delayMs, random = Math.random) {
     return Math.round(base * (0.8 + sample * 0.4));
 }
 
-function createLocalMcpConnector({ request, getLocalAuthorizationStatus, executeLocalTool, identity: customIdentity, ensureRegistered: customEnsureRegistered, logger = console, random = Math.random } = {}) {
+function createLocalMcpConnector({ request, canPoll, getLocalAuthorizationStatus, executeLocalTool, identity: customIdentity, ensureRegistered: customEnsureRegistered, logger = console, random = Math.random } = {}) {
     if (typeof request !== 'function' || typeof getLocalAuthorizationStatus !== 'function' || typeof executeLocalTool !== 'function') {
         throw new Error('本机连接器缺少受控依赖。');
     }
@@ -100,6 +100,15 @@ function createLocalMcpConnector({ request, getLocalAuthorizationStatus, execute
         });
     }
     async function runOnceInternal(expected) {
+        if (canPoll) {
+            const ready = await canPoll();
+            assertCurrent(expected);
+            if (!ready) {
+                registered = false;
+                lastHeartbeatAt = 0;
+                return { status: 'idle', active: false };
+            }
+        }
         const status = getLocalAuthorizationStatus();
         const active = Object.values(status.grants || {}).some(grant => grant?.authorized === true);
         const now = Date.now();

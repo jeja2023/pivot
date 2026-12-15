@@ -60,13 +60,27 @@ async function channel(req) {
     if (!['status','heartbeat','claim','result','preflight','revoke'].includes(action)) throw error('助手操作未登记。',400);
     const {pair,user} = await authenticate(req,action === 'revoke');
     await devices.assertDeviceSignature(user,{deviceId: pair.device_id,purpose:'connector',nonce,signature,payload:channelPayload(nonce,action,payload)});
+    if (req.operationAudit) req.operationAudit.verifiedDeviceUserId = user.id;
     const connector = require('./agent-local-connector');
     if (action === 'revoke') return { revoked: await repository.revoke(user.id,{id:pair.id}) };
-    if (action === 'status') return { id:pair.id,account:pair.nickname || pair.username,deviceId:pair.device_id };
-    if (action === 'heartbeat') return connector.heartbeatConnector(user,{deviceId:pair.device_id,grants:{local_desktop_control:payload.grants?.local_desktop_control || {authorized:false}}});
+    if (action === 'status') {
+        if (req.operationAudit) req.operationAudit.idlePoll = true;
+        return { id:pair.id,account:pair.nickname || pair.username,deviceId:pair.device_id };
+    }
+    if (action === 'heartbeat') {
+        const { grantsChanged, ...result } = await connector.heartbeatConnector(user, {
+            deviceId: pair.device_id, grants: { local_desktop_control: payload.grants?.local_desktop_control || { authorized: false } }
+        });
+        if (req.operationAudit) {
+            req.operationAudit.idlePoll = !grantsChanged;
+            req.operationAudit.grantsChanged = grantsChanged;
+        }
+        return result;
+    }
     if (action === 'claim') {
         const claimed = await connector.claimConnectorTask(user,{deviceId:pair.device_id});
         if (claimed.task) claimed.task.inputDigest = hash(JSON.stringify(claimed.task.input || {}));
+        else if (req.operationAudit && claimed.status === 'idle') req.operationAudit.idlePoll = true;
         return claimed;
     }
     if (action === 'result') return connector.completeConnectorTask(user,String(payload.taskId || ''),{...payload,deviceId:pair.device_id});

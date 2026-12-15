@@ -6,7 +6,7 @@ const { error } = require('./runtime');
 const { minimumBodyPx, compositionFor } = require('./outline-visual-contract');
 
 const FONT = 'Noto Sans CJK SC';
-const OUTLINE_LAYOUT_REVISION = 'ai-template-v11';
+const OUTLINE_LAYOUT_REVISION = 'ai-template-v12';
 const { outlineChartSvg } = require('./outline-chart');
 const DECLARED_TYPOGRAPHY = {
     caption: 14,
@@ -58,13 +58,25 @@ const specValue = value => String(value || '').replace(/[|<>`\[\]]/gu, ' ').repl
 const number = page => String(page).padStart(2, '0');
 const slidePath = (project, page) => project + '/svg_output/P' + number(page) + '.svg';
 
-function composition(page, design, variant) {
+function composition(page, design, variant, chosen) {
     const hint = page.layoutHint || '';
     const mode = design.revision ? design.mode : '';
     const keynote = mode === 'narrative' && design.visualStyle === 'editorial';
     const opening = page.page === 1 || /cover|section|封面|章节/iu.test(hint);
     const sparse = page.points.length <= 2;
     const role = compositionFor(page, design.totalPages);
+    // 方案只选择已知组件；文字、颜色、位置和字号仍由宿主使用已核准的内容计算。
+    if (!variant && page.points.length && role === 'content') {
+        if (chosen === 'split' && page.points.length <= 4) {
+            return { kind: 'split', titleX: 84, titleY: 96, titleWidth: 420, titleSize: 44, x: 536, width: 656, keynote };
+        }
+        if (chosen === 'sequence' && page.points.length >= 2 && page.points.length <= 4) {
+            return { kind: 'sequence', titleX: 84, titleY: 86, titleWidth: 1112, titleSize: 44, x: 84, width: 1112, keynote: false };
+        }
+        if (chosen === 'grid' && page.points.length >= 2 || chosen === 'steps' || chosen === 'linear') {
+            return { kind: chosen, titleX: 92, titleY: 54, titleWidth: 1094, titleSize: 44, x: 92, width: 1094, keynote: false };
+        }
+    }
     // 为不同页面用途分配互不重叠的几何构图桶，避免保底版式在终稿构图核验中跨用途碰撞。
     if (role === 'comparison' && page.points.length >= 2) {
         return { kind: 'grid', titleX: 92, titleY: 68, titleWidth: 1094, titleSize: 44, x: 92, width: 1094, keynote };
@@ -221,10 +233,10 @@ async function createPageRenderer(design) {
         return topPadding + size + (safeLines - 1) * Math.ceil(size * 1.25) + Math.ceil(size * 0.45) + 4;
     }
 
-    return function render(page, variant) {
+    return function render(page, variant, chosen) {
         const layout = page.chart
             ? { kind: 'evidence', titleX: 84, titleY: 54, titleWidth: 1112, titleSize: 44, x: 84, width: 1112, keynote: false }
-            : composition(page, design, variant);
+            : composition(page, design, variant, chosen);
         const { titleX, titleY, titleWidth, x, width, keynote } = layout;
         const fontAtLeast = value => Object.values(DECLARED_TYPOGRAPHY).find(size => size >= value);
         const minimum = minimumBodyPx(design.productionProfile);

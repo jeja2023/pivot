@@ -70,7 +70,7 @@ test('PPT_SERVICE_CAPACITY 临时满载不锁死准备阶段，视觉规划失�
     const runState = makeState();
     const executedActions = [];
     const specText = '# 咨询决策模板\n## II. Palette\n- bg: #F8FAFC\n- text: #0F172A\n- accent: #2563EB\n';
-    await driveOutline({ id: 1 }, 'task-ok', runState, hooks, {
+    const batchDeps = {
         planVisualSystem: async () => { throw Object.assign(new Error('模型返回格式异常'), { code: 'PPT_MASTER_MODEL_OUTPUT_INVALID', expose: true }); },
         authorPage: async ({ page }) => sampleSvg(page.id, page.title, page.points, { bg: '#F8FAFC', cardBg: '#FFFFFF', bodyFill: '#0F172A' }),
         execute: async (_u, _id, action) => {
@@ -107,11 +107,24 @@ test('PPT_SERVICE_CAPACITY 临时满载不锁死准备阶段，视觉规划失�
             }
             return { exitCode: 0, stdout: '' };
         }
-    });
+    };
+    await driveOutline({ id: 1 }, 'task-ok', runState, hooks, batchDeps);
     assert.equal(executedActions.filter(name => name === 'author_page_batch').length, 2, '支持 authorPageBatch 时每页应合并为一次批量调用');
     assert.ok(runState.outlineProduction.qualityWarnings?.some(w => w.code === 'VISUAL_PLAN_FALLBACK'), '视觉规划失败后应降级并记录 VISUAL_PLAN_FALLBACK 提示');
     assert.ok(Number.isFinite(runState.phaseTimings?.preparingMs) && Number.isFinite(runState.phaseTimings?.svgCheckMs), '应记录各阶段耗时明细');
     assert.deepEqual(outlineProgress(runState).map(item => item.status), ['passed', 'passed']);
+    const staleNotes = makeState();
+    await assert.rejects(driveOutline({ id: 1 }, 'task-stale-notes', staleNotes, hooks, {
+        ...batchDeps,
+        execute: async (user, id, action) => {
+            assert.notEqual(action.action, 'deliver');
+            const result = await batchDeps.execute(user, id, action);
+            if (action.action === 'author_page_batch') result.notes.sha256 = '0'.repeat(64);
+            return result;
+        }
+    }), { code: 'PPT_MASTER_OUTLINE_PAGES_PENDING' });
+    assert.ok(staleNotes.outlineProduction.pages.every(page => page.status === 'needs_attention'
+        && page.failures.some(failure => failure.code === 'PPT_MASTER_OUTLINE_WRITE_UNVERIFIED')));
 });
 
 test('闭集文本校验在 SVG 与 PPTX 终稿两端一致兼容项目符号、句尾句号与短英文眉标', async () => {

@@ -186,6 +186,11 @@ test('数据库集成：演示文稿评论线程组织、解决状态与协作�
         const callPresence = (user, method = 'GET', id = presentation.id) => fetch(`http://127.0.0.1:${server.address().port}/api/apps/presentations/${encodeURIComponent(id)}/presence`, {
             method, headers: { 'X-Test-User': String(user.id), 'Content-Type': 'application/json' }, ...(method === 'POST' ? { body: JSON.stringify({ slideId: 'slide-test' }) } : {})
         });
+        const sync = actor => fetch(`http://127.0.0.1:${server.address().port}/api/apps/presentations/${presentation.id}/sync-state`, {
+            headers: actor ? { 'X-Test-User': String(actor.id) } : {}
+        });
+        assert.equal((await sync()).status, 401);
+        assert.equal((await sync(stranger)).status, 404);
         assert.equal((await callPresence(owner, 'POST')).status, 200);
         for (const method of ['GET', 'POST', 'DELETE']) assert.equal((await callPresence(stranger, method)).status, 404);
 
@@ -208,6 +213,11 @@ test('数据库集成：演示文稿评论线程组织、解决状态与协作�
         // 4. 协作者现在可以访问演示文稿
         const collabAccess = await getPresentation(collaborator, presentation.id);
         assert.ok(collabAccess);
+        const stateResponse = await sync(collaborator);
+        assert.match(stateResponse.headers.get('cache-control'), /no-store/);
+        assert.deepEqual(await stateResponse.json(), {
+            version: collabAccess.version, contentDigest: collabAccess.contentDigest, collaboratorRole: 'editor'
+        });
         assert.equal(collabAccess.title, '协作测试演示文稿');
         assert.equal((await callPresence(collaborator, 'POST')).status, 200);
         const present = await (await callPresence(collaborator)).json();
@@ -273,6 +283,7 @@ test('数据库集成：演示文稿评论线程组织、解决状态与协作�
 
         // 9. 移除协作者，验证协作者再次失去访问权限
         await removePresentationCollaborator(owner, presentation.id, collaborator.id);
+        assert.equal((await sync(collaborator)).status, 404);
         const collabsAfterRemove = await listPresentationCollaborators(owner, presentation.id);
         assert.equal(collabsAfterRemove.collaborators.length, 0);
 

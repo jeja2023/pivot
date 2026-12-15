@@ -61,7 +61,7 @@
     const realtime = () => window.Pivot.moduleApi('apps.presentations.realtime');
     const nativeEditor = () => window.Pivot.moduleApi('apps.presentations.native');
     const refreshRemotePresentation = realtime().createRefresh(state, {
-        request: id => requestJson(API + '/' + encodeURIComponent(id), { cache: 'no-store' }),
+        apiBase: API, requestJson,
         onRevoked: revokePresentationAccess, onSourceUnavailable: error => setStatus(error.message, 'warning'),
         setSaveState, toast, resetHistory, renderEditor
     });

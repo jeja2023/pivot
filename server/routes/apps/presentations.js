@@ -670,11 +670,7 @@ function createPresentationsRouter({ authMiddleware, logAction, uploadLimiter, u
         });
     }));
 
-    router.get('/apps/presentations/:id', authMiddleware, asyncHandler(async (req, res) => {
-        const presentation = await getPresentation(req.user, req.params.id);
-        if (!presentation) return res.status(404).json({ error: '演示文稿不存在或无权访问。' });
-        return res.json({ presentation });
-    }));
+    require('./presentation-read').registerPresentationReads(router, authMiddleware);
     router.patch('/apps/presentations/:id', authMiddleware, asyncHandler(async (req, res) => {
         const presentation = await updatePresentationMetadata(req.user, req.params.id, req.body || {});
         writeLog(req, '更新PPT演示文稿信息', `文稿: ${presentation.id}`);

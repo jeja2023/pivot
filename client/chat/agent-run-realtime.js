@@ -30,7 +30,7 @@ async function refreshAgentStreamingSnapshot(runId) {
     if (!runId || activeAgentRunId !== runId || typeof isAgentRunDetailModalOpen !== 'function' || !isAgentRunDetailModalOpen()) return;
     const request = ++agentSnapshotRequest;
     try {
-        const response = await apiFetch(`${API_BASE}/events/streaming/${encodeURIComponent(runId)}`, { cache: 'no-store' });
+        const response = await apiFetch(`${API_BASE}/events/streaming/${encodeURIComponent(runId)}`, { cache: 'no-store', backgroundPoll: true });
         if (!response.ok) return;
         const data = await response.json();
         if (request !== agentSnapshotRequest || activeAgentRunId !== runId || !isAgentRunDetailModalOpen()) return;

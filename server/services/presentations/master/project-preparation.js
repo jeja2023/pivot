@@ -4,6 +4,8 @@ const { confirmedWrite } = require('./observations');
 const { error } = require('./runtime');
 const { projectErrorBlock, projectValidationDetails, projectErrorKeys } = require('./project-validation-diagnostics');
 const { repairSpecText, recoverSavedSpecs } = require('./project-spec-repair');
+const { normalizeImageResources } = require('./project-image-resources');
+const { pageItems } = require('./checklist-limits');
 const { posix } = require('node:path');
 
 const specNames = ['design_spec.md', 'spec_lock.md'];
@@ -89,7 +91,7 @@ function receiptFor(prep, action, observation, project) {
             : observation.projectErrorKeys || projectErrorKeys(observation.result);
         prep.validation = { signature: signature(prep.files), exitCode: observation.result?.exitCode ?? null, kinds, details, errorKeys,
             cacheable: deterministicSpecFailure(observation.result) || observation.result?.cachedSpecFailure === true };
-    } else if (observation && changesProjectInputs(action, project)) {
+    } else if (observation && changesProjectInputs(action, project) && !action.path?.startsWith(project + '/notes/')) {
         if (name) delete prep.files[name];
         delete prep.validation;
     }
@@ -166,6 +168,7 @@ function withProjectValidation(state, turn) {
         const name = specName(action, project);
         if (name && action.action === 'write') {
             const text = repairSpecText(name, action.text, state.review.approvals.design.plan.pages.length);
+            if (name === 'design_spec.md' && !state.authoringPages?.lock) normalizeImageResources(text, { preflight: true });
             if (text !== action.text) {
                 action = { ...action, text };
                 changed = true;
@@ -186,32 +189,38 @@ function pendingProjectValidation(state) {
     return current && current !== prep.validation?.signature ? { actions: [projectValidationAction(state.managedProject)] } : null;
 }
 
-function buildScaffoldSpecsTurn(state, prep) {
+function buildScaffoldSpecsTurn(state, prep, components = false) {
     const plan = state.review?.approvals?.design?.plan;
     const project = state.managedProject;
     if (!plan?.pages?.length || !project || !state.templateSpec?.text) return null;
-    if (prep.scaffoldAppliedSignature === signature(prep.files)) return null;
+    if (state.authoringPages?.lock || prep.scaffoldAppliedSignature === signature(prep.files)) return null;
     const { designFromSpec, projectFiles } = require('./outline-layout');
     const { paletteFor } = require('./outline-visual-contract');
     const baseDesign = designFromSpec(state.templateSpec.text);
     const palette = paletteFor(baseDesign, baseDesign.palette, state.request?.productionProfile);
     const outlineLike = {
-        title: plan.summary || state.request?.title || '演示文稿',
+        title: state.request?.title || plan.summary || '演示文稿',
         template: { name: state.templateSpec?.name || state.request?.template?.id || '默认模板' },
         productionProfile: state.request?.productionProfile,
         pages: plan.pages.map((page, index) => ({
             id: `slide_${String(index + 1).padStart(2, '0')}`,
             page: index + 1,
             title: page.title || `第 ${index + 1} 页`,
-            points: (page.keyPoints?.length ? page.keyPoints : (page.values || []).map(v => v.text)).filter(Boolean),
+            points: pageItems(page).map(v => v.text).filter(Boolean),
             layoutHint: ''
         }))
     };
-    const generated = projectFiles(outlineLike, {
+    const design = {
         ...baseDesign, ...palette, palette,
         productionProfile: state.request?.productionProfile,
         totalPages: outlineLike.pages.length
-    });
+    };
+    const generated = projectFiles(outlineLike, design);
+    if (components) {
+        const { sha256 } = require('../presentation-evidence');
+        prep.components = { design, planDigest: state.review.approvals.design.digest,
+            signature: signature(Object.fromEntries(Object.entries(generated).map(([name, text]) => [name, sha256(text)]))) };
+    }
     const actions = Object.entries(generated).map(([name, text]) => ({ action: 'write', path: project + '/' + name, text }));
     actions.push(projectValidationAction(project));
     prep.scaffoldAppliedSignature = signature(prep.files);
@@ -220,6 +229,15 @@ function buildScaffoldSpecsTurn(state, prep) {
 
 async function recoverProjectSpecs(state, execute) {
     const prep = preparationFor(state);
+    if (prep && !Object.keys(prep.files).length && !state.authoringPages?.lock && !prep.components
+        && state.request.requireOutlineContent && state.request.template?.type === 'runtime'
+        && state.engine?.managedProject === 1 && state.engine?.currentExport === 1 && state.engine?.deliveryChecklist === 1
+        && ['check_svg', 'finalize', 'export'].every(tool => state.engine.tools.includes(tool))
+        && (state.request.inputFiles || []).every(file => file.kind === 'text')
+        && state.review.approvals.design.basis === 'automatic'
+        && state.review.approvals.design.plan.pages.every(page => page.layout && !page.values.some(item => item.chart))) {
+        return buildScaffoldSpecsTurn(state, prep, true);
+    }
     if (!prep || prep.validation?.signature !== signature(prep.files)) return null;
     const repaired = await recoverSavedSpecs(state, prep, state.managedProject, execute);
     if (repaired) return repaired;
