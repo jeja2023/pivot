@@ -32,7 +32,7 @@ const { imageReviewTurn } = require('./image-evidence');
 const production = require('./autonomous-production');
 const { createComponentAuthor, prepareAutonomousOutline } = require('./component-production');
 const { driveOutline } = require('./outline-production');
-const { recoverCitations } = require('./citation-recovery');
+const { recoverCitations, RECHECK_VERSION } = require('./citation-recovery');
 const { sha256 } = require('../presentation-evidence');
 
 const AUTHORITY = {
@@ -84,6 +84,7 @@ async function nextTurn(user, id, state, hooks, deps, inspection) {
         const result = await recoverCitations(state, failure, verifySource);
         if (!result) return null;
         state.restoredCitations = result.repaired;
+        if (result.pending) return { pending: result.pending };
         return { turn: { requestInput: result.requestInput }, recoveredPlan: true };
     };
     if (state.savedSourcesOnly) {
@@ -96,8 +97,14 @@ async function nextTurn(user, id, state, hooks, deps, inspection) {
         } catch (failure) {
             if (!failure.citationIssues) throw failure;
             const restored = await restore(failure);
-            if (restored) return restored;
+            if (restored?.turn) return restored;
+            if (restored?.pending) {
+                state.citationDraft = restored.pending.citationDraft;
+                state.citationRepair = restored.pending.citationIssues;
+                state.citationFacts = restored.pending.citationFacts;
+            }
             state.savedRecheckFailed = true;
+            state.savedRecheckVersion = RECHECK_VERSION;
             throw pauseCitationReview(state);
         }
     }
@@ -169,10 +176,11 @@ async function nextTurn(user, id, state, hooks, deps, inspection) {
                 if (review) return { turn: review };
                 if (!savedImageCandidate && !state.citationDraft && !state.planBatch && !state.citationFacts?.length) {
                     const restored = await restore(failure);
-                    if (restored) {
+                    if (restored?.turn) {
                         recordTurnDiagnostic(state, { outcome: 'progressed', citationCount: state.restoredCitations.length });
                         return restored;
                     }
+                    if (restored?.pending) failure = restored.pending;
                 }
                 if (savedImageCandidate) {
                     const draft = draftWithCitationPlaceholders(failure, state.request);
@@ -481,7 +489,7 @@ async function drive(user, id, state, hooks, deps = {}) {
             resetInspectionRepair(state);
             state.workflowPhaseFrom = state.messages.length;
             await hooks.checkpoint(state, { phase: 'authoring', message: state.restoredCitations?.length
-                ? `已按原材料核对 ${state.restoredCitations.length} 项引文，开始生成页面。` : '已准备初稿清单，开始生成页面。' });
+                ? `已复核 ${state.restoredCitations.length} 项清单内容，开始生成页面。` : '已准备初稿清单，开始生成页面。' });
             continue;
         }
         // 历史与执行器必须使用同一份处理后的正文，以便核对写入回执。

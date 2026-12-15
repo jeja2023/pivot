@@ -18,7 +18,10 @@ function assertionStatus(value) {
     const text = plain(value);
     if (pending.test(text)) return 'pending';
     if (negated.test(text)) return 'negated';
-    if (forecast.test(text)) return 'planned';
+    // 周计划任务列中的校准动作不代表周期列是指标阈值。保留实际阈值、条件和待确认限定。
+    const context = /^\|[^|]+\|\s*第\s*\d+[^|]*周\s*\|/u.test(text)
+        ? text.replace(/(?:阈值校准|校准阈值)(?=\s*\|)/gu, '') : text;
+    if (forecast.test(context)) return 'planned';
     if (conditional.test(text)) return 'conditional';
     return 'actual';
 }

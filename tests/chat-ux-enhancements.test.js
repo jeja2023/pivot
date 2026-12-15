@@ -920,6 +920,7 @@ test('流式生成期间用户向上滚动不被拉回底部，点击回到最�
         const checkStableComposer = async () => {
             const scrollHistory = atBottom => page.evaluate(atBottom => {
                 const history = document.getElementById('message-container');
+                if (!atBottom) window.Pivot.moduleApi('chat.scroll')?.pauseAutoFollow?.();
                 history.scrollTop = atBottom ? history.scrollHeight : 0;
                 window.Pivot.moduleApi('chat.uxLayout').syncScrollBottomButton();
             }, atBottom);

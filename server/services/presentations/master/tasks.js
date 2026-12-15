@@ -666,6 +666,7 @@ async function resume(user, id, input = {}) {
     else if (resumeNote || changedModel) {
         delete state.savedSourcesOnly;
         delete state.savedRecheckFailed;
+        delete state.savedRecheckVersion;
     }
     if (resumeNote) {
         const source = registerSupplement(state, resumeNote, 'resume');

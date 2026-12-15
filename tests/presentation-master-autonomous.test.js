@@ -154,14 +154,16 @@ test('正文中的技术标识、已核实数字和未核实数字分流，保�
     const claim = { text: '营业收入120万元', source: { path: 'instruction', quote } };
     const check = (keyPoints, values = [], source = quote, state = current()) => normalizeStage({ stage: 'design', plan: {
         project, summary: '经营汇报', pages: [{ title: '方案', keyPoints, values }] } }, state, async () => source);
-    const points = ['兼容 Windows 11 和 Office 365', '支持 Python 3.11 和 Node.js 22', '采用16:9宽屏布局'];
+    const points = ['兼容 Windows 11 和 Office 365', '支持 Python 3.11 和 Node.js 22', '采用16:9宽屏布局',
+        '服务层采用 .NET 10 WebAPI', '两项均不含施工与税费'];
     const normalized = await check([...points, claim.text], [claim]);
     assert.deepEqual(normalized.plan.pages[0], { title: '方案', keyPoints: points, values: [claim] });
     assert.deepEqual((await check([claim.text])).plan.pages[0].values, [claim]);
     const ambiguous = current();
     ambiguous.request.inputFiles = [{ kind: 'text', path: 'inputs/material-1.md' }];
     await assert.rejects(check([claim.text], [], quote, ambiguous), err => err.citationIssues?.[0]?.text === claim.text);
-    for (const text of ['Windows 11 台', '支持 Python 3.11，累计节约20万元', '营业收入120万元', '客户比例16:9']) {
+    for (const text of ['Windows 11 台', '支持 Python 3.11，累计节约20万元', '营业收入120万元', '客户比例16:9',
+        '.NET 10 万元', '.NET 10 服务已部署 5 台', '两项均不含税费 5 万元', '两项均已通过']) {
         await assert.rejects(check(['定性说明', text], [], '计划营业收入120万元。'), err => {
             assert.equal(err.citationIssues[0].page, 1);
             assert.equal(err.citationIssues[0].text, text);
@@ -322,10 +324,11 @@ test('已保存的纯文字清单可在不调用模型的情况下恢复测算�
     const requirement = '若采用集中部署，建议预留至 6 周，以完成联调。';
     const time = '这样在人员配置齐备、现场配合顺畅的情况下，可将完整建设周期控制在约 4 周。';
     const row = '| **设备合计** | 含备件预留 | **16.50 万元** |';
-    const source = [scope, '### 1. 方案甲：集中部署', '| 设备项 | 说明 | 小计 |', '| --- | --- | --- |', row, time, requirement].join('\n');
+    const caveat = '设备价格仅为参考价，最终以采购询价为准。';
+    const source = [scope + caveat, '### 1. 方案甲：集中部署', '| 设备项 | 说明 | 小计 |', '| --- | --- | --- |', row, time, requirement].join('\n');
     const value = (text, quote) => ({ text, ...(quote ? { source: { path, quote } } : {}) });
     const pages = [
-        { title: '建设范围', layout: 'template', values: [value('按单个园区约 150 台终端测算', scope), value('按约150台终端测算，优先部署')] },
+        { title: '建设范围', layout: 'template', values: [value('按单个园区约 150 台终端测算', scope), value('按约150台终端测算，价格仅为参考价')] },
         { title: '预算对比', layout: 'split', values: [value('16.50 万元', row), value('方案甲集中部署，设备合计16.50万元')] },
         { title: '实施计划', layout: 'steps', values: [value('建议预留至 6 周', requirement), value('可将完整建设周期控制在约 4 周', time),
             value('人员配置齐备且现场配合顺畅时，完整建设周期可控制在约 4 周')] }
@@ -359,7 +362,7 @@ test('已保存的纯文字清单可在不调用模型的情况下恢复测算�
             const result = await execute(...args);
             if (args[2].action === 'deliver') {
                 result.packageCheck.templateSpecDigest = state.templateSpec.digest;
-                result.packageCheck.checkedValues = 5;
+                result.packageCheck.checkedValues = 6;
             }
             return result;
         };
@@ -367,7 +370,7 @@ test('已保存的纯文字清单可在不调用模型的情况下恢复测算�
         assert.equal(views.length, resume ? 0 : 2);
         if (resume) assert.equal(state.usedTokens, 54321);
         const checklist = exportReview(state, project).checklist;
-        assert.deepEqual(checklist.map(item => item[1]), [[scope.slice(0, -1)], ['方案甲：集中部署', '设备合计 含备件预留 16.50 万元'],
+        assert.deepEqual(checklist.map(item => item[1]), [[scope.slice(0, -1), caveat.slice(0, -1)], ['方案甲：集中部署', '设备合计 含备件预留 16.50 万元'],
             [requirement.slice(0, -1), time.slice(0, -1)]]);
         assert.equal(state.restoredCitations.length, 5);
         assert.deepEqual(state.draftCitationIssues, []);
@@ -395,6 +398,106 @@ test('原材料复核拒绝错误主体、重复出处、改动过的快照和�
     const duplicate = source + '\n### 方案乙：分批采购\n' + quote;
     state.request.materials[0].digest = digest(duplicate);
     assert.equal(await recover(match, duplicate), null);
+});
+
+test('旧检查点的版本号、范围说明、周计划和分方案预算可一起复核，按原表拆回阶段且不追加模型调用', async () => {
+    const { canRecheckDraft } = require('../server/services/presentations/master/citation-recovery');
+    const { state, run, deps, views } = scenario(3);
+    const path = 'inputs/material-1.md';
+    const duration = '**投入充足时可按 6 周试点；正式交付建议预留 9-10 周。**';
+    const total = '| **设备合计** | 含备件 | **16.50 万元** |';
+    const phases = ['需求确认', '基础部署', '终端联调', '检索验证', '报表开发', '业务规则配置', '交接培训'];
+    const weeks = ['1', '2-3', '3-4', '4-5', '5-6', '7-8', '9'];
+    const rows = phases.map((name, index) => '| ' + name + ' | 第 ' + weeks[index] + ' 周 | ' + (index === 5 ? '完成阈值校准' : '复核记录') + ' |');
+    const raw = ['### 方案甲：统一采购', total, '### 实施计划', duration, '', '| 阶段 | 周期 | 主要任务 |', '| --- | --- | --- |', ...rows].join('\n');
+    const cited = (text, quote) => ({ text, source: { path, quote } });
+    const pages = [
+        { title: '技术架构', layout: 'template', values: [{ text: '采用 .NET 10 WebAPI' }] },
+        { title: '分阶段实施', layout: 'steps', values: [cited('投入充足时可按 6 周试点', duration), cited('正式交付建议预留 9-10 周', duration),
+            ...['第 1 周确认需求', '第 2 至 4 周完成基础部署和终端联调', '第 4 至 6 周完成检索验证和报表开发',
+                '第 7 至 8 周配置业务规则', '第 9 周交接培训'].map(text => ({ text }))] },
+        { title: '采购口径', layout: 'split', values: [cited('16.50 万元', total), { text: '方案甲统一采购，设备合计16.50万元' },
+            { text: '两项均不含施工与税费' }] }
+    ];
+    state.review.approvals = {};
+    state.request.template = { id: 'master-style-solution-proposal', type: 'runtime' };
+    state.templateSpec = { id: state.request.template.id, text: '模板', digest: digest('模板'), path: 'templates/test' };
+    state.installedTemplateProject = project;
+    Object.assign(state.request, { pageStrategy: 'precision', requireOutlineContent: true,
+        inputFiles: [{ path, kind: 'text' }], materials: [{ path, digest: digest(raw) }] });
+    state.savedSourcesOnly = state.savedRecheckFailed = true;
+    state.citationDraft = { kind: 'confirmation', question: '登记页面清单', stage: 'design', plan: { project, summary: '建设说明', pages } };
+    state.citationRepair = pages.flatMap((page, index) => page.values.flatMap(({ text, source }, item) => source ? []
+        : [{ page: index + 1, item: item + 1, title: page.title, text, path: '' }]));
+    state.citationFacts = state.citationRepair.map(issue => ({ ...issue, key: digest(JSON.stringify([issue.text.replace(/\s/gu, '').normalize('NFKC')])) }));
+    assert.equal(canRecheckDraft(state), true);
+    deps.inputBuffer = async () => Buffer.from(raw);
+    deps.resolveModel = async () => assert.fail('空白续作不应调用模型');
+    const execute = deps.execute;
+    deps.execute = async (...args) => {
+        const result = await execute(...args);
+        if (args[2].action === 'deliver') {
+            result.packageCheck.templateSpecDigest = state.templateSpec.digest;
+            result.packageCheck.checkedValues = 12;
+        }
+        return result;
+    };
+    await run();
+    assert.equal(views.length, 0);
+    assert.deepEqual(exportReview(state, project).checklist.map(item => item[1]), [
+        ['采用 .NET 10 WebAPI'], [duration.slice(2, -3), ...phases.map((name, index) => name + ' 第 ' + weeks[index] + ' 周')],
+        ['方案甲：统一采购', '设备合计 含备件 16.50 万元', '两项均不含施工与税费']
+    ]);
+    assert.deepEqual(state.review.approvals.design.plan.pages[1].values.slice(1).map(v => v.source.quote), rows);
+    assert.deepEqual(state.draftCitationIssues, []);
+});
+
+test('周计划不接受同周异事、周期缺口、歧义来源、条件遗漏或完成断言', () => {
+    const { restoreSchedule } = require('../server/services/presentations/master/citation-schedule');
+    const { sourceLineContexts } = require('../server/services/presentations/master/outline-evidence-context');
+    const table = '| 阶段 | 周期 | 任务 |\n| --- | --- | --- |\n| 现场部署 | 第 1-2 周 | 安装 |\n| 终端联调 | 第 3-4 周 | 联调 |';
+    const text = '第 1 至 4 周现场部署与终端联调';
+    const restore = (raw, claim = text) => restoreSchedule(new Map([['inputs/material-1.md', sourceLineContexts(raw)]]), [{ text: claim }]);
+    assert.equal(restore(table).groups[0].values.length, 2);
+    for (const raw of [table + '\n\n' + table, table.replace('现场部署', '仓库部署'), table.replace('3-4', '4'),
+        table.replace('3-4', '3-5'), table.replace('安装', '若已批准'), table.replace('安装', '待确认'),
+        table.replace('任务', '适用条件'), table.replace('3-4 周', '3-4 月'), table + '\n| 交接 | 第 5 周 | 演练 |']) {
+        assert.equal(restore(raw), null);
+    }
+    for (const claim of [text + '已完成', text + '，节省 5 万元', text.replace('4 周', '5 周')]) {
+        assert.equal(restore(table, claim), null);
+    }
+});
+
+test('空白续作只保留本轮复核成功的替换，缺少依据的条目按新项号暂停且不再重复空跑', async () => {
+    const { canRecheckDraft } = require('../server/services/presentations/master/citation-recovery');
+    const { state, deps, run, views } = scenario(1);
+    const path = 'inputs/material-1.md';
+    const raw = '| 阶段 | 周期 |\n| --- | --- |\n| 环境部署 | 第 1 周 |\n| 终端测试 | 第 2 周 |';
+    const values = [{ text: '第 1 至 2 周环境部署与终端测试' }, { text: '新增订单 123 笔' }];
+    const page = { title: '试点安排', layout: 'steps', values };
+    state.review.approvals = {};
+    Object.assign(state.request, { requireOutlineContent: true, template: { type: 'runtime', id: 'master-style-solution-proposal' },
+        inputFiles: [{ path, kind: 'text' }], materials: [{ path, digest: digest(raw) }] });
+    state.templateSpec = { id: state.request.template.id, text: '模板', digest: digest('模板'), path: 'templates/test' };
+    state.installedTemplateProject = project;
+    state.savedSourcesOnly = true;
+    const requestInput = { kind: 'confirmation', stage: 'design', question: '登记页面清单', plan: { project, summary: '安排', pages: [page] } };
+    await assert.rejects(validateTurn({ requestInput }, state, async () => raw), failure => {
+        state.citationDraft = failure.citationDraft;
+        state.citationRepair = failure.citationIssues;
+        state.citationFacts = failure.citationFacts;
+        return state.citationRepair.length === 2;
+    });
+    deps.inputBuffer = async () => Buffer.from(raw);
+    await assert.rejects(run(), { code: 'PPT_MASTER_CITATION_REVIEW_REQUIRED' });
+    assert.equal(views.length, 0);
+    assert.equal(state.citationRepair.length, 1);
+    assert.equal(state.citationRepair[0].item, 3);
+    assert.equal(state.citationFacts[0].text, values[1].text);
+    assert.equal(state.citationDraft.plan.pages[0].values[1].source.quote, '| 终端测试 | 第 2 周 |');
+    assert.equal(canRecheckDraft(state), false);
+    assert.equal(state.review.approvals.design, undefined);
 });
 
 test('组件稿混排保持带空格的金额与单位、技术术语完整', () => {

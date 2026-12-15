@@ -4,7 +4,7 @@ const { error } = require('./runtime');
 const { createHash } = require('node:crypto');
 const { checklistLimits } = require('./checklist-limits');
 const { exactDecimal } = require('../presentation-decimal');
-const { sourceLineContexts, compatibleEvidence, assertionStatus, evidenceScopes } = require('./outline-evidence-context');
+const { sourceLineContexts, compatibleEvidence, assertionStatus, evidenceScopes, evidenceSentences } = require('./outline-evidence-context');
 const CITATION_REVIEW_REQUIRED = 'PPT_MASTER_CITATION_REVIEW_REQUIRED';
 function stripMarkdownFormatting(value) {
     return String(value || '')
@@ -169,9 +169,14 @@ function originalLine(source, text) {
 
 // 引文可能只摘录了数字，仍须核对同句和小节中保留的计划、否定或待确认限定。
 function supportsClaimContext(source, quote, claim) {
-    if (assertionStatus(claim) !== 'actual') return true;
     const needle = compact(quote);
     if (!needle) return false;
+    // 同一段连续原文包含多个完整分句时，逐句复核，避免把前后其他句子的测算口径套给整段。
+    const parts = evidenceSentences(claim);
+    if (parts.length > 1 && needle.replace(/[。.]$/u, '') === compact(claim)) {
+        return parts.every(part => supportsClaimContext(source, quote, part));
+    }
+    if (assertionStatus(claim) !== 'actual') return true;
     source.contextLines ||= sourceLineContexts(source.raw).map(line => ({ ...line, normalized: compact(line.text) }));
     let located = false;
     for (const line of source.contextLines) {

@@ -23,7 +23,7 @@ const measuredResult = /(?:已(?:完成|通过|执行|开展)|累计|实际|共(
 const techIdentifier = /(?<![A-Z\d])(?:v\d+(?:\.\d+)+|5G|4G|6G|IPv[46]|HTTP\/\d(?:\.\d)?|Wi-?Fi\s*\d+|B2B|B2C|C2C|O2O|K8s|Web3|[23]D|[48]K|工业\s*4\.0|Qwen\s*\d+(?:\.\d+)?|GPT-?\d+(?:\.\d+)?|DeepSeek-?[RV]\d+(?:\.\d+)?|(?:A|H|L|B|V|T|P)\d{2,3}(?:0|SXM|PCIe)?)(?![\d.%‰]|万?元|个?百分点|[台张块人件家倍项笔])/giu;
 const nonMetricIdioms = /(?:[一二三四]季度|一次性|二次|一流|统一|[一二三多]元(?:化|结构|体系)?|千家万户|一体化|一站式|全方位)/gu;
 // 仅移除明确的软件版本或画幅标识，保留紧邻业务单位的数字和句中其余断言。
-const softwareVersion = /(?<![a-z0-9])(?:Microsoft\s*365|(?:Windows(?:\s+Server)?|Office|Python|Node\.?js|Java|Android|iOS|macOS|Ubuntu|PostgreSQL|MySQL|CUDA)\s*v?\d{1,4}(?:\.\d{1,4}){0,3})(?![a-z0-9]|\.\d|\s*(?:[%‰]|[千百十万亿]*元|个?百分点|[台张块人件家倍项笔套个万亿秒分小时天次年]|美元|GB|MB|ms\b))/giu;
+const softwareVersion = /(?<![a-z0-9])(?:Microsoft\s*365|(?:Windows(?:\s+Server)?|Office|Python|Node\.?js|\.NET(?:\s+Core)?|Java|Android|iOS|macOS|Ubuntu|PostgreSQL|MySQL|CUDA)\s*v?\d{1,4}(?:\.\d{1,4}){0,3})(?![a-z0-9]|\.\d|\s*(?:[%‰]|[千百十万亿]*元|个?百分点|[台张块人件家倍项笔套个万亿秒分小时天次年]|美元|GB|MB|ms\b))/giu;
 const screenRatio = /(?<![\d.])(?:16\s*:\s*(?:9|10)|4\s*:\s*3|21\s*:\s*9)(?=\s*(?:宽屏|标准屏|画幅|横屏|幻灯片|版式|屏幕|画布))/gu;
 
 // 保留原句核对指标及单位。年份、日期、季度、章节编号、技术标识和结构修辞本身不构成业务数字。
@@ -36,7 +36,7 @@ function quantitativeClauses(title) {
         const body = clause.replace(softwareVersion, ' ').replace(screenRatio, ' ')
             .replace(standardId, ' ').replace(gpuModel, ' ').replace(labelledModel, ' ').replace(techIdentifier, ' ')
             .replace(checklistLabel, '').replace(checklistPrerequisites, '').replace(checklistInstruction, '').replace(checklistCondition, '')
-            .replace(/(?:下|上)一项(?=[\p{sc=Han}\s]|$)/gu, '')
+            .replace(/(?:下|上)一项(?=[\p{sc=Han}\s]|$)|^两项(?=均不(?:含|包括))/gu, '')
             .replace(nonMetricIdioms, ' ')
             .replace(structuralChinese, (match, offset, source) => measuredResult.test(source.slice(0, offset)) ? match : ' ')
             .replace(/(?:19|20)\d{2}\s*[-–—至/]\s*(?:19|20)\d{2}(?:\s*年)?(?![\d%万亿元])/gu, '')
