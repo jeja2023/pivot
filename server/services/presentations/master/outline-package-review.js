@@ -101,7 +101,8 @@ async function verifyOutlinePackage(buffer, outline, native) {
                 message: `第 ${repeated.page} 页与不同用途的第 ${repeated.previousPage} 页构图较为接近，如需增强区分度可单页重排。`
             });
         }
-        return { pages: layouts.map(({ page, family, regions }) => ({ page, family, regions })), warnings };
+        return { pages: layouts.map(({ page, family, regions }) => ({ page, family, regions })), warnings,
+            ...(outline.componentPalette ? { frames: layouts.map(layout => layout.frames) } : {}) };
     } catch (failure) {
         const known = ['放映页序与大纲不一致', '发现未确认的可见文字', '数据对象或图片与已确认页面不符',
             '原生图表或嵌入工作簿与已确认的数据不一致', '讲稿及来源未完整写入备注',

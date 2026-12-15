@@ -27,7 +27,7 @@ function templateCapabilities(definition) {
         charts: layouts.some(layout => layout.chart), layouts: layouts.map(({ id, kind, capacity }) => ({ id, kind, capacity })) };
 }
 
-function pageLayout(page, index) {
+function pageLayout(page, index, templateId = '') {
     const { points } = page;
     if (page.chart) return 'chart';
     const hint = String(page.layoutHint || '').replace(/^design-/, '');
@@ -44,7 +44,9 @@ function pageLayout(page, index) {
         if (/流程|操作步骤|process/u.test(subject) || points.every(point => /^第[一二三四五六七八\d]+步/u.test(point))) return 'process';
         if (/路线图|roadmap/u.test(intent)) return 'roadmap';
         if (/目录|议程|agenda/u.test(intent)) return 'agenda';
-        if (['two-column', 'three-card'].includes(hint)) return hint;
+        if (['two-column', 'three-card', 'executive-summary'].includes(hint)) return hint;
+        if (templateId === 'executive-clean' && points.length <= 4 && /结论|复盘|建议|决策|评估|方案/u.test(subject)) return 'executive-summary';
+        if (templateId === 'learning-studio' && points.length >= 3 && points.length <= 4 && /步骤|方法|指南|操作|实操|技巧/u.test(subject)) return 'process';
     }
     if (points.length <= 3 && points.every(point => metricParts(point))) return 'key-metrics';
     if (hint === 'summary' && points.length <= 2) return 'summary';
@@ -95,7 +97,7 @@ function approvedParagraphs(slide) {
 
 async function compilePage(plan, index, template, { signal, variant } = {}) {
     const page = plan.pages[index];
-    const preferred = variant || pageLayout(page, index);
+    const preferred = variant || pageLayout(page, index, template?.id);
     const layouts = layoutSlots(template.definition);
     const choices = [preferred];
     if (!page.points.length && !page.chart && !variant) choices.push('cover', 'section');

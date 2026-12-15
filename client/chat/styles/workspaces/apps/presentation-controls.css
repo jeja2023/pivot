@@ -892,6 +892,22 @@ body.dark-mode .presentation-create-dialog-title-row .workspace-modal-close:hove
     box-shadow: 0 0 0 1.5px rgba(16, 163, 127, 0.25), 0 2px 6px rgba(16, 163, 127, 0.06);
 }
 
+.presentation-template-list .presentation-template-card-thumb {
+    width: 100%;
+    margin-bottom: 6px;
+    border-radius: 6px;
+    overflow: hidden;
+    border: 1px solid var(--border, rgba(148, 163, 184, 0.22));
+    background: var(--bg-side, #f8fafc);
+}
+
+.presentation-template-list .presentation-template-card-thumb .presentation-template-thumbnail {
+    width: 100%;
+    max-height: 76px;
+    border: none;
+    border-radius: 0;
+}
+
 .presentation-template-list .presentation-template-card strong {
     font-size: 0.8rem;
     font-weight: 800;

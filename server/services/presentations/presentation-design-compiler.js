@@ -65,7 +65,7 @@ async function compileDesignPlan(input, template, sources = [], options = {}) {
             const current = pending.shift();
             let content = buildDesignPresentation({ title: input.title, slides: [current.slide], productionProfile: activeProfile }, effectiveTemplate, sources);
             if (options.aspectRatio === '4:3') content = { ...content, aspectRatio: '4:3', width: 960 };
-            content = applyTemplateLayoutLayers(content, effectiveTemplate, { reflow: true, normalizePresentation });
+            content = applyTemplateLayoutLayers(content, effectiveTemplate, { reflow: true, slideNumberOffset: slides.length, normalizePresentation });
             content = await fitDesignPresentation(content, { ...options, productionProfile: activeProfile });
             const overflow = content.slides[0].elements.some(element => element.type === 'text' && !element.locked && element.visible
                 && metrics.lines(element).length * element.style.fontSize * element.style.lineHeight + element.style.padding * 2 > element.height + 2);

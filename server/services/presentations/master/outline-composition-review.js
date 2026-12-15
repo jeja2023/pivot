@@ -116,7 +116,8 @@ function describeFinalComposition(tree, page, slideSize, profile, totalPages) {
             warnings.push(`第 ${page.page} 页流程步骤集中在单个区域，如需分段展示可单页重排。`);
         }
     }
-    return { page: page.page, family, regions: regions.length, signature: geometrySignature(regions), issue, warnings };
+    return { page: page.page, family, regions: regions.length, signature: geometrySignature(regions), issue, warnings,
+        frames: regions.map(item => item.box) };
 }
 
 const compositionGroup = family => (family === 'grid' || family === 'content') ? 'body' : family;

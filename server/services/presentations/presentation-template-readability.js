@@ -45,6 +45,12 @@ function registry(previousTemplates) {
             const previous = version !== undefined ? previousTemplates.find(item => item.id === id && Number(item.version) === Number(version)) : null;
             if (previous) return clone(previous);
             const template = templates.find(item => item.id === id);
+            if (template && Number(version) === 2 && Number(template.version) >= 3 && ['executive-clean', 'institutional-report', 'learning-studio'].includes(id)) {
+                const compat = clone(template);
+                compat.version = 2;
+                compat.snapshotDigest = crypto.createHash('sha256').update(canonicalJson({ id: compat.id, version: compat.version, theme: compat.theme, masters: compat.masters, layouts: compat.layouts })).digest('hex');
+                return compat;
+            }
             return template && (version === undefined || Number(version) === Number(template.version)) ? clone(template) : null;
         }
     };

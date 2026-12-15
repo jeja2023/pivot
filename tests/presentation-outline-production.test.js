@@ -1902,7 +1902,14 @@ test('独立执行器完成模板制作并返回 PPTX 回读核验', { skip: !en
             assert.equal(receipt.packageCheck.checkedValues, 16);
             const bytes = await client.file(user, id, 'outputs', 'presentation.pptx', 60 * 1024 * 1024, env);
             assert.equal(sha256(bytes), receipt.sha256);
-            await require('../server/services/presentations/master/outline-package-review').verifyOutlinePackage(bytes, componentOutline(state));
+            const approved = componentOutline(state);
+            const composition = await require('../server/services/presentations/master/outline-package-review').verifyOutlinePackage(bytes, approved);
+            const { checklist } = require('../server/services/presentations/master/review-plan').exportReview(state, state.managedProject);
+            const review = await require('../server/services/presentations/master/outline-render-review').verifyRenderedOutline(user, id, {
+                exportPath: state.lastExport.path, digest: receipt.sha256, checklist, outline: approved, composition
+            }, { execute, readOutput: (actor, taskId, file, max) => client.file(actor, taskId, 'outputs', file, max, env) });
+            assert.equal(review.pages.length, 8);
+            assert.equal(review.pptxDigest, receipt.sha256);
         });
         await t.test('正负混合、全负、全零图表导出并回读原生数据', async () => {
             const materials = [], slides = [];

@@ -71,12 +71,12 @@ async function nextTurn(user, id, state, hooks, deps, inspection) {
         const current = progressFor(state);
         const savedImageCandidate = state.retryImageCandidate;
         if (!savedImageCandidate && state.request.draftFirst && current?.phase === 'design' && (current.calls >= current.limit || inspection.stalled())) {
-            const draft = draftWithCitationPlaceholders({ citationDraft: state.citationDraft, citationIssues: state.citationRepair });
+            const draft = draftWithCitationPlaceholders({ citationDraft: state.citationDraft, citationIssues: state.citationRepair }, state.request);
             if (draft) return { turn: { requestInput: draft }, pendingCitations: state.citationRepair, recoveredPlan: true };
         }
         const images = imageCoverage(state);
         const imageHint = state.review && images.total ? `图片覆盖 ${images.read}/${images.total}，下一未读 offset=${images.nextOffset ?? '无'}。` : '';
-        const guidance = [!savedImageCandidate && workflowGuidance(state), batchGuidance(state), inspection.guidance(), reviewGuidance(state), projectPreparationGuidance(state),
+        const guidance = [!savedImageCandidate && workflowGuidance(state), !bodyRepair && batchGuidance(state), inspection.guidance(), !bodyRepair && reviewGuidance(state), projectPreparationGuidance(state),
             authoringPageGuidance(state), supplementGuidance(state), imageHint, correction,
             state.templateSpec && '按 selectedTemplateSpec.text 和已安装模板制作。完整模板规范已在初始消息 selectedTemplateSpec.text 中提供，无需重复 read 读取模板规范文件。可填 plan.templateUse:{rule,page,visibleText} 供风格复核，rule 引用模板第 II 至 VII 节正文，visibleText 对应该页标题或关键数据。宿主核对模板安装记录。',
             state.pageRepair && `按页修复范围为第 ${state.pageRepair.pages.join('、')} 页。根据用户指示修改这几页的原页面文件，不改变页序、其他页、共享版式、主题或资源。保留原清单，校验并重新导出当前项目。`,
@@ -87,7 +87,7 @@ async function nextTurn(user, id, state, hooks, deps, inspection) {
         delete state.retryImageCandidate;
         const { output, usageRef, readResultBudget } = savedImageCandidate
             ? { output: savedImageCandidate, usageRef: {}, readResultBudget: Infinity }
-            : await runModelTurn(user, id, state, model ||= await (deps.resolveModel || resolveModel)(user, state.request), hooks, deps, guidance, state.citationRepair);
+            : await runModelTurn(user, id, state, model ||= await (deps.resolveModel || resolveModel)(user, state.request), hooks, deps, guidance, state.citationRepair, bodyRepair);
         await hooks.ensureCurrent();
         if (state.request.tokenBudget !== 0 && state.usedTokens > state.request.tokenBudget) throw runtime.error('本次制作的实际模型用量已超过预算，本轮未继续执行制作动作。检查点已保留。', 'PPT_MASTER_BUDGET_EXHAUSTED', 429);
         let candidate;
@@ -99,7 +99,10 @@ async function nextTurn(user, id, state, hooks, deps, inspection) {
                     const candidateShort = patchMissingBody(repairedTurn(output, actionRepair), bodyRepair);
                     const hasWrite = Array.isArray(candidateShort?.actions) && candidateShort.actions.some(a => a?.action === 'write');
                     if (!hasWrite) parsedShort = await validateTurn(candidateShort, state, verifySource);
-                } catch (_) { parsedShort = null; }
+                } catch (failure) {
+                    if (failure.completedBatch) throw failure;
+                    parsedShort = null;
+                }
                 if (!parsedShort) {
                     throw runtime.error('模型输出被截断。清单请改用 planPages 分批提交，制稿请拆为单页或减少同轮动作。', 'PPT_MASTER_MODEL_TRUNCATED', 422);
                 }
@@ -118,15 +121,20 @@ async function nextTurn(user, id, state, hooks, deps, inspection) {
         } catch (failure) {
             const progress = progressFor(state);
             const designLimitReached = progress?.phase === 'design' && progress.calls >= progress.limit;
-            const diagnostic = { correctionKind: failure.correctionKind, citationPatchIgnored: failure.citationPatchIgnored, actionFieldIssues: failure.actionFieldIssues,
+            const diagnostic = { correctionKind: failure.correctionKind, bodyIssue: failure.bodyIssue,
+                citationPatchIgnored: failure.citationPatchIgnored, actionFieldIssues: failure.actionFieldIssues,
                 actionIndex: failure.actionIndex, actionType: failure.actionType, rejectedFields: failure.rejectedFields };
             const correctionReason = failure.correctionKind === 'action_fields' && failure.actionType === 'write'
                 ? failure.message + writeCorrection : failure.message;
             if (failure.citationIssues) {
+                bodyRepair = undefined;
+                correction = '';
+                // 齐页后的引文补丁以完整草稿为基准，不能再按最后一批的偏移重复收页。
+                if (failure.completedBatch) delete state.planBatch;
                 const review = imageReviewTurn(state, candidate, failure.citationIssues);
                 if (review) return { turn: review };
                 if (savedImageCandidate) {
-                    const draft = draftWithCitationPlaceholders(failure);
+                    const draft = draftWithCitationPlaceholders(failure, state.request);
                     if (draft) return { turn: { requestInput: draft }, pendingCitations: failure.citationIssues, recoveredPlan: true };
                 }
                 const attempts = Number(state.citationRepairAttempts || 0);
@@ -147,7 +155,7 @@ async function nextTurn(user, id, state, hooks, deps, inspection) {
                     || Boolean(state.request.draftFirst && unchanged);
                 const draft = exhausted && state.request.draftFirst && draftWithCitationPlaceholders({
                     citationDraft: state.citationDraft, citationIssues: state.citationRepair
-                });
+                }, state.request);
                 recordTurnDiagnostic(state, { ...diagnostic, outcome: draft ? 'citation_placeholder' : exhausted ? 'failed' : 'retry',
                     errorCode: CITATION_REVIEW_REQUIRED, citationCount: state.citationRepair.length,
                     ...(typeof first?.location === 'string' ? { citationLocation: first.location } : {}) });
@@ -166,7 +174,7 @@ async function nextTurn(user, id, state, hooks, deps, inspection) {
             if (state.request.draftFirst && progress?.phase === 'design' && state.citationDraft && state.citationRepair?.length && correctable.has(failure.code)) {
                 const attempts = state.citationRepairAttempts = Number(state.citationRepairAttempts || 0) + 1;
                 const exhausted = attempts > MAX_CITATION_REPAIRS || designLimitReached;
-                const draft = exhausted && draftWithCitationPlaceholders({ citationDraft: state.citationDraft, citationIssues: state.citationRepair });
+                const draft = exhausted && draftWithCitationPlaceholders({ citationDraft: state.citationDraft, citationIssues: state.citationRepair }, state.request);
                 recordTurnDiagnostic(state, { ...diagnostic, outcome: draft ? 'citation_placeholder' : exhausted ? 'failed' : 'retry',
                     errorCode: failure.code, citationCount: state.citationRepair.length });
                 if (draft) return { turn: { requestInput: draft }, readResultBudget, pendingCitations: state.citationRepair };
@@ -179,7 +187,7 @@ async function nextTurn(user, id, state, hooks, deps, inspection) {
             }
             if (designLimitReached && state.citationRepair?.length && correctable.has(failure.code)) {
                 recordTurnDiagnostic(state, { outcome: 'failed', errorCode: failure.code });
-                const draft = state.request.draftFirst && draftWithCitationPlaceholders({ citationDraft: state.citationDraft, citationIssues: state.citationRepair });
+                const draft = state.request.draftFirst && draftWithCitationPlaceholders({ citationDraft: state.citationDraft, citationIssues: state.citationRepair }, state.request);
                 if (draft) return { turn: { requestInput: draft }, pendingCitations: state.citationRepair, recoveredPlan: true };
                 throw pauseCitationReview(state);
             }
@@ -202,10 +210,9 @@ async function nextTurn(user, id, state, hooks, deps, inspection) {
             lastFailureSignature = failureSignature;
             correction = '上一回复未执行任何制作动作。请修正并只返回一个合法 JSON 对象。问题：' + correctionReason;
             if (failure.missingBody?.length && (candidate?.planPages || candidate?.requestInput?.plan)) {
-                const pages = (candidate.planPages || candidate.requestInput.plan).pages;
                 bodyRepair = { turn: candidate, missingBody: failure.missingBody, pageOffset: failure.pageOffset };
                 correction += '仅返回 {"repairBody":[{"page":页码,"keyPoints":["正文要点"]}]}，每个待补页一项。需要补充的页面为'
-                    + JSON.stringify(failure.missingBody.map(page => ({ page, title: pages[page - failure.pageOffset - 1].title })));
+                    + failure.missingBody.join('、') + '。按 bodyRepairPages 返回这些页完整的正文要点。';
             } else if (issues?.length && Array.isArray(candidate?.actions)) {
                 actionRepair = { turn: candidate, issues };
                 fieldRetries++;
@@ -398,7 +405,7 @@ async function drive(user, id, state, hooks, deps = {}) {
                 const { calls, finishBy = 0 } = state.workflowProgress;
                 state.workflowProgress.finishBy = Math.max(finishBy, calls + 4);
             }
-            const message = `已核对分批清单 ${turn.planBatch.pages.length}/${turn.planBatch.pageCount} 页。`;
+            const message = `已收集分批清单 ${turn.planBatch.pages.length}/${turn.planBatch.pageCount} 页，齐页后统一核对引文。`;
             recordTurnDiagnostic(state, { outcome: 'progressed', planPages: turn.planBatch.pages.length });
             await hooks.checkpoint(state, { phase: 'authoring', message });
             continue;
@@ -610,6 +617,10 @@ async function drive(user, id, state, hooks, deps = {}) {
             }
             state.messages[state.messages.length - 1].content = JSON.stringify(observations);
             production.recordProduction(state, action, observation);
+            if (automatic?.componentPage && action.path?.endsWith('.svg') && confirmedWrite(action, observation)) {
+                // 写入后可能立即中断。按实际回执持久化摘要，续跑补做检查或讲稿时仍能识别组件页。
+                (state.projectPreparation.components.pages ||= {})[automatic.componentPage] = observation.result.sha256;
+            }
             recordRepairResult(state, action, observation, result);
             if (observation.error) {
                 const detail = repairIssuesText(observation.svgCheckPages);

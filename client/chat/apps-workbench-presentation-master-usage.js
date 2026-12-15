@@ -57,6 +57,7 @@
     }
 
     function preparationDiagnostic(item) {
+        if (item.correctionKind === 'plan_body') return item.fieldMessage || '正文要点未通过校验。';
         if (item.correctionKind === 'action_fields') return item.fieldMessage || `同批第 ${item.actionIndex} 项制作动作含不支持的参数（${item.actionType}）。`;
         const project = (item.actions || []).find(entry => entry.projectIssues?.length);
         if (project) {

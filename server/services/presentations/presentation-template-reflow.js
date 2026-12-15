@@ -53,17 +53,23 @@ function templateLayerElements(template, layout, slideIndex, presentation = {}) 
     const coverNavigation = layout?.id === 'cover' ? coverNavigationModel(presentation) : { sections: [], visible: false, generated: false };
 
     const canvas = presentationCanvas(presentation);
+    const scaleX = String(layout?.id || '').startsWith('design-') && canvas.width !== 1280 ? canvas.width / 1280 : 1;
     const clampIntoCanvas = element => {
-        const width = Math.max(1, Math.min(Number(element.width) || 1, canvas.width));
+        const rawX = Number(element.x) || 0;
+        const rawW = Number(element.width) || 1;
+        const scaledX = scaleX === 1 ? rawX : rawX * scaleX;
+        const scaledW = scaleX === 1 ? rawW : (rawW <= 6 ? rawW : rawW * scaleX);
+        const width = Math.max(1, Math.min(scaledW, canvas.width));
         const height = Math.max(1, Math.min(Number(element.height) || 1, canvas.height));
         return {
             ...element,
-            x: Math.round(Math.max(0, Math.min(Number(element.x) || 0, canvas.width - width)) * 100) / 100,
+            x: Math.round(Math.max(0, Math.min(scaledX, canvas.width - width)) * 100) / 100,
             y: Math.round(Math.max(0, Math.min(Number(element.y) || 0, canvas.height - height)) * 100) / 100,
             width: Math.round(width * 100) / 100,
             height: Math.round(height * 100) / 100
         };
     };
+    const totalSlides = Array.isArray(presentation.slides) && presentation.slides.length ? presentation.slides.length : slideIndex + 1;
     return source.filter(element => {
         if (element.id === 'cover_nav_panel' && !coverNavigation.generated) return false;
         const navIndex = String(element.id || '').match(/^cover_nav_(?:pill|label)_(\d+)$/);
@@ -73,6 +79,8 @@ function templateLayerElements(template, layout, slideIndex, presentation = {}) 
         if (cloned.content?.text) {
             cloned.content.text = cloned.content.text.replace(/^[★✦]\s*/, '');
             cloned.content.text = cloned.content.text.replace(/\{\{presentationTitle\}\}/g, String(presentation.title || '演示文稿').slice(0, 40));
+            cloned.content.text = cloned.content.text.replace(/\{\{slideNumber\}\}/g, String(slideIndex + 1));
+            cloned.content.text = cloned.content.text.replace(/\{\{slideCount\}\}/g, String(totalSlides));
             cloned.content.text = cloned.content.text.replace(/\{\{coverSection(\d+)\}\}/g, (_match, number) => coverNavigation.sections[Number(number) - 1] || '');
         }
         return {
@@ -593,7 +601,7 @@ function reflowSlideElements(elements, layout, template, presentation) {
     return editable;
 }
 
-function applyTemplateLayoutLayers(content, template, { reflow = false, recolor = false, normalizePresentation } = {}) {
+function applyTemplateLayoutLayers(content, template, { reflow = false, recolor = false, slideNumberOffset = 0, normalizePresentation } = {}) {
     const definition = template?.definition || template || {};
     if (!Array.isArray(definition.masters) || !definition.masters.length) return content;
     const theme = definition.theme || content.theme || {};
@@ -628,7 +636,7 @@ function applyTemplateLayoutLayers(content, template, { reflow = false, recolor 
                     color: colors.readable(surface, preferred || theme.colors?.text) };
             }
         }
-        return { ...slide, layoutId: layout.id, background, transition: layout.defaultTransition?.type !== 'none' ? { ...layout.defaultTransition } : slide.transition, elements: [...templateLayerElements(template, layout, slideIndex, content), ...elements] };
+        return { ...slide, layoutId: layout.id, background, transition: layout.defaultTransition?.type !== 'none' ? { ...layout.defaultTransition } : slide.transition, elements: [...templateLayerElements(template, layout, slideIndex + slideNumberOffset, content), ...elements] };
     });
     const result = { ...content, theme: { ...content.theme, ...theme, colors: { ...(content.theme?.colors || {}), ...(theme.colors || {}) }, fonts: { ...(content.theme?.fonts || {}), ...(theme.fonts || {}) } }, slides };
     return typeof normalizePresentation === 'function' ? normalizePresentation(result) : result;
@@ -645,7 +653,8 @@ function applyTemplateBrandControls(content, template, { normalizePresentation }
             elements = elements.map(element => element.type === 'text' ? { ...element, style: { ...element.style, fontFamily: Number(element.style?.fontSize || 0) >= 24 ? theme.fonts?.heading || element.style?.fontFamily : theme.fonts?.body || element.style?.fontFamily } } : element);
         }
         if (controls.lockBrandElements) {
-            const textColor = theme.colors?.text || '#1F2937';
+            const slideBg = slide.background?.fill || theme.colors?.background || '#FFFFFF';
+            const textColor = colors.readable(slideBg, theme.colors?.text || '#1F2937');
             const width = content.width || 1280;
             const footerY = Math.max(664, Number(content.height || 720) - 48);
             if (controls.footerText) elements.push({ id: 'pivotBrand_footer', type: 'text', x: 64, y: footerY, width: Math.min(900, width - 200), height: 24, rotation: 0, zIndex: 990, locked: true, visible: true, sourceRefs: [], content: { text: controls.footerText }, style: { fontFamily: theme.fonts?.body || 'Microsoft YaHei', fontSize: 10, fontWeight: 400, color: textColor, align: 'left', verticalAlign: 'middle', lineHeight: 1.2, italic: false, underline: false, bullet: false, padding: 0 } });

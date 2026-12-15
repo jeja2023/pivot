@@ -1,0 +1,164 @@
+'use strict';
+
+const { wrapByWidth } = require('../presentation-text-metrics');
+const { minimumBodyPx, toneFor } = require('./outline-visual-contract');
+const { error } = require('./runtime');
+
+// 明确选择的组件优先。默认模板用清单的指标和段落结构判断，不根据标题中的业务词猜测数据。
+function layoutChoices(page, chosen, labelled, grouped) {
+    const n = page.points.length;
+    if (page.page === 1) return n <= 2 ? ['cover', 'opening'] : ['opening', 'opening-columns'];
+    const options = [];
+    if (chosen && chosen !== 'template') options.push(chosen);
+    if (page.layoutHint === 'process') options.push(n <= 4 ? 'sequence' : 'steps');
+    if (page.layoutHint === 'comparison') options.push('split');
+    if (labelled >= 3 && labelled >= n - 1) {
+        if (grouped) options.push('rows');
+        options.push('sections');
+    }
+    if (page.valueCount && page.valueCount < n) options.push('metrics');
+    if (n <= 2 && page.points.join('').length <= 100) options.push('statement');
+    if (n === 3 && page.points.every(point => point.length <= 55)) options.push('sequence');
+    options.push(n >= 4 ? 'grid' : 'linear', 'linear', 'grid');
+    return [...new Set(options)];
+}
+
+function createComponentRenderer(design, { metrics, font, sizes, textObject, labelledText, minTextBoxHeight, escapeXml }) {
+    const { bg, primary, text, muted, border, surfaceAlt } = design.palette;
+    const minimum = minimumBodyPx(design.productionProfile);
+    const fontSize = size => sizes.find(value => value >= Math.max(size, minimum));
+    const cache = new Map();
+    function measure(value) {
+        if (!cache.has(value)) {
+            // Office 主题字体和中文回退字体会增加西文宽度，并在汉字与西文间留出间距。
+            const advance = metrics.measure(value, 1, font);
+            const transitions = value.match(/(?<=[a-z0-9])(?=\p{sc=Han})|(?<=\p{sc=Han})(?=[a-z0-9])/giu)?.length || 0;
+            const latin = value.match(/[a-z0-9]/giu)?.length || 0;
+            cache.set(value, advance + latin * 0.115 + transitions * 0.25);
+        }
+        return cache.get(value);
+    }
+    const rect = (id, x, y, w, h, color) => `<rect id="${id}" x="${x}" y="${y}" width="${w}" height="${h}" fill="${color}" data-pptx-role="decoration"/>`;
+    const group = (id, x, y, w, h, body) => `<g id="${id}" data-pptx-bounds="${x} ${y} ${w} ${h}">${body}</g>`;
+    const label = n => String(n).padStart(2, '0');
+    const height = (rows, size) => minTextBoxHeight(rows.length, size, 0);
+    return function render(page, variant, chosen) {
+        cache.clear();
+        const n = page.points.length;
+        const wrap = (value, width, size, bold) => wrapByWidth(value,
+            width * (bold ? 0.89 : 0.95) * (page.reflow ? 0.87 : 1) / size, measure, { office: true });
+        const body = fontSize([28, 24, minimum][variant]);
+        const gap = [26, 16, 10][variant];
+        const left = 80, width = 1120;
+        const output = [];
+        const labels = page.points.map(point => /^([^：:]{2,13}[：:])(.+)$/u.exec(point));
+        const choices = layoutChoices(page, chosen, labels.filter(Boolean).length, design.groupedText);
+        for (const kind of variant === 0 ? choices.slice(0, 1) : choices) {
+            if (!body || !n) break;
+            const cover = kind === 'cover', opening = kind.startsWith('opening'), side = kind === 'statement';
+            const rows = kind === 'rows', sections = kind === 'sections';
+            const horizontal = kind === 'sequence', metricsColumn = kind === 'metrics';
+            const numbered = horizontal || kind === 'steps';
+            const two = ['grid', 'split', 'metrics', 'opening-columns', 'sections'].includes(kind);
+            if (horizontal && (n < 2 || n > 4) || two && n < 2) continue;
+            let titleSize = fontSize(cover ? [64, 56, 48][variant] : side ? 48 : [44, 36, 36][variant]);
+            if (!titleSize) continue;
+            const titleWidth = side ? 380 : width;
+            let title = wrap(page.title, titleWidth, titleSize, true);
+            if (!side && !cover && title.length > 1) {
+                const compact = fontSize(Math.max(32, body + 4));
+                if (compact && compact < titleSize) {
+                    titleSize = compact;
+                    title = wrap(page.title, titleWidth, titleSize, true);
+                }
+            }
+            if (title.length > 1 && title.at(-1).length <= 3) {
+                const balanced = wrap(page.title, Math.floor(titleWidth * 0.74), titleSize, true);
+                if (balanced.length === title.length) title = balanced;
+            }
+            const titleHeight = height(title, titleSize);
+            const titleY = cover ? 145 : side ? 124 : 48;
+            const top = side ? 130 : titleY + titleHeight + (cover ? 52 : opening ? 54 : variant ? 30 : 44);
+            if (titleY + titleHeight > 630 || top > 635) continue;
+            const gutter = horizontal ? 42 : 64;
+            const colWidth = horizontal ? Math.floor((width - gutter * (n - 1)) / n)
+                : two ? (width - gutter) / 2 : side ? 642 : width;
+            const indent = numbered && !horizontal ? 74 : 0;
+            const labelWidth = rows ? Math.min(316, Math.max(...labels.map(match => match ? Math.ceil(measure(match[1]) * body / 0.89) : 0))) : 0;
+            const items = page.points.map((point, index) => {
+                const stat = metricsColumn && index < page.valueCount;
+                const bold = stat && point.length <= 40;
+                const size = bold && !variant ? fontSize(32) : body;
+                const parts = (rows || sections) && labels[index];
+                const lead = parts && wrap(parts[1], rows ? labelWidth : colWidth, body, true);
+                const offset = rows && parts ? labelWidth + 38 : indent;
+                const lines = wrap(parts ? parts[2] : point, colWidth - offset, size, bold);
+                return { index, lines, lead, offset, bold, size, stat,
+                    h: lead && sections ? height([...lead, ...lines], body) : Math.max(height(lines, size), lead ? height(lead, body) : 0) };
+            });
+            const columnHeight = column => column.reduce((sum, item) => sum + item.h + gap, -gap);
+            let columns = [items];
+            if (horizontal) columns = items.map(item => [item]);
+            else if (two) {
+                // 按实际行高在相邻条目间寻找切分点，保持清单顺序及指标与说明的分区。
+                let split = metricsColumn ? page.valueCount : 1;
+                if (!metricsColumn) {
+                    let best = Infinity;
+                    for (let i = 1; i < n; i++) {
+                        const diff = Math.abs(columnHeight(items.slice(0, i)) - columnHeight(items.slice(i)));
+                        if (diff < best) { best = diff; split = i; }
+                    }
+                }
+                columns = [items.slice(0, split), items.slice(split)];
+            }
+            const tallest = Math.max(...columns.map(columnHeight));
+            const start = top + (horizontal ? 94 : 0);
+            if (start + tallest > 640) continue;
+            const inverted = toneFor(design.productionProfile) === 'template';
+            const color = cover && inverted ? bg : text;
+            const canvas = cover && inverted ? primary : bg;
+            if (opening) output.push(rect('title-band', 0, 0, 1280, top - 24, inverted ? primary : surfaceAlt));
+            if (side) output.push(rect('title-panel', 0, 0, 514, 720, surfaceAlt));
+            const extraGap = column => column.length > 1 ? Math.min(30, Math.floor((640 - start - tallest) / (column.length - 1))) : 0;
+            const span = Math.max(...columns.map(column => columnHeight(column) + extraGap(column) * (column.length - 1)));
+            if (metricsColumn) output.push(rect('metrics-panel', 54, top - 16, colWidth + 50, span + 34, surfaceAlt));
+            if (cover) output.push(rect('cover-line', left, titleY - 34, 104, 6, inverted ? bg : primary));
+            else if (!opening && !side) output.push(rect('heading-line', left, top - 21, width, 3, primary));
+            output.push(group('heading', left, titleY, titleWidth, titleHeight,
+                textObject(title, left, titleY, titleWidth, titleHeight, titleSize, true, opening && inverted ? bg : side ? primary : color)));
+            if (two && !metricsColumn) output.push(rect('column-rule', left + colWidth + 32, top, 2, span, border));
+            for (const [col, column] of columns.entries()) {
+                const x = side ? 558 : left + col * (colWidth + gutter);
+                let y = start;
+                const rowGap = gap + extraGap(column);
+                for (const [row, item] of column.entries()) {
+                    const id = 'point-' + (item.index + 1);
+                    if (row && rowGap >= 24 && !numbered && !cover) output.push(rect(id + '-line', x, y - Math.floor(rowGap / 2), colWidth, 1, border));
+                    if (numbered) {
+                        const size = horizontal ? 44 : body;
+                        const ny = horizontal ? top + 4 : y;
+                        output.push(group('index-' + (item.index + 1), x, ny, horizontal ? 96 : 68, height([''], size),
+                            textObject([label(item.index + 1)], x, ny, horizontal ? 96 : 68, height([''], size), size, true, primary)));
+                        if (horizontal) output.push(rect(id + '-track', x, top + 74, colWidth, 3, primary));
+                    }
+                    const tx = x + item.offset, tw = colWidth - item.offset;
+                    const lead = rows && item.lead ? textObject(item.lead, x, y, labelWidth, item.h, body, true, primary) : '';
+                    const content = sections && item.lead ? labelledText(item.lead, item.lines, tx, y, tw, item.h, body)
+                        : lead + textObject(item.lines, tx, y, tw, item.h, item.size, item.bold, item.stat ? primary : color);
+                    output.push(group(id, x + indent, y, colWidth - indent, item.h, content));
+                    y += item.h + rowGap;
+                }
+            }
+            if (!cover) output.push(group('page-number', 1148, 666, 56, 34,
+                textObject([label(page.page)], 1148, 666, 56, 34, 16, false, muted)));
+            const role = page.page === 1 ? 'cover' : 'content';
+            return `<svg xmlns="http://www.w3.org/2000/svg" id="${escapeXml(page.id)}" width="1280" height="720" viewBox="0 0 1280 720" lang="zh-CN" font-family="${font}" data-pptx-page-role="${role}" data-outline-composition="${kind}">
+<rect id="background" width="1280" height="720" fill="${canvas}" data-pptx-role="background"/>
+${output.join('\n')}
+</svg>`;
+        }
+        throw error('本页正文超过可读版式容量，请精简要点或增加页数。', 'PPT_MASTER_OUTLINE_LAYOUT_OVERFLOW', 422);
+    };
+}
+
+module.exports = { createComponentRenderer };

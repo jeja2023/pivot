@@ -18,19 +18,30 @@ const examples = {
     'workshop-teaching': ['培训研讨', '用一次练习掌握反馈方法', 'flow', '#8B4D27', ['观察一个案例', '小组实操', '复盘与反馈']]
 };
 
+// 发行包只说明风格而未规定色值时，让目录样张和实际排版共用主色及同色系的底纹。
+function stylePalette(id) {
+    const primary = examples[id?.replace(/^master-style-/, '')]?.[3];
+    if (!primary) return null;
+    const tint = weight => '#' + primary.slice(1).match(/../gu).map(pair =>
+        Math.round(255 + (parseInt(pair, 16) - 255) * weight).toString(16).padStart(2, '0')).join('').toUpperCase();
+    return { bg: '#FFFFFF', surface: '#FFFFFF', surfaceAlt: tint(0.06), text: '#172639',
+        primary, accent: primary, muted: '#475569', border: tint(0.24) };
+}
+
 function buildStyleExample(id) {
     const example = examples[id.replace(/^master-style-/, '')];
     if (!example) return null;
-    const [label, title, layout, accent, items, data] = example;
+    const [label, title, layout, , items, data] = example;
+    const { primary: accent, text: body, bg, border } = stylePalette(id);
     const elements = [];
     const text = (value, x, y, width, height, fontSize, color, fontWeight = 400) => {
         elements.push({ type: 'text', x, y, width, height, content: { text: value },
             style: { fontSize, color, fontWeight, fontFamily: 'Noto Sans SC', verticalAlign: 'middle', padding: 0 } });
     };
     const rect = (x, y, width, height, fill) => elements.push({ type: 'shape', shapeType: 'rect', x, y, width, height, style: { fill, strokeWidth: 0 } });
-    const hero = layout === 'hero', ink = hero ? '#FFFFFF' : '#172639';
-    const background = hero ? accent : '#FFFFFF';
-    text(label, 80, 58, 1120, 38, 24, hero ? '#FFFFFF' : accent, 700);
+    const hero = layout === 'hero', ink = hero ? bg : body;
+    const background = hero ? accent : bg;
+    text(label, 80, 58, 1120, 38, 24, hero ? bg : accent, 700);
     text(title, 80, hero ? 207 : 110, 1100, hero ? 185 : 111, hero ? 68 : 48, ink, 700);
 
     if (hero) {
@@ -38,7 +49,7 @@ function buildStyleExample(id) {
         text(items[0], 80, 447, 1110, 90, 32, ink);
     } else if (layout === 'chart') {
         const barWidth = 120, spacing = 336, left = 175, base = 565;
-        rect(94, base, 1092, 2, '#D1DBE5');
+        rect(94, base, 1092, 2, border);
         data.forEach((value, index) => {
             const x = left + index * spacing;
             const height = value * 3.3;
@@ -70,4 +81,4 @@ function buildStyleExample(id) {
     return { title, aspectRatio: '16:9', slides: [{ type: 'content', background: { fill: background }, elements }] };
 }
 
-module.exports = { buildStyleExample };
+module.exports = { buildStyleExample, stylePalette };

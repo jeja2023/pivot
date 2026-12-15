@@ -16,6 +16,57 @@ const { recoverProjectSpecs } = require('../server/services/presentations/master
 
 const sha256 = text => crypto.createHash('sha256').update(text).digest('hex');
 
+test('模板样张与组件稿共用主色，遵守深色偏好和模板明确指定的色值', async () => {
+    const { buildStyleExample } = require('../server/services/presentations/presentation-style-examples');
+    const { designFromSpec, createPageRenderer, projectFiles } = require('../server/services/presentations/master/outline-layout');
+    const { paletteFor } = require('../server/services/presentations/master/outline-visual-contract');
+    const { contrast } = require('../client/chat/presentation-colors');
+    for (const { id } of require('../config/ppt-master-templates.json').templates) {
+        const sample = buildStyleExample(id).slides[0];
+        const base = designFromSpec('- **Preferred Visual Style**: sketch-notes', id);
+        const palette = paletteFor(base, base.palette);
+        assert.ok(sample.background.fill === palette.primary || sample.elements.some(item => item.style.color === palette.primary), id);
+        assert.ok(contrast(palette.primary, palette.surfaceAlt) >= 4.5);
+        const dark = paletteFor(base, base.palette, { colorTone: 'dark' });
+        assert.ok(contrast('#FFFFFF', dark.bg) >= 7 && contrast(dark.text, dark.bg) >= 4.5);
+    }
+    const base = designFromSpec('### Fallback Color Scheme\n| background | #0E1B2E |\n| body_text | #DCE6F0 |\n| accent | #D8F04A |', 'master-style-workshop-teaching');
+    const palette = paletteFor(base, base.palette);
+    assert.equal(palette.bg, '#0E1B2E');
+    const design = { ...base, ...palette, palette, componentLayoutVersion: 1 };
+    const render = await createPageRenderer(design);
+    const page = { id: 'slide_02', page: 2, title: '架构说明', points: ['展示：Three.js 和 ECharts 结合 3D/2D 视图', '存储：分层归档', '部署：分步交付'] };
+    const svg = render(page, 0, 'template');
+    assert.match(svg, /data-outline-composition="sections"/u);
+    assert.doesNotMatch(svg, /point-card/u);
+    assert.match(svg, /3D\/2D/u);
+    assert.equal(inspectPageSource(svg, { ...page, values: page.points.map(text => ({ text })) }).missingValues.length, 0);
+    const lock = projectFiles({ pages: [page], template: { name: '示例' } }, design)['spec_lock.md'];
+    for (const value of Object.values(palette)) assert.ok(lock.includes(value));
+    assert.match(render({ ...page, page: 1, points: ['这是一份简报'] }, 0, 'template'), /data-outline-composition="cover"/u);
+    assert.match(render({ ...page, layoutHint: 'process' }, 0, 'template'), /data-outline-composition="sequence"/u);
+    assert.match(render({ ...page, points: ['预算金额', '费用说明'], valueCount: 1 }, 0, 'template'), /data-outline-composition="metrics"/u);
+});
+
+test('终稿检查区分空白边距、分隔线、越界文字和色板偏移', async () => {
+    const sharp = require('sharp');
+    const { reviewRenderedPage } = require('../server/services/presentations/master/outline-render-review');
+    const frames = [{ x: 0.25, y: 0.25, w: 0.5, h: 0.5 }];
+    const palette = { bg: '#FFFFFF', primary: '#123456' };
+    const image = async extra => sharp(Buffer.from(`<svg width="1280" height="720">
+        <rect width="1280" height="720" fill="white"/><rect x="320" y="200" width="300" height="45"/>
+        <rect x="968" y="180" width="3" height="360"/>${extra}</svg>`)).png().toBuffer();
+    const valid = await image('');
+    await reviewRenderedPage(valid, 'template', 3, { frames, palette });
+    await assert.rejects(reviewRenderedPage(valid, 'template', 3, { frames, palette: { bg: '#000000' } }), /底色/u);
+    for (const mark of ['<rect x="971" y="220" width="9" height="15"/>', '<rect x="420" y="538" width="12" height="13"/>']) {
+        const png = await image(mark);
+        await reviewRenderedPage(png, 'template', 3);
+        await assert.rejects(reviewRenderedPage(png, 'template', 3, { frames, palette }),
+            { code: 'PPT_MASTER_OUTLINE_FINAL_REVIEW_REQUIRED', componentOverflow: true, pageNumber: 3 });
+    }
+});
+
 function sampleSvg(id, title, points, { bodySize = 24, bodyFill = '#F1F5F9', bg = '#0B1220', cardBg = '#131F36', extra = '' } = {}) {
     return `<svg xmlns="http://www.w3.org/2000/svg" id="${id}" width="1280" height="720" viewBox="0 0 1280 720" lang="zh-CN" font-family="Noto Sans CJK SC" data-pptx-page-role="content">`
         + `<rect id="bg" x="0" y="0" width="1280" height="720" fill="${bg}" data-pptx-role="background"/>`

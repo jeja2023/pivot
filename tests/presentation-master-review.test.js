@@ -919,7 +919,7 @@ test('图片证据请用户核对原图，答复绑定图片摘要并自动复�
     assert.deepEqual(source, { path: 'user-supplement:1', quote: '收入120万元', imageOrigin: { path, digest } });
 });
 
-test('密集清单逐批核实并合并，保持页序、数据和占位', async () => {
+test('密集清单逐批核实并合并，完整保留页序、数据及待修原文', async () => {
     const state = makeState(), pages = [];
     state.request.draftFirst = true;
     state.request.pageCount = 40;
@@ -937,14 +937,86 @@ test('密集清单逐批核实并合并，保持页序、数据和占位', async
     await assert.rejects(validateTurn({ planPages: { offset: 1, pageCount: 40, project: 'report', summary: '报告', pages: pages.slice(0, 6) } }, state, verify), /下一 offset/);
     let turn;
     for (let offset = 0; offset < pages.length; offset += 4) {
-        turn = await validateTurn({ planPages: { offset, pageCount: 40, project: 'report', summary: '报告', pages: pages.slice(offset, offset + 4) } }, state, verify);
+        const batch = { planPages: { offset, pageCount: 40, project: 'report', summary: '报告', pages: pages.slice(offset, offset + 4) } };
+        if (offset === 36) {
+            await assert.rejects(validateTurn(batch, state, verify), failure => {
+                assert.deepEqual(failure.citationDraft.plan.pages, pages);
+                assert.deepEqual(failure.citationIssues.map(({ page, item }) => [page, item]), [[40, 12]]);
+                const draft = require('../server/services/presentations/master/citation-repair').draftWithCitationPlaceholders(failure);
+                assert.equal(draft.plan.pages[39].values[11].text, '数据待核对（第 12 项）');
+                return true;
+            });
+            break;
+        }
+        turn = await validateTurn(batch, state, verify);
         if (turn.planBatch) state.planBatch = turn.planBatch;
     }
-    assert.equal(turn.requestInput.plan.pages.length, 40);
-    assert.equal(turn.requestInput.plan.pages.flatMap(page => page.values).length, 480);
-    assert.deepEqual(turn.requestInput.plan.pages[38], pages[38]);
-    assert.equal(turn.requestInput.plan.pages[39].values[11].text, '数据待核对（第 12 项）');
-    assert.equal(turn.batchIssues[0].page, 40);
+});
+
+test('合并首批和末批的错误引文后一次修正，保留已核实项，正文错误只重写目标页', async () => {
+    const state = makeState();
+    Object.assign(state.request, { draftFirst: true, pageCount: 3, requireOutlineContent: true,
+        instruction: '收入120万元。成本70万元。净利润50万元。' });
+    const proposal = (title, text) => ({ title, layout: 'template', values: [{ text, source: { path: 'instruction', quote: '成本70万元。' } }] });
+    let calls = 0;
+    await drive({ id: 1 }, 'task', state, { ensureCurrent: async () => {}, checkpoint: async () => {} }, {
+        resolveModel: async () => ({ context_window_tokens: 256000 }),
+        callModel: async (_model, messages) => {
+            calls++;
+            if (calls === 1) return { planPages: { project: 'report', pages: [proposal('经营', '收入120万元')] } };
+            if (calls === 2) return { planPages: { offset: 1, pages: [
+                { ...proposal('支出', '成本70万元'), keyPoints: ['文'.repeat(121)] },
+                { ...proposal('结余', '净利润50万元'), keyPoints: ['核对\n结果'] }] } };
+            if (calls === 3) {
+                assert.match(messages[0].content, /第 2 页第 1 条正文要点共 121 字/u);
+                assert.match(messages[0].content, /第 3 页第 1 条正文要点含换行/u);
+                assert.deepEqual(JSON.parse(messages.at(-1).content).bodyRepairPages.map(item => item.page), [2, 3]);
+                return { repairBody: [{ page: 2, keyPoints: ['核对收支'] }, { page: 3, keyPoints: ['核对结果'] }] };
+            }
+            if (calls === 4) {
+                const { citationRepairEvidence, savedCitationPlan } = JSON.parse(messages.at(-1).content);
+                assert.deepEqual(citationRepairEvidence.map(item => item.page), [1, 3]);
+                assert.equal(savedCitationPlan.pages[1].values[0].text, '成本70万元');
+                assert.equal(state.planBatch, undefined);
+                return { repairCitations: citationRepairEvidence.map(({ id, text }) => ({ id, quote: text + '。', path: 'instruction' })) };
+            }
+            assert.equal(calls, 5);
+            return { complete: { path: 'report/exports/final.pptx' } };
+        },
+        execute: async () => ({ packageCheck: { slideCount: 3, checkedPages: 3, checkedValues: 5,
+            checklistDigest: exportReview(state, 'report').checklistDigest } })
+    });
+    assert.deepEqual(exportReview(state, 'report').checklist, [['经营', ['收入120万元']], ['支出', ['成本70万元', '核对收支']], ['结余', ['净利润50万元', '核对结果']]]);
+    const diagnostic = require('../server/services/presentations/master/observations').usageDiagnosticsView(state)[1];
+    assert.match(diagnostic.fieldMessage, /第 2 页第 1 条正文要点共 121 字/u);
+    assert.doesNotMatch(JSON.stringify(diagnostic), /文{5}/u);
+    assert.deepEqual(state.draftCitationIssues, []);
+});
+
+test('表格短引文仅补齐唯一且完整等值的行，保留附加条件列和数值归属', () => {
+    const { compact, extendCitation } = require('../server/services/presentations/master/citation-repair');
+    const row = '| **硬件合计** |  | **20.60 万元** |';
+    const input = [row, '| 硬件合计 | 含算力预留 | 25.30 万元 |', '| 税费 | 1.00 万元 |'].join('\n');
+    const source = { raw: input, normalized: compact(input) };
+    assert.equal(extendCitation(source, '20.60 万元', '硬件合计20.60万元'), row);
+    assert.equal(extendCitation(source, '25.30 万元', '硬件合计25.30万元'), '');
+    assert.equal(extendCitation(source, '20.60 万元', '硬件合计25.30万元'), '');
+    assert.equal(extendCitation(source, '硬件合计', '硬件合计20.60万元'), '');
+});
+
+test('关键数据集中缺失时保留可恢复草稿，不用多个占位符交付', async () => {
+    const state = makeState();
+    Object.assign(state.request, { draftFirst: true, requireOutlineContent: true });
+    const plan = { project: 'report', summary: '经营', pages: [{ title: '经营', values: [{ text: '收入777万元' }, { text: '成本333万元' }] }] };
+    let calls = 0;
+    await assert.rejects(drive({ id: 1 }, 'task', state, { ensureCurrent: async () => {}, checkpoint: async () => {} }, {
+        resolveModel: async () => ({ context_window_tokens: 256000 }),
+        callModel: async () => ++calls === 1 ? { planPages: plan } : { requestInput: { ...design.requestInput, plan } },
+        execute: async () => assert.fail('不能写入或交付')
+    }), { code: 'PPT_MASTER_CITATION_REVIEW_REQUIRED' });
+    assert.equal(state.citationPause, true);
+    assert.deepEqual(state.citationDraft.plan.pages, plan.pages);
+    assert.equal(state.review.approvals.design, undefined);
 });
 
 test('分批清单绑定真实模板，已安装同一模板的旧检查点可以补回绑定', async () => {

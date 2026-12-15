@@ -129,7 +129,7 @@ async function driveOutline(user, id, state, hooks, deps = {}) {
             const checked = await execute({ action: 'validate_template', path: 'selected-template', kind: template.kind });
             if (checked.exitCode !== 0) throw runtime.error('所选模板未通过项目校验，请重新选择。', 'PPT_MASTER_OUTLINE_TEMPLATE_INVALID', 422);
             await loadTemplateSpec(state, execute);
-            const templateDesign = designFromSpec(state.templateSpec.text);
+            const templateDesign = designFromSpec(state.templateSpec.text, state.templateSpec.id);
             const basePalette = paletteFor(templateDesign, templateDesign.palette, outline.productionProfile);
             const baseDesign = { ...templateDesign, ...basePalette, palette: basePalette, productionProfile: outline.productionProfile,
                 totalPages: outline.pages.length };

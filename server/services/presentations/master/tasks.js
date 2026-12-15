@@ -8,7 +8,7 @@ const runtime = require('./runtime');
 const contract = require('./contract');
 const { checkInputSize } = require('./input-snapshots');
 const { drive } = require('./driver');
-const { componentOutline } = require('./component-production');
+const { componentOutline, retryComponentOverflow } = require('./component-production');
 const { driveOutline, outlineProgress, retryOutlinePage, outlineCompletionMessage } = require('./outline-production');
 const { legacyPageProgress, retryLegacySource } = require('./authoring-pages');
 const outlinePlans = require('./outline-plans');
@@ -83,12 +83,14 @@ async function ensureAccess(user, request, { forCreation = false } = {}) {
     }
     return visionRequired;
 }
-function collectQualityWarnings(state) {
+function collectQualityWarnings(state, visualReview) {
     if (!state) return [];
     const list = [
         ...(Array.isArray(state.outlineProduction?.qualityWarnings) ? state.outlineProduction.qualityWarnings : []),
         ...(state.outlineProduction?.pages || []).flatMap(page => Array.isArray(page?.warnings) ? page.warnings : []),
-        ...(Array.isArray(state.outlineProduction?.visualReview?.warnings) ? state.outlineProduction.visualReview.warnings : [])
+        ...(Array.isArray(state.outlineProduction?.visualReview?.warnings) ? state.outlineProduction.visualReview.warnings : []),
+        ...(Array.isArray(visualReview?.warnings) ? visualReview.warnings : []),
+        ...Object.values(state.projectPreparation?.components?.warnings || {}).flat()
     ];
     const seen = new Set();
     const deduped = [];
@@ -112,7 +114,7 @@ function publicResult(row, task) {
         question: '已保留当前制作进度，可以继续准备最终页面清单。' } : pending;
     const progress = continuing ? { ...data.progress, message: inputRequest.question } : data.progress;
     const paused = ['failed', 'expired'].includes(task.status) && citationPaused(state, task.error?.code);
-    const qualityWarnings = collectQualityWarnings(state);
+    const qualityWarnings = collectQualityWarnings(state, task.status === 'completed' && data.publicResult?.checks?.visualReview);
     return { ...task, toolName: repository.TOOL, progress: progress || { phase: 'preparing', message: '正在准备完整制作引擎。' },
         request: state ? { title: state.request.title, operation: state.request.operation, profile: state.request.profile, presentationId: state.request.presentationId,
             pageCount: state.request.pageCount, modelId: state.request.modelId, maxSteps: state.request.maxSteps, tokenBudget: state.request.tokenBudget, productionProfile: state.request.productionProfile, template: state.request.template || null } : undefined,
@@ -330,14 +332,19 @@ async function run(id, user, deps = {}) {
             if (state.outline && (!state.outlineProduction?.checkedReadable || state.outline.visualReviewVersion !== 1)) {
                 throw runtime.error('这份任务的页面尚未通过当前交付检查，请打开已确认大纲重新制作。', 'PPT_MASTER_OUTLINE_FINAL_REVIEW_REQUIRED', 409);
             }
-            if (state.outline && !deps.deliver) await checkpoint(state, { phase: 'delivery', message: '正在核对最终 PPTX 的逐页渲染与整稿构图。' });
+            const outline = state.outline || componentOutline(state);
+            if (outline && !deps.deliver) await checkpoint(state, { phase: 'delivery', message: '正在核对最终 PPTX 的逐页渲染与整稿构图。' });
             const reviewStarted = Date.now();
             try {
                 prepared = deps.deliver ? null : await (deps.prepareDelivery || prepareDelivery)(user, id, state.request, result.receipt,
-                    { signal, engine: state.engine, outline: state.outline || componentOutline(state), exportPath: state.lastExport?.path,
-                        checklist: state.outline ? exportReview(state, state.deliveryReview.project).checklist : undefined });
+                    { signal, engine: state.engine, outline, exportPath: state.lastExport?.path,
+                        checklist: outline ? exportReview(state, state.deliveryReview.project).checklist : undefined });
                 break;
             } catch (reviewErr) {
+                if (finalPass < 3 && retryComponentOverflow(state, reviewErr)) {
+                    await checkpoint(state, { phase: 'authoring', message: `第 ${reviewErr.pageNumber} 页导出后文字越界，正在调整换行并复检整稿。` });
+                    continue;
+                }
                 const autoRepairs = Number(state.outlineProduction?.finalAutoRepairs || 0);
                 const repairedPages = Array.isArray(state.outlineProduction?.finalAutoRepairedPages)
                     ? state.outlineProduction.finalAutoRepairedPages : [];
@@ -370,7 +377,9 @@ async function run(id, user, deps = {}) {
         await ensureCurrent();
         const completion = result.receipt.templateOnly ? '模板工作区通过上游校验，完整模板源包已登记。尚未自动发布到组织模板库。'
             : state.request.outlinePlan ? outlineCompletionMessage(state)
-                : state.request.draftFirst ? '初稿已生成。可预览、下载或提出修改要求。'
+                : state.request.draftFirst ? state.draftCitationIssues?.length
+                    ? `初稿已生成，仍有 ${state.draftCitationIssues.length} 处数据待核对，请补充依据后再用于汇报。`
+                    : '初稿已生成。可预览、下载或提出修改要求。'
                     : '制作完成。可下载原生 PPTX 和项目源包，复杂对象可在 PowerPoint 或上游项目中继续编辑。';
         const sourceWarning = prepared?.sourcePackageWarning;
         const message = state.request.outlinePlan && sourceWarning ? completion + ' ' + sourceWarning : sourceWarning || completion;

@@ -196,7 +196,7 @@ function buildScaffoldSpecsTurn(state, prep, components = false) {
     if (state.authoringPages?.lock || prep.scaffoldAppliedSignature === signature(prep.files)) return null;
     const { designFromSpec, projectFiles } = require('./outline-layout');
     const { paletteFor } = require('./outline-visual-contract');
-    const baseDesign = designFromSpec(state.templateSpec.text);
+    const baseDesign = designFromSpec(state.templateSpec.text, state.templateSpec.id);
     const palette = paletteFor(baseDesign, baseDesign.palette, state.request?.productionProfile);
     const outlineLike = {
         title: state.request?.title || plan.summary || '演示文稿',
@@ -212,6 +212,7 @@ function buildScaffoldSpecsTurn(state, prep, components = false) {
     };
     const design = {
         ...baseDesign, ...palette, palette,
+        ...(components ? { componentLayoutVersion: 1, groupedText: state.engine.checklistGroupedValues === 1 } : {}),
         productionProfile: state.request?.productionProfile,
         totalPages: outlineLike.pages.length
     };

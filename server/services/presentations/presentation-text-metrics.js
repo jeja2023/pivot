@@ -10,11 +10,13 @@ async function fallbackFont() {
     return fallbackPromise;
 }
 
-function wrapByWidth(text, width, measure) {
+function wrapByWidth(text, width, measure, { office = false } = {}) {
     const lines = [];
     for (const paragraph of String(text || '').replace(/\r\n/g, '\n').split('\n')) {
         let line = '';
-        const tokens = paragraph.match(/\d+(?:[.,]\d+)*(?:万元|亿元|元|万|亿|%|年|月|日|人|项|个)?|[a-zA-Z]+|./gu) || [];
+        const tokens = office
+            ? paragraph.match(/(?:[A-Za-z0-9]+(?:[.,/+-][A-Za-z0-9]+)*(?:万元|亿元|元|万|亿|%|年|月|日|周|人|项|个)?|.)[，。！？、；：）】》”’.,!?;:]*/gu) || []
+            : paragraph.match(/\d+(?:[.,]\d+)*(?:万元|亿元|元|万|亿|%|年|月|日|人|项|个)?|[a-zA-Z]+|./gu) || [];
         for (const token of tokens) {
             const pieces = measure(token) > width ? Array.from(token) : [token];
             for (const piece of pieces) {

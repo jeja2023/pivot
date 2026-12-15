@@ -83,8 +83,19 @@ function canUseCitationDraft(citationDraft, citationIssues) {
     }));
 }
 
-function draftWithCitationPlaceholders({ citationDraft, citationIssues }) {
+function draftWithCitationPlaceholders({ citationDraft, citationIssues }, request = {}) {
     if (!canUseCitationDraft(citationDraft, citationIssues)) return null;
+    if (request.productionProfile?.requireCitations) return null;
+    // 一个指标页的大半数据缺失时，保留原始证据和修订入口，不能将成排占位符登记成可用初稿。
+    if (request.requireOutlineContent) {
+        const counts = new Map();
+        for (const { page, imagePath } of citationIssues) {
+            if (imagePath) continue;
+            const count = (counts.get(page) || 0) + 1;
+            if (count >= 2 && count * 2 >= citationDraft.plan.pages[page - 1].values.length) return null;
+            counts.set(page, count);
+        }
+    }
     const plan = globalThis.structuredClone(citationDraft.plan);
     const { titleWithoutUnverifiedClaims } = require('./title-evidence');
     for (const { page, item, text, titleClaim } of citationIssues) {
@@ -200,6 +211,12 @@ function extendCitation(source, quote, text) {
     const start = source.normalized.indexOf(anchor);
     if (start < 0 || source.normalized.indexOf(anchor, start + 1) >= 0) return '';
     if (line && containsValue(line, quote)) return line;
+    // 表格不会在每行末尾加句号。仅允许唯一锚点所在的完整原行与展示内容双向等值，不能省去条件列或拼接相邻行。
+    for (const raw of source.raw.split(/\r?\n/u)) {
+        const row = raw.trim();
+        if (row.length <= 350 && /^\|.+\|$/u.test(row) && !/[\u0000-\u001f\u007f]/u.test(row)
+            && containsValue(row, quote) && matchesDisplayedValue(row, text) && matchesDisplayedValue(text, row)) return row;
+    }
     // 只扩到完整且与显示值等价的句子，保留原文边界及限定词。
     for (const raw of source.raw.split(/(?<=[。！？；])|\r?\n[ \t]*\r?\n/u)) {
         const candidate = raw.trim();

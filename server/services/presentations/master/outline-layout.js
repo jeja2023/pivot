@@ -3,6 +3,7 @@
 const { createTextMetrics, wrapByWidth } = require('../presentation-text-metrics');
 const { contrast } = require('../../../../client/chat/presentation-colors');
 const { error } = require('./runtime');
+const { stylePalette } = require('../presentation-style-examples');
 const { minimumBodyPx, compositionFor } = require('./outline-visual-contract');
 
 const FONT = 'Noto Sans CJK SC';
@@ -36,7 +37,7 @@ const skins = {
     custom: ['#FFFFFF', '#20324B', '#365E88']
 };
 
-function designFromSpec(spec) {
+function designFromSpec(spec, templateId) {
     const readStylePreference = name => new RegExp('\\*\\*' + name + '\\*\\*:[ \\t]*([^\\r\\n]+)', 'u').exec(spec)?.[1]?.trim();
     const visualStyle = readStylePreference('Preferred Visual Style') || 'swiss-minimal';
     const mode = readStylePreference('Preferred Mode') || 'briefing';
@@ -46,7 +47,10 @@ function designFromSpec(spec) {
         .map(([, role, color]) => [role.toLowerCase(), color.toUpperCase()]));
     const templateColors = colors.background && colors.body_text ? [colors.background, colors.body_text, colors.accent || colors.primary]
         : [colors.field, colors.ink, colors.focus];
-    const [bg, text, accent] = templateColors.every(Boolean) ? templateColors : [defaultBg, defaultText, defaultAccent];
+    const style = !Object.keys(colors).length && stylePalette(templateId);
+    if (style) Object.assign(colors, style);
+    const [bg, text, accent] = templateColors.every(Boolean) ? templateColors
+        : style ? [style.bg, style.text, style.accent] : [defaultBg, defaultText, defaultAccent];
     return { visualStyle, mode, bg, text, accent, palette: colors, revision: OUTLINE_LAYOUT_REVISION, modeBehavior: readStylePreference('Mode Behavior'),
         visualStyleBehavior: readStylePreference('Visual Style Behavior') };
 }
@@ -173,6 +177,8 @@ function projectFiles(plan, design) {
         '## visual_style', '- visual_style: ' + design.visualStyle,
         ...(design.visualStyle === 'custom' ? ['- visual_style_behavior: ' + (specValue(design.visualStyleBehavior) || '使用固定标题区和正文区。')] : []),
         '## colors', '- bg: ' + design.bg, '- primary: ' + (design.primary || design.text), '- accent: ' + design.accent, '- text: ' + design.text,
+        ...['surface', 'surfaceAlt', 'muted', 'border'].filter(role => design.palette?.[role])
+            .map(role => '- ' + (role === 'surfaceAlt' ? 'surface_alt' : role) + ': ' + design.palette[role]),
         '## typography', '- font_family: ' + FONT, '- title_family: ' + FONT, '- body_family: ' + FONT,
         ...Object.entries(DECLARED_TYPOGRAPHY).map(([role, size]) => `- ${role}: ${size}`),
         '## icons', '- library: none', '- inventory: none',
@@ -189,11 +195,11 @@ async function createPageRenderer(design) {
     function lines(text, width, size, bold = false) {
         return wrapByWidth(text, width * (bold ? 0.90 : 0.95), value => metrics.measure(value, size, FONT));
     }
-    function textObject(textLines, x, y, width, height, size, bold = false) {
+    function textObject(textLines, x, y, width, height, size, bold = false, color = design.text) {
         // 定位 tspan 会在导出阶段展开降级；单行文本可直接保留固定的 PowerPoint 文本框。
         const content = textLines.length === 1 ? escapeXml(textLines[0]) : textLines.map((line, index) =>
             `<tspan x="${x}" dy="${index ? Math.ceil(size * 1.25) : 0}">${escapeXml(line)}</tspan>`).join('');
-        return `<text x="${x}" y="${y + size}" fill="${design.text}" font-size="${size}" data-pptx-frame="${x} ${y} ${width} ${height}" data-pptx-text-baseline="metrics-v1"${bold ? ' font-weight="bold"' : ''}>${content}</text>`;
+        return `<text x="${x}" y="${y + size}" fill="${color}" font-size="${size}" data-pptx-frame="${x} ${y} ${width} ${height}" data-pptx-text-baseline="metrics-v1"${bold ? ' font-weight="bold"' : ''}>${content}</text>`;
     }
     const isDarkBg = /^#[0-9A-F]{6}$/iu.test(design.bg || '')
         && parseInt(design.bg.slice(1, 3), 16) * 0.299 + parseInt(design.bg.slice(3, 5), 16) * 0.587 + parseInt(design.bg.slice(5, 7), 16) * 0.114 < 96;
@@ -204,21 +210,18 @@ async function createPageRenderer(design) {
     const badgeFill = primaryColor;
     const badgeText = contrast(badgeFill, cardFill) >= 4.5 ? cardFill : (contrast(badgeFill, design.bg) >= 4.5 ? design.bg : design.text);
 
+    function labelledText(lead, rest, x, y, width, height, size) {
+        const step = Math.ceil(size * 1.25);
+        const content = [...lead, ...rest].map((line, i) =>
+            `<tspan x="${x}" dy="${i ? step : 0}" fill="${i < lead.length ? primaryColor : design.text}"${i < lead.length ? ' font-weight="bold"' : ''}>${escapeXml(line)}</tspan>`
+        ).join('');
+        return `<text x="${x}" y="${y + size}" fill="${design.text}" font-size="${size}" data-pptx-frame="${x} ${y} ${width} ${height}" data-pptx-text-baseline="metrics-v1">${content}</text>`;
+    }
+
     function styledPointObject(pointText, x, y, width, height, size, emphasizeLead) {
         const leadMatch = emphasizeLead && /^([^：:]{2,14}[：:])(.+)$/u.exec(pointText);
-        if (leadMatch) {
-            const leadLines = lines(leadMatch[1], width, size, true);
-            const restLines = lines(leadMatch[2].trim(), width, size, false);
-            const allLines = [
-                ...leadLines.map(line => ({ line, lead: true })),
-                ...restLines.map(line => ({ line, lead: false }))
-            ];
-            const step = Math.ceil(size * 1.25);
-            const content = allLines.map((item, idx) =>
-                `<tspan x="${x}" dy="${idx ? step : 0}" fill="${item.lead ? primaryColor : design.text}"${item.lead ? ' font-weight="bold"' : ''}>${escapeXml(item.line)}</tspan>`
-            ).join('');
-            return `<text x="${x}" y="${y + size}" fill="${design.text}" font-size="${size}" data-pptx-frame="${x} ${y} ${width} ${height}" data-pptx-text-baseline="metrics-v1">${content}</text>`;
-        }
+        if (leadMatch) return labelledText(lines(leadMatch[1], width, size, true),
+            lines(leadMatch[2].trim(), width, size, false), x, y, width, height, size);
         return textObject(lines(pointText, width, size, false), x, y, width, height, size);
     }
 
@@ -231,6 +234,12 @@ async function createPageRenderer(design) {
     function minTextBoxHeight(lineCount, size, topPadding) {
         const safeLines = Math.max(1, lineCount);
         return topPadding + size + (safeLines - 1) * Math.ceil(size * 1.25) + Math.ceil(size * 0.45) + 4;
+    }
+
+    if (design.componentLayoutVersion === 1) {
+        return require('./component-layout').createComponentRenderer(design, {
+            metrics, font: FONT, sizes: Object.values(DECLARED_TYPOGRAPHY), textObject, labelledText, minTextBoxHeight, escapeXml
+        });
     }
 
     return function render(page, variant, chosen) {

@@ -6,7 +6,7 @@ const { error } = require('./runtime');
 const { getSupplement } = require('./user-supplements');
 const { compact, containsValue, matchesDisplayedValue, matchesChartNumber, locateCitation, verifiedCorrection,
     originalLine, extendCitation, uniqueSentence, supportsClaimContext, CITATION_REVIEW_REQUIRED } = require('./citation-repair');
-const { checklistLimits, pageItems } = require('./checklist-limits');
+const { checklistLimits, pageItems, inspectBodies, bodyIssueMessage } = require('./checklist-limits');
 const { imageOrigin, imageTranscription, supplementImageOrigin } = require('./image-evidence');
 const { normalizeTemplateUse } = require('./template-application');
 const { writeCorrection, listGuidance } = require('./action-parameters');
@@ -107,7 +107,7 @@ function normalizeProjectInput(rawProject, managedProject) {
     return cleaned;
 }
 
-async function normalizeStage(input, state, verifySource, { partial = false, trustedPlaceholders = false, pageOffset = 0 } = {}) {
+async function normalizeStage(input, state, verifySource, { partial = false, trustedPlaceholders = [], pageOffset = 0 } = {}) {
     const expectedStage = confirmationStage(state.request);
     const stage = resolveInputStage(input.stage, expectedStage);
     if (stage !== expectedStage) {
@@ -132,6 +132,13 @@ async function normalizeStage(input, state, verifySource, { partial = false, tru
     if (!partial && fixedPageCount(state.request) && pages.length !== expected) {
         throw Object.assign(invalid(`制作要求为 ${expected} 页。请提交包含全部 ${expected} 页的页面清单。`),
             { correctionKind: 'plan_page_count' });
+    }
+    const bodies = state.request.draftFirst && inspectBodies(pages, pageOffset);
+    if (bodies?.issues?.length) {
+        const missingBody = bodies.issues.map(issue => issue.page);
+        throw Object.assign(invalid(bodies.issues.slice(0, 6).map(bodyIssueMessage).join('')), {
+            missingBody, pageOffset, correctionKind: 'plan_body', bodyIssue: bodies.issues[0]
+        });
     }
     const normalized = [], sources = new Map(), failures = [], seen = new Set(), verified = new Set(), missingBody = [];
     const requiredFacts = new Map((partial ? [] : state.citationFacts || []).map(fact => [fact.key, fact]));
@@ -159,20 +166,16 @@ async function normalizeStage(input, state, verifySource, { partial = false, tru
     const { perPage, total } = checklistLimits(state);
     let totalValues = 0;
     for (const [pageIndex, page] of pages.entries()) {
-        const title = valueText(page?.title, 180, '页面标题');
+        const pageNumber = pageOffset + pageIndex + 1;
+        const title = valueText(page?.title, 180, '第 ' + pageNumber + ' 页标题（最多 180 字）');
         // 封面、目录及定性说明页常省略 values，无损归一化为空数组而非直接打回。
         const entries = page?.values === undefined || page?.values === null
             ? (Array.isArray(page?.items) ? page.items : Array.isArray(page?.facts) ? page.facts : [])
             : page.values;
         if (!Array.isArray(entries) || entries.length > perPage) throw invalid('第 ' + (pageOffset + pageIndex + 1) + ' 页关键数据无效，每页最多核验 ' + perPage + ' 项。');
         const rawValues = entries.slice(), keyPoints = [];
-        const rawKeyPoints = page.keyPoints !== undefined ? page.keyPoints : (Array.isArray(page.points) ? page.points : undefined);
-        if (state.request.draftFirst && rawKeyPoints !== undefined) {
-            if (!Array.isArray(rawKeyPoints)) throw invalid('每页最多填写六条正文要点。');
-            const nonEmpty = rawKeyPoints.filter(point => typeof point !== 'string' || point.trim());
-            if (nonEmpty.length > 6) throw invalid('每页最多填写六条正文要点。');
-            const points = new Set(nonEmpty.map(point => valueText(point, 120, '正文要点')));
-            for (const text of points) {
+        if (bodies) {
+            for (const text of bodies.points[pageIndex]) {
                 if (text === title) continue;
                 if (!quantitativeClauses(text).length) { keyPoints.push(text); continue; }
                 // 保留已有数据的下标及图表关系。新增的数字走与 values 相同的逐项证据、修复和占位流程。
@@ -187,7 +190,7 @@ async function normalizeStage(input, state, verifySource, { partial = false, tru
         const values = [];
         for (const [valueIndex, rawEntry] of rawValues.entries()) {
             const entry = typeof rawEntry === 'string' ? { text: rawEntry } : rawEntry;
-            const text = valueText(entry?.text, 120, '关键数据原文');
+            const text = valueText(entry?.text, 120, `第 ${pageNumber} 页第 ${valueIndex + 1} 项关键数据原文（单行，最多 120 字）`);
             const value = { text };
             if (entry.chart !== undefined) {
                 const series = valueText(entry.chart?.series, 120, '图表系列');
@@ -210,7 +213,8 @@ async function normalizeStage(input, state, verifySource, { partial = false, tru
             values.push(value);
             if (entry.source === undefined) {
                 if (previous || state.request.draftFirst && needsNumericEvidence
-                    && !(trustedPlaceholders && text === `数据待核对（第 ${valueIndex + 1} 项）`)) {
+                    && !(text === `数据待核对（第 ${valueIndex + 1} 项）`
+                        && trustedPlaceholders.some(issue => issue.page === pageNumber && issue.item === valueIndex + 1))) {
                     failures.push({ ...fact, path: previous?.path || '', excerpt: previous?.excerpt,
                         reason: valueIndex >= entries.length ? '正文中的业务数字已转为关键数据，请附原文依据。' : '仍需为该数据项提供可核对的引用。' });
                 }
@@ -587,6 +591,7 @@ function reviewGuidance(state) {
         ? '此任务先制作初稿。使用 requestInput.kind=confirmation 仅向宿主提交内部清单，宿主会自动校验并推进。每页另在 keyPoints 填写结论及定性正文要点，涉及业务数字的要点放入 values。'
         : '等 Pivot 返回用户批准，无需另起确认服务。';
     const pageCount = stage === 'design' && fixedPageCount(state.request) && state.request.pageCount;
+    if (state.citationDraft && state.citationRepair?.length) return '已收齐清单。按 citationRepairEvidence 逐项修复，保留已核实的数据、页序和版式。';
     if (stage === 'design' && state.request.draftFirst && (state.planBatch || pageCount > 6 && state.request.requireOutlineContent)) {
         return '按 planPages 分批登记。每页含标题 title 和正文 keyPoints。业务数字放在 values，逐项填写 text 和 source:{path,quote}，保留原指标、数值、单位和口径。没有数据时填空数组。需要新材料时先按路径读取。';
     }

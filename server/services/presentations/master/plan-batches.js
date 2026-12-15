@@ -3,12 +3,12 @@
 const { error } = require('./runtime');
 const { normalizeStage } = require('./review-plan');
 const { checklistLimits, pageItems } = require('./checklist-limits');
-const { draftWithCitationPlaceholders } = require('./citation-repair');
 const { normalizeTemplateUse } = require('./template-application');
 
 async function preparePlanBatch(batch, state, verifySource) {
     const invalid = message => error(message, 'PPT_MASTER_ACTION_INVALID', 422);
     const saved = state.planBatch;
+    if (state.citationDraft && state.citationRepair?.length) throw invalid('已收齐页面，请按待核对项修正引用或提交修正后的完整清单。');
     if (!state.request.draftFirst || state.request.operation === 'create_template' || state.pageRepair || state.review?.approvals?.design
         || !state.review || !batch || typeof batch !== 'object' || Array.isArray(batch)) throw invalid('当前阶段不能分批登记页面清单。');
     const { pages } = batch;
@@ -28,39 +28,45 @@ async function preparePlanBatch(batch, state, verifySource) {
         throw invalid('分批登记期间须沿用已登记的项目、页数和方案说明。');
     }
     const input = { kind: 'confirmation', stage: 'design', question: '登记页面清单', plan: { project, summary, pages } };
-    let normalized, issues = [];
+    let normalized;
     try { normalized = (await normalizeStage(input, state, verifySource, { partial: true, pageOffset: offset })).plan; }
     catch (failure) {
-        if (!failure.citationIssues) throw failure;
+        if (!failure.citationIssues || !failure.citationDraft?.plan) throw failure;
         if (failure.citationIssues.some(issue => issue.imagePath && !state.reviewedImageDigests?.includes(issue.imageDigest))) throw failure;
-        const draft = draftWithCitationPlaceholders(failure);
-        if (!draft) throw failure;
-        normalized = draft.plan;
-        for (const [index, page] of normalized.pages.entries()) {
-            if (page.title === `第 ${index + 1} 页（关键数据待核对）`) page.title = `第 ${offset + index + 1} 页（关键数据待核对）`;
-        }
-        issues = failure.citationIssues.map(({ page, item, reason, titleClaim }) => ({ page: page + offset, item, reason, ...(titleClaim ? { titleClaim } : {}) }));
+        // 分批只保存候选清单。过早替换成占位符会丢失原值、引文、图表关系和标题语境。
+        normalized = failure.citationDraft.plan;
     }
     const combined = [...(saved?.pages || []), ...normalized.pages];
     if (combined.reduce((count, page) => count + pageItems(page).length, 0) > checklistLimits(state).total) throw invalid('分批清单已超过整稿正文和关键数据容量，请减少待提交的条目。');
-    const draft = { project: normalized.project, summary: normalized.summary, pageCount, pages: combined, issues: [...(saved?.issues || []), ...issues] };
+    const draft = { project: normalized.project, summary: normalized.summary, pageCount, pages: combined };
+    if (saved?.issues?.length) draft.issues = saved.issues;
     if (combined.length < pageCount) return { planBatch: draft };
-    // 新分批从 offset=0 齐页合并时以本轮分批已核对页为准，避免早期已放弃整份清单的旧 citationFacts 卡死齐页。
-    const compiled = await normalizeStage({ ...input, plan: { project, summary, pages: combined } }, state, verifySource, { partial: true, trustedPlaceholders: true });
-    const templateUse = normalizeTemplateUse(state, batch, compiled.plan.pages);
-    if (templateUse) compiled.plan.templateUse = templateUse;
-    return { requestInput: { kind: input.kind, question: input.question, context: compiled.plan.summary, ...compiled }, batchIssues: draft.issues };
+    // 旧检查点只有占位文字，不能还原原值，仍需保留当时的待核对提示。
+    const plan = { project, summary, pages: combined };
+    const templateUse = normalizeTemplateUse(state, batch, combined);
+    if (templateUse) plan.templateUse = templateUse;
+    try {
+        const compiled = await normalizeStage({ ...input, plan }, state, verifySource, { partial: true, trustedPlaceholders: draft.issues });
+        if (templateUse) compiled.plan.templateUse = templateUse;
+        return { requestInput: { kind: input.kind, question: input.question, context: compiled.plan.summary, ...compiled }, batchIssues: draft.issues || [] };
+    } catch (failure) {
+        if (failure.citationDraft) {
+            if (templateUse) failure.citationDraft.plan.templateUse = templateUse;
+            failure.completedBatch = true;
+        }
+        throw failure;
+    }
 }
 
 function batchGuidance(state) {
-    if (!state.request.draftFirst || state.request.operation === 'create_template' || state.review?.approvals?.design) return '';
+    if (!state.request.draftFirst || state.request.operation === 'create_template' || state.review?.approvals?.design || state.citationDraft) return '';
     const count = state.planBatch?.pages.length || 0;
     const total = state.planBatch?.pageCount || state.request.pageCount;
     const size = Math.min(4, total - count);
     if (count || total > 6 && state.request.requireOutlineContent) {
         const titles = state.planBatch?.pages.map(page => page.title);
         return (titles?.length ? '已登记的标题按页序为 ' + JSON.stringify(titles) + '。不要重复这些页面。' : '')
-            + '本轮优先分批提交清单，已核对 ' + count + '/' + total + ' 页。只提交第 ' + (count + 1) + ' 至 ' + (count + size)
+            + '本轮优先分批提交清单，已收集 ' + count + '/' + total + ' 页。只提交第 ' + (count + 1) + ' 至 ' + (count + size)
             + ' 页。不要同时提交 requestInput 或 actions。宿主合并后复核全部页。格式为 ' + JSON.stringify({
                 planPages: { offset: count, ...(!count ? { pageCount: total, project: state.managedProject, summary: '简要说明' } : {}),
                     pages: [{ title: '本页标题', keyPoints: ['本页定性要点'], layout: 'template', values: [] }] }

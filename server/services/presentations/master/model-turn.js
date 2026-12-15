@@ -53,7 +53,7 @@ function modelFailure(error, timeoutMs) {
     return error;
 }
 
-async function runModelTurn(user, id, state, model, hooks, deps, progressGuidance, citationIssues) {
+async function runModelTurn(user, id, state, model, hooks, deps, progressGuidance, citationIssues, bodyRepair) {
     const limits = requestLimits(model);
     const makeView = async () => {
         const original = await (deps.messagesForModel || messagesForModel)(user, id, state, model);
@@ -68,6 +68,16 @@ async function runModelTurn(user, id, state, model, hooks, deps, progressGuidanc
             ))) : prepared;
         if (visible[0]?.role === 'system' && typeof visible[0].content === 'string') {
             visible[0] = { ...visible[0], content: [currentHostPrompt(visible[0].content), hostGuidance(state), progressGuidance].filter(Boolean).join('\n') };
+        }
+        if (bodyRepair) {
+            const pages = (bodyRepair.turn.planPages || bodyRepair.turn.requestInput.plan).pages;
+            const bodyRepairPages = bodyRepair.missingBody.map(page => {
+                const source = pages[page - bodyRepair.pageOffset - 1];
+                const points = source.keyPoints ?? source.points;
+                return { page, title: source.title, ...(Array.isArray(points) ? { keyPoints: points.slice(0, 6)
+                    .map(point => typeof point === 'string' ? point.slice(0, 160) : '') } : {}) };
+            });
+            visible.push({ role: 'user', content: JSON.stringify({ bodyRepairPages }) });
         }
         if (citationIssues?.length) {
             visible.push({ role: 'user', content: JSON.stringify({

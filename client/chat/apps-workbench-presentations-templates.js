@@ -236,6 +236,12 @@
                 palette.appendChild(dot);
             });
             footer.append(tags, palette);
+            if (!compact && window.Pivot?.moduleApi?.('apps.presentations.templatePreview')?.render && template.definition?.layouts?.length) {
+                const thumbWrap = document.createElement('div');
+                thumbWrap.className = 'presentation-template-card-thumb';
+                thumbWrap.appendChild(renderTemplateThumbnail(template));
+                button.append(thumbWrap);
+            }
             button.append(title, desc, footer);
             host.appendChild(button);
         });
@@ -260,17 +266,65 @@
     const deepClone = val => (val ? JSON.parse(JSON.stringify(val)) : val);
 
     const PRESENTATION_LAYOUT_LABELS = Object.freeze({
-        cover: "封面页", section: "章节过渡页", "title-content": "标题与正文", "two-column": "双栏图文",
-        "three-card": "三栏卡片", "image-focus": "大图重点页", chart: "数据图表页", "data-chart": "数据图表页",
-        table: "数据表格页", "data-table": "数据表格页", quote: "引用重点页", summary: "总结行动页"
+        cover: "封面页", agenda: "编号议程", section: "章节过渡页", "title-content": "标题与正文",
+        "executive-summary": "结论与证据", "two-column": "双栏图文", comparison: "方案对比",
+        "three-card": "三栏卡片", "key-metrics": "关键指标", "image-focus": "大图重点页",
+        chart: "数据图表页", "data-chart": "数据图表页", table: "数据表格页", "data-table": "数据表格页",
+        timeline: "时间线", process: "执行步骤", roadmap: "阶段路线", "risk-actions": "风险与措施",
+        quote: "引用重点页", summary: "总结行动页"
     });
+
+    function normalizeLayoutKind(layoutOrId) {
+        if (layoutOrId && typeof layoutOrId === 'object') {
+            return String(layoutOrId.legacyLayoutId || layoutOrId.id || '').trim().replace(/^design-/, '');
+        }
+        return String(layoutOrId || '').trim().replace(/^design-/, '');
+    }
+
+    function formatTemplateDecorationText(raw, state, slideIndex) {
+        const title = String(state?.active?.content?.title || '演示文稿').slice(0, 40);
+        const total = Math.max(slideIndex + 1, state?.active?.content?.slides?.length || 1);
+        return String(raw || '')
+            .replace(/^[★✦]\s*/, '')
+            .replace(/\{\{presentationTitle\}\}/g, title)
+            .replace(/\{\{slideNumber\}\}/g, String(slideIndex + 1))
+            .replace(/\{\{slideCount\}\}/g, String(total));
+    }
+
+    function placeholderTextForRole(role) {
+        const key = String(role || '');
+        if (key === 'title') return '新页面标题';
+        if (key === 'subtitle') return '副标题或简要说明';
+        if (key === 'section') return '章节导航';
+        if (key === 'left') return '左侧要点与阐述';
+        if (key === 'right') return '右侧要点与阐述';
+        if (key === 'evidence') return '支撑依据与核验数据';
+        if (key === 'insight') return '在此提炼核心数据结论';
+        if (key === 'caption') return '在此输入图解说明与洞察';
+        if (key === 'quote') return '“在此输入重点引言或核心金句”';
+        if (key === 'attribution') return '—— 引述来源或负责人';
+        if (key === 'summary') return '总结与成果回顾';
+        if (key === 'nextSteps') return '下一步推进规划';
+        const cardMatch = /^card(\d+)$/.exec(key);
+        if (cardMatch) return `核心卡片 ${cardMatch[1]}`;
+        const stepMatch = /^step(\d+)$/.exec(key);
+        if (stepMatch) return `第 ${stepMatch[1]} 项要点说明`;
+        const valMatch = /^value(\d+)$/.exec(key);
+        if (valMatch) return ['92.4%', '+18.6%', '98.5分'][Number(valMatch[1]) - 1] || '100%';
+        const lblMatch = /^label(\d+)$/.exec(key);
+        if (lblMatch) return `关键指标说明 ${lblMatch[1]}`;
+        return '在此输入页面内容';
+    }
 
     function presentationLayoutLabel(layoutId, state, templateById) {
         const id = String(layoutId || "").trim();
-        if (PRESENTATION_LAYOUT_LABELS[id]) return PRESENTATION_LAYOUT_LABELS[id];
+        const normalized = normalizeLayoutKind(id);
         const layouts = templateById?.(state?.active?.template?.id)?.definition?.layouts || [];
-        const configuredName = layouts.find(layout => layout.id === id)?.name?.trim();
-        return configuredName || "自定义布局";
+        const configuredName = layouts.find(layout => layout.id === id || layout.legacyLayoutId === normalized)?.name?.trim();
+        if (configuredName) return configuredName;
+        if (PRESENTATION_LAYOUT_LABELS[id]) return PRESENTATION_LAYOUT_LABELS[id];
+        if (PRESENTATION_LAYOUT_LABELS[normalized]) return PRESENTATION_LAYOUT_LABELS[normalized];
+        return "自定义布局";
     }
 
     function buildEmptySlide(index, requestedLayoutId = "title-content", state = {}, { templateById, textElement } = {}) {
@@ -287,7 +341,7 @@
         const placeholders = layout?.placeholders || [];
         const layers = [...(master?.decorations || []), ...(layout?.decorations || [])].map((item, itemIndex) => {
             const cloned = deepClone(item);
-            if (cloned.content?.text) { cloned.content.text = cloned.content.text.replace(/^[★✦]\s*/, ''); }
+            if (cloned.content?.text) { cloned.content.text = formatTemplateDecorationText(cloned.content.text, state, index); }
             return {
                 ...cloned,
                 id: `pivotTemplate_${layout?.id || "default"}_${index + 1}_${itemIndex + 1}`,
@@ -301,7 +355,7 @@
             placeholders.forEach((slot, slotIndex) => {
                 if (slot.kind === "text") {
                     const isTitle = slot.role === "title";
-                    const defaultText = isTitle ? "新页面标题" : slot.role === "subtitle" ? "副标题或简要说明" : slot.role === "section" ? "章节导航" : slot.role === "left" ? "左侧要点与阐述" : slot.role === "right" ? "右侧要点与阐述" : slot.role === "card1" ? "核心卡片一" : slot.role === "card2" ? "核心卡片二" : slot.role === "card3" ? "核心卡片三" : slot.role === "quote" ? "“在此输入重点引言或核心金句”" : slot.role === "attribution" ? "—— 引述来源或负责人" : slot.role === "summary" ? "总结与成果回顾" : slot.role === "nextSteps" ? "下一步推进规划" : "在此输入页面内容";
+                    const defaultText = placeholderTextForRole(slot.role);
                     editableElements.push({
                         ...textElement(
                             isTitle ? "title" : `text_${slot.role || slotIndex}`,
@@ -323,6 +377,30 @@
                         ),
                         zIndex: 10,
                         animation: deepClone(layout?.slotAnimations?.[slot.role] || { type: "none", durationMs: 0, delayMs: 0, direction: "" })
+                    });
+                } else if (['image', 'chart', 'table'].includes(slot.kind)) {
+                    const kindLabel = slot.kind === 'chart' ? '图表占位区（点击工具栏插入图表）' : slot.kind === 'table' ? '表格占位区（点击工具栏插入表格）' : '图片占位区（点击工具栏插入图片）';
+                    editableElements.push({
+                        id: `placeholder_${slot.role || slot.kind}_${slotIndex}`,
+                        type: 'shape',
+                        shapeType: 'roundRect',
+                        x: slot.x,
+                        y: slot.y,
+                        width: slot.width,
+                        height: slot.height,
+                        rotation: slot.rotation || 0,
+                        zIndex: 9,
+                        locked: false,
+                        visible: true,
+                        sourceRefs: [],
+                        style: { fill: 'transparent', stroke: colors.secondary || colors.primary || 'var(--border)', strokeWidth: 1.5, opacity: 0.75, radius: 8 }
+                    });
+                    editableElements.push({
+                        ...textElement(`placeholder_label_${slot.role || slot.kind}_${slotIndex}`, slot.x + 16, slot.y + Math.max(0, Math.floor((slot.height - 36) / 2)), Math.max(80, slot.width - 32), 36, kindLabel, {
+                            fontFamily: theme?.fonts?.body || 'Noto Sans SC', fontSize: 16, fontWeight: 500, color: colors.secondary || colors.text || 'var(--text-muted)', align: 'center', verticalAlign: 'middle', lineHeight: 1.3
+                        }),
+                        zIndex: 10,
+                        animation: { type: 'none', durationMs: 0, delayMs: 0, direction: '' }
                     });
                 }
             });
@@ -392,8 +470,9 @@
             }
 
             const remaining = editable.filter(el => !placed.has(el));
+            const layoutKind = normalizeLayoutKind(importedLayout);
 
-            if (layoutId === 'cover') {
+            if (layoutKind === 'cover') {
                 const subSlot = placeholders.find(s => s.role === 'subtitle');
                 if (subSlot) {
                     used.add(subSlot.id);
@@ -417,7 +496,7 @@
                         });
                     }
                 }
-                         } else if (layoutId === 'three-card') {
+            } else if (layoutKind === 'three-card' || layoutKind === 'roadmap') {
                 const cardSlots = [
                     placeholders.find(s => s.role === 'card1'),
                     placeholders.find(s => s.role === 'card2'),
@@ -463,9 +542,9 @@
                         if (anim) single.animation = { ...anim };
                     }
                 }
-            } else if (layoutId === 'two-column') {
-                const leftSlot = placeholders.find(s => s.role === 'left');
-                const rightSlot = placeholders.find(s => s.role === 'right');
+            } else if (['two-column', 'comparison', 'risk-actions', 'executive-summary'].includes(layoutKind)) {
+                const leftSlot = placeholders.find(s => s.role === 'left' || s.role === 'body');
+                const rightSlot = placeholders.find(s => s.role === 'right' || s.role === 'evidence');
                 const cardPalette = colors.cardPalette || [
                     colors.primary || 'var(--primary, #1769AA)',
                     colors.secondary || 'var(--secondary, #5B8FF9)',
@@ -501,9 +580,9 @@
                         if (anim) single.animation = { ...anim };
                     }
                 };
-                layoutCol(leftSlot, /left|col_?1/i);
-                layoutCol(rightSlot, /right|col_?2/i);
-            } else if (layoutId === 'title-content') {
+                layoutCol(leftSlot, /left|col_?1|body/i);
+                layoutCol(rightSlot, /right|col_?2|evidence/i);
+            } else if (layoutKind === 'title-content') {
                 const bodySlot = placeholders.find(s => s.role === 'body' && s.kind === 'text');
                 if (bodySlot) {
                     used.add(bodySlot.id);
@@ -532,7 +611,7 @@
                         });
                     }
                 }
-            } else if (layoutId === 'summary') {
+            } else if (layoutKind === 'summary') {
                 const sumSlot = placeholders.find(s => s.role === 'summary');
                 const nextSlot = placeholders.find(s => s.role === 'nextSteps');
                 const sumEl = remaining.find(el => /summary|recap/i.test(el.id)) || remaining.find(el => el.type === 'text' && !placed.has(el));
@@ -549,7 +628,7 @@
                     if (nextSlot.style) nextEl.style = { ...nextEl.style, ...nextSlot.style };
                     if (importedLayout.slotAnimations?.nextSteps) nextEl.animation = { ...importedLayout.slotAnimations.nextSteps };
                 }
-            } else if (layoutId === 'image-focus') {
+            } else if (layoutKind === 'image-focus') {
                 const capSlot = placeholders.find(s => s.role === 'caption');
                 const imgSlot = placeholders.find(s => s.role === 'image');
                 const focusEl = remaining.find(el => /focus/i.test(el.id));
@@ -581,7 +660,7 @@
                     imgEl.x = imgSlot.x; imgEl.y = imgSlot.y; imgEl.width = imgSlot.width; imgEl.height = imgSlot.height;
                     if (importedLayout.slotAnimations?.image) imgEl.animation = { ...importedLayout.slotAnimations.image };
                 }
-            } else if (layoutId === 'quote') {
+            } else if (layoutKind === 'quote') {
                 const quoteSlot = placeholders.find(s => s.role === 'quote');
                 const attrSlot = placeholders.find(s => s.role === 'attribution');
                 const quoteEl = remaining.find(el => /quote/i.test(el.id) && el.id !== 'quote_mark') || remaining.find(el => el.type === 'text' && (el.content?.text || '').length > 30 && !placed.has(el));
@@ -615,8 +694,7 @@
             importedLayout.placeholders.forEach(slot => {
                 if (used.has(slot.id)) return;
                 if (slot.kind === 'text') {
-                    const textRole = slot.role;
-                    const placeholderText = textRole === 'right' ? '在此输入右栏内容' : textRole === 'card2' ? '卡片二要点与说明' : textRole === 'card3' ? '卡片三要点与说明' : textRole === 'caption' ? '在此输入图解说明与洞察' : textRole === 'insight' ? '在此提炼核心数据结论' : textRole === 'attribution' ? '—— 来源或作者' : textRole === 'nextSteps' ? '下一步行动与时间计划' : '在此输入内容';
+                    const placeholderText = placeholderTextForRole(slot.role);
                     const newElem = {
                         id: `text_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
                         type: 'text',
@@ -655,7 +733,7 @@
             const slideIndex = Math.max(0, state.active?.content?.slides?.indexOf(slide) ?? 0);
             const layers = [...(master?.decorations || []), ...(importedLayout.decorations || [])].map((item, itemIndex) => {
                 const cloned = JSON.parse(JSON.stringify(item));
-                if (cloned.content?.text) { cloned.content.text = cloned.content.text.replace(/^[★✦]\s*/, ''); }
+                if (cloned.content?.text) { cloned.content.text = formatTemplateDecorationText(cloned.content.text, state, slideIndex); }
                 return {
                     ...cloned,
                     id: `pivotTemplate_${importedLayout.id || 'default'}_${slideIndex + 1}_${itemIndex + 1}`,

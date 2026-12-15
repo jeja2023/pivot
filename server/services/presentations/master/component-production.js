@@ -10,8 +10,11 @@ const { componentLayout } = require('./outline-visual-contract');
 
 function componentPage(page, index) {
     const number = index + 1;
+    const layoutHint = ['steps', 'sequence'].includes(page.layout) ? 'process' : page.layout === 'split' ? 'comparison'
+        : page.layout === 'template' && /阶段|进度|工期|里程碑|时间线|实施计划|流程|步骤/u.test(page.title) ? 'process'
+        : page.layout === 'template' && /对比|比较|差异|比选/u.test(page.title) ? 'comparison' : '';
     return { id: 'slide_' + String(number).padStart(2, '0'), page: number, title: page.title,
-        points: pageItems(page).map(item => item.text), layoutHint: '' };
+        points: pageItems(page).map(item => item.text), valueCount: page.values?.length || 0, layoutHint };
 }
 
 function componentOutline(state) {
@@ -21,7 +24,26 @@ function componentOutline(state) {
         || components.signature !== state.projectPreparation.validation?.signature
         || !approval.plan.pages.every((_, i) => components.pages?.[i + 1] === state.authoringPages?.proofs?.[i + 1]?.digest
             && components.pages?.[i + 1])) return undefined;
-    return { pages: approval.plan.pages.map(componentPage), productionProfile: state.request.productionProfile };
+    return { pages: approval.plan.pages.map(componentPage), productionProfile: state.request.productionProfile,
+        visualReviewVersion: 1, componentPalette: components.design?.palette };
+}
+
+function retryComponentOverflow(state, failure) {
+    const number = failure.pageNumber;
+    const prepared = state.projectPreparation?.components;
+    if (!failure.componentOverflow || !Number.isInteger(number) || prepared?.design?.componentLayoutVersion !== 1
+        || prepared.reflow?.[number] || !prepared.pages?.[number] || !componentOutline(state)
+        || state.steps + 2 > state.request.maxSteps || state.pageRepair || state.reviewDraft) return false;
+    // 只撤销越界页的证明与依赖整稿的回执，保留批准清单、规范锁、讲稿和其余页。
+    (prepared.reflow ||= {})[number] = true;
+    delete prepared.pages[number];
+    delete state.authoringPages.proofs[number];
+    delete state.authoringPages.finalCheck;
+    delete state.deliveryReceipt;
+    delete state.deliveryReview;
+    delete state.lastExport;
+    delete state.deliveryRetryAttempted;
+    return true;
 }
 
 // 仅处理模型已为整份模板稿指定组件的情况。原生图表、媒体和特殊制作流程继续由原驱动处理。
@@ -39,6 +61,7 @@ function createComponentAuthor() {
             const number = index + 1;
             const proof = gate.proofs?.[number];
             const data = componentPage(page, index);
+            if (prepared.reflow?.[number]) data.reflow = true;
             const id = data.id;
             const path = state.managedProject + '/svg_output/' + id + '.svg';
             const notesPath = state.managedProject + '/notes/' + id + '.md';
@@ -55,14 +78,17 @@ function createComponentAuthor() {
             for (let variant = 0; variant < 3; variant++) {
                 try {
                     const text = renderer(data, variant, page.layout);
-                    await assertReadableOutlineSvg(text, { page: { ...page, page: number, values: pageItems(page) },
+                    const { warnings } = await assertReadableOutlineSvg(text, { page: { ...page, page: number, values: pageItems(page) },
                         profile: prepared.design.productionProfile, palette: prepared.design.palette, totalPages: pages.length });
+                    (prepared.warnings ||= {})[number] = warnings;
                     return { actions: [{ action: 'write', path, text }, firstPageAction(state, path), note], componentPage: number };
                 } catch (failure) {
                     if (!failure.code?.startsWith('PPT_MASTER_OUTLINE_')) throw failure;
                 }
             }
             // 页面过密时保留已通过页，继续按原清单请求定向设计。
+            if (data.reflow) throw Object.assign(require('./runtime').error(
+                `第 ${number} 页重排后仍放不下，请精简该页正文或拆页后继续。`, 'PPT_MASTER_OUTLINE_FINAL_REVIEW_REQUIRED', 422), { pageNumber: number });
             prepared.manualPage = number;
             return null;
         }
@@ -70,4 +96,4 @@ function createComponentAuthor() {
     };
 }
 
-module.exports = { createComponentAuthor, componentOutline };
+module.exports = { createComponentAuthor, componentOutline, retryComponentOverflow };

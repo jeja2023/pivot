@@ -1,5 +1,6 @@
 'use strict';
 const { actionFields, publicFieldLabels, fieldMessage } = require('./action-parameters');
+const { bodyIssueMessage } = require('./checklist-limits');
 
 const crypto = require('node:crypto');
 const READ_PAGE_CHARS = 24000;
@@ -206,6 +207,15 @@ function sanitizeTurnSummary(summary) {
     if (Number.isSafeInteger(summary.citationCount) && summary.citationCount > 0) out.citationCount = summary.citationCount;
     if (Number.isSafeInteger(summary.citationPatchIgnored) && summary.citationPatchIgnored > 0) out.citationPatchIgnored = Math.min(480, summary.citationPatchIgnored);
     if (['citation_patch', 'plan_page_count', 'action_fields'].includes(summary.correctionKind)) out.correctionKind = summary.correctionKind;
+    if (summary.correctionKind === 'plan_body' && summary.bodyIssue) {
+        const { page, reason, item, length } = summary.bodyIssue;
+        if (Number.isInteger(page) && page >= 1 && page <= 100 && ['array', 'count', 'type', 'line', 'length'].includes(reason)
+            && (item === undefined || Number.isSafeInteger(item) && item > 0)
+            && (reason !== 'length' || Number.isSafeInteger(length) && length > 120)) {
+            out.correctionKind = 'plan_body';
+            out.bodyIssue = { page, reason, ...(item ? { item } : {}), ...(reason === 'length' ? { length } : {}) };
+        }
+    }
     if (typeof summary.actionType === 'string' && Object.hasOwn(actionFields, summary.actionType)
         && Number.isInteger(summary.actionIndex) && summary.actionIndex >= 1 && summary.actionIndex <= 6) {
         out.actionIndex = summary.actionIndex;
@@ -285,6 +295,7 @@ function usageDiagnosticsView(state, taskError) {
                 summary = sanitizeTurnSummary({ outcome: 'failed', errorCode: taskError.code });
             }
         }
+        if (summary?.bodyIssue) summary.fieldMessage = bodyIssueMessage(summary.bodyIssue);
         if (summary?.correctionKind === 'action_fields' && summary.rejectedFields?.length) {
             const issues = summary.actionFieldIssues?.length ? summary.actionFieldIssues : [summary];
             summary.fieldMessage = issues.map(issue => fieldMessage(issue.actionType, issue.actionIndex, issue.rejectedFields)).join(' ');

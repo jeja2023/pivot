@@ -7,9 +7,31 @@ const { applyTemplateLayoutLayers, applyTemplateBrandControls } = require('./pre
 const { renderPresentation } = require('./presentation-renderer');
 
 const labels = {
-    subtitle: '汇报人 · 部门', section: '第一部分 · 项目进展', body: '目前已完成阶段目标。\n下一步将核对数据并落实后续安排。',
-    left: '现状与发现', right: '下一步安排', card1: '进展概览', card2: '问题与风险', card3: '应对措施',
-    quote: '「明确目标，再选择合适的方法。」', attribution: '引述来源', summary: '总结与成果回顾', nextSteps: '落实行动计划'
+    subtitle: '汇报人 · 部门 · 2026年第四季度',
+    section: '第一部分 · 项目进展与阶段复盘',
+    body: '已完成核心阶段目标，关键流程全部上线并稳定运行。\n下一步将聚焦质量复核与跨部门协同落地。',
+    evidence: '交付准时率提升至 92.4%，较上季度增长 8.2 个百分点。\n已完成 3 轮专项复核，核心指标口径全部对齐。',
+    insight: '核心指标连续三个季度保持稳步增长，区域交付效率明显改善。',
+    left: '现状与关键发现：核心环节已跑通，但局部协同存在等待耗时。',
+    right: '目标与应对安排：建立周度跟踪机制，明确责任人与完成时限。',
+    card1: '阶段成果概览\n核心里程碑按期交付，重点任务完成率达 96%。',
+    card2: '重点问题识别\n跨部门审批与数据回传环节仍有优化空间。',
+    card3: '下阶段推进措施\n细化责任分工，按周复盘关键堵点并闭环。',
+    value1: '92.4%', label1: '项目按期交付率\n较上期提升 8.2%',
+    value2: '+18.6%', label2: '整体运营效率\n自动化流程覆盖率提高',
+    value3: '98.5分', label3: '内部满意度评分\n累计回收有效反馈 240 份',
+    step1: '明确目标与口径范围',
+    step2: '梳理现状与核心堵点',
+    step3: '制定分阶段落地方案',
+    step4: '组织试点验证与复盘',
+    step5: '全面推广与机制固化',
+    step6: '季度评估与持续优化',
+    step7: '风险预警与动态纠偏',
+    step8: '年度总结与经验沉淀',
+    quote: '「先对齐核心目标与度量口径，再选择最合适的推进路径。」',
+    attribution: '—— 项目管理与质量复盘工作组',
+    summary: '本期圆满完成既定核心任务，关键指标稳步向好，流程规范性显著提升。',
+    nextSteps: '下阶段聚焦重点难点闭环，按月追踪交付质量与协同效率。'
 };
 const visualLabels = { image: '图片', chart: '图表', table: '表格', diagram: '示意图', media: '媒体' };
 const validId = value => typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9_-]{0,95}$/.test(value);
