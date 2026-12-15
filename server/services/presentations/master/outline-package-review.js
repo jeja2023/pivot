@@ -48,7 +48,14 @@ function unapprovedText(shapeTree, page, pageCount) {
     return visit(shapeTree);
 }
 
-async function verifyOutlinePackage(buffer, outline) {
+async function verifyOutlinePackage(buffer, outline, native) {
+    if (native) {
+        const { generation, content, template, exported, options } = native;
+        require('../presentation-approved-delivery').checkContent(content, generation, outline, template);
+        const result = await require('../presentation-pptx-inspector').verifyPptxExport(buffer, exported, { ...options, approved: true });
+        result.checkedScope.push('approved_order', 'approved_content', 'template_objects', 'approved_sources');
+        return result;
+    }
     let pageNumber = 0;
     try {
         const zip = await Zip.loadAsync(buffer), root = 'ppt/presentation.xml';
@@ -70,7 +77,7 @@ async function verifyOutlinePackage(buffer, outline) {
                 || all(slide, NS.p, 'pic').length) throw new Error('数据对象或图片与已确认页面不符');
             if (page.chart) {
                 const node = all(slide, NS.p, 'graphicFrame').find(frame => all(frame, NS.c, 'chart').includes(chartObjects[0]));
-                const element = { id: page.id, data: { columns: ['类别', page.chart.measure],
+                const element = { id: page.id, data: { columns: ['类别', page.chart.measure], metric: { measure: page.chart.measure, unit: page.chart.unit },
                     rows: page.chart.rows.map(row => [row.label, Number(row.value)]) } };
                 const issues = await inspectNativeChart(zip, path, node && { node }, element, workbooks);
                 if (issues.length) throw new Error('原生图表或嵌入工作簿与已确认的数据不一致');

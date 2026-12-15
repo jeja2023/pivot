@@ -76,6 +76,10 @@ body.dark-mode .apps-workbench-state[data-state="error"],
     flex: 0 0 auto;
 }
 
+.apps-workspace-modal:has(.apps-home-view.hidden) #apps-published-workflows {
+    display: none;
+}
+
 .apps-workspace-actions .btn-secondary {
     height: 34px;
     padding: 0 14px;

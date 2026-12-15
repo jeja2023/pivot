@@ -25,6 +25,29 @@ test('embedding latency buckets aggregate duration, failures and request volume 
     assert.equal(trend[0].errorRate, 1 / 3);
 });
 
+test('并发触发向量统计时串行刷盘，等待期间产生的数据只写一次', async () => {
+    let active = 0;
+    let peak = 0;
+    const saved = [];
+    const deps = {
+        setTimeout: () => ({}), clearTimeout() {},
+        async execute(sql, params) {
+            active += 1;
+            peak = Math.max(peak, active);
+            saved.push(params[1]);
+            if (saved.length === 2) recordEmbeddingLatencyMetric({ model: 'third' }, deps);
+            await new Promise(resolve => setImmediate(resolve));
+            active -= 1;
+        }
+    };
+    recordEmbeddingLatencyMetric({ model: 'first' }, deps);
+    const first = flushEmbeddingLatencyMetrics(deps);
+    recordEmbeddingLatencyMetric({ model: 'second' }, deps);
+    await Promise.all([first, flushEmbeddingLatencyMetrics(deps), flushEmbeddingLatencyMetrics(deps)]);
+    assert.equal(peak, 1);
+    assert.deepEqual(saved, ['first', 'second', 'third']);
+});
+
 test('embedding metric persistence uses a bounded minute bucket upsert without storing input text', async () => {
     const calls = [];
     await persistEmbeddingLatencyMetric({

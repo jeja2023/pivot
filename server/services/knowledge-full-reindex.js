@@ -2,7 +2,9 @@
 
 const { transaction } = require('../db/client');
 const { isSuperAdmin } = require('../permissions');
-const { createKnowledgeIngestionQueue } = require('./knowledge-ingestion-jobs');
+const { getPgPoolSnapshot } = require('./runtime-diagnostics');
+const { limitKnowledgeLockWait } = require('../repositories/knowledge-ingestion-lease');
+const { insertKnowledgeReindexJobs, lockProcessingDocumentsForCancellation } = require('../repositories/knowledge-reindex-jobs');
 const { presentRun, latestFullRun, cancelReindexRun } = require('./knowledge-reindex-runs');
 
 const BATCH_SIZE = 40;
@@ -30,8 +32,10 @@ async function scheduleFullKnowledgeReindexBatch({ batchSize = BATCH_SIZE } = {}
     return transact(async trx => {
         const run = await trx.queryOne(`SELECT * FROM knowledge_full_reindex_runs WHERE ${ACTIVE_RUN} FOR UPDATE SKIP LOCKED`);
         if (!run) return null;
+        await limitKnowledgeLockWait(trx);
         const actor = await trx.queryOne("SELECT id, username, role FROM users WHERE id = ? AND deleted_at IS NULL AND status = 'active' FOR SHARE", [run.requested_by]);
         if (!isSuperAdmin(actor)) {
+            await lockProcessingDocumentsForCancellation(trx, [run.id]);
             await cancelReindexRun(trx, run.id);
             return latestFullRun(trx);
         }
@@ -44,18 +48,9 @@ async function scheduleFullKnowledgeReindexBatch({ batchSize = BATCH_SIZE } = {}
             ORDER BY id LIMIT ? FOR SHARE`, [run.cursor_doc_id, run.upper_doc_id, limit + 1]);
         const batch = rows.slice(0, limit);
         // 任务入队与游标在同一事务提交，进程中断后由其他 Worker 继续领取。
-        const queue = createKnowledgeIngestionQueue({ queryOne: trx.queryOne.bind(trx) });
-        let scheduled = 0;
-        let alreadyProcessing = 0;
-        for (const doc of batch) {
-            const result = await queue.enqueue({
-                docId: doc.id, userId: doc.user_id, priority: -5, reindexRunId: run.id,
-                payload: { force: true, requestedBy: actor.id, fullReindexRunId: Number(run.id) }
-            });
-            if (result.started) scheduled += 1;
-            else if (result.reason === 'already_processing') alreadyProcessing += 1;
-            else throw new Error('全库重建文档尚未进入索引队列。');
-        }
+        const inserted = await insertKnowledgeReindexJobs(trx, batch, { runId: run.id, requestedBy: actor.id, full: true });
+        const scheduled = inserted.size;
+        const alreadyProcessing = batch.length - scheduled;
         const remaining = rows.length > batch.length;
         return presentRun(await trx.queryOne(`UPDATE knowledge_full_reindex_runs
             SET status = ?, cursor_doc_id = ?, scanned = scanned + ?, scheduled = scheduled + ?,
@@ -70,7 +65,7 @@ function createFullKnowledgeReindexWorker({ logger } = {}) {
     let timer = null;
     let active = null;
     function tick() {
-        if (active) return;
+        if (active || getPgPoolSnapshot().saturated) return;
         active = scheduleFullKnowledgeReindexBatch()
             .catch(error => logger?.warn({ err: error.message }, '知识库全库重建调度暂未完成，将从上次进度继续'))
             .finally(() => { active = null; });

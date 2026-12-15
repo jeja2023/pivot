@@ -28,12 +28,13 @@ async function resolveManualAliases(userId, names, deps) {
     return new Map(rows.map(row => [row.normalized_alias, row]));
 }
 
-async function bulkUpsertEntities(entities, { userId, docId }, deps = {}) {
+async function bulkUpsertEntities(entities, { userId, docId, signal }, deps = {}) {
     if (!entities.length) return [];
     const now = getBeijingTimestamp();
     const runner = deps.query || query;
     const rows = [];
     for (let index = 0; index < entities.length; index += SQL_BATCH_SIZE) {
+        signal?.throwIfAborted();
         const batch = entities.slice(index, index + SQL_BATCH_SIZE);
         const batchRows = await runner(`
             INSERT INTO knowledge_entities (
@@ -73,12 +74,13 @@ async function loadManuallyRejectedRelations(userId, docId, deps) {
     return new Set(rows.map(row => `${row.source_entity_id}:${row.target_entity_id}:${row.relation_type}`));
 }
 
-async function bulkRecordMentions(mentions, deps = {}) {
+async function bulkRecordMentions(mentions, deps, signal) {
     if (!mentions.length) return 0;
     const now = getBeijingTimestamp();
     const exec = deps.execute || execute;
     let total = 0;
     for (let index = 0; index < mentions.length; index += SQL_BATCH_SIZE) {
+        signal?.throwIfAborted();
         const batch = mentions.slice(index, index + SQL_BATCH_SIZE);
         total += Number(await exec(`
             INSERT INTO knowledge_entity_mentions (
@@ -94,12 +96,13 @@ async function bulkRecordMentions(mentions, deps = {}) {
     return total;
 }
 
-async function bulkUpsertRelations(relations, deps = {}) {
+async function bulkUpsertRelations(relations, deps, signal) {
     if (!relations.length) return [];
     const now = getBeijingTimestamp();
     const runner = deps.query || query;
     const rows = [];
     for (let index = 0; index < relations.length; index += SQL_BATCH_SIZE) {
+        signal?.throwIfAborted();
         const batch = relations.slice(index, index + SQL_BATCH_SIZE);
         const batchRows = await runner(`
             INSERT INTO knowledge_relations (
@@ -129,7 +132,8 @@ async function bulkUpsertRelations(relations, deps = {}) {
     return rows;
 }
 
-async function indexKnowledgeGraphBatch({ userId, docId, chunks = [] } = {}, deps = {}) {
+async function indexKnowledgeGraphBatch({ userId, docId, chunks = [], signal } = {}, deps = {}) {
+    signal?.throwIfAborted();
     if (!userId || !docId || !Array.isArray(chunks) || !chunks.length) return { entities: 0, relations: 0 };
     const doc = await (deps.getDocumentName || knowledgeRepository.getDocumentName)(docId);
     const docType = detectDocType(doc?.name || '', chunks.slice(0, 24).map(chunk => chunk.content).join('\n'));
@@ -145,7 +149,7 @@ async function indexKnowledgeGraphBatch({ userId, docId, chunks = [] } = {}, dep
     });
     if (!uniqueEntities.size) return { entities: 0, relations: 0 };
     const entityByName = await resolveManualAliases(userId, [...uniqueEntities.keys()], deps);
-    const entityRows = await bulkUpsertEntities([...uniqueEntities.values()].filter(entity => !entityByName.has(entity.normalizedName)), { userId, docId }, deps);
+    const entityRows = await bulkUpsertEntities([...uniqueEntities.values()].filter(entity => !entityByName.has(entity.normalizedName)), { userId, docId, signal }, deps);
     for (const row of entityRows) {
         if (row.normalized_name) entityByName.set(row.normalized_name, row);
         entityByName.set(entityKey(row.name), row);
@@ -179,13 +183,14 @@ async function indexKnowledgeGraphBatch({ userId, docId, chunks = [] } = {}, dep
             });
         });
     }
-    await bulkRecordMentions([...mentions.values()], deps);
-    const relationRows = await bulkUpsertRelations([...relations.values()], deps);
+    await bulkRecordMentions([...mentions.values()], deps, signal);
+    const relationRows = await bulkUpsertRelations([...relations.values()], deps, signal);
     const evidence = relationRows.flatMap(row => {
         const source = relations.get(`${row.source_entity_id}:${row.target_entity_id}:${row.relation_type}:${row.source_chunk_id}`);
         return source ? [{ ...row, snippet: source.snippet, locator: source.locator, extractionMethod: source.origin === 'heuristic' ? 'co_occurrence' : 'rule_heuristic' }] : [];
     });
     for (let index = 0; index < evidence.length; index += SQL_BATCH_SIZE) {
+        signal?.throwIfAborted();
         await upsertIndexedGraphEvidence(evidence.slice(index, index + SQL_BATCH_SIZE), EXTRACTOR_VERSION, deps);
     }
     return { entities: mentions.size, relations: relationRows.length };

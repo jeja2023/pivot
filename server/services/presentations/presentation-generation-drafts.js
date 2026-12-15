@@ -93,7 +93,7 @@ async function compileGenerationPage(page, confirmed, request, { productionProfi
     return { id: page.id, content, warnings };
 }
 
-async function saveGeneratedBatch(user, id, generation, compiled) {
+async function saveGeneratedBatch(user, id, generation, compiled, { signal, guard } = {}) {
     for (let attempt = 0; attempt < 3; attempt++) {
         const row = await lookup(user, id);
         const previous = row ? row.generation_json : generation;
@@ -101,15 +101,29 @@ async function saveGeneratedBatch(user, id, generation, compiled) {
         if (row && String(row.template_digest) !== String(generation.templateDigest)) throw presentationError('草稿模板已变化，请使用原模板后补齐页面。', 409, 'PRESENTATION_GENERATION_TEMPLATE_CHANGED');
         if (compiled.every(item => Object.hasOwn(previous.pages, item.id))) return service.getPresentation(user, id);
         const current = row && service.toPublicPresentation(row, { includeContent: true });
+        if (generation.native && current) {
+            const existing = new Set(current.content.slides.map(slide => slide.id));
+            if (Object.values(previous.pages).flat().some(page => !existing.has(page))
+                || compiled.some(item => !previous.pages[item.id] && item.content.slides.some(slide => existing.has(slide.id)))) {
+                throw presentationError('已保存的页面被删除或编号冲突，请恢复原页面后再补齐。', 409, 'PRESENTATION_GENERATION_PLAN_CHANGED');
+            }
+        }
         const merged = mergeContent(current?.content || { ...compiled[0].content, slides: [], sources: [] }, compiled, previous);
         const complete = Object.keys(merged.pages).length === previous.roster.length;
         const next = { ...previous, pages: merged.pages, input: complete ? null : previous.input };
+        if (generation.native) {
+            next.native = { ...previous.native, failures: generation.native.failures, pagination: generation.native.pagination,
+                parts: { ...previous.native.parts, ...Object.fromEntries(compiled.filter(item => !Object.hasOwn(previous.pages, item.id))
+                    .map(item => [item.id, item.content.slides.map(slide => require('./presentation-outline-layout').approvedParagraphs(slide).length)])) } };
+            if (complete) next.native.completedAt ||= new Date().toISOString();
+        }
         try {
+            signal?.throwIfAborted();
             if (!current) return await service.createPresentation(user, { id, title: merged.content.title,
                 templateId: generation.input.templateId, templateVersion: generation.input.templateVersion,
-                content: merged.content, ...(generation.input.draftFirst ? {} : { planApproval: { outline: generation.input.outline } }) }, { generation: next });
+                content: merged.content, ...(generation.input.draftFirst ? {} : { planApproval: { outline: generation.input.outline } }) }, { generation: next, signal, guard });
             return await service.savePresentationContent(user, id, { baseVersion: current.version, content: merged.content, note: '保存大纲生成页面' },
-                { expectedContentDigest: current.contentDigest, generation: next });
+                { expectedContentDigest: current.contentDigest, generation: next, signal, guard });
         } catch (error) {
             if (!['PRESENTATION_VERSION_CONFLICT', 'PRESENTATION_STORY_STALE', 'PRESENTATION_GENERATION_DRAFT_EXISTS'].includes(error.code) || attempt === 2) throw error;
         }
@@ -119,6 +133,7 @@ async function saveGeneratedBatch(user, id, generation, compiled) {
 async function generationRequest(user, id) {
     const row = await lookup(user, id, true);
     const generation = row.generation_json;
+    if (generation.native) throw presentationError('请从已确认大纲继续补齐原生页面。', 409, 'PRESENTATION_NATIVE_RESUME_REQUIRED');
     if (!generation.input) throw presentationError('大纲中的页面已全部生成。', 409, 'PRESENTATION_GENERATION_ALREADY_COMPLETE');
     if (String(row.template_digest) !== String(generation.templateDigest)) throw presentationError('草稿模板已变化，请使用原模板后补齐页面。', 409, 'PRESENTATION_GENERATION_TEMPLATE_CHANGED');
     return generation;

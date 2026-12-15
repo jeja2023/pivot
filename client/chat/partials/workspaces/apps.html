@@ -702,6 +702,10 @@
                                                     <small>便携式高质量文档，适于离线传阅</small>
                                                 </div>
                                             </button>
+                                            <button id="presentation-export-html-btn" class="btn-secondary presentation-dropdown-item" type="button">
+                                                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="15" height="15" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18M7 6v1m3-1v1M10 12l4 2.5-4 2.5z"/></svg>
+                                                <div class="presentation-dropdown-text"><strong>生成网页演示</strong><small>离线预览、图表筛选与逐步展开</small></div>
+                                            </button>
                                             <button id="presentation-export-png-btn" class="btn-secondary presentation-dropdown-item" type="button">
                                                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="15" height="15"><rect x="3" y="3" width="18" height="18" rx="2" ry="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>
                                                 <div class="presentation-dropdown-text">
@@ -710,6 +714,10 @@
                                                 </div>
                                             </button>
                                             <div class="presentation-dropdown-divider"></div>
+                                            <button id="presentation-delivery-history" class="btn-secondary presentation-dropdown-item" type="button">
+                                                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="15" height="15" aria-hidden="true"><path d="M3 12a9 9 0 1 0 2-6L3 8M3 3v5h5M12 7v5l4 2"/></svg>
+                                                <div class="presentation-dropdown-text"><strong>查看交付记录</strong><small>核验状态、网页预览与文件下载</small></div>
+                                            </button>
                                             <button id="presentation-export-options-btn" class="btn-secondary presentation-dropdown-item" type="button">
                                                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="15" height="15"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
                                                 <div class="presentation-dropdown-text">
@@ -944,6 +952,19 @@
                                             </div>
                                         </div>
                                         <div class="presentation-ai-actions"><button id="presentation-ai-rewrite-btn" class="btn-primary" type="button">AI 改写当前页</button><button id="presentation-ai-revise-deck-btn" class="btn-secondary" type="button">按要求生成整份新稿</button><button id="presentation-ai-layout-variants-btn" class="btn-secondary" type="button">生成版式方案</button><button id="presentation-ai-continue-btn" class="btn-secondary" type="button">继续生成页面</button><button id="presentation-ai-validate-btn" class="btn-secondary" type="button">AI 内容检查</button><button id="presentation-visual-review-btn" class="btn-secondary" type="button">视觉复核当前页</button><button id="presentation-deck-review-btn" class="btn-secondary" type="button">整稿视觉复核</button><button id="presentation-deck-layout-btn" class="btn-secondary" type="button">优化整稿排版</button><button id="presentation-ai-stop-btn" class="btn-secondary" type="button">停止</button></div>
+                                        <section id="presentation-native-candidate" class="presentation-layout-variants hidden" aria-label="大纲页面排版">
+                                            <label class="presentation-ai-model-selector" for="presentation-page-variant"><span>本页版式</span><select class="form-input" id="presentation-page-variant">
+                                                <option value="auto">按用途匹配</option><option value="title-content">标题与正文</option>
+                                                <option value="two-column">双栏</option><option value="three-card">三栏</option><option value="diagram">可编辑图解</option>
+                                            </select></label>
+                                            <div class="presentation-ai-actions">
+                                                <button id="presentation-page-compare" class="btn-secondary" type="button">单页换版</button>
+                                                <button id="presentation-page-beautify" class="btn-secondary" type="button">美化此页</button>
+                                                <button id="presentation-page-undo" class="btn-secondary hidden" type="button">撤销本页换版</button>
+                                                <button id="presentation-page-evidence" class="btn-secondary" type="button">补充材料与重新确认</button>
+                                            </div>
+                                            <p id="presentation-candidate-hint" class="presentation-ai-note">换版前可对比原页和候选。美化此页需要 PPT Master。</p>
+                                        </section>
                                         <div id="presentation-design-task-status" class="presentation-ai-note" aria-live="polite"></div>
                                         <div id="presentation-layout-variants" class="presentation-layout-variants hidden" aria-live="polite"></div>
                                         <section id="presentation-free-layout-results" class="presentation-layout-variants hidden" aria-label="自由排版结果">
@@ -1244,7 +1265,10 @@
                                             <span class="presentation-create-recent-plan-label">继续已确认大纲</span>
                                             <select id="presentation-create-recent-plan" class="form-input presentation-create-recent-plan-select"></select>
                                         </label>
-                                        <button id="presentation-create-recover-outline-btn" class="btn-secondary hidden" type="button">查看最近的大纲任务</button>
+                                        <div class="workspace-toolbar">
+                                            <button id="presentation-create-recover-outline-btn" class="btn-secondary hidden" type="button">查看最近的大纲任务</button>
+                                            <button id="presentation-delivery-recent" class="btn-secondary hidden" type="button">查看最近交付</button>
+                                        </div>
                                     </div>
                                 </div>
                                 <form id="presentation-create-form" class="presentation-create-form">
@@ -1388,13 +1412,24 @@
                                             <p>请核对页面主题、目的和关键要点；确认后才会生成页面。</p>
                                         </div>
                                         <div id="presentation-outline-review-body" class="presentation-outline-review-body"></div>
-                                        <div id="presentation-create-master-template-field" class="presentation-outline-template-field hidden" role="group" aria-label="制作模板与制作模型">
+                                        <div id="presentation-create-master-template-field" class="presentation-outline-template-field hidden" role="group" aria-label="制作与交付">
                                             <div class="presentation-outline-config-grid">
-                                                <label class="presentation-outline-config-item" for="presentation-create-master-template">
+                                                <label class="presentation-outline-config-item"><span class="presentation-label-text">交付方式</span>
+                                                    <select id="presentation-delivery-mode" class="form-input">
+                                                        <option value="native" selected>可编辑汇报与多格式交付</option>
+                                                        <option value="master">按专用风格制作</option>
+                                                    </select>
+                                                </label>
+                                                <div id="presentation-delivery-template-field" class="presentation-outline-config-item">
+                                                    <label class="presentation-label-text" for="presentation-delivery-template">文稿模板</label>
+                                                    <select id="presentation-delivery-template" class="form-input"></select>
+                                                    <button class="btn-secondary btn-sm" type="button" id="presentation-delivery-preview">预览模板</button>
+                                                </div>
+                                                <label class="presentation-outline-config-item hidden" for="presentation-create-master-template">
                                                     <span class="presentation-label-text">制作模板</span>
                                                     <select id="presentation-create-master-template" class="form-input"></select>
                                                 </label>
-                                                <label class="presentation-outline-config-item" for="presentation-outline-master-model">
+                                                <label class="presentation-outline-config-item hidden" for="presentation-outline-master-model">
                                                     <span class="presentation-label-text">制作模型</span>
                                                     <select id="presentation-outline-master-model" class="form-input"></select>
                                                 </label>
@@ -1411,7 +1446,13 @@
                                                     <input id="presentation-outline-minimum-body-font" type="number" class="form-input" min="9" max="36" step="0.5" placeholder="默认 18">
                                                 </label>
                                             </div>
-                                            <small class="presentation-outline-config-hint">按所选 PPT Master 风格规范由制作模型先规划主题视觉系统再逐页精排；若当前模型不可用可在此直接切换。</small>
+                                            <div id="presentation-delivery-formats" class="presentation-create-options" role="group" aria-labelledby="presentation-delivery-formats-label" aria-describedby="presentation-delivery-hint">
+                                                <span id="presentation-delivery-formats-label" class="presentation-label-text">交付格式</span>
+                                                <label class="presentation-checkbox-pill"><input type="checkbox" value="pptx" checked><span>可编辑 PPTX</span></label>
+                                                <label class="presentation-checkbox-pill"><input type="checkbox" value="pdf"><span>PDF</span></label>
+                                                <label class="presentation-checkbox-pill"><input type="checkbox" value="html"><span>网页演示</span></label>
+                                            </div>
+                                            <small id="presentation-delivery-hint" class="presentation-outline-config-hint" role="status"></small>
                                         </div>
                                         <div id="presentation-outline-evidence" class="presentation-outline-evidence hidden" aria-live="polite"></div>
                                         <button id="presentation-outline-fill-btn" class="btn-secondary hidden" type="button">补齐大纲</button>

@@ -232,7 +232,9 @@ const migrationModules = [
     require('./knowledge-reindex-control'),
     require('./audit-state-results'),
     require('./audit-event-time'),
-    require('./knowledge-graph-list-indexes')
+    require('./presentation-delivery'),
+    require('./knowledge-graph-list-indexes'),
+    require('./knowledge-index-write-paths')
 ];
 
 module.exports = migrationModules

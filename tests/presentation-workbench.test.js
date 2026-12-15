@@ -797,7 +797,9 @@ test('导出页码跟随实际画幅，已有页码不重复且可关闭，不�
     assert.equal(JSON.stringify(source), snapshot);
 });
 
-test('导出缓存配置区分 PPTX 备注和 PNG 的页面及清晰度选项', () => {
+test('导出缓存区分 PDF 字体子集、PPTX 备注和 PNG 的页面及清晰度选项', () => {
+    const oldPdfOptions = crypto.createHash('sha256').update('{}').digest('hex').slice(0, 8);
+    assert.ok(!exportRendererVersion('pdf').endsWith('.' + oldPdfOptions), '不应复用可能缺少中文轮廓的旧 PDF');
     const pptxWithNotes = exportRendererVersion('pptx', normalizeExportOptions({ includeNotes: true }));
     const pptxWithoutNotes = exportRendererVersion('pptx', normalizeExportOptions({ includeNotes: false }));
     const pngStandard = exportRendererVersion('png', normalizeExportOptions({ slideIndex: 0, imageQuality: 'standard' }));

@@ -1,13 +1,14 @@
 'use strict';
 
 const Zip = require('jszip');
-const { NS, parse, all, relationships } = require('./presentation-pptx-xml');
+const { NS, parse, all, children, text, relationships } = require('./presentation-pptx-xml');
 
 function cacheValues(series, kind) {
     const container = all(series, NS.c, kind)[0];
     if (!container) return [];
-    return all(container, NS.c, 'pt').sort((a, b) => Number(a.getAttribute('idx')) - Number(b.getAttribute('idx')))
-        .map(point => all(point, NS.c, 'v')[0]?.textContent ?? '');
+    const points = all(container, NS.c, 'pt').sort((a, b) => Number(a.getAttribute('idx')) - Number(b.getAttribute('idx')));
+    if (points.some((point, index) => point.getAttribute('idx') !== String(index))) return [];
+    return points.map(point => all(point, NS.c, 'v')[0]?.textContent ?? '');
 }
 function formulaValues(formula, sheets) {
     const match = /^(?:'((?:[^']|'')+)'|([^!]+))!\$?([A-Z]+)\$?(\d+)(?::\$?([A-Z]+)\$?(\d+))?$/.exec(String(formula || ''));
@@ -55,6 +56,14 @@ async function inspectNativeChart(zip, slideFile, record, element, workbookCache
     const file = rel && /\/chart$/.test(rel.type) && !rel.external && zip.file(rel.target);
     if (!file) { add('EXPORT_CHART_RELATION_INVALID', '原生图表与当前页面的引用关系无效。'); return issues; }
     const document = parse(await file.async('string')), series = all(document, NS.c, 'ser');
+    if (element.data.metric) {
+        const chart = all(document, NS.c, 'chart')[0];
+        const title = chart && children(chart, NS.c, 'title')[0];
+        const metric = element.data.metric;
+        if (!title || text(title).normalize('NFKC') !== (metric.measure + '（' + metric.unit + '）').normalize('NFKC')) {
+            add('EXPORT_CHART_UNIT_MISMATCH', '图表可见标题的指标或单位与已确认口径不一致。');
+        }
+    }
     const expectedSeries = element.data.columns.length - 1;
     const mismatch = series.length !== expectedSeries || series.some((item, index) => {
         const categories = cacheValues(item, 'cat'), values = cacheValues(item, 'val'), name = all(all(item, NS.c, 'tx')[0] || item, NS.c, 'v')[0]?.textContent;

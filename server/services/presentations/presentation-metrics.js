@@ -3,7 +3,7 @@
 const DEFAULT_BUCKETS_MS = Object.freeze([50, 100, 250, 500, 1000, 2000, 5000, 10000, 15000, 30000, 60000, 180000]);
 const counters = new Map();
 const histograms = new Map();
-const exportFormats = new Set(['pptx', 'pdf', 'png', 'svg']);
+const exportFormats = new Set(['pptx', 'pdf', 'png', 'svg', 'html']);
 
 function key(name, labels = {}) { return name + '|' + Object.entries(labels).sort(([a], [b]) => a.localeCompare(b)).map(([k, v]) => k + '=' + String(v)).join('|'); }
 function normalizeLabels(labels = {}) { return Object.fromEntries(Object.entries(labels).map(([k, v]) => [String(k).slice(0, 64), String(v).slice(0, 128)])); }

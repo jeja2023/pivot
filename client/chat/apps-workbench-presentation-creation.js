@@ -40,6 +40,19 @@
         });
         const busy = new Map();
         const production = window.Pivot.moduleApi('apps.presentations.outlineProduction')?.create(helpers.requestJson);
+        const nativeMode = () => byId('presentation-delivery-mode')?.value === 'native';
+        function updateFallback() {
+            toggleHidden(byId('presentation-outline-fallback-btn'), !reviewing() || !review?.approved || nativeMode());
+        }
+        function prepareStyle(current) {
+            const active = () => review === current;
+            return current.styleReady ||= Promise.all([production.mount(current.styleId, active),
+                production.mountModels?.(current.request.model, active)]).catch(error => { current.styleReady = null; throw error; });
+        }
+        byId('presentation-delivery-mode')?.addEventListener('change', () => {
+            updateFallback();
+            if (review && !nativeMode()) void prepareStyle(review).catch(error => helpers.toast(error.message, 'error'));
+        });
         const freeLayoutEnabled = byId('presentation-free-layout-enabled');
         const freeLayoutInstruction = byId('presentation-free-layout-instruction');
         freeLayoutEnabled?.addEventListener('change', () => {
@@ -63,7 +76,8 @@
             if (submit && !busy.has(submit)) submit.textContent = !reviewing && review ? '重新生成大纲' : '生成大纲';
             toggleHidden(byId('presentation-create-structured-template-field'), guided);
             toggleHidden(byId('presentation-create-master-template-field'), !guided || !reviewing);
-            toggleHidden(byId('presentation-outline-fallback-btn'), !reviewing || !review?.approved);
+            toggleHidden(byId('presentation-delivery-recent'), !guided || reviewing);
+            updateFallback();
             toggleHidden(byId('presentation-outline-fill-btn'), !reviewing || !review?.missingPages);
             outlineJobs.update();
             const recentField = byId('presentation-create-recent-plan-field');
@@ -447,40 +461,9 @@
             pagerUi?.titleInputs?.[review.activePageIndex]?.focus?.();
         }
 
-        function syncOutlineVisualControls(profile) {
-            const toneEl = byId('presentation-outline-color-tone');
-            if (toneEl) toneEl.value = profile?.colorTone || 'template';
-            const fontEl = byId('presentation-outline-minimum-body-font');
-            if (fontEl) fontEl.value = profile?.minimumBodyFontPt ? String(profile.minimumBodyFontPt) : '';
-        }
-
-        function readOutlineVisualControls() {
-            if (!review?.intelligent) return;
-            const toneEl = byId('presentation-outline-color-tone');
-            const fontEl = byId('presentation-outline-minimum-body-font');
-            if (!toneEl && !fontEl) return;
-            const nextProfile = { ...(review.request.productionProfile || {}) };
-            if (toneEl) {
-                nextProfile.colorTone = toneEl.value || 'template';
-                const formTone = byId('presentation-create-color-tone');
-                if (formTone) formTone.value = nextProfile.colorTone;
-            }
-            if (fontEl) {
-                const parsed = Number(fontEl.value);
-                if (fontEl.value !== '' && Number.isFinite(parsed) && parsed >= 9 && parsed <= 36) {
-                    nextProfile.minimumBodyFontPt = parsed;
-                } else {
-                    delete nextProfile.minimumBodyFontPt;
-                }
-                const formFont = byId('presentation-create-minimum-body-font');
-                if (formFont) formFont.value = nextProfile.minimumBodyFontPt ? String(nextProfile.minimumBodyFontPt) : '';
-            }
-            review.request.productionProfile = nextProfile;
-        }
-
         function applyReviewEdits({ validate = true } = {}) {
             if (!review) return false;
-            readOutlineVisualControls();
+            dialog.readOutlineVisualControls(review);
             const title = byId('presentation-outline-title')?.value.trim();
             if (!title && validate) { helpers.toast('请填写演示文稿标题。', 'error'); return false; }
             review.outline.title = title;
@@ -550,18 +533,22 @@
 
         async function showOutline(data, prepared, guided, source, signal) {
             if (signal.aborted || source && state.active !== source) return;
-            review = { request: prepared, outline: data.outline, source, intelligent: guided,
+            review = { request: prepared, outline: data.outline, source, intelligent: guided, outlineJobId: data.id,
                 missingPages: guided ? Math.max(0, Number(prepared.pageCount) - outlineRows(data.outline).length) : 0 };
             if (review.missingPages) review.fillTarget = Math.min(30, Number(prepared.pageCount));
             if (guided) outlineRows(review.outline).forEach(({ slide }, index) => { slide.id = 'page_' + (index + 1); });
-            if (guided) syncOutlineVisualControls(review.request.productionProfile);
+            if (guided) {
+                helpers.delivery?.configure(review.request);
+                dialog.syncOutlineVisualControls(review.request.productionProfile);
+            }
             renderReview();
             setCreateView(true);
             byId('presentation-create-modal')?.classList.remove('hidden');
             byId('presentation-outline-title')?.focus();
             if (guided) {
                 const current = review;
-                await Promise.all([production.mount(), production.mountModels?.(current.request.model)]);
+                if (!nativeMode()) await prepareStyle(current);
+                if (signal.aborted || current !== review) return;
                 await previewEvidence(current, signal);
             } else production?.renderEvidence(null);
         }
@@ -733,7 +720,7 @@
             try {
                 collectEvidenceSupplement(current);
                 const key = evidenceKey(current);
-                const selectedModel = production.selectedModel?.() || current.request.model;
+                const selectedModel = nativeMode() ? current.request.model : production.selectedModel?.() || current.request.model;
                 if (selectedModel) current.request.model = selectedModel;
                 const body = { ...evidenceInput(current), model: selectedModel };
                 const { outline, evidence, changes } = await production.rewrite(body, helpers.aiJsonOptions(body, controller, '-available-materials'));
@@ -776,18 +763,26 @@
                 helpers.toast('请补充材料、调整大纲，或确认按列出的方式制作初稿。', 'warning');
                 return;
             }
-            const selected = await production.selected();
-            const selectedModel = production.selectedModel?.() || current.request.model;
-            if (selectedModel) current.request.model = selectedModel;
+            const native = helpers.delivery?.choice();
+            if (!native) await prepareStyle(current);
+            const selected = native ? null : await production.selected();
+            const selectedModel = native ? current.request.model : production.selectedModel?.() || current.request.model;
             if (signal.aborted || current !== review || evidenceKey(current) !== key) return;
-            if (current.approvedKey !== key) {
+            const choiceKey = native && JSON.stringify([native.templateId, native.templateVersion]);
+            if (current.approvedKey !== key || choiceKey !== current.choiceKey) {
                 current.approved = await production.confirm({ ...current.request, model: selectedModel, outline: current.outline,
+                    outlineJobId: current.outlineJobId, ...(native ? { ...native, deliveryMode: 'native' } : {}),
                     masterTemplateId: selected?.id, acceptPlaceholders, availableMaterials: current.availableMaterials,
                     evidenceDigest: current.evidence?.evidenceDigest }, signal);
                 current.approvedKey = key;
+                current.choiceKey = choiceKey;
             }
             if (signal.aborted || current !== review) return;
-            toggleHidden(byId('presentation-outline-fallback-btn'), false);
+            updateFallback();
+            if (native) {
+                const { id, revision, digest } = current.approved;
+                return helpers.delivery.produce({ ...native, planId: id, revision, digest }, signal, close);
+            }
             const task = await production.start(current.approved, selected, signal, selectedModel);
             if (signal.aborted || current !== review) return;
             close();
@@ -840,12 +835,12 @@
             }
         }
 
-        async function reopenConfirmed(planId) {
+        async function reopenConfirmed(planId, edits) {
             const controller = helpers.beginAiRequest();
             try {
                 const { plan } = await production.read(planId, controller.signal);
                 if (controller.signal.aborted || !intelligent) return;
-                const outline = { title: plan.originalTitle, slides: plan.pages.map(page => ({
+                const outline = edits || { title: plan.originalTitle, slides: plan.pages.map(page => ({
                     id: page.id, title: page.originalTitle, purpose: page.purpose || '', keyPoints: page.originalPoints,
                     layoutHint: page.layoutHint || '', sourceRefs: page.sourceRefs, speakerNotes: page.originalSpeakerNotes || page.speakerNotes || '',
                     ...(page.proposedChart || page.chart ? { chart: page.proposedChart || page.chart } : {})
@@ -854,22 +849,23 @@
                     templateVersion: helpers.templateById(plan.standardTemplateId)?.version, model: plan.modelId, materials: plan.materials,
                     productionProfile: plan.productionProfile, mustInclude: plan.mustInclude, prohibitedContent: plan.prohibitedContent,
                     needsCharts: plan.needsCharts };
-                const current = review = { request, outline, intelligent: true, availableMaterials: plan.availableMaterials === true };
-                syncOutlineVisualControls(current.request.productionProfile);
+                const current = review = { request, outline, intelligent: true, styleId: plan.template.id, availableMaterials: plan.availableMaterials === true };
+                helpers.delivery?.configure(request, plan.deliveryMode === 'native');
+                dialog.syncOutlineVisualControls(current.request.productionProfile);
                 renderReview();
                 setCreateView(true);
                 applyReviewEdits();
-                await Promise.all([production.mount(plan.template.id), production.mountModels?.(plan.modelId)]);
-                const chosenModel = production.selectedModel?.();
-                if (chosenModel) current.request.model = chosenModel;
+                if (!nativeMode()) await prepareStyle(current);
                 if (controller.signal.aborted || review !== current) return;
+                current.outlineJobId = plan.outlineJobId;
+                if (plan.deliveryMode === 'native') current.choiceKey = JSON.stringify([plan.standardTemplateId, plan.standardTemplateVersion]);
                 await previewEvidence(current, controller.signal);
                 if (controller.signal.aborted || review !== current) return;
                 const output = result => JSON.stringify([result.title, result.pages.map(({ id, title, points }) => [id, title, points]), result.issues]);
-                if (output(current.evidence) === output(plan)) {
+                if (!edits && output(current.evidence) === output(plan)) {
                     current.approved = plan;
                     current.approvedKey = current.evidenceKey;
-                    toggleHidden(byId('presentation-outline-fallback-btn'), false);
+                    updateFallback();
                 } else helpers.toast('已按当前规则重新核对，请确认大纲后开始制作。', 'info');
             } finally { helpers.endAiRequest(controller); }
         }
@@ -931,8 +927,12 @@
             const button = event.target.closest('button');
             const actions = {
                 'presentation-create-cancel-btn': close,
-                'presentation-create-stop-btn': outlineJobs.stop,
+                'presentation-create-stop-btn': () => helpers.delivery?.working() ? helpers.delivery.stop() : outlineJobs.stop(),
                 'presentation-create-recover-outline-btn': outlineJobs.restore,
+                'presentation-delivery-recent': () => !busy.size && !reviewing() && intelligent && helpers.delivery.viewRecent(id => dialog.openDraft(async () => {
+                    await helpers.openPresentation(id);
+                    return state.active?.id === id;
+                })),
                 'presentation-create-back-to-form-btn': backToForm,
                 'presentation-create-return-review-btn': () => {
                     if (!review || busy.size) return;

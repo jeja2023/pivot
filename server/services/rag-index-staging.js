@@ -1,9 +1,9 @@
 const { query, queryOne, transaction } = require('../db/client');
 const { logger } = require('../logger');
 const { getBeijingTimestamp } = require('../time');
-const { clearKnowledgeGraphForDocument } = require('./knowledge-graph');
+const { clearKnowledgeGraphForDocument, refreshGraphEntityEvidenceForDocument } = require('./knowledge-graph');
 const { refreshGraphClaims } = require('./knowledge-graph-facts');
-const { lockCurrentKnowledgeLease } = require('../repositories/knowledge-ingestion-lease');
+const { limitKnowledgeLockWait, lockKnowledgeDocument, lockCurrentKnowledgeLease } = require('../repositories/knowledge-ingestion-lease');
 
 const CHUNK_BATCH_SIZE = 200;
 const STAGE_STATEMENT_TIMEOUT_MS = 120_000;
@@ -13,8 +13,9 @@ async function listChunkIds(executor, targetDocId) {
     return (rows || []).map(row => row.id).filter(Boolean);
 }
 
-async function deleteChunkIdsInBatches(executor, docId, chunkIds) {
+async function deleteChunkIdsInBatches(executor, docId, chunkIds, signal) {
     for (let index = 0; index < chunkIds.length; index += CHUNK_BATCH_SIZE) {
+        signal?.throwIfAborted();
         const batch = chunkIds.slice(index, index + CHUNK_BATCH_SIZE);
         const placeholders = batch.map(() => '?').join(',');
         await executor.execute(`DELETE FROM knowledge_chunks WHERE id IN (${placeholders}) AND doc_id = ?`, [...batch, docId]);
@@ -56,10 +57,10 @@ async function swapKnowledgeIndexStage({ docId, stageId, userId, chunkCount, sou
             const held = await lockLease(trx, { ...lease, docId, userId });
             if (!held) throw Object.assign(new Error('知识库索引任务租约已失效，不能切换索引。'), { code: 'KNOWLEDGE_JOB_LEASE_LOST' });
         }
-        // 可暂停的重建在发布前锁定租约，避免长时间迁移分块时挡住终止操作。失去租约会回滚整个切换。
-        if (lease && !lease.reindexRunId) await assertLease();
-        const target = await trx.query('SELECT id FROM knowledge_docs WHERE id = ? AND user_id = ? AND deleted_at IS NULL FOR UPDATE', [docId, userId]);
-        if (!target.length) throw new Error('文档已删除或无权访问，无法切换索引');
+        signal?.throwIfAborted();
+        await limitKnowledgeLockWait(trx);
+        // 与删除统一先锁文档。迁移期间允许独立续租，提交前再锁定任务并校验代次。
+        if (!await lockKnowledgeDocument(trx, docId, userId)) throw new Error('文档已删除或无权访问，无法切换索引');
         const oldIds = await listChunkIds(trx, docId);
         const affectedEntityRows = await trx.query(
             'SELECT DISTINCT entity_id FROM knowledge_entity_mentions WHERE doc_id IN (?, ?)',
@@ -81,7 +82,7 @@ async function swapKnowledgeIndexStage({ docId, stageId, userId, chunkCount, sou
                 WHERE source_doc_id = ? AND source_chunk_id IN (${placeholders}) AND (frozen IS TRUE OR origin = 'manual')`, [now, docId, ...batch]);
             await trx.execute(`DELETE FROM knowledge_entity_mentions WHERE chunk_id IN (${placeholders})`, batch);
         }
-        await deleteChunkIdsInBatches(trx, docId, oldIds);
+        await deleteChunkIdsInBatches(trx, docId, oldIds, signal);
         // 修改 doc_id 会阻断 PostgreSQL HOT 更新并写入全部 GIN/向量索引，按批切换避免单条大 UPDATE 击穿 statement_timeout。
         const stageIds = await listChunkIds(trx, stageId);
         for (let index = 0; index < stageIds.length; index += CHUNK_BATCH_SIZE) {
@@ -102,29 +103,11 @@ async function swapKnowledgeIndexStage({ docId, stageId, userId, chunkCount, sou
         `, [indexStatus === 'lexical_ready' ? 'lexical_ready' : 'ready', chunkCount, chunkCount, String(coverageWarning).slice(0, 1000), sourceHash || '', JSON.stringify(extractionCoverage || {}), indexFingerprint, now, now, docId, userId]);
         await trx.execute('DELETE FROM knowledge_docs WHERE id = ?', [stageId]);
         if (affectedEntityIds.length) {
-            await trx.execute(`
-                WITH stats AS (
-                    SELECT target.entity_id,
-                           COUNT(document.id) AS ev_count,
-                           MAX(mention.updated_at) FILTER (WHERE document.id IS NOT NULL) AS last_at
-                    FROM unnest(?::bigint[]) AS target(entity_id)
-                    LEFT JOIN knowledge_entity_mentions mention
-                      ON mention.entity_id = target.entity_id AND COALESCE(mention.source_state, 'active') = 'active'
-                    LEFT JOIN knowledge_docs document
-                      ON document.id = mention.doc_id AND document.deleted_at IS NULL AND document.index_stage_of IS NULL AND document.status IN ('ready', 'lexical_ready') AND COALESCE(document.is_enabled, 1) <> 0
-                    GROUP BY target.entity_id
-                )
-                UPDATE knowledge_entities entity
-                SET evidence_count = CASE WHEN stats.last_at IS NULL THEN 0 ELSE COALESCE(stats.ev_count, 0) END,
-                    last_evidence_at = stats.last_at,
-                    deleted_at = CASE WHEN entity.origin = 'auto' AND stats.last_at IS NOT NULL AND COALESCE(stats.ev_count, 0) > 0 THEN NULL ELSE entity.deleted_at END,
-                    updated_at = CASE WHEN entity.origin = 'auto' THEN ? ELSE entity.updated_at END
-                FROM stats
-                WHERE entity.id = stats.entity_id
-            `, [affectedEntityIds, now]);
+            await refreshGraphEntityEvidenceForDocument(docId, { execute: trx.execute.bind(trx), affectedEntityIds });
         }
         await refreshGraphClaims(affectedClaimIds, { query: trx.query.bind(trx) });
-        if (lease?.reindexRunId) await assertLease();
+        signal?.throwIfAborted();
+        if (lease) await assertLease();
         if (typeof enqueueLifecycle === 'function') await enqueueLifecycle(trx);
     }, { statementTimeoutMs: STAGE_STATEMENT_TIMEOUT_MS });
 }

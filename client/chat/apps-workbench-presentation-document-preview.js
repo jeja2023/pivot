@@ -17,6 +17,42 @@
         return true;
     }
 
+    function createPager(dialog, node, step) {
+        const footer = node('footer', 'presentation-document-preview-nav');
+        const slideTitle = node('span', 'presentation-document-preview-slide-title');
+        const pager = node('div', 'presentation-document-preview-pager');
+        const control = (label, direction) => {
+            const button = node('button', 'btn-secondary presentation-document-preview-nav-btn ' + (direction < 0 ? 'is-prev' : 'is-next'), label);
+            button.type = 'button';
+            button.disabled = true;
+            button.addEventListener('click', () => step(direction));
+            return button;
+        };
+        const previous = control('上一页', -1), next = control('下一页', 1);
+        const position = node('span', 'presentation-document-preview-position');
+        position.setAttribute('aria-live', 'polite');
+        pager.append(previous, position, next);
+        footer.append(slideTitle, pager, node('span', 'presentation-document-preview-shortcut', '支持 ← / → 方向键翻页'));
+        dialog.addEventListener('keydown', event => {
+            event.stopPropagation();
+            if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
+                event.preventDefault();
+                const button = event.key === 'ArrowLeft' ? previous : next;
+                if (!button.disabled) button.click();
+            }
+        });
+        function update(index, count, title, number = index + 1, total = count) {
+            slideTitle.title = slideTitle.textContent = title;
+            const focused = document.activeElement;
+            previous.disabled = index === 0;
+            next.disabled = index === count - 1;
+            if (focused === previous && previous.disabled) next.focus();
+            if (focused === next && next.disabled) previous.focus();
+            position.textContent = `第 ${number} / ${total} 页`;
+        }
+        return { footer, update };
+    }
+
     function open(task, { node, requestJson, isCurrent, showError, edit, download, onClose, trigger, modal = false }) {
         if (document.getElementById('presentation-document-preview')) return;
         const library = !modal && onClose && document.getElementById('presentation-library');
@@ -79,18 +115,8 @@
         retry.hidden = true;
         stage.append(picture, message, retry, feedback);
         body.append(rail, stage);
-        const footer = node('footer', 'presentation-document-preview-nav');
-        const slideTitle = node('span', 'presentation-document-preview-slide-title');
-        const pager = node('div', 'presentation-document-preview-pager');
-        const previous = button('上一页', () => select(index - 1), 'btn-secondary presentation-document-preview-nav-btn is-prev');
-        const next = button('下一页', () => select(index + 1), 'btn-secondary presentation-document-preview-nav-btn is-next');
-        const position = node('span', 'presentation-document-preview-position');
-        position.setAttribute('aria-live', 'polite');
-        pager.append(previous, position, next);
-        const shortcutHint = node('span', 'presentation-document-preview-shortcut', '支持 ← / → 方向键翻页');
-        footer.append(slideTitle, pager, shortcutHint);
-        previous.disabled = next.disabled = true;
-        dialog.append(header, body, footer);
+        const pager = createPager(dialog, node, delta => select(index + delta));
+        dialog.append(header, body, pager.footer);
         const url = '/api/apps/presentations/master/tasks/' + encodeURIComponent(task.id) + '/review-pages';
         const imageUrl = file => url + '/' + encodeURIComponent(file);
         let index = 0, pages = [], thumbnails = [];
@@ -99,19 +125,12 @@
             index = target;
             const page = pages[index];
             picture.alt = `第 ${page.page} 页 · ${page.title}`;
-            slideTitle.textContent = page.title ? `第 ${page.page} 页 · ${page.title}` : `第 ${page.page} 页`;
-            slideTitle.title = slideTitle.textContent;
+            pager.update(index, pages.length, page.title ? picture.alt : `第 ${page.page} 页`, page.page, task.result?.slideCount || pages.length);
             retry.hidden = true;
             message.textContent = '正在加载页面…';
             picture.hidden = true;
             picture.src = imageUrl(page.file);
             if (picture.complete && picture.naturalWidth) showImage();
-            const focused = document.activeElement;
-            previous.disabled = index === 0;
-            next.disabled = index === pages.length - 1;
-            if (focused === previous && previous.disabled) next.focus();
-            if (focused === next && next.disabled) previous.focus();
-            position.textContent = `第 ${page.page} / ${task.result?.slideCount || pages.length} 页`;
             thumbnails.forEach((item, count) => item.setAttribute('aria-current', count === index ? 'page' : 'false'));
             thumbnails[index].scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
         }
@@ -149,13 +168,8 @@
                 retry.hidden = false;
             }
         }
-        dialog.addEventListener('keydown', event => {
-            event.stopPropagation();
-            if (library && event.key === 'Escape') { event.preventDefault(); closePreview(''); return; }
-            if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
-                event.preventDefault();
-                select(index + (event.key === 'ArrowLeft' ? -1 : 1));
-            }
+        if (library) dialog.addEventListener('keydown', event => {
+            if (event.key === 'Escape') { event.preventDefault(); closePreview(''); }
         });
         dialog.addEventListener('click', event => { if (event.target === dialog) event.stopPropagation(); });
         dialog.addEventListener('close', () => {
@@ -222,5 +236,5 @@
         }
     }
 
-    window.Pivot.exposeModule('apps.presentations.documentPreview', { openEditor, mountFileActions, dismissWorkspace: () => dismissWorkspace?.() });
+    window.Pivot.exposeModule('apps.presentations.documentPreview', { openEditor, mountFileActions, createPager, dismissWorkspace: () => dismissWorkspace?.() });
 })();

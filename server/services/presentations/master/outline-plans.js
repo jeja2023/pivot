@@ -210,6 +210,9 @@ async function confirm(user, body) {
     const payload = { ...prepared, ...(body.availableMaterials === true ? { availableMaterials: true } : {}), template, revision: 1, modelId, productionProfile: fromRequest(body),
         topic: clean(body.topic || prepared.originalTitle, 300, '演示主题', true),
         standardTemplateId: clean(body.templateId, 96, '初稿模板'),
+        ...(/^tooltask_[\w-]{32}$/u.test(body.outlineJobId || '') ? { outlineJobId: body.outlineJobId } : {}),
+        ...(body.deliveryMode === 'native' && Number.isSafeInteger(body.templateVersion) && body.templateVersion > 0
+            ? { deliveryMode: 'native', standardTemplateVersion: body.templateVersion } : {}),
         mustInclude, prohibitedContent,
         materialDigest: sha256(canonicalJson(prepared.materials.map(({ id, digest }) => [id, digest]))) };
     const digest = sha256(canonicalJson(payload));

@@ -52,6 +52,7 @@
             || options.labelFontSize !== undefined && !(Number.isFinite(options.labelFontSize) && options.labelFontSize >= 10 && options.labelFontSize <= 32)) {
             throw new Error('图表颜色或字号无效，请检查高级设置。颜色使用六位十六进制，字号为 10 至 32。');
         }
+        if (data.metric && result.columns.length === 2 && result.columns[1] === data.metric.displayName) result.metric = { ...data.metric };
         return { title: string(candidate.title ?? '', 240, '图表标题', true), chartType: candidate.chartType,
             data: result, options: { ...options, colors: options.colors || [] } };
     }

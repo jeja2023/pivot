@@ -372,27 +372,26 @@ async function createAvailableMaterialsDraft(user, plan, deps = {}) {
     assertApprovedOutlineEvidence(plan);
     const service = deps.presentationService || require('../presentation-service');
     const { createPresentation, resolveTemplateForUser } = service;
-    const { compileDesignPlan } = require('../presentation-design-compiler');
+    const { compilePage, templateCapabilities } = require('../presentation-outline-layout');
     let template = plan.standardTemplateId && await resolveTemplateForUser(user, plan.standardTemplateId);
     const outline = standardOutline(plan);
     const title = plan.title + '-初稿';
-    const { outlineNotes } = require('./outline-notes');
-    const slides = outline.slides.map(({ title, keyPoints: points, sourceRefs, purpose }, index) => {
-        const page = plan.pages[index], chart = page.chart;
-        const stage = index === 0 ? 'opening' : index === outline.slides.length - 1 ? 'closing' : 'content';
-        return { title, points, sourceRefs: [...new Set([...sourceRefs, ...(chart ? [chart.sourceId] : [])])],
-            layout: chart ? 'chart' : points.length ? 'title-content' : 'cover', speakerNotes: outlineNotes(plan, page),
-            intent: { purpose: String(purpose || page.purpose || '').trim().slice(0, 600), takeaway: '', stage, relation: 'none', bridgeToNext: '', durationSeconds: 0 },
-            ...(chart ? { chart: { type: chart.type === 'column' ? 'bar' : chart.type,
-                columns: ['类别', chart.measure + '（' + chart.unit + '）'], rows: chart.rows.map(row => [row.label, Number(row.value)]) } } : {}) };
-    });
-    const supported = new Set(template?.definition.layouts.map(layout => layout.id));
-    if (slides.some(slide => !supported.has('design-' + slide.layout))) {
+    const capabilities = templateCapabilities(template?.definition);
+    const warnings = [], compiledPages = [];
+    if (!capabilities.supported || !capabilities.charts && plan.pages.some(page => page.chart)) {
         template = await resolveTemplateForUser(user, 'executive-clean');
+        warnings.push('原模板缺少可用槽位，初稿使用咨询式简报模板。');
     }
-    const { presentation, warnings } = await compileDesignPlan({ title, slides, productionProfile: plan.productionProfile }, template, plan.materials);
+    for (const [index] of plan.pages.entries()) {
+        const compiled = await compilePage(plan, index, template);
+        if (compiled.content.slides.length > 1) throw error('第 ' + (index + 1) + ' 页需要拆页，请选择可编辑汇报并核对新页序。', 'PRESENTATION_SPLIT_REQUIRED', 422);
+        compiledPages.push(compiled);
+    }
+    const { mergeContent } = require('../presentation-generation-drafts');
+    const merged = mergeContent({ ...compiledPages[0].content, slides: [], sources: [] }, compiledPages,
+        { pages: {}, roster: compiledPages.map(({ id }) => ({ id })) });
     const draft = await createPresentation(user, { title, templateId: template.id, templateVersion: template.version,
-        content: presentation, planApproval: { outline } });
+        content: { ...merged.content, title }, planApproval: { outline } });
     return { draftId: draft.id, warnings };
 }
 

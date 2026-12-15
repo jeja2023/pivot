@@ -52,7 +52,8 @@ async function createTextMetrics(presentation = {}, { assetResolver } = {}) {
 }
 
 async function fitDesignPresentation(content, options = {}) {
-    if (!content.slides?.some(slide => String(slide.layoutId).startsWith('design-'))) return content;
+    const shouldFit = slide => options.preserveVisible || String(slide.layoutId).startsWith('design-');
+    if (!content.slides?.some(shouldFit)) return content;
     const metrics = await createTextMetrics(content, options);
     const next = JSON.parse(JSON.stringify(content));
     const profile = content.metadata?.productionProfile || options.productionProfile || null;
@@ -62,7 +63,7 @@ async function fitDesignPresentation(content, options = {}) {
     const titleMin = Math.max(36, bodyMin + 4);
     const titleFloor = Math.max(26, bodyMin);
     const { diagramScene } = require('../../../client/chat/presentation-graphics');
-    for (const slide of next.slides.filter(slide => String(slide.layoutId).startsWith('design-'))) {
+    for (const slide of next.slides.filter(shouldFit)) {
         for (const element of slide.elements.filter(element => element.type === 'text' && !element.locked)) {
             const minimum = element.id === 'title' ? titleMin : bodyMin;
             if (Number(element.style?.fontSize || 0) < minimum) element.style.fontSize = minimum;

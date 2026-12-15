@@ -2,12 +2,14 @@
 
 const { execute, transaction } = require('../db/client');
 const { getBeijingTimestamp } = require('../time');
-const { lockCurrentKnowledgeLease } = require('./knowledge-ingestion-lease');
+const { limitKnowledgeLockWait, lockKnowledgeDocument, lockCurrentKnowledgeLease } = require('./knowledge-ingestion-lease');
 
 async function applyStatus({ docId, userId, lease }, change) {
     if (!lease) return change({ execute });
     return transaction(async trx => {
-        const held = await lockCurrentKnowledgeLease(trx, { ...lease, docId, userId });
+        await limitKnowledgeLockWait(trx);
+        const held = await lockKnowledgeDocument(trx, docId, userId)
+            && await lockCurrentKnowledgeLease(trx, { ...lease, docId, userId });
         if (!held) throw Object.assign(new Error('知识库索引任务租约已失效，不能修改文档状态。'), { code: 'KNOWLEDGE_JOB_LEASE_LOST' });
         return change(trx);
     });

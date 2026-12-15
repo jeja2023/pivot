@@ -143,20 +143,6 @@
     "reviewedAt": "2026-11-08"
   },
   {
-    "file": "server/services/presentations/presentation-pptx-inspector.js",
-    "callee": "parse",
-    "code": "const document = parse(await zip.file(file).async('string')), records = objectRecords(document), byName = new Map();",
-    "reason": "导入presentation-pptx-xml同步DOMParser；同名异步函数误报。",
-    "reviewedAt": "2026-11-08"
-  },
-  {
-    "file": "server/services/presentations/presentation-pptx-inspector.js",
-    "callee": "parse",
-    "code": "if (!notes || !compact(text(parse(await notes.async('string')))).includes(compact(slide.speakerNotes))) add('EXPORT_NOTES_MISSING', null, '当前页的演讲者备注缺失或不完整。');",
-    "reason": "导入presentation-pptx-xml同步DOMParser；同名异步函数误报。",
-    "reviewedAt": "2026-11-08"
-  },
-  {
     "file": "server/services/presentations/presentation-semantics.js",
     "callee": "calculate",
     "code": "const result = calculate(claim.calculation);",

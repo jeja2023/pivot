@@ -171,7 +171,8 @@ test('知识库前端修复：标签不被切库清空、末页删空回退、�
             await pending;
         });
         assert.deepEqual(await page.evaluate(() => window.__apiCalls.filter(url => /\/rag\/(quality-report|graph\/)/.test(url))),
-            ['/api/rag/quality-report?view=documents']);
+            ['/api/rag/quality-report?view=documents&queue=active']);
+        assert.ok(await page.evaluate(() => window.__apiCalls.some(url => url.includes('/rag/summary?view=documents&queue=active'))));
         assert.equal(await page.locator('#rag-quality-report').textContent(), '');
         assert.equal(await page.locator('#rag-quality-check-btn').isEnabled(), true);
         const cleaned = await page.evaluate(() => ({

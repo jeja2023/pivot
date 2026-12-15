@@ -67,6 +67,9 @@ test('向量恢复巡检排除 lexical_ready 重复调度，支持按文档指�
 
     assert.equal((await lexicalScheduler()).scheduled, 1);
     assert.equal((await mismatchScheduler()).scheduled, 1);
+    assert.equal(lexicalCalls[0].recoverEmbeddings, true);
+    assert.equal(mismatchCalls[0].recoverEmbeddings, true);
+    assert.notEqual(mismatchCalls[0].force, true);
     assert.match(mismatchSql, /WHERE d\.status = 'ready'/);
     assert.doesNotMatch(mismatchSql, /IN \('ready', 'lexical_ready'\)/);
 

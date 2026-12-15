@@ -35,6 +35,8 @@ function createOutlineJobs({ resolveTemplate, resolveModel, callModel }) {
         const controller = tasks.beginExecution(id);
         const signal = controller.signal, segments = { ...row.result_json?.segments };
         const startedAt = Date.now();
+        let stage = 'template', tokens = null;
+        const trials = require('./presentation-production-trials');
         const save = async patch => {
             signal.throwIfAborted();
             if (!await repository.checkpoint(user, tenantId, id, lease, patch)) controller.abort();
@@ -45,14 +47,18 @@ function createOutlineJobs({ resolveTemplate, resolveModel, callModel }) {
         try {
             const request = row.input_request.request;
             const body = await resolveTemplate(user, request);
+            stage = 'model';
             const model = await resolveModel({ user, body });
             let jsonObject = true;
             const call = async (messages, options = {}) => {
                 signal.throwIfAborted();
+                stage = 'model';
                 const result = await callModel({ req: { user, body }, logAction: () => {}, messages,
                     source: 'presentation_outline' + (options.sourceSuffix || ''),
                     maxTokens: options.maxTokens || outlineOutputTokens(body), signal, modelCfg: model, jsonObject, timeoutMs: options.timeoutMs });
                 if (result.jsonObjectAccepted === false) jsonObject = false;
+                if (Number.isFinite(result.usage?.totalTokens)) tokens = (tokens || 0) + result.usage.totalTokens;
+                stage = 'outline';
                 return result;
             };
             const result = await generateOutline(body, model, call, {
@@ -66,9 +72,11 @@ function createOutlineJobs({ resolveTemplate, resolveModel, callModel }) {
             signal.throwIfAborted();
             const completed = await tasks.complete(id, user, result, { expectedLease: lease });
             if (completed?.status === 'completed') {
+                await trials.outline(user, tenantId, row, 'outline', 'complete', tokens);
                 recordPresentationOutcome('presentation_outline', { outcome: 'success', durationMs: Date.now() - startedAt, source: 'presentation_outline' });
             }
         } catch (error) {
+            await trials.outline(user, tenantId, row, stage, signal.aborted ? 'cancelled' : /TIMEOUT/u.test(error.code) ? 'timeout' : 'failed', tokens);
             if (!signal.aborted) {
                 await tasks.complete(id, user, {}, { failed: true, expectedLease: lease,
                     errorCode: error.code || 'PRESENTATION_OUTLINE_FAILED',

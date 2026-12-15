@@ -258,10 +258,11 @@ function createPresentationsRouter({ authMiddleware, logAction, uploadLimiter, u
     require('./presentation-storyline').registerPresentationStorylineRoutes(router, { authMiddleware, asyncHandler, writeLog });
     require('./presentation-native').registerPresentationNativeRoutes(router, { authMiddleware, asyncHandler, writeLog });
     require('./presentation-layout').registerPresentationLayoutRoutes(router, { authMiddleware, asyncHandler, writeLog, runAiRequest });
+    require('./presentation-delivery').registerDeliveryRoutes(router, { authMiddleware, asyncHandler, writeLog, exportLimiter });
 
     router.get('/apps/presentations/metrics', authMiddleware, asyncHandler(async (req, res) => {
         if (!isAdmin(req.user)) return res.status(403).json({ error: '只有管理员可以查看 PPT 运营指标。', code: 'PRESENTATION_METRICS_ADMIN_REQUIRED' });
-        res.json({ metrics: getPresentationMetricsSnapshot() });
+        res.json({ metrics: getPresentationMetricsSnapshot(), production: await require('../../services/presentations/presentation-production-trials').summary(req.user) });
     }));
     router.get('/apps/presentations/remote/:token/state', asyncHandler(async (req, res) => {
         const remote = await getPresentationRemoteState(req.params.token);
@@ -764,7 +765,7 @@ function createPresentationsRouter({ authMiddleware, logAction, uploadLimiter, u
             const result = await createPresentationExport(req.user, req.params.id, format, { slideIndex: req.body?.slideIndex, slideId: req.body?.slideId, aspectRatio: req.body?.aspectRatio, includeNotes: req.body?.includeNotes, includePageNumbers: req.body?.includePageNumbers, showSourceRefs: req.body?.showSourceRefs, allowSensitiveExport: req.body?.allowSensitiveExport === true, baseVersion: req.body?.baseVersion, baseDigest: req.body?.baseDigest, imageQuality: req.body?.imageQuality, fontStrategy: req.body?.fontStrategy });
             recordPresentationOutcome('export', { outcome: 'success', durationMs: Date.now() - startedAt, format });
             writeLog(req, '导出PPT演示文稿', `文稿: ${req.params.id}，格式: ${format}，复用: ${result.reused ? '是' : '否'}`);
-            res.status(result.reused ? 200 : 201).json({ success: true, rendition: result.rendition, reused: result.reused, validation: result.validation, durationMs: result.durationMs || 0 });
+            res.status(result.reused ? 200 : 201).json({ success: true, rendition: result.rendition, reused: result.reused, validation: result.validation, checks: result.exportChecks, durationMs: result.durationMs || 0 });
         } catch (error) { recordPresentationOutcome('export', { outcome: 'failed', durationMs: Date.now() - startedAt, format }); throw error; }
     }));
     router.get('/apps/presentations/:id/exports', authMiddleware, asyncHandler(async (req, res) => {

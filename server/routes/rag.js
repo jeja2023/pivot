@@ -274,6 +274,9 @@ ragRouter.get('/admin/docs/audit', authMiddleware, asyncHandler(async (req, res)
 }));
 
 function validateKnowledgeReportView(req, res, next) {
+    if (req.query.queue !== undefined && !['active', 'all'].includes(req.query.queue)) {
+        return res.status(400).json({ error: '任务统计范围无效，请重新打开知识库。' });
+    }
     if (req.query.view !== undefined && !['documents', 'full'].includes(req.query.view)) {
         return res.status(400).json({ error: '统计范围无效，请重新打开知识库。' });
     }
@@ -282,6 +285,7 @@ function validateKnowledgeReportView(req, res, next) {
 
 ragRouter.get('/summary', authMiddleware, validateKnowledgeReportView, asyncHandler(async (req, res) => {
     const summary = await getKnowledgeDocumentSummaryForUser(req.user, {
+        activeQueueOnly: req.query.queue === 'active',
         collectionId: req.query.collectionId,
         tag: req.query.tag || req.query.tagName,
         tagNames: req.query.tagNames,
@@ -293,7 +297,9 @@ ragRouter.get('/summary', authMiddleware, validateKnowledgeReportView, asyncHand
 }));
 
 ragRouter.get('/quality-report', authMiddleware, validateKnowledgeReportView, asyncHandler(async (req, res) => {
-    res.json(await getKnowledgeQualityReport(req.user, { includeGraph: req.query.view !== 'documents' }));
+    res.json(await getKnowledgeQualityReport(req.user, {
+        includeGraph: req.query.view !== 'documents', activeQueueOnly: req.query.queue === 'active'
+    }));
 }));
 
 ragRouter.get('/graph/summary', authMiddleware, asyncHandler(async (req, res) => {
@@ -758,6 +764,16 @@ ragRouter.post('/feedback', authMiddleware, asyncHandler(async (req, res) => {
     auditRagAction(req, '知识库召回反馈', { id: result.id, helpful: req.body?.helpful === true, chunkId: req.body?.chunkId });
     return res.json({ success: true, ...result });
 }));
+
+ragRouter.use((error, _req, _res, next) => {
+    if (!['55P03', '40P01', 'PG_POOL_ACQUIRE_TIMEOUT'].includes(error?.code)
+        && !['timeout exceeded when trying to connect', 'Connection terminated due to connection timeout'].includes(error?.message)) {
+        return next(error);
+    }
+    return next(Object.assign(new Error('知识库正在处理其他请求，请稍后刷新并确认任务状态后再试。'), {
+        status: 503, code: error.code || 'PG_CONNECT_TIMEOUT'
+    }));
+});
 
 module.exports = {
     ragRouter,

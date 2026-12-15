@@ -204,7 +204,11 @@ test('普通账号从对话附件和数据分析复用已发布月报并带入�
 
     await page.setViewportSize({ width: 1366, height: 880 });
     await page.evaluate(() => window.Pivot.moduleApi('workspaces.navigation').openAppsWorkbench({ app: 'data-analysis' }));
-    await page.getByRole('row', { name: /地区月报\.csv/ }).getByRole('button', { name: '用于工作流' }).click();
+    const appLauncher = page.locator('#apps-published-workflows');
+    const datasetLauncher = page.getByRole('row', { name: /地区月报\.csv/ }).getByRole('button', { name: '用于工作流' });
+    await expect(datasetLauncher).toBeVisible();
+    await expect(appLauncher).toBeHidden();
+    await datasetLauncher.click();
     await picker.getByRole('button', { name }).click();
     await expect(form).toContainText('已带入');
     await expect(form.getByRole('textbox', { name: 'datasetRef，第 1 条' })).toHaveValue(/"version":1/);
@@ -214,5 +218,11 @@ test('普通账号从对话附件和数据分析复用已发布月报并带入�
     await expect(result).toContainText('300 CNY', { timeout: 30000 });
     await result.getByRole('button', { name: '关闭结果面板' }).click();
     await form.getByRole('button', { name: '返回来源' }).click();
-    await expect(page.locator('#apps-published-workflows')).toBeVisible();
+    await expect(datasetLauncher).toBeVisible();
+    await expect(appLauncher).toBeHidden();
+    await page.locator('#apps-back-btn').click();
+    await expect(appLauncher).toBeVisible();
+    await appLauncher.click();
+    await expect(picker.getByRole('button', { name })).toBeVisible();
+    await expect(picker).not.toContainText('待带入的来源');
 });

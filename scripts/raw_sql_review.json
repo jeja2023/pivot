@@ -397,9 +397,21 @@
     },
     {
       "file": "server/repositories/knowledge-ingestion-lease.js",
-      "count": 1,
-      "rationale": "索引暂存切换事务内以参数绑定任务、文档、用户、执行者与领取次数并锁定当前租约，防止旧执行覆盖重新领取后的结果。",
-      "verification": "tests/knowledge-ingestion-lease-fencing.test.js 使用隔离 PostgreSQL 验证过期重领后旧执行无法切换索引。"
+      "count": 3,
+      "rationale": "限制事务锁等待，按所有者先锁文档，再按任务、执行者和领取次数复核租约，防止旧执行覆盖重新领取后的结果。",
+      "verification": "knowledge-ingestion-lease-fencing、knowledge-write-pressure 在隔离 PostgreSQL 验证锁顺序和过期重领。"
+    },
+    {
+      "file": "server/repositories/knowledge-chunk-embeddings.js",
+      "count": 6,
+      "rationale": "仅分页读取本人有效文档的缺失或模型不匹配分块。短事务校验文档、哈希与执行租约，按分块及文档标识更新向量，全部覆盖后同步当前版本模型信息。",
+      "verification": "knowledge-write-pressure 覆盖补齐、失败、撤销、版本和引用保留。"
+    },
+    {
+      "file": "server/repositories/knowledge-reindex-jobs.js",
+      "count": 2,
+      "rationale": "只对同一事务已授权并锁定的文档批量入队，沿用唯一活动任务约束。终止时先按文档编号锁定需要写回状态的未发布文档。",
+      "verification": "knowledge-reindex-control、knowledge-maintenance-recovery、knowledge-write-pressure 覆盖越权、重复、批次游标和终止。"
     },
     {
       "file": "server/routes/knowledge.js",
@@ -436,7 +448,7 @@
     },
     {
       "file": "server/services/rag-index-staging.js",
-      "count": 20,
+      "count": 18,
       "rationale": "发布事务绑定正式文档、暂存和执行租约。图谱只更新受影响证据，保留人工冻结关系并撤下失效原文，实体计数只统计可用资料。",
       "verification": "knowledge-index-staging-timeout、knowledge-ingestion-lease-fencing 和 knowledge-release-consistency 回归。",
       "reviewedAt": "2026-12-10"
@@ -640,8 +652,8 @@
     },
     {
       "file": "server/services/presentations/presentation-service.js",
-      "count": 16,
-      "rationale": "保存按协作权限、里程碑版本和内容摘要核对，保护已批准页面。文稿创建、历史快照与产物在同一事务登记。",
+      "count": 17,
+      "rationale": "保存按协作权限、里程碑版本和内容摘要核对，保护已批准页面。文稿创建、历史快照与产物在同一事务登记。修改页统计仅更新当前租户、所有者和确认稿匹配的任务。",
       "verification": "tests/presentation-storyline-postgres.test.js 验证并发草稿冲突，tests/e2e/presentation-recovery.spec.js 验证逐批落库、跨账号拒绝、补齐和已有编辑保留。"
     },
     {
@@ -1121,9 +1133,27 @@
     },
     {
       "file": "server/services/presentations/presentation-export-service.js",
-      "count": 5,
-      "rationale": "导出按授权租户、产物及摘要登记。回执和引用在同一事务写入，并发复用成功产物。",
+      "count": 7,
+      "rationale": "导出按授权租户、产物及摘要登记。回执和引用在同一事务写入，登记前锁定文稿复核内容和版本，复用回执按文稿和产物编号查询。",
       "verification": "tests/presentation-hardening.test.js 与 PPT 隔离 PostgreSQL 专项回归。"
+    },
+    {
+      "file": "server/services/presentations/presentation-approved-delivery.js",
+      "count": 1,
+      "rationale": "下载按当前租户、文稿所有者、未归档状态和交付回执核对，随后复核交付快照的来源、模板与素材。",
+      "verification": "tests/presentation-delivery.test.js 与 tests/e2e/presentation-delivery.spec.js 验证交付下载和跨账号隔离。"
+    },
+    {
+      "file": "server/services/presentations/presentation-delivery-jobs.js",
+      "count": 1,
+      "rationale": "写页和登记成品的事务内，以任务编号、账号、租户、类型、执行状态及有效租约共同锁定任务，取消或失去执行权后拒绝提交。",
+      "verification": "tests/presentation-delivery.test.js 的异步制作、版本竞争和跨账号回归。"
+    },
+    {
+      "file": "server/services/presentations/presentation-production-trials.js",
+      "count": 6,
+      "rationale": "任务统计按租户、账号和任务编号绑定，参数化写入白名单阶段及数值，管理接口按租户聚合，不返回材料或账号标识。",
+      "verification": "tests/presentation-delivery.test.js 的完整交付、重复导出和采纳换版回归。"
     },
     {
       "file": "server/services/presentations/presentation-template-service.js",

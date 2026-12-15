@@ -277,11 +277,20 @@ function normalizeElement(input, canvas, index, { strictChartCategories = false 
         });
     });
     if (chartType === 'pie' && (columns.length !== 2 || rows.some(row => row[1] < 0) || !rows.some(row => row[1] > 0))) throw presentationError('饼图需要单个非负数值序列且合计大于零；比较多条序列或负数请使用柱形图或折线图。', 400, 'PRESENTATION_CHART_INVALID');
+    let metric;
+    if (input.data.metric !== undefined) {
+        const measure = normalizeBoundedText(input.data.metric?.measure, '', 24, '图表指标');
+        const unit = normalizeBoundedText(input.data.metric?.unit, '', 12, '图表单位');
+        if (!measure || !unit || columns.length !== 2 || columns[1] !== measure + '（' + unit + '）') {
+            throw presentationError('图表指标、单位与系列名不一致，请核对数据。', 422, 'PRESENTATION_CHART_METRIC');
+        }
+        metric = { measure, unit, displayName: columns[1] };
+    }
     return {
         ...base,
         chartType,
         title: normalizeBoundedText(input.title, '', 240, '图表标题', { allowEmpty: true }),
-        data: { columns, rows },
+        data: { columns, rows, ...(metric ? { metric } : {}) },
         options: {
             showLegend: normalizeBoolean(input.options?.showLegend, columns.length > 2),
             showLabels: normalizeBoolean(input.options?.showLabels, false),
@@ -414,8 +423,8 @@ function normalizeApprovedOutline(input = {}) {
         return {
             section: normalizeBoundedText(section?.section, `第 ${sectionIndex + 1} 部分`, 120, '大纲章节'),
             slides: rawSlides.slice(0, MAX_SLIDES).map((slide, slideIndex) => ({
-                title: normalizeBoundedText(slide?.title, `第 ${slideIndex + 1} 页`, 160, '大纲页面标题'),
-                purpose: normalizeBoundedText(slide?.purpose, '', 500, '大纲页面目的', { allowEmpty: true }),
+                title: normalizeBoundedText(slide?.title, `第 ${slideIndex + 1} 页`, 180, '大纲页面标题'),
+                purpose: normalizeBoundedText(slide?.purpose, '', 1000, '大纲页面目的', { allowEmpty: true }),
                 layoutHint: normalizeBoundedText(slide?.layoutHint, 'title-content', 96, '大纲布局提示'),
                 keyPoints: normalizeStringArray(slide?.keyPoints, 12, 500, '大纲关键要点'),
                 sourceRefs: normalizeStringArray(slide?.sourceRefs, 50, 160, '大纲来源引用')

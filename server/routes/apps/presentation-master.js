@@ -57,7 +57,8 @@ function registerPresentationMasterRoutes(router, { authMiddleware, asyncHandler
     router.get('/apps/presentations/master/outlines', authMiddleware, asyncHandler(async (req, res) => {
         res.set('Cache-Control', 'no-store').json({ plans: await outlinePlans.recent(req.user) });
     }));
-    router.get('/apps/presentations/master/outlines/templates', authMiddleware, (_req, res) => res.json(outlinePlans.templates()));
+    router.get('/apps/presentations/master/outlines/templates', authMiddleware, (_req, res) =>
+        res.set('Cache-Control', 'no-store').json(outlinePlans.templates()));
     router.get('/apps/presentations/master/outlines/:planId', authMiddleware, asyncHandler(async (req, res) => {
         const plan = await outlinePlans.read(req.user, req.params.planId);
         res.set('Cache-Control', 'no-store').json({ plan, outline: outlinePlans.standardOutline(plan) });

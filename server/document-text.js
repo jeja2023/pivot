@@ -355,7 +355,8 @@ async function extractPdfText(filePath, options = {}) {
 }
 
 async function extractPdfTextByPage(filePath, options = {}) {
-    const buffer = await readBoundedBuffer(filePath);
+    const buffer = Buffer.isBuffer(filePath) ? filePath : await readBoundedBuffer(filePath);
+    if (buffer.length > MAX_DOCUMENT_BUFFER_BYTES) throw Object.assign(new Error('PDF 超出解析容量，请拆分后重试。'), { status: 413 });
     if (!pdfParse || typeof pdfParse.PDFParse !== 'function') {
         return [{ pageNumber: 1, text: await extractPdfText(filePath, options) }];
     }

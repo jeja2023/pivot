@@ -58,14 +58,14 @@
 
     function create(requestJson) {
         let templates, recent;
-        async function mount(selected) {
+        async function mount(selected, current = () => true) {
             const result = await (templates ||= requestJson(API + '/templates').catch(error => { templates = null; throw error; }));
             const select = byId('presentation-create-master-template');
-            if (!select) return;
+            if (!select || !current()) return;
             select.replaceChildren(...result.templates.map(template => new Option(template.name, template.id)));
             select.value = result.templates.some(template => template.id === selected) ? selected : result.defaultId;
         }
-        async function mountModels(preferredId) {
+        async function mountModels(preferredId, current = () => true) {
             const select = byId('presentation-outline-master-model');
             if (!select) return;
             const preferred = preferredId ? String(preferredId) : '';
@@ -87,6 +87,7 @@
                     defaultId = sourceSelect.value ? String(sourceSelect.value) : '';
                 }
             }
+            if (!current()) return;
             if (!list.length && preferred) list = [{ id: preferred, name: preferred }];
             select.replaceChildren(...list.map(item => new Option(item.name, item.id)));
             if (preferred && list.some(item => item.id === preferred)) select.value = preferred;

@@ -554,29 +554,18 @@ async function refreshOfficialWritingExportPreview() {
 }
 
 async function renderOfficialWritingPdfPreview(blob, container, sequence) {
-    const revision = typeof APP_VERSION === 'string' ? encodeURIComponent(APP_VERSION) : 'dev';
-    const pdfjs = await import('/common/vendor/pdfjs/pdf.mjs?v=' + revision);
-    pdfjs.GlobalWorkerOptions.workerSrc = '/common/vendor/pdfjs/pdf.worker.mjs?v=' + revision;
-    const task = pdfjs.getDocument({ data: new Uint8Array(await blob.arrayBuffer()), isEvalSupported: false, useSystemFonts: true });
-    let pdfDocument = null;
+    const preview = window.Pivot.moduleApi('apps.pdfPreview');
+    const pdfDocument = await preview.load(blob);
     try {
-        pdfDocument = await task.promise;
+        if (sequence !== officialWritingExportSequence) return 0;
         container.replaceChildren();
         for (let number = 1; number <= Math.min(pdfDocument.numPages, 20); number++) {
+            const canvas = await preview.renderPage(pdfDocument, number, container.clientWidth || 850, `公文第 ${number} 页`);
             if (sequence !== officialWritingExportSequence) break;
-            const page = await pdfDocument.getPage(number);
-            const base = page.getViewport({ scale: 1 });
-            const scale = Math.min(1.7, Math.max(0.5, (container.clientWidth || 850) / base.width));
-            const viewport = page.getViewport({ scale });
-            const canvas = document.createElement('canvas');
-            canvas.width = Math.ceil(viewport.width); canvas.height = Math.ceil(viewport.height);
-            canvas.setAttribute('role', 'img'); canvas.setAttribute('aria-label', `公文第 ${number} 页`);
             container.appendChild(canvas);
-            await page.render({ canvasContext: canvas.getContext('2d'), viewport }).promise;
-            page.cleanup();
         }
-        return document.numPages;
-    } finally { if (pdfDocument) await pdfDocument.destroy(); else await task.destroy(); }
+        return pdfDocument.numPages;
+    } finally { await pdfDocument.destroy(); }
 }
 
 async function downloadOfficialWritingPreview() {

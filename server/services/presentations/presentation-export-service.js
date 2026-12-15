@@ -8,12 +8,13 @@ const { getAgentArtifactForUser, createOrUpdateRunArtifact } = require('../agent
 const { buildCasRef, incrementRefCount, putBuffer } = require('../agent-artifact-cas');
 const { recordDeliveryEvent } = require('../agent-artifact-delivery');
 const { canonicalJson } = require('../canonical-json');
+const { verifyCjkFont } = require('../document-rendering/cjk-fonts');
 const { computePresentationDigest, normalizePresentation } = require('./presentation-schema');
 const { runPresentationValidation } = require('./presentation-validation');
 const { PRESENTATION_RENDERER_VERSION, renderPresentation } = require('./presentation-renderer');
 const { readable: readableTextColor } = require('../../../client/chat/presentation-colors');
 
-const EXPORT_FORMATS = new Set(['pptx', 'pdf', 'png', 'svg']);
+const EXPORT_FORMATS = new Set(['pptx', 'pdf', 'html', 'png', 'svg']);
 const SENSITIVE_ISSUE_CODES = new Set(['SENSITIVE_CONTENT', 'SENSITIVE_NOTES']);
 
 function publicError(message, status = 400, code = 'PRESENTATION_INVALID') {
@@ -51,11 +52,12 @@ function assertSensitiveExportAllowed(validation, options = {}) {
 }
 
 function exportRendererVersion(format, options = {}) {
+    const font = format === 'pdf' && verifyCjkFont();
     const renderOptions = format === 'pptx'
         ? { includeNotes: options.includeNotes !== false }
         : format === 'png' || format === 'svg'
             ? { imageQuality: options.imageQuality || 'standard', slideIndex: Number(options.slideIndex || 0) }
-            : {};
+            : format === 'html' ? { viewer: 2 } : font ? { font: font.sha256, face: font.faceName, subset: 2 } : {};
     const optionDigest = crypto.createHash('sha256').update(canonicalJson(renderOptions)).digest('hex').slice(0, 8);
     return `${PRESENTATION_RENDERER_VERSION}.${optionDigest}`;
 }
@@ -100,7 +102,7 @@ function preparePresentationForExport(content, options = {}) {
     if (options.showSourceRefs) {
         const sourceTitle = new Map(next.sources.map(source => [source.id, source.title]));
         next.slides.forEach(slide => {
-            const refs = [...new Set([...slide.sourceRefs, ...slide.elements.flatMap(element => element.sourceRefs || [])])].filter(ref => sourceTitle.has(ref));
+            const refs = [...new Set([...slide.sourceRefs, ...slide.elements.filter(element => element.visible).flatMap(element => element.sourceRefs || [])])].filter(ref => sourceTitle.has(ref));
             if (!refs.length || slide.elements.some(element => element.id === 'pivotExport_sources')) return;
             const width = targetSize.width; const height = targetSize.height;
             const slideBg = slide.background?.fill || next.theme?.colors?.background || '#FFFFFF';
@@ -117,12 +119,14 @@ function createExportService(deps) {
     async function createPresentationExport(user, clientId, format, options = {}, taskContext = {}) {
         taskContext.signal?.throwIfAborted();
         const normalizedFormat = String(format || '').toLowerCase();
-        if (!EXPORT_FORMATS.has(normalizedFormat)) throw publicError('仅支持导出 PPTX、PDF、PNG 或单页 SVG。', 400, 'PRESENTATION_EXPORT_FORMAT_INVALID');
+        if (!EXPORT_FORMATS.has(normalizedFormat)) throw publicError('仅支持导出 PPTX、PDF、HTML、PNG 或单页 SVG。', 400, 'PRESENTATION_EXPORT_FORMAT_INVALID');
         const currentRow = await getPresentationRow(user, clientId, { includeContent: true });
         if (!currentRow) throw publicError('演示文稿不存在或无权访问。', 404, 'PRESENTATION_NOT_FOUND');
         assertPresentationOwnerOrAdmin(user, currentRow);
         const current = toPublicPresentation(currentRow, { includeContent: true });
-        if (current.generation?.pending.length && ['pptx', 'pdf'].includes(normalizedFormat)) {
+        if (current.generation?.native && (current.content.template.snapshotDigest !== current.template.snapshotDigest
+            || current.content.title !== current.title)) throw publicError('文稿属性与确认稿不一致，请重新核对后导出。', 409, 'PRESENTATION_APPROVAL_MISMATCH');
+        if (current.generation?.pending.length && ['pptx', 'pdf', 'html'].includes(normalizedFormat)) {
             throw publicError('此草稿仍有大纲页面待生成，请先补齐缺页再导出整份文稿。', 409, 'PRESENTATION_GENERATION_INCOMPLETE');
         }
         if (options.allowSensitiveExport === true && (options.baseVersion !== Number(current.version) || options.baseDigest !== current.contentDigest)) {
@@ -136,6 +140,8 @@ function createExportService(deps) {
         let artifact = await getAgentArtifactForUser(current.artifactId, user);
         if (!artifact) throw publicError('演示文稿产物不存在或无权导出。', 404, 'PRESENTATION_ARTIFACT_NOT_FOUND');
         const normalizedOptions = normalizeExportOptions(options);
+        const approval = await require('./presentation-approved-delivery').verifyApprovedDelivery(user, currentRow.generation_json, current.content, normalizedFormat, normalizedOptions);
+        const approved = Boolean(approval);
         if (['png', 'svg'].includes(normalizedFormat)) {
             const index = options.slideId !== undefined
                 ? current.content.slides.findIndex(slide => slide.id === options.slideId)
@@ -154,32 +160,65 @@ function createExportService(deps) {
             title: current.title, content: serializeJson(exportContent), note: '演示文稿任务导出' });
         // PPTX 备注、PNG 页码与清晰度不会改变文稿 IR，需通过确定性渲染配置区分缓存。
         const rendererVersion = exportRendererVersion(normalizedFormat, normalizedOptions);
+        const registrationVersion = rendererVersion.slice(0, 16) + '.' + crypto.createHash('sha256').update(rendererVersion + irDigest).digest('hex').slice(0, 15);
+        const recordApprovedExport = async () => {
+            if (approved && !taskContext.guard) await require('./presentation-production-trials').delivery(user, tenant.tenantId,
+                { planId: approval.plan.id, templateId: current.template.id }, 'readback', 'complete',
+                { completedAt: current.generation.native.completedAt, files: [{ status: 'ready', format: normalizedFormat, checkedAt: new Date().toISOString() }] });
+        };
         const existing = await queryOne(`
             SELECT * FROM agent_artifact_renditions
             WHERE tenant_id = ? AND artifact_id = ? AND ir_digest = ? AND format = ? AND renderer_version = ? AND status = 'ready'
         `, [tenant.tenantId, artifact.id, irDigest, normalizedFormat, rendererVersion]);
-        const register = (executor, rendition) => executor.queryOne(`
-            INSERT INTO presentation_exports (presentation_id, version, rendition_id, format, renderer_version, status, created_by, created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, 'ready', ?, NOW(), NOW())
-            ON CONFLICT (presentation_id, version, format, renderer_version) DO UPDATE SET rendition_id = EXCLUDED.rendition_id, status = 'ready', updated_at = NOW()
+        const register = async (executor, rendition, checks) => {
+            taskContext.signal?.throwIfAborted();
+            await taskContext.guard?.(executor);
+            const unchanged = await executor.queryOne(`SELECT id FROM presentation_documents WHERE id=? AND tenant_id=?
+                AND owner_user_id=? AND deleted_at IS NULL AND current_version=? AND template_digest=?
+                AND content_json::jsonb IS NOT DISTINCT FROM ?::jsonb FOR UPDATE`,
+            [currentRow.id, tenant.tenantId, currentRow.owner_user_id, current.version, current.template.snapshotDigest,
+                currentRow.content_from_version ? null : serializeJson(current.content)]);
+            if (!unchanged) throw publicError('导出期间文稿已更新，请同步后重试。', 409, 'PRESENTATION_EXPORT_VERSION_CHANGED');
+            return executor.queryOne(`
+            INSERT INTO presentation_exports (presentation_id, version, rendition_id, format, renderer_version, status, created_by, checks_json, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, 'ready', ?, ?::jsonb, NOW(), NOW())
+            ON CONFLICT (presentation_id, version, format, renderer_version) DO UPDATE SET rendition_id = EXCLUDED.rendition_id, status = 'ready', checks_json=EXCLUDED.checks_json, updated_at = NOW()
             RETURNING *
-        `, [currentRow.id, current.version, rendition.id, normalizedFormat, rendererVersion, user.id]);
+        `, [currentRow.id, current.version, rendition.id, normalizedFormat, registrationVersion, user.id, checks && serializeJson(checks)]);
+        };
         if (existing) {
-            await register({ queryOne }, existing);
+            const previous = await queryOne('SELECT checks_json FROM presentation_exports WHERE rendition_id=? AND presentation_id=? LIMIT 1', [existing.id, currentRow.id]);
+            if (approved && previous?.checks_json?.approved !== true && ['pptx', 'pdf', 'html'].includes(normalizedFormat)) {
+                throw publicError('缺少此版本的成稿核验记录，请重新生成。', 409, 'PRESENTATION_APPROVAL_MISMATCH');
+            }
+            await transaction(executor => register(executor, existing, previous?.checks_json));
+            await recordApprovedExport();
             if (sensitiveIssues.length) await recordDeliveryEvent({ tenantId: tenant.tenantId, renditionId: existing.id, runId: existing.run_id,
                 toolCallId: existing.tool_call_id, actorType: 'user', actorId: String(user.id), eventType: 'presentation_render',
                 pathHint: `${current.title}.${normalizedFormat}`, contentDigest: existing.content_digest, decisionReason: `用户已确认 ${sensitiveIssues.length} 项可能的敏感内容后复用导出。` });
-            return { rendition: existing, reused: true, validation: exportValidation };
+            return { rendition: existing, reused: true, validation: exportValidation, exportChecks: previous?.checks_json };
         }
         const contentBuffer = Buffer.from(serializeJson(exportContent), 'utf8');
         const irObject = await putBuffer({ buffer: contentBuffer, mimeType: 'application/json; charset=utf-8', tenantId: tenant.tenantId, ownerUserId: user.id, kind: 'presentation_ir', staged: true });
         const assets = await resolvePresentationAssets(user, exportContent, { presentationId: current.id });
-        const rendered = await renderPresentation(exportContent, normalizedFormat, { ...normalizedOptions, signal: taskContext.signal, assetResolver: async ref => assets.get(ref) || null });
-        const exportChecks = normalizedFormat === 'pptx' ? await require('./presentation-export-verification').verifyPptxExport(rendered.buffer, exportContent, { ...normalizedOptions, signal: taskContext.signal }) : null;
+        const rendering = { ...normalizedOptions, approved, signal: taskContext.signal, assetResolver: async ref => assets.get(ref) || null };
+        if (approved && ['pptx', 'pdf', 'html'].includes(normalizedFormat)) {
+            await taskContext.phase?.('validation');
+            await require('./presentation-approved-delivery').checkReadability(exportContent, rendering);
+        }
+        await taskContext.phase?.('export');
+        const rendered = await renderPresentation(exportContent, normalizedFormat, rendering);
+        await taskContext.phase?.('readback');
+        const exportChecks = normalizedFormat === 'pptx' && approved
+            ? await require('./master/outline-package-review').verifyOutlinePackage(rendered.buffer, approval.plan, { ...approval, exported: exportContent, options: rendering })
+            : normalizedFormat === 'pptx' ? await require('./presentation-export-verification').verifyPptxExport(rendered.buffer, exportContent, rendering)
+            : normalizedFormat === 'pdf' ? await require('./presentation-pdf-review').verifyPdfExport(rendered.buffer, exportContent, rendering)
+            : normalizedFormat === 'html' ? require('./presentation-html').verifyHtml(rendered.buffer, exportContent) : null;
+        if (exportChecks) exportChecks.approved = approved;
         if (exportChecks?.status === 'blocked') {
             const firstIssue = (exportChecks.issues || []).find(item => item?.message)?.message;
             const detail = firstIssue ? `（${firstIssue}）` : '';
-            throw publicError(`PPTX 导出内容未通过完整性核验${detail}，请查看源稿后重试。`, 422, 'PRESENTATION_EXPORT_CONTENT_INVALID');
+            throw publicError(`${normalizedFormat.toUpperCase()} 导出内容未通过完整性核验${detail}，请查看源稿后重试。`, 422, 'PRESENTATION_EXPORT_CONTENT_INVALID');
         }
         taskContext.signal?.throwIfAborted();
         const output = await putBuffer({ buffer: rendered.buffer, mimeType: rendered.mimeType, tenantId: tenant.tenantId, ownerUserId: user.id, kind: `presentation_${normalizedFormat}`, staged: true });
@@ -202,9 +241,10 @@ function createExportService(deps) {
                 await incrementRefCount(irObject.objectId, 1, { executor });
                 await incrementRefCount(output.objectId, 1, { executor });
             }
-            await register(executor, ready);
+            await register(executor, ready, exportChecks);
             return { rendition: ready, reused: !inserted };
         });
+        await recordApprovedExport();
         const validationDecision = sensitiveIssues.length
             ? `用户已确认 ${sensitiveIssues.length} 项可能的敏感内容后导出。`
             : exportValidation.status === 'blocked'
@@ -221,14 +261,15 @@ function createExportService(deps) {
     }
 
     async function listPresentationExports(user, clientId) {
-        const current = await getPresentationRow(user, clientId, { includeContent: false });
+        const current = await getPresentationRow(user, clientId, { includeContent: true });
         if (!current) return null;
+        assertPresentationOwnerOrAdmin(user, current);
         const rows = await query(`
             SELECT e.*, r.content_digest, r.mime_type, r.byte_size
             FROM presentation_exports e LEFT JOIN agent_artifact_renditions r ON r.id = e.rendition_id
             WHERE e.presentation_id = ? ORDER BY e.updated_at DESC
         `, [current.id]);
-        return rows.map(row => ({ id: Number(row.id), renditionId: Number(row.rendition_id), version: Number(row.version), format: row.format, status: row.status, rendererVersion: row.renderer_version, contentDigest: row.content_digest || '', mimeType: row.mime_type || '', byteSize: Number(row.byte_size || 0), createdAt: row.created_at, updatedAt: row.updated_at }));
+        return rows.map(row => ({ id: Number(row.id), renditionId: Number(row.rendition_id), version: Number(row.version), format: row.format, status: row.status, checks: row.checks_json, rendererVersion: row.renderer_version, contentDigest: row.content_digest || '', mimeType: row.mime_type || '', byteSize: Number(row.byte_size || 0), createdAt: row.created_at, updatedAt: row.updated_at }));
     }
 
     return {

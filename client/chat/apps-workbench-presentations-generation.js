@@ -4,7 +4,7 @@
     const byId = id => document.getElementById(id);
 
     function create(state, { requestJson, beginAiRequest, endAiRequest, aiJsonOptions, isAiAbort, loadDocuments, openPresentation,
-        flush, requireModel, toast, activeSlide, canEdit, formatChangeImpact, recordHistory, renderEditor, startFreeLayout, editorTarget, switchPanel, renderIssues }) {
+        flush, requireModel, toast, activeSlide, canEdit, formatChangeImpact, recordHistory, renderEditor, startFreeLayout, editorTarget, switchPanel, renderIssues, resumeDelivery }) {
         let draftPlan;
         async function openDraft(id) {
             byId('presentation-create-modal')?.classList.add('hidden');
@@ -52,6 +52,7 @@
         async function fillMissingPages({ allowTextFallback = false } = {}) {
             const id = state.active?.id;
             if (!id || !state.active.generation?.pending.length) return;
+            if (state.active.generation.native) return resumeDelivery();
             if (allowTextFallback && (!await window.Pivot.legacy.showConfirm?.('缺图页面改用正文',
                 '仅在待补页缺少版式所需图片时改用正文。已完成页面、图表和表格要求保留。') || state.active?.id !== id)) return;
             const model = requireModel();
@@ -172,14 +173,17 @@
             const remaining = state.active.generation?.pending || [];
             const status = byId('presentation-generation-progress');
             if (status) {
-                status.classList.toggle('hidden', !remaining.length);
-                status.textContent = remaining.length ? `待补齐 ${remaining.length} 页` : '';
+                const progress = state.active.generation;
+                status.classList.toggle('hidden', !remaining.length && !progress?.native);
+                status.textContent = progress?.native ? (remaining.length ? '部分草稿 ' + progress.completed + '/' + progress.total
+                    : progress.native.issues ? '待核对 ' + progress.native.issues + ' 项' : '已齐稿 ' + progress.total + ' 页')
+                    : remaining.length ? `待补齐 ${remaining.length} 页` : '';
                 status.title = remaining.map(page => page.title).join('、');
             }
             byId('presentation-fill-missing-btn')?.classList.toggle('hidden', !remaining.length || state.active.isOwner === false);
             const fallback = byId('presentation-fill-text-btn');
             if (fallback) {
-                fallback.classList.toggle('hidden', !remaining.length || state.active.isOwner === false);
+                fallback.classList.toggle('hidden', !remaining.length || state.active.isOwner === false || Boolean(state.active.generation?.native));
                 fallback.onclick = () => fillMissingPages({ allowTextFallback: true }).catch(error => toast(error.message, 'error'));
             }
             return Boolean(remaining.length);

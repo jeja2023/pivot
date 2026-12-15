@@ -39,6 +39,7 @@
     function selectedElement() { return activeSlide()?.elements?.find(element => element.id === state.selectedElementId) || null; }
     function resetHistory() { state.history = state.active?.content ? [deepClone(state.active.content)] : []; state.historyIndex = state.history.length - 1; updateUndoRedo(); }
     let editing;
+    let delivery;
     function updateUndoRedo() { editing?.updateHistory(); }
     function recordHistory() { if (!state.active?.content) return; const snapshot = deepClone(state.active.content); const current = state.history[state.historyIndex]; if (current && JSON.stringify(current) === JSON.stringify(snapshot)) return; state.history.splice(state.historyIndex + 1); state.history.push(snapshot); if (state.history.length > 80) state.history.shift(); state.historyIndex = state.history.length - 1; updateUndoRedo(); scheduleSave(); }
     function restoreHistory(index) {
@@ -276,6 +277,7 @@
         byId('presentation-speaker-notes')?.toggleAttribute('disabled', !editable || slideApproved);
         editing.controls();
         const canExport = canPresent();
+        delivery?.render(canExport, slideApproved);
         ['presentation-export-pptx-btn', 'presentation-export-pdf-btn'].forEach(id => byId(id)?.toggleAttribute('disabled', !canExport || hasMissingPages));
         byId('presentation-export-png-btn')?.toggleAttribute('disabled', !canExport);
         byId('presentation-remote-start-btn')?.toggleAttribute('disabled', !canExport);
@@ -484,11 +486,6 @@
     async function loadChartDatasetFields() { return presenter()?.loadChartDatasetFields?.(); }
     async function openDataChartModal() { return presenter()?.openDataChartModal?.(state, { toast, current: editing.editableTarget() }); }
     async function importDataChart() { return editing.permits() && presenter()?.importDataChart?.(state, { current: editing.editableTarget(), recordHistory, renderEditor, toast }); }
-    async function exportPresentation(format) {
-        const exportModule = presenter();
-        if (typeof exportModule?.exportPresentation !== 'function') throw new Error('导出模块尚未就绪，请稍后重试。');
-        return exportModule.exportPresentation(format, state, { saveActive: persistence.flush, setSaveState, activeSlide, toast });
-    }
     function defaultTemplateId() { return templateById(DEFAULT_TEMPLATE_ID)?.id || DEFAULT_TEMPLATE_ID; }
     function closeBlankCreateModal() { byId('presentation-blank-create-modal')?.classList.add('hidden'); }
     function updateBlankCreateNote() {
@@ -679,6 +676,7 @@
             && (!checkRevision || state.editRevision === editRevision));
     }
     function suspendStandard() {
+        delivery?.leave();
         presenter()?.closeDataChartModal?.();
         endDrag(); stopCollaboration();
         closePresenterMode();
@@ -807,8 +805,6 @@
             if (event.target.closest('#presentation-remote-start-btn')) { startRemotePresentation().catch(error => toast(error.message, 'error')); return; }
             if (event.target.closest('#presentation-remote-stop-btn')) { stopRemotePresentation().catch(error => toast(error.message, 'error')); return; }
             if (event.target.closest('#presentation-presenter-prev-btn')) { movePresenterSlide(-1); return; } if (event.target.closest('#presentation-presenter-next-btn')) { movePresenterSlide(1); return; } if (event.target.closest('#presentation-presenter-close-btn')) { closePresenterMode(); return; }
-            if (event.target.closest('#presentation-export-options-btn')) { exportOptionsApi.openExportOptions(state); return; } if (event.target.closest('#presentation-export-options-cancel-btn')) { byId('presentation-export-options-modal')?.classList.add('hidden'); return; } if (event.target.closest('#presentation-export-options-save-btn')) { exportOptionsApi.saveExportOptions(state, persistence.flush, toast).catch(error => toast(error.message, 'error')); return; }
-            if (event.target.closest('#presentation-export-pptx-btn')) { exportPresentation('pptx').catch(error => toast(error.message, 'error')); return; } if (event.target.closest('#presentation-export-pdf-btn')) { exportPresentation('pdf').catch(error => toast(error.message, 'error')); return; } if (event.target.closest('#presentation-export-png-btn')) { exportPresentation('png').catch(error => toast(error.message, 'error')); return; }
             if (event.target.closest('#presentation-ai-rewrite-btn')) { generation.rewriteCurrentSlide().catch(error => toast(error.message, 'error')); return; }
             const reviseDeck = event.target.closest('#presentation-ai-revise-deck-btn');
             if (reviseDeck) { reviseDraft(reviseDeck).catch(error => toast(error.message, 'error')); return; }
@@ -860,7 +856,7 @@
         await load(['apps-workbench-presentation-goals', 'presentation-colors', 'apps-workbench-presentation-canvas', 'presentation-template-preview', 'presentation-graphics', 'presentation-geometry']);
         await window.Pivot.presentationGeometry.loadDefaultCatalog();
         await load(['apps-workbench-presentation-editing', 'apps-workbench-presentation-data-editor', 'apps-workbench-presentation-storyline', 'apps-workbench-presentation-studio', 'apps-workbench-presentation-master', 'apps-workbench-presentation-master-page-review', 'apps-workbench-presentations-generation',
-            'apps-workbench-presentation-outline-production', 'apps-workbench-presentation-outline-jobs', 'apps-workbench-presentation-creation-dialog', 'apps-workbench-presentation-creation', 'apps-workbench-presentation-free-layout', 'apps-workbench-presentations-library']);
+            'apps-workbench-presentation-outline-production', 'apps-workbench-presentation-outline-jobs', 'apps-workbench-presentation-creation-dialog', 'apps-workbench-presentation-creation', 'apps-workbench-presentation-free-layout', 'apps-workbench-presentations-library', 'apps-workbench-presentation-delivery']);
         editing ||= window.Pivot.moduleApi('apps.presentations.editing').create(state, {
             activeSlide, selectedElement, editorTarget, canMutateSlide, canEdit: canEditActivePresentation,
             recordHistory, renderEditor, setSaveState, toast, presenter, restoreHistory, select: selectPresentationElement, switchPanel, requestJson
@@ -869,12 +865,20 @@
             requestJson, jsonOptions, switchPanel, canEdit: canEditActivePresentation, flush: persistence.flush, recordHistory, renderEditor, toast
         });
         generation ||= window.Pivot.moduleApi('apps.presentations.generation').create(state, {
+            resumeDelivery: () => delivery.resume(),
             requestJson, beginAiRequest, endAiRequest, aiJsonOptions, isAiAbort, loadDocuments, openPresentation,
             flush: persistence.flush, requireModel: requirePresentationAiModel, toast, activeSlide, canEdit: canEditActivePresentation,
             formatChangeImpact: impact => presenter()?.formatChangeImpact?.(impact), recordHistory, renderEditor, editorTarget, switchPanel, renderIssues,
             startFreeLayout: options => void freeLayout.start(options)?.catch(error => toast(error.message, 'error'))
         });
+        delivery ||= window.Pivot.moduleApi('apps.presentations.delivery').bind(state, {
+            requestJson, jsonOptions, toast, openPresentation, activeSlide, editorTarget, flush: persistence.flush,
+            openDraft: generation.openDraft, reopen: (id, edits) => { openCreationMode(); return creation.reopenConfirmed(id, edits); },
+            presenter, setSaveState, exportOptionsApi,
+            selectPage: id => { state.selectedSlideId = id; renderEditor(); }
+        });
         creation ||= window.Pivot.moduleApi('apps.presentations.creation').create(state, {
+            delivery, openPresentation,
             requestJson, beginAiRequest, endAiRequest, abortAiRequest, aiJsonOptions, isAiAbort, toast,
             populateTemplateSelect, templateById, defaultTemplateId, getModelId: getPresentationAiModelId,
             requireModel: requirePresentationAiModel, refreshModels: refreshPresentationAiModelSelectors,

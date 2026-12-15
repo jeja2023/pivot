@@ -371,7 +371,7 @@ const appsWorkbenchSlices = [
     'apps-workbench-proofread.js',
     'apps-workbench-ai.js',
     'apps-workbench-rewrite.js',
-    'apps-workbench-export.js', 'apps-workbench-materials.js', 'apps-workbench-attachments.js', 'apps-workbench-product.js',
+    'apps-workbench-pdf-preview.js', 'apps-workbench-export.js', 'apps-workbench-materials.js', 'apps-workbench-attachments.js', 'apps-workbench-product.js',
     'apps-workbench-rag.js',
     'apps-workbench-data-analysis.js',
     'apps-workbench-regulations.js'

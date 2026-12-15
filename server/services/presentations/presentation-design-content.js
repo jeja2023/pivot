@@ -25,7 +25,8 @@ function buildDesignPresentation(input, template, sources = []) {
         if (!text(slide.title, 180)) throw presentationError('页面标题不能为空。');
         let kind = String(slide.layout || (index ? 'content' : 'cover')).replace(/^design-/, '');
         if (kind === 'content') kind = 'title-content';
-        const layout = definition.layouts.find(layout => layout.id === `design-${kind}`);
+        const layout = definition.layouts.find(layout => layout.id === `design-${kind}`)
+            || (slide.mappedLayoutId && definition.layouts.find(item => item.id === slide.mappedLayoutId));
         if (!layout) throw presentationError('当前设计模板不支持此布局，请读取模板目录后重试。');
         const elements = [];
         const add = (role, content) => {
@@ -38,7 +39,7 @@ function buildDesignPresentation(input, template, sources = []) {
         const points = slide.points || [];
         if (!Array.isArray(points) || points.length > 8) throw presentationError('每页要点最多八条，请拆页。');
         add(kind === 'quote' ? 'quote' : 'title', text(slide.title, 180));
-        const bodySlots = layout.placeholders.filter(slot => slot.kind === 'text' && !['title', 'quote'].includes(slot.role));
+        const bodySlots = layout.placeholders.filter(slot => slot.kind === 'text' && !['title', 'quote', 'footer', 'date', 'pageNumber'].includes(slot.role));
         if (slide.diagram) {
             if (!['process', 'timeline', 'roadmap'].includes(kind)) throw presentationError('图示页面请选择流程、时间线或路线图布局。');
             if (points.length || slide.left?.length || slide.right?.length) throw presentationError('图示节点请填写到 diagram 中，详细说明保留到讲稿，避免遗漏额外要点。');
@@ -52,8 +53,9 @@ function buildDesignPresentation(input, template, sources = []) {
             if (kind === 'chart' && slide.chart) {
                 element = {
                     type: 'chart',
+                    title: slide.chart.metric ? slide.chart.columns[1] : '',
                     chartType: slide.chart.type,
-                    data: { columns: slide.chart.columns, rows: slide.chart.rows },
+                    data: { columns: slide.chart.columns, rows: slide.chart.rows, metric: slide.chart.metric },
                     options: {
                         showLegend: slide.chart.columns.length > 2,
                         showLabels: true,
@@ -81,7 +83,8 @@ function buildDesignPresentation(input, template, sources = []) {
             if (kind === 'image-focus' && slide.image?.assetRef) element = { type: 'image', assetRef: slide.image.assetRef, alt: text(slide.image.caption, 500), fit: 'contain' };
             if (!element) throw presentationError('图表、表格或图片页面缺少真实数据或受控素材，请补充后重试。');
             elements.push({ ...element, id: role, x: slot.x, y: slot.y, width: slot.width, height: slot.height, sourceRefs: refs });
-            add('insight', pointText(points) || text(slide.image?.caption, 500));
+            add(layout.placeholders.some(slot => slot.role === 'insight') ? 'insight' : bodySlots[0]?.role,
+                pointText(points) || text(slide.image?.caption, 500));
         } else if (kind === 'key-metrics') {
             const metrics = slide.metrics;
             if (!Array.isArray(metrics) || !metrics.length || metrics.length > 3) throw presentationError('指标页须提供一至三个可核实的 value、label 指标。');

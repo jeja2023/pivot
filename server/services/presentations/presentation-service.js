@@ -140,6 +140,10 @@ function toPublicPresentation(row, { includeContent = false } = {}) {
     if (generation) {
         const pending = generation.roster.filter(({ id }) => !Object.hasOwn(generation.pages, id));
         output.generation = { total: generation.roster.length, pending, completed: generation.roster.length - pending.length,
+            ...(generation.native ? { native: { planId: generation.native.planId, revision: 1, digest: generation.native.digest,
+                issues: generation.native.issues, failures: generation.native.failures, pages: generation.pages, completedAt: generation.native.completedAt,
+                ...(includeContent && generation.native.undo?.version === output.version && generation.native.undo.digest === computePresentationDigest(parseJson(row.content_json, {}))
+                    ? { undoSlide: generation.native.undo.slide.id } : {}) } } : {}),
             ...(generation.draftReview ? { draftReview: generation.draftReview } : {}) };
     }
     if (includeContent) {
@@ -308,7 +312,13 @@ async function getPresentationRow(user, clientId, { includeContent = false } = {
           AND d.deleted_at IS NULL
         ORDER BY (d.owner_user_id=?) DESC,d.id DESC LIMIT 1
     `, [user.id, user.id, tenant.tenantId, idStr, isArtifactId && Number.isSafeInteger(Number(idStr)) ? Number(idStr) : -1, isArtifactId, user.id, user.id, user.id]);
-    if (row && includeContent) await require('./presentation-analysis-sources').assertAnalysisSources(parseJson(row.content_json, {}), user, { ownerId: row.owner_user_id });
+    if (row && includeContent) {
+        await require('./presentation-analysis-sources').assertAnalysisSources(parseJson(row.content_json, {}), user, { ownerId: row.owner_user_id });
+        if (row.generation_json?.native) {
+            const template = await resolveTemplateVersionForUser(user, row.template_id, row.template_version, { forCreation: true });
+            if (!template || template.snapshotDigest !== row.template_digest) throw publicError('当前模板已不可用，请联系模板所有者。', 403, 'PRESENTATION_TEMPLATE_FORBIDDEN');
+        }
+    }
     return includeContent ? row : row && { ...row, content_json: undefined, validation_json: undefined };
 }
 
@@ -375,7 +385,7 @@ async function createPresentationFromArtifact(user, artifactId, body = {}) {
     return await createPresentation(user, { title, templateId: template.id, templateVersion: template.version, content, tags: normalizeTags(body.tags || ['Agent产物']) });
 }
 
-async function createPresentation(user, body = {}, { generation = null, signal } = {}) {
+async function createPresentation(user, body = {}, { generation = null, signal, guard } = {}) {
     const tenant = await assertTenantContext(user);
     const clientId = body.id ? normalizeClientId(body.id) : newClientId();
     const title = normalizeTitle(body.title);
@@ -402,6 +412,7 @@ async function createPresentation(user, body = {}, { generation = null, signal }
     const validation = runPresentationValidation(content);
     await transaction(async trx => {
         signal?.throwIfAborted();
+        await guard?.(trx);
         if (generation) {
             await trx.queryOne('SELECT pg_advisory_xact_lock(hashtext(?))', ['presentation-generation:' + tenant.tenantId + ':' + clientId]);
             const existing = await trx.queryOne('SELECT id FROM presentation_documents WHERE tenant_id=? AND client_id=?', [tenant.tenantId, clientId]);
@@ -483,7 +494,7 @@ async function savePresentationContent(user, clientId, body = {}, options = {}) 
     }
     if (!preserveBlankCanvas) {
         const tonedActive = require('./presentation-editorial-templates').adaptEditorialTemplateForTone(activeTemplate, content.metadata?.productionProfile?.colorTone);
-        content = applyTemplateLayoutLayers(content, tonedActive, { reflow: Boolean(options.generation) || templateApplyMode === 'reflow',
+        content = applyTemplateLayoutLayers(content, tonedActive, { reflow: Boolean(options.generation && !options.generation.native) || templateApplyMode === 'reflow',
             recolor: templateApplyMode === 'theme' || templateChanged });
         content = applyTemplateBrandControls(content, tonedActive);
         if (options.generation || templateApplyMode === 'reflow') content = await require('./presentation-text-metrics').fitDesignPresentation(content);
@@ -492,7 +503,11 @@ async function savePresentationContent(user, clientId, body = {}, options = {}) 
         const existing = new Map(previousContent.slides.map(slide => [slide.id, slide]));
         content = normalizePresentation({ ...content, slides: content.slides.map((slide, index) => {
             const previous = existing.get(slide.id);
-            return previous ? { ...previous, index } : slide;
+            if (!previous) return slide;
+            if (!options.generation.native || previous.index === index) return { ...previous, index };
+            // 补入缺页时只更新与页序绑定的装饰和页码，正文和手工排版仍取保存版。
+            const fixed = element => /^pivot(?:Template|Brand)_/.test(element.id);
+            return { ...previous, index, elements: [...slide.elements.filter(fixed), ...previous.elements.filter(element => !fixed(element))] };
         }) });
     }
     const slidesById = new Map(content.slides.map(slide => [slide.id, slide]));
@@ -508,6 +523,14 @@ async function savePresentationContent(user, clientId, body = {}, options = {}) 
     await assertPresentationAssetOwnership(user, content, { trustedRefs: trustedAssetRefs });
     const validation = runPresentationValidation(content);
     const contentJson = serializeJson(content);
+    const trackEdits = async trx => {
+        if (!current.generation_json?.native || options.generation || options.candidate || options.allowReviewMutation) return;
+        const changed = content.slides.filter((slide, index) => JSON.stringify(slide) !== JSON.stringify(previousContent.slides[index])).map(slide => slide.id);
+        if (changed.length) await trx.execute(`UPDATE presentation_production_trials SET edited_pages=(
+            SELECT jsonb_agg(DISTINCT value) FROM jsonb_array_elements(edited_pages || ?::jsonb))
+            WHERE tenant_id=? AND user_id=? AND trial_id=? AND path='native'`,
+        [serializeJson(changed), current.tenant_id, current.owner_user_id, current.generation_json.native.planId]);
+    };
     const existingJson = String(current.content_json || '');
     function withViewerAccess(row) {
         const output = toPublicPresentation({ ...row, is_owner: current.is_owner, collaborator_role: current.collaborator_role }, { includeContent: true });
@@ -523,6 +546,7 @@ async function savePresentationContent(user, clientId, body = {}, options = {}) 
     const isAutoSave = Boolean(body.autoSave ?? body.isAutoSave ?? (body.note === '自动保存' && !body.isMilestone && !options.isMilestone));
     if (isAutoSave) {
         const updated = await transaction(async trx => {
+            await trackEdits(trx);
             const document = await trx.queryOne(`
                 UPDATE presentation_documents
                 SET title = ?, content_json = ?, validation_json = ?, cover_asset_ref = ?, status = ?,
@@ -547,13 +571,21 @@ async function savePresentationContent(user, clientId, body = {}, options = {}) 
     // 又不会把 Artifact 所有权或下载边界意外转移给协作者。
     const artifactOwner = Number(current.owner_user_id) === Number(user.id) ? user : { id: Number(current.owner_user_id) };
     const nextVersion = baseVersion + 1;
+    let generation = options.generation;
+    if (options.candidate && current.generation_json?.native) {
+        const undo = options.candidate.undo ? null : { slide: options.candidate.original, digest: computePresentationDigest(content), version: nextVersion };
+        generation = { ...current.generation_json, native: { ...current.generation_json.native, undo } };
+    }
     const updated = await transaction(async trx => {
+        options.signal?.throwIfAborted();
+        await options.guard?.(trx);
+        await trackEdits(trx);
         const document = await trx.queryOne(`
             UPDATE presentation_documents
             SET title = ?, content_json = ?, validation_json = ?, cover_asset_ref = ?, current_version = ?, status = ?, template_id = ?, template_version = ?, template_digest = ?, aspect_ratio = ?, generation_json=COALESCE(?::jsonb,generation_json), updated_at = NOW()
             WHERE id = ? AND current_version = ? AND deleted_at IS NULL AND content_json::jsonb IS NOT DISTINCT FROM ?::jsonb
             RETURNING *
-        `, [title, contentJson, serializeJson(validation), String(content.metadata?.coverAssetRef || ''), nextVersion, validation.status === 'blocked' ? 'needs_attention' : 'draft', templateId, templateVersion, templateDigest, content.aspectRatio, options.generation ? serializeJson(options.generation) : null, current.id, baseVersion, expectedContent]);
+        `, [title, contentJson, serializeJson(validation), String(content.metadata?.coverAssetRef || ''), nextVersion, validation.status === 'blocked' ? 'needs_attention' : 'draft', templateId, templateVersion, templateDigest, content.aspectRatio, generation ? serializeJson(generation) : null, current.id, baseVersion, expectedContent]);
         if (!document) throw publicError('文稿已被新版本更新，请刷新后合并修改。', 409, 'PRESENTATION_VERSION_CONFLICT');
         let artifact = current.artifact_id ? await createStandaloneArtifact(artifactOwner, {
             artifactId: current.artifact_id,
@@ -592,6 +624,9 @@ async function updatePresentationMetadata(user, clientId, body = {}) {
     assertPresentationEditor(user, current);
     const title = body.title === undefined ? current.title : normalizeTitle(body.title);
     const tags = body.tags === undefined ? normalizeTags(parseJson(current.tags_json, [])) : normalizeTags(body.tags);
+    if (current.generation_json?.native && (body.status === 'ready' || body.templateId && body.templateId !== current.template_id)) {
+        throw publicError('请在工作台调整模板并核验交付，不能直接将确认稿标为可交付。', 409, 'PRESENTATION_APPROVAL_REQUIRED');
+    }
     const status = body.status === undefined ? current.status : (['draft', 'needs_attention', 'ready', 'archived'].includes(String(body.status)) ? String(body.status) : current.status);
     let templateId = current.template_id;
     let templateVersion = current.template_version;
@@ -794,6 +829,7 @@ module.exports = {
     inferPresentationAssetType,
     getPresentationAssetByRef,
     resolvePresentationAssets,
+    assertPresentationAssetOwnership,
     getPresentationVersion,
     listPresentationCollaborators,
     listCollaboratorCandidates,

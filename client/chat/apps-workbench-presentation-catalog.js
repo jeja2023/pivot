@@ -183,23 +183,30 @@
         closePreview();
         byId('presentation-catalog-modal').classList.add('hidden');
     }
-    function templateActions(template) {
+    function templateActions(template, inPreview = false) {
         const buttons = node('div', 'presentation-catalog-actions');
         if (template.supportedEngines.includes('structured')) {
             buttons.appendChild(action(state.active ? '应用到当前文稿' : '按此模板创建', () => use(template), true));
             if (!state.active) buttons.appendChild(action('创建模板封面', () => use(template, 'structured', true)));
         }
         if (template.supportedEngines.includes('master')) {
+            if (inPreview && template.native?.alternative) {
+                const alternative = catalog.templates.find(item => item.id === template.native.alternative);
+                if (alternative) {
+                    buttons.appendChild(node('span', 'presentation-catalog-template-desc', '此风格仅用于专用制作。'));
+                    buttons.appendChild(action('预览替代模板', () => showPreview(alternative, previewButton)));
+                }
+            }
             const button = action(template.ownerType === 'engine' ? '使用此制作模板' : '保留单位模板设计', () => use(template, 'master'), template.ownerType === 'engine');
             button.disabled = !catalog.engine.enabled || catalog.engine.generationReady === false;
             if (button.disabled) button.title = catalog.engine.generationReady === false ? '请更新独立PPT制作镜像。' : catalog.engine.message;
             buttons.appendChild(button);
-            if (button.disabled) {
-                const fallback = action('改用标准 AI 创建', () => {
-                    closeCatalog(); helpers.openCreateModal();
-                    helpers.toast('完整制作暂不可用，已切换到标准 AI 创建；该方式不会复刻此制作模板。', 'warning');
+            if (button.disabled && inPreview) {
+                const fallback = action('改用可编辑汇报', () => {
+                    closeCatalog(); helpers.openCreationMode();
+                    helpers.toast('请在大纲确认页选择文稿模板，专用风格会保留在模板库中。', 'info');
                 });
-                fallback.title = '标准 AI 创建可继续生成、编辑和导出，但不会复刻当前完整制作模板。';
+                fallback.title = '可编辑汇报使用独立的文稿模板，可同时导出多种格式。';
                 buttons.appendChild(fallback);
             }
         }
@@ -208,7 +215,7 @@
     function showPreview(template, trigger) {
         closePreview();
         preview = window.Pivot.moduleApi('apps.presentations.templatePreview').openCatalogPreview({
-            template, request: apiFetch, node, actions: templateActions(template), back: () => closePreview(true)
+            template, request: apiFetch, node, actions: templateActions(template, true), back: () => closePreview(true)
         });
         previewButton = trigger;
         byId('presentation-catalog-list').classList.add('hidden');

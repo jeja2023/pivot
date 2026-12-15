@@ -176,6 +176,9 @@ async function getRenditionForUser(renditionId, user, options = {}) {
         return null;
     }
     require('./artifact-source-access').assertRenditionSources(artifact, rendition);
+    if (String(rendition.renderer_version || '').startsWith('ppt-studio-2.1.') && rendition.status === 'ready') {
+        await require('./presentations/presentation-approved-delivery').assertDownloadAccess(user, rendition);
+    }
     return rendition;
 }
 

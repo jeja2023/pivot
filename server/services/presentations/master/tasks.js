@@ -285,8 +285,10 @@ async function run(id, user, deps = {}) {
         if (state.request.outlinePlan && !state.outline) {
             const { id: planId, revision, digest } = state.request.outlinePlan;
             const { materials, ...approved } = await outlinePlans.read(user, planId, revision, digest);
-            state.outline = { ...approved, visualReviewVersion: 1 };
-            state.request.materials = materials;
+            const candidate = state.request.outlinePlan.candidate;
+            const scoped = candidate ? require('../presentation-page-candidates').singlePage(approved, candidate.index) : approved;
+            state.outline = { ...scoped, visualReviewVersion: 1 };
+            state.request.materials = candidate ? materials.filter(material => scoped.sources.some(source => source.id === material.id)) : materials;
         }
         if (!state.prepared) { state.request = await prepareInputs(user, id, state.request, { ...deps, signal }); state.prepared = true; await checkpoint(state, progress); }
         if (initializeReview(state)) {
@@ -384,6 +386,7 @@ async function run(id, user, deps = {}) {
         };
         if (deps.deliver) await finish();
         else await repo.withExecution(user, id, lease, finish);
+        if (!deps.deliver) await recordTrial(user, state, 'readback', 'complete');
     } catch (error) {
         if (error.code === 'PPT_MASTER_OUTLINE_FINAL_REVIEW_REQUIRED' && error.pageNumber > 0) {
             const page = state?.outlineProduction?.pages[error.pageNumber - 1];
@@ -396,6 +399,10 @@ async function run(id, user, deps = {}) {
             }
         }
         const latestTask = await store.getForUser(id, user).catch(() => null);
+        if (!deps.deliver) await recordTrial(user, state, /EXPORT|FINAL_REVIEW/u.test(error.code) ? 'readback'
+            : /MODEL/u.test(error.code) ? 'model' : /TEMPLATE/u.test(error.code) ? 'template'
+                : /VALID|CHECK/u.test(error.code) ? 'validation' : 'write',
+        latestTask?.status === 'cancelled' ? 'cancelled' : /TIMEOUT/u.test(error.code) ? 'timeout' : 'failed');
         if (latestTask?.status === 'working') await store.complete(id, user, { state, progress: { ...progress, phase: 'interrupted' }, publicResult: { message: String(error.message).slice(0, 1200) } },
             { expectedLease: lease, failed: true, errorCode: error.code || 'PPT_MASTER_FAILED', errorMessage: String(error.message).slice(0, 1200) });
     } finally { clearInterval(heartbeat); await repo.release(user, id, lease).catch(() => {}); store.endExecution(id, controller); active.finish(id); }
@@ -425,7 +432,14 @@ async function start(user, input, context = {}) {
     setImmediate(() => run(task.id, user, { driverDeps: { budget: context.budget } }).catch(error => require('../../../logger').logger.warn({ taskId: task.id, code: error.code }, '完整PPT制作任务无法登记状态')));
     return { ...task, progress: { phase: 'preparing', message: '制作任务已创建。' } };
 }
-async function startOutline(user, planId, input) {
+async function recordTrial(user, state, stage, outcome) {
+    const ref = state?.request?.outlinePlan;
+    if (!ref?.tenantId || ref.candidate) return;
+    await require('../presentation-production-trials').delivery(user, ref.tenantId, { planId: ref.id, master: true },
+        stage, outcome, { delivered: outcome === 'complete', usedTokens: state.usedTokens });
+}
+
+async function startOutline(user, planId, input, candidate) {
     if (!Number.isSafeInteger(input.revision) || !/^[a-f0-9]{64}$/u.test(input.digest || '')) {
         throw runtime.error('请提供有效的已确认大纲版本和摘要。');
     }
@@ -447,10 +461,27 @@ async function startOutline(user, planId, input) {
     }
     const { tenantId } = await require('../../agent-tenant-context').assertTenantContext(user);
     const { OUTLINE_LAYOUT_REVISION } = require('./outline-layout');
-    const requestKey = crypto.createHash('sha256').update(JSON.stringify([tenantId, plan.id, plan.digest, template.id, template.version, effectiveModelId, OUTLINE_LAYOUT_REVISION])).digest('hex');
-    return start(user, { title: plan.title, instruction: '按用户确认的大纲制作。', modelId: effectiveModelId, pageCount: plan.pages.length,
-        template: { type: 'runtime', id: template.id }, productionProfile: plan.productionProfile },
-    { outlinePlan: { id: plan.id, revision: plan.revision, digest: plan.digest, templateVersion: template.version, tenantId, requestKey, hasIssues: plan.issues.length > 0 } });
+    const requestKey = crypto.createHash('sha256').update(JSON.stringify([tenantId, plan.id, plan.digest, template.id, template.version, effectiveModelId, OUTLINE_LAYOUT_REVISION, ...(candidate ? [candidate] : [])])).digest('hex');
+    const ref = { id: plan.id, revision: plan.revision, digest: plan.digest, templateVersion: template.version, tenantId, requestKey,
+        hasIssues: plan.issues.length > 0, ...(candidate ? { candidate } : {}) };
+    try {
+        return await start(user, { title: candidate ? plan.pages[candidate.index].title.slice(0, 120) : plan.title,
+            instruction: '按用户确认的大纲制作。', modelId: effectiveModelId, pageCount: candidate ? 1 : plan.pages.length,
+            ...(candidate ? { presentationId: candidate.presentationId } : {}),
+            template: { type: 'runtime', id: template.id }, productionProfile: plan.productionProfile },
+        { outlinePlan: ref });
+    } catch (error) {
+        await recordTrial(user, { request: { outlinePlan: ref } }, 'template', 'failed');
+        throw error;
+    }
+}
+async function candidateSource(user, id) {
+    const result = await accessibleTask(user, id);
+    const candidate = result?.row.result_json?.state?.request?.outlinePlan?.candidate;
+    if (!candidate || result.task.status !== 'completed' || result.row.result_json.library?.archived) {
+        throw runtime.error('候选尚未完成或已经失效，请重新美化。', 'PPT_MASTER_CANDIDATE_INVALID', 409);
+    }
+    return { candidate, ...await require('./completed-preview').completedSource(user, id, result) };
 }
 async function respond(user, id, input, deps = {}) {
     const repo = deps.repository || repository, store = deps.store || taskStore;
@@ -691,5 +722,5 @@ async function regenerate(user, id, dependencies = {}, input = {}) {
         { regeneratedFrom: id, inheritedSupplements: inherited.userSupplements, previousPlan });
 }
 
-module.exports = { start, startOutline, get, readReviewDraft, readSnapshot, ...reviewPreviews, respond, cancel, latest, recent, listDrafts, activeTask, run, resume, regenerate,
+module.exports = { start, startOutline, candidateSource, get, readReviewDraft, readSnapshot, ...reviewPreviews, respond, cancel, latest, recent, listDrafts, activeTask, run, resume, regenerate,
     ...require('./library-documents').createLibraryDocuments(accessibleTask) };

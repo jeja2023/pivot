@@ -3,7 +3,8 @@
 const { query, transaction } = require('../db/client');
 const { getBeijingTimestamp } = require('../time');
 const { isSuperAdmin } = require('../permissions');
-const { createKnowledgeIngestionQueue } = require('./knowledge-ingestion-jobs');
+const { limitKnowledgeLockWait } = require('../repositories/knowledge-ingestion-lease');
+const { insertKnowledgeReindexJobs, lockProcessingDocumentsForCancellation } = require('../repositories/knowledge-reindex-jobs');
 const { buildDocumentAccessFilter, normalizeKnowledgeUser } = require('./knowledge-access');
 const { clearRagCacheForUser } = require('./rag-cache');
 
@@ -71,6 +72,7 @@ async function enqueueKnowledgeReindexBatch({ actor, ids, kind }, { transaction:
     let scheduled = 0;
     let alreadyProcessing = 0;
     const run = ids.length ? await transact(async trx => {
+        await limitKnowledgeLockWait(trx);
         const docs = await trx.query(`SELECT d.id, d.user_id FROM knowledge_docs d
             WHERE d.id = ANY(?::bigint[]) AND d.deleted_at IS NULL AND d.index_stage_of IS NULL
               AND d.status <> 'source_staging' AND d.source_path <> '' AND ${access.sql}
@@ -79,20 +81,16 @@ async function enqueueKnowledgeReindexBatch({ actor, ids, kind }, { transaction:
         const batch = await trx.queryOne(`INSERT INTO knowledge_full_reindex_runs
             (kind, requested_by, status, upper_doc_id, total, scanned, completed_at)
             VALUES (?, ?, 'completed', ?, ?, ?, NOW()) RETURNING id`, [kind, user.id, kind === 'single' ? ids[0] : 0, ids.length, ids.length]);
-        const queue = createKnowledgeIngestionQueue({ queryOne: trx.queryOne.bind(trx) });
-        // 所有文档在同一事务入队，避免首个任务已被领取而批次尚未登记。
-        for (const docId of [...ids].sort((a, b) => a - b)) {
+        const inserted = await insertKnowledgeReindexJobs(trx, docs, { runId: batch.id, requestedBy: user.id });
+        for (const docId of ids) {
             const userId = owners.get(docId);
-            const result = userId ? await queue.enqueue({
-                docId, userId, reindexRunId: batch.id, payload: { force: true, requestedBy: user.id }
-            }) : { reason: 'source_missing' };
-            if (result.started) {
+            if (inserted.has(docId)) {
                 scheduled += 1;
                 affected.add(userId);
                 items.push({ docId, status: 'queued' });
             } else {
-                if (result.reason === 'already_processing') alreadyProcessing += 1;
-                items.push({ docId, status: 'skipped', reason: result.reason });
+                if (userId) alreadyProcessing += 1;
+                items.push({ docId, status: 'skipped', reason: userId ? 'already_processing' : 'source_missing' });
             }
         }
         if (!scheduled) {
@@ -104,8 +102,6 @@ async function enqueueKnowledgeReindexBatch({ actor, ids, kind }, { transaction:
         return presentRun({ ...row, unfinished: scheduled });
     }) : null;
     for (const owner of affected) clearRagCacheForUser(owner);
-    const positions = new Map(ids.map((id, index) => [id, index]));
-    items.sort((a, b) => positions.get(a.docId) - positions.get(b.docId));
     return { run, scheduled, alreadyProcessing, items, affectedUsers: affected.size };
 }
 
@@ -135,12 +131,14 @@ async function controlKnowledgeReindexRun(actor, id, action, { transaction: tran
         throw Object.assign(new Error('重建任务或操作无效，请刷新后重试。'), { status: 400 });
     }
     return transact(async trx => {
+        await limitKnowledgeLockWait(trx);
         const row = await trx.queryOne('SELECT * FROM knowledge_full_reindex_runs WHERE id = ? FOR UPDATE', [id]);
         if (!row) throw Object.assign(new Error('找不到重建任务，请刷新。'), { status: 404 });
         if (!isSuperAdmin(actor) && (row.kind === 'full' || Number(row.requested_by) !== Number(actor.id)
             || await trx.queryOne('SELECT id FROM knowledge_ingestion_jobs WHERE reindex_run_id = ? AND user_id <> ? LIMIT 1', [id, actor.id]))) {
             throw Object.assign(new Error('只能控制本人发起的个人资料重建任务。'), { status: 403 });
         }
+        if (action === 'cancel') await lockProcessingDocumentsForCancellation(trx, [id]);
         // 与调度游标串行。锁定未结束的任务后再判断，已经发布的索引不能被追记为终止。
         const jobs = await trx.query(`SELECT id FROM knowledge_ingestion_jobs WHERE reindex_run_id = ? AND ${UNFINISHED} ORDER BY id FOR UPDATE`, [id]);
         if (row.status === 'cancelled' || (row.status === 'completed' && !jobs.length)
@@ -170,6 +168,7 @@ async function controlKnowledgeReindexRun(actor, id, action, { transaction: tran
 async function cancelAllKnowledgeReindexRuns(actor, { transaction: transact = transaction } = {}) {
     const admin = isSuperAdmin(actor);
     return transact(async trx => {
+        await limitKnowledgeLockWait(trx);
         const rows = await trx.query(`SELECT r.id FROM knowledge_full_reindex_runs r
             WHERE r.status <> 'cancelled'
               AND (r.status IN ('queued', 'running')
@@ -179,6 +178,7 @@ async function cancelAllKnowledgeReindexRuns(actor, { transaction: transact = tr
             ORDER BY r.id FOR UPDATE`, admin ? [] : [actor.id, actor.id]);
         const runIds = rows.map(row => Number(row.id));
         if (!runIds.length) return { cancelledRuns: 0, cancelledJobs: 0, runIds: [] };
+        await lockProcessingDocumentsForCancellation(trx, runIds);
         await trx.query(`SELECT id FROM knowledge_ingestion_jobs
             WHERE reindex_run_id = ANY(?::bigint[]) AND ${UNFINISHED} ORDER BY id FOR UPDATE`, [runIds]);
         const cancelled = await trx.query(`UPDATE knowledge_ingestion_jobs

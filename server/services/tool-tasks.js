@@ -4,7 +4,7 @@ const crypto = require('crypto');
 const { queryOne, execute } = require('../db/client');
 const { getBeijingTimestamp } = require('../time');
 const { digest } = require('./tool-catalog-releases');
-const { TOOL: PRESENTATION_OUTLINE_TOOL } = require('../repositories/presentation-outline-jobs');
+const { TOOL: PRESENTATION_OUTLINE_TOOL, delivery: { TOOL: PRESENTATION_DELIVERY_TOOL } } = require('../repositories/presentation-outline-jobs');
 const { TOOL: PRESENTATION_OUTLINE_PLAN } = require('../repositories/presentation-outline-plans');
 
 function newTaskId() {
@@ -46,7 +46,7 @@ function createToolTaskStore(deps = {}) {
     const controllers = new Map();
 
     async function readable(row, user) {
-        if ([PRESENTATION_OUTLINE_TOOL, PRESENTATION_OUTLINE_PLAN].includes(row?.tool_name)) return null;
+        if ([PRESENTATION_OUTLINE_TOOL, PRESENTATION_OUTLINE_PLAN, PRESENTATION_DELIVERY_TOOL].includes(row?.tool_name)) return null;
         if (row?.tool_name === 'presentation.master') {
             const { tenantId, enterpriseAccess } = await require('./agent-tenant-context').assertTenantContext(user);
             if (row.tenant_id == null ? enterpriseAccess : Number(row.tenant_id) !== Number(tenantId)) return null;
@@ -96,7 +96,7 @@ function createToolTaskStore(deps = {}) {
         const current = await readOne('SELECT * FROM tool_tasks WHERE id = ? AND user_id = ?', [id, user?.id || 0]);
         if (!current) return null;
         if (current.tool_name === PRESENTATION_OUTLINE_PLAN
-            || (current.tool_name === PRESENTATION_OUTLINE_TOOL && (!outlineTenantId || Number(current.tenant_id) !== Number(outlineTenantId)))) return null;
+            || ([PRESENTATION_OUTLINE_TOOL, PRESENTATION_DELIVERY_TOOL].includes(current.tool_name) && (!outlineTenantId || Number(current.tenant_id) !== Number(outlineTenantId)))) return null;
         if (current.tool_name === 'presentation.master' && !await readable(current, user)) return null;
         if (current.tool_name === 'policy.review_report') return require('./policy-review/runtime').cancel(user, id);
         if (current.tool_name === 'presentation.storyline') return require('./presentations/storyline/tasks').cancel(user, parseJson(current.input_request).presentationId, id);

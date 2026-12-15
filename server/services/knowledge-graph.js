@@ -283,9 +283,10 @@ async function _upsertRelation({
     return row;
 }
 
-async function indexKnowledgeGraphForChunks({ userId, docId, chunks, deps = {} }) {
-    const result = await indexKnowledgeGraphBatch({ userId, docId, chunks }, deps);
-    await refreshGraphEntityEvidenceForDocument(docId, deps);
+async function indexKnowledgeGraphForChunks({ userId, docId, chunks, deps = {}, deferGraphRefresh = false, signal }) {
+    const result = await indexKnowledgeGraphBatch({ userId, docId, chunks, signal }, deps);
+    // 暂存文档尚未对外生效，切换时一次性汇总新旧索引涉及的实体。
+    if (!deferGraphRefresh) await refreshGraphEntityEvidenceForDocument(docId, deps);
     return result;
 }
 
@@ -305,9 +306,14 @@ async function refreshGraphEntityEvidenceForDocument(docId, deps = {}) {
     if (!Number.isSafeInteger(safeDocId) || safeDocId <= 0) return { entities: 0 };
     const exec = deps.execute || execute;
     const now = getBeijingTimestamp();
+    // 切换时原分块已删除，需包含仅出现在旧版本的实体。
+    const switching = Array.isArray(deps.affectedEntityIds);
+    const targets = switching
+        ? 'SELECT unnest(?::bigint[]) AS entity_id'
+        : 'SELECT DISTINCT entity_id FROM knowledge_entity_mentions WHERE doc_id = ?';
     const updatedCount = await exec(`
         WITH target_entities AS (
-            SELECT DISTINCT entity_id FROM knowledge_entity_mentions WHERE doc_id = ?
+            ${targets}
         ),
         stats AS (
             SELECT target.entity_id,
@@ -317,16 +323,18 @@ async function refreshGraphEntityEvidenceForDocument(docId, deps = {}) {
             LEFT JOIN knowledge_entity_mentions mention
               ON mention.entity_id = target.entity_id AND COALESCE(mention.source_state, 'active') = 'active'
             LEFT JOIN knowledge_docs document
-              ON document.id = mention.doc_id AND ${graphDocumentReadySql('document')}
+              ON document.id = mention.doc_id AND document.index_stage_of IS NULL AND ${graphDocumentReadySql('document')}
             GROUP BY target.entity_id
         )
         UPDATE knowledge_entities entity
         SET evidence_count = CASE WHEN stats.last_at IS NULL THEN 0 ELSE COALESCE(stats.ev_count, 0) END,
             last_evidence_at = stats.last_at,
+            deleted_at = CASE WHEN ?::boolean AND entity.origin = 'auto' AND stats.last_at IS NOT NULL
+                AND stats.ev_count > 0 THEN NULL ELSE entity.deleted_at END,
             updated_at = CASE WHEN entity.origin = 'auto' THEN ? ELSE entity.updated_at END
         FROM stats
         WHERE entity.id = stats.entity_id
-    `, [safeDocId, now]);
+    `, [switching ? deps.affectedEntityIds : safeDocId, switching, now]);
     return { entities: Number(updatedCount || 0) };
 }
 
@@ -923,6 +931,7 @@ async function safeIndexKnowledgeGraphForChunks(payload) {
     try {
         return await indexKnowledgeGraphForChunks(payload);
     } catch (e) {
+        payload?.signal?.throwIfAborted();
         logger.warn({ err: e.message, docId: payload?.docId }, '知识图谱已跳过文档批次索引');
         return { entities: 0, relations: 0, error: e.message };
     }

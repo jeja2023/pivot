@@ -1,3 +1,4 @@
+const { createHash } = require('node:crypto');
 const { query, queryOne } = require('../../db/client');
 const { logger } = require('../../logger');
 const {
@@ -93,10 +94,7 @@ async function generateKnowledgeQueryEmbedding(query, userId, user = null, { sig
 
 // 为聊天热路径中的已解析 chunk embedding 设置有界缓存：反复解析
 // 同一批 TEXT-JSON 向量并重新计算 L2 范数成本较高。
-// 缓存键为 knowledge_chunks.id -> { vec: Float32Array, norm }。chunk id 来自
-// 自增主键且不会复用，embedding 也不会原地 UPDATE；
-// 重建索引会 DELETE 后用新 id 重新 INSERT，因此缓存 id 不会映射到
-// 另一个 embedding。重建索引时仍会防御性地清空缓存。
+// 后台进程会原地补齐向量，同一分块编号与维度也可能对应不同向量。
 const CHUNK_EMBEDDING_CACHE_MAX = Math.min(Math.max(
     Number.parseInt(process.env.RAG_EMBEDDING_CACHE_MAX, 10) || 5000,
     100
@@ -110,14 +108,15 @@ function clearChunkEmbeddingCache() {
 }
 
 function getChunkEmbedding(chunkId, rawEmbedding, expectedLength) {
+    if (!rawEmbedding) return null;
+    const digest = chunkId == null ? null : createHash('sha256').update(String(rawEmbedding)).digest('base64');
     if (chunkId != null) {
         const cached = chunkEmbeddingCache.get(chunkId);
         if (cached) {
-            if (cached.vec.length === expectedLength) return cached;
+            if (cached.digest === digest && cached.entry.vec.length === expectedLength) return cached.entry;
             chunkEmbeddingCache.delete(chunkId);
         }
     }
-    if (!rawEmbedding) return null;
     let parsed;
     try {
         parsed = JSON.parse(rawEmbedding);
@@ -144,7 +143,7 @@ function getChunkEmbedding(chunkId, rawEmbedding, expectedLength) {
                 else break;
             }
         }
-        chunkEmbeddingCache.set(chunkId, entry);
+        chunkEmbeddingCache.set(chunkId, { digest, entry });
     }
     return entry && entry.vec && entry.vec.length === expectedLength ? entry : null;
 }
@@ -391,8 +390,11 @@ async function selectChunksByIds(userId, chunkIds, limit, scope = {}, user = nul
     const placeholders = ids.slice(0, limit).map(() => '?').join(',');
     const scopeFilter = buildRetrievalScopeSql(scope, 'd', user);
     const ownerFilter = user ? '' : 'AND d.user_id = ?';
+    // 补齐过程中同一文档可同时存在新旧模型的向量，词法召回仍保留原文。
+    const profileParams = idsOnly ? [] : [getEmbeddingProfile(getSystemEmbeddingConfig())];
     return await query(`
-        SELECT c.id${idsOnly ? '' : ', c.content, c.embedding, c.heading_path, c.chunk_index, c.char_start, c.char_end, d.name'}
+        SELECT c.id${idsOnly ? '' : `, c.content, CASE WHEN COALESCE(c.embedding_profile, '') IN ('', ?) THEN c.embedding END AS embedding,
+            c.heading_path, c.chunk_index, c.char_start, c.char_end, d.name`}
         FROM knowledge_chunks c
         JOIN knowledge_docs d ON c.doc_id = d.id
         ${scopeFilter.accessJoin}
@@ -404,7 +406,7 @@ async function selectChunksByIds(userId, chunkIds, limit, scope = {}, user = nul
           ${scopeFilter.sql}
           ${scopeFilter.accessSql}
         LIMIT ?
-    `, [...ids.slice(0, limit), ...(user ? [...scopeFilter.params, ...scopeFilter.accessParams] : [userId, ...scopeFilter.params]), limit]);
+    `, [...profileParams, ...ids.slice(0, limit), ...(user ? [...scopeFilter.params, ...scopeFilter.accessParams] : [userId, ...scopeFilter.params]), limit]);
 }
 
 function hydrateScopedMmrEntries(candidates, userId, scope, user, dimensions) {
@@ -877,6 +879,7 @@ async function insertKnowledgeChunkSubBatches(docId, results, options = {}) {
 
 async function indexDocumentChunks(docId, text, {
     onProgress,
+    deferGraphRefresh = false,
     userId = null,
     user = null,
     embeddingTimeoutMs = null,
@@ -956,7 +959,7 @@ async function indexDocumentChunks(docId, text, {
                 if (Array.isArray(item.vector) && item.vector.length > 0) indexedVectorDimensions.add(item.vector.length);
             });
             signal?.throwIfAborted();
-            await safeIndexKnowledgeGraphForChunks({ userId, docId, chunks: insertedChunks });
+            await safeIndexKnowledgeGraphForChunks({ userId, docId, chunks: insertedChunks, deferGraphRefresh, signal });
             signal?.throwIfAborted();
             indexed += batch.length;
             if (typeof onProgress === 'function') {
@@ -968,6 +971,7 @@ async function indexDocumentChunks(docId, text, {
         }
         recordRagIngest({ status: 'ready', chunks: chunks.length, durationMs: Date.now() - startedAt });
         for (const dimensions of indexedVectorDimensions) {
+            signal?.throwIfAborted();
             await ensureKnowledgeVectorIndex(dimensions, embeddingProfile).catch(error => {
                 logger.warn({ err: error.message, dimensions, embeddingProfile }, '知识库向量索引检查失败，继续完成文档索引');
             });
@@ -987,5 +991,6 @@ module.exports = {
     applyMMR, applyFeedbackRanking, attachCitationConfidence, calculateCitationConfidence, buildKeywordCandidates,
     buildFtsOrQuery, attachCitationKeys, buildPostgresTsQuery, normalizeRetrievalScope, buildRagCacheScope,
     buildRagSearchContent, buildRagSearchTerms, debugRetrieveContext, resolveKnowledgeTopK, retrieveContext,
-    indexDocumentChunks, insertKnowledgeChunkSubBatches, clearChunkEmbeddingCache
+    indexDocumentChunks, insertKnowledgeChunkSubBatches, clearChunkEmbeddingCache, buildEnrichedChunkText,
+    DEFAULT_CHUNK_DB_WRITE_BATCH_SIZE
 };

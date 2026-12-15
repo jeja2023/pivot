@@ -277,6 +277,7 @@ const ROUTE_NAME_MAP = {
     '/chat/apps-workbench-proofread.js': '应用中心工作区脚本（校对/导出）',
     '/chat/apps-workbench-ai.js': '应用中心工作区脚本（AI 调用）',
     '/chat/apps-workbench-rewrite.js': '应用中心工作区脚本（流式改写）',
+    '/chat/apps-workbench-pdf-preview.js': '应用中心工作区脚本（PDF 页面预览）',
     '/chat/apps-workbench-export.js': '应用中心工作区脚本（导出 DOCX/MD/PDF）',
     '/chat/apps-workbench-rag.js': '应用中心工作区脚本（知识库检索/入口）',
     '/chat/apps-workbench-data-analysis.js': '应用中心工作区脚本（数据分析）',

@@ -53,8 +53,11 @@ test('模板库可预览实际版式和制作风格，返回保留搜索，窄�
     expect(await slide.evaluate(el => el.getBoundingClientRect().right)).toBeLessThanOrEqual(390);
     await expect(dialog.getByRole('button', { name: '使用此制作模板' })).toBeVisible();
     await page.screenshot({ path: path.join(evidence, 'template-preview-mobile.png') });
+    await dialog.getByRole('button', { name: '预览替代模板', exact: true }).click();
+    await expect(dialog.getByRole('combobox', { name: '预览版式' })).toBeVisible();
     await dialog.getByRole('button', { name: '返回列表' }).click();
     await expect(search).toHaveValue('事件复盘');
+    await expect(dialog.getByRole('button', { name: '预览 事件复盘' })).toBeFocused();
 });
 
 test('统一模板入口保留历史版本，深色封面在画布、缩略图与导出中清晰且主题切换恢复背景', async ({ page }, testInfo) => {

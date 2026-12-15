@@ -1,24 +1,20 @@
 'use strict';
 
 /** 受控 PPT IR 渲染器：PPTX、PDF 与 PNG 均从同一份已校验 IR 生成。 */
-const fs = require('fs/promises');
-const path = require('path');
 const PptxGenJS = require('pptxgenjs');
 const JSZip = require('jszip');
 const { PDFDocument, rgb, degrees } = require('pdf-lib');
-const fontkit = require('@pdf-lib/fontkit');
+const { createCjkFontkit, getCjkFontBuffer, FONT_SUBSET_NAME } = require('../document-rendering/cjk-fonts');
 const sharp = require('sharp');
 const graphics = require('../../../client/chat/presentation-graphics');
 const { contrast } = require('../../../client/chat/presentation-colors');
 const geometry = require('./presentation-geometry');
 const { normalizePresentation } = require('./presentation-schema');
 
-const PRESENTATION_RENDERER_VERSION = 'ppt-studio-2.0.2';
+const PRESENTATION_RENDERER_VERSION = 'ppt-studio-2.1.0';
 const PPTX_MIME = 'application/vnd.openxmlformats-officedocument.presentationml.presentation';
 const PDF_MIME = 'application/pdf';
 const PNG_MIME = 'image/png';
-const FONT_PATH = path.resolve(__dirname, '../../../assets/fonts/cjk/NotoSansSC-VF.ttf');
-let cjkFontPromise = null;
 
 function hexToRgb(color) {
     const normalized = String(color || '#000000').replace('#', '');
@@ -177,7 +173,14 @@ async function slideSvg(slide, presentation, options = {}) {
     const pieces = [`<rect x="0" y="0" width="${presentation.width}" height="${presentation.height}" fill="${slide.background.fill}"/>`];
     const backgroundData = await resolveDataUri(slide.background.imageAssetRef, options.assetResolver);
     if (backgroundData) pieces.push(`<image href="${backgroundData}" x="0" y="0" width="${presentation.width}" height="${presentation.height}" opacity="${slide.background.opacity}" preserveAspectRatio="xMidYMid slice"/>`);
+    let previous;
+    const wrap = body => `<svg xmlns="http://www.w3.org/2000/svg" width="${presentation.width}" height="${presentation.height}" viewBox="0 0 ${presentation.width} ${presentation.height}">${body}</svg>`;
+    function finishLayer() {
+        if (options.layers && pieces.length) options.layers.push({ svg: wrap(pieces.splice(0).join('')), item: previous });
+    }
     for (const element of slide.elements.filter(item => item.visible)) {
+        finishLayer();
+        previous = element;
         if (element.type === 'shape') {
             const svg = geometry.shapeSvg(element).replace(/^<svg[^>]*>|<\/svg>$/g, '');
             pieces.push(`<g transform="translate(${element.x} ${element.y}) rotate(${element.rotation} ${element.width / 2} ${element.height / 2})">${svg}</g>`);
@@ -276,7 +279,8 @@ const SVG_VECTOR_ICONS = {
             });
         }
     }
-    return `<svg xmlns="http://www.w3.org/2000/svg" width="${presentation.width}" height="${presentation.height}" viewBox="0 0 ${presentation.width} ${presentation.height}">${pieces.join('')}</svg>`;
+    finishLayer();
+    return wrap(pieces.join(''));
 }
 
 async function renderPng(presentation, options = {}) {
@@ -286,15 +290,9 @@ async function renderPng(presentation, options = {}) {
     return sharp(Buffer.from(svg), { density }).png({ compressionLevel: 9 }).toBuffer();
 }
 
-async function loadCjkFont(pdf) {
-    pdf.registerFontkit(fontkit);
-    if (!cjkFontPromise) cjkFontPromise = fs.readFile(FONT_PATH).catch(() => null);
-    const buffer = await cjkFontPromise;
-    return buffer ? await pdf.embedFont(buffer, { subset: true }) : null;
-}
-
 async function loadPresentationPdfFonts(pdf, presentation, options = {}) {
-    const fallback = await loadCjkFont(pdf) || await pdf.embedFont('Helvetica');
+    pdf.registerFontkit(createCjkFontkit());
+    const fallback = await pdf.embedFont(getCjkFontBuffer(), { subset: true, customName: FONT_SUBSET_NAME });
     const load = async ref => {
         if (!ref || typeof options.assetResolver !== 'function') return null;
         try { const asset = await options.assetResolver(ref); return asset?.buffer ? await pdf.embedFont(asset.buffer, { subset: true }) : null; } catch (_) { return null; }
@@ -557,6 +555,9 @@ async function renderPresentation(input, format, options = {}) {
     } else if (normalizedFormat === 'pdf') {
         buffer = await renderPdf(presentation, options);
         mimeType = PDF_MIME;
+    } else if (normalizedFormat === 'html') {
+        buffer = await require('./presentation-html').renderHtml(presentation, options, slideSvg);
+        mimeType = 'text/html; charset=utf-8';
     } else if (normalizedFormat === 'svg') {
         const slideIndex = Number(options.slideIndex || 0);
         if (!Number.isInteger(slideIndex) || slideIndex < 0 || slideIndex >= presentation.slides.length) throw new Error('要导出的 PPT 页码不存在。');
@@ -566,7 +567,7 @@ async function renderPresentation(input, format, options = {}) {
         buffer = await renderPng(presentation, options);
         mimeType = PNG_MIME;
     } else {
-        const error = new Error('仅支持导出 PPTX、PDF、PNG 或单页 SVG。');
+        const error = new Error('仅支持导出 PPTX、PDF、HTML、PNG 或单页 SVG。');
         error.status = 400;
         error.code = 'PRESENTATION_EXPORT_FORMAT_INVALID';
         throw error;

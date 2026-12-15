@@ -48,6 +48,19 @@ function invokeDelete(routePath, options) {
     return invokeRoute('delete', routePath, options);
 }
 
+test('知识库锁等待和连接超时给出可重试提示，其他错误沿用全局处理', () => {
+    const handler = ragRouter.stack.find(layer => !layer.route && layer.handle.length === 4).handle;
+    const busy = Object.assign(new Error('模拟数据库错误详情'), { code: '55P03' });
+    const normal = new Error('其他错误');
+    for (const error of [busy, new Error('timeout exceeded when trying to connect'), new Error('Connection terminated due to connection timeout')]) {
+        const mapped = handler(error, {}, {}, value => value);
+        assert.equal(mapped.status, 503);
+        assert.match(mapped.message, /确认任务状态/);
+        assert.doesNotMatch(mapped.message, /数据库错误详情|timeout/);
+    }
+    assert.equal(handler(normal, {}, {}, value => value), normal);
+});
+
 test('知识库状态筛选条件规范化与 SQL 片段边界正确', () => {
     assert.equal(normalizeKnowledgeStatusFilter(' READY '), 'ready');
     assert.equal(normalizeKnowledgeStatusFilter('partial'), 'partial');
@@ -175,6 +188,12 @@ test('知识库文档列表与统计摘要支持按状态和上传用户筛选�
         const { feedback, ...documentSummary } = summaryB.body;
         assert.ok(feedback);
         assert.deepEqual(lightSummary.body, documentSummary);
+        const active = await invokeGet('/summary', {
+            user: superAdmin, query: { uploaderId: String(userBId), view: 'documents', queue: 'active' }
+        });
+        assert.equal(active.body.queue.pending, documentSummary.queue.pending);
+        assert.equal(active.body.queue.running, documentSummary.queue.running);
+        assert.equal(Object.hasOwn(active.body.queue, 'completed'), false);
         const report = await invokeGet('/quality-report', { user: userA, query: { view: 'documents' } });
         assert.equal(report.statusCode, 200);
         assert.equal(report.body.overview.total, 6);
@@ -185,6 +204,7 @@ test('知识库文档列表与统计摘要支持按状态和上传用户筛选�
         for (const path of ['/summary', '/quality-report']) {
             const invalid = await invokeGet(path, { user: userA, query: { view: ['documents', 'full'] } });
             assert.equal(invalid.statusCode, 400);
+            assert.equal((await invokeGet(path, { user: userA, query: { queue: 'invalid' } })).statusCode, 400);
         }
 
         const summaryPartialA = await invokeGet('/summary', {

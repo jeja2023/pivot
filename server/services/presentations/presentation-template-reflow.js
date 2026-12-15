@@ -91,7 +91,7 @@ function slotForTextElement(element, placeholders, used) {
     const isTitle = element?.id === 'title' || element?.role === 'title';
     const role = isTitle ? 'title' : /副标题|subtitle/i.test(text) ? 'subtitle' : 'body';
     return placeholders.find(slot => slot.kind === 'text' && !used.has(slot.id) && slot.role === role)
-        || placeholders.find(slot => slot.kind === 'text' && !used.has(slot.id) && (isTitle ? slot.role === 'title' : slot.role !== 'title'));
+        || placeholders.find(slot => slot.kind === 'text' && !used.has(slot.id) && (isTitle ? slot.role === 'title' : !['title', 'date', 'footer', 'pageNumber'].includes(slot.role)));
 }
 
 function reflowCoverAgendaGroups(elements, placed, layout, template, subSlot) {
@@ -579,7 +579,8 @@ function reflowSlideElements(elements, layout, template, presentation) {
     // 3. 兜底处理未放置的元素
     editable.forEach(el => {
         if (!placed.has(el)) {
-            const slot = slotForTextElement(el, placeholders, used);
+            const slot = el.type === 'text' ? slotForTextElement(el, placeholders, used)
+                : placeholders.find(item => item.kind === el.type && !used.has(item.id));
             if (slot) {
                 used.add(slot.id);
                 el.x = slot.x; el.y = slot.y; el.width = slot.width; el.height = slot.height;
@@ -645,10 +646,11 @@ function applyTemplateBrandControls(content, template, { normalizePresentation }
         }
         if (controls.lockBrandElements) {
             const textColor = theme.colors?.text || '#1F2937';
+            const width = content.width || 1280;
             const footerY = Math.max(664, Number(content.height || 720) - 48);
-            if (controls.footerText) elements.push({ id: 'pivotBrand_footer', type: 'text', x: 64, y: footerY, width: 900, height: 24, rotation: 0, zIndex: 990, locked: true, visible: true, sourceRefs: [], content: { text: controls.footerText }, style: { fontFamily: theme.fonts?.body || 'Microsoft YaHei', fontSize: 10, fontWeight: 400, color: textColor, align: 'left', verticalAlign: 'middle', lineHeight: 1.2, italic: false, underline: false, bullet: false, padding: 0 } });
-            if (controls.showPageNumber) elements.push({ id: 'pivotBrand_page', type: 'text', x: 1160, y: footerY, width: 56, height: 24, rotation: 0, zIndex: 991, locked: true, visible: true, sourceRefs: [], content: { text: String(slideIndex + 1) }, style: { fontFamily: theme.fonts?.body || 'Microsoft YaHei', fontSize: 10, fontWeight: 400, color: textColor, align: 'right', verticalAlign: 'middle', lineHeight: 1.2, italic: false, underline: false, bullet: false, padding: 0 } });
-            if (controls.logoAssetRef) elements.push({ id: 'pivotBrand_logo', type: 'image', x: 1080, y: 28, width: 120, height: 48, rotation: 0, zIndex: 992, locked: true, visible: true, sourceRefs: [], assetRef: controls.logoAssetRef, fit: 'contain', opacity: 1, alt: '组织品牌 Logo' });
+            if (controls.footerText) elements.push({ id: 'pivotBrand_footer', type: 'text', x: 64, y: footerY, width: Math.min(900, width - 200), height: 24, rotation: 0, zIndex: 990, locked: true, visible: true, sourceRefs: [], content: { text: controls.footerText }, style: { fontFamily: theme.fonts?.body || 'Microsoft YaHei', fontSize: 10, fontWeight: 400, color: textColor, align: 'left', verticalAlign: 'middle', lineHeight: 1.2, italic: false, underline: false, bullet: false, padding: 0 } });
+            if (controls.showPageNumber) elements.push({ id: 'pivotBrand_page', type: 'text', x: width - 120, y: footerY, width: 56, height: 24, rotation: 0, zIndex: 991, locked: true, visible: true, sourceRefs: [], content: { text: String(slideIndex + 1) }, style: { fontFamily: theme.fonts?.body || 'Microsoft YaHei', fontSize: 10, fontWeight: 400, color: textColor, align: 'right', verticalAlign: 'middle', lineHeight: 1.2, italic: false, underline: false, bullet: false, padding: 0 } });
+            if (controls.logoAssetRef) elements.push({ id: 'pivotBrand_logo', type: 'image', x: width - 200, y: 28, width: 120, height: 48, rotation: 0, zIndex: 992, locked: true, visible: true, sourceRefs: [], assetRef: controls.logoAssetRef, fit: 'contain', opacity: 1, alt: '组织品牌 Logo' });
         }
         return { ...slide, elements };
     });

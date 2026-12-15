@@ -57,7 +57,7 @@ async function compileDesignPlan(input, template, sources = [], options = {}) {
     for (let index = 0; index < input.slides.length; index++) {
         const startPage = slides.length;
         const initialSlide = { ...input.slides[index], layout: input.slides[index].layout || input.slides[index].layoutId || (index ? 'content' : 'cover') };
-        const pending = preSplitOversizedSlide(initialSlide).map(slide => ({ slide, depth: 0 }));
+        const pending = (options.allowSplit === false ? [initialSlide] : preSplitOversizedSlide(initialSlide)).map(slide => ({ slide, depth: 0 }));
         let parts = 0;
         let spilledNotes = false;
         while (pending.length) {
@@ -75,7 +75,7 @@ async function compileDesignPlan(input, template, sources = [], options = {}) {
                     pending.unshift(...split.map(slide => ({ slide, depth: current.depth + 1 })));
                     continue;
                 }
-                const spilled = current.depth < 6 ? spillDataLayoutInsightToNotes(current.slide) : null;
+                const spilled = !options.preserveVisible && current.depth < 6 ? spillDataLayoutInsightToNotes(current.slide) : null;
                 if (spilled) {
                     spilledNotes = true;
                     pending.unshift({ slide: spilled, depth: current.depth + 1 });

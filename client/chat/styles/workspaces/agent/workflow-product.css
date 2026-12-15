@@ -167,12 +167,37 @@
 
 #workflow-product-run,
 #workflow-product-publish {
-    height: 32px;
-    padding: 0 14px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    height: 34px;
+    padding: 0 13px;
     border-radius: var(--radius-sm, 6px);
     font-size: 0.78rem;
     font-weight: 600;
-    transition: all 0.15s ease;
+    white-space: nowrap;
+    box-sizing: border-box;
+    transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease, opacity 0.15s ease;
+}
+
+#workflow-product-run svg,
+#workflow-product-publish svg {
+    width: 14px;
+    height: 14px;
+    flex-shrink: 0;
+}
+
+#workflow-product-run:hover:not(:disabled) {
+    border-color: var(--primary);
+    color: var(--primary);
+    background: color-mix(in srgb, var(--primary) 8%, var(--surface));
+}
+
+#workflow-product-run:disabled,
+#workflow-product-publish:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
 }
 
 #workflow-product-save,
@@ -182,17 +207,17 @@
     gap: 5px;
     min-height: 28px;
     height: 28px;
-    padding: 0 9px;
-    border-radius: var(--radius-sm, 6px);
-    font-size: 0.72rem;
+    padding: 0 6px;
+    border-radius: 999px;
+    font-size: 0.73rem;
     font-weight: 500;
     color: var(--text-muted);
-    background: color-mix(in srgb, var(--surface-hover, #f1f5f9) 90%, transparent);
-    border: 1px solid var(--border);
+    background: transparent;
+    border: 1px solid transparent;
     white-space: nowrap;
     line-height: 1;
     box-sizing: border-box;
-    transition: all 0.15s ease;
+    transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
 }
 
 #workflow-product-save:empty,
@@ -200,19 +225,30 @@
     display: none !important;
 }
 
+#workflow-product-save[data-tone="warning"],
+.workflow-product-save[data-tone="warning"] {
+    padding: 0 10px;
+    color: var(--warning);
+    background: color-mix(in srgb, var(--warning) 10%, var(--surface));
+    border-color: color-mix(in srgb, var(--warning) 35%, var(--border));
+    font-weight: 600;
+}
+
 #workflow-product-save[data-tone="error"],
 .workflow-product-save[data-tone="error"] {
-    color: var(--danger, #ef4444);
-    background: color-mix(in srgb, var(--danger, #ef4444) 8%, var(--surface, #fff));
-    border-color: color-mix(in srgb, var(--danger, #ef4444) 30%, transparent);
+    padding: 0 10px;
+    color: var(--danger);
+    background: color-mix(in srgb, var(--danger) 10%, var(--surface));
+    border-color: color-mix(in srgb, var(--danger) 35%, var(--border));
     font-weight: 600;
 }
 
 #workflow-product-save[data-tone="success"],
 .workflow-product-save[data-tone="success"] {
-    color: var(--success, #10b981);
-    background: color-mix(in srgb, var(--success, #10b981) 8%, var(--surface, #fff));
-    border-color: color-mix(in srgb, var(--success, #10b981) 30%, transparent);
+    padding: 0 10px;
+    color: var(--success);
+    background: color-mix(in srgb, var(--success) 10%, var(--surface));
+    border-color: color-mix(in srgb, var(--success) 32%, var(--border));
 }
 
 .workflow-product-field {
@@ -1563,15 +1599,99 @@ details.agent-workflow-management-menu:not([open]) > .agent-workflow-management-
 }
 
 .workflow-product-notice {
-    padding: 8px 12px;
-    border-radius: var(--radius-sm, 6px);
-    background: color-mix(in srgb, var(--primary) 8%, var(--surface));
-    border: 1px solid color-mix(in srgb, var(--primary) 20%, transparent);
     display: flex;
     flex-wrap: wrap;
-    gap: 8px;
     align-items: center;
+    justify-content: space-between;
+    gap: 8px 12px;
+    padding: 7px 12px;
+    border-radius: var(--radius-sm, 6px);
+    background: color-mix(in srgb, var(--primary) 6%, var(--surface));
+    border: 1px solid color-mix(in srgb, var(--primary) 22%, var(--border));
+    font-size: 0.78rem;
+    color: var(--text-main);
+}
+
+.workflow-product-notice-main {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    flex: 1 1 240px;
+}
+
+.workflow-product-notice-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 18px;
+    height: 18px;
+    flex-shrink: 0;
+    color: var(--primary);
+}
+
+.workflow-product-notice-icon svg {
+    width: 15px;
+    height: 15px;
+}
+
+.workflow-product-notice-text {
+    min-width: 0;
+    line-height: 1.4;
+    color: var(--text-main);
+    font-weight: 500;
+}
+
+.workflow-product-notice-actions {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+    margin-left: auto;
+}
+
+.workflow-product-notice-actions .btn-primary,
+.workflow-product-notice-actions .btn-secondary {
+    white-space: nowrap;
+}
+
+.workflow-product-notice--conflict {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+    padding: 10px 12px;
+    background: color-mix(in srgb, var(--warning) 8%, var(--surface));
+    border-color: color-mix(in srgb, var(--warning) 30%, var(--border));
+}
+
+.workflow-product-notice-conflict-head h3 {
+    margin: 0 0 2px;
+    font-size: 0.84rem;
+    font-weight: 700;
+    color: var(--text-main);
+}
+
+.workflow-product-notice-conflict-head p {
+    margin: 0;
     font-size: 0.76rem;
+    color: var(--text-muted);
+    line-height: 1.45;
+}
+
+.workflow-product-notice--conflict details {
+    margin: 0;
+}
+
+.workflow-product-notice--conflict summary {
+    cursor: pointer;
+    font-size: 0.76rem;
+    font-weight: 600;
+    color: var(--text-main);
+}
+
+.workflow-product-notice--conflict .workflow-product-notice-actions {
+    margin-left: 0;
 }
 
 #workflow-product-status {
@@ -1725,7 +1845,7 @@ body.is-main-workspace-full .chat-container {
     display: flex !important;
     flex-wrap: wrap !important;
     height: auto !important;
-    min-height: 48px !important;
+    min-height: 52px !important;
     max-width: 100% !important;
     box-sizing: border-box !important;
     position: relative !important;
@@ -1734,8 +1854,8 @@ body.is-main-workspace-full .chat-container {
 
 .automation-editor-view .agent-dag-library-bar .agent-workflow-picker {
     min-width: 0 !important;
-    flex: 0 1 320px !important;
-    max-width: min(320px, 100%) !important;
+    flex: 0 1 380px !important;
+    max-width: min(380px, 100%) !important;
 }
 
 .automation-editor-view .agent-dag-library-bar-actions {
@@ -1746,7 +1866,32 @@ body.is-main-workspace-full .chat-container {
     margin-left: auto;
 }
 
+@media (max-width: 900px) {
+    .automation-editor-view .agent-dag-library-bar {
+        padding: 8px 12px !important;
+    }
+
+    .automation-editor-view .agent-dag-library-bar .agent-workflow-picker {
+        flex: 1 1 220px !important;
+        max-width: 100% !important;
+    }
+
+    .automation-editor-view .agent-dag-library-bar-actions {
+        width: 100%;
+        justify-content: flex-start;
+        margin-left: 0;
+    }
+
+    .automation-editor-view .agent-dag-library-bar-divider {
+        display: none;
+    }
+}
+
 @media (max-width: 600px) {
+    .automation-editor-view .agent-dag-library-bar .agent-workflow-picker-trigger-copy small {
+        display: none;
+    }
+
     .automation-editor-view .agent-dag-library-bar .agent-workflow-management-menu {
         position: static;
     }
@@ -1754,6 +1899,10 @@ body.is-main-workspace-full .chat-container {
     .automation-editor-view .agent-dag-library-bar .agent-workflow-management-popover {
         right: 14px;
         max-width: calc(100vw - 28px);
+    }
+
+    .workflow-product-notice-actions {
+        margin-left: 0;
     }
 }
 
@@ -1871,11 +2020,14 @@ body.dark-mode .automation-editor-view .pivot-dag-editor-canvas {
 /* 草稿状态与恢复操作直接服务画布，正常保存不额外占用操作栏。 */
 #workflow-product-feedback {
     flex: 0 0 auto;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
     max-height: min(240px, 30vh);
     overflow: auto;
-    padding: 6px 14px;
+    padding: 8px 16px;
     border-bottom: 1px solid var(--border);
-    background: var(--surface);
+    background: var(--bg-side);
 }
 
 #workflow-product-status:empty {
@@ -1899,9 +2051,36 @@ body.dark-mode #workflow-product-save,
 .dark-mode #workflow-product-save,
 body.dark-mode .workflow-product-save,
 .dark-mode .workflow-product-save {
-    background: color-mix(in srgb, var(--surface, #1e293b) 80%, transparent);
-    border-color: var(--border, rgba(148, 163, 184, 0.2));
+    background: transparent;
+    border-color: transparent;
     color: var(--text-muted);
+}
+
+body.dark-mode #workflow-product-save[data-tone="warning"],
+.dark-mode #workflow-product-save[data-tone="warning"],
+body.dark-mode .workflow-product-save[data-tone="warning"],
+.dark-mode .workflow-product-save[data-tone="warning"] {
+    background: color-mix(in srgb, var(--warning) 14%, var(--surface));
+    border-color: color-mix(in srgb, var(--warning) 35%, var(--border));
+    color: var(--warning);
+}
+
+body.dark-mode #workflow-product-save[data-tone="error"],
+.dark-mode #workflow-product-save[data-tone="error"],
+body.dark-mode .workflow-product-save[data-tone="error"],
+.dark-mode .workflow-product-save[data-tone="error"] {
+    background: color-mix(in srgb, var(--danger) 14%, var(--surface));
+    border-color: color-mix(in srgb, var(--danger) 35%, var(--border));
+    color: var(--danger);
+}
+
+body.dark-mode #workflow-product-save[data-tone="success"],
+.dark-mode #workflow-product-save[data-tone="success"],
+body.dark-mode .workflow-product-save[data-tone="success"],
+.dark-mode .workflow-product-save[data-tone="success"] {
+    background: color-mix(in srgb, var(--success) 14%, var(--surface));
+    border-color: color-mix(in srgb, var(--success) 32%, var(--border));
+    color: var(--success);
 }
 
 body.dark-mode .agent-dag-inputs-panel,

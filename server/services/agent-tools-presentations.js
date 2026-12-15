@@ -51,9 +51,9 @@ function presentationToolDefinitions() {
                     speakerNotes: { type: 'string', maxLength: 4000 }, table: schema({ columns: { type: 'array', items: { type: 'string' }, minItems: 1, maxItems: 6 }, rows: { type: 'array', maxItems: 8, items: { type: 'array', items: { anyOf: [{ type: 'string' }, { type: 'number' }] } } } }, ['columns', 'rows']),
                     chart: schema({ type: { type: 'string', enum: ['bar', 'column', 'line', 'area', 'pie'] }, columns: { type: 'array', items: { type: 'string' } }, rows: { type: 'array', items: { type: 'array' } } }, ['type', 'columns', 'rows']) }, ['title']) }
             }, ['title', 'slides']) },
-        { name: 'presentation.export', title: '导出 PPTX、PDF 或页面 SVG', capabilities: ['document.render'], idempotent: true, side_effect: true, concurrency: 'write', cancellable: true,
-            description: '导出 presentation.create 或 PPT 制作应用中已有的演示文稿。pptx/pdf 包含全部页面；svg/png 只导出 slideIndex 指定的一页（从 0 开始），不得将单页图片当作完整 PPTX。无需用户提供图片 CAS 对象。文件通过当前任务结果卡下载或保存，不能自动写入本机。',
-            input_schema: schema({ presentationId: { type: 'string' }, format: { type: 'string', enum: ['pptx', 'pdf', 'svg', 'png'], default: 'pptx' },
+        { name: 'presentation.export', title: '导出 PPTX、PDF、网页或单页图片', capabilities: ['document.render'], idempotent: true, side_effect: true, concurrency: 'write', cancellable: true,
+            description: '导出 presentation.create 或 PPT 制作应用中已有的演示文稿。pptx/pdf/html 包含全部页面，html 支持离线交互。svg/png 只导出 slideIndex 指定的一页（从 0 开始），不得将单页图片当作完整 PPTX。无需用户提供图片 CAS 对象。文件通过当前任务结果卡下载或保存，不能自动写入本机。',
+            input_schema: schema({ presentationId: { type: 'string' }, format: { type: 'string', enum: ['pptx', 'pdf', 'html', 'svg', 'png'], default: 'pptx' },
                 slideIndex: { type: 'integer', minimum: 0, description: 'SVG/PNG 的页面编号，从 0 开始。' } }, ['presentationId']) }
     ];
 }
@@ -122,13 +122,13 @@ async function executePresentationTool(name, input, user, context = {}) {
     if (validation.status === 'blocked') return { status: 'needs_revision', presentationId: presentation.id, slideCount: presentation.content.slides.length,
         validation, text: 'PPT 源稿已保留，但版式检查未通过，尚未生成文件。请按具体问题修改页面内容后重试，或到 PPT 制作应用编辑。' };
     const format = ['presentation.create', 'presentation.from_analysis'].includes(name) ? 'pptx' : input.format || 'pptx';
-    const result = await service.createPresentationExport(user, presentation.id, format, { baseVersion: presentation.version, baseDigest: presentation.contentDigest, slideIndex: input.slideIndex || 0, showSourceRefs: false },
+    const result = await service.createPresentationExport(user, presentation.id, format, { baseVersion: presentation.version, baseDigest: presentation.contentDigest, slideIndex: input.slideIndex || 0, showSourceRefs: format === 'html' || Boolean(presentation.generation?.native) },
         { runId, signal: context.signal, toolCallId: context.stepId || context.toolCallId });
     const rendition = result.rendition;
     return { status: 'completed', presentationId: presentation.id, artifactId: rendition.artifact_id, renditionId: rendition.id,
         format, slideCount: presentation.content.slides.length, ...(format === 'svg' || format === 'png' ? { slideIndex: input.slideIndex || 0 } : {}),
         byteSize: Number(rendition.byte_size), contentDigest: rendition.content_digest, validation, designWarnings, exportChecks: result.exportChecks || null,
-        text: `已生成 ${format.toUpperCase()} 文件${format === 'pptx' || format === 'pdf' ? `（共 ${presentation.content.slides.length} 页）` : `（第 ${(input.slideIndex || 0) + 1} 页）`}，已挂载为任务结果，可下载或保存到本机；源稿可在 PPT 制作应用继续编辑。` };
+        text: `已生成 ${format.toUpperCase()} 文件${['pptx', 'pdf', 'html'].includes(format) ? `（共 ${presentation.content.slides.length} 页）` : `（第 ${(input.slideIndex || 0) + 1} 页）`}，已挂载为任务结果，可下载或保存到本机；源稿可在 PPT 制作应用继续编辑。` };
 }
 
 module.exports = { presentationToolDefinitions, executePresentationTool };

@@ -214,15 +214,15 @@ function transformFor(node, canvas) {
 function placeholderRole(placeholder, fallbackName = '') {
     const type = String(attribute(placeholder, 'type') || '').toLowerCase();
     const name = String(fallbackName || '').toLowerCase();
-    if (['title', 'ctrtitle'].includes(type) || /title|标题/.test(name)) return 'title';
-    if (['subTitle'.toLowerCase(), 'subsubtitle'].includes(type) || /subtitle|副标题/.test(name)) return 'subtitle';
-    if (['body', 'obj'].includes(type) || /body|正文|content/.test(name)) return 'body';
-    if (['pic', 'clipart'].includes(type) || /image|picture|图片|图像/.test(name)) return 'image';
     if (type === 'chart') return 'chart';
     if (type === 'tbl') return 'table';
     if (type === 'dt') return 'date';
     if (type === 'ftr') return 'footer';
     if (type === 'sldnum') return 'pageNumber';
+    if (['subtitle', 'subsubtitle'].includes(type) || /subtitle|副标题/.test(name)) return 'subtitle';
+    if (['title', 'ctrtitle'].includes(type) || /title|标题/.test(name)) return 'title';
+    if (['body', 'obj'].includes(type) || /body|正文|content/.test(name)) return 'body';
+    if (['pic', 'clipart'].includes(type) || /image|picture|图片|图像/.test(name)) return 'image';
     return type || 'body';
 }
 
@@ -531,6 +531,14 @@ async function importPptxTemplatePackage(buffer, options = {}) {
         const fallback = parseLayouts(entries); layouts.push(...fallback); masters.push({ id: 'master_default', name: '默认母版', background: { fill: theme.colors.background, imageAssetKey: '', opacity: 1 }, decorations: [] });
     }
     applyExampleSlideMotion(presentationDocument, presentationRelationships, entriesByPath, layoutsByPath, report);
+    const examples = descendants(presentationDocument, 'sldId').filter(node => entriesByPath.get(presentationRelationships.get(relationshipId(node))?.target)?.text);
+    addReport(report, examples.length ? 'info' : 'warning', 'NATIVE_EXAMPLES', 'template',
+        examples.length ? '已找到可读取的样页 ' + examples.length + ' 页。' : '缺少有效样页，请在套用前预览。');
+    const capabilities = require('./presentation-outline-layout').templateCapabilities({ masters, layouts, importMetadata: { sourceFormat: 'pptx' } });
+    addReport(report, capabilities.supported ? 'info' : 'warning', 'NATIVE_LAYOUTS', 'template',
+        capabilities.supported ? '母版及标题、正文占位符可用于智能排版。' : '缺少可用的母版和标题、正文占位符，请补充后再用于智能排版。');
+    addReport(report, capabilities.charts ? 'info' : 'warning', 'NATIVE_CHARTS', 'template',
+        capabilities.charts ? '已识别原生图表占位符。' : '缺少图表占位符，数据页请另选带图表的模板。');
     addFontAvailabilityReport(entries, theme, report);
     const importMode = options.importMode === 'fidelity' ? 'fidelity' : 'editable';
     if (importMode === 'editable') addReport(report, 'info', 'EDITABLE_DECORATIONS', 'template', '已将可转换的母版和布局装饰保留为可编辑对象；修改后可能偏离原始视觉规范。');

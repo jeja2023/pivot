@@ -371,6 +371,7 @@
         const list = byId('presentation-metrics-list');
         if (!list) return;
         list.replaceChildren();
+        window.Pivot.moduleApi('apps.presentations.delivery')?.metrics?.(list, data.production);
         [...counters.map(item => ({ title: (item.labels.operation || item.name) + ' · ' + (item.labels.outcome || 'count'), body: String(item.value) })), ...durations.map(item => ({ title: (item.labels.operation || item.name) + ' · 平均耗时', body: item.count ? Math.round(item.sumMs / item.count) + ' ms（' + item.count + ' 次）' : '暂无样本' }))].forEach(item => {
             const row = document.createElement('div');
             row.className = 'presentation-issue';
@@ -927,7 +928,7 @@
         presenterTextElement, renderPresenterMode, updatePresenterTimer, openPresenterMode, closePresenterMode, movePresenterSlide, renderSpeakerNotes,
         loadAssets, renderAssetsPanel, applyFontAsset, insertAssetFromLibrary, uploadRichAsset,
         loadPresentationMetrics, populateChartDatasetSelect, populateChartFields, loadChartDatasetFields, openDataChartModal, closeDataChartModal, importDataChart,
-        renderVersions, loadVersions, restoreVersion, exportPresentation,
+        renderVersions, loadVersions, restoreVersion, exportPresentation, downloadBlob, exportFilename,
         populateLayoutSelect, applyLayoutToSlide, openArtifactCreateModal, createFromArtifact,
         renderTableElement, renderChartElement,
         renderEvidence, formatChangeImpact, reviewActiveSlide, loadDeliveryGuide,

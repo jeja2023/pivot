@@ -36,6 +36,9 @@ test('PPTX template import follows OOXML relationships for theme, master, layout
     assert.equal(parsed.assets[0].mimeType, 'image/png');
     assert.equal(parsed.definition.masters[0].decorations[0].locked, false);
     assert.ok(parsed.report.some(item => item.code === 'FONT_SUBSTITUTION_RISK'));
+    for (const code of ['NATIVE_EXAMPLES', 'NATIVE_CHARTS', 'NATIVE_LAYOUTS']) {
+        assert.ok(parsed.report.some(item => item.code === code && item.severity === 'warning'));
+    }
     const fidelity = await importPptxTemplatePackage(await relatedPptx(), { filename: '企业模板.pptx', importMode: 'fidelity' });
     assert.equal(fidelity.definition.masters[0].decorations[0].locked, true);
 });

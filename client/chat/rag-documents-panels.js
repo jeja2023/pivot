@@ -445,7 +445,7 @@ window.Pivot.legacy.loadKnowledgeDocs = async (page = ragDocsPage, { background 
             window.Pivot.getModule?.('knowledge.retrievalSummary')?.loadKnowledgeUploaders?.()
         ]).catch(error => console.warn('知识库筛选控件加载失败，先显示文档列表：', error));
         const filterString = window.Pivot.getModule?.('knowledge.filters')?.buildQuery?.() || '';
-        const summaryUrl = `${API_BASE}/rag/summary?view=documents${filterString ? `&${filterString}` : ''}`;
+        const summaryUrl = `${API_BASE}/rag/summary?view=documents&queue=active${filterString ? `&${filterString}` : ''}`;
         const requestedLimit = typeof ragDocsPageSize !== 'undefined' ? ragDocsPageSize : 15;
         const docsPromise = fetchKnowledgeJson(`${API_BASE}/rag/docs?page=${ragDocsPage}&limit=${requestedLimit}${filterString ? `&${filterString}` : ''}`, { headers: authHeaders() });
         const [docsResult] = await Promise.allSettled([docsPromise]);
@@ -560,7 +560,7 @@ async function checkDocumentQuality() {
     button.disabled = true;
     panel.textContent = '正在检查我的全部资料…';
     try {
-        const report = await fetchKnowledgeJson(`${API_BASE}/rag/quality-report?view=documents`, {
+        const report = await fetchKnowledgeJson(`${API_BASE}/rag/quality-report?view=documents&queue=active`, {
             headers: authHeaders(), signal: request.signal
         });
         if (request.signal.aborted || account !== window.Pivot.legacy.currentUser?.id) return;

@@ -75,6 +75,7 @@ test('智能制作通过统一工作台编辑八页 PPTX，重开继续最新版
     await page.getByRole('textbox', { name: '第 7 页标题', exact: true }).fill('下一步行动与验收安排');
     await page.getByRole('combobox', { name: '第 7 页建议版式' }).selectOption('design-risk-actions');
     await page.getByRole('textbox', { name: '第 7 页关键要点' }).fill('不进入下一项依赖验证\n已完成12项检查\n系统已通过验收');
+    await page.locator('#presentation-delivery-mode').selectOption('master');
     await page.locator('#presentation-create-master-template').selectOption('master-style-narrative-keynote');
     await page.getByRole('button', { name: '重新核对', exact: true }).click();
     await page.getByRole('button', { name: '编辑第 5 页第 2 项正文' }).click();

@@ -1172,17 +1172,14 @@ body.dark-mode .presentation-create-dialog-title-row .workspace-modal-close:hove
 .presentation-ai-model-selector span {
     font-size: 0.72rem;
     font-weight: 750;
-    color: #334155;
+    color: var(--text-main);
 }
 
 .presentation-ai-model-selector .form-input {
     height: 33px;
-    border-radius: 7px;
-    border: 1px solid rgba(148, 163, 184, 0.25);
-    background: #ffffff;
+    min-width: 0;
     font-size: 0.76rem;
     font-weight: 650;
-    color: #0f172a;
     padding: 0 10px;
     transition: all 0.15s ease;
 }
@@ -1314,9 +1311,9 @@ body.dark-mode .presentation-create-dialog-title-row .workspace-modal-close:hove
     margin: 4px 0 0;
     padding: 8px 10px;
     border-radius: 7px;
-    background: #f8fafc;
-    border: 1px solid rgba(148, 163, 184, 0.16);
-    color: #64748b;
+    background: var(--bg-side);
+    border: 1px solid var(--border);
+    color: var(--text-muted);
     font-size: 0.68rem;
     line-height: 1.5;
 }
@@ -3679,7 +3676,7 @@ body.dark-mode .presentation-create-dialog-title-row .workspace-modal-close:hove
     gap: 8px;
     padding: 12px 14px;
     border: 1px solid var(--border);
-    border-radius: 10px;
+    border-radius: var(--radius-sm);
     background: var(--surface);
 }
 
@@ -3688,6 +3685,13 @@ body.dark-mode .presentation-create-dialog-title-row .workspace-modal-close:hove
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 10px 16px;
 }
+
+.presentation-outline-config-grid.is-specialized > :first-child { grid-column: 1 / -1; }
+.presentation-create-form .presentation-outline-template-field .form-input { height: 33px; margin: 0; background: var(--surface); color: var(--text-main); }
+#presentation-delivery-template-field .btn-secondary { flex: none; white-space: nowrap; }
+#presentation-delivery-formats { align-items: center; gap: 8px 10px; }
+#presentation-delivery-formats .presentation-checkbox-pill { min-height: 30px; white-space: nowrap; }
+.presentation-ai-create-dialog .workspace-toolbar:has(> .hidden:first-child + .hidden:last-child) { display: none; }
 
 .presentation-create-form .presentation-outline-config-item {
     display: flex;
@@ -3718,6 +3722,17 @@ body.dark-mode .presentation-create-dialog-title-row .workspace-modal-close:hove
     font-size: 0.72rem;
     color: var(--text-muted);
     line-height: 1.45;
+}
+
+@media (max-width: 540px) {
+    .presentation-create-form .presentation-outline-config-item { flex-direction: column; align-items: stretch; gap: 4px; }
+    .presentation-create-form .presentation-outline-config-item .form-input { flex: none; }
+    #presentation-delivery-template-field { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 4px 8px; }
+    #presentation-delivery-template-field .presentation-label-text { grid-column: 1 / -1; }
+    #presentation-delivery-formats { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+    #presentation-delivery-formats .presentation-label-text,
+    #presentation-delivery-formats .presentation-checkbox-pill:first-of-type { grid-column: 1 / -1; }
+    #presentation-delivery-formats .presentation-checkbox-pill { justify-content: center; }
 }
 
 #presentation-outline-fill-btn {

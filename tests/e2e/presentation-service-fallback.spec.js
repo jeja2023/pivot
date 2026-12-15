@@ -41,6 +41,7 @@ test('独立PPT服务停机时标准AI创建、编辑与PPTX导出继续工作',
     await page.getByRole('button', { name: '智能制作 PPT', exact: true }).click();
     await page.getByRole('button', { name: /查看最近.*大纲/ }).click();
     await expect(page.locator('#presentation-outline-evidence')).toBeVisible();
+    await page.locator('#presentation-delivery-mode').selectOption('master');
     const chartSources = page.locator('[data-outline-chart="sourceId"]');
     await expect(chartSources).toHaveCount(0);
     const supplement = async text => {
@@ -110,6 +111,7 @@ test('独立PPT服务停机时标准AI创建、编辑与PPTX导出继续工作',
     await page.getByRole('button', { name: '智能制作 PPT', exact: true }).click();
     await page.locator('#presentation-create-recent-plan').selectOption(plan.id);
     await expect(page.locator('#presentation-outline-fallback-btn')).toBeVisible();
+    await expect(page.locator('#presentation-delivery-mode')).toHaveValue('master');
     const creating = page.waitForResponse(response => response.url().endsWith('/api/apps/presentations/master/outlines/' + encodeURIComponent(plan.id) + '/editable-draft') && response.request().method() === 'POST');
     await page.locator('#presentation-outline-fallback-btn').click(); const created = await creating; expect(created.ok(), await created.text()).toBeTruthy();
     const { draftId } = await created.json();

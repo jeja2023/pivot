@@ -38,14 +38,19 @@
     function offerRecovery(candidate, restore) {
         const target = el('workflow-product-recovery');
         if (!target) return;
-        target.hidden = false; refreshFeedback();
-        PivotSafeHtml.setHtml(target, `<span>找到“${escape(candidate.name)}”的编辑草稿。</span><button type="button" class="btn-secondary" data-restore>恢复编辑</button><button type="button" class="btn-secondary" data-dismiss>保留当前画布</button>`);
+        target.hidden = false;
+        target.className = 'workflow-product-notice workflow-product-notice--recovery';
+        refreshFeedback();
+        PivotSafeHtml.setHtml(target, `<div class="workflow-product-notice-main"><span class="workflow-product-notice-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l3 2"/></svg></span><span class="workflow-product-notice-text">找到“${escape(candidate.name)}”的编辑草稿。</span></div><div class="workflow-product-notice-actions"><button type="button" class="btn-primary btn-sm" data-restore>恢复编辑</button><button type="button" class="btn-secondary btn-sm" data-dismiss>保留当前画布</button></div>`);
         target.querySelector('[data-restore]').addEventListener('click', () => { restore(); target.hidden = true; refreshFeedback(); });
         target.querySelector('[data-dismiss]').addEventListener('click', () => { target.hidden = true; refreshFeedback(); });
     }
     function compareDraft(local, remote, load) {
-        const target = el('workflow-product-recovery'); target.hidden = false; refreshFeedback();
-        PivotSafeHtml.setHtml(target, `<h3>草稿冲突</h3><p>本地修改仍保留。请先导出或另存副本，再决定是否载入服务器版本。</p><details><summary>查看差异</summary><pre>${escape(JSON.stringify({ local, server: remote }, null, 2))}</pre></details><button type="button" class="btn-secondary" data-remote>载入服务器版本</button><button type="button" class="btn-secondary" data-export>导出本地副本</button>`);
+        const target = el('workflow-product-recovery');
+        target.hidden = false;
+        target.className = 'workflow-product-notice workflow-product-notice--conflict';
+        refreshFeedback();
+        PivotSafeHtml.setHtml(target, `<div class="workflow-product-notice-conflict-head"><h3>草稿冲突</h3><p>本地修改仍保留。请先导出或另存副本，再决定是否载入服务器版本。</p></div><details><summary>查看差异</summary><pre>${escape(JSON.stringify({ local, server: remote }, null, 2))}</pre></details><div class="workflow-product-notice-actions"><button type="button" class="btn-primary btn-sm" data-remote>载入服务器版本</button><button type="button" class="btn-secondary btn-sm" data-export>导出本地副本</button></div>`);
         target.querySelector('[data-remote]').addEventListener('click', () => { load(); target.hidden = true; refreshFeedback(); });
         target.querySelector('[data-export]').addEventListener('click', () => download(local));
     }
@@ -95,7 +100,7 @@
             publishBtn.id = 'workflow-product-publish';
             publishBtn.type = 'button';
             publishBtn.className = 'btn-primary';
-            publishBtn.textContent = '发布';
+            PivotSafeHtml.setHtml(publishBtn, '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 2 11 13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg><span>发布</span>');
             publishBtn.setAttribute('title', '发布当前工作流');
             const management = el('agent-workflow-management-menu');
             if (management && management.parentElement === actionsGroup) {
@@ -110,7 +115,7 @@
             runBtn.id = 'workflow-product-run';
             runBtn.type = 'button';
             runBtn.className = 'btn-secondary';
-            runBtn.textContent = '运行';
+            PivotSafeHtml.setHtml(runBtn, '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="6 4 20 12 6 20 6 4"/></svg><span>运行</span>');
             runBtn.setAttribute('title', '运行当前工作流');
             actionsGroup.insertBefore(runBtn, publishBtn);
             runBtn.addEventListener('click', () => bridge().run('draft', { inline: true }));
@@ -135,7 +140,7 @@
             results.addEventListener('click', () => window.Pivot.moduleApi('agent.workflowResults').open());
         }
         const feedback = document.createElement('section'); feedback.id = 'workflow-product-feedback'; feedback.hidden = true;
-        PivotSafeHtml.setHtml(feedback, '<div id="workflow-product-save-actions" class="workflow-product-row" hidden><button type="button" class="btn-secondary" data-save-retry>重试保存</button><button type="button" class="btn-secondary" data-draft-compare>查看冲突</button><button type="button" class="btn-secondary" data-draft-copy>另存草稿副本</button><button type="button" class="btn-secondary" data-draft-export>导出副本</button></div><div id="workflow-product-recovery" class="workflow-product-notice" hidden></div><div id="workflow-product-status" role="status" aria-live="polite"></div>');
+        PivotSafeHtml.setHtml(feedback, '<div id="workflow-product-save-actions" class="workflow-product-row" hidden><button type="button" class="btn-secondary btn-sm" data-save-retry>重试保存</button><button type="button" class="btn-secondary btn-sm" data-draft-compare>查看冲突</button><button type="button" class="btn-secondary btn-sm" data-draft-copy>另存草稿副本</button><button type="button" class="btn-secondary btn-sm" data-draft-export>导出副本</button></div><div id="workflow-product-recovery" class="workflow-product-notice" hidden></div><div id="workflow-product-status" role="status" aria-live="polite"></div>');
         libraryBar.after(feedback);
         feedback.querySelector('[data-save-retry]').addEventListener('click', () => void drafts().flush());
         feedback.querySelector('[data-draft-compare]').addEventListener('click', () => void drafts().latest());

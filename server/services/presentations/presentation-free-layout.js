@@ -145,4 +145,4 @@ async function generateFreeLayout({ canvas, slide, instruction, assetResolver, i
     return { variants: [], reason: feedback };
 }
 
-module.exports = { generateFreeLayout };
+module.exports = { generateFreeLayout, verifyPage, applyProposal };

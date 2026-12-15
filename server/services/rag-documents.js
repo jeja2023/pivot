@@ -9,11 +9,13 @@ const { getBeijingTimestamp } = require('../time');
 const { clearRagCacheForUser } = require('./rag-cache');
 const { enqueueKnowledgeReindexBatch } = require('./knowledge-reindex-runs');
 const { indexDocumentChunks } = require('./rag-index');
+const { recoverKnowledgeChunkEmbeddings } = require('./knowledge-chunk-embeddings');
 const { getRagConfigAsync, getSystemEmbeddingConfig, getEmbeddingProfile } = require('./rag-config');
-const { getGraphSummary, refreshGraphEntityEvidenceForDocument } = require('./knowledge-graph');
+const { getGraphSummary } = require('./knowledge-graph');
 const { createKnowledgeIndexStage, discardKnowledgeIndexStage, swapKnowledgeIndexStage, recoverAbandonedKnowledgeStages } = require('./rag-index-staging');
 const { getBackgroundRuntimeConfig } = require('./runtime-settings');
 const knowledgeRepository = require('../repositories/knowledge');
+const { limitKnowledgeLockWait } = require('../repositories/knowledge-ingestion-lease');
 const { markKnowledgeDocumentError, markKnowledgeDocumentRebuildError, markSupersededSourceIndex } = require('../repositories/knowledge-index-status');
 const knowledgeOcrPages = require('../repositories/knowledge-ocr-pages');
 const { buildPdfPageSpans } = require('./knowledge-page-locator');
@@ -406,7 +408,7 @@ async function markKnowledgeDocumentReady({ docId, userId, chunkCount }) {
     `, ['ready', chunkCount, chunkCount, now, now, docId, userId]);
     return Number(result || 0) > 0;
 }
-async function processKnowledgeDocument({ docId, userId, user = null, force = false, resumeCoverage = false, refreshOcrLocations = false, lease = null, signal }) {
+async function processKnowledgeDocument({ docId, userId, user = null, force = false, resumeCoverage = false, refreshOcrLocations = false, recoverEmbeddings = false, lease = null, signal }) {
     const normalizedDocId = normalizeKnowledgeDocId(docId);
     const doc = normalizedDocId ? await getKnowledgeDocumentForUser(normalizedDocId, userId) : null;
     if (!doc) throw Object.assign(new Error('未找到指定的知识库文档'), { statusCode: 404, retryable: false });
@@ -432,7 +434,7 @@ async function processKnowledgeDocument({ docId, userId, user = null, force = fa
     let sourceHash = '';
     try {
         sourceHash = await hashFileSha256(sourcePath);
-        if (!force && indexFingerprint === doc.index_fingerprint && sourceHash === String(doc.source_hash || '').trim() && doc.status === 'ready' && Number(doc.chunk_count || 0) > 0) {
+        if (!force && !recoverEmbeddings && indexFingerprint === doc.index_fingerprint && sourceHash === String(doc.source_hash || '').trim() && doc.status === 'ready' && Number(doc.chunk_count || 0) > 0) {
             return { docId: normalizedDocId, chunkCount: Number(doc.chunk_count), skipped: true };
         }
     } catch (error) {
@@ -443,6 +445,11 @@ async function processKnowledgeDocument({ docId, userId, user = null, force = fa
     }
 
     signal?.throwIfAborted();
+    if (recoverEmbeddings && lease && !force && !resumeCoverage && !refreshOcrLocations
+        && ['ready', 'lexical_ready'].includes(doc.status) && Number(doc.chunk_count) > 0
+        && sourceHash === doc.source_hash) {
+        return recoverKnowledgeChunkEmbeddings({ doc, userId, lease, signal, config: embeddingConfig });
+    }
     const stage = await createKnowledgeIndexStage({ doc, userId });
     const stageId = Number(stage?.id || 0);
     if (!stageId) throw new Error('无法创建知识库索引暂存记录');
@@ -466,6 +473,7 @@ async function processKnowledgeDocument({ docId, userId, user = null, force = fa
         if (!text.trim()) throw Object.assign(new Error('文档没有可索引的正文，请检查解析或 OCR 服务。'), { retryable: false });
         indexPhase = 'chunk_index';
         const chunkCount = await indexDocumentChunks(stageId, text, {
+            deferGraphRefresh: true,
             signal,
             userId,
             user,
@@ -513,7 +521,6 @@ async function processKnowledgeDocument({ docId, userId, user = null, force = fa
             }
         });
         await knowledgeOcrPages.clearOtherVersions(normalizedDocId, userId, sourceHash).catch(error => logger.warn({ err: error.message, docId: normalizedDocId }, '清理旧版 OCR 页面失败'));
-        await refreshGraphEntityEvidenceForDocument(normalizedDocId).catch(error => logger.warn({ err: error.message, docId: normalizedDocId }, '知识图谱实体证据计数刷新失败'));
         // Wiki 页只能综合当前原始版本；资料重建后立即使已发布综合页失效，
         // 重编译失败也不会影响原始资料索引与既有 RAG。
         clearRagCacheForUser(userId);
@@ -620,6 +627,7 @@ async function batchDeleteKnowledgeDocuments({ userId, docIds, user = null }) {
     // 单事务集合化批量软删除、吊销在途入库租约并写入来源生命周期事件，
     // 消除逐文档串行开 N 个事务造成的数据库往返与行锁等待超时。
     const deletedRows = await transaction(async trx => {
+        await limitKnowledgeLockWait(trx);
         const rows = await knowledgeRepository.batchSoftDeleteDocumentsForActor(trx, {
             docIds: ids,
             actorId: actor.id,
@@ -700,7 +708,7 @@ async function setKnowledgeDocumentCollection({ docId, userId, collectionId = nu
 }
 
 
-async function getKnowledgeQualityReport(userId, { includeGraph = true } = {}) {
+async function getKnowledgeQualityReport(userId, { includeGraph = true, activeQueueOnly = false } = {}) {
     const normalized = normalizeKnowledgeUser(userId);
     const overview = (await knowledgeRepository.getDocumentQualityOverview(normalized.id)) || {};
     const problemDocs = (await knowledgeRepository.listProblemDocuments(normalized.id)) || [];
@@ -737,7 +745,7 @@ async function getKnowledgeQualityReport(userId, { includeGraph = true } = {}) {
             chunks: Number(overview.chunks || 0), sourceSize: Number(overview.sourceSize || 0)
         },
         signals, feedback, graph, duplicates, problemDocs, recommendations,
-        queue: await getKnowledgeIndexQueueStatus(normalized.id)
+        queue: await getKnowledgeIndexQueueStatus(normalized.id, { activeOnly: activeQueueOnly })
     };
 }
 
@@ -750,10 +758,11 @@ function getKnowledgeIngestionWorker() {
         processJob: async (job, { signal }) => {
             const result = await processKnowledgeDocument({
                 docId: job.docId, userId: job.userId, force: job.payload?.force === true, signal,
+                recoverEmbeddings: job.payload?.recoverEmbeddings === true,
                 resumeCoverage: job.payload?.resumeCoverage === true, refreshOcrLocations: job.payload?.refreshOcrLocations === true,
                 lease: { jobId: job.id, workerId: job.locked_by, attempts: job.attempts, reindexRunId: job.reindexRunId }
             });
-            return { ...result, stage: result?.indexStatus === 'lexical_ready' ? 'lexical_indexed' : 'published' };
+            return { ...result, stage: result?.stage || (result?.indexStatus === 'lexical_ready' ? 'lexical_indexed' : 'published') };
         }
     });
     return knowledgeIngestionWorker;
@@ -773,7 +782,7 @@ async function shutdownKnowledgeIngestionWorker() {
     if (knowledgeIngestionWorker) await knowledgeIngestionWorker.shutdown();
 }
 
-async function scheduleKnowledgeDocumentIndexing({ docId, userId, user = null, priority = 0, force = false, resumeCoverage = false, refreshOcrLocations = false }) {
+async function scheduleKnowledgeDocumentIndexing({ docId, userId, user = null, priority = 0, force = false, resumeCoverage = false, refreshOcrLocations = false, recoverEmbeddings = false }) {
     const normalizedDocId = normalizeKnowledgeDocId(docId);
     if (!normalizedDocId) return { started: false, reason: 'invalid_doc_id' };
     const result = await knowledgeIngestionQueue.enqueue({
@@ -781,6 +790,7 @@ async function scheduleKnowledgeDocumentIndexing({ docId, userId, user = null, p
         payload: {
             // 不持久化完整用户对象；任务执行时按 user_id 读取当前 Embedding 配置。
             requestedBy: normalizeKnowledgeUser(user || userId).id || Number(userId) || null,
+            ...(recoverEmbeddings ? { recoverEmbeddings: true } : {}),
             force: force === true, resumeCoverage: resumeCoverage === true, refreshOcrLocations: refreshOcrLocations === true
         }
     });
@@ -796,8 +806,8 @@ async function syncKnowledgeDocumentIndexConcurrency() {
     return await getKnowledgeIndexQueueStatus();
 }
 
-async function getKnowledgeIndexQueueStatus(userId = null) {
-    const status = await knowledgeIngestionQueue.getStatus(userId);
+async function getKnowledgeIndexQueueStatus(userId = null, options = {}) {
+    const status = await knowledgeIngestionQueue.getStatus(userId, options);
     return {
         ...status,
         maxConcurrent: getMaxConcurrentIndexes(),
@@ -818,7 +828,7 @@ async function getKnowledgeDocumentSummaryForUser(userId, scope = {}) {
     return {
         ...summary,
         config: await getRagConfigAsync({}, normalized.id),
-        queue: await getKnowledgeIndexQueueStatus(normalized.id)
+        queue: await getKnowledgeIndexQueueStatus(normalized.id, { activeOnly: effectiveScope.activeQueueOnly === true })
     };
 }
 
@@ -927,6 +937,7 @@ async function deleteKnowledgeDocumentDetailed({ docId, userId, user = null }) {
 
     const now = getBeijingTimestamp();
     const changed = await transaction(async trx => {
+        await limitKnowledgeLockWait(trx);
         const result = await trx.execute(`
             UPDATE knowledge_docs
             SET deleted_at = ?, deleted_by_user = ?, is_enabled = 0, updated_at = ?

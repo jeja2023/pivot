@@ -2,7 +2,7 @@
 
 const Zip = require('jszip');
 const { diagramScene } = require('../../../client/chat/presentation-graphics');
-const { NS, parse, all, children, text, compact, relationships, objectRecords } = require('./presentation-pptx-xml');
+const { NS, parse: parsePptxXml, all, children, text, compact, relationships, objectRecords } = require('./presentation-pptx-xml');
 const { inspectNativeChart } = require('./presentation-pptx-charts');
 
 const objectName = element => `pivotAnim_${element.id}`;
@@ -43,7 +43,16 @@ async function verifyPptxExport(buffer, presentation, options = {}) {
     let slideCount = 0;
     try {
         const zip = await Zip.loadAsync(buffer);
-        const files = Object.keys(zip.files).filter(name => /^ppt\/slides\/slide\d+\.xml$/.test(name)).sort((a, b) => Number(a.match(/slide(\d+)/)[1]) - Number(b.match(/slide(\d+)/)[1]));
+        const root = 'ppt/presentation.xml';
+        const rels = await relationships(zip, root);
+        const files = all(parsePptxXml(await zip.file(root).async('string')), NS.p, 'sldId').map(node => {
+            const ref = rels.get(node.getAttributeNS(NS.r, 'id'));
+            return ref && !ref.external && ref.type.endsWith('/slide') ? ref.target : '';
+        });
+        if (files.some((file, index) => file !== 'ppt/slides/slide' + (index + 1) + '.xml')
+            || Object.keys(zip.files).filter(name => /^ppt\/slides\/slide\d+\.xml$/.test(name)).length !== files.length) {
+            issues.push({ code: 'EXPORT_SLIDE_ORDER', message: '放映顺序、页面关系或实际页数与生成清单不一致。' });
+        }
         slideCount = files.length;
         if (files.length !== presentation.slides.length) issues.push({ code: 'EXPORT_PAGE_COUNT', message: 'PPTX 页面数量与源稿不一致。' });
         for (let index = 0; index < presentation.slides.length; index++) {
@@ -51,14 +60,30 @@ async function verifyPptxExport(buffer, presentation, options = {}) {
             const slide = presentation.slides[index], file = files[index];
             const add = (code, element, message) => issues.push({ code, slideId: slide.id, ...(element ? { elementId: element.id } : {}), message });
             if (!file) continue;
-            const document = parse(await zip.file(file).async('string')), records = objectRecords(document), byName = new Map();
+            const document = parsePptxXml(await zip.file(file).async('string')), records = objectRecords(document), byName = new Map();
             const ids = new Set(), rels = await relationships(zip, file);
+            if (options.approved) {
+                const expected = new Set(slide.elements.filter(element => element.visible).map(objectName));
+                for (const element of slide.elements.filter(item => item.type === 'diagram' && item.visible)) {
+                    const scene = diagramScene(element);
+                    for (const node of scene.nodes) expected.add(objectName(element) + '__node_label_' + node.id);
+                    for (const edge of scene.edges) if (edge.label) expected.add(objectName(element) + '__edge_label_' + edge.id);
+                }
+                if (['0', 'false'].includes(document.documentElement.getAttribute('show'))
+                    || records.some(item => !expected.has(item.name) && (compact(text(item.node)) || item.kind === 'graphicFrame'))
+                    || all(document, NS.p, 'sp').some(shape => compact(text(shape)) && !records.some(record => record.node === shape))) {
+                    add('EXPORT_UNAPPROVED_CONTENT', null, '存在隐藏页面或未确认的正文、图表对象。');
+                }
+            }
             for (const record of records) {
                 if (byName.has(record.name) || ids.has(record.id)) add('EXPORT_OBJECT_ID_DUPLICATE', null, 'PPTX 页面存在重复的对象名称或标识。');
                 byName.set(record.name, record); ids.add(record.id);
             }
             for (const element of slide.elements.filter(element => element.visible)) {
                 const record = byName.get(objectName(element));
+                if (options.approved && record && ['1', 'true'].includes(all(record.node, NS.p, 'cNvPr')[0]?.getAttribute('hidden'))) {
+                    add('EXPORT_HIDDEN_CONTENT', element, '已确认的页面对象被隐藏。');
+                }
                 if (element.type === 'text') {
                     counts.textElements++;
                     if (!record || record.kind !== 'sp' || !equalText(record.node, element.content.text)) add('EXPORT_TEXT_MISSING', element, '对应文字对象缺失或内容与源稿不一致。');
@@ -82,9 +107,11 @@ async function verifyPptxExport(buffer, presentation, options = {}) {
                     })) add('EXPORT_MEDIA_MISSING', element, '对应原生音视频对象或资源缺失。');
                 }
             }
-            if (options.includeNotes !== false && slide.speakerNotes) {
+            if (options.includeNotes !== false && (slide.speakerNotes || options.approved)) {
                 const relation = [...rels.values()].find(item => /\/notesSlide$/.test(item.type) && !item.external), notes = relation && zip.file(relation.target);
-                if (!notes || !compact(text(parse(await notes.async('string')))).includes(compact(slide.speakerNotes))) add('EXPORT_NOTES_MISSING', null, '当前页的演讲者备注缺失或不完整。');
+                const body = notes && all(parsePptxXml(await notes.async('string')), NS.p, 'sp')
+                    .filter(shape => all(shape, NS.p, 'ph').some(ph => ph.getAttribute('type') === 'body')).map(text).join('');
+                if (compact(body) !== compact(slide.speakerNotes)) add('EXPORT_NOTES_MISSING', null, '当前页的演讲者备注缺失或不完整。');
             }
         }
     } catch (error) {
@@ -92,7 +119,7 @@ async function verifyPptxExport(buffer, presentation, options = {}) {
         issues.push({ code: 'EXPORT_PACKAGE_INVALID', message: `PPTX 包或数据关系无法完成核验：${String(error.message || '无效文件').slice(0, 300)}` });
     }
     return { status: issues.length ? 'blocked' : 'passed', slideCount, ...counts,
-        checkedScope: ['object_identity', 'text', 'table_cells', 'chart_relationships', 'chart_cache', 'chart_workbook', 'diagram_connections', 'image_resources', 'media_resources', 'notes'],
+        checkedScope: ['slideshow_order', 'object_identity', 'text', 'table_cells', 'chart_relationships', 'chart_cache', 'chart_workbook', 'diagram_connections', 'image_resources', 'media_resources', 'notes'],
         issues, officeVisual: 'not_checked', message: '已回读真实PPTX的对象、文字、单元格、图表缓存与嵌入工作簿、图示连接和资源；独立Office视觉渲染另行验证。' };
 }
 

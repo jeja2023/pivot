@@ -688,15 +688,17 @@ async function batchSoftDeleteDocumentsForActor(trx, { docIds = [], actorId, isS
     if (safeIds.length === 0 || !Number.isSafeInteger(safeActorId) || safeActorId <= 0) return [];
 
     const deletedDocs = await trx.query(`
-        UPDATE knowledge_docs
+        WITH targets AS (
+            SELECT id FROM knowledge_docs
+            WHERE id = ANY(?::bigint[]) AND deleted_at IS NULL AND index_stage_of IS NULL
+              AND status <> 'source_staging' AND (? = 1 OR user_id = ?)
+            ORDER BY id FOR UPDATE
+        )
+        UPDATE knowledge_docs d
         SET deleted_at = ?, deleted_by_user = ?, is_enabled = 0, updated_at = ?
-        WHERE id = ANY(?::bigint[])
-          AND deleted_at IS NULL
-          AND index_stage_of IS NULL
-          AND status <> 'source_staging'
-          AND (? = 1 OR user_id = ?)
-        RETURNING id, user_id, collection_id, product_document_id
-    `, [now, safeActorId, now, safeIds, isSuperAdmin ? 1 : 0, safeActorId]);
+        FROM targets WHERE d.id = targets.id
+        RETURNING d.id, d.user_id, d.collection_id, d.product_document_id
+    `, [safeIds, isSuperAdmin ? 1 : 0, safeActorId, now, safeActorId, now]);
 
     if (!Array.isArray(deletedDocs) || deletedDocs.length === 0) return [];
 

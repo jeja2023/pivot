@@ -221,13 +221,19 @@ async function persistEmbeddingLatencyMetric(metric = {}, deps = {}) {
     await persistEmbeddingLatencyBuckets([toEmbeddingMetricBucket(metric)], deps);
 }
 
+function requestEmbeddingMetricFlush(deps) {
+    flushEmbeddingLatencyMetrics(deps).catch(error => {
+        (deps.logger || logger).warn({ code: error.code }, '向量延迟指标刷新异常，等待后续统计');
+    });
+}
+
 function scheduleEmbeddingMetricFlush(deps = {}) {
     if (metricFlushTimer || pendingMetricBuckets.size === 0) return;
     const setTimeoutFn = deps.setTimeout || setTimeout;
     const delayMs = clampInteger(deps.flushIntervalMs, EMBEDDING_METRIC_FLUSH_INTERVAL_MS, 50, 60_000);
     metricFlushTimer = setTimeoutFn(() => {
         metricFlushTimer = null;
-        void flushEmbeddingLatencyMetrics(deps);
+        requestEmbeddingMetricFlush(deps);
     }, delayMs);
     metricFlushTimer?.unref?.();
 }
@@ -238,10 +244,7 @@ async function flushEmbeddingLatencyMetrics(deps = {}) {
         clearTimeoutFn(metricFlushTimer);
         metricFlushTimer = null;
     }
-    if (metricFlushInFlight) {
-        await metricFlushInFlight;
-        if (pendingMetricBuckets.size === 0) return 0;
-    }
+    while (metricFlushInFlight) await metricFlushInFlight;
     if (pendingMetricBuckets.size === 0) return 0;
     const log = deps.logger || logger;
     const snapshot = [...pendingMetricBuckets.values()];
@@ -271,10 +274,12 @@ async function flushEmbeddingLatencyMetrics(deps = {}) {
             return 0;
         }
     })();
-    metricFlushInFlight = run.finally(() => {
+    metricFlushInFlight = run;
+    try {
+        return await run;
+    } finally {
         if (metricFlushInFlight === run) metricFlushInFlight = null;
-    });
-    return await metricFlushInFlight;
+    }
 }
 
 function recordEmbeddingLatencyMetric(metric = {}, deps = {}) {
@@ -282,8 +287,8 @@ function recordEmbeddingLatencyMetric(metric = {}, deps = {}) {
     summaryCache.expiresAt = 0;
     if (!deps.execute && !String(process.env.DATABASE_URL || process.env.TEST_DATABASE_URL || '').trim()) return;
     mergeEmbeddingMetricBucket(pendingMetricBuckets, toEmbeddingMetricBucket(metric));
-    if (pendingMetricBuckets.size >= MAX_PENDING_METRIC_BUCKETS) {
-        void flushEmbeddingLatencyMetrics(deps);
+    if (!metricFlushInFlight && pendingMetricBuckets.size >= MAX_PENDING_METRIC_BUCKETS) {
+        requestEmbeddingMetricFlush(deps);
         return;
     }
     scheduleEmbeddingMetricFlush(deps);

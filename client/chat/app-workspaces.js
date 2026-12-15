@@ -652,7 +652,7 @@ const WORKSPACE_SCRIPT_GROUPS = {
         '/chat/apps-workbench-library.js', '/chat/apps-workbench-library-ui.js',
         '/chat/apps-workbench-surface.js', '/chat/apps-workbench-history.js', '/chat/apps-workbench-editor.js', '/chat/apps-workbench-suggestions.js',
         '/chat/apps-workbench-proofread.js', '/chat/apps-workbench-ai.js', '/chat/apps-workbench-rewrite.js',
-        '/chat/apps-workbench-export.js', '/chat/apps-workbench-materials.js', '/chat/apps-workbench-attachments.js', '/chat/apps-workbench-rag.js', '/chat/apps-workbench-product.js'
+        '/chat/apps-workbench-pdf-preview.js', '/chat/apps-workbench-export.js', '/chat/apps-workbench-materials.js', '/chat/apps-workbench-attachments.js', '/chat/apps-workbench-rag.js', '/chat/apps-workbench-product.js'
     ],
     agent: [
         '/chat/share-collaborators-dialog.js',
