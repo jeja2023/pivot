@@ -18,6 +18,9 @@ module.exports = {
                 stage VARCHAR(24) NOT NULL, outcome VARCHAR(24) NOT NULL, tokens BIGINT, edited_pages JSONB NOT NULL DEFAULT '[]',
                 PRIMARY KEY(tenant_id,user_id,trial_id,path)
             );
+            DROP TRIGGER IF EXISTS pivot_common_recovery_write ON presentation_production_trials;
+            CREATE TRIGGER pivot_common_recovery_write BEFORE INSERT OR UPDATE OR DELETE OR TRUNCATE ON presentation_production_trials
+            FOR EACH STATEMENT EXECUTE FUNCTION pivot_common_recovery_write_barrier();
         `);
     },
     async downPg(client) {

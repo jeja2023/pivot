@@ -102,7 +102,7 @@ async function enqueueKnowledgeSourceLifecycleEventsBatch(events = [], deps = {}
                 now,
                 now
             ]);
-            const rows = await db.query(`
+            const sql = `
                 INSERT INTO knowledge_source_lifecycle_outbox (
                     id, event_key, user_id, legacy_doc_id, document_id, event_type, payload_json,
                     status, attempts, available_at, created_at, updated_at
@@ -113,8 +113,16 @@ async function enqueueKnowledgeSourceLifecycleEventsBatch(events = [], deps = {}
                     locked_by = '', locked_at = NULL, handled_at = NULL, last_error = '',
                     created_at = EXCLUDED.created_at, updated_at = EXCLUDED.updated_at
                 RETURNING *
-            `, params);
-            if (Array.isArray(rows) && rows.length) inserted.push(...rows);
+            `;
+            if (typeof db.query === 'function') {
+                const rows = await db.query(sql, params);
+                if (Array.isArray(rows) && rows.length) inserted.push(...rows);
+            } else if (chunk.length === 1 && typeof db.queryOne === 'function') {
+                const row = await db.queryOne(sql, params);
+                if (row) inserted.push(row);
+            } else {
+                throw new TypeError('事务对象缺少 query/queryOne 方法');
+            }
         }
         return inserted;
     };

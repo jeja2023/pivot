@@ -72,12 +72,12 @@ test('应用中心及 PPT 工作台完整透传并响应 presentationId 唤起',
 
     // apps-workbench-rag 透传 options（含 presentationId）与 docId，并等待 PPT 挂载与打开完成
     assert.match(ragCode, /targetApp === 'presentations'/);
-    assert.match(ragCode, /await showPresentationsAppFromRegistry\(options\)/);
+    assert.match(ragCode, /await showPresentationsAppFromRegistry\(options(?:,|\))/);
     assert.match(ragCode, /switchOfficialWritingDoc\(options\.docId/);
 
     // apps-workbench-core 透传 options 到模块
-    assert.match(coreCode, /async function showPresentationsAppFromRegistry\(options = \{\}\)/);
-    assert.match(coreCode, /presentations\.showPresentationsApp\(options\)/);
+    assert.match(coreCode, /async function showPresentationsAppFromRegistry\(options = \{\}(?:,|\))/);
+    assert.match(coreCode, /presentations\.showPresentationsApp\((?:options|\{\s*\.\.\.options)/);
 
     // PPT 工作台原生接受 options 并直接打开对应文稿
     assert.match(pptCode, /async function showPresentationsApp\(options = \{\}\)/);
