@@ -31,6 +31,32 @@ async function withDocuments(check) {
     }), error => error === rollback);
 }
 
+test('重建进度只统计当前执行的分块，暂停保留进度，重新领取后不计旧进度', async () => withDocuments(async ({
+    user, ids, deps, queue, control, list
+}) => {
+    const { run } = await enqueueKnowledgeReindexBatch({ actor: user, ids: ids.slice(0, 2), kind: 'selected' }, deps);
+    const take = () => queue.claimNext({ workerId: 'progress-test' });
+    const first = await take();
+    const second = await take();
+    const report = (job, percent) => queue.renewLease(job.id, job.locked_by, job.attempts,
+        JSON.stringify({ ...job.payload, reindexProgress: { attempt: job.attempts, percent } }));
+    const progress = async () => (await list(user)).find(item => item.id === run.id).inProgressPercentSum;
+    assert.equal(await report(first, 60), true);
+    assert.equal(await report(second, 75), true);
+    assert.equal(await progress(), 135);
+    assert.equal((await control(user, run.id, 'pause')).inProgressPercentSum, 135);
+    assert.equal(await report(first, 90), false);
+    await control(user, run.id, 'resume');
+    const current = await take();
+    assert.equal(current.payload.force, true);
+    assert.equal(await progress(), 0);
+    assert.equal(await report(first, 99), false);
+    assert.equal(await report(current, 35), true);
+    assert.equal(await progress(), 35);
+    await queue.complete(current.id, { workerId: current.locked_by, attempts: current.attempts });
+    assert.equal(await progress(), 0);
+}));
+
 test('全库重建暂停冻结游标，入队结束后仍可控制，终止后可重新发起', async () => withDocuments(async ({
     admin, user, deps, queue, control, list
 }) => {

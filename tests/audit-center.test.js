@@ -87,6 +87,8 @@ test('系统设置访问只接受有权打开的菜单，按服务端名称记�
     assert.equal(list.total, 1);
     const [row] = list.data;
     assert.equal(row.action, '访问系统设置');
+    assert.equal(row.category, 'access');
+    assert.equal((await call('admin/logs?view=focus&' + filters)).json().total, 0);
     assert.equal(row.details, '用户管理');
     assert.equal(row.audit_meta.objectId, 'users');
     assert.equal(row.audit_meta.requestId, visit.request);
@@ -98,6 +100,99 @@ test('系统设置访问只接受有权打开的菜单，按服务端名称记�
     as(admin);
     const csv = (await call('admin/logs/export?' + filters)).buffer.toString('utf8');
     assert.match(csv, /访问系统设置.*用户管理/);
+});
+
+test('审计视图对重复记录逐条分页，翻页和导出共用查询边界', async t => {
+    const { user, manager, admin, as, call } = await fixture(t);
+    const visitId = randomUUID().replaceAll('-', '');
+    const add = (code, meta = {}) => records.insertAudit({ execute }, {
+        userId: user.id, action: '审计视图验证', details: code, ipAddress: '192.0.2.1',
+        timestamp: '2026-12-16T00:00:20+08:00',
+        auditMeta: { code, source: 'web', result: 'success', requestId: randomUUID(), ...meta }
+    });
+    const poll = () => add('GET /api/announcements/active', { result: 'denied', reason: 'AUTH_MISSING', httpStatus: 401 });
+    for (let i = 0; i < 30; i++) await poll();
+    await add('GET /api/health', { result: 'failed', reason: 'HEALTH_DB_TIMEOUT' });
+    for (let i = 0; i < 2; i++) {
+        await add('settings.visit', { objectId: 'logs' });
+        await add('audit.read', { visitId });
+        await add('POST /api/auth/login', { result: 'denied' });
+        await add('settings.change');
+    }
+    await add('settings.load_failed', { result: 'failed' });
+    const base = { username: user.username, action: '审计视图验证', limit: '15' };
+    const params = { ...base, view: 'background' };
+    const route = options => 'admin/logs?' + new URLSearchParams(options);
+    await call(route(params), 'GET', undefined, 403);
+    as(manager);
+    const first = (await call(route(params))).json();
+    assert.equal(first.data[0].category, 'runtime');
+    assert.equal(first.total, 31);
+    const snapshot = { ...params, boundary: first.boundary };
+    await poll();
+    const second = (await call(route({ ...snapshot, page: '2' }))).json();
+    const last = (await call(route({ ...snapshot, page: '3' }))).json();
+    assert.deepEqual([first, second, last].map(page => page.data.length), [15, 15, 1]);
+    const rows = [...first.data, ...second.data, ...last.data];
+    assert.equal(new Set(rows.map(item => item.audit_meta.requestId)).size, 31);
+    assert.ok(rows.every((item, i) => !item.group && (!i || rows[i - 1].id > item.id)));
+    const focus = (await call(route({ ...base, view: 'focus' }))).json();
+    assert.deepEqual([focus.total, focus.data.length], [5, 5]);
+    const all = (await call(route({ ...base, view: 'all', limit: '50' }))).json();
+    assert.deepEqual([all.total, all.data.length], [41, 41]);
+    await call(route({ ...base, view: 'invalid' }), 'GET', undefined, 400);
+    await call(route({ ...snapshot, dataset: 'all' }), 'GET', undefined, 403);
+    as(admin);
+    const cross = (await call(route({ ...snapshot, dataset: 'all' }))).json();
+    assert.equal(cross.total, first.total);
+    const csv = (await call('admin/logs/export?' + new URLSearchParams(snapshot))).buffer.toString('utf8');
+    const exported = Papa.parse(csv, { header: true, skipEmptyLines: true }).data;
+    assert.deepEqual(exported.map(item => item['请求编号']), rows.map(item => item.audit_meta.requestId));
+});
+
+test('审计视图区分日常访问、业务和后台任务，异常可追踪，导出遵循同一范围', async t => {
+    const { user, admin, as, call } = await fixture(t);
+    as(admin);
+    const job = { source: 'worker', actorType: 'system', objectType: 'schedules' };
+    const examples = [
+        ['旧设置访问', '访问系统设置', null],
+        ['旧操作码', '访问系统设置', { code: 'POST /api/admin/settings/visits', result: 'success' }],
+        ['应用入口', '访问应用', { code: 'app.visit', result: 'success' }],
+        ['查阅接口', '查阅接口调用记录', { code: 'audit.api.read', result: 'success' }],
+        ['查阅日志', '查阅审计日志', { code: 'audit.read', result: 'success' }],
+        ['拒绝访问', '访问系统设置', { code: 'settings.visit', result: 'denied', httpStatus: 403 }],
+        ['设置失败', '设置数据加载失败', { code: 'settings.load_failed', result: 'failed' }],
+        ['查阅失败', '查阅审计日志', { code: 'audit.read', result: 'failed', httpStatus: 500 }],
+        ['改配置', '修改系统运行配置', { code: 'UPDATE_RUNTIME_SETTINGS', result: 'success' }],
+        ['导出', '导出审计日志', { code: 'GET /api/admin/logs/export', result: 'success' }],
+        ['敏感读取', '查看模型密钥', { code: 'POST /api/models/:id/key', result: 'success' }],
+        ['变更授权', '变更本机工具授权', { code: 'device.grants.changed', result: 'success' }],
+        ['自动调度', '调度计划', { ...job, code: 'schedule.dispatch', result: 'accepted' }],
+        ['调度失败', '计划调度失败', { ...job, code: 'schedule.failed', result: 'failed' }],
+        ['轮询拒绝', '读取业务请求', { code: 'GET /api/announcements/active', result: 'denied' }],
+        ['健康检查', '读取业务请求', { code: 'GET /api/health', result: 'failed' }],
+        ['旧记录', '旧操作', null]
+    ];
+    for (const [details, action, meta] of examples) {
+        await execute('INSERT INTO audit_logs(user_id,action,details,timestamp,audit_meta) VALUES (?,?,?,now(),?::jsonb)',
+            [user.id, action, details, meta && JSON.stringify(meta)]);
+    }
+    const verify = async (view, category, expected) => {
+        const params = new URLSearchParams({ username: user.username, view, category, limit: '50' });
+        const list = (await call('admin/logs?' + params)).json();
+        assert.deepEqual(list.data.map(row => row.details).sort(), expected.slice().sort());
+        assert.equal(list.total, expected.length);
+        params.set('boundary', list.boundary);
+        const csv = (await call('admin/logs/export?' + params)).buffer.toString('utf8');
+        const exported = Papa.parse(csv, { header: true, skipEmptyLines: true }).data;
+        assert.deepEqual(exported.map(row => row['详情']), list.data.map(row => row.details));
+    };
+    await verify('focus', '', ['拒绝访问', '设置失败', '查阅失败', '改配置', '导出', '敏感读取', '变更授权', '调度失败']);
+    await verify('background', '', ['自动调度', '调度失败', '轮询拒绝', '健康检查']);
+    await verify('all', '', examples.map(([name]) => name));
+    await verify('all', 'access', ['旧设置访问', '旧操作码', '应用入口', '查阅接口', '查阅日志']);
+    await verify('focus', 'task', ['调度失败']);
+    await verify('background', 'task', ['自动调度', '调度失败']);
 });
 
 test('设置变更和审计共同回滚，缓存只发布已提交值，访问和异常可关联', async t => {
@@ -404,6 +499,9 @@ test('任务终态和操作记录与业务事务一致，回滚不留成功事�
         await execute("UPDATE agent_runs SET status='partial' WHERE id=?",[id]);
         const data = await records.listAuditRecords(admin,{ runId:id, dataset:'all' });
         assert.deepEqual(data.data.map(row=>row.audit_meta.result),['partial','pending','pending','accepted']);
+        assert.ok(data.data.every(row => row.category === 'task'));
+        const focus = await records.listAuditRecords(admin, { runId: id, view: 'focus' });
+        assert.deepEqual(focus.data.map(row => row.audit_meta.result), ['partial']);
         assert.ok(data.data.every(row=>row.username===user.username && row.audit_meta.operationId===id));
     } finally { await execute('DELETE FROM agent_runs WHERE id=?',[id]); }
 });
@@ -450,6 +548,13 @@ test('失败回复已保存时仍标记业务失败，接纳与终态按轮次�
     assert.equal(result.data[0].audit_meta.reason,'MODEL_EMPTY_RESPONSE');
     assert.equal(result.data[0].audit_meta.durationMs,3200);
     assert.doesNotMatch(JSON.stringify(result),/不应出现的业务内容/);
+    await records.insertAudit({ execute }, { userId: user.id, action: '发送消息', details: '发送消息到会话',
+        ipAddress: '192.0.2.2', timestamp: result.data[0].timestamp,
+        auditMeta: { module: 'chat', code: 'POST /api/chat', result: 'accepted', operationId: id, objectType: 'sessions', objectId: sid } });
+    const turn = await records.listAuditRecords(admin, { username: user.username, view: 'focus' });
+    assert.deepEqual(turn.data.map(row => row.action).sort(), ['发送消息', '对话轮次状态变更'].sort());
+    const tasks = await records.listAuditRecords(admin, { operationId: id, view: 'background' });
+    assert.deepEqual(tasks.data.map(row => row.audit_meta.result), ['failed', 'accepted']);
     await execute("DELETE FROM audit_logs WHERE audit_meta->>'operationId'=?",[id]);
 });
 
@@ -487,6 +592,10 @@ test('审计文件跨五万条完整输出，合规包对齐独立计量、跨�
     const suffix = '?' + new URLSearchParams(filters);
     const list = (await call('admin/logs' + suffix)).json();
     assert.equal(list.total,50001);
+    const last = (await call('admin/logs' + suffix + '&view=all&limit=15&page=3334')).json();
+    assert.deepEqual([last.total, last.data.length], [50001, 6]);
+    const empty = (await call('admin/logs' + suffix + '&view=all&limit=15&page=3335')).json();
+    assert.deepEqual([empty.total, empty.data.length], [50001, 0]);
     const csv = (await call('admin/logs/export' + suffix)).buffer;
     const rows = value => Papa.parse(value.toString(),{ header:true,skipEmptyLines:true }).data;
     assert.equal(rows(csv).length,50001);

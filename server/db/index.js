@@ -21,18 +21,22 @@ if (db?.prepare && process.env.PIVOT_TEST_PG_SYNC === 'true') {
 }
 
 async function initializePostgresStructure({
+    signal,
     initSchemaPg = require('./schema/pg').initSchemaPg,
     runMigrationsPg = require('./migrate').runMigrationsPg,
     applyPgSchemaComments = require('./schema/pg').applyPgSchemaComments
 } = {}) {
     const { logger } = require('../logger');
+    signal?.throwIfAborted();
     logger.info('[PG] 检查主库表结构与扩展...');
-    await initSchemaPg();
+    await initSchemaPg({ signal });
+    signal?.throwIfAborted();
     logger.info('[PG] 检查待执行的版本化迁移...');
-    await runMigrationsPg();
+    await runMigrationsPg({ signal });
+    signal?.throwIfAborted();
     // CREATE TABLE IF NOT EXISTS 不会为历史表补列。注释必须在版本迁移后执行，
     // 否则升级旧库时会对尚未创建的新字段发出误导性告警。
-    await applyPgSchemaComments();
+    await applyPgSchemaComments({ signal });
     logger.info('[PG] 主库结构与版本迁移完成');
 }
 
@@ -40,19 +44,24 @@ async function initializePostgresStructure({
  * PostgreSQL 模式异步初始化
  * 在应用启动时调用：await initPostgresDatabase()
  */
-async function initPostgresDatabase() {
+async function initPostgresDatabase({ signal } = {}) {
     const { runSeedsPg } = require('./seed');
     const { ensureAppSettingAsync } = require('../services/app-settings');
     const { RUNTIME_SETTING_DEFINITIONS, getRuntimeDefaultValue, normalizeRuntimeSettingValue } = require('../services/runtime-settings-defs');
     const { logger } = require('../logger');
 
     await require('./initialization-lock').withPgInitializationLock(async () => {
-        await initializePostgresStructure();
+        await initializePostgresStructure({ signal });
+        signal?.throwIfAborted();
         await runSeedsPg();
-    });
+    }, { signal });
+    signal?.throwIfAborted();
     await refreshUserSettingsCache();
 
-    const ensureSetting = (key, value) => ensureAppSettingAsync(key, value);
+    const ensureSetting = (key, value) => {
+        signal?.throwIfAborted();
+        return ensureAppSettingAsync(key, value);
+    };
     await ensureSetting('rag_enabled', 'true');
     await ensureSetting('rag_score_threshold', process.env.RAG_SCORE_THRESHOLD || '0.4');
     await ensureSetting('rag_top_k', process.env.RAG_TOP_K || '3');

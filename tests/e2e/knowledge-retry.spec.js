@@ -118,6 +118,7 @@ test('知识质量评测的线上问答指标在桌面和窄屏紧凑排列', as
         metrics: { days: 30, total: 8, acceptanceRate: 0.75, averageCandidates: 4.25, averageSources: 1.5 }
     } }));
     await page.evaluate(() => window.Pivot.moduleApi('workspaces.navigation').openKnowledgeWorkbench());
+    await page.locator('#knowledge-tools-summary').click();
     await page.locator('#knowledge-product-open').click();
     const modal = page.getByRole('dialog', { name: '检索与治理' });
     await modal.getByRole('tab', { name: '质量评测' }).click();
@@ -238,7 +239,7 @@ test('知识图谱默认显示力导向概览，可拖动节点并聚焦二跳�
     });
     await page.evaluate(() => window.Pivot.moduleApi('workspaces.navigation').openKnowledgeWorkbench());
     expect(summaryRequests).toBe(0);
-    await page.locator('summary').filter({ hasText: '召回与图谱' }).click();
+    await page.locator('summary').filter({ hasText: '知识工具' }).click();
     await page.locator('#rag-graph-open-btn').click();
     const graph = page.getByRole('dialog', { name: '知识图谱' });
     const canvas = graph.locator('#rag-graph-canvas');
@@ -391,6 +392,7 @@ test('窄屏深色知识治理保持弹窗焦点、可访问名称及退出清�
         document.body.classList.add('dark-mode');
         await window.Pivot.moduleApi('workspaces.navigation').openKnowledgeWorkbench();
     });
+    await page.locator('#knowledge-tools-summary').click();
     await page.locator('#knowledge-product-open').click();
     const governance = page.getByRole('dialog', { name: '检索与治理' });
     await expect(governance.getByRole('tablist')).toBeVisible();
@@ -436,12 +438,13 @@ test('窄屏深色知识治理保持弹窗焦点、可访问名称及退出清�
     await expect(source).toBeHidden();
     await expect(governance).toBeHidden();
     await page.evaluate(() => window.Pivot.moduleApi('workspaces.navigation').openKnowledgeWorkbench());
+    await page.locator('#knowledge-tools-summary').click();
     await page.locator('#knowledge-wiki-open').click();
     const wiki = page.getByRole('dialog', { name: '知识库综合页' });
     await expect(wiki).toBeVisible();
     await page.keyboard.press('Escape');
     await expect(wiki).toBeHidden();
-    await expect(page.locator('#knowledge-wiki-open')).toBeFocused();
+    await expect(page.locator('#knowledge-tools-summary')).toBeFocused();
     await page.evaluate(() => window.Pivot.legacy.openKnowledgeGraph());
     const graph = page.getByRole('dialog', { name: '知识图谱' });
     await expect(graph).toBeVisible();
@@ -463,6 +466,7 @@ test('窄屏深色知识治理保持弹窗焦点、可访问名称及退出清�
         if (route.request().method() === 'DELETE') deletes += 1;
         await route.fulfill({ json: { success: true } });
     });
+    await page.locator('#knowledge-tools-summary').click();
     await page.locator('#knowledge-product-open').click();
     await governance.getByRole('tab', { name: '质量评测' }).click();
     const remove = governance.getByRole('button', { name: '删除', exact: true });
@@ -560,6 +564,7 @@ test('资料版本请求迟到时保留当前资料，退出治理后不再打�
         if (alpha) alphaFinished.resolve();
     });
     await page.evaluate(() => window.Pivot.moduleApi('workspaces.navigation').openKnowledgeWorkbench());
+    await page.locator('#knowledge-tools-summary').click();
     await page.locator('#knowledge-product-open').click();
     const panel = page.locator('#knowledge-product-modal');
     await panel.getByRole('tab', { name: '知识内容' }).click();
@@ -676,6 +681,8 @@ test('重建任务支持分批暂停、继续和确认终止，窄屏与重新�
     const panel = page.getByRole('region', { name: '重建任务' });
     const all = panel.getByRole('group', { name: '全库重建 #41' });
     const batch = panel.getByRole('group', { name: '失败文档重建 #42' });
+    await expect(all.getByRole('progressbar')).toHaveText('99.9%');
+    await expect(batch.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '40');
     for (const width of [1366, 390, 320]) {
         await page.setViewportSize({ width, height: 900 });
         await expect(all.getByRole('button', { name: '暂停' })).toBeVisible();
@@ -706,6 +713,41 @@ test('重建任务支持分批暂停、继续和确认终止，窄屏与重新�
     await expect(batch).toContainText('已终止');
     await expect(batch.getByRole('button')).toHaveCount(0);
     expect(actions).toEqual([['41', 'pause'], ['41', 'resume'], ['42', 'cancel']]);
+});
+
+test('行内重建只提交当前就绪文档，完成后保留用户勾选', async ({ page }) => {
+    test.setTimeout(60_000);
+    test.skip(process.env.PIVOT_E2E_ISOLATED !== 'true', '需要隔离 PostgreSQL 测试库');
+    const login = await page.request.post('/api/auth/login', { data: { username: 'admin', password: process.env.DEFAULT_ADMIN_PASSWORD || 'E2eAdmin123' } });
+    expect(login.ok()).toBeTruthy();
+    const headers = { 'x-csrf-token': (await page.context().cookies()).find(cookie => cookie.name === 'pivot_csrf_token')?.value };
+    const file = { name: '行内重建样例.txt', mimeType: 'text/plain', buffer: Buffer.from('知识库行内重建保留资料选择。') };
+    const upload = await page.request.post('/api/rag/upload', { headers, multipart: { file } });
+    expect(upload.ok()).toBeTruthy();
+    const { docId } = await upload.json();
+    const chunk = async () => {
+        const response = await page.request.get(`/api/rag/docs/${docId}`);
+        return response.ok() ? (await response.json()).chunks?.[0]?.id : null;
+    };
+    await expect.poll(chunk, { timeout: 20_000 }).toBeTruthy();
+    const before = await chunk();
+    await page.goto('/chat');
+    await expect(page.locator('#auth-container')).toBeHidden();
+    await page.evaluate(() => window.Pivot.moduleApi('workspaces.navigation').openKnowledgeWorkbench());
+    const row = page.locator(`tr[data-rag-doc-id="${docId}"]`);
+    await row.locator('.rag-doc-check').check();
+    const response = page.waitForResponse(res => res.url().endsWith(`/api/rag/docs/${docId}/reindex`) && res.request().method() === 'POST');
+    const rebuild = row.getByRole('button', { name: '重建', exact: true });
+    await rebuild.click();
+    expect(await (await response).json()).toMatchObject({ success: true, run: { kind: 'single', scheduled: 1 } });
+    await expect(rebuild).toBeDisabled();
+    await expect.poll(async () => {
+        const current = await chunk();
+        return Boolean(current && current !== before);
+    }, { timeout: 20_000 }).toBe(true);
+    await expect(row.locator('.rag-doc-check')).toBeChecked();
+    await expect(rebuild).toBeEnabled({ timeout: 10_000 });
+    await expect(page.locator('#rag-batch-reindex-btn')).toBeVisible();
 });
 
 test('全库重建真实入口由后台调度并重新生成文档分块', async ({ page }) => {

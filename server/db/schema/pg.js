@@ -128,7 +128,7 @@ function buildPgSchemaStatements() {
     };
 }
 
-async function syncIdentitySequences(client) {
+async function syncIdentitySequences(client, signal) {
     try {
         const seqs = await client.query(`
             SELECT table_name, column_name, pg_get_serial_sequence('"' || table_name || '"', column_name) AS seq_name
@@ -137,6 +137,7 @@ async function syncIdentitySequences(client) {
               AND pg_get_serial_sequence('"' || table_name || '"', column_name) IS NOT NULL
         `);
         for (const row of seqs.rows) {
+            if (signal?.aborted) return;
             if (!row.seq_name) continue;
             try {
                 // 表为空时 setval 需指定 is_called=false，保证首次插入获取 id=1；存在记录时对齐 MAX(id) 且 is_called=true。
@@ -175,7 +176,7 @@ async function normalizeLegacyResidualColumnTypes(client) {
     }
 }
 
-async function applyPgSchemaComments() {
+async function applyPgSchemaComments({ signal } = {}) {
     const statements = buildPgCommentStatements();
     const pool = getPgPool();
     if (await isPgSchemaCurrent(pool)) return;
@@ -183,18 +184,20 @@ async function applyPgSchemaComments() {
     let applied = 0;
     try {
         for (const sql of statements) {
+            signal?.throwIfAborted();
             try { await client.query(sql); applied += 1; }
             catch (error) { logger.warn({ sql, err: error.message }, '[PG] 添加表或字段注释失败'); }
         }
     } finally {
         client.release();
     }
+    signal?.throwIfAborted();
     const markerClient = await pool.connect();
     try { await markPgSchemaCurrent(markerClient); } finally { markerClient.release(); }
     logger.info({ applied, total: statements.length }, '[PG] 数据字典注释已应用');
 }
 
-async function initSchemaPg() {
+async function initSchemaPg({ signal } = {}) {
     const pool = getPgPool();
     if (await isPgSchemaCurrent(pool)) {
         logger.debug({ version: PG_SCHEMA_VERSION }, '[PG] Schema 已完成收敛，跳过重复 DDL');
@@ -204,6 +207,7 @@ async function initSchemaPg() {
     const client = await pool.connect();
     try {
         for (const sql of plan.extensions) {
+            signal?.throwIfAborted();
             try { await client.query(sql); }
             catch (error) {
                 if (sql.includes('CREATE EXTENSION IF NOT EXISTS vector')) throw new Error(`[PG Schema] pgvector 扩展安装失败，无法创建 embedding 列: ${error.message}`);
@@ -211,6 +215,7 @@ async function initSchemaPg() {
             }
         }
         for (const sql of plan.helperFunctions) {
+            signal?.throwIfAborted();
             try { await client.query(sql); }
             catch (error) {
                 if (error.code === '42501' || String(error.message).includes('pivot_json_extract')) logger.warn({ err: error.message }, '[PG] 函数已存在且非属主，跳过函数更新');
@@ -218,6 +223,7 @@ async function initSchemaPg() {
             }
         }
         for (const sql of plan.tables) {
+            signal?.throwIfAborted();
             try { await client.query(sql); }
             catch (error) {
                 if (error.code === '42501' || error.code === '42P07' || String(error.message).includes('already exists')) logger.warn({ err: error.message }, '[PG] 表已存在或权限受限，跳过建表');
@@ -225,14 +231,17 @@ async function initSchemaPg() {
             }
         }
         for (const sql of plan.residualColumns) {
+            signal?.throwIfAborted();
             try { await client.query(sql); }
             catch (error) {
                 if (error.code === '42501' || error.code === '42701') logger.warn({ sql, err: error.message }, '[PG] 当前用户非表属主或列已存在，跳过遗留列补齐');
                 else throw error;
             }
         }
+        signal?.throwIfAborted();
         await normalizeLegacyResidualColumnTypes(client);
         for (const sql of plan.foreignKeys) {
+            signal?.throwIfAborted();
             try { await client.query(sql); }
             catch (error) {
                 if (error.code === '42501' || error.code === '42710') logger.warn({ sql: sql.trim().slice(0, 200), err: error.message }, '[PG] 当前用户非表属主或外键已存在，跳过外键补建');
@@ -247,6 +256,7 @@ async function initSchemaPg() {
             }
         }
         for (const sql of plan.indexes) {
+            signal?.throwIfAborted();
             try { await client.query(sql); }
             catch (error) {
                 if (error.code === '42501' || error.code === '42P07') logger.warn({ sql: sql.slice(0, 200), err: error.message }, '[PG] 当前用户非属主或索引已存在，跳过索引补建');
@@ -259,10 +269,13 @@ async function initSchemaPg() {
             }
         }
         for (const sql of plan.fulltextIndexes) {
+            signal?.throwIfAborted();
             try { await client.query(sql); }
             catch (error) { logger.warn({ err: error.message }, '[PG] pg_trgm 全文索引创建失败，全文检索将退化为顺序扫描'); }
         }
-        await syncIdentitySequences(client);
+        signal?.throwIfAborted();
+        await syncIdentitySequences(client, signal);
+        signal?.throwIfAborted();
     } finally {
         client.release();
     }

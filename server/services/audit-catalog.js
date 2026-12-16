@@ -2,6 +2,10 @@
 
 // 按注册模板选择业务名称，不使用 URL 实参或请求正文生成文案。
 const routes = {
+    '/api/auth/login': ['用户登录验证', '账号认证'],
+    '/api/auth/refresh': ['刷新身份令牌', '账号认证'],
+    '/api/mcp/local-device/connector/heartbeat': ['本机连接器心跳', '本机助手连接'],
+    '/api/mcp/local-device/connector/tasks/claim': ['领取本机连接器任务', '本机助手连接'],
     '/api/apps/:appId/visits': ['访问应用', '应用中心'],
     '/api/admin/settings/visits': ['记录设置菜单访问', '系统设置'],
     '/api/admin/settings/load-failures': ['记录设置加载异常', '系统设置'],

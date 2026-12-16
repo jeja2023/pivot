@@ -12,8 +12,9 @@
         document: '文档', analysis: '数据分析', account: '账号', speech: '语音', delivery: '文件交付', knowledge: '知识库', other: '其他'
     };
     const label = key => Object.hasOwn(labels, key) ? labels[key] : '未知';
-    const categoryName = key => window.Pivot.moduleApi('settings.auditRequests').categoryName(key);
-    const localizeReason = reason => window.Pivot.moduleApi('settings.auditRequests').localizeReason(reason);
+    const auditRequests = () => window.Pivot.moduleApi('settings.auditRequests');
+    const categoryName = key => auditRequests().categoryName(key);
+    const localizeReason = reason => auditRequests().localizeReason(reason);
     const eventTime = record => record.timestamp ? formatDateToCN(record.timestamp) : '时间未知';
     let request, account, boundary, applied = '', jobTimer, jobExpireTimer, jobId, jobExpiresAt = 0, jobVersion = 0, activeTrigger = null;
     const fields = () => Array.from(document.querySelectorAll('#audit-filters [id^="log-filter-"]'));
@@ -64,7 +65,7 @@
     }
 
     function filters() {
-        const params = new URLSearchParams();
+        const params = new URLSearchParams({ view: auditRequests().currentView() });
         for (const field of fields()) {
             const value = field.value.trim();
             const key = field.id.slice('log-filter-'.length);
@@ -177,6 +178,13 @@
         }
     }
 
+    function resetFilters(view = 'focus') {
+        const form = $('audit-filters');
+        if (!form) return;
+        form.reset();
+        auditRequests().setView(view);
+    }
+
     function reset() {
         visit = null;
         closeDetailModal(false);
@@ -185,7 +193,7 @@
         if ($('audit-package-btn')) $('audit-package-btn').disabled = false;
         account = null; boundary = null; applied = '';
         $('log-list-body')?.replaceChildren();
-        $('audit-filters')?.reset();
+        resetFilters();
         $('pagination-logs')?.replaceChildren();
         for (const id of ['audit-summary','audit-health-detail','audit-health-status']) {
             if ($(id)) $(id).textContent = '';
@@ -223,7 +231,7 @@
 
     function trace(key, value, objectType) {
         closeDetailModal(false);
-        $('audit-filters').reset();
+        resetFilters('all');
         if (isSuperAdminUser()) $('log-filter-dataset').value = 'all';
         $('log-filter-' + key).value = value;
         if (key === 'objectId' && objectType) $('log-filter-objectType').value = objectType;
@@ -258,7 +266,7 @@
         return ['runId', 'requestId', 'operationId', 'objectId', 'visitId'].some(key => params.has(key));
     }
 
-    function resultBadgeClass(result) {
+    function resultToneClass(result) {
         if (['denied', 'interrupted', 'failed'].includes(result)) return 'is-failed';
         if (result === 'success') return 'is-success';
         if (['partial', 'pending', 'cancelled', 'skipped'].includes(result)) return 'is-warning';
@@ -324,6 +332,7 @@
         'settings.visit': '访问系统设置',
         'settings.load_failed': '设置数据加载失败',
         'audit.read': '查阅审计日志',
+        'audit.api.read': '查阅接口调用记录',
         'audit.export': '导出审计日志',
         'chat.prompt.update': '更新会话提示词',
         'chat.export': '导出对话记录',
@@ -630,7 +639,7 @@
             const metaText = document.createElement('span');
             metaText.textContent = [label(record.dataset) + ' #' + record.id, eventTime(record), displayUser].filter(Boolean).join(' · ');
             const badge = document.createElement('span');
-            badge.className = 'audit-result-badge ' + resultBadgeClass(m.result);
+            badge.className = 'audit-result-badge ' + resultToneClass(m.result);
             badge.textContent = resultText;
             subtitle.append(metaText, badge);
         }
@@ -762,15 +771,8 @@
         cell(sourceText, 'text-center' + (!m.source || m.source === 'unknown' ? ' audit-muted' : ''));
         cell(record.action, 'audit-col-action');
 
-        const resultTd = document.createElement('td');
-        const resultTone = ['denied', 'interrupted', 'failed'].includes(m.result) ? 'audit-failed' : m.result === 'success' ? 'audit-ok' : '';
-        resultTd.className = ['text-center', 'audit-col-result', resultTone].filter(Boolean).join(' ');
+        const resultTd = cell(resultText, 'text-center audit-col-result ' + resultToneClass(m.result));
         resultTd.title = [categoryName(record.category), resultText, localizeReason(m.reason)].filter(Boolean).join(' · ');
-        const badge = document.createElement('span');
-        badge.className = 'audit-result-badge ' + resultBadgeClass(m.result);
-        badge.textContent = resultText;
-        resultTd.append(badge);
-        tr.append(resultTd);
 
         const detailTd = document.createElement('td');
         detailTd.className = 'audit-col-details';
@@ -798,6 +800,7 @@
         if (!$('audit-filters')) return;
         if (account && account !== owner()) reset();
         account = owner();
+        auditRequests().bindViews();
         const current = account, params = filters(), query = params.toString();
         const tbody = $('log-list-body');
         if (query !== applied || (page === 1 && !paginate)) boundary = null;
@@ -820,14 +823,14 @@
             boundary = data.boundary; applied = query;
             healthStatus(data.health);
             $('logs-export-btn').disabled = !isSuperAdminUser();
-            const summaryTail = isTraceFilterActive(params) && Number(data.total) === 1
+            const hint = isTraceFilterActive(params) && Number(data.total) === 1
                 ? '当前追踪编号暂未发现其他跨表或后续阶段记录'
-                : '展开详情可追踪关联事件';
-            const groups = window.Pivot.moduleApi('settings.auditRequests').renderAuditRows(tbody, data.data, (page - 1) * limit,
-                { row, label, eventTime, resolveAuditFeature, localizeActionCode });
-            const hint = groups ? `本页 ${groups} 组重复请求默认显示各组最新一条，点击序号旁的条数可展开，导出保留逐条记录` : summaryTail;
+                : '点击详情可追踪关联事件';
+            const offset = (page - 1) * limit;
             $('audit-summary').textContent = `共 ${data.total} 条 · ${data.asOf || '本次查询'} 已提交记录 · ${hint}`;
-            if (!data.data.length) renderTableMessage(tbody, 12, '暂无匹配的日志');
+            if (data.data.length) tbody.replaceChildren(...data.data.map((record, index) => row(record, offset + index + 1)));
+            else renderTableMessage(tbody, 12, params.get('view') === 'all'
+                ? '暂无匹配的日志' : '当前视图暂无匹配的日志，可切换到「全部日志」查询');
             renderPagination('logs', data.total, page);
             if (jobExpiresAt && Date.now() >= jobExpiresAt) hidePackageBar({ clearJob: true });
             if (isSuperAdminUser() && !jobId && !jobTimer) void pollJob();
@@ -840,7 +843,10 @@
         }
     }
 
-    function clear() { $('audit-filters').reset(); return window.Pivot.legacy.loadLogs(1); }
+    function clear() {
+        resetFilters();
+        return window.Pivot.legacy.loadLogs(1);
+    }
     function download() {
         const params = filters();
         if (params.toString() !== applied) return showToast('筛选条件已改变，请先查询。', 'warning');

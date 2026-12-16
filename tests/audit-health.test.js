@@ -148,6 +148,8 @@ test('审计日志页面左对齐布局、模块来源拆列展示，历史无�
             await window.auditApi.load(1, 20);
         });
         const headers = await page.locator('#tab-content-logs thead th').allInnerTexts();
+        assert.equal(await page.getByRole('button', { name: '重点日志' }).getAttribute('aria-pressed'), 'true');
+        assert.equal(await page.getByLabel('合并同类记录').count(), 0);
         assert.deepEqual(headers, ['序号', '时间', '用户', '显示名', '部门', 'IP', '模块', '功能', '来源', '操作', '结果', '详情']);
         assert.equal(await page.locator('#tab-content-logs').evaluate(el => window.getComputedStyle(el).textAlign), 'left');
         assert.equal(await page.locator('#audit-health').evaluate(el => window.getComputedStyle(el).textAlign), 'left');
@@ -174,6 +176,12 @@ test('审计日志页面左对齐布局、模块来源拆列展示，历史无�
         assert.equal(firstCells[8], '桌面');
         assert.equal(firstCells[10], '中断');
         assert.equal(firstCells[11], '实时事件推送流');
+        const results = page.locator('#log-list-body .audit-col-result');
+        assert.deepEqual(await results.allInnerTexts(), ['中断', '未知', '成功', '已接纳', '成功']);
+        assert.equal(await results.locator('*').count(), 0, '结果文字应直接显示在单元格内');
+        assert.match(await results.first().getAttribute('title'), /中断.*响应完成前连接已断开/);
+        const colors = await results.evaluateAll(cells => cells.map(cell => window.getComputedStyle(cell).color));
+        assert.equal(new Set(colors).size, 4, '中断、未知、成功和已接纳应使用不同的状态色');
         const secondCells = await page.locator('#log-list-body tr').nth(1).locator('td').allInnerTexts();
         assert.equal(secondCells[4], '办公室');
         assert.equal(secondCells[5], '127.0.0.1');
@@ -194,9 +202,10 @@ test('审计日志页面左对齐布局、模块来源拆列展示，历史无�
         // 1. 点击第 1 行（GET /api/events）文字打开详情弹窗，中文化展示且仅显示「追踪请求」
         await page.locator('#log-list-body tr').first().locator('.audit-detail-trigger').click();
         assert.equal(await page.locator('#audit-detail-modal').isVisible(), true);
+        assert.equal(await page.locator('#audit-detail-subtitle .audit-result-badge').innerText(), '中断');
         const firstModalText = await page.locator('#audit-detail-content').innerText();
         assert.match(firstModalText, /实时事件推送流/);
-        assert.match(firstModalText, /客户端主动断开连接/);
+        assert.match(firstModalText, /响应完成前连接已断开，未确认送达/);
         assert.match(firstModalText, /读取 · 实时事件推送流/);
         assert.deepEqual(await page.locator('#audit-detail-footer button').allInnerTexts(), ['追踪请求']);
         await page.locator('#audit-detail-close').click();
@@ -237,6 +246,7 @@ test('审计日志页面左对齐布局、模块来源拆列展示，历史无�
         await page.getByRole('button', { name: '追踪对象' }).click();
         assert.equal(await page.locator('#log-filter-objectType').inputValue(), 'local-devices');
         assert.equal(await page.locator('#log-filter-objectId').inputValue(), 'job-99');
+        assert.equal(await page.getByRole('button', { name: '全部日志' }).getAttribute('aria-pressed'), 'true');
         const queries = await page.evaluate(async () => {
             const requests = [];
             const api = window.auditApi;
@@ -359,92 +369,89 @@ test('审计日志页面左对齐布局、模块来源拆列展示，历史无�
         });
         const sent = await page.evaluate(async () => {
             window.auditApi.reset();
-            const params = [];
-            const event = (id, path, ip, time, reason = 'AUTH_MISSING') => ({
-                id, dataset: 'audit', category: 'background', timestamp: '2026-12-15 06:' + time,
-                details: path, action: '读取业务请求', ip_address: ip,
-                audit_meta: { result: 'denied', reason, source: 'desktop', code: 'GET ' + path,
-                    httpStatus: 401, actorType: 'anonymous', requestId: 'poll-' + id }
+            const params = window.auditQueries = [];
+            window.Pivot.legacy.loadLogs = page => window.auditApi.load(page, 15);
+            window.renderPagination = (_tab, total) => { window.pageTotal = total; };
+            const records = Array.from({ length: 30 }, (_, index) => {
+                const ordinary = index >= 2 && index < 9;
+                const path = index === 1 ? '/api/announcements/history' : '/api/announcements/active';
+                return {
+                    id: 30 - index, dataset: 'audit', category: ordinary ? 'business' : 'background',
+                    timestamp: '2026-12-15 06:10:' + String(59 - index), ip_address: '10.0.0.1',
+                    details: ordinary ? '本页 15 条' : path, action: ordinary ? '查阅审计日志' : '读取业务请求',
+                    audit_meta: ordinary
+                        ? { code: 'audit.read', result: 'success', source: 'web', visitId: 'a'.repeat(32) }
+                        : { result: 'denied', reason: 'AUTH_MISSING', source: 'desktop', code: 'GET ' + path,
+                            httpStatus: 401, actorType: 'anonymous', requestId: 'poll-' + index }
+                };
             });
-            const active = '/api/announcements/active', history = '/api/announcements/history';
-            const data = [
-                event(6, active, '10.0.0.1', '10:02'), event(5, history, '10.0.0.1', '10:01'),
-                event(4, active, '10.0.0.2', '10:00'), event(3, active, '10.0.0.2', '04:00'),
-                event(2, active, '10.0.0.2', '03:00', 'TOKEN_INVALID'),
-                ...[1, 0].map(id => ({
-                    ...event(id, '/api', '10.0.0.2', '02:00'), category: 'security', action: '提交业务请求',
-                    timestamp: id ? '2026-12-15 00:00:01' : '2026-12-14 23:59:59',
-                    audit_meta: { code: 'POST /api', source: 'web', httpStatus: 403, result: 'denied', reason: 'CSRF_INVALID', requestId: 'post-' + id }
-                }))
-            ];
             window.apiFetch = async url => {
                 if (url.includes('/compliance/jobs')) return { ok: true, json: async () => ({ job: null }) };
                 params.push(url);
-                return { ok: true, json: async () => ({ data, total: data.length, boundary: '6' }) };
+                const filters = new URL(url, window.location.origin).searchParams;
+                const offset = (Number(filters.get('page')) - 1) * 15;
+                const data = records.slice(offset, offset + 15);
+                return { ok: true, json: async () => ({ data, total: records.length, boundary: '30' }) };
             };
             window.downloadFileByFetch = url => params.push(url);
-            document.getElementById('log-filter-category').value = 'background';
+            window.Pivot.moduleApi('settings.auditRequests').setView('all');
             await window.auditApi.load(1, 15);
             window.auditApi.download();
             return params;
         });
         assert.equal(sent.length, 2);
-        assert.ok(sent.every(url => url.includes('category=background')));
-        assert.match(sent[1], /boundary=6/);
-        const toggle = page.locator('.audit-group-toggle').first();
-        assert.equal(await page.locator('.audit-group-toggle').count(), 2);
-        assert.match(await page.locator('#audit-summary').innerText(), /2 组重复请求.*最新一条.*导出保留逐条记录/);
-        const visibleRows = page.locator('#log-list-body tr:visible');
-        const checkColumns = async () => {
-            const aligned = await visibleRows.evaluateAll(rows => {
+        assert.ok(sent.every(url => url.includes('view=all') && !url.includes('grouped=')));
+        assert.equal(await page.evaluate(() => window.pageTotal), 30);
+        assert.match(sent[1], /boundary=30/);
+        assert.match(await page.locator('#audit-summary').innerText(), /共 30 条/);
+        const rows = page.locator('#log-list-body tr:visible');
+        const checkPage = async offset => {
+            assert.equal(await rows.count(), 15);
+            assert.equal(await page.locator('#log-list-body button[aria-expanded]').count(), 0);
+            assert.deepEqual(await rows.locator('.audit-col-index').allInnerTexts(),
+                Array.from({ length: 15 }, (_, i) => String(offset + i + 1)));
+            const aligned = await rows.evaluateAll(items => {
                 const heads = Array.from(document.querySelectorAll('.audit-log-table thead th'));
-                return rows.every(row => row.cells.length === heads.length && row.offsetHeight === 36
+                return items.every(row => row.cells.length === heads.length && row.offsetHeight === 36
                     && Array.from(row.cells).every((cell, i) => cell.colSpan === 1
                         && cell.offsetLeft === heads[i].offsetLeft && cell.offsetWidth === heads[i].offsetWidth));
             });
-            assert.ok(aligned, '页首、页尾的折叠行和普通行应与表头逐列对齐，并保持相同行高');
+            assert.ok(aligned, '重复记录与其他日志应保持相同行高并逐列对齐');
+            return (await page.locator('.audit-log-table').boundingBox()).height;
         };
-        await checkColumns();
-        assert.equal(await visibleRows.count(), 5);
-        assert.equal(await toggle.innerText(), '2 条');
-        assert.match(await toggle.getAttribute('aria-label'), /展开 2 条拒绝.*首次 .*10:01.*末次 .*10:02/);
-        const group = visibleRows.first();
-        assert.equal(await group.locator('.audit-col-index .audit-group-toggle').count(), 1);
-        assert.equal(await group.locator('.audit-col-time').innerText(), '2026-12-15 06:10:01–06:10:02');
-        assert.deepEqual((await group.locator('td').allInnerTexts()).slice(2, 11),
-            ['未登录', '—', '—', '10.0.0.1', '未知', '系统公告', '桌面', '读取业务请求', '拒绝']);
-        assert.equal(await group.locator('.audit-result-badge.is-failed').count(), 1);
-        await group.locator('.audit-detail-trigger').click();
-        assert.match(await page.locator('#audit-detail-content').innerText(), /poll-6/);
-        await page.keyboard.press('Escape');
-        await toggle.press('Enter');
-        assert.equal(await toggle.getAttribute('aria-expanded'), 'true');
-        assert.equal(await visibleRows.count(), 6);
-        assert.equal(await group.locator('.audit-col-time').innerText(), '2026-12-15 06:10:02');
-        assert.equal(await visibleRows.nth(1).locator('.audit-col-index').innerText(), '2');
-        await page.getByRole('button', { name: /获取历史公告/ }).click();
+        const height = await checkPage(0);
+        assert.equal(await rows.first().locator('.audit-col-time').innerText(), '2026-12-15 06:10:59');
+        assert.equal(await rows.nth(1).locator('.audit-col-time').innerText(), '2026-12-15 06:10:58');
+        assert.equal(await rows.locator('.audit-col-result.is-failed').count(), 8);
+        await page.getByRole('button', { name: /获取历史公告/ }).press('Enter');
         const pollDetail = await page.locator('#audit-detail-content').innerText();
         assert.match(pollDetail, /未携带登录凭证/);
         assert.match(pollDetail, /AUTH_MISSING/);
-        assert.match(pollDetail, /poll-5/);
+        assert.match(pollDetail, /poll-1/);
         await page.keyboard.press('Escape');
-        await toggle.click();
+        await page.evaluate(() => window.auditApi.load(2, 15, { paginate: true }));
+        assert.equal(await checkPage(15), height);
+        assert.equal(await rows.locator('.audit-col-result.is-failed').count(), 15);
         await page.setViewportSize({ width: 390, height: 840 });
-        await checkColumns();
-        await toggle.click();
-        assert.equal(await toggle.getAttribute('aria-expanded'), 'true');
-        const legacyGroup = page.locator('.audit-group-toggle').last();
-        assert.match(await legacyGroup.getAttribute('aria-label'), /2 条拒绝.*安全事件.*未记录具体接口/);
-        const midnight = visibleRows.last().locator('.audit-col-time');
-        assert.equal(await midnight.innerText(), '2026-12-14 23:59:59–次日 00:00:01');
-        assert.ok(await midnight.evaluate(cell => cell.scrollWidth <= cell.clientWidth), '跨日时间范围应完整可见');
-        await legacyGroup.click();
-        assert.equal(await visibleRows.count(), 7);
-        await checkColumns();
-        await page.getByRole('button', { name: /^未记录具体接口/ }).first().click();
-        assert.match(await page.locator('#audit-detail-content').innerText(), /防跨站请求校验失败/);
+        const narrowHeight = await checkPage(15);
+        await rows.last().locator('.audit-detail-trigger').click();
+        assert.match(await page.locator('#audit-detail-content').innerText(), /poll-29/);
         await page.keyboard.press('Escape');
+        await page.evaluate(() => window.auditApi.load(1, 15, { paginate: true }));
+        assert.equal(await checkPage(0), narrowHeight);
         assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1));
+
+        // 切换账号后，迟到的整页结果不能恢复旧记录。
+        await page.evaluate(async () => {
+            let resume;
+            window.apiFetch = () => new Promise(resolve => { resume = resolve; });
+            const loading = window.auditApi.load(2, 15, { paginate: true });
+            window.Pivot.legacy.currentUser = { id: 3, role: 'admin' };
+            window.auditApi.reset();
+            resume({ ok: true, json: async () => ({ data: [{ action: '旧账号的记录' }], total: 1 }) });
+            await loading;
+        });
+        assert.equal(await page.locator('#log-list-body tr').count(), 0);
     } finally {
         await browser?.close();
         server.closeAllConnections?.();

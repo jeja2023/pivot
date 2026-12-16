@@ -1,8 +1,13 @@
-/**
- * HTTP server lifecycle. App assembly stays in index.js until the bootstrap
- * migration is complete; this module owns listening and graceful shutdown.
- */
-function startHttpServer({
+// 在加载应用模块前就接收信号。重复信号保留首次停止原因，不重置清理时限。
+function registerShutdownSignals(processRef = process) {
+    const controller = new AbortController();
+    for (const name of ['SIGTERM', 'SIGINT']) {
+        processRef.on(name, () => controller.abort(name));
+    }
+    return controller.signal;
+}
+
+function prepareHttpServer({
     app,
     port,
     logger,
@@ -16,20 +21,28 @@ function startHttpServer({
     terminateCapabilityWorkers,
     stopSpeechService,
     processRef = process,
+    shutdownSignal = registerShutdownSignals(processRef),
+    waitForStartup,
     shutdownTimeoutMs = 15000,
     getPendingWrites = () => require('./services/db-write-queue').getQueueStatus()
 }) {
     let shuttingDown = false;
     let exitStarted = false;
-    const server = app.listen(port, () => {
-        logger.info({ port, url: 'http://localhost:' + port, version }, 'Pivot AI（智枢）服务已启动');
-        if (typeof scheduleMaintenanceTasks === 'function') scheduleMaintenanceTasks();
-    });
+    let server;
+    function listen() {
+        if (shuttingDown) return;
+        server = app.listen(port, () => {
+            if (shuttingDown) return;
+            logger.info({ port, url: 'http://localhost:' + port, version }, 'Pivot AI（智枢）服务已启动');
+            if (typeof scheduleMaintenanceTasks === 'function') scheduleMaintenanceTasks();
+        });
+        return { server, gracefulShutdown };
+    }
 
     const gracefulShutdown = (signal) => {
         if (shuttingDown) return;
         shuttingDown = true;
-        logger.info({ signal }, '进程退出，正在关闭 HTTP 服务');
+        logger.info({ signal }, server ? '进程退出，正在关闭 HTTP 服务' : '收到停止信号，正在取消服务启动');
         let finished = false;
         let shutdownFailed = false;
         let stage = '关闭连接';
@@ -49,7 +62,7 @@ function startHttpServer({
             let pendingWrites;
             try { pendingWrites = getPendingWrites(); } catch (_) { pendingWrites = null; }
             logger.warn({ stage, pendingWrites }, '服务停止超过总时限，未完成工作将由持久恢复处理');
-            try { server.closeAllConnections?.(); } finally { finish(1); }
+            try { server?.closeAllConnections?.(); } finally { finish(1); }
         }, Math.max(1, shutdownTimeoutMs));
         // 两类停止动作独立执行并立即处理异常，避免一项失败阻断另一项。
         const backgroundStopped = Promise.all([
@@ -80,6 +93,17 @@ function startHttpServer({
             ]);
             clearTimeout(backgroundTimeout);
             if (finished) return;
+            if (!server && waitForStartup) {
+                // 已开始的初始化事务先收尾，避免关闭连接池后又有启动任务发起写入。
+                stage = '等待初始化结束';
+                try {
+                    await waitForStartup();
+                } catch (err) {
+                    logger.warn({ err }, '停止期间初始化失败，继续清理资源');
+                    code = 1;
+                }
+                if (finished) return;
+            }
             stage = '停止语音服务';
             try {
                 if (typeof stopSpeechService === 'function') await stopSpeechService();
@@ -105,26 +129,29 @@ function startHttpServer({
             }
             finish(code);
         };
-        server.closeIdleConnections?.();
-        server.close(() => {
+        const finishShutdown = () => {
             exitWithCode(0).catch(err => {
-                logger.warn({ err }, '关闭服务时数据库写入队列刷新失败');
+                logger.warn({ err, stage }, '停止服务时清理失败');
                 finish(1);
             });
-        });
+        };
+        if (!server) return finishShutdown();
         forceCloseTimer = setTimeout(() => {
             server.closeAllConnections?.();
-            // 信号触发的连接收口仍属于有序关闭，而不是服务故障。
-            exitWithCode(0).catch(err => {
-                logger.warn({ err }, '强制关闭服务时数据库写入队列刷新失败');
-                finish(1);
-            });
+            finishShutdown();
         }, 5000).unref();
+        server.closeIdleConnections?.();
+        server.close(finishShutdown);
     };
 
-    processRef.on('SIGTERM', () => gracefulShutdown('SIGTERM'));
-    processRef.on('SIGINT', () => gracefulShutdown('SIGINT'));
-    return { server, gracefulShutdown };
+    const stop = () => gracefulShutdown(shutdownSignal.reason);
+    if (shutdownSignal.aborted) stop();
+    else shutdownSignal.addEventListener('abort', stop, { once: true });
+    return { listen };
 }
 
-module.exports = { startHttpServer };
+function startHttpServer(options) {
+    return prepareHttpServer(options).listen();
+}
+
+module.exports = { registerShutdownSignals, prepareHttpServer, startHttpServer };

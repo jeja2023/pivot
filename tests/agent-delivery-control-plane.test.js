@@ -622,6 +622,41 @@ test('同一设备的并发首次注册以同一公钥幂等收敛为一条记�
     }
 });
 
+test('并发设备轮询只共享在途租约回收，各自查询任务，下一轮仍能回收', { ...skipWithoutDatabase, timeout: 15000 }, async t => {
+    const tenantId = await ensureTenant(`pivot-tenant-poll-${suffix}`);
+    const user = { ...(await ensureUser(`pivot_poll_${suffix}`)), tenant_id: tenantId };
+    const devices = [`poll-${suffix}-a`, `poll-${suffix}-b`];
+    const db = pool(), query = db.query.bind(db);
+    t.after(async () => {
+        await query('DELETE FROM agent_local_device_nonces WHERE device_id=ANY($1::text[])', [devices]);
+        await query('DELETE FROM agent_local_devices WHERE device_id=ANY($1::text[])', [devices]);
+    });
+    for (const device of devices) await registerTestDevice(user, device);
+    for (const [claim, table] of [[claimConnectorTask, 'agent_local_connector_tasks'], [claimDeliveryIntent, 'agent_artifact_delivery_intents']]) {
+        let updates = 0, checks = 0, release;
+        const bothChecked = new Promise(resolve => { release = resolve; });
+        const lookups = [];
+        const mock = t.mock.method(db, 'query', async (sql, params) => {
+            const result = await query(sql, params);
+            if (sql.includes('SELECT * FROM agent_local_devices WHERE device_id')) {
+                if (++checks === 2) release();
+                await bothChecked;
+            }
+            if (sql.includes('UPDATE ' + table)) updates++;
+            if (sql.includes('SELECT * FROM ' + table)) lookups.push(params[2]);
+            return result;
+        });
+        try {
+            const results = await Promise.all(devices.map(deviceId => claim(user, { deviceId })));
+            assert.ok(results.every(item => item.status === 'idle'));
+            assert.deepEqual(lookups.sort(), devices);
+            assert.equal(updates, 3);
+            await claim(user, { deviceId: devices[0] });
+            assert.equal(updates, 6);
+        } finally { mock.mock.restore(); }
+    }
+});
+
 test('持久化桌面连接器按显式设备领取只读任务，服务端重查结果而非依赖内存 Promise', skipWithoutDatabase, async () => {
     const tenantId = await ensureTenant(`pivot-tenant-connector-${suffix}`);
     const user = { ...(await ensureUser(`pivot_connector_${suffix}`)), tenant_id: tenantId };

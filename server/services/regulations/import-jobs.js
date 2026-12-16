@@ -4,6 +4,7 @@ const path = require('path');
 const { query, queryOne, execute, transaction } = require('../../db/client');
 const { getBeijingTimestamp } = require('../../time');
 const { logger: defaultLogger } = require('../../logger');
+const { createDatabasePoll } = require('../database-poll');
 const {
     createRegulationDocumentFromUpload,
     findRegulationDuplicateByHash,
@@ -317,6 +318,7 @@ function createRegulationImportWorker({
     workerId = `regulations-import-${process.pid}`,
     pollIntervalMs = 1000,
     logger = defaultLogger,
+    poolSnapshot,
     setIntervalFn = setInterval,
     clearIntervalFn = clearInterval,
     recoverJobs = recoverRegulationImportJobs,
@@ -328,21 +330,16 @@ function createRegulationImportWorker({
     let running = false;
     let timer = null;
     let startupTask = null;
-    let drainTask = null;
-    let recoveryTask = null;
     let shutdownRequested = false;
-    function recover() {
-        if (recoveryTask) return recoveryTask;
-        const task = Promise.resolve().then(() => recoverJobs());
-        recoveryTask = task;
-        task.then(() => { if (recoveryTask === task) recoveryTask = null; }, () => { if (recoveryTask === task) recoveryTask = null; });
-        return task;
-    }
+    const recovery = createDatabasePoll(recoverJobs,
+        (error, info) => logger.warn({ err: error.message, ...info }, '法规导入租约恢复失败'), poolSnapshot);
+    const claims = createDatabasePoll(drainWork,
+        (error, info) => logger.warn({ err: error.message, ...info }, '法规导入任务调度失败'), poolSnapshot);
     async function drainWork() {
         if (!started || running) return;
         running = true;
         try {
-            while (started) {
+            while (started && recovery.ready()) {
                 const job = await claimJob({ workerId });
                 if (!job) break;
                 try {
@@ -356,25 +353,22 @@ function createRegulationImportWorker({
             running = false;
         }
     }
-    function drain() {
-        if (drainTask) return drainTask;
-        const task = Promise.resolve().then(drainWork);
-        drainTask = task;
-        task.then(() => { if (drainTask === task) drainTask = null; }, () => { if (drainTask === task) drainTask = null; });
-        return task;
+    async function drain() {
+        if (started && recovery.ready()) await claims.tick();
     }
     function start() {
         if (started || shutdownRequested) return Promise.resolve({ started, running });
         started = true;
         const task = (async () => {
-            await recover();
+            await recovery.tick({ startup: true });
             if (!started || shutdownRequested) return { started, running };
             timer = setIntervalFn(() => {
-                void recover().catch(error => logger.warn({ err: error.message }, '法规导入租约恢复失败'));
-                void drain().catch(error => logger.warn({ err: error.message }, '法规导入任务调度失败'));
+                if (!started) return;
+                void recovery.tick();
+                void claims.tick();
             }, Math.max(500, Number(pollIntervalMs) || 1000));
             timer?.unref?.();
-            await drain();
+            if (recovery.ready()) await claims.tick({ startup: true });
             return { started, running };
         })().catch(error => { started = false; if (timer) clearIntervalFn(timer); timer = null; throw error; });
         startupTask = task;
@@ -385,7 +379,7 @@ function createRegulationImportWorker({
         started = false;
         if (timer) clearIntervalFn(timer);
         timer = null;
-        await Promise.allSettled([startupTask, drainTask, recoveryTask].filter(Boolean));
+        await Promise.allSettled([startupTask, claims.pending(), recovery.pending()].filter(Boolean));
     }
     async function shutdown() { shutdownRequested = true; await stop(); }
     return { start, stop, shutdown, drain, getRuntimeStatus: () => ({ started, running, workerId }) };

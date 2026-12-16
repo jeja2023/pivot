@@ -408,7 +408,7 @@ async function markKnowledgeDocumentReady({ docId, userId, chunkCount }) {
     `, ['ready', chunkCount, chunkCount, now, now, docId, userId]);
     return Number(result || 0) > 0;
 }
-async function processKnowledgeDocument({ docId, userId, user = null, force = false, resumeCoverage = false, refreshOcrLocations = false, recoverEmbeddings = false, lease = null, signal }) {
+async function processKnowledgeDocument({ docId, userId, user = null, force = false, resumeCoverage = false, refreshOcrLocations = false, recoverEmbeddings = false, lease = null, signal, onIndexProgress }) {
     const normalizedDocId = normalizeKnowledgeDocId(docId);
     const doc = normalizedDocId ? await getKnowledgeDocumentForUser(normalizedDocId, userId) : null;
     if (!doc) throw Object.assign(new Error('未找到指定的知识库文档'), { statusCode: 404, retryable: false });
@@ -485,6 +485,7 @@ async function processKnowledgeDocument({ docId, userId, user = null, force = fa
                     SET indexed_chunks = ?, chunk_count = ?, progress = ?, updated_at = ?
                     WHERE id = ? AND user_id = ? AND deleted_at IS NULL
                 `, [indexed, total, progress, now, stageId, userId]);
+                onIndexProgress?.(progress);
             }
         });
         const coverage = await queryOne(`
@@ -755,9 +756,9 @@ function getKnowledgeIngestionWorker() {
         queue: knowledgeIngestionQueue,
         getConcurrency: getMaxConcurrentIndexes,
         logger,
-        processJob: async (job, { signal }) => {
+        processJob: async (job, { signal, onIndexProgress }) => {
             const result = await processKnowledgeDocument({
-                docId: job.docId, userId: job.userId, force: job.payload?.force === true, signal,
+                docId: job.docId, userId: job.userId, force: job.payload?.force === true, signal, onIndexProgress,
                 recoverEmbeddings: job.payload?.recoverEmbeddings === true,
                 resumeCoverage: job.payload?.resumeCoverage === true, refreshOcrLocations: job.payload?.refreshOcrLocations === true,
                 lease: { jobId: job.id, workerId: job.locked_by, attempts: job.attempts, reindexRunId: job.reindexRunId }

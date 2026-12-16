@@ -577,9 +577,10 @@
     }
 
     let activeLoad = null;
+    let pollFailures = 0, nextPollAt = 0;
 
     function pollAnnouncements() {
-        if (state.initialized && !document.hidden && !activeLoad) void loadActiveAnnouncements();
+        if (state.initialized && !document.hidden && !activeLoad && Date.now() >= nextPollAt) void loadActiveAnnouncements();
     }
 
     async function loadActiveAnnouncements() {
@@ -594,7 +595,11 @@
                 apiJson(`${API_BASE}/announcements/active?includeDismissed=true`, options).catch(() => null),
                 apiJson(`${API_BASE}/announcements/history`, options).catch(() => null)
             ]);
-            if (controller.signal.aborted || owner !== getCurrentUser() || (!activeRes && !historyRes)) return;
+            if (controller.signal.aborted || owner !== getCurrentUser()) return;
+            // 保留最近一次成功内容，连续失败时放慢自动轮询，手动操作仍可立即刷新。
+            pollFailures = activeRes && historyRes ? 0 : Math.min(3, pollFailures + 1);
+            nextPollAt = pollFailures ? Date.now() + Math.min(5, 2 ** pollFailures) * 60000 : 0;
+            if (!activeRes && !historyRes) return;
             if (activeRes) state.items = activeRes.data || [];
             if (historyRes) state.historyItems = historyRes.data || [];
             renderAnnouncements();
@@ -643,6 +648,8 @@
     };
     // 提供可停止的清理钩子（如登出时调用），避免轮询在不需要时继续运行
     window.Pivot.legacy.stopAnnouncements = function () {
+        pollFailures = 0;
+        nextPollAt = 0;
         document.removeEventListener('visibilitychange', pollAnnouncements);
         activeLoad?.abort();
         activeLoad = null;

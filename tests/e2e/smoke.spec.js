@@ -1091,7 +1091,7 @@ test.describe('Pivot browser smoke', () => {
         expect(await checkbox.evaluate(node => node === window.__knowledgeCheckedNode)).toBe(true);
         await expect(filter).toHaveValue('42');
         await expect(page.locator('#rag-workbench-state')).toBeHidden({ timeout: 8_000 });
-        await page.locator('.knowledge-action-menu summary').filter({ hasText: '批量治理' }).click();
+        await expect(page.locator('.knowledge-action-menu #rag-batch-reindex-btn')).toHaveCount(0);
         await page.locator('#rag-batch-reindex-btn').click();
         await expect.poll(() => submittedIds).toEqual([123]);
         await expect(checkbox).not.toBeChecked();
@@ -1123,6 +1123,7 @@ test.describe('Pivot browser smoke', () => {
         await page.route('**/api/knowledge/sources/41/deletion-approvals', route => { approvedBody = route.request().postDataJSON(); return route.fulfill({ json: { approval: { id: 21 } } }); });
         await page.route('**/api/knowledge/sources/41/sync', route => { syncBody = route.request().postDataJSON(); return route.fulfill({ json: { result: { archived: 2 } } }); });
         await page.evaluate(() => { void window.Pivot.moduleApi('workspaces.navigation').openKnowledgeWorkbench?.(); });
+        await page.locator('#knowledge-tools-summary').click();
         await page.locator('#knowledge-product-open').click();
         await page.locator('[data-knowledge-product-tab="sources"]').click();
         await page.locator('[data-knowledge-source-review-deletion="41"]').click();
@@ -1909,7 +1910,7 @@ test.describe('Pivot browser smoke', () => {
         await ensureBrowserSession(page);
         await page.evaluate(() => window.Pivot.moduleApi('workspaces.navigation').openKnowledgeWorkbench?.());
         await expect(page.locator('#knowledge-workbench-modal')).toBeVisible({ timeout: 15_000 });
-        const retrievalMenu = page.locator('.knowledge-action-menu').filter({ hasText: '召回与图谱' });
+        const retrievalMenu = page.locator('.knowledge-action-menu').filter({ hasText: '知识工具' });
         await retrievalMenu.locator('summary').click();
         const openDebug = page.locator('#rag-debug-modal-open-btn');
         await expect(openDebug).toBeVisible();
@@ -2836,6 +2837,7 @@ test.describe('Pivot browser smoke', () => {
         expect(highlighted.ok()).toBeTruthy();
         expect(highlighted.headers()['content-type']).toContain('image/png');
         await page.evaluate(() => { void window.Pivot.moduleApi('workspaces.navigation').openKnowledgeWorkbench?.(); });
+        await page.locator('#knowledge-tools-summary').click();
         await page.locator('#knowledge-product-open').click();
         await page.evaluate(key => {
             window.Pivot.legacy.showConfirm = async () => true;

@@ -48,9 +48,8 @@ const { buildOcrChatContext } = require('./chat-context');
 const { canAccessDocumentJob, markReviewInProgress } = require('./review-assignments');
 const { createOcrRegionService } = require('./regions');
 const { createOcrFeedbackService } = require('./feedback');
-const queue = [];
+const queue = new Map();
 const runningJobs = new Set();
-let runningCount = 0;
 const JOB_LEASE_MS = Math.max(60_000, Number.parseInt(process.env.DOCUMENT_PROCESSING_JOB_LEASE_MS || String(15 * 60 * 1000), 10) || 15 * 60 * 1000);
 const JOB_RECOVERY_BATCH = Math.max(1, Math.min(500, Number.parseInt(process.env.DOCUMENT_PROCESSING_RECOVERY_BATCH || '100', 10) || 100));
 const WORKER_ID = `scoped-v1:${String(process.env.DOCUMENT_PROCESSING_WORKER_ID || `${process.pid}-${crypto.randomUUID()}`).slice(0, 110)}`;
@@ -290,12 +289,7 @@ async function cleanupJobArtifacts(jobId) {
 }
 
 function removeQueuedJob(jobId) {
-    const id = Number.parseInt(jobId, 10);
-    let index = queue.indexOf(id);
-    while (index >= 0) {
-        queue.splice(index, 1);
-        index = queue.indexOf(id);
-    }
+    queue.delete(Number.parseInt(jobId, 10));
 }
 
 function getJobSourceFileIds(job) {
@@ -326,37 +320,37 @@ async function cleanupJobSourceFiles(job, userId) {
     }
 }
 
-function enqueueJob(jobId) {
+function enqueueJob(jobId, { signal } = {}) {
     const id = Number.parseInt(jobId, 10);
-    if (!Number.isSafeInteger(id) || id <= 0) return false;
-    if (!queue.includes(id) && !runningJobs.has(id)) queue.push(id);
+    if (!Number.isSafeInteger(id) || id <= 0 || signal?.aborted) return false;
+    if (!queue.has(id) && !runningJobs.has(id)) queue.set(id, signal);
     drainQueue();
     return true;
 }
 
 function drainQueue() {
-    while (runningCount < getMaxConcurrentJobs() && queue.length > 0) {
-        const jobId = queue.shift();
-        runningCount += 1;
+    while (runningJobs.size < getMaxConcurrentJobs() && queue.size > 0) {
+        const [jobId, signal] = queue.entries().next().value;
+        queue.delete(jobId);
+        if (signal?.aborted) continue;
         runningJobs.add(jobId);
         setImmediate(async () => {
             try {
+                if (signal?.aborted) return;
                 const row = await getJobRow(jobId);
-                if (row && row.status === JOB_STATUSES.QUEUED) {
-                    await processJob(jobId);
-                }
+                if (!signal?.aborted && row?.status === JOB_STATUSES.QUEUED) await processJob(jobId);
             } catch (err) {
                 logger.error({ err: sanitizeErrorMessage(err), jobId }, '文档处理任务执行失败');
             } finally {
                 runningJobs.delete(jobId);
-                runningCount = Math.max(0, runningCount - 1);
                 drainQueue();
             }
         });
     }
 }
 
-async function recoverDocumentProcessingJobs({ limit = JOB_RECOVERY_BATCH } = {}) {
+async function recoverDocumentProcessingJobs({ limit = JOB_RECOVERY_BATCH, signal } = {}) {
+    signal?.throwIfAborted();
     const now = getBeijingTimestamp();
     const cutoff = jobLeaseCutoff();
     const safeLimit = Math.max(1, Math.min(Number.parseInt(limit, 10) || JOB_RECOVERY_BATCH, 500));
@@ -366,6 +360,7 @@ async function recoverDocumentProcessingJobs({ limit = JOB_RECOVERY_BATCH } = {}
         WHERE status = ? AND ((lease_owner LIKE 'scoped-v1:%' AND lease_until < ?) OR ((lease_until IS NULL OR COALESCE(lease_owner, '') NOT LIKE 'scoped-v1:%') AND COALESCE(lease_until, locked_at) < ?)) AND attempts < max_attempts
             AND pg_try_advisory_xact_lock(hashtext('pivot_document_job'), hashtext(id::text))
     `, [JOB_STATUSES.QUEUED, now, JOB_STATUSES.PROCESSING, now, cutoff]);
+    signal?.throwIfAborted();
     const failed = await execute(`
         UPDATE document_jobs
         SET status = ?, locked_at = NULL, completed_at = ?, updated_at = ?,
@@ -373,6 +368,7 @@ async function recoverDocumentProcessingJobs({ limit = JOB_RECOVERY_BATCH } = {}
         WHERE status = ? AND ((lease_owner LIKE 'scoped-v1:%' AND lease_until < ?) OR ((lease_until IS NULL OR COALESCE(lease_owner, '') NOT LIKE 'scoped-v1:%') AND COALESCE(lease_until, locked_at) < ?)) AND attempts >= max_attempts
             AND pg_try_advisory_xact_lock(hashtext('pivot_document_job'), hashtext(id::text))
     `, [JOB_STATUSES.FAILED, now, now, '任务处理租约已过期且达到最大重试次数。', JOB_STATUSES.PROCESSING, now, cutoff]);
+    signal?.throwIfAborted();
     const pending = await query(`
         SELECT id
         FROM document_jobs
@@ -380,11 +376,13 @@ async function recoverDocumentProcessingJobs({ limit = JOB_RECOVERY_BATCH } = {}
         ORDER BY created_at ASC, id ASC
         LIMIT ?
     `, [JOB_STATUSES.QUEUED, cutoff, safeLimit]);
-    pending.forEach(row => enqueueJob(row.id));
+    signal?.throwIfAborted();
+    pending.forEach(row => enqueueJob(row.id, { signal }));
     if (requeued || failed || pending.length) {
         logger.info({ requeued, failed, enqueued: pending.length }, '文档处理任务恢复扫描完成');
     }
-    const exports = await exportActions.recoverPendingExports({ limit: safeLimit }).catch(error => {
+    const exports = await exportActions.recoverPendingExports({ limit: safeLimit, signal }).catch(error => {
+        signal?.throwIfAborted();
         logger.warn({ err: sanitizeErrorMessage(error) }, '文档异步导出恢复失败');
         return { recovered: 0 };
     });
@@ -947,8 +945,8 @@ async function savePageReview({ userId, pageId, revisedText, reviewStatus = 'rev
 
 function getQueueStatus() {
     return {
-        running: runningCount,
-        pending: queue.length,
+        running: runningJobs.size,
+        pending: queue.size,
         maxConcurrent: getMaxConcurrentJobs(),
         runningJobIds: Array.from(runningJobs).slice(0, 20)
     };

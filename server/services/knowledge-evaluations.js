@@ -5,6 +5,7 @@
 // 事实点字段也会随结果保留，供后续本地 judge 模型或人工复核扩展。
 const { query, queryOne, execute, transaction } = require('../db/client');
 const { randomUUID } = require('node:crypto');
+const { createDatabasePoll } = require('./database-poll');
 const { getBeijingTimestamp } = require('../time');
 const { debugRetrieveContext } = require('./rag-index');
 const { retrieveKnowledgeEvidence, materializeKnowledgeAnswerEvidence, isKnowledgeAnswerEvidenceCurrent } = require('./knowledge-answer-service');
@@ -609,17 +610,13 @@ async function getKnowledgeGapReport(userId, { limit = 30 } = {}) {
 
 function recoverKnowledgeEvaluationRuns() {
     const controller = new AbortController();
-    let busy = null;
-    const pollKnowledgeEvaluationQueue = () => {
-        if (busy || controller.signal.aborted) return;
-        busy = executeKnowledgeEvaluationRun(null, { signal: controller.signal })
-            .catch(error => require('../logger').logger.warn({ code: error.code }, '知识库评测队列读取失败'))
-            .finally(() => { busy = null; });
-    };
-    const timer = setInterval(pollKnowledgeEvaluationQueue, 1500);
+    const poll = createDatabasePoll(
+        () => controller.signal.aborted ? null : executeKnowledgeEvaluationRun(null, { signal: controller.signal }),
+        (error, info) => require('../logger').logger.warn({ code: error.code, ...info }, '知识库评测队列读取失败'));
+    const timer = setInterval(poll.tick, 1500);
     timer.unref?.();
-    pollKnowledgeEvaluationQueue();
-    return { async stop() { clearInterval(timer); controller.abort(); await busy; } };
+    void poll.tick();
+    return { async stop() { clearInterval(timer); controller.abort(); await poll.pending(); } };
 }
 
 module.exports = {

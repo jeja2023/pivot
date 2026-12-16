@@ -3,6 +3,46 @@ const test = require('node:test');
 
 const { createDeliveryExecutor } = require('../desktop/delivery/executor');
 
+test('设备心跳失败后不再领取，轮询逐步退避到五分钟，成功恢复正常频率', async t => {
+    t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1000000 });
+    let attest = 0, claims = 0, offline = false;
+    const executor = createDeliveryExecutor({
+        identity: { getDeviceId: () => 'device', getPublicKeyPem: () => 'key', signPayload: () => 'proof' },
+        api: {
+            challenge: async () => ({ nonce: 'sample' }), registerDevice: async () => {},
+            async attest() {
+                attest++;
+                if (offline) throw new Error('设备暂不可用');
+            },
+            async claim() { claims++; return { status: 'idle' }; }
+        },
+        manifest: {}, grants: {}, pollIntervalMs: 30000, attestIntervalMs: 30000
+    });
+    const tick = async ms => {
+        t.mock.timers.tick(ms);
+        await new Promise(resolve => setImmediate(resolve));
+    };
+    executor.start();
+    t.after(() => executor.stop());
+    await tick(0);
+    assert.equal(claims, 1);
+    offline = true;
+    for (const delay of [30000, 60000, 120000, 240000, 300000]) {
+        const before = attest;
+        await tick(delay - 1);
+        assert.equal(attest, before);
+        await tick(1);
+        assert.equal(attest, before + 1);
+        assert.equal(claims, 1);
+    }
+    offline = false;
+    await tick(300000);
+    assert.equal(claims, 2);
+    await tick(30000);
+    assert.equal(claims, 3);
+    assert.equal(executor.getStatus().lastError, '');
+});
+
 test('桌面受控交付对下载与确认均绑定设备 nonce 签名', async () => {
     const calls = [];
     const deviceId = 'desktop-delivery-test-1';

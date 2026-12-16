@@ -331,6 +331,7 @@ function createAgentDeliveryRouter({ authMiddleware, logAction, automationLimite
             signature: req.body?.signature
         });
         const result = await claimDeliveryIntent(req.user, req.body || {});
+        if (req.operationAudit && result.status === 'idle' && !result.intent) req.operationAudit.idlePoll = true;
         if (result.intent) writeLog(req, '领取交付任务', '交付编号 ' + result.intent.id, {
             objectType: 'delivery', objectId: result.intent.id, actorType: 'device', result: 'pending'
         });

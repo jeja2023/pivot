@@ -5,6 +5,7 @@
 const crypto = require('crypto');
 const { query, queryOne, execute, transaction } = require('../db/client');
 const { getBeijingTimestamp } = require('../time');
+const { createQueueRunner } = require('./queue-runner');
 const { assertTenantContext } = require('./agent-tenant-context');
 const { isDeviceOnline, loadActiveDevice, normalizeDeviceId } = require('./agent-local-devices');
 const { getLocalDeviceMcpServerTypeForTool } = require('./local-device-mcp');
@@ -230,11 +231,14 @@ async function reclaimConnectorTasks() {
     await execute(`UPDATE agent_local_connector_tasks SET state = CASE WHEN attempt_count >= ? THEN 'failed' ELSE 'pending' END, claim_token_hash = NULL, lease_expires_at = NULL, updated_at = ? WHERE state = 'claimed' AND lease_expires_at <= ?`, [CONNECTOR_MAX_ATTEMPTS, now, now]);
 }
 
+// 只复用正在执行的全局租约回收。设备校验和领取查询仍按每个请求独立执行。
+const connectorRecovery = createQueueRunner(reclaimConnectorTasks);
+
 async function claimConnectorTask(user, input = {}) {
     const tenant = await assertTenantContext(user);
     const deviceId = normalizeDeviceId(input.deviceId);
     await loadActiveDevice(user.id, deviceId);
-    await reclaimConnectorTasks();
+    await connectorRecovery.drain();
     const now = getBeijingTimestamp();
     const candidate = await queryOne(`
         SELECT * FROM agent_local_connector_tasks

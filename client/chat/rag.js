@@ -96,9 +96,10 @@ const renderRagActions = (doc) => {
         if (/\.pdf$/i.test(String(doc.name || '')) && Number(coverage.processedPages || 0) > 0) {
             buttons.push(`<button type="button" class="btn-secondary rag-refresh-ocr-location-btn" data-rag-id="${doc.id}" title="为旧扫描页补充引用定位坐标">补充定位</button>`);
         }
-        if (doc.status === 'error' && doc.source_path) {
-            buttons.push(`<button type="button" class="btn-secondary rag-reindex-btn" data-rag-id="${doc.id}" title="重新建立文档索引">重试</button>`);
-        }
+        const reason = doc.status === 'processing' ? '文档正在处理，请稍后再试'
+            : !doc.source_path ? '缺少原文件，请重新上传文档' : '';
+        const reindexTitle = reason || '重建文档索引';
+        buttons.push(`<button type="button" class="btn-secondary rag-reindex-btn" data-rag-id="${doc.id}" title="${reindexTitle}"${reason ? ' disabled' : ' data-reindex-eligible'}>重建</button>`);
     }
     if (canDelete) {
         buttons.push(`<button type="button" class="btn-danger rag-delete-btn" data-rag-id="${doc.id}" title="从知识库移除文档">删除</button>`);
@@ -148,6 +149,16 @@ async function performRagGraphWrite(button, action, fallback) {
     finally { if (button.isConnected) button.disabled = false; }
 }
 
+// 弹窗可能由其他模块先打开，提前把返回焦点交给收起后仍可见的菜单标题。
+document.addEventListener('click', event => {
+    const summary = event.target.closest?.('.knowledge-action-menu > summary');
+    document.querySelectorAll('.knowledge-action-menu[open]').forEach(menu => {
+        if (menu.contains(summary)) return;
+        if (menu.contains(event.target)) menu.querySelector('summary').focus({ preventScroll: true });
+        menu.open = false;
+    });
+}, true);
+
 document.addEventListener('click', async (event) => {
     const debugModal = document.getElementById('rag-debug-modal');
     if (event.target === debugModal || event.target.closest('#rag-debug-modal-close')) {
@@ -166,28 +177,9 @@ document.addEventListener('click', async (event) => {
         return;
     }
 
-    const activeActionMenu = event.target.closest('.knowledge-action-menu');
-    if (activeActionMenu) {
-        if (event.target.closest('.knowledge-action-menu-panel')) {
-            document.querySelectorAll('.knowledge-action-menu').forEach(menu => {
-                menu.removeAttribute('open');
-            });
-        } else {
-            document.querySelectorAll('.knowledge-action-menu').forEach(menu => {
-                if (menu !== activeActionMenu) {
-                    menu.removeAttribute('open');
-                }
-            });
-        }
-    } else {
-        document.querySelectorAll('.knowledge-action-menu').forEach(menu => {
-            menu.removeAttribute('open');
-        });
-    }
-
     const reindexBtn = event.target.closest('.rag-reindex-btn');
     if (reindexBtn) {
-        window.Pivot.legacy.reindexKnowledgeDoc(reindexBtn.dataset.ragId);
+        if (!reindexBtn.disabled) window.Pivot.legacy.reindexKnowledgeDoc(reindexBtn.dataset.ragId);
         return;
     }
     const resumeOcrBtn = event.target.closest('.rag-resume-ocr-btn');
@@ -547,6 +539,24 @@ document.addEventListener('change', async (event) => {
 });
 
 document.addEventListener('keydown', (event) => {
+    const menu = event.target?.closest?.('.knowledge-action-menu[open]');
+    if (menu && event.key === 'Escape') {
+        event.preventDefault();
+        menu.open = false;
+        menu.querySelector('summary').focus();
+        return;
+    }
+    if (menu && ['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) {
+        const items = [...menu.querySelectorAll('[role="menuitem"]:not(:disabled):not(.hidden)')];
+        if (!items.length) return;
+        event.preventDefault();
+        const index = items.indexOf(event.target);
+        if (event.key === 'Home') items[0].focus();
+        else if (event.key === 'End') items.at(-1).focus();
+        else if (event.key === 'ArrowDown') items[(index + 1) % items.length].focus();
+        else items[index <= 0 ? items.length - 1 : index - 1].focus();
+        return;
+    }
     if (event.key === 'Enter' && event.target?.id === 'rag-debug-query') {
         window.Pivot.legacy.debugRagQuery();
     }

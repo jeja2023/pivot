@@ -30,6 +30,7 @@ const { revokeRealtimeSessions } = require('../services/realtime-session');
 const { hashApiKey, previewApiKey } = require('../auth');
 const { getApiAccessSetting } = require('../services/api-access-settings');
 const { getBeijingTimestamp } = require('../time');
+const { connectionFailure } = require('../services/database-poll');
 const { getClientDownloads: readClientDownloads } = require('../services/client-downloads');
 
 const jwt = require('jsonwebtoken');
@@ -92,7 +93,14 @@ function createAuthRouter({
             const data = await login(req.body.username, req.body.password, { deviceId, clientIp: getSessionClientIp(req) });
             if (previousAuth?.user) await require('../repositories/web-local-helper').revoke(previousAuth.user.id, { browserKey: require('../services/helper-browser-key').helperBrowserKey(req, previousAuth.user) });
             req.user = data.user;
-            logAction(req, '用户登录', '登录成功');
+            if (res.destroyed || req.operationAudit?.disconnected) {
+                logAction(req, '用户登录', '账号验证已通过，连接中断，无法确认登录响应送达', {
+                    result: 'interrupted', reason: 'CLIENT_CLOSED'
+                });
+                req.operationAudit?.settle?.({ aborted: true });
+                return;
+            }
+            logAction(req, '用户登录', '登录成功', { result: 'success' });
             
             // 设置两个 Cookie
             res.setHeader('Clear-Site-Data', '"cache"');
@@ -114,8 +122,15 @@ function createAuthRouter({
                 tokenExpiresAt: readTokenExpiresAtMs(data.accessToken)
             });
         } catch (e) {
-            logAction(req, '登录失败', `账号: ${req.body?.username || '-'}，原因: ${e.message}`);
-            if (e.code === 'AUTH_HASH_BUSY' || e.code === 'AUTH_HASH_UNAVAILABLE') return res.status(503).json({ error: e.message, code: e.code });
+            if (e.securityConfirmationPending) throw e;
+            if (e.code === 'AUTH_SERVICE_UNAVAILABLE' || connectionFailure(e)) {
+                const message = '认证服务暂时不可用，请稍后重试。';
+                logAction(req, '登录失败', message, { result: 'failed', reason: 'AUTH_SERVICE_UNAVAILABLE' });
+                return res.status(503).json({ error: message, code: 'AUTH_SERVICE_UNAVAILABLE' });
+            }
+            const busy = e.code === 'AUTH_HASH_BUSY' || e.code === 'AUTH_HASH_UNAVAILABLE';
+            logAction(req, '登录失败', `账号: ${req.body?.username || '-'}，原因: ${e.message}`, { result: busy ? 'failed' : 'denied' });
+            if (busy) return res.status(503).json({ error: e.message, code: e.code });
             res.status(401).json({ error: e.message });
         }
     }));

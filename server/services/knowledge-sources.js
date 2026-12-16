@@ -7,6 +7,7 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const { createDatabasePoll } = require('./database-poll');
 const deletionApprovals = require('../repositories/knowledge-source-deletion-approvals');
 const { assertSyncLease, claimSyncRun, enqueueSyncRun, lockSyncLease, refreshSyncLease } = require('../repositories/knowledge-source-sync-runs');
 const { query, queryOne, transaction } = require('../db/client');
@@ -898,15 +899,13 @@ function createKnowledgeSourceSyncScheduler({
     let workerTimer = null;
     let stopped = false;
     let inFlight = null;
-    let running = null;
     let controller = null;
-    const poll = () => {
-        if (stopped || running || !run) return;
+    const worker = createDatabasePoll(async () => {
+        if (stopped || !run) return;
         controller = new AbortController();
-        running = Promise.resolve().then(() => run({ deps: { signal: controller.signal } }))
-            .catch(error => logger.warn({ code: error.code }, '知识库同步任务执行失败'))
-            .finally(() => { running = null; controller = null; });
-    };
+        try { await run({ deps: { signal: controller.signal } }); }
+        finally { controller = null; }
+    }, (error, info) => logger.warn({ code: error.code, ...info }, '知识库同步任务执行失败'));
     const tick = () => {
         if (stopped || inFlight) return inFlight;
         inFlight = Promise.resolve().then(sync).then(result => {
@@ -922,9 +921,9 @@ function createKnowledgeSourceSyncScheduler({
             if (timer) return;
             stopped = false;
             if (run) {
-                workerTimer = setIntervalFn(poll, 1000);
+                workerTimer = setIntervalFn(worker.tick, 1000);
                 workerTimer?.unref?.();
-                poll();
+                void worker.tick();
             }
             await tick();
             if (stopped) return;
@@ -939,7 +938,7 @@ function createKnowledgeSourceSyncScheduler({
             workerTimer = null;
             controller?.abort(new Error('服务正在停止。'));
             if (inFlight) await inFlight;
-            if (running) await running;
+            await worker.pending();
         },
         tick
     };

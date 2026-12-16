@@ -6,6 +6,16 @@ const { backgroundCodes } = require('../audit-routes');
 const { isSuperAdmin } = require('../permissions');
 const { normalizePage, normalizeLimit } = require('../http');
 
+// 仅纳入入口和例行查阅。导出、查看密钥及查阅其他用户的内容仍属于重点操作。
+const accessCodes = [
+    'settings.visit', 'app.visit', 'audit.read', 'audit.api.read',
+    'POST /api/admin/settings/visits', 'POST /api/apps/:appId/visits', 'GET /api/admin/logs',
+    'GET /api/stats/api-call-logs', 'GET /api/stats/monitor-summary', 'GET /api/stats/ops-summary',
+    'GET /api/stats/usage', 'GET /api/stats/details', 'GET /api/stats/report'
+];
+const legacyAccessActions = ['访问系统设置', '访问应用', '查阅审计日志', '查阅接口调用记录', '查阅接口调用日志',
+    '查阅系统监控', '查阅数据概览', '查阅用量统计', '查阅用量明细', '查阅用量报表'];
+
 const projections = {
     audit: `SELECT id,user_id,action,details,ip_address,"timestamp",audit_meta,delivery_id FROM audit_logs`,
     analysis: `SELECT id::text,user_id,'分析审计',action,NULL::text,created_at,
@@ -87,17 +97,32 @@ function auditQuery(user, filters = {}) {
         '${name}'::text AS dataset, ${name === 'audit' ? 'p.id' : 'NULL::bigint'} AS audit_id FROM (${projections[name]})
         p(id,user_id,action,details,ip_address,"timestamp",audit_meta,delivery_id)`).join(' UNION ALL ');
     const category = text(filters.category);
-    if (category && !['business', 'security', 'background', 'runtime', 'unknown'].includes(category)) invalid();
-    // 按请求用途归类，后台接口的拒绝仍可按结果筛选。读时分类，不改写旧记录。
+    if (category && !['business', 'security', 'access', 'task', 'background', 'runtime', 'unknown'].includes(category)) invalid();
+    const view = text(filters.view);
+    if (view && !['focus', 'all', 'background'].includes(view)) invalid();
+    // 按用途分类。先识别轮询与任务，再区分安全事件、日常访问及业务操作。
     const classified = `SELECT p.*, CASE
-        WHEN p.dataset='audit' AND p.audit_meta->>'code'='GET /api/health' THEN 'runtime'
+        WHEN p.dataset='usage' OR (p.dataset='audit' AND p.audit_meta->>'code'='GET /api/health') THEN 'runtime'
         WHEN p.dataset='audit' AND p.audit_meta->>'code'=ANY(?::text[]) THEN 'background'
+        WHEN p.dataset IN ('agent','delivery') OR (p.dataset='audit' AND p.audit_meta->>'source'='worker'
+            AND p.audit_meta->>'actorType'='system' AND p.audit_meta->>'objectType' IN
+                ('chat_conversation_turns','agent_runs','document_jobs','transcription_jobs','analysis_query_jobs',
+                 'audit_export_jobs','agent_artifact_delivery_intents','delivery','schedules')) THEN 'task'
         WHEN p.audit_meta->>'result'='denied' OR p.audit_meta->>'code'='device.grants.changed' OR p.audit_meta->>'code' LIKE '% /api/auth/%'
             OR p.audit_meta->>'httpStatus' IN ('401','403','429') THEN 'security'
+        WHEN p.dataset='audit' AND COALESCE(p.audit_meta->>'result','unknown') IN ('success','unknown','')
+            AND COALESCE(p.audit_meta->>'httpStatus','') !~ '^[45][0-9]{2}$'
+            AND (p.audit_meta->>'code'=ANY(?::text[]) OR (NULLIF(p.audit_meta->>'code','') IS NULL
+                AND p.action=ANY(?::text[]))) THEN 'access'
         WHEN p.audit_meta IS NULL OR p.audit_meta='{}'::jsonb THEN 'unknown'
         ELSE 'business' END AS category FROM (${projected}) p`;
-    const fields = [], params = [backgroundCodes];
+    const fields = [], params = [backgroundCodes, accessCodes, legacyAccessActions];
     function add(sql, ...values) { fields.push(sql); params.push(...values); }
+    if (view === 'background') add("l.category IN ('background','runtime','task')");
+    if (view === 'focus') {
+        add(`(l.category IN ('business','security') OR (l.category='task'
+            AND l.audit_meta->>'result' IN ('failed','denied','interrupted','partial')))`);
+    }
     if (category) add('l.category = ?', category);
     const username = text(filters.username), action = text(filters.action), details = text(filters.details, 256), ip = text(filters.ip);
     const boundary = text(filters.boundary, 22);

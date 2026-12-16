@@ -300,6 +300,53 @@ test('公告轮询并发续期失败时不发送业务请求，临时异常保�
     }
 });
 
+test('公告连续失败时延长轮询间隔，成功和切换账号后清除等待', async () => {
+    let now = 0, calls = 0, status = 503, poll;
+    const sandbox = createConfigSandbox(async url => {
+        if (url.endsWith('/public')) return createJsonResponse(200, { data: [] });
+        calls++;
+        return createJsonResponse(status, { data: [] });
+    });
+    sandbox.Date = { now: () => now };
+    const { legacy } = sandbox.window.Pivot;
+    legacy.currentUser = { id: 1 };
+    Object.assign(sandbox.document, {
+        hidden: false, cookie: 'pivot_csrf_token=test', querySelectorAll: () => [],
+        getElementById: id => id === 'announcement-root' ? {} : null,
+        addEventListener() {}, removeEventListener() {}
+    });
+    sandbox.window.setInterval = fn => { poll = fn; return 1; };
+    sandbox.window.clearInterval = () => {};
+    require('node:vm').runInNewContext(fs.readFileSync(path.join(__dirname, '../client/chat/announcements.js'), 'utf8'), sandbox);
+    const flush = () => new Promise(resolve => setImmediate(resolve));
+    legacy.initAnnouncements();
+    await flush();
+    assert.equal(calls, 2);
+    for (const minutes of [2, 4, 5]) {
+        const before = calls;
+        now += minutes * 60000 - 1;
+        poll();
+        await flush();
+        assert.equal(calls, before);
+        now++;
+        if (minutes === 5) status = 200;
+        poll();
+        await flush();
+        assert.equal(calls, before + 2);
+    }
+    status = 503;
+    now += 60000;
+    poll();
+    await flush();
+    assert.equal(calls, 10);
+    legacy.stopAnnouncements();
+    legacy.currentUser = { id: 2 };
+    legacy.initAnnouncements();
+    await flush();
+    assert.equal(calls, 12);
+    legacy.stopAnnouncements();
+});
+
 test('公告在页面隐藏期间暂停，恢复可见时只加载一次，退出后丢弃迟到结果', async () => {
     const calls = [], listeners = new Map();
     const sandbox = createConfigSandbox(async (url, { signal }) => {

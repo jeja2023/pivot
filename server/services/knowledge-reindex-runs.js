@@ -20,9 +20,25 @@ const RUN_PROGRESS = `
                COUNT(*) AS tracked,
                COUNT(*) FILTER (WHERE status = 'failed') AS failed,
                COUNT(*) FILTER (WHERE status = 'cancelled') AS cancelled,
+               JSON_AGG(JSON_BUILD_ARRAY(attempts, payload_json)) FILTER (
+                   WHERE status IN ('running', 'paused') AND attempts > 0 AND payload_json LIKE '%"reindexProgress"%'
+               ) AS partial_jobs,
                MAX(completed_at) AS last_completion
         FROM knowledge_ingestion_jobs WHERE reindex_run_id = r.id
     ) counts`;
+
+// 暂停保留最后一次进度，任务重新领取时不能沿用旧执行的分块进度。
+function sumPartialProgress(jobs) {
+    let sum = 0;
+    for (const [attempt, payload] of jobs || []) {
+        let progress;
+        try { progress = JSON.parse(payload)?.reindexProgress; } catch { continue; }
+        if (progress?.attempt === attempt && Number.isInteger(progress.percent) && progress.percent > 0 && progress.percent < 100) {
+            sum += progress.percent;
+        }
+    }
+    return sum;
+}
 
 // 旧表的 completed 只代表入队完毕，最后一份资料结束之前仍然可以控制。
 function presentRun(row) {
@@ -37,6 +53,7 @@ function presentRun(row) {
         requestedBy: Number(row.requested_by) || null,
         scanned: Number(row.scanned), scheduled: Number(row.scheduled), alreadyProcessing: Number(row.already_processing),
         unfinished, running: Number(row.running || 0), succeeded: Number(row.succeeded || 0),
+        inProgressPercentSum: sumPartialProgress(row.partial_jobs),
         lexicalOnly: Number(row.lexical_only || 0), untracked: Math.max(0, Number(row.scheduled) - Number(row.tracked ?? row.scheduled)),
         failed: Number(row.failed || 0), cancelled: Number(row.cancelled || 0),
         createdAt: row.created_at, updatedAt: row.updated_at,

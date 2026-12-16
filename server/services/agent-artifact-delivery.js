@@ -13,6 +13,7 @@
 const crypto = require('crypto');
 const { query, queryOne, execute, transaction } = require('../db/client');
 const { getBeijingTimestamp } = require('../time');
+const { createQueueRunner } = require('./queue-runner');
 const { assertTenantContext } = require('./agent-tenant-context');
 const {
     getActiveOutputGrant,
@@ -239,6 +240,9 @@ async function reclaimDeliveryIntents() {
     return { reclaimed: reclaimed.length, exhausted: exhausted.length, expired: expired.length };
 }
 
+// 多台设备同时轮询时只执行一轮全局回收，管理员显式回收仍单独执行。
+const deliveryRecovery = createQueueRunner(reclaimDeliveryIntents);
+
 /**
  * 设备领取一条待交付意图。
  * 四条件之一「设备在线、已配对且持有注册私钥」在此校验：调用方必须已通过
@@ -248,7 +252,7 @@ async function claimDeliveryIntent(user, input = {}) {
     const tenant = await assertTenantContext(user);
     const deviceId = normalizeDeviceId(input.deviceId);
     const device = await loadActiveDevice(user.id, deviceId);
-    await reclaimDeliveryIntents();
+    await deliveryRecovery.drain();
     const now = getBeijingTimestamp();
     const candidate = await queryOne(`
         SELECT * FROM agent_artifact_delivery_intents

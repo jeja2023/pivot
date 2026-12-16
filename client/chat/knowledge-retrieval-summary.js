@@ -107,26 +107,40 @@
     }
 
     function computeRunPercent(run) {
-        if (!run) return 0;
         if (run.status === 'completed') return 100;
-        const total = run.kind === 'full'
-            ? Math.max(Number(run.scheduled || 0), Number(run.total || 0), Number(run.scanned || 0))
-            : Math.max(Number(run.scheduled || 0), Number(run.total || 0));
+        const count = value => Math.max(0, Number(value) || 0);
+        const scanned = count(run.scanned);
+        const scheduled = count(run.scheduled ?? run.total);
+        // 全库调度中还要预留未扫描的资料，已经跳过的文档不参与本批进度。
+        const remaining = run.kind === 'full' && run.status !== 'indexing'
+            ? Math.max(0, count(run.total) - scanned) : 0;
+        const legacy = run.succeeded == null;
+        const total = legacy ? Math.max(count(run.total), scanned, scheduled) : scheduled + remaining;
         if (!total) return 0;
-        const done = run.succeeded != null
-            ? Number(run.succeeded || 0) + Number(run.failed || 0) + Number(run.cancelled || 0)
-            : Number(run.scanned || 0);
-        return Math.max(0, Math.min(100, Math.round((done / total) * 100)));
+        const done = legacy ? scanned : count(run.succeeded) + count(run.failed) + count(run.cancelled);
+        const percent = (done * 100 + count(run.inProgressPercentSum)) / total;
+        // 大批次最后几份仍在运行时，不能因四舍五入提前显示完成。
+        return Math.min(99.9, Math.round(percent * 10) / 10);
     }
 
     function syncReindexModalActions() {
+        // 重建时旧索引仍可用，列表可能保持“就绪”。只更新有原件且文档自身未在处理的行。
+        const activeDocs = new Set(runs.filter(run => run.kind === 'single' && canControl(run)).map(run => Number(run.docId)));
+        document.querySelectorAll('#rag-docs-body [data-reindex-eligible]').forEach(button => {
+            const id = button.dataset.ragId;
+            const pending = ragActionLocks.has(`reindex:${id}`);
+            const busy = pending || activeDocs.has(Number(id));
+            const title = pending ? '正在提交重建任务' : busy ? '已有重建任务，请在批量治理中查看重建进度' : '重建文档索引';
+            if (button.disabled !== busy) button.disabled = busy;
+            if (button.title !== title) button.title = title;
+        });
         const selectedIds = window.Pivot.getModule?.('rag.documents')?.getSelectedRagDocIds?.();
         const selectedCount = Array.isArray(selectedIds)
             ? selectedIds.length
             : document.querySelectorAll('#rag-docs-body .rag-doc-check:checked').length;
         const selectedBtn = document.getElementById('rag-reindex-modal-selected-btn');
         if (selectedBtn) {
-            selectedBtn.disabled = selectedCount === 0 || ragActionLocks.has('batch-reindex');
+            selectedBtn.disabled = selectedCount === 0 || ragActionLocks.has('batch-reindex') || ragActionLocks.has('batch-delete');
             selectedBtn.textContent = selectedCount > 0 ? `批量重建勾选 (${selectedCount})` : '批量重建勾选';
             selectedBtn.title = selectedCount > 0
                 ? `重建当前勾选的 ${selectedCount} 份文档`
@@ -253,22 +267,33 @@
         row.dataset.status = run.status;
         const info = row.querySelector('.knowledge-reindex-info') || row.firstChild;
         const label = row.querySelector('[role="status"]');
-        const text = describeRun(run);
+        const text = describeRun(run) + (run.status === 'completed' && run.succeeded != null ? ' · 100%' : '');
         if (label && label.textContent !== text) label.textContent = text;
-        let bar = row.querySelector('.knowledge-reindex-bar');
         if (showBar) {
-            if (!bar && info) {
+            let bar = info.querySelector('.knowledge-reindex-bar');
+            if (!bar) {
                 bar = document.createElement('div');
                 bar.className = 'knowledge-reindex-bar';
+                bar.setAttribute('role', 'progressbar');
+                bar.setAttribute('aria-label', `${runTitle(run)}处理进度`);
+                bar.setAttribute('aria-valuemin', '0');
+                bar.setAttribute('aria-valuemax', '100');
+                const track = document.createElement('div');
+                track.className = 'knowledge-reindex-track';
                 const fill = document.createElement('div');
                 fill.className = 'knowledge-reindex-bar-fill';
-                bar.append(fill);
+                track.append(fill);
+                const value = document.createElement('span');
+                value.className = 'knowledge-reindex-percent';
+                bar.append(track, value);
                 info.append(bar);
             }
-            const fill = bar?.querySelector('.knowledge-reindex-bar-fill');
-            if (fill) fill.style.width = `${computeRunPercent(run)}%`;
-        } else {
-            bar?.remove();
+            const percent = String(computeRunPercent(run));
+            if (bar.getAttribute('aria-valuenow') !== percent) {
+                bar.setAttribute('aria-valuenow', percent);
+                bar.querySelector('.knowledge-reindex-bar-fill').style.width = `${percent}%`;
+                bar.querySelector('.knowledge-reindex-percent').textContent = `${percent}%`;
+            }
         }
         let actions = row.querySelector('.rag-actions');
         if (!canControl(run)) {
@@ -507,7 +532,7 @@
             label.textContent = `检索模型：${model} · ${rerank}`;
             const canView = isSuperAdminUser() || (Boolean(embeddingConfig?.isPersonal) && embeddingConfig?.source?.url === 'user');
             const displayUrl = canView ? (embeddingConfig?.apiUrl || '') : (embeddingConfig?.apiUrl ? '********' : '');
-            label.title = displayUrl ? `Embedding：${displayUrl}；${rerank}` : rerank;
+            label.title = displayUrl ? `${label.textContent} · Embedding：${displayUrl}` : label.textContent;
         }
         document.getElementById('knowledge-retrieval-model-settings-btn')?.classList.toggle('hidden', !isSuperAdminUser());
     }

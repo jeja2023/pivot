@@ -2,6 +2,7 @@ const crypto = require('crypto');
 const { query, transaction } = require('../db/client');
 const { getBeijingTimestamp } = require('../time');
 const { publishUserEvent } = require('./realtime-events');
+const { createDatabasePoll } = require('./database-poll');
 
 const DEFAULT_CLAIM_LIMIT = 50;
 const DEFAULT_POLL_MS = 1000;
@@ -155,41 +156,28 @@ function createAgentEventOutboxDispatcher({
     const safeWorkerId = normalizeWorkerId(workerId);
     const safeInterval = Math.min(Math.max(Number(intervalMs) || DEFAULT_POLL_MS, 250), 30000);
     let timer = null;
-    let inFlight = null;
     let nextCleanupAt = 0;
-    const tick = () => {
-        if (inFlight) return inFlight;
-        inFlight = (async () => {
-            // 先让出一次微任务，确保同步抛错也不会在赋值之前清空 inFlight。
-            await Promise.resolve();
-            try {
-                await dispatchBatch({ workerId: safeWorkerId, publish });
-                if (Date.now() >= nextCleanupAt) {
-                    const retired = await retireEvents();
-                    nextCleanupAt = Date.now() + (retired >= 500 ? 5000 : OUTBOX_CLEANUP_INTERVAL_MS);
-                }
-            } catch (error) {
-                logger.warn?.({ err: error, workerId: safeWorkerId }, 'Agent 事件 outbox 投递失败');
-            } finally {
-                inFlight = null;
-            }
-        })();
-        return inFlight;
-    };
+    const poll = createDatabasePoll(async () => {
+        await dispatchBatch({ workerId: safeWorkerId, publish });
+        if (Date.now() >= nextCleanupAt) {
+            const retired = await retireEvents();
+            nextCleanupAt = Date.now() + (retired >= 500 ? 5000 : OUTBOX_CLEANUP_INTERVAL_MS);
+        }
+    }, (error, info) => logger.warn?.({ err: info.pgPhase ? error.message : error, workerId: safeWorkerId, ...info }, 'Agent 事件 outbox 投递失败'));
     return {
         start() {
             if (timer) return timer;
-            timer = setInterval(tick, safeInterval);
+            timer = setInterval(poll.tick, safeInterval);
             timer.unref?.();
-            void tick();
+            void poll.tick();
             return timer;
         },
         async stop() {
             if (timer) clearInterval(timer);
             timer = null;
-            if (inFlight) await inFlight;
+            await poll.pending();
         },
-        tick,
+        tick: poll.tick,
         workerId: safeWorkerId
     };
 }

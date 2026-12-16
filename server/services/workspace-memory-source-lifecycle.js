@@ -6,6 +6,7 @@ const crypto = require('crypto');
 const { execute, transaction } = require('../db/client');
 const { getBeijingTimestamp } = require('../time');
 const { logger } = require('../logger');
+const { createDatabasePoll } = require('./database-poll');
 
 const DEFAULT_POLL_MS = 1000;
 const DEFAULT_CLAIM_LIMIT = 30;
@@ -189,25 +190,13 @@ function createWorkspaceMemorySourceLifecycleWorker({ workerId = '', pollInterva
     const safeWorkerId = normalizeWorkerId(workerId);
     const interval = Math.min(Math.max(Number.parseInt(pollIntervalMs, 10) || DEFAULT_POLL_MS, 250), 60000);
     let timer = null;
-    let running = false;
-    let inFlight = null;
-    const runOnce = async () => {
-        if (running) return null;
-        running = true;
-        try { return await dispatchWorkspaceMemorySourceEventBatch({ workerId: safeWorkerId }, deps); }
-        catch (error) { log.warn?.({ err: error.message }, '工作区记忆来源生命周期 Worker 执行失败'); return null; }
-        finally { running = false; }
-    };
-    const trackedRun = () => {
-        if (inFlight) return inFlight;
-        inFlight = Promise.resolve().then(runOnce).finally(() => { inFlight = null; });
-        return inFlight;
-    };
+    const poll = createDatabasePoll(() => dispatchWorkspaceMemorySourceEventBatch({ workerId: safeWorkerId }, deps),
+        (error, info) => log.warn?.({ err: error.message, ...info }, '工作区记忆来源生命周期 Worker 执行失败'));
     return {
-        start() { if (!timer) { timer = setInterval(() => { void trackedRun(); }, interval); timer.unref?.(); void trackedRun(); } return { workerId: safeWorkerId, started: true }; },
-        async stop() { if (timer) clearInterval(timer); timer = null; if (inFlight) await inFlight; },
-        runOnce: trackedRun,
-        getRuntimeStatus: () => ({ workerId: safeWorkerId, started: Boolean(timer), running })
+        start() { if (!timer) { timer = setInterval(poll.tick, interval); timer.unref?.(); void poll.tick(); } return { workerId: safeWorkerId, started: true }; },
+        async stop() { if (timer) clearInterval(timer); timer = null; await poll.pending(); },
+        runOnce: poll.tick,
+        getRuntimeStatus: () => ({ workerId: safeWorkerId, started: Boolean(timer), running: Boolean(poll.pending()) })
     };
 }
 

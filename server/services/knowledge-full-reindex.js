@@ -2,7 +2,7 @@
 
 const { transaction } = require('../db/client');
 const { isSuperAdmin } = require('../permissions');
-const { getPgPoolSnapshot } = require('./runtime-diagnostics');
+const { createDatabasePoll } = require('./database-poll');
 const { limitKnowledgeLockWait } = require('../repositories/knowledge-ingestion-lease');
 const { insertKnowledgeReindexJobs, lockProcessingDocumentsForCancellation } = require('../repositories/knowledge-reindex-jobs');
 const { presentRun, latestFullRun, cancelReindexRun } = require('./knowledge-reindex-runs');
@@ -63,24 +63,19 @@ async function scheduleFullKnowledgeReindexBatch({ batchSize = BATCH_SIZE } = {}
 
 function createFullKnowledgeReindexWorker({ logger } = {}) {
     let timer = null;
-    let active = null;
-    function tick() {
-        if (active || getPgPoolSnapshot().saturated) return;
-        active = scheduleFullKnowledgeReindexBatch()
-            .catch(error => logger?.warn({ err: error.message }, '知识库全库重建调度暂未完成，将从上次进度继续'))
-            .finally(() => { active = null; });
-    }
+    const poll = createDatabasePoll(() => scheduleFullKnowledgeReindexBatch(),
+        (error, info) => logger?.warn({ err: error.message, ...info }, '知识库全库重建调度暂未完成，将从上次进度继续'));
     return {
         start() {
             if (timer) return;
-            timer = setInterval(tick, 2000);
+            timer = setInterval(poll.tick, 2000);
             timer.unref?.();
-            tick();
+            void poll.tick();
         },
         async stop() {
             clearInterval(timer);
             timer = null;
-            await active;
+            await poll.pending();
         }
     };
 }

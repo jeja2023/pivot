@@ -20,6 +20,7 @@ test('CI 覆盖最低 Node 版本、Node 24、Docker 基础阶段和 Windows 桌
 test('生产主 Compose 直接启用 GPU，无需额外覆盖文件', () => {
     assert.match(compose, /^\s*gpus:\s*all\s*$/m);
     assert.match(compose, /NVIDIA_DRIVER_CAPABILITIES:\s*compute,utility/);
+    assert.match(compose, /^    init: true\s*$/m);
     assert.match(compose, /stop_grace_period:\s*20s/);
 });
 

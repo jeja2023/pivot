@@ -10,7 +10,10 @@ function mountLocalConnectorRoutes(router, authMiddleware) {
         const body = req.body || {};
         await assertDeviceSignature(req.user, { deviceId: body.deviceId, purpose: 'connector', nonce: body.nonce, signature: body.signature, payload: connectorHeartbeatPayload({ nonce: body.nonce, deviceId: body.deviceId }) });
         const { grantsChanged, ...connector } = await heartbeatConnector(req.user, body);
-        if (req.operationAudit) req.operationAudit.grantsChanged = grantsChanged;
+        if (req.operationAudit) {
+            req.operationAudit.grantsChanged = grantsChanged;
+            req.operationAudit.idlePoll = grantsChanged === false;
+        }
         res.json({ success: true, connector });
     }));
     router.get('/mcp/local-device/connector/status', authMiddleware, asyncHandler(async (req, res) => {
@@ -19,7 +22,9 @@ function mountLocalConnectorRoutes(router, authMiddleware) {
     router.post('/mcp/local-device/connector/tasks/claim', authMiddleware, asyncHandler(async (req, res) => {
         const body = req.body || {};
         await assertDeviceSignature(req.user, { deviceId: body.deviceId, purpose: 'connector', nonce: body.nonce, signature: body.signature, payload: connectorClaimPayload({ nonce: body.nonce, deviceId: body.deviceId }) });
-        res.json({ success: true, ...(await claimConnectorTask(req.user, body)) });
+        const result = await claimConnectorTask(req.user, body);
+        if (req.operationAudit && result.status === 'idle' && !result.task) req.operationAudit.idlePoll = true;
+        res.json({ success: true, ...result });
     }));
     router.post('/mcp/local-device/connector/tasks/:id/result', authMiddleware, asyncHandler(async (req, res) => {
         const body = req.body || {};

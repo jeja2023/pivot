@@ -178,6 +178,32 @@ test('知识库 Worker 在长任务期间持续刷新租约，停止后清理心
     assert.ok(cleared >= 2, '任务完成和 Worker 停止均应释放 timer');
 });
 
+test('重建心跳只提交最近一批分块进度，保留原任务参数', async () => {
+    const timers = [];
+    const reports = [];
+    const jobs = [{ id: 9, reindexRunId: 13, attempts: 2, payload: { force: true, requestedBy: 7 } }];
+    const worker = createKnowledgeIngestionWorker({
+        queue: {
+            recoverExpiredLeases: async () => ({}),
+            claimNext: async () => jobs.shift(),
+            updateStage: async () => true,
+            renewLease: async (_id, _worker, _attempt, payload) => { reports.push(JSON.parse(payload)); return true; },
+            complete: async () => true
+        },
+        processJob: async (_job, { onIndexProgress }) => {
+            onIndexProgress(20);
+            onIndexProgress(45);
+            timers[1]();
+            return {};
+        },
+        setIntervalFn(callback) { timers.push(callback); return {}; },
+        clearIntervalFn() {}
+    });
+    await worker.start();
+    await worker.shutdown();
+    assert.deepEqual(reports, [{ force: true, requestedBy: 7, reindexProgress: { attempt: 2, percent: 45 } }]);
+});
+
 test('知识库 Worker 停机等待在途领取与任务，并阻止请求重新启动', async () => {
     let releaseClaim;
     let notifyClaim;

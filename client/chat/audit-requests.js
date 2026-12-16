@@ -1,6 +1,7 @@
 (function () {
     'use strict';
-    const categories = { business: '业务操作', security: '安全事件', background: '后台轮询', runtime: '系统运行', unknown: '未分类' };
+    const categories = { business: '业务操作', security: '安全事件', access: '日常访问', task: '任务状态',
+        background: '后台轮询', runtime: '系统运行', unknown: '未分类' };
     const categoryName = key => Object.hasOwn(categories, key) ? categories[key] : '未分类';
     const reasonLabels = {
         AUTH_MISSING: '请求未携带登录凭证',
@@ -21,7 +22,7 @@
         HEALTH_DB_QUERY_FAILED: '数据库健康查询失败，请检查数据库连接',
         HEALTH_MEMORY_HIGH: '系统内存使用率达到 95% 或更高',
         SETTINGS_LOAD_FAILED: '客户端报告设置数据加载失败',
-        CLIENT_CLOSED: '客户端主动断开连接',
+        CLIENT_CLOSED: '响应完成前连接已断开，未确认送达',
         USER_STOPPED: '用户主动停止生成',
         CHAT_CANCELLED: '用户已中止本次生成',
         MODEL_STREAM_IDLE_TIMEOUT: '模型流式响应空闲超时',
@@ -56,69 +57,55 @@
         return code;
     }
 
-    // 旧记录只说明拒绝原因相同，不能据此推断具体接口。登录尝试始终逐条显示。
-    function repeatKey(record) {
-        const m = record.audit_meta || {};
-        const sessionDenial = record.category === 'security' && m.result === 'denied'
-            && ((m.code === 'POST /api' && m.reason === 'CSRF_INVALID' && m.httpStatus === 403)
-                || (m.code === 'POST /api/auth/refresh' && ['REFRESH_TOKEN_INVALID', 'REFRESH_TOKEN_MISSING'].includes(m.reason)));
-        if ((!sessionDenial && !['background', 'runtime'].includes(record.category)) || !['failed', 'denied'].includes(m.result)
-            || !record.ip_address || !m.code || !m.reason || !record.timestamp || m.timeSource === 'enqueued') return '';
-        const code = ['GET /api/announcements/active', 'GET /api/announcements/history'].includes(m.code)
-            ? 'announcements' : m.code;
-        return JSON.stringify([record.dataset, record.category, code, record.ip_address, record.user_id, record.username,
-            m.actorType, m.source, m.result, m.httpStatus, m.reason, m.objectId, m.runId, m.visitId]);
-    }
-
-    function groupTime(earliest, latest) {
-        if (earliest === latest) return latest;
-        // 同组最多相隔五分钟，跨零点时仍需标明日期变化。
-        const end = earliest.slice(0, 10) === latest.slice(0, 10) ? '' : '次日 ';
-        return earliest + '–' + end + latest.slice(11);
-    }
-
-    function renderAuditRows(tbody, records, offset, { row, label, eventTime, resolveAuditFeature, localizeActionCode }) {
-        const rows = [];
-        let groups = 0;
-        for (let start = 0; start < records.length;) {
-            const first = records[start], key = repeatKey(first);
-            let end = start + 1;
-            while (key && end < records.length && repeatKey(records[end]) === key
-                && Math.abs(Date.parse(first.timestamp) - Date.parse(records[end].timestamp)) <= 5 * 60 * 1000) end++;
-            const items = records.slice(start, end).map((record, index) => row(record, offset + start + index + 1));
-            if (items.length > 1) {
-                groups++;
-                // 保留最新一条的全部单元格和详情入口，展开时仅显示其余原始记录。
-                const [head, ...rest] = items;
-                const m = first.audit_meta, earliest = eventTime(records[end - 1]), latest = eventTime(first);
-                const timeCell = head.querySelector('.audit-col-time');
-                const range = groupTime(earliest, latest);
-                const times = '首次 ' + earliest + ' · 末次 ' + latest;
-                const toggle = document.createElement('button');
-                toggle.type = 'button';
-                toggle.className = 'audit-group-toggle';
-                toggle.textContent = items.length + ' 条';
-                const subject = m.code === 'POST /api' ? '未记录具体接口' : resolveAuditFeature(first) || localizeActionCode(m.code);
-                const title = [`${items.length} 条${label(m.result)}`, categoryName(first.category),
-                    label(m.source), first.ip_address, subject, localizeReason(m.reason), times].join(' · ');
-                const expand = open => {
-                    toggle.setAttribute('aria-expanded', String(open));
-                    toggle.title = (open ? '收起' : '展开') + ' ' + title;
-                    toggle.setAttribute('aria-label', toggle.title);
-                    timeCell.textContent = open ? latest : range;
-                    timeCell.title = open ? latest : times;
-                    rest.forEach(item => item.classList.toggle('hidden', !open));
-                };
-                expand(false);
-                toggle.addEventListener('click', () => expand(toggle.getAttribute('aria-expanded') !== 'true'));
-                head.querySelector('.audit-col-index').append(' ', toggle);
-            }
-            rows.push(...items);
-            start = end;
+    const views = {
+        focus: {
+            hint: '显示业务操作、安全事件和任务异常。查看设置访问、应用入口和日志查阅，请切换到「全部日志」。',
+            categories: ['business', 'security', 'task'],
+            datasets: ['audit', 'all', 'delivery', 'tools', 'analysis', 'api', 'mcp']
+        },
+        all: { hint: '显示所选记录来源的全部匹配项。选择「日常访问」可查看设置访问、应用入口和日志查阅。' },
+        background: {
+            hint: '显示任务状态、计划调度、后台轮询和健康检查。公告刷新、设备验证等被拒绝的请求也在这里。',
+            categories: ['task', 'background', 'runtime'],
+            datasets: ['audit', 'all', 'agent', 'delivery', 'usage']
         }
-        tbody.replaceChildren(...rows);
-        return groups;
+    };
+    const $ = id => document.getElementById(id);
+    const currentView = () => document.querySelector('[data-audit-view][aria-pressed="true"]').dataset.auditView;
+
+    function updateOptions(select, allowed) {
+        for (const option of select.options) {
+            option.hidden = Boolean(option.value && allowed && !allowed.includes(option.value));
+            option.disabled = option.hidden;
+        }
+        if (select.selectedOptions[0]?.disabled) select.selectedIndex = 0;
     }
 
-    window.Pivot.exposeModule('settings.auditRequests', { categoryName, localizeReason, renderAuditRows });
+    function setView(view) {
+        const scope = views[view];
+        updateOptions($('log-filter-category'), scope.categories);
+        updateOptions($('log-filter-dataset'), scope.datasets);
+        for (const button of document.querySelectorAll('[data-audit-view]')) {
+            const selected = button.dataset.auditView === view;
+            button.classList.toggle('active', selected);
+            button.setAttribute('aria-pressed', String(selected));
+        }
+        $('audit-view-hint').textContent = scope.hint;
+    }
+
+    function bindViews() {
+        const form = $('audit-filters');
+        if (form.dataset.viewsBound) return;
+        form.dataset.viewsBound = '1';
+        for (const button of document.querySelectorAll('[data-audit-view]')) {
+            button.onclick = () => {
+                if (currentView() === button.dataset.auditView) return;
+                setView(button.dataset.auditView);
+                window.Pivot.legacy.loadLogs(1);
+            };
+        }
+        setView(currentView());
+    }
+
+    window.Pivot.exposeModule('settings.auditRequests', { categoryName, localizeReason, currentView, setView, bindViews });
 })();

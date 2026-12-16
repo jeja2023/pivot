@@ -481,6 +481,7 @@ window.Pivot.legacy.switchTab = async (tab, options = {}) => {
         void window.Pivot.moduleApi('settings.audit')?.recordVisit?.(tab);
     }
     if (tab === 'logs' && options.runtimeHistory) {
+        window.Pivot.moduleApi('settings.auditRequests', {})?.setView?.('focus');
         document.querySelectorAll('#tab-content-logs [id^="log-filter-"]').forEach(input => {
             input.value = input.id === 'log-filter-action' ? '修改系统运行配置' : '';
         });

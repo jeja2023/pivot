@@ -136,17 +136,18 @@ function syncRagSelectAllState() {
     if (clearBtn) {
         clearBtn.classList.toggle('hidden', totalSelectedCount === 0);
     }
-    const batchDeleteBtn = document.getElementById('rag-batch-delete-btn');
-    if (batchDeleteBtn) {
+    const actions = document.querySelector('.knowledge-selection-actions');
+    if (actions) {
         const deleting = ragActionLocks.has('batch-delete');
-        batchDeleteBtn.classList.toggle('hidden', totalSelectedCount === 0 && !deleting);
-        batchDeleteBtn.disabled = totalSelectedCount === 0 || deleting;
-        batchDeleteBtn.textContent = deleting ? '正在删除…' : (totalSelectedCount > 0 ? `批量删除 (${totalSelectedCount})` : '批量删除');
-        batchDeleteBtn.title = totalSelectedCount > 0 ? `删除已选中的 ${totalSelectedCount} 份知识库文档` : '请先勾选需要删除的文档';
-    }
-    const batchReindexBtn = document.getElementById('rag-batch-reindex-btn');
-    if (batchReindexBtn) {
-        batchReindexBtn.textContent = totalSelectedCount > 0 ? `批量重建 (${totalSelectedCount})` : '批量重建';
+        const rebuilding = ragActionLocks.has('batch-reindex');
+        actions.classList.toggle('hidden', !totalSelectedCount && !deleting && !rebuilding);
+        const remove = document.getElementById('rag-batch-delete-btn');
+        const rebuild = document.getElementById('rag-batch-reindex-btn');
+        remove.disabled = rebuild.disabled = !totalSelectedCount || deleting || rebuilding;
+        remove.textContent = deleting ? '正在删除…' : '批量删除';
+        rebuild.textContent = rebuilding ? '提交中…' : '批量重建';
+        remove.title = `删除已选的 ${totalSelectedCount} 份文档`;
+        rebuild.title = `重建已选的 ${totalSelectedCount} 份文档，单次最多 ${RAG_BATCH_REINDEX_LIMIT} 份`;
     }
     window.Pivot.getModule?.('knowledge.retrievalSummary')?.syncReindexModalActions?.();
     if (!selectAll) return;
@@ -997,12 +998,12 @@ window.Pivot.legacy.batchReindexKnowledgeDocs = async () => {
     const docIds = getSelectedRagDocIds();
     if (docIds.length === 0) return showToast('请选择文档', 'error');
     if (docIds.length > RAG_BATCH_REINDEX_LIMIT) {
-        return showToast(`单次批量重建勾选最多支持 ${RAG_BATCH_REINDEX_LIMIT} 份文档，当前已选 ${docIds.length} 份，请缩小选择范围或使用“批量重建失败/全库重建”`, 'warning');
+        return showToast(`当前已选 ${docIds.length} 份文档，单次最多重建 ${RAG_BATCH_REINDEX_LIMIT} 份，请减少勾选后重试。`, 'warning');
     }
     const lockKey = 'batch-reindex';
-    if (ragActionLocks.has(lockKey)) return;
+    if (ragActionLocks.has(lockKey) || ragActionLocks.has('batch-delete')) return;
     ragActionLocks.add(lockKey);
-    window.Pivot.getModule?.('knowledge.retrievalSummary')?.syncReindexModalActions?.();
+    syncRagSelectAllState();
     try {
         const res = await apiFetch(`${API_BASE}/rag/docs/batch-reindex`, {
             method: 'POST',
@@ -1026,7 +1027,7 @@ window.Pivot.legacy.batchReindexKnowledgeDocs = async () => {
         if (account === window.Pivot.legacy.currentUser?.id) showToast(e.message || '批量重建失败', 'error');
     } finally {
         ragActionLocks.delete(lockKey);
-        window.Pivot.getModule?.('knowledge.retrievalSummary')?.syncReindexModalActions?.();
+        syncRagSelectAllState();
     }
 };
 
@@ -1041,7 +1042,7 @@ window.Pivot.legacy.batchDeleteKnowledgeDocs = async () => {
     const confirmed = await ragConfirm('批量删除知识库文档', confirmMessage);
     if (!confirmed || String(currentUser?.id ?? '') !== account) return;
     const lockKey = 'batch-delete';
-    if (ragActionLocks.has(lockKey)) return;
+    if (ragActionLocks.has(lockKey) || ragActionLocks.has('batch-reindex')) return;
     ragActionLocks.add(lockKey);
     syncRagSelectAllState();
     let totalDeleted = 0;
@@ -1059,7 +1060,7 @@ window.Pivot.legacy.batchDeleteKnowledgeDocs = async () => {
             if (!res.ok || data.error) throw new Error(data.error || '批量删除失败');
             totalDeleted += Number(data.deleted || 0);
             totalSkipped += Number(data.skipped || 0);
-            chunk.forEach(id => ragSelectedDocs.delete(Number(id)));
+            clearRagDocSelection(new Set(chunk));
         }
         invalidateRagTagCache();
         syncRagSelectAllState();
@@ -1414,6 +1415,7 @@ window.Pivot.legacy.reindexKnowledgeDoc = async (id) => {
     const lockKey = `reindex:${docId}`;
     if (ragActionLocks.has(lockKey)) return;
     ragActionLocks.add(lockKey);
+    syncRagSelectAllState();
     try {
         const res = await apiFetch(`${API_BASE}/rag/docs/${docId}/reindex`, {
             method: 'POST',

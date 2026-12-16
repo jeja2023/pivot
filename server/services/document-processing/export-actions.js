@@ -143,11 +143,14 @@ function createDocumentExportActions({ getJobRow, getPages, getBlocks }) {
         return serializeExport(row);
     }
 
-    async function recoverPendingExports({ limit = 100 } = {}) {
+    async function recoverPendingExports({ limit = 100, signal } = {}) {
         const rows = await query(`SELECT id FROM document_exports WHERE status IN ('queued', 'processing') ORDER BY updated_at ASC LIMIT ?`, [Math.min(Math.max(Number.parseInt(limit, 10) || 100, 1), 500)]);
         for (const row of rows) {
+            signal?.throwIfAborted();
             await execute(`UPDATE document_exports SET status = 'queued', updated_at = ? WHERE id = ? AND status = 'processing'`, [getBeijingTimestamp(), row.id]);
-            setImmediate(() => processExportRequest(row.id).catch(() => {}));
+            setImmediate(() => {
+                if (!signal?.aborted) processExportRequest(row.id).catch(() => {});
+            });
         }
         return { recovered: rows.length };
     }

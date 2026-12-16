@@ -107,6 +107,7 @@ function createDeliveryExecutor(options = {}) {
         running: false,
         timer: null,
         intervalMs: limits.pollIntervalMs,
+        consecutiveErrors: 0,
         registeredDeviceId: '',
         lastAttestAt: 0,
         lastRunAt: '',
@@ -311,11 +312,8 @@ function createDeliveryExecutor(options = {}) {
         }
         const deviceId = identity.getDeviceId();
         await ensureRegistered(deviceId);
-        try {
-            await maybeAttest(deviceId);
-        } catch (error) {
-            logger.warn(`设备心跳失败：${error && error.message ? error.message : '未知原因'}`);
-        }
+        // 心跳失败后结束本轮，避免用同一失效会话继续请求领取任务。
+        await maybeAttest(deviceId);
         const { nonce, signature } = await signChallenge('claim', deviceId);
         const claim = await api.claim({ deviceId, nonce, signature, workerId: deviceId });
         state.lastRunAt = new Date(now()).toISOString();
@@ -399,12 +397,15 @@ function createDeliveryExecutor(options = {}) {
         if (!state.running) return;
         try {
             await runOnce();
+            if (state.consecutiveErrors && state.lastStatus === 'idle') state.lastError = '';
+            state.consecutiveErrors = 0;
         } catch (error) {
+            state.consecutiveErrors = Math.min(7, state.consecutiveErrors + 1);
             state.lastStatus = 'error';
             state.lastError = error && error.message ? error.message : '交付轮询失败。';
             logger.error(`交付轮询执行失败：${state.lastError}`);
         }
-        scheduleNext(state.intervalMs);
+        scheduleNext(Math.min(MAX_POLL_INTERVAL_MS, state.intervalMs * 2 ** state.consecutiveErrors));
     }
 
     function start(input = {}) {
@@ -413,6 +414,7 @@ function createDeliveryExecutor(options = {}) {
         identity.getDeviceId();
         state.intervalMs = clampNumber(input.intervalMs, MIN_POLL_INTERVAL_MS, MAX_POLL_INTERVAL_MS, limits.pollIntervalMs);
         state.running = true;
+        state.consecutiveErrors = 0;
         state.lastError = '';
         state.lastStatus = 'starting';
         try { manifest.pruneOlderThan(MANIFEST_KEEP_DAYS); } catch (_) {}

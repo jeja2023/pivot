@@ -29,6 +29,9 @@ const highFrequency = /\/(?:heartbeat|draft|presence|poll|progress|typing|refres
 const significantRead = /\/(?:export|download|print|api-call-logs|logs|trace)(?:\/|$)|\/admin\/users\/:id\/(?:sessions|messages|attachments)|\/uploads\//;
 const passiveEventStream = /^\/api\/(?:events(?:\/channels)?|streaming\/[^/]+\/stream|agent\/runs\/[^/]+\/stream)$/;
 const methods = { POST: '提交', DELETE: '删除', PATCH: '调整', PUT: '更新', GET: '读取' };
+const devicePollRoutes = new Set(['/api/agents/deliveries/claim', '/api/mcp/local-device/connector/heartbeat',
+    '/api/mcp/local-device/connector/tasks/claim']);
+const DISCONNECT_AUDIT_WAIT_MS = 5000;
 
 function identifier(value) {
     return typeof value === 'string' || typeof value === 'number'
@@ -116,9 +119,17 @@ function finish(req, res, aborted) {
     const context = req.operationAudit;
     if (context.closed) return;
     context.closed = true;
+    if (context.disconnectTimer) {
+        clearTimeout(context.disconnectTimer);
+        context.disconnectTimer = null;
+    }
     const status = res.statusCode;
     const route = describeOperationRoute(req);
-    const effectiveAborted = aborted && !isExpectedSseDisconnect(req, res, aborted, status, route, context);
+    // 仅服务端已确认无任务、无授权变化的成功轮询可以省略。未决、真实领取、拒绝与失败仍需审计。
+    const idleDevicePoll = req.method === 'POST' && devicePollRoutes.has(route.route) && context.idlePoll
+        && !context.grantsChanged && !context.explicit && !context.committedAction && !context.failed && !context.interrupted
+        && status >= 200 && status < 300;
+    const effectiveAborted = aborted && !idleDevicePoll && !isExpectedSseDisconnect(req, res, aborted, status, route, context);
     const outcome = context.interrupted
         ? 'interrupted'
         : context.failed && status < 400 && !effectiveAborted
@@ -177,6 +188,17 @@ function auditRequests(req, res, next) {
     const json = res.json;
     res.json = function (body) {
         if (body && typeof body === 'object') {
+            // 兜底中断已记账后才确认的授权和领取，仍按同一请求编号保留业务事实。
+            if (context.closed && context.disconnected && !context.explicit && body.success === true) {
+                const { route } = describeOperationRoute(req);
+                if (route === '/api/mcp/local-device/connector/heartbeat' && context.grantsChanged) {
+                    logAction(req, '变更本机工具授权', '授权已变更，未确认响应送达', { code: 'device.grants.changed', result: 'success' });
+                } else if (route === '/api/mcp/local-device/connector/tasks/claim' && body.status === 'claimed' && body.task?.id) {
+                    logAction(req, '领取本机连接器任务', '服务端已分配任务，未确认响应送达', {
+                        objectType: 'connector_task', objectId: body.task.id, result: 'pending'
+                    });
+                }
+            }
             context.reason = identifier(body.code) || context.reason;
             context.runId = identifier(body.run?.id ?? body.runId ?? body.intent?.run_id ?? body.job?.run_id);
             context.jobId = identifier(body.job?.id ?? body.jobId ?? body.intent?.id);
@@ -189,7 +211,7 @@ function auditRequests(req, res, next) {
     };
     const end = res.end;
     res.end = function (...args) {
-        finish(req, res, false);
+        finish(req, res, context.disconnected && res.statusCode < 400 && !context.failed);
         return end.apply(this, args);
     };
     require('./http-response-lifecycle').onResponseSettled(res, complete => {
@@ -197,6 +219,16 @@ function auditRequests(req, res, next) {
             if (!complete && typeof context.deferOnDisconnect === 'function' && context.deferOnDisconnect()) {
                 context.detached = true;
                 return;
+            }
+            // 连接先断时，短暂等待登录或设备轮询给出业务结果，避免先记中断又补写未知结果。
+            if (!complete && req.method === 'POST' && res.statusCode < 400 && !context.failed && !context.interrupted) {
+                const { route } = describeOperationRoute(req);
+                if (route === '/api/auth/login' || devicePollRoutes.has(route)) {
+                    context.disconnected = true;
+                    context.disconnectTimer = setTimeout(() => finish(req, res, true), DISCONNECT_AUDIT_WAIT_MS);
+                    context.disconnectTimer.unref?.();
+                    return;
+                }
             }
             finish(req, res, !complete);
         } else if (!complete && res.getHeader('content-disposition')) {

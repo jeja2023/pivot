@@ -1,6 +1,68 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { startHttpServer } = require('../server/server');
+const { EventEmitter } = require('node:events');
+const { registerShutdownSignals, prepareHttpServer, startHttpServer } = require('../server/server');
+
+test('启动中停止时等待正在收尾的初始化，禁止迟到的监听和维护任务', async () => {
+    const calls = [];
+    const processRef = new EventEmitter();
+    processRef.exit = code => calls.push(['退出', code]);
+    const shutdownSignal = registerShutdownSignals(processRef);
+    let release;
+    const initializing = new Promise(resolve => { release = resolve; });
+    const lifecycle = prepareHttpServer({
+        processRef, shutdownSignal, logger: { info() {}, warn() {} },
+        app: { listen() { assert.fail('停止后不能再监听端口'); } },
+        waitForStartup: () => initializing,
+        stopBackgroundServices() { calls.push('后台'); },
+        stopSpeechService() { calls.push('语音'); },
+        flushAllWrites() { calls.push('写队列'); },
+        closePgPool() { calls.push('连接池'); }
+    });
+    processRef.emit('SIGTERM');
+    processRef.emit('SIGINT');
+    assert.equal(shutdownSignal.reason, 'SIGTERM');
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(calls, ['后台']);
+    release();
+    await new Promise(resolve => setImmediate(resolve));
+    lifecycle.listen();
+    assert.deepEqual(calls, ['后台', '语音', '写队列', '连接池', ['退出', 0]]);
+});
+
+test('装配应用时已收到停止信号，初始化停滞仍受总截止约束', async () => {
+    const processRef = new EventEmitter();
+    const exits = [];
+    processRef.exit = code => exits.push(code);
+    const shutdownSignal = registerShutdownSignals(processRef);
+    processRef.emit('SIGINT');
+    const warnings = [];
+    const lifecycle = prepareHttpServer({
+        processRef, shutdownSignal, logger: { info() {}, warn(payload) { warnings.push(payload); } },
+        app: { listen() { assert.fail('应用已取消'); } },
+        shutdownTimeoutMs: 25, getPendingWrites: () => ({}),
+        waitForStartup: () => new Promise(() => {})
+    });
+    lifecycle.listen();
+    await new Promise(resolve => setTimeout(resolve, 50));
+    assert.deepEqual(exits, [1]);
+    assert.equal(warnings[0].stage, '等待初始化结束');
+});
+
+test('停机期间初始化报错也会刷新写队列并关闭连接池', async () => {
+    const calls = [];
+    const processRef = new EventEmitter();
+    processRef.exit = code => calls.push(code);
+    prepareHttpServer({
+        processRef, logger: { info() {}, warn() {} },
+        async waitForStartup() { throw new Error('模拟启动失败'); },
+        flushAllWrites() { calls.push('写队列'); },
+        closePgPool() { calls.push('连接池'); }
+    });
+    processRef.emit('SIGTERM');
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(calls, ['写队列', '连接池', 1]);
+});
 
 test('清理阶段卡住时总截止仍生效，重复信号不会重复退出', async () => {
     for (const stage of ['stopSpeechService', 'flushAllWrites', 'closePgPool']) {

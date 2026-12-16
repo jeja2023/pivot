@@ -3,7 +3,26 @@ const assert = require('node:assert/strict');
 const test = require('node:test');
 const { execute, queryOne } = require('../server/db/client');
 const { getPgPool } = require('../server/db/pg-connection');
-const { recoverDocumentProcessingJobs } = require('../server/services/document-processing/jobs');
+const { enqueueJob, recoverDocumentProcessingJobs, getQueueStatus } = require('../server/services/document-processing/jobs');
+
+test('服务停止后不再领取已安排恢复的文档任务，保留排队状态供重启恢复', async () => {
+    const controller = new AbortController();
+    const user = await queryOne('INSERT INTO users (username, password_hash) VALUES (?, ?) RETURNING id', [`recovery_stop_${process.pid}_${Date.now()}`, 'hash']);
+    const file = await queryOne("INSERT INTO document_files (user_id, original_name, file_type, file_ext, file_size, source_module, created_at, updated_at) VALUES (?, 'missing.txt', 'text', '.txt', 1, 'document_processing', now(), now()) RETURNING id", [user.id]);
+    const job = await queryOne("INSERT INTO document_jobs (user_id, file_id, job_type, status, source_module, created_at, updated_at) VALUES (?, ?, 'auto', 'queued', 'document_processing', now(), now()) RETURNING id", [user.id, file.id]);
+    try {
+        assert.equal(enqueueJob(job.id, { signal: controller.signal }), true);
+        controller.abort();
+        await new Promise(resolve => setImmediate(resolve));
+        assert.equal(getQueueStatus().runningJobIds.includes(job.id), false);
+        assert.equal((await queryOne('SELECT status FROM document_jobs WHERE id = ?', [job.id])).status, 'queued');
+        await assert.rejects(recoverDocumentProcessingJobs({ signal: controller.signal }), { name: 'AbortError' });
+    } finally {
+        await execute('DELETE FROM document_jobs WHERE id = ?', [job.id]);
+        await execute('DELETE FROM document_files WHERE id = ?', [file.id]);
+        await execute('DELETE FROM users WHERE id = ?', [user.id]);
+    }
+});
 
 test('文档任务租约到期时不抢占持锁执行器，锁释放后可以恢复', async () => {
     const suffix = `${process.pid}_${Date.now()}`;

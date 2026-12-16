@@ -328,9 +328,9 @@
     },
     {
       "file": "server/db/initialization-lock.js",
-      "count": 2,
-      "rationale": "独立 PostgreSQL 会话以当前 schema 为范围持有初始化咨询锁，覆盖表结构、迁移与种子步骤，连接结束时释放。",
-      "verification": "tests/pg-migration-lock.test.js 使用隔离 PostgreSQL 验证并发互斥、异常释放及单连接池不死锁。"
+      "count": 1,
+      "rationale": "独立 PostgreSQL 会话按当前 schema 尝试获取初始化咨询锁。锁键固定且不接受外部输入，等待在本地限时重试，取锁后持有至表结构、迁移与种子操作结束。",
+      "verification": "tests/pg-migration-lock.test.js 验证等待取消、持锁期间停止、并发互斥、异常释放及单连接池不死锁。"
     },
     {
       "file": "server/services/agent-event-log.js",

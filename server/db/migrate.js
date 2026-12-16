@@ -14,12 +14,15 @@ async function runMigrationsPg(options = {}) {
         await ensurePgMigrationTable(client);
         const applied = [];
         for (const migration of migrations.slice().sort((a, b) => String(a.id).localeCompare(String(b.id)))) {
+            // 当前迁移按原有事务提交或回滚，停机后不再开始下一项。
+            options.signal?.throwIfAborted();
             if (!migration?.id) continue;
             const recorded = await hasPgMigration(client, migration.id);
             if (recorded && (typeof migration.checkPg !== 'function' || await migration.checkPg(client))) continue;
             // schema 快照已经覆盖历史建表/补列；只执行 PostgreSQL 专属的
             // 数据回填和约束收敛迁移。不存在 SQLite baseline 或执行路径。
             if (typeof migration.upPg !== 'function') continue;
+            options.signal?.throwIfAborted();
             logger.info({ id: migration.id }, '[PG] 开始执行数据库迁移');
             if (recorded) logger.warn({ id: migration.id }, '[PG] 迁移记录与实际结构不一致，重新执行受控幂等修复');
             await client.query('BEGIN; SET LOCAL statement_timeout = 0');

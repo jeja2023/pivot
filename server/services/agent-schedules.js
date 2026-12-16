@@ -1,6 +1,7 @@
 const { randomUUID } = require('crypto');
 const { query, queryOne, execute } = require('../db/client');
 const { logger } = require('../logger');
+const { connectionFailure, poolBusy } = require('./database-poll');
 const { getBeijingTimestamp } = require('../time');
 const { getRunnableModelForUserAsync } = require('./models');
 const { resolveAgentWorkflowVersion, normalizeDagInputsPayload } = require('./agent-workflows');
@@ -546,14 +547,15 @@ function startAgentScheduleRunner() {
                 ['触发器轮询执行失败', () => pollingTriggerRunner?.()],
                 ['审批超时处理执行失败', () => approvalTimeoutRunner?.()],
                 ['持续目标调度执行失败', () => proactiveGoalRunner?.()],
-                ['渠道投递执行失败', () => channelDeliveryRunner?.()]
-                ,['个人学习任务执行失败', () => learningJobRunner?.()]
-                ,['运行 SLO 监视执行失败', () => sloMonitorRunner?.()]
+                ['渠道投递执行失败', () => channelDeliveryRunner?.()],
+                // 个人学习任务持久排队，连接池已满时留到下一轮，审批和计划仍按时检查。
+                ['个人学习任务执行失败', () => poolBusy() ? undefined : learningJobRunner?.()],
+                ['运行 SLO 监视执行失败', () => sloMonitorRunner?.()]
             ];
             const results = await Promise.allSettled(jobs.map(([, job]) => Promise.resolve().then(job)));
             results.forEach((result, index) => {
                 if (result.status === 'rejected') {
-                    logger.error({ err: result.reason?.message || String(result.reason) }, jobs[index][0]);
+                    logger.error({ err: result.reason?.message || String(result.reason), ...connectionFailure(result.reason) }, jobs[index][0]);
                 }
             });
         }

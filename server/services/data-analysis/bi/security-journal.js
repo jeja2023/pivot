@@ -6,6 +6,8 @@ const crypto = require('node:crypto');
 const repository = require('../../../repositories/analysis-security-journal');
 const files = require('./security-journal-files');
 const { biError } = require('./errors');
+const { connectionFailure } = require('../../database-poll');
+const { calculateAgentRetryDelayMs } = require('../../agent-runtime/retry-policy');
 
 let cached = null, running = null, reading = null;
 let enforcedRuntime = false;
@@ -60,8 +62,18 @@ async function chainState(config, originId, force, minPosition = 0) {
     return loader;
 }
 
+function journalFailure(error, stage) {
+    const failure = files.unavailable();
+    failure.journalStage = stage;
+    failure.databaseFailure = connectionFailure(error);
+    return failure;
+}
+
 async function flushSecurityJournal({ force = false, allowRecovery = false, transactionId = '', full = false } = {}) {
-    if (!enabled()) enforcedRuntime = await repository.enforcement();
+    if (!enabled()) {
+        try { enforcedRuntime = await repository.enforcement(); }
+        catch (error) { throw journalFailure(error, 'enforcement'); }
+    }
     if (!enabled()) return { disabled: true };
     if (running) { await running; if (!force) return flushSecurityJournal({ allowRecovery, transactionId, full }); }
     running = repository.withPump(async (client, state) => {
@@ -103,8 +115,32 @@ async function flushSecurityJournal({ force = false, allowRecovery = false, tran
         enforcedRuntime = true;
         if (chain.position && cached?.chain === chain) cached.last = chain.last || await fs.stat(path.join(chain.directory, `${String(chain.position).padStart(16, '0')}.entry`));
         return { delivered, inventory, originId: state.origin_id, position: chain.position, hash: chain.hash, durability: config.durability, mode };
-    }).catch(() => { cached = null; throw files.unavailable(); }).finally(() => { running = null; });
+    }).catch(error => { cached = null; throw journalFailure(error, 'flush'); }).finally(() => { running = null; });
     return running;
+}
+
+// 仅定时巡检在连接故障后短暂退避。提交确认、权限校验和恢复操作始终直接执行。
+function createMaintenanceFlush(logger) {
+    let failures = 0, nextAt = 0;
+    return async () => {
+        if (Date.now() < nextAt) return;
+        try {
+            const result = await flushSecurityJournal();
+            if (failures) logger.info({ failures, disabled: Boolean(result.disabled), mode: result.mode },
+                '独立安全记录巡检已恢复，待确认数量请核对安全记录状态');
+            failures = 0;
+            nextAt = 0;
+        } catch (error) {
+            const info = { code: error.code, journalStage: error.journalStage, ...error.databaseFailure };
+            if (error.databaseFailure) {
+                info.retryAfterMs = Math.min(5000, calculateAgentRetryDelayMs(++failures));
+                nextAt = Date.now() + info.retryAfterMs;
+            }
+            logger.warn(info, error.journalStage === 'enforcement'
+                ? '独立安全记录启用状态查询失败，将自动重试'
+                : '独立安全记录持久确认失败');
+        }
+    };
 }
 
 async function committed({ transactionId = '' } = {}) {
@@ -159,4 +195,4 @@ async function health() {
 
 async function recordFence(client, reason) { return repository.close(client, reason); }
 
-module.exports = { enabled, pendingIn, flush: flushSecurityJournal, committed, assertResources, assertAccess, health, recordFence };
+module.exports = { enabled, pendingIn, flush: flushSecurityJournal, createMaintenanceFlush, committed, assertResources, assertAccess, health, recordFence };

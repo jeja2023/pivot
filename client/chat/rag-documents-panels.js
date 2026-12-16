@@ -183,6 +183,7 @@ const showRagDetailModal = (data) => {
     PivotSafeHtml.setHtml(modal.querySelector('#rag-detail-meta'), [
         field('创建时间', escape(formatDate(doc.created_at))),
         field('更新时间', escape(formatDate(doc.updated_at || doc.processed_at))),
+        'source_path' in doc && !doc.source_path ? field('文档重建', '缺少原文件，请重新上传文档', true) : '',
         omittedPages ? field('未处理页', escape(omittedPages), true) : '',
         failedPages ? field('失败页', escape(failedPages), true) : '',
         field('索引版本', escape(doc.index_fingerprint || '暂无版本记录'), true)
@@ -503,7 +504,7 @@ window.Pivot.legacy.loadKnowledgeDocs = async (page = ragDocsPage, { background 
                 <td class="text-center">${Number(d.progress || (['ready', 'lexical_ready'].includes(d.status) ? 100 : 0))}%</td>
                 <td>${window.Pivot.legacy.escapeRagHtml(window.Pivot.legacy.formatRagDateToCN(d.created_at))}</td>
                 <td>${window.Pivot.legacy.escapeRagHtml(window.Pivot.legacy.formatRagDateToCN(d.updated_at || d.processed_at))}</td>
-                <td class="text-center">
+                <td>
                     <div class="rag-actions">${renderRagActions(d)}</div>
                 </td>
             </tr>

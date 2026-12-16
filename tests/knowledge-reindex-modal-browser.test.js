@@ -111,6 +111,17 @@ test('知识库重建任务通过弹窗展示与操作，不嵌入摘要栏且�
     // 3. 桌面与窄屏下任务卡片紧凑展示、不横向溢出且文本与操作按钮不重叠。
     const panel = page.locator('#rag-system-reindex-progress');
     const activeList = panel.locator('.knowledge-reindex-active-list');
+    const fullBar = activeList.getByRole('progressbar', { name: '全库重建 #41处理进度' });
+    assert.equal(await fullBar.textContent(), '41%');
+    assert.equal(await fullBar.getAttribute('aria-valuenow'), '41');
+    assert.equal(await fullBar.locator('.knowledge-reindex-bar-fill').evaluate(el => el.style.width), '41%');
+    assert.equal(await activeList.getByRole('progressbar', { name: '失败文档重建 #42处理进度' }).textContent(), '40%');
+    await page.evaluate(async () => {
+        window.runsState[0].inProgressPercentSum = 50;
+        await window.Pivot.getModule('knowledge.retrievalSummary').loadReindexProgress();
+    });
+    assert.equal(await fullBar.textContent(), '41.5%');
+    assert.equal(await fullBar.getAttribute('aria-valuenow'), '41.5');
     await page.setViewportSize({ width: 1366, height: 844 });
     const firstCardBox = await activeList.locator('.knowledge-reindex-progress').first().boundingBox();
     assert.ok(firstCardBox.height <= 56, `紧凑模式下单条任务卡片高度应 <= 56px，实际 ${firstCardBox.height}px`);
@@ -121,7 +132,10 @@ test('知识库重建任务通过弹窗展示与操作，不嵌入摘要栏且�
         const layoutOk = await activeList.evaluate(el => el.scrollWidth <= el.clientWidth + 1 && [...el.children].every(row => {
             const info = row.firstChild.getBoundingClientRect();
             const actions = row.lastChild.getBoundingClientRect();
-            return row.scrollWidth <= row.clientWidth + 1 && (info.right <= actions.left + 1 || info.bottom <= actions.top + 1);
+            const track = row.querySelector('.knowledge-reindex-track').getBoundingClientRect();
+            const value = row.querySelector('.knowledge-reindex-percent').getBoundingClientRect();
+            return track.width > 0 && track.right <= value.left && value.width > 0 && value.right <= info.right + 1
+                && row.scrollWidth <= row.clientWidth + 1 && (info.right <= actions.left + 1 || info.bottom <= actions.top + 1);
         }));
         assert.equal(layoutOk, true, `宽度 ${width}px 下弹窗任务卡片布局不应溢出或重叠`);
     }
@@ -132,6 +146,7 @@ test('知识库重建任务通过弹窗展示与操作，不嵌入摘要栏且�
     await fullCard.getByRole('button', { name: '暂停' }).click();
     await fullCard.getByRole('button', { name: '继续' }).waitFor();
     assert.match(await fullCard.textContent(), /已暂停/);
+    assert.equal(await fullBar.textContent(), '41.5%');
     await fullCard.getByRole('button', { name: '继续' }).click();
     await fullCard.getByRole('button', { name: '暂停' }).waitFor();
     assert.match(await fullCard.textContent(), /正在索引/);
@@ -173,4 +188,22 @@ test('知识库重建任务通过弹窗展示与操作，不嵌入摘要栏且�
     assert.equal(await trigger.textContent(), '重建进度管理');
     assert.equal(await trigger.getAttribute('data-state'), null);
     assert.match(await activeList.textContent(), /当前没有进行中或已暂停的重建任务/);
+
+    // 单份文档使用分块进度，勾选重建排除跳过项，全库调度预留未检查的文档。
+    await page.evaluate(async () => {
+        window.runsState = [
+            { id: 51, kind: 'single', docId: 18, status: 'indexing', scheduled: 1, succeeded: 0, inProgressPercentSum: 65 },
+            { id: 52, kind: 'selected', status: 'indexing', total: 3, scheduled: 2, succeeded: 1 },
+            { id: 53, kind: 'full', status: 'running', total: 100, scanned: 20, scheduled: 20, succeeded: 10 },
+            { id: 54, kind: 'full', status: 'queued', total: 0, scanned: 0, scheduled: 0, succeeded: 0 }
+        ];
+        await window.Pivot.getModule('knowledge.retrievalSummary').loadReindexProgress();
+    });
+    assert.deepEqual(await activeList.getByRole('progressbar').allTextContents(), ['65%', '50%', '10%', '0%']);
+    await page.evaluate(async () => {
+        Object.assign(window.runsState[0], { status: 'completed', succeeded: 1, inProgressPercentSum: 0 });
+        await window.Pivot.getModule('knowledge.retrievalSummary').loadReindexProgress();
+    });
+    assert.match(await historyBox.textContent(), /文档 #18 重建 已完成.*100%/);
+    assert.equal(await historyBox.locator('.knowledge-reindex-bar').count(), 0);
 });

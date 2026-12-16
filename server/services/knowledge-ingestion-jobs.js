@@ -9,6 +9,7 @@ const { query, queryOne, execute, transaction } = require('../db/client');
 const { getBeijingTimestamp } = require('../time');
 const { logger: defaultLogger } = require('../logger');
 const { getPgPoolSnapshot } = require('./runtime-diagnostics');
+const { createDatabasePoll, connectionFailure } = require('./database-poll');
 
 const ACTIVE_STATUSES = Object.freeze(['queued', 'running', 'retry_wait', 'paused']);
 const CLAIMABLE_STATUSES = Object.freeze(['queued', 'retry_wait']);
@@ -227,7 +228,7 @@ function createKnowledgeIngestionQueue(deps = {}) {
         return Number(changed || 0) > 0;
     }
 
-    async function renewLease(jobId, workerId, attempts) {
+    async function renewLease(jobId, workerId, attempts, progressPayload = null) {
         const id = normalizePositiveInt(jobId);
         const safeWorkerId = normalizeWorkerId(workerId);
         const attempt = normalizePositiveInt(attempts);
@@ -239,14 +240,15 @@ function createKnowledgeIngestionQueue(deps = {}) {
                 WHERE id = ? AND status = 'running' AND locked_by = ? AND attempts = ?
                 FOR UPDATE SKIP LOCKED
             ), renewed AS (
-                UPDATE knowledge_ingestion_jobs j SET locked_at = ?, updated_at = ?
+                UPDATE knowledge_ingestion_jobs j SET locked_at = ?, updated_at = ?,
+                    payload_json = COALESCE(?, j.payload_json)
                 FROM candidate WHERE j.id = candidate.id RETURNING j.id
             )
             SELECT EXISTS (SELECT 1 FROM renewed) OR EXISTS (
                 SELECT 1 FROM knowledge_ingestion_jobs
                 WHERE id = ? AND status = 'running' AND locked_by = ? AND attempts = ?
             ) AS held
-        `, [id, safeWorkerId, attempt, now(), now(), id, safeWorkerId, attempt]);
+        `, [id, safeWorkerId, attempt, now(), now(), progressPayload, id, safeWorkerId, attempt]);
         return row?.held === true;
     }
 
@@ -431,13 +433,10 @@ function createKnowledgeIngestionWorker({
 } = {}) {
     if (typeof processJob !== 'function') throw new TypeError('知识库索引 Worker 必须提供 processJob(job)');
     let started = false;
-    let draining = false;
     let running = 0;
     let timer = null;
     let shutdownRequested = false;
     let startupTask = null;
-    let drainTask = null;
-    let recoveryTask = null;
     const inFlight = new Set();
 
     function track(promise) {
@@ -446,13 +445,10 @@ function createKnowledgeIngestionWorker({
         return promise;
     }
 
-    function recover() {
-        if (recoveryTask) return recoveryTask;
-        const task = Promise.resolve().then(() => queue.recoverExpiredLeases({ leaseSeconds }));
-        recoveryTask = task;
-        task.then(() => { if (recoveryTask === task) recoveryTask = null; }, () => { if (recoveryTask === task) recoveryTask = null; });
-        return task;
-    }
+    const recovery = createDatabasePoll(() => queue.recoverExpiredLeases({ leaseSeconds }),
+        (error, info) => logger.warn({ err: error.message, ...info }, '知识库索引任务租约恢复失败'), poolSnapshot);
+    const claims = createDatabasePoll(drainWork,
+        (error, info) => logger.warn({ err: error.message, ...info }, '知识库索引 Worker 领取任务失败'), poolSnapshot);
 
     const maxConcurrency = () => Math.max(1, Math.min(Number.parseInt(getConcurrency(), 10) || 1, 64));
 
@@ -461,12 +457,17 @@ function createKnowledgeIngestionWorker({
         const signal = controller.signal;
         const heartbeatMs = job.reindexRunId ? 2000 : 5000;
         let renewing = false;
+        // 将分块进度随现有心跳持久化，不为每一批分块另发写请求。
+        let progressPayload = null;
+        const onIndexProgress = job.reindexRunId ? percent => {
+            progressPayload = JSON.stringify({ ...job.payload, reindexProgress: { attempt: job.attempts, percent } });
+        } : undefined;
         const heartbeat = setIntervalFn(() => {
             if (renewing) return;
             renewing = true;
-            void track(queue.renewLease(job.id, workerId, job.attempts).then(held => {
+            void track(queue.renewLease(job.id, workerId, job.attempts, progressPayload).then(held => {
                 if (!held) controller.abort(Object.assign(new Error('索引任务已停止。'), { code: 'KNOWLEDGE_JOB_LEASE_LOST' }));
-            }).catch(error => logger.warn({ err: error.message, jobId: job.id }, '知识库索引任务租约续期失败'))
+            }).catch(error => logger.warn({ err: error.message, jobId: job.id, ...connectionFailure(error, poolSnapshot) }, '知识库索引任务租约续期失败'))
                 .finally(() => { renewing = false; }));
         }, heartbeatMs);
         heartbeat?.unref?.();
@@ -477,7 +478,7 @@ function createKnowledgeIngestionWorker({
             const stopped = new Promise(resolve => {
                 signal.addEventListener('abort', () => resolve(null), { once: true });
             });
-            const result = await Promise.race([processJob(job, { signal }), stopped]);
+            const result = await Promise.race([processJob(job, { signal, onIndexProgress }), stopped]);
             if (signal.aborted || result?.completedInTransaction) return;
             await queue.complete(job.id, { stage: result?.stage || 'published', payload: result || {}, workerId, attempts: job.attempts });
         } catch (error) {
@@ -499,45 +500,28 @@ function createKnowledgeIngestionWorker({
     }
 
     async function drainWork() {
-        if (draining || !started) return;
-        draining = true;
-        try {
-            // 连接池已经排队时让出新任务，现有任务继续续租，下一轮自动恢复领取。
-            while (started && running < maxConcurrency() && !poolSnapshot().saturated) {
-                const job = await queue.claimNext({ workerId, leaseSeconds });
-                if (!job) break;
-                running += 1;
-                track(runJob(job).catch(error => logger.warn({ err: error.message, jobId: job.id }, '知识库索引任务执行出现未处理错误')));
-            }
-        } catch (error) {
-            logger.warn({ err: error.message }, '知识库索引 Worker 领取任务失败');
-        } finally {
-            draining = false;
+        while (started && running < maxConcurrency() && recovery.ready()) {
+            const job = await queue.claimNext({ workerId, leaseSeconds });
+            if (!job) break;
+            running += 1;
+            track(runJob(job).catch(error => logger.warn({ err: error.message, jobId: job.id }, '知识库索引任务执行出现未处理错误')));
         }
     }
 
-    function drain() {
-        if (drainTask) return drainTask;
-        const task = Promise.resolve().then(drainWork);
-        drainTask = task;
-        task.then(() => { if (drainTask === task) drainTask = null; }, () => { if (drainTask === task) drainTask = null; });
-        return task;
-    }
-
     async function kick() {
-        await drain();
+        if (started && recovery.ready()) await claims.tick();
     }
 
     function start() {
         if (started || shutdownRequested) return Promise.resolve(getRuntimeStatus());
         started = true;
         const task = (async () => {
-            await recover();
+            await recovery.tick({ startup: true });
             if (!started || shutdownRequested) return getRuntimeStatus();
             timer = setIntervalFn(() => {
-                if (poolSnapshot().saturated) return;
-                void recover().catch(error => logger.warn({ err: error.message }, '知识库索引任务租约恢复失败'));
-                void kick();
+                if (!started) return;
+                void recovery.tick();
+                void claims.tick();
             }, Math.max(250, Number(pollIntervalMs) || 1000));
             timer?.unref?.();
             await kick();
@@ -552,7 +536,7 @@ function createKnowledgeIngestionWorker({
         started = false;
         if (timer) clearIntervalFn(timer);
         timer = null;
-        await Promise.allSettled([startupTask, drainTask, recoveryTask].filter(Boolean));
+        await Promise.allSettled([startupTask, claims.pending(), recovery.pending()].filter(Boolean));
         while (inFlight.size) await Promise.allSettled([...inFlight]);
     }
 

@@ -332,7 +332,7 @@ test('知识库前端权限隔离：超级管理员对他人文档仅开放删�
     }
 });
 
-test('知识库前端批量治理：分页条数下拉对齐、摘要栏批量删除同排等高、跨页勾选及 100 条自动分批删除', async () => {
+test('知识库工具栏、单行重建与跨页勾选：批量操作同排等高、跳过项保留、每 100 份分批删除', async () => {
     const browser = await chromium.launch({ headless: true });
     try {
         const page = await browser.newPage();
@@ -345,6 +345,8 @@ test('知识库前端批量治理：分页条数下拉对齐、摘要栏批量�
         await page.addStyleTag({ content: read('client/chat/chat.workspace.knowledge.css') });
         await page.evaluate(() => {
             document.getElementById('knowledge-workbench-modal')?.classList.remove('hidden');
+            // 模拟系统管理员打开工作区时展示上传用户列和管理入口。
+            document.querySelectorAll('#knowledge-workbench-modal .admin-root-only').forEach(el => el.classList.remove('hidden'));
         });
 
         await page.addScriptTag({
@@ -399,6 +401,8 @@ test('知识库前端批量治理：分页条数下拉对齐、摘要栏批量�
 
                 window.apiFetch = async (url, options = {}) => {
                     if (url.endsWith('/rag/docs/batch-reindex') && options.method === 'POST') {
+                        window.__reindexIds = JSON.parse(options.body).docIds;
+                        await new Promise(resolve => { window.__finishReindex = resolve; });
                         return Response.json({ scheduled: 1, skipped: 1, items: [
                             { docId: 101, status: 'queued' }, { docId: 102, status: 'skipped' }
                         ] });
@@ -426,7 +430,14 @@ test('知识库前端批量治理：分页条数下拉对齐、摘要栏批量�
                         const limit = Number(limitMatch ? limitMatch[1] : 15);
                         const docs = p === 2
                             ? [{ id: 102, user_id: 20, name: '二页文档.pdf', status: 'ready', chunk_count: 1, progress: 100, is_enabled: 1, can_edit: false, can_delete: true, read_only: true }]
-                            : [{ id: 101, user_id: 1, name: '首页文档.pdf', status: 'ready', chunk_count: 1, progress: 100, is_enabled: 1, can_edit: true, can_delete: true, read_only: false }];
+                            : [
+                                { id: 101, name: '首页文档.pdf', status: 'ready', chunk_count: 1 },
+                                { id: 103, name: '关键词就绪.txt', status: 'lexical_ready' },
+                                { id: 104, name: '部分就绪.pdf', status: 'ready', error_message: '正文未完整索引', chunk_count: 2, extraction_coverage_json: { processedPages: 2, failedPages: [3] } },
+                                { id: 105, name: '失败.pdf', status: 'error' },
+                                { id: 106, name: '处理中.pdf', status: 'processing' },
+                                { id: 107, name: '缺少原件.pdf', status: 'error', source_path: '' }
+                            ].map(doc => ({ user_id: 1, source_path: doc.name, can_edit: true, can_delete: true, ...doc }));
                         return new Response(JSON.stringify({ data: docs, total: 60, page: p, limit }), { status: 200, headers: { 'Content-Type': 'application/json' } });
                     }
                     if (url.endsWith('/rag/docs/batch-delete') && options.method === 'POST') {
@@ -448,13 +459,53 @@ test('知识库前端批量治理：分页条数下拉对齐、摘要栏批量�
         await page.addScriptTag({ content: read('client/chat/rag.js') });
         await page.addScriptTag({ content: read('client/chat/rag-documents-panels.js') });
         await page.addScriptTag({ content: read('client/chat/rag-documents.js') });
+        await page.addScriptTag({ content: read('client/chat/knowledge-retrieval-summary.js') });
 
-        // 1. 跨页勾选记忆与布局几何校验：未勾选前批量删除在摘要栏且默认隐藏，分页下拉与按钮垂直中线对齐
         await page.evaluate(async () => {
             await window.Pivot.legacy.loadKnowledgeDocs(1);
         });
+        const batchReindex = page.locator('#rag-batch-reindex-btn');
+        const batchDelete = page.locator('#rag-batch-delete-btn');
+        assert.equal(await batchReindex.isVisible(), false);
+        assert.equal(await batchDelete.isVisible(), false);
+        assert.equal(await page.locator('.knowledge-selection-actions #rag-batch-reindex-btn + #rag-batch-delete-btn').count(), 1);
+        assert.equal(await page.locator('.knowledge-action-menu #rag-batch-reindex-btn').count(), 0);
+        assert.deepEqual(await page.locator('.rag-reindex-btn:enabled').evaluateAll(buttons => buttons.map(button => button.dataset.ragId)), ['101', '103', '104', '105']);
+        assert.equal(await page.locator('.rag-reindex-btn + .rag-delete-btn').count(), 6);
+        assert.match(await page.locator('.rag-reindex-btn[data-rag-id="106"]:disabled').getAttribute('title'), /正在处理/);
+        assert.match(await page.locator('.rag-reindex-btn[data-rag-id="107"]:disabled').getAttribute('title'), /重新上传/);
+        const single = page.locator('.rag-reindex-btn[data-rag-id="101"]');
+        const updateSingle = status => page.evaluate(state => window.Pivot.getModule('knowledge.retrievalSummary')
+            .loadReindexProgress({ knownRun: { kind: 'single', id: 81, docId: 101, status: state, scheduled: 1 } }), status);
+        await updateSingle('indexing');
+        assert.equal(await single.isDisabled(), true);
+        await updateSingle('paused');
+        assert.equal(await single.isDisabled(), true);
+        assert.equal(await page.locator('.rag-reindex-btn[data-rag-id="103"]').isEnabled(), true);
+        await updateSingle('completed');
+        assert.equal(await single.isEnabled(), true);
+        assert.equal(await page.locator('.rag-reindex-btn[data-rag-id="107"]').isDisabled(), true);
+        assert.equal(await page.locator('.knowledge-col-actions').evaluate(el => window.getComputedStyle(el).textAlign), 'left');
+        assert.equal(await page.locator('#rag-docs-body .rag-actions').evaluateAll(groups => groups.every(group => {
+            const cell = group.parentElement.getBoundingClientRect();
+            const viewport = group.closest('.workspace-table-wrap').getBoundingClientRect();
+            if (cell.right > viewport.right) return false;
+            if (group.firstElementChild.getBoundingClientRect().left !== group.getBoundingClientRect().left) return false;
+            return [...group.children].every(button => {
+                const rect = button.getBoundingClientRect();
+                return rect.left >= cell.left && rect.right <= cell.right && rect.bottom <= cell.bottom;
+            });
+        })), true);
+        const tools = page.locator('#knowledge-tools-summary');
+        assert.equal(await page.locator('.knowledge-toolbar-actions > :is(button,details)').count(), 4);
+        await tools.press('Enter');
+        await tools.press('ArrowDown');
+        assert.equal(await page.locator('#knowledge-product-open:focus').count(), 1);
+        await page.keyboard.press('Escape');
+        assert.equal(await page.locator('#knowledge-tools-summary:focus').count(), 1);
+        assert.equal(await page.locator('#knowledge-product-open').isVisible(), false);
+
         const initialLayout = await page.evaluate(() => {
-            const batchDeleteBtn = document.getElementById('rag-batch-delete-btn');
             const clearBtn = document.getElementById('rag-clear-selection-btn');
             const selectScopeBtn = document.getElementById('rag-select-scope-btn');
             const qualityBtn = document.getElementById('rag-quality-check-btn');
@@ -465,9 +516,6 @@ test('知识库前端批量治理：分页条数下拉对齐、摘要栏批量�
             const scopeRect = selectScopeBtn.getBoundingClientRect();
             const qualityRect = qualityBtn.getBoundingClientRect();
             return {
-                inSummaryRow: Boolean(batchDeleteBtn?.closest('.knowledge-summary-bar .knowledge-selection-controls')),
-                inGovernanceMenu: Boolean(batchDeleteBtn?.closest('.knowledge-action-menu')),
-                batchDeleteDisplay: window.getComputedStyle(batchDeleteBtn).display,
                 clearBtnDisplay: window.getComputedStyle(clearBtn).display,
                 paginationBtnHeight: Math.round(btnRect.height),
                 paginationSelectHeight: Math.round(selectRect.height),
@@ -476,9 +524,6 @@ test('知识库前端批量治理：分页条数下拉对齐、摘要栏批量�
                 summaryIdleCenterDelta: Math.abs((scopeRect.top + scopeRect.height / 2) - (qualityRect.top + qualityRect.height / 2))
             };
         });
-        assert.equal(initialLayout.inSummaryRow, true);
-        assert.equal(initialLayout.inGovernanceMenu, false);
-        assert.equal(initialLayout.batchDeleteDisplay, 'none');
         assert.equal(initialLayout.clearBtnDisplay, 'none');
         assert.equal(initialLayout.paginationBtnHeight, 30);
         assert.equal(initialLayout.paginationSelectHeight, 30);
@@ -522,15 +567,33 @@ test('知识库前端批量治理：分页条数下拉对齐、摘要栏批量�
         });
         assert.equal(crossPageState.doc101Checked, true);
         assert.equal(crossPageState.summaryText, '已选 2 份');
-        assert.equal(crossPageState.batchDeleteText, '批量删除 (2)');
+        assert.equal(crossPageState.batchDeleteText, '批量删除');
+        assert.equal(await batchReindex.textContent(), '批量重建');
         assert.equal(crossPageState.batchDeleteDisabled, false);
         assert.equal(crossPageState.batchDeleteVisible, true);
         assert.deepEqual(crossPageState.activeBtnHeights, [28, 28, 28, 28]);
         assert.ok(crossPageState.activeRowCenterDelta <= 0.5, `批量操作态按钮垂直中线偏差过大: ${crossPageState.activeRowCenterDelta}`);
         assert.deepEqual(crossPageState.selectedIds, [101, 102]);
 
-        // 重建成功后只清除已入队的勾选，跳过的资料仍可在原页处理。
-        await page.evaluate(() => window.Pivot.legacy.batchReindexKnowledgeDocs());
+        for (const width of [1440, 390, 320]) {
+            await page.setViewportSize({ width, height: 900 });
+            assert.equal(await page.locator('.knowledge-panel').evaluate(el => el.scrollWidth <= el.clientWidth), true);
+            const rebuild = await batchReindex.boundingBox();
+            const remove = await batchDelete.boundingBox();
+            assert.ok(rebuild.x + rebuild.width < remove.x && remove.x + remove.width <= width);
+            assert.equal(rebuild.y, remove.y);
+            assert.equal(rebuild.height, remove.height);
+            await page.locator('#rag-batch-governance-summary').click();
+            const panel = await page.locator('.knowledge-action-menu-panel[aria-label="批量治理"]').boundingBox();
+            assert.ok(panel.x >= 0 && panel.x + panel.width <= width);
+            await page.keyboard.press('Escape');
+        }
+        await batchReindex.click();
+        assert.deepEqual(await page.evaluate(() => window.__reindexIds), [101, 102]);
+        assert.equal(await batchReindex.isDisabled(), true);
+        assert.equal(await batchDelete.isDisabled(), true);
+        await page.evaluate(() => window.__finishReindex());
+        await page.waitForFunction(() => !document.getElementById('rag-batch-reindex-btn').disabled);
         assert.deepEqual(await page.evaluate(() => window.Pivot.getModule('rag.documents').getSelectedRagDocIds()), [102]);
         assert.equal(await page.locator('.rag-doc-check[value="101"]').isChecked(), false);
 
@@ -544,12 +607,15 @@ test('知识库前端批量治理：分页条数下拉对齐、摘要栏批量�
         const latestQuery = await page.evaluate(() => window.__docQueries[window.__docQueries.length - 1]);
         assert.match(latestQuery, /page=1&limit=50/);
 
-        // 3. 全选当前筛选（520 份，含 300 份他人文档）并自动按 500 条分批删除
+        // 全选超过单次重建上限时保留勾选，删除仍可按 100 份分批执行。
         await page.evaluate(async () => {
             await window.Pivot.getModule('rag.documents').selectAllFilteredKnowledgeDocs();
         });
         const scopeSummary = await page.evaluate(() => document.getElementById('rag-selection-summary')?.textContent || '');
         assert.equal(scopeSummary, '已选 520 份');
+        assert.equal(await page.locator('#rag-docs-chat-btn').evaluate(el => el.scrollWidth <= el.clientWidth), true);
+        await batchReindex.click();
+        assert.match(await page.evaluate(() => window.__toasts.at(-1)), /最多重建 100 份/);
 
         await page.evaluate(async () => {
             await window.Pivot.legacy.batchDeleteKnowledgeDocs();
@@ -558,14 +624,14 @@ test('知识库前端批量治理：分页条数下拉对齐、摘要栏批量�
             confirmMsg: window.__confirms[0]?.message || '',
             batches: window.__batchDeleteBatches,
             remainingSelected: window.Pivot.getModule('rag.documents').getSelectedRagDocIds().length,
-            batchDeleteDisplayAfter: window.getComputedStyle(document.getElementById('rag-batch-delete-btn')).display,
             lastToast: window.__toasts[window.__toasts.length - 1]
         }));
         assert.match(deleteOutcome.confirmMsg, /520 个知识库文档/);
         assert.match(deleteOutcome.confirmMsg, /包含 300 个其他用户上传的文档/);
         assert.deepEqual(deleteOutcome.batches, [100, 100, 100, 100, 100, 20]);
         assert.equal(deleteOutcome.remainingSelected, 0);
-        assert.equal(deleteOutcome.batchDeleteDisplayAfter, 'none');
+        assert.equal(await batchDelete.isVisible(), false);
+        assert.equal(await batchReindex.isVisible(), false);
         assert.match(deleteOutcome.lastToast, /已删除 520 个文档/);
     } finally {
         await browser.close();
