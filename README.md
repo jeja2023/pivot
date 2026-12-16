@@ -1,6 +1,6 @@
 # Pivot（智枢）
 
-![版本](https://img.shields.io/badge/%E7%89%88%E6%9C%AC-0.8.36-%2310b981)
+![版本](https://img.shields.io/badge/%E7%89%88%E6%9C%AC-0.8.37-%2310b981)
 ![授权](https://img.shields.io/badge/%E6%8E%88%E6%9D%83-%E5%85%A8%E6%A0%88%E7%89%88-blue)
 ![Node.js](https://img.shields.io/badge/Node.js-20%20%7C%2022%20%7C%2024-339933)
 ![PostgreSQL](https://img.shields.io/badge/PostgreSQL-pgvector-4169e1)
@@ -10,6 +10,8 @@ Pivot 是面向企业内网和离线环境的办公与业务自动化平台。�
 > **正式架构基线 · 分层混合架构**
 >
 > **统一工作台 + 普通对话 + 专业应用 + 自动化，底层共享业务能力，AI 按需参与，智能体可选启用。**
+
+[v0.8.37 PPT Master 原稿自动复核与逐页排版修复](CHANGELOG.md#ppt-master-原稿自动复核与逐页排版修复)将原稿复核扩展到自由设计和快速初稿。系统按原文补齐能唯一核实的数据及其条件，少量待核对项保留在初稿中，其余内容继续按所选方式排版。旧执行器也能识别符合条件的分行正文。[操作帮助](使用帮助.md#31-ppt-制作) · [验证记录](docs/design/PPT智能制作与PPTMaster协同改造方案-2026-12-02.md#812-v0837-原稿自动复核与逐页排版) · [升级与回退](docs/生产环境离线部署.md#v0837-升级与回退)
 
 [v0.8.36 PPT Master 周计划与报价引文复核修复](CHANGELOG.md#ppt-master-周计划与报价引文复核修复)支持从原表恢复被合并的阶段和周次，保留各方案的报价口径。旧任务提示「可直接继续」时，可沿用原模型、留空说明，从检查点复核并排版，无需新增模型调用。[操作帮助](使用帮助.md#31-ppt-制作) · [验证记录](docs/design/PPT智能制作与PPTMaster协同改造方案-2026-12-02.md#811-v0836-周计划与报价引文复核) · [升级与回退](docs/生产环境离线部署.md#v0836-升级与回退)
 
@@ -387,4 +389,4 @@ pivot/
 └── uploads/         # 用户附件隔离存储目录
 ```
 
-**当前版本** v0.8.36（源码） · [本版更新说明](CHANGELOG.md#ppt-master-周计划与报价引文复核修复) · [完整更新日志](CHANGELOG.md)
+**当前版本** v0.8.37（源码） · [本版更新说明](CHANGELOG.md#ppt-master-原稿自动复核与逐页排版修复) · [完整更新日志](CHANGELOG.md)

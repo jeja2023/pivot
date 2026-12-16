@@ -372,7 +372,7 @@ async function planOutlineVisualSystem({ user, state, outline, baseDesign, templ
     return sanitizeVisualSystem(output, baseDesign, outline);
 }
 
-function buildPageSystemPrompt({ minBodyPx = 24 } = {}) {
+function buildPageSystemPrompt({ minBodyPx = 24, singleTextObject } = {}) {
     const minBody = DECLARED_SIZES.find(size => size >= minBodyPx) || Math.max(20, Math.ceil(minBodyPx));
     const cardTitleSize = DECLARED_SIZES.find(size => size > minBody) || Math.max(minBody, 28);
     const minTitle = DECLARED_SIZES.find(size => size >= Math.max(28, minBody)) || Math.max(28, minBody);
@@ -389,7 +389,9 @@ function buildPageSystemPrompt({ minBodyPx = 24 } = {}) {
         '- 收尾总结页（ending）：使用顶部/居中核心结论主横幅卡片（surfaceAlt 底 + accent 侧边条）配合下方行动要点卡片网格，形成完整视觉闭环。',
         '【必须严格遵守的 PPT Master 引擎红线（违反将被 SVG 校验器拦截）】',
         '1. 根节点必须是 <svg xmlns="http://www.w3.org/2000/svg" id="页面ID" width="1280" height="720" viewBox="0 0 1280 720" lang="zh-CN" font-family="Noto Sans CJK SC" data-pptx-page-role="cover|toc|section|content|ending">（注意收尾页角色固定写 ending，切勿写 closing）。',
-        '2. 已确认标题与要点完整保留。长句可在同一文字对象中分行，或有明确分隔符时在同一卡片内拆排。只允许额外加入结构性序号和当前页码。',
+        singleTextObject
+            ? '2. 标题和每条要点各用一个完整的 <text>，换行使用同一对象内的 <tspan>。不得拆成多个文本框。只允许额外加入结构性序号和当前页码。'
+            : '2. 已确认标题与要点完整保留。长句可在同一文字对象中分行，或有明确分隔符时在同一卡片内拆排。只允许额外加入结构性序号和当前页码。',
         `3. 字号与可读性：主标题至少 ${minTitle}，所有正文及卡片内全部 <text>/<tspan> 至少 ${minBody}（严禁写 20 或 22 等低于 ${minBody} 的正文字号，也严禁对文字或文字父级 <g> 使用 transform="scale(...)" 缩小字号），结构编号与页码至少 14。font-size 只使用以下无单位纯数字：${DECLARED_SIZES.join('、')}。`,
         '4. 锁定色板与文字对比度（极其重要）：页面中所有 fill、stroke、stop-color 只能严格使用 visualSystem.palette 里给出的 8 个精确 HEX 值（禁止自行编造 #FFFFFF/#000000/rgba(...)/命名色等色板外颜色）；所有文字必须放置在纯色卡片或背景区之上，确保渲染后与底色对比度 >= 4.5:1，禁止任何装饰图形、网格线、水印或强调色条穿过或遮挡文字区域。',
         '5. 唯一 id 与顶层模块边界（极其重要）：① 凡带 data-pptx-role="background|decoration|footer|header|page-number" 的任何元素（如背景 <rect id="bg" ... data-pptx-role="background"/>、装饰线、装饰组）都必须同时写上全页唯一的 id="..."；② <svg> 下每一个直接子级 <g>（包括 data-pptx-role="decoration" 的装饰插画组）都必须声明根坐标系 data-pptx-bounds="x y w h"；非 decoration 顶层 <g> 之间的 data-pptx-bounds 严禁重叠（至少留 16px 间距）。',
@@ -437,6 +439,7 @@ function extractSvg(output, page, options = {}) {
         defaultPageRole,
         declaredSizes: DECLARED_SIZES,
         contract: options.contract || null,
+        singleTextObject: options.singleTextObject,
         palette: options.palette || null,
         minBodyPx: options.minBodyPx || 0,
         totalPages: options.totalPages || 0
@@ -461,6 +464,7 @@ async function authorOutlinePage({ user, state, outline, page, contract, design,
     const resolvedRole = pageRole === 'content' ? canonicalPageRole(blueprint?.role, pageRole) : pageRole;
     const expectedComposition = preferredComposition(page, outline.pages.length) || blueprint?.archetype || 'content';
     const minBody = minimumBodyPx(outline.productionProfile);
+    const singleTextObject = state.engine?.checklistGroupedValues !== 1;
     const activePalette = outline.productionProfile ? (design?.palette || visualSystem?.palette || null) : null;
     const userPayload = {
         selectedTemplate: {
@@ -512,7 +516,7 @@ async function authorOutlinePage({ user, state, outline, page, contract, design,
             '根 svg 使用 xmlns="http://www.w3.org/2000/svg" width="1280" height="720" viewBox="0 0 1280 720" lang="zh-CN" font-family="Noto Sans CJK SC"，声明 id 和 data-pptx-page-role。',
             '用纯色背景和少量图形表达关系。仅用 svg、g、rect、line、text、tspan，统一使用锁定色板的 HEX 色值，文字对比度至少 4.5。背景要有 id 和 data-pptx-role="background"。',
             '标题和每条要点分置于互不重叠的顶层 g，带唯一 id 和 data-pptx-bounds="x y w h"。文字置于框内并用 tspan 折行，字号至少 ' + minBody + '，使用 ' + DECLARED_SIZES.filter(n => n >= minBody).join('、') + '。'
-        ].join('\n') : buildPageSystemPrompt({ minBodyPx: minBody }) },
+        ].join('\n') : buildPageSystemPrompt({ minBodyPx: minBody, singleTextObject }) },
         { role: 'user', content: JSON.stringify(compact ? {
             ...userPayload,
             selectedTemplate: { ...userPayload.selectedTemplate, designSpec: userPayload.selectedTemplate.designSpec.slice(0, 1000) },
@@ -543,6 +547,7 @@ async function authorOutlinePage({ user, state, outline, page, contract, design,
     try {
         return extractSvg(output, page, {
             defaultPageRole: resolvedRole,
+            singleTextObject,
             totalPages: outline.pages.length,
             contract,
             palette: activePalette,

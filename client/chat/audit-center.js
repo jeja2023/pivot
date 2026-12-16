@@ -825,7 +825,7 @@
                 : '展开详情可追踪关联事件';
             const groups = window.Pivot.moduleApi('settings.auditRequests').renderAuditRows(tbody, data.data, (page - 1) * limit,
                 { row, label, eventTime, resolveAuditFeature, localizeActionCode });
-            const hint = groups ? `本页合并显示 ${groups} 组重复请求，导出保留逐条记录` : summaryTail;
+            const hint = groups ? `本页 ${groups} 组重复请求默认显示各组最新一条，点击序号旁的条数可展开，导出保留逐条记录` : summaryTail;
             $('audit-summary').textContent = `共 ${data.total} 条 · ${data.asOf || '本次查询'} 已提交记录 · ${hint}`;
             if (!data.data.length) renderTableMessage(tbody, 12, '暂无匹配的日志');
             renderPagination('logs', data.total, page);

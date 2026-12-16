@@ -70,6 +70,13 @@
             m.actorType, m.source, m.result, m.httpStatus, m.reason, m.objectId, m.runId, m.visitId]);
     }
 
+    function groupTime(earliest, latest) {
+        if (earliest === latest) return latest;
+        // 同组最多相隔五分钟，跨零点时仍需标明日期变化。
+        const end = earliest.slice(0, 10) === latest.slice(0, 10) ? '' : '次日 ';
+        return earliest + '–' + end + latest.slice(11);
+    }
+
     function renderAuditRows(tbody, records, offset, { row, label, eventTime, resolveAuditFeature, localizeActionCode }) {
         const rows = [];
         let groups = 0;
@@ -81,25 +88,30 @@
             const items = records.slice(start, end).map((record, index) => row(record, offset + start + index + 1));
             if (items.length > 1) {
                 groups++;
-                const m = first.audit_meta, summary = document.createElement('tr');
-                const cell = document.createElement('td'), toggle = document.createElement('button');
-                cell.colSpan = 12;
+                // 保留最新一条的全部单元格和详情入口，展开时仅显示其余原始记录。
+                const [head, ...rest] = items;
+                const m = first.audit_meta, earliest = eventTime(records[end - 1]), latest = eventTime(first);
+                const timeCell = head.querySelector('.audit-col-time');
+                const range = groupTime(earliest, latest);
+                const times = '首次 ' + earliest + ' · 末次 ' + latest;
+                const toggle = document.createElement('button');
                 toggle.type = 'button';
-                toggle.className = 'audit-detail-trigger audit-group-toggle';
+                toggle.className = 'audit-group-toggle';
+                toggle.textContent = items.length + ' 条';
                 const subject = m.code === 'POST /api' ? '未记录具体接口' : resolveAuditFeature(first) || localizeActionCode(m.code);
                 const title = [`${items.length} 条${label(m.result)}`, categoryName(first.category),
-                    label(m.source), first.ip_address, subject, localizeReason(m.reason),
-                    '首次 ' + eventTime(records[end - 1]), '末次 ' + eventTime(first)].join(' · ');
+                    label(m.source), first.ip_address, subject, localizeReason(m.reason), times].join(' · ');
                 const expand = open => {
                     toggle.setAttribute('aria-expanded', String(open));
-                    toggle.textContent = (open ? '收起' : '展开') + ' ' + title;
-                    items.forEach(item => item.classList.toggle('hidden', !open));
+                    toggle.title = (open ? '收起' : '展开') + ' ' + title;
+                    toggle.setAttribute('aria-label', toggle.title);
+                    timeCell.textContent = open ? latest : range;
+                    timeCell.title = open ? latest : times;
+                    rest.forEach(item => item.classList.toggle('hidden', !open));
                 };
                 expand(false);
                 toggle.addEventListener('click', () => expand(toggle.getAttribute('aria-expanded') !== 'true'));
-                cell.append(toggle);
-                summary.append(cell);
-                rows.push(summary);
+                head.querySelector('.audit-col-index').append(' ', toggle);
             }
             rows.push(...items);
             start = end;

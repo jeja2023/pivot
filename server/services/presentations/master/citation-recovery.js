@@ -1,7 +1,7 @@
 'use strict';
 
 const { sha256 } = require('../presentation-evidence');
-const { compact, containsValue, matchesDisplayedValue, canUseCitationDraft } = require('./citation-repair');
+const { compact, containsValue, matchesDisplayedValue, canUseCitationDraft, uniqueSentence, supportsClaimContext } = require('./citation-repair');
 const { normalizeStage } = require('./review-plan');
 const { componentLayout } = require('./outline-visual-contract');
 const { sourceLineContexts, compatibleEvidence, assertionStatus } = require('./outline-evidence-context');
@@ -10,29 +10,37 @@ const { weekRange, restoreSchedule, fitSchedule } = require('./citation-schedule
 const { checklistLimits } = require('./checklist-limits');
 const { error } = require('./runtime');
 
-const RECHECK_VERSION = 2;
+const RECHECK_VERSION = 3;
 const descriptive = text => /(?:\.NET\s*(?:Core\s*)?\d|^两项均不(?:含|包括))/iu.test(text) && !quantitativeClauses(text).length;
+
+// 有原稿即可在登记清单前查证。仅用检查点完成排版和导出还需要额外的模板、版式和执行器能力。
+function canReviewMaterials(state, draft) {
+    const { request } = state;
+    return Boolean(request?.draftFirst && request.requireOutlineContent && request.operation === 'generate'
+        && ['default', 'quick'].includes(request.profile) && !request.outlinePlan && state.managedProject
+        && !state.pageRepair && !state.review?.approvals?.design && draft?.plan?.project === state.managedProject
+        && !state.lastExport && !state.planBatch && request.materials?.length && request.inputFiles?.length
+        && request.inputFiles.every(file => file.kind === 'text')
+        && Array.isArray(draft.plan.pages) && draft.plan.pages.length === request.pageCount);
+}
 
 function canRecheckDraft(state, draft = state.citationDraft) {
     const request = state.request, pages = draft?.plan?.pages;
     // 旧检查点只为新增可复核的类型再开放一次，避免同一份材料反复空跑。
     const retry = !state.savedRecheckFailed || (state.savedRecheckVersion || 1) < RECHECK_VERSION
-        && state.citationRepair?.some(issue => !issue.path && typeof issue.text === 'string' && (weekRange(issue.text) || descriptive(issue.text)));
-    return Boolean(request?.draftFirst && request.requireOutlineContent && request.operation === 'generate'
-        && request.profile === 'default' && request.template?.type === 'runtime' && state.managedProject
-        && !state.pageRepair && !state.review?.approvals?.design && draft?.plan?.project === state.managedProject
-        && !state.lastExport && !state.planBatch && state.engine?.managedProject === 1 && state.engine?.currentExport === 1
+        && state.citationRepair?.some(issue => !issue.titleClaim && !issue.missing && !issue.imagePath && typeof issue.text === 'string'
+            && (measure(issue.text) || !issue.path && (weekRange(issue.text) || descriptive(issue.text))));
+    return Boolean(canReviewMaterials(state, draft) && request.profile === 'default' && request.template?.type === 'runtime'
+        && state.engine?.managedProject === 1 && state.engine?.currentExport === 1
         && state.engine?.deliveryChecklist === 1 && ['project', 'check_svg', 'finalize', 'export'].every(tool => state.engine.tools?.includes(tool))
-        && retry && request.materials?.length && request.inputFiles?.length
-        && request.inputFiles.every(file => file.kind === 'text')
-        && Array.isArray(pages) && pages.length === request.pageCount && pages.every(page => componentLayout(page.layout)
+        && retry && pages.every(page => componentLayout(page.layout)
             && page.values?.every(value => !value.chart)));
 }
 
 // 只消解同页同一度量的重复改写。保留原句的主语、单位及限定，不把数字相等当成原文证明。
 function measure(text) {
     const value = compact(text);
-    const tokens = value.match(/[+-]?\d+(?:,\d{3})*(?:\.\d+)?/gu);
+    const tokens = value.match(/[+-]?\d+(?:,\d{3})*(?:\.\d+)?(?:[-–—~至到]\d+(?:\.\d+)?)?/gu);
     if (tokens?.length !== 1) return '';
     const start = value.indexOf(tokens[0]);
     const unit = /^(?:亿元|万元|千元|元|个百分点|%|天|周|个月|小时|分钟|秒|路|台|套|人|件|次|项|家|个)/u.exec(value.slice(start + tokens[0].length));
@@ -50,9 +58,38 @@ const clean = text => text.replace(/\*\*|__/gu, '').replace(/^\s*[-*+]\s+/u, '')
 const valid = text => text.length > 0 && text.length <= 120 && !/[\u0000-\u001f\u007f]/u.test(text);
 const entry = (text, path, quote) => ({ text, source: { path, quote } });
 
+// 未指定出处时只能认领完整原句。其他材料即便只是引用了同一句的片段，也不据此选择来源。
+function uniqueMaterialSentence(indexed, sources, text) {
+    const key = compact(text).replace(/[。！？；]$/u, '');
+    if (!/\d/u.test(key) || !/\p{L}{2}/u.test(key) || /^[+−-]?\d/u.test(key)) return null;
+    let match;
+    for (const [path, lines] of indexed) {
+        const source = sources.get(path);
+        if (!source.normalized.includes(key)) continue;
+        const line = uniqueSourceLine(lines, key);
+        const quote = uniqueSentence(source, text);
+        if (match || !line || !quote || !supportsClaimContext(source, quote, text)) return null;
+        match = { source: { path, quote }, line: line.line };
+    }
+    return match;
+}
+
 function restoreSentence(line, value, token) {
+    const claim = compact(value.text).replace(/[。；]$/u, '');
+    // 锚点只定位原句。计量前的“按”允许与数量之间带有范围说明，原稿中的限定必须完整展示。
+    const [prefix, suffix] = claim.split(token);
+    const byScope = prefix.match(/^(.*按)(约)?$/u);
+    const matchesScope = part => {
+        if (!byScope || !suffix || !/\p{L}{2}/u.test(suffix)) return false;
+        const [before, after] = compact(part).split(token);
+        const start = before.lastIndexOf(byScope[1]);
+        const scope = before.slice(start + byScope[1].length);
+        return start >= 0 && after?.startsWith(suffix) && /^(?:(?:单个|单一|每个|每)[\p{L}]{1,8})?约?$/u.test(scope)
+            && (!byScope[2] || before.endsWith('约'));
+    };
     const sentences = line.text.split(/(?<=[。！？；])/u).map(part => part.trim()).filter(part =>
-        measure(part) === token && containsValue(part, value.text));
+        measure(part) === token && (containsValue(part, claim) || matchesScope(part))
+        && (containsValue(part, value.source.quote) || containsValue(value.source.quote, part)));
     if (sentences.length !== 1) return null;
     const quote = sentences[0];
     const text = clean(quote).replace(/[。；]$/u, '');
@@ -113,10 +150,11 @@ async function restoreMeasure(page, value, materialLines, replacements) {
     if (candidates.length !== 1) return null;
     const anchor = candidates[0], { path, quote } = anchor.source;
     const line = uniqueSourceLine(await materialLines(path), quote);
-    if (!line || !containsValue(quote, anchor.text)) return null;
+    if (!line || !containsValue(quote, token)) return null;
     const restored = line.text.startsWith('|') ? restoreRow(line, anchor) : restoreSentence(line, anchor, token);
     if (!restored || !value.source && !sameSubject(value.text, restored, token)) return null;
-    if (value.source && (restored.length !== 1 || assertionStatus(restored[0].text) === 'actual')) return null;
+    if (value.source && (restored.length !== 1 || assertionStatus(restored[0].text) === 'actual'
+        && containsValue(quote, value.text))) return null;
     replacements.set(anchor, restored);
     if (value !== anchor) replacements.set(value, restored.length === 1 ? additionalScope(line, value.text, restored[0]) : []);
     return { path, line: line.line };
@@ -124,15 +162,19 @@ async function restoreMeasure(page, value, materialLines, replacements) {
 
 async function recoverCitations(state, failure, readSource) {
     const { citationDraft, citationIssues } = failure;
-    if (!canRecheckDraft(state, citationDraft) || !canUseCitationDraft(citationDraft, citationIssues)
-        || citationIssues.some(issue => issue.titleClaim || issue.imagePath || issue.missing)) return null;
+    if (!(state.savedSourcesOnly ? canRecheckDraft(state, citationDraft) : canReviewMaterials(state, citationDraft))
+        || !canUseCitationDraft(citationDraft, citationIssues)
+        || state.request.materials.some(material => !/^[a-f0-9]{64}$/u.test(material.digest || '')
+            || !/^inputs\/material-[1-9]\d*\.md$/u.test(material.path)
+            || !state.request.inputFiles.some(file => file.path === material.path && file.kind === 'text'))
+        || citationIssues.some(issue => issue.imagePath || issue.missing)) return null;
     const draft = globalThis.structuredClone(citationDraft);
     const indexed = new Map();
+    const sources = new Map();
     const materialLines = async path => {
         if (indexed.has(path)) return indexed.get(path);
         const material = state.request.materials.find(item => item.path === path);
-        if (!material || !state.request.inputFiles.some(file => file.path === path && file.kind === 'text')
-            || !/^inputs\/material-[1-9]\d*\.md$/u.test(path)) return [];
+        if (!material) return [];
         const raw = await readSource(path);
         if (sha256(raw) !== material.digest) {
             throw error('原材料快照已变化，请核对原文件后重新制作。', 'PPT_MASTER_INPUT_CHANGED', 409);
@@ -143,28 +185,50 @@ async function recoverCitations(state, failure, readSource) {
             return { ...line, heading, key: compact(line.text) };
         });
         indexed.set(path, lines);
+        sources.set(path, { raw, normalized: lines.map(line => line.key).join('\n') });
         return lines;
     };
+    // 无来源的条目须查遍本次材料。复用同一索引，不为每个数据项重复读取所有文件。
+    if (citationIssues.some(issue => !issue.path)) {
+        for (const { path } of state.request.materials) await materialLines(path);
+    }
     const repaired = [];
     const unresolved = [];
     for (const number of new Set(citationIssues.map(issue => issue.page))) {
         const page = draft.plan.pages[number - 1];
         const issues = citationIssues.filter(issue => issue.page === number);
         const replacements = new Map();
-        const weekly = issues.filter(issue => !issue.path && !page.values[issue.item - 1].source && weekRange(issue.text));
+        const weekly = issues.filter(issue => !issue.titleClaim && !issue.path && !page.values[issue.item - 1].source
+            && !page.values[issue.item - 1].chart && weekRange(issue.text));
         let schedule;
         if (weekly.length && weekly.every(issue => !matchesDisplayedValue(page.title, issue.text))) {
-            for (const { path } of state.request.materials) await materialLines(path);
             schedule = restoreSchedule(indexed, weekly);
         }
         for (const issue of issues) {
             const value = page.values[issue.item - 1];
             const position = { page: number, item: issue.item };
+            if (value?.chart || value?.source?.imageOrigin) {
+                unresolved.push(issue);
+                continue;
+            }
+            const weekIndex = weekly.indexOf(issue);
+            if (!issue.path && !value?.source && weekIndex < 0) {
+                const found = uniqueMaterialSentence(indexed, sources, issue.text);
+                if (found && (!issue.titleClaim || !page.titleSource)) {
+                    if (issue.titleClaim) page.titleSource = found.source;
+                    else value.source = found.source;
+                    repaired.push({ ...position, path: found.source.path, line: found.line });
+                    continue;
+                }
+            }
+            if (issue.titleClaim) {
+                unresolved.push(issue);
+                continue;
+            }
             if (!value.source && !issue.path && descriptive(value.text)) {
                 repaired.push({ ...position, descriptive: true });
                 continue;
             }
-            const weekIndex = weekly.indexOf(issue);
             if (weekIndex >= 0) {
                 const group = schedule?.groups[weekIndex];
                 if (group) {
@@ -192,8 +256,8 @@ async function recoverCitations(state, failure, readSource) {
         if (failure.code !== 'PPT_MASTER_ACTION_INVALID') throw failure;
         // 其余条目仍须逐项查证。只保留重新校验后确实缩小且未引入新问题的清单，沿用重排后的项号。
         if (failure.citationIssues?.length && failure.citationIssues.length === unresolved.length
-            && failure.citationIssues.every(issue => !issue.missing && !issue.titleClaim && unresolved.some(before =>
-                before.page === issue.page && before.text === issue.text && before.path === issue.path))) {
+            && failure.citationIssues.every(issue => !issue.missing && unresolved.some(before =>
+                before.page === issue.page && before.text === issue.text && before.path === issue.path && before.titleClaim === issue.titleClaim))) {
             return { pending: failure, repaired };
         }
         return null;

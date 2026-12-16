@@ -72,6 +72,31 @@ test('自主制稿保留正文和图片，修正标识与相近字号，保留�
     assert.doesNotThrow(() => requirePageSource(state, action));
 });
 
+test('旧执行器写入前合回同一要点的相邻行，禁止跨组、跨列、隐藏和拼数', () => {
+    const { prepareSource } = require('../server/services/presentations/master/autonomous-production');
+    const { inspectPageSource } = require('../server/services/presentations/master/authoring-pages');
+    const { extractSvg } = require('../server/services/presentations/master/outline-ai-page-author');
+    const { state } = scenario(1);
+    const line = (y, text, x = 90) => `<text x="${x}" y="${y}" font-size="24" fill="#17324D">${text}</text>`;
+    const check = (first, next, separator = '', target = '设备记录分散，复核耗时') => {
+        const action = write(1);
+        action.text = action.text.replace('</svg>', '<g>' + first + separator + next + '</g></svg>');
+        const page = { title: '标题1', values: [], keyPoints: [target] };
+        recordDraftPlan(state, { project, summary: '汇报', pages: [page] });
+        const precision = extractSvg({ svg: action.text }, { page: 1, id: 'p1' }, {
+            singleTextObject: true, contract: { title: page.title, values: [{ text: target }] }
+        });
+        prepareSource(state, action);
+        return [precision, action.text].map(text => inspectPageSource(text, page).missingValues);
+    };
+    const first = line(210, '设备记录分散，'), second = line(246, '复核耗时');
+    assert.deepEqual(check(first, second), [[], []]);
+    assert.deepEqual(check(first, second, '</g><g>'), [[1], [1]]);
+    assert.deepEqual(check(first, line(246, '复核耗时', 640)), [[1], [1]]);
+    assert.deepEqual(check(first, second.replace('<text ', '<text visibility="hidden" ')), [[1], [1]]);
+    assert.deepEqual(check(line(210, '总额 1'), line(246, '50 万元'), '', '总额 150 万元'), [[1], [1]]);
+});
+
 test('图片清单只归一明确空行，不删除真实图片、用户说明与其它章节', () => {
     const clean = text => repairSpecText('design_spec.md', text, 1);
     assert.equal(clean(emptyImageTable + '## IX. Content Outline\n'), '## VIII. Image Resource List\n无。\n## IX. Content Outline\n');
@@ -349,7 +374,8 @@ test('已保存的纯文字清单可在不调用模型的情况下恢复测算�
                 state.citationDraft = failure.citationDraft;
                 state.citationRepair = failure.citationIssues;
                 state.citationFacts = failure.citationFacts;
-                return state.citationRepair.length === 5;
+                return state.citationRepair.length === 6 && state.citationRepair.some(issue =>
+                    issue.page === 3 && issue.item === 2 && issue.reason.includes('原文口径'));
             });
             delete state.planBatch;
             state.savedSourcesOnly = true;
@@ -372,7 +398,7 @@ test('已保存的纯文字清单可在不调用模型的情况下恢复测算�
         const checklist = exportReview(state, project).checklist;
         assert.deepEqual(checklist.map(item => item[1]), [[scope.slice(0, -1), caveat.slice(0, -1)], ['方案甲：集中部署', '设备合计 含备件预留 16.50 万元'],
             [requirement.slice(0, -1), time.slice(0, -1)]]);
-        assert.equal(state.restoredCitations.length, 5);
+        assert.equal(state.restoredCitations.length, 6);
         assert.deepEqual(state.draftCitationIssues, []);
     }
 });
@@ -498,6 +524,127 @@ test('空白续作只保留本轮复核成功的替换，缺少依据的条目�
     assert.equal(state.citationDraft.plan.pages[0].values[1].source.quote, '| 终端测试 | 第 2 周 |');
     assert.equal(canRecheckDraft(state), false);
     assert.equal(state.review.approvals.design, undefined);
+});
+
+function textDraft(pages, raw, profile = 'default') {
+    const fixture = scenario(pages.length, profile);
+    const { state, turns, deps } = fixture;
+    const path = 'inputs/material-1.md';
+    state.review.approvals = {};
+    state.engine.status = 'ready';
+    Object.assign(state.request, { title: '项目简报', pageStrategy: profile === 'quick' ? 'components' : 'precision',
+        requireOutlineContent: true, template: null, inputFiles: [{ path, kind: 'text' }], materials: [{ path, digest: digest(raw) }] });
+    turns.length = 0;
+    turns.push({ planPages: { offset: 0, project, summary: '项目说明', pages: pages.slice(0, 1) } });
+    if (pages.length > 1) turns.push({ planPages: { offset: 1, pages: pages.slice(1) } });
+    deps.inputBuffer = async () => Buffer.from(raw);
+    deps.planVisualSystem = null;
+    deps.authorPage = async ({ page, design }) => {
+        const render = await require('../server/services/presentations/master/outline-layout').createPageRenderer(design);
+        return render(page, 0, pages[page.page - 1].layout);
+    };
+    const execute = deps.execute;
+    deps.execute = async (...args) => {
+        const result = await execute(...args);
+        if (args[2].action === 'deliver') result.packageCheck.checkedValues = args[2].checklist.reduce((n, [, values]) => n + values.length, 0);
+        return result;
+    };
+    return fixture;
+}
+
+test('自由设计和快速初稿分批齐页后从唯一原句补齐引文、测算口径和有条件的时间区间', async () => {
+    const path = 'inputs/material-1.md';
+    const scope = '以下预算按单个园区约 320 台终端测算。';
+    const duration = '若场地就绪，交付周期为 12-15 天。';
+    const raw = [scope, '复核说明。' + duration + '否则另行排期。', '服务费为 6 万元。'].join('\n');
+    const pages = [
+        { title: '预算依据', layout: 'grid', values: [
+            { text: '预算按320台终端测算', source: { path, quote: '约 320 台终端' } }, { text: '服务费为6万元' }
+        ] },
+        { title: '交付安排', layout: 'linear', values: [{ text: '交付周期为 12-15 天', source: { path, quote: '交付周期为 12-15 天' } }] }
+    ];
+    for (const profile of ['default', 'quick']) {
+        const { state, views, run } = textDraft(pages, raw, profile);
+        await run();
+        assert.equal(views.length, 2);
+        assert.deepEqual(state.draftCitationIssues, []);
+        assert.deepEqual(state.restoredCitations.map(item => item.line), [1, 3, 2]);
+        const [budget, schedule] = state.review.approvals.design.plan.pages;
+        assert.equal(budget.values[0].source.quote, scope);
+        assert.deepEqual(budget.values[1].source, { path, quote: '服务费为 6 万元。' });
+        assert.equal(schedule.values[0].source.quote, duration);
+        assert.deepEqual(exportReview(state, project).checklist.map(([, items]) => items),
+            [[scope.slice(0, -1), '服务费为6万元'], [duration.slice(0, -1)]]);
+        assert.deepEqual(state.outlineProduction.pages.map(page => page.renderMode),
+            pages.map(() => profile === 'quick' ? 'structured' : 'ai'), state.outlineProduction.pages.map(p => p.fallbackReason).join(' '));
+    }
+});
+
+test('原稿复核可在正文满额时匹配唯一标题原句，不挤掉正文，不从另一个方案借用同额数据', async () => {
+    const path = 'inputs/material-1.md';
+    const title = '甲方服务费用为 15 万元';
+    const raw = title + '。\n乙方服务费用为 15 万元。';
+    const values = Array.from('甲乙丙丁戊己庚辛', name => ({ text: name + '组进度' }));
+    const page = { title, layout: 'grid', values };
+    const { state } = textDraft([page], raw);
+    const check = async title => {
+        const plan = { project, summary: '进展', pages: [{ ...page, title }] };
+        const failure = await normalizeStage({ stage: 'design', plan }, state, async () => raw).catch(err => err);
+        assert.equal(failure.citationIssues[0].titleClaim, true);
+        return require('../server/services/presentations/master/citation-recovery').recoverCitations(state, failure, async () => raw);
+    };
+    const recovered = (await check(title)).requestInput.plan.pages[0];
+    assert.deepEqual(recovered.titleSource, { path, quote: title + '。' });
+    assert.deepEqual(recovered.values, values);
+    assert.equal(await check('丙方服务费用为 15 万元'), null);
+    assert.equal(await check('服务费用为 15 万元'), null);
+});
+
+test('原稿复核拒绝跨来源歧义、单位混用、区间变化、错配指标与已变化的快照', async () => {
+    const { recoverCitations, canRecheckDraft } = require('../server/services/presentations/master/citation-recovery');
+    const path = 'inputs/material-1.md', second = 'inputs/material-2.md';
+    const raw = '若审批通过，采购周期为 15-18 天。\n已签合同 60 份。';
+    const pages = [{ title: '交付说明', layout: 'grid', values: [] }];
+    const { state } = textDraft(pages, raw);
+    const check = async (text, quote) => {
+        const values = [{ text, ...(quote ? { source: { path, quote } } : {}) }];
+        const plan = { project, summary: '项目说明', pages: [{ ...pages[0], values }] };
+        const failure = await normalizeStage({ stage: 'design', plan }, state, async () => raw).catch(err => err);
+        assert.equal(failure.citationIssues.length, 1);
+        assert.equal(canRecheckDraft(state, failure.citationDraft), false);
+        assert.equal(await recoverCitations(state, failure, async () => raw), null);
+    };
+    for (const claim of ['采购周期为15-18周', '采购周期为15-19天', '采购周期为18天', '交付周期为15-18天', '采购周期已缩短到15-18天']) {
+        await check(claim, '15-18 天');
+    }
+    state.request.inputFiles.push({ path: second, kind: 'text' });
+    state.request.materials.push({ path: second, digest: digest(raw) });
+    await check('已签合同60份');
+    const stale = textDraft([{ ...pages[0], values: [{ text: '已签合同 60 份', source: { path, quote: '已签合同 60 份' } }] }], raw);
+    stale.deps.inputBuffer = async () => Buffer.from(raw + '已变更');
+    await assert.rejects(stale.run(), { code: 'PPT_MASTER_INPUT_CHANGED' });
+    assert.equal(stale.state.review.approvals.design, undefined);
+});
+
+test('少量无依据数据仅保留对应占位，仍逐页精排和回读，清单外核对提示继续阻断', async () => {
+    const { outlineProgress, outlineCompletionMessage, driveOutline } = require('../server/services/presentations/master/outline-production');
+    const path = 'inputs/material-1.md';
+    const raw = '已签合同 60 份。';
+    const missing = { text: '已到账 88 万元', source: { path, quote: raw } };
+    const pages = [{ title: '合同情况', layout: 'grid', values: [{ text: '已签合同 60 份' }, missing] }];
+    const { state, views, turns, actions, run, deps } = textDraft(pages, raw);
+    turns.push({ repairCitations: [{ page: 1, item: 2, text: missing.text, ...missing.source }] });
+    await run();
+    assert.equal(views.length, 2);
+    assert.deepEqual(state.outline.pages[0].points, ['已签合同 60 份', '数据待核对（第 2 项）']);
+    assert.deepEqual(actions.at(-1).checklist[0][1], state.outline.pages[0].points);
+    assert.equal(state.outlineProduction.pages[0].renderMode, 'ai');
+    assert.deepEqual(outlineProgress(state)[0].evidenceIssues.map(issue => issue.item), [2]);
+    assert.equal(outlineProgress(state)[0].evidenceIssues[0].text, missing.text);
+    assert.match(outlineCompletionMessage(state), /1 处数据待核对/u);
+    assert.ok(!actions.some(action => action.text?.includes(missing.text)));
+    state.outline.pages[0].points[0] = '数据待核对（第 1 项）';
+    await assert.rejects(driveOutline({}, 'test', state, hooks, deps), { code: 'PPT_MASTER_OUTLINE_EVIDENCE_REQUIRED' });
 });
 
 test('组件稿混排保持带空格的金额与单位、技术术语完整', () => {

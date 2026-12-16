@@ -129,6 +129,50 @@ function sourceError(message, page, kind) {
     return Object.assign(error(message, 'PPT_MASTER_PAGE_SOURCE_REVIEW_REQUIRED', 422), { pageCheck: { page, kind } });
 }
 
+// 旧执行器逐个文本框回读。只把同组、同样式、同起点的连续行写回一个文本框，保留原行距和文字。
+// 复用可见性和数字边界检查，不能跨过隐藏对象或把两段数字拼成新数值。
+function joinPageTextLines(root, page) {
+    const allowed = new Set([page.title, ...pageItems(page).filter(item => !item.chart).map(item => item.text)].map(exactVisibleText));
+    const maxLength = Math.max(...Array.from(allowed, value => value.length));
+    const { groupRuns } = visibleText(root, true);
+    for (const run of groupRuns) {
+        for (let start = 0; start < run.length - 1; start++) {
+            const first = run[start].node;
+            const size = Number(first.getAttribute('font-size'));
+            const x = first.getAttribute('x');
+            const attributes = Array.from(first.attributes);
+            if (!(size > 0) || !/^\d+(?:\.\d+)?$/u.test(x) || attributes.some(attr =>
+                !/^(?:x|y|fill|font-family|font-size|font-weight|letter-spacing)$/u.test(attr.name))) continue;
+            let text = '', previousY;
+            const lines = [];
+            for (let end = start; end < run.length && text.length < maxLength; end++) {
+                const { node, text: part } = run[end];
+                const y = Number(node.getAttribute('y'));
+                if (!Number.isFinite(y) || !node.getAttribute('y') || !part.trim() || node.childNodes.length !== 1 || node.firstChild.nodeType !== 3
+                    || node.attributes.length !== attributes.length
+                    || attributes.some(attr => attr.name !== 'y' && node.getAttribute(attr.name) !== attr.value)) break;
+                const dy = end === start ? 0 : y - previousY;
+                if (end !== start && (dy < size || dy > 2 * size)) break;
+                previousY = y;
+                lines.push({ node, dy });
+                text += exactVisibleText(part);
+                if (!allowed.has(text)) continue;
+                if (end === start) break;
+                for (const line of lines) {
+                    const span = root.ownerDocument.createElementNS(SVG, 'tspan');
+                    span.setAttribute('x', x);
+                    span.setAttribute('dy', String(line.dy));
+                    span.appendChild(line.node.firstChild);
+                    first.appendChild(span);
+                    if (line.node !== first) line.node.parentNode.removeChild(line.node);
+                }
+                start = end;
+                break;
+            }
+        }
+    }
+}
+
 function confirmedGroupNodes(groupRuns, allowed) {
     const accepted = new Set();
     const maxLength = Math.max(0, ...Array.from(allowed, value => value.length));
@@ -387,5 +431,5 @@ function retryLegacySource(state, number) {
 }
 
 module.exports = { inspectPageSource, requirePageSource, withFirstPageCheck, resumeFirstPageCheck, recordPageProof, authoringPageGuidance, requireAuthoringPages,
-    authoringGate, sourcePath, pageNumber, firstPageAction,
+    authoringGate, sourcePath, pageNumber, firstPageAction, joinPageTextLines,
     recordSourceFailure, legacyPageProgress, retryLegacySource, isStructuralSlideToken };

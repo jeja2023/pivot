@@ -61,6 +61,23 @@ function pageContract(page, project, outline, templateSpec) {
     return { ...contract, digest: sha256(canonicalJson(contract)) };
 }
 
+// 仅在自主初稿中排除宿主写入且与登记清单逐项相符的占位。原文、讲稿、未登记的标记和标准大纲仍须核对。
+function outlineForEvidenceCheck(state, autonomous) {
+    const { outline, draftCitationIssues } = state;
+    const approval = state.review?.approvals?.design;
+    if (!autonomous || !state.request.draftFirst || !draftCitationIssues?.length || approval?.basis !== 'automatic') return outline;
+    const pages = outline.pages.map((page, index) => {
+        const saved = approval.plan.pages[index];
+        const issues = draftCitationIssues.filter(issue => issue.page === index + 1);
+        if (!saved || !issues.length || page.page !== index + 1) return page;
+        const title = page.title === saved.title && page.title === `第 ${index + 1} 页（关键数据待核对）` ? '' : page.title;
+        const points = page.points.filter((point, i) => !(point === `数据待核对（第 ${i + 1} 项）`
+            && saved.values[i]?.text === point && issues.some(issue => issue.item === i + 1)));
+        return { ...page, title, points };
+    });
+    return { ...outline, pages };
+}
+
 async function driveOutline(user, id, state, hooks, deps = {}) {
     const execute = async action => {
         await hooks.ensureCurrent();
@@ -94,7 +111,7 @@ async function driveOutline(user, id, state, hooks, deps = {}) {
         throw runtime.error('当前任务的已确认大纲无法核对。', 'PPT_MASTER_OUTLINE_CHANGED', 409);
     }
     if (autonomous) exportReview(state, state.managedProject);
-    if (requiresOutlineReconfirmation(outline)) throw runtime.error('该制作清单含有核对提示，请打开大纲，重新确认后制作。', 'PPT_MASTER_OUTLINE_EVIDENCE_REQUIRED', 409);
+    if (requiresOutlineReconfirmation(outlineForEvidenceCheck(state, autonomous))) throw runtime.error('该制作清单含有核对提示，请打开大纲，重新确认后制作。', 'PPT_MASTER_OUTLINE_EVIDENCE_REQUIRED', 409);
     state.messages ||= [];
     const production = state.outlineProduction ||= { pages: [], projectReady: false };
     if (production.projectReady && !production.checkedReadable) {
@@ -759,7 +776,9 @@ function outlineCompletionMessage(state) {
         fallback.length > 0 && (fallback.length + ' 页使用保底版式（第 ' + fallback.join('、') + ' 页）。')
     ].filter(Boolean).join('');
     if (state.request.pageStrategy) {
-        return '初稿已生成。AI 精排 ' + aiCount + ' 页，程序排版 ' + structured + ' 页，保底 ' + fallback.length + ' 页。'
+        const pending = state.draftCitationIssues?.length;
+        return (pending ? `初稿已生成，仍有 ${pending} 处数据待核对，请补充依据后再用于汇报。` : '初稿已生成。')
+            + 'AI 精排 ' + aiCount + ' 页，程序排版 ' + structured + ' 页，保底 ' + fallback.length + ' 页。'
             + (fallback.length ? '第 ' + fallback.join('、') + ' 页使用保底版式，可在逐页检查中查看原因。' : '');
     }
     const description = state.request.draftFirst ? '待核对初稿已生成。' : '制作完成。';

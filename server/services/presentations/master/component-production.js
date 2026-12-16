@@ -25,10 +25,11 @@ function prepareAutonomousOutline(state) {
     const { request, managedProject, engine } = state;
     const approval = state.review?.approvals?.design;
     if (!request.pageStrategy || request.outlinePlan || request.operation !== 'generate' || state.savedSourcesOnly
-        || !approval || approval.basis !== 'automatic' || !managedProject || state.pageRepair || state.draftCitationIssues?.length
+        || !approval || approval.basis !== 'automatic' || !managedProject || state.pageRepair
         || state.projectPreparation?.components || state.citationFacts?.length) return false;
     if (state.outline) return true;
     if (state.lastExport || state.authoringPages?.lock || state.milestones?.firstPageWrite
+        || state.draftCitationIssues?.length && state.projectPreparation
         || engine?.managedProject !== 1 || engine.currentExport !== 1 || engine.deliveryChecklist !== 1
         || !['check_svg', 'project', 'export', ...(request.profile === 'quick' ? [] : ['finalize'])].every(tool => engine.tools?.includes(tool))
         || (request.inputFiles || []).some(file => file.kind !== 'text')
@@ -36,7 +37,7 @@ function prepareAutonomousOutline(state) {
     exportReview(state, managedProject);
     state.outline = { title: request.title, digest: approval.digest, pages: approval.plan.pages.map(componentPage),
         template: { id: state.templateSpec?.id, name: state.templateSpec?.name || request.template?.id || '自由设计' },
-        productionProfile: request.productionProfile, visualReviewVersion: 1, issues: [] };
+        productionProfile: request.productionProfile, visualReviewVersion: 1, issues: state.draftCitationIssues || [] };
     return true;
 }
 

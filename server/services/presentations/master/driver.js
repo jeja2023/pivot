@@ -73,7 +73,8 @@ async function nextTurn(user, id, state, hooks, deps, inspection) {
         if (path === 'instruction') return state.request.instruction;
         if (!sources.has(path)) {
             const buffer = await (deps.inputBuffer || runtime.inputBuffer)(user, id, path.slice('inputs/'.length), 500000);
-            if (state.savedSourcesOnly && sha256(buffer) !== state.request.materials.find(item => item.path === path)?.digest) {
+            const expected = state.request.materials?.find(item => item.path === path)?.digest;
+            if ((expected || state.savedSourcesOnly) && sha256(buffer) !== expected) {
                 throw runtime.error('原材料快照已变化，请核对原文件后重新制作。', 'PPT_MASTER_INPUT_CHANGED', 409);
             }
             sources.set(path, buffer.toString('utf8'));
@@ -481,7 +482,9 @@ async function drive(user, id, state, hooks, deps = {}) {
             delete state.planBatch;
             if (!state.lastExport) delete state.projectPreparation;
             if (state.authoringPages && !state.lastExport) state.authoringPages = { paths: {}, first: 'unwritten' };
-            state.draftCitationIssues = pendingCitations?.map(({ page, item, reason, titleClaim }) => ({ page, item, reason, ...(titleClaim ? { titleClaim } : {}) })) || [];
+            state.draftCitationIssues = pendingCitations?.map(({ page, item, reason, titleClaim, text }) => ({
+                page, item, reason, ...(titleClaim ? { titleClaim } : {}), ...(text ? { text } : {})
+            })) || [];
             markMilestone(state, 'firstPlan');
             state.messages.push({ role: 'assistant', content: JSON.stringify(visiblePlan) },
                 { role: 'user', content: '宿主已登记本次初稿清单，请按清单生成页面。待核对项只显示占位文字。' });

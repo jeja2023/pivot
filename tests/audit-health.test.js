@@ -361,7 +361,7 @@ test('审计日志页面左对齐布局、模块来源拆列展示，历史无�
             window.auditApi.reset();
             const params = [];
             const event = (id, path, ip, time, reason = 'AUTH_MISSING') => ({
-                id, dataset: 'audit', category: 'background', timestamp: '2026-12-15T06:' + time + '+08:00',
+                id, dataset: 'audit', category: 'background', timestamp: '2026-12-15 06:' + time,
                 details: path, action: '读取业务请求', ip_address: ip,
                 audit_meta: { result: 'denied', reason, source: 'desktop', code: 'GET ' + path,
                     httpStatus: 401, actorType: 'anonymous', requestId: 'poll-' + id }
@@ -373,6 +373,7 @@ test('审计日志页面左对齐布局、模块来源拆列展示，历史无�
                 event(2, active, '10.0.0.2', '03:00', 'TOKEN_INVALID'),
                 ...[1, 0].map(id => ({
                     ...event(id, '/api', '10.0.0.2', '02:00'), category: 'security', action: '提交业务请求',
+                    timestamp: id ? '2026-12-15 00:00:01' : '2026-12-14 23:59:59',
                     audit_meta: { code: 'POST /api', source: 'web', httpStatus: 403, result: 'denied', reason: 'CSRF_INVALID', requestId: 'post-' + id }
                 }))
             ];
@@ -392,11 +393,35 @@ test('审计日志页面左对齐布局、模块来源拆列展示，历史无�
         assert.match(sent[1], /boundary=6/);
         const toggle = page.locator('.audit-group-toggle').first();
         assert.equal(await page.locator('.audit-group-toggle').count(), 2);
-        assert.match(await toggle.innerText(), /2 条拒绝.*首次 .*10:01.*末次 .*10:02/);
-        assert.equal(await page.locator('#log-list-body .audit-detail-trigger:visible').count(), 5);
+        assert.match(await page.locator('#audit-summary').innerText(), /2 组重复请求.*最新一条.*导出保留逐条记录/);
+        const visibleRows = page.locator('#log-list-body tr:visible');
+        const checkColumns = async () => {
+            const aligned = await visibleRows.evaluateAll(rows => {
+                const heads = Array.from(document.querySelectorAll('.audit-log-table thead th'));
+                return rows.every(row => row.cells.length === heads.length && row.offsetHeight === 36
+                    && Array.from(row.cells).every((cell, i) => cell.colSpan === 1
+                        && cell.offsetLeft === heads[i].offsetLeft && cell.offsetWidth === heads[i].offsetWidth));
+            });
+            assert.ok(aligned, '页首、页尾的折叠行和普通行应与表头逐列对齐，并保持相同行高');
+        };
+        await checkColumns();
+        assert.equal(await visibleRows.count(), 5);
+        assert.equal(await toggle.innerText(), '2 条');
+        assert.match(await toggle.getAttribute('aria-label'), /展开 2 条拒绝.*首次 .*10:01.*末次 .*10:02/);
+        const group = visibleRows.first();
+        assert.equal(await group.locator('.audit-col-index .audit-group-toggle').count(), 1);
+        assert.equal(await group.locator('.audit-col-time').innerText(), '2026-12-15 06:10:01–06:10:02');
+        assert.deepEqual((await group.locator('td').allInnerTexts()).slice(2, 11),
+            ['未登录', '—', '—', '10.0.0.1', '未知', '系统公告', '桌面', '读取业务请求', '拒绝']);
+        assert.equal(await group.locator('.audit-result-badge.is-failed').count(), 1);
+        await group.locator('.audit-detail-trigger').click();
+        assert.match(await page.locator('#audit-detail-content').innerText(), /poll-6/);
+        await page.keyboard.press('Escape');
         await toggle.press('Enter');
         assert.equal(await toggle.getAttribute('aria-expanded'), 'true');
-        assert.equal(await page.locator('#log-list-body .audit-detail-trigger:visible').count(), 7);
+        assert.equal(await visibleRows.count(), 6);
+        assert.equal(await group.locator('.audit-col-time').innerText(), '2026-12-15 06:10:02');
+        assert.equal(await visibleRows.nth(1).locator('.audit-col-index').innerText(), '2');
         await page.getByRole('button', { name: /获取历史公告/ }).click();
         const pollDetail = await page.locator('#audit-detail-content').innerText();
         assert.match(pollDetail, /未携带登录凭证/);
@@ -405,11 +430,17 @@ test('审计日志页面左对齐布局、模块来源拆列展示，历史无�
         await page.keyboard.press('Escape');
         await toggle.click();
         await page.setViewportSize({ width: 390, height: 840 });
+        await checkColumns();
         await toggle.click();
         assert.equal(await toggle.getAttribute('aria-expanded'), 'true');
         const legacyGroup = page.locator('.audit-group-toggle').last();
-        assert.match(await legacyGroup.innerText(), /2 条拒绝.*安全事件.*未记录具体接口/);
+        assert.match(await legacyGroup.getAttribute('aria-label'), /2 条拒绝.*安全事件.*未记录具体接口/);
+        const midnight = visibleRows.last().locator('.audit-col-time');
+        assert.equal(await midnight.innerText(), '2026-12-14 23:59:59–次日 00:00:01');
+        assert.ok(await midnight.evaluate(cell => cell.scrollWidth <= cell.clientWidth), '跨日时间范围应完整可见');
         await legacyGroup.click();
+        assert.equal(await visibleRows.count(), 7);
+        await checkColumns();
         await page.getByRole('button', { name: /^未记录具体接口/ }).first().click();
         assert.match(await page.locator('#audit-detail-content').innerText(), /防跨站请求校验失败/);
         await page.keyboard.press('Escape');

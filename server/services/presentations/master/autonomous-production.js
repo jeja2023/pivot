@@ -1,7 +1,7 @@
 'use strict';
 
 const { createHash } = require('node:crypto');
-const { authoringGate, pageNumber, firstPageAction, sourcePath, requireAuthoringPages } = require('./authoring-pages');
+const { authoringGate, pageNumber, firstPageAction, sourcePath, requireAuthoringPages, joinPageTextLines } = require('./authoring-pages');
 const { specName, signature, changesProjectInputs, isProjectValidation } = require('./project-preparation');
 const { svgPage, option, checkTarget, svgMode, matchesPageCheck } = require('./tool-checks');
 const { confirmedWrite } = require('./observations');
@@ -42,6 +42,7 @@ function prepareSource(state, action) {
         const number = pageNumber(action.path);
         const pages = state.review.approvals.design.plan.pages;
         if (!pages[number - 1]) return;
+        if (state.engine.checklistGroupedValues !== 1) joinPageTextLines(root, pages[number - 1]);
         // 保留模板母版、原生数据和图片。任何文本内容变化均放弃调整。
         const content = () => Array.from(root.getElementsByTagName('text'), node => node.textContent.replace(/\s+/gu, ''));
         const previous = JSON.stringify(content());

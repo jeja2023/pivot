@@ -3,6 +3,7 @@
 const runtime = require('./runtime');
 const { parse: parseXml, serialize: serializeXml } = require('../presentation-pptx-xml');
 const { compact } = require('./citation-repair');
+const { joinPageTextLines } = require('./authoring-pages');
 const { DECLARED_TYPOGRAPHY } = require('./outline-layout');
 const { hex } = require('./outline-visual-contract');
 const {
@@ -937,6 +938,7 @@ function normalizeAuthoringSvg(rawInput, options = {}) {
     unwrapMultiCardWrappers(root);
     quantizePaletteColors(root, palette);
     healSplitPointSeparators(root, contract);
+    if (contract && options.singleTextObject) joinPageTextLines(root, contract);
     enforceMinimumTypography(root, { contract, minBodyPx, totalPages, declaredSizes });
     normalizeCanvasTextAndModules(root, { contract, minBodyPx, totalPages, declaredSizes });
     frameSequenceLabels(root);

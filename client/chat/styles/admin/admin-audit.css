@@ -411,8 +411,8 @@
 }
 
 .audit-log-table { min-width: 1320px; }
-.audit-log-table .col-index { width: 44px; }
-.audit-log-table .col-time { width: 142px; }
+.audit-log-table .col-index { width: 104px; }
+.audit-log-table .col-time { width: 224px; }
 .audit-log-table .col-user { width: 82px; }
 .audit-log-table .col-nickname { width: 82px; }
 .audit-log-table .col-unit { width: 90px; }
@@ -495,7 +495,8 @@
     text-align: left;
 }
 
-.audit-detail-trigger {
+.audit-detail-trigger,
+.audit-group-toggle {
     display: flex;
     align-items: center;
     width: 100%;
@@ -519,22 +520,25 @@
     white-space: nowrap;
 }
 
-.audit-detail-trigger:hover .audit-detail-text {
+.audit-detail-trigger:hover .audit-detail-text,
+.audit-group-toggle:hover {
     color: var(--primary);
     text-decoration: underline;
     text-underline-offset: 2px;
 }
 
 .audit-log-table .audit-group-toggle {
-    color: var(--text-main);
-    font-weight: 600;
+    display: inline-flex;
+    width: auto;
+    margin-left: 2px;
+    vertical-align: middle;
     white-space: nowrap;
 }
 
 .audit-log-table .audit-group-toggle::before {
     content: '▸';
     color: var(--primary);
-    margin-right: 6px;
+    margin-right: 2px;
 }
 
 .audit-log-table .audit-group-toggle[aria-expanded="true"]::before {
