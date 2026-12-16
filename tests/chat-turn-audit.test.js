@@ -4,6 +4,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { randomUUID } = require('node:crypto');
 const { EventEmitter, once } = require('node:events');
+const { TextDecoderStream } = require('node:stream/web');
 const { setTimeout: delay } = require('node:timers/promises');
 const express = require('express');
 const { createChatFixture, startFakeUpstream } = require('./security-chat/chat-route-harness');
