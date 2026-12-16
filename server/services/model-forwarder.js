@@ -7,6 +7,8 @@ const {
 const { normalizeProviderRequestData } = require('./agent-provider-envelope');
 const { coalesceSystemMessages, requiresSingleLeadingSystemMessage } = require('./model-response');
 const { markThinkingControlUnsupported } = require('./models');
+const { withTimeout, TimeoutError } = require('./concurrency');
+const { getRuntimeSettingValue, RUNTIME_SETTING_KEYS } = require('./runtime-settings');
 
 // 模型补全转发的默认超时（毫秒）。聊天链路对常规补全使用更长超时，按需在调用处覆盖。
 const DEFAULT_FORWARD_TIMEOUT_MS = 180000;
@@ -112,4 +114,20 @@ async function forwardChatCompletion({
     }
 }
 
-module.exports = { forwardChatCompletion, DEFAULT_FORWARD_TIMEOUT_MS };
+async function forwardOpenAICompletion(options) {
+    if (options.stream) return forwardChatCompletion(options);
+    const timeoutMs = getRuntimeSettingValue(RUNTIME_SETTING_KEYS.openaiNonStreamTimeoutMs);
+    try {
+        // 排队结束后才计时。兼容重发和读取完整 JSON 共用一次截止，客户端断开仍立即取消。
+        return await withTimeout(deadline => forwardChatCompletion({
+            ...options,
+            timeout: timeoutMs,
+            signal: options.signal ? AbortSignal.any([options.signal, deadline]) : deadline
+        }), timeoutMs, '非流式模型请求');
+    } catch (error) {
+        if (!(error instanceof TimeoutError)) throw error;
+        throw new TimeoutError(`模型未在 ${timeoutMs / 1000} 秒内返回完整结果，请缩短输出或联系管理员调整非流式超时。`, 'OPENAI_NON_STREAM_TIMEOUT');
+    }
+}
+
+module.exports = { forwardChatCompletion, forwardOpenAICompletion, DEFAULT_FORWARD_TIMEOUT_MS };

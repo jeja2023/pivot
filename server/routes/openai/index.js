@@ -26,7 +26,7 @@ const {
     buildModelHeaders
 } = require('../../services/model-adapter');
 const { getGlobalSamplingRuntimeConfig } = require('../../services/runtime-settings');
-const { forwardChatCompletion } = require('../../services/model-forwarder');
+const { forwardOpenAICompletion } = require('../../services/model-forwarder');
 const { createApiAccessGuard } = require('../../services/api-access-settings');
 const { getEmbeddingConfigAsync } = require('../../services/rag-config');
 const { requestEmbeddings, getEmbeddingRuntimeGuardUser } = require('../../services/rag-index');
@@ -589,10 +589,33 @@ function createOpenAIRouter({ authMiddleware, logAction, embeddingLimiter = (_re
 
         logAction(req, 'OpenAI 接口调用', `模型: ${model}, 流式: ${!!stream}`);
         
-        // --- 进入并发控制 ---
+        // 批量补全会用临时响应收集每条结果，断开信号始终取自实际客户端连接。
+        const clientResponse = req.res || res;
+        const abortController = new AbortController();
+        const { signal } = abortController;
+        let globalAcquired = false;
+        let endpointRelease = null;
+        const releaseSemaphore = () => {
+            req.removeListener?.('aborted', onClientDisconnect);
+            clientResponse.removeListener?.('close', onClientDisconnect);
+            endpointRelease?.();
+            endpointRelease = null;
+            if (globalAcquired) aiSemaphore.release();
+            globalAcquired = false;
+        };
+        const onClientDisconnect = () => {
+            if (!clientResponse.writableFinished) abortController.abort();
+            releaseSemaphore();
+        };
+        req.once?.('aborted', onClientDisconnect);
+        clientResponse.once?.('close', onClientDisconnect);
+        if (req.aborted || clientResponse.destroyed) onClientDisconnect();
+
         try {
-            await aiSemaphore.acquire();
+            await aiSemaphore.acquire({ signal });
+            globalAcquired = true;
         } catch (e) {
+            releaseSemaphore();
             return res.status(e.statusCode || 503).json({
                 error: {
                     message: e.message || 'Model service is busy. Please retry later.',
@@ -601,13 +624,11 @@ function createOpenAIRouter({ authMiddleware, logAction, embeddingLimiter = (_re
                 }
             });
         }
-        let semaphoreReleased = false;
-        let endpointRelease = null;
         const requestStartedAt = Date.now();
         try {
-            endpointRelease = await acquireModelSlot(modelCfg);
+            endpointRelease = await acquireModelSlot(modelCfg, { signal });
         } catch (e) {
-            aiSemaphore.release();
+            releaseSemaphore();
             return res.status(e.statusCode || 503).json({
                 error: {
                     message: e.message || 'Model endpoint is busy. Please retry later.',
@@ -616,21 +637,6 @@ function createOpenAIRouter({ authMiddleware, logAction, embeddingLimiter = (_re
                 }
             });
         }
-        const releaseSemaphore = () => {
-            if (!semaphoreReleased) {
-                if (endpointRelease) endpointRelease();
-                aiSemaphore.release();
-                semaphoreReleased = true;
-            }
-        };
-        const abortController = new AbortController();
-        const onClientDisconnect = () => {
-            try { abortController.abort(); } catch (_) {}
-            releaseSemaphore();
-        };
-        if (typeof req.once === 'function') req.once('aborted', onClientDisconnect);
-        if (typeof res.once === 'function') res.once('close', onClientDisconnect);
-
         // 3. 构建下游请求
         const targetUrl = buildChatCompletionsUrl(modelCfg.url, { appendV1ForLocal: true });
 
@@ -673,14 +679,14 @@ function createOpenAIRouter({ authMiddleware, logAction, embeddingLimiter = (_re
         const headers = buildModelHeaders(modelCfg);
 
         try {
-            const response = await forwardChatCompletion({
+            const response = await forwardOpenAICompletion({
                 modelCfg,
                 user: req.user,
                 url: targetUrl,
                 data: payload,
                 headers,
                 stream: !!stream,
-                signal: abortController.signal
+                signal
             });
 
             if (stream) {
@@ -708,7 +714,7 @@ function createOpenAIRouter({ authMiddleware, logAction, embeddingLimiter = (_re
                         const idleError = new Error(`Upstream stream idle for more than ${Math.round(idleMs / 1000)}s.`);
                         idleError.code = 'upstream_stream_idle_timeout';
                         logger.error({ model: modelCfg.name, idleMs }, 'OpenAI 流式上游长时间无数据，已主动中止');
-                        recordModelFailure(modelCfg, idleError, { signal: abortController.signal });
+                        recordModelFailure(modelCfg, idleError, { signal });
                         recordApiCallLog(req, modelCfg, upstreamMessages, {
                             status: 'error',
                             errorMessage: idleError.message,
@@ -736,7 +742,7 @@ function createOpenAIRouter({ authMiddleware, logAction, embeddingLimiter = (_re
                         streamFailed = true;
                         const error = new Error(payloadError.error?.message || 'Upstream completion stream failed.');
                         error.code = payloadError.error?.code || 'upstream_stream_error';
-                        recordModelFailure(modelCfg, error, { signal: abortController.signal });
+                        recordModelFailure(modelCfg, error, { signal });
                         recordApiCallLog(req, modelCfg, upstreamMessages, {
                             status: 'error',
                             errorMessage: error.message,
@@ -778,7 +784,7 @@ function createOpenAIRouter({ authMiddleware, logAction, embeddingLimiter = (_re
                     if (streamFailed) return;
                     streamFailed = true;
                     logger.error({ err: err.message, model: modelCfg.name }, 'OpenAI 流式转发中断');
-                    recordModelFailure(modelCfg, err, { signal: abortController.signal });
+                    recordModelFailure(modelCfg, err, { signal });
                     recordApiCallLog(req, modelCfg, upstreamMessages, {
                         status: 'error',
                         errorMessage: err.message,
@@ -819,22 +825,26 @@ function createOpenAIRouter({ authMiddleware, logAction, embeddingLimiter = (_re
             }
         } catch (e) {
             releaseSemaphore();
-            if (abortController.signal.aborted || e.name === 'AbortError' || e.name === 'CanceledError' || e.code === 'ERR_CANCELED') {
+            if (signal.aborted || e.name === 'AbortError' || e.name === 'CanceledError' || e.code === 'ERR_CANCELED') {
                 if (!res.headersSent && !res.writableEnded) {
                     return res.status(499).json({ error: { message: 'Client closed request.', type: 'client_closed_request' } });
                 }
                 return undefined;
             }
             const errorMsg = e.response?.data?.error?.message || e.message;
+            const timedOut = e.code === 'OPENAI_NON_STREAM_TIMEOUT';
             logger.error({ err: errorMsg, model: modelCfg.name }, 'OpenAI 转发失败');
-            recordModelFailure(modelCfg, e, { signal: abortController.signal });
+            recordModelFailure(modelCfg, e, { signal });
             recordApiCallLog(req, modelCfg, upstreamMessages, {
                 status: 'error',
                 errorMessage: errorMsg,
+                reason: timedOut ? e.code : undefined,
                 stream: !!stream
             });
             if (!res.headersSent) {
-                res.status(e.response?.status || 500).json({ error: { message: errorMsg, type: 'api_error' } });
+                return res.status(timedOut ? 504 : e.response?.status || 500).json({
+                    error: { message: errorMsg, type: 'api_error', ...(timedOut ? { code: e.code } : {}) }
+                });
             }
             if (!res.writableEnded) res.end();
             return undefined;

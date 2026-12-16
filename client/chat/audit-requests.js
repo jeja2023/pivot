@@ -23,6 +23,7 @@
         HEALTH_MEMORY_HIGH: '系统内存使用率达到 95% 或更高',
         SETTINGS_LOAD_FAILED: '客户端报告设置数据加载失败',
         CLIENT_CLOSED: '响应完成前连接已断开，未确认送达',
+        OPENAI_NON_STREAM_TIMEOUT: 'OpenAI 兼容接口等待非流式模型结果超时',
         USER_STOPPED: '用户主动停止生成',
         CHAT_CANCELLED: '用户已中止本次生成',
         CHAT_SESSION_DELETED: '会话已删除，停止生成并放弃保存',

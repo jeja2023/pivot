@@ -26,7 +26,7 @@ function diagnosticPreview(value) {
 function recordApiCallLog(req, modelCfg, messages, data = {}) {
     if (req.operationAudit && data.status === 'error') {
         req.operationAudit.failed = true;
-        req.operationAudit.reason = 'UPSTREAM_ERROR';
+        req.operationAudit.reason = data.reason || 'UPSTREAM_ERROR';
     }
     if (!req.isApiKey || !req.apiKeyId) return;
     const usage = normalizeTokenUsage({

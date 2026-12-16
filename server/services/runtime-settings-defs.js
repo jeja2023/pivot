@@ -5,6 +5,7 @@ const RUNTIME_SETTING_KEYS = Object.freeze({
     modelEndpointDefaultConcurrency: 'model_endpoint_default_concurrency',
     modelEndpointQueueSize: 'model_endpoint_queue_size',
     modelEndpointQueueTimeoutMs: 'model_endpoint_queue_timeout_ms',
+    openaiNonStreamTimeoutMs: 'openai_non_stream_timeout_ms',
     agentMaxConcurrentRuns: 'agent_max_concurrent_runs',
     agentDagNodeConcurrency: 'agent_dag_node_concurrency',
     // Keep the persisted key stable for existing deployments; the semantic
@@ -100,6 +101,18 @@ const RUNTIME_SETTING_DEFINITIONS = Object.freeze([
         defaultValue: 300000,
         min: 1000,
         max: 24 * 60 * 60 * 1000,
+        group: 'concurrency',
+        unit: 'ms'
+    },
+    {
+        key: RUNTIME_SETTING_KEYS.openaiNonStreamTimeoutMs,
+        prop: 'openaiNonStreamTimeoutMs',
+        label: 'OpenAI 兼容接口非流式超时',
+        env: 'OPENAI_NON_STREAM_TIMEOUT_MS',
+        defaultValue: 180_000,
+        min: 1_000,
+        max: 3_600_000,
+        strictInteger: true,
         group: 'concurrency',
         unit: 'ms'
     },

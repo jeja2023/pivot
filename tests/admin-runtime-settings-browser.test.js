@@ -118,6 +118,22 @@ test('全局参数只提交跨分类实际变更，保留精度并保护草稿',
     assert.equal(await concurrency.inputValue(), '2');
 });
 
+test('非流式接口超时按秒编辑并按毫秒单独保存', async t => {
+    const page = await openSettings(t);
+    await page.locator('#runtime-search').fill('非流式');
+    const timeout = page.getByLabel('OpenAI 兼容接口非流式超时', { exact: true });
+    const save = page.locator('#runtime-settings-page-save');
+    assert.equal(await timeout.inputValue(), '180');
+    await timeout.fill('0');
+    assert.equal(await timeout.getAttribute('aria-invalid'), 'true');
+    assert.equal(await save.isDisabled(), true);
+    await timeout.fill('600');
+    await save.click();
+    await page.waitForFunction(() => !window.Pivot.moduleApi('settings.runtime').isDirty());
+    assert.deepEqual(await page.evaluate(() => window.saves), [{ openai_non_stream_timeout_ms: 600000 }]);
+    assert.equal(await timeout.inputValue(), '600');
+});
+
 test('知识库 OCR 参数支持关闭自动续处理、零重试和越界校验', async t => {
     const page = await openSettings(t);
     await page.locator('#runtime-search').fill('knowledge_ocr');

@@ -167,6 +167,7 @@ function getRuntimeItemHint(item) {
         model_endpoint_default_concurrency: '单个模型端点默认并发量；模型单独填写并发上限时，该模型优先受自身上限约束。',
         model_endpoint_queue_size: '单个模型端点的排队长度。',
         model_endpoint_queue_timeout_ms: '模型端点排队等待超时时间。',
+        openai_non_stream_timeout_ms: '等待模型返回完整结果的时限，仅用于 /v1/chat/completions 和 /v1/completions 的非流式请求。调用方和网关还需预留排队时间。',
         model_context_window_tokens: '模型未单独配置时使用，填 0 表示不设全局窗口。',
         context_reserved_output_tokens: '为模型回答保留的 Token 数，预留越多，可用输入空间越少。',
         memory_threshold: '会话活跃 Token 达到阈值时触发自动压缩。',

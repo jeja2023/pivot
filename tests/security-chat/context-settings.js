@@ -284,7 +284,7 @@ test('非内置 admin 管理员不能修改全局运行参数', async () => {
     assert.ok(route);
 
     const req = {
-        body: { max_concurrent_ai_requests: 3 },
+        body: { max_concurrent_ai_requests: 3, openai_non_stream_timeout_ms: 600000 },
         headers: {},
         user: managerUser,
         log: { warn: () => {} }
@@ -301,6 +301,7 @@ test('管理员运行时设置接口可保存并发配置', async () => {
     const keys = [
         RUNTIME_SETTING_KEYS.maxConcurrentAiRequests,
         RUNTIME_SETTING_KEYS.modelEndpointDefaultConcurrency,
+        RUNTIME_SETTING_KEYS.openaiNonStreamTimeoutMs,
         RUNTIME_SETTING_KEYS.agentDagNodeConcurrency
     ];
     const previousRows = keys.map(key => db.prepare('SELECT key, value, updated_at, updated_by FROM app_settings WHERE key = ?').get(key));
@@ -316,6 +317,7 @@ test('管理员运行时设置接口可保存并发配置', async () => {
         body: {
             max_concurrent_ai_requests: 3,
             model_endpoint_default_concurrency: 2,
+            openai_non_stream_timeout_ms: 600000,
             agent_dag_node_concurrency: 5
         },
         headers: {},
@@ -335,11 +337,19 @@ test('管理员运行时设置接口可保存并发配置', async () => {
     };
 
     try {
+        const invalid = createJsonResponse();
+        await runExpressHandlers(route.route.stack.map(layer => layer.handle), {
+            ...req, body: { openai_non_stream_timeout_ms: 0 }
+        }, invalid);
+        assert.equal(invalid.statusCode, 400);
+        assert.match(invalid.body.error, /非流式超时/);
+
         await runExpressHandlers(route.route.stack.map(layer => layer.handle), req, res);
         assert.equal(res.statusCode, 200);
         assert.equal(res.body.success, true);
         assert.equal(res.body.runtimeConfig.values.maxConcurrentAiRequests, 3);
         assert.equal(res.body.runtimeConfig.values.modelEndpointDefaultConcurrency, 2);
+        assert.equal(res.body.runtimeConfig.values.openaiNonStreamTimeoutMs, 600000);
         assert.equal(res.body.runtimeConfig.values.agentDagNodeConcurrency, 5);
     } finally {
         keys.forEach((key, index) => {
