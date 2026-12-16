@@ -87,34 +87,23 @@
     }
     function currentOperation() { return document.getElementById('pdf-operation-select')?.value || 'merge'; }
     function isDetailOpen() { return !document.getElementById('pdf-detail-panel')?.classList.contains('hidden'); }
+    const icon = (body, size = 15, sw = 2) => `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="${sw}" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${body}</svg>`;
     let outputPreviewer = null;
-    async function ensureOutputPreviewer() {
-        if (outputPreviewer) return outputPreviewer;
-        let mod = window.Pivot?.moduleApi?.('apps.pdfPreview');
-        if (!mod?.createOutputPreviewer) {
-            await window.Pivot?.loadScriptOnce?.('/chat/apps-workbench-pdf-preview.js');
-            mod = window.Pivot?.moduleApi?.('apps.pdfPreview');
+    async function openOutputPreview(el) {
+        if (!outputPreviewer) {
+            let mod = window.Pivot?.moduleApi?.('apps.pdfPreview');
+            if (!mod?.createOutputPreviewer) {
+                await window.Pivot?.loadScriptOnce?.('/chat/apps-workbench-pdf-preview.js');
+                mod = window.Pivot?.moduleApi?.('apps.pdfPreview');
+            }
+            if (!mod?.createOutputPreviewer) throw new Error('预览组件加载失败，请刷新页面后重试。');
+            outputPreviewer = mod.createOutputPreviewer({ onDownload: (id, name) => { void downloadOutput(id, name).catch(error => toast(error.message, 'error')); }, toast });
         }
-        if (!mod?.createOutputPreviewer) throw new Error('预览组件加载失败，请刷新页面后重试。');
-        outputPreviewer = mod.createOutputPreviewer({
-            panelId: 'pdf-output-preview-panel',
-            onDownload: (outputId, fileName) => { void downloadOutput(outputId, fileName).catch(error => toast(error.message, 'error')); },
-            toast
-        });
-        return outputPreviewer;
+        const id = el.dataset.pdfOutputPreview;
+        return outputPreviewer.open({ outputId: id, fileName: el.dataset.outputName || '', mimeType: el.dataset.outputMime || '', downloadUrl: `${API}/outputs/${encodeURIComponent(id)}/download`, previewUrl: `${API}/outputs/${encodeURIComponent(id)}/preview` });
     }
-    function canPreviewOutput(output) {
-        const name = output?.fileName || output?.outputType || '';
-        const mime = output?.mimeType || '';
-        const detector = window.Pivot?.moduleApi?.('apps.pdfPreview')?.detectOutputPreviewKind;
-        if (typeof detector === 'function') return Boolean(detector(name, mime));
-        const ext = String(name).split('.').pop().toLowerCase();
-        return ['pdf', 'doc', 'docx', 'xls', 'xlsx', 'png', 'jpg', 'jpeg', 'webp', 'bmp', 'gif', 'txt', 'md', 'markdown', 'json', 'csv', 'log'].includes(ext);
-    }
-    function closeDetail() {
-        outputPreviewer?.close?.();
-        document.getElementById('pdf-detail-panel')?.classList.add('hidden');
-    }
+    const canPreviewOutput = output => /^(pdf|docx?|xlsx?|png|jpe?g|webp|bmp|gif|txt|md|markdown|json|csv|log)$/i.test(String(output?.fileName || output?.outputType || '').split('.').pop());
+    function closeDetail() { outputPreviewer?.close?.(); document.getElementById('pdf-detail-panel')?.classList.add('hidden'); }
     function openDetail() { document.getElementById('pdf-detail-panel')?.classList.remove('hidden'); }
 
     function renderOperationOptions() {
@@ -199,37 +188,13 @@
                         </div>
                         <div class="pdf-toolbar-actions">
                             <div class="pdf-filter-pill-control">
-                                <label class="pdf-filter-pill-prefix" for="pdf-status-filter">
-                                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                                        <polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3"></polygon>
-                                    </svg>
-                                    <span>状态</span>
-                                </label>
+                                <label class="pdf-filter-pill-prefix" for="pdf-status-filter">${icon('<polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3"></polygon>', 12)}<span>状态</span></label>
                                 <div class="pdf-filter-pill-body">
-                                    <select id="pdf-status-filter" class="form-input pdf-filter-pill-select" aria-label="按状态筛选">
-                                        <option value="">全部</option>
-                                        <option value="queued">排队中</option>
-                                        <option value="processing">处理中</option>
-                                        <option value="succeeded">已完成</option>
-                                        <option value="partial_success">部分完成</option>
-                                        <option value="needs_review">待复核</option>
-                                        <option value="failed">失败</option>
-                                        <option value="cancelled">已取消</option>
-                                    </select>
-                                    <span class="pdf-filter-pill-arrow" aria-hidden="true">
-                                        <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-                                            <polyline points="6 9 12 15 18 9"></polyline>
-                                        </svg>
-                                    </span>
+                                    <select id="pdf-status-filter" class="form-input pdf-filter-pill-select" aria-label="按状态筛选"><option value="">全部</option><option value="queued">排队中</option><option value="processing">处理中</option><option value="succeeded">已完成</option><option value="partial_success">部分完成</option><option value="needs_review">待复核</option><option value="failed">失败</option><option value="cancelled">已取消</option></select>
+                                    <span class="pdf-filter-pill-arrow" aria-hidden="true">${icon('<polyline points="6 9 12 15 18 9"></polyline>', 11, 2.2)}</span>
                                 </div>
                             </div>
-                            <button id="pdf-refresh-btn" class="btn-secondary pdf-toolbar-refresh-btn" type="button" title="刷新任务列表">
-                                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-                                    <polyline points="1 4 1 10 7 10"></polyline>
-                                    <path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"></path>
-                                </svg>
-                                <span>刷新</span>
-                            </button>
+                            <button id="pdf-refresh-btn" class="btn-secondary pdf-toolbar-refresh-btn" type="button" title="刷新任务列表">${icon('<polyline points="1 4 1 10 7 10"></polyline><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"></path>', 13, 2.2)}<span>刷新</span></button>
                         </div>
                     </div>
                     <div class="table-container workspace-table-wrap doc-tool-table-wrap">
@@ -243,7 +208,6 @@
             </div>
             <section id="pdf-detail-panel" class="doc-tool-detail-panel hidden" role="dialog" aria-modal="true" aria-labelledby="pdf-detail-title"><div class="workspace-modal doc-tool-dialog pdf-detail-dialog"><div class="workspace-modal-header"><div><h3 id="pdf-detail-title">PDF 处理详情</h3><p id="pdf-detail-subtitle">查看任务摘要、页面和输出文件。</p></div><button class="btn-secondary workspace-modal-close" type="button" data-pdf-close-detail>关闭</button></div><div id="pdf-detail" class="workspace-modal-body doc-tool-modal-body pdf-detail"></div></div></section>
             <section id="pdf-page-preview-panel" class="doc-tool-detail-panel hidden" role="dialog" aria-modal="true" aria-labelledby="pdf-page-preview-title"><div class="workspace-modal doc-tool-dialog pdf-page-preview-dialog"><div class="workspace-modal-header"><div><h3 id="pdf-page-preview-title">PDF 页面预览</h3><p>预览来自受控页面资源，可返回任务详情继续处理。</p></div><button class="btn-secondary workspace-modal-close" type="button" data-pdf-close-preview>返回详情</button></div><div class="workspace-modal-body pdf-page-preview-body"><img id="pdf-page-preview-image" alt="PDF 页面预览"></div></div></section>
-            <section id="pdf-output-preview-panel" class="doc-tool-detail-panel hidden" role="dialog" aria-modal="true" aria-labelledby="pdf-output-preview-title"><div class="workspace-modal doc-tool-dialog pdf-output-preview-dialog"><div class="workspace-modal-header pdf-output-preview-header"><div class="pdf-output-preview-heading"><h3 id="pdf-output-preview-title">产物在线预览</h3><p id="pdf-output-preview-subtitle">正在准备预览…</p></div><div class="pdf-output-preview-toolbar"><div id="pdf-output-preview-pager" class="pdf-output-preview-pager hidden"><button id="pdf-output-preview-prev" class="btn-secondary" type="button" data-pdf-output-preview-prev>上一页</button><span id="pdf-output-preview-page-indicator" class="pdf-output-preview-page-indicator">1 / 1</span><button id="pdf-output-preview-next" class="btn-secondary" type="button" data-pdf-output-preview-next>下一页</button></div><button id="pdf-output-preview-copy" class="btn-secondary hidden" type="button" data-pdf-output-preview-copy>复制文本</button><button class="btn-primary" type="button" data-pdf-output-preview-download>下载文件</button><button class="btn-secondary workspace-modal-close" type="button" data-pdf-close-output-preview>返回详情</button></div></div><div id="pdf-output-preview-stage" class="workspace-modal-body pdf-output-preview-body"></div></div></section>
             <section id="pdf-page-plan-panel" class="doc-tool-detail-panel hidden" role="dialog" aria-modal="true" aria-labelledby="pdf-page-plan-title"><div class="workspace-modal doc-tool-dialog pdf-page-plan-dialog"><div class="workspace-modal-header"><div><h3 id="pdf-page-plan-title">页面工作区</h3><p id="pdf-page-plan-summary">拖动前请先用前移、后移、旋转或插入空白页调整草稿。</p></div><button class="btn-secondary workspace-modal-close" type="button" data-pdf-close-page-plan>关闭</button></div><div class="workspace-modal-body pdf-page-plan-body"><div class="pdf-page-plan-actions"><button class="btn-secondary" type="button" data-pdf-plan-undo>撤销</button><button class="btn-secondary" type="button" data-pdf-plan-redo>重做</button><button class="btn-secondary" type="button" data-pdf-plan-blank>末尾插入空白页</button><button class="btn-primary" type="button" data-pdf-plan-apply>创建页面编排版本</button></div><div id="pdf-page-plan-list" class="pdf-page-plan-list"></div><p class="pdf-tool-hint">最多保留 20 步草稿历史。提交会以原始输入创建新版本；不覆盖旧结果或原件。</p></div></div></section>
         `);
         view.dataset.ready = '1';
@@ -368,116 +332,26 @@
     function renderPreflight(preflight) {
         if (!preflight) return '';
         const files = (preflight.files || []).map(file => {
+            const name = file.originalName || '文件';
             const warnings = (file.warnings || []).map(w => `<span class="pdf-preflight-warning-pill">${esc(w)}</span>`).join('');
-            return `
-                <div class="pdf-preflight-row">
-                    <div class="pdf-preflight-row-main">
-                        <span class="pdf-preflight-file-icon">
-                            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline></svg>
-                        </span>
-                        <strong class="pdf-preflight-filename" title="${esc(file.originalName || '文件')}">${esc(file.originalName || '文件')}</strong>
-                    </div>
-                    <div class="pdf-preflight-row-meta">
-                        <span class="pdf-preflight-page-pill">${Number(file.pageCount || 0)} 页</span>
-                        ${warnings}
-                    </div>
-                </div>
-            `;
+            return `<div class="pdf-preflight-row"><div class="pdf-preflight-row-main"><span class="pdf-preflight-file-icon">${icon('<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline>', 14)}</span><strong class="pdf-preflight-filename" title="${esc(name)}">${esc(name)}</strong></div><div class="pdf-preflight-row-meta"><span class="pdf-preflight-page-pill">${Number(file.pageCount || 0)} 页</span>${warnings}</div></div>`;
         }).join('');
-        return `
-            <section class="pdf-detail-section pdf-preflight-section">
-                <div class="pdf-section-head">
-                    <h4 class="pdf-section-title">
-                        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"></circle><line x1="12" y1="16" x2="12" y2="12"></line><line x1="12" y1="8" x2="12.01" y2="8"></line></svg>
-                        <span>文件预检</span>
-                    </h4>
-                    <span class="pdf-section-tag">共 ${Number(preflight.totalPages || 0)} 页 · ${preflight.mode === 'batch' ? '批量分别处理' : '单次处理'}</span>
-                </div>
-                ${files ? `<div class="pdf-preflight-list">${files}</div>` : '<div class="pdf-detail-empty-card">暂无可用预检信息。</div>'}
-            </section>
-        `;
+        return `<section class="pdf-detail-section pdf-preflight-section"><div class="pdf-section-head"><h4 class="pdf-section-title">${icon('<circle cx="12" cy="12" r="10"></circle><line x1="12" y1="16" x2="12" y2="12"></line><line x1="12" y1="8" x2="12.01" y2="8"></line>')}<span>文件预检</span></h4><span class="pdf-section-tag">共 ${Number(preflight.totalPages || 0)} 页 · ${preflight.mode === 'batch' ? '批量分别处理' : '单次处理'}</span></div>${files ? `<div class="pdf-preflight-list">${files}</div>` : '<div class="pdf-detail-empty-card">暂无可用预检信息。</div>'}</section>`;
     }
 
     function renderOutputs(outputs) {
         if (!outputs?.length) return '<div class="pdf-detail-empty-card">暂无可下载输出。</div>';
-        return `
-            <div class="pdf-output-card-list">
-                ${outputs.map(output => {
-                    const name = output.fileName || output.outputType || '输出文件';
-                    const badge = getFileFormatBadge(name);
-                    return `
-                        <div class="pdf-output-card">
-                            <div class="pdf-output-card-main">
-                                <span class="pdf-file-format-badge is-${badge.type}">${badge.text}</span>
-                                <div class="pdf-output-info">
-                                    <strong class="pdf-output-name" title="${esc(name)}">${esc(name)}</strong>
-                                    <div class="pdf-output-meta">
-                                        <span class="pdf-output-size">${formatBytes(output.fileSize)}</span>
-                                        ${output.outputType ? `<span class="pdf-output-kind">${esc(output.outputType)}</span>` : ''}
-                                    </div>
-                                </div>
-                            </div>
-                            <div class="pdf-output-card-actions">
-                                ${canPreviewOutput(output) ? `
-                                    <button class="btn-secondary pdf-output-preview-btn" type="button" data-pdf-output-preview="${esc(output.id)}" data-output-name="${esc(name)}" data-output-mime="${esc(output.mimeType || '')}" title="在线预览此文件">
-                                        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path><circle cx="12" cy="12" r="3"></circle></svg>
-                                        <span>预览</span>
-                                    </button>
-                                ` : ''}
-                                <button class="btn-primary pdf-output-dl-btn" type="button" data-pdf-output-download="${esc(output.id)}" data-output-name="${esc(name)}" title="下载此文件">
-                                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
-                                    <span>下载文件</span>
-                                </button>
-                                <div class="pdf-output-dispatch-btns">
-                                    <button class="btn-secondary pdf-output-dispatch-btn" type="button" data-pdf-output-dispatch="${esc(output.id)}" data-pdf-dispatch-target="knowledge" title="流转到知识库">
-                                        <span>发送到知识库</span>
-                                    </button>
-                                    <button class="btn-secondary pdf-output-dispatch-btn" type="button" data-pdf-output-dispatch="${esc(output.id)}" data-pdf-dispatch-target="regulations" title="流转到法规导入">
-                                        <span>发送到法规导入</span>
-                                    </button>
-                                    ${pdfHandoff()?.chatButton?.(output, name) || ''}
-                                </div>
-                            </div>
-                        </div>
-                    `;
-                }).join('')}
-            </div>
-        `;
+        return `<div class="pdf-output-card-list">${outputs.map(output => {
+            const name = output.fileName || output.outputType || '输出文件';
+            const badge = getFileFormatBadge(name);
+            return `<div class="pdf-output-card"><div class="pdf-output-card-main"><span class="pdf-file-format-badge is-${badge.type}">${badge.text}</span><div class="pdf-output-info"><strong class="pdf-output-name" title="${esc(name)}">${esc(name)}</strong><div class="pdf-output-meta"><span class="pdf-output-size">${formatBytes(output.fileSize)}</span>${output.outputType ? `<span class="pdf-output-kind">${esc(output.outputType)}</span>` : ''}</div></div></div><div class="pdf-output-card-actions">${canPreviewOutput(output) ? `<button class="btn-secondary pdf-output-preview-btn" type="button" data-pdf-output-preview="${esc(output.id)}" data-output-name="${esc(name)}" data-output-mime="${esc(output.mimeType || '')}" title="在线预览此文件">${icon('<path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path><circle cx="12" cy="12" r="3"></circle>', 13, 2.1)}<span>预览</span></button>` : ''}<button class="btn-primary pdf-output-dl-btn" type="button" data-pdf-output-download="${esc(output.id)}" data-output-name="${esc(name)}" title="下载此文件">${icon('<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line>', 13, 2.2)}<span>下载文件</span></button><div class="pdf-output-dispatch-btns"><button class="btn-secondary pdf-output-dispatch-btn" type="button" data-pdf-output-dispatch="${esc(output.id)}" data-pdf-dispatch-target="knowledge" title="流转到知识库"><span>发送到知识库</span></button><button class="btn-secondary pdf-output-dispatch-btn" type="button" data-pdf-output-dispatch="${esc(output.id)}" data-pdf-dispatch-target="regulations" title="流转到法规导入"><span>发送到法规导入</span></button>${pdfHandoff()?.chatButton?.(output, name) || ''}</div></div></div>`;
+        }).join('')}</div>`;
     }
 
     function renderPages(detail) {
         const pages = detail?.pages || [];
         if (!pages.length) return '';
-        return `
-            <section class="pdf-detail-section pdf-pages-section">
-                <div class="pdf-section-head">
-                    <h4 class="pdf-section-title">
-                        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2" ry="2"></rect><circle cx="8.5" cy="8.5" r="1.5"></circle><polyline points="21 15 16 10 5 21"></polyline></svg>
-                        <span>页面与 OCR 复核</span>
-                    </h4>
-                    <button class="btn-secondary doc-tool-row-action pdf-pages-plan-btn" type="button" data-pdf-open-page-plan>
-                        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="8" y1="6" x2="21" y2="6"></line><line x1="8" y1="12" x2="21" y2="12"></line><line x1="8" y1="18" x2="21" y2="18"></line><line x1="3" y1="6" x2="3.01" y2="6"></line><line x1="3" y1="12" x2="3.01" y2="12"></line><line x1="3" y1="18" x2="3.01" y2="18"></line></svg>
-                        <span>打开页面工作区</span>
-                    </button>
-                </div>
-                <div class="pdf-page-grid">
-                    ${pages.map(page => `
-                        <button class="pdf-page-card" type="button" data-pdf-page-preview="${esc(page.id)}" title="点击放大预览第 ${Number(page.pageNumber || 1)} 页">
-                            <div class="pdf-page-card-thumb">
-                                <img src="${API}/pages/${encodeURIComponent(page.id)}/image" alt="第 ${Number(page.pageNumber || 1)} 页预览" loading="lazy">
-                                <span class="pdf-page-zoom-hint">
-                                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line><line x1="11" y1="8" x2="11" y2="14"></line><line x1="8" y1="11" x2="14" y2="11"></line></svg>
-                                </span>
-                            </div>
-                            <div class="pdf-page-card-footer">
-                                <span class="pdf-page-num">第 ${Number(page.pageNumber || 1)} 页</span>
-                                ${page.confidence === null ? '' : `<span class="pdf-page-conf">${Math.round(Number(page.confidence || 0) * 100)}%</span>`}
-                            </div>
-                        </button>
-                    `).join('')}
-                </div>
-            </section>
-        `;
+        return `<section class="pdf-detail-section pdf-pages-section"><div class="pdf-section-head"><h4 class="pdf-section-title">${icon('<rect x="3" y="3" width="18" height="18" rx="2" ry="2"></rect><circle cx="8.5" cy="8.5" r="1.5"></circle><polyline points="21 15 16 10 5 21"></polyline>')}<span>页面与 OCR 复核</span></h4><button class="btn-secondary doc-tool-row-action pdf-pages-plan-btn" type="button" data-pdf-open-page-plan>${icon('<line x1="8" y1="6" x2="21" y2="6"></line><line x1="8" y1="12" x2="21" y2="12"></line><line x1="8" y1="18" x2="21" y2="18"></line><line x1="3" y1="6" x2="3.01" y2="6"></line><line x1="3" y1="12" x2="3.01" y2="12"></line><line x1="3" y1="18" x2="3.01" y2="18"></line>', 13)}<span>打开页面工作区</span></button></div><div class="pdf-page-grid">${pages.map(page => `<button class="pdf-page-card" type="button" data-pdf-page-preview="${esc(page.id)}" title="点击放大预览第 ${Number(page.pageNumber || 1)} 页"><div class="pdf-page-card-thumb"><img src="${API}/pages/${encodeURIComponent(page.id)}/image" alt="第 ${Number(page.pageNumber || 1)} 页预览" loading="lazy"><span class="pdf-page-zoom-hint">${icon('<circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line><line x1="11" y1="8" x2="11" y2="14"></line><line x1="8" y1="11" x2="14" y2="11"></line>', 14)}</span></div><div class="pdf-page-card-footer"><span class="pdf-page-num">第 ${Number(page.pageNumber || 1)} 页</span>${page.confidence === null ? '' : `<span class="pdf-page-conf">${Math.round(Number(page.confidence || 0) * 100)}%</span>`}</div></button>`).join('')}</div></section>`;
     }
 
     function previewPage(pageId) {
@@ -538,28 +412,7 @@
 
     function renderBatchItems(items) {
         if (!items?.length) return '';
-        return `
-            <section class="pdf-detail-section pdf-batch-section">
-                <div class="pdf-section-head">
-                    <h4 class="pdf-section-title">
-                        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="7" width="20" height="14" rx="2" ry="2"></rect><path d="M16 21V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v16"></path></svg>
-                        <span>批量结果明细</span>
-                    </h4>
-                    <span class="pdf-section-tag">共 ${items.length} 个文件</span>
-                </div>
-                <div class="pdf-batch-list">
-                    ${items.map(item => `
-                        <div class="pdf-batch-row">
-                            <div class="pdf-batch-row-main">
-                                <strong class="pdf-batch-filename" title="${esc(item.originalName || '文件')}">${esc(item.originalName || '文件')}</strong>
-                                <span class="doc-tool-badge ${statusTone(item.status)}">${esc(statusLabel(item.status))}</span>
-                            </div>
-                            ${item.errorMessage ? `<div class="pdf-batch-err-box">${esc(item.errorMessage)}</div>` : ''}
-                        </div>
-                    `).join('')}
-                </div>
-            </section>
-        `;
+        return `<section class="pdf-detail-section pdf-batch-section"><div class="pdf-section-head"><h4 class="pdf-section-title">${icon('<rect x="2" y="7" width="20" height="14" rx="2" ry="2"></rect><path d="M16 21V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v16"></path>')}<span>批量结果明细</span></h4><span class="pdf-section-tag">共 ${items.length} 个文件</span></div><div class="pdf-batch-list">${items.map(item => { const name = item.originalName || '文件'; return `<div class="pdf-batch-row"><div class="pdf-batch-row-main"><strong class="pdf-batch-filename" title="${esc(name)}">${esc(name)}</strong><span class="doc-tool-badge ${statusTone(item.status)}">${esc(statusLabel(item.status))}</span></div>${item.errorMessage ? `<div class="pdf-batch-err-box">${esc(item.errorMessage)}</div>` : ''}</div>`; }).join('')}</div></section>`;
     }
 
     function renderDetail() {
@@ -591,69 +444,21 @@
         `);
 
         const metricConfigs = [
-            { key: 'requestedPages', label: '请求页数', value: result.requestedPages, icon: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline></svg>' },
-            { key: 'processedPages', label: '已处理页', value: result.processedPages, icon: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="20 6 9 17 4 12"></polyline></svg>' },
-            { key: 'processedFiles', label: '成功文件', value: result.processedFiles, icon: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"></path><polyline points="22 4 12 14.01 9 11.01"></polyline></svg>' },
-            { key: 'failedFiles', label: '失败文件', value: result.failedFiles, icon: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"></circle><line x1="12" y1="8" x2="12" y2="12"></line><line x1="12" y1="16" x2="12.01" y2="16"></line></svg>', isError: true },
-            { key: 'outputs', label: '生成输出', value: (detail.outputs || []).length, icon: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2" ry="2"></rect><line x1="12" y1="8" x2="12" y2="16"></line><line x1="8" y1="12" x2="16" y2="12"></line></svg>' }
+            { key: 'requestedPages', label: '请求页数', value: result.requestedPages, icon: icon('<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline>') },
+            { key: 'processedPages', label: '已处理页', value: result.processedPages, icon: icon('<polyline points="20 6 9 17 4 12"></polyline>') },
+            { key: 'processedFiles', label: '成功文件', value: result.processedFiles, icon: icon('<path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"></path><polyline points="22 4 12 14.01 9 11.01"></polyline>') },
+            { key: 'failedFiles', label: '失败文件', value: result.failedFiles, icon: icon('<circle cx="12" cy="12" r="10"></circle><line x1="12" y1="8" x2="12" y2="12"></line><line x1="12" y1="16" x2="12.01" y2="16"></line>'), isError: true },
+            { key: 'outputs', label: '生成输出', value: (detail.outputs || []).length, icon: icon('<rect x="3" y="3" width="18" height="18" rx="2" ry="2"></rect><line x1="12" y1="8" x2="12" y2="16"></line><line x1="8" y1="12" x2="16" y2="12"></line>') }
         ];
         const activeMetrics = metricConfigs.filter(m => m.value !== undefined && m.value !== null && m.value !== 0);
-
-        const metricsHtml = activeMetrics.length ? `
-            <div class="pdf-metric-grid">
-                ${activeMetrics.map(m => `
-                    <div class="pdf-metric-card ${m.isError ? 'is-danger' : ''}">
-                        <div class="pdf-metric-head">
-                            <span class="pdf-metric-icon">${m.icon}</span>
-                            <span class="pdf-metric-label">${esc(m.label)}</span>
-                        </div>
-                        <div class="pdf-metric-val">${esc(m.value)}</div>
-                    </div>
-                `).join('')}
-            </div>
-        ` : '';
-
+        const metricsHtml = activeMetrics.length ? `<div class="pdf-metric-grid">${activeMetrics.map(m => `<div class="pdf-metric-card ${m.isError ? 'is-danger' : ''}"><div class="pdf-metric-head"><span class="pdf-metric-icon">${m.icon}</span><span class="pdf-metric-label">${esc(m.label)}</span></div><div class="pdf-metric-val">${esc(m.value)}</div></div>`).join('')}</div>` : '';
         const actionsHtml = detailActions(detail);
-
-        const formatPageList = list => {
-            const pages = (Array.isArray(list) ? list : []).map(Number).filter(n => Number.isSafeInteger(n) && n > 0);
-            if (!pages.length) return '';
-            return pages.length > 10 ? `${pages.slice(0, 10).join('、')} 等共 ${pages.length} 页` : pages.join('、');
-        };
-        const emptyPagesText = formatPageList(result.emptyTextPages);
-        const ocrPagesText = formatPageList(result.ocrPages);
-        const extractNoticesHtml = [
-            emptyPagesText ? `<div class="pdf-overview-warn-banner">第 ${esc(emptyPagesText)} 页未检测到内嵌文本层（可能为扫描件或照片页），正文未提取；如需识别请勾选“无文本页自动 OCR 兜底”后重新创建任务，或改用文字识别。</div>` : '',
-            ocrPagesText ? `<div class="pdf-overview-info-banner">已对第 ${esc(ocrPagesText)} 页自动执行 OCR 兜底识别。</div>` : ''
-        ].filter(Boolean).join('');
-
-        const summaryBarHtml = `
-            <section class="pdf-detail-overview-card">
-                <div class="pdf-overview-status-wrap">
-                    <span class="doc-tool-badge ${statusTone(detail.job.status)} pdf-status-badge">
-                        <span class="pdf-status-pulse-dot"></span>
-                        ${esc(statLabel)}
-                    </span>
-                    <span class="pdf-overview-op-badge">${esc(opLabel)}</span>
-                    ${detail.job.errorMessage ? `<div class="pdf-overview-err-banner">${esc(detail.job.errorMessage)}</div>` : ''}
-                    ${extractNoticesHtml}
-                </div>
-                ${actionsHtml ? `<div class="pdf-detail-actions">${actionsHtml}</div>` : ''}
-            </section>
-        `;
-
-        const outputsSectionHtml = `
-            <section class="pdf-detail-section pdf-outputs-section">
-                <div class="pdf-section-head">
-                    <h4 class="pdf-section-title">
-                        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"></path><polyline points="13 2 13 9 20 9"></polyline></svg>
-                        <span>输出文件</span>
-                    </h4>
-                    <span class="pdf-section-tag">${(detail.outputs || []).length} 个产物</span>
-                </div>
-                ${renderOutputs(detail.outputs || [])}
-            </section>
-        `;
+        const fmtPages = list => { const p = (Array.isArray(list) ? list : []).map(Number).filter(n => Number.isSafeInteger(n) && n > 0); return p.length > 10 ? `${p.slice(0, 10).join('、')} 等共 ${p.length} 页` : p.join('、'); };
+        const emptyPagesText = fmtPages(result.emptyTextPages);
+        const ocrPagesText = fmtPages(result.ocrPages);
+        const extractNoticesHtml = `${emptyPagesText ? `<div class="pdf-overview-warn-banner">第 ${esc(emptyPagesText)} 页未检测到内嵌文本层（可能为扫描件或照片页），正文未提取；如需识别请勾选“无文本页自动 OCR 兜底”或改用文字识别。</div>` : ''}${ocrPagesText ? `<div class="pdf-overview-info-banner">已对第 ${esc(ocrPagesText)} 页自动执行 OCR 兜底识别。</div>` : ''}`;
+        const summaryBarHtml = `<section class="pdf-detail-overview-card"><div class="pdf-overview-status-wrap"><span class="doc-tool-badge ${statusTone(detail.job.status)} pdf-status-badge"><span class="pdf-status-pulse-dot"></span>${esc(statLabel)}</span><span class="pdf-overview-op-badge">${esc(opLabel)}</span>${detail.job.errorMessage ? `<div class="pdf-overview-err-banner">${esc(detail.job.errorMessage)}</div>` : ''}${extractNoticesHtml}</div>${actionsHtml ? `<div class="pdf-detail-actions">${actionsHtml}</div>` : ''}</section>`;
+        const outputsSectionHtml = `<section class="pdf-detail-section pdf-outputs-section"><div class="pdf-section-head"><h4 class="pdf-section-title">${icon('<path d="M13 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"></path><polyline points="13 2 13 9 20 9"></polyline>')}<span>输出文件</span></h4><span class="pdf-section-tag">${(detail.outputs || []).length} 个产物</span></div>${renderOutputs(detail.outputs || [])}</section>`;
 
         html.setHtml(box, `
             ${summaryBarHtml}
@@ -830,24 +635,8 @@
             const open = closest('[data-pdf-job-open]'); if (open) return void loadDetail(open.dataset.pdfJobOpen).catch(error => toast(error.message, 'error'));
             if (closest('[data-pdf-close-detail]')) return void closeDetail();
             if (closest('[data-pdf-close-preview]')) return void document.getElementById('pdf-page-preview-panel')?.classList.add('hidden');
-            if (closest('[data-pdf-close-output-preview]')) return void outputPreviewer?.close?.();
-            if (closest('[data-pdf-output-preview-prev]')) return void outputPreviewer?.prevPage?.();
-            if (closest('[data-pdf-output-preview-next]')) return void outputPreviewer?.nextPage?.();
-            if (closest('[data-pdf-output-preview-copy]')) return void outputPreviewer?.copyText?.();
-            if (closest('[data-pdf-output-preview-download]')) return void outputPreviewer?.triggerDownload?.();
             const outputPreview = closest('[data-pdf-output-preview]');
-            if (outputPreview) {
-                const outputId = outputPreview.dataset.pdfOutputPreview;
-                return void ensureOutputPreviewer()
-                    .then(previewer => previewer.open({
-                        outputId,
-                        fileName: outputPreview.dataset.outputName || '',
-                        mimeType: outputPreview.dataset.outputMime || '',
-                        downloadUrl: `${API}/outputs/${encodeURIComponent(outputId)}/download`,
-                        previewUrl: `${API}/outputs/${encodeURIComponent(outputId)}/preview`
-                    }))
-                    .catch(error => toast(error.message || '打开预览失败。', 'error'));
-            }
+            if (outputPreview) return void openOutputPreview(outputPreview).catch(error => toast(error.message || '打开预览失败。', 'error'));
             if (closest('[data-pdf-close-page-plan]')) return void document.getElementById('pdf-page-plan-panel')?.classList.add('hidden');
             if (closest('[data-pdf-open-page-plan]')) return void openPagePlanEditor();
             if (closest('[data-pdf-plan-undo]')) { if (state.pagePlanHistory.length) { state.pagePlanFuture.push(clonePagePlan(state.pagePlan)); state.pagePlan = state.pagePlanHistory.pop(); renderPagePlan(); } return; }

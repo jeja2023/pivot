@@ -216,13 +216,37 @@
             el(panelId)?.classList.add('hidden');
         }
 
+        function ensurePanel() {
+            let panel = el(panelId);
+            if (panel) return panel;
+            panel = document.createElement('section');
+            panel.id = panelId;
+            panel.className = 'doc-tool-detail-panel hidden';
+            panel.setAttribute('role', 'dialog');
+            panel.setAttribute('aria-modal', 'true');
+            panel.setAttribute('aria-labelledby', 'pdf-output-preview-title');
+            const safeHtml = window.Pivot?.legacy?.PivotSafeHtml;
+            const markup = '<div class="workspace-modal doc-tool-dialog pdf-output-preview-dialog"><div class="workspace-modal-header pdf-output-preview-header"><div class="pdf-output-preview-heading"><h3 id="pdf-output-preview-title">产物在线预览</h3><p id="pdf-output-preview-subtitle">正在准备预览…</p></div><div class="pdf-output-preview-toolbar"><div id="pdf-output-preview-pager" class="pdf-output-preview-pager hidden"><button id="pdf-output-preview-prev" class="btn-secondary" type="button" data-pdf-output-preview-prev>上一页</button><span id="pdf-output-preview-page-indicator" class="pdf-output-preview-page-indicator">1 / 1</span><button id="pdf-output-preview-next" class="btn-secondary" type="button" data-pdf-output-preview-next>下一页</button></div><button id="pdf-output-preview-copy" class="btn-secondary hidden" type="button" data-pdf-output-preview-copy>复制文本</button><button class="btn-primary" type="button" data-pdf-output-preview-download>下载文件</button><button class="btn-secondary workspace-modal-close" type="button" data-pdf-close-output-preview>返回详情</button></div></div><div id="pdf-output-preview-stage" class="workspace-modal-body pdf-output-preview-body"></div></div>';
+            if (safeHtml?.setHtml) safeHtml.setHtml(panel, markup);
+            panel.addEventListener('click', event => {
+                const closest = selector => event.target?.closest?.(selector);
+                if (closest('[data-pdf-close-output-preview]')) return void close();
+                if (closest('[data-pdf-output-preview-prev]')) return void (state.pageNum > 1 && renderPdfPage(state.pageNum - 1));
+                if (closest('[data-pdf-output-preview-next]')) return void (state.pageNum < state.numPages && renderPdfPage(state.pageNum + 1));
+                if (closest('[data-pdf-output-preview-copy]')) return void copyText();
+                if (closest('[data-pdf-output-preview-download]')) return void triggerDownload();
+            });
+            (document.getElementById('pdf-tools-view') || document.body).appendChild(panel);
+            return panel;
+        }
+
         async function open({ outputId, fileName = '', mimeType = '', downloadUrl = '', previewUrl = '' } = {}) {
             const kind = detectOutputPreviewKind(fileName, mimeType);
             if (!kind) {
                 toast?.('当前格式暂不支持在线预览，请点击下载查看。', 'info');
                 return;
             }
-            const panel = el(panelId);
+            const panel = ensurePanel();
             if (!panel) return;
             cleanupResources();
             const seq = ++state.seq;

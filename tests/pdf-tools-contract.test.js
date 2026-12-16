@@ -70,7 +70,7 @@ test('PDF 工具支持输出产物在线预览及提取文本的页码/OCR 兜�
     assert.equal(PDF_OPERATION_META[PDF_TOOL_OPERATIONS.EXTRACT_TEXT].supportsOcrFallback, true);
     assert.match(route, /ocrFallback:/);
     assert.match(client, /id="pdf-ocr-fallback"/);
-    assert.match(client, /id="pdf-output-preview-panel"/);
+    assert.match(preview, /panelId = 'pdf-output-preview-panel'/);
     assert.match(client, /data-pdf-output-preview=/);
     assert.match(client, /pdf-overview-warn-banner/);
     assert.match(preview, /function detectOutputPreviewKind/);
