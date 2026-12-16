@@ -1,8 +1,8 @@
 const { query, queryOne, transaction } = require('../db/client');
 const { logger } = require('../logger');
 const { getBeijingTimestamp } = require('../time');
-const { clearKnowledgeGraphForDocument, refreshGraphEntityEvidenceForDocument } = require('./knowledge-graph');
-const { refreshGraphClaims } = require('./knowledge-graph-facts');
+const { refreshGraphEntityEvidenceForDocument } = require('./knowledge-graph');
+const { refreshAffectedClaims } = require('./knowledge-graph-facts');
 const { limitKnowledgeLockWait, lockKnowledgeDocument, lockCurrentKnowledgeLease } = require('../repositories/knowledge-ingestion-lease');
 
 const CHUNK_BATCH_SIZE = 200;
@@ -13,13 +13,24 @@ async function listChunkIds(executor, targetDocId) {
     return (rows || []).map(row => row.id).filter(Boolean);
 }
 
-async function deleteChunkIdsInBatches(executor, docId, chunkIds, signal) {
+async function removeDocumentChunks(trx, docId, signal) {
+    const chunkIds = await listChunkIds(trx, docId);
+    const claims = await trx.query(`SELECT DISTINCT claim_id FROM knowledge_graph_claim_evidence
+        WHERE source_doc_id = ? AND source_state = 'active' ORDER BY claim_id`, [docId]);
+    const now = getBeijingTimestamp();
     for (let index = 0; index < chunkIds.length; index += CHUNK_BATCH_SIZE) {
         signal?.throwIfAborted();
         const batch = chunkIds.slice(index, index + CHUNK_BATCH_SIZE);
         const placeholders = batch.map(() => '?').join(',');
-        await executor.execute(`DELETE FROM knowledge_chunks WHERE id IN (${placeholders}) AND doc_id = ?`, [...batch, docId]);
+        // 分块外键会级联删除证据。先按批删除，避免删关系时逐条清空外键后再删同一份证据。
+        await trx.execute(`DELETE FROM knowledge_graph_claim_evidence WHERE source_doc_id = ? AND source_chunk_id IN (${placeholders})`, [docId, ...batch]);
+        await trx.execute(`DELETE FROM knowledge_relations WHERE source_chunk_id IN (${placeholders}) AND COALESCE(frozen, FALSE) = FALSE AND origin <> 'manual'`, batch);
+        await trx.execute(`UPDATE knowledge_relations SET source_chunk_id = NULL, source_state = 'inactive', updated_at = ?
+            WHERE source_doc_id = ? AND source_chunk_id IN (${placeholders}) AND (frozen IS TRUE OR origin = 'manual')`, [now, docId, ...batch]);
+        await trx.execute(`DELETE FROM knowledge_entity_mentions WHERE chunk_id IN (${placeholders})`, batch);
+        await trx.execute(`DELETE FROM knowledge_chunks WHERE id IN (${placeholders}) AND doc_id = ?`, [...batch, docId]);
     }
+    return claims.map(row => row.claim_id);
 }
 
 async function createKnowledgeIndexStage({ doc, userId }) {
@@ -35,16 +46,15 @@ async function createKnowledgeIndexStage({ doc, userId }) {
 
 async function discardKnowledgeIndexStage(stageId, deps = {}) {
     if (!stageId) return;
-    const clearGraph = deps.clearKnowledgeGraphForDocument || clearKnowledgeGraphForDocument;
     const runTransaction = deps.transaction || transaction;
-    try { await clearGraph(stageId); } catch (error) {
-        logger.warn({ err: error.message, docId: stageId }, '清理知识库暂存图谱失败');
-    }
-    // 分批先删分块再删暂存文档，避免外键 ON DELETE CASCADE 一次性更新 3 个 GIN + 向量索引触发 20s statement_timeout。
     await runTransaction(async trx => {
-        const chunkIds = await listChunkIds(trx, stageId);
-        await deleteChunkIdsInBatches(trx, stageId, chunkIds);
+        await limitKnowledgeLockWait(trx);
+        const stage = await trx.queryOne('SELECT id FROM knowledge_docs WHERE id = ? AND index_stage_of IS NOT NULL FOR UPDATE', [stageId]);
+        if (!stage) return;
+        // 暂存提及从未计入已发布实体，但共享事实统计已包含暂存证据。清理与重算必须一起提交。
+        const affectedClaimIds = await removeDocumentChunks(trx, stageId);
         await trx.execute('DELETE FROM knowledge_docs WHERE id = ?', [stageId]);
+        await refreshAffectedClaims(trx, affectedClaimIds);
     }, { statementTimeoutMs: STAGE_STATEMENT_TIMEOUT_MS });
 }
 
@@ -61,30 +71,15 @@ async function swapKnowledgeIndexStage({ docId, stageId, userId, chunkCount, sou
         await limitKnowledgeLockWait(trx);
         // 与删除统一先锁文档。迁移期间允许独立续租，提交前再锁定任务并校验代次。
         if (!await lockKnowledgeDocument(trx, docId, userId)) throw new Error('文档已删除或无权访问，无法切换索引');
-        const oldIds = await listChunkIds(trx, docId);
+        const stageIds = await listChunkIds(trx, stageId);
+        if (stageIds.length !== chunkCount) throw new Error('知识库暂存分块数量不完整，请重试索引。');
         const affectedEntityRows = await trx.query(
             'SELECT DISTINCT entity_id FROM knowledge_entity_mentions WHERE doc_id IN (?, ?)',
             [docId, stageId]
         );
         const affectedEntityIds = (affectedEntityRows || []).map(row => Number(row.entity_id)).filter(Boolean);
-        const oldClaimRows = await trx.query(
-            "SELECT DISTINCT claim_id FROM knowledge_graph_claim_evidence WHERE source_doc_id = ? AND source_state = 'active'",
-            [docId]
-        );
-        const affectedClaimIds = (oldClaimRows || []).map(row => Number(row.claim_id)).filter(Boolean);
-        for (let index = 0; index < oldIds.length; index += CHUNK_BATCH_SIZE) {
-            signal?.throwIfAborted();
-            const batch = oldIds.slice(index, index + CHUNK_BATCH_SIZE);
-            const placeholders = batch.map(() => '?').join(',');
-            await trx.execute(`UPDATE knowledge_graph_claim_evidence SET source_state = 'inactive', updated_at = ? WHERE source_doc_id = ? AND source_chunk_id IN (${placeholders}) AND source_state = 'active'`, [now, docId, ...batch]);
-            await trx.execute(`DELETE FROM knowledge_relations WHERE source_chunk_id IN (${placeholders}) AND COALESCE(frozen, FALSE) = FALSE AND origin <> 'manual'`, batch);
-            await trx.execute(`UPDATE knowledge_relations SET source_chunk_id = NULL, source_state = 'inactive', updated_at = ?
-                WHERE source_doc_id = ? AND source_chunk_id IN (${placeholders}) AND (frozen IS TRUE OR origin = 'manual')`, [now, docId, ...batch]);
-            await trx.execute(`DELETE FROM knowledge_entity_mentions WHERE chunk_id IN (${placeholders})`, batch);
-        }
-        await deleteChunkIdsInBatches(trx, docId, oldIds, signal);
+        const affectedClaimIds = await removeDocumentChunks(trx, docId, signal);
         // 修改 doc_id 会阻断 PostgreSQL HOT 更新并写入全部 GIN/向量索引，按批切换避免单条大 UPDATE 击穿 statement_timeout。
-        const stageIds = await listChunkIds(trx, stageId);
         for (let index = 0; index < stageIds.length; index += CHUNK_BATCH_SIZE) {
             signal?.throwIfAborted();
             const batch = stageIds.slice(index, index + CHUNK_BATCH_SIZE);
@@ -105,7 +100,7 @@ async function swapKnowledgeIndexStage({ docId, stageId, userId, chunkCount, sou
         if (affectedEntityIds.length) {
             await refreshGraphEntityEvidenceForDocument(docId, { execute: trx.execute.bind(trx), affectedEntityIds });
         }
-        await refreshGraphClaims(affectedClaimIds, { query: trx.query.bind(trx) });
+        await refreshAffectedClaims(trx, affectedClaimIds, signal);
         signal?.throwIfAborted();
         if (lease) await assertLease();
         if (typeof enqueueLifecycle === 'function') await enqueueLifecycle(trx);

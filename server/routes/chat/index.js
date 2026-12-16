@@ -52,7 +52,8 @@ const { runs: { createAgentRun } } = require('../../services/agent-runtime');
 const { createChatAgentHandoff } = require('../../services/chat-agent-handoff');
 const { assertChatPresentationMaterials } = require('../../services/chat-presentation-materials');
 const { requestedPresentationFormats } = require('../../services/task-display-title');
-const { beginChatTurn, releaseChatTurn, settleChatTurnError } = require('../../services/chat-turn-ledger');
+const { beginChatTurn, releaseChatTurn, settleChatTurnError, chatTurnOutcome,
+    setChatAuditOutcome, releaseDisconnectedTurn, settleReplyFailure } = require('../../services/chat-turn-ledger');
 const conversationTurns = require('../../repositories/chat-conversation-turns');
 const { decideAutomaticChatExecution, handleAutomaticTaskControl, applyAutomaticExecutionDecision } = require('../../services/chat-auto-execution-handler');
 const { MAX_CHAT_AGENT_GOAL_LENGTH } = require('../../services/agent-validators');
@@ -154,14 +155,8 @@ function createChatRouter({
         let chatTraceStatus = 'open';
         const finishChatTrace = (status = 'closed', details = {}) => {
             chatTraceStatus = status;
-            if (req.operationAudit && status === 'error') {
-                if (stopRequested || details.code === 'CHAT_CANCELLED') {
-                    req.operationAudit.interrupted = true;
-                    req.operationAudit.reason = 'USER_STOPPED';
-                } else {
-                    req.operationAudit.failed = true;
-                    req.operationAudit.reason = details.code || 'CHAT_ERROR';
-                }
+            if (status === 'error' && (details.code || !req.operationAudit?.reason)) {
+                setChatAuditOutcome(req.operationAudit, details.code || conversationTurn?.stopCode || 'CHAT_ERROR');
             }
             return chatTrace.finish({
                 status,
@@ -179,14 +174,13 @@ function createChatRouter({
         let releaseActiveSlots = () => {};
         let settleResponseResources = () => {};
         let stopActiveStream = null;
-        let stopRequested = false;
         const canDetach = () => conversationTurn?.resumable && !conversationTurn.handled;
         const isDisconnected = () => !canDetach() && (res.destroyed || res.writableEnded);
         const endResponse = async () => {
             if (conversationTurn?.lease_token && !conversationTurn.handled) await releaseChatTurn(conversationTurn, req.log);
             settleResponseResources();
             if (!res.destroyed && !res.writableEnded) res.end();
-            else req.operationAudit?.settle?.();
+            else req.operationAudit?.settle?.({ aborted: !canDetach() });
         };
         const completedTools = new Set();
         const persistAssistantResponse = createRetainedChatResponse({ res, enabled: !ephemeralVoice && !stagesHistoryChange, preserveThought: () => retainPreserveThought, keepAfterDisconnect: canDetach, log: req.log,
@@ -207,7 +201,7 @@ function createChatRouter({
             }
             if (result.candidateId) writeSse(JSON.stringify({ type: 'candidate_saved', candidateId: result.candidateId }));
             await conversationTurns.updateTurn(conversationTurn, { assistant_message_id: result.assistantMessageId, status: 'completed', outcome: { ...(result.candidateId ? { candidateId: result.candidateId } : {}),
-                ...(options.interrupted ? { status: 'interrupted', partial: true } : {}), durationMs: Date.now() - chatState.timing.startedAt, firstContentMs: chatState.timing.firstContentMs, routerModelCalls: intent?.modelCalls || 0, totalTokens: options.modelUsage?.totalTokens ?? null } });
+                ...(options.interrupted ? { status: 'interrupted', partial: true, code: options.routeMetadata?.generation?.code } : {}), durationMs: Date.now() - chatState.timing.startedAt, firstContentMs: chatState.timing.firstContentMs, routerModelCalls: intent?.modelCalls || 0, totalTokens: options.modelUsage?.totalTokens ?? null } });
             return result;
         } });
         const abortController = new AbortController();
@@ -221,7 +215,7 @@ function createChatRouter({
                 if (canDetach()) return;
                 onClientDisconnect();
                 releaseActiveSlots();
-                void persistAssistantResponse.settled().finally(() => releaseChatTurn(conversationTurn, req.log)).catch(() => {});
+                void releaseDisconnectedTurn(conversationTurn, req, persistAssistantResponse.settled());
             }
             finishChatTrace(chatTraceStatus === 'open' ? 'closed' : chatTraceStatus, { writableEnded: res.writableEnded });
         });
@@ -247,6 +241,10 @@ function createChatRouter({
                 chatState.timing.firstContentMs = Date.now() - chatState.timing.startedAt;
             }
         };
+
+        const endReplyFailure = (failure, { fallback, persistError } = {}) => settleReplyFailure(conversationTurn, {
+            req, res, failure, fallback, persistError, finishTrace: finishChatTrace, writeSse, endResponse
+        });
 
         // 重新生成请求不会再次提交 user content。先从当前用户自己的会话
         // 中解析最近一条用户消息，使它与普通发送拥有相同的 Agent 上下文。
@@ -382,17 +380,16 @@ function createChatRouter({
         try {
             chatState.resumable = req.body.resumeOnDisconnect === true && !regenerate && !isEdit && !ephemeralVoice
                 && !mcpEnabled && !taskControl && chatMode === 'normal';
-            conversationTurn = await beginChatTurn({ req, res, state: chatState, modelCfg, writeSse, onStopRequested() {
+            conversationTurn = await beginChatTurn({ req, res, state: chatState, modelCfg, writeSse, onStopRequested(code) {
                 if (abortController.signal.aborted) return;
-                stopRequested = true;
-                if (req.operationAudit) { req.operationAudit.interrupted = true; req.operationAudit.reason = 'USER_STOPPED'; }
-                if (stopActiveStream) void stopActiveStream();
+                setChatAuditOutcome(req.operationAudit, code);
+                stopActiveStream?.(code);
                 onClientDisconnect();
             } });
             if (abortController.signal.aborted) return endResponse();
             if (conversationTurn?.id && req.operationAudit) {
                 req.operationAudit.operationId = conversationTurn.id;
-                req.operationAudit.deferOnDisconnect = canDetach;
+                req.operationAudit.deferOnDisconnect = () => canDetach() || (!conversationTurn.handled && conversationTurn.status === 'processing');
                 require('../../services/request-context').getRequestContext().operationId = conversationTurn.id;
             }
             if (conversationTurn?.handled) return endResponse();
@@ -655,11 +652,7 @@ function createChatRouter({
                 writeSse('[DONE]');
                 return endResponse();
             } catch (error) {
-                finishChatTrace('error', { phase: mode, error: error.message });
-                await writeChatErrorSse({ writeSse, sessionId, userId, modelId: modelCfg.id,
-                    error: toolTurn ? '保存工具结果回复失败' : '保存知识库目录回复失败',
-                    detail: error.message, persist: shouldPersistError(), log: req.log });
-                return endResponse();
+                return endReplyFailure(error, { persistError: shouldPersistError() ? { sessionId, userId, modelId: modelCfg.id } : null });
             } finally {
                 releaseSemaphore();
             }
@@ -787,15 +780,13 @@ function createChatRouter({
                             conversationTurnId: conversationTurn?.id || null, error, code, retryable, persist: shouldPersistError(), log: req.log,
                             onPersisted: result => settleChatTurnError(conversationTurn, { saved: result, code, log: req.log }) });
                     }
-                    await releaseChatTurn(conversationTurn, req.log, saved ? null : { status: 'error', code });
+                    await releaseChatTurn(conversationTurn, req.log, saved ? null : chatTurnOutcome(code));
                 } catch (failure) {
-                    await releaseChatTurn(conversationTurn, req.log, { status: 'error', code: 'CHAT_SAVE_FAILED' });
-                    req.log.warn({ code: failure.code }, '保存中断回复失败');
-                    writeSse(JSON.stringify({ error: '保存中断回复失败，请重试。', code: 'CHAT_SAVE_FAILED', retryable: true }));
-                } finally {
-                    finishChatTrace('error', { phase: 'stream', code });
-                    await endResponse();
+                    return endReplyFailure(failure);
                 }
+                if (code === 'CHAT_CANCELLED') setChatAuditOutcome(req.operationAudit, code);
+                finishChatTrace(code === 'CHAT_CANCELLED' ? 'closed' : 'error', { phase: 'stream', code });
+                await endResponse();
             };
             const cancelled = { error: '生成已中止，以上为未完成回复', code: 'CHAT_CANCELLED' };
             let settling = false;
@@ -806,7 +797,11 @@ function createChatRouter({
                 releaseSemaphore();
                 return true;
             };
-            stopActiveStream = () => { if (claimSettlement()) void endInterruptedStream(cancelled); };
+            stopActiveStream = code => {
+                if (!claimSettlement()) return;
+                if (code === 'CHAT_CANCELLED') void endInterruptedStream(cancelled);
+                else void endReplyFailure({ code });
+            };
             // 上游把响应头发完后静默挂住或持续慢速输出时，补齐空闲与总时长上限保护。
             const abortStreamOnTimeout = (code, message, clientError, recordFailure) => {
                 if (!claimSettlement()) return;
@@ -833,6 +828,7 @@ function createChatRouter({
 
             response.data.on('end', async () => {
                 if (!claimSettlement() || abortController.signal.aborted || isDisconnected()) return;
+                let savingReply = false;
                 try {
                     const final = modelStream.finish();
                     let { assistantContent } = final;
@@ -861,12 +857,14 @@ function createChatRouter({
                     });
                     assistantContent = stats.assistantContent;
                     const { assistantTokens, costTime, tokensPerSec } = stats;
+                    savingReply = true;
                     const { assistantMessageResult, assistantMessageId, sessionTitle } = await persistFinalChatResponse({
                         persistAssistantResponse, sessionId, userId, userMessageId, user: req.user, modelCfg,
                         visibleContent, assistantContent, assistantTokens, costTime, tokensPerSec, routePlan,
                         providerUsage: apiUsage || providerSnapshot.usage?.raw || null, modelUsage,
                         asyncTitle: !ephemeralVoice
                     });
+                    savingReply = false;
 
                     await ragResponse.audit(assistantContent, ragGrounding, apiUsage || providerSnapshot.usage?.raw || {});
 
@@ -889,16 +887,10 @@ function createChatRouter({
                     await endResponse();
                     releaseSemaphore();
                 } catch (e) {
-                    if (stopRequested || e.code === 'CHAT_CANCELLED') return endInterruptedStream(cancelled);
                     if (isDisconnected()) return;
-                    req.log.error({ err: e.message }, '流结束处理失败');
-                    await releaseChatTurn(conversationTurn, req.log, { status: 'error', code: 'CHAT_SAVE_FAILED' });
-                    if (!res.writableEnded) {
-                        const historyChanged = ['CHAT_REPLY_CHANGED', 'CHAT_EDIT_CHANGED'].includes(e.code);
-                        writeSse(JSON.stringify({ error: historyChanged ? e.message : '保存模型回复失败，请稍后重试。', code: historyChanged ? e.code : 'CHAT_SAVE_FAILED', retryable: !historyChanged }));
-                    }
-                    await endResponse();
-                    releaseSemaphore();
+                    const aborted = e.name === 'AbortError' || e.code === 'ERR_CANCELED';
+                    if (e.code === 'CHAT_CANCELLED' || (aborted && conversationTurn?.stopCode === 'CHAT_CANCELLED')) return endInterruptedStream(cancelled);
+                    return endReplyFailure(e, { fallback: savingReply ? 'CHAT_SAVE_FAILED' : 'CHAT_FINALIZE_FAILED' });
                 }
             });
 
@@ -927,6 +919,10 @@ function createChatRouter({
                 return endResponse();
             }
             if (abortController.signal.aborted || e.name === 'AbortError' || e.name === 'CanceledError' || e.code === 'ERR_CANCELED') {
+                if (conversationTurn?.stopCode) {
+                    releaseSemaphore();
+                    return endReplyFailure({ code: conversationTurn.stopCode });
+                }
                 req.log.warn({ sessionId }, '客户端主动断开连接，已中止上游模型生成');
                 finishChatTrace('closed', { aborted: true });
                 await releaseChatTurn(conversationTurn, req.log);
@@ -964,6 +960,7 @@ function createChatRouter({
         }
         } catch (error) {
             releaseActiveSlots();
+            if (conversationTurn?.stopCode && abortController.signal.aborted) return endReplyFailure({ code: conversationTurn.stopCode });
             await releaseChatTurn(conversationTurn, req.log, { status: 'error', code: error.code || 'CHAT_REQUEST_FAILED' });
             req.log.warn({ code: error.code }, '聊天请求处理失败');
             if (!isDisconnected()) writeSse(JSON.stringify({ error: '对话处理失败，请重试。', code: error.code || 'CHAT_REQUEST_FAILED', retryable: true }));

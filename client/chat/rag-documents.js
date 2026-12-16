@@ -651,7 +651,9 @@ async function openKnowledgeWorkbench() {
         .then(() => window.Pivot.getModule?.('knowledge.retrievalSummary')?.loadKnowledgeRetrievalModelSummary())
         .catch(error => {
             console.error('加载检索模型服务失败', error);
-            const label = document.querySelector('#knowledge-retrieval-model-summary span');
+            const target = document.getElementById('knowledge-retrieval-model-summary');
+            if (target) target.dataset.state = 'error';
+            const label = target?.querySelector('span');
             if (label) label.textContent = '检索模型服务：加载失败，请重新打开知识库重试';
         });
     ensureKnowledgeUploadModal();

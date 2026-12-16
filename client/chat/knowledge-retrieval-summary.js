@@ -500,7 +500,9 @@
         void loadReindexProgress();
         void loadKnowledgeUploaders();
         const requestId = ++summaryLoadSequence;
-        const label = document.querySelector('#knowledge-retrieval-model-summary span');
+        const target = document.getElementById('knowledge-retrieval-model-summary');
+        const label = target?.querySelector('span');
+        if (target) target.dataset.state = 'loading';
         if (label) label.textContent = '检索模型服务：正在加载…';
         try {
             const response = await apiFetch(`${API_BASE}/settings`, { headers: authHeaders(), timeoutMs: 30000 });
@@ -513,6 +515,7 @@
         } catch (error) {
             if (requestId !== summaryLoadSequence || !inKnowledge(account)) return;
             console.error('加载检索模型服务失败', error);
+            if (target) target.dataset.state = 'error';
             if (label) {
                 label.textContent = '检索模型服务：加载失败，请重新打开知识库重试';
                 label.title = '';
@@ -523,16 +526,37 @@
     function renderKnowledgeRetrievalModelSummary(embeddingConfig = {}, rerankConfig = {}) {
         const target = document.getElementById('knowledge-retrieval-model-summary');
         if (!target) return;
+        target.dataset.state = 'ready';
         const label = target.querySelector('span');
-        const model = String(embeddingConfig?.model || '').trim() || '未配置';
-        const rerank = rerankConfig?.enabled === true
-            ? `重排序：${String(rerankConfig.model || '已启用').trim() || '已启用'}`
-            : '重排序：本地排序';
+        const rawModel = String(embeddingConfig?.model || '').trim();
+        const model = rawModel || '未配置';
+        const rerankValue = rerankConfig?.enabled === true
+            ? (String(rerankConfig.model || '已启用').trim() || '已启用')
+            : '本地排序';
+        const summaryText = `检索模型：${model} · 重排序：${rerankValue}`;
         if (label) {
-            label.textContent = `检索模型：${model} · ${rerank}`;
+            const modelNode = document.createElement(rawModel ? 'strong' : 'span');
+            if (!rawModel) modelNode.className = 'knowledge-retrieval-model-empty';
+            modelNode.textContent = model;
+
+            const sepNode = document.createElement('span');
+            sepNode.className = 'knowledge-retrieval-model-sep';
+            sepNode.setAttribute('aria-hidden', 'true');
+            sepNode.textContent = '·';
+
+            const rerankNode = document.createElement('strong');
+            rerankNode.textContent = rerankValue;
+
+            label.replaceChildren(
+                document.createTextNode('检索模型：'),
+                modelNode,
+                sepNode,
+                document.createTextNode('重排序：'),
+                rerankNode
+            );
             const canView = isSuperAdminUser() || (Boolean(embeddingConfig?.isPersonal) && embeddingConfig?.source?.url === 'user');
             const displayUrl = canView ? (embeddingConfig?.apiUrl || '') : (embeddingConfig?.apiUrl ? '********' : '');
-            label.title = displayUrl ? `${label.textContent} · Embedding：${displayUrl}` : label.textContent;
+            label.title = displayUrl ? `${summaryText} · Embedding：${displayUrl}` : summaryText;
         }
         document.getElementById('knowledge-retrieval-model-settings-btn')?.classList.toggle('hidden', !isSuperAdminUser());
     }

@@ -67,11 +67,14 @@ test('失败回滚清理暂存索引时先按批删分块再删暂存文档，�
     let receivedOptions = null;
 
     await discardKnowledgeIndexStage(90400, {
-        clearKnowledgeGraphForDocument: async () => {},
         transaction: async (fn, options) => {
             receivedOptions = options;
             const trx = {
-                query: async () => stageChunkRows,
+                queryOne: async sql => {
+                    assert.match(sql, /index_stage_of IS NOT NULL FOR UPDATE/);
+                    return { id: 90400 };
+                },
+                query: async sql => /FROM knowledge_chunks/.test(sql) ? stageChunkRows : [],
                 execute: async (sql, params) => {
                     executed.push({ sql, params });
                     return 1;
@@ -84,6 +87,12 @@ test('失败回滚清理暂存索引时先按批删分块再删暂存文档，�
     assert.equal(receivedOptions?.statementTimeoutMs, STAGE_STATEMENT_TIMEOUT_MS);
     const deleteChunkCalls = executed.filter(item => /^DELETE FROM knowledge_chunks WHERE id IN /u.test(item.sql));
     assert.equal(deleteChunkCalls.length, Math.ceil(stageChunkRows.length / CHUNK_BATCH_SIZE));
+    for (const table of ['knowledge_graph_claim_evidence', 'knowledge_relations', 'knowledge_entity_mentions']) {
+        const deletes = executed.filter(item => item.sql.startsWith('DELETE FROM ' + table));
+        assert.equal(deletes.length, deleteChunkCalls.length);
+        assert.ok(deletes.every(item => item.params.length <= CHUNK_BATCH_SIZE + 1));
+    }
+    assert.equal(executed.some(item => /UPDATE knowledge_(?:entity_mentions|graph_claim_evidence)/.test(item.sql)), false);
     assert.equal(executed.at(-1).sql, 'DELETE FROM knowledge_docs WHERE id = ?');
 });
 
@@ -154,4 +163,31 @@ test('chunk_index 写入按 4 条子批次拆分子事务并设置 120s 事务�
     assert.equal(inserted.length, 10);
     assert.equal(inserted[0].id, 500);
     assert.equal(inserted[9].id, 509);
+});
+
+test('仅语句超时缩批，人工取消、失去租约、单行失败和提交异常不在原地重放', async () => {
+    const chunks = [7, 8].map(chunkIndex => ({ chunkIndex, content: '分块正文' }));
+    const timeout = () => Object.assign(new Error('canceling statement due to statement timeout'), { code: '57014' });
+    for (const mode of ['cancel', 'abort', 'single', 'commit', 'timeout']) {
+        const controller = new AbortController();
+        let calls = 0;
+        const insert = insertKnowledgeChunkSubBatches(99, chunks, {
+            signal: controller.signal,
+            writeBatchSize: mode === 'single' ? 1 : 2,
+            transactionFn: async fn => {
+                calls += 1;
+                await fn({ query: async () => {
+                    if (mode === 'cancel') throw Object.assign(new Error('canceling statement due to user request'), { code: '57014' });
+                    if (mode === 'abort') controller.abort(Object.assign(new Error('任务已停止'), { code: 'KNOWLEDGE_JOB_LEASE_LOST' }));
+                    if (mode === 'commit') return [{ id: 1 }, { id: 2 }];
+                    throw timeout();
+                } });
+                throw timeout();
+            }
+        });
+        await assert.rejects(insert, mode === 'abort' ? { code: 'KNOWLEDGE_JOB_LEASE_LOST' } : {
+            code: '57014', indexStep: 'chunk_write', chunkIndex: 7, batchSize: ['single', 'timeout'].includes(mode) ? 1 : 2
+        });
+        assert.equal(calls, mode === 'timeout' ? 2 : 1);
+    }
 });

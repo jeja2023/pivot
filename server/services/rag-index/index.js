@@ -1,5 +1,5 @@
 const { createHash } = require('node:crypto');
-const { query, queryOne } = require('../../db/client');
+const { query, queryOne, isPgStatementTimeout } = require('../../db/client');
 const { logger } = require('../../logger');
 const {
     normalizeCacheQuery,
@@ -179,120 +179,73 @@ async function attachCitationKeys(chunks = []) {
     return await attachCitationKeysBase(chunks, { knowledgeRepository, logger });
 }
 
-async function selectFtsCandidates(userId, keywords, limit, scope = {}, user = null) {
-    if (keywords.length === 0) return [];
+async function selectLexicalCandidates(userId, queryText, limit, scope = {}, user = null, signal) {
+    const { createKnowledgeReadBudget } = require('../../repositories/knowledge-read-budget');
+    const read = createKnowledgeReadBudget(4500, signal);
+    const keywords = buildKeywordCandidates(queryText);
     const tsQuery = buildPostgresTsQuery(keywords);
-    const keywordWhere = keywords.map(() => '(c.search_content ILIKE ? OR c.content ILIKE ?)').join(' OR ');
-    const scopeFilter = buildRetrievalScopeSql(scope, 'd', user);
-    const ownerFilter = user ? '' : 'AND d.user_id = ?';
-    const searchParams = keywords.flatMap(k => [`%${k}%`, `%${k}%`]);
-    const scopeParams = user ? [...scopeFilter.params, ...scopeFilter.accessParams] : [userId, ...scopeFilter.params];
-
-    try {
-        if (!tsQuery) return [];
-        return await query(`
-            SELECT c.id, c.content, c.heading_path, c.chunk_index, c.char_start, c.char_end, d.name,
-                   ts_rank_cd(
-                       to_tsvector('simple', COALESCE(c.search_content, c.content)),
-                       to_tsquery('simple', ?)
-                   ) AS lexical_score
-            FROM knowledge_chunks c
-            JOIN knowledge_docs d ON c.doc_id = d.id
-            ${scopeFilter.accessJoin}
-            WHERE to_tsvector('simple', COALESCE(c.search_content, c.content)) @@ to_tsquery('simple', ?)
-              ${ownerFilter}
-              AND d.status IN ('ready', 'lexical_ready')
-              AND d.deleted_at IS NULL
-              AND COALESCE(d.is_enabled, 1) = 1
-              ${scopeFilter.sql}
-              ${scopeFilter.accessSql}
-            ORDER BY lexical_score DESC, c.id DESC
-            LIMIT ?
-        `, [tsQuery, tsQuery, ...scopeParams, limit]);
-    } catch (e) {
-        // pg FTS 可能因旧库未建表达式索引、权限不足或异常词元降级。仍保留
-        // pg_trgm + ILIKE 路径，保证升级窗口及历史库中的资料可检索。
-        logger.warn({ err: e.message }, 'RAG FTS 词法检索失败，回退 trigram 文本检索');
+    const terms = buildRagDisplayTerms(queryText);
+    const filter = buildRetrievalScopeSql(scope, 'd', user);
+    const params = user ? [...filter.params, ...filter.accessParams] : [userId, ...filter.params];
+    const columns = 'c.id, c.content, c.heading_path, c.chunk_index, c.char_start, c.char_end, d.name';
+    const from = `FROM knowledge_chunks c JOIN knowledge_docs d ON c.doc_id = d.id ${filter.accessJoin}
+        WHERE d.status IN ('ready', 'lexical_ready') AND d.deleted_at IS NULL AND COALESCE(d.is_enabled, 1) = 1
+        ${user ? '' : 'AND d.user_id = ?'} ${filter.sql} ${filter.accessSql}`;
+    let chunks = [];
+    let degraded = false;
+    if (tsQuery) {
         try {
-            return await query(`
-                SELECT c.id, c.content, c.heading_path, c.chunk_index, c.char_start, c.char_end, d.name
-                FROM knowledge_chunks c
-                JOIN knowledge_docs d ON c.doc_id = d.id
-                ${scopeFilter.accessJoin}
-                WHERE (${keywordWhere})
-                  ${ownerFilter}
-                  AND d.status IN ('ready', 'lexical_ready')
-                  AND d.deleted_at IS NULL
-                  AND COALESCE(d.is_enabled, 1) = 1
-                  ${scopeFilter.sql}
-                  ${scopeFilter.accessSql}
-                ORDER BY c.id DESC
-                LIMIT ?
-            `, [...searchParams, ...scopeParams, limit]);
-        } catch (fallbackError) {
-            logger.warn({ err: fallbackError.message }, 'RAG 文本检索候选召回失败');
-            return [];
+            chunks = await read(`
+                SELECT ${columns}, ts_rank_cd(to_tsvector('simple', COALESCE(c.search_content, c.content)),
+                       to_tsquery('simple', ?)) AS lexical_score
+                ${from} AND to_tsvector('simple', COALESCE(c.search_content, c.content)) @@ to_tsquery('simple', ?)
+                ORDER BY lexical_score DESC, c.id DESC LIMIT ?
+            `, [tsQuery, ...params, tsQuery, limit], 2800);
+        } catch (error) {
+            signal?.throwIfAborted();
+            if (!canRetryLexicalRead(error)) throw error;
+            degraded = true;
+            logger.warn({ code: error.code }, '知识库全文检索失败，尝试一次文本检索');
         }
     }
+    if (chunks.length < limit) {
+        const lookup = (degraded || !terms.length ? keywords : terms).filter(Boolean).slice(0, 8);
+        if (lookup.length) {
+            const conditions = lookup.map(() => degraded
+                ? '(c.search_content ILIKE ? OR c.content ILIKE ?)'
+                : '(c.content ILIKE ? OR c.heading_path ILIKE ?)').join(' OR ');
+            const patterns = lookup.flatMap(term => {
+                const pattern = `%${String(term).replace(/[\\%_]/g, '\\$&')}%`;
+                return [pattern, pattern];
+            });
+            const like = async ranked => {
+                const score = ranked ? `, GREATEST(${lookup.map(() => "similarity(COALESCE(c.content, ''), ?)").join(', ')}) AS lexical_score` : '';
+                return read(`SELECT ${columns}${score} ${from} AND (${conditions})
+                    ORDER BY ${ranked ? 'lexical_score DESC,' : ''} c.id DESC LIMIT ?`,
+                [...(ranked ? lookup : []), ...params, ...patterns, limit]);
+            };
+            try {
+                const extra = await like(!degraded);
+                const seen = new Set(chunks.map(row => Number(row.id)));
+                chunks = chunks.concat(extra.filter(row => !seen.has(Number(row.id)))).slice(0, limit);
+            } catch (error) {
+                signal?.throwIfAborted();
+                if (!chunks.length) {
+                    if (degraded || !['42883', '42704'].includes(error.code)) throw error;
+                    // 仅在缺少相似度函数等兼容问题时改用基础排序，超时不能重复扫描。
+                    chunks = await like(false);
+                }
+                degraded = true;
+                logger.warn({ code: error.code, retained: chunks.length }, '知识库补充检索未完整执行，已保留可用候选');
+            }
+        }
+    }
+    chunks.forEach((chunk, index) => { chunk.__ftsRank = index; });
+    return { chunks, degraded };
 }
 
-async function selectLikeCandidates(userId, keywords, limit, scope = {}, user = null, displayTerms = null) {
-    const rawTerms = Array.isArray(displayTerms) && displayTerms.length ? displayTerms : keywords;
-    const terms = rawTerms.map(t => String(t || '').trim()).filter(Boolean).slice(0, 8);
-    if (terms.length === 0) return [];
-    const escapeLike = v => String(v || '').replace(/[\\%_]/g, '\\$&');
-    const keywordWhere = terms.map(() => '(c.content ILIKE ? OR c.heading_path ILIKE ?)').join(' OR ');
-    const likeParams = terms.flatMap(k => {
-        const pattern = `%${escapeLike(k)}%`;
-        return [pattern, pattern];
-    });
-    const lexicalScore = `GREATEST(${terms.map(() => "similarity(COALESCE(c.content, ''), ?)").join(', ')})`;
-    const scopeFilter = buildRetrievalScopeSql(scope, 'd', user);
-    const ownerFilter = user ? '' : 'AND d.user_id = ?';
-    const scopeParams = user ? [...scopeFilter.params, ...scopeFilter.accessParams] : [userId, ...scopeFilter.params];
-    try {
-        return await query(`
-            SELECT c.id, c.content, c.heading_path, c.chunk_index, c.char_start, c.char_end, d.name,
-                   ${lexicalScore} AS lexical_score
-            FROM knowledge_chunks c
-            JOIN knowledge_docs d ON c.doc_id = d.id
-            ${scopeFilter.accessJoin}
-            WHERE 1 = 1 ${ownerFilter} AND d.status IN ('ready', 'lexical_ready') AND d.deleted_at IS NULL AND COALESCE(d.is_enabled, 1) = 1${scopeFilter.sql}${scopeFilter.accessSql} AND (${keywordWhere})
-            ORDER BY lexical_score DESC, c.id DESC
-            LIMIT ?
-        `, [
-            ...terms,
-            ...scopeParams,
-            ...likeParams,
-            limit
-        ]);
-    } catch (error) {
-        logger.warn({ err: error.message }, 'RAG LIKE 相关度排序下推失败，回退基础文本检索');
-        return await query(`
-            SELECT c.id, c.content, c.heading_path, c.chunk_index, c.char_start, c.char_end, d.name
-            FROM knowledge_chunks c
-            JOIN knowledge_docs d ON c.doc_id = d.id
-            ${scopeFilter.accessJoin}
-            WHERE 1 = 1 ${ownerFilter} AND d.status IN ('ready', 'lexical_ready') AND d.deleted_at IS NULL AND COALESCE(d.is_enabled, 1) = 1${scopeFilter.sql}${scopeFilter.accessSql} AND (${keywordWhere})
-            ORDER BY c.id DESC
-            LIMIT ?
-        `, [...scopeParams, ...likeParams, limit]);
-    }
-}
-
-async function selectLexicalCandidates(userId, queryText, candidateLimit, scope = {}, user = null) {
-    const keywords = buildKeywordCandidates(queryText);
-    const displayTerms = buildRagDisplayTerms(queryText);
-    const ftsChunks = await selectFtsCandidates(userId, keywords, candidateLimit, scope, user);
-    let chunks = (ftsChunks || []).slice();
-    if (chunks.length < candidateLimit) {
-        const existingIds = new Set(chunks.map(chunk => Number(chunk.id)));
-        const likeChunks = (await selectLikeCandidates(userId, keywords, candidateLimit, scope, user, displayTerms))
-            .filter(chunk => !existingIds.has(Number(chunk.id)));
-        chunks = chunks.concat(likeChunks).slice(0, candidateLimit);
-    }
-    chunks.forEach((chunk, idx) => { chunk.__ftsRank = idx; });
-    return chunks;
+function canRetryLexicalRead(error) {
+    return isPgStatementTimeout(error) || ['42883', '42704', '42601', '22P02'].includes(error?.code);
 }
 
 async function hasAccessibleChunks(userId, scope = {}, user = null) {
@@ -729,11 +682,12 @@ async function retrieveContext(userId, query, topK = null, options = {}) {
     try {
         const { assertLexicalFallbackAvailable, loadInitialCandidates } = require('./initial-candidates');
         const { graphContext, lexicalCandidates, corpusAvailable, degradedPaths } = await loadInitialCandidates({
-            graph: () => getGraphContextForQuery(userId, normalizedQuery, { scope: retrievalScope, user: options.user || null }),
-            lexical: () => selectLexicalCandidates(userId, normalizedQuery, config.candidateLimit, retrievalScope, options.user || null),
+            graph: () => getGraphContextForQuery(userId, normalizedQuery, { scope: retrievalScope, user: options.user || null, signal }),
+            lexical: () => selectLexicalCandidates(userId, normalizedQuery, config.candidateLimit, retrievalScope, options.user || null, signal),
             accessible: () => hasAccessibleChunks(userId, retrievalScope, options.user || null)
         });
 
+        signal?.throwIfAborted();
         if (!corpusAvailable) {
             setToCache(userId, normalizedQuery, config.topK, '', cacheScope);
             recordRetrieval({ status: 'empty', durationMs: Date.now() - startedAt, candidates: 0, matches: 0 });
@@ -803,7 +757,7 @@ async function retrieveContext(userId, query, topK = null, options = {}) {
         }
 
         signal?.throwIfAborted();
-        const cacheable = !degradedPaths.includes('lexical') && !(embeddingTimeoutMs && usedKeywordFallback);
+        const cacheable = !degradedPaths.length && !(embeddingTimeoutMs && usedKeywordFallback);
         if (topChunks.length === 0) {
             if (cacheable) setToCache(userId, normalizedQuery, config.topK, '', cacheScope);
             recordRetrieval({
@@ -915,6 +869,7 @@ async function indexDocumentChunks(docId, text, {
         const inputBatches = buildEmbeddingInputBatches(enrichedChunks);
         const indexedVectorDimensions = new Set();
         let indexed = 0;
+        let graphFailed = false;
         for (const enrichedBatch of inputBatches) {
             signal?.throwIfAborted();
             const batch = chunks.slice(indexed, indexed + enrichedBatch.length);
@@ -947,6 +902,11 @@ async function indexDocumentChunks(docId, text, {
             const insertedRows = await insertKnowledgeChunkSubBatches(docId, results, {
                 writeBatchSize,
                 statementTimeoutMs: writeStatementTimeoutMs,
+                onWriteTimeout(details) {
+                    writeBatchSize = 1;
+                    const target = deferGraphRefresh ? { stageId: docId } : { docId };
+                    logger.warn({ ...target, ...details }, '知识库分块批量写入超时，本次索引从未提交分块开始逐条写入');
+                },
                 signal
             });
             const insertedChunks = insertedRows
@@ -959,17 +919,18 @@ async function indexDocumentChunks(docId, text, {
                 if (Array.isArray(item.vector) && item.vector.length > 0) indexedVectorDimensions.add(item.vector.length);
             });
             signal?.throwIfAborted();
-            await safeIndexKnowledgeGraphForChunks({ userId, docId, chunks: insertedChunks, deferGraphRefresh, signal });
+            if (!graphFailed) {
+                const graph = await safeIndexKnowledgeGraphForChunks({ userId, docId, docName, chunks: insertedChunks, deferGraphRefresh, signal });
+                graphFailed = Boolean(graph.incomplete);
+            }
             signal?.throwIfAborted();
             indexed += batch.length;
             if (typeof onProgress === 'function') {
-                await onProgress({
-                    indexed: Math.min(indexed, chunks.length),
-                    total: chunks.length
-                });
+                const missingInBatch = insertedRows.filter(row => row.missing_embedding).length;
+                await onProgress({ indexed: Math.min(indexed, chunks.length), total: chunks.length, missingInBatch, graphFailed });
             }
         }
-        recordRagIngest({ status: 'ready', chunks: chunks.length, durationMs: Date.now() - startedAt });
+        recordRagIngest({ status: graphFailed ? 'graph_pending' : 'ready', chunks: chunks.length, durationMs: Date.now() - startedAt });
         for (const dimensions of indexedVectorDimensions) {
             signal?.throwIfAborted();
             await ensureKnowledgeVectorIndex(dimensions, embeddingProfile).catch(error => {

@@ -375,6 +375,15 @@ test('审计日志页面左对齐布局、模块来源拆列展示，历史无�
             const records = Array.from({ length: 30 }, (_, index) => {
                 const ordinary = index >= 2 && index < 9;
                 const path = index === 1 ? '/api/announcements/history' : '/api/announcements/active';
+                if (index === 2 || index === 9) {
+                    const cancelled = index === 2;
+                    return {
+                        id: 30 - index, dataset: 'audit', category: 'task', action: '对话轮次状态变更',
+                        details: cancelled ? '状态 cancelled' : '状态 error',
+                        audit_meta: { module: 'chat', source: 'worker', result: cancelled ? 'cancelled' : 'failed',
+                            reason: cancelled ? 'CHAT_SESSION_DELETED' : 'CHAT_SAVE_FAILED', operationId: 'turn-' + index }
+                    };
+                }
                 return {
                     id: 30 - index, dataset: 'audit', category: ordinary ? 'business' : 'background',
                     timestamp: '2026-12-15 06:10:' + String(59 - index), ip_address: '10.0.0.1',
@@ -423,6 +432,14 @@ test('审计日志页面左对齐布局、模块来源拆列展示，历史无�
         assert.equal(await rows.first().locator('.audit-col-time').innerText(), '2026-12-15 06:10:59');
         assert.equal(await rows.nth(1).locator('.audit-col-time').innerText(), '2026-12-15 06:10:58');
         assert.equal(await rows.locator('.audit-col-result.is-failed').count(), 8);
+        assert.equal(await rows.nth(2).locator('.audit-col-result').innerText(), '已取消');
+        assert.equal(await rows.nth(2).locator('.audit-detail-trigger').innerText(), '会话已删除，停止生成并放弃保存');
+        assert.equal(await rows.nth(9).locator('.audit-detail-trigger').innerText(), '回复保存失败');
+        await rows.nth(9).locator('.audit-detail-trigger').click();
+        const failedDetail = await page.locator('#audit-detail-content').innerText();
+        assert.match(failedDetail, /回复保存失败/);
+        assert.match(failedDetail, /CHAT_SAVE_FAILED/);
+        await page.keyboard.press('Escape');
         await page.getByRole('button', { name: /获取历史公告/ }).press('Enter');
         const pollDetail = await page.locator('#audit-detail-content').innerText();
         assert.match(pollDetail, /未携带登录凭证/);
@@ -439,6 +456,9 @@ test('审计日志页面左对齐布局、模块来源拆列展示，历史无�
         await page.keyboard.press('Escape');
         await page.evaluate(() => window.auditApi.load(1, 15, { paginate: true }));
         assert.equal(await checkPage(0), narrowHeight);
+        await rows.nth(2).locator('.audit-detail-trigger').click();
+        assert.match(await page.locator('#audit-detail-content').innerText(), /CHAT_SESSION_DELETED/);
+        await page.keyboard.press('Escape');
         assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1));
 
         // 切换账号后，迟到的整页结果不能恢复旧记录。

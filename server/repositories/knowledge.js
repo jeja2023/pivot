@@ -4,7 +4,8 @@
  *
  * 全部接口返回 Promise，方言差异统一由 db/dialect.js 抽象。
  */
-const { query, queryOne, execute } = require('../db/client');
+const { query, queryOne, execute, isPgStatementTimeout } = require('../db/client');
+const { getGraphSummaryCounts, countGraphRowsBounded, listGraphEntityCandidates } = require('./knowledge-graph-queries');
 const { nowOffsetExpr, orderNocase } = require('../db/dialect');
 const {
     buildCollectionAccessFilter,
@@ -409,11 +410,17 @@ async function countDocumentChunks(docId) {
     return Number(row?.count || 0);
 }
 
-function listAllDocumentChunks(docId) {
-    return query(
-        'SELECT id AS "chunkId", content, heading_path AS "headingPath", char_start AS "charStart", char_end AS "charEnd", chunk_index AS "chunkIndex" FROM knowledge_chunks WHERE doc_id = ? ORDER BY id ASC',
-        [docId]
-    );
+async function* documentChunkPages(trx, docId) {
+    let after = 0;
+    for (;;) {
+        const rows = await trx.query(`SELECT id AS "chunkId", content, heading_path AS "headingPath",
+            char_start AS "charStart", char_end AS "charEnd", chunk_index AS "chunkIndex"
+            FROM knowledge_chunks WHERE doc_id = ? AND id > ? ORDER BY id LIMIT 100`, [docId, after]);
+        if (!rows.length) return;
+        yield rows;
+        if (rows.length < 100) return;
+        after = rows.at(-1).chunkId;
+    }
 }
 
 /**
@@ -558,50 +565,6 @@ async function getDocumentStatusSummary(user, scopeFilter) {
     return { ...counts, ready: counts.ready - counts.partial, lastError };
 }
 
-function getGraphSummaryCounts({
-    entityAccess, entityScope, relationAccess, relationScope, mentionAccess, mentionScope,
-    documentReadySql, entityEvidenceSql, lowConfidenceThreshold
-}) {
-    // 一次筛出范围内的关系。失效来源只计入缺来源统计，不算作实体连接。
-    // 两端合并去重后再关联实体，避免逐个实体用 OR 反查关系和文档。
-    return queryOne(`
-        WITH scoped_relations AS (
-            SELECT r.source_entity_id, r.target_entity_id, r.status, r.confidence, d.id IS NOT NULL AS ready
-            FROM knowledge_relations r
-            LEFT JOIN knowledge_docs d ON d.id = r.source_doc_id
-                AND COALESCE(r.source_state, 'active') = 'active' AND ${documentReadySql}
-            WHERE ${relationAccess.sql} AND r.status IN ('active', 'pending') ${relationScope.sql}
-        ), connected AS (
-            SELECT source_entity_id AS entity_id FROM scoped_relations WHERE ready
-            UNION
-            SELECT target_entity_id FROM scoped_relations WHERE ready
-        ), entity_types AS (
-            SELECT e.type, COUNT(*) AS count, COUNT(*) FILTER (WHERE c.entity_id IS NULL) AS orphans
-            FROM knowledge_entities e
-            LEFT JOIN connected c ON c.entity_id = e.id
-            WHERE ${entityAccess.sql} AND e.deleted_at IS NULL AND ${entityEvidenceSql} ${entityScope.sql}
-            GROUP BY e.type
-        )
-        SELECT COUNT(*) FILTER (WHERE ready AND status = 'active') AS relations,
-               COUNT(*) FILTER (WHERE ready AND status = 'pending') AS pending,
-               COUNT(*) FILTER (WHERE ready AND confidence < ?) AS low_confidence,
-               COUNT(*) FILTER (WHERE NOT ready) AS source_less,
-               (SELECT SUM(count) FROM entity_types) AS entities,
-               (SELECT SUM(orphans) FROM entity_types) AS orphans,
-               (SELECT json_agg(t) FROM (
-                    SELECT type, count FROM entity_types ORDER BY count DESC, type ASC LIMIT 12
-               ) t) AS top_types,
-               (SELECT COUNT(*) FROM knowledge_entity_mentions m
-                JOIN knowledge_docs d ON d.id = m.doc_id AND ${documentReadySql}
-                WHERE ${mentionAccess.sql} AND (m.source_state = 'active' OR m.source_state IS NULL)
-                    ${mentionScope.sql}) AS mentions
-        FROM scoped_relations
-    `, [
-        ...relationAccess.params, ...relationScope.params, ...entityAccess.params, ...entityScope.params,
-        lowConfidenceThreshold, ...mentionAccess.params, ...mentionScope.params
-    ]);
-}
-
 function getDocumentQualityOverview(userId) {
     // is_enabled 以 BIGINT 0/1 存储，统一使用整数比较。
     const isEnabledTrue = 'COALESCE(is_enabled, 1) != 0';
@@ -626,23 +589,22 @@ function getDocumentQualityOverview(userId) {
 function listProblemDocuments(userId) {
     // is_enabled / helpful 以 BIGINT 0/1 存储，统一使用整数比较。
     const isEnabledFalse = 'COALESCE(d.is_enabled, 1) = 0';
-    const isHelpfulFalse = 'f.helpful = 0';
-    const isHelpfulTrue = 'f.helpful = 1';
     return query(`
+        WITH feedback AS (
+            SELECT doc_name, COUNT(*) FILTER (WHERE helpful = 0) AS unhelpful,
+                   COUNT(*) FILTER (WHERE helpful = 1) AS helpful
+            FROM rag_feedback WHERE user_id = ? GROUP BY doc_name
+        )
         SELECT d.id, d.name, d.status, d.is_enabled, d.chunk_count, d.indexed_chunks,
                d.progress, d.error_message, d.updated_at,
-               COALESCE(SUM(CASE WHEN ${isHelpfulFalse} THEN 1 ELSE 0 END), 0) AS unhelpful,
-               COALESCE(SUM(CASE WHEN ${isHelpfulTrue} THEN 1 ELSE 0 END), 0) AS helpful
+               COALESCE(f.unhelpful, 0) AS unhelpful, COALESCE(f.helpful, 0) AS helpful
         FROM knowledge_docs d
-        LEFT JOIN rag_feedback f ON f.user_id = d.user_id AND f.doc_name = d.name
+        LEFT JOIN feedback f ON f.doc_name = d.name
         WHERE d.user_id = ? AND d.deleted_at IS NULL AND d.index_stage_of IS NULL AND d.status <> 'source_staging'
-        GROUP BY d.id, d.name, d.status, d.is_enabled, d.chunk_count, d.indexed_chunks,
-                 d.progress, d.error_message, d.updated_at, d.created_at
-        HAVING d.status = 'error'
+          AND (d.status = 'error'
             OR ${isEnabledFalse}
             OR (d.status IN ('ready', 'lexical_ready') AND COALESCE(d.chunk_count, 0) = 0)
-            OR COALESCE(SUM(CASE WHEN ${isHelpfulFalse} THEN 1 ELSE 0 END), 0)
-             > COALESCE(SUM(CASE WHEN ${isHelpfulTrue} THEN 1 ELSE 0 END), 0)
+            OR f.unhelpful > f.helpful)
         ORDER BY
             CASE
                 WHEN d.status = 'error' THEN 0
@@ -650,9 +612,9 @@ function listProblemDocuments(userId) {
                 WHEN COALESCE(d.chunk_count, 0) = 0 THEN 2
                 ELSE 3
             END,
-            COALESCE(d.updated_at, d.created_at) DESC
+            COALESCE(d.updated_at, d.created_at) DESC, d.id DESC
         LIMIT 12
-    `, [userId]);
+    `, [userId, userId]);
 }
 
 async function softDeleteProductDocumentForLegacy(trx, { legacyDocId, userId, productDocumentId = null, now }) {
@@ -730,88 +692,50 @@ async function batchSoftDeleteDocumentsForActor(trx, { docIds = [], actorId, isS
     return deletedDocs;
 }
 
-const GRAPH_LIST_TOTAL_CAP = 10000;
-
-async function countGraphRowsBounded(fromWhereSql, params = [], cap = GRAPH_LIST_TOTAL_CAP) {
-    const row = await queryOne(`SELECT COUNT(*) AS count FROM (SELECT 1 ${fromWhereSql} LIMIT ?) bounded`, [...params, cap + 1]);
-    const count = Number(row?.count || 0);
-    return { total: Math.min(count, cap), totalCapped: count > cap };
-}
-
-async function listGraphEntityCandidates({
-    whereSql, params = [], candidateLimit, degreeCap,
-    mentionScope, relationAccess1, relationScope1, relationAccess2, relationScope2, relationEvidenceReady1, relationEvidenceReady2
-}) {
-    return await query(`
-        WITH candidates AS (
-            SELECT e.*
-            FROM knowledge_entities e
-            WHERE ${whereSql}
-            ORDER BY e.evidence_count DESC, e.updated_at DESC, e.id DESC
-            LIMIT ?
-        )
-        SELECT e.*,
-               mc.count AS mention_count,
-               r1.count AS source_relation_count,
-               r2.count AS target_relation_count
-        FROM candidates e
-        CROSS JOIN LATERAL (
-            SELECT COUNT(*) AS count FROM (
-                SELECT 1 FROM knowledge_entity_mentions m
-                WHERE m.entity_id = e.id AND COALESCE(m.source_state, 'active') = 'active' ${mentionScope.sql}
-                LIMIT ?
-            ) capped
-        ) mc
-        CROSS JOIN LATERAL (
-            SELECT COUNT(*) AS count FROM (
-                SELECT 1 FROM knowledge_relations r1
-                WHERE r1.source_entity_id = e.id AND r1.status = 'active'
-                  AND ${relationEvidenceReady1} AND (${relationAccess1.sql}) ${relationScope1.sql}
-                LIMIT ?
-            ) capped
-        ) r1
-        CROSS JOIN LATERAL (
-            SELECT COUNT(*) AS count FROM (
-                SELECT 1 FROM knowledge_relations r2
-                WHERE r2.target_entity_id = e.id AND r2.status = 'active'
-                  AND ${relationEvidenceReady2} AND (${relationAccess2.sql}) ${relationScope2.sql}
-                LIMIT ?
-            ) capped
-        ) r2
-    `, [
-        ...params, candidateLimit,
-        ...mentionScope.params, degreeCap,
-        ...relationAccess1.params, ...relationScope1.params, degreeCap,
-        ...relationAccess2.params, ...relationScope2.params, degreeCap
-    ]);
-}
-
 async function insertKnowledgeChunkSubBatches(docId, results, {
     writeBatchSize = 4,
     statementTimeoutMs = 120_000,
     signal,
+    onWriteTimeout,
     transactionFn = null
 } = {}) {
     if (!Array.isArray(results) || results.length === 0) return [];
     const runTransaction = transactionFn || require('../db/client').transaction;
     const parsedBatchSize = Number.parseInt(writeBatchSize, 10);
-    const safeBatchSize = Number.isSafeInteger(parsedBatchSize) && parsedBatchSize > 0 ? Math.min(parsedBatchSize, 32) : 4;
+    let batchSize = Number.isSafeInteger(parsedBatchSize) && parsedBatchSize > 0 ? Math.min(parsedBatchSize, 32) : 4;
     const insertedRows = [];
-    for (let offset = 0; offset < results.length; offset += safeBatchSize) {
+    for (let offset = 0; offset < results.length;) {
         signal?.throwIfAborted();
-        const subBatch = results.slice(offset, offset + safeBatchSize);
-        const rows = await runTransaction(async trx => await trx.query(`
-            INSERT INTO knowledge_chunks (doc_id, content, search_content, heading_path, chunk_index, char_start, char_end, embedding, embedding_profile, embedding_dimensions)
-            VALUES ${subBatch.map(() => '(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)').join(', ')}
-            RETURNING id, content, heading_path, char_start, char_end, chunk_index
-        `, subBatch.flatMap(item => [
+        const subBatch = results.slice(offset, offset + batchSize);
+        const params = subBatch.flatMap(item => [
             docId, item.content, item.searchContent ?? '', item.headingPath || null,
             item.chunkIndex, item.charStart, item.charEnd,
             Array.isArray(item.vector) ? JSON.stringify(item.vector) : null,
             Array.isArray(item.vector) ? item.embeddingProfile : '',
             Array.isArray(item.vector) ? item.vector.length : 0
-        ])), { statementTimeoutMs });
-        if (Array.isArray(rows) && rows.length) insertedRows.push(...rows);
+        ]);
+        let insertTimeout;
+        try {
+            const rows = await runTransaction(trx => trx.query(`
+                INSERT INTO knowledge_chunks (doc_id, content, search_content, heading_path, chunk_index, char_start, char_end, embedding, embedding_profile, embedding_dimensions)
+                VALUES ${subBatch.map(() => '(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)').join(', ')}
+                RETURNING id, content, heading_path, char_start, char_end, chunk_index, embedding IS NULL AS missing_embedding
+            `, params).catch(error => {
+                if (isPgStatementTimeout(error)) insertTimeout = error;
+                throw error;
+            }), { statementTimeoutMs });
+            insertedRows.push(...rows);
+            offset += subBatch.length;
+        } catch (error) {
+            signal?.throwIfAborted();
+            const details = { chunkIndex: subBatch[0].chunkIndex, batchSize: subBatch.length };
+            // 仅重试数据库明确取消的多行 INSERT。提交结果不明、人工取消和单行失败交回任务队列。
+            if (error !== insertTimeout || subBatch.length === 1) {
+                throw Object.assign(error, { indexStep: 'chunk_write', ...details });
+            }
+            batchSize = 1;
+            onWriteTimeout?.(details);
+        }
     }
     return insertedRows;
 }
@@ -835,7 +759,7 @@ module.exports = {
     listChatKnowledgeOverviewChunks,
     listDocumentChunks,
     countDocumentChunks,
-    listAllDocumentChunks,
+    documentChunkPages,
     listAccessibleChunkEmbeddings,
     listCitationKeysByChunkIds,
     iterateAccessibleChunkEmbeddings: listAccessibleChunkEmbeddings,

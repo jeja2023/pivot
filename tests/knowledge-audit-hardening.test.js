@@ -56,7 +56,7 @@ test('向量恢复巡检排除 lexical_ready 重复调度，支持按文档指�
     });
 
     const mismatchScheduler = createEmbeddingProfileMismatchScheduler({
-        query: async sql => { mismatchSql = sql; return [{ id: 202, user_id: 7, embedding_profiles: 'http:old' }]; },
+        query: async sql => { mismatchSql = sql; return [{ id: 202, user_id: 7, needs_embedding: true }]; },
         scheduleKnowledgeDocumentIndexing: async args => { mismatchCalls.push(args); return { started: true }; },
         getSystemEmbeddingConfig: () => ({ mode: 'http', http: { url: 'http://embed.local/v1', model } }),
         getEmbeddingProfile: cfg => `http:${cfg.http.model}`,
@@ -123,7 +123,7 @@ test('HNSW 索引维护检测到在建状态时不执行 DROP INDEX', async () =
     assert.equal(executed.length, 0);
 });
 
-test('实体消歧查询使用 DISTINCT ON 且正确输出高相似度候选', async () => {
+test('实体消歧按候选实体读取最新一条有效向量，正确输出高相似度候选', async () => {
     let capturedSql = '';
     const candidates = await scoreKnowledgeEntityResolutionCandidates([
         { id: 1, name: '智枢知识库', type: 'system', aliases: '["智枢库"]', confidence: 0.9 },
@@ -137,7 +137,7 @@ test('实体消歧查询使用 DISTINCT ON 且正确输出高相似度候选', a
             ];
         }
     });
-    assert.match(capturedSql, /SELECT DISTINCT ON \(mention\.entity_id\)/);
+    assert.match(capturedSql, /JOIN LATERAL[\s\S]*mention\.entity_id = candidate\.entity_id[\s\S]*ORDER BY mention\.chunk_id DESC LIMIT 1/);
     assert.equal(candidates.length, 1);
     assert.equal(candidates[0].suggestedTargetId, 1);
 });

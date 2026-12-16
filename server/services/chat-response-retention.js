@@ -52,7 +52,9 @@ function createRetainedChatResponse({ res, enabled = true, preserveThought = fal
         const assistantContent = `${content}\n\n[生成已中止，以上为未完成回复]`;
         write({ ...context, assistantContent, assistantTokens: estimateTokens(assistantContent), interrupted: true,
             skipMemoryExtraction: true, skipTitleGeneration: true, routeMetadata: { generation: { status: 'interrupted', partial: true } } })
-            .catch(error => log?.warn?.({ sessionId: context.sessionId, userId: context.userId, code: error.code }, '中止回复保存失败，用户已收到的正文暂未写入历史'));
+            .catch(error => {
+                if (error.code !== 'CHAT_SESSION_DELETED') log?.warn?.({ sessionId: context.sessionId, userId: context.userId, code: error.code }, '中止回复保存失败，用户已收到的正文暂未写入历史');
+            });
     };
     // 流式超时或传输中断时若已有部分正文，复用同一持久化通道单次落库，避免丢正文或双写。
     const persistPartialOnError = async ({ reasonText = '连接中断，以上为已生成内容', code = 'MODEL_STREAM_ERROR', retryable = true, writeSse } = {}) => {

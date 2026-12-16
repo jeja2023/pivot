@@ -149,17 +149,17 @@ function renderRagChunkMarkdown(content, escape) {
     catch (_) { return `<p>${escape(content)}</p>`; }
 }
 
-const showRagDetailModal = (data) => {
+const showRagDetailModal = (data, refresh = false) => {
     const modal = ensureRagDetailModal();
     const doc = data.doc || {};
+    modal.dataset.trackingDoc = doc.index_job_status || doc.graph_repair_status === 'pending' ? String(doc.id) : '';
     const isMarkdown = /\.(?:md|markdown)$/i.test(doc.name || '');
     const chunks = Array.isArray(data.chunks) ? data.chunks : [];
     const total = Number(data.totalChunks ?? chunks.length);
     const { escapeRagHtml: escape, formatRagDateToCN: formatDate } = window.Pivot.legacy;
     const coverage = doc.extraction_coverage_json || {};
     const enabled = Number(doc.is_enabled ?? 1) === 1;
-    const status = doc.status === 'lexical_ready' ? 'ready' : doc.status;
-    const statusClass = ['ready', 'processing', 'error'].includes(status) ? status : '';
+    const statusClass = knowledgeStatusClass(doc);
     const badge = (text, state) => `<span class="status-badge ${state}">${escape(text)}</span>`;
     const field = (label, value, fullWidth = false) => `
         <div${fullWidth ? ' class="knowledge-doc-meta-wide"' : ''}><dt>${label}</dt><dd>${value}</dd></div>`;
@@ -175,15 +175,19 @@ const showRagDetailModal = (data) => {
     modal.querySelector('#rag-detail-subtitle').textContent = total > chunks.length
         ? `共 ${total} 个分块，当前展示 ${chunks.length} 个` : `共 ${total} 个分块`;
     PivotSafeHtml.setHtml(modal.querySelector('#rag-detail-overview'), [
-        field('解析状态', badge(getRagStatusLabel(doc.status), statusClass)),
+        field('解析状态', badge(knowledgeProcessingLabel(doc), statusClass === 'lexical_ready' ? 'ready' : statusClass)),
         field('生效状态', badge(enabled ? '已启用' : '已停用', enabled ? 'ready' : 'error')),
-        field('索引进度', `${Number(doc.progress || 0)}%`),
+        field('处理进度', `<span role="status">${knowledgeProgressLabel(doc)}</span>`),
         field('正文覆盖', escape(coverageText))
     ].join(''));
     PivotSafeHtml.setHtml(modal.querySelector('#rag-detail-meta'), [
         field('创建时间', escape(formatDate(doc.created_at))),
         field('更新时间', escape(formatDate(doc.updated_at || doc.processed_at))),
+        doc.graph_repair_status ? field('图谱状态', doc.graph_repair_status === 'unknown'
+            ? '暂时无法获取图谱状态，请稍后刷新。' : doc.graph_repair_status === 'failed'
+            ? '图谱未完整生成，请在本文档的知识图谱中重建。' : '图谱未完整生成，系统将自动补建。', true) : '',
         'source_path' in doc && !doc.source_path ? field('文档重建', '缺少原文件，请重新上传文档', true) : '',
+        coverage.ocrLimitPages ? field('扫描页上限', `有 ${Number(coverage.ocrLimitPages)} 页超出 ${Number(coverage.ocrMaxPages)} 页上限，请拆分文档或联系管理员调高上限后续处理。`, true) : '',
         omittedPages ? field('未处理页', escape(omittedPages), true) : '',
         failedPages ? field('失败页', escape(failedPages), true) : '',
         field('索引版本', escape(doc.index_fingerprint || '暂无版本记录'), true)
@@ -201,6 +205,7 @@ const showRagDetailModal = (data) => {
             </article>`;
         }).join('')
         : '<div class="rag-debug-empty">暂无可预览分块</div>');
+    if (refresh) return;
     window.Pivot.legacy.setKnowledgeModalVisibility?.(modal, true, { focusSelector: '#rag-detail-close-btn' });
     modal.querySelector('.workspace-modal-body').scrollTop = 0;
 };
@@ -265,7 +270,7 @@ window.Pivot.legacy.debugRagQuery = async () => {
     }
 };
 
-window.Pivot.legacy.showKnowledgeDocDetail = async (id) => {
+window.Pivot.legacy.showKnowledgeDocDetail = async (id, { refresh = false } = {}) => {
     const seq = ++ragDetailLoadSequence;
     const account = String(window.Pivot?.legacy?.currentUser?.id ?? '');
     try {
@@ -273,7 +278,8 @@ window.Pivot.legacy.showKnowledgeDocDetail = async (id) => {
         const data = await res.json().catch(() => ({}));
         if (seq !== ragDetailLoadSequence || String(window.Pivot?.legacy?.currentUser?.id ?? '') !== account || document.body?.dataset?.activeWorkspace !== 'knowledge') return;
         if (!res.ok || data.error) throw new Error(data.error || '详情加载失败');
-        showRagDetailModal(data);
+        if (refresh && document.querySelector('#rag-detail-modal:not(.hidden)')?.dataset.trackingDoc !== String(id)) return;
+        showRagDetailModal(data, refresh);
     } catch (e) {
         if (seq === ragDetailLoadSequence && String(window.Pivot?.legacy?.currentUser?.id ?? '') === account) {
             showToast(e.message || '详情加载失败', 'error');
@@ -463,8 +469,16 @@ window.Pivot.legacy.loadKnowledgeDocs = async (page = ragDocsPage, { background 
             return window.Pivot.legacy.loadKnowledgeDocs(totalPages, { background });
         }
         const statusChanged = background && (docs.length !== ragDocsCache.length || docs.some((doc, i) =>
-            String(doc.id) !== String(ragDocsCache[i]?.id) || doc.status !== ragDocsCache[i]?.status));
+            String(doc.id) !== String(ragDocsCache[i]?.id) || doc.status !== ragDocsCache[i]?.status
+            || doc.graph_repair_status !== ragDocsCache[i]?.graph_repair_status
+            || Boolean(doc.index_job_status) !== Boolean(ragDocsCache[i]?.index_job_status)));
         ragDocsCache = docs;
+        const modal = document.querySelector('#rag-detail-modal:not(.hidden)');
+        const tracked = modal?.dataset.trackingDoc && docs.find(doc => String(doc.id) === modal.dataset.trackingDoc);
+        if (tracked?.index_job_status || tracked?.graph_repair_status === 'pending') {
+            modal.querySelector('#rag-detail-overview .status-badge').textContent = knowledgeProcessingLabel(tracked);
+            modal.querySelector('#rag-detail-overview [role="status"]').textContent = knowledgeProgressLabel(tracked);
+        } else if (tracked) void window.Pivot.legacy.showKnowledgeDocDetail(tracked.id, { refresh: true });
         docs.forEach(doc => {
             const docId = normalizeSelectedRagDocId(doc.id);
             if (docId && ragSelectedDocs.has(docId)) {
@@ -492,16 +506,16 @@ window.Pivot.legacy.loadKnowledgeDocs = async (page = ragDocsPage, { background 
                 <td>${renderRagCollectionCell(d)}</td>
                 <td>${renderRagTagsCell(d)}</td>
                 <td class="text-center">
-                    <span class="status-badge ${window.Pivot.legacy.escapeRagHtml(d.status)}"
+                    <span class="status-badge ${knowledgeStatusClass(d)}"
                         ${d.error_message ? `title="知识库状态：${window.Pivot.legacy.escapeRagHtml(d.error_message)}"` : ''}>
-                        ${String(d.error_message || '').startsWith('正文未完整索引') ? '部分就绪' : getRagStatusLabel(d.status)}
+                        ${knowledgeProcessingLabel(d)}
                     </span>
                 </td>
                 <td class="text-center">
                     <input type="checkbox" class="rag-enable-toggle" data-rag-id="${d.id}" aria-label="启用文档 ${window.Pivot.legacy.escapeRagAttr(d.name)}" ${Number(d.is_enabled ?? 1) === 1 ? 'checked' : ''}>
                 </td>
                 <td class="text-center">${Number(d.chunk_count || 0)}</td>
-                <td class="text-center">${Number(d.progress || (['ready', 'lexical_ready'].includes(d.status) ? 100 : 0))}%</td>
+                <td class="text-center">${knowledgeProgressLabel(d)}</td>
                 <td>${window.Pivot.legacy.escapeRagHtml(window.Pivot.legacy.formatRagDateToCN(d.created_at))}</td>
                 <td>${window.Pivot.legacy.escapeRagHtml(window.Pivot.legacy.formatRagDateToCN(d.updated_at || d.processed_at))}</td>
                 <td>

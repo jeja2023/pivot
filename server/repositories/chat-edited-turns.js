@@ -3,6 +3,7 @@
 const { transaction } = require('../db/client');
 const { estimateTokens, getStoredMessageContextTokens } = require('../llm');
 const { softDeleteMessageTurn } = require('./sessions');
+const { lockReplySession } = require('./chat-conversation-turns');
 
 function changedEdit() {
     return Object.assign(new Error('会话历史已变化，请刷新后重新编辑。'), { code: 'CHAT_EDIT_CHANGED' });
@@ -20,7 +21,7 @@ async function captureEditBase(trx, sessionId, userId, editMessageId) {
 
 function commitEditedTurn({ turn, sessionId, userId, prompt, content, stats, modelId, createdAt, routeMetadata, signal }) {
     return transaction(async trx => {
-        const session = await trx.queryOne('SELECT id FROM sessions WHERE id = ? AND user_id = ? AND deleted_at IS NULL FOR UPDATE', [sessionId, userId]);
+        const session = await lockReplySession(trx, sessionId, userId);
         const lease = session && await trx.queryOne(`SELECT user_message_id FROM chat_conversation_turns
             WHERE id = ? AND user_id = ? AND session_id = ? AND lease_token = ? AND lease_until > NOW() FOR UPDATE`,
         [turn.id, userId, sessionId, turn.lease_token]);

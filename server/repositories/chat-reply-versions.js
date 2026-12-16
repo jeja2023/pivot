@@ -1,6 +1,7 @@
 'use strict';
 
 const { query, queryOne, transaction } = require('../db/client');
+const { lockReplySession } = require('./chat-conversation-turns');
 
 function getReplyTarget({ messageId, sessionId, userId }, db = { queryOne }) {
     return db.queryOne(`
@@ -19,7 +20,7 @@ function getReplyTarget({ messageId, sessionId, userId }, db = { queryOne }) {
 }
 
 async function lockReplyTarget(trx, { target, turn, sessionId, userId, signal }) {
-    const session = await trx.queryOne('SELECT id FROM sessions WHERE id = ? AND user_id = ? AND deleted_at IS NULL FOR UPDATE', [sessionId, userId]);
+    const session = await lockReplySession(trx, sessionId, userId);
     const source = session && await trx.queryOne(`SELECT id FROM messages WHERE id = ? AND session_id = ?
         AND user_id = ? AND role = 'user' AND deleted_at IS NULL`, [target.user_message_id, sessionId, userId]);
     const original = source && await trx.queryOne(`SELECT id, reply_revision, context_archived FROM messages

@@ -51,10 +51,12 @@ test('模型支持关闭与开启：停用模型不删除配置、自动清除�
     assert.ok(admin);
     const suffix = `${process.pid}_${Date.now()}`;
     const user = await queryOne('INSERT INTO users (username, password_hash, unit, role, status) VALUES (?, ?, ?, ?, ?) RETURNING id, username, role, unit', [`status_usr_${suffix}`, 'hash', '研发部', 'user', 'active']);
+    const subAdmin = await queryOne('INSERT INTO users (username, password_hash, unit, role, status) VALUES (?, ?, ?, ?, ?) RETURNING id, username, role, unit', [`status_subadmin_${suffix}`, 'hash', '研发部', 'admin', 'active']);
     const stranger = await queryOne('INSERT INTO users (username, password_hash, unit, role, status) VALUES (?, ?, ?, ?, ?) RETURNING id, username, role, unit', [`status_str_${suffix}`, 'hash', '财务部', 'user', 'active']);
     const secret = encryptSecret('stored-key', 'models.api_key');
     const globalModel = await queryOne("INSERT INTO models (user_id, name, url, model_name, api_key, allowed_units, is_default, status) VALUES (NULL, ?, ?, ?, ?, '', 1, 'active') RETURNING id", [`status_global_${suffix}`, 'https://models.example.com/v1', 'global-chat', secret]);
     const personalModel = await queryOne("INSERT INTO models (user_id, name, url, model_name, api_key, allowed_units, is_default, status) VALUES (?, ?, ?, ?, ?, '', 1, 'active') RETURNING id", [user.id, `status_personal_${suffix}`, 'https://models.example.com/v1', 'personal-chat', secret]);
+    const subAdminPersonalModel = await queryOne("INSERT INTO models (user_id, name, url, model_name, api_key, allowed_units, is_default, status) VALUES (?, ?, ?, ?, ?, '', 0, 'disabled') RETURNING id", [subAdmin.id, `status_subadmin_personal_${suffix}`, 'https://models.example.com/v1', 'subadmin-chat', secret]);
 
     try {
         await execute('UPDATE users SET default_model_id = ? WHERE id = ?', [globalModel.id, user.id]);
@@ -105,15 +107,24 @@ test('模型支持关闭与开启：停用模型不删除配置、自动清除�
         assert.ok(personalInList);
         assert.equal(personalInList.status, 'disabled');
 
-        // 7b. 普通用户查看 GET /models：能看到自己停用的个人模型，但绝看不到已被关闭的全局模型
+        // 7b. 普通用户与非 admin 的普通管理员查看 GET /models：能看到自己停用的个人模型，但绝看不到已被关闭的全局模型
         const userList = await getModels(user, { limit: '100' });
         assert.equal(userList.statusCode, 200);
         assert.equal(userList.body.data.some(item => Number(item.id) === Number(globalModel.id)), false, '普通用户不应在模型列表中看到已关闭的全局模型');
         assert.equal(userList.body.data.some(item => Number(item.id) === Number(personalModel.id)), true, '普通用户应能看到自己已停用的个人模型');
 
-        // 7c. 普通用户不能对已关闭的全局模型发起测试
+        const subAdminList = await getModels(subAdmin, { limit: '100' });
+        assert.equal(subAdminList.statusCode, 200);
+        assert.equal(subAdminList.body.data.some(item => Number(item.id) === Number(globalModel.id)), false, '普通管理员不应在模型配置列表中看到 admin 已关闭的全局模型');
+        assert.equal(subAdminList.body.data.some(item => Number(item.id) === Number(subAdminPersonalModel.id)), true, '普通管理员应能看到自己已停用的个人模型');
+        const subAdminDisabledList = await getModels(subAdmin, { status: 'disabled', limit: '100' });
+        assert.equal(subAdminDisabledList.body.data.some(item => Number(item.id) === Number(globalModel.id)), false, '普通管理员筛选 disabled 时也不应看到已关闭的全局模型');
+
+        // 7c. 普通用户与普通管理员不能对已关闭的全局模型发起测试
         const userTestDisabledGlobal = await testModel(user, globalModel.id);
         assert.equal(userTestDisabledGlobal.statusCode, 403, '普通用户测试已关闭的全局模型必须返回 403');
+        const subAdminTestDisabledGlobal = await testModel(subAdmin, globalModel.id);
+        assert.equal(subAdminTestDisabledGlobal.statusCode, 403, '普通管理员测试已关闭的全局模型必须返回 403');
 
         // 7d. 管理员测试已关闭的全局模型、个人测试自己已关闭的私有模型，均应拦截返回 400
         const adminTestDisabledGlobal = await testModel(admin, globalModel.id);
@@ -139,6 +150,8 @@ test('模型支持关闭与开启：停用模型不删除配置、自动清除�
         const shared = (await getModels(user)).body.data.find(item => item.id === globalModel.id);
         assert.ok(shared);
         assert.equal(shared.user_agent, undefined);
+        const sharedForSubAdmin = (await getModels(subAdmin)).body.data.find(item => item.id === globalModel.id);
+        assert.ok(sharedForSubAdmin, '全局模型重新开启后普通管理员应恢复可见');
         const managed = (await getModels(admin)).body.data.find(item => item.id === globalModel.id);
         assert.equal(managed.user_agent, 'Global/1.0');
 
@@ -153,8 +166,8 @@ test('模型支持关闭与开启：停用模型不删除配置、自动清除�
         assert.equal(editDisable.statusCode, 200);
         assert.equal((await queryOne('SELECT status FROM models WHERE id = ?', [personalModel.id])).status, 'active');
     } finally {
-        await execute('DELETE FROM models WHERE id IN (?, ?)', [globalModel.id, personalModel.id]);
-        await execute('DELETE FROM users WHERE id IN (?, ?)', [user.id, stranger.id]);
+        await execute('DELETE FROM models WHERE id IN (?, ?, ?)', [globalModel.id, personalModel.id, subAdminPersonalModel.id]);
+        await execute('DELETE FROM users WHERE id IN (?, ?, ?)', [user.id, subAdmin.id, stranger.id]);
         const { closePgPool } = require('../server/db/pg-connection');
         await closePgPool();
     }

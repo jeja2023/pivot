@@ -1,4 +1,4 @@
-/* global window, document, sessionStorage, getKnowledgeGraphRestoreDocId */
+/* global window, document, sessionStorage, getKnowledgeGraphRestoreDocId, knowledgeProcessingLabel */
 'use strict';
 
 const test = require('node:test');
@@ -10,7 +10,7 @@ const { getPgPool } = require('../server/db/pg-connection');
 const { runWithScopedSession } = require('../server/db/scoped-session');
 const { queryOne, execute } = require('../server/db/client');
 const migrations = require('../server/db/migrations');
-const { listEntities, listRelations } = require('../server/services/knowledge-graph');
+const { listEntities, listRelations, getEntityGraph, queryKnowledgeGraph } = require('../server/services/knowledge-graph');
 
 const ROOT = path.resolve(__dirname, '..');
 const read = rel => fs.readFileSync(path.join(ROOT, rel), 'utf8');
@@ -20,9 +20,15 @@ test('图谱列表使用候选裁剪与有界计数，系统管理员跨用户�
     try {
         await client.query('BEGIN');
         const statements = [];
+        let timeoutAt = '';
+        let failSecondHop = false;
+        let hops = 0;
         await runWithScopedSession({
             query(sql, params) {
                 statements.push({ sql, params });
+                if (timeoutAt && sql.includes(timeoutAt) || failSecondHop && sql.includes('WITH matched_relations') && ++hops === 2) {
+                    throw Object.assign(new Error('canceling statement due to statement timeout'), { code: '57014' });
+                }
                 return client.query(sql, params);
             }
         }, async () => {
@@ -84,7 +90,7 @@ test('图谱列表使用候选裁剪与有界计数，系统管理员跨用户�
             const entitySql = statements[0].sql;
             assert.match(entitySql, /WITH candidates AS/u);
             assert.doesNotMatch(entitySql, /GROUP BY m\.entity_id|GROUP BY r1\.source_entity_id/u);
-            assert.match(statements[1].sql, /FROM \(SELECT 1 FROM knowledge_entities e WHERE[\s\S]*LIMIT \$\d+\) bounded/u);
+            assert.equal(statements.length, 1, '未满候选窗口时直接使用真实行数');
 
             const userEntities = await listEntities({ userId: ownerA.id, user: { id: ownerA.id, role: 'user' }, query: suffix });
             assert.deepEqual(userEntities.data.map(row => Number(row.id)), [Number(hub.id), Number(spoke.id)]);
@@ -94,11 +100,58 @@ test('图谱列表使用候选裁剪与有界计数，系统管理员跨用户�
             assert.equal(adminRelations.total, 3);
             assert.equal(adminRelations.totalCapped, false);
             assert.equal(adminRelations.data.length, 3);
-            assert.match(statements[1].sql, /LIMIT \$\d+\) bounded/u);
+            assert.equal(statements.length, 1);
+            const firstPage = await listRelations({ userId: 1, user: superAdmin, docId: docA.id, limit: 1 });
+            assert.equal(firstPage.total, 3);
+            assert.match(statements.at(-1).sql, /LIMIT \$\d+\) bounded/u);
 
             const userBRelations = await listRelations({ userId: ownerB.id, user: { id: ownerB.id, role: 'user' }, docId: docA.id });
             assert.equal(userBRelations.total, 0);
             assert.deepEqual(userBRelations.data, []);
+
+            timeoutAt = 'WITH candidates AS';
+            const fallback = await listEntities({ userId: ownerA.id, query: suffix, scope: { docId: docA.id }, limit: 1 });
+            assert.equal(fallback.partial, true);
+            assert.equal(fallback.totalCapped, true);
+            assert.equal(fallback.data[0].id, spoke.id);
+            assert.equal(fallback.data[0].countsUnavailable, true);
+            assert.equal(fallback.data[0].relation_count, null);
+            assert.equal(fallback.data[0].mention_count, null);
+            const second = await listEntities({ userId: ownerA.id, query: suffix, scope: { docId: docA.id }, limit: 1, offset: 1 });
+            assert.equal(second.total, 2);
+            assert.equal(second.totalCapped, false);
+            assert.equal(second.data[0].id, hub.id);
+            assert.deepEqual((await listEntities({ userId: ownerB.id, scope: { docId: docA.id } })).data, []);
+            assert.deepEqual((await listEntities({ userId: ownerA.id, scope: { docId: docDisabled.id } })).data, []);
+            timeoutAt = ') bounded';
+            const retained = await listRelations({ userId: 1, user: superAdmin, docId: docA.id, limit: 1 });
+            assert.deepEqual(retained.data, firstPage.data);
+            assert.equal(retained.totalCapped, true);
+
+            timeoutAt = '';
+            const orphanFilter = { userId: ownerA.id, quality: 'orphan', scope: { docId: docA.id } };
+            assert.equal((await listEntities(orphanFilter)).total, 0);
+            assert.doesNotMatch(statements.at(-1).sql, /r\.source_entity_id = e\.id OR/);
+            await execute("UPDATE knowledge_relations SET source_state='inactive' WHERE source_doc_id=?", [docA.id]);
+            assert.equal((await listEntities(orphanFilter)).total, 2);
+            await execute("UPDATE knowledge_relations SET source_state='active', status='pending' WHERE source_doc_id=? AND source_entity_id=?", [docA.id, spoke.id]);
+            assert.equal((await listEntities(orphanFilter)).total, 0);
+            timeoutAt = 'WITH candidates AS';
+            assert.equal((await listEntities(orphanFilter)).total, 0);
+            timeoutAt = '';
+            failSecondHop = true;
+            const graph = await getEntityGraph({ userId: ownerA.id, entityId: hub.id, status: 'all', depth: 2, scope: { docId: docA.id } });
+            assert.equal(graph.partial, true);
+            assert.equal(graph.depth, 1);
+            assert.equal(graph.relations.length, 1);
+            assert.equal(graph.relations[0].target_entity_id, hub.id);
+            assert.match(statements.at(-1).sql, /ORDER BY r\.confidence DESC, r\.updated_at DESC, r\.id DESC LIMIT \$\d+\s*\) UNION/);
+            await queryKnowledgeGraph({ userId: ownerA.id, query: '核心枢纽', scope: { docId: docA.id } });
+            const candidate = statements.find(item => item.sql.includes('WITH matched_ids'));
+            assert.ok(candidate.sql.indexOf('LIMIT $') < candidate.sql.indexOf('AS mention_count'));
+            const ranked = statements.at(-1).sql;
+            assert.match(ranked, /WITH ranked AS MATERIALIZED/);
+            assert.doesNotMatch(ranked, /DISTINCT ON/);
         });
     } finally {
         await client.query('ROLLBACK');
@@ -144,7 +197,10 @@ test('知识图谱首屏加载失败时清除自动恢复标记，避免重进�
                         escapeRagAttr: v => String(v ?? ''),
                         setKnowledgeModalVisibility(target, visible) {
                             const el = typeof target === 'string' ? document.getElementById(target) : target;
-                            if (el) el.classList.toggle('hidden', !visible);
+                            if (el) {
+                                el.classList.toggle('hidden', !visible);
+                                el.setAttribute('aria-hidden', String(!visible));
+                            }
                         }
                     },
                     _mods: {},
@@ -210,6 +266,38 @@ test('知识图谱首屏加载失败时清除自动恢复标记，避免重进�
         assert.equal(afterSuccess.relationCountText, '10000+');
         assert.match(afterSuccess.entityMetaText, /提及 1000\+/u);
         assert.match(afterSuccess.entityMetaText, /关系 1200\+/u);
+
+        await page.addStyleTag({ content: read('client/chat/styles/workspaces/rag-graph-base.css') });
+        await page.addStyleTag({ content: read('client/chat/styles/workspaces/rag-graph-map.css') });
+        const summary = page.locator('#rag-graph-summary');
+        for (const width of [1280, 390]) {
+            await page.setViewportSize({ width, height: 844 });
+            await page.evaluate(async () => {
+                let attempt = 0;
+                window.apiFetch = async url => new window.Response(JSON.stringify(url.includes('/graph/entities')
+                    ? { data: [{ id: 2, name: '节点', countsUnavailable: true, relation_count: null, mention_count: null }], total: 1 }
+                    : { data: [], total: 0 }), { status: 200 });
+                window.fetchKnowledgeJson = async () => ++attempt === 1
+                    ? { partial: true, entities: 10000, relations: 4, pendingRelations: 2, mentions: 10000, quality: null,
+                        capped: { entities: true, mentions: true } }
+                    : { entities: 11500, relations: 4, pendingRelations: 2, mentions: 12000, quality: { qualityScore: 80, orphanEntities: 8 } };
+                await window.Pivot.legacy.openKnowledgeGraph();
+            });
+            assert.deepEqual(await page.evaluate(() => ['pending', 'failed'].map(graph_repair_status =>
+                knowledgeProcessingLabel({ status: 'ready', graph_repair_status }))), ['图谱补建中', '图谱待重试']);
+            const partial = await summary.textContent();
+            assert.match(partial, /10000\+实体/);
+            assert.match(partial, /4关系/);
+            assert.doesNotMatch(partial, /质量分|孤立/);
+            const entity = page.locator('#rag-graph-entities .rag-graph-entity');
+            assert.match(await entity.textContent(), /统计暂不可用/);
+            assert.doesNotMatch(await entity.getAttribute('aria-label'), /直接关系：0/);
+            assert.ok(await summary.evaluate(el => el.scrollWidth <= el.clientWidth));
+            await summary.getByRole('button', { name: '重试统计' }).click({ timeout: 3000 });
+            await summary.getByText('质量分', { exact: true }).waitFor({ timeout: 3000 });
+            assert.match(await summary.textContent(), /11500实体/);
+            assert.equal(await summary.locator('button').count(), 0);
+        }
     } finally {
         await browser.close();
     }

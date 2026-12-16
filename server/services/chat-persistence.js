@@ -70,7 +70,7 @@ async function persistAssistantTurn({
         assistantMessageResult = await require('../repositories/chat-conversation-turns').saveClaimedReply(turn, {
             ...message, createdAt: require('../time').getBeijingTimestamp(),
             contextTokenCount: getStoredMessageContextTokens({ role: 'assistant', content: assistantContent, token_count: assistantTokens })
-        }, { interrupted, signal });
+        }, { interrupted, interruptionCode: routeMetadata?.generation?.code, signal });
     } else {
         assistantMessageResult = await saveAssistantMessage(message);
     }

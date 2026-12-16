@@ -4,11 +4,13 @@
 async function loadInitialCandidates({ graph, lexical, accessible }) {
     const [graphResult, lexicalResult, accessResult] = await Promise.allSettled([graph(), lexical(), accessible()]);
     if (accessResult.status !== 'fulfilled') throw accessResult.reason;
+    const lexicalRows = lexicalResult.value?.chunks ?? lexicalResult.value ?? [];
+    const lexicalState = lexicalResult.status === 'rejected' ? 'lexical' : lexicalResult.value?.degraded ? 'lexical_partial' : '';
     return {
         graphContext: graphResult.status === 'fulfilled' ? graphResult.value : { chunkIds: [], relations: [], context: '' },
-        lexicalCandidates: lexicalResult.status === 'fulfilled' ? lexicalResult.value : [],
+        lexicalCandidates: lexicalRows,
         corpusAvailable: accessResult.value,
-        degradedPaths: [graphResult.status === 'rejected' ? 'graph' : '', lexicalResult.status === 'rejected' ? 'lexical' : ''].filter(Boolean)
+        degradedPaths: [graphResult.status === 'rejected' ? 'graph' : '', lexicalState].filter(Boolean)
     };
 }
 

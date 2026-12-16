@@ -12,7 +12,8 @@ const {
     setTextRenderingMode
 } = require('pdf-lib');
 
-const { extractDocumentText, truncateExtractedText } = require('../../../document-text');
+const { extractPdfTextByPage, truncateExtractedText } = require('../../../document-text');
+const { extractPdfTextWithPageFallback } = require('../text-extraction');
 const { createCjkFontkit, getCjkFontBuffer, verifyCjkFont } = require('../../document-rendering/cjk-fonts');
 const { getKnowledgeLimits } = require('../../resource-limits');
 const { OUTPUT_TYPES, isImageExtension, isPdfExtension } = require('../constants');
@@ -312,23 +313,86 @@ async function applyPagePlan({ job, file, config, onProgress, isCancelled }) {
     };
 }
 
-async function extractPdfTextOutput({ job, file }) {
+async function extractPdfTextOutput({ job, file, config = {}, onProgress, isCancelled }) {
     const filePath = await requirePdfFile(file);
-    const text = truncateExtractedText(
-        await extractDocumentText(filePath, '', file.original_name, { maxChars: getKnowledgeLimits().extractMaxChars }),
-        getKnowledgeLimits().extractMaxChars
-    );
-    if (!String(text || '').trim()) throw pdfError('未提取到可用文本。扫描件请使用“生成可搜索 PDF”或文字识别。', 'TEXT_NOT_FOUND');
+    const source = await loadPdf(file, pdfLoadOptions(job, config));
+    const { indexes } = getSelectedIndexes(source, config);
+    const selectedPageNumbers = indexes.map(index => index + 1);
+    await ensureNotCancelled(isCancelled);
+    const useOcrFallback = config.ocrFallback === true || config.ocrFallback === 'true' || config.ocrFallback === '1';
+    const password = String(config.password || '');
+    let extractedPages = [];
+
+    if (useOcrFallback) {
+        const fallbackResult = await extractPdfTextWithPageFallback(filePath, {
+            password,
+            pageNumbers: selectedPageNumbers,
+            maxOcrPages: Math.min(selectedPageNumbers.length, 100)
+        });
+        await ensureNotCancelled(isCancelled);
+        const byPage = new Map((fallbackResult.pages || []).map(item => [Number(item.pageNumber), item]));
+        extractedPages = selectedPageNumbers.map(pageNumber => {
+            const item = byPage.get(pageNumber);
+            return {
+                pageNumber,
+                text: String(item?.text || '').trim(),
+                source: item?.source || 'unavailable'
+            };
+        });
+    } else {
+        const rawPages = await extractPdfTextByPage(filePath, {
+            password,
+            pageNumbers: selectedPageNumbers
+        });
+        await ensureNotCancelled(isCancelled);
+        const byPage = new Map((rawPages || []).map(item => [Number(item.pageNumber), item]));
+        extractedPages = selectedPageNumbers.map(pageNumber => {
+            const text = String(byPage.get(pageNumber)?.text || '').trim();
+            return {
+                pageNumber,
+                text,
+                source: text ? 'native' : 'empty'
+            };
+        });
+    }
+
+    const ocrPages = extractedPages.filter(page => page.source === 'ocr' && page.text).map(page => page.pageNumber);
+    const emptyTextPages = extractedPages.filter(page => !page.text).map(page => page.pageNumber);
+    const combined = extractedPages.map(page => page.text).filter(Boolean).join('\n\n').trim();
+    const text = truncateExtractedText(combined, getKnowledgeLimits().extractMaxChars);
+    if (!String(text || '').trim()) {
+        throw pdfError(
+            useOcrFallback
+                ? '未提取到可用文本（已尝试 OCR 兜底）。请确认页面清晰度或检查 OCR 服务状态后重试。'
+                : '未提取到可用文本。该 PDF 可能为扫描件或图片页，请勾选“无文本页自动 OCR 兜底”，或使用“生成可搜索 PDF”/文字识别。',
+            'TEXT_NOT_FOUND'
+        );
+    }
+    await onProgress?.(90, { processedPages: selectedPageNumbers.length, requestedPages: selectedPageNumbers.length });
     const outputs = await createTextOutputs({
         userId: job.user_id,
         file,
         job,
         text,
-        pages: [],
+        pages: extractedPages.map(page => ({
+            page_number: page.pageNumber,
+            text: page.text,
+            ocr_status: page.text ? 'succeeded' : 'empty',
+            confidence: null
+        })),
         blocks: [],
         formats: [OUTPUT_TYPES.TEXT, OUTPUT_TYPES.MARKDOWN, OUTPUT_TYPES.JSON]
     });
-    return { outputs, processedFiles: 1, processedPages: 0, textLength: String(text).length };
+    return {
+        outputs,
+        processedFiles: 1,
+        processedPages: selectedPageNumbers.length,
+        requestedPages: selectedPageNumbers.length,
+        textLength: String(text).length,
+        emptyTextPages,
+        ocrPages,
+        ocrFallback: useOcrFallback
+    };
 }
 
 async function pdfToImages({ job, file, config, onProgress, isCancelled }) {

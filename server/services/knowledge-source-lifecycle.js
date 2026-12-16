@@ -161,15 +161,19 @@ async function claimKnowledgeSourceLifecycleEvents({ workerId = '', limit = DEFA
             SET status = CASE WHEN attempts >= ? THEN 'failed' ELSE 'pending' END,
                 last_error = CASE WHEN attempts >= ? THEN '生命周期任务已达重试上限，请复核来源状态。' ELSE last_error END,
                 locked_at = NULL, locked_by = '', available_at = ?, updated_at = ?
-            WHERE (status = 'claimed' AND (locked_at IS NULL OR locked_at < ?))
-               OR (status = 'pending' AND attempts >= ?)
+            WHERE id IN (
+                SELECT id FROM knowledge_source_lifecycle_outbox
+                WHERE (status = 'claimed' AND (locked_at IS NULL OR locked_at < ?))
+                   OR (status = 'pending' AND attempts >= ?)
+                ORDER BY id LIMIT 200 FOR UPDATE SKIP LOCKED
+            )
         `, [maxAttempts, maxAttempts, now, now, staleBefore, maxAttempts]);
         const rows = await trx.query(`
             SELECT * FROM knowledge_source_lifecycle_outbox
-            WHERE status = 'pending' AND available_at <= ?
+            WHERE status = 'pending' AND available_at <= ? AND attempts < ?
             ORDER BY created_at ASC
             LIMIT ? FOR UPDATE SKIP LOCKED
-        `, [now, safeLimit]);
+        `, [now, maxAttempts, safeLimit]);
         for (const row of rows) {
             await trx.execute(`
                 UPDATE knowledge_source_lifecycle_outbox
@@ -227,12 +231,21 @@ async function handleKnowledgeSourceLifecycleEvent(event, deps = {}) {
     const legacyDocId = normalizeId(event?.legacy_doc_id);
     const documentId = normalizeId(event?.document_id);
     let graphInvalidated = 0;
+    if (eventType === 'graph_repair') {
+        // 单独补建派生图谱，不再次触发 Wiki、记忆失效或生成新的资料版本。
+        const versionId = normalizeId(payload.versionId);
+        if (!legacyDocId || !documentId || !versionId) throw new Error('图谱补建缺少资料版本，请重新索引。');
+        const result = await graph.rebuildGraphForDocument({ userId: event.user_id, docId: legacyDocId,
+            repair: { documentId, versionId, eventId: event.id, workerId: event.locked_by } });
+        if (result) clearCache?.(event.user_id);
+        return { repaired: Boolean(result) };
+    }
     if (GRAPH_INVALIDATING_EVENTS.has(eventType) && legacyDocId) {
-        const result = await graph.invalidateKnowledgeGraphSources({ userId: event.user_id, docId: legacyDocId, reason: eventType }, deps);
+        const result = await graph.invalidateKnowledgeGraphSources({ userId: event.user_id, docId: legacyDocId, reason: eventType }, { ...deps, lifecycle: true });
         graphInvalidated = Number(result?.relations || 0) + Number(result?.mentions || 0);
     }
     if (['source_enabled', 'manual_version_published'].includes(eventType) && legacyDocId) {
-        const rebuilt = await graph.rebuildGraphForDocument({ userId: event.user_id, docId: legacyDocId });
+        const rebuilt = await graph.rebuildGraphForDocument({ userId: event.user_id, docId: legacyDocId, requireEnabled: true });
         graphInvalidated = Number(rebuilt?.entities || 0) + Number(rebuilt?.relations || 0);
     }
     const wikiResult = await wiki.markWikiPagesStaleForDocument({
@@ -273,8 +286,8 @@ async function dispatchKnowledgeSourceLifecycleBatch({ workerId = '', limit = DE
     let completed = 0;
     for (const event of events) {
         try {
-            await handleKnowledgeSourceLifecycleEvent(event, deps);
-            if (await completeKnowledgeSourceLifecycleEvent(event.id, event.locked_by, deps)) completed += 1;
+            const result = await handleKnowledgeSourceLifecycleEvent(event, deps);
+            if (result?.repaired || await completeKnowledgeSourceLifecycleEvent(event.id, event.locked_by, deps)) completed += 1;
         } catch (error) {
             await failKnowledgeSourceLifecycleEvent(event.id, event.locked_by, {
                 message: error?.message || String(error || 'lifecycle dispatch failed'),

@@ -163,7 +163,7 @@
         return [
             `实体名称：${getGraphNodeName(node)}`,
             `实体类型：${graphTypeLabel(node?.type)}`,
-            isCenter ? '图谱位置：中心实体' : `直接关系：${Number(relationCount || 0)} 条`,
+            isCenter ? '图谱位置：中心实体' : node?.countsUnavailable ? '直接关系数暂不可用' : `直接关系：${Number(relationCount || 0)} 条`,
             node?.id ? `实体 ID：${node.id}` : '',
             node?.confidence !== undefined && node?.confidence !== null ? `可信度：${Number(node.confidence || 0).toFixed(2)}` : '',
             node?.description ? `描述：${node.description}` : ''
@@ -196,14 +196,17 @@
         const topTypes = Array.isArray(summary.topTypes) ? summary.topTypes : [];
         const quality = summary.quality || {};
         const qualityLevel = ['good', 'warning', 'risk'].includes(String(quality.level || '')) ? quality.level : 'good';
+        const count = (key, value) => `${Number(value || 0)}${summary.capped?.[key] === true ? '+' : ''}`;
+        const partial = summary.partial === true;
         return `
-        <span class="rag-graph-summary-main"><b>${Number(summary.entities || 0)}</b><small>${escapeHtml(labels.entities || '')}</small></span>
-        <span class="rag-graph-summary-main"><b>${Number(summary.relations || 0)}</b><small>${escapeHtml(labels.relations || '')}</small></span>
-        <span class="rag-graph-summary-main rag-graph-summary-quality is-${qualityLevel}"><b>${Number(quality.qualityScore ?? 0)}</b><small>${escapeHtml(labels.quality || '')}</small></span>
-        <span><small>${escapeHtml(labels.pending || '')}</small><b>${Number(summary.pendingRelations || quality.pendingRelations || 0)}</b></span>
-        <span><small>${escapeHtml(labels.orphans || '')}</small><b>${Number(quality.orphanEntities || 0)}</b></span>
-        <span class="rag-graph-summary-main"><b>${Number(summary.mentions || 0)}</b><small>${escapeHtml(labels.mentions || '')}</small></span>
+        <span class="rag-graph-summary-main"><b>${count('entities', summary.entities)}</b><small>${escapeHtml(labels.entities || '')}</small></span>
+        <span class="rag-graph-summary-main"><b>${count('relations', summary.relations)}</b><small>${escapeHtml(labels.relations || '')}</small></span>
+        ${partial ? '' : `<span class="rag-graph-summary-main rag-graph-summary-quality is-${qualityLevel}"><b>${Number(quality.qualityScore ?? 0)}</b><small>${escapeHtml(labels.quality || '')}</small></span>`}
+        <span><small>${escapeHtml(labels.pending || '')}</small><b>${count('pending', summary.pendingRelations ?? quality.pendingRelations)}</b></span>
+        ${partial ? '' : `<span><small>${escapeHtml(labels.orphans || '')}</small><b>${Number(quality.orphanEntities || 0)}</b></span>`}
+        <span class="rag-graph-summary-main"><b>${count('mentions', summary.mentions)}</b><small>${escapeHtml(labels.mentions || '')}</small></span>
         ${topTypes.slice(0, 5).map(item => `<span><small>${escapeHtml(graphTypeLabel(item.type))}</small><b>${Number(item.count || 0)}</b></span>`).join('')}
+        ${partial ? '<small>完整统计超时，已显示基础计数。</small>' : ''}
     `;
     }
 

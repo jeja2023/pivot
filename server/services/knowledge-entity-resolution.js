@@ -128,14 +128,21 @@ async function scoreKnowledgeEntityResolutionCandidates(rows = [], { limit = 20 
     const embeddings = new Map();
     if (ids.length) {
         const vectors = await (deps.query || query)(`
-            SELECT DISTINCT ON (mention.entity_id) mention.entity_id, chunk.embedding::text AS embedding
-            FROM knowledge_entity_mentions mention
-            JOIN knowledge_chunks chunk ON chunk.id = mention.chunk_id
-            WHERE mention.entity_id IN (${ids.map(() => '?').join(',')})
-              AND COALESCE(mention.source_state, 'active') = 'active'
-              AND chunk.embedding IS NOT NULL
-            ORDER BY mention.entity_id, chunk.id DESC
-        `, ids).catch(() => []);
+            SELECT candidate.entity_id, latest.embedding::text AS embedding
+            FROM unnest(?::bigint[]) AS candidate(entity_id)
+            CROSS JOIN LATERAL (
+                SELECT chunk.embedding
+                FROM knowledge_entity_mentions mention
+                JOIN knowledge_chunks chunk ON chunk.id = mention.chunk_id
+                WHERE mention.entity_id = candidate.entity_id
+                  AND COALESCE(mention.source_state, 'active') = 'active'
+                  AND chunk.embedding IS NOT NULL
+                ORDER BY mention.chunk_id DESC LIMIT 1
+            ) latest
+        `, [ids]).catch(error => {
+            if (error.code === '57014') throw error;
+            return [];
+        });
         for (const row of vectors) {
             if (embeddings.has(Number(row.entity_id))) continue;
             const vector = normalizeVector(row.embedding);

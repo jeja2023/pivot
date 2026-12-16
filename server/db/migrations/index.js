@@ -234,7 +234,8 @@ const migrationModules = [
     require('./audit-event-time'),
     require('./presentation-delivery'),
     require('./knowledge-graph-list-indexes'),
-    require('./knowledge-index-write-paths')
+    require('./knowledge-index-write-paths'),
+    require('./knowledge-graph-traversal')
 ];
 
 module.exports = migrationModules

@@ -136,7 +136,8 @@ async function indexKnowledgeGraphBatch({ userId, docId, chunks = [], signal } =
     signal?.throwIfAborted();
     if (!userId || !docId || !Array.isArray(chunks) || !chunks.length) return { entities: 0, relations: 0 };
     const doc = await (deps.getDocumentName || knowledgeRepository.getDocumentName)(docId);
-    const docType = detectDocType(doc?.name || '', chunks.slice(0, 24).map(chunk => chunk.content).join('\n'));
+    const docType = deps.rebuild?.docType || detectDocType(doc?.name || '', chunks.slice(0, 24).map(chunk => chunk.content).join('\n'));
+    if (deps.rebuild) deps.rebuild.docType = docType;
     const uniqueEntities = new Map();
     const extractedChunks = chunks.map(chunk => {
         const graph = extractKnowledgeGraph(chunk.content, docType);
@@ -156,7 +157,8 @@ async function indexKnowledgeGraphBatch({ userId, docId, chunks = [], signal } =
     }
     const mentions = new Map();
     const relations = new Map();
-    const rejected = await loadManuallyRejectedRelations(userId, docId, deps);
+    const rejected = deps.rebuild?.rejected || await loadManuallyRejectedRelations(userId, docId, deps);
+    if (deps.rebuild) deps.rebuild.rejected = rejected;
     for (const { chunk, graph } of extractedChunks) {
         graph.entities.forEach(entity => {
             const row = entityByName.get(entityKey(entity.name));

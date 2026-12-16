@@ -3,7 +3,8 @@ const os = require('os');
 const path = require('path');
 const sharp = require('sharp');
 
-const { extractDocumentText, extractPdfTextByPage, renderPdfPages, truncateExtractedText } = require('../../document-text');
+const { extractDocumentText, withPdfPageReader, renderPdfPages, truncateExtractedText } = require('../../document-text');
+const { planPdfOcr, runPdfOcrBatches } = require('./pdf-ocr-batches');
 const { normalizeEngine, recognizePage } = require('./ocr');
 
 const IMAGE_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.bmp']);
@@ -67,64 +68,57 @@ async function ocrPdfFile(filePath, options = {}) {
 
 async function extractPdfTextWithPageFallback(filePath, options = {}) {
     const safe = normalizeOcrOptions(options);
-    const nativePages = await (options.extractPdfTextByPage || extractPdfTextByPage)(filePath, { password: safe.password });
-    const cachedPages = options.cachedOcrPages instanceof Map ? options.cachedOcrPages : new Map();
-    const refreshPages = options.refreshOcrPages instanceof Set ? options.refreshOcrPages : new Set();
-    const missingPageNumbers = nativePages.filter(page => !String(page.text || '').trim() && (!String(cachedPages.get(page.pageNumber) || '').trim() || refreshPages.has(page.pageNumber))).map(page => page.pageNumber);
-    const plannedOcr = new Set(missingPageNumbers.slice(0, safe.maxOcrPages));
-    const tmpDir = missingPageNumbers.length ? await fs.promises.mkdtemp(path.join(os.tmpdir(), 'pivot-mixed-pdf-ocr-')) : '';
-    const imagePaths = [];
-    try {
-        const pages = [];
-        for (const nativePage of nativePages) {
-            safe.signal?.throwIfAborted();
-            const originalText = String(nativePage.text || '').trim();
-            if (originalText) {
-                pages.push({ pageNumber: nativePage.pageNumber, text: originalText, source: 'native' });
-                continue;
+    const params = {
+        password: safe.password,
+        ...(Array.isArray(options.pageNumbers) && options.pageNumbers.length ? { pageNumbers: options.pageNumbers } : {})
+    };
+    const consume = (pages, render) => processPdfPages(filePath, pages, safe, options, options.renderPdfPages || render);
+    safe.signal?.throwIfAborted();
+    if (options.extractPdfTextByPage) return consume(await options.extractPdfTextByPage(filePath, params), renderPdfPages);
+    return withPdfPageReader(filePath, params, consume);
+}
+
+async function processPdfPages(filePath, nativePages, safe, options, render) {
+    safe.signal?.throwIfAborted();
+    const plan = planPdfOcr(nativePages, options, safe.maxOcrPages);
+    const { pages, planned, overLimit } = plan;
+    const tmpDir = planned.length ? await fs.promises.mkdtemp(path.join(os.tmpdir(), 'pivot-mixed-pdf-ocr-')) : '';
+    async function recognize(pageNumber) {
+        const [rendered] = await render(filePath, { password: safe.password, desiredWidth: safe.desiredWidth, first: pageNumber, last: pageNumber, maxPages: 1 });
+        safe.signal?.throwIfAborted();
+        if (!rendered?.data) throw new Error('页面渲染失败');
+        const imagePath = path.join(tmpDir, `page-${String(pageNumber).padStart(4, '0')}.png`);
+        try {
+            await fs.promises.writeFile(imagePath, rendered.data);
+            let text, location = null;
+            if (options.ocrImageFile) text = await options.ocrImageFile(imagePath, safe);
+            else {
+                const result = await recognizePage(imagePath, safe);
+                text = resultToText(result);
+                const dimensions = await sharp(rendered.data).metadata();
+                location = {
+                    width: dimensions.width, height: dimensions.height,
+                    blocks: (result.blocks || []).slice(0, 10000).map(block => ({ text: String(block.text || '').slice(0, 1000), bbox: block.bbox }))
+                };
             }
-            const cachedText = String(cachedPages.get(nativePage.pageNumber) || '').replace(/\r\n?/g, '\n').trim();
-            if (cachedText && !(refreshPages.has(nativePage.pageNumber) && plannedOcr.has(nativePage.pageNumber))) {
-                pages.push({ pageNumber: nativePage.pageNumber, text: cachedText, source: 'ocr' });
-                continue;
-            }
-            if (!plannedOcr.has(nativePage.pageNumber)) {
-                pages.push({ pageNumber: nativePage.pageNumber, text: '', source: 'omitted', error: '超出 OCR 页数上限' });
-                continue;
-            }
-            try {
-                const rendered = await (options.renderPdfPages || renderPdfPages)(filePath, { password: safe.password, desiredWidth: safe.desiredWidth, first: nativePage.pageNumber, last: nativePage.pageNumber, maxPages: 1 });
-                if (!rendered[0]?.data) throw new Error('页面渲染失败');
-                const imagePath = path.join(tmpDir, `page-${String(nativePage.pageNumber).padStart(4, '0')}.png`);
-                await fs.promises.writeFile(imagePath, rendered[0].data);
-                imagePaths.push(imagePath);
-                let text, location = null;
-                if (options.ocrImageFile) text = await options.ocrImageFile(imagePath, safe);
-                else {
-                    const result = await recognizePage(imagePath, safe);
-                    text = resultToText(result);
-                    const dimensions = await sharp(rendered[0].data).metadata();
-                    location = { width: dimensions.width, height: dimensions.height, blocks: (result.blocks || []).slice(0, 10000).map(block => ({ text: String(block.text || '').slice(0, 1000), bbox: block.bbox })) };
-                }
-                text = String(text || '').replace(/\r\n?/g, '\n').trim();
-                safe.signal?.throwIfAborted();
-                if (text && options.onOcrPage) await options.onOcrPage(nativePage.pageNumber, text, location);
-                pages.push({ pageNumber: nativePage.pageNumber, text: text || cachedText, source: text || cachedText ? 'ocr' : 'unavailable', ...(text ? {} : { error: 'OCR 未识别到文字' }) });
-            } catch (error) {
-                safe.signal?.throwIfAborted();
-                pages.push({ pageNumber: nativePage.pageNumber, text: cachedText, source: cachedText ? 'ocr' : 'unavailable', error: String(error.message || error).slice(0, 300) });
-            }
+            return { text: String(text || '').replace(/\r\n?/g, '\n').trim(), location };
+        } finally {
+            await fs.promises.rm(imagePath, { force: true }).catch(() => {});
         }
+    }
+    try {
+        await runPdfOcrBatches(plan, options, safe.maxOcrPages, recognize);
+        safe.signal?.throwIfAborted();
         const omittedPages = pages.filter(page => page.source === 'omitted').map(page => page.pageNumber);
         return {
             pages,
-            sourcePageCount: nativePages.length,
-            plannedPageCount: nativePages.length - omittedPages.length,
+            sourcePageCount: pages.length,
+            plannedPageCount: pages.length - omittedPages.length,
             omittedPages,
+            ...(overLimit ? { ocrLimitPages: overLimit, ocrMaxPages: options.ocrPolicy.maxPages } : {}),
             coverageComplete: pages.every(page => page.source !== 'unavailable' && page.source !== 'omitted')
         };
     } finally {
-        await Promise.all(imagePaths.map(imagePath => fs.promises.rm(imagePath, { force: true }).catch(() => {})));
         if (tmpDir) await fs.promises.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
     }
 }

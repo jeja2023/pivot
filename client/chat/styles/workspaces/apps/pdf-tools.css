@@ -6,13 +6,87 @@
 .pdf-capability-summary,
 .pdf-tool-hint {
     color: var(--text-muted);
-    font-size: 0.75rem;
+    font-size: 0.72rem;
+    font-weight: 400;
     line-height: 1.45;
 }
 
 .pdf-tool-hint {
     display: block;
-    margin-top: 4px;
+    margin-top: 2px;
+}
+
+/* 左侧工具配置表单控件尺寸与字号统一 */
+.pdf-tools-sidebar .doc-tool-form {
+    gap: 9px;
+}
+
+.pdf-tools-sidebar .doc-tool-field {
+    gap: 4px;
+    color: var(--text-main);
+    font-size: 0.74rem;
+    font-weight: 600;
+    line-height: 1.35;
+}
+
+.pdf-tools-sidebar .doc-tool-field .form-input:not(textarea):not([type="file"]) {
+    height: 30px;
+    min-height: 30px;
+    margin: 0;
+    padding: 0 9px;
+    border-radius: 6px;
+    font-size: 0.76rem;
+    font-weight: 400;
+    line-height: 28px;
+    color: var(--text-main);
+    box-sizing: border-box;
+}
+
+.pdf-tools-sidebar .doc-tool-field select.form-input {
+    padding-right: 26px;
+    cursor: pointer;
+}
+
+.pdf-tools-sidebar .doc-tool-field textarea.form-input {
+    height: auto;
+    min-height: 68px;
+    padding: 6px 9px;
+    border-radius: 6px;
+    font-size: 0.75rem;
+    font-weight: 400;
+    line-height: 1.45;
+}
+
+.pdf-tools-sidebar .doc-tool-field .form-input::placeholder {
+    color: var(--text-muted);
+    font-size: 0.74rem;
+    opacity: 0.85;
+}
+
+.pdf-tools-sidebar .doc-tool-field input[type="file"].form-input {
+    height: 30px !important;
+    min-height: 30px !important;
+    padding: 2px 7px !important;
+    border-radius: 6px;
+    font-size: 0.74rem !important;
+    line-height: 24px;
+}
+
+.pdf-tools-sidebar .doc-tool-field input[type="file"].form-input::file-selector-button,
+.pdf-tools-sidebar .doc-tool-field input[type="file"].form-input::-webkit-file-upload-button {
+    height: 24px !important;
+    padding: 0 8px !important;
+    margin-right: 7px !important;
+    border-radius: 5px !important;
+    font-size: 0.72rem !important;
+    font-weight: 500;
+}
+
+.pdf-tools-sidebar .pdf-tool-hint {
+    font-size: 0.7rem;
+    font-weight: 400;
+    line-height: 1.4;
+    color: var(--text-muted);
 }
 
 /* 右侧数据表格上方工具栏与状态筛选 */
@@ -261,6 +335,12 @@
     gap: 7px;
     justify-content: flex-start;
     padding-top: 22px;
+    font-size: 0.75rem;
+    font-weight: 500;
+}
+
+.pdf-tools-sidebar .doc-tool-field-wide.pdf-tool-checkbox {
+    padding-top: 2px;
 }
 
 .pdf-tool-checkbox input {
@@ -424,9 +504,35 @@
     margin-top: 6px;
     padding: 8px 12px;
     border-radius: 8px;
-    background: #fef2f2;
-    border: 1px solid #fecaca;
-    color: #b91c1c;
+    background: color-mix(in srgb, var(--danger, #dc2626) 8%, var(--surface));
+    border: 1px solid color-mix(in srgb, var(--danger, #dc2626) 30%, var(--border));
+    color: var(--danger, #b91c1c);
+    font-size: 0.78rem;
+    line-height: 1.45;
+    overflow-wrap: anywhere;
+}
+
+.pdf-overview-warn-banner {
+    width: 100%;
+    margin-top: 6px;
+    padding: 8px 12px;
+    border-radius: 8px;
+    background: color-mix(in srgb, var(--warning, #d97706) 10%, var(--surface));
+    border: 1px solid color-mix(in srgb, var(--warning, #d97706) 32%, var(--border));
+    color: var(--warning, #b45309);
+    font-size: 0.78rem;
+    line-height: 1.45;
+    overflow-wrap: anywhere;
+}
+
+.pdf-overview-info-banner {
+    width: 100%;
+    margin-top: 6px;
+    padding: 8px 12px;
+    border-radius: 8px;
+    background: color-mix(in srgb, var(--primary, #10a37f) 9%, var(--surface));
+    border: 1px solid color-mix(in srgb, var(--primary, #10a37f) 28%, var(--border));
+    color: var(--primary, #0f766e);
     font-size: 0.78rem;
     line-height: 1.45;
     overflow-wrap: anywhere;
@@ -771,6 +877,27 @@
     flex-shrink: 0;
 }
 
+.pdf-output-preview-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    height: 32px;
+    padding: 0 11px;
+    border-radius: 8px;
+    border: 1px solid color-mix(in srgb, var(--primary) 35%, var(--border));
+    background: color-mix(in srgb, var(--primary) 8%, var(--surface));
+    color: var(--primary);
+    font-size: 0.78rem;
+    font-weight: 600;
+    cursor: pointer;
+    transition: all 0.15s ease;
+}
+
+.pdf-output-preview-btn:hover {
+    background: color-mix(in srgb, var(--primary) 14%, var(--surface));
+    border-color: var(--primary);
+}
+
 .pdf-output-dl-btn {
     display: inline-flex;
     align-items: center;
@@ -1061,6 +1188,148 @@
     object-fit: contain;
     border: 1px solid var(--border);
     background: var(--surface);
+}
+
+.pdf-output-preview-dialog {
+    width: min(1040px, calc(100vw - 32px));
+    max-height: min(90vh, 960px);
+}
+
+.pdf-output-preview-header {
+    flex-wrap: wrap;
+    gap: 10px 14px;
+}
+
+.pdf-output-preview-heading {
+    min-width: 0;
+    flex: 1 1 220px;
+}
+
+.pdf-output-preview-heading h3 {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.pdf-output-preview-toolbar {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    flex-shrink: 0;
+}
+
+.pdf-output-preview-pager {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+}
+
+.pdf-output-preview-pager.hidden,
+.pdf-output-preview-toolbar .hidden {
+    display: none !important;
+}
+
+.pdf-output-preview-page-indicator {
+    min-width: 54px;
+    text-align: center;
+    font-size: 0.78rem;
+    font-weight: 600;
+    color: var(--text-main);
+    font-variant-numeric: tabular-nums;
+}
+
+.pdf-output-preview-body {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: flex-start;
+    min-height: 320px;
+    padding: 16px;
+    overflow: auto;
+    background: var(--bg-side, var(--bg-secondary));
+}
+
+.pdf-output-preview-canvas,
+.pdf-output-preview-image {
+    display: block;
+    max-width: 100%;
+    height: auto;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    background: var(--surface);
+    box-shadow: var(--shadow-md, none);
+}
+
+.pdf-output-preview-image {
+    max-height: min(72vh, 920px);
+    object-fit: contain;
+}
+
+.pdf-output-preview-text {
+    width: 100%;
+    margin: 0;
+    padding: 14px 16px;
+    box-sizing: border-box;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    background: var(--surface);
+    color: var(--text-main);
+    font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
+    font-size: 0.8rem;
+    line-height: 1.6;
+    white-space: pre-wrap;
+    word-break: break-word;
+    text-align: left;
+}
+
+.pdf-output-preview-markdown {
+    width: 100%;
+    padding: 16px 20px;
+    box-sizing: border-box;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    background: var(--surface);
+    color: var(--text-main);
+    text-align: left;
+}
+
+.pdf-output-preview-frame {
+    width: 100%;
+    min-height: min(68vh, 720px);
+    height: min(68vh, 720px);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    background: var(--surface);
+}
+
+.pdf-output-preview-excel {
+    width: 100%;
+    min-height: min(64vh, 660px);
+    max-height: min(72vh, 760px);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    background: var(--surface);
+    overflow: hidden;
+}
+
+.pdf-output-preview-status {
+    margin: auto;
+    padding: 18px 20px;
+    border-radius: 10px;
+    border: 1px solid var(--border);
+    background: var(--surface);
+    color: var(--text-muted);
+    font-size: 0.84rem;
+    line-height: 1.5;
+    text-align: center;
+    max-width: 520px;
+}
+
+.pdf-output-preview-status.is-error {
+    border-color: color-mix(in srgb, var(--danger, #dc2626) 30%, var(--border));
+    background: color-mix(in srgb, var(--danger, #dc2626) 6%, var(--surface));
+    color: var(--danger, #b91c1c);
 }
 
 @media (max-width: 768px) {

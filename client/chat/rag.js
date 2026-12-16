@@ -77,6 +77,34 @@ const getRagStatusLabel = (status) => {
     return status || '-';
 };
 
+function knowledgeProgressLabel(doc) {
+    const progress = doc.ocr_progress;
+    if (progress?.indexPercent != null) return `${Number(progress.indexPercent)}%`;
+    if (progress) return `${Number(progress.processed)}/${Number(progress.total)} 页`;
+    if (doc.index_job_status) return '—';
+    return `${Number(doc.progress || (['ready', 'lexical_ready'].includes(doc.status) ? 100 : 0))}%`;
+}
+
+function knowledgeProcessingLabel(doc) {
+    if (doc.index_job_status === 'paused') return '已暂停';
+    if (doc.index_job_status === 'queued') return '排队中';
+    if (doc.index_job_status === 'retry_wait') return '待重试';
+    if (doc.ocr_progress?.indexPercent != null) return '索引中';
+    if (doc.ocr_progress?.retry) return '识别重试';
+    if (doc.ocr_progress) return '识别中';
+    if (doc.index_job_status === 'running') return '处理中';
+    if (doc.graph_repair_status === 'failed') return '图谱待重试';
+    if (doc.graph_repair_status === 'pending') return '图谱补建中';
+    if (doc.graph_repair_status === 'unknown') return '图谱待核对';
+    return String(doc.error_message || '').startsWith('正文未完整索引') ? '部分就绪' : getRagStatusLabel(doc.status);
+}
+
+function knowledgeStatusClass(doc) {
+    if (doc.index_job_status || doc.graph_repair_status === 'pending') return 'processing';
+    if (doc.graph_repair_status === 'failed') return 'error';
+    return ['ready', 'lexical_ready', 'processing', 'error'].includes(doc.status) ? doc.status : '';
+}
+
 const renderRagActions = (doc) => {
     const buttons = [];
     const canEdit = doc.can_edit !== false && doc.read_only !== true;
@@ -90,13 +118,13 @@ const renderRagActions = (doc) => {
     }
     if (canEdit) {
         const coverage = doc.extraction_coverage_json && typeof doc.extraction_coverage_json === 'object' ? doc.extraction_coverage_json : {};
-        if (coverage.truncated || coverage.omittedPages?.length || coverage.failedPages?.length) {
+        if (!doc.index_job_status && (coverage.truncated || coverage.omittedPages?.length || coverage.failedPages?.length)) {
             buttons.push(`<button type="button" class="btn-secondary rag-resume-ocr-btn" data-rag-id="${doc.id}" title="继续处理未完成的文档内容">续处理</button>`);
         }
-        if (/\.pdf$/i.test(String(doc.name || '')) && Number(coverage.processedPages || 0) > 0) {
+        if (!doc.index_job_status && /\.pdf$/i.test(String(doc.name || '')) && Number(coverage.processedPages || 0) > 0) {
             buttons.push(`<button type="button" class="btn-secondary rag-refresh-ocr-location-btn" data-rag-id="${doc.id}" title="为旧扫描页补充引用定位坐标">补充定位</button>`);
         }
-        const reason = doc.status === 'processing' ? '文档正在处理，请稍后再试'
+        const reason = doc.status === 'processing' || doc.index_job_status ? '文档正在处理，请稍后再试'
             : !doc.source_path ? '缺少原文件，请重新上传文档' : '';
         const reindexTitle = reason || '重建文档索引';
         buttons.push(`<button type="button" class="btn-secondary rag-reindex-btn" data-rag-id="${doc.id}" title="${reindexTitle}"${reason ? ' disabled' : ' data-reindex-eligible'}>重建</button>`);
@@ -131,7 +159,7 @@ function stopRagStatusRefresh() {
 
 const scheduleRagStatusRefresh = (docs) => {
     stopRagStatusRefresh();
-    if (!Array.isArray(docs) || !docs.some(doc => doc.status === 'processing')) return;
+    if (!Array.isArray(docs) || !docs.some(doc => doc.status === 'processing' || doc.index_job_status || doc.graph_repair_status === 'pending')) return;
     if (!shouldAutoRefreshRagDocs()) return;
     ragStatusRefreshTimer = setTimeout(() => {
         ragStatusRefreshTimer = null;

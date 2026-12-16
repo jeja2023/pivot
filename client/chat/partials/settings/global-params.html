@@ -62,6 +62,11 @@
                 <h4>知识库与检索</h4>
                 <p>设置文档处理、索引和检索上限，具体检索参数在模型配置中管理。</p>
                 <input type="text" class="form-input" inputmode="text" data-runtime-key="knowledge_extract_max_chars" disabled>
+                <input type="checkbox" data-runtime-key="knowledge_ocr_auto_continue" disabled>
+                <input type="text" class="form-input" inputmode="numeric" data-runtime-key="knowledge_ocr_batch_pages" disabled>
+                <input type="text" class="form-input" inputmode="numeric" data-runtime-key="knowledge_ocr_max_pages" disabled>
+                <input type="text" class="form-input" inputmode="numeric" data-runtime-key="knowledge_ocr_retries" disabled>
+                <input type="text" class="form-input" inputmode="numeric" data-runtime-key="knowledge_ocr_concurrency" disabled>
                 <input type="text" class="form-input" inputmode="numeric" data-runtime-key="rag_index_max_concurrent" disabled>
                 <input type="text" class="form-input" inputmode="text" data-runtime-key="rag_chunk_size_max" disabled>
                 <input type="text" class="form-input" inputmode="text" data-runtime-key="rag_candidate_limit_max" disabled>

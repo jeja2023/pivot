@@ -355,10 +355,15 @@ async function extractPdfText(filePath, options = {}) {
 }
 
 async function extractPdfTextByPage(filePath, options = {}) {
+    return withPdfPageReader(filePath, options, pages => pages);
+}
+
+// 同一份 PDF 的文字抽取和扫描页渲染共用解析器，避免逐页重读整份原件。
+async function withPdfPageReader(filePath, options, consume) {
     const buffer = Buffer.isBuffer(filePath) ? filePath : await readBoundedBuffer(filePath);
     if (buffer.length > MAX_DOCUMENT_BUFFER_BYTES) throw Object.assign(new Error('PDF 超出解析容量，请拆分后重试。'), { status: 413 });
     if (!pdfParse || typeof pdfParse.PDFParse !== 'function') {
-        return [{ pageNumber: 1, text: await extractPdfText(filePath, options) }];
+        return consume([{ pageNumber: 1, text: await extractPdfText(filePath, options) }], renderPdfPages);
     }
     const parser = new pdfParse.PDFParse({
         data: buffer,
@@ -370,10 +375,11 @@ async function extractPdfTextByPage(filePath, options = {}) {
             lineEnforce: true,
             pageJoiner: ''
         });
-        return (result.pages || []).map((page, index) => ({
+        const pages = (result.pages || []).map((page, index) => ({
             pageNumber: Number(page.num || index + 1),
             text: normalizeExtractedPlainText(page.text || '')
         }));
+        return await consume(pages, (_path, params) => renderParsedPdfPages(parser, params));
     } finally {
         if (typeof parser.destroy === 'function') await parser.destroy();
     }
@@ -388,26 +394,27 @@ async function renderPdfPages(filePath, options = {}) {
         ...(options.password ? { password: options.password } : {})
     });
     try {
-        const first = Math.max(Number.parseInt(options.first, 10) || 1, 1);
-        const requestedMaxPages = Math.max(Number.parseInt(options.maxPages, 10) || 3, 1);
-        const last = Number.parseInt(options.last, 10) || (first + requestedMaxPages - 1);
-        const result = await parser.getScreenshot({
-            first,
-            last,
-            desiredWidth: options.desiredWidth || 1400,
-            imageBuffer: true,
-            imageDataUrl: false
-        });
-        return (result.pages || [])
-            .map((page, index) => ({
-                page: page.pageNumber || index + 1,
-                data: page.data || page.imageBuffer,
-                mimeType: 'image/png'
-            }))
-            .filter(page => page.data);
+        return await renderParsedPdfPages(parser, options);
     } finally {
         if (typeof parser.destroy === 'function') await parser.destroy();
     }
+}
+
+async function renderParsedPdfPages(parser, options) {
+    const first = Math.max(Number.parseInt(options.first, 10) || 1, 1);
+    const requestedMaxPages = Math.max(Number.parseInt(options.maxPages, 10) || 3, 1);
+    const last = Number.parseInt(options.last, 10) || (first + requestedMaxPages - 1);
+    const result = await parser.getScreenshot({
+        first, last, desiredWidth: options.desiredWidth || 1400,
+        imageBuffer: true, imageDataUrl: false
+    });
+    return (result.pages || [])
+        .map((page, index) => ({
+            page: page.pageNumber || index + 1,
+            data: page.data || page.imageBuffer,
+            mimeType: 'image/png'
+        }))
+        .filter(page => page.data);
 }
 
 async function extractDocxText(filePath) {
@@ -768,6 +775,7 @@ module.exports = {
     isPasswordError,
     renderPdfPages,
     extractPdfTextByPage,
+    withPdfPageReader,
     extractDocumentText,
     extractOfdText,
     truncateExtractedText,

@@ -7,51 +7,40 @@ async function listDuplicateKnowledgeDocuments(userId, { limit = 20 } = {}) {
         return { groups: [], unhashedReady: 0 };
     }
     const safeLimit = Math.min(Math.max(Number.parseInt(limit, 10) || 20, 1), 50);
-    const duplicateHashes = await query(`
-        SELECT source_hash, COUNT(*) AS count
-        FROM knowledge_docs
-        WHERE user_id = ?
-          AND deleted_at IS NULL
-          AND status = 'ready'
-          AND source_hash IS NOT NULL
-          AND source_hash != ''
-        GROUP BY source_hash
-        HAVING COUNT(*) > 1
-        ORDER BY COUNT(*) DESC, source_hash ASC
-        LIMIT ?
-    `, [normalizedUserId, safeLimit]);
-    const hashes = (duplicateHashes || []).map(row => String(row.source_hash || '')).filter(Boolean);
-    let documents = [];
-    if (hashes.length) {
-        documents = await query(`
-            SELECT id, name, source_hash, source_size, collection_id, updated_at
-            FROM knowledge_docs
-            WHERE user_id = ? AND deleted_at IS NULL AND source_hash IN (${hashes.map(() => '?').join(',')})
-            ORDER BY source_hash ASC, updated_at DESC, id DESC
-        `, [normalizedUserId, ...hashes]);
+    // 统计和明细共用一份有效资料范围。每组仅返回预览，组内总数仍为真实数量。
+    const eligible = "user_id = ? AND deleted_at IS NULL AND index_stage_of IS NULL AND status = 'ready'";
+    const rows = await query(`
+        WITH duplicates AS (
+            SELECT source_hash, COUNT(*) AS count
+            FROM knowledge_docs WHERE ${eligible} AND source_hash IS NOT NULL AND source_hash <> ''
+            GROUP BY source_hash HAVING COUNT(*) > 1
+            ORDER BY count DESC, source_hash LIMIT ?
+        )
+        SELECT dupe.source_hash, dupe.count, d.id, d.name, d.source_size, d.collection_id, d.updated_at
+        FROM duplicates dupe
+        CROSS JOIN LATERAL (
+            SELECT id, name, source_size, collection_id, updated_at
+            FROM knowledge_docs WHERE ${eligible} AND source_hash = dupe.source_hash
+            ORDER BY updated_at DESC, id DESC LIMIT 20
+        ) d
+        ORDER BY dupe.count DESC, dupe.source_hash, d.updated_at DESC, d.id DESC
+    `, [normalizedUserId, safeLimit, normalizedUserId]);
+    const grouped = new Map();
+    for (const row of rows) {
+        const key = row.source_hash;
+        if (!grouped.has(key)) grouped.set(key, {
+            sourceHash: key, count: Number(row.count), truncated: Number(row.count) > 20, documents: []
+        });
+        grouped.get(key).documents.push({
+            id: row.id, name: row.name, sourceSize: Number(row.source_size || 0),
+            collectionId: row.collection_id || null, updatedAt: row.updated_at
+        });
     }
-    const grouped = new Map(hashes.map(hash => [hash, []]));
-    for (const document of documents || []) grouped.get(String(document.source_hash))?.push({
-        id: document.id,
-        name: document.name,
-        sourceSize: Number(document.source_size || 0),
-        collectionId: document.collection_id || null,
-        updatedAt: document.updated_at
-    });
     const unhashedRow = await queryOne(`
-        SELECT COUNT(*) AS count
-        FROM knowledge_docs
-        WHERE user_id = ? AND deleted_at IS NULL AND status = 'ready'
-          AND (source_hash IS NULL OR source_hash = '')
+        SELECT COUNT(*) AS count FROM knowledge_docs
+        WHERE ${eligible} AND (source_hash IS NULL OR source_hash = '')
     `, [normalizedUserId]);
-    return {
-        groups: [...grouped.entries()].map(([sourceHash, docs]) => ({
-            sourceHash,
-            count: docs.length,
-            documents: docs
-        })).filter(group => group.count > 1),
-        unhashedReady: Number(unhashedRow?.count || 0)
-    };
+    return { groups: [...grouped.values()], unhashedReady: Number(unhashedRow?.count || 0) };
 }
 
 function clampQualityScore(value) {

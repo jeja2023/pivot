@@ -29,6 +29,11 @@ const RUNTIME_SETTING_KEYS = Object.freeze({
     maxImagesPerMessage: 'max_images_per_message',
     attachmentContextMaxChars: 'attachment_context_max_chars',
     knowledgeExtractMaxChars: 'knowledge_extract_max_chars',
+    knowledgeOcrBatchPages: 'knowledge_ocr_batch_pages',
+    knowledgeOcrMaxPages: 'knowledge_ocr_max_pages',
+    knowledgeOcrAutoContinue: 'knowledge_ocr_auto_continue',
+    knowledgeOcrRetries: 'knowledge_ocr_retries',
+    knowledgeOcrConcurrency: 'knowledge_ocr_concurrency',
     ragTopKMax: 'rag_top_k_max',
     ragCandidateLimitMax: 'rag_candidate_limit_max',
     ragChunkSizeMax: 'rag_chunk_size_max',
@@ -326,6 +331,31 @@ const RUNTIME_SETTING_DEFINITIONS = Object.freeze([
         unit: 'chars'
     },
     {
+        key: RUNTIME_SETTING_KEYS.knowledgeOcrBatchPages,
+        prop: 'knowledgeOcrBatchPages', label: '知识库 OCR 每批页数', group: 'rag',
+        env: 'KNOWLEDGE_OCR_BATCH_PAGES', defaultValue: 10, min: 1, max: 100, strictInteger: true
+    },
+    {
+        key: RUNTIME_SETTING_KEYS.knowledgeOcrMaxPages,
+        prop: 'knowledgeOcrMaxPages', label: '单文档 OCR 页数上限', group: 'rag',
+        env: 'KNOWLEDGE_OCR_MAX_PAGES', defaultValue: 1000, min: 1, max: 5000, strictInteger: true
+    },
+    {
+        key: RUNTIME_SETTING_KEYS.knowledgeOcrAutoContinue,
+        prop: 'knowledgeOcrAutoContinue', label: '知识库 OCR 自动续处理', group: 'rag',
+        env: 'KNOWLEDGE_OCR_AUTO_CONTINUE', defaultValue: 1, min: 0, max: 1, valueType: 'boolean'
+    },
+    {
+        key: RUNTIME_SETTING_KEYS.knowledgeOcrRetries,
+        prop: 'knowledgeOcrRetries', label: 'OCR 单页重试次数', group: 'rag',
+        env: 'KNOWLEDGE_OCR_RETRIES', defaultValue: 3, min: 0, max: 5, strictInteger: true
+    },
+    {
+        key: RUNTIME_SETTING_KEYS.knowledgeOcrConcurrency,
+        prop: 'knowledgeOcrConcurrency', label: '知识库 OCR 并发页数', group: 'rag',
+        env: 'KNOWLEDGE_OCR_CONCURRENCY', defaultValue: 2, min: 1, max: 8, strictInteger: true
+    },
+    {
         key: RUNTIME_SETTING_KEYS.ragTopKMax,
         prop: 'ragTopKMax',
         label: 'RAG 引用数量上限',
@@ -393,6 +423,10 @@ function parseHumanInt(value) {
 }
 
 function parseRuntimeSettingRawValue(definition, value) {
+    if (definition?.strictInteger) {
+        if (typeof value === 'number') return Number.isSafeInteger(value) ? value : NaN;
+        return typeof value === 'string' && /^\d+$/.test(value.trim()) ? Number(value) : NaN;
+    }
     if (definition?.valueType === 'boolean') {
         if (value === true || value === 1) return 1;
         if (value === false || value === 0) return 0;
@@ -413,6 +447,7 @@ function resolveRuntimeDefault(definition) {
     for (const envName of envNames) {
         if (envName && process.env[envName] !== undefined && String(process.env[envName]).trim() !== '') {
             const parsed = parseRuntimeSettingRawValue(definition, process.env[envName]);
+            if (definition.strictInteger && (parsed < definition.min || parsed > definition.max)) continue;
             if (Number.isFinite(parsed)) return { value: parsed, env: envName };
         }
     }

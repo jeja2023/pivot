@@ -204,6 +204,37 @@ test('重建心跳只提交最近一批分块进度，保留原任务参数', as
     assert.deepEqual(reports, [{ force: true, requestedBy: 7, reindexProgress: { attempt: 2, percent: 45 } }]);
 });
 
+test('普通上传通过任务心跳报告 OCR 页数，转入索引阶段后保留页数和续处理参数', async () => {
+    const timers = [], reports = [];
+    const jobs = [{ id: 10, attempts: 2, payload: { resumeCoverage: true } }];
+    const worker = createKnowledgeIngestionWorker({
+        queue: {
+            recoverExpiredLeases: async () => ({}),
+            claimNext: async () => jobs.shift(),
+            updateStage: async () => true,
+            renewLease: async (_id, _worker, _attempt, payload) => { reports.push(JSON.parse(payload)); return true; },
+            complete: async () => true
+        },
+        processJob: async (_job, { onIndexProgress, onOcrProgress }) => {
+            onOcrProgress({ processed: 17, total: 19, retry: 0 });
+            timers[1]();
+            await new Promise(resolve => setImmediate(resolve));
+            onOcrProgress({ processed: 19, total: 19, retry: 1 });
+            onIndexProgress(25);
+            timers[1]();
+            return {};
+        },
+        setIntervalFn(callback) { timers.push(callback); return {}; },
+        clearIntervalFn() {}
+    });
+    await worker.start();
+    await worker.shutdown();
+    assert.deepEqual(reports, [
+        { resumeCoverage: true, ocrProgress: { attempt: 2, processed: 17, total: 19, retry: 0 } },
+        { resumeCoverage: true, ocrProgress: { attempt: 2, processed: 19, total: 19, retry: 1, indexPercent: 25 } }
+    ]);
+});
+
 test('知识库 Worker 停机等待在途领取与任务，并阻止请求重新启动', async () => {
     let releaseClaim;
     let notifyClaim;

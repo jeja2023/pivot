@@ -51,7 +51,7 @@ const PDF_OPERATION_META = Object.freeze({
     [PDF_TOOL_OPERATIONS.ROTATE]: { label: '旋转页面', inputMode: 'single-or-batch', accept: 'pdf', supportsPages: true },
     [PDF_TOOL_OPERATIONS.DELETE_PAGES]: { label: '删除页面', inputMode: 'single-or-batch', accept: 'pdf', supportsPages: true },
     [PDF_TOOL_OPERATIONS.REORDER]: { label: '重排页面', inputMode: 'single-or-batch', accept: 'pdf', supportsOrder: true },
-    [PDF_TOOL_OPERATIONS.EXTRACT_TEXT]: { label: '提取文本', inputMode: 'single-or-batch', accept: 'pdf', supportsPages: true },
+    [PDF_TOOL_OPERATIONS.EXTRACT_TEXT]: { label: '提取文本', inputMode: 'single-or-batch', accept: 'pdf', supportsPages: true, supportsOcrFallback: true },
     [PDF_TOOL_OPERATIONS.PDF_TO_IMAGES]: { label: 'PDF 转图片', inputMode: 'single-or-batch', accept: 'pdf', supportsPages: true, supportsDpi: true },
     [PDF_TOOL_OPERATIONS.SEARCHABLE_PDF]: { label: '生成可搜索 PDF', inputMode: 'single', accept: 'pdf-or-image', supportsPages: true, requiresOcr: true },
     [PDF_TOOL_OPERATIONS.WATERMARK]: { label: '添加水印', inputMode: 'single-or-batch', accept: 'pdf', supportsPages: true, supportsWatermark: true },

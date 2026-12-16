@@ -422,6 +422,9 @@ test('知识库工具栏、单行重建与跨页勾选：批量操作同排等�
                             otherOwnerCount: 300
                         }), { status: 200, headers: { 'Content-Type': 'application/json' } });
                     }
+                    if (url.includes('/rag/docs/106?')) {
+                        return new Response(JSON.stringify({ doc: { id: 106, name: '处理中.pdf', status: 'processing', index_job_status: 'running' } }));
+                    }
                     if (url.includes('/rag/docs?')) {
                         window.__docQueries.push(url);
                         const pageMatch = url.match(/page=(\\d+)/);
@@ -435,7 +438,8 @@ test('知识库工具栏、单行重建与跨页勾选：批量操作同排等�
                                 { id: 103, name: '关键词就绪.txt', status: 'lexical_ready' },
                                 { id: 104, name: '部分就绪.pdf', status: 'ready', error_message: '正文未完整索引', chunk_count: 2, extraction_coverage_json: { processedPages: 2, failedPages: [3] } },
                                 { id: 105, name: '失败.pdf', status: 'error' },
-                                { id: 106, name: '处理中.pdf', status: 'processing' },
+                                { id: 106, name: '处理中.pdf', status: 'processing', index_job_status: 'running',
+                                    ocr_progress: { processed: window.__scanCount || 1250, total: 1500, retry: 1 } },
                                 { id: 107, name: '缺少原件.pdf', status: 'error', source_path: '' }
                             ].map(doc => ({ user_id: 1, source_path: doc.name, can_edit: true, can_delete: true, ...doc }));
                         return new Response(JSON.stringify({ data: docs, total: 60, page: p, limit }), { status: 200, headers: { 'Content-Type': 'application/json' } });
@@ -473,6 +477,25 @@ test('知识库工具栏、单行重建与跨页勾选：批量操作同排等�
         assert.deepEqual(await page.locator('.rag-reindex-btn:enabled').evaluateAll(buttons => buttons.map(button => button.dataset.ragId)), ['101', '103', '104', '105']);
         assert.equal(await page.locator('.rag-reindex-btn + .rag-delete-btn').count(), 6);
         assert.match(await page.locator('.rag-reindex-btn[data-rag-id="106"]:disabled').getAttribute('title'), /正在处理/);
+        const scan = page.locator('#rag-docs-body tr[data-rag-doc-id="106"]');
+        assert.equal((await scan.locator('.status-badge').innerText()).trim(), '识别重试');
+        await page.evaluate(async () => {
+            await window.Pivot.legacy.showKnowledgeDocDetail(106);
+            document.getElementById('rag-detail-modal').classList.remove('hidden');
+            window.__scanCount = 1260;
+            await window.Pivot.legacy.loadKnowledgeDocs(1, { background: true });
+        });
+        assert.equal(await page.locator('#rag-detail-overview [role="status"]').textContent(), '1260/1500 页');
+        await page.evaluate(() => {
+            window.Pivot.legacy.setKnowledgeModalVisibility?.(document.getElementById('rag-detail-modal'), false);
+            document.getElementById('rag-detail-modal').classList.add('hidden');
+        });
+        for (const width of [1440, 390]) {
+            await page.setViewportSize({ width, height: 900 });
+            const progress = scan.getByText('1260/1500 页', { exact: true });
+            assert.equal(await progress.evaluate(cell => cell.scrollWidth <= cell.clientWidth), true);
+        }
+        await page.setViewportSize({ width: 1440, height: 900 });
         assert.match(await page.locator('.rag-reindex-btn[data-rag-id="107"]:disabled').getAttribute('title'), /重新上传/);
         const single = page.locator('.rag-reindex-btn[data-rag-id="101"]');
         const updateSingle = status => page.evaluate(state => window.Pivot.getModule('knowledge.retrievalSummary')

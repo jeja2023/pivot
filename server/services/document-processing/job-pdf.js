@@ -82,7 +82,14 @@ function createPdfJobProcessor(deps) {
                     aggregate.processedFiles += 1;
                     aggregate.processedPages += Number(item.processedPages || 0);
                     aggregate.requestedPages += Number(item.requestedPages || 0);
-                    aggregate.items.push({ fileId: source.id, originalName: source.original_name, status: 'succeeded', outputs: item.outputs || [] });
+                    aggregate.items.push({
+                        fileId: source.id,
+                        originalName: source.original_name,
+                        status: 'succeeded',
+                        outputs: item.outputs || [],
+                        ...(Array.isArray(item.emptyTextPages) && item.emptyTextPages.length ? { emptyTextPages: item.emptyTextPages } : {}),
+                        ...(Array.isArray(item.ocrPages) && item.ocrPages.length ? { ocrPages: item.ocrPages } : {})
+                    });
                     await recordJobItem({ job, file: source, itemOrder: index, status: JOB_STATUSES.SUCCEEDED, result: { outputIds: (item.outputs || []).map(output => output.id).filter(Boolean), processedPages: Number(item.processedPages || 0), requestedPages: Number(item.requestedPages || 0) } });
                 } catch (error) {
                     if (await isCancelled(job.id)) throw error;
@@ -115,7 +122,10 @@ function createPdfJobProcessor(deps) {
                 removedPages: result.removedPages || 0,
                 textLength: result.textLength || 0,
                 failedFiles: result.failedFiles || 0,
-                items: result.items || []
+                items: result.items || [],
+                ...(Array.isArray(result.emptyTextPages) && result.emptyTextPages.length ? { emptyTextPages: result.emptyTextPages } : {}),
+                ...(Array.isArray(result.ocrPages) && result.ocrPages.length ? { ocrPages: result.ocrPages } : {}),
+                ...(result.ocrFallback ? { ocrFallback: true } : {})
             }
         };
     };

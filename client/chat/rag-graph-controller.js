@@ -321,9 +321,9 @@ const renderGraphEntities = (payload = {}) => {
         selectedEntityId: ragGraphState.selectedEntityId,
         messages: {
             emptyHtml: '<div class="rag-debug-empty">暂无实体</div>',
-            describeEntityMeta: (entity, getTypeLabel, escapeHtml) => (
-                `<b>${escapeHtml(getTypeLabel(entity.type))}</b> · 提及 ${Number(entity.mention_count || 0)}${entity.mention_count_capped ? '+' : ''} · 关系 ${Number(entity.relation_count || 0)}${entity.relation_count_capped ? '+' : ''}`
-            ),
+            describeEntityMeta: (entity, getTypeLabel, escapeHtml) => entity.countsUnavailable
+                ? `<b>${escapeHtml(getTypeLabel(entity.type))}</b> · 统计暂不可用`
+                : `<b>${escapeHtml(getTypeLabel(entity.type))}</b> · 提及 ${Number(entity.mention_count || 0)}${entity.mention_count_capped ? '+' : ''} · 关系 ${Number(entity.relation_count || 0)}${entity.relation_count_capped ? '+' : ''}`,
             formatConfidence: (entity) => `可信度 ${Number(entity.confidence || 0).toFixed(2)}`
         }
     }));
@@ -355,7 +355,8 @@ const renderGraphCanvas = (graph = {}, { overview = false, total = 0, totalCappe
                 ? '<div class="rag-debug-empty">当前筛选下暂无关系。可调整筛选，或从实体列表选择一个实体。</div>'
                 : '<div class="rag-debug-empty">选择一个实体查看关系地图</div>',
             footerScope: overview ? `关系概览 · 共 ${total}${totalCapped ? '+' : ''} 条，最多展示 ${RAG_GRAPH_OVERVIEW_LIMIT} 条`
-                : `当前实体两跳范围 · 最多 ${RAG_GRAPH_RELATION_LIMIT} 条关系`,
+                : graph.partial ? '二跳展开超时，当前仅显示直接关系。重新选择实体可重试。'
+                    : `当前实体两跳范围 · 最多 ${RAG_GRAPH_RELATION_LIMIT} 条关系`,
             mapAriaLabel: '关系地图视图控制'
         }
     });
@@ -403,6 +404,14 @@ const loadGraphSummary = async () => {
     if (docId) params.set('docId', docId);
     const panel = document.getElementById('rag-graph-summary');
     panel.textContent = '正在统计图谱…';
+    const addRetry = () => {
+        const retry = document.createElement('button');
+        retry.type = 'button';
+        retry.className = 'btn-secondary';
+        retry.textContent = '重试统计';
+        retry.addEventListener('click', () => { if (current()) void loadGraphSummary(); }, { once: true });
+        panel.appendChild(retry);
+    };
     let data;
     try {
         data = await fetchKnowledgeJson(`${API_BASE}/rag/graph/summary${params.toString() ? `?${params}` : ''}`, { headers: authHeaders() });
@@ -410,12 +419,7 @@ const loadGraphSummary = async () => {
     } catch {
         if (!current()) return null;
         panel.textContent = '图谱统计暂不可用。';
-        const retry = document.createElement('button');
-        retry.type = 'button';
-        retry.className = 'btn-secondary';
-        retry.textContent = '重试统计';
-        retry.addEventListener('click', () => { if (current()) void loadGraphSummary(); }, { once: true });
-        panel.appendChild(retry);
+        addRetry();
         return null;
     }
     if (!current()) return null;
@@ -424,6 +428,7 @@ const loadGraphSummary = async () => {
         if (title) title.textContent = `知识图谱 · ${data.doc.name}`;
     }
     renderGraphSummary(data);
+    if (data.partial === true) addRetry();
     return data;
 };
 
@@ -638,11 +643,20 @@ window.Pivot.legacy.openKnowledgeGraph = async (docId = null) => {
         renderGraphEntities({ data: [], total: 0 });
         renderGraphRelations({ data: [], total: 0 });
         renderGraphCanvas({});
-        await Promise.all([loadGraphSummary(), loadGraphEntities(), loadGraphRelations(null)]);
+        document.getElementById('rag-graph-summary').textContent = '正在加载图谱…';
+        // 先让实体列表和地图可用，避免三路大查询同时竞争数据库。
+        const lists = await Promise.allSettled([loadGraphEntities(), loadGraphRelations(null)]);
+        if (!isGraphViewCurrent(view)) return;
+        const failed = lists.find(result => result.status === 'rejected');
+        if (failed) {
+            setKnowledgeGraphRestoreState(false);
+            showToast(failed.reason?.message || '知识图谱加载失败', 'error');
+        }
+        await loadGraphSummary();
     } catch (e) {
-        // 首屏失败（如服务繁忙超时）时不再保留自动恢复标记，避免刷新或重进知识库反复自动打开图谱。
+        if (!isGraphViewCurrent(view)) return;
         setKnowledgeGraphRestoreState(false);
-        if (isGraphViewCurrent(view)) showToast(e.message || '知识图谱加载失败', 'error');
+        showToast(e.message || '知识图谱加载失败', 'error');
     }
 };
 

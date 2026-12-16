@@ -130,12 +130,11 @@ function finish(req, res, aborted) {
         && !context.grantsChanged && !context.explicit && !context.committedAction && !context.failed && !context.interrupted
         && status >= 200 && status < 300;
     const effectiveAborted = aborted && !idleDevicePoll && !isExpectedSseDisconnect(req, res, aborted, status, route, context);
-    const outcome = context.interrupted
-        ? 'interrupted'
-        : context.failed && status < 400 && !effectiveAborted
-            ? 'failed'
-            : resultFor(status, effectiveAborted);
-    const failed = ['failed', 'denied', 'interrupted'].includes(outcome);
+    let outcome = resultFor(status, effectiveAborted);
+    if (context.cancelled && status < 400) outcome = 'cancelled';
+    else if (context.interrupted) outcome = 'interrupted';
+    else if (context.failed && status < 400 && !effectiveAborted) outcome = 'failed';
+    const needsOutcome = ['failed', 'denied', 'interrupted', 'cancelled'].includes(outcome);
     const method = methods[req.method];
     const download = Boolean(res.getHeader('content-disposition'));
     const auditedRead = significantRead.test(route.route) || route.auditRead ||
@@ -145,9 +144,9 @@ function finish(req, res, aborted) {
     // 助手通道也承担授权、任务与撤销。仅服务端确认的空轮询及浏览器保活免写成功兜底记录。
     const idlePoll = outcome === 'success' && req.method === 'POST' && (
         route.route === '/api/mcp/helper/touch' || (route.route === '/api/mcp/helper/channel' && context.idlePoll));
-    const fallback = !benignGetAbort && method && (req.route || req.user || [401, 403, 429].includes(status)) && (failed || download ||
+    const fallback = !benignGetAbort && method && (req.route || req.user || [401, 403, 429].includes(status)) && (needsOutcome || download ||
         (req.method === 'GET' ? auditedRead : context.grantsChanged || route.auditWrite || (!idlePoll && !highFrequency.test(route.route))));
-    if (!context.records.length && fallback && (!context.committedAction || failed) && (!context.explicit || failed)) {
+    if (!context.records.length && fallback && (!context.committedAction || needsOutcome) && (!context.explicit || needsOutcome)) {
         const label = route.action || (download ? '下载文件' : method + '业务请求');
         context.records.push(context.grantsChanged
             ? buildAuditRecord(req, '变更本机工具授权', route.route, { code: 'device.grants.changed' })
@@ -156,14 +155,14 @@ function finish(req, res, aborted) {
     for (const record of context.records) {
         const meta = record.auditMeta;
         meta.durationMs = Math.max(0, Date.now() - context.start);
-        meta.httpStatus = effectiveAborted || (context.interrupted && (context.detached || res.destroyed)) ? 499 : status;
+        meta.httpStatus = effectiveAborted || ((context.interrupted || context.cancelled) && (context.detached || res.destroyed)) ? 499 : status;
         meta.objectId ||= context.objectId;
         meta.runId ||= context.runId;
         if (meta.operationId === context.operationId) meta.operationId = meta.runId || context.jobId || context.operationId;
-        if (failed || meta.result === 'unknown') {
+        if (needsOutcome || meta.result === 'unknown') {
             meta.result = context.queued && outcome === 'success' && req.method === 'POST' ? 'accepted' : outcome;
         }
-        if (failed) meta.reason ||= identifier(context.reason) || (effectiveAborted ? 'CLIENT_CLOSED' : context.interrupted ? 'USER_STOPPED' : status < 400 ? 'OPERATION_FAILED' : 'HTTP_' + status);
+        if (needsOutcome) meta.reason ||= identifier(context.reason) || (effectiveAborted ? 'CLIENT_CLOSED' : context.interrupted ? 'USER_STOPPED' : status < 400 ? 'OPERATION_FAILED' : 'HTTP_' + status);
         if (download) meta.phase = 'generated';
         trackAuditWrite(req, record);
     }

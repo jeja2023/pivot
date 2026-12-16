@@ -92,8 +92,10 @@ async function getTestableModel(modelId, user) {
     }
     if (!model) return null;
     if (model.user_id && model.user_id !== user.id) return null;
-    if (!model.user_id && !isAdmin(user)) {
+    if (!model.user_id && !isSuperAdmin(user)) {
         if ((model.status || 'active') === 'disabled') return null;
+    }
+    if (!model.user_id && !isAdmin(user)) {
         if (model.allowed_units) {
             const units = String(model.allowed_units || '').split(',').map(unit => unit.trim()).filter(Boolean);
             const userUnit = String(user.unit || '').trim();
@@ -348,28 +350,28 @@ function createModelsRouter({ authMiddleware, logAction, normalizePage, normaliz
         let where = '';
         let filterParams = [];
 
+        const globalStatusCond = statusFilter === 'disabled'
+            ? '1 = 0'
+            : "COALESCE(m.status, 'active') = 'active'";
+
         if (!isAdmin(req.user)) {
             const unitCheck = `(COALESCE(m.allowed_units, '') = '' OR ${exactCsvTokenSql('m.allowed_units')})`;
-            const globalStatusCond = statusFilter === 'disabled'
-                ? '1 = 0'
-                : "COALESCE(m.status, 'active') = 'active'";
             where = `WHERE (
                 (m.user_id = ? AND ${statusCondition})
                 OR (m.user_id IS NULL AND ${globalStatusCond} AND ${unitCheck})
             )`;
             filterParams = [req.user.id, (req.user.unit || '').trim()];
+        } else if (!isSuperAdmin(req.user)) {
+            // 普通管理员无权管理全局模型，停用的全局模型不在其模型配置页展示
+            where = `WHERE (
+                (m.user_id = ? AND ${statusCondition})
+                OR (m.user_id IS NULL AND ${globalStatusCond})
+            )`;
+            filterParams = [req.user.id];
         } else {
-            where = `WHERE ${statusCondition}`;
-        }
-
-        // 为管理员增加过滤：不显示普通用户的私有默认模型
-        if (isAdmin(req.user)) {
+            // 系统最高管理员：保留全部全局模型与非普通用户默认模型
             const isDefaultZeroCond = 'COALESCE(m.is_default, 0) = 0';
-            const adminFilter = isSuperAdmin(req.user)
-                ? `(m.user_id IS NULL OR u.role = 'admin' OR ${isDefaultZeroCond})`
-                : "(m.user_id IS NULL OR m.user_id = ?)";
-            where = where ? `${where} AND ${adminFilter}` : `WHERE ${adminFilter}`;
-            if (!isSuperAdmin(req.user)) filterParams.push(req.user.id);
+            where = `WHERE ${statusCondition} AND (m.user_id IS NULL OR u.role = 'admin' OR ${isDefaultZeroCond})`;
         }
 
         const isSA = isSuperAdmin(req.user) ? 1 : 0;

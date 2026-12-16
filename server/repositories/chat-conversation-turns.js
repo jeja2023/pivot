@@ -59,9 +59,10 @@ async function claimTurn({ userId, sessionId, requestKey, inputHash, content, mo
         }
         await trx.execute(`UPDATE chat_conversation_turns SET user_message_id = ?, status = 'processing', lease_token = ?,
             lease_until = NOW() + INTERVAL '2 minutes', updated_at = NOW(), resumable = ?, stop_requested = FALSE,
-            pending_edit = ?::jsonb WHERE id = ?`,
+            outcome = '{}'::jsonb, pending_edit = ?::jsonb WHERE id = ?`,
         [messageId, token, resumable, editBase ? JSON.stringify({ base: editBase, content }) : null, row.id]);
-        return { ...row, user_message_id: messageId, lease_token: token, resumable, editBase, status: 'processing', decision: parseTurnDecision(row.decision) };
+        return { ...row, user_message_id: messageId, lease_token: token, resumable, editBase, status: 'processing',
+            stop_requested: false, outcome: {}, decision: parseTurnDecision(row.decision) };
     });
 }
 
@@ -125,7 +126,7 @@ function listResumableTurns(sessionId, userId) {
     return query(`SELECT t.request_key, t.user_message_id, t.assistant_message_id,
         CASE WHEN t.status = 'processing' AND (t.lease_until IS NULL OR t.lease_until <= NOW()) THEN 'interrupted' ELSE t.status END AS status,
         t.outcome->>'status' AS outcome_status,
-        (NOT t.stop_requested AND COALESCE(t.outcome->>'status', '') <> 'awaiting_consent' AND
+        (NOT t.stop_requested AND COALESCE(t.outcome->>'status', '') NOT IN ('awaiting_consent','cancelled') AND
         CASE WHEN t.status = 'processing' THEN t.lease_until IS NULL OR t.lease_until <= NOW()
              ELSE t.status = 'interrupted' OR COALESCE(t.outcome->>'status', '') IN ('error', 'interrupted')
         END AND NOT EXISTS (
@@ -156,16 +157,24 @@ function requestTurnStop(sessionId, userId, requestKey) {
 }
 
 function readTurnStopRequest(turn) {
-    return queryOne(`SELECT t.stop_requested FROM chat_conversation_turns t
-        JOIN sessions s ON s.id = t.session_id AND s.deleted_at IS NULL
+    return queryOne(`SELECT t.status, t.stop_requested, s.deleted_at IS NOT NULL AS session_deleted FROM chat_conversation_turns t
+        JOIN sessions s ON s.id = t.session_id AND s.user_id = t.user_id
         JOIN users u ON u.id = t.user_id AND u.deleted_at IS NULL AND COALESCE(u.status, 'active') = 'active'
-        WHERE t.id = ? AND t.lease_token = ?`, [turn.id, turn.lease_token]);
+        WHERE t.id = ? AND t.user_id = ? AND t.lease_token = ?`, [turn.id, turn.user_id, turn.lease_token]);
 }
 
-function saveClaimedReply(turn, message, { interrupted = false, signal } = {}) {
+// 删除和回复提交共用会话行锁。只有确认当前账号的会话已删除，才能把保存冲突记为取消。
+async function lockReplySession(trx, sessionId, userId) {
+    const session = await trx.queryOne('SELECT id, deleted_at FROM sessions WHERE id = ? AND user_id = ? FOR UPDATE', [sessionId, userId]);
+    if (session?.deleted_at != null) {
+        throw Object.assign(new Error('会话已删除，停止生成并放弃保存。'), { code: 'CHAT_SESSION_DELETED', status: 409 });
+    }
+    return session;
+}
+
+function saveClaimedReply(turn, message, { interrupted = false, interruptionCode, signal } = {}) {
     return transaction(async trx => {
-        const session = await trx.queryOne('SELECT id FROM sessions WHERE id = ? AND user_id = ? AND deleted_at IS NULL FOR UPDATE',
-            [turn.session_id, turn.user_id]);
+        const session = await lockReplySession(trx, turn.session_id, turn.user_id);
         const lease = session && await trx.queryOne(`SELECT t.id, t.stop_requested FROM chat_conversation_turns t
             JOIN messages m ON m.id = t.user_message_id AND m.session_id = t.session_id AND m.user_id = t.user_id AND m.deleted_at IS NULL
             WHERE t.id = ? AND t.lease_token = ? AND t.status = 'processing' AND t.lease_until > NOW() FOR UPDATE OF t`, [turn.id, turn.lease_token]);
@@ -178,7 +187,7 @@ function saveClaimedReply(turn, message, { interrupted = false, signal } = {}) {
         if (!result.lastInsertRowid) throw new Error('无法保存回复');
         await trx.execute(`UPDATE chat_conversation_turns SET status = 'completed', assistant_message_id = ?, updated_at = NOW(),
             outcome = ?::jsonb WHERE id = ?`,
-        [result.lastInsertRowid, JSON.stringify(interrupted ? { status: 'interrupted', partial: true } : {}), turn.id]);
+        [result.lastInsertRowid, JSON.stringify(interrupted ? { status: 'interrupted', partial: true, code: interruptionCode } : {}), turn.id]);
         return result;
     });
 }
@@ -273,5 +282,5 @@ async function getExecutionMetrics(userId, { admin = false, days = 30 } = {}) {
 }
 
 module.exports = { latestKnowledgeScope, claimTurn, updateTurn, updateTurnDecision, releaseTurn, renewTurn, replayTurn, getTurnStatus,
-    listResumableTurns, requestTurnStop, readTurnStopRequest, saveClaimedReply, listSessionTasks, findTaskContinuation, requeueWaitingTask, recordRunOutcome,
+    listResumableTurns, requestTurnStop, readTurnStopRequest, lockReplySession, saveClaimedReply, listSessionTasks, findTaskContinuation, requeueWaitingTask, recordRunOutcome,
     readyRunArtifacts, currentExecutionScope, readTaskSource, getExecutionMetrics };

@@ -1,5 +1,8 @@
 const express = require('express');
+const path = require('path');
 const { asyncHandler } = require('../../http');
+const { extractExcelPreviewData } = require('../../services/excel-preview');
+const { extractDocPreview } = require('../../services/doc-preview');
 const {
     cancelJob,
     createPdfToolJobFromUploads,
@@ -61,7 +64,8 @@ function readPdfToolConfig(body = {}) {
         pdfaProfile: body.pdfaProfile,
         compareDpi: body.compareDpi,
         replaceText: body.replaceText,
-        pagePlan: body.pagePlan
+        pagePlan: body.pagePlan,
+        ocrFallback: body.ocrFallback === undefined ? undefined : (body.ocrFallback === true || body.ocrFallback === 'true' || body.ocrFallback === '1')
     };
 }
 
@@ -173,6 +177,45 @@ function createPdfToolsRouter({ authMiddleware, uploadLimiter, upload, logAction
         if (!output) return res.status(404).json({ error: '输出文件不存在或已过期' });
         res.setHeader('Content-Type', output.mimeType);
         return res.download(output.filePath, output.fileName, { dotfiles: 'allow', headers: { 'Cache-Control': 'private, no-store' } });
+    }));
+
+    router.get('/outputs/:id/preview', authMiddleware, asyncHandler(async (req, res) => {
+        const output = await getOutputDownload({ userId: req.user.id, outputId: req.params.id, sourceModule: 'pdf_tools' });
+        if (!output) return res.status(404).json({ error: '输出文件不存在或已过期' });
+        res.setHeader('Cache-Control', 'private, no-store');
+        const ext = path.extname(output.fileName || output.filePath || '').toLowerCase().replace(/^\./, '');
+        if (['xlsx', 'xls'].includes(ext)) {
+            try {
+                const excel = extractExcelPreviewData(output.filePath);
+                return res.json({
+                    success: true,
+                    mode: 'excel',
+                    format: ext,
+                    excel
+                });
+            } catch (error) {
+                return res.status(422).json({ error: error.message || 'Excel 内容解析失败' });
+            }
+        }
+        if (['docx', 'doc'].includes(ext)) {
+            try {
+                const preview = await extractDocPreview(output.filePath, output.mimeType, output.fileName);
+                return res.json({
+                    success: true,
+                    mode: 'doc',
+                    format: ext,
+                    html: preview.html,
+                    text: preview.text
+                });
+            } catch (error) {
+                return res.status(422).json({ error: error.message || 'Word 文档读取失败' });
+            }
+        }
+        return res.json({
+            success: true,
+            mode: 'unsupported',
+            format: ext
+        });
     }));
 
     router.get('/pages/:id/image', authMiddleware, asyncHandler(async (req, res) => {

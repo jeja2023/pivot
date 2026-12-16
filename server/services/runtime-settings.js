@@ -185,7 +185,14 @@ function getAttachmentRuntimeConfig() {
 function getKnowledgeRuntimeConfig() {
     return {
         uploadMaxBytes: getRuntimeSettingValue(RUNTIME_SETTING_KEYS.knowledgeUploadMaxBytes),
-        extractMaxChars: getRuntimeSettingValue(RUNTIME_SETTING_KEYS.knowledgeExtractMaxChars)
+        extractMaxChars: getRuntimeSettingValue(RUNTIME_SETTING_KEYS.knowledgeExtractMaxChars),
+        ocr: {
+            batchPages: getRuntimeSettingValue(RUNTIME_SETTING_KEYS.knowledgeOcrBatchPages),
+            maxPages: getRuntimeSettingValue(RUNTIME_SETTING_KEYS.knowledgeOcrMaxPages),
+            autoContinue: getRuntimeSettingValue(RUNTIME_SETTING_KEYS.knowledgeOcrAutoContinue) === 1,
+            retries: getRuntimeSettingValue(RUNTIME_SETTING_KEYS.knowledgeOcrRetries),
+            concurrency: getRuntimeSettingValue(RUNTIME_SETTING_KEYS.knowledgeOcrConcurrency)
+        }
     };
 }
 

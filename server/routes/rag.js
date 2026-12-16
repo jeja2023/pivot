@@ -35,6 +35,9 @@ const {
     setKnowledgeDocumentEnabled
 } = require('../services/rag-documents');
 const { buildDocumentAccessFilter, canReadKnowledgeResource } = require('../services/knowledge-access');
+const { attachOcrProgress, listPagesWithoutLocations } = require('../repositories/knowledge-ocr-pages');
+const { attachGraphRepairStatus } = require('../repositories/knowledge-graph-repair');
+const { getKnowledgeLimits } = require('../services/resource-limits');
 const {
     getKnowledgeCollectionShareOptions,
     updateKnowledgeCollectionSharing
@@ -184,6 +187,8 @@ ragRouter.get('/docs', authMiddleware, asyncHandler(async (req, res) => {
             }
         };
     });
+    await attachOcrProgress(docs, req.user.id);
+    await attachGraphRepairStatus(docs);
     res.json({ data: docs, total, page, limit });
 }));
 
@@ -452,6 +457,8 @@ ragRouter.get('/docs/:id', authMiddleware, asyncHandler(async (req, res) => {
         offset: req.query.offset
     });
     if (!detail) return res.status(404).json({ error: '文档不存在' });
+    await attachOcrProgress([detail.doc], req.user.id);
+    await attachGraphRepairStatus([detail.doc]);
     return res.json(detail);
 }));
 
@@ -603,6 +610,11 @@ ragRouter.post('/docs/:id/resume-ocr', authMiddleware, asyncHandler(async (req, 
     if (!doc.source_path || !(coverage.truncated || coverage.omittedPages?.length || coverage.failedPages?.length)) {
         return res.status(409).json({ error: '文档没有待续处理的内容。' });
     }
+    const limited = coverage.ocrLimitPages > 0 && coverage.ocrLimitPages === coverage.omittedPages?.length
+        && getKnowledgeLimits().ocr.maxPages <= coverage.ocrMaxPages;
+    if (!coverage.failedPages?.length && (!coverage.truncated || coverage.indexedChars >= 10000000) && limited) {
+        return res.status(409).json({ error: '已达到单文档 OCR 扫描页上限，请拆分文档或联系管理员调高上限后再续处理。' });
+    }
     if (coverage.truncated && Number(coverage.indexedChars) >= 10000000 && !(coverage.omittedPages?.length || coverage.failedPages?.length)) return res.status(409).json({ error: '已达到单文档安全索引上限，请拆分文档后处理。' });
     const result = await scheduleKnowledgeDocumentIndexing({ docId: doc.id, userId: req.user.id, user: req.user, force: true, resumeCoverage: true });
     if (!result.started) return res.status(409).json({ error: '文档正在处理中或暂时无法加入队列。' });
@@ -614,12 +626,12 @@ ragRouter.post('/docs/:id/refresh-ocr-locations', authMiddleware, asyncHandler(a
     const doc = await getKnowledgeDocumentForUser(req.params.id, req.user.id);
     if (!doc) return res.status(404).json({ error: '文档不存在或无权处理。' });
     if (!doc.source_path || !/\.pdf$/i.test(String(doc.name || ''))) return res.status(409).json({ error: '该文档没有可处理的 PDF 原文件。' });
-    const missing = await require('../repositories/knowledge-ocr-pages').listPagesWithoutLocations(doc.id, req.user.id, doc.source_hash);
+    const missing = await listPagesWithoutLocations(doc.id, req.user.id, doc.source_hash);
     if (!missing.length) return res.status(409).json({ error: '没有需要补充坐标的已识别扫描页。' });
     const result = await scheduleKnowledgeDocumentIndexing({ docId: doc.id, userId: req.user.id, user: req.user, force: true, refreshOcrLocations: true });
     if (!result.started) return res.status(409).json({ error: '文档正在处理中或暂时无法加入队列。' });
     auditRagAction(req, '知识库扫描页坐标补充', { docId: doc.id, pendingPages: missing.length });
-    return res.json({ success: true, pendingPages: missing.length, message: '已加入坐标补充队列，本轮最多处理 10 页。' });
+    return res.json({ success: true, pendingPages: missing.length, message: '已加入坐标补充队列，将按知识库 OCR 设置分批处理。' });
 }));
 
 ragRouter.post('/docs/retry-failed', authMiddleware, asyncHandler(async (req, res) => {

@@ -534,7 +534,7 @@
             retry_wait: '等待重试', awaiting_approval: '等待审批', waiting_approval: '等待审批', approval_required: '需要审批',
             claimed: '设备已领取', intent_created: '已创建交付任务', delivered: '设备已确认交付',
             digest_mismatch: '交付摘要不一致', failed: '失败', cancelled: '已取消', denied: '已拒绝',
-            queued: '已进入队列', completed: '已完成', partial: '部分完成'
+            queued: '已进入队列', completed: '已完成', partial: '部分完成', error: '失败', interrupted: '中断'
         };
         if (Object.hasOwn(statusNames, state)) return statusNames[state];
         const methodRoute = /^(GET|POST|PUT|PATCH|DELETE)\s+(\/(?:api|v1|uploads)\/\S+)$/i.exec(text);
@@ -665,7 +665,14 @@
             copyBtn.textContent = '复制详情';
             copyBtn.addEventListener('click', async () => {
                 try {
-                    await navigator.clipboard.writeText(detailTextForDisplay);
+                    const writer = window.Pivot?.legacy?.chatDialogHelpers?.writeTextToClipboard;
+                    if (typeof writer === 'function') {
+                        await writer(detailTextForDisplay);
+                    } else if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+                        await navigator.clipboard.writeText(detailTextForDisplay);
+                    } else {
+                        throw new Error('剪贴板不可用');
+                    }
                     showToast('已复制详情内容', 'success');
                 } catch (_) {
                     showToast('当前环境不支持自动复制，请手动选择复制', 'warning');
@@ -781,8 +788,11 @@
         trigger.className = 'audit-detail-trigger';
         const rawDetails = String(record.details || '').replace(/\s+/g, ' ').trim();
         const localized = localizeDetailText(rawDetails);
-        const previewText = [localized, ['failed', 'denied'].includes(m.result) ? localizeReason(m.reason) : '']
-            .filter(Boolean).join(' · ') || '查看详情';
+        const reason = localizeReason(m.reason);
+        const chatOutcome = m.module === 'chat' && ['failed', 'interrupted', 'cancelled'].includes(m.result);
+        const previewText = chatOutcome && (rawDetails.startsWith('状态 ') || rawDetails === '/api/chat')
+            ? (reason && reason !== m.reason ? reason : localized)
+            : [localized, ['failed', 'denied'].includes(m.result) ? reason : ''].filter(Boolean).join(' · ') || '查看详情';
         trigger.title = rawDetails && rawDetails !== previewText
             ? `${previewText}（${rawDetails}，点击查看完整详情）`
             : `${previewText}（点击查看完整详情）`;

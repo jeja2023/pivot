@@ -457,11 +457,25 @@ function createKnowledgeIngestionWorker({
         const signal = controller.signal;
         const heartbeatMs = job.reindexRunId ? 2000 : 5000;
         let renewing = false;
-        // 将分块进度随现有心跳持久化，不为每一批分块另发写请求。
+        // 进度随租约心跳持久化，普通上传和重建共享页数，保留原任务控制参数。
         let progressPayload = null;
-        const onIndexProgress = job.reindexRunId ? percent => {
-            progressPayload = JSON.stringify({ ...job.payload, reindexProgress: { attempt: job.attempts, percent } });
-        } : undefined;
+        let ocrProgress;
+        function report(percent) {
+            progressPayload = JSON.stringify({
+                ...job.payload, ocrProgress,
+                ...(job.reindexRunId ? { reindexProgress: { attempt: job.attempts, percent } } : {})
+            });
+        }
+        const onOcrProgress = ({ processed, total, retry }) => {
+            ocrProgress = { attempt: job.attempts, processed, total, retry };
+            report(Math.floor(70 * processed / total));
+        };
+        const onIndexProgress = percent => {
+            if (ocrProgress) {
+                ocrProgress.indexPercent = percent;
+                report(70 + Math.floor(percent * 0.3));
+            } else if (job.reindexRunId) report(percent);
+        };
         const heartbeat = setIntervalFn(() => {
             if (renewing) return;
             renewing = true;
@@ -478,7 +492,7 @@ function createKnowledgeIngestionWorker({
             const stopped = new Promise(resolve => {
                 signal.addEventListener('abort', () => resolve(null), { once: true });
             });
-            const result = await Promise.race([processJob(job, { signal, onIndexProgress }), stopped]);
+            const result = await Promise.race([processJob(job, { signal, onIndexProgress, onOcrProgress }), stopped]);
             if (signal.aborted || result?.completedInTransaction) return;
             await queue.complete(job.id, { stage: result?.stage || 'published', payload: result || {}, workerId, attempts: job.attempts });
         } catch (error) {
@@ -486,9 +500,16 @@ function createKnowledgeIngestionWorker({
             const failure = await queue.fail(job, error, { retryable: error?.retryable !== false });
             logger.warn({
                 err: error?.message,
+                code: error?.code,
                 jobId: job.id,
                 docId: job.docId,
+                stageId: error?.stageId,
                 phase: error?.indexPhase || '',
+                step: error?.indexStep,
+                chunkIndex: error?.chunkIndex,
+                batchSize: error?.batchSize,
+                attempts: failure.attempts,
+                maxAttempts: failure.maxAttempts,
                 status: failure.status,
                 retryAt: failure.retryAt
             }, '知识库持久化索引任务执行失败');

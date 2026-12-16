@@ -3,6 +3,32 @@
 const crypto = require('crypto');
 const repository = require('../repositories/chat-conversation-turns');
 const { resolveChatProject } = require('./chat-preference-context');
+const { writeChatErrorSse } = require('./chat-errors');
+
+function chatTurnOutcome(code) {
+    if (code === 'CHAT_SESSION_DELETED') return { status: 'cancelled', code };
+    if (code === 'CHAT_CANCELLED') return { status: 'interrupted', code };
+    return { status: 'error', code };
+}
+
+function setChatAuditOutcome(audit, code) {
+    if (!audit || audit.closed) return;
+    const { status } = chatTurnOutcome(code);
+    audit.cancelled = status === 'cancelled';
+    audit.interrupted = status === 'interrupted';
+    audit.failed = status === 'error';
+    audit.reason = audit.interrupted ? 'USER_STOPPED' : code;
+}
+
+// 只有业务定义的错误码可以直接展示。数据库等底层错误只在运行日志中记录原因码。
+function chatReplyFailure({ code }, fallback = 'CHAT_SAVE_FAILED') {
+    if (code === 'CHAT_SESSION_DELETED') return { code, error: '会话已删除，停止生成并放弃保存。', retryable: false };
+    if (code === 'CHAT_CANCELLED') return { code, error: '生成已中止', retryable: true };
+    if (code === 'CHAT_REQUEST_CHANGED') return { code, error: '原提问或生成状态已变化，请刷新会话。', retryable: false };
+    if (code === 'CHAT_REPLY_CHANGED') return { code, error: '原回复已更新或移除，请刷新会话后再试。', retryable: false };
+    if (code === 'CHAT_EDIT_CHANGED') return { code, error: '会话历史已变化，请刷新后重新编辑。', retryable: false };
+    return { code: fallback, error: fallback === 'CHAT_SAVE_FAILED' ? '回复保存失败，请稍后重试。' : '回复处理失败，请稍后重试。', retryable: true };
+}
 
 function notifyTurn(turn) {
     if (turn?.resumable) require('./realtime-events').publishUserEvent(turn.user_id, 'chat.turn_state', {
@@ -66,11 +92,15 @@ async function beginChatTurn({ req, res, state, modelCfg, writeSse, onStopReques
     timer.unref?.();
     let checking = false;
     const stopTimer = turn.resumable ? setInterval(async () => {
-        if (checking || turn.status !== 'processing') return;
+        if (checking || turn.stopCode || turn.status !== 'processing') return;
         checking = true;
         try {
             const row = await repository.readTurnStopRequest(turn);
-            if ((!row || row.stop_requested) && turn.status === 'processing') onStopRequested?.();
+            if (turn.status !== 'processing' || turn.releasing || (row && row.status !== 'processing')) return;
+            if (!row || row.session_deleted || row.stop_requested) {
+                turn.stopCode = !row ? 'CHAT_REQUEST_CHANGED' : row.session_deleted ? 'CHAT_SESSION_DELETED' : 'CHAT_CANCELLED';
+                onStopRequested?.(turn.stopCode);
+            }
         } catch (error) { req.log.warn({ code: error.code }, '检查停止生成状态失败'); }
         finally { checking = false; }
     }, 1500) : null;
@@ -95,7 +125,9 @@ async function releaseChatTurn(turn, log = null, outcome = null) {
     if (!turn || turn.handled) return;
     turn.releasing ||= (async () => {
         try {
-            if (outcome && turn.status === 'processing') await repository.updateTurn(turn, { status: 'interrupted', outcome });
+            // 停止可能发生在模型连接建立前，此时还没有流结束回调。
+            const terminal = await outcome || (turn.stopCode && chatTurnOutcome(turn.stopCode));
+            if (terminal && turn.status === 'processing') await repository.updateTurn(turn, { status: 'interrupted', outcome: terminal });
             await repository.releaseTurn(turn);
             if (turn.status === 'processing') turn.status = 'interrupted';
         } catch (error) {
@@ -106,6 +138,53 @@ async function releaseChatTurn(turn, log = null, outcome = null) {
         }
     })();
     return turn.releasing;
+}
+
+async function disconnectedOutcome(turn, log, persistence) {
+    try {
+        await persistence;
+    } catch (error) {
+        if (error.name !== 'AbortError') return chatTurnOutcome(chatReplyFailure(error).code);
+    }
+    // 还没有公开正文时不会进入保存事务，断连本身也不能证明用户删除了会话。
+    if (turn?.status !== 'processing' || turn.handled) return null;
+    try {
+        const row = await repository.readTurnStopRequest(turn);
+        if (row?.session_deleted) return chatTurnOutcome('CHAT_SESSION_DELETED');
+    } catch (error) {
+        log.warn({ code: error.code }, '断连后暂时无法确认会话状态，按连接中断记录');
+    }
+    return null;
+}
+
+async function releaseDisconnectedTurn(turn, req, persistence) {
+    const audit = req.operationAudit;
+    // 提前登记释放，避免上游取消回调抢先释放租约，丢失正在核对的删除原因。
+    const outcome = disconnectedOutcome(turn, req.log, persistence).then(result => {
+        if (result?.status === 'cancelled') setChatAuditOutcome(audit, result.code);
+        return result;
+    });
+    await releaseChatTurn(turn, req.log, outcome);
+    if (audit?.detached) audit.settle({ aborted: true });
+}
+
+async function settleReplyFailure(turn, { req, res, failure, fallback, persistError, finishTrace, writeSse, endResponse }) {
+    const aborted = failure.name === 'AbortError' || failure.code === 'ERR_CANCELED';
+    const payload = chatReplyFailure(aborted && turn?.stopCode ? { code: turn.stopCode } : failure, fallback);
+    const outcome = chatTurnOutcome(payload.code);
+    setChatAuditOutcome(req.operationAudit, payload.code);
+    if (outcome.status === 'error') {
+        req.log.error({ code: failure.code, reason: payload.code }, payload.code === 'CHAT_SAVE_FAILED' ? '回复保存失败' : '回复处理失败');
+    }
+    finishTrace(outcome.status === 'error' ? 'error' : 'closed', { phase: 'reply', code: payload.code });
+    if (persistError && payload.code === 'CHAT_SAVE_FAILED') {
+        await writeChatErrorSse({ ...persistError, ...payload, writeSse, persist: true, log: req.log, conversationTurnId: turn?.id,
+            onPersisted: saved => settleChatTurnError(turn, { saved, code: payload.code, log: req.log }) });
+    } else if (!res.destroyed && !res.writableEnded) {
+        writeSse(JSON.stringify(payload));
+    }
+    await releaseChatTurn(turn, req.log, outcome);
+    await endResponse();
 }
 
 async function settleChatTurnError(turn, { saved = null, code = '', log = null } = {}) {
@@ -122,4 +201,5 @@ async function settleChatTurnError(turn, { saved = null, code = '', log = null }
     }
 }
 
-module.exports = { beginChatTurn, releaseChatTurn, settleChatTurnError };
+module.exports = { beginChatTurn, releaseChatTurn, settleChatTurnError, chatTurnOutcome, setChatAuditOutcome,
+    releaseDisconnectedTurn, settleReplyFailure };

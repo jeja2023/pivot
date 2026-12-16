@@ -301,17 +301,30 @@ async function rejectGraphClaimEvidenceByRelation(legacyRelationId, deps = {}) {
     return claimIds;
 }
 
-async function invalidateGraphClaimEvidenceForDocument({ docId } = {}, deps = {}) {
+async function refreshAffectedClaims(trx, claimIds, signal) {
+    const ids = [...new Set(claimIds.map(normalizeId).filter(Boolean))].sort((a, b) => a - b);
+    for (let start = 0; start < ids.length; start += 200) {
+        signal?.throwIfAborted();
+        await refreshGraphClaims(ids.slice(start, start + 200), { query: trx.query.bind(trx) });
+    }
+}
+
+async function invalidateGraphClaimEvidenceForDocument({ docId, userId } = {}, deps = {}) {
     const exec = deps.execute || execute;
     const q = deps.query || query;
     const safeDocId = normalizeId(docId);
     if (!safeDocId) return { evidence: 0, claims: 0 };
-    const rows = await q('SELECT DISTINCT claim_id FROM knowledge_graph_claim_evidence WHERE source_doc_id = ? AND source_state = \'active\'', [safeDocId]);
+    if (!deps.query) return transaction(trx => invalidateGraphClaimEvidenceForDocument({ docId, userId }, trx));
+    const owner = userId ? ' AND user_id = ?' : '';
+    const params = userId ? [safeDocId, userId] : [safeDocId];
+    // 兼容旧版失效后重算中断的记录，重放时也要找回已经撤下的事实。
+    const rows = await q(`SELECT DISTINCT claim_id FROM knowledge_graph_claim_evidence
+        WHERE source_doc_id = ? AND source_state IN ('active', 'inactive') ${owner}`, params);
     const evidence = await exec(`
         UPDATE knowledge_graph_claim_evidence SET source_state = 'inactive', updated_at = ?
-        WHERE source_doc_id = ? AND source_state = 'active'
-    `, [getBeijingTimestamp(), safeDocId]);
-    await refreshGraphClaims(rows.map(row => row.claim_id), deps);
+        WHERE source_doc_id = ? AND source_state = 'active' ${owner}
+    `, [getBeijingTimestamp(), ...params]);
+    await refreshAffectedClaims(deps, rows.map(row => row.claim_id));
     return { evidence: Number(evidence || 0), claims: rows.length };
 }
 
@@ -385,11 +398,11 @@ async function mergeGraphClaims({ userId, sourceEntityId, targetEntityId } = {},
 }
 
 module.exports = {
+    refreshAffectedClaims,
     captureActiveManualGraphSources,
     invalidateGraphClaimEvidenceForDocument,
     mergeGraphClaims,
     rejectGraphClaimEvidenceByRelation,
-    refreshGraphClaims,
     restoreActiveManualGraphSources,
     setGraphClaimManualReview,
     upsertGraphClaimEvidence,

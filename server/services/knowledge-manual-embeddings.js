@@ -8,6 +8,7 @@ const { generateEmbeddingsAdaptive } = require('./rag-index/embedding-client');
 const { ensureKnowledgeVectorIndex } = require('./knowledge-vector-index');
 const { buildRagSearchContent } = require('./rag-tokenizer');
 const { clearRagCacheForUser } = require('./rag-cache');
+const { createEmbeddingProfileScan } = require('./knowledge-embedding-recovery');
 const { logger: defaultLogger } = require('../logger');
 
 function normalizeId(value) {
@@ -89,31 +90,31 @@ async function hydrateManualKnowledgeArticleEmbeddings({ legacyDocId, userId, us
     return { indexed, missing, status, embeddingProfile: profile };
 }
 
-async function recoverManualKnowledgeArticleEmbeddings({ limit = 50, logger = defaultLogger } = {}) {
+const manualScan = createEmbeddingProfileScan({ query, manual: true });
+let manualRecovery = null;
+
+// 启动补齐可能仍在等待模型响应，定时巡检复用这一轮，避免同一篇文章重复写入。
+function recoverManualKnowledgeArticleEmbeddings(options) {
+    manualRecovery ||= recoverManualPage(options).finally(() => { manualRecovery = null; });
+    return manualRecovery;
+}
+
+async function recoverManualPage({ limit = 50, logger = defaultLogger } = {}) {
     await require('./knowledge-article-index').upgradePublishedArticleIndexes();
     const config = getSystemEmbeddingConfig();
-    if (!String(config?.http?.url || '').trim()) {
+    const endpoint = String(config?.http?.url || '').trim();
+    if (!endpoint) {
         return { scanned: 0, ready: 0, lexicalReady: 0, failed: 0 };
     }
     const expectedProfile = getEmbeddingProfile(config);
     const safeLimit = Math.max(1, Math.min(Number.parseInt(limit, 10) || 50, 500));
-    const rows = await query(`
-        SELECT d.id, d.user_id,
-               STRING_AGG(DISTINCT NULLIF(chunk.embedding_profile, ''), CHR(31)) AS embedding_profiles
-        FROM knowledge_docs d
-        JOIN knowledge_documents product ON product.id = d.product_document_id AND product.deleted_at IS NULL
-        JOIN knowledge_sources source ON source.id = product.source_id AND source.deleted_at IS NULL
-        JOIN knowledge_chunks chunk ON chunk.doc_id = d.id
-        WHERE source.kind = 'manual' AND product.lifecycle_status = 'published' AND product.legacy_doc_id = d.id
-          AND d.deleted_at IS NULL AND d.status IN ('ready', 'lexical_ready')
-        GROUP BY d.id, d.user_id
-        HAVING BOOL_OR(chunk.embedding IS NULL OR COALESCE(chunk.embedding_profile, '') <> ?)
-        ORDER BY d.updated_at ASC, d.id ASC LIMIT ?
-    `, [expectedProfile, safeLimit]);
+    const rows = await manualScan.readProfilePage({ profileKey: `${endpoint}|${expectedProfile}`,
+        expected: expectedProfile, limit: safeLimit, now: Date.now() });
     let ready = 0;
     let lexicalReady = 0;
     let failed = 0;
     for (const row of rows) {
+        if (!row.needs_embedding) continue;
         try {
             const result = await hydrateManualKnowledgeArticleEmbeddings({ legacyDocId: row.id, userId: row.user_id, logger });
             if (result.status === 'ready') ready += 1;

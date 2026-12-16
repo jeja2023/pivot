@@ -30,6 +30,12 @@ test('知识库索引租约被重新领取后，旧执行不能覆盖新任务�
         assert.equal(await queue.complete(first.id, { ...lease(first) }), false);
         assert.equal((await queue.fail(first, new Error('旧任务失败'))).status, 'unchanged');
         const staleLease = { jobId: first.id, ...lease(first) };
+        const ocrPages = require('../server/repositories/knowledge-ocr-pages');
+        const hash = 'b'.repeat(64);
+        await ocrPages.savePage(doc.id, user.id, hash, 1, '新扫描结果', null, { jobId: second.id, ...lease(second) });
+        await assert.rejects(ocrPages.savePage(doc.id, user.id, hash, 1, '迟到的扫描结果', null, staleLease),
+            error => error.code === 'KNOWLEDGE_JOB_LEASE_LOST');
+        assert.equal((await ocrPages.loadPages(doc.id, user.id, hash)).get(1), '新扫描结果');
         await assert.rejects(markKnowledgeDocumentError({ docId: doc.id, userId: user.id, error: '旧任务失败', lease: staleLease }), error => error.code === 'KNOWLEDGE_JOB_LEASE_LOST');
         await assert.rejects(markKnowledgeDocumentRebuildError({ docId: doc.id, userId: user.id, error: '旧任务失败', lease: staleLease }), error => error.code === 'KNOWLEDGE_JOB_LEASE_LOST');
         assert.equal((await queryOne('SELECT status FROM knowledge_docs WHERE id = ?', [doc.id])).status, 'processing');

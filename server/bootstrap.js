@@ -2,8 +2,10 @@ const {
     recoverStaleKnowledgeDocumentIndexes,
     startKnowledgeIngestionWorker,
     createKnowledgeEmbeddingRecoveryRunner,
+    scheduleLexicalReadyKnowledgeDocuments,
     scheduleEmbeddingProfileMismatchedDocuments
 } = require('./services/rag-documents');
+const { runEmbeddingRecoveryChecks } = require('./services/knowledge-embedding-recovery');
 const { recoverKnowledgeEvaluationRuns } = require('./services/knowledge-evaluations');
 const { createKnowledgeSourceSyncScheduler, runKnowledgeSourceSync } = require('./services/knowledge-sources');
 const { backfillKnowledgeProductProjections, refreshKnowledgeFreshness } = require('./services/knowledge-content');
@@ -151,15 +153,13 @@ function startBackgroundServices({
         startKnowledgeEmbeddingRecoveryRunner: () => startManagedRunner(() => createKnowledgeEmbeddingRecoveryRunner({
             logger,
             initialDelayMs: DEFAULT_STARTUP_STAGGER_MS.embeddingRecoveryMs,
-            recover: async () => {
-                const [lexical, mismatched, manual] = await Promise.all([
-                    require('./services/rag-documents').scheduleLexicalReadyKnowledgeDocuments(),
-                    scheduleEmbeddingProfileMismatchedDocuments(),
-                    recoverManualKnowledgeArticleEmbeddings(),
-                    refreshKnowledgeFreshness()
-                ]);
-                return { scheduled: Number(lexical.scheduled || 0) + Number(mismatched.scheduled || 0) + Number(manual.ready || 0), lexical, mismatched, manual };
-            }
+            recover: () => runEmbeddingRecoveryChecks({
+                freshness: refreshKnowledgeFreshness,
+                lexical: scheduleLexicalReadyKnowledgeDocuments,
+                mismatched: scheduleEmbeddingProfileMismatchedDocuments,
+                manual: recoverManualKnowledgeArticleEmbeddings,
+                logger
+            })
         })),
         startKnowledgeSourceSyncScheduler: () => startManagedRunner(() => createKnowledgeSourceSyncScheduler({ run: runKnowledgeSourceSync, logger })),
         recoverAgentRuns,

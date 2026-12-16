@@ -118,6 +118,27 @@ test('全局参数只提交跨分类实际变更，保留精度并保护草稿',
     assert.equal(await concurrency.inputValue(), '2');
 });
 
+test('知识库 OCR 参数支持关闭自动续处理、零重试和越界校验', async t => {
+    const page = await openSettings(t);
+    await page.locator('#runtime-search').fill('knowledge_ocr');
+    const field = name => page.locator('[data-runtime-key="knowledge_ocr_' + name + '"]');
+    const save = page.locator('#runtime-settings-page-save');
+    assert.equal(await field('auto_continue').isChecked(), true);
+    await field('auto_continue').uncheck();
+    await field('retries').fill('0');
+    await field('concurrency').fill('9');
+    assert.equal(await field('concurrency').getAttribute('aria-invalid'), 'true');
+    await field('concurrency').fill('3');
+    await field('batch_pages').fill('20');
+    await field('max_pages').fill('1200');
+    await save.click();
+    await page.waitForFunction(() => window.saves.length === 1);
+    assert.deepEqual(await page.evaluate(() => window.saves[0]), {
+        knowledge_ocr_auto_continue: 0, knowledge_ocr_retries: 0, knowledge_ocr_concurrency: 3,
+        knowledge_ocr_batch_pages: 20, knowledge_ocr_max_pages: 1200
+    });
+});
+
 test('全局参数在桌面和手机均可切换八类，普通管理员只读', async t => {
     const page = await openSettings(t);
     await page.evaluate(async () => { window.editable = false; await window.Pivot.legacy.loadSettings(); });

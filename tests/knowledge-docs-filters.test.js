@@ -223,6 +223,36 @@ test('知识库文档列表与统计摘要支持按状态和上传用户筛选�
     }
 });
 
+test('扫描页进度只显示当前任务且不暴露内部参数，续处理校验权限和文档总上限', async () => {
+    const name = 'ocr_route_' + Date.now();
+    const id = Number(db.prepare("INSERT INTO users (username, password_hash, nickname, role, status, created_at) VALUES (?, 'hash', ?, 'user', 'active', NOW())").run(name, name).lastInsertRowid);
+    const user = { id, username: name, role: 'user' };
+    const coverage = { complete: false, omittedPages: [5001], ocrLimitPages: 1, ocrMaxPages: 5000 };
+    const docId = Number(db.prepare(`INSERT INTO knowledge_docs (user_id, name, source_path, status, extraction_coverage_json, created_at, updated_at)
+        VALUES (?, '扫描.pdf', '扫描.pdf', 'ready', ?::jsonb, NOW(), NOW())`).run(id, JSON.stringify(coverage)).lastInsertRowid);
+    try {
+        const params = { id: String(docId) };
+        assert.equal((await invokePost('/docs/:id/resume-ocr', { user: { id: id + 1, role: 'user' }, params })).statusCode, 404);
+        const limit = await invokePost('/docs/:id/resume-ocr', { user, params });
+        assert.equal(limit.statusCode, 409);
+        assert.match(limit.body.error, /扫描页上限/);
+        const state = { processed: 25, total: 100, retry: 1 };
+        db.prepare(`INSERT INTO knowledge_ingestion_jobs (doc_id, user_id, job_type, status, attempts, idempotency_key, payload_json)
+            VALUES (?, ?, 'index', 'running', 2, ?, ?)`).run(docId, id, name,
+            JSON.stringify({ requestedBy: id, ocrProgress: { ...state, attempt: 2, extra: '内部记录' } }));
+        const list = await invokeGet('/docs', { user });
+        assert.deepEqual(list.body.data[0].ocr_progress, state);
+        assert.equal(list.body.data[0].index_job_status, 'running');
+        assert.doesNotMatch(JSON.stringify(list.body), /内部记录|requestedBy/);
+        assert.deepEqual((await invokeGet('/docs/:id', { user, params })).body.doc.ocr_progress, state);
+        db.prepare('UPDATE knowledge_ingestion_jobs SET attempts = 3 WHERE doc_id = ?').run(docId);
+        assert.equal((await invokeGet('/docs/:id', { user, params })).body.doc.ocr_progress, undefined);
+    } finally {
+        db.prepare('DELETE FROM knowledge_docs WHERE id = ?').run(docId);
+        db.prepare('DELETE FROM users WHERE id = ?').run(id);
+    }
+});
+
 test('知识库前端工具栏包含状态筛选、上传用户筛选与批量重建失败入口', () => {
     const html = fs.readFileSync(path.join(__dirname, '..', 'client', 'chat', 'partials', 'workspaces', 'knowledge.html'), 'utf8');
     assert.match(html, /id="rag-status-filter"/);

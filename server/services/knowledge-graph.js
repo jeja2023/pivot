@@ -1,9 +1,14 @@
 const { buildGraphQualitySignals } = require('./knowledge-graph-quality');
-const { query, queryOne, execute, transaction } = require('../db/client');
+const { query, queryOne, execute, transaction, isPgStatementTimeout } = require('../db/client');
+const graphQueries = require('../repositories/knowledge-graph-queries');
+const { expandGraphRelations, findGraphClaims } = require('../repositories/knowledge-graph-traversal');
+const { createKnowledgeReadBudget } = require('../repositories/knowledge-read-budget');
+const { getRequestId } = require('./request-context');
 const { logger } = require('../logger');
 const { getBeijingTimestamp } = require('../time');
 const { buildRagSearchTerms } = require('./rag-tokenizer');
 const knowledgeRepository = require('../repositories/knowledge');
+const { limitKnowledgeLockWait } = require('../repositories/knowledge-ingestion-lease');
 const { isSuperAdmin } = require('../permissions');
 const { normalizeKnowledgeUser } = require('./knowledge-access');
 const { normalizeGraphRelationType } = require('./knowledge-graph-ontology');
@@ -291,6 +296,7 @@ async function indexKnowledgeGraphForChunks({ userId, docId, chunks, deps = {}, 
 }
 
 async function clearKnowledgeGraphForDocument(docId, deps = {}) {
+    if (!deps.query) return transaction(trx => clearKnowledgeGraphForDocument(docId, graphTrxDeps(trx)));
     const q = deps.query || query, exec = deps.execute || execute;
     await invalidateKnowledgeGraphSources({ docId, reason: 'source_rebuilt' }, deps);
     const chunkIds = ((await q('SELECT id FROM knowledge_chunks WHERE doc_id = ?', [docId])) || []).map(row => row.id);
@@ -423,24 +429,33 @@ function createKnowledgeGraphMaintenanceRunner({
 async function invalidateKnowledgeGraphSources({ userId = null, docId, reason = 'source_changed' } = {}, deps = {}) {
     const safeDocId = Number.parseInt(docId, 10);
     if (!Number.isSafeInteger(safeDocId) || safeDocId <= 0) return { relations: 0, mentions: 0, claims: 0 };
-    const exec = deps.execute || execute;
-    const q = deps.query || query;
+    if (!deps.query) {
+        return (deps.transaction || transaction)(async trx => {
+            await limitKnowledgeLockWait(trx);
+            const doc = await trx.queryOne(`SELECT user_id, deleted_at, is_enabled, lifecycle_status FROM knowledge_docs
+                WHERE id = ? AND index_stage_of IS NULL FOR UPDATE`, [safeDocId]);
+            const inactive = doc && (doc.deleted_at || Number(doc.is_enabled ?? 1) === 0 || ['expired', 'archived'].includes(doc.lifecycle_status));
+            if (!doc || (userId && Number(doc.user_id) !== Number(userId)) ||
+                (deps.lifecycle && !inactive)) return { relations: 0, mentions: 0, claims: 0, skipped: true };
+            return invalidateKnowledgeGraphSources({ docId: safeDocId, userId: doc.user_id, reason }, graphTrxDeps(trx));
+        }, { statementTimeoutMs: 60000 });
+    }
+    const exec = deps.execute;
     const relationParams = userId ? [getBeijingTimestamp(), safeDocId, Number(userId)] : [getBeijingTimestamp(), safeDocId];
     const relationUserSql = userId ? ' AND user_id = ?' : '';
-    const relationRows = await q(`SELECT id FROM knowledge_relations WHERE source_doc_id = ?${relationUserSql}`, userId ? [safeDocId, Number(userId)] : [safeDocId]);
     const mentions = await exec(`
         UPDATE knowledge_entity_mentions SET source_state = 'inactive', updated_at = ?
-        WHERE doc_id = ?${relationUserSql}
+        WHERE doc_id = ?${relationUserSql} AND source_state IS DISTINCT FROM 'inactive'
     `, relationParams);
     const relations = await exec(`
         UPDATE knowledge_relations SET source_state = 'inactive',
             status = CASE WHEN COALESCE(frozen, FALSE) = FALSE AND origin <> 'manual' THEN 'deleted' ELSE status END,
             updated_at = ?
-        WHERE source_doc_id = ?${relationUserSql}
+        WHERE source_doc_id = ?${relationUserSql} AND source_state IS DISTINCT FROM 'inactive'
     `, relationParams);
-    const facts = await invalidateGraphClaimEvidenceForDocument({ docId: safeDocId }, deps);
+    const facts = await invalidateGraphClaimEvidenceForDocument({ docId: safeDocId, userId }, deps);
     await refreshGraphEntityEvidenceForDocument(safeDocId, deps);
-    return { relations: Number(relations || relationRows.length || 0), mentions: Number(mentions || 0), claims: Number(facts?.claims || 0), reason };
+    return { relations: Number(relations || 0), mentions: Number(mentions || 0), claims: Number(facts?.claims || 0), reason };
 }
 
 async function getGraphSummaryAsync(userOrId, scope = {}) {
@@ -463,23 +478,34 @@ async function getGraphSummaryAsync(userOrId, scope = {}) {
     const orphanEntities = Number(counts.orphans || 0);
     const lowConfidenceRelations = Number(counts.low_confidence);
     const sourceLessRelations = Number(counts.source_less);
-    const duplicateSuggestions = hasGraphScope(scope) ? [] : await suggestDuplicateEntities(normalizedUser.id, 5);
-    const quality = buildGraphQualitySignals({ entityCount, relationCount, mentionCount, pendingRelationCount, orphanEntities, lowConfidenceRelations, sourceLessRelations, duplicateSuggestions });
+    let partialPhase = counts.capped ? 'counts' : '';
+    let duplicateSuggestions = [];
+    if (!partialPhase && !hasGraphScope(scope) && entityCount > 1) {
+        try {
+            duplicateSuggestions = await suggestDuplicateEntities(normalizedUser.id, 5);
+        } catch (error) {
+            if (!isPgStatementTimeout(error)) throw error;
+            partialPhase = 'duplicates';
+        }
+    }
+    const quality = partialPhase ? null : buildGraphQualitySignals({ entityCount, relationCount, mentionCount, pendingRelationCount, orphanEntities, lowConfidenceRelations, sourceLessRelations, duplicateSuggestions });
     let scopedDoc = null;
     const normalizedScope = normalizeGraphScope(scope);
     if (normalizedScope.docIds.length === 1) {
         const documentAccess = buildGraphDocumentAccessFilter(userOrId, 'd');
-        scopedDoc = await queryOne(`
+        [scopedDoc] = await graphQueries.query(`
             SELECT d.id, d.name
             FROM knowledge_docs d
             WHERE d.id = ? AND d.deleted_at IS NULL AND ${documentAccess.sql}
         `, [normalizedScope.docIds[0], ...documentAccess.params]);
     }
+    if (partialPhase) logger.warn({ requestId: getRequestId(), phase: partialPhase, code: '57014', docId: scopedDoc?.id }, '知识图谱统计超时，已返回基础计数');
     return {
         extractionMode: GRAPH_EXTRACTION_MODE, qualityNotice: GRAPH_QUALITY_NOTICE,
         entities: entityCount, relations: relationCount, pendingRelations: pendingRelationCount,
         mentions: mentionCount, topTypes: counts.top_types || [], quality,
-        suggestions: quality.recommendations, duplicateSuggestions,
+        ...(partialPhase ? { partial: true, capped: counts.capped || {} } : {}),
+        suggestions: quality?.recommendations || [], duplicateSuggestions,
         doc: scopedDoc ? { id: scopedDoc.id, name: scopedDoc.name } : null
     };
 }
@@ -503,20 +529,26 @@ async function listEntities({ userId, user = null, query: queryText = '', type =
     if (normalizedQuery) { where.push('(e.normalized_name LIKE ? OR e.name LIKE ?)'); params.push(`%${normalizedQuery}%`, `%${String(queryText).trim()}%`); }
     if (type) { where.push('e.type = ?'); params.push(type); }
     if (quality === 'orphan') {
-        where.push(`NOT EXISTS (SELECT 1 FROM knowledge_relations r WHERE r.user_id = e.user_id AND r.status IN ('active', 'pending') AND ${graphRelationEvidenceReadySql('r')} AND (r.source_entity_id = e.id OR r.target_entity_id = e.id) ${orphanRelationScope.sql})`);
-        params.push(...orphanRelationScope.params);
+        // 两个方向分别走端点索引，避免对每个实体重复遍历整份关系集合。
+        for (const endpoint of ['source_entity_id', 'target_entity_id']) {
+            where.push(`NOT EXISTS (SELECT 1 FROM knowledge_relations r WHERE r.user_id = e.user_id
+                AND r.${endpoint} = e.id AND r.status IN ('active', 'pending')
+                AND ${graphRelationEvidenceReadySql('r')} ${orphanRelationScope.sql})`);
+            params.push(...orphanRelationScope.params);
+        }
     }
     if (quality === 'low') { where.push('e.confidence < ?'); params.push(0.62); }
     const whereSql = where.join(' AND ');
     const relationAccess1 = buildGraphRelationAccessFilter(user || userId, 'r1'), relationAccess2 = buildGraphRelationAccessFilter(user || userId, 'r2');
     const pageEnd = safeOffset + safeLimit;
     const candidateLimit = Math.max(pageEnd, Math.min(Math.max(pageEnd * 3, GRAPH_ENTITY_CANDIDATE_MIN), GRAPH_ENTITY_CANDIDATE_MAX));
-    const rows = await knowledgeRepository.listGraphEntityCandidates({
-        whereSql, params, candidateLimit, degreeCap: GRAPH_ENTITY_DEGREE_CAP,
+    const { rows, ...counted } = await knowledgeRepository.listGraphEntityCandidates({
+        whereSql, params, candidateLimit, degreeCap: GRAPH_ENTITY_DEGREE_CAP, limit: safeLimit, offset: safeOffset,
         mentionScope, relationAccess1, relationScope1, relationAccess2, relationScope2,
         relationEvidenceReady1: graphRelationEvidenceReadySql('r1'),
         relationEvidenceReady2: graphRelationEvidenceReadySql('r2')
     });
+    if (counted.partial) return { data: rows, ...counted, limit: safeLimit, offset: safeOffset };
     const ranked = (rows || []).map(({ source_relation_count: sourceCount, target_relation_count: targetCount, ...row }) => {
         const source = Number(sourceCount || 0), target = Number(targetCount || 0), mentions = Number(row.mention_count || 0);
         return {
@@ -530,13 +562,13 @@ async function listEntities({ userId, user = null, query: queryText = '', type =
         || b.mention_count - a.mention_count
         || (Date.parse(b.updated_at) || 0) - (Date.parse(a.updated_at) || 0)
         || Number(b.id) - Number(a.id));
-    const counted = await knowledgeRepository.countGraphRowsBounded(`FROM knowledge_entities e WHERE ${whereSql}`, params);
     return { data: ranked.slice(safeOffset, pageEnd), ...counted, limit: safeLimit, offset: safeOffset };
 }
 
 async function getEntityGraph({ userId, user = null, entityId, depth = 1, limit = 80, status = 'active', relationType = '', minConfidence = null, scope = {} }) {
     const entityAccess = buildGraphEntityAccessFilter(user || userId, 'e'), entityScope = buildGraphEntityScopeSql(scope);
-    const entity = await queryOne(`SELECT * FROM knowledge_entities e WHERE e.id = ? AND ${entityAccess.sql} AND e.deleted_at IS NULL AND ${graphEntityEvidenceReadySql('e')} ${entityScope.sql}`, [entityId, ...entityAccess.params, ...entityScope.params]);
+    const read = createKnowledgeReadBudget(8500);
+    const [entity] = await read(`SELECT * FROM knowledge_entities e WHERE e.id = ? AND ${entityAccess.sql} AND e.deleted_at IS NULL AND ${graphEntityEvidenceReadySql('e')} ${entityScope.sql}`, [entityId, ...entityAccess.params, ...entityScope.params], 1500);
     if (!entity) return null;
     const safeLimit = Math.min(Math.max(Number.parseInt(limit, 10) || 80, 10), 300);
     const safeDepth = Math.min(Math.max(Number.parseInt(depth, 10) || 1, 1), 2);
@@ -545,9 +577,9 @@ async function getEntityGraph({ userId, user = null, entityId, depth = 1, limit 
     const relationScope = buildGraphRelationRecordScopeSql(scope, 'r');
     const visitedEntityIds = new Set([Number(entity.id)]);
     const relationMap = new Map();
+    let partial = false;
     let frontier = [Number(entity.id)];
     for (let hop = 0; hop < safeDepth && frontier.length && relationMap.size < safeLimit; hop += 1) {
-        const placeholders = frontier.map(() => '?').join(',');
         const baseWhere = [
             relationAccess.sql,
             `r.status IN (${statusList.map(() => '?').join(',')})`,
@@ -565,40 +597,15 @@ async function getEntityGraph({ userId, user = null, entityId, depth = 1, limit 
         if (Number.isFinite(min)) { baseWhere.push('r.confidence >= ?'); baseParams.push(Math.min(Math.max(min, 0), 1)); }
         const baseWhereSql = baseWhere.join(' AND ');
         const limitNeeded = safeLimit - relationMap.size;
-        const rows = await query(`
-            WITH matched_relations AS (
-                SELECT r.id, r.confidence, r.updated_at
-                FROM knowledge_relations r
-                JOIN knowledge_entities s ON s.id = r.source_entity_id AND s.deleted_at IS NULL
-                JOIN knowledge_entities t ON t.id = r.target_entity_id AND t.deleted_at IS NULL
-                WHERE ${baseWhereSql} AND r.source_entity_id IN (${placeholders})
-                UNION
-                SELECT r.id, r.confidence, r.updated_at
-                FROM knowledge_relations r
-                JOIN knowledge_entities s ON s.id = r.source_entity_id AND s.deleted_at IS NULL
-                JOIN knowledge_entities t ON t.id = r.target_entity_id AND t.deleted_at IS NULL
-                WHERE ${baseWhereSql} AND r.target_entity_id IN (${placeholders})
-                 ORDER BY confidence DESC, updated_at DESC, id DESC
-                LIMIT ?
-            )
-            SELECT r.*, s.name AS source_name, s.type AS source_type, t.name AS target_name, t.type AS target_type,
-                   d.name AS doc_name, c.content AS chunk_text, evidence.excerpt_text, evidence.locator_json, evidence.stance,
-                   claim.confidence_reason_json
-            FROM matched_relations m
-            JOIN knowledge_relations r ON r.id = m.id
-            JOIN knowledge_entities s ON s.id = r.source_entity_id AND s.deleted_at IS NULL
-            JOIN knowledge_entities t ON t.id = r.target_entity_id AND t.deleted_at IS NULL
-            LEFT JOIN knowledge_docs d ON d.id = r.source_doc_id
-            LEFT JOIN knowledge_chunks c ON c.id = r.source_chunk_id
-            LEFT JOIN knowledge_graph_claim_evidence evidence ON evidence.id = (
-                SELECT e.id FROM knowledge_graph_claim_evidence e
-                WHERE e.legacy_relation_id = r.id AND e.source_state = 'active'
-                ORDER BY e.confidence DESC
-                LIMIT 1
-            )
-            LEFT JOIN knowledge_graph_claims claim ON claim.id = evidence.claim_id
-             ORDER BY m.confidence DESC, m.updated_at DESC, m.id DESC
-        `, [...baseParams, ...frontier, ...baseParams, ...frontier, limitNeeded]);
+        let rows;
+        try {
+            rows = await expandGraphRelations({ read, frontier, baseWhereSql, baseParams, limitNeeded });
+        } catch (error) {
+            if (!hop || !isPgStatementTimeout(error) && error.code !== 'KNOWLEDGE_READ_TIMEOUT') throw error;
+            partial = true;
+            logger.warn({ requestId: getRequestId(), phase: 'second_hop', code: error.code }, '图谱二跳展开超时，保留直接关系');
+            break;
+        }
         const next = new Set();
         for (const row of rows || []) {
             relationMap.set(Number(row.id), row);
@@ -615,7 +622,7 @@ async function getEntityGraph({ userId, user = null, entityId, depth = 1, limit 
         nodeMap.set(row.source_entity_id, { id: row.source_entity_id, name: row.source_name, type: row.source_type });
         nodeMap.set(row.target_entity_id, { id: row.target_entity_id, name: row.target_name, type: row.target_type });
     });
-    return { center: entity, depth: safeDepth, nodes: Array.from(nodeMap.values()), relations };
+    return { center: entity, depth: partial ? 1 : safeDepth, partial, nodes: Array.from(nodeMap.values()), relations };
 }
 
 function normalizeRelationStatusFilter(status = 'active') {
@@ -640,7 +647,7 @@ async function listRelations({ userId, user = null, entityId = null, relationTyp
     const min = Number(minConfidence);
     if (Number.isFinite(min)) { where.push('r.confidence >= ?'); params.push(Math.min(Math.max(min, 0), 1)); }
     const whereSql = where.join(' AND ');
-    const data = await query(`
+    const data = await graphQueries.query(`
         SELECT r.*, s.name AS source_name, s.type AS source_type, t.name AS target_name, t.type AS target_type,
                d.name AS doc_name, c.content AS chunk_text
         FROM knowledge_relations r
@@ -651,26 +658,27 @@ async function listRelations({ userId, user = null, entityId = null, relationTyp
         WHERE ${whereSql}
         ORDER BY r.confidence DESC, r.updated_at DESC, r.id DESC
         LIMIT ? OFFSET ?
-    `, [...params, safeLimit, safeOffset]);
+    `, [...params, safeLimit, safeOffset], 6500);
     const counted = await knowledgeRepository.countGraphRowsBounded(`
         FROM knowledge_relations r
         JOIN knowledge_entities s ON s.id = r.source_entity_id AND s.deleted_at IS NULL
         JOIN knowledge_entities t ON t.id = r.target_entity_id AND t.deleted_at IS NULL
         WHERE ${whereSql}
-    `, params);
+    `, params, { known: data.length ? safeOffset + data.length : 0,
+        complete: data.length < safeLimit && (safeOffset === 0 || data.length > 0), phase: 'relation_total' });
     return { data: data || [], ...counted, limit: safeLimit, offset: safeOffset };
 }
 
 async function suggestDuplicateEntities(userId, limit = 20) {
     const safeLimit = Math.min(Math.max(Number.parseInt(limit, 10) || 20, 1), 100);
-    const rows = await query(`
+    const rows = await graphQueries.query(`
         SELECT id, name, normalized_name, type, aliases, confidence, updated_at
         FROM knowledge_entities
         WHERE user_id = ? AND deleted_at IS NULL AND ${graphEntityEvidenceReadySql('knowledge_entities')}
         ORDER BY evidence_count DESC, updated_at DESC, id DESC
         LIMIT 250
     `, [userId]);
-    return await scoreKnowledgeEntityResolutionCandidates(rows || [], { limit: safeLimit });
+    return await scoreKnowledgeEntityResolutionCandidates(rows || [], { limit: safeLimit }, graphQueries);
 }
 
 // 在 JS 打分前，最多从 SQL 拉取的候选实体数量上限。
@@ -693,40 +701,38 @@ async function findQueryEntities(userId, queryText, limit = GRAPH_CONTEXT_ENTITY
         aliasClauses.push("alias.normalized_alias LIKE ? ESCAPE '!'");
     });
     const aliasAccess = buildGraphEntityAccessFilter(options.user || userId, 'alias');
-    const rows = await query(`
+    const read = options.read || createKnowledgeReadBudget(3500, options.signal);
+    // 在统计提及和合并别名前截取候选。精确名称与别名命中优先，权限、来源及文档过滤在截取前执行。
+    const rows = await read(`
         WITH matched_ids AS (
-            SELECT e.id FROM knowledge_entities e
-            WHERE e.deleted_at IS NULL AND ${graphEntityEvidenceReadySql('e')}
-              AND (${nameClauses.join(' OR ')}) ${access.sql ? `AND ${access.sql}` : ''}
-            UNION
-            SELECT alias.entity_id AS id FROM knowledge_entity_aliases alias
-            WHERE (${aliasClauses.join(' OR ')}) ${aliasAccess.sql ? `AND ${aliasAccess.sql}` : ''}
+            SELECT e.id, e.normalized_name = ? AS exact_match FROM knowledge_entities e
+            WHERE e.deleted_at IS NULL AND (${nameClauses.join(' OR ')}) AND ${access.sql}
+            UNION ALL
+            SELECT alias.entity_id AS id, alias.normalized_alias = ? AS exact_match FROM knowledge_entity_aliases alias
+            WHERE (${aliasClauses.join(' OR ')}) AND ${aliasAccess.sql}
+        ), candidates AS MATERIALIZED (
+            SELECT e.id, BOOL_OR(hit.exact_match) AS exact_match
+            FROM matched_ids hit JOIN knowledge_entities e ON e.id = hit.id
+            WHERE e.deleted_at IS NULL AND ${access.sql} AND ${graphEntityEvidenceReadySql('e')} ${scopeFilter.sql}
+            GROUP BY e.id
+            ORDER BY exact_match DESC, e.evidence_count DESC, e.confidence DESC, e.id ASC LIMIT ?
         )
-        SELECT e.*,
-               COALESCE(mention_stats.mention_count, 0) AS mention_count,
-               COALESCE(alias_stats.matched_aliases, '') AS matched_aliases
-        FROM matched_ids hit
-        JOIN knowledge_entities e ON e.id = hit.id
-        LEFT JOIN LATERAL (
+        SELECT e.*, mention_stats.mention_count, COALESCE(alias_stats.matched_aliases, '') AS matched_aliases
+        FROM candidates hit JOIN knowledge_entities e ON e.id = hit.id
+        CROSS JOIN LATERAL (
             SELECT COUNT(*) AS mention_count FROM knowledge_entity_mentions m
             WHERE m.entity_id = e.id AND COALESCE(m.source_state, 'active') = 'active'
-        ) mention_stats ON TRUE
-        LEFT JOIN LATERAL (
+        ) mention_stats
+        CROSS JOIN LATERAL (
             SELECT STRING_AGG(DISTINCT alias.alias, ' ') AS matched_aliases FROM knowledge_entity_aliases alias
             WHERE alias.entity_id = e.id AND alias.user_id = e.user_id
-        ) alias_stats ON TRUE
-        WHERE e.deleted_at IS NULL AND ${graphEntityEvidenceReadySql('e')}
-        ${scopeFilter.sql}
-          ${access.sql ? `AND ${access.sql}` : ''}
-        ORDER BY (e.normalized_name = ?) DESC, COALESCE(mention_stats.mention_count, 0) DESC, e.evidence_count DESC, e.confidence DESC, e.id ASC
-        LIMIT ?
+        ) alias_stats
+        ORDER BY hit.exact_match DESC, mention_stats.mention_count DESC, e.evidence_count DESC, e.confidence DESC, e.id ASC
     `, [
-        ...likeParams, ...access.params,
-        ...likeParams, ...aliasAccess.params,
-        ...scopeFilter.params, ...access.params,
-        normalizeEntityName(queryText),
-        QUERY_ENTITY_CANDIDATE_LIMIT
-    ]);
+        normalizeEntityName(queryText), ...likeParams, ...access.params,
+        normalizeEntityName(queryText), ...likeParams, ...aliasAccess.params,
+        ...access.params, ...scopeFilter.params, QUERY_ENTITY_CANDIDATE_LIMIT
+    ], 3000);
     return (rows || [])
         .map(row => {
             const haystack = `${row.name} ${row.normalized_name} ${row.aliases || ''} ${row.matched_aliases || ''}`.toLowerCase();
@@ -739,40 +745,17 @@ async function findQueryEntities(userId, queryText, limit = GRAPH_CONTEXT_ENTITY
 }
 
 async function getGraphContextForQuery(userId, queryText, options = {}) {
-    const entities = await findQueryEntities(userId, queryText, options.entityLimit || GRAPH_CONTEXT_ENTITY_LIMIT, options);
-    if (entities.length === 0) return { entities: [], relations: [], chunkIds: [], context: '' };
-    const entityIds = entities.map(entity => entity.id);
-    const placeholders = entityIds.map(() => '?').join(',');
-    const relationScope = buildGraphRelationScopeSql(options.scope, 'd', 'claim');
-    const access = buildGraphRelationAccessFilter(options.user || userId, 'claim');
-    const relations = await query(`
-        SELECT * FROM (
-            SELECT DISTINCT ON (claim.id)
-                   evidence.legacy_relation_id AS id, claim.id AS claim_id, claim.user_id,
-                   claim.source_entity_id, claim.target_entity_id, claim.relation_type, claim.description,
-                   claim.confidence, claim.status, claim.evidence_count, claim.last_evidence_at,
-                   evidence.source_doc_id, evidence.source_chunk_id, evidence.excerpt_hash, evidence.excerpt_text, evidence.locator_json,
-                   s.name AS source_name, t.name AS target_name, d.name AS doc_name
-            FROM knowledge_graph_claims claim
-            JOIN knowledge_entities s ON s.id = claim.source_entity_id AND s.deleted_at IS NULL
-            JOIN knowledge_entities t ON t.id = claim.target_entity_id AND t.deleted_at IS NULL
-            JOIN knowledge_graph_claim_evidence evidence ON evidence.claim_id = claim.id AND evidence.source_state = 'active'
-            JOIN knowledge_docs d ON d.id = evidence.source_doc_id AND ${graphDocumentReadySql('d')}
-            WHERE claim.status = 'active'
-              AND ${access.sql}
-              AND (claim.source_entity_id IN (${placeholders}) OR claim.target_entity_id IN (${placeholders}))
-              ${relationScope.sql}
-            ORDER BY claim.id, claim.confidence DESC, evidence.confidence DESC, evidence.updated_at DESC
-        ) ranked_claims
-        ORDER BY confidence DESC, evidence_count DESC, last_evidence_at DESC NULLS LAST, claim_id DESC
-        LIMIT ?
-    `, [
-        ...access.params,
-        ...entityIds,
-        ...entityIds,
-        ...relationScope.params,
-        options.relationLimit || GRAPH_CONTEXT_RELATION_LIMIT
-    ]);
+    const read = createKnowledgeReadBudget(5000, options.signal);
+    const entityLimit = Math.min(50, Math.max(1, Number.parseInt(options.entityLimit, 10) || GRAPH_CONTEXT_ENTITY_LIMIT));
+    const entities = await findQueryEntities(userId, queryText, entityLimit, { ...options, read });
+    if (!entities.length) return { entities: [], relations: [], chunkIds: [], context: '' };
+    const relations = await findGraphClaims({
+        read, entityIds: entities.map(entity => entity.id),
+        scope: buildGraphRelationScopeSql(options.scope, 'd', 'claim'),
+        access: buildGraphRelationAccessFilter(options.user || userId, 'claim'),
+        ready: graphDocumentReadySql('d'),
+        limit: Math.min(100, Math.max(1, Number.parseInt(options.relationLimit, 10) || GRAPH_CONTEXT_RELATION_LIMIT))
+    });
     const chunkIds = [...new Set(relations.map(row => row.source_chunk_id).filter(Boolean))];
     return {
         entities,
@@ -912,28 +895,47 @@ async function confirmRelation({ userId, relationId }) {
     });
 }
 
-async function rebuildGraphForDocument({ userId, docId }) {
-    const doc = await queryOne("SELECT * FROM knowledge_docs WHERE id = ? AND user_id = ? AND deleted_at IS NULL", [docId, userId]);
-    if (!doc) return null;
-    const chunks = (await knowledgeRepository.listAllDocumentChunks(docId)) || [];
-    // 删除旧图谱与写入新图谱必须是同一事务：抽取或写库失败时保留上一份可用图谱。
-    const result = await transaction(async trx => {
-        const trxDeps = { ...graphTrxDeps(trx), getDocumentName: async id => await trx.queryOne('SELECT name FROM knowledge_docs WHERE id = ?', [id]) };
+async function rebuildGraphForDocument({ userId, docId, requireEnabled = false, repair = null }) {
+    const { lockGraphRebuild, finishGraphRepair } = require('../repositories/knowledge-graph-repair');
+    return transaction(async trx => {
+        await limitKnowledgeLockWait(trx);
+        const doc = await lockGraphRebuild(trx, { userId, docId, requireEnabled, repair });
+        if (!doc) return null;
+        const deps = { ...graphTrxDeps(trx), getDocumentName: async () => doc, rebuild: {} };
         const retained = await captureActiveManualGraphSources(trx, userId, docId);
-        await clearKnowledgeGraphForDocument(docId, trxDeps);
+        await clearKnowledgeGraphForDocument(docId, deps);
         await restoreActiveManualGraphSources(trx, userId, retained);
-        return indexKnowledgeGraphForChunks({ userId, docId, chunks, deps: trxDeps });
-    });
-    return { docId, ...result };
+        const result = { docId, entities: 0, relations: 0 };
+        let processed = 0;
+        for await (const chunks of knowledgeRepository.documentChunkPages(trx, docId)) {
+            const batch = await indexKnowledgeGraphBatch({ userId, docId, chunks }, deps);
+            processed += chunks.length;
+            result.entities += batch.entities;
+            result.relations += batch.relations;
+        }
+        if (!processed || processed !== Number(doc.chunk_count)) throw new Error('分块不完整，请重新索引资料。');
+        await refreshGraphEntityEvidenceForDocument(docId, deps);
+        await finishGraphRepair(trx, doc, userId, docId);
+        return result;
+    }, { statementTimeoutMs: 60000 });
 }
 
 async function safeIndexKnowledgeGraphForChunks(payload) {
+    if (!payload.deferGraphRefresh) return indexKnowledgeGraphForChunks(payload);
     try {
-        return await indexKnowledgeGraphForChunks(payload);
-    } catch (e) {
-        payload?.signal?.throwIfAborted();
-        logger.warn({ err: e.message, docId: payload?.docId }, '知识图谱已跳过文档批次索引');
-        return { entities: 0, relations: 0, error: e.message };
+        // 批次内的实体、关系和证据一起提交。失败后允许发布正文，在发布事务中登记补建。
+        return await transaction(async trx => {
+            await limitKnowledgeLockWait(trx);
+            const deps = { ...graphTrxDeps(trx), getDocumentName: async () => ({ name: payload.docName }) };
+            const result = await indexKnowledgeGraphForChunks({ ...payload, deps });
+            payload.signal?.throwIfAborted();
+            return result;
+        });
+    } catch (error) {
+        payload.signal?.throwIfAborted();
+        if (error.code === 'KNOWLEDGE_JOB_LEASE_LOST') throw error;
+        logger.warn({ code: error.code, stageId: payload.docId }, '暂存图谱写入失败，正文发布时将安排补建');
+        return { incomplete: true };
     }
 }
 

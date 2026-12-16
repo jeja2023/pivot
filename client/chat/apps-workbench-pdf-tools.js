@@ -11,7 +11,7 @@
         rotate: { label: '旋转页面', inputMode: 'single-or-batch', supportsPages: true },
         delete_pages: { label: '删除页面', inputMode: 'single-or-batch', supportsPages: true },
         reorder: { label: '重排页面', inputMode: 'single-or-batch', supportsOrder: true },
-        extract_text: { label: '提取文本', inputMode: 'single-or-batch' },
+        extract_text: { label: '提取文本', inputMode: 'single-or-batch', supportsPages: true, supportsOcrFallback: true },
         pdf_to_images: { label: 'PDF 转图片', inputMode: 'single-or-batch', supportsPages: true, supportsDpi: true },
         images_to_pdf: { label: '图片转 PDF', inputMode: 'combine', accept: 'image' },
         searchable_pdf: { label: '生成可搜索 PDF', inputMode: 'single', supportsPages: true },
@@ -87,7 +87,34 @@
     }
     function currentOperation() { return document.getElementById('pdf-operation-select')?.value || 'merge'; }
     function isDetailOpen() { return !document.getElementById('pdf-detail-panel')?.classList.contains('hidden'); }
-    function closeDetail() { document.getElementById('pdf-detail-panel')?.classList.add('hidden'); }
+    let outputPreviewer = null;
+    async function ensureOutputPreviewer() {
+        if (outputPreviewer) return outputPreviewer;
+        let mod = window.Pivot?.moduleApi?.('apps.pdfPreview');
+        if (!mod?.createOutputPreviewer) {
+            await window.Pivot?.loadScriptOnce?.('/chat/apps-workbench-pdf-preview.js');
+            mod = window.Pivot?.moduleApi?.('apps.pdfPreview');
+        }
+        if (!mod?.createOutputPreviewer) throw new Error('预览组件加载失败，请刷新页面后重试。');
+        outputPreviewer = mod.createOutputPreviewer({
+            panelId: 'pdf-output-preview-panel',
+            onDownload: (outputId, fileName) => { void downloadOutput(outputId, fileName).catch(error => toast(error.message, 'error')); },
+            toast
+        });
+        return outputPreviewer;
+    }
+    function canPreviewOutput(output) {
+        const name = output?.fileName || output?.outputType || '';
+        const mime = output?.mimeType || '';
+        const detector = window.Pivot?.moduleApi?.('apps.pdfPreview')?.detectOutputPreviewKind;
+        if (typeof detector === 'function') return Boolean(detector(name, mime));
+        const ext = String(name).split('.').pop().toLowerCase();
+        return ['pdf', 'doc', 'docx', 'xls', 'xlsx', 'png', 'jpg', 'jpeg', 'webp', 'bmp', 'gif', 'txt', 'md', 'markdown', 'json', 'csv', 'log'].includes(ext);
+    }
+    function closeDetail() {
+        outputPreviewer?.close?.();
+        document.getElementById('pdf-detail-panel')?.classList.add('hidden');
+    }
     function openDetail() { document.getElementById('pdf-detail-panel')?.classList.remove('hidden'); }
 
     function renderOperationOptions() {
@@ -140,6 +167,7 @@
                         <label class="doc-tool-field doc-tool-field-wide"><span>文件</span><input id="pdf-files-input" class="form-input" type="file" name="files" accept=".pdf,.png,.jpg,.jpeg,.webp,.bmp" multiple><small id="pdf-file-hint" class="pdf-tool-hint">合并与图片转 PDF 可组合多个文件；其它操作默认单文件。</small></label>
                         <label class="doc-tool-field doc-tool-field-wide hidden" data-pdf-option="batch"><span>多文件处理方式</span><select id="pdf-mode-input" class="form-input"><option value="single">一次处理一个文件</option><option value="batch">批量分别处理每个文件</option></select></label>
                         <label class="doc-tool-field doc-tool-field-wide hidden" data-pdf-option="pages"><span>页面范围</span><input id="pdf-pages-input" class="form-input" name="pages" type="text" placeholder="例如 1-3,5"><small class="pdf-tool-hint">范围必须在文件实际页数内；留空表示全部页面。</small></label>
+                        <div class="doc-tool-field-row hidden" data-pdf-option="ocr-fallback"><label class="doc-tool-field doc-tool-field-wide pdf-tool-checkbox"><input id="pdf-ocr-fallback" type="checkbox"><span>无文本页自动 OCR 兜底</span></label><small class="pdf-tool-hint">默认仅提取 PDF 内嵌文本层；若包含扫描件或照片页，勾选后将对无文本页面自动调用 OCR 识别。</small></div>
                         <label class="doc-tool-field doc-tool-field-wide hidden" data-pdf-option="order"><span>完整页面顺序</span><input id="pdf-order-input" class="form-input" name="pageOrder" type="text" placeholder="例如 3,1,2"><small class="pdf-tool-hint">重排必须包含每一页且不能重复。</small></label>
                         <div class="doc-tool-field-row hidden" data-pdf-option="rotate"><label class="doc-tool-field doc-tool-field-wide"><span>旋转角度</span><select id="pdf-rotate-input" class="form-input"><option value="90">顺时针 90°</option><option value="180">180°</option><option value="270">顺时针 270°</option></select></label></div>
                         <div class="doc-tool-field-row hidden" data-pdf-option="render"><label class="doc-tool-field"><span>分辨率（每英寸点数）</span><input id="pdf-dpi-input" class="form-input" type="number" min="72" max="600" value="220"></label><label class="doc-tool-field"><span>最多页数</span><input id="pdf-max-pages-input" class="form-input" type="number" min="1" max="300" value="100"></label></div>
@@ -215,6 +243,7 @@
             </div>
             <section id="pdf-detail-panel" class="doc-tool-detail-panel hidden" role="dialog" aria-modal="true" aria-labelledby="pdf-detail-title"><div class="workspace-modal doc-tool-dialog pdf-detail-dialog"><div class="workspace-modal-header"><div><h3 id="pdf-detail-title">PDF 处理详情</h3><p id="pdf-detail-subtitle">查看任务摘要、页面和输出文件。</p></div><button class="btn-secondary workspace-modal-close" type="button" data-pdf-close-detail>关闭</button></div><div id="pdf-detail" class="workspace-modal-body doc-tool-modal-body pdf-detail"></div></div></section>
             <section id="pdf-page-preview-panel" class="doc-tool-detail-panel hidden" role="dialog" aria-modal="true" aria-labelledby="pdf-page-preview-title"><div class="workspace-modal doc-tool-dialog pdf-page-preview-dialog"><div class="workspace-modal-header"><div><h3 id="pdf-page-preview-title">PDF 页面预览</h3><p>预览来自受控页面资源，可返回任务详情继续处理。</p></div><button class="btn-secondary workspace-modal-close" type="button" data-pdf-close-preview>返回详情</button></div><div class="workspace-modal-body pdf-page-preview-body"><img id="pdf-page-preview-image" alt="PDF 页面预览"></div></div></section>
+            <section id="pdf-output-preview-panel" class="doc-tool-detail-panel hidden" role="dialog" aria-modal="true" aria-labelledby="pdf-output-preview-title"><div class="workspace-modal doc-tool-dialog pdf-output-preview-dialog"><div class="workspace-modal-header pdf-output-preview-header"><div class="pdf-output-preview-heading"><h3 id="pdf-output-preview-title">产物在线预览</h3><p id="pdf-output-preview-subtitle">正在准备预览…</p></div><div class="pdf-output-preview-toolbar"><div id="pdf-output-preview-pager" class="pdf-output-preview-pager hidden"><button id="pdf-output-preview-prev" class="btn-secondary" type="button" data-pdf-output-preview-prev>上一页</button><span id="pdf-output-preview-page-indicator" class="pdf-output-preview-page-indicator">1 / 1</span><button id="pdf-output-preview-next" class="btn-secondary" type="button" data-pdf-output-preview-next>下一页</button></div><button id="pdf-output-preview-copy" class="btn-secondary hidden" type="button" data-pdf-output-preview-copy>复制文本</button><button class="btn-primary" type="button" data-pdf-output-preview-download>下载文件</button><button class="btn-secondary workspace-modal-close" type="button" data-pdf-close-output-preview>返回详情</button></div></div><div id="pdf-output-preview-stage" class="workspace-modal-body pdf-output-preview-body"></div></div></section>
             <section id="pdf-page-plan-panel" class="doc-tool-detail-panel hidden" role="dialog" aria-modal="true" aria-labelledby="pdf-page-plan-title"><div class="workspace-modal doc-tool-dialog pdf-page-plan-dialog"><div class="workspace-modal-header"><div><h3 id="pdf-page-plan-title">页面工作区</h3><p id="pdf-page-plan-summary">拖动前请先用前移、后移、旋转或插入空白页调整草稿。</p></div><button class="btn-secondary workspace-modal-close" type="button" data-pdf-close-page-plan>关闭</button></div><div class="workspace-modal-body pdf-page-plan-body"><div class="pdf-page-plan-actions"><button class="btn-secondary" type="button" data-pdf-plan-undo>撤销</button><button class="btn-secondary" type="button" data-pdf-plan-redo>重做</button><button class="btn-secondary" type="button" data-pdf-plan-blank>末尾插入空白页</button><button class="btn-primary" type="button" data-pdf-plan-apply>创建页面编排版本</button></div><div id="pdf-page-plan-list" class="pdf-page-plan-list"></div><p class="pdf-tool-hint">最多保留 20 步草稿历史。提交会以原始输入创建新版本；不覆盖旧结果或原件。</p></div></div></section>
         `);
         view.dataset.ready = '1';
@@ -229,6 +258,7 @@
         const show = (name, visible) => document.querySelectorAll(`#pdf-tools-view [data-pdf-option="${name}"]`).forEach(element => element.classList.toggle('hidden', !visible));
         show('batch', meta.inputMode === 'single-or-batch');
         show('pages', Boolean(meta.supportsPages));
+        show('ocr-fallback', Boolean(meta.supportsOcrFallback));
         show('order', Boolean(meta.supportsOrder));
         show('rotate', selected === 'rotate');
         show('render', Boolean(meta.supportsDpi));
@@ -388,6 +418,12 @@
                                 </div>
                             </div>
                             <div class="pdf-output-card-actions">
+                                ${canPreviewOutput(output) ? `
+                                    <button class="btn-secondary pdf-output-preview-btn" type="button" data-pdf-output-preview="${esc(output.id)}" data-output-name="${esc(name)}" data-output-mime="${esc(output.mimeType || '')}" title="在线预览此文件">
+                                        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path><circle cx="12" cy="12" r="3"></circle></svg>
+                                        <span>预览</span>
+                                    </button>
+                                ` : ''}
                                 <button class="btn-primary pdf-output-dl-btn" type="button" data-pdf-output-download="${esc(output.id)}" data-output-name="${esc(name)}" title="下载此文件">
                                     <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
                                     <span>下载文件</span>
@@ -579,6 +615,18 @@
 
         const actionsHtml = detailActions(detail);
 
+        const formatPageList = list => {
+            const pages = (Array.isArray(list) ? list : []).map(Number).filter(n => Number.isSafeInteger(n) && n > 0);
+            if (!pages.length) return '';
+            return pages.length > 10 ? `${pages.slice(0, 10).join('、')} 等共 ${pages.length} 页` : pages.join('、');
+        };
+        const emptyPagesText = formatPageList(result.emptyTextPages);
+        const ocrPagesText = formatPageList(result.ocrPages);
+        const extractNoticesHtml = [
+            emptyPagesText ? `<div class="pdf-overview-warn-banner">第 ${esc(emptyPagesText)} 页未检测到内嵌文本层（可能为扫描件或照片页），正文未提取；如需识别请勾选“无文本页自动 OCR 兜底”后重新创建任务，或改用文字识别。</div>` : '',
+            ocrPagesText ? `<div class="pdf-overview-info-banner">已对第 ${esc(ocrPagesText)} 页自动执行 OCR 兜底识别。</div>` : ''
+        ].filter(Boolean).join('');
+
         const summaryBarHtml = `
             <section class="pdf-detail-overview-card">
                 <div class="pdf-overview-status-wrap">
@@ -588,6 +636,7 @@
                     </span>
                     <span class="pdf-overview-op-badge">${esc(opLabel)}</span>
                     ${detail.job.errorMessage ? `<div class="pdf-overview-err-banner">${esc(detail.job.errorMessage)}</div>` : ''}
+                    ${extractNoticesHtml}
                 </div>
                 ${actionsHtml ? `<div class="pdf-detail-actions">${actionsHtml}</div>` : ''}
             </section>
@@ -686,6 +735,7 @@
         const optList = pairs => pairs.forEach(([id, name]) => opt(id, name));
         if (meta.inputMode === 'single-or-batch') opt('pdf-mode-input', 'mode');
         if (meta.supportsPages) opt('pdf-pages-input', 'pages');
+        if (meta.supportsOcrFallback) opt('pdf-ocr-fallback', 'ocrFallback');
         if (meta.supportsOrder) opt('pdf-order-input', 'pageOrder');
         if (selectedOperation === 'rotate') opt('pdf-rotate-input', 'rotateDegrees');
         if (meta.supportsDpi) optList([['pdf-dpi-input', 'dpi'], ['pdf-max-pages-input', 'maxToolPages']]);
@@ -780,6 +830,24 @@
             const open = closest('[data-pdf-job-open]'); if (open) return void loadDetail(open.dataset.pdfJobOpen).catch(error => toast(error.message, 'error'));
             if (closest('[data-pdf-close-detail]')) return void closeDetail();
             if (closest('[data-pdf-close-preview]')) return void document.getElementById('pdf-page-preview-panel')?.classList.add('hidden');
+            if (closest('[data-pdf-close-output-preview]')) return void outputPreviewer?.close?.();
+            if (closest('[data-pdf-output-preview-prev]')) return void outputPreviewer?.prevPage?.();
+            if (closest('[data-pdf-output-preview-next]')) return void outputPreviewer?.nextPage?.();
+            if (closest('[data-pdf-output-preview-copy]')) return void outputPreviewer?.copyText?.();
+            if (closest('[data-pdf-output-preview-download]')) return void outputPreviewer?.triggerDownload?.();
+            const outputPreview = closest('[data-pdf-output-preview]');
+            if (outputPreview) {
+                const outputId = outputPreview.dataset.pdfOutputPreview;
+                return void ensureOutputPreviewer()
+                    .then(previewer => previewer.open({
+                        outputId,
+                        fileName: outputPreview.dataset.outputName || '',
+                        mimeType: outputPreview.dataset.outputMime || '',
+                        downloadUrl: `${API}/outputs/${encodeURIComponent(outputId)}/download`,
+                        previewUrl: `${API}/outputs/${encodeURIComponent(outputId)}/preview`
+                    }))
+                    .catch(error => toast(error.message || '打开预览失败。', 'error'));
+            }
             if (closest('[data-pdf-close-page-plan]')) return void document.getElementById('pdf-page-plan-panel')?.classList.add('hidden');
             if (closest('[data-pdf-open-page-plan]')) return void openPagePlanEditor();
             if (closest('[data-pdf-plan-undo]')) { if (state.pagePlanHistory.length) { state.pagePlanFuture.push(clonePagePlan(state.pagePlan)); state.pagePlan = state.pagePlanHistory.pop(); renderPagePlan(); } return; }

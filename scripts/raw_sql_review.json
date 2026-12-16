@@ -63,10 +63,10 @@
     },
     {
       "file": "server/services/knowledge-graph.js",
-      "count": 17,
+      "count": 12,
       "rationale": "图谱查询和校准按用户、实体、关系及证据归属执行。概览与实体候选列表下沉至知识库仓储层，按排序索引截取候选并对度数与总数做有界计数，文档名称与关系列表仍按当前账号权限与范围读取。",
       "verification": "knowledge-graph-summary、knowledge-graph-list-bounded、knowledge-release-consistency、knowledge-graph-workflow-postgres、security-rag。",
-      "reviewedAt": "2026-12-15"
+      "reviewedAt": "2026-12-16"
     },
     {
       "file": "server/services/knowledge-graph-facts.js",
@@ -228,7 +228,7 @@
     },
     {
       "file": "server/repositories/chat-reply-versions.js",
-      "count": 15,
+      "count": 14,
       "rationale": "使用参数绑定查询会话归属、重答目标和原用户消息。在会话、回合与回复行锁内检查请求租约和旧版本号，原子保存历史并更新当前回复。历史版本通过当前会话归属和知识依据复核后读取。 锁定归属明确的原回复和提问，按版本检查并发替换。候选按原回复版本查询，采用前复核资料权限并在同一事务存档和换版。",
       "verification": "tests/chat-reply-versions-http.test.js 覆盖成功写入、失败保留、幂等重放、跨账号拒绝和历史定位。 tests/chat-reply-versions-http.test.js 覆盖并发、跨账号读取、并排候选和手动采用。",
       "reviewedAt": "2026-12-12"
@@ -442,20 +442,34 @@
     },
     {
       "file": "server/repositories/knowledge-ocr-pages.js",
-      "count": 5,
-      "rationale": "OCR 缓存及定位信息读写通过文档 ID 和所有者双重过滤，按源文件 SHA-256 与页码隔离，并随文档删除级联清理。",
-      "verification": "tests/knowledge-pdf-coverage.test.js 验证跨用户和跨文件哈希隔离、分批续处理及 PostgreSQL 持久化。"
+      "count": 6,
+      "rationale": "OCR 缓存及定位信息读写通过文档 ID 和所有者双重过滤，按源文件 SHA-256 与页码隔离。进度按本人当前页文档 ID 批量查询活动任务，仅返回匹配当前执行次数的数字进度。",
+      "verification": "knowledge-pdf-coverage、knowledge-pdf-ocr-batches、knowledge-ingestion-lease-fencing 和 knowledge-docs-filters 验证缓存隔离、跨批续处理、租约撤销与进度可见范围。"
     },
     {
       "file": "server/services/rag-index-staging.js",
-      "count": 18,
-      "rationale": "发布事务绑定正式文档、暂存和执行租约。图谱只更新受影响证据，保留人工冻结关系并撤下失效原文，实体计数只统计可用资料。",
-      "verification": "knowledge-index-staging-timeout、knowledge-ingestion-lease-fencing 和 knowledge-release-consistency 回归。",
-      "reviewedAt": "2026-12-10"
+      "count": 19,
+      "rationale": "发布事务绑定正式文档、暂存和执行租约，保留人工冻结关系并撤下失效原文。失败清理只锁定有原文标记的暂存记录，按绑定的分块编号分批删除证据并在同一事务重算受影响事实。",
+      "verification": "knowledge-index-staging-timeout、knowledge-write-pressure、knowledge-ingestion-lease-fencing 和 knowledge-release-consistency 回归。",
+      "reviewedAt": "2026-12-16"
+    },
+    {
+      "file": "server/repositories/knowledge-graph-repair.js",
+      "count": 4,
+      "rationale": "只查询资料当前版本的图谱补建状态。按文档、所有者、正式版本、任务身份与领取代次核验，事务内锁定后重建和收尾。",
+      "verification": "knowledge-graph-recovery 与 knowledge-release-consistency 验证回滚、版本、租约、用户范围和人工关系保留。",
+      "reviewedAt": "2026-12-16"
+    },
+    {
+      "file": "server/repositories/knowledge-graph-queries.js",
+      "count": 5,
+      "rationale": "图谱概览与实体列表复用账号、来源和文档范围过滤。完整统计超时后只查询四项有界计数，分别标明是否截断。实体计数超时保留同一筛选范围和分页。参数绑定，查询时限限定在本次事务内。",
+      "verification": "knowledge-graph-summary、knowledge-graph-list-bounded 和 security-rag 回归。",
+      "reviewedAt": "2026-12-16"
     },
     {
       "file": "server/repositories/knowledge.js",
-      "count": 40,
+      "count": 37,
       "rationale": "资料目录、上传用户汇总、可重试失败/部分就绪文档筛选、筛选范围全选（上限 2000 截断检测）、集合化单事务批量软删除（校验归属人或系统管理员权限并同步归档无剩余活跃引用的产品文档与版本）、分块入库小批次子事务写入（120s 事务超时）、图谱候选截取与有界计数、检索和引用均使用绑定参数。资料统计和最近错误共用权限与筛选条件。图谱按授权范围汇总有效关系的两端，失效来源单独计数。上传用户列表与跨用户筛选仅系统管理员可用。引用按实际账号和当前版本批量确认，旧向量走独立兼容召回。",
       "verification": "chat-knowledge-catalog、knowledge-docs-filters、knowledge-graph-summary、knowledge-graph-list-bounded、knowledge-index-staging-timeout、knowledge-release-consistency、knowledge-chain-postgres 和 security-rag 回归。",
       "reviewedAt": "2026-12-15"
@@ -1275,7 +1289,7 @@
     },
     {
       "file": "server/repositories/chat-edited-turns.js",
-      "count": 7,
+      "count": 6,
       "rationale": "锁定当前账号的会话并比对编辑起点、历史版本和回合租约。旧轮次截断和新问答写入在同一事务完成。",
       "verification": "tests/chat-reply-versions-http.test.js 覆盖编辑失败、流中断、成功后重试。",
       "reviewedAt": "2026-12-12"

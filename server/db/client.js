@@ -210,6 +210,11 @@ function normalizeStatementTimeoutMs(timeoutMs) {
         : 0;
 }
 
+// PostgreSQL 的人工取消和语句超时共用 57014，只有明确超时才允许执行降级查询或缩批。
+function isPgStatementTimeout(error) {
+    return error?.code === '57014' && /statement timeout|语句(?:执行)?超时/i.test(error.message);
+}
+
 async function applyLocalStatementTimeout(client, safeTimeout) {
     if (safeTimeout <= 0) return;
     // safeTimeout 已归一化为有界正整数，SET LOCAL 仅作用于当前事务，归还连接后不会污染连接池。
@@ -240,7 +245,10 @@ async function queryWithStatementTimeout(sql, params = [], timeoutMs = 0) {
     try {
         await client.query('BEGIN');
         transactionOpen = true;
-        await applyLocalStatementTimeout(client, safeTimeout);
+        // 连接池等待和开启事务已消耗本次读取的预算。
+        const remaining = safeTimeout - (Date.now() - startedAt);
+        if (remaining <= 0) throw Object.assign(new Error('数据库读取等待超时，请稍后重试。'), { code: 'PG_POOL_ACQUIRE_TIMEOUT' });
+        await applyLocalStatementTimeout(client, remaining);
         const result = await client.query(getPostgresSql(sql), params);
         await client.query('COMMIT');
         transactionOpen = false;
@@ -384,6 +392,7 @@ async function transaction(fn, options = {}) {
 
 module.exports = {
     query,
+    isPgStatementTimeout,
     queryWithStatementTimeout,
     queryOne,
     execute,

@@ -15,12 +15,13 @@ async function applyStatus({ docId, userId, lease }, change) {
     });
 }
 
-async function markKnowledgeDocumentError({ docId, userId, error, lease = null }) {
+async function markKnowledgeDocumentError({ docId, userId, error, lease = null, coverage = null }) {
     const now = getBeijingTimestamp();
     const result = await applyStatus({ docId, userId, lease }, trx => trx.execute(`
-        UPDATE knowledge_docs SET status = ?, progress = 0, error_message = ?, processed_at = ?, updated_at = ?
+        UPDATE knowledge_docs SET status = ?, progress = 0, error_message = ?, processed_at = ?, updated_at = ?,
+            extraction_coverage_json = COALESCE(?::jsonb, extraction_coverage_json)
         WHERE id = ? AND user_id = ? AND deleted_at IS NULL
-    `, ['error', String(error?.message || error || '知识库索引失败').slice(0, 1000), now, now, docId, userId]));
+    `, ['error', String(error?.message || error || '知识库索引失败').slice(0, 1000), now, now, coverage ? JSON.stringify(coverage) : null, docId, userId]));
     return Number(result || 0) > 0;
 }
 

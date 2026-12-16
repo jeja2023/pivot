@@ -16,35 +16,93 @@
     align-items: center;
     min-width: 0;
     max-width: 100%;
-    flex: 1 1 220px;
-    gap: 7px;
-    min-height: 30px;
+    flex: 0 1 auto;
+    gap: 6px;
+    height: 32px;
+    min-height: 32px;
     box-sizing: border-box;
-    padding: 0 9px;
+    padding: 0 10px;
     border: 1px solid var(--border);
-    border-radius: 6px;
+    border-radius: 8px;
     background: var(--bg-secondary);
     color: var(--text-muted);
-    font-size: 0.72rem;
+    font-size: 0.74rem;
+    line-height: 1;
     white-space: nowrap;
 }
 
+.knowledge-retrieval-model-summary:has(#knowledge-retrieval-model-settings-btn:not(.hidden)) {
+    padding-right: 4px;
+}
+
+.knowledge-retrieval-model-summary[data-state="error"] {
+    border-color: color-mix(in srgb, var(--danger, #dc2626) 35%, var(--border));
+    color: var(--danger, #dc2626);
+}
+
 .knowledge-retrieval-model-summary > span {
+    min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
+    line-height: 1.3;
 }
 
 .knowledge-retrieval-model-summary strong {
     color: var(--text-main);
+    font-weight: 600;
 }
 
-.knowledge-retrieval-model-summary .btn-secondary {
+.knowledge-retrieval-model-sep {
+    margin: 0 4px;
+    color: var(--text-muted);
+    opacity: 0.7;
+}
+
+.knowledge-retrieval-model-empty {
+    color: var(--warning, #d97706);
+    font-weight: 500;
+}
+
+.knowledge-toolbar .knowledge-retrieval-model-summary .btn-secondary {
+    position: relative;
     flex-shrink: 0;
-    min-height: 22px;
-    height: 22px;
-    padding: 0 7px;
-    font-size: 0.68rem;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 24px;
+    height: 24px;
+    margin: 0 0 0 4px;
+    padding: 0 8px;
+    border: 0;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--primary);
+    font-size: 0.74rem;
+    font-weight: 500;
     line-height: 1;
+    transition: background-color 0.15s ease, color 0.15s ease;
+}
+
+.knowledge-toolbar .knowledge-retrieval-model-summary .btn-secondary::before {
+    content: "";
+    position: absolute;
+    left: -5px;
+    top: 50%;
+    width: 1px;
+    height: 14px;
+    transform: translateY(-50%);
+    background: var(--border);
+    pointer-events: none;
+}
+
+.knowledge-toolbar .knowledge-retrieval-model-summary .btn-secondary:hover {
+    background: color-mix(in srgb, var(--primary) 10%, transparent);
+    color: var(--primary);
+}
+
+.knowledge-toolbar .knowledge-retrieval-model-summary .btn-secondary:focus-visible {
+    outline: 2px solid var(--primary);
+    outline-offset: 1px;
 }
 
 .knowledge-panel .rag-summary {
@@ -1183,8 +1241,8 @@
 .knowledge-col-tags { width: 100px; }
 .knowledge-col-doc-status { width: 96px; }
 .knowledge-col-toggle,
-.knowledge-col-chunks,
-.knowledge-col-progress { width: 60px; }
+.knowledge-col-chunks { width: 60px; }
+.knowledge-col-progress { width: 112px; }
 .knowledge-col-created,
 .knowledge-col-updated { width: 136px; }
 .knowledge-col-actions { width: var(--knowledge-actions-width); }
@@ -1412,6 +1470,10 @@
     .knowledge-retrieval-model-summary {
         flex: none;
         width: 100%;
+        height: auto;
+        min-height: 36px;
+        padding-top: 4px;
+        padding-bottom: 4px;
         justify-content: space-between;
     }
 

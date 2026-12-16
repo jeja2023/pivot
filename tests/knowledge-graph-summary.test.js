@@ -5,7 +5,7 @@ const assert = require('node:assert/strict');
 const { getPgPool } = require('../server/db/pg-connection');
 const { runWithScopedSession } = require('../server/db/scoped-session');
 const { query, queryOne, execute } = require('../server/db/client');
-const { getGraphSummary } = require('../server/services/knowledge-graph');
+const { getGraphSummary, listEntities } = require('../server/services/knowledge-graph');
 const { getKnowledgeQualityReport } = require('../server/services/rag-documents');
 const { buildKnowledgeQualitySignals } = require('../server/services/rag-document-quality');
 
@@ -79,6 +79,70 @@ test('图谱概览批量统计关系两端，按归属、文档及有效证据�
             await execute('UPDATE knowledge_docs SET is_enabled = 0 WHERE id = ?', [doc.id]);
             const disabled = await getGraphSummary(admin, { docId: doc.id });
             assert.deepEqual([disabled.entities, disabled.mentions, disabled.relations, disabled.quality.sourceLessRelations], [0, 0, 0, 3]);
+        });
+    } finally {
+        await client.query('ROLLBACK');
+        client.release();
+    }
+});
+
+test('完整统计超时后只返回授权范围的有界计数，不伪造质量分，人工取消不重试', async () => {
+    const client = await getPgPool().connect();
+    try {
+        await client.query('BEGIN');
+        let fail = 'counts';
+        let fallbacks = 0;
+        await runWithScopedSession({
+            query(sql, params) {
+                if (sql.includes('WITH scoped_relations') && fail === 'cancel') {
+                    throw Object.assign(new Error('canceling statement due to user request'), { code: '57014' });
+                }
+                if ((fail === 'counts' && sql.includes('WITH scoped_relations')) ||
+                    (fail === 'entity_total' && sql.includes('SELECT COUNT(*) AS count FROM (SELECT 1 FROM knowledge_entities')) ||
+                    (fail === 'duplicates' && sql.includes('latest.embedding'))) {
+                    throw Object.assign(new Error('canceling statement due to statement timeout'), { code: '57014' });
+                }
+                if (sql.includes(') bounded) AS entities')) fallbacks++;
+                return client.query(sql, params);
+            }
+        }, async () => {
+            const owner = await queryOne("INSERT INTO users (username, password_hash) VALUES (?, 'hash') RETURNING id", ['summary_timeout_' + Date.now()]);
+            const doc = await queryOne("INSERT INTO knowledge_docs (user_id, name, status) VALUES (?, '测试资料', 'ready') RETURNING id", [owner.id]);
+            const scope = { docId: doc.id };
+            await execute(`INSERT INTO knowledge_entities (user_id, name, normalized_name, source_doc_id)
+                SELECT ?, '名称' || n, '名称' || n, ? FROM generate_series(1, 10001) n`, [owner.id, doc.id]);
+            await execute(`INSERT INTO knowledge_entity_mentions (user_id, entity_id, doc_id)
+                SELECT user_id, id, ? FROM knowledge_entities WHERE user_id = ?`, [doc.id, owner.id]);
+            const [a, b] = await query('SELECT id FROM knowledge_entities WHERE user_id = ? ORDER BY id LIMIT 2', [owner.id]);
+            await execute(`INSERT INTO knowledge_relations (user_id, source_entity_id, target_entity_id, source_doc_id, status, source_state)
+                VALUES (?, ?, ?, ?, 'active','active'), (?, ?, ?, ?, 'pending','active'), (?, ?, ?, ?, 'pending','inactive')`,
+            [owner.id, a.id, b.id, doc.id, owner.id, b.id, a.id, doc.id, owner.id, a.id, b.id, doc.id]);
+            const summary = await getGraphSummary(owner, scope);
+            assert.equal(summary.partial, true);
+            assert.deepEqual(summary.capped, { entities: true, mentions: true, relations: false, pending: false });
+            assert.deepEqual([summary.entities, summary.mentions, summary.relations, summary.pendingRelations], [10000, 10000, 1, 1]);
+            assert.equal(summary.quality, null);
+            assert.deepEqual(summary.topTypes, []);
+            const denied = await getGraphSummary({ id: owner.id + 1, role: 'user' }, scope);
+            assert.deepEqual([denied.doc, denied.entities, denied.relations, denied.pendingRelations, denied.mentions], [null, 0, 0, 0, 0]);
+            fail = 'cancel';
+            await assert.rejects(getGraphSummary(owner, scope), /due to user request/);
+            fail = 'duplicates';
+            const exact = await getGraphSummary(owner);
+            assert.equal(exact.partial, true);
+            assert.equal(exact.entities, 10001);
+            assert.equal(exact.quality, null);
+            assert.equal(fallbacks, 2);
+            fail = 'entity_total';
+            const page = await listEntities({ userId: owner.id, limit: 80 });
+            assert.equal(page.data.length, 80);
+            assert.equal(page.data[0].mention_count, 1);
+            assert.equal(page.totalCapped, true);
+            assert.equal(page.total, 240);
+            fail = '';
+            const recovered = await getGraphSummary(owner, scope);
+            assert.equal(recovered.entities, 10001);
+            assert.equal(recovered.quality.orphanEntities, 9999);
         });
     } finally {
         await client.query('ROLLBACK');

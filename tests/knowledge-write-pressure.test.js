@@ -5,13 +5,15 @@ const assert = require('node:assert/strict');
 const { query, queryOne, execute, transaction } = require('../server/db/client');
 const { createKnowledgeIngestionQueue, createKnowledgeIngestionWorker } = require('../server/services/knowledge-ingestion-jobs');
 const { enqueueKnowledgeReindexBatch } = require('../server/services/knowledge-reindex-runs');
-const { createKnowledgeIndexStage, swapKnowledgeIndexStage } = require('../server/services/rag-index-staging');
+const { createKnowledgeIndexStage, swapKnowledgeIndexStage, discardKnowledgeIndexStage } = require('../server/services/rag-index-staging');
+const { insertKnowledgeChunkSubBatches } = require('../server/repositories/knowledge');
 const { indexKnowledgeGraphForChunks } = require('../server/services/knowledge-graph');
-const { publishLegacyDocumentProjection } = require('../server/services/knowledge-content');
+const { publishLegacyDocumentProjection, createKnowledgeArticle, submitDocumentVersionForReview,
+    reviewDocumentVersion, publishDocumentVersion } = require('../server/services/knowledge-content');
 const { recoverKnowledgeChunkEmbeddings } = require('../server/services/knowledge-chunk-embeddings');
 const { getEmbeddingProfile } = require('../server/services/rag-config');
 const { isEmbeddingRecoveryPaused, noteEmbeddingRecoveryResult, createLexicalReadyScheduler,
-    createEmbeddingProfileMismatchScheduler } = require('../server/services/knowledge-embedding-recovery');
+    createEmbeddingProfileMismatchScheduler, createEmbeddingProfileScan, runEmbeddingRecoveryChecks } = require('../server/services/knowledge-embedding-recovery');
 
 async function fixture(t) {
     const user = await queryOne("INSERT INTO users (username,password_hash) VALUES (?, 'fixture') RETURNING id",
@@ -232,7 +234,7 @@ test('向量巡检跳过冷却中的前页，轮到后续文档后仍保留前�
             getEmbeddingProfile: () => 'probe',
             query: async (sql, params) => {
                 assert.match(sql, /id > \?\s+ORDER BY (?:d\.)?id LIMIT \?/);
-                return [1, 2, 3].filter(id => id > params.at(-2)).slice(0, params.at(-1)).map(id => ({ id, user_id: 10 }));
+                return [1, 2, 3].filter(id => id > params.at(-2)).slice(0, params.at(-1)).map(id => ({ id, user_id: 10, needs_embedding: true }));
             },
             scheduleKnowledgeDocumentIndexing: async job => { scheduled.push(job.docId); return { started: true }; }
         });
@@ -240,6 +242,152 @@ test('向量巡检跳过冷却中的前页，轮到后续文档后仍保留前�
         await run({ limit: 2 });
         assert.equal((await run({ limit: 2 })).skippedBackoff, 2);
         assert.deepEqual(scheduled, [1, 2, 3]);
+    }
+});
+
+test('分块写入在第二批超时后只重放已回滚的分块，保留顺序和向量缺失标记', async t => {
+    const user = await fixture(t);
+    const doc = await queryOne("INSERT INTO knowledge_docs (user_id,name,status) VALUES (?, '超时测试', 'processing') RETURNING id", [user.id]);
+    const chunks = Array.from({ length: 9 }, (_, chunkIndex) => ({
+        content: '测试正文', chunkIndex, vector: chunkIndex % 2 ? null : [1, 0], embeddingProfile: 'fixture'
+    }));
+    const batches = [];
+    const rows = await insertKnowledgeChunkSubBatches(doc.id, chunks, {
+        transactionFn: (fn, options) => transaction(trx => fn({
+            query: async (sql, args) => {
+                batches.push([args[4], args.length / 10]);
+                const inserted = await trx.query(sql, args);
+                if (batches.length === 2) {
+                    await trx.execute('SET LOCAL statement_timeout = 20');
+                    await trx.query('SELECT pg_sleep(0.5)');
+                }
+                return inserted;
+            }
+        }), options)
+    });
+    assert.deepEqual(batches, [[0, 4], [4, 4], [4, 1], [5, 1], [6, 1], [7, 1], [8, 1]]);
+    assert.equal(rows.filter(row => row.missing_embedding).length, 4);
+    const stored = await query('SELECT id, chunk_index FROM knowledge_chunks WHERE doc_id = ? ORDER BY id', [doc.id]);
+    assert.deepEqual(stored.map(row => row.chunk_index), chunks.map(row => row.chunkIndex));
+    assert.deepEqual(stored.map(row => row.id), rows.map(row => row.id));
+});
+
+test('清理暂存图谱失败整批回滚，恢复后只撤下暂存证据，保留正式资料', async t => {
+    const user = await fixture(t);
+    const doc = await queryOne("INSERT INTO knowledge_docs (user_id,name,status) VALUES (?,'职责.txt','ready') RETURNING *", [user.id]);
+    const stage = await createKnowledgeIndexStage({ doc, userId: user.id });
+    const content = '运维中心负责测试平台。';
+    for (const docId of [doc.id, stage.id]) {
+        const chunk = await queryOne('INSERT INTO knowledge_chunks (doc_id,content) VALUES (?,?) RETURNING id', [docId, content]);
+        await indexKnowledgeGraphForChunks({ userId: user.id, docId, chunks: [{ chunkId: chunk.id, content }], deferGraphRefresh: docId === stage.id });
+    }
+    const counts = () => query(`SELECT evidence_count FROM knowledge_graph_claims
+        WHERE user_id = ? AND relation_type = 'responsible_for'`, [user.id]);
+    assert.deepEqual(await counts(), [{ evidence_count: 2 }]);
+    await assert.rejects(discardKnowledgeIndexStage(stage.id, {
+        transaction: (fn, options) => transaction(trx => fn({
+            ...trx,
+            query: async (sql, params) => {
+                if (sql.includes('UPDATE knowledge_graph_claims')) throw new Error('注入重算失败');
+                return trx.query(sql, params);
+            }
+        }), options)
+    }), /注入重算失败/);
+    assert.deepEqual(await counts(), [{ evidence_count: 2 }]);
+    assert.ok(await queryOne('SELECT id FROM knowledge_chunks WHERE doc_id = ?', [stage.id]));
+    await discardKnowledgeIndexStage(stage.id);
+    await discardKnowledgeIndexStage(stage.id);
+    await discardKnowledgeIndexStage(doc.id);
+    assert.deepEqual(await counts(), [{ evidence_count: 1 }]);
+    assert.equal(await queryOne('SELECT id FROM knowledge_docs WHERE id = ?', [stage.id]), null);
+    assert.ok(await queryOne('SELECT id FROM knowledge_relations WHERE source_doc_id = ?', [doc.id]));
+    assert.ok(await queryOne('SELECT id FROM knowledge_chunks WHERE doc_id = ?', [doc.id]));
+});
+
+test('模型巡检按候选文档分页，整页就绪仍前进，排除归档资料并正确回绕', async t => {
+    const user = await fixture(t);
+    const docs = await query(`INSERT INTO knowledge_docs (user_id,name,status,source_path,lifecycle_status)
+        SELECT ?, '测试文档' || n, 'ready', 'test.txt', CASE WHEN n = 5 THEN 'archived' ELSE 'published' END
+        FROM generate_series(1,5) n ORDER BY n RETURNING id`, [user.id]);
+    for (const [i, doc] of docs.entries()) {
+        await execute('INSERT INTO knowledge_chunks (doc_id,content,embedding,embedding_profile) VALUES (?,?,?,?)',
+            [doc.id, '内容', i === 2 ? null : '[0,1]', i >= 3 ? 'old' : 'current']);
+    }
+    const queued = [];
+    const run = createEmbeddingProfileMismatchScheduler({
+        query: (sql, args) => query('WITH knowledge_docs AS (SELECT * FROM knowledge_docs WHERE user_id = ?) ' + sql, [user.id, ...args]),
+        getSystemEmbeddingConfig: () => ({ http: { url: 'http://example.invalid' } }),
+        getEmbeddingProfile: () => 'current',
+        scheduleKnowledgeDocumentIndexing: async job => { queued.push(job.docId); return { started: true }; }
+    });
+    assert.deepEqual(await run({ limit: 2 }), { scanned: 2, upToDate: 2, scheduled: 0, skippedBackoff: 0 });
+    assert.equal((await run({ limit: 2 })).scheduled, 2);
+    assert.equal((await run({ limit: 2 })).upToDate, 2);
+    assert.deepEqual(queued, [docs[2].id, docs[3].id]);
+});
+
+test('人工文章巡检只读取当前已发布版本，向量完整时跳过，切换模型后重新检查', async t => {
+    const user = { ...await fixture(t), role: 'user' };
+    const article = await createKnowledgeArticle({ user, title: '采购流程', content: '采购前需要审批。' });
+    const scan = createEmbeddingProfileScan({ manual: true,
+        query: (sql, args) => query('WITH knowledge_docs AS (SELECT * FROM knowledge_docs WHERE user_id = ?) ' + sql, [user.id, ...args])
+    });
+    const page = expected => scan.readProfilePage({ profileKey: expected, expected, limit: 1, now: Date.now() });
+    assert.deepEqual(await page('current'), []);
+    const versionId = article.version.id;
+    await submitDocumentVersionForReview({ versionId, actor: user, reviewerUserId: user.id });
+    await reviewDocumentVersion({ versionId, actor: user, approved: true, note: '通过' });
+    await publishDocumentVersion({ versionId, actor: user });
+    assert.deepEqual(await page('current'), [{ id: article.document.legacy_doc_id, user_id: user.id, needs_embedding: true }]);
+    await execute("UPDATE knowledge_chunks SET embedding = '[1,0]', embedding_profile = 'current' WHERE doc_id = ?", [article.document.legacy_doc_id]);
+    assert.equal((await page('current'))[0].needs_embedding, false);
+    assert.equal((await page('next'))[0].needs_embedding, true);
+});
+
+test('巡检分项串行并记录失败阶段，连接池占满后推迟剩余工作', async () => {
+    const events = [];
+    const result = await runEmbeddingRecoveryChecks({
+        freshness: async () => { await Promise.resolve(); events.push('到期检查'); return {}; },
+        lexical: async () => { events.push('关键词'); throw Object.assign(new Error('超时'), { code: '57014' }); },
+        mismatched: async () => { events.push('旧向量'); return { scheduled: 1 }; },
+        manual: async () => { events.push('人工文章'); return { ready: 1 }; },
+        poolSnapshot: () => ({ saturated: events.includes('旧向量') }),
+        logger: { warn: entry => events.push([entry.phase, entry.code]) }
+    });
+    assert.deepEqual(events, ['到期检查', '关键词', ['lexical', '57014'], '旧向量']);
+    assert.equal(result.scheduled, 1);
+});
+
+test('向量巡检缩页隔离超时资料，后页不会饥饿，回绕后重查原资料', async () => {
+    for (const factory of [createLexicalReadyScheduler, createEmbeddingProfileMismatchScheduler]) {
+        const scheduled = [];
+        const sizes = [];
+        let broken = true;
+        const scan = factory({
+            getSystemEmbeddingConfig: () => ({ http: { url: 'http://example.invalid' } }),
+            getEmbeddingProfile: () => 'profile',
+            query: async (sql, params) => {
+                const probe = sql.endsWith('LIMIT 2');
+                const after = params.at(probe ? -1 : -2);
+                const limit = probe ? 2 : params.at(-1);
+                const rows = [1, 2, 3, 4].filter(id => id > after).slice(0, limit);
+                if (!probe) sizes.push(limit - 1);
+                if (!probe && broken && rows.slice(0, -1).includes(2)) {
+                    throw Object.assign(new Error('canceling statement due to statement timeout'), { code: '57014' });
+                }
+                return rows.map(id => ({ id, user_id: 1, needs_embedding: true }));
+            },
+            scheduleKnowledgeDocumentIndexing: async job => { scheduled.push(job.docId); return { started: true }; }
+        });
+        for (let round = 0; round < 8; round++) {
+            try { await scan({ limit: 2 }); } catch (error) { assert.equal(error.code, '57014'); }
+            if (scheduled.includes(4)) break;
+        }
+        assert.deepEqual(scheduled, [1, 3, 4]);
+        assert.deepEqual(sizes.slice(0, 4), [2, 1, 2, 1]);
+        broken = false;
+        await scan({ limit: 2 });
+        assert.deepEqual(scheduled, [1, 3, 4, 2]);
     }
 });
 
