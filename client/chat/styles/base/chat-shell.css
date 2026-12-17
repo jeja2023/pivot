@@ -652,7 +652,7 @@ body.dark-mode .thinking-effort-thumb,
 .message-virtual-spacer { flex: 0 0 auto; width: 1px; min-height: 0; pointer-events: none; }
 
 .message { 
-    display: flex; width: 100%; position: relative; gap: 10px; align-items: flex-start; margin-bottom: 0; 
+    display: flex; flex-shrink: 0; width: 100%; position: relative; gap: 10px; align-items: flex-start; margin-bottom: 0; 
     transform: translateZ(0); /* 触发 GPU 加速 */
 }
 .message.user { flex-direction: row-reverse; }

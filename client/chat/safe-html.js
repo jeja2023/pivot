@@ -13,7 +13,16 @@ let PivotSafeHtml;
         ADD_ATTR: ['class', 'open', 'type', 'title', 'aria-label', 'encoding', 'display', 'viewBox', 'd', 'xmlns', 'src', 'alt', 'href', 'target', 'rel']
     });
 
-    const sanitizeOptions = options => ({ ...MARKDOWN_SAFE_OPTIONS, ...options });
+    // 仅允许显式传入 WHOLE_DOCUMENT（如隔离 iframe 静态预览）时保留 <style>；
+    // 主文档内所有 Markdown/消息渲染必须剥离 <style>，防止模型输出污染全站样式。
+    const sanitizeOptions = options => {
+        const merged = { ...MARKDOWN_SAFE_OPTIONS, ...options };
+        if (!merged.WHOLE_DOCUMENT) {
+            const forbid = Array.isArray(merged.FORBID_TAGS) ? merged.FORBID_TAGS : [];
+            if (!forbid.includes('style')) merged.FORBID_TAGS = [...forbid, 'style'];
+        }
+        return merged;
+    };
     const escapeHtml = (value) => String(value ?? '')
         .replace(/&/g, '&amp;')
         .replace(/</g, '&lt;')
