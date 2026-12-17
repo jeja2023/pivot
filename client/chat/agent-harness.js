@@ -717,25 +717,12 @@
         const totalPages = Math.max(1, Math.ceil(total / limit)), currentPage = Math.min(page, totalPages);
         state.feedbackPage = currentPage;
         const startIndex = (currentPage - 1) * limit, pageFeedback = state.feedback.slice(startIndex, startIndex + limit);
-        const outcomeLabels = {
-            success: { label: '成功', cls: 'badge-run' },
-            partial: { label: '部分完成', cls: 'badge-event' },
-            failure: { label: '失败', cls: 'badge-approval' },
-            unknown: { label: '未知', cls: 'badge-event' }
-        };
-        const fbOutcomeBadge = (o) => {
-            const meta = outcomeLabels[String(o || '').trim().toLowerCase()] || { label: '其他反馈', cls: 'badge-event' };
-            return `<span class="agent-inbox-type-badge ${meta.cls}">${meta.label}</span>`;
-        };
-        const rowsHtml = pageFeedback.map((item, i) => {
-            const note = item.correction || item.modifiedAnswer || '';
-            return `<tr><td class="tc font-mono">${startIndex + i + 1}</td><td class="tc mono" title="${escapeAttr(item.runId)}">${escape(shortText(item.runId, 36))}</td><td class="tc">${fbOutcomeBadge(item.outcome)}</td><td class="tc">${item.rating ? `${item.rating} 分` : '—'}</td><td title="${escapeAttr(note)}">${escape(shortText(note || '—', 80))}</td><td class="tc">${escape(formatDate(item.updatedAt))}</td></tr>`;
-        }).join('');
+        const fbOutcomeBadge = o => { const [text, cls] = ({ success: ['成功', 'badge-run'], partial: ['部分完成', 'badge-event'], failure: ['失败', 'badge-approval'], unknown: ['未知', 'badge-event'] })[String(o || '').trim().toLowerCase()] || ['其他反馈', 'badge-event']; return `<span class="agent-inbox-type-badge ${cls}">${text}</span>`; };
+        const rowsHtml = pageFeedback.map((item, i) => { const note = item.correction || item.modifiedAnswer || ''; return `<tr><td class="tc font-mono">${startIndex + i + 1}</td><td class="tc mono" title="${escapeAttr(item.runId)}">${escape(shortText(item.runId, 36))}</td><td class="tc">${fbOutcomeBadge(item.outcome)}</td><td class="tc">${item.rating ? `${item.rating} 分` : '—'}</td><td title="${escapeAttr(note)}">${escape(shortText(note || '—', 80))}</td><td class="tc">${escape(formatDate(item.updatedAt))}</td></tr>`; }).join('');
         setMarkup(list, `<div class="aht-wrap"><table class="data-table aht agent-feedback-table"><thead><tr><th class="tc agent-feedback-col-index">序号</th><th class="tc agent-feedback-col-run">运行编号</th><th class="tc agent-feedback-col-outcome">结论</th><th class="tc agent-feedback-col-rating">评分</th><th>修正意见</th><th class="tc agent-feedback-col-time">时间</th></tr></thead><tbody>${rowsHtml}</tbody></table></div>`);
         if (paginationContainer) {
-            if (window.Pivot.legacy.renderWorkspacePagination) {
-                window.Pivot.legacy.renderWorkspacePagination(paginationContainer, { total, limit, page: currentPage, onPageChange: newPage => { state.feedbackPage = newPage; renderFeedback(); } });
-            } else { paginationContainer.replaceChildren(); }
+            if (window.Pivot.legacy.renderWorkspacePagination) window.Pivot.legacy.renderWorkspacePagination(paginationContainer, { total, limit, page: currentPage, onPageChange: newPage => { state.feedbackPage = newPage; renderFeedback(); } });
+            else paginationContainer.replaceChildren();
         }
     }
 
