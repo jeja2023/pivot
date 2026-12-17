@@ -31,10 +31,11 @@ test('工作流搜索接口支持服务端关键词过滤并返回计数', () =>
 
     assert.match(route, /const query = req\.query\.query/);
     assert.match(route, /const publishedOnly = req\.query\.view === 'published'/);
-    assert.match(route, /listAgentWorkflows\(req\.user, \{ query, publishedOnly \}\)/);
-    assert.match(route, /res\.json\(\{ data, total: data\.length \}\)/);
+    assert.match(route, /listAgentWorkflows\(req\.user, \{ query, publishedOnly, paginated: true,/);
+    assert.match(route, /page: req\.query\.page, limit: normalizeLimit\(req\.query\.limit, 100, 100\)/);
     assert.match(service, /const searchText = String\(options\.query \|\| ''\)\.trim\(\)\.toLowerCase\(\)/);
-    assert.match(service, /\.includes\(searchText\)/);
+    assert.match(service, /workflowRepository\.listWorkflowsForUser\(user\.id, limit, searchText/);
+    assert.match(service, /total: Number\(rows\[0\]\?\.visible_count \|\| 0\)/);
     const repository = read('server/repositories/agent-workflows.js');
     assert.match(repository, /STRPOS\(LOWER\(COALESCE\(w\.name/);
     assert.doesNotMatch(repository, /LIKE LOWER\(\?\) ESCAPE/);

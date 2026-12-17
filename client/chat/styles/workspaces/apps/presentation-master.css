@@ -738,6 +738,28 @@
     border-color: color-mix(in srgb, var(--warning) 60%, var(--border));
 }
 
+.presentation-master-page-review-check {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    margin-top: 2px;
+    font-size: 0.78rem;
+    font-weight: 500;
+    line-height: 1.4;
+    color: var(--text-main);
+    cursor: pointer;
+    user-select: none;
+}
+
+.presentation-master-page-review-check input[type="checkbox"] {
+    width: 14px;
+    height: 14px;
+    margin: 0;
+    accent-color: var(--primary);
+    cursor: pointer;
+    flex-shrink: 0;
+}
+
 .presentation-master-resume-actions {
     justify-content: flex-end;
     margin-top: 2px;
