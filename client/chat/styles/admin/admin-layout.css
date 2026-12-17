@@ -1156,6 +1156,35 @@ body.dark-mode #memory-merge-modal .memory-merge-copy p,
     justify-content: flex-end;
     min-width: 0;
 }
+#memory-evaluations-modal .memory-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 32px;
+    padding: 0 10px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm, 6px);
+    background: var(--surface);
+    color: var(--text-main);
+    font-size: 0.78rem;
+    font-weight: 500;
+    line-height: 1;
+    cursor: pointer;
+    user-select: none;
+    white-space: nowrap;
+    transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+#memory-evaluations-modal .memory-toggle:hover {
+    border-color: var(--primary);
+}
+#memory-evaluations-modal .memory-toggle input[type="checkbox"] {
+    width: 14px;
+    height: 14px;
+    margin: 0;
+    accent-color: var(--primary);
+    cursor: pointer;
+    flex-shrink: 0;
+}
 #memory-evaluations-modal .memory-eval-field span.field-label {
     font-size: 0.74rem;
     font-weight: 600;
