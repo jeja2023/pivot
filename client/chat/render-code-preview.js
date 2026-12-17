@@ -294,7 +294,14 @@
         if (state.resizeRaf) window.cancelAnimationFrame(state.resizeRaf);
         state.resizeRaf = requestAnimationFrame(() => {
             state.resizeRaf = 0;
+            const scrollApi = window.Pivot?.moduleApi?.('chat.scroll');
+            const shouldKeepBottom = Boolean(
+                !state.fullscreen
+                && card.closest?.('#message-container')
+                && scrollApi?.isFollowingBottom?.(120)
+            );
             applyPreviewLayout(card, state);
+            if (shouldKeepBottom) scrollApi.pinBottomNow?.();
         });
     }
 

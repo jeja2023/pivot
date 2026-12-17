@@ -854,7 +854,14 @@ async function runSendMessage(shouldRegenerate, regenerateMessageId = null, opti
             }
         }
         if (ephemeralVoice) window.Pivot?.moduleApi?.('chat.realtimeVoice')?.flushAssistantSpeech?.(fullAiContent, voiceSessionId);
-        if (isViewingRequestSession()) window.Pivot.moduleApi('chat.scroll')?.followBottomIfPinned?.(48);
+        if (isViewingRequestSession()) {
+            const scrollApi = window.Pivot.moduleApi('chat.scroll');
+            if (scrollApi?.isFollowingBottom?.(120)) {
+                window.Pivot.legacy.scrollMessagesToBottom?.({ duration: 400 });
+            } else {
+                scrollApi?.followBottomIfPinned?.(48);
+            }
+        }
 
         const finalElapsed = getElapsedSeconds();
         const finalTps = getAverageTps();
@@ -915,7 +922,14 @@ async function runSendMessage(shouldRegenerate, regenerateMessageId = null, opti
                     : {};
                 applyAssistantMessageHtml(textBody, renderAiMessage(fullAiContent, false, [], abortRenderOptions));
             }
-            if (isViewingRequestSession()) window.Pivot.moduleApi('chat.scroll')?.followBottomIfPinned?.(48);
+            if (isViewingRequestSession()) {
+            const scrollApi = window.Pivot.moduleApi('chat.scroll');
+            if (scrollApi?.isFollowingBottom?.(120)) {
+                window.Pivot.legacy.scrollMessagesToBottom?.({ duration: 400 });
+            } else {
+                scrollApi?.followBottomIfPinned?.(48);
+            }
+        }
         } else {
             generation.needsReconciliation = Boolean(request.resumeOnDisconnect && !e.messageId);
             const retryable = !ephemeralVoice && !staged && !options.onRequest && e.retryable !== false && !['FORBIDDEN', 'INVALID_API_KEY', 'CONTENT_FILTERED'].includes(e.code);
@@ -945,7 +959,14 @@ async function runSendMessage(shouldRegenerate, regenerateMessageId = null, opti
                     else updateAssistantStatus(terminalError, 'error');
                 }
             }
-            if (isViewingRequestSession()) window.Pivot.moduleApi('chat.scroll')?.followBottomIfPinned?.(48);
+            if (isViewingRequestSession()) {
+            const scrollApi = window.Pivot.moduleApi('chat.scroll');
+            if (scrollApi?.isFollowingBottom?.(120)) {
+                window.Pivot.legacy.scrollMessagesToBottom?.({ duration: 400 });
+            } else {
+                scrollApi?.followBottomIfPinned?.(48);
+            }
+        }
             if (generations.owned(generation)) showToast(e.message, 'error');
         }
         return false;

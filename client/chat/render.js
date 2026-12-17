@@ -359,7 +359,9 @@ function bindScrollUserInterrupt(container) {
     container.addEventListener('scroll', () => {
         const currentTop = container.scrollTop;
         const distanceFromBottom = getMessageContainerDistanceFromBottom(container);
-        if (currentTop < scrollLastKnownTop - 2) {
+        // HTML 源码切预览或长代码块折叠会导致 scrollHeight 骤减并触发 scrollTop 被动回落，
+        // 此时 distanceFromBottom 仍为 0，不能误判为用户主动向上翻阅。
+        if (currentTop < scrollLastKnownTop - 2 && distanceFromBottom > 24) {
             scrollAutoFollowPaused = true;
             cancelScrollMessagesToBottom();
         } else if (scrollAutoFollowPaused && !scrollPointerDragging && distanceFromBottom <= 24) {
