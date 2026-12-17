@@ -1273,6 +1273,31 @@
     gap: 8px;
 }
 
+.presentation-master-review-panel .presentation-master-task-actions {
+    margin-top: 2px;
+    padding-top: 8px;
+    border-top: 1px solid color-mix(in srgb, var(--warning) 20%, var(--border));
+    gap: 8px;
+}
+
+.presentation-master-review-panel .presentation-master-task-actions .btn-secondary {
+    height: 32px;
+    padding: 0 12px;
+    font-size: 0.78rem;
+    font-weight: 500;
+    line-height: 1;
+    border-radius: var(--radius-sm, 6px);
+    border-color: color-mix(in srgb, var(--border) 78%, var(--text-muted));
+    background: var(--surface);
+    color: var(--text-main);
+}
+
+.presentation-master-review-panel .presentation-master-task-actions .btn-secondary:hover {
+    border-color: var(--primary);
+    color: var(--primary);
+    background: color-mix(in srgb, var(--primary) 6%, var(--surface));
+}
+
 .presentation-master-review-stage {
     align-self: flex-start;
     display: inline-flex;
@@ -2265,9 +2290,16 @@
 
 .presentation-master-quality-warnings-note {
     flex-shrink: 0;
+    display: inline-flex;
+    align-items: center;
+    padding: 2px 8px;
+    border-radius: 999px;
+    border: 1px solid color-mix(in srgb, var(--success) 35%, transparent);
+    background: color-mix(in srgb, var(--success) 12%, var(--surface));
+    color: color-mix(in srgb, var(--success) 82%, var(--text-main));
     font-size: 0.72rem;
-    font-weight: 400;
-    color: var(--text-muted);
+    font-weight: 600;
+    line-height: 1.35;
 }
 
 .presentation-master-quality-warnings-list {
