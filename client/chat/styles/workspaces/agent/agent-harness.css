@@ -4838,7 +4838,6 @@ body.dark-mode .agent-assistant-memory-panel .agent-memory-chip:has(input:checke
 
 .agent-goals-pagination,
 .agent-reliability-pagination,
-.agent-feedback-pagination,
 .agent-evolution-pagination,
 .agent-learning-pagination,
 .agent-harness-residency-pagination,
@@ -4853,6 +4852,16 @@ body.dark-mode .agent-assistant-memory-panel .agent-memory-chip:has(input:checke
     padding-top: 6px;
     border-top: 1px solid rgba(148, 163, 184, 0.12);
 }
+
+.agent-feedback-pagination {
+    justify-content: center;
+}
+
+.agent-feedback-col-index { width: 56px; }
+.agent-feedback-col-run { width: 320px; }
+.agent-feedback-col-outcome { width: 88px; }
+.agent-feedback-col-rating { width: 70px; }
+.agent-feedback-col-time { width: 160px; }
 
 .agent-learning-settings {
     display: flex;
@@ -5011,7 +5020,6 @@ body.dark-mode .agent-assistant-memory-panel .agent-memory-chip:has(input:checke
 .agent-inbox-pagination:empty,
 .agent-goals-pagination:empty,
 .agent-reliability-pagination:empty,
-.agent-feedback-pagination:empty,
 .agent-evolution-pagination:empty,
 .agent-learning-pagination:empty,
 .agent-harness-residency-pagination:empty,
@@ -5023,7 +5031,6 @@ body.dark-mode .agent-assistant-memory-panel .agent-memory-chip:has(input:checke
 .agent-inbox-pagination .btn-secondary,
 .agent-goals-pagination .btn-secondary,
 .agent-reliability-pagination .btn-secondary,
-.agent-feedback-pagination .btn-secondary,
 .agent-evolution-pagination .btn-secondary,
 .agent-learning-pagination .btn-secondary,
 .agent-harness-residency-pagination .btn-secondary,
@@ -5039,7 +5046,6 @@ body.dark-mode .agent-assistant-memory-panel .agent-memory-chip:has(input:checke
 .agent-inbox-pagination span,
 .agent-goals-pagination span,
 .agent-reliability-pagination span,
-.agent-feedback-pagination span,
 .agent-evolution-pagination span,
 .agent-learning-pagination span,
 .agent-harness-residency-pagination span,
