@@ -1149,6 +1149,28 @@
     flex-wrap: wrap;
 }
 
+#ocr-scope {
+    width: auto !important;
+    min-width: 96px;
+    height: 32px !important;
+    min-height: 32px !important;
+    margin: 0 !important;
+    padding: 0 26px 0 10px !important;
+    border-radius: 8px;
+    border: 1px solid var(--border);
+    background-color: var(--surface);
+    color: var(--text-main);
+    font-size: 0.78rem;
+    font-weight: 500;
+    line-height: 1;
+    box-shadow: var(--shadow-sm);
+    cursor: pointer;
+}
+
+#ocr-scope:hover {
+    border-color: var(--primary);
+}
+
 /* 一体化精致筛选胶囊控件（对齐 PDF 应用规范） */
 .ocr-filter-pill-control {
     display: inline-flex;
@@ -1246,6 +1268,7 @@
     color: var(--primary, #2563eb);
 }
 
+.ocr-toolbar-actions [data-ocr-feedback-list],
 .ocr-toolbar-refresh-btn {
     display: inline-flex;
     align-items: center;
@@ -1265,6 +1288,7 @@
     box-shadow: 0 1px 2px var(--shadow-sm, rgba(15, 23, 42, 0.04));
 }
 
+.ocr-toolbar-actions [data-ocr-feedback-list]:hover,
 .ocr-toolbar-refresh-btn:hover {
     border-color: var(--border-hover, #94a3b8);
     background: var(--surface-hover, #f8fafc);
