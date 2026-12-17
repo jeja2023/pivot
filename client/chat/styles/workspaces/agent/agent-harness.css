@@ -6136,6 +6136,46 @@ body.dark-mode .agent-goal-template-chip .chip-name,
 }
 
 /* 弹窗内部样式 (Acceptance Modals) */
+.agent-quality-acceptance-actions .btn-secondary,
+.agent-quality-acceptance-actions .btn-primary {
+    height: 30px;
+    padding: 0 12px;
+    font-size: 0.78rem;
+    font-weight: 500;
+    line-height: 1;
+    border-radius: var(--radius-sm, 6px);
+}
+
+.agent-acceptance-modal .agent-config-modal-head {
+    padding: 14px 18px 12px;
+}
+
+.agent-acceptance-modal .agent-config-modal-head h3 {
+    margin: 0;
+    font-size: 0.96rem;
+    font-weight: 700;
+    line-height: 1.35;
+    color: var(--text-main);
+}
+
+.agent-acceptance-modal .agent-config-modal-head span {
+    display: block;
+    margin-top: 3px;
+    font-size: 0.76rem;
+    font-weight: 400;
+    line-height: 1.45;
+    color: var(--text-muted);
+}
+
+.agent-acceptance-ledger-filter-bar .form-input {
+    flex: 1 1 260px;
+    height: 34px;
+    padding: 0 12px;
+    margin-bottom: 0;
+    font-size: 0.82rem;
+    border-radius: var(--radius-sm, 6px);
+}
+
 .agent-acceptance-modal-body {
     padding: 16px;
     overflow-y: auto;
