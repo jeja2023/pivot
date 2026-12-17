@@ -204,7 +204,7 @@ test('普通账号从对话附件和数据分析复用已发布月报并带入�
 
     await page.setViewportSize({ width: 1366, height: 880 });
     await page.evaluate(() => window.Pivot.moduleApi('workspaces.navigation').openAppsWorkbench({ app: 'data-analysis' }));
-    const appLauncher = page.locator('#apps-published-workflows');
+    const appLauncher = page.locator('#apps-workflows-more');
     const datasetLauncher = page.getByRole('row', { name: /地区月报\.csv/ }).getByRole('button', { name: '用于工作流' });
     await expect(datasetLauncher).toBeVisible();
     await expect(appLauncher).toBeHidden();
