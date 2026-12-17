@@ -283,17 +283,20 @@ function renderMemorySource(data = {}, options = {}) {
             <span>${escapeHtml(session.updatedAt || session.createdAt || '')}</span>
         </div>
         <div class="memory-source-list">
-            ${messages.length ? messages.map(message => `
+            ${messages.length ? messages.map(message => {
+                const roleMap = { user: '用户', assistant: '助手', system: '系统' };
+                const roleLabel = roleMap[String(message.role || '').toLowerCase()] || message.role || '消息';
+                return `
                 <article class="memory-source-message">
                     <div>
-                        <strong>${escapeHtml(message.role || '')}</strong>
+                        <strong>${escapeHtml(roleLabel)}</strong>
                         <span>#${escapeHtml(String(message.id || ''))}</span>
                     </div>
                     <pre>${escapeHtml(message.content || '')}</pre>
-                </article>
-            `).join('') : '<p class="muted">暂无可追溯消息</p>'}
+                </article>`;
+            }).join('') : '<p class="muted">暂无可追溯消息</p>'}
         </div>
-        ${evidence.length ? `<div class="memory-source-list">${evidence.map(item => {
+        ${evidence.length ? `<div class="memory-source-list memory-source-evidence-list">${evidence.map(item => {
             const pendingReview = Boolean(item.reviewRequiredAt);
             const canConfirmRun = pendingReview && item.sourceKind === 'agent_run' && item.sourceRef;
             const canConfirmMessage = pendingReview && item.sourceKind === 'message' && item.sourceRef;
@@ -303,6 +306,10 @@ function renderMemorySource(data = {}, options = {}) {
             const canConfirmWorkspace = pendingReview && item.sourceKind === 'workspace' && /^workspace:[A-Za-z0-9._-]{1,64}:[A-Za-z0-9._-]{1,64}$/.test(item.sourceRef || '');
             const sourceLabel = canConfirmRun ? '任务' : canConfirmKnowledge ? '知识文档' : canConfirmWorkflow ? '工作流' : canConfirmSkill ? '技能' : canConfirmWorkspace ? '代码工作区' : '消息';
             const sourceKind = canConfirmRun ? 'agent_run' : canConfirmKnowledge ? 'knowledge_document' : canConfirmWorkflow ? 'agent_workflow' : canConfirmSkill ? 'agent_skill' : canConfirmWorkspace ? 'workspace' : 'message';
+            const kindLabels = { message: '对话消息', agent_run: '任务执行', knowledge_document: '知识文档', agent_workflow: '工作流', agent_skill: '技能', workspace: '代码工作区', automatic: '自动提取' };
+            const actorLabels = { user: '用户', assistant: '助手', system: '系统', runtime: '系统运行' };
+            const actorLabel = actorLabels[String(item.assertedBy || 'user').toLowerCase()] || item.assertedBy || '用户';
+            const kindLabel = kindLabels[String(item.sourceKind || 'automatic').toLowerCase()] || item.sourceKind || '自动提取';
             const reviewControl = canConfirmRun || canConfirmMessage || canConfirmKnowledge || canConfirmWorkflow || canConfirmSkill || canConfirmWorkspace
                 ? `<button class="btn-primary" type="button" data-memory-source-review="1" data-memory-id="${escapeHtml(String(options.memoryId || ''))}" data-source-kind="${sourceKind}" data-source-ref="${escapeHtml(item.sourceRef)}">确认当前${sourceLabel}来源</button>`
                 : pendingReview
@@ -311,25 +318,30 @@ function renderMemorySource(data = {}, options = {}) {
             const evidenceLocation = item.messageId
                 ? `会话：${item.sessionId || '-'}；消息：${item.messageId}`
                 : `来源引用：${item.sourceRef || '-'}；复核：${item.reviewedAt || (pendingReview ? '待处理' : '未记录')}`;
-            return `<article class="memory-source-message"><div><strong>${escapeHtml(item.assertedBy || 'user')}</strong><span>${escapeHtml(item.sourceKind || 'automatic')}${pendingReview ? ' · 待复核' : ' · 已复核'}</span></div><pre>${escapeHtml(evidenceLocation)}</pre>${reviewControl}</article>`;
+            return `<article class="memory-source-message"><div><strong>${escapeHtml(actorLabel)}</strong><span>${escapeHtml(kindLabel)}${pendingReview ? ' · 待复核' : ' · 已复核'}</span></div><pre>${escapeHtml(evidenceLocation)}</pre>${reviewControl}</article>`;
         }).join('')}</div>` : ''}
-        <form class="memory-source-link-form" data-memory-knowledge-source-form>
-            <label>关联已发布知识文档 <input class="form-input" inputmode="numeric" name="documentId" placeholder="知识文档 ID" aria-label="知识文档 ID"></label>
-            <button class="btn-secondary" type="submit">关联来源</button>
-        </form>
-        <form class="memory-source-link-form" data-memory-workflow-source-form>
-            <label>关联已发布工作流 <input class="form-input" inputmode="numeric" name="workflowId" placeholder="工作流 ID" aria-label="工作流 ID"></label>
-            <button class="btn-secondary" type="submit">关联来源</button>
-        </form>
-        <form class="memory-source-link-form" data-memory-skill-source-form>
-            <label>关联已发布技能 <input class="form-input" name="skillId" placeholder="技能 ID" aria-label="技能 ID"></label>
-            <button class="btn-secondary" type="submit">关联来源</button>
-        </form>
-        <form class="memory-source-link-form" data-memory-workspace-source-form>
-            <label>关联已授权代码工作区 <input class="form-input" name="deviceId" placeholder="设备 ID；单设备可留空" aria-label="代码工作区设备 ID"></label>
-            <label>受控工作树（可选） <input class="form-input" name="worktreeName" placeholder="主工作区可留空" aria-label="代码工作区工作树名称"></label>
-            <button class="btn-secondary" type="submit">关联来源</button>
-        </form>
+        <section class="memory-source-link-section">
+            <h4 class="memory-source-section-title">关联外部来源</h4>
+            <div class="memory-source-link-grid">
+                <form class="memory-source-link-form" data-memory-knowledge-source-form>
+                    <label><span>已发布知识文档</span><input class="form-input" inputmode="numeric" name="documentId" placeholder="输入知识文档 ID" aria-label="知识文档 ID"></label>
+                    <button class="btn-secondary" type="submit">关联</button>
+                </form>
+                <form class="memory-source-link-form" data-memory-workflow-source-form>
+                    <label><span>已发布工作流</span><input class="form-input" inputmode="numeric" name="workflowId" placeholder="输入工作流 ID" aria-label="工作流 ID"></label>
+                    <button class="btn-secondary" type="submit">关联</button>
+                </form>
+                <form class="memory-source-link-form" data-memory-skill-source-form>
+                    <label><span>已发布技能</span><input class="form-input" name="skillId" placeholder="输入技能 ID" aria-label="技能 ID"></label>
+                    <button class="btn-secondary" type="submit">关联</button>
+                </form>
+                <form class="memory-source-link-form memory-source-link-form--wide" data-memory-workspace-source-form>
+                    <label><span>已授权代码工作区</span><input class="form-input" name="deviceId" placeholder="设备 ID（单设备可留空）" aria-label="代码工作区设备 ID"></label>
+                    <label><span>受控工作树（可选）</span><input class="form-input" name="worktreeName" placeholder="主工作区可留空" aria-label="代码工作区工作树名称"></label>
+                    <button class="btn-secondary" type="submit">关联</button>
+                </form>
+            </div>
+        </section>
     `);
 }
 

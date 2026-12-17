@@ -828,32 +828,75 @@
     gap: 4px;
     max-width: 100%;
 }
-.settings-workspace-view .memory-source-link-form {
-    display: flex;
-    align-items: end;
-    gap: 8px;
+#memory-source-modal .memory-source-evidence-list {
     margin-top: 10px;
-    padding-top: 10px;
+}
+#memory-source-modal .memory-source-link-section {
+    margin-top: 14px;
+    padding-top: 12px;
     border-top: 1px solid var(--border);
 }
-.settings-workspace-view .memory-source-link-form label {
+#memory-source-modal .memory-source-section-title {
+    margin: 0 0 10px;
+    font-size: 0.82rem;
+    font-weight: 700;
+    color: var(--text-main);
+}
+#memory-source-modal .memory-source-link-grid {
     display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+}
+#memory-source-modal .memory-source-link-form,
+.settings-workspace-view .memory-source-link-form {
+    display: flex;
+    align-items: flex-end;
+    gap: 8px;
+    margin: 0;
+    padding: 10px 12px;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    background: var(--bg-side);
+}
+#memory-source-modal .memory-source-link-form--wide {
+    grid-column: 1 / -1;
+}
+#memory-source-modal .memory-source-link-form label,
+.settings-workspace-view .memory-source-link-form label {
+    display: flex;
+    flex-direction: column;
     flex: 1 1 auto;
     gap: 4px;
     min-width: 0;
     color: var(--text-muted);
-    font-size: 0.72rem;
-    font-weight: 700;
+    font-size: 0.74rem;
+    font-weight: 600;
 }
+#memory-source-modal .memory-source-link-form .form-input,
 .settings-workspace-view .memory-source-link-form .form-input {
-    height: 30px;
+    height: 32px;
+    min-height: 32px;
+    margin-bottom: 0;
+    padding: 0 10px;
     min-width: 0;
-    font-size: 0.76rem;
+    border-radius: var(--radius-sm, 6px);
+    background: var(--surface);
+    font-size: 0.8rem;
 }
+#memory-source-modal .memory-source-link-form .btn-secondary,
 .settings-workspace-view .memory-source-link-form .btn-secondary {
-    height: 30px;
+    height: 32px;
+    min-height: 32px;
+    padding: 0 12px;
     flex: 0 0 auto;
-    font-size: 0.76rem;
+    border-radius: var(--radius-sm, 6px);
+    font-size: 0.78rem;
+    font-weight: 500;
+    white-space: nowrap;
+}
+#memory-source-modal .memory-source-link-form .btn-secondary:hover {
+    border-color: var(--primary);
+    color: var(--primary);
 }
 .settings-workspace-view .memories-table .memory-source-btn,
 .settings-workspace-view .memory-action-buttons .btn-secondary,
